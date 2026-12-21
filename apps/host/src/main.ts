@@ -1981,7 +1981,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
-    taskControls: createHostPluginTaskControls({ sessionControl: () => hostSessionControl, pendingSwitch: id => runtimeSelection.pendingSwitches.get(id), updateSession: () => serverDeps.updateSession }),
+    taskControls: createHostPluginTaskControls({ sessionControl: () => hostSessionControl, pendingSwitch: id => runtimeSelection.pendingSwitches.get(id), runtimeProfiles: id => runtimeSelection.readSessionRuntimeProfiles(id), updateSession: () => serverDeps.updateSession }),
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
       localAgents: () => agentGraph?.maker.listAvailableAgents() ?? [],

@@ -7,6 +7,7 @@ import {
   openHostPluginTask,
   preparePluginTaskArchive,
   preparePluginTaskModelChange,
+  readHostPluginTaskRoute,
   type HostPluginTaskControlPorts,
   type HostPluginTaskWindow,
 } from './pluginTaskControlsCore.js';
@@ -392,14 +393,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     ) {
       return null;
     }
-    const resolvedConfig: PluginTaskRoute = {
-      agentKind: row.agentKind as PluginTaskRoute['agentKind'],
-      providerId: row.providerId ?? '',
-      model: row.model,
-      effort: row.effort,
-      fastMode: row.fastMode,
-      ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
-    };
+    const resolvedConfig = await readHostPluginTaskRoute(taskId, row, deps.taskControls?.()?.runtime, check);
     const revisionConfig = {
       agentKind: resolvedConfig.agentKind,
       providerId: resolvedConfig.providerId,

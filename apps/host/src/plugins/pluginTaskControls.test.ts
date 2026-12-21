@@ -125,6 +125,7 @@ async function fixture(t: TestContext, opts: {
     ...(opts.updateSession ? { archive: createHostPluginTaskControls({
       sessionControl: () => opts.runtime!,
       pendingSwitch: () => undefined,
+      runtimeProfiles: async () => null,
       updateSession: () => opts.updateSession!,
     }).archive } : {}),
     ...(opts.runtime ? { runtime: opts.runtime } : {}),
@@ -153,8 +154,8 @@ async function fixture(t: TestContext, opts: {
   };
   const send = (payload: Record<string, unknown>, plugin = PLUGIN) =>
     queries.handleTasksRequest(plugin, { type: 'tasks-request', ...payload }, ctx) as Promise<Result>;
-  const row = (id: string) => db.prepare('SELECT agent_kind, model, provider_id, effort, status FROM sessions WHERE id = ?').get(id) as {
-    agent_kind: string; model: string; provider_id: string; effort: string; status: string;
+  const row = (id: string) => db.prepare('SELECT agent_kind, agent_device_id, model, provider_id, effort, status FROM sessions WHERE id = ?').get(id) as {
+    agent_kind: string; agent_device_id: string | null; model: string; provider_id: string; effort: string; status: string;
   };
   return { db, send, state, row, busy, pending };
 }
@@ -169,22 +170,28 @@ function data<T>(result: Result): T {
   return (result as Extract<Result, { ok: true }>).data as T;
 }
 
-function fakeRuntime(f: () => Awaited<ReturnType<typeof fixture>>, hooks: { beforeWrite?(): void } = {}) {
+function fakeRuntime(f: () => Awaited<ReturnType<typeof fixture>>, hooks: { beforeWrite?(): void; defer?(): boolean } = {}) {
   const writes: Array<{ expectedGeneration: number; patch: Record<string, unknown> }> = [];
+  const pending = new Map<string, Record<string, unknown>>();
+  const switches = new Map<string, unknown>();
+  const effective = (id: string) => {
+    const row = f().row(id);
+    return {
+      agentKind: row.agent_kind === 'cc' ? 'claude-code' : row.agent_kind, agentDeviceId: row.agent_device_id,
+      model: row.model, providerId: row.provider_id, effort: row.effort, fastMode: false,
+    };
+  };
+  const mutation = (id: string) => (pending.has(id) ? { profile: pending.get(id) } : null);
   const runtime: HostPluginTaskRuntimeControl = {
-    readPendingSwitch: () => undefined,
+    readPendingSwitch: id => switches.get(id) as never,
+    async readRuntimeProfiles(id) {
+      if (!['cc', 'codex', 'pi'].includes(f().row(id).agent_kind)) return null;
+      return { effective: effective(id), pendingMutation: mutation(id) } as never;
+    },
     async getSessionRuntime({ targetSessionId }) {
-      const row = f().row(targetSessionId);
       return {
         ok: true,
-        runtime: {
-          runtimeGeneration: 7,
-          effectiveProfile: {
-            agentKind: row.agent_kind === 'cc' ? 'claude-code' : row.agent_kind,
-            model: row.model, providerId: row.provider_id, effort: row.effort, fastMode: false,
-          },
-          pendingMutation: null,
-        },
+        runtime: { runtimeGeneration: 7 + writes.length, effectiveProfile: effective(targetSessionId), pendingMutation: mutation(targetSessionId) },
       } as never;
     },
     async setSessionRuntime(params) {
@@ -192,13 +199,24 @@ function fakeRuntime(f: () => Awaited<ReturnType<typeof fixture>>, hooks: { befo
       hooks.beforeWrite?.();
       await params.beforeMutation();
       writes.push({ expectedGeneration: params.expectedGeneration, patch: { ...params.patch } });
-      const agent = params.patch.harness === 'claude-code' ? 'cc' : params.patch.harness;
-      f().db.prepare('UPDATE sessions SET model = ?, provider_id = ?, effort = ?, agent_kind = COALESCE(?, agent_kind) WHERE id = ?')
-        .run(params.patch.model, params.patch.providerId, params.patch.effort ?? '', agent ?? null, params.targetSessionId);
+      const id = params.targetSessionId;
+      const next = {
+        ...(pending.get(id) ?? effective(id)),
+        ...(params.patch.harness ? { agentKind: params.patch.harness } : {}),
+        model: params.patch.model, providerId: params.patch.providerId, effort: params.patch.effort ?? '', fastMode: params.patch.fastMode,
+      };
+      if (hooks.defer?.()) {
+        pending.set(id, next);
+        return { ok: true, status: 'deferred' };
+      }
+      pending.delete(id);
+      const agent = next.agentKind === 'claude-code' ? 'cc' : next.agentKind;
+      f().db.prepare('UPDATE sessions SET model = ?, provider_id = ?, effort = ?, agent_kind = ? WHERE id = ?')
+        .run(next.model, next.providerId, next.effort, agent, id);
       return { ok: true, status: 'applied' };
     },
   };
-  return { runtime, writes };
+  return { runtime, writes, pending, switches };
 }
 
 test('models lists only the local routes this Host can run, in the Desktop option shape', async t => {
@@ -280,6 +298,57 @@ test('setModel refuses routes and tasks the Host cannot run before touching the 
   assert.equal(failure(await attempt(local)).code, 'PERMISSION_DENIED');
   assert.equal(writes.length, 0);
   assert.equal(f.row('ptask-1').model, 'claude-sonnet-4-6');
+});
+
+test('a deferred setModel moves the task revision, so a request carrying the old revision is refused', async t => {
+  let f!: Awaited<ReturnType<typeof fixture>>;
+  let defer = true;
+  const fake = fakeRuntime(() => f, { defer: () => defer });
+  f = await fixture(t, { runtime: fake.runtime });
+  const task = data<PluginTaskView>(await f.send({ kind: 'get', taskId: 'ptask-1' }));
+  const opus = { agentKind: 'cc', providerId: 'xd', model: 'claude-opus-4-6', effort: 'high', fastMode: false };
+  const codex = { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.4', effort: 'low', fastMode: false };
+
+  const deferred = data<{ status: string; task: PluginTaskView }>(await f.send({
+    kind: 'setModel', taskId: 'ptask-1', expectedRevision: task.revision, route: opus,
+  }));
+  assert.equal(deferred.status, 'deferred');
+  assert.equal(f.row('ptask-1').model, 'claude-sonnet-4-6');
+  assert.equal(deferred.task.resolvedConfig.model, 'claude-opus-4-6');
+  assert.notEqual(deferred.task.revision, task.revision);
+  const read = data<PluginTaskView>(await f.send({ kind: 'get', taskId: 'ptask-1' }));
+  assert.deepEqual([read.resolvedConfig.model, read.revision], ['claude-opus-4-6', deferred.task.revision]);
+
+  const stale = failure(await f.send({ kind: 'setModel', taskId: 'ptask-1', expectedRevision: task.revision, route: codex }));
+  assert.equal(stale.code, 'STALE_REVISION');
+  assert.equal(fake.writes.length, 1);
+  assert.equal(fake.pending.get('ptask-1')?.model, 'claude-opus-4-6');
+
+  defer = false;
+  const applied = data<{ status: string; task: PluginTaskView }>(await f.send({
+    kind: 'setModel', taskId: 'ptask-1', expectedRevision: deferred.task.revision, route: codex,
+  }));
+  assert.equal(applied.status, 'applied');
+  assert.equal(fake.writes.length, 2);
+  assert.equal(fake.writes[1]!.patch.harness, 'codex');
+  assert.equal(f.row('ptask-1').agent_kind, 'codex');
+  assert.equal(applied.task.resolvedConfig.model, 'gpt-5.4');
+});
+
+test('a staged Agent switch counts toward the task revision before setModel writes', async t => {
+  let f!: Awaited<ReturnType<typeof fixture>>;
+  const fake = fakeRuntime(() => f);
+  f = await fixture(t, { runtime: fake.runtime });
+  const before = data<PluginTaskView>(await f.send({ kind: 'get', taskId: 'ptask-1' }));
+  fake.switches.set('ptask-1', { targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'xd', effort: 'low', fastMode: false });
+  const staged = data<PluginTaskView>(await f.send({ kind: 'get', taskId: 'ptask-1' }));
+  assert.deepEqual([staged.resolvedConfig.agentKind, staged.resolvedConfig.model], ['codex', 'gpt-5.4']);
+  assert.notEqual(staged.revision, before.revision);
+  const opus = { agentKind: 'cc', providerId: 'xd', model: 'claude-opus-4-6', effort: 'high', fastMode: false };
+  assert.equal(failure(await f.send({ kind: 'setModel', taskId: 'ptask-1', expectedRevision: before.revision, route: opus })).code, 'STALE_REVISION');
+  assert.equal(fake.writes.length, 0);
+  fake.switches.set('ptask-1', { targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'xd', effort: 'low', fastMode: false, configStaged: true });
+  assert.equal(data<PluginTaskView>(await f.send({ kind: 'get', taskId: 'ptask-1' })).revision, before.revision);
 });
 
 test('setModel stops when write authority moves away before the runtime write', async t => {

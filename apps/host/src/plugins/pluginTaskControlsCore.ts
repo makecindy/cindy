@@ -13,7 +13,10 @@ import type { createSessionControlService } from '../../../desktop/src/main/make
 import { openPluginTask } from '../../../desktop/src/main/maker-ipc/pluginTaskCore.js';
 import {
   applyPluginTaskModelRoute,
+  resolvePluginTaskReadRoute,
   type PluginTaskModelRouteWriterDeps,
+  type PluginTaskRuntimeProfileSnapshot,
+  type PluginTaskSessionRouteRow,
 } from '../../../desktop/src/main/maker-ipc/pluginTaskModelRoute.js';
 import { createPluginTaskService, PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createPluginTaskStore } from '../../../desktop/src/main/maker-ipc/pluginTaskStore.js';
@@ -28,6 +31,7 @@ export interface HostPluginTaskRuntimeControl {
   getSessionRuntime: SessionControl['getSessionRuntime'];
   setSessionRuntime: PluginTaskModelRouteWriterDeps['setBuiltinSessionRuntime'];
   readPendingSwitch: PluginTaskModelRouteWriterDeps['readPendingSwitch'];
+  readRuntimeProfiles(sessionId: string): Promise<PluginTaskRuntimeProfileSnapshot | null>;
 }
 
 export interface HostPluginTaskControlPorts {
@@ -59,6 +63,18 @@ const LOCAL_TASK_AGENTS = new Set(['cc', 'codex', 'pi']);
 
 function unsupported(): never {
   throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'This task operation is unavailable on this Host');
+}
+
+export async function readHostPluginTaskRoute(
+  taskId: string,
+  row: PluginTaskSessionRouteRow,
+  control: Pick<HostPluginTaskRuntimeControl, 'readPendingSwitch' | 'readRuntimeProfiles'> | undefined,
+  check: () => void,
+): Promise<PluginTaskRoute> {
+  if (!control) return resolvePluginTaskReadRoute({ row, runtime: null, pendingSwitch: undefined }).resolvedConfig;
+  const runtime = await control.readRuntimeProfiles(taskId);
+  check();
+  return resolvePluginTaskReadRoute({ row, runtime, pendingSwitch: control.readPendingSwitch(taskId) }).resolvedConfig;
 }
 
 function isLocalRoute(route: PluginTaskRoute | 'plugin-default' | undefined): route is PluginTaskRoute {
