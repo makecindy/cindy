@@ -113,7 +113,8 @@ export function assertSetupDesktopWriter(root: string) {
   if (readSetupWriter(root).writer !== 'desktop') moved();
 }
 
-export function createSetupApplyFence(root: () => string) {
+export function createSetupApplyFence(root: () => string,
+  account: () => Pick<SetupWriterBinding, 'owner' | 'profile'> | null = () => null) {
   let sealing = false;
   let inflight = 0;
   const drained = new Set<() => void>();
@@ -131,10 +132,31 @@ export function createSetupApplyFence(root: () => string) {
       },
     };
   };
+  const stranded = (role: Role, owner: string) => role.writer === 'host' && same(role.owner, owner) && !offers.has(role.offer);
+  const reclaim = async (binding: Pick<SetupWriterBinding, 'owner' | 'profile'>, current: () => void) => {
+    const owner = ownerOf(binding);
+    const target = pinned(current);
+    await locked(target.directory, target.check, () => {
+      const role = readSetupWriter(target.directory);
+      if (role.writer === 'desktop') return;
+      if (!stranded(role, owner)) moved();
+      publish(target.directory, target.check, { writer: 'desktop', epoch: role.epoch + 1 });
+    });
+  };
+  const reclaimStranded = async () => {
+    const directory = root();
+    if (readSetupWriter(directory).writer === 'desktop') return;
+    await reclaim(account() ?? moved(), () => { if (root() !== directory) moved(); });
+  };
   return {
     assertWriter: () => assertSetupDesktopWriter(root()),
+    reclaimStranded,
     async admit<T>(work: () => Promise<T>): Promise<T> {
       if (sealing) moved();
+      if (readSetupWriter(root()).writer !== 'desktop') {
+        await reclaimStranded();
+        if (sealing) moved();
+      }
       assertSetupDesktopWriter(root());
       inflight++;
       try {
@@ -158,7 +180,7 @@ export function createSetupApplyFence(root: () => string) {
         }
         return await locked(target.directory, target.check, () => {
           const role = readSetupWriter(target.directory);
-          if (role.writer !== 'desktop') moved();
+          if (role.writer !== 'desktop' && !stranded(role, owner)) moved();
           const token = randomBytes(32).toString('base64url');
           const offer = randomBytes(32).toString('hex');
           const epoch = role.epoch + 1;
@@ -181,14 +203,9 @@ export function createSetupApplyFence(root: () => string) {
         offers.delete(offer);
       });
     },
-    async recover(account: Pick<SetupWriterBinding, 'owner' | 'profile'>, current: () => void) {
-      const owner = ownerOf(account);
-      const target = pinned(current);
-      await locked(target.directory, target.check, () => {
-        const role = readSetupWriter(target.directory);
-        if (role.writer !== 'host' || role.claimed || !same(role.owner, owner)) moved();
-        publish(target.directory, target.check, { writer: 'desktop', epoch: role.epoch + 1 });
-      });
+    recover: reclaim,
+    settled(offer: string) {
+      offers.delete(offer);
     },
   };
 }
@@ -235,7 +252,7 @@ export async function claimSetupApplyWriter(root: string, binding: SetupWriterBi
             !same(role.binding, bound) || !same(role.owner, account)) moved();
         const mark = readSetupExecutionMark(root);
         const reconciled = mark.stamp === before.stamp || (mark.run !== null && mark.run !== before.run &&
-          mark.backup === before.backup && (mark.quiet || (mark.settled !== null && input.summary() === mark.settled)));
+          mark.backup === before.backup && (mark.interrupted || (mark.settled !== null && input.summary() === mark.settled)));
         if (!reconciled) throw createIpcError('PRECONDITION_FAILED', 'Check the previous migration result before retrying');
         current();
         publish(root, current, { writer: 'desktop', epoch: epoch + 1 });

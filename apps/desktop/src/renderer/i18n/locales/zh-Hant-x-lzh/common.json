@@ -1610,6 +1610,8 @@
     "standbyControlPurpose": "於「輔助使用」中許遙控鍵鼠。",
     "standbyFullControl": "須許控整機。若僅許數款應用，則鍵鼠皆不可遙控。",
     "standbyDragHint": "於系統設定中尋「{{app}}」而授權。未列者，按住浮窗中有框之應用，拖入其列再授權。",
+    "standbyPickerHint": "請於系統設定中許「{{app}}」錄影。若未列，按列下「＋」，拖浮窗中 App 至選檔窗，再按「打開」。",
+    "standbyControlHint": "按「＋」選「{{app}}」。若已在列，按右側 ⓘ 查其權限。",
     "standbyAutoCheck": "授權畢，自驗之。",
     "standbySteps": "詳閱步驟",
     "revealCurrentApp": "於 Finder 中顯示 {{app}}",
@@ -3544,6 +3546,7 @@
         "dbSlimmingBackupDirectoryFailed": "未能擇備份目錄，請再試",
         "dbSlimmingScanFailed": "未能掃描資料庫，請再試",
         "dbSlimmingScheduleFailed": "未能安排資料庫清理，請重掃後再試",
+        "dbSlimmingRestartRefused": "此番未能重啟以清理資料庫，資料未易，請稍後再試",
         "dbSlimmingBackupMissing": "未見最近一次清理備份",
         "dbSlimmingBackupOpenFailed": "未能啟清理備份之處，請再試",
         "dbSlimmingReportTasks": "將清軟刪除差事 {{deleted}} 件、封存差事 {{archived}} 件",
@@ -3584,6 +3587,8 @@
         "cancelButton": "罷",
         "confirmCleanup": "清 {{size}}",
         "confirmCleanupNoSize": "清之",
+        "cleanupProtectionUnavailable": "未能查明諸檔所用，暫緩清理。請稍後再試。",
+        "cleanupInterrupted": "未明諸檔所用，清理已止。已騰出 {{size}}，略過 {{skipped}} 項。請稍後再試。",
         "cleanupDoneToast": "已釋 {{size}}",
         "cleanupFailed": "清理未成",
         "cleanupResult": "清理已畢，釋 {{size}}；{{skipped}} 項因狀態有變，已安然略過",
@@ -14052,6 +14057,7 @@
         "cancel": "罷之",
         "dismissFailed": "闔舊錄",
         "scheduledToast": "已登遷徙之約，俟下次重啟 Cindy 行之",
+        "restartRefused": "此番未能重啟 Cindy，遷移仍存，可稍後再試",
         "cancelledToast": "已罷工坊遷徙",
         "previewTitle": "工坊遷徙已備",
         "previewSummary": "檔案大小：{{size}}",
@@ -16165,6 +16171,7 @@
         "thinking": "容吾思之…",
         "speaking": "方朗讀…",
         "paused": "已暫停 · 麥克風已闔",
+        "notStarted": "通話未啟",
         "error": "語音連線已斷 · 麥克風已闔",
         "question": "待擇 · 可言選項編號或名",
         "confirmation": "待君確認 · 麥克風已闔",
@@ -16182,6 +16189,7 @@
         "speech": "回覆朗讀未成，文字回覆仍留言談中。",
         "guideOutdated": "模型之語音設定已變，請開啟語音設定再試。",
         "speechTimeout": "聲應逾時",
+        "companionSpeechUnsupported": "此同伴之引擎不支援語音合成通話。請於聲語設定選即時聲，或更換同伴引擎再試。",
         "modelUnavailable": "彼機尚未設可用語音模型，請赴彼機「設定 → 聲語」查之。",
         "unsupportedHost": "彼機暫不支遠程聲談，請升級彼機應用後再試。",
         "hostOffline": "彼機已離網或斷連，俟復連再啟。"
@@ -17830,7 +17838,10 @@
         "customTitle": "用前須知",
         "customHint": "欲用先請，點此閱詳",
         "provider": "供應商：{{provider}}",
-        "destination": "將往 {{domain}}"
+        "destination": "將往 {{domain}}",
+        "pluginPreparation": "資格既定，Cindy 自備所需法器。初用或須下載工具並登入。",
+        "pluginPreparationMixed": "資格既定，若用配套法器，Cindy 自備之。初用或須下載工具並登入。",
+        "pluginSettingsLocked": "先獲存取資格，方可設定配套法器。"
       },
       "hidden": "已隱",
       "subscriptionDirectDisabled": {
@@ -23242,6 +23253,7 @@
       }
     },
     "deadline": {
+      "retention": "期滿七日，自動清除此項及執行記錄，所繫任務仍存。若有未閱之敗報，暫緩清理。",
       "label": "截止時刻",
       "clear": "清除",
       "hint": "留空則不限。時依 {{timezone}}；屆期不再自動運行，已啟者仍可完成。",
@@ -24834,6 +24846,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "自定",
+        "roleName": "自定角色之名",
+        "customRoleRequired": "請輸入自定角色之名",
+        "identityConflict": "此項已於他處更改。捨棄此改，即可用新值。",
+        "saveChanges": "存改",
+        "saving": "存改中…",
+        "saved": "已存",
+        "saveAndContinue": "存改而後繼續",
+        "editingMember": "正修 {{name}}",
+        "remainingChanges": "部分已存，請再試餘項。",
+        "deferred-engine": "引擎已換，請核權限模式後再存。",
+        "clearPendingMembers": "清除待增成員",
         "contextConfirmationRequired": "新模型之上下文視窗較小。請入此成員差事更換模型，所改已留。",
         "runtime": "運行之設",
         "saveRuntime": "存運行之設",
@@ -27923,6 +27947,8 @@
     "pluginLoginBusy": "方登入，請俟其畢。",
     "pluginLoginUnsupported": "法器不支援此登入之法。",
     "pluginLoginInvalidSecret": "法器不能用此金鑰，請核而重試。",
+    "pluginLoginFailed": "法器登入未成，請重試。",
+    "pluginLoginUnconfirmed": "法器報登入已成，然帳號狀態未明。請重試。",
     "existing": {
       "menu": "更多新增方式",
       "connect": "連接既有登入…",

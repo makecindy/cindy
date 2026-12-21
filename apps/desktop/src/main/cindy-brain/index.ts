@@ -618,7 +618,7 @@ import { resolveBundledSystemSkillsRoot } from '../maker-host/built-in-skills.js
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../../shared/pluginPageManual.mjs';
 import { createMcpAppsManualResolver } from './mcpAppsManualHeaders.js';
 import { createGhostOauthBrokerClient } from './ghostOauthBroker.js';
-import { readRefImagesWithinBudget } from './refImageBudget.js';
+import { readImageFileAsDataUri, readRefImagesWithinBudget } from './refImageBudget.js';
 import { resolveCachedGhostRepoRoot, type GhostRepoRootCacheEntry } from './repoRoot.js';
 import { peekPendingCindyInstall } from './openFileInstall.js';
 import { GhostRuntime } from './runtime/GhostRuntime.js';
@@ -790,6 +790,11 @@ import {
   type CindyMediaCatalogConfig,
 } from './cindyMediaCatalog.js';
 import { isXdGatewayProviderReady } from './cindyGatewayReadiness.js';
+import {
+  humanizeImageChannelError,
+  readCindyMediaCatalogConfig,
+  type LegacyCindyMediaAction,
+} from './cindyMediaCatalogConfigCore.js';
 import {
   GhostCindySlot,
   type CindyImageCapabilities,
@@ -1115,7 +1120,7 @@ import {
   getCindyVideoProviderRegistry,
   withCindyMediaBillingSession,
 } from '../mcp-integrations/cindyProxyMedia.js';
-import { getCindyProxySearchService } from '../mcp-integrations/cindyProxySearch.js';
+import { getCindyProxySearchService } from '../mcp-integrations/cindyProxySearch.desktop.js';
 import { normalizeImageParameters } from '../cindy-media/imageParameters.js';
 import { ImageChannelRegistry, decodeImageResponse } from './imageChannelRegistry.js';
 import { getCustomProvider } from '../maker-host/custom-provider-store.js';
@@ -4365,8 +4370,8 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
 }
 
 export function notifyGhostSessionEvent(
-  kind: 'created' | 'archived' | 'switched',
-  data: { sessionId: string; workdir?: string },
+  kind: 'created' | 'archived' | 'switched' | 'updated',
+  data: { sessionId: string; workdir?: string; changes?: { title?: string } },
   shouldPublish: () => boolean | Promise<boolean> = () => true,
   onRetry: (resetPrimary?: boolean) => void = () => {},
 ): void {
@@ -4405,7 +4410,9 @@ export function notifyGhostSessionEvent(
           ? 'did-session-created'
           : kind === 'archived'
             ? 'did-session-archived'
-            : 'did-session-switched',
+            : kind === 'updated'
+              ? 'did-session-updated'
+              : 'did-session-switched',
         payload,
       );
     } catch {
@@ -5756,99 +5763,25 @@ function isVideoCatalogProviderReady(providerId: string): boolean {
   return false;
 }
 
-type LegacyCindyMediaAction = 'generate' | 'edit';
-
-function isXdMediaModelExecutableForCatalog(
-  kind: CindyCapabilityKind,
-  modelId: string,
-  action?: LegacyCindyMediaAction,
-): boolean {
-  if (kind === 'image') {
-    if (action) {
-      return isMediaModelExecutableForLegacyInput(
-        modelId,
-        action === 'edit' ? 'image.edit' : 'image.generate',
-      );
-    }
-    return (
-      isMediaModelExecutableForLegacyInput(
-        modelId,
-        'image.generate',
-      ) ||
-      isMediaModelExecutableForLegacyInput(modelId, 'image.edit')
-    );
-  }
-  if (kind === 'video') {
-    if (action) {
-      return isMediaModelExecutableForLegacyInput(
-        modelId,
-        action === 'edit' ? 'video.image_to_video' : 'video.generate',
-      );
-    }
-    return (
-      isMediaModelExecutableForLegacyInput(modelId, 'video.generate') ||
-      isMediaModelExecutableForLegacyInput(modelId, 'video.image_to_video')
-    );
-  }
-  return true;
-}
-
 function getCatalogMediaConfig(
   kind: CindyCapabilityKind,
   action?: LegacyCindyMediaAction,
   selectedProviderId?: string,
 ): CindyMediaCatalogConfig {
-  try {
-    const imageRegistry = kind === 'image' ? getImageChannelRegistry() : null;
-    const access = readModelDisableOverrides();
-    const catalog = getActiveCatalog();
-    const xdMediaModelIds = getXdGatewayModels()
-      .filter((model) => model.mode === 'image_generation' || model.mode === 'video_generation')
-      .map((model) => model.id);
-    const orderedProviders =
-      kind === 'embed'
-        ? catalog.providers
-        : [
-            ...catalog.providers.filter((provider) => provider.id === 'xd'),
-            ...catalog.providers.filter((provider) => provider.id !== 'xd'),
-          ];
-    const providers = selectedProviderId
-      ? orderedProviders.filter((provider) => provider.id === selectedProviderId)
-      : orderedProviders;
-    const videoRegistry = kind === 'video' ? getVideoProviderRegistry() : null;
-    return deriveCindyMediaConfig(
-      providers,
-      kind,
-      (providerId, modelId) =>
-        isProviderDisabled(access, providerId) ||
-        (providerId === 'xd' && kind !== 'embed'
-          ? isModelDisabledWithUniqueLegacyBasename(access, providerId, modelId, xdMediaModelIds)
-          : isModelDisabled(access, providerId, modelId)) ||
-        (providerId === 'xd' && !isXdMediaModelExecutableForCatalog(kind, modelId, action)) ||
-        (kind === 'embed' && !isKnownEmbeddingModel(modelId)) ||
-        (kind === 'image' && providerId !== 'xd' && !imageRegistry?.isProviderReady(providerId, modelId)) ||
-        (kind === 'video' && !(videoRegistry?.hasAlias(modelId, providerId) ?? false)),
-      kind === 'image'
-        ? (providerId) =>
-            providerId === 'xd' ? isXdGatewayProviderReady(providerId)
-              : imageRegistry?.isProviderLegacyReady(providerId) ?? false
-        : kind === 'video'
-          ? isVideoCatalogProviderReady
-          : isXdGatewayProviderReady,
-      kind === 'image'
-        ? (providerId) => providerId === 'xd' || (imageRegistry?.isProviderEditReady(providerId) ?? false)
-        : undefined,
-      kind === 'image' || kind === 'video'
-        ? (providerId, modelId, defaultEnabled) =>
-            isCatalogMediaModelVisible(providerId, modelId, defaultEnabled, undefined, kind)
-        : undefined,
-    );
-  } catch (err) {
-    log.warn(`read catalog ${kind} config failed, treating capability as unavailable`, {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return { models: [], defaults: null };
-  }
+  return readCindyMediaCatalogConfig({
+    imageReadiness: () => getImageChannelRegistry(),
+    disableOverrides: () => readModelDisableOverrides(),
+    providers: () => getActiveCatalog().providers,
+    xdGatewayModels: () => getXdGatewayModels(),
+    videoAliases: () => getVideoProviderRegistry(),
+    isExecutableForLegacyInput: (modelId, capability) => isMediaModelExecutableForLegacyInput(modelId, capability),
+    isKnownEmbeddingModel: (modelId) => isKnownEmbeddingModel(modelId),
+    isVideoProviderReady: (providerId) => isVideoCatalogProviderReady(providerId),
+    isXdGatewayProviderReady: (providerId) => isXdGatewayProviderReady(providerId),
+    isMediaModelVisible: (providerId, modelId, defaultEnabled, mediaKind) =>
+      isCatalogMediaModelVisible(providerId, modelId, defaultEnabled, undefined, mediaKind),
+    warn: (message, meta) => log.warn(message, meta),
+  }, kind, action, selectedProviderId);
 }
 
 const getCatalogImageConfig = (
@@ -6185,29 +6118,6 @@ function assertMediaModelStillEnabled(
         : '视频模型不可用(可能已停用或来源凭证未就绪),本次生成已取消',
     );
   }
-}
-
-function humanizeImageChannelError(err: unknown): never {
-  const raw = err instanceof Error ? err.message : String(err);
-  if (/api key not found/i.test(raw)) {
-    throw new Error('图像能力不可用:尚未获得模型额度,请先在「设置 → 账号」登录飞书后重试');
-  }
-  throw err instanceof Error ? err : new Error(raw);
-}
-
-const IMAGE_MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-};
-
-async function readImageFileAsDataUri(absPath: string): Promise<string> {
-  const mime = IMAGE_MIME_BY_EXT[path.extname(absPath).toLowerCase()];
-  if (!mime) throw new Error(`参考图格式不支持:${path.extname(absPath) || '(无扩展名)'}`);
-  const bytes = await fs.promises.readFile(absPath);
-  return `data:${mime};base64,${bytes.toString('base64')}`;
 }
 
 function getGhostVideoCapabilities(
@@ -9246,6 +9156,7 @@ export async function installOrUpdateMarketGhostPackage(
     beforeCommitInLock?: () => void;
     beforeRuntimeStopInLock?: () => void;
     assertCurrent?: () => void;
+    assertMutationCurrent?: () => void;
     onPackagePlacedInLock?: () => void;
     afterCommitInLock?: (
       installed: InstalledGhost,
@@ -9279,6 +9190,7 @@ async function installOrUpdateMarketGhostPackageLocked(
     beforeCommitInLock?: () => void;
     beforeRuntimeStopInLock?: () => void;
     assertCurrent?: () => void;
+    assertMutationCurrent?: () => void;
     onPackagePlacedInLock?: () => void;
     afterCommitInLock?: (
       installed: InstalledGhost,
@@ -9395,6 +9307,7 @@ async function installOrUpdateMarketGhostPackageLocked(
         ...(expected.reclaimLegacyBareInstance ? { reclaimLegacyBareInstance: true } : {}),
         expectedPackageSha256: inspected.packageSha256,
         consent: { decision: expected.consent, manifest: inspected.manifest },
+        assertMutationCurrent: expected.assertMutationCurrent,
         beforePackagePlacement: () => {
           expected.assertCurrent?.();
           expected.beforeCommitInLock?.();
@@ -9455,6 +9368,7 @@ async function installOrUpdateMarketGhostPackageLocked(
           ...archiveUpdateOption,
           ...(trustOverride ? { trustOverride } : {}),
           namespace: marketNamespace,
+          assertMutationCurrent: expected.assertMutationCurrent,
           beforePackageCommit: () => {
             expected.assertCurrent?.();
             return getGhostOauthAccountManager().prepareAccountsForChangedClients(

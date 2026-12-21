@@ -1,3 +1,4 @@
+import { Lexer } from 'marked';
 import type { ChatMessage, SessionChatState } from '@/lib/makerChatStore';
 import { completeSpeechPrefix, streamingSpeechText } from '@/../shared/speechTextBuffer';
 
@@ -97,12 +98,27 @@ export class VoiceReplyTracker {
   }
 }
 
+function stripInlineHtml(text: string): string {
+  const { tag, autolink } = Lexer.rules.inline.normal;
+  let result = '';
+  let start = 0;
+  for (let at = text.indexOf('<'); at !== -1; at = text.indexOf('<', at + 1)) {
+    const tail = text.slice(at);
+    const match = tag.exec(tail) ?? autolink.exec(tail);
+    if (!match) continue;
+    result += text.slice(start, at);
+    start = at + match[0].length;
+    at = start - 1;
+  }
+  return result + text.slice(start);
+}
+
 export function speechText(markdown: string): string {
-  return markdown
+  const prose = markdown
     .replace(/```[^]*?```|~~~[^]*?~~~/g, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/<[^>]+>/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+  return stripInlineHtml(prose)
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, '')
     .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
     .replace(/https?:\/\/\S+/g, '')

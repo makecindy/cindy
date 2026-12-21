@@ -747,7 +747,9 @@ export function portableOverrideSettings<T>(
   };
   return {
     readCustomized() {
-      return customizedOf(resolve().readState());
+      const current = resolve();
+      current.invalidateIfChanged();
+      return customizedOf(current.readState());
     },
     async applyPatch(select, assertWritable, publishLocked) {
       try {

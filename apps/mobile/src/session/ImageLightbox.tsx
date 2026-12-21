@@ -769,9 +769,12 @@ export const ImageLightbox = memo(function ImageLightbox({
 
   const outerNavigation = useContext(PreviewNavigationContext);
   const locked = zoomed || isAnnotating || annotationSubmitting || sharing;
+  const [nearPageKey, setNearPageKey] = useState(images[initialIndex]?.key);
   const select = (index: number) => {
-    if (locked || !images[index] || index === activeIndex) return;
+    if (locked || !images[index]) return;
     const image = images[index];
+    setNearPageKey(image.key);
+    if (index === activeIndex) return;
     if (index !== initialIndex) imageOpen?.record('left');
     setVideoChrome(true);
     setChromeToggledVisible(true);
@@ -818,6 +821,11 @@ export const ImageLightbox = memo(function ImageLightbox({
           keyExtractor={(image) => image.key}
           onContentSizeChange={pager.onContentSizeChange}
           onScrollBeginDrag={pager.beginPaging}
+          onScroll={(event) => {
+            if (!pager.accepts(event.nativeEvent)) return;
+            const key = images[lightboxPageIndex(event.nativeEvent.contentOffset.x, width, images.length)]?.key;
+            setNearPageKey((previous) => previous === key ? previous : key);
+          }}
           onMomentumScrollEnd={(event) => {
             if (!pager.accepts(event.nativeEvent)) return;
             const index = lightboxPageIndex(event.nativeEvent.contentOffset.x, width, images.length);
@@ -828,7 +836,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           renderItem={({ item, index }) =>
             !item.payload ? (
               <View style={{ width, height }} testID="preview.documentPage">
-                {index === activeIndex ? item.renderDocument() : null}
+                {index === activeIndex || item.key === nearPageKey ? item.renderDocument() : null}
               </View>
             ) : item.payload.media.kind === 'video' ? (
             <LightboxVideoPage

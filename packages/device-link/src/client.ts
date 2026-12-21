@@ -1273,7 +1273,8 @@ export class DeviceLinkClient {
     this.networkProbeNextAllowedAt = 0;
   }
 
-  waitUntilOnline(timeoutMs?: number): Promise<void> {
+  waitUntilOnline(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.status === 'online') return Promise.resolve();
     if (this.stopped) {
       return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'client stopped'));
@@ -1281,7 +1282,9 @@ export class DeviceLinkClient {
     const timeout = timeoutMs ?? this.timing.requestTimeoutMs;
     return new Promise<void>((resolve, reject) => {
       let off: (() => void) | null = null;
+      const onAbort = () => settle(() => reject(signal?.reason));
       const settle = (fn: () => void): void => {
+        signal?.removeEventListener('abort', onAbort);
         if (off) {
           off();
           off = null;
@@ -1292,6 +1295,7 @@ export class DeviceLinkClient {
       const timer = setTimeout(() => {
         settle(() => reject(new DeviceLinkError('NOT_CONNECTED', `not online within ${timeout}ms`)));
       }, timeout);
+      signal?.addEventListener('abort', onAbort, { once: true });
       off = this.onStatusChange((s) => {
         if (s === 'online') settle(resolve);
         else if (s === 'stopped') {

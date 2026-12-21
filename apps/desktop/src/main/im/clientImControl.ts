@@ -68,7 +68,7 @@ export function createClientImControl(client: HostClient, readOwner: () => Owner
       `/control/im-client/${provider}`, { ...operation, owner }, AbortSignal.timeout(60_000),
     ) as {
       status: Status; appId?: string | null; botUsername?: string | null; service?: string; ownerUserId?: string | null;
-      ownerOpenId?: string | null;
+      ownerOpenId?: string | null; lifecycleAnnouncement?: boolean;
       saveTimedOut?: boolean; saveErrorStatus?: Status; guilds?: unknown[];
       verdict?: 'connected' | 'conflict' | 'error' | 'pending';
     };
@@ -91,7 +91,9 @@ export function createClientImControl(client: HostClient, readOwner: () => Owner
     return {
       status,
       ownerUserId: state.ownerUserId ?? null,
-      ...(provider === 'telegram' ? { botUsername: state.botUsername ?? null } : { lifecycleAnnouncement: false }),
+      ...(provider === 'telegram'
+        ? { botUsername: state.botUsername ?? null }
+        : { lifecycleAnnouncement: state.lifecycleAnnouncement === true }),
       ...(state.saveErrorStatus && { saveErrorStatus: state.saveErrorStatus }),
       ...(state.saveTimedOut && { saveTimedOut: true }),
     };

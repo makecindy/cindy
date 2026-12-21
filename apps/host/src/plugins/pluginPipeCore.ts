@@ -22,7 +22,11 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import type { HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
+import type { HostPluginPickCall, HostPluginPickDialogs } from '../agent/wave4/pluginPickDialogsCore.js';
+import type { HostPluginWorkspaceCall, HostPluginWorkspaceRequests } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
+import type { HostPluginChangeChecks } from './pluginChangeChecksCore.js';
+import type { HostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginPipeQueries } from './pluginPipeQueryCore.js';
 
@@ -78,10 +82,20 @@ export interface HostPluginPipePorts {
   hasScheduler?: boolean;
   hasModelRegistry?: boolean | (() => boolean);
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
-  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
+  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'liveScreens' | 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
   windowOpens?: HostPluginWindowOpens;
+  pickDialogs?: {
+    dialogs: Pick<HostPluginPickDialogs, 'available' | 'handlePickRequest'>;
+    call: Omit<HostPluginPickCall, 'getGhost' | 'isLive' | 'signal'>;
+  };
+  workspaceRequests?: {
+    requests: Pick<HostPluginWorkspaceRequests, 'handleWorkspaceRequest'>;
+    call: Omit<HostPluginWorkspaceCall, 'getGhost' | 'isLive' | 'signal'>;
+  };
+  cindyRequests?: HostPluginCindyRequests;
   focusedSessionOf?(document: string): string | null;
   nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
+  changeChecks?: Pick<HostPluginChangeChecks, 'request' | 'result'>;
   handleNotify(id: string, payload: unknown): unknown;
   handleBadge(id: string, payload: unknown): unknown;
   replaceRecommendations(id: string, items: unknown): { ok: boolean; [key: string]: unknown };
@@ -161,7 +175,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         card: true,
         mcpApps: true,
         nativeUi: Boolean(ports.nativeUi),
-        pick: false,
+        pick: ports.pickDialogs?.dialogs.available() === true,
         form: Boolean(ports.pluginWindowPrompts),
         mobileRelay: true,
       },
@@ -353,6 +367,10 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         if (!canWrite()) throw new Error(rejectionMessage());
         return ports.handleBadge(id, payload);
       }
+      if (type === 'live-screen-view-request') {
+        return ports.pluginWindowPrompts?.liveScreens?.handle(id, ghost, payload, canWrite)
+          ?? { ok: false, errorCode: 'HOST_NOT_READY' };
+      }
       if (type === 'form-request' && ports.pluginWindowPrompts) {
         return await ports.pluginWindowPrompts.handleFormRequest(id, payload);
       }
@@ -374,6 +392,16 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         if (type === 'task-view-request') return ports.windowOpens.handleTaskViewRequest(id, payload, call);
         return ports.windowOpens.handlePreviewRequest(id, payload, call);
       }
+      if (type === 'pick-request' && ports.pickDialogs) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.pickDialogs.dialogs.handlePickRequest(id, payload,
+          { ...ports.pickDialogs.call, getGhost: pluginId => ports.getGhost(pluginId), isLive: canWrite, signal });
+      }
+      if (type === 'workspace-request' && ports.workspaceRequests) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.workspaceRequests.requests.handleWorkspaceRequest(id, payload,
+          { ...ports.workspaceRequests.call, getGhost: pluginId => ports.getGhost(pluginId), isLive: canWrite, signal });
+      }
       if (type === 'recommendations-update') {
         const liveGhost = ports.getGhost(id);
         if (!liveGhost || !liveGhost.enabled) return { ok: false, errorCode: 'GHOST_ASLEEP' };
@@ -383,6 +411,19 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         const updated = ports.replaceRecommendations(id, request?.items);
         if (updated.ok) ports.publishRecommendationsChanged();
         return updated;
+      }
+      if ((type === 'cindy-request' || type === 'model-request') && ports.cindyRequests?.handles(payload)) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.cindyRequests.handle(id, payload, canWrite, signal);
+      }
+      if ((type === 'change-checks-request' || type === 'change-check-result') && ports.changeChecks) {
+        if (!isLive()) throw new Error(rejectionMessage());
+        if (type === 'change-check-result') {
+          ports.changeChecks.result(id, payload);
+          return { ok: true };
+        }
+        const checked = await ports.changeChecks.request(id, payload);
+        return isLive() ? checked : { ok: false, errorCode: 'PERMISSION_DENIED' };
       }
       if (type === 'ui-state-update' && ports.nativeUi) {
         if (!canWrite()) throw new Error(rejectionMessage());

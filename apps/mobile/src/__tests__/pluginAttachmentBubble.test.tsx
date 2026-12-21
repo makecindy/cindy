@@ -795,7 +795,7 @@ it.each([
     if (scenario !== 'before mount') {
       if (scenario === 'message link') {
         expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
-        expect(viewportHarness.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ animated: false, index: 1, viewPosition: 0.45 });
+        expect(viewportHarness.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ animated: false, index: 1, viewOffset: 16, viewPosition: 0 });
         viewportHarness.scrollToIndex.mockClear();
       } else {
         expect(viewportHarness.scrollToEnd).toHaveBeenCalled();
