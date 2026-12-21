@@ -89,15 +89,22 @@ export async function resolvePastedSessionTitle(sessionId: string, deviceId?: st
     const title = remoteProjectsStore.getDeviceSessions(deviceId).find(session => session.id === sessionId)?.title?.trim();
     return title ? projectResolvedChipTitle(title) : null;
   }
-  const sessionService = await import('@/lib/sessionService');
-  try {
-    const session = await sessionService.get(sessionId);
-    const title = session.title?.trim();
-    if (title) return projectResolvedChipTitle(title);
-  } catch {
+  const canReadLocal = !deviceId || deviceId === 'local'
+    || deviceId === (await window.electronAPI.getDeviceId().catch(() => null));
+  if (canReadLocal) {
+    const sessionService = await import('@/lib/sessionService');
+    try {
+      const session = await sessionService.get(sessionId);
+      const title = session.title?.trim();
+      if (title) return projectResolvedChipTitle(title);
+    } catch {
+    }
+    if (deviceId) return null;
   }
   const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
-  const remote = remoteProjectsStore.getVisibleMergedRemoteSessions().find((s) => s.id === sessionId);
+  const remote = remoteProjectsStore.getVisibleMergedRemoteSessions().find(
+    (s) => s.id === sessionId && (!deviceId || s.deviceLinkDeviceId === deviceId),
+  );
   const remoteTitle = remote?.title?.trim();
   return remoteTitle ? projectResolvedChipTitle(remoteTitle) : null;
 }

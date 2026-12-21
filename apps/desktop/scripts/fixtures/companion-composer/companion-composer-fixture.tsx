@@ -235,6 +235,10 @@ function Fixture() {
 void mountPage({
   route: '/bots/fixture',
   host: {
+    ...(ctx.data.sessionLinks ? {
+      getDeviceId: async () => 'fixture-local',
+      localDb: { sessions: { get: async (id: string) => ({ id, title: 'Local notes' }) } },
+    } : {}),
     ...(ctx.data.headerRuntime ? { localDb: { sessions: { get: async (id: string) => ({ id, activeTurnStartedAt: 1000, turnElapsedMs: 12000 }) } } } : {}),
     getFilePath: (file: File) => `/fixture/${file.name}`,
     cacheImageFromPath: async () => new Promise<{ url: string }>(resolve => {

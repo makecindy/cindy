@@ -29,6 +29,10 @@ export default {
     'src/renderer/voice-input/useVoiceInput': `import { useState, useRef } from 'react'; export function useVoiceInput(editor) { const [state, setState] = useState('idle'); const current = useRef(state); const update = value => { current.current = value; setState(value); }; return { state, getState: () => current.current, isListening: state === 'listening', isBusy: state !== 'idle', speakerFiltered: state === 'listening' && window.__uiPage.ctx.case === 'voice-speaker-filtered', draftText: '', start: () => { update('listening'); return true; }, stop: async () => { update('idle'); editor?.commands.setContent('<p>Dictated message</p>'); }, cancel: async () => update('idle') }; }`,
   },
   cases: {
+    'session-link-device': {
+      about: 'Pasting the same task ID on two devices labels only the local link when the other device is unknown',
+      data: { sessionLinks: true },
+    },
     'late-attachment': {
       about: 'A cache result from the unmounted composer restores its image without replacing fresh text inside the 120ms save window',
     },
@@ -86,6 +90,27 @@ export default {
     await page.locator('[contenteditable="true"]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'session-link-device') {
+      const editor = page.locator('.ProseMirror');
+      const link = 'cindy://session/ce114a80-b7f8-4cda-825a-36885c7412f3?device=';
+      const remote = link + 'fixture-remote';
+      const local = link + 'fixture-local';
+      await editor.click();
+      await editor.evaluate((node, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', text);
+        node.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      }, remote + ' ' + local);
+      await editor.locator('[data-mention-chip][data-path="' + local + '"][data-label="Local notes"]').waitFor();
+      const unresolved = editor.locator('[data-mention-chip][data-path="' + remote + '"]');
+      await ui.capture('pasted-session-links');
+      assert.equal(await unresolved.getAttribute('data-label'), 'ce114a80…12f3');
+      assert.equal(await unresolved.getAttribute('data-titled'), null);
+      await editor.press('Enter');
+      await page.waitForFunction(() => document.querySelector('[data-testid="sent"]')?.textContent);
+      assert.equal(await page.getByTestId('sent').textContent(), remote + ' [Local notes](' + local + ')');
+      return;
+    }
     if (ui.case === 'late-attachment') {
       await page.locator('input[type="file"]').setInputFiles({
         name: 'late.png', mimeType: 'image/png', buffer: Buffer.from('fixture-image-bytes'),
