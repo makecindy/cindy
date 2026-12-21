@@ -40,6 +40,7 @@ import {
 import {
   MODEL_CATALOG_SOURCE_UNAVAILABLE,
   clearControlledLocationsAuthority,
+  isRoutedCatalogAuthoritativelyAbsent,
   noteControlledLocationsDiscovered,
   setControlledLocationsAuthority,
 } from '@/lib/routedCatalogAvailability';
@@ -440,6 +441,20 @@ function createEntry(
       }
       const nextSourceIds = new Set(locations.map((location) => location.agentDeviceId));
       const previousSourceIds = sourceIds;
+      const reappearedRoutes = new Set<string>();
+      for (const route of new Set([
+        ...getMountedControlledDeviceProviderTargets(deviceId),
+        ...getMountedControlledDeviceCapabilityTargets(deviceId),
+      ])) {
+        const parsed = parseModelCatalogKey(route);
+        if (!parsed || !nextSourceIds.has(parsed.agentDeviceId)) continue;
+        if (
+          isRoutedCatalogAuthoritativelyAbsent(route)
+          || (hasResolved && !previousSourceIds.has(parsed.agentDeviceId))
+        ) {
+          reappearedRoutes.add(route);
+        }
+      }
       if (degraded) {
         noteControlledLocationsDiscovered(owner, deviceId, nextSourceIds);
       } else {
@@ -482,16 +497,28 @@ function createEntry(
       if (destructive || recoverRoutes || recoveredCatalogs !== undefined) {
         refreshDiscoveredCatalogRoutes(deviceId, recoveredCatalogs, !degraded ? nextSourceIds : undefined);
         recoveredCatalogs = undefined;
-      } else if (refreshCachedRoutes !== 'none') {
-        const cachedRoutes = new Set([
-          ...getCachedControlledDeviceProviderTargets(deviceId),
-          ...getCachedControlledDeviceCapabilityTargets(deviceId),
-        ]);
-        for (const route of cachedRoutes) {
-          const parsed = parseModelCatalogKey(route);
-          if (!parsed || !nextSourceIds.has(parsed.agentDeviceId)) continue;
-          if (refreshCachedRoutes === 'self-only' && !selfDeviceIds.has(parsed.agentDeviceId)) continue;
-          void refreshRemoteCatalogSnapshot(route);
+      } else {
+        const refreshedRoutes = new Set<string>();
+        if (refreshCachedRoutes !== 'none') {
+          const cachedRoutes = new Set([
+            ...getCachedControlledDeviceProviderTargets(deviceId),
+            ...getCachedControlledDeviceCapabilityTargets(deviceId),
+          ]);
+          for (const route of cachedRoutes) {
+            const parsed = parseModelCatalogKey(route);
+            if (!parsed || !nextSourceIds.has(parsed.agentDeviceId)) continue;
+            if (refreshCachedRoutes === 'self-only' && !selfDeviceIds.has(parsed.agentDeviceId)) continue;
+            refreshedRoutes.add(route);
+            void refreshRemoteCatalogSnapshot(route);
+          }
+        }
+        if (reappearedRoutes.size > 0) {
+          refreshDiscoveredCatalogRoutes(
+            deviceId,
+            refreshedRoutes.size > 0 ? refreshedRoutes : undefined,
+            !degraded ? nextSourceIds : undefined,
+            reappearedRoutes,
+          );
         }
       }
       refreshControlledPluginEngines(deviceId, sourceIds);

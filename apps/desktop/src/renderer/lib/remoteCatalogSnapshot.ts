@@ -186,10 +186,12 @@ export function refreshDiscoveredCatalogRoutes(
   taskDeviceId: string,
   recovered?: ReadonlySet<string>,
   availableSourceIds?: ReadonlySet<string>,
+  onlyRoutes?: ReadonlySet<string>,
 ): void {
   const providers = new Set(getMountedControlledDeviceProviderTargets(taskDeviceId));
   const capabilities = new Set(getMountedControlledDeviceCapabilityTargets(taskDeviceId));
   for (const key of new Set([...providers, ...capabilities])) {
+    if (onlyRoutes && !onlyRoutes.has(key)) continue;
     if (recovered?.has(key)) continue;
     const parsed = parseModelCatalogKey(key);
     if (
