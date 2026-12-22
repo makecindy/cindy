@@ -214,11 +214,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       record = await deps.store.update(record, patch);
       attempted.add(record);
     };
-    const applyRefinedText = async () => {
+    const applyRefinedText = async (): Promise<boolean> => {
+      if (!isDurableOutboxUnsent(record)) {
+        settleLateVoiceRefinement(record.item.clientId);
+        return false;
+      }
       const patch = lateVoiceRefinementPatch(record);
-      if (!patch) return;
+      if (!patch) return false;
       await update(record.prepared ? { ...patch, prepared: undefined } : patch);
       settleLateVoiceRefinement(record.item.clientId);
+      return true;
     };
     const finish = async (cancelled = false) => {
       if (!current(record)) return;
@@ -415,8 +420,12 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         beginPhase('prepare');
         await applyRefinedText();
         const optimisticSession = deps.optimisticSessionForCreation?.(record);
-        const preparedFirst = record.prepared ?? await deps.prepare(record, optimisticSession);
+        let preparedFirst = record.prepared ?? await deps.prepare(record, optimisticSession);
         if (!current(record) || !deps.canRun(record)) return;
+        if (!record.prepared && await applyRefinedText()) {
+          preparedFirst = await deps.prepare(record, optimisticSession);
+          if (!current(record) || !deps.canRun(record)) return;
+        }
         const atomicPrepared: QueuedRemoteMessage = {
           ...preparedFirst,
           durableDelivery: true,
@@ -882,8 +891,12 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (!current(record)) return;
         beginPhase('prepare');
         await applyRefinedText();
-        const prepared = await deps.prepare(record, session);
+        let prepared = await deps.prepare(record, session);
         if (!current(record)) return;
+        if (await applyRefinedText()) {
+          prepared = await deps.prepare(record, session);
+          if (!current(record)) return;
+        }
         preparation = {
           prepared: {
             ...prepared,

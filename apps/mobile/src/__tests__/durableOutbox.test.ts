@@ -3832,6 +3832,40 @@ describe('voice text polished after release', () => {
     }));
   });
 
+  it('uses polished words that arrive while the message is being prepared', async () => {
+    const { store, deps, runner } = await setup();
+    const record = message('voice-preparing');
+    await store.add(record);
+    const preparing = deferred<void>();
+    const started = deferred<void>();
+    deps.prepare.mockImplementationOnce(async (r: DurableOutboxRecord) => {
+      started.resolve();
+      await preparing.promise;
+      return { clientId: r.item.clientId, text: r.item.text } as QueuedRemoteMessage;
+    });
+    const running = runner.run();
+    await started.promise;
+    await polishReturns(record, 'Keep this message.');
+    preparing.resolve();
+    await running;
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'Keep this message.' }),
+      prepared: expect.objectContaining({ text: 'Keep this message.' }),
+    }));
+  });
+
+  it('leaves a message alone once its send has started even if it is prepared again', async () => {
+    const { store, deps, runner } = await setup();
+    const record: DurableOutboxRecord = { ...message('voice-refreshed'), enqueueStarted: true, sendAtMs: 5 };
+    await store.add(record);
+    await polishReturns(record, 'Keep this message.');
+    await runner.run();
+    for (const [sent] of deps.enqueue.mock.calls) {
+      expect(sent.item.text).toBe(spoken);
+      expect(sent.prepared?.text).toBe(spoken);
+    }
+  });
+
   it('never changes a message that may already have reached the computer', async () => {
     const { store, deps, runner } = await setup();
     const record = message('voice-handed-over');
