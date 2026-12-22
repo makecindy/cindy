@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { refreshLocalCatalogSnapshot } from '@/lib/localCatalogSnapshot';
 import { PluginModelPickerRequestContext } from '@/components/new-chat/PluginModelPickerRequestContext';
 import {
@@ -41,12 +41,67 @@ function watchNativePickerDismissal(requestId: string, cancel: () => void) {
   };
 }
 
+type PickerReply = Awaited<ReturnType<typeof window.electronAPI.ghosts.resolveModelPicker>>;
+
+function PickerCommitted({ requestId, shown }: { requestId: string; shown: RefObject<string | undefined> }) {
+  useLayoutEffect(() => {
+    shown.current = requestId;
+    return () => {
+      if (shown.current === requestId) shown.current = undefined;
+    };
+  }, [requestId, shown]);
+  return null;
+}
+
 export function PluginModelPickerHost({
   bootstrapCatalog = false,
 }: { bootstrapCatalog?: boolean } = {}) {
   const [request, setRequest] = useState<PluginModelPickerPresentation>();
   const active = useRef<PluginModelPickerPresentation | undefined>(undefined);
   const dismissed = useRef(new Set<string>());
+  const [suppressedRequest, suppressRequest] = useState<string>();
+  const shown = useRef<string>(undefined);
+  const cancelling = useRef(new Map<string, Promise<PickerReply>>());
+  const stopNativeListeners = useRef<() => void>(undefined);
+  const forget = useCallback(({ requestId }: { requestId: string }) => {
+    dismissed.current.add(requestId);
+    if (dismissed.current.size > 64)
+      dismissed.current.delete(dismissed.current.values().next().value!);
+    if (active.current?.requestId === requestId) {
+      active.current = undefined;
+      stopNativeListeners.current?.();
+      stopNativeListeners.current = undefined;
+    }
+    suppressRequest((value) => (value === requestId ? undefined : value));
+    setRequest((value) => (value?.requestId === requestId ? undefined : value));
+  }, []);
+  const cancel = useCallback((target: PluginModelPickerPresentation) => {
+    const { requestId, remoteViewId } = target;
+    const inFlight = cancelling.current.get(requestId);
+    if (inFlight) return inFlight;
+    if (active.current?.requestId === requestId && target.pageAnchor?.nativeSlot && shown.current !== requestId)
+      suppressRequest(requestId);
+
+    const reply = Promise.withResolvers<PickerReply>();
+    const result = reply.promise.then((value) => {
+      if (value.handled && value.accepted && active.current?.requestId === requestId) forget({ requestId });
+      return value;
+    }).finally(() => {
+      cancelling.current.delete(requestId);
+      if (active.current?.requestId === requestId)
+        suppressRequest((value) => (value === requestId ? undefined : value));
+    });
+    cancelling.current.set(requestId, result);
+    const api = window.electronAPI.ghosts;
+    try {
+      reply.resolve(remoteViewId
+        ? api.answerRemoteModelPicker(remoteViewId, requestId, null)
+        : api.resolveModelPicker(requestId, null));
+    } catch (error) {
+      reply.reject(error);
+    }
+    return result;
+  }, [forget]);
   useEffect(() => {
     if (!bootstrapCatalog || !request) return;
     const refresh = () => {
@@ -62,18 +117,6 @@ export function PluginModelPickerHost({
   }, [bootstrapCatalog, request?.requestId]);
   useEffect(() => {
     const api = window.electronAPI.ghosts;
-    let stopNativeListeners: (() => void) | undefined;
-    const forget = ({ requestId }: { requestId: string }) => {
-      dismissed.current.add(requestId);
-      if (dismissed.current.size > 64)
-        dismissed.current.delete(dismissed.current.values().next().value!);
-      if (active.current?.requestId === requestId) {
-        active.current = undefined;
-        stopNativeListeners?.();
-        stopNativeListeners = undefined;
-      }
-      setRequest((value) => (value?.requestId === requestId ? undefined : value));
-    };
     const off = api.onModelPickerRequest?.((next) => {
       if (dismissed.current.has(next.requestId)) return;
       if (active.current) {
@@ -87,38 +130,36 @@ export function PluginModelPickerHost({
           }
           return;
         }
-        const answer = next.remoteViewId
-          ? api.answerRemoteModelPicker(next.remoteViewId, next.requestId, null)
-          : api.resolveModelPicker(next.requestId, null);
-        void answer.catch(() => {});
+        void cancel(next).catch(() => {});
         return;
       }
       active.current = next;
       setRequest(next);
       if (next.pageAnchor?.nativeSlot) {
         const { requestId } = next;
-        const cancel = () => {
+        const interrupt = () => {
           if (active.current?.requestId !== requestId) return;
-          forget({ requestId });
-          void api.resolveModelPicker(requestId, null).catch(() => {});
+          void cancel(next).catch(() => {});
         };
-        stopNativeListeners = watchNativePickerDismissal(requestId, cancel);
-        if (document.hidden) cancel();
+        stopNativeListeners.current = watchNativePickerDismissal(requestId, interrupt);
+        if (document.hidden) interrupt();
       }
     });
     const dismiss = api.onModelPickerDismissed?.(forget);
     return () => {
-      stopNativeListeners?.();
+      stopNativeListeners.current?.();
+      stopNativeListeners.current = undefined;
       off?.();
       dismiss?.();
     };
-  }, []);
-  if (!request) return null;
+  }, [cancel, forget]);
+  if (!request || suppressedRequest === request.requestId) return null;
   const nativeRequestId = request.pageAnchor?.nativeSlot ? request.requestId : undefined;
   const answer = (route: Parameters<typeof window.electronAPI.ghosts.resolveModelPicker>[1],
     options?: Parameters<typeof window.electronAPI.ghosts.resolveModelPicker>[2]) => {
     if (nativeRequestId && active.current?.requestId !== nativeRequestId)
       return Promise.resolve({ handled: false, accepted: false });
+    if (route === null && !options?.cleared && options?.decisionChoice === undefined) return cancel(request);
     const api = window.electronAPI.ghosts;
     return options ? api.resolveModelPicker(request.requestId, route, options) : api.resolveModelPicker(request.requestId, route);
   };
@@ -140,11 +181,14 @@ export function PluginModelPickerHost({
             deviceId={request.deviceId}
             onAnswer={(route, options) =>
               request.remoteViewId
-                ? window.electronAPI.ghosts.answerRemoteModelPicker(request.remoteViewId, request.requestId, route)
+                ? route === null && !options?.cleared
+                  ? cancel(request)
+                  : window.electronAPI.ghosts.answerRemoteModelPicker(request.remoteViewId, request.requestId, route)
                 : answer(route, options?.cleared ? options : undefined)
             }
           />
         )}
+        <PickerCommitted requestId={request.requestId} shown={shown} />
       </Suspense>
     </PluginModelPickerRequestContext.Provider>
   );

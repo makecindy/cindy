@@ -533,6 +533,7 @@ export function PluginDecisionModelPickerPopover({
       </PopoverAnchor>
       <PopoverContent
         data-plugin-model-picker={request.pageAnchor?.nativeSlot ? request.requestId : undefined}
+        onPointerDownOutside={request.pageAnchor?.nativeSlot ? (event) => event.preventDefault() : undefined}
         onEscapeKeyDown={(event) => {
           event.preventDefault();
           void answer(null);

@@ -11,10 +11,16 @@ import { EffortQuickMenuPopover } from '@/components/new-chat/EffortQuickMenu';
 import { UnifiedFlyoutHost } from '@/components/new-chat/UnifiedFlyoutHost';
 import zh from '../../i18n/locales/zh-CN/common.json';
 
-const lazyViews = vi.hoisted(() => Promise.withResolvers<void>());
+const lazyViews = vi.hoisted(() => ({ pending: undefined as Promise<void> | undefined }));
 vi.mock('../PluginModelPickerViews', async importOriginal => {
-  await lazyViews.promise;
-  return importOriginal();
+  const views = await importOriginal<typeof import('../PluginModelPickerViews')>();
+  return {
+    ...views,
+    PluginModelPickerPresentationView: (props: ComponentProps<typeof views.PluginModelPickerPresentationView>) => {
+      if (lazyViews.pending) throw lazyViews.pending;
+      return <views.PluginModelPickerPresentationView {...props} />;
+    },
+  };
 });
 
 const modelGroupMocks = vi.hoisted(() => ({
@@ -201,6 +207,9 @@ const nativeAnchor = {
 };
 
 it('cancels a native request before the picker view finishes loading', async () => {
+  const loading = Promise.withResolvers<void>();
+  lazyViews.pending = loading.promise;
+  const release = () => { lazyViews.pending = undefined; loading.resolve(); };
   const interruptions = [
     () => fireEvent.pointerDown(document.body),
     () => fireEvent.keyDown(document.body, { key: 'Escape' }),
@@ -218,12 +227,12 @@ it('cancels a native request before the picker view finishes loading', async () 
     }
     expect(resolve.mock.calls).toEqual(interruptions.map((_, index) => [`loading-${index}`, null]));
     await act(async () => {
-      lazyViews.resolve();
+      release();
       await import('../PluginModelPickerViews');
     });
     expect(screen.queryByText('Choose model')).toBeNull();
   } finally {
-    lazyViews.resolve();
+    release();
   }
 });
 
@@ -719,4 +728,91 @@ it.each(['effort', 'configuration'] as const)('keeps the native picker open insi
   } finally {
     unrelated.remove();
   }
+});
+
+
+it('keeps native selection retryable after cancellation and local validation are declined', async () => {
+  const validation = Promise.withResolvers<{ handled: boolean; accepted: boolean }>();
+  const cancellation = Promise.withResolvers<{ handled: boolean; accepted: boolean }>();
+  resolve.mockReturnValueOnce(validation.promise).mockReturnValueOnce(cancellation.promise);
+  render(<PluginModelPickerHost />);
+  await openPicker({ ...request, pageAnchor: nativeAnchor });
+  fireEvent.click(await screen.findByText('Choose model'));
+  expect(resolve).toHaveBeenCalledWith('request', expect.objectContaining({ model: 'chosen-model' }));
+  fireEvent.pointerDown(document.body);
+  expect(resolve).toHaveBeenLastCalledWith('request', null);
+  await act(async () => {
+    cancellation.resolve({ handled: false, accepted: false });
+    validation.resolve({ handled: true, accepted: false });
+  });
+  const selection = screen.getByText('Choose model');
+  expect(screen.getByText(zh.settings.ghosts.modelPicker.unavailable)).toBeTruthy();
+  fireEvent.click(selection);
+  expect(resolve).toHaveBeenCalledTimes(3);
+  expect(resolve).toHaveBeenLastCalledWith('request', expect.objectContaining({ model: 'chosen-model' }));
+});
+
+it('shares one in-flight native cancellation between Escape and an outside press', async () => {
+  const cancellation = Promise.withResolvers<{ handled: boolean; accepted: boolean }>();
+  resolve.mockReturnValueOnce(cancellation.promise);
+  render(<PluginModelPickerHost />);
+  await openPicker({ ...request, pageAnchor: nativeAnchor });
+  const selection = await screen.findByText('Choose model');
+  fireEvent.keyDown(selection, { key: 'Escape' });
+  expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null);
+  fireEvent.pointerDown(document.body);
+  expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null);
+  await act(async () => cancellation.resolve({ handled: false, accepted: false }));
+  expect(screen.getByText('Choose model')).toBeTruthy();
+  fireEvent.pointerDown(document.body);
+  await waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
+  expect(resolve).toHaveBeenLastCalledWith('request', null);
+  await waitFor(() => expect(screen.queryByText('Choose model')).toBeNull());
+});
+
+it.each([false, true])('suppresses lazy presentation while cancelling and ignores a late rejection after dismissal=%s', async replaced => {
+  const loading = Promise.withResolvers<void>();
+  const cancellation = Promise.withResolvers<{ handled: boolean; accepted: boolean }>();
+  const release = () => { lazyViews.pending = undefined; loading.resolve(); };
+  lazyViews.pending = loading.promise;
+  resolve.mockReturnValueOnce(cancellation.promise);
+  try {
+    render(<PluginModelPickerHost />);
+    act(() => push({ ...request, pageAnchor: nativeAnchor }));
+    fireEvent.scroll(document);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null);
+    await act(async () => {
+      release();
+      await import('../PluginModelPickerViews');
+    });
+    expect(screen.queryByText('Choose model')).toBeNull();
+    if (replaced) {
+      act(() => dismiss({ requestId: 'request' }));
+      await openPicker({ ...request, requestId: 'replacement', pageAnchor: nativeAnchor });
+    }
+    await act(async () => cancellation.reject(Error('Cancellation failed')));
+    fireEvent.click(await screen.findByText('Choose model'));
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(resolve).toHaveBeenLastCalledWith(replaced ? 'replacement' : 'request', expect.objectContaining({ model: 'chosen-model' }));
+    if (replaced) {
+      act(() => dismiss({ requestId: 'replacement' }));
+      expect(screen.queryByText('Choose model')).toBeNull();
+    }
+  } finally {
+    release();
+    cancellation.resolve({ handled: false, accepted: false });
+  }
+});
+
+it('allows the same native request to retry if its cancellation IPC throws', async () => {
+  resolve.mockImplementationOnce(() => { throw Error('Cancellation IPC failed'); });
+  render(<PluginModelPickerHost />);
+  await openPicker({ ...request, pageAnchor: nativeAnchor });
+  await screen.findByText('Choose model');
+  await act(async () => { fireEvent.pointerDown(document.body); });
+  expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null);
+  expect(screen.getByText('Choose model')).toBeTruthy();
+  fireEvent.pointerDown(document.body);
+  await waitFor(() => expect(resolve.mock.calls).toEqual([['request', null], ['request', null]]));
+  await waitFor(() => expect(screen.queryByText('Choose model')).toBeNull());
 });
