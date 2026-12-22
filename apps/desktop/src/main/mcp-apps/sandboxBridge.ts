@@ -26,7 +26,8 @@ const localNotice=method=>window.parent.postMessage({jsonrpc:'2.0',method},'*');
 let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
 let pendingVisibleContext,pendingTeardown;
-let closingRetained=false,teardownId,finalSaveId;
+let closingRetained=false,teardownId,finalSaveId,pausedSave;
+const viewStateSave=message=>['cindy/view-state/set','ui/set-view-state'].includes(message?.method)&&'id' in message;
 const toolActivity=active=>{
  if(initialToolActive===active)return;
  initialToolActive=active;
@@ -46,7 +47,7 @@ const wakePolling=()=>{
 };
 const stop=()=>{
  stopped=true;
- pendingVisibleContext=pendingTeardown=undefined;
+ pendingVisibleContext=pendingTeardown=pausedSave=undefined;
  clearTimeout(initializationTimer);
  wakePolling();
 };
@@ -54,12 +55,24 @@ const relay=reply=>{
  state(reply,true);
  frame.contentWindow.postMessage(reply,resourceOrigin);
 };
+const releasePausedSave=()=>{
+ const save=pausedSave;
+ if(!save||windowPaused&&(!closingRetained||teardownId===undefined))return;
+ pausedSave=undefined;
+ if(stopped||save.generation!==generation)return;
+ if(closingRetained){
+  if(finalSaveId!==undefined)return;
+  finalSaveId=save.message.id;
+ }
+ void invoke({op:'message',message:save.message}).catch(fail);
+};
 const deliverPendingTeardown=()=>{
  const reply=pendingTeardown;
  pendingTeardown=undefined;
  if(!reply)return;
  if(closingRetained)teardownId=reply.id;
  relay(reply);
+ releasePausedSave();
 };
 const fail=error=>{
  if(stopped)return;
@@ -95,6 +108,7 @@ window.addEventListener('message',event=>{
    if(!windowPaused){
     hiddenContextDelivered=false;
     resumeVersion++;
+    releasePausedSave();
     const context=pendingVisibleContext;
     pendingVisibleContext=undefined;
     if(context)relay(context);
@@ -138,6 +152,10 @@ window.addEventListener('message',event=>{
   return;
  }
  if(windowPaused){
+  if(!pausedSave&&viewStateSave(message)){
+   pausedSave={message,generation};
+   return;
+  }
   if(typeof message.method==='string'&&'id' in message){
    if(!hiddenActivityReported){hiddenActivityReported=true;localNotice('${mcpAppSandboxNotice.hiddenActivity}');}
    frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},resourceOrigin);
@@ -191,6 +209,7 @@ async function poll(){
     if(reply?.method==='ui/resource-teardown'&&'id' in reply&&teardownId===undefined)teardownId=reply.id;
     else if(finalSaveId===undefined||reply?.method!==undefined||reply?.id!==finalSaveId)continue;
     frame.contentWindow.postMessage(reply,resourceOrigin);
+    releasePausedSave();
     continue;
    }
    if(event.openLink){
