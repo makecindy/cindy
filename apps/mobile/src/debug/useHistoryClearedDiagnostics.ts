@@ -8,10 +8,10 @@ const HISTORY_CLEARED_CONFIRM_MS = 3_000;
 
 type VisibleHistory = {
   identity: string;
-  itemCount: number;
+  messageCount: number;
   clearedAtMs: number | null;
   resets: number;
-  snapshot: { ready: boolean; stale?: boolean; error: unknown };
+  snapshot: { ready: boolean; stale?: boolean; error: unknown; items: readonly unknown[] };
 };
 
 function emptyReason({ ready, stale, error }: VisibleHistory['snapshot']): string {
@@ -24,7 +24,7 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
   const latest = useRef(history);
   latest.current = history;
   const foreground = useRef(false);
-  const shown = useRef<Omit<VisibleHistory, 'snapshot'> | null>(null);
+  const shown = useRef<Omit<VisibleHistory, 'snapshot' | 'messageCount'> & { itemCount: number } | null>(null);
   const confirmation = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const stopConfirming = useCallback(() => {
@@ -33,7 +33,8 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
   }, []);
 
   const observe = useCallback(() => {
-    const { identity, itemCount, clearedAtMs, resets } = latest.current;
+    const { identity, messageCount, clearedAtMs, resets, snapshot } = latest.current;
+    const itemCount = snapshot.items.length || messageCount;
     if (shown.current?.identity !== identity) {
       stopConfirming();
       shown.current = null;
@@ -43,7 +44,13 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
     if (itemCount > 0) {
       const stillShown = before && !confirmation.current;
       stopConfirming();
-      shown.current = { identity, itemCount, resets, clearedAtMs: stillShown ? before.clearedAtMs : clearedAtMs };
+      shown.current = {
+        identity,
+        itemCount,
+        clearedAtMs: stillShown ? before.clearedAtMs : clearedAtMs,
+        // 重置先清空历史窗口，旧消息会多留一会儿；窗口重新有内容才算重置结束。
+        resets: before && !snapshot.items.length ? before.resets : resets,
+      };
       return;
     }
     if (!before || confirmation.current) return;
@@ -60,7 +67,7 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
     }, HISTORY_CLEARED_CONFIRM_MS);
   }, [stopConfirming]);
 
-  useEffect(observe, [observe, history.identity, history.itemCount, history.resets]);
+  useEffect(observe, [observe, history.identity, history.messageCount, history.snapshot.items.length, history.resets]);
 
   useFocusEffect(useCallback(() => {
     const sync = (state: string | null | undefined) => {

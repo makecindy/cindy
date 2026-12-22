@@ -2533,7 +2533,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const hasRenderedMessages = historyView.snapshot.ready ? historyView.snapshot.items.length > 0 : messages.length > 0;
   useHistoryClearedDiagnostics({
     identity: `${auth.accountGeneration}:${deviceId}:${sessionId}:${sideChatBoundary ?? ''}`,
-    itemCount: historyView.snapshot.items.length || messages.length,
+    messageCount: messages.length,
     clearedAtMs, resets: historyView.resets, snapshot: historyView.snapshot,
   });
   const canonicalShareRedirect = useRef<string | null>(null);

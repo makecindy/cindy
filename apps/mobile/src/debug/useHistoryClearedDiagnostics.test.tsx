@@ -25,8 +25,10 @@ vi.mock('expo-router', () => ({
 vi.mock('./structuredDiagnosticEvents', () => ({ recordMobileHealth: native.health }));
 
 type History = Parameters<typeof useHistoryClearedDiagnostics>[0];
-const current = { ready: true, stale: false, error: null };
-const task: History = { identity: 'a', itemCount: 12, clearedAtMs: 100, resets: 1, snapshot: current };
+const current = { ready: true, stale: false, error: null, items: [] };
+const loading = { ...current, ready: false };
+const filled = { ...current, items: Array.from({ length: 12 }) };
+const task: History = { identity: 'a', messageCount: 12, clearedAtMs: 100, resets: 1, snapshot: current };
 let root: Root;
 
 function Harness({ history }: { history: History }) {
@@ -58,42 +60,42 @@ afterEach(() => {
 });
 
 it('reports a visible list once after it has stayed empty for three seconds', () => {
-  show({ itemCount: 5 });
+  show({ messageCount: 5 });
   show();
-  show({ itemCount: 0, snapshot: { ...current, stale: true } });
+  show({ messageCount: 0, snapshot: { ...current, stale: true } });
   vi.advanceTimersByTime(2_999);
   expect(native.health).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
   expect(native.health).toHaveBeenCalledExactlyOnceWith({
     code: 'MOBILE_HISTORY_CLEARED', action: 'stale', previousItemCount: 12, durationMs: 3_000,
   });
-  show({ itemCount: 0 });
+  show({ messageCount: 0 });
   vi.advanceTimersByTime(60_000);
   expect(native.health).toHaveBeenCalledTimes(1);
   show();
-  show({ itemCount: 0 });
+  show({ messageCount: 0 });
   vi.advanceTimersByTime(3_000);
   expect(native.health).toHaveBeenCalledTimes(2);
 });
 
 it.each([
   ['empty', current],
-  ['loading', { ready: false, error: null }],
-  ['failed', { ready: false, error: new Error('timed out') }],
-  ['unavailable', { ready: false, error: new Error('[UNSUPPORTED_CAPABILITY] private words') }],
+  ['loading', loading],
+  ['failed', { ...loading, error: new Error('timed out') }],
+  ['unavailable', { ...loading, error: new Error('[UNSUPPORTED_CAPABILITY] private words') }],
 ])('names why the list is empty when the timer fires: %s', (action, snapshot) => {
   show();
-  show({ itemCount: 0, snapshot: { ready: true, stale: true, error: null } });
-  show({ itemCount: 0, snapshot });
+  show({ messageCount: 0, snapshot: { ...current, stale: true } });
+  show({ messageCount: 0, snapshot });
   vi.advanceTimersByTime(3_000);
   expect(native.health).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action }));
 });
 
 it('ignores a list that was never filled or that fills again in time', () => {
-  show({ itemCount: 0 });
+  show({ messageCount: 0 });
   vi.advanceTimersByTime(60_000);
   show();
-  show({ itemCount: 0 });
+  show({ messageCount: 0 });
   vi.advanceTimersByTime(2_999);
   show();
   vi.advanceTimersByTime(60_000);
@@ -105,7 +107,7 @@ it.each([
   ['deleted or rewound messages', { resets: 2 }],
 ])('ignores a list the user emptied: %s', (_label, change) => {
   show();
-  show({ ...change, itemCount: 0 });
+  show({ ...change, messageCount: 0 });
   vi.advanceTimersByTime(60_000);
   expect(native.health).not.toHaveBeenCalled();
 });
@@ -113,34 +115,53 @@ it.each([
 it('recognises a clear whose timestamp arrives before or after the list empties', () => {
   show();
   show({ clearedAtMs: 200 });
-  show({ clearedAtMs: 200, itemCount: 0 });
+  show({ clearedAtMs: 200, messageCount: 0 });
   vi.advanceTimersByTime(3_000);
   show({ clearedAtMs: 200 });
-  show({ clearedAtMs: 200, itemCount: 0 });
+  show({ clearedAtMs: 200, messageCount: 0 });
   vi.advanceTimersByTime(1_000);
-  show({ clearedAtMs: 300, itemCount: 0 });
+  show({ clearedAtMs: 300, messageCount: 0 });
   vi.advanceTimersByTime(60_000);
   expect(native.health).not.toHaveBeenCalled();
 });
 
-it('keeps watching after a reset that left messages on screen', () => {
-  show();
-  show({ resets: 2 });
-  show({ resets: 2, itemCount: 0 });
+it('ignores a reset whose old messages stay on screen for a moment', () => {
+  show({ snapshot: filled });
+  show({ resets: 2, snapshot: loading });
+  show({ resets: 2, snapshot: current, messageCount: 0 });
+  vi.advanceTimersByTime(60_000);
+  expect(native.health).not.toHaveBeenCalled();
+});
+
+it('keeps watching once the content after a reset has arrived', () => {
+  show({ snapshot: filled });
+  show({ resets: 2, snapshot: loading });
+  show({ resets: 2, snapshot: filled });
+  show({ resets: 2, messageCount: 0 });
   vi.advanceTimersByTime(3_000);
   expect(native.health).toHaveBeenCalledTimes(1);
 });
 
+it('counts the history window first and falls back to the messages kept on screen', () => {
+  show({ messageCount: 3, snapshot: filled });
+  show({ messageCount: 3 });
+  vi.advanceTimersByTime(60_000);
+  expect(native.health).not.toHaveBeenCalled();
+  show({ messageCount: 0 });
+  vi.advanceTimersByTime(3_000);
+  expect(native.health).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ previousItemCount: 3 }));
+});
+
 it('starts over when the task or account changes, or the app leaves the foreground', () => {
   show();
-  show({ itemCount: 0 });
+  show({ messageCount: 0 });
   vi.advanceTimersByTime(2_000);
-  show({ identity: 'b', itemCount: 0 });
+  show({ identity: 'b', messageCount: 0 });
   expect(vi.getTimerCount()).toBe(0);
   vi.advanceTimersByTime(60_000);
 
   show({ identity: 'b' });
-  show({ identity: 'b', itemCount: 0 });
+  show({ identity: 'b', messageCount: 0 });
   vi.advanceTimersByTime(2_000);
   lifecycle('background');
   expect(vi.getTimerCount()).toBe(0);
@@ -151,7 +172,7 @@ it('starts over when the task or account changes, or the app leaves the foregrou
 
 it('drops a pending confirmation when the page closes', () => {
   show();
-  show({ itemCount: 0 });
+  show({ messageCount: 0 });
   act(() => root.unmount());
   expect(vi.getTimerCount()).toBe(0);
   vi.advanceTimersByTime(60_000);
@@ -162,11 +183,11 @@ it('reports a list that vanished under another page only after it is visible aga
   show();
   native.focused = false;
   show();
-  show({ itemCount: 0 });
+  show({ messageCount: 0 });
   vi.advanceTimersByTime(60_000);
   expect(native.health).not.toHaveBeenCalled();
   native.focused = true;
-  show({ itemCount: 0 });
+  show({ messageCount: 0 });
   vi.advanceTimersByTime(2_999);
   expect(native.health).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
