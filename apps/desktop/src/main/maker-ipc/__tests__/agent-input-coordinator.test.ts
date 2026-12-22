@@ -27,6 +27,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
+import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { createSchedulerDispatchRecoveryHarness, createInputEnqueueHarness, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
@@ -6132,6 +6133,24 @@ describe('AgentInputCoordinator send transaction', () => {
       clientId: 'q-orca',
       senderLabel: 'developer',
     });
+  });
+
+  it('does not count a delayed first dispatch or steer as a delivery when the turn ends silently', async () => {
+    const sent = 1_800_000_000_000;
+    const dispatched = sent + 5000;
+    let activity = sent;
+    const wiring = createSchedulerDispatchRecoveryHarness((_id, at = dispatched) => { activity = at; });
+    const section = () => taskInboxSection({
+      userSendAt: new Date(sent).toISOString(), lastActivityAt: new Date(activity).toISOString(), inboxHandledAt: null,
+    }, { waiting: false, running: false, turnInboxPolicy: 'silent', projectMuted: true }, dispatched + 1000);
+    await wiring.onDispatchedUserTurn('task', makeItem('first', 'hello'), dispatched);
+    expect(section()).toBeNull();
+    await wiring.onSteerAccepted('task', makeItem('steer', 'more'));
+    expect(section()).toBeNull();
+    await wiring.onDispatchedUserTurn('task', makeItem('handoff', 'work', {
+      origin: { kind: 'session', senderSessionId: 'other', displayText: 'work' },
+    }), dispatched);
+    expect(activity).toBe(dispatched);
   });
 
   it('persists a user bubble only after maker-core accepts the turn', async () => {
