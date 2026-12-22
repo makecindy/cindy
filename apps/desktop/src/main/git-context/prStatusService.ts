@@ -126,6 +126,7 @@ export interface PrStatusServiceDeps {
   recoverToken?: (
     q: PrStatusQuery,
     failedToken: string,
+    signal?: AbortSignal,
   ) => Promise<RepoAccountRecovery>;
   invalidateGithubTokenCache?: () => void;
   readGitlabToken?: (host: string) => Promise<GlabTokenResult>;
@@ -151,6 +152,8 @@ export interface PrStatusServiceDeps {
   onInvalidated?: () => void;
   onObserved?: (query: PrStatusQuery, result: PrStatusResult) => void;
 }
+
+class RecoveryInconclusiveError extends Error {}
 
 export function mapRemoteToStatus(remote: PrRemoteState): PrStatusKind {
   if (remote.merged || remote.merged_at) return 'merged';
@@ -543,6 +546,9 @@ export class PrStatusService {
     }
     if (status === 404) return { result: { ok: false, ...base, reason: 'not-found' } };
     const code = (err as { code?: unknown })?.code;
+    if (err instanceof RecoveryInconclusiveError) {
+      return { result: { ok: false, ...base, reason: 'fetch-failed' } };
+    }
     if (!gitlab && code === 'GITHUB_SAML_SSO_REQUIRED') {
       this.hasGithubAuthFailure = true;
       this.deps.invalidateGithubTokenCache?.();
@@ -690,6 +696,7 @@ export class PrStatusService {
         await Promise.all([...byToken].map(async ([token, indexes]) => {
           try {
             const batchResults = await fetchPrBatch(token, indexes.map((idx) => items[idx]!.q), signal);
+            if (signal.aborted) return;
             indexes.forEach((idx, n) => {
               const { q } = items[idx]!;
               const item = batchResults[n];
@@ -707,13 +714,15 @@ export class PrStatusService {
               mapOne(idx, item);
             });
           } catch (err) {
+            if (signal.aborted) return;
             for (const idx of indexes) mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
           }
         }));
         signal.throwIfAborted();
         await Promise.all([...recoverable].map(async ([, { token, entries }]) => {
           const { q } = items[entries[0]!.idx]!;
-          const alt = await this.deps.recoverToken?.(q, token).catch(() => null);
+          const alt = await this.deps.recoverToken?.(q, token, signal).catch(() => null);
+          if (signal.aborted) return;
           if (alt && !alt.ok) {
             for (const { idx } of entries) {
               mapped[idx] = {
@@ -730,8 +739,10 @@ export class PrStatusService {
           }
           try {
             const recovered = await fetchPrBatch(alt.token, entries.map(({ idx }) => items[idx]!.q), signal);
+            if (signal.aborted) return;
             entries.forEach(({ idx }, n) => mapOne(idx, recovered[n]));
           } catch (err) {
+            if (signal.aborted) return;
             for (const { idx } of entries) {
               mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
             }
@@ -915,8 +926,9 @@ export class PrStatusService {
       return await fetchPr(token, q, signal, authHeader);
     } catch (err) {
       if (gitlab || (err as { status?: unknown })?.status !== 404) throw err;
-      const alt = await this.deps.recoverToken?.(q, token).catch(() => null);
-      if (alt && !alt.ok) throw new Error('repo account recovery was inconclusive');
+      const alt = await this.deps.recoverToken?.(q, token, signal).catch(() => null);
+      signal.throwIfAborted();
+      if (alt && !alt.ok) throw new RecoveryInconclusiveError('repo account recovery was inconclusive');
       if (!alt) throw err;
       return await fetchPr(alt.token, q, signal);
     }

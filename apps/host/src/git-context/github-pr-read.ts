@@ -218,7 +218,7 @@ export function createHostPullRequestReader(deps: {
       });
       service = new PrStatusService({
         readToken: q => repoAccounts.tokenFor(q),
-        recoverToken: (q, failedToken) => repoAccounts.recover(q, failedToken),
+        recoverToken: (q, failedToken, signal) => repoAccounts.recover(q, failedToken, signal),
         readGitlabToken: async host => active().gitlab.get(host) ?? noGitlabToken,
         rejectGitlabToken: host => {
           const request = active();

@@ -421,7 +421,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   });
   prStatusService = new PrStatusService({
     readToken: (q) => repoAccounts.tokenFor(q),
-    recoverToken: (q, failedToken) => repoAccounts.recover(q, failedToken),
+    recoverToken: (q, failedToken, signal) => repoAccounts.recover(q, failedToken, signal),
     invalidateGithubTokenCache: () => getSharedGhCliTokenSource().invalidate(),
     readGitlabToken: (host) => gitlabTokens.readTokenDetailed(host),
     fetchGitlab: (token, query, _signal, authHeader) => fetchGitlabMrStatus(token, query, outboundFetch, authHeader),

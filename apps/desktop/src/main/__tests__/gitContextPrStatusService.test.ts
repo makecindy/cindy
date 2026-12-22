@@ -2635,6 +2635,33 @@ describe('PR follow watch', () => {
     expect(recoverToken).not.toHaveBeenCalled();
   });
 
+  it('stops single-PR account recovery once all waiters cancel during the precheck', async () => {
+    const probe = Promise.withResolvers<boolean>();
+    let probeCalls = 0;
+    const listLogins = vi.fn(async () => ({ logins: ['work'], complete: true }));
+    const readTokenForLogin = vi.fn(async () => 'ghp_work');
+    const resolver = createRepoAccountResolver({
+      readToken: async () => ({ ok: true, token: 'ghp_active', source: 'gh-cli' }),
+      listLogins,
+      readTokenForLogin,
+      repoAccess: async () => { probeCalls += 1; return probe.promise; },
+    });
+    const svc = new PrStatusService({
+      readToken: resolver.tokenFor,
+      recoverToken: resolver.recover,
+      fetchPr: async () => { throw Object.assign(new Error('Not Found'), { status: 404 }); },
+    });
+    const controller = new AbortController();
+    const pending = svc.getStatuses([Q], { signal: controller.signal });
+    await vi.waitFor(() => expect(probeCalls).toBe(1));
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    probe.resolve(false);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(listLogins).not.toHaveBeenCalled();
+    expect(readTokenForLogin).not.toHaveBeenCalled();
+  });
+
   it('keeps other repositories when one credential read throws', async () => {
     const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
       qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
