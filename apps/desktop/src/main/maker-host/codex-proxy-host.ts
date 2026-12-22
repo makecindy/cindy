@@ -823,12 +823,12 @@ function bridgeUpstreamErrorObserver(
   route: NonNullable<Awaited<ReturnType<typeof resolveSessionRoute>>>,
   downshift: DownshiftRequest | undefined,
   sessionId?: string,
-): ((info: { status: number; body: string }) => void) | undefined {
+): ((info: { status: number; body: string; upstreamUrl?: string }) => void) | undefined {
   const report = isCustomRoutedProvider({ source: route.providerSource });
   if (!report && !downshift) return;
   const providerId = route.providerId;
   const providerName = report ? getActiveCatalog().providers.find(p => p.id === providerId)?.name ?? providerId : providerId;
-  return ({ status, body }) => {
+  return ({ status, body, upstreamUrl }) => {
     if (downshift) {
       downshift.transport = isDownshiftDenialStatus(status)
         && isCodexModelUnavailableError({ message: `HTTP ${status} ${body}` }) ? 'bridge' : undefined;
@@ -841,8 +841,23 @@ function bridgeUpstreamErrorObserver(
         ...(sessionId ? { sessionId } : {}),
         status,
         bodyText: body,
+        ...(upstreamUrl ? { upstreamUrl } : {}),
       });
     }
+  };
+}
+
+function bridgeUpstreamErrorRelay(observe: ReturnType<typeof bridgeUpstreamErrorObserver>) {
+  let upstreamUrl: string | undefined;
+  return {
+    fetchImpl: (async (input, init) => {
+      upstreamUrl = undefined;
+      const response = await outboundFetch(input, init);
+      upstreamUrl = response.url || (input instanceof Request ? input.url : String(input));
+      return response;
+    }) as typeof fetch,
+    onUpstreamError: observe && (({ status, body }: { status: number; body: string }) =>
+      observe({ status, body, upstreamUrl })),
   };
 }
 
@@ -1764,14 +1779,15 @@ function createChatBridgeDecision(
     ? { ...routedCapabilities, systemMessagePolicy }
     : routedCapabilities;
   const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift, sessionId);
+  const relay = bridgeUpstreamErrorRelay(onUpstreamError);
   const handler = createResponsesChatHandler({
     upstreamBase: route.routing.upstream,
     ...(route.routing.requestPath ? { chatCompletionsPath: route.routing.requestPath } : {}),
     buildHeaders: async () => headers,
     rewriteModel: (model: string) => route.routing.modelInterface?.wireModelId ?? rewriteChatBridgeModel(model, stripPrefix),
     capabilities,
-    ...(onUpstreamError ? { onUpstreamError } : {}),
-  }, { logger: log, fetchImpl: outboundFetch });
+    ...(relay.onUpstreamError ? { onUpstreamError: relay.onUpstreamError } : {}),
+  }, { logger: log, fetchImpl: relay.fetchImpl });
   return {
     localHandler: ({ rawBody, parsedBody, ctx, res }) => {
       let body = prepareLocalBridgeBody({
@@ -1855,7 +1871,8 @@ function createChatBridgeDecision(
             if (!response.ok && onUpstreamError
               && (isDownshiftDenialStatus(response.status) || isCustomRoutedProvider({ source: route.providerSource }))) {
               const body = await readBoundedResponseText(response.clone());
-              onUpstreamError({ status: response.status, body });
+              onUpstreamError({ status: response.status, body,
+                upstreamUrl: response.url || (url instanceof Request ? url.url : String(url)) });
             }
             return response;
           },
@@ -2079,6 +2096,7 @@ function createAnthropicBridgeDecision(
   const supportsPromptCaching =
     isXdGatewayBridge || isOfficialAnthropicUpstream(upstreamBase);
   const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift, sessionId);
+  const relay = bridgeUpstreamErrorRelay(onUpstreamError);
   const handler = createResponsesAnthropicHandler({
     upstreamBase,
     ...(route.routing.requestPath ? { requestPath: route.routing.requestPath } : {}),
@@ -2114,10 +2132,10 @@ function createAnthropicBridgeDecision(
       ? undefined
       : () => false,
     imageCodec: desktopAnthropicImageCodec,
-    ...(onUpstreamError ? { onUpstreamError } : {}),
+    ...(relay.onUpstreamError ? { onUpstreamError: relay.onUpstreamError } : {}),
   }, {
     logger: log,
-    fetchImpl: outboundFetch,
+    fetchImpl: relay.fetchImpl,
   });
   return {
     localHandler: ({ rawBody, parsedBody, ctx, res }) => {
