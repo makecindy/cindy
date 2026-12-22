@@ -8,6 +8,7 @@ import {
   REMOTE_PLUGIN_CATALOG_CHANNEL,
   REMOTE_PLUGIN_RECEIPT_CHANNEL,
   type RemotePluginInvokeRequest,
+  type RemotePluginReceiptPushFrame,
 } from '@cindy/device-link';
 import {
   handleGhostCall,
@@ -1408,5 +1409,326 @@ describe('Remote plugin call Astra P0/P1 hardening regressions', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('preserves kept peers on selective onTransportDisconnected(keepPeer) while tearing down dropped peers and handling re-entrant predicates', async () => {
+    const receiptDeliveries: Array<{ to: string; frame: RemotePluginReceiptPushFrame }> = [];
+    const inboundSignals = new Map<string, AbortSignal>();
+    const inboundResolvers = new Map<string, () => void>();
+    const infoResolvers = new Map<string, () => void>();
+    const submittedCalls = new Map<string, string>();
+    const dir = await makePluginDir('selective-disconnect');
+    const localPlugin = makePlugin(dir);
+
+    const svc = createRemotePluginCallService({
+      isPeerEligible: () => true,
+      canAcceptInboundFrom: () => true,
+      listOnlinePeerIds: () => ['dev-direct', 'dev-relay', 'dev-reentrant'],
+      sendPush: (to, ch, payload) => {
+        if (ch === REMOTE_PLUGIN_RECEIPT_CHANNEL) {
+          receiptDeliveries.push({ to, frame: payload as RemotePluginReceiptPushFrame });
+        }
+      },
+      invokePeer: async (to, _ch, args) => {
+        const req = args[0] as RemotePluginInvokeRequest;
+        if (req.op === 'call-submit') {
+          submittedCalls.set(to, req.callId);
+          return { ok: true, accepted: true, callId: req.callId };
+        }
+        if (req.op === 'info') {
+          await new Promise<void>((resolve) => {
+            infoResolvers.set(to, resolve);
+          });
+          return {
+            ok: true,
+            catalogVersion: 'cat-v1',
+            ghost: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+            approvalSnapshot: {
+              ghostInstanceId: 'feishu',
+              ghostId: 'feishu',
+              namespace: null,
+              approvalToken: 'tok-v1',
+              catalogVersion: 'cat-v1',
+              tools: { read: 'auto-approve' },
+            },
+          };
+        }
+        return { ok: false };
+      },
+      listLocalReadyPlugins: async () => [{
+        ghost: localPlugin,
+        info: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+        approvalSnapshot: {
+          ghostInstanceId: 'feishu',
+          ghostId: 'feishu',
+          namespace: null,
+          approvalToken: 'approved:rev-1:fp-1',
+          catalogVersion: '',
+          tools: { read: 'auto-approve' },
+        },
+      }],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '' }),
+      executeRemoteGhostCall: async (req) => {
+        const signal = req.signal!;
+        inboundSignals.set(req.callerDeviceId, signal);
+        await new Promise<void>((resolve) => {
+          inboundResolvers.set(req.callerDeviceId, resolve);
+        });
+        if (signal.aborted) {
+          return { ok: false, errorCode: 'CANCELLED', message: 'aborted' };
+        }
+        return { ok: true, result: { caller: req.callerDeviceId } };
+      },
+    });
+
+    for (const peer of ['dev-direct', 'dev-relay', 'dev-reentrant']) {
+      svc.handshake.receive(peer, { version: 1, kind: 'authorize', nonce: `nonce-${peer}` });
+      svc.handleCatalogPush(peer, {
+        version: 1,
+        kind: 'snapshot',
+        catalogVersion: 'cat-v1',
+        revocationEpoch: 1,
+        plugins: [{ ghostId: 'feishu', namespace: null, name: '飞书', catalogVersion: 'cat-v1', approvalToken: 'tok-v1' }],
+      });
+      svc.infoCache.set({
+        deviceId: peer,
+        ghostId: 'feishu',
+        namespace: null,
+        catalogVersion: 'cat-v1',
+        approvalToken: 'tok-v1',
+        ghost: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+        approvalSnapshot: {
+          ghostInstanceId: 'feishu',
+          ghostId: 'feishu',
+          namespace: null,
+          approvalToken: 'tok-v1',
+          catalogVersion: 'cat-v1',
+          tools: { read: 'auto-approve' },
+        },
+      });
+      expect(svc.resolveRemoteToolApproval({
+        device: peer,
+        ghostId: 'feishu',
+        namespace: null,
+        tool: 'read',
+        sessionId: 'sess-1',
+        toolUseId: `tu-${peer}`,
+      })).toBe('auto-approve');
+    }
+
+    const directCall = svc.callRemotePluginTool('dev-direct', { ghostId: 'feishu', namespace: null, tool: 'read' });
+    const relayCall = svc.callRemotePluginTool('dev-relay', { ghostId: 'feishu', namespace: null, tool: 'read' });
+    const reentrantCall = svc.callRemotePluginTool('dev-reentrant', { ghostId: 'feishu', namespace: null, tool: 'read' });
+
+    expect(svc.callManager.submit('dev-direct', { version: 1, op: 'call-submit', callId: 'in-direct', ghostId: 'feishu', tool: 'read' }).ok).toBe(true);
+    expect(svc.callManager.submit('dev-relay', { version: 1, op: 'call-submit', callId: 'in-relay', ghostId: 'feishu', tool: 'read' }).ok).toBe(true);
+
+    svc.infoCache.invalidateDevice('dev-direct');
+    svc.infoCache.invalidateDevice('dev-relay');
+    const directInfo = svc.getRemotePluginInfo('dev-direct', 'feishu', null);
+    const relayInfo = svc.getRemotePluginInfo('dev-relay', 'feishu', null);
+
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    expect(submittedCalls.has('dev-direct')).toBe(true);
+    expect(submittedCalls.has('dev-relay')).toBe(true);
+    expect(inboundSignals.has('dev-direct')).toBe(true);
+    expect(inboundSignals.has('dev-relay')).toBe(true);
+
+    svc.onTransportDisconnected((peerId) => {
+      if (peerId === 'dev-reentrant') {
+        svc.onPeerOffline('dev-reentrant');
+        return false;
+      }
+      return peerId === 'dev-direct';
+    });
+
+    expect(svc.isPeerSupported('dev-direct')).toBe(true);
+    expect(svc.catalogStore.hasDevice('dev-direct')).toBe(true);
+    expect(svc.isPeerSupported('dev-relay')).toBe(false);
+    expect(svc.catalogStore.hasDevice('dev-relay')).toBe(false);
+    expect(svc.isPeerSupported('dev-reentrant')).toBe(false);
+    expect(svc.catalogStore.hasDevice('dev-reentrant')).toBe(false);
+
+    const relayCallRes = await relayCall;
+    expect(relayCallRes.ok).toBe(false);
+    if (!relayCallRes.ok) {
+      expect(relayCallRes.errorCode).toBe('REMOTE_RESULT_UNKNOWN');
+      expect(relayCallRes.message).toContain('设备互联中转已断开');
+    }
+    const reentrantCallRes = await reentrantCall;
+    expect(reentrantCallRes.ok).toBe(false);
+    if (!reentrantCallRes.ok) expect(reentrantCallRes.errorCode).toBe('REMOTE_RESULT_UNKNOWN');
+
+    expect(inboundSignals.get('dev-relay')?.aborted).toBe(true);
+    expect(inboundSignals.get('dev-direct')?.aborted).toBe(false);
+
+    svc.handshake.receive('dev-relay', { version: 1, kind: 'authorize', nonce: 'nonce-relay-reconnect' });
+    svc.handleCatalogPush('dev-relay', {
+      version: 1,
+      kind: 'snapshot',
+      catalogVersion: 'cat-v1',
+      revocationEpoch: 1,
+      plugins: [{ ghostId: 'feishu', namespace: null, name: '飞书', catalogVersion: 'cat-v1', approvalToken: 'tok-v1' }],
+    });
+    infoResolvers.get('dev-relay')?.();
+    const staleRelayInfo = await relayInfo;
+    expect(staleRelayInfo.ok).toBe(false);
+    if (!staleRelayInfo.ok) expect(staleRelayInfo.errorCode).toBe('REMOTE_UNAVAILABLE');
+
+    const revokedBindingCall = await svc.callRemotePluginTool(
+      'dev-relay',
+      { ghostId: 'feishu', namespace: null, tool: 'read' },
+      undefined,
+      { sessionId: 'sess-1', toolUseId: 'tu-dev-relay' },
+    );
+    expect(revokedBindingCall.ok).toBe(false);
+    if (!revokedBindingCall.ok) expect(revokedBindingCall.errorCode).toBe('APPROVAL_CHANGED');
+
+    infoResolvers.get('dev-direct')?.();
+    const keptDirectInfo = await directInfo;
+    expect(keptDirectInfo.ok).toBe(true);
+
+    svc.handleReceiptPush('dev-direct', {
+      version: 1,
+      callId: submittedCalls.get('dev-direct')!,
+      response: { ok: true, result: { path: 'direct' } },
+    });
+    expect(await directCall).toEqual({ ok: true, result: { path: 'direct' } });
+
+    inboundResolvers.get('dev-direct')?.();
+    inboundResolvers.get('dev-relay')?.();
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    expect(receiptDeliveries.some((d) => d.to === 'dev-direct' && d.frame.callId === 'in-direct' && d.frame.response.ok)).toBe(true);
+
+    const directBoundCall = svc.callRemotePluginTool(
+      'dev-direct',
+      { ghostId: 'feishu', namespace: null, tool: 'read' },
+      undefined,
+      { sessionId: 'sess-1', toolUseId: 'tu-dev-direct' },
+    );
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    svc.handleReceiptPush('dev-direct', {
+      version: 1,
+      callId: submittedCalls.get('dev-direct')!,
+      response: { ok: true, result: { bound: true } },
+    });
+    expect(await directBoundCall).toEqual({ ok: true, result: { bound: true } });
+
+    const directBeforeFullReset = svc.callRemotePluginTool('dev-direct', { ghostId: 'feishu', namespace: null, tool: 'read' });
+    svc.onTransportDisconnected();
+    expect(svc.isPeerSupported('dev-direct')).toBe(false);
+    expect(svc.catalogStore.hasDevice('dev-direct')).toBe(false);
+    const fullResetRes = await directBeforeFullReset;
+    expect(fullResetRes.ok).toBe(false);
+    if (!fullResetRes.ok) expect(fullResetRes.errorCode).toBe('REMOTE_RESULT_UNKNOWN');
+
+    let releasePreDisconnectBuild!: () => void;
+    const preDisconnectBuildGate = new Promise<void>((resolve) => { releasePreDisconnectBuild = resolve; });
+    let buildNumber = 0;
+    const oldPlugin = makePlugin(dir, { approval: { state: 'approved', revision: 'rev-pre', fingerprint: 'fp-pre' } as never });
+    const newPlugin = makePlugin(dir, { approval: { state: 'approved', revision: 'rev-post', fingerprint: 'fp-post' } as never });
+    const pushedSnapshots: Array<{ to: string; approvalToken?: string }> = [];
+    const fencedSvc = createRemotePluginCallService({
+      isPeerEligible: () => true,
+      canAcceptInboundFrom: () => true,
+      listOnlinePeerIds: () => ['dev-direct', 'dev-relay'],
+      sendPush: (to, ch, payload) => {
+        if (ch !== REMOTE_PLUGIN_CATALOG_CHANNEL) return;
+        const frame = payload as { kind?: string; plugins?: Array<{ approvalToken?: string }> };
+        if (frame.kind === 'snapshot') {
+          pushedSnapshots.push({ to, approvalToken: frame.plugins?.[0]?.approvalToken });
+        }
+      },
+      invokePeer: async () => ({ ok: false }),
+      listLocalReadyPlugins: async () => {
+        buildNumber += 1;
+        if (buildNumber === 3) {
+          await preDisconnectBuildGate;
+          return [{
+            ghost: oldPlugin,
+            info: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+            approvalSnapshot: {
+              ghostInstanceId: 'feishu',
+              ghostId: 'feishu',
+              namespace: null,
+              approvalToken: 'approved:rev-pre:fp-pre',
+              catalogVersion: '',
+              tools: { read: 'auto-approve' },
+            },
+          }];
+        }
+        return [{
+          ghost: newPlugin,
+          info: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+          approvalSnapshot: {
+            ghostInstanceId: 'feishu',
+            ghostId: 'feishu',
+            namespace: null,
+            approvalToken: 'approved:rev-post:fp-post',
+            catalogVersion: '',
+            tools: { read: 'auto-approve' },
+          },
+        }];
+      },
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'INTERNAL', message: 'unused' }),
+    });
+
+    fencedSvc.handshake.receive('dev-direct', { version: 1, kind: 'authorize', nonce: 'f-direct' });
+    fencedSvc.handshake.receive('dev-relay', { version: 1, kind: 'authorize', nonce: 'f-relay' });
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    pushedSnapshots.length = 0;
+
+    const pendingPublish = fencedSvc.publishLocalCatalogChange();
+    fencedSvc.onTransportDisconnected((peerId) => peerId === 'dev-direct');
+    fencedSvc.handshake.receive('dev-relay', { version: 1, kind: 'authorize', nonce: 'f-relay-2' });
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    releasePreDisconnectBuild();
+    await pendingPublish;
+
+    expect(pushedSnapshots.filter((s) => s.to === 'dev-relay').map((s) => s.approvalToken)).toEqual(['approved:rev-post']);
+    expect(pushedSnapshots.filter((s) => s.to === 'dev-direct').map((s) => s.approvalToken)).toEqual(['approved:rev-pre']);
+
+    pushedSnapshots.length = 0;
+    let releaseTargetDisabledBuild!: () => void;
+    const targetDisabledBuildGate = new Promise<void>((resolve) => { releaseTargetDisabledBuild = resolve; });
+    const targetDisabledPublish = createRemotePluginCallService({
+      isPeerEligible: () => true,
+      canAcceptInboundFrom: () => true,
+      listOnlinePeerIds: () => ['dev-inbound'],
+      sendPush: (to, ch, payload) => {
+        if (ch !== REMOTE_PLUGIN_CATALOG_CHANNEL) return;
+        const frame = payload as { kind?: string; plugins?: Array<{ approvalToken?: string }> };
+        if (frame.kind === 'snapshot') {
+          pushedSnapshots.push({ to, approvalToken: frame.plugins?.[0]?.approvalToken });
+        }
+      },
+      invokePeer: async () => ({ ok: false }),
+      listLocalReadyPlugins: async () => {
+        if (pushedSnapshots.length > 0) await targetDisabledBuildGate;
+        return [{
+          ghost: newPlugin,
+          info: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+          approvalSnapshot: {
+            ghostInstanceId: 'feishu',
+            ghostId: 'feishu',
+            namespace: null,
+            approvalToken: 'approved:rev-post',
+            catalogVersion: '',
+            tools: { read: 'auto-approve' },
+          },
+        }];
+      },
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'INTERNAL', message: 'unused' }),
+    });
+    targetDisabledPublish.handshake.receive('dev-inbound', { version: 1, kind: 'authorize', nonce: 'td-1' });
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    expect(pushedSnapshots).toHaveLength(1);
+    const inFlightPublish = targetDisabledPublish.publishLocalCatalogChange();
+    targetDisabledPublish.onPeerControlDisabled('dev-inbound');
+    releaseTargetDisabledBuild();
+    await inFlightPublish;
+    expect(pushedSnapshots).toHaveLength(2);
   });
 });
