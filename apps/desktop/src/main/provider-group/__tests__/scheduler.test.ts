@@ -7,7 +7,14 @@ import {
   normalizeProviderGroupConfig,
 } from '../../../shared/providerGroup';
 import { ROUTE_STRATEGIES, routeStrategyOf, legacyPoolStrategy } from '../../../shared/routeStrategy';
-import { applyRouteWeightStep, pickRouteMember, routeMembersFull, type PickOptions, type SchedulableMember } from '../scheduler';
+import {
+  applyRouteWeightStep,
+  effectiveRouteUrgency,
+  pickRouteMember,
+  routeMembersFull,
+  type PickOptions,
+  type SchedulableMember,
+} from '../scheduler';
 import type { RouteStrategy } from '../../../shared/routeStrategy';
 
 const pickProviderGroupMember = (members: readonly SchedulableMember[], strategy: RouteStrategy, options: PickOptions = {}) =>
@@ -139,11 +146,11 @@ describe('only the expiring strategy ranks by quota; every other strategy is wha
     expect(pickProviderGroupMember([m('calm', { urgency: 1 }), m('urgent', { urgency: 4, running: 3 })], strategy, options)).toBe(expected);
   });
 
-  it('lets expiring choose the least busy among computers at least 90% as urgent as the most urgent one', () => {
+  it('lets expiring choose the least busy among computers at least 90% as effectively urgent as the most urgent one', () => {
     const similar = [
       m('far', { urgency: 1.79 }),
-      m('a', { urgency: 1.9, running: 2, weight: 1 }),
-      m('b', { urgency: 2, running: 1, weight: 3 }),
+      m('a', { urgency: 4.75, running: 2, weight: 1 }),
+      m('b', { urgency: 3.5, running: 1, weight: 3 }),
       m('c', { urgency: 1.8, weight: 1 }),
     ];
     expect(pickProviderGroupMember(similar, 'expiring')).toBe('c');
@@ -243,6 +250,65 @@ describe('only the expiring strategy ranks by quota; every other strategy is wha
         m('b', { residentLoad: 0, headroom: 20, cost: 5, weight: 1 }),
       ];
       expect(pickProviderGroupMember(members, strategy, { ...extra, rotateTies: true })).toBe(expected);
+    });
+  });
+
+  describe('active-session urgency decay and limit saturation under expiring', () => {
+    it('computes effectiveRouteUrgency from active load and finite concurrency limit saturation', () => {
+      expect(effectiveRouteUrgency(m('idle', { urgency: 1.2, running: 0, limit: 5 }))).toBeCloseTo(1.2);
+      expect(effectiveRouteUrgency(m('capped', { urgency: 1.2, running: 1, limit: 5 }))).toBeCloseTo(1.2 / 1.7);
+      expect(effectiveRouteUrgency(m('unlimited', { urgency: 1.2, running: 1, limit: Number.POSITIVE_INFINITY }))).toBeCloseTo(1.2 / 1.5);
+      expect(effectiveRouteUrgency(m('pooled', { urgency: 1.2, running: 2, selectionRunning: 0, limit: 8 }))).toBeCloseTo(1.2 / 1.25);
+      expect(effectiveRouteUrgency(m('zero', { urgency: 0, running: 2, limit: 5 }))).toBe(0);
+      expect(effectiveRouteUrgency(m('unknown', { running: 2, limit: 5 }))).toBeNull();
+    });
+
+    it('spreads concurrent new sessions across fresh accounts instead of starving them behind slightly more urgent active accounts', () => {
+      const pool = [
+        m('old-1', { urgency: 1.09, limit: 5 }),
+        m('old-2', { urgency: 1.17, limit: 5 }),
+        m('new-1', { urgency: 1.0, limit: 5 }),
+        m('new-2', { urgency: 1.0, limit: 5 }),
+        m('new-3', { urgency: 1.0, limit: 5 }),
+      ];
+      const counts = new Map<string, number>();
+      let last: string | null = null;
+      for (let i = 0; i < 10; i += 1) {
+        const key: string = pickProviderGroupMember(pool, 'expiring', { lastPicked: last, rotateTies: true })!;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        const picked = pool.find((member) => member.key === key)!;
+        picked.running += 1;
+        last = key;
+      }
+      expect(Object.fromEntries(counts)).toEqual({
+        'old-2': 2,
+        'old-1': 2,
+        'new-1': 2,
+        'new-2': 2,
+        'new-3': 2,
+      });
+    });
+
+    it('still prioritizes a genuinely expiring account over idle accounts until its limit is reached', () => {
+      const pool = [
+        m('expiring-soon', { urgency: 14.0, limit: 5 }),
+        m('calm', { urgency: 1.0, limit: 5 }),
+      ];
+      const picks: string[] = [];
+      for (let i = 0; i < 6; i += 1) {
+        const key = pickProviderGroupMember(pool, 'expiring')!;
+        picks.push(key);
+        pool.find((member) => member.key === key)!.running += 1;
+      }
+      expect(picks).toEqual(['expiring-soon', 'expiring-soon', 'expiring-soon', 'expiring-soon', 'expiring-soon', 'calm']);
+    });
+
+    it('avoids saturating a lower-limit account before a higher-limit peer with equal urgency', () => {
+      const pool = [
+        m('small', { urgency: 1.0, running: 1, limit: 2 }),
+        m('large', { urgency: 1.0, running: 1, limit: 6 }),
+      ];
+      expect(pickProviderGroupMember(pool, 'expiring')).toBe('large');
     });
   });
 });
