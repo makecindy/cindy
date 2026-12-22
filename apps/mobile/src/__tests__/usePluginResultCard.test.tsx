@@ -185,6 +185,59 @@ describe('spawned plugin cards', () => {
     await act(async () => { release({ items: [child('s', 'c::sp1')] }); });
     expect(children).toEqual(['c::sp2']);
   });
+  it('keeps confirmed children visible while the remount re-read is pending', async () => {
+    h.list.mockResolvedValueOnce({ items: [child('s', 'c::sp1')] });
+    await show(); expect(children).toEqual(['c::sp1']);
+    act(() => root!.unmount()); root = undefined;
+    let release!: (value: unknown) => void;
+    h.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await show();
+    expect(children).toEqual(['c::sp1']);
+    expect(h.list).toHaveBeenCalledTimes(2);
+    await act(async () => { release({ items: [child('s', 'c::sp2')] }); });
+    expect(children).toEqual(['c::sp2']);
+  });
+  it.each(['binding', 'connection epoch'])('serves no settled children for a different %s', async boundary => {
+    h.list.mockResolvedValueOnce({ items: [child('s', 'c::sp1')] });
+    await show(); expect(children).toEqual(['c::sp1']);
+    act(() => root!.unmount()); root = undefined;
+    if (boundary === 'connection epoch') h.link.connectionEpoch += 1;
+    let release!: (value: unknown) => void;
+    h.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await show(boundary === 'binding' ? { card: 'other' } : {});
+    expect(children).toEqual([]);
+    await act(async () => { release({ items: [] }); });
+  });
+  it.each(['eviction', 'stale marking', 'clear', 'reset'] as const)('drops settled children on %s', async reason => {
+    const scoped = reason === 'eviction' || reason === 'stale marking';
+    h.list.mockResolvedValue({ items: [child('s', 'c::sp1')] });
+    await show(); expect(children).toEqual(['c::sp1']);
+    await show({ device: 'other' }); expect(children).toEqual(['c::sp1']);
+    act(() => root!.unmount()); root = undefined;
+    if (reason === 'eviction') evictPluginResultCardCacheForDevice('mac');
+    else if (reason === 'stale marking') markPluginResultCardCacheStaleForDevice('mac');
+    else if (reason === 'clear') await clearPluginResultCardCache();
+    else cacheTesting.resetMemoryOnly();
+    let release!: (value: unknown) => void;
+    h.list.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    await show();
+    expect(children).toEqual([]);
+    await act(async () => { release({ items: [] }); });
+    await show({ device: 'other' });
+    expect(children).toEqual(scoped ? ['c::sp1'] : []);
+    await act(async () => { release({ items: [] }); });
+  });
+  it('caps the settled list like the card cache and evicts the oldest binding first', async () => {
+    h.list.mockImplementation((_invoke, _target, _collectionId, _kind, filter) =>
+      Promise.resolve({ items: [child('s', `${JSON.parse(filter)[1]}::sp1`)] }));
+    for (let i = 0; i <= MAX_PLUGIN_RESOURCE_CACHE_ENTRIES; i += 1) await show({ card: `c-${i}` });
+    let release!: (value: unknown) => void;
+    h.list.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    await show({ card: 'c-1' }); expect(children).toEqual(['c-1::sp1']);
+    await act(async () => { release({ items: [] }); });
+    await show({ card: 'c-0' }); expect(children).toEqual([]);
+    await act(async () => { release({ items: [] }); });
+  });
   it('retains confirmed children on failure without spinning and rejects repeated cursors', async () => {
     vi.useFakeTimers();
     h.list.mockResolvedValue({ items: [child('s', 'c::sp1')] });
