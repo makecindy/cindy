@@ -1268,3 +1268,55 @@ it('prioritizes running remote Worker over unread completion and keeps waiting i
   expect(rowIds('inbox')).toEqual(['remote-lead']);
   expect(rowIds('working')).toEqual([]);
 });
+
+it.each([
+  ['patched', 'patched'],
+  ['live', 'ask_user_question'],
+] as const)('moves only the owning filtered-out remote Lead out of working for a %s Worker question', (_, source) => {
+  const lead = { id: 'filtered-lead', title: 'Lead', status: 'active', orcaRole: 'lead' } as Session;
+  const worker = (id: string) => ({
+    id, title: id, status: 'active', orcaRole: 'worker', orcaLeadSessionId: lead.id,
+  }) as Session;
+  const devices = ['studio', 'other'];
+  for (const device of devices) {
+    remoteProjectsStore.setDeviceSessions(device, device, [lead, worker('worker-a'), worker('worker-b')]);
+    applyRemoteSessionActivity(device, { sessionId: 'worker-a', phase: 'running', attention: false });
+  }
+  const headers = devices.map((deviceLinkDeviceId) => {
+    const session = { ...lead, deviceLinkDeviceId, deviceLinkConnectionStatus: 'connected' } as Session;
+    expect(getInboxWorkingRow(sessionRowKey(session))).toBeNull();
+    return renderHook(() => useInboxWorkingTask(session, true, false));
+  });
+  const working = () => headers.map((header) => header.result.current);
+  const ask = (pending: boolean) => act(() => {
+    if (source === 'patched') {
+      remoteProjectsStore.applyPatch('studio', 'worker-b', { orcaHasPendingQuestion: pending });
+    } else {
+      applyRemoteSessionActivity('studio', pending
+        ? { sessionId: 'worker-b', phase: 'needs-interaction', interactionKind: source, attention: true }
+        : { sessionId: 'worker-b', phase: 'running', attention: false });
+    }
+  });
+  expect(working()).toEqual([true, true]);
+  ask(true);
+  expect(working()).toEqual([false, true]);
+  ask(false);
+  expect(working()).toEqual([true, true]);
+});
+
+it('keeps a filtered-out remote Lead working while a Worker only waits for permission', () => {
+  const lead = {
+    id: 'permission-lead', title: 'Lead', status: 'active', orcaRole: 'lead',
+    deviceLinkDeviceId: 'studio', deviceLinkConnectionStatus: 'connected',
+  } as Session;
+  const worker = (id: string) => ({
+    id, title: id, status: 'active', orcaRole: 'worker', orcaLeadSessionId: lead.id,
+  }) as Session;
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', [lead, worker('worker-a'), worker('worker-b')]);
+  applyRemoteSessionActivity('studio', { sessionId: 'worker-a', phase: 'running', attention: false });
+  const header = renderHook(() => useInboxWorkingTask(lead, true, false));
+  act(() => applyRemoteSessionActivity('studio', {
+    sessionId: 'worker-b', phase: 'needs-interaction', interactionKind: 'permission', attention: true,
+  }));
+  expect(header.result.current).toBe(true);
+});
