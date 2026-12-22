@@ -775,7 +775,9 @@ export function safeDirectorySpellings(p: string): string[] {
   return normalized === p ? [p] : [normalized, p];
 }
 
-async function readGlobalSafeDirectories(opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal'>): Promise<string[]> {
+type SafeDirectoryGitOpts = Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'avoidMacGitInstallPrompt'>;
+
+async function readGlobalSafeDirectories(opts?: SafeDirectoryGitOpts): Promise<string[]> {
   try {
     const { stdout } = await execFileOnce(['config', '--global', '--get-all', 'safe.directory'], undefined, opts);
     return stdout
@@ -788,7 +790,7 @@ async function readGlobalSafeDirectories(opts?: Pick<GitExecOpts, 'timeoutMs' | 
   }
 }
 
-async function ensureGlobalSafeDirectory(targetPath: string, opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal'>): Promise<void> {
+async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeDirectoryGitOpts): Promise<void> {
   const configArgs = ['config', '--global', 'safe.directory'];
   const remaining = remainingDeadlineMs(opts?.deadlineAtMs, configArgs);
   await withCrossProcessLock(
@@ -866,6 +868,7 @@ export async function gitExec(
         try {
           await ensureGlobalSafeDirectory(dubiousPath, {
             timeoutMs: opts?.timeoutMs, deadlineAtMs: opts?.deadlineAtMs, signal: opts?.signal,
+            avoidMacGitInstallPrompt: opts?.avoidMacGitInstallPrompt,
           });
           return await execute();
         } catch (cause) {

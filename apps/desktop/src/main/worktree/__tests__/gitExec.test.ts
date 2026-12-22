@@ -235,6 +235,54 @@ describe('macOS Git discovery', () => {
     }
   });
 
+  it('repairs dubious ownership without launching Apple Git when developer tools are missing', async () => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin:/healthy');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/no-tools-ownership');
+    mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, argv[3] === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(Object.assign(new Error('no tools'), { code: 2 }), '', 'unable to get active developer directory');
+      } else throw new Error(`Unexpected helper: ${file}`);
+      return new EventEmitter();
+    });
+    const safeDirectories: string[] = [];
+    const configCalls: string[][] = [];
+    mocks.spawn.mockImplementation((file: string, args: string[]) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      const finish = (code: number, stdout: string, stderr = '') => queueMicrotask(() => {
+        if (stdout) child.stdout.emit('data', Buffer.from(stdout));
+        if (stderr) child.stderr.emit('data', Buffer.from(stderr));
+        child.emit('close', code, null);
+      });
+      if (file !== '/healthy/git') {
+        finish(1, '', 'xcode-select: note: no developer tools were found, requesting install');
+      } else if (args[0] === 'config') {
+        configCalls.push(args);
+        if (args.includes('--add')) {
+          safeDirectories.push(args.at(-1)!);
+          finish(0, '');
+        } else finish(safeDirectories.length ? 0 : 1, safeDirectories.join('\n'));
+      } else if (safeDirectories.includes('/owned')) finish(0, '/owned\nmain\n.git\n.git\n');
+      else finish(128, '', "fatal: detected dubious ownership in repository at '/owned'");
+      return child;
+    });
+    try {
+      await expect(detectCwd('/owned')).resolves.toMatchObject({
+        gitInstalled: true, isGitRepo: true, currentBranch: 'main',
+      });
+      expect(new Set(mocks.spawn.mock.calls.map(([file]) => file))).toEqual(new Set(['/healthy/git']));
+      expect(configCalls).toEqual([
+        ['config', '--global', '--get-all', 'safe.directory'],
+        ['config', '--global', '--add', 'safe.directory', '/owned'],
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
+  });
+
   it('keeps a started Git exit even if its diagnostic mentions ENOENT', async () => {
     setPlatform('darwin');
     mocks.execFile.mockImplementation((_file, _args, _opts, callback: ExecCb) => {
