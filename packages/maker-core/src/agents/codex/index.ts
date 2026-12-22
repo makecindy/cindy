@@ -9518,14 +9518,17 @@ assertRouteCurrent();
     function restoreReconnectStall(
       turnId: string,
       turnGeneration: number,
-      remainingMs: number,
+      remainingMs: number | null,
       capacitySignal: CodexUpstreamCapacitySignal | null = null,
       timeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS,
       compactionRetries = 0,
       deferredTimeout?: () => void,
     ): void {
-      if (reconnectStallTimer || reconnectStallRemainingMs > 0 || finishOnNextReconnect) return;
       if (
+        reconnectStallTimer ||
+        reconnectStallRemainingMs > 0 ||
+        finishOnNextReconnect ||
+        compactionReconnectCount > 0 ||
         closed ||
         reconnectStallCleanupTurnId !== null ||
         !isTurnInFlight ||
@@ -9533,13 +9536,14 @@ assertRouteCurrent();
         turnStartGeneration !== turnGeneration ||
         compactingTurnIds.has(turnId) !== (compactionRetries > 0)
       ) return;
+      compactionReconnectCount = compactionRetries;
+      if (remainingMs === null && !deferredTimeout) return;
       reconnectStallTurnId = turnId;
       reconnectStallTurnGeneration = turnGeneration;
       reconnectStallCapacitySignal = capacitySignal;
       reconnectStallTimeoutBudgetMs = timeoutBudgetMs;
-      compactionReconnectCount = compactionRetries;
       finishOnNextReconnect = deferredTimeout;
-      if (deferredTimeout) return;
+      if (deferredTimeout || remainingMs === null) return;
       reconnectStallRemainingMs = Math.max(
         1,
         Math.min(remainingMs, timeoutBudgetMs),
@@ -14460,7 +14464,9 @@ assertRouteCurrent();
               reconnectWatchdogNow,
             )
           : null;
-        const reconnectGenerationAtStop = reconnectStallTurnGeneration;
+        const reconnectGenerationAtStop = reconnectStallTurnId === null
+          ? turnStartGeneration
+          : reconnectStallTurnGeneration;
         const reconnectErrorStatusAtStop = reconnectStallErrorStatus;
         const reconnectSawServerErrorAtStop = reconnectStallSawServerError;
         const reconnectAttemptAtStop = reconnectStallAttempt;
@@ -14488,11 +14494,14 @@ assertRouteCurrent();
           } else {
             restoreUpstreamIdle(upstreamIdleRemainingAtStop);
           }
-          if ((reconnectRemainingAtStop !== null || deferredReconnectAtStop) && !reconnectStallTurnId) {
+          if (
+            !reconnectStallTurnId &&
+            (compactionRetriesAtStop > 0 || reconnectRemainingAtStop !== null || deferredReconnectAtStop)
+          ) {
             restoreReconnectStall(
               turnId,
               reconnectGenerationAtStop,
-              reconnectRemainingAtStop ?? 0,
+              reconnectRemainingAtStop,
               reconnectCapacitySignalAtStop,
               reconnectTimeoutBudgetAtStop,
               compactionRetriesAtStop,

@@ -35442,6 +35442,50 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['rejected', 'timed out'] as const)('keeps the first compaction retry after Stop is %s', async scenario => {
+    vi.useFakeTimers();
+    const ack = deferred<unknown>();
+    let turn: Awaited<ReturnType<typeof startReconnectTurn>> | undefined;
+    try {
+      turn = await startReconnectTurn(new CodexAgent(createDeps()), 'stop-after-first-compaction-retry');
+      const { host, handle, handlers, seen } = turn;
+      handlers.itemStarted?.({ threadId: 'start-thread-id', turnId: 'turn-1',
+        item: { id: 'compact', type: 'contextCompaction' } } as never);
+      emitReconnect(handlers, 1);
+      host.request.mockImplementationOnce(() => ack.promise);
+      const controller = new AbortController();
+      const stop = handle.requestGracefulStop?.({ signal: controller.signal });
+      if (scenario === 'timed out') {
+        controller.abort();
+        await expect(stop).rejects.toThrow('confirmation timed out');
+        ack.resolve({});
+      } else {
+        ack.reject(new Error('interrupt rejected'));
+        await expect(stop).rejects.toThrow('interrupt rejected');
+      }
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      emitReconnect(handlers, 2);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      emitReconnect(handlers, 3);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({
+          reason: 'codex_reconnect_stalled', isTerminal: true, reconnectAttempt: 3,
+        }),
+      }));
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(2);
+    } finally {
+      ack.resolve({});
+      try {
+        await turn?.handle.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
   it('waits for explicit retry after a slow HTTPS upload outlasts the deadline', async () => {
     vi.useFakeTimers();
     try {
