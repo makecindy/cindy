@@ -1622,6 +1622,8 @@
     "standbyControlPurpose": "Erlaube die Fernsteuerung mit Tastatur und Maus unter „Bedienungshilfen“.",
     "standbyFullControl": "Die Fernsteuerung erfordert Zugriff auf den gesamten Mac. Bei Zugriff auf einzelne Apps blockiert macOS die Eingabe.",
     "standbyDragHint": "Erlaube {{app}} in den Systemeinstellungen den Zugriff. Fehlt der Eintrag, ziehe die umrandete App aus dem Hinweisfenster in die Liste und erlaube den Zugriff.",
+    "standbyPickerHint": "Erlaube {{app}} in den Systemeinstellungen. Fehlt die App bei der Bildschirmaufnahme, klicke unter der Liste auf +, ziehe die App aus dem schwebenden Fenster in die Dateiauswahl und klicke auf „Öffnen“.",
+    "standbyControlHint": "Klicke auf + und wähle {{app}}. Steht die App schon in der Liste, prüfe die Rechte mit ⓘ neben der App.",
     "standbyAutoCheck": "Cindy prüft die Freigaben automatisch.",
     "standbySteps": "Anleitung anzeigen",
     "revealCurrentApp": "{{app}} im Finder zeigen",
@@ -3581,6 +3583,7 @@
         "dbSlimmingBackupDirectoryFailed": "Ein Sicherungsordner konnte nicht ausgewählt werden. Versuch es erneut.",
         "dbSlimmingScanFailed": "Die Datenbank konnte nicht gescannt werden. Versuch es erneut.",
         "dbSlimmingScheduleFailed": "Die Datenbankbereinigung konnte nicht geplant werden. Scanne erneut und versuch es noch einmal.",
+        "dbSlimmingRestartRefused": "Cindy konnte zum Bereinigen der Datenbank nicht neu starten. Es wurde nichts geändert. Versuche es später erneut",
         "dbSlimmingBackupMissing": "Die letzte Bereinigungssicherung wurde nicht gefunden.",
         "dbSlimmingBackupOpenFailed": "Der Speicherort der Bereinigungssicherung konnte nicht geöffnet werden. Versuch es erneut.",
         "dbSlimmingReportTasks": "{{deleted}} vorläufig gelöschte und {{archived}} archivierte Aufgaben werden bereinigt",
@@ -3621,6 +3624,11 @@
         "cancelButton": "Abbrechen",
         "confirmCleanup": "{{size}} bereinigen",
         "confirmCleanupNoSize": "Bereinigen",
+        "cleanupProtectionUnavailable": "Cindy konnte nicht prüfen, welche Dateien noch verwendet werden. Versuche die Bereinigung später erneut.",
+        "cleanupInterrupted": "Bereinigung gestoppt. Cindy konnte nicht prüfen, welche Dateien noch verwendet werden. Freigegeben: {{size}}. Übersprungen: {{skipped}}. Versuche es später erneut.",
+        "cleanupTmpDone": "Entfernte temporäre Dateien: {{removed}}.",
+        "cleanupTmpIncomplete": "Temporäre Dateien entfernt: {{removed}}. Nicht entfernt: {{skipped}}. Versuche es später erneut.",
+        "cleanupPartial": "{{size}} freigegeben. Nicht bereinigte Elemente: {{skipped}}. Versuche es später erneut.",
         "cleanupDoneToast": "{{size}} freigegeben",
         "cleanupFailed": "Bereinigung fehlgeschlagen",
         "cleanupResult": "Bereinigung abgeschlossen, {{size}} freigegeben; {{skipped}} Elemente wurden sicher übersprungen, da sich ihr Status geändert hat",
@@ -5592,6 +5600,8 @@
         "codexResetCredits": "{{count}} Credits zum Zurücksetzen des Limits"
       },
       "localAccount": {
+        "usePi": "Lokale Pi-Anmeldung verwenden",
+        "piUnavailable": "Die lokale Pi-Anmeldung ist nicht mehr verfügbar. Melde dich mit Google an.",
         "useClaude": "Mit Claude Code anmelden",
         "unavailable": "Das integrierte Claude Code ist noch nicht bereit. Versuche es in Kürze erneut."
       },
@@ -14121,6 +14131,7 @@
         "cancel": "Abbrechen",
         "dismissFailed": "Schließen",
         "scheduledToast": "Verschiebung für den nächsten Cindy-Neustart vorgemerkt",
+        "restartRefused": "Cindy konnte diesmal nicht neu starten. Der Umzug bleibt geplant. Versuche den Neustart später erneut",
         "cancelledToast": "Verschiebung abgebrochen",
         "previewTitle": "Bereit zum Verschieben",
         "previewSummary": "Dateigröße: {{size}}",
@@ -15601,6 +15612,7 @@
       "generate": "Freund erstellen",
       "modelRequired": "Wähle oben ein verfügbares Modell, um fortzufahren.",
       "remoteDefaultModelRequired": "Lege auf {{device}} ein verfügbares Standardmodell für Freunde fest und versuche es erneut.",
+      "remoteModelSyncRequired": "Die Modelleinstellungen auf {{device}} sind noch nicht synchronisiert. Verbinde die Desktop-App und versuche es nach der Synchronisierung erneut.",
       "remoteCreateUnconfirmed": "Die Erstellung auf {{device}} ist unbestätigt. Versuche es erneut, um denselben Freund zu öffnen.",
       "modelFollowsDefault": "Verwendet das Standardmodell für Freunde.",
       "modelForThisBot": "Diese Auswahl gilt nur für diesen Freund.",
@@ -17921,7 +17933,10 @@
         "customTitle": "Vor der Nutzung dieses Modells",
         "customHint": "Vor der Nutzung ist ein Antrag nötig. Klicke hier für Details.",
         "provider": "Anbieter: {{provider}}",
-        "destination": "Öffnet {{domain}}"
+        "destination": "Öffnet {{domain}}",
+        "pluginPreparation": "Sobald dein Zugriff bestätigt ist, bereitet Cindy das nötige Plugin vor. Bei der ersten Nutzung musst du möglicherweise ein Tool herunterladen und dich anmelden.",
+        "pluginPreparationMixed": "Sobald dein Zugriff bestätigt ist, bereitet Cindy das nötige Plugin vor, wenn du es nutzt. Bei der ersten Nutzung musst du möglicherweise ein Tool herunterladen und dich anmelden.",
+        "pluginSettingsLocked": "Für die Einrichtung des nötigen Plugins brauchst du zuerst Zugriff."
       },
       "hidden": "Ausgeblendet",
       "modelListAria": "Modellliste",
@@ -19590,6 +19605,7 @@
       "revealImage": "Bild im Ordner anzeigen",
       "revealImageSidebar": "Im Dateibrowser anzeigen",
       "openInBrowser": "Im Browser öffnen",
+      "openWithPlugin": "Mit {{name}} öffnen",
       "openWithApp": "Mit Standard-App öffnen",
       "openWithAppFailed": "Öffnen fehlgeschlagen",
       "saveAs": "Speichern unter…",
@@ -21047,10 +21063,10 @@
       "savedModel": {
         "loading": "Verbindung zum ausgewählten Modell wird hergestellt…",
         "checkFailed": "Das ausgewählte Modell konnte nicht überprüft werden",
-        "engine": "Die ausgewählte Laufzeit ist nicht verfügbar. Wähle ein Modell für diese Aufgabe.",
-        "source": "Die ausgewählte Quelle ist nicht verfügbar. Wähle ein Modell für diese Aufgabe.",
-        "model": "Das ausgewählte Modell ist nicht verfügbar. Wähle ein Modell für diese Aufgabe.",
-        "thisTaskOnly": "Das ausgewählte Modell gilt nur für diese Aufgabe"
+        "engine": "Die ausgewählte Laufzeit ist nicht verfügbar. Wähle ein anderes Modell.",
+        "source": "Die ausgewählte Quelle ist nicht verfügbar. Wähle ein anderes Modell.",
+        "model": "Das ausgewählte Modell ist nicht verfügbar. Wähle ein anderes Modell.",
+        "recentEffortOnly": "Die frühere Denktiefe gilt nur für diese Aufgabe"
       },
       "deviceStillLoading": "Remotegerät wird noch geladen. Bitte warte",
       "remoteDefaultsLoadFailed": "Die Einstellungen des Remotegeräts konnten nicht geladen werden. Prüfe die Verbindung; Cindy versucht es erneut.",
@@ -23383,6 +23399,7 @@
       }
     },
     "deadline": {
+      "retention": "Diese Automatisierung und ihr Verlauf werden 7 Tage nach Ablauf gelöscht. Ungelesene Fehlermeldungen verzögern die Löschung. Verknüpfte Aufgaben bleiben erhalten.",
       "label": "Enddatum und Uhrzeit",
       "clear": "Leeren",
       "hint": "Für unbegrenzte Laufzeit leer lassen. Zeitzone: {{timezone}}. Danach starten keine automatischen Ausführungen mehr; bereits gestartete dürfen enden.",
@@ -29250,7 +29267,8 @@
       "markDone": "Als erledigt markieren",
       "markOpen": "Als offen markieren",
       "openTask": "Aufgabe öffnen",
-      "recalled": "Der Absender hat diese Nachricht zurückgezogen."
+      "recalled": "Der Absender hat diese Nachricht zurückgezogen.",
+      "handleHere": "Auf diesem Computer bearbeiten"
     },
     "note": {
       "person": "Cindy bearbeitet sie in der Aufgabe für {{name}}.",
@@ -29275,7 +29293,7 @@
       "minutes": "{{n}} Min.",
       "cap": "Automatik-Limit pro Person",
       "capValue": "{{n}} pro Stunde",
-      "hint": "Nur dieser Computer bearbeitet Nachrichten, und das ändert sich nur, wenn du wechselst. Was bei Eingang passiert, kannst du pro Person festlegen."
+      "hint": "Antworten kehren automatisch zu dem Computer und der Aufgabe zurück, die die Nachricht gesendet haben."
     },
     "mode": {
       "person": "Eine Aufgabe pro Person",
@@ -29321,6 +29339,7 @@
       "request": "Anfrage senden",
       "requested": "Anfrage gesendet. Wartet auf Annahme",
       "already": "Ihr könnt euch bereits Nachrichten senden",
+      "incoming": "Die Person hat eine Anfrage gesendet. Nimm sie unter Nachrichten an.",
       "self": "Das ist dein eigener Kartencode",
       "notFound": "Niemand hat diesen Kartencode",
       "hint": "Sende diesen Code an jemanden. Nach der Anfrage nimmst du sie in Nachrichten an."

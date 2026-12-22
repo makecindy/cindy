@@ -98,6 +98,7 @@ export type WindowsDesktopSupport = 'ready' | 'missing' | 'installRequired' | 'u
 export type LocalDesktopPermissions = RemoteDesktopPermissions & {
   appBundlePath?: string;
   permissionAppName?: string;
+  macSystemVersion?: string;
   permissionAppIcon?: string;
   separateWindowRetries?: DesktopPermission[];
   accessibilityChosenAppsOnly?: true;

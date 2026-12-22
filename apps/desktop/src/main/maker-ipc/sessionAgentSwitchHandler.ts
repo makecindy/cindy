@@ -1052,6 +1052,7 @@ export async function performSessionAgentSwitch(
     onRelocationMutationStart?: () => void;
     forceRelocation?: boolean;
     cleanSafetyRebuild?: boolean;
+    fallbackHandoffRebuild?: boolean;
     accountReplay?: UserReplayTarget;
     retryClientId?: string;
     refusedTurnClientId?: string;
@@ -1310,7 +1311,8 @@ export async function performSessionAgentSwitch(
       && !!modelGroupCandidateAccountId(params.modelGroupPickedKey)));
   if (params.applyNow === true) params.localSubscriptionAccount?.validate?.();
   const cleanSafetyRebuild = params.cleanSafetyRebuild === true && params.applyNow === true;
-  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges || cleanSafetyRebuild;
+  const fallbackHandoffRebuild = params.fallbackHandoffRebuild === true && params.applyNow === true && !row.remoteHostId;
+  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges || cleanSafetyRebuild || fallbackHandoffRebuild;
   const orcaGroupReturnRebuild = groupResolvedToCurrentPosition && (!!row.orcaRole || !!parseOrcaRemoteLead(row.orcaRemoteLead)) && fromDbKind === toDbKind;
   let remoteHandoffWindow: number | null | void = undefined;
   if (builtinTarget && targetAgentDeviceId && (rebuildingRoute || orcaGroupReturnRebuild || fromDbKind !== toDbKind)) {
@@ -1405,6 +1407,9 @@ export async function performSessionAgentSwitch(
         model,
         engineReady: true,
         deferred: result.deferred,
+        ...(result.deferred && deps.pendingSwitches?.revision
+          ? { pendingSwitchRevision: deps.pendingSwitches.revision(sessionId) }
+          : {}),
         ...(result.superseded ? { sameEngineSuperseded: true } : {}),
       };
     }

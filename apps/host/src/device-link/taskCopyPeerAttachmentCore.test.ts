@@ -338,7 +338,8 @@ test('policy and protocol gates block private relay, encrypted-only, direct pref
   const syntheticRef = buildPeerAttachmentRef({ ticket: randomUUID(), size: 16, sha256: 'b'.repeat(64) });
   await assert.rejects(
     () => env.hostAlpha.discardTaskMigrationFile('device-beta', syntheticRef, { preSend: () => {} }),
-    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_UNSUPPORTED' && err.retryable === false,
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_UNSUPPORTED' && err.retryable === false
+      && !err.peerExpires,
   );
 
   await fs.writeFile(relayCfgPath, '{corrupt', 'utf8');
@@ -731,7 +732,8 @@ test('lost discard reply fails retryably, duplicate retry across restart confirm
   };
   await assert.rejects(
     () => env.hostAlpha.discardTaskMigrationFile('device-beta', refB, { preSend: () => {} }),
-    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_UNSUPPORTED' && err.retryable === false,
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_UNSUPPORTED' && err.retryable === false
+      && err.peerExpires,
   );
   env.relay.onInvokeResult = undefined;
 });

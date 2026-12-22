@@ -467,6 +467,30 @@ describe('scheduled Cindy group delivery', () => {
     expect(readGroupRunDeliveries()('reconfirmed')).toEqual({ text: 'sent' });
   });
 
+  it('keeps sweeping orphan grants on later cleanup passes that delete nothing', async () => {
+    const service = mockService();
+    const ids = Array.from({ length: 20 }, (_, index) => `expired-${index}`);
+    livePlanIds = ids;
+    for (const id of ids) {
+      await authorizeSavedCindyGroupSchedule(
+        baseSchedule({ id, groupDelivery: { groupId: GROUP_ID, sender: 'assistant' } }), 'desktop', () => service,
+      );
+    }
+    expect(ids.filter(id => readGroupScheduleGrant(id))).toHaveLength(20);
+    livePlanIds = [];
+    const prune = vi.spyOn(SharedScheduleStorage.prototype, 'pruneExpiredSchedules')
+      .mockResolvedValueOnce(['expired-0']).mockResolvedValue([]);
+    try {
+      const storage = new FeishuScheduleStorage(() => ({}) as never, () => {});
+      await storage.pruneExpiredSchedules(Date.now(), 100, []);
+      expect(ids.filter(id => readGroupScheduleGrant(id))).toHaveLength(4);
+      await storage.pruneExpiredSchedules(Date.now(), 100, []);
+      expect(ids.filter(id => readGroupScheduleGrant(id))).toHaveLength(0);
+    } finally {
+      prune.mockRestore();
+    }
+  });
+
   it('refuses to turn delivery on while the grant ledger is unreadable', async () => {
     const stored = baseSchedule();
     await fs.writeFile(path.join(dir, 'scheduled-cindy-group-grants.json'), '{not json');
