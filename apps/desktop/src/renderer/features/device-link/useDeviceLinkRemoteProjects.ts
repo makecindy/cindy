@@ -548,6 +548,7 @@ export function useDeviceLinkRemoteProjects(
     };
 
     const revocationSettledDeviceIds = new Set<string>();
+    const revokedAwaitingReseed = new Set<string>();
     const peerRevocationRevisions = new Map<string, number>();
     const revocationRecoveryProbes = new Map<string, { dirty: boolean }>();
     let stoppedGeneration = 0;
@@ -560,7 +561,9 @@ export function useDeviceLinkRemoteProjects(
 
     const handleRevoked = (deviceId: string): void => {
       revocationSettledDeviceIds.add(deviceId);
+      if (!isSharedTaskPeer(deviceId)) revokedAwaitingReseed.add(deviceId);
       bumpPeerRevocationRevision(deviceId);
+      revocationRecoveryProbes.delete(deviceId);
       cancelDeviceReseeds(deviceId);
       evictTaskTagCatalog(deviceId);
       eligible.delete(deviceId);
@@ -729,7 +732,9 @@ export function useDeviceLinkRemoteProjects(
       }
       if (result === 'ok') {
         revocationSettledDeviceIds.add(deviceId);
+        revokedAwaitingReseed.delete(deviceId);
         bumpPeerRevocationRevision(deviceId);
+        revocationRecoveryProbes.delete(deviceId);
         revokedDevicesStore.clearRevoked(deviceId);
         if (!firstRemoteDeviceBootstrapLogged) {
           firstRemoteDeviceBootstrapLogged = true;
@@ -807,6 +812,7 @@ export function useDeviceLinkRemoteProjects(
         d.remoteControlEnabled &&
         !disabledControlDeviceIds.has(d.deviceId);
       if (ok) {
+        revokedAwaitingReseed.delete(d.deviceId);
         if (!peerReadable(d.deviceId)) {
           eligible.set(d.deviceId, d.name);
           return;
@@ -1525,13 +1531,20 @@ export function useDeviceLinkRemoteProjects(
         clearRemoteSessionActivity((deviceId) => !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId));
         if (p.status === 'stopped') {
           stoppedGeneration += 1;
+          invalidateModelCatalogTransportProbe();
           linkExpectedToConnect = false;
           directoryRetryDeadlineMs = 0;
           directoryInvalidated = false;
-          for (const deviceId of revokedDevicesStore.getSnapshot()) {
+          revokedAwaitingReseed.clear();
+          const peersToReset = new Set([
+            ...revokedDevicesStore.getSnapshot(),
+            ...revocationRecoveryProbes.keys(),
+          ]);
+          for (const deviceId of peersToReset) {
             if (!isSharedTaskPeer(deviceId)) {
               revocationSettledDeviceIds.add(deviceId);
               bumpPeerRevocationRevision(deviceId);
+              revocationRecoveryProbes.delete(deviceId);
               revokedDevicesStore.clearRevoked(deviceId);
             }
           }
@@ -1590,9 +1603,12 @@ export function useDeviceLinkRemoteProjects(
       const getState = window.electronAPI.deviceLink.getState;
       const revAtStart = bumpPeerRevocationRevision(deviceId);
       if (typeof getState !== 'function') {
+        const handledByStoreClear = revokedDevicesStore.has(deviceId) && revokedAwaitingReseed.has(deviceId);
         revokedDevicesStore.clearRevoked(deviceId);
-        if (eligible.has(deviceId)) recoverDevice(deviceId, 'link-reopened');
-        else if (!linkStopped && !directoryInvalidated) void reseed();
+        if (!handledByStoreClear) {
+          if (eligible.has(deviceId)) recoverDevice(deviceId, 'link-reopened');
+          else if (!linkStopped && !directoryInvalidated) void reseed();
+        }
         return;
       }
       const flight = { dirty: false };
@@ -1610,25 +1626,28 @@ export function useDeviceLinkRemoteProjects(
           const stillRevoked = Array.isArray(state?.revokedByRemoteDeviceIds)
             && state.revokedByRemoteDeviceIds.includes(deviceId);
           if (stillRevoked) return;
+          const handledByStoreClear = revokedDevicesStore.has(deviceId) && revokedAwaitingReseed.has(deviceId);
           bumpPeerRevocationRevision(deviceId);
           revokedDevicesStore.clearRevoked(deviceId);
-          if (eligible.has(deviceId)) {
-            recoverDevice(deviceId, 'link-reopened');
-          } else if (!linkStopped && !directoryInvalidated) {
-            void reseed();
+          if (!handledByStoreClear) {
+            if (eligible.has(deviceId)) {
+              recoverDevice(deviceId, 'link-reopened');
+            } else if (!linkStopped && !directoryInvalidated) {
+              void reseed();
+            }
           }
         })
         .catch(() => undefined)
         .finally(() => {
           if (revocationRecoveryProbes.get(deviceId) !== flight) return;
           revocationRecoveryProbes.delete(deviceId);
-          if (
-            flight.dirty
-            && !disposed
-            && isDataOwnerGenerationCurrent(initialOwner)
-            && revokedDevicesStore.has(deviceId)
-          ) {
+          if (!flight.dirty || disposed || !isDataOwnerGenerationCurrent(initialOwner)) return;
+          if (revokedDevicesStore.has(deviceId)) {
             reconcileRevokedPeerOnReopen(deviceId);
+          } else if (eligible.has(deviceId)) {
+            recoverDevice(deviceId, 'link-reopened');
+          } else if (!linkStopped && !directoryInvalidated) {
+            void reseed();
           }
         });
     };
@@ -1639,6 +1658,17 @@ export function useDeviceLinkRemoteProjects(
       if (!isSharedTaskPeer(deviceId) && revokedDevicesStore.has(deviceId)) {
         clearPeerUpstreamDisconnected(deviceId);
         reconcileRevokedPeerOnReopen(deviceId);
+        return;
+      }
+      if (!isSharedTaskPeer(deviceId) && revokedAwaitingReseed.has(deviceId)) {
+        clearPeerUpstreamDisconnected(deviceId);
+        revocationRecoveryProbes.delete(deviceId);
+        bumpPeerRevocationRevision(deviceId);
+        if (eligible.has(deviceId)) {
+          recoverDevice(deviceId, 'link-reopened');
+        } else if (!linkStopped && !directoryInvalidated) {
+          void reseed();
+        }
         return;
       }
       if (isDeviceConnected(deviceId)) {
@@ -1654,13 +1684,39 @@ export function useDeviceLinkRemoteProjects(
       }
     });
 
+    let prevRevokedSnapshot = revokedDevicesStore.getSnapshot();
+    const offRevokedStore = revokedDevicesStore.subscribe(() => {
+      const nextSnapshot = revokedDevicesStore.getSnapshot();
+      const prevSnapshot = prevRevokedSnapshot;
+      prevRevokedSnapshot = nextSnapshot;
+      if (disposed || !isDataOwnerGenerationCurrent(initialOwner)) return;
+      let needsReseed = false;
+      for (const deviceId of prevSnapshot) {
+        if (nextSnapshot.has(deviceId) || isSharedTaskPeer(deviceId)) continue;
+        revocationSettledDeviceIds.add(deviceId);
+        bumpPeerRevocationRevision(deviceId);
+        revocationRecoveryProbes.delete(deviceId);
+        if (!revokedAwaitingReseed.has(deviceId)) continue;
+        if (eligible.has(deviceId)) {
+          recoverDevice(deviceId, 'revocation-cleared');
+        } else {
+          needsReseed = true;
+        }
+      }
+      if (needsReseed && !linkStopped && !directoryInvalidated) {
+        void reseed();
+      }
+    });
+
     const offRename = remoteProjectsStore.subscribeRename((deviceId, name) => {
       if (eligible.has(deviceId)) eligible.set(deviceId, name);
     });
 
     const offRemoval = subscribeDeviceLinkDeviceRemoval((deviceId) => {
       revocationSettledDeviceIds.add(deviceId);
+      revokedAwaitingReseed.delete(deviceId);
       bumpPeerRevocationRevision(deviceId);
+      revocationRecoveryProbes.delete(deviceId);
       revokedDevicesStore.clearRevoked(deviceId);
       directoryGeneration += 1;
       cacheHydrationBlocked.add(deviceId);
@@ -1715,6 +1771,7 @@ export function useDeviceLinkRemoteProjects(
       stopRecoveryTimer();
       recoveryInFlight.clear();
       revocationRecoveryProbes.clear();
+      revokedAwaitingReseed.clear();
       setRemoteReseedImpl(null);
       setRemoteSessionBootstrapRetryImpl(null);
       wakeRemoteReconcileRef.current = () => undefined;
@@ -1733,6 +1790,7 @@ export function useDeviceLinkRemoteProjects(
       offAccessRevoked();
       offPeerReset?.();
       offPeerReopened?.();
+      offRevokedStore();
       offControlTarget();
       offRename();
       offRemoval();

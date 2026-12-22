@@ -428,8 +428,17 @@ function createEntry(
           needsReconnectRefresh = true;
           pendingProbeRequest = null;
         }
-        if (flight.dirty && (accessRevoked || isModelCatalogTargetRevoked(deviceId))) {
-          probeLinkState(pendingMode, { allowWhileRevoked: true });
+        if (flight.dirty) {
+          if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
+            probeLinkState(pendingMode, { allowWhileRevoked: true });
+          } else if (
+            !result.permissionDenied
+            && peerAvailable
+            && controlEnabled
+            && !isModelCatalogTargetDisconnected(deviceId)
+          ) {
+            probeLinkState(pendingMode);
+          }
         }
         return;
       } else {
@@ -472,6 +481,10 @@ function createEntry(
         }
         if (statusRevision !== statusRevAtStart && !(prevRevoked && !accessRevoked)) {
           pendingProbeRequest = null;
+          if (flight.dirty && canInvoke()) {
+            if (hasResolved) reload();
+            else revalidate('none', true);
+          }
           return;
         }
       }
@@ -813,6 +826,10 @@ function createEntry(
       statusRevision += 1;
       stateProbeFailed = false;
       if (status === 'stopped') {
+        invalidateModelCatalogTransportProbe();
+        probeRevision += 1;
+        activeProbeFlight = null;
+        pendingProbeRequest = null;
         revocationRevision += 1;
         accessRevoked = isModelCatalogTargetRevoked(deviceId);
         wasRevokedInStore = accessRevoked;
@@ -891,9 +908,9 @@ function createEntry(
       invalidateModelCatalogTransportProbe();
       const wasUnavailable = !peerAvailable;
       peerAvailable = true;
-      if (activeProbeFlight?.allowWhileRevoked) {
+      if (activeProbeFlight !== null) {
         activeProbeFlight.dirty = true;
-        return;
+        if (activeProbeFlight.allowWhileRevoked) return;
       }
       revocationRevision += 1;
       if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
@@ -926,6 +943,9 @@ function createEntry(
     });
     const offAccessRevoked = link.onAccessRevoked?.((event) => {
       if (!isDataOwnerGenerationCurrent(owner) || event.deviceId !== deviceId) return;
+      probeRevision += 1;
+      activeProbeFlight = null;
+      pendingProbeRequest = null;
       revocationRevision += 1;
       accessRevoked = true;
       handleUnavailable(true, MODEL_CATALOG_TARGET_ACCESS_REVOKED);
@@ -938,9 +958,16 @@ function createEntry(
       wasRevokedInStore = revoked;
       revocationRevision += 1;
       if (revoked) {
+        probeRevision += 1;
+        activeProbeFlight = null;
+        pendingProbeRequest = null;
         accessRevoked = true;
         handleUnavailable(true, MODEL_CATALOG_TARGET_ACCESS_REVOKED);
         return;
+      }
+      if (activeProbeFlight?.allowWhileRevoked) {
+        probeRevision += 1;
+        activeProbeFlight = null;
       }
       accessRevoked = false;
       if (needsReconnectRefresh || !hasResolved) {

@@ -46,7 +46,7 @@ function refreshLocalCapabilitiesOnce(): void {
 
 function refreshRemoteCapabilitiesOnce(deviceId: string): void {
   if (remoteCapabilitiesRefreshInFlight.has(deviceId)) return;
-  evictDeviceCapabilities(deviceId, { retainDisplaySnapshot: true });
+  evictDeviceCapabilities(deviceId, { retainDisplaySnapshot: true, directOnly: true });
   const pending = prefetchDeviceCapabilities(deviceId).finally(() => {
     if (remoteCapabilitiesRefreshInFlight.get(deviceId) === pending) {
       remoteCapabilitiesRefreshInFlight.delete(deviceId);
@@ -325,8 +325,13 @@ function remoteRosterKeys(): Set<string> {
   return keys;
 }
 
-function notifyRosterChanged(deviceId?: string, force = false, visited?: Set<string>): void {
-  if (deviceId && !parseModelCatalogKey(deviceId)) {
+function notifyRosterChanged(
+  deviceId?: string,
+  force = false,
+  visited?: Set<string>,
+  cascadeRoutes = true,
+): void {
+  if (cascadeRoutes && deviceId && !parseModelCatalogKey(deviceId)) {
     for (const key of remoteRosterKeys()) {
       const route = parseModelCatalogKey(key);
       if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) {
@@ -387,7 +392,7 @@ function evictPeerRosterForRevocation(peer: string): void {
 function recoverPendingCandidatesForPeer(peer: string, recovered = new Set<string>()): void {
   for (const candidate of remoteRosterKeys()) {
     if (modelCatalogTransportDeviceId(candidate) === peer && pendingRecoveryKeys.has(candidate)) {
-      notifyRosterChanged(candidate, true, recovered);
+      notifyRosterChanged(candidate, true, recovered, false);
     }
   }
 }
@@ -438,13 +443,13 @@ function probePeerRevocationRecovery(peer: string, dl: DeviceLinkShape): void {
     .finally(() => {
       if (peerRevocationProbeInFlight.get(peer) !== flight) return;
       peerRevocationProbeInFlight.delete(peer);
-      if (
-        flight.dirty
-        && isDataOwnerGenerationCurrent(ownerAtStart)
-        && installedDeviceLink === dl
-        && (revokedByRemoteDeviceIds.has(peer) || revokedDevicesStore.has(peer))
-      ) {
+      if (!flight.dirty || !isDataOwnerGenerationCurrent(ownerAtStart) || installedDeviceLink !== dl) {
+        return;
+      }
+      if (revokedByRemoteDeviceIds.has(peer) || revokedDevicesStore.has(peer)) {
         probePeerRevocationRecovery(peer, dl);
+      } else {
+        recoverPendingCandidatesForPeer(peer);
       }
     });
 }
@@ -484,10 +489,16 @@ function ensureRosterSource(key: string): void {
     directDataDeviceIds = new Set(nextDirect ?? []);
     if (status === 'stopped') {
       stoppedRevision += 1;
-      for (const peer of revokedByRemoteDeviceIds) {
+      invalidateModelCatalogTransportProbe();
+      const peersToReset = new Set([
+        ...revokedByRemoteDeviceIds,
+        ...peerRevocationProbeInFlight.keys(),
+      ]);
+      for (const peer of peersToReset) {
         bumpPeerRevocationRevision(peer);
       }
       revokedByRemoteDeviceIds.clear();
+      peerRevocationProbeInFlight.clear();
     }
     const becameOnline = status === 'online' && prevStatus !== 'online';
     const recovered = new Set<string>();
@@ -497,7 +508,7 @@ function ensureRosterSource(key: string): void {
       const readyForPending = pendingRecoveryKeys.has(candidate)
         && (status === 'online' || directDataDeviceIds.has(target));
       if (becameOnline || gainedDirect || readyForPending) {
-        notifyRosterChanged(candidate, true, recovered);
+        notifyRosterChanged(candidate, true, recovered, false);
       }
     }
   });
@@ -509,7 +520,7 @@ function ensureRosterSource(key: string): void {
       const recovered = new Set<string>();
       for (const candidate of remoteRosterKeys()) {
         if (modelCatalogTransportDeviceId(candidate) === event.deviceId) {
-          notifyRosterChanged(candidate, true, recovered);
+          notifyRosterChanged(candidate, true, recovered, false);
         }
       }
     }
@@ -518,6 +529,7 @@ function ensureRosterSource(key: string): void {
     syncTransportOwner();
     revokedByRemoteDeviceIds.add(event.deviceId);
     bumpPeerRevocationRevision(event.deviceId);
+    peerRevocationProbeInFlight.delete(event.deviceId);
     evictPeerRosterForRevocation(event.deviceId);
   });
   const offReopened = dl.onPeerLinkReopened?.((event) => {
@@ -546,12 +558,14 @@ function ensureRosterSource(key: string): void {
       if (prevSnapshot.has(peer)) continue;
       revokedByRemoteDeviceIds.add(peer);
       bumpPeerRevocationRevision(peer);
+      peerRevocationProbeInFlight.delete(peer);
       evictPeerRosterForRevocation(peer);
     }
     for (const peer of prevSnapshot) {
       if (nextSnapshot.has(peer)) continue;
       revokedByRemoteDeviceIds.delete(peer);
       bumpPeerRevocationRevision(peer);
+      peerRevocationProbeInFlight.delete(peer);
       recoverPendingCandidatesForPeer(peer, recovered);
     }
   });
@@ -564,7 +578,7 @@ function ensureRosterSource(key: string): void {
       if (disconnected === prev) continue;
       knownDisconnected.set(candidate, disconnected);
       if (!disconnected && pendingRecoveryKeys.has(candidate)) {
-        notifyRosterChanged(candidate, true, recovered);
+        notifyRosterChanged(candidate, true, recovered, false);
       }
     }
   });

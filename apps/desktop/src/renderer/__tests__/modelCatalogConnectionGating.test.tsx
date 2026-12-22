@@ -14,6 +14,7 @@ import { SharedProviderGroupStatus } from '@/features/provider-share/SharedProvi
 import {
   evictAllRemoteCapabilities,
   evictDeviceCapabilities,
+  getCachedCapabilities,
   prefetchDeviceCapabilities,
   subscribeDeviceCapabilities,
   useAgentCapabilities,
@@ -1728,5 +1729,269 @@ describe('remote peer revocation fail-fast, routed settlement, and per-peer reco
     });
     await Promise.all([cPrefetch, ePrefetch]);
     expect(hShare.invoke.mock.calls.some(([id, ch]) => id === 'peer-e' && ch === 'maker:get-capabilities')).toBe(true);
+  });
+
+  it('preserves healthy A@C capabilities and roster without sticking loading when directly revoked peer A recovers via PEER_LINK_REOPENED', async () => {
+    const routeThroughC = modelCatalogKey('peer-a', 'peer-c')!;
+    const routeThroughD = modelCatalogKey('peer-a', 'peer-d')!;
+    const h = createDeviceLinkHarness({
+      initialState: {
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: ['peer-a'],
+      },
+      invoke: async (deviceId, channel, args) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+          const req = args[0] as { op?: string; channel?: string };
+          if (req.op === 'read' && req.channel === 'maker:list-available-agents') {
+            return ['claude-code', 'codex'];
+          }
+          return sampleCapabilities;
+        }
+        if (channel === 'maker:list-available-agents') return ['claude-code'];
+        return sampleCapabilities;
+      },
+    });
+
+    const hook = await renderHookFixture(() => ({
+      directA: useAvailableAgents('peer-a'),
+      routedACAgents: useAvailableAgents(routeThroughC),
+      routedACCaps: useAgentCapabilities('claude-code', routeThroughC),
+      routedADCapsOnly: useAgentCapabilities('claude-code', routeThroughD),
+    }));
+    await flushMicrotasks();
+
+    expect(hook.result.current.directA.loaded).toBe(false);
+    expect(hook.result.current.routedACAgents.loaded).toBe(true);
+    expect(hook.result.current.routedACCaps.loading).toBe(false);
+    expect(hook.result.current.routedACCaps.error).toBeNull();
+    expect(getCachedCapabilities('claude-code', routeThroughC)).not.toBeNull();
+    expect(hook.result.current.routedADCapsOnly.loading).toBe(false);
+    expect(hook.result.current.routedADCapsOnly.error).toBeNull();
+    expect(getCachedCapabilities('claude-code', routeThroughD)).not.toBeNull();
+
+    const healthyHostInvokesBeforeReopen = h.invoke.mock.calls.filter(([id]) => id === 'peer-c' || id === 'peer-d').length;
+    h.setState({
+      linkStatus: 'online',
+      directDataDeviceIds: [],
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
+    });
+    await act(async () => {
+      h.emitPeerReopened('peer-a');
+    });
+    await flushMicrotasks();
+
+    expect(hook.result.current.directA.loaded).toBe(true);
+    expect(hook.result.current.routedACAgents.loaded).toBe(true);
+    expect(hook.result.current.routedACCaps.loading).toBe(false);
+    expect(hook.result.current.routedACCaps.error).toBeNull();
+    expect(getCachedCapabilities('claude-code', routeThroughC)).not.toBeNull();
+    expect(hook.result.current.routedADCapsOnly.loading).toBe(false);
+    expect(hook.result.current.routedADCapsOnly.error).toBeNull();
+    expect(getCachedCapabilities('claude-code', routeThroughD)).not.toBeNull();
+    expect(h.invoke.mock.calls.filter(([id]) => id === 'peer-c' || id === 'peer-d')).toHaveLength(healthyHostInvokesBeforeReopen);
+    await hook.unmount();
+  });
+
+  it('does not let a hanging pre-stop revocation probe swallow a post-restart PEER_LINK_REOPENED in useAvailableAgents or useControlledModelLocations', async () => {
+    let failAgentsOnce = false;
+    let failLocationsOnce = false;
+    const h = createDeviceLinkHarness({
+      initialState: {
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: [],
+      },
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === 'maker:list-available-agents') {
+          if (failAgentsOnce) {
+            failAgentsOnce = false;
+            throw new Error('[DEVICE_LINK_NOT_CONNECTED] transient after restart');
+          }
+          return ['claude-code'];
+        }
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
+          if (failLocationsOnce) {
+            failLocationsOnce = false;
+            throw new Error('[DEVICE_LINK_NOT_CONNECTED] transient after restart');
+          }
+          return { status: 'complete', locations: [{ agentDeviceId: 'share:a', name: 'Share A' }] };
+        }
+        return sampleCapabilities;
+      },
+    });
+
+    const hook = await renderHookFixture(() => ({
+      agents: useAvailableAgents('peer-a'),
+      locations: useControlledModelLocations('peer-a', 'self'),
+    }));
+    await flushMicrotasks();
+    expect(hook.result.current.agents.loaded).toBe(true);
+    expect(hook.result.current.locations?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+
+    await act(async () => {
+      h.emitAccessRevoked('peer-a');
+    });
+    await flushMicrotasks();
+    expect(hook.result.current.agents.loaded).toBe(false);
+    expect(hook.result.current.locations).toEqual([]);
+
+    const hangingAgentsProbe = deferred<LinkStatePayload>();
+    const hangingLocationsProbe = deferred<LinkStatePayload>();
+    h.getState
+      .mockReturnValueOnce(hangingAgentsProbe.promise)
+      .mockReturnValueOnce(hangingLocationsProbe.promise);
+
+    await act(async () => {
+      h.emitPeerReopened('peer-a');
+    });
+    await flushMicrotasks();
+
+    h.setState({
+      linkStatus: 'online',
+      directDataDeviceIds: [],
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
+    });
+    failAgentsOnce = true;
+    failLocationsOnce = true;
+    await act(async () => {
+      h.emitStatus({ status: 'stopped', directDataDeviceIds: [] });
+      h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(hook.result.current.agents.loaded).toBe(false);
+    expect(hook.result.current.locations).toEqual([]);
+
+    await act(async () => {
+      h.emitPeerReopened('peer-a');
+    });
+    await flushMicrotasks();
+
+    expect(hook.result.current.agents.loaded).toBe(true);
+    expect(hook.result.current.locations?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+
+    await act(async () => {
+      hangingAgentsProbe.resolve({
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: ['peer-a'],
+      });
+      hangingLocationsProbe.resolve({
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: ['peer-a'],
+      });
+    });
+    await flushMicrotasks();
+
+    expect(hook.result.current.agents.loaded).toBe(true);
+    expect(hook.result.current.locations?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    await hook.unmount();
+  });
+
+  it('keeps healthy A@C roster and capabilities untouched across direct A status, control, and disconnect recovery events, and retries a normal locations probe marked dirty by reopen', async () => {
+    const routeThroughC = modelCatalogKey('peer-a', 'peer-c')!;
+    const h = createDeviceLinkHarness({
+      initialState: {
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: ['peer-a'],
+      },
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+          const req = args[0] as { op?: string; channel?: string };
+          if (req.op === 'read' && req.channel === 'maker:list-available-agents') {
+            return ['claude-code', 'codex'];
+          }
+          return sampleCapabilities;
+        }
+        if (channel === 'maker:list-available-agents') return ['claude-code'];
+        return sampleCapabilities;
+      },
+    });
+
+    const hook = await renderHookFixture(() => ({
+      directA: useAvailableAgents('peer-a'),
+      routedACAgents: useAvailableAgents(routeThroughC),
+      routedACCaps: useAgentCapabilities('claude-code', routeThroughC),
+    }));
+    await flushMicrotasks();
+    expect(hook.result.current.directA.loaded).toBe(false);
+    expect(hook.result.current.routedACAgents.loaded).toBe(true);
+    expect(hook.result.current.routedACCaps.loading).toBe(false);
+    const peerCInvokesBefore = h.invoke.mock.calls.filter(([id]) => id === 'peer-c').length;
+
+    await act(async () => {
+      h.emitStatus({ status: 'online', directDataDeviceIds: ['peer-a'] });
+      h.emitControlTarget({ deviceId: 'peer-a', enabled: true, disabledControlDeviceIds: [] });
+      remoteProjectsStore.setDeviceSessions('peer-a', 'Peer A', []);
+      remoteProjectsStore.markDeviceDisconnected('peer-a');
+      remoteProjectsStore.setDeviceSessions('peer-a', 'Peer A', []);
+    });
+    await flushMicrotasks();
+
+    expect(hook.result.current.routedACAgents.loaded).toBe(true);
+    expect(hook.result.current.routedACCaps.loading).toBe(false);
+    expect(getCachedCapabilities('claude-code', routeThroughC)).not.toBeNull();
+    expect(h.invoke.mock.calls.filter(([id]) => id === 'peer-c')).toHaveLength(peerCInvokesBefore);
+    await hook.unmount();
+
+    resetControlledModelLocationsForTests();
+    let failInitialLocations = true;
+    const hLoc = createDeviceLinkHarness({
+      initialState: {
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: [],
+      },
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
+          if (failInitialLocations) {
+            failInitialLocations = false;
+            throw new Error('[DEVICE_LINK_NOT_CONNECTED] transient');
+          }
+          return { status: 'complete', locations: [{ agentDeviceId: 'share:a', name: 'Share A' }] };
+        }
+        return sampleCapabilities;
+      },
+    });
+    const locHook = await renderHookFixture(() => useControlledModelLocations('peer-q', 'self'));
+    await flushMicrotasks();
+    expect(locHook.result.current).toEqual([]);
+
+    const failingNormalProbe = deferred<LinkStatePayload>();
+    const retryNormalProbe = deferred<LinkStatePayload>();
+    hLoc.getState
+      .mockReturnValueOnce(failingNormalProbe.promise)
+      .mockReturnValueOnce(retryNormalProbe.promise);
+
+    await act(async () => {
+      hLoc.emitPeerReopened('peer-q');
+      hLoc.emitPeerReopened('peer-q');
+    });
+    await act(async () => {
+      failingNormalProbe.reject(new Error('[DEVICE_LINK_TIMEOUT] transient probe error'));
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      retryNormalProbe.resolve({
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: [],
+      });
+    });
+    await flushMicrotasks();
+
+    expect(locHook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    await locHook.unmount();
   });
 });
