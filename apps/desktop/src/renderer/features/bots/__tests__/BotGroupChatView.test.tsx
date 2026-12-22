@@ -10306,6 +10306,185 @@ describe('sidebar topic reply navigation', () => {
         });
       });
 
+      describe('with topics that need attention', () => {
+        const topic = (rootId: string, extra: Partial<NonNullable<BotGroupDetail['threads']>[number]> = {}): NonNullable<BotGroupDetail['threads']>[number] => ({
+          rootId, rootAuthorName: 'Peer', rootAuthorBotId: null, rootText: `Old topic ${rootId}`, replyCount: 2,
+          unread: { count: 2, mentioned: false, latest: 1200 }, following: true, lastReply: null, ...extra });
+        const followed = [topic('m1101')];
+        const mentioned = [topic('m1101', { following: false, unread: { count: 1, mentioned: true, latest: 1200 },
+          lastMention: { messageId: 'mention-reply' } as NonNullable<BotGroupDetail['threads']>[number]['lastMention'] })];
+        const several = [topic('m1101'), topic('m1200')];
+        const withTopics = (threads: BotGroupDetail['threads']) => latest({ threads, threadsReady: true });
+        const hint = () => screen.queryByTestId('group-attention-hint');
+        const hintInert = () => !!hint()?.closest('[inert]');
+        const panels = () => document.querySelectorAll('aside').length;
+        const shortcut = () => {
+          const mac = /Mac/i.test(navigator.platform);
+          fireEvent.keyDown(document.body, { key: 't', shiftKey: true, metaKey: mac, ctrlKey: !mac });
+        };
+        const refuseWith = async (threads: BotGroupDetail['threads']) => {
+          live = () => ({ ok: true, group: withTopics(threads) });
+          forward = () => { live = () => failure('REQUEST_TIMEOUT'); return failure('AUTH_REQUIRED'); };
+          await open(withTopics(threads));
+          expectHidden();
+          mocks.thread.mockClear();
+        };
+        const expectNoTopic = () => {
+          expect(panels()).toBe(0);
+          expect(screen.queryByText(/Old topic/)).toBeNull();
+          expect(mocks.thread).not.toHaveBeenCalled();
+          expectHidden();
+        };
+
+        it.each([['followed', followed], ['mentioned', mentioned], ['several', several]] as const)('keeps %s topics out of sight and reach while retries time out', async (_name, threads) => {
+          await refuseWith([...threads]);
+          forward = () => failure('REQUEST_TIMEOUT');
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            expect(hint()).toBeTruthy();
+            expect(hintInert()).toBe(true);
+            expect(hint()!.closest('[data-group-bottom-bubbles]')!.classList.contains('invisible')).toBe(true);
+            fireEvent.click(hint()!);
+            await flush();
+            expectNoTopic();
+            await retry();
+          }
+        });
+
+        it('does not open the topic list from the header or the keyboard', async () => {
+          await refuseWith(several);
+          expect(screen.queryByTestId('bot-group-threads-unread-dot')).toBeNull();
+          fireEvent.click(screen.getByTestId('bot-group-threads-button'));
+          await flush();
+          expectNoTopic();
+          shortcut();
+          await flush();
+          expectNoTopic();
+        });
+
+        it('does not open a topic from the personal mention list', async () => {
+          const mask = { groupId: 'g1', status: 'off', self: { id: 'self', name: 'Me' }, companions: [], attributions: {}, settings: {},
+            unreadMentions: [{ messageId: 'mention-reply', threadRootId: 'm1101', sequence: '1200', authorName: 'Peer', text: 'Mention' }],
+            markMentionsRead: vi.fn(), saving: false } as unknown as GroupMaskPresentation;
+          live = () => ({ ok: true, group: withTopics([]) });
+          forward = () => { live = () => failure('REQUEST_TIMEOUT'); return failure('AUTH_REQUIRED'); };
+          mocks.cachedGroup = withTopics([]);
+          mocks.getBotGroup.mockImplementation(async (_groupId: string, options?: { afterSequence?: string }) =>
+            options?.afterSequence !== undefined ? forward() : live());
+          render(<GroupMaskContext.Provider value={mask}>{groupView()}</GroupMaskContext.Provider>);
+          await flush();
+          expectHidden();
+          expect(screen.getByTestId('group-mention-hint').closest('[inert]')).toBeTruthy();
+          fireEvent.click(screen.getByTestId('group-mention-hint'));
+          await flush();
+          expectNoTopic();
+          fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+          fireEvent.click(document.querySelector('[data-mention-message="mention-reply"]')!);
+          await flush();
+          expectNoTopic();
+        });
+
+        it('adds no topic tab to the right sidebar but still closes an open topic list', async () => {
+          const { addTab, closeTab, getBucket } = await import('@/features/right-sidebar/store');
+          const session = 'bot-group:g1';
+          onTestFinished(async () => { for (const tab of [...getBucket(session).tabs]) await closeTab(session, tab.id); });
+          const bridge: RightSidebarHostBridge = { isCollapsed: () => false, subscribeCollapsed: () => () => {},
+            setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() };
+          const topicTabs = () => getBucket(session).tabs.filter(tab => tab.kind === 'group-thread' || tab.kind === 'group-thread-list').length;
+          live = () => ({ ok: true, group: withTopics(followed) });
+          forward = () => { live = () => failure('REQUEST_TIMEOUT'); return failure('AUTH_REQUIRED'); };
+          mocks.cachedGroup = withTopics(followed);
+          mocks.getBotGroup.mockImplementation(async (_groupId: string, options?: { afterSequence?: string }) =>
+            options?.afterSequence !== undefined ? forward() : live());
+          render(<RightSidebarHostProvider value={bridge}>{groupView()}</RightSidebarHostProvider>);
+          await flush();
+          expectHidden();
+          for (const enter of [() => fireEvent.click(hint()!), () => fireEvent.click(screen.getByTestId('bot-group-threads-button')), shortcut]) {
+            enter();
+            await flush();
+            expect(topicTabs()).toBe(0);
+          }
+          await act(async () => { await addTab(session, 'group-thread-list', { groupId: 'g1' }); });
+          expect(topicTabs()).toBe(1);
+          fireEvent.click(screen.getByTestId('bot-group-threads-button'));
+          await waitFor(() => expect(topicTabs()).toBe(0));
+        });
+
+        it('opens the topic again only after access is confirmed', async () => {
+          let finish!: (reply: ForwardReply) => void;
+          live = () => ({ ok: true, group: withTopics(followed) });
+          forward = () => new Promise(resolve => { finish = resolve; });
+          (await open(withTopics(followed))).unmount();
+          forward = () => forwardPage({ forwardCursor: null });
+          await open(withTopics(followed));
+          expect(hintInert()).toBe(false);
+          await act(async () => finish(failure('NOT_FOUND')));
+          await flush();
+          expect(hintInert()).toBe(true);
+          live = () => failure('REQUEST_TIMEOUT');
+          await retry();
+          expect(hintInert()).toBe(true);
+          live = () => ({ ok: true, group: withTopics(followed) });
+          await retry();
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+          expect(hintInert()).toBe(false);
+          fireEvent.click(hint()!);
+          await flush();
+          expect(panels()).toBe(1);
+          expect(mocks.thread).toHaveBeenCalledWith(expect.objectContaining({ rootId: 'm1101' }));
+        });
+
+        it('keeps topics reachable when the unread window only times out', async () => {
+          live = () => ({ ok: true, group: withTopics(followed) });
+          forward = () => failure('REQUEST_TIMEOUT');
+          await open(withTopics(followed));
+          fireEvent.click(screen.getByTestId('bot-group-threads-button'));
+          await flush();
+          expect(panels()).toBe(1);
+        });
+
+        it('lets an open topic list close but not lead into an old topic', async () => {
+          let finish!: (reply: ForwardReply) => void;
+          live = () => ({ ok: true, group: withTopics(several) });
+          forward = () => new Promise(resolve => { finish = resolve; });
+          await open(withTopics(several));
+          fireEvent.click(screen.getByTestId('bot-group-threads-button'));
+          await flush();
+          const row = document.querySelector('[data-thread-index-row="m1101"] button')!;
+          expect(row).toBeTruthy();
+          live = () => failure('REQUEST_TIMEOUT');
+          mocks.thread.mockClear();
+          await act(async () => finish(failure('AUTH_REQUIRED')));
+          await flush();
+          fireEvent.click(row);
+          await flush();
+          expect(mocks.thread).not.toHaveBeenCalled();
+          fireEvent.click(screen.getByTestId('bot-group-threads-button'));
+          await flush();
+          expect(panels()).toBe(0);
+        });
+
+        it('keeps the draft of an open topic and closes it instead of returning to the old list', async () => {
+          let finish!: (reply: ForwardReply) => void;
+          live = () => ({ ok: true, group: withTopics(several) });
+          forward = () => new Promise(resolve => { finish = resolve; });
+          await open(withTopics(several));
+          fireEvent.click(screen.getByTestId('bot-group-threads-button'));
+          await flush();
+          fireEvent.click(document.querySelector('[data-thread-index-row="m1101"] button')!);
+          await flush();
+          const input = within(document.querySelector('aside')!).getByRole<HTMLTextAreaElement>('textbox');
+          fireEvent.change(input, { target: { value: 'Topic draft' } });
+          live = () => failure('REQUEST_TIMEOUT');
+          await act(async () => finish(failure('AUTH_REQUIRED')));
+          await flush();
+          expect(within(document.querySelector('aside')!).getByRole<HTMLTextAreaElement>('textbox').value).toBe('Topic draft');
+          fireEvent.keyDown(document.body, { key: 'Escape' });
+          await flush();
+          expect(panels()).toBe(0);
+          expect(screen.queryByText(/Old topic/)).toBeNull();
+        });
+      });
+
       it('does not acknowledge hidden messages as read', async () => {
         const manage = vi.fn(async () => ({ ok: true }));
         Object.assign(window.electronAPI.maker.chatServer, { manage });

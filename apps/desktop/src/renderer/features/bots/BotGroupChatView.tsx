@@ -1354,7 +1354,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       setThreadOpenedFromList(false);
     }, () => {});
   }, []);
+  const refuseThreadEntry = useCallback(() => {
+    if (accessRefused) toast.info(t('bots.groupChat.quote.unavailable'));
+    return accessRefused;
+  }, [accessRefused, t]);
   const openThreadList = useCallback((filter?: BotGroupThreadFilter) => {
+    if (refuseThreadEntry()) return;
     const nativeGroupId = groupIdFromBotGroupSidebarSessionId(nativeSidebarSessionId);
     if (nativeGroupId) {
       void settleUserSidebarOpen(openGroupThreadListTab({ groupId: nativeGroupId, filter }));
@@ -1373,21 +1378,26 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadRootId(null);
     setThreadOpenedFromList(false);
     setThreadListOpen(true);
-  }, [nativeSidebarSessionId, threadListOpen]);
+  }, [nativeSidebarSessionId, refuseThreadEntry, threadListOpen]);
   const toggleThreadList = useCallback(() => {
     const nativeGroupId = groupIdFromBotGroupSidebarSessionId(nativeSidebarSessionId);
     if (nativeGroupId && rightSidebarHost) {
+      if (!nativeThreadListActive && refuseThreadEntry()) return;
       void settleUserSidebarOpen(toggleGroupThreadListTab(nativeGroupId, rightSidebarHost.isCollapsed()));
       return;
     }
     if (threadListOpen && !threadRootIdRef.current) closeThread();
     else openThreadList();
-  }, [closeThread, nativeSidebarSessionId, openThreadList, rightSidebarHost, threadListOpen]);
+  }, [closeThread, nativeSidebarSessionId, nativeThreadListActive, openThreadList, refuseThreadEntry, rightSidebarHost, threadListOpen]);
   const backToThreadList = useCallback(() => {
+    if (accessRefused) {
+      closeThread();
+      return;
+    }
     setThreadRootId(null);
     setThreadOpenedFromList(false);
     setThreadListOpen(true);
-  }, []);
+  }, [accessRefused, closeThread]);
   const threadListPageCacheRef = useRef<Map<string, ServerThreadListPageCache>>(new Map());
   const threadListHydratedGroupRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1461,6 +1471,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const mentionHistory = useGroupMentionHistory(groupId);
   const showInviteMenu = !!headerGroup?.serverBacked && !direct && !headerGroup.dissolvedAt && !headerGroup.archived;
   const onOpenThread = useCallback((messageId: string, focusMessageId?: string, personalMention = false) => {
+    if (refuseThreadEntry()) return;
     if (useNativeSidebar && stateRef.current.kind === 'ready' && stateRef.current.group.serverBacked) {
       const currentGroup = stateRef.current.group;
       const rootMsg =
@@ -1496,7 +1507,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadOpenedFromList(false);
     setThreadRootId(messageId);
     setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current, personalMention, readingIntent: captureGroupMentionReadingIntent() } : null);
-  }, [t, useNativeSidebar]);
+  }, [t, refuseThreadEntry, useNativeSidebar]);
   const locateMention = useCallback((entry: GroupMaskMention) => {
     pauseMentionReading();
     const generation = ++quoteLocateGeneration.current;
@@ -1512,7 +1523,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
   }, [onOpenThread, pauseMentionReading]);
   const threadsLabel = t('bots.groupChat.server.thread.openIndex');
-  const hasUnreadThreads = hasActionableGroupThreads(group?.threads, effectiveThreadRootId);
+  const hasUnreadThreads = !accessRefused && hasActionableGroupThreads(group?.threads, effectiveThreadRootId);
   const actionsInContent = !direct && window.electronAPI?.platform === 'win32';
   const { header, contentActions } = useMemo(() => {
     if (!headerGroup) return { header: null, contentActions: null };
@@ -1986,11 +1997,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     composerRef.current?.mentionReplyAuthor(message.authorBotId);
   }, [pauseMentionReading]);
   const openThreadFromList = useCallback((messageId: string, focusMessageId?: string) => {
+    if (refuseThreadEntry()) return;
     setThreadListOpen(false);
     setThreadOpenedFromList(true);
     setThreadRootId(messageId);
     setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current, readingIntent: captureGroupMentionReadingIntent() } : null);
-  }, []);
+  }, [refuseThreadEntry]);
   const locateThreadRoot = useCallback((rootId: string) => {
     void actionsRef.current.locateQuoted({ messageId: rootId, sequence: null });
   }, []);
@@ -2470,8 +2482,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         </div>
       </div>
       <div className="relative shrink-0">
-        <div data-group-bottom-bubbles inert={messageNavigationVisible}
-          className={cn('shrink-0', messageNavigationVisible && 'invisible')}>
+        <div data-group-bottom-bubbles inert={messageNavigationVisible || accessRefused}
+          className={cn('shrink-0', (messageNavigationVisible || accessRefused) && 'invisible')}>
           {(group.threads?.length || mentionHistory) && !sharing && !group.archived ? (
             <div className="relative h-0 shrink-0">
               <div className="pointer-events-none relative mx-auto h-0 w-full max-w-[var(--cindy-message-width)] px-2">
