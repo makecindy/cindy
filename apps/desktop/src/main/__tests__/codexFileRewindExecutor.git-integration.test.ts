@@ -352,7 +352,7 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await head()).toBe(currentHead);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
-  it('rejects legacy rewind of an implicit attribute source in a linked worktree before Git writes', async () => {
+  it.each(['info', 'relative'] as const)('rejects legacy rewind of %s attributes in a linked worktree before Git writes', async (source) => {
     const attributesFile = 'config/attributes';
     await writeFile(attributesFile, '*.dat filter=fixture\n');
     await writeFile('asset.dat', 'original\n');
@@ -365,13 +365,19 @@ describe('executeCodexFileRewindPlan', () => {
     try {
       await gitExec(['worktree', 'add', '-b', 'linked-attributes-check', linkedRepoPath, await head()], sourceRepoPath);
       repoPath = linkedRepoPath;
-      const infoAttributes = await gitInternalPath('info/attributes');
-      await fs.mkdir(path.dirname(infoAttributes), { recursive: true });
-      await fs.symlink(
-        path.relative(path.dirname(infoAttributes), path.join(repoPath, attributesFile)),
-        infoAttributes,
-        process.platform === 'win32' ? 'file' : undefined,
-      );
+      if (source === 'info') {
+        const infoAttributes = await gitInternalPath('info/attributes');
+        await fs.mkdir(path.dirname(infoAttributes), { recursive: true });
+        await fs.symlink(path.relative(path.dirname(infoAttributes), path.join(repoPath, attributesFile)), infoAttributes, 'file');
+      } else {
+        const deep = path.join(repoPath, 'config', 'deep');
+        await fs.mkdir(deep);
+        await fs.symlink(deep, path.join(worktreeParent, 'via'), 'dir');
+        await gitExec(['config', 'core.attributesFile', '../via/../attributes'], repoPath);
+        if (process.platform !== 'win32') {
+          expect(await gitStdout(['check-attr', 'filter', '--', 'asset.dat'])).toContain('filter: fixture');
+        }
+      }
 
       await writeFile('asset.dat', 'older edit\n');
       const older = await snapshot();
@@ -649,8 +655,8 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
-  it.each(['config', 'config.worktree'] as const)(
-    'rejects legacy rewind when the %s is symlinked to a tracked file with changed filter drivers',
+  it.each(['config', 'config.worktree', 'HOME', 'XDG_CONFIG_HOME', 'default XDG', 'GIT_CONFIG_GLOBAL'] as const)(
+    'rejects legacy rewind when %s links to a tracked file with changed filter drivers',
     async (configKind) => {
       const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-tracked-config-'));
       try {
@@ -686,15 +692,26 @@ describe('executeCodexFileRewindPlan', () => {
             process.platform === 'win32' ? 'file' : undefined,
           );
         } else {
-          await gitExec(['config', 'extensions.worktreeConfig', 'true'], repoPath);
           await writeFile(configFile, filterSection);
-          const worktreeConfig = await gitInternalPath('config.worktree');
-          await fs.mkdir(path.dirname(worktreeConfig), { recursive: true });
-          await fs.symlink(
-            path.relative(path.dirname(worktreeConfig), path.join(repoPath, ...configFile.split('/'))),
-            worktreeConfig,
-            process.platform === 'win32' ? 'file' : undefined,
-          );
+          let configPath: string;
+          if (configKind === 'config.worktree') {
+            await gitExec(['config', 'extensions.worktreeConfig', 'true'], repoPath);
+            configPath = await gitInternalPath('config.worktree');
+          } else {
+            const xdg = path.join(probeDir, 'xdg');
+            const override = path.join(probeDir, 'custom.gitconfig');
+            vi.stubEnv('HOME', probeDir);
+            vi.stubEnv('XDG_CONFIG_HOME', configKind === 'default XDG' ? undefined : xdg);
+            vi.stubEnv('GIT_CONFIG_GLOBAL', configKind === 'GIT_CONFIG_GLOBAL' ? override : undefined);
+            configPath = {
+              HOME: path.join(probeDir, '.gitconfig'),
+              XDG_CONFIG_HOME: path.join(xdg, 'git', 'config'),
+              'default XDG': path.join(probeDir, '.config', 'git', 'config'),
+              GIT_CONFIG_GLOBAL: override,
+            }[configKind];
+          }
+          await fs.mkdir(path.dirname(configPath), { recursive: true });
+          await fs.symlink(path.relative(path.dirname(configPath), path.join(repoPath, configFile)), configPath, 'file');
         }
 
         await writeFile('.gitattributes', '*.dat filter=b64\n');
@@ -733,6 +750,7 @@ describe('executeCodexFileRewindPlan', () => {
         expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
         expect(await head()).toBe(currentHead);
       } finally {
+        vi.unstubAllEnvs();
         await fs.rm(probeDir, { recursive: true, force: true });
       }
     },

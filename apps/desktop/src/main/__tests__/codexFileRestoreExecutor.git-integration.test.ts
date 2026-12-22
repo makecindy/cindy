@@ -580,14 +580,20 @@ describe('executeCodexFileRestorePlan', () => {
     expect(await head()).toBe(currentHead);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
-  it('leaves tracked external attributes and the conversation unchanged when restoration is rejected', async () => {
+  it.each(['direct', 'symlink parent'] as const)('preserves tracked external attributes and the conversation for %s paths', async (source) => {
     const attributesFile = 'config/working tree attributes';
     await writeFile(attributesFile, '# baseline attributes\n');
     const currentHead = await commitAll('seed attributes');
     const baselineCommit = await shadowSavepoint('turn-start');
     await writeFile(attributesFile, '# edited attributes\n');
     const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
-    await gitExec(['config', 'core.attributesFile', attributesFile], repoPath);
+    if (source === 'symlink parent') {
+      const deep = path.join(repoPath, 'config', 'deep');
+      await fs.mkdir(deep);
+      await fs.symlink(deep, path.join(repoPath, 'via'), 'dir');
+    }
+    const configuredPath = source === 'direct' ? attributesFile : 'via/../working tree attributes';
+    await gitExec(['config', 'core.attributesFile', configuredPath], repoPath);
     await gitExec(['config', 'filter.fixture.required', 'true'], repoPath);
     const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
     const commitThreadRollback = vi.fn();
@@ -607,6 +613,47 @@ describe('executeCodexFileRestorePlan', () => {
     expect(await readFile(attributesFile)).toBe('# edited attributes\n');
     expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
     expect(await head()).toBe(currentHead);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('protects an empty relative global config override before restoring', async () => {
+    const configFile = 'config/global';
+    await writeFile(configFile, '[filter "fixture"]\n\trequired = true\n');
+    const currentHead = await commitAll('seed global config');
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await writeFile(configFile, '');
+    const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+    vi.stubEnv('GIT_CONFIG_GLOBAL', configFile);
+    try {
+      await expect(executeCodexFileRestorePlanWithThreadRollback(
+        buildPlan([{ commit: afterEdit, baselineCommit }], currentHead), SESSION, { commitThreadRollback },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining(configFile) });
+      expect(commitThreadRollback).not.toHaveBeenCalled();
+      expect(await readFile(configFile)).toBe('');
+      expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+      expect(await head()).toBe(currentHead);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('allows restoring a home config excluded by an explicit global override', async () => {
+    const configFile = 'home/.gitconfig';
+    await writeFile(configFile, '[fixture]\n\tvalue = before\n');
+    const currentHead = await commitAll('seed inactive config');
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await writeFile(configFile, '');
+    const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+    vi.stubEnv('HOME', path.join(repoPath, 'home'));
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(repoPath, '.git', 'custom-config'));
+    try {
+      const result = await executeCodexFileRestorePlan(buildPlan([{ commit: afterEdit, baselineCommit }], currentHead));
+      expect(result?.restoredFiles).toEqual([configFile]);
+      expect(await readFile(configFile)).toBe('[fixture]\n\tvalue = before\n');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
   it('rejects restoring a tracked implicit attribute source through the info attributes symlink', async () => {

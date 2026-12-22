@@ -36,6 +36,21 @@ function isSameOrDescendant(parent: string, child: string): boolean {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+function gitHome(): string {
+  return process.env.HOME || os.homedir();
+}
+
+function xdgGitFile(name: 'attributes' | 'config'): string {
+  const base = process.env.XDG_CONFIG_HOME || `${gitHome()}${path.sep}.config`;
+  return `${base}${path.sep}git${path.sep}${name}`;
+}
+
+function globalGitConfigPaths(): string[] {
+  const override = process.env.GIT_CONFIG_GLOBAL;
+  if (override !== undefined) return override ? [override] : [];
+  return [xdgGitFile('config'), `${gitHome()}${path.sep}.gitconfig`];
+}
+
 function splitGitInputPath(filePath: string): { root: string; parts: string[] } {
   const root = path.parse(filePath).root;
   const separators = process.platform === 'win32' ? /[\\/]/ : /\//;
@@ -48,7 +63,18 @@ async function findAffectedGitInputPath(
   paths: readonly string[],
 ): Promise<string | undefined> {
   const affected = paths.map((filePath) => ({ filePath, absolute: path.resolve(repoRoot, filePath) }));
-  let { root: current, parts } = splitGitInputPath(inputPath);
+  const { root, parts } = splitGitInputPath(inputPath);
+  const changed = await walkGitInputPath(root || repoRoot, parts, affected);
+  if (changed || process.platform !== 'win32' || !parts.includes('..')) return changed;
+  const normalized = splitGitInputPath(path.resolve(repoRoot, inputPath));
+  return walkGitInputPath(normalized.root, normalized.parts, affected);
+}
+
+async function walkGitInputPath(
+  current: string,
+  parts: string[],
+  affected: readonly { filePath: string; absolute: string }[],
+): Promise<string | undefined> {
   let links = 0;
   for (let i = 0; i < parts.length; i += 1) {
     const segment = parts[i];
@@ -93,11 +119,12 @@ async function assertStablePrimaryGitConfig(
     if (!output || /[\0\uFFFD]/.test(output)) {
       throw new Error('无法确认 Git 主配置文件路径');
     }
-    return path.resolve(realRoot, output);
+    return output;
   };
   for (const configFile of [
-    path.join(await gitDir('--git-common-dir'), 'config'),
-    path.join(await gitDir('--git-dir'), 'config.worktree'),
+    `${await gitDir('--git-common-dir')}${path.sep}config`,
+    `${await gitDir('--git-dir')}${path.sep}config.worktree`,
+    ...globalGitConfigPaths(),
   ]) {
     const changed = await findAffectedGitInputPath(configFile, realRoot, paths);
     if (changed) throw checkoutFenceError(changed, '本次操作会改变 Git 主配置文件');
@@ -133,8 +160,7 @@ async function assertStableConfigIncludes(
     const include = match[1];
     if (!path.isAbsolute(include) && !origin.startsWith('file:')) throw new Error('无法确认 Git 配置包含来源');
     const includePath = path.isAbsolute(include) ? include : `${path.dirname(origin.slice(5))}${path.sep}${include}`;
-    const absoluteInclude = path.isAbsolute(includePath) ? includePath : `${repoRoot}${path.sep}${includePath}`;
-    const changed = await findAffectedGitInputPath(absoluteInclude, realRoot, paths);
+    const changed = await findAffectedGitInputPath(includePath, realRoot, paths);
     if (changed) throw checkoutFenceError(changed, '本次操作会改变 Git 配置包含文件');
   }
 }
@@ -166,20 +192,15 @@ async function assertStableFilterAttributes(
   }
 
   const realRoot = await fs.realpath(repoRoot);
-  const attributesFiles = [path.isAbsolute(infoAttributesPath)
-    ? infoAttributesPath
-    : path.resolve(realRoot, infoAttributesPath)];
+  const attributesFiles = [infoAttributesPath];
   if (stdout === undefined) {
-    const configHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-    attributesFiles.push(path.resolve(configHome, 'git', 'attributes'));
+    attributesFiles.push(xdgGitFile('attributes'));
   } else {
     const attributesPath = stdout.slice(0, -1);
     if (!stdout.endsWith('\0') || /[\0\uFFFD]/.test(attributesPath)) {
       throw new Error('无法确认 core.attributesFile 配置的 Git 属性文件');
     }
-    if (attributesPath) {
-      attributesFiles.push(path.isAbsolute(attributesPath) ? attributesPath : path.resolve(realRoot, attributesPath));
-    }
+    if (attributesPath) attributesFiles.push(attributesPath);
   }
 
   for (const attributesFile of attributesFiles) {
