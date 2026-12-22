@@ -173,7 +173,7 @@ function ChooseView({
           </li>
         ))}
       </ul>
-      <p className="mt-3.5 text-12 text-[var(--text-tertiary)]">{t('localDbGate.guestAdoption.hint')}</p>
+      <p className="mt-3.5 break-keep text-12 text-[var(--text-tertiary)] [overflow-wrap:anywhere]">{t('localDbGate.guestAdoption.hint')}</p>
       <div className="mt-5 flex flex-wrap justify-end gap-2.5">
         {org ? accept : decline}
         {org ? decline : accept}

@@ -14,7 +14,7 @@ export default {
     if (ui.case === 'default' || ui.case === 'org') {
       const accept = page.getByRole('button', { name: await ui.t('localDbGate.guestAdoption.accept') });
       const boxes = page.getByRole('checkbox');
-      assert.equal(await boxes.count(), 6);
+      assert.equal(await boxes.count(), 7);
       assert.equal(await boxes.last().isChecked(), ui.case === 'default');
       const checked = [];
       for (const box of await boxes.all()) if (await box.isChecked()) { checked.push(box); await box.click(); }

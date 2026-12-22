@@ -12,7 +12,7 @@ const personal: User = {
 const org: User = { ...personal, membershipKind: 'org', orgId: 'fixture-org', orgName: 'Example Studio', orgSlug: 'example' };
 
 const offer: GuestAdoptionOffer = {
-  counts: { tasks: 12, projects: 3, schedules: 2, memory: 4, customProviders: 2, nativeSubscriptions: 1 },
+  counts: { tasks: 12, projects: 3, schedules: 2, memory: 4, partners: 2, customProviders: 2, nativeSubscriptions: 1 },
 };
 
 const views: Record<string, GuestAdoptionView> = {
