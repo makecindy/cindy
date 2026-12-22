@@ -1051,10 +1051,10 @@ function refusedTurnFragmentSet(
   return dropped;
 }
 
-export function stripRefusedTurnFragments(
-  messages: HandoffSourceMessage[],
+export function stripRefusedTurnFragments<T extends HandoffSourceMessage>(
+  messages: T[],
   stripAfterRefusedUserClientId?: string | readonly string[],
-): HandoffSourceMessage[] {
+): T[] {
   const dropped = refusedTurnFragmentSet(messages, stripAfterRefusedUserClientId);
   return dropped.size > 0 ? messages.filter((row) => !dropped.has(row)) : messages;
 }

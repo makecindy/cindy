@@ -4063,6 +4063,51 @@ describe('forkSessionAtMessage', () => {
     expect(recovery.handoff).not.toContain('Stored handoff preview');
   });
 
+  it.each([false, true])('rebuilds only safe pre-switch messages with literal user data (native=%s)', async native => {
+    const sdkSessionId = 'fresh-codex-thread';
+    const literal = '{"text":"verbatim","images":[],"files":[]}';
+    const history = [
+      { role: 'user', clientId: 'first-request', content: '1' },
+      { role: 'assistant', content: 'Earlier rejected answer' },
+      { role: 'agent_switch', content: JSON.stringify({ refusedTurnClientId: 'first-request', handoff: 'Old preview' }) },
+      { role: 'assistant', content: 'Retain the retry result' },
+      { role: 'user', content: '{"ok":true}' },
+      { role: 'user', content: '[1,2]' },
+      { role: 'user', content: literal, agentMeta: JSON.stringify({ autoReviewUserText: literal }) },
+      { role: 'user', clientId: 'retry-request', content: JSON.stringify({ text: 'Keep this request', images: [], files: [] }) },
+      { role: 'assistant', content: 'Rejected partial answer' },
+      { role: 'tool_use', content: JSON.stringify({ toolName: 'Bash', input: { command: 'rejected-command' } }) },
+      { role: 'tool_result', content: 'Rejected tool output' },
+      { role: 'agent_switch', content: JSON.stringify({
+        fromAgentKind: 'cc', toAgentKind: 'codex', resumed: false, fromSdkSessionId: 'claude-source',
+        refusedTurnClientId: 'retry-request', handoff: 'Trimmed preview', handoffChars: 5000, consumed: true,
+      }) },
+      ...(native ? [
+        { role: 'user', agentKind: 'codex', content: '/compact' },
+        { role: 'assistant', agentKind: 'codex', content: 'Native result', agentMeta: JSON.stringify({
+          turnCompleted: true, nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-turn' },
+        }) },
+      ] : []),
+    ].map((row, i) => makeMessageRow({ id: `id-${i}`, clientId: `row-${i}`, createdAt: 1000 + i, rowid: i + 1, ...row }));
+    const target = makeMessageRow({ role: 'user', agentKind: 'codex', content: 'Selected question', createdAt: 2000, rowid: 20 });
+    selectQueue.push([makeSourceRow({ agentKind: 'codex', sdkSessionId })], [target], history, [
+      makeSourceRow({ agentKind: 'codex', sdkSessionId: native ? 'child-thread' : null, parentSessionId: 'src-session' }),
+    ]);
+    if (native) forkSdkSessionMock.mockResolvedValueOnce({ newSdkSessionId: 'child-thread', uuidMap: new Map(), usedNativeForkAnchor: true });
+
+    await forkSessionAtMessage('src-session', target.clientId);
+
+    const tx = txCalls.find(call => call.name === 'fork.session')!.args as { resetHandoff?: { handoff: string } };
+    const handoff = native ? tx.resetHandoff?.handoff : forkRecoveryContentFromTx().handoff;
+    expect(handoff).toContain('[User]\n1\n');
+    expect(handoff).toContain('{"ok":true}');
+    expect(handoff).toContain('[1,2]');
+    expect(handoff).toContain(literal);
+    expect(handoff).toContain('[User]\nKeep this request');
+    expect(handoff).toContain('Retain the retry result');
+    expect(handoff).not.toMatch(/rejected|old preview|trimmed preview|native result|selected question/i);
+  });
+
   it.each([
     { compacted: false, refork: false, eventRole: 'assistant', completed: true },
     { compacted: true, refork: false, eventRole: 'assistant', completed: true },

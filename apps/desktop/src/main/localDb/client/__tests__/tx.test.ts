@@ -3023,7 +3023,12 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  it.each([false, true])('fork.session keeps child-local refusal anchors in truncated replay (detach=%s)', async detachAgentSwitchSessions => {
+  it.each([
+    { useInlineWorker: false, detachAgentSwitchSessions: false },
+    { useInlineWorker: false, detachAgentSwitchSessions: true },
+    { useInlineWorker: true, detachAgentSwitchSessions: false },
+    { useInlineWorker: true, detachAgentSwitchSessions: true },
+  ])('fork.session keeps child-local refusal anchors in truncated replay (inline=$useInlineWorker, detach=$detachAgentSwitchSessions)', async ({ useInlineWorker, detachAgentSwitchSessions }) => {
     await withClient(async client => {
       await seedSession(client, 'src');
       await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
@@ -3057,7 +3062,7 @@ describe('db worker tx handlers', () => {
         expect(await client.queryOne('SELECT content FROM messages WHERE id = ?', ['switch']))
           .toEqual({ content: JSON.stringify({ refusedTurnClientId: 'user', consumed: true, fromSdkSessionId: 'parent-sdk' }) });
       } finally { current.mockRestore(); }
-    });
+    }, { useInlineWorker });
   });
 
   it('fork.session normalizes legacy Claude transcript parent metadata before remapping', async () => {
