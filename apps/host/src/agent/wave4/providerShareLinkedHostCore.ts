@@ -29,6 +29,7 @@ export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   route: '来宾换到新路由登记时，同一分享在旧路由下的其他来宾随之移除，也调用 invalidate 让它们之前捕获的授权失效。',
   admission: '准入记活跃时落盘若发现存储已被改过而退场旧状态，这次准入改用重新读出的存储再判一次（不再记活跃），不凭旧状态放行。',
   stale: '向服务器发解绑前重读存储密文：桌面在上次失败后改过存储（例如重新登记了这个分享并存回来宾双钥）就退场旧状态，按新读出的存储重来一次，只解绑新存储里仍是待解绑的分享，不凭内存里过时的待解绑删掉桌面刚恢复的服务器链接；没有待解绑时不重读，读不出就等下次重试。',
+  provisional: '重开存储时由解绑墓碑套成待解绑的分享先算暂定：拒绝来访，但 reconcile 用属主列表确认前，其他写入（登记、活动、撤权、加入方提交与退出）都按存储里原来的样子（去掉已撤权来宾）写回，墓碑留着；属主仍不拥有才由 reconcile 确认写成待解绑。这样桌面重新登记后的任何先到写入都不会把待解绑写进文件、再引出 remove。暂定分享的来宾被撤权时也记墓碑并按原样去掉。',
   reowned: 'reconcile 先清掉属主重新拥有的分享的解绑墓碑：开关关再开或换代次期间桌面重新登记了同一分享时，重开存储不再把它改回待解绑、也不向服务器发 remove；当前内存里它已因墓碑或本次未存上的解绑成了待解绑，就退场按存储重读。撤权与退出加入的墓碑不受影响；只清当前代次所在存储的墓碑，其他存储不受这次属主列表影响。',
   joiner: '加入方（L2）与属主侧共用同一份存储、写权和墓碑：退出加入按 [shareId, seed] 记墓碑，落盘失败或重开存储后仍保持退出。',
   member: '属主客户端必须是官方服务、账号网络、本机设备的直连成员客户端；supportsLinked 缺省视为不支持，返回 relay-unsupported。',
@@ -80,6 +81,8 @@ interface State {
   lastTouchSaveAt: number;
   unlinkRetryAt: Map<string, number>;
   unsaved: boolean;
+  saved: LinkedSharesVault;
+  provisional: Set<string>;
 }
 
 type Grant = { check(): void };
@@ -104,10 +107,10 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     return entry;
   }
 
-  function restrict(id: string, vault: LinkedSharesVault): LinkedSharesVault {
+  function restrict(id: string, vault: LinkedSharesVault, unlink = true): LinkedSharesVault {
     const entry = tombstones.get(id);
     if (!entry) return vault;
-    return { ...vault, hosted: vault.hosted.map(h => entry.unlinked.has(h.shareId)
+    return { ...vault, hosted: vault.hosted.map(h => unlink && entry.unlinked.has(h.shareId)
       ? (h.pendingUnlink ? h : { ...h, guests: [], pendingUnlink: true as const })
       : { ...h, guests: h.guests.filter(g => !entry.revoked.has(hostedGuestKey(h.shareId, g))) }),
       joined: vault.joined.filter(j => !entry.forgotten.has(joinedMark(j))) };
@@ -140,9 +143,22 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     if (closed || state !== s || sources.scope() !== s.key) throw ownerChanged();
   }
 
+  function durable(s: State, vault: LinkedSharesVault): LinkedSharesVault {
+    const held = (h: HostedLink) => h.pendingUnlink && s.provisional.has(h.shareId);
+    if (!vault.hosted.some(held)) return vault;
+    const revoked = tombstones.get(s.store.id)?.revoked;
+    const hosted: HostedLink[] = [];
+    for (const h of vault.hosted) {
+      if (!held(h)) { hosted.push(h); continue; }
+      const saved = s.saved.hosted.find(f => f.shareId === h.shareId);
+      if (saved) hosted.push({ ...saved, guests: saved.guests.filter(g => !revoked?.has(hostedGuestKey(h.shareId, g))) });
+    }
+    return { ...vault, hosted };
+  }
+
   function encode(s: State, vault: LinkedSharesVault) {
     guard(s);
-    const cipher = s.codec.encrypt(JSON.stringify(vault));
+    const cipher = s.codec.encrypt(JSON.stringify(durable(s, vault)));
     guard(s);
     return cipher;
   }
@@ -167,10 +183,13 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
       vault = saved;
     }
     if (sources.scope() !== key || closed) throw ownerChanged();
+    const saved = restrict(store.id, vault, false);
     vault = restrict(store.id, vault);
     const marks = tombstones.get(store.id);
     const unsaved = !!marks && marks.revoked.size + marks.unlinked.size + marks.forgotten.size > 0;
-    state = { key, store, codec, cipher, vault, business: new Map(), persistedAt: new Map(), lastTouchSaveAt: 0, unlinkRetryAt: new Map(), unsaved };
+    const provisional = new Set(saved.hosted.filter(h => !h.pendingUnlink && marks?.unlinked.has(h.shareId)).map(h => h.shareId));
+    state = { key, store, codec, cipher, vault, business: new Map(), persistedAt: new Map(), lastTouchSaveAt: 0, unlinkRetryAt: new Map(), unsaved,
+      saved, provisional };
     return state;
   }
 
@@ -190,11 +209,15 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     }
     const cipher = encrypted ?? encode(s, s.vault);
     if (Buffer.byteLength(cipher, 'utf8') > LINKED_SHARES_LIMITS.vaultBytes) throw new Error('AGENT_NET_LINKED_SHARES_TOO_LARGE');
+    const written = durable(s, s.vault);
     s.store.write(cipher, () => { guard(s); grant.check(); });
     s.cipher = cipher;
+    s.saved = written;
     s.unsaved = false;
     s.persistedAt.clear();
-    tombstones.delete(s.store.id);
+    for (const shareId of s.provisional) if (!s.vault.hosted.some(h => h.shareId === shareId && h.pendingUnlink)) s.provisional.delete(shareId);
+    if (s.provisional.size) tombstones.set(s.store.id, { revoked: new Map(), unlinked: new Set(s.provisional), forgotten: new Set() });
+    else tombstones.delete(s.store.id);
   }
 
   function apply(s: State, vault: LinkedSharesVault, label: string, grant: Grant | null) {
@@ -372,7 +395,10 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
   async function revokeGuests(match: (controller: string) => boolean): Promise<void> {
     const s = tryOpen();
     if (!s) return;
-    const { hosted, removed } = withoutHostedGuests(s.vault, ref => match(providerShareGuestPeer(ref.shareId, ref.memberId, ref.deviceId)));
+    const hit = (ref: LinkedGuestRef) => match(providerShareGuestPeer(ref.shareId, ref.memberId, ref.deviceId));
+    const { hosted, removed } = withoutHostedGuests(s.vault, hit);
+    const held = withoutHostedGuests({ ...s.saved, hosted: s.saved.hosted.filter(h => s.provisional.has(h.shareId)) }, hit).removed;
+    removed.push(...held.filter(ref => !removed.some(r => hostedGuestKey(r.shareId, r) === hostedGuestKey(ref.shareId, ref))));
     if (!removed.length) return;
     const marks = tombstonesFor(s.store.id);
     for (const ref of removed) {
@@ -403,6 +429,7 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     reowned(owned);
     const s = tryOpen();
     if (!s) return { nextAt: null };
+    if (s.provisional.size) { s.provisional.clear(); s.unsaved = true; }
     let grant: Grant | null = null;
     try { grant = sources.authority.capture(); } catch { grant = null; }
     const ours = () => state === s || (state === null && !closed && sources.scope() === s.key);
