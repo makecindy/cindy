@@ -25,14 +25,11 @@ vi.mock('react-i18next', async (importOriginal) => ({
   }),
 }));
 
-const { useExpandedBlockMemoryMock } = vi.hoisted(() => ({
-  useExpandedBlockMemoryMock: vi.fn(() => ({
+vi.mock('@/hooks/useExpandedBlockMemory', () => ({
+  useExpandedBlockMemory: () => ({
     expanded: true,
     setExpanded: vi.fn(),
-  })),
-}));
-vi.mock('@/hooks/useExpandedBlockMemory', () => ({
-  useExpandedBlockMemory: useExpandedBlockMemoryMock,
+  }),
 }));
 
 const { openBackgroundTasksTabMock } = vi.hoisted(() => ({
@@ -867,76 +864,5 @@ describe('AgentTaskCard', () => {
     });
     expect(openBackgroundTasksTabMock).not.toHaveBeenCalled();
     expect(progressLine(normal.container)).toBeNull();
-  });
-
-  it('surfaces a 1-line summary preview, status accent border, and explicit viewProcess button on collapsed completed ACP subagents', () => {
-    openSubagentsTabMock.mockClear();
-    useExpandedBlockMemoryMock.mockReturnValueOnce({
-      expanded: false,
-      setExpanded: vi.fn(),
-    });
-    const { container } = render(
-      withPanelHost(
-        'session-acp',
-        React.createElement(AgentTaskCard, {
-          sessionId: 'session-acp',
-          toolCall: {
-            clientId: 'acp-card-1',
-            role: 'tool_use',
-            content: '',
-            toolName: 'acp:subagent',
-            toolUseId: 'acp-subagent-1',
-          },
-          update: {
-            provider: 'acp',
-            taskId: 'acp-subagent-1',
-            parentToolUseId: 'acp-subagent-1',
-            status: 'completed',
-            title: 'Codebase Researcher',
-            model: 'Gemini Neon (High)',
-            summary: 'Confirmed wire-level subagent bridge and panel hydration.',
-            usage: { totalTokens: 8400, toolUses: 6, durationMs: 14000 },
-          },
-        }),
-      ),
-    );
-    const statusBox = container.querySelector('[data-agent-task-status="completed"]');
-    expect(statusBox?.className).toContain('border-l-[3px]');
-    expect(statusBox?.className).toContain('border-l-[var(--status-success)]');
-    const preview = container.querySelector('[data-agent-task-summary-preview="true"]');
-    expect(preview?.textContent).toBe('Confirmed wire-level subagent bridge and panel hydration.');
-    const inspectLabel = container.querySelector('[data-agent-task-inspect-label="true"]');
-    expect(inspectLabel?.textContent).toContain('chat.agentTask.viewProcess');
-    const openBtn = container.querySelector<HTMLButtonElement>('[data-agent-task-open-subagents="true"]');
-    expect(openBtn).not.toBeNull();
-    act(() => openBtn!.click());
-    expect(openSubagentsTabMock).toHaveBeenCalledWith('session-acp', {
-      focusRunId: 'acp-subagent-1',
-      focusProvider: 'acp',
-    });
-  });
-
-  it('applies failed surface and accent tokens on failed subagent cards', () => {
-    useExpandedBlockMemoryMock.mockReturnValueOnce({
-      expanded: false,
-      setExpanded: vi.fn(),
-    });
-    const { container } = render(
-      React.createElement(AgentTaskCard, {
-        update: {
-          provider: 'acp',
-          taskId: 'acp-fail-1',
-          status: 'failed',
-          title: 'Test Runner',
-          summary: '2 assertions failed in subagentRuns.test.ts',
-        },
-      }),
-    );
-    const statusBox = container.querySelector('[data-agent-task-status="failed"]');
-    expect(statusBox?.className).toContain('border-l-[var(--error-fg)]');
-    expect(statusBox?.className).toContain('bg-[var(--error-bg)]');
-    expect(container.querySelector('[data-agent-task-summary-preview="true"]')?.textContent).toBe(
-      '2 assertions failed in subagentRuns.test.ts',
-    );
   });
 });

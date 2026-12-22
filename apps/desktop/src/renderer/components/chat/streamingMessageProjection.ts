@@ -258,21 +258,9 @@ export function createStreamingMessageProjection() {
 
 export function createWorkGroupProjection() {
   let previous = new Map<string, Extract<RenderItem, { type: 'work_group' }>>();
-  let previousBatches = new Map<string, Extract<RenderItem, { type: 'subagent_batch' }>>();
   return (items: RenderItem[]): RenderItem[] => {
     const next = new Map<string, Extract<RenderItem, { type: 'work_group' }>>();
-    const nextBatches = new Map<string, Extract<RenderItem, { type: 'subagent_batch' }>>();
     const reuse = (item: RenderItem): RenderItem => {
-      if (item.type === 'subagent_batch') {
-        const old = previousBatches.get(item.key);
-        const unchanged =
-          old &&
-          old.items.length === item.items.length &&
-          item.items.every((child, index) => child === old.items[index]);
-        const result = unchanged ? old : item;
-        nextBatches.set(item.key, result);
-        return result;
-      }
       if (item.type !== 'work_group') return item;
       const children = item.children.map((child) => reuse(child) as typeof child);
       const old = previous.get(item.key);
@@ -287,7 +275,6 @@ export function createWorkGroupProjection() {
     };
     const result = items.map(reuse);
     previous = next;
-    previousBatches = nextBatches;
     return result;
   };
 }

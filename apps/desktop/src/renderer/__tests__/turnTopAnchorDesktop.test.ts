@@ -9,11 +9,7 @@ import {
   selectLatestTurnReplyKeyFromRenderItems,
   selectLatestTurnReplySpanFromRenderItems,
 } from '../components/chat/turnTopAnchorDesktop';
-import {
-  groupWorkRuns,
-  type AgentTaskRenderItem,
-  type RenderItem,
-} from '../components/chat/messageWorkGroups';
+import type { RenderItem } from '../components/chat/messageWorkGroups';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
 function createMessageItem(
@@ -375,50 +371,6 @@ describe('turnTopAnchorDesktop', () => {
         }),
       ];
       expect(selectLatestTurnReplySpanFromRenderItems(items)).toEqual({
-        startKey: 'assistant-final',
-        endKey: 'assistant-final',
-        questionKey: 'user-1',
-      });
-    });
-
-    it('starts reply span at final answer after a batched subagent_batch follows a standalone delivery message', () => {
-      const tasks: AgentTaskRenderItem[] = [1, 2, 3, 4].map((index) => ({
-        type: 'agent_task',
-        key: `task-sub-${index}`,
-        toolCall: {
-          id: `id-sub-${index}`,
-          clientId: `cid-sub-${index}`,
-          role: 'tool_use',
-          content: '',
-          toolUseId: `tu-sub-${index}`,
-          toolName: 'acp:subagent',
-          createdAt: `2026-03-30T00:00:0${index}Z`,
-        },
-        update: {
-          provider: 'acp',
-          taskId: `acp-sub-${index}`,
-          parentToolUseId: `acp-sub-${index}`,
-          status: 'completed',
-          title: `Worker ${index}`,
-        },
-        result: `Done ${index}`,
-      }));
-      const rawItems: RenderItem[] = [
-        createMessageItem('user-1', { role: 'user', content: 'Run parallel checks' }),
-        createMessageItem('assistant-delivery', {
-          role: 'assistant',
-          content: 'Dispatching parallel workers now.',
-        }),
-        ...tasks,
-        createMessageItem('assistant-final', {
-          role: 'assistant',
-          content: 'All four workers finished cleanly.',
-        }),
-      ];
-      const grouped = groupWorkRuns(rawItems, false);
-      expect(grouped.some((item) => item.type === 'subagent_batch')).toBe(true);
-      expect(selectLatestTurnReplyKeyFromRenderItems(grouped)).toBe('assistant-final');
-      expect(selectLatestTurnReplySpanFromRenderItems(grouped)).toEqual({
         startKey: 'assistant-final',
         endKey: 'assistant-final',
         questionKey: 'user-1',

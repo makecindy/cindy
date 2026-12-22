@@ -297,21 +297,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   const StatusIcon = statusIcon(status);
   const statusIconClassName = cn(
     'text-[var(--text-secondary)]',
-    isSubagent && status === 'completed' && 'font-medium text-[var(--status-success)]',
-    isSubagent && status === 'running' && 'font-medium text-[var(--warning-accent)]',
-    status === 'failed' && 'font-medium text-[var(--error-fg)]',
-  );
-  const cardSurfaceClassName = cn(
-    'w-full rounded-xl border px-3 py-2',
-    isSubagent && 'border-l-[3px]',
-    status === 'failed' && isSubagent
-      ? 'border-[var(--error-border)] border-l-[var(--error-fg)] bg-[var(--error-bg)]'
-      : cn(
-          'border-[var(--border-default)] bg-[var(--surface-elevated)]',
-          isSubagent && status === 'completed' && 'border-l-[var(--status-success)]',
-          isSubagent && status === 'running' && 'border-l-[var(--warning-accent)]',
-          isSubagent && status === 'stopped' && 'border-l-[var(--text-tertiary)]',
-        ),
+    status === 'failed' && 'text-[var(--error-fg)]',
   );
   const AvatarIcon = isWorkflow ? Workflow : isBash ? SquareTerminal : Bot;
   const title = compactText(
@@ -492,21 +478,13 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     return null;
   }, [isBash, isWorkflow, status, t, update?.lastToolName, update?.lastToolSummary, update?.recentActivities]);
 
-  const summaryPreview =
-    isSubagent && status !== 'running' && !expanded
-      ? compactText(summary, 180)
-      : undefined;
-
   return (
     <div
       data-render-item-key={renderItemKey}
       className="flex w-full justify-start"
       {...(toolCall?.clientId ? { 'data-message-client-id': toolCall.clientId } : {})}
     >
-      <div
-        data-agent-task-status={status}
-        className={cardSurfaceClassName}
-      >
+      <div className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2">
         <div className="flex w-full items-start gap-2">
         <button
           type="button"
@@ -522,30 +500,12 @@ export const AgentTaskCard = memo(function AgentTaskCard({
                   : t('chat.agentTask.showDetails'),
               })}
         >
-          <span
-            className={cn(
-              'mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full',
-              status === 'failed' && isSubagent
-                ? 'border border-[var(--error-border)] bg-[var(--surface-elevated)] text-[var(--error-fg)]'
-                : 'bg-[var(--surface-chip)] text-[var(--text-secondary)]',
-            )}
-          >
+          <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]">
             <AvatarIcon size={14} aria-hidden="true" />
           </span>
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-2">
-              {isSubagent && (
-                <span
-                  className={cn(
-                    'shrink-0 rounded px-1.5 py-0.5 text-11 font-medium leading-none',
-                    status === 'failed'
-                      ? 'border border-[var(--error-border)] bg-[var(--surface-elevated)] text-[var(--error-fg)]'
-                      : 'bg-[var(--surface-chip)] text-[var(--text-secondary)]',
-                  )}
-                >
-                  {t('rightSidebar.tabs.kinds.subagents')}
-                </span>
-              )}
+              {isSubagent && <span className="shrink-0 text-11 text-[var(--text-secondary)]">{t('rightSidebar.tabs.kinds.subagents')}</span>}
               <span className="min-w-0 flex-1 truncate text-14 font-medium leading-[1.428571] text-[var(--text-primary)]">
                 {title}
               </span>
@@ -554,7 +514,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
                 {reportedStatus ?? t(`chat.agentTask.status.${status}`)}
               </span>
             </span>
-            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-12 leading-[1.333333] tabular-nums text-[var(--text-tertiary)]">
+            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-12 leading-[1.333333] text-[var(--text-tertiary)]">
               {meta.map((part) => (
                 <Fragment key={part.key}>
                   <span>{part.text}</span>
@@ -570,20 +530,6 @@ export const AgentTaskCard = memo(function AgentTaskCard({
               ))}
               {showLiveElapsed && startedAtMs !== undefined && <RunningElapsed startedAtMs={startedAtMs} />}
             </span>
-            {summaryPreview && (
-              <span
-                data-agent-task-summary-preview="true"
-                className={cn(
-                  'mt-1 block truncate text-12 leading-[1.4]',
-                  status === 'failed'
-                    ? 'text-[var(--error-fg)]'
-                    : 'text-[var(--text-secondary)]',
-                )}
-                title={summaryPreview}
-              >
-                {summaryPreview}
-              </span>
-            )}
             {liveActivity && (
               <span
                 data-agent-task-live-activity="true"
@@ -621,20 +567,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
               </span>
             )}
           </span>
-          {canOpenSubagentInPanel ? (
-            <span
-              data-agent-task-inspect-label="true"
-              className={cn(
-                'mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-11 font-medium leading-[1.454545]',
-                status === 'failed'
-                  ? 'border-[var(--error-border)] bg-[var(--surface-elevated)] text-[var(--error-fg)]'
-                  : 'border-[var(--border-default)] bg-[var(--surface)] text-[var(--text-secondary)]',
-              )}
-            >
-              <PanelRight size={12} aria-hidden="true" />
-              <span>{t('chat.agentTask.viewProcess')}</span>
-            </span>
-          ) : isWorkflow && canOpenInPanel ? (
+          {canOpenSubagentInPanel || isWorkflow && canOpenInPanel ? (
             <PanelRight
               size={14}
               className="mt-1 shrink-0 text-[var(--text-tertiary)]"

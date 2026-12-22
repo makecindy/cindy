@@ -802,6 +802,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
     || code === 'REMOTE_LOCAL_ONLY_PROVIDER'
     || code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
     || code === 'DEVICE_LINK_CONTROL_DISABLED'
+    || code === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED'
     || code === 'REMOTE_AGENT_RESUME_UNAVAILABLE';
 }
 

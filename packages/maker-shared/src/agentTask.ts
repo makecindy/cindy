@@ -3,8 +3,6 @@ import { PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from './deviceLinkContract.
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 export type AgentTaskTerminalStatus = Exclude<AgentTaskStatus, 'running'>;
 
-export const SUBAGENT_BATCH_THRESHOLD = 3;
-
 export function isRemoteSubagentControlUpdateRequired(error: unknown): boolean {
   const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
   if (record?.code === 'CHANNEL_NOT_ALLOWED' || record?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return true;

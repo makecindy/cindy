@@ -471,14 +471,14 @@ describe('历史窗口空洞 — 并行工具乱序完成', () => {
 describe('历史窗口空洞 — 被空洞收尾的组含长任务', () => {
   it('F. 组末尾是短子项、长任务在前时,时长取最大结束时间', () => {
     const messages: ChatMessage[] = [
-      mkUser('u1', '2026-07-23T16:00:00.000Z', '跑个长构建'),
+      mkUser('u1', '2026-07-23T16:00:00.000Z', '跑个长 Task'),
       {
         clientId: 'taskA',
         role: 'tool_use',
         content: '',
         toolUseId: 'tu-taskA',
-        toolName: 'Bash',
-        toolInput: { command: 'pnpm build' },
+        toolName: 'Task',
+        toolInput: { description: '慢的' },
         createdAt: '2026-07-23T16:00:10.000Z',
       },
       mkThinking('th1', '2026-07-23T16:00:30.000Z'),

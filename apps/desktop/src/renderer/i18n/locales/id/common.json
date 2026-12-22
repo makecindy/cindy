@@ -411,7 +411,10 @@
       "MIGRATION_EXTERNAL_LINK": "Proyek berisi tautan ke luar direktori atau rantai tautan yang belum didukung; berkas sumber tidak diubah.",
       "MIGRATION_REQUIRES_REPOSITORY_ROOT": "Untuk proyek Git, direktori tugas harus berupa akar repositori.",
       "MIGRATION_SUBMODULE_UNSUPPORTED": "Proyek dengan submodul Git belum bisa dipindahkan.",
-      "MIGRATION_NO_SPACE": "Ruang tersedia di komputer tujuan tidak cukup.",
+      "MIGRATION_NO_SPACE": "Ruang di komputer tujuan tidak cukup. Kosongkan ruang di sana lalu coba lagi.",
+      "MIGRATION_PEER_REJECTED": "Komputer lain menolak tugas. Periksa izin kendali jarak jauh di komputer tersebut lalu coba lagi.",
+      "MIGRATION_RELAY_BLOCKED": "Pengaturan relai yang dihosting sendiri memblokir lampiran tugas. Periksa pengaturan dan gunakan koneksi yang mendukung lampiran.",
+      "MIGRATION_OUTCOME_UNKNOWN": "Pengiriman belum dikonfirmasi. Periksa apakah tugas sudah ada di komputer lain sebelum mencoba lagi.",
       "MIGRATION_TARGET_MODEL_UNAVAILABLE": "Komputer tujuan tidak punya model untuk engine tugas ini. Hubungkan penyedia di sana dulu.",
       "MIGRATION_UNSUPPORTED": "Perbarui Cindy di kedua komputer untuk memindahkan tugas di antara keduanya.",
       "MIGRATION_TASK_QUEUED": "Tugas ini punya pesan dalam antrean. Selesaikan atau hapus pesan itu dulu sebelum memindahkan.",
@@ -1555,7 +1558,10 @@
       "detachToNewWindow": "Pisahkan ke jendela baru",
       "dropToMergeSlot": "Lepaskan untuk gabung di sini",
       "dragToMergeHint": "Lepaskan untuk menggabungkan {{display}} ke jendela tujuan",
-      "dragChildToMergeHint": "Seret {{display}} ke bilah tab lain untuk menggabungkan"
+      "dragChildToMergeHint": "Seret {{display}} ke bilah tab lain untuk menggabungkan",
+      "switchInputSource": "Ganti metode input jarak jauh",
+      "localIme": "Gunakan metode input lokal",
+      "localImeHint": "Secara default menggunakan metode input komputer jarak jauh. Aktifkan jika komputer jarak jauh tidak memiliki metode input yang sesuai."
     },
     "settingUnsupported": "Komputer ini belum mendukung pengaturan ini",
     "privacyScreen": "Penutup layar saat terhubung",
@@ -9104,6 +9110,19 @@
           "hint": "Saat aktif, anggota lain yang @menyebut bot juga mendapat jawaban memakai proyek dan model grup ini. Pertanyaan mereka berjalan paling tinggi di Tinjauan otomatis, jadi tindakan tetap butuh persetujuanmu; pertanyaanmu sendiri memakai izin grup ini.",
           "guard": "Jika kamu tidak berbicara di grup, anggota dijeda setelah {{limit}} pertanyaan berturut-turut sampai kamu @menyebut bot di sana atau menekan Lanjutkan. Perintah hanya berlaku untukmu.",
           "paused": "Dijeda untuk anggota: mereka bertanya {{limit}} kali berturut-turut saat kamu tidak ada.",
+          "guardUnlimited": "Tanpa batas: anggota tetap mendapat jawaban saat kamu tidak ada, sehingga kuota modelmu terus terpakai. Perintah hanya berlaku untukmu.",
+          "limit": {
+            "label": "Pertanyaan berturut-turut saat kamu tidak ada",
+            "times": "{{limit}} pertanyaan",
+            "default": "{{limit}} pertanyaan (default)",
+            "unlimited": "Tanpa batas"
+          },
+          "unlimitedConfirm": {
+            "title": "Hapus batas pertanyaan anggota di {{name}}?",
+            "description": "Bot akan terus menjawab anggota saat kamu tidak ada tanpa jeda, sehingga kuota modelmu terus terpakai.",
+            "confirm": "Hapus batas",
+            "cancel": "Batal"
+          },
           "resume": "Lanjutkan",
           "chip": "Anggota boleh bertanya",
           "pausedChip": "Anggota dijeda",
@@ -12293,7 +12312,39 @@
     "title": "Data lokal belum bisa dibuka",
     "description": "Coba lagi, atau kembali ke pilihan masuk lalu pilih mode pemakaian lagi.",
     "retry": "Coba lagi",
-    "backToLogin": "Kembali ke pilihan masuk"
+    "backToLogin": "Kembali ke pilihan masuk",
+    "guestAdoption": {
+      "title": "Bawa konten dari saat belum masuk?",
+      "description": "Salinannya dibuat di akun ini. Tidak ada yang dihapus dari status belum masuk.",
+      "items": {
+        "tasks": "Tugas",
+        "projects": "Proyek",
+        "schedules": "Tugas terjadwal",
+        "memory": "Memori",
+        "partners": "Rekan",
+        "customProviders": "Penyedia kustom",
+        "nativeSubscriptions": "Langganan Claude / Codex"
+      },
+      "transferNote": "Pindah ke akun ini",
+      "hint": "Plugin, koneksi MCP, obrolan grup rekan, dan obrolan antar-rekan tidak ikut dibawa · Pilih “Nanti” dan kami tidak akan bertanya lagi",
+      "accept": "Bawa",
+      "decline": "Nanti",
+      "adoptingTitle": "Membawa konten…",
+      "resumingTitle": "Melanjutkan…",
+      "adoptingDescription": "Bisa makan beberapa menit. Jika keluar, tidak ada yang hilang; akan dilanjutkan saat dibuka lagi.",
+      "progressLabel": "Progres",
+      "phase": {
+        "copying": "Menyalin data",
+        "pruning": "Menyiapkan pilihan",
+        "files": "Menyalin proyek dan memori",
+        "finishing": "Menyelesaikan"
+      },
+      "failedTitle": "Gagal menyelesaikan",
+      "failedDescription": "Konten saat belum masuk tidak berubah. Anda bisa mencoba lagi.",
+      "skip": "Jangan bawa",
+      "retry": "Coba lagi",
+      "done": "Konten dari saat belum masuk sudah dibawa"
+    }
   },
   "login": {
     "networkResponseHint": "Layanan login memberi respons tak terduga. Permintaan mungkin dicegat jaringan perantara atau Proxy. Periksa pengaturan jaringan dan Proxy.",
@@ -13969,6 +14020,13 @@
       "runningTaskTitle": "Hentikan tugas dan ganti akun?",
       "runningTaskDescription": "Ada tugas yang sedang berjalan. Mengganti akun akan menghentikannya lebih dulu, dan pekerjaan yang belum selesai tidak akan dilanjutkan.",
       "runningTaskConfirm": "Hentikan Tugas dan Ganti",
+      "scheduleTitle": "Ganti akun?",
+      "scheduleDescription_one": "{{count}} tugas terjadwal di akun ini akan dijeda dan berlanjut saat Anda kembali.",
+      "scheduleDescription_other": "{{count}} tugas terjadwal di akun ini akan dijeda dan berlanjut saat Anda kembali.",
+      "scheduleConfirm": "Ganti",
+      "scheduleContinue": "Lanjutkan",
+      "runningTaskWithSchedulesDescription_one": "Ada tugas yang sedang berjalan. Mengganti akun akan menghentikannya, dan {{count}} tugas terjadwal dijeda sampai Anda kembali.",
+      "runningTaskWithSchedulesDescription_other": "Ada tugas yang sedang berjalan. Mengganti akun akan menghentikannya, dan {{count}} tugas terjadwal dijeda sampai Anda kembali.",
       "startFailed": "Tidak bisa membuka halaman masuk. Coba lagi nanti",
       "addAccount": "Masuk ke akun lain",
       "back": "Kembali",
@@ -19258,18 +19316,7 @@
       "startedAt": "Dimulai pukul {{time}}",
       "recentOutput": "Output terbaru · diperbarui {{time}} lalu",
       "noOutputYet": "Belum ada output",
-      "recentActivity": "Aktivitas terbaru",
-      "viewProcess": "Lihat proses",
-      "batch": {
-        "count_one": "{{count}} Subagent",
-        "count_other": "{{count}} Subagent",
-        "completedCount": "{{count}} selesai",
-        "failedCount": "{{count}} gagal",
-        "stoppedCount": "{{count}} dihentikan",
-        "expandAll": "Buka semua",
-        "collapseAll": "Tutup",
-        "openPanel": "Lihat di panel"
-      }
+      "recentActivity": "Aktivitas terbaru"
     },
     "planPill": {
       "step": "Langkah {{current}} dari {{total}}",
@@ -20407,6 +20454,7 @@
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Mesin plugin ini tidak dapat memakai alat di komputer tempat tugas berada, jadi belum bisa menjalankan tugas ini dari komputer lain. Pilih mesin atau model lain.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Mesin plugin ini hanya dapat menjalankan tugas di komputer ini. Komputer lain belum bisa memakainya.",
       "REMOTE_AGENT_RESUME_REJECTED": "Komputer yang menjalankan model tidak bisa melanjutkan tugas ini. Buat tugas baru dari daftar tugas dan salin isi yang perlu dilanjutkan. Tugas asli dan pesan yang mengantre tetap disimpan.",
+      "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Permintaan jarak jauh dijeda oleh batas penggunaan 30 hari penyedia ini. Periksa penggunaan di Remote & Sharing, naikkan atau nonaktifkan batasnya, lalu kirim ulang pesan.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Model ini sudah mencapai batas porsi model yang ditetapkan pemiliknya. Pilih model lain yang tersedia untuk melanjutkan.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Komputer itu belum membuka penyedia atau model yang dipilih untukmu. Jika itu komputermu sendiri, aktifkan “Izinkan komputer lain memakai model komputer ini” di pengaturan Koneksi Jarak Jauh-nya; jika orang lain membagikannya, minta mereka menyesuaikan akses di Remote & Sharing. Atau pilih model lain.",
       "REMOTE_AGENT_FORK_FAILED": "Komputer yang menjalankan Agent tidak dapat memulai tugas baru dari sini. Coba lagi, atau coba dengan pesan lain.",
@@ -24826,6 +24874,8 @@
     "confirm": {
       "logoutTitle": "Keluar",
       "logoutDescription": "Keluar dari akun saat ini?",
+      "logoutScheduleDescription_one": "{{count}} tugas terjadwal akan dijeda dan berlanjut saat Anda masuk lagi.",
+      "logoutScheduleDescription_other": "{{count}} tugas terjadwal akan dijeda dan berlanjut saat Anda masuk lagi.",
       "logoutConfirm": "Keluar",
       "cancel": "Batal",
       "sessionExpiredTitle": "Login sudah kedaluwarsa",

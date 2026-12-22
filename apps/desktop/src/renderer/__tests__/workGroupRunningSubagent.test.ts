@@ -112,7 +112,7 @@ describe('运行中子 Agent — 已回答 turn(groupAnsweredTurnItems)', () => 
     expect(workGroups(items).length).toBeGreaterThan(0);
   });
 
-  it('B. status=completed 的子 Agent 同样平铺可见（不折进 work_group），前后过程仍正常折叠', () => {
+  it('B. status=completed 的子 Agent 仍折进 work_group 归档(不回归)', () => {
     const messages = answeredTurnMessages();
     const taskUpdates = new Map<string, AgentTaskUpdate>([
       ['tu-task1', mkUpdate('task1', 'completed')],
@@ -120,83 +120,8 @@ describe('运行中子 Agent — 已回答 turn(groupAnsweredTurnItems)', () => 
 
     const items = groupWorkRuns(buildRenderItems(messages, taskUpdates).items, false);
 
-    expect(findFlatAgentTask(items, 'task1')).toBeDefined();
-    expect(isFoldedIntoWorkGroup(items, 'task1')).toBe(false);
-    expect(workGroups(items).length).toBeGreaterThan(0);
-  });
-
-  it('D. 连续终态子 Agent <= 3 平铺，> 3 聚合成 subagent_batch，running 始终留在批外', () => {
-    const makeBatchTurn = (statuses: AgentTaskUpdate['status'][]) => {
-      const messages: ChatMessage[] = [mkUser('u1')];
-      const taskUpdates = new Map<string, AgentTaskUpdate>();
-      statuses.forEach((status, index) => {
-        const id = `t${index + 1}`;
-        messages.push(mkTask(id, `Role ${index + 1}`));
-        if (status !== 'running') {
-          messages.push(mkResult(`r${index + 1}`, `tu-${id}`, `done ${index + 1}`));
-        }
-        taskUpdates.set(`tu-${id}`, {
-          ...mkUpdate(id, status),
-          title: `Role ${index + 1}`,
-          createdAt: `2026-07-01T00:00:0${index}Z`,
-          updatedAt: `2026-07-01T00:00:1${index}Z`,
-        });
-      });
-      messages.push(mkAssistant('final', '汇总完成', true));
-      return groupWorkRuns(buildRenderItems(messages, taskUpdates).items, false);
-    };
-
-    const three = makeBatchTurn(['completed', 'completed', 'completed']);
-    expect(three.map((item) => item.type)).toEqual([
-      'message',
-      'agent_task',
-      'agent_task',
-      'agent_task',
-      'message',
-    ]);
-
-    const four = makeBatchTurn(['completed', 'completed', 'completed', 'completed']);
-    expect(four.map((item) => item.type)).toEqual(['message', 'subagent_batch', 'message']);
-    expect(four[1]?.type === 'subagent_batch' && four[1].items).toHaveLength(4);
-
-    const sixWithFailure = makeBatchTurn([
-      'completed',
-      'completed',
-      'completed',
-      'completed',
-      'completed',
-      'failed',
-    ]);
-    expect(sixWithFailure.map((item) => item.type)).toEqual([
-      'message',
-      'subagent_batch',
-      'message',
-    ]);
-    expect(sixWithFailure[1]?.type === 'subagent_batch' && sixWithFailure[1].items).toHaveLength(6);
-
-    const fourPlusRunning = makeBatchTurn([
-      'completed',
-      'completed',
-      'completed',
-      'completed',
-      'running',
-    ]);
-    expect(fourPlusRunning.map((item) => item.type)).toEqual([
-      'message',
-      'subagent_batch',
-      'agent_task',
-      'message',
-    ]);
-
-    const allFailed = makeBatchTurn(['failed', 'failed', 'failed', 'failed']);
-    expect(allFailed.map((item) => item.type)).toEqual([
-      'message',
-      'agent_task',
-      'agent_task',
-      'agent_task',
-      'agent_task',
-      'message',
-    ]);
+    expect(findFlatAgentTask(items, 'task1')).toBeUndefined();
+    expect(isFoldedIntoWorkGroup(items, 'task1')).toBe(true);
   });
 });
 

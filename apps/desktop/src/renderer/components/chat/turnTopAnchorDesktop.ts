@@ -95,7 +95,6 @@ function buildTurnReplyCandidatesFromRenderItems(
       item.type === 'work_group' ||
       item.type === 'tool_segment' ||
       item.type === 'agent_task' ||
-      item.type === 'subagent_batch' ||
       item.type === 'agent_plan' ||
       (item as any).type === 'interaction' ||
       (item as any).type === 'ask_user' ||
@@ -161,7 +160,6 @@ export function selectLatestTurnReplySpanFromRenderItems(
       (renderItems[probeIdx].type === 'bot_started_tasks' ||
         renderItems[probeIdx].type === 'ghost_card' ||
         renderItems[probeIdx].type === 'agent_task' ||
-        renderItems[probeIdx].type === 'subagent_batch' ||
         (renderItems[probeIdx].type === 'message' && (
           (renderItems[probeIdx] as any).message?.systemCardType === 'bot-session-task' ||
           (renderItems[probeIdx] as any).message?.systemCardType === 'bot-session-task-result' ||
