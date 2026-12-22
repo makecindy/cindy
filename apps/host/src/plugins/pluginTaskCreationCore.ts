@@ -161,7 +161,8 @@ export function preparePluginTaskCreation(input: {
           if (row.id !== taskId || row.source !== 'plugin' || row.agentDeviceId || row.remoteHostId
             || row.agentKind !== route.agentKind || row.providerId !== route.providerId || row.model !== route.model
             || row.effort !== route.effort || row.fastMode !== route.fastMode || row.permissionMode !== permissionMode
-            || (projectDir !== undefined && row.workingDir !== projectDir) || row.projectDir !== membership.projectDir
+            || (projectDir !== undefined && row.workingDir !== projectDir)
+            || row.projectDir !== normalizeWorkingDirForStorage(membership.projectDir)
             || row.workspaceKind !== membership.workspaceKind) {
             throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Session admission changed the requested route');
           }

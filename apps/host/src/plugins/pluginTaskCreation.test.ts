@@ -28,6 +28,7 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { parseAuxiliaryModelRef, type ParsedAuxiliaryModelRef } from '../../../desktop/src/shared/auxiliaryModelChain.js';
 import { encodeCatalogModelPin } from '../../../desktop/src/shared/catalogModelPin.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostSessionReader } from '../agent/companion-assembly.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
@@ -235,17 +236,32 @@ test('a create without a route uses the plugin task model and folder, and an iso
     [caps.ok && caps.data.pluginDefaultModel, caps.ok && caps.data.autoTitle, caps.ok && caps.data.createPermissionMode],
     [false, true, true],
   );
+  const stored = normalizeWorkingDirForStorage(folder);
   assert.deepEqual(f.created(await f.create()), {
     title: 'Plugin task', agentKind: 'codex', model: 'gpt-5.4', providerId: 'xd', effort: 'high', permissionMode: 'ask',
-    workingDir: folder, projectDir: folder, workspaceKind: 'project',
+    workingDir: stored, projectDir: stored, workspaceKind: 'project',
   });
   const isolated = f.created(await f.create({ isolatedWorkspace: true }));
-  assert.notEqual(isolated.workingDir, folder);
+  assert.notEqual(isolated.workingDir, stored);
   assert.deepEqual([isolated.projectDir, isolated.workspaceKind, isolated.model], [null, 'dialogue', 'gpt-5.4']);
   assert.deepEqual(f.aux.reported, []);
   f.admitting(body => { f.hidePreferences(); return body; });
   f.refused(await f.create(), 'PERMISSION_DENIED');
   assert.equal(f.tasks(), 2);
+});
+
+test('a project saved in another spelling admits the task under its stored folder, and a different folder is still refused', async t => {
+  const f = await setup(t);
+  const folder = await fs.realpath(await fs.mkdtemp(path.join(f.profile, 'project-')));
+  const other = await fs.realpath(await fs.mkdtemp(path.join(f.profile, 'other-')));
+  f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(`${folder}${path.sep}`, Date.now());
+  f.configure({ agentKind: 'codex', model: 'gpt-5.4', providerId: 'xd', effort: 'high', workingDir: folder });
+  const stored = normalizeWorkingDirForStorage(folder);
+  const created = f.created(await f.create());
+  assert.deepEqual([created.workingDir, created.projectDir, created.workspaceKind], [stored, stored, 'project']);
+  f.admitting(body => ({ ...body, projectDir: other }));
+  f.refused(await f.create(), 'ROUTE_UNAVAILABLE');
+  assert.equal(f.tasks(), 1);
 });
 
 test('an open plugin route takes the auxiliary model, then the lightest new-task model, and never invents one', async t => {
