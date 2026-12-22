@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import type { SkillPublishConfirmRequest } from '../../../shared/skillhubPublishConfirm';
+import type { SkillPublishConfirmEvent, SkillPublishConfirmRequest } from '../../../shared/skillhubPublishConfirm';
 import { SkillPublishConfirmBridge } from '../publishConfirm';
 
 const base: Omit<SkillPublishConfirmRequest, 'requestId'> = {
@@ -45,7 +45,32 @@ describe('SkillPublishConfirmBridge', () => {
 
   it('refuses at once when no window received the card, and after the timeout', async () => {
     await expect(new SkillPublishConfirmBridge().request(base, () => false)).resolves.toEqual({ confirmed: false });
-    await expect(new SkillPublishConfirmBridge(5).request(base, () => true)).resolves.toEqual({ confirmed: false });
+    vi.useFakeTimers();
+    try {
+      const events: SkillPublishConfirmEvent[] = [];
+      const pending = new SkillPublishConfirmBridge(500).request(base, event => { events.push(event); return true; });
+      vi.advanceTimersByTime(500);
+      await expect(pending).resolves.toEqual({ confirmed: false });
+      expect(events).toEqual([expect.objectContaining(base), { kind: 'settled', requestId: events[0].requestId }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('dismisses only the answered card across windows, and dismisses remaining cards on cancellation', async () => {
+    const events: SkillPublishConfirmEvent[] = [];
+    const send = (event: SkillPublishConfirmEvent) => { events.push(event); return true; };
+    const bridge = new SkillPublishConfirmBridge();
+    const first = bridge.request(base, send);
+    const second = bridge.request(base, send);
+    const [a, b] = events;
+    expect(bridge.resolve(b.requestId, { confirmed: true, audience: { type: 'all' } })).toBe(true);
+    expect(bridge.resolve(b.requestId, { confirmed: false })).toBe(false);
+    expect(events.slice(2)).toEqual([{ kind: 'settled', requestId: b.requestId }]);
+    bridge.cancelAll();
+    expect(events[3]).toEqual({ kind: 'settled', requestId: a.requestId });
+    await expect(first).resolves.toEqual({ confirmed: false });
+    await expect(second).resolves.toEqual({ confirmed: true, audience: { type: 'all' } });
   });
 
   it('answers each card once', async () => {

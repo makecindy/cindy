@@ -3,12 +3,16 @@ import { randomUUID } from 'node:crypto';
 import {
   acceptedSkillPublishDecision,
   type SkillPublishConfirmDecision,
+  type SkillPublishConfirmEvent,
   type SkillPublishConfirmRequest,
 } from '../../shared/skillhubPublishConfirm.js';
 
 const CONFIRM_TIMEOUT_MS = 30 * 60_000;
 
+type Broadcast = (event: SkillPublishConfirmEvent) => boolean;
+
 interface Pending {
+  send: Broadcast;
   resolve: (decision: SkillPublishConfirmDecision) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -20,13 +24,13 @@ export class SkillPublishConfirmBridge {
 
   request(
     request: Omit<SkillPublishConfirmRequest, 'requestId'>,
-    send: (request: SkillPublishConfirmRequest) => boolean,
+    send: Broadcast,
   ): Promise<SkillPublishConfirmDecision> {
     const requestId = randomUUID();
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.settle(requestId, { confirmed: false }), this.timeoutMs);
       timer.unref?.();
-      this.pending.set(requestId, { resolve, timer });
+      this.pending.set(requestId, { resolve, timer, send });
       let delivered = false;
       try {
         delivered = send({ ...request, requestId });
@@ -52,5 +56,6 @@ export class SkillPublishConfirmBridge {
     this.pending.delete(requestId);
     clearTimeout(pending.timer);
     pending.resolve(decision);
+    pending.send({ kind: 'settled', requestId });
   }
 }

@@ -20,6 +20,13 @@ export interface SkillPublishConfirmRequest {
   unresolved: PublisherAudienceUnresolved[];
 }
 
+export type SkillPublishConfirmEvent = SkillPublishConfirmRequest | { kind: 'settled'; requestId: string };
+
+export function isSkillPublishConfirmSettled(value: unknown): value is { kind: 'settled'; requestId: string } {
+  return typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'settled'
+    && 'requestId' in value && typeof value.requestId === 'string';
+}
+
 export interface SkillPublishConfirmDecision {
   confirmed: boolean;
   audience?: SkillAudience;

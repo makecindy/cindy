@@ -45,6 +45,41 @@ it('preserves unresolved member IDs and an invited email when confirming a team 
   await waitFor(() => expect(resolvePublishConfirm).toHaveBeenCalledWith('show', { confirmed: true, audience }));
 });
 
+it('drops expired and remotely answered cards, including queued cards, without submitting a second answer', () => {
+  render(<SkillPublishConfirmHost />);
+  act(() => {
+    show(card);
+    show({ ...card, requestId: 'second', facts: { ...card.facts, name: 'dropped' } });
+    show({ ...card, requestId: 'third', facts: { ...card.facts, name: 'next' } });
+  });
+  expect(screen.getByText('demo')).toBeTruthy();
+  act(() => show({ kind: 'settled', requestId: 'second' }));
+  expect(screen.getByText('demo')).toBeTruthy();
+  act(() => show({ kind: 'settled', requestId: 'show' }));
+  expect(screen.getByText('next')).toBeTruthy();
+  act(() => show({ kind: 'settled', requestId: 'third' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(resolvePublishConfirm).not.toHaveBeenCalled();
+});
+
+it('locks audience selection and picker access until the visibility save settles', async () => {
+  const pending = Promise.withResolvers<{ success: boolean }>();
+  setPublishedVisibility.mockReturnValueOnce(pending.promise);
+  const saved = vi.fn();
+  render(<VisibilityEditorDialog open skillName="demo" currentTier="team"
+    onOpenChange={vi.fn()} onSaved={saved} onUnconfirmed={vi.fn()} />);
+  const picker = await screen.findByRole('button', { name: 'settings.ghosts.audience.add' });
+  const all = screen.getByRole('radio', { name: 'settings.ghosts.audience.all' });
+  expect(picker.matches(':disabled')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'skillhub.visibilityEditor.save' }));
+  expect(picker.matches(':disabled')).toBe(true);
+  expect(all.matches(':disabled')).toBe(true);
+  expect(setPublishedVisibility).toHaveBeenCalledWith(expect.objectContaining({ audience }));
+  await act(async () => pending.resolve({ success: true }));
+  expect(saved).toHaveBeenCalledOnce();
+  expect(picker.matches(':disabled')).toBe(false);
+});
+
 it('declines an outdated confirmation when the active organization changed', () => {
   render(<SkillPublishConfirmHost />);
   setDataOwnerGeneration('owner-b', 2);

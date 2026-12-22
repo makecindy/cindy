@@ -17,6 +17,16 @@ describe('Skill team visibility', () => {
     }
   });
 
+  it('only infers legacy department scopes when there is no explicit rule or mode', () => {
+    expect(skillAudienceFromServer({ visibleDepts: ['d1'] })).toEqual({ type: 'matchAny', departmentIds: ['d1'] });
+    expect(skillAudienceFromServer({ visibleDepts: [] })).toEqual({ type: 'all' });
+    expect(skillAudienceFromServer({ visibleDepts: ['d1'], visibilityAudience: null })).toBeNull();
+    expect(skillAudienceFromServer({ visibleDepts: ['d1'], audienceMode: 'unsupported' })).toBeNull();
+    expect(skillAudienceFromServer({ visibleDepts: [], audienceMode: 'departments' })).toBeNull();
+    expect(skillAudienceFromServer({ visibleDepts: [' '] })).toBeNull();
+    expect(skillAudienceFromServer({})).toBeNull();
+  });
+
   it('keeps a complete audience on read and requires v3 even to remove member rules', () => {
     const rule = { type: 'matchAny', membershipIds: ['member'], emails: ['future@example.com'] };
     expect(skillAudienceFromServer({ visibilityAudience: rule, audienceMode: 'departments', visibleDepts: [] })).toEqual(rule);

@@ -310,7 +310,7 @@ export class SkillhubMarketService {
       updatedAt?: string;
     }>(`/api/skills-hub/skills/${encodeURIComponent(name)}/visibility`);
     const audience = skillAudienceFromServer(result);
-    if (!audience && (result.visibilityAudience !== undefined || result.audienceMode !== undefined)) {
+    if (!audience && (result.visibilityAudience !== undefined || result.audienceMode !== undefined || result.visibleDepts !== undefined)) {
       throw new ServerApiError('AUDIENCE_UNSUPPORTED', 409, 'Unsupported Skill audience');
     }
     return {

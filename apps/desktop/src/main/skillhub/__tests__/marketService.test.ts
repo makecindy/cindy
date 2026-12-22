@@ -380,9 +380,9 @@ describe('SkillhubMarketService', () => {
     ]);
   });
 
-  it('sends departments on /v2 and members or emails on /v3, with the read version', async () => {
+  it.each(['departments', undefined])('sends departments on /v2 and members or emails on /v3, with the read version (mode %s)', async (audienceMode) => {
     const { fetch, calls } = makeFetch([
-      { visibleDepts: ['d-1'], audienceMode: 'departments', updatedAt: '2026-12-01T00:00:00.000Z', sharedTeams: [] },
+      { visibleDepts: ['d-1'], audienceMode, updatedAt: '2026-12-01T00:00:00.000Z', sharedTeams: [] },
       { slug: 'demo', visibility: 'shared' },
       { slug: 'demo', visibility: 'shared' },
       new ServerApiError('HTTP_404', 404, 'Not Found'),

@@ -46,7 +46,10 @@ export function skillAudienceFromServer(raw: {
 }): SkillAudience | null {
   if (raw.visibilityAudience !== undefined) return parseSkillAudience(raw.visibilityAudience);
   if (raw.audienceMode === 'all') return { type: 'all' };
-  if (raw.audienceMode === 'departments' && Array.isArray(raw.visibleDepts)) {
+  if (raw.audienceMode === undefined && Array.isArray(raw.visibleDepts) && !raw.visibleDepts.length) {
+    return { type: 'all' };
+  }
+  if ((raw.audienceMode === 'departments' || raw.audienceMode === undefined) && Array.isArray(raw.visibleDepts)) {
     return parseSkillAudience({ type: 'matchAny', departmentIds: raw.visibleDepts });
   }
   return null;

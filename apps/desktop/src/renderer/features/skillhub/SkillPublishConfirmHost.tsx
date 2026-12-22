@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { isDataOwnerPushStamp } from '../../../shared/dataOwnerPush';
 import { parseSkillAudience } from '../../../shared/skillhubAudience';
-import type { SkillPublishConfirmRequest } from '../../../shared/skillhubPublishConfirm';
+import { isSkillPublishConfirmSettled, type SkillPublishConfirmRequest } from '../../../shared/skillhubPublishConfirm';
 import { ALL_MEMBERS_DRAFT, type AudienceDraft } from '@cindy/plugin-protocol/audience-draft';
 import { SkillAudienceField } from './components/SkillAudienceField';
 import { draftOfSkillAudience, skillAudienceOfDraft } from './lib/skillAudienceDraft';
@@ -31,8 +31,16 @@ function isConfirmRequest(value: unknown): value is SkillPublishConfirmRequest {
 export function SkillPublishConfirmHost() {
   const [queue, setQueue] = useState<SkillPublishConfirmRequest[]>([]);
 
+  const finish = useCallback((requestId: string) => {
+    setQueue((current) => current.filter((item) => item.requestId !== requestId));
+  }, []);
+
   useEffect(() => {
     return window.electronAPI.skillhub.onPublishConfirm((raw) => {
+      if (isSkillPublishConfirmSettled(raw)) {
+        finish(raw.requestId);
+        return;
+      }
       if (!isConfirmRequest(raw)) return;
       if (!isDataOwnerPushStampCurrent(raw.ownerStamp)) {
         void window.electronAPI.skillhub.resolvePublishConfirm(raw.requestId, { confirmed: false }).catch(() => undefined);
@@ -40,11 +48,7 @@ export function SkillPublishConfirmHost() {
       }
       setQueue((current) => [...current, raw]);
     });
-  }, []);
-
-  const finish = useCallback((requestId: string) => {
-    setQueue((current) => current.filter((item) => item.requestId !== requestId));
-  }, []);
+  }, [finish]);
 
   const head = queue[0];
   return head ? <SkillPublishConfirmDialog key={head.requestId} request={head} onFinished={finish} /> : null;

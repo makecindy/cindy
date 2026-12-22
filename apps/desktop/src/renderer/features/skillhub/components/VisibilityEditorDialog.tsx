@@ -190,6 +190,7 @@ export function VisibilityEditorDialog({
             </div>
             <button
               type="button"
+              disabled={saving}
               onClick={() => onOpenChange(false)}
               className={cn(
                 'flex h-7 w-7 items-center justify-center rounded-full',
@@ -229,7 +230,7 @@ export function VisibilityEditorDialog({
                       label={t('skillhub.visibilityEditor.tierPublic')}
                       description={t('skillhub.visibilityEditor.tierPublicDesc')}
                       icon={<Globe size={14} strokeWidth={1.75} />}
-                      disabled={readOnly}
+                      disabled={readOnly || saving}
                       selected={tier === 'public'}
                       onSelect={() => chooseTier('public')}
                     />
@@ -239,7 +240,7 @@ export function VisibilityEditorDialog({
                         label={t('skillhub.visibilityEditor.tierTeam')}
                         description={t('skillhub.visibilityEditor.tierTeamDesc')}
                         icon={<Users size={14} strokeWidth={1.75} />}
-                        disabled={readOnly}
+                        disabled={readOnly || saving}
                         selected={tier === 'team'}
                         onSelect={() => chooseTier('team')}
                       />
@@ -249,7 +250,7 @@ export function VisibilityEditorDialog({
                         label={t('skillhub.visibilityEditor.tierPrivate')}
                         description={t('skillhub.visibilityEditor.tierPrivateDesc')}
                         icon={<Lock size={14} strokeWidth={1.75} />}
-                        disabled={readOnly}
+                        disabled={readOnly || saving}
                         selected={tier === 'private'}
                         onSelect={() => chooseTier('private')}
                       />
@@ -258,7 +259,7 @@ export function VisibilityEditorDialog({
                 </div>
 
                 {showsAudience ? (
-                  <SkillAudienceField draft={audienceDraft} onChange={setAudienceDraft} disabled={readOnly} />
+                  <SkillAudienceField draft={audienceDraft} onChange={setAudienceDraft} disabled={readOnly || saving} />
                 ) : null}
 
                 {impactText ? (
@@ -283,6 +284,7 @@ export function VisibilityEditorDialog({
               size="md"
               compact
               type="button"
+              disabled={saving}
               onClick={() => onOpenChange(false)}
             >
               {t('skillhub.publishDialog.cancel')}
