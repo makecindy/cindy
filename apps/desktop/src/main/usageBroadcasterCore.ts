@@ -1,4 +1,5 @@
 import { mayRecordTurnUsage, turnUsageAdmission } from './usage/turnUsageAdmission.js';
+import { modelUsageTokenCount } from './usage/modelUsageDelta.js';
 import { createXaiRateLimitPublisher } from './usage/xaiRateLimits.js';
 export { USAGE_XAI_RATE_LIMIT_CHANGED, USAGE_XAI_PROVIDER_RATE_LIMIT_CHANGED } from './usage/xaiRateLimits.js';
 
@@ -154,16 +155,7 @@ export async function recordModelTurnUsage(
   }
   if (!sessionId || !mayRecordTurnUsage()) return;
   try {
-    await incrementDailySessionUsage(
-      sessionId,
-      [
-        modelDelta.inputTokensDelta,
-        modelDelta.outputTokensDelta,
-        modelDelta.cacheReadTokensDelta,
-        modelDelta.cacheCreateTokensDelta,
-      ].reduce((sum, value) => sum + (Number.isFinite(value) && value > 0 ? value : 0), 0),
-      ts,
-    );
+    await incrementDailySessionUsage(sessionId, modelUsageTokenCount(modelDelta), ts);
   } catch (err) {
     log.warn(
       'record session turn usage failed:',

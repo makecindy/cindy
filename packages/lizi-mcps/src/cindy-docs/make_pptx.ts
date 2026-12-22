@@ -1,8 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import JSZip from 'jszip';
-import * as pptxgenModule from 'pptxgenjs';
 import type pptxgen from 'pptxgenjs';
 import { z } from 'zod';
 
@@ -241,6 +239,7 @@ function pptxImageDataUri(mime: PptxImageMime, bytes: Buffer): string {
 }
 
 export async function repairPptxPackage(buffer: Buffer): Promise<Buffer> {
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(buffer);
   const contentTypesFile = zip.file('[Content_Types].xml');
   const presentationFile = zip.file('ppt/presentation.xml');
@@ -543,7 +542,7 @@ export function registerMakePptxTool(
           imageDataByIndex.set(index, loaded.data);
         }
 
-        const PptxGen = resolvePptxGenConstructor(pptxgenModule);
+        const PptxGen = resolvePptxGenConstructor(await import('pptxgenjs'));
         const pptx = new PptxGen();
         pptx.layout = 'LAYOUT_WIDE';
         if (title) pptx.title = title;

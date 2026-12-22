@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
@@ -99,6 +100,7 @@ export function ErrorTailErrorBanner({
   reconnectHandoff,
   toolLoop,
   outputLimit,
+  actionRequired,
   onSilentStopContinue,
   sessionSource,
   className,
@@ -135,6 +137,7 @@ export function ErrorTailErrorBanner({
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
+  actionRequired?: AcpActionRequiredDetails;
   onSilentStopContinue?: () => void;
   sessionSource?: string | null;
   className?: string;
@@ -171,6 +174,7 @@ export function ErrorTailErrorBanner({
       reconnectHandoff={reconnectHandoff}
       toolLoop={toolLoop}
       outputLimit={outputLimit}
+      actionRequired={actionRequired}
       retryText={errorReasonI18nKey(errorReason, errorText) === 'chat.errorBanner.contextOverflow' ? undefined : ERROR_TAIL_RETRY_TOKEN}
       onRetry={() => void onContinue()}
       onCancel={onDismiss}

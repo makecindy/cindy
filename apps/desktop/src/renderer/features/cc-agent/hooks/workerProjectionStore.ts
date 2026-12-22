@@ -43,6 +43,7 @@ export interface WorkerInfo {
   idleSince: string | null;
   agentDeviceId?: string;
   executionDevice?: WorkerExecutionDevice;
+  executionDeviceUnresolved?: true;
 }
 
 export interface WorkerExecutionDevice {
@@ -254,7 +255,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof model?.agentDeviceId === 'string' && model.agentDeviceId
       ? { agentDeviceId: model.agentDeviceId }
       : {}),
-    ...(executionDevice ? { executionDevice } : {}),
+    ...(executionDevice ? { executionDevice } : raw.executionDevice ? { executionDeviceUnresolved: true as const } : {}),
   };
 }
 
@@ -306,6 +307,7 @@ function sameWorkerInfo(a: WorkerInfo, b: WorkerInfo): boolean {
     a.focused === b.focused &&
     a.idleSince === b.idleSince &&
     a.agentDeviceId === b.agentDeviceId &&
+    a.executionDeviceUnresolved === b.executionDeviceUnresolved &&
     sameExecutionDevice(a.executionDevice, b.executionDevice)
   );
 }

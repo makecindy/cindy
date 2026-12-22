@@ -138,6 +138,42 @@ describe('createWorktree naming authority', () => {
     });
   }
 
+  it('excludes queue waits but charges probes against the partial clone budget', async () => {
+    const queue = await import('../worktree/worktreeConcurrency');
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const admission = vi.spyOn(queue, 'withCheckoutQueue').mockImplementationOnce(async (run) => {
+      now += 125_000;
+      return run();
+    });
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('--get-regexp')) return { stdout: 'remote.origin.promisor', stderr: '' };
+      if (args.includes('--missing=print')) {
+        now += 3_000;
+        return { stdout: '?missing', stderr: '' };
+      }
+      if (args[0] === '--list-cmds=builtins') return { stdout: 'hook', stderr: '' };
+      if (args[0] === 'read-tree') now += 2_000;
+      return previousGit(args, ...rest);
+    });
+    try {
+      await expect(manager.createWorktree({
+        sessionId: 'partial', baseRepo, name: 'partial', sourceBranch: 'main',
+      }, { awaitFullCheckout: true })).resolves.toMatchObject({ ok: true });
+      const calls = gitExecMock.mock.calls;
+      const start = calls.findIndex(([args]) => args.includes('--missing=print'));
+      const deadlines = calls.slice(start, start + 5).map(([args, , opts]) => [args[0], opts?.deadlineAtMs]);
+      expect(deadlines).toEqual([
+        ['rev-list', 120_000], ['--list-cmds=builtins', 120_000],
+        ['rev-parse', 245_000], ['read-tree', 245_000], ['hook', 245_000],
+      ]);
+    } finally {
+      admission.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it('reports the occupied managed directory without modifying the conflicting file', async () => {
     const occupied = path.join(baseRepo, '.cindy-worktrees');
     fs.writeFileSync(occupied, 'keep');
@@ -854,6 +890,25 @@ describe('createWorktree naming authority', () => {
     expect(result.ok).toBe(false);
     expect(bgStarted).toBe(false);
     expect(storeMap.has('strict-selective-fail')).toBe(false);
+  });
+
+  it('retains the ordinary branch and checkout lease when selective checkout cleanup is unconfirmed', async () => {
+    const { GitExecError } = await import('../worktree/gitExec');
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+      if (args.includes('--verify')) return { stdout: 'a'.repeat(40), stderr: '' };
+      if (args[0] === 'ls-tree') return { stdout: 'AGENTS.md\n', stderr: '' };
+      if (args[0] === 'checkout') throw new GitExecError({
+        args, stdout: '', stderr: 'checkout cleanup unconfirmed', exitCode: null, timedOut: true, cleanupUnconfirmed: true,
+      });
+      return previousGit(args, ...rest);
+    });
+    await expect(manager.createWorktree(
+      { sessionId: 'unconfirmed', baseRepo, name: 'unconfirmed', sourceBranch: 'main' },
+      { strictSelectiveCheckout: true, trackBackgroundCheckout: true },
+    )).resolves.toMatchObject({ ok: false, error: { rawStderr: 'checkout cleanup unconfirmed' } });
+    expect(checkoutLease.release).not.toHaveBeenCalled();
+    expect(gitExecMock.mock.calls.some(([args]) => args.includes('remove') || args.includes('move') || args.includes('update-ref'))).toBe(false);
   });
 
   it('fails closed after simulated process restart when backgroundCheckoutPending remains persisted', async () => {

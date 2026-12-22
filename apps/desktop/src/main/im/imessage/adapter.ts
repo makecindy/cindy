@@ -165,7 +165,11 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
       const target = audience === 'owner' ? im.getOwnerUserId() : userId;
       if (!target) {
         const reason = 'imessage_owner_not_connected';
-        if (request.kind === 'plan_review') return { kind: 'plan_review', behavior: 'deny', dismissed: true, reason };
+        if (request.kind === 'plan_review') {
+          const decision = { kind: 'plan_review', behavior: 'deny', dismissed: true, reason } as const;
+          interactionOptions?.recordPlanSource?.(decision, 'system');
+          return decision;
+        }
         if (request.kind === 'ask_user_question') return { kind: 'ask_user_question', answers: {}, dismissed: true };
         return interactionOptions?.sharedPermission?.result ?? { kind: 'permission', behavior: 'deny', reason };
       }
@@ -179,7 +183,7 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
             if (interaction.cancelled) return Promise.reject(new Error('BLUEBUBBLES_INTERACTION_CANCELLED'));
             return im.requestTextReply(chatId, prompt, parse, timeoutMs, shared, requestKey, audience);
           },
-        }, target, request, interactionOptions);
+        }, target, request, interactionOptions, () => target === im.getOwnerUserId());
       } finally {
         if (textInteractions.get(requestKey) === interaction) textInteractions.delete(requestKey);
       }

@@ -54,8 +54,6 @@
     "reset": "Repor predefinição"
   },
   "appearance": {
-    "chatSnow": "Neve nas conversas",
-    "chatSnowSaveFailed": "Não foi possível guardar a definição de neve. Tente novamente.",
     "title": "Aspeto",
     "modeLabel": "Modo de aspeto",
     "options": {

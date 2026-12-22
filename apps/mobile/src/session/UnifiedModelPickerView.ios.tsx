@@ -1455,13 +1455,19 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     );
   };
   const plainRow = [listRowBackground("transparent"), listRowSeparator("hidden"), listRowInsets({ top: 0, bottom: 0, leading: 4, trailing: 4 })];
+  const failureNotice = p.error ? (
+    <Section>
+      <NativeErrorNotice message={p.error} />
+      {p.errorDisclosure ? (
+        <Button onPress={p.errorDisclosure.onPress} testID="picker.errorDetails">
+          <Text>{p.errorDisclosure.label}</Text>
+        </Button>
+      ) : null}
+    </Section>
+  ) : null;
   const listContent = (
     <>
-      {p.error ? (
-        <Section>
-          <NativeErrorNotice message={p.error} />
-        </Section>
-      ) : null}
+      {failureNotice}
       {p.warningNotice ? (
         <Section>
           <Text
@@ -1703,6 +1709,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     Platform.OS === "ios" &&
     Number.parseInt(String(Platform.Version ?? ""), 10) >= 18;
   const [formResetEpoch, setFormResetEpoch] = useState(0);
+  useEffect(() => {
+    if (p.visible && p.error && !p.errorDisclosure?.expanded) setFormResetEpoch(value => value + 1);
+  }, [p.visible, p.error, p.errorDisclosure?.expanded]);
   const scrolledAwayRef = useRef(Boolean(initialScrollTargetId));
   const baselineOffsetYRef = useRef<number | null>(null);
   const scrollViewKey = searching ? "search" : `${p.filter}/${p.subTabs?.active ?? ""}`;
@@ -1786,11 +1795,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         scrollModifiers,
       }}
     >
-      {p.error ? (
-        <Section>
-          <NativeErrorNotice message={p.error} />
-        </Section>
-      ) : null}
+      {failureNotice}
       {page === "harness" && options && config ? (
         <>
           <Section>

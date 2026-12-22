@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { CindyMediaToolRequest } from 'cindy-tools';
 import type { GhostVideoRefMode, GhostVideoResultParams } from '../../shared/ghost.js';
-import { MediaDownloadError, type MediaDownloadContext } from './mediaDownload.js';
+import { MediaDownloadError, type MediaDownloadContext } from './mediaDownloadCore.js';
 
 export type LegacyMediaKind = 'gen_image' | 'edit_image' | 'gen_video' | 'edit_video';
 export interface LegacyVideoDefaults {

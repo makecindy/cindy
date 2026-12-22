@@ -421,7 +421,7 @@ describe('createShadowSavepoint deadline propagation', () => {
     mocks.isolatedGit.mockImplementation(async (args) => {
       if (args[0] === 'read-tree' || args[0] === 'add') return { stdout: '', stderr: '' };
       if (args[0] === 'write-tree') return { stdout: 'dirtytree222\n', stderr: '' };
-      if (args[0] === 'diff') return { stdout: ' a.txt | 1 +\n', stderr: '' };
+      if (args[0] === 'diff') return { stdout: 'a.txt\0', stderr: '' };
       throw new Error(`unexpected isolatedGit call: ${args.join(' ')}`);
     });
     mocks.git.mockImplementation(async (args) => {
@@ -451,7 +451,7 @@ describe('createShadowSavepoint deadline propagation', () => {
 
     const result = await createShadowSavepoint(repo, {
       sessionId: 'sess-dirty-deadline',
-      label: (diff) => `edited:${diff.diffStat.trim().length}`,
+      label: (paths) => `edited:${paths.length}`,
       meta: { kind: 'after-edit', baselineCommit: 'baseline000' },
       skipIfTreeEquals: 'baseline000',
       recordUnchanged: true,
@@ -464,7 +464,8 @@ describe('createShadowSavepoint deadline propagation', () => {
       repo,
       expect.objectContaining({ deadlineAtMs: expectedDeadline }),
     );
-    expect(mocks.isolatedGit.mock.calls.length).toBeGreaterThanOrEqual(5);
+    expect(mocks.isolatedGit.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(mocks.isolatedGit.mock.calls.filter(([args]) => args[0] === 'diff')).toHaveLength(1);
     for (const [, , opts] of mocks.isolatedGit.mock.calls) {
       expect(opts?.deadlineAtMs).toBe(expectedDeadline);
     }

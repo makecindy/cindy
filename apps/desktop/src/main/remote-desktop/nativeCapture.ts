@@ -11,7 +11,9 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { NativeCaptureFrame, NativeUnchangedFrame } from '../../shared/remoteDesktop';
+import type { NativeVideoFrame } from '../../shared/remoteDesktop';
+import { MacCaptureReply, type CaptureMetadata } from './macCaptureReply';
+import { MacGpuCapture, macGpuCaptureEnabled, type MacGpuOptions } from './macGpuCapture';
 import { desktopVideoFramerate, desktopVideoProfile } from '../../shared/remoteDesktopQuality';
 import { createLogger } from '../logger';
 import { openWindowsDesktopConnection, type WindowsDesktopConnection } from './windowsHost';
@@ -205,6 +207,8 @@ async function binary(): Promise<string> {
           '-weak_framework',
           'ScreenCaptureKit',
           '-framework',
+          'CoreAudio',
+          '-framework',
           'CoreMedia',
           '-framework',
           'CoreVideo',
@@ -222,6 +226,29 @@ async function binary(): Promise<string> {
     building = null;
   });
   return building;
+}
+
+let captureServiceProbe: Promise<boolean> | undefined;
+let captureServiceRetryAt = 0;
+
+export function macCaptureServicesReady(): Promise<boolean> {
+  if (process.platform !== 'darwin') return Promise.resolve(true);
+  if (captureServiceProbe) return captureServiceProbe;
+  if (performance.now() < captureServiceRetryAt) return Promise.resolve(false);
+  captureServiceProbe = binary()
+    .then((helper) =>
+      exec(helper, ['--check-coreaudio'], { timeout: 1200, killSignal: 'SIGKILL' }),
+    )
+    .then(() => true)
+    .catch(() => {
+      captureServiceRetryAt = performance.now() + 5000;
+      log.warn('macOS capture services unavailable, skipping Chromium screen enumeration');
+      return false;
+    })
+    .finally(() => {
+      captureServiceProbe = undefined;
+    });
+  return captureServiceProbe;
 }
 
 async function photographMacWindowStandalone(
@@ -424,10 +451,17 @@ export async function resolveX11CaptureDisplay(
   return pending;
 }
 
+type VideoRequest = {
+  unchanged: true;
+  keyframe?: boolean;
+  texture?: Pick<MacGpuOptions, 'target' | 'current'>;
+};
+
 export class NativeDesktopCapture {
   constructor(private readonly options: { encodeOnRequest?: boolean } = {}) {}
 
-  private lastJpeg = '';
+  private lastJpeg: string | Uint8Array<ArrayBuffer> = '';
+  private binarySupported = false;
   private lastCursor: RemoteDesktopCursorFrame['cursor'] = null;
   private pictureVersion = 0;
   private deliveredVersion = 0;
@@ -452,13 +486,11 @@ export class NativeDesktopCapture {
     this.stop();
     this.excludedWindows = next;
   }
-  private onlyWindow = '';
+  private onlyWindow: number | null = null;
   setWindow(id: number | null): void {
-    const next =
-      id && Number.isSafeInteger(id) && id > 0 && id <= 0xffff_ffff ? `window:${id}` : '';
-    if (next === this.onlyWindow) return;
+    if (id === this.onlyWindow) return;
     this.stop();
-    this.onlyWindow = next;
+    this.onlyWindow = id;
   }
   get privacyReady(): boolean {
     return !!this.excludedWindows && this.confirmedExclusion === this.excludedWindows;
@@ -498,6 +530,19 @@ export class NativeDesktopCapture {
     }
   }
   private windows: WindowsDesktopConnection | null = null;
+  private macGpu: MacGpuCapture | null = null;
+  private macGpuFailed = false;
+  private macGpuIdle?: ReturnType<typeof setTimeout>;
+  private closeMacGpu(): void {
+    clearTimeout(this.macGpuIdle);
+    this.macGpuIdle = undefined;
+    this.macGpu?.stop();
+    this.macGpu = null;
+    this.confirmedExclusion = '';
+  }
+  noteInput(): void {
+    this.macGpu?.noteActivity();
+  }
   private child: ChildProcessWithoutNullStreams | null = null;
   private childUsesMacSc = false;
   private preparing: symbol | null = null;
@@ -508,7 +553,10 @@ export class NativeDesktopCapture {
   private cancel: ((error?: Error) => void) | null = null;
   private stdoutBuffer = '';
   private frameLineLimit = 0;
-  private onFrameLine: ((line: string) => void) | null = null;
+  private onFrame: {
+    receive: (data: string | Buffer) => void;
+    binaryReply?: MacCaptureReply;
+  } | null = null;
   private onStdoutData: ((chunk: Buffer) => void) | null = null;
   private photoWaiters = new Map<
     number,
@@ -592,14 +640,23 @@ export class NativeDesktopCapture {
     display: string,
     overlay: boolean,
     settings: RemoteDesktopVideoSettings | undefined,
-    request: { unchanged: true; keyframe?: boolean },
-  ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>;
+    request: VideoRequest,
+  ): Promise<NativeVideoFrame>;
   async frame(
     display: string,
     overlay = false,
     settings?: RemoteDesktopVideoSettings,
-    request?: { unchanged: true; keyframe?: boolean },
-  ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null> {
+    request?: VideoRequest,
+  ): Promise<NativeVideoFrame> {
+    const windowId = this.onlyWindow;
+    if (
+      windowId !== null &&
+      (process.platform !== 'darwin' ||
+        !overlay ||
+        !Number.isSafeInteger(windowId) ||
+        windowId <= 0 ||
+        windowId > 0xffff_ffff)
+    ) return null;
     const profile = desktopVideoProfile(settings);
     const fps = desktopVideoFramerate(settings);
     if (process.platform === 'win32') {
@@ -626,15 +683,36 @@ export class NativeDesktopCapture {
           this.display = display;
           this.config = config;
         }
-        const jpeg = (await this.windows.request('f')).trim();
+        const raw = (await this.windows.request('f')).trim();
         if (generation !== this.generation) return null;
         if (overlay) {
-          return decodeWindowsCursorFrame(jpeg, selected.scaleFactor, (pixels, size) =>
+          const decoded = decodeWindowsCursorFrame(raw, selected.scaleFactor, (pixels, size) =>
             nativeImage.createFromBitmap(pixels, size).toPNG(),
           );
+          if (typeof decoded === 'string') return decoded;
+          if ('unchanged' in decoded) {
+            if (!this.lastJpeg || typeof this.lastJpeg !== 'string')
+              throw new Error('INVALID_CURSOR_FRAME');
+            if (
+              request?.unchanged &&
+              !request.keyframe &&
+              this.deliveredVersion === this.pictureVersion
+            )
+              return decoded;
+            if (request?.unchanged) this.deliveredVersion = this.pictureVersion;
+            return { jpeg: this.lastJpeg, cursor: decoded.cursor };
+          }
+          const follows = this.deliveredVersion === this.pictureVersion;
+          this.pictureVersion++;
+          this.lastJpeg = decoded.jpeg;
+          if (!request?.unchanged) return { jpeg: decoded.jpeg, cursor: decoded.cursor };
+          this.deliveredVersion = this.pictureVersion;
+          return follows && typeof decoded.change === 'number'
+            ? decoded
+            : { jpeg: decoded.jpeg, cursor: decoded.cursor };
         }
-        return generation === this.generation && jpeg.length <= 240000 && isStrictBase64Chars(jpeg)
-          ? jpeg
+        return generation === this.generation && raw.length <= 240000 && isStrictBase64Chars(raw)
+          ? raw
           : null;
       } catch (error) {
         log.warn('Windows native capture failed', {
@@ -649,7 +727,7 @@ export class NativeDesktopCapture {
       }
     }
     const config = [overlay, fps, settings?.quality ?? 'auto'].join(':');
-    if (this.child && this.config !== config) this.stop();
+    if ((this.child || this.macGpu) && this.config !== config) this.stop();
     const linux = process.platform === 'linux';
     const x11 = linux && isX11Desktop() && /^[0-9]{1,20}$/.test(display);
     const gnome = linux && GNOME_DISPLAY.test(display);
@@ -663,8 +741,12 @@ export class NativeDesktopCapture {
     )
       return null;
     if (this.busy) return null;
-    if (this.onlyWindow && (linux || !overlay)) return null;
     if (this.display && this.display !== display) this.stop();
+    if (this.macGpu && request && (!request.texture || request.texture.target !== this.macGpu.options.target))
+      this.stop();
+    const texture = !this.onlyWindow && !this.macGpuFailed && request?.texture && macGpuCaptureEnabled()
+      ? request.texture : undefined;
+    if (texture && this.child && !this.macGpu) this.stop();
     const restartDelay = this.child ? 0 : this.retryAt - Date.now();
     if (restartDelay > 0 && request && !request.keyframe) return null;
     this.busy = true;
@@ -674,9 +756,38 @@ export class NativeDesktopCapture {
         await new Promise((resolve) => setTimeout(resolve, restartDelay));
         if (generation !== this.generation) return null;
       }
+      if (texture) {
+        try {
+          if (!this.macGpu) {
+            const cursorHelper = overlay ? await binary() : undefined;
+            if (this.generation !== generation || !texture.current()) return null;
+            this.display = display;
+            this.config = config;
+            this.macGpu = new MacGpuCapture({
+              ...texture, display, fps, cursorHelper, edge: profile.physicalMaxEdge,
+              adaptive: (settings?.quality ?? 'auto') === 'auto',
+              excluded: this.excludedWindows ? this.excludedWindows.split(',').map(Number) : [],
+            });
+            this.macGpuIdle = setTimeout(() => this.closeMacGpu(), 5000);
+            this.macGpuIdle.unref?.();
+          }
+          this.macGpuIdle?.refresh();
+          const frame = await this.macGpu.frame(request?.keyframe === true);
+          if (generation !== this.generation || !texture.current()) return null;
+          if (frame && 'textureId' in frame) this.confirmedExclusion = this.excludedWindows;
+          return frame;
+        } catch (error) {
+          if (generation !== this.generation || !texture.current()) return null;
+          this.closeMacGpu();
+          this.macGpuFailed = true;
+          log.warn('Mac GPU capture falling back to native JPEG', {
+            reason: error instanceof Error ? error.message : 'screen unavailable',
+          });
+        }
+      }
       const cold = !this.child;
       if (!this.child) {
-        const usesMacSc = !linux && Boolean(this.onlyWindow || this.excludedWindows);
+        const usesMacSc = !linux && Boolean(windowId || this.excludedWindows);
         const startChild = async (): Promise<ChildProcessWithoutNullStreams | null> => {
           if (generation !== this.generation) return null;
           const x11Display = x11 ? await resolveX11CaptureDisplay(display) : null;
@@ -726,7 +837,7 @@ export class NativeDesktopCapture {
                 String(profile.physicalMaxEdge),
                 String(profile.maxFrameBytes),
               ];
-          if (!linux && this.onlyWindow) args.push(this.onlyWindow);
+          if (windowId !== null) args.push(`window:${windowId}`);
           else if (!linux && this.excludedWindows) args.push(this.excludedWindows);
           else if (x11Display && this.excludedWindows) args.push(`exclude:${this.excludedWindows}`);
           const child = spawn(executable, args, { stdio: 'pipe' });
@@ -735,7 +846,7 @@ export class NativeDesktopCapture {
           this.childUsesMacSc = usesMacSc;
           this.stdoutBuffer = '';
           this.frameLineLimit = 0;
-          this.onFrameLine = null;
+          this.onFrame = null;
           if (usesMacSc) activeMacScCapture = this;
           this.display = display;
           this.config = config;
@@ -745,38 +856,34 @@ export class NativeDesktopCapture {
         if (!child) return null;
         child.stderr.resume();
         const onStdoutData = (chunk: Buffer) => {
-          if (this.child !== child) return;
-          this.stdoutBuffer += chunk.toString('ascii');
-          const bufferLimit = () =>
-            Math.max(
-              this.frameLineLimit,
-              this.photoWaiters.size > 0 || this.stdoutBuffer.startsWith('{"photo":')
-                ? WINDOW_PHOTO_TEXT_LIMIT
-                : 0,
-            );
-          let end = this.stdoutBuffer.indexOf('\n');
-          if (end < 0) {
-            const limit = bufferLimit();
-            if (limit > 0 && this.stdoutBuffer.length > limit) this.teardown(false);
-            return;
-          }
-          while (end >= 0) {
-            const line = this.stdoutBuffer.slice(0, end);
-            this.stdoutBuffer = this.stdoutBuffer.slice(end + 1);
-            if (line.startsWith('{"photo":')) {
-              this.handlePhotoLine(line);
-            } else {
-              if (this.frameLineLimit > 0 && line.length + 1 > this.frameLineLimit) {
-                this.teardown(false);
-                return;
-              }
-              this.onFrameLine?.(line);
-              if (this.child !== child) return;
+          while (this.child === child && chunk.length) {
+            const remaining = this.onFrame?.binaryReply?.remainingBytes ?? 0;
+            if (remaining > 0) {
+              const size = Math.min(remaining, chunk.length);
+              this.onFrame?.receive(chunk.subarray(0, size));
+              chunk = chunk.subarray(size);
+              continue;
             }
-            end = this.stdoutBuffer.indexOf('\n');
+            const end = chunk.indexOf(0x0a);
+            this.stdoutBuffer += (end < 0 ? chunk : chunk.subarray(0, end)).toString('ascii');
+            const photo = this.stdoutBuffer.startsWith('{"photo":');
+            if (end < 0) {
+              const limit = photo ? WINDOW_PHOTO_TEXT_LIMIT : this.frameLineLimit;
+              if (this.stdoutBuffer.length > limit) this.teardown(false);
+              return;
+            }
+            const line = this.stdoutBuffer;
+            this.stdoutBuffer = '';
+            chunk = chunk.subarray(end + 1);
+            if (photo) {
+              this.handlePhotoLine(line);
+            } else if (line.length + 1 > this.frameLineLimit) {
+              this.teardown(false);
+              return;
+            } else {
+              this.onFrame?.receive(line);
+            }
           }
-          const tailLimit = bufferLimit();
-          if (tailLimit > 0 && this.stdoutBuffer.length > tailLimit) this.teardown(false);
         };
         this.onStdoutData = onStdoutData;
         child.stdout.on('data', onStdoutData);
@@ -809,31 +916,33 @@ export class NativeDesktopCapture {
       const jpegLimit = Math.ceil(frameBytes / 3) * 4;
       const textLimit = jpegLimit + 166_664;
       this.frameLineLimit = textLimit;
-      return await new Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>(
+      const binaryReply =
+        this.binarySupported && request?.unchanged ? new MacCaptureReply(frameBytes) : undefined;
+      return await new Promise<NativeVideoFrame>(
         (resolve, reject) => {
-          const finish = (
-            frame: string | NativeCaptureFrame | NativeUnchangedFrame | null,
-            error?: Error,
-          ) => {
+          const finish = (frame: NativeVideoFrame, error?: Error) => {
             if (frame && generation === this.generation) {
               this.confirmedExclusion = this.excludedWindows;
               this.failures = 0;
             }
             clearTimeout(timer);
-            if (this.onFrameLine === receive) this.onFrameLine = null;
+            if (this.onFrame?.receive === receive) this.onFrame = null;
             this.cancel = null;
             if (error) reject(error);
             else resolve(frame);
           };
-          const receive = (text: string) => {
+          const receive = (data: string | Buffer) => {
+            const text = typeof data === 'string' ? data : '';
             if (overlay || !linux) {
               try {
-                const value = JSON.parse(text) as {
-                  jpeg?: unknown;
-                  cursor?: unknown;
-                  same?: unknown;
-                  change?: unknown;
-                };
+                const value: CaptureMetadata | undefined =
+                  binaryReply
+                    ? binaryReply.push(typeof data === 'string' ? Buffer.from(data + '\n') : data)
+                    : JSON.parse(text);
+                if (!value) {
+                  if (binaryReply) return;
+                  throw new Error('INVALID_CURSOR_FRAME');
+                }
                 const cursor = !overlay
                   ? null
                   : value.same === true && value.cursor === undefined
@@ -851,32 +960,55 @@ export class NativeDesktopCapture {
                     this.deliveredVersion === this.pictureVersion
                   )
                     return finish({ unchanged: true, cursor });
-                  if (request?.unchanged) this.deliveredVersion = this.pictureVersion;
-                  return finish(
-                    overlay || request?.unchanged ? { jpeg: this.lastJpeg, cursor } : this.lastJpeg,
-                  );
+                  if (request?.unchanged) {
+                    this.deliveredVersion = this.pictureVersion;
+                    return finish(
+                      typeof this.lastJpeg === 'string'
+                        ? { jpeg: this.lastJpeg, cursor }
+                        : { jpegBytes: this.lastJpeg, cursor },
+                    );
+                  }
+                  const jpeg =
+                    typeof this.lastJpeg === 'string'
+                      ? this.lastJpeg
+                      : Buffer.from(this.lastJpeg.buffer).toString('base64');
+                  return finish(overlay ? { jpeg, cursor } : jpeg);
                 }
+                const jpeg = value.jpeg;
                 if (
-                  typeof value.jpeg !== 'string' ||
-                  value.jpeg.length > jpegLimit ||
-                  !isStrictBase64Chars(value.jpeg)
+                  !(jpeg instanceof Uint8Array) &&
+                  (typeof jpeg !== 'string' || jpeg.length > jpegLimit || !isStrictBase64Chars(jpeg))
                 )
                   throw new Error('INVALID_CURSOR_FRAME');
+                if (
+                  value.binary === true &&
+                  process.platform === 'darwin' &&
+                  this.options.encodeOnRequest
+                )
+                  this.binarySupported = true;
                 const follows = this.deliveredVersion === this.pictureVersion;
                 this.pictureVersion++;
-                this.lastJpeg = process.platform === 'darwin' ? value.jpeg : '';
-                if (!request?.unchanged)
-                  return finish(overlay ? { jpeg: value.jpeg, cursor } : value.jpeg);
+                this.lastJpeg = process.platform === 'darwin' ? jpeg : '';
+                if (!request?.unchanged && typeof jpeg === 'string')
+                  return finish(overlay ? { jpeg, cursor } : jpeg);
                 this.deliveredVersion = this.pictureVersion;
                 const change = value.change;
+                const picture =
+                  typeof jpeg === 'string'
+                    ? { jpeg, cursor }
+                    : {
+                        jpegBytes: jpeg,
+                        cursor,
+                        ...(value.pacedFps === fps ? { pacedFps: fps } : {}),
+                      };
                 return finish(
                   follows &&
                     typeof change === 'number' &&
                     Number.isFinite(change) &&
                     change >= 0 &&
                     change <= 1
-                    ? { jpeg: value.jpeg, cursor, change }
-                    : { jpeg: value.jpeg, cursor },
+                    ? { ...picture, change }
+                    : picture,
                 );
               } catch {
                 this.stop();
@@ -896,8 +1028,8 @@ export class NativeDesktopCapture {
             this.stop();
           }, waitMs);
           this.cancel = (error) => finish(null, error);
-          this.onFrameLine = receive;
-          child.stdin.write('f');
+          this.onFrame = { receive, binaryReply };
+          child.stdin.write(binaryReply ? 'b' : 'f');
         },
       );
     } finally {
@@ -907,14 +1039,15 @@ export class NativeDesktopCapture {
 
   private teardown(preservePreparing: boolean): void {
     clearX11CaptureDisplayCache();
-    this.confirmedExclusion = '';
     if (!preservePreparing) this.preparing = null;
     this.generation++;
+    this.closeMacGpu();
+    this.macGpuFailed = false;
     this.windows?.close();
     this.windows = null;
     this.cancel?.();
     this.cancel = null;
-    this.onFrameLine = null;
+    this.onFrame = null;
     this.stdoutBuffer = '';
     this.frameLineLimit = 0;
     const child = this.child;
@@ -927,6 +1060,7 @@ export class NativeDesktopCapture {
     this.display = '';
     this.busy = false;
     this.lastJpeg = '';
+    this.binarySupported = false;
     this.lastCursor = null;
     this.pictureVersion = this.deliveredVersion = 0;
     this.clearPhotoWaiters('retry');

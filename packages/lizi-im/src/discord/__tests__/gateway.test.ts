@@ -63,12 +63,12 @@ const discordMock = vi.hoisted(() => {
   return { loginResults, MockDiscordClient };
 });
 
-vi.mock('discord.js', async () => {
+vi.mock('../sdk.js', async () => {
   const { createRequire } = await import('node:module');
   const desktopRequire = createRequire(new URL('../../../../../apps/desktop/package.json', import.meta.url));
   desktopRequire('undici');
   const actual = await vi.importActual<typeof import('discord.js')>('discord.js');
-  return {
+  const sdk = {
     DefaultRestOptions: actual.DefaultRestOptions,
     DefaultWebSocketManagerOptions: actual.DefaultWebSocketManagerOptions,
     SimpleShardingStrategy: actual.SimpleShardingStrategy,
@@ -97,6 +97,7 @@ vi.mock('discord.js', async () => {
     GatewayIntentBits: { DirectMessages: 4096, GuildMessages: 512, Guilds: 1 },
     Partials: { Channel: 1 },
   };
+  return { loadDiscord: () => sdk };
 });
 
 import { DefaultRestOptions } from 'discord.js';

@@ -151,10 +151,9 @@ class WidgetPainter(val context: Context, val canvas: Canvas, val palette: Widge
     canvas.drawLine(x1, y, x2, y, paint)
   }
 
-  fun fillPath(path: Path, color: Int, alpha: Float = 1f) {
+  fun fillPath(path: Path, color: Int) {
     paint.reset(); paint.isAntiAlias = true
     paint.color = color
-    paint.alpha = (alpha * 255).toInt()
     canvas.drawPath(path, paint)
   }
 

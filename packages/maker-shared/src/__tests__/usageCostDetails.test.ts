@@ -28,6 +28,15 @@ const row = (patch: Partial<UsageCostRow> = {}): UsageCostRow => ({
 });
 
 describe("model and channel cost details", () => {
+  it("uses a display key only when requested and retains the first raw model per source", () => {
+    const rows = [row(), row({ model: "model-a[1m]" }), row({ model: "model-a[1m]", providerId: "other" })];
+    expect(groupUsageCostRows(rows)).toEqual(rows);
+    expect(groupUsageCostRows(rows, model => model.replace("[1m]", ""))).toEqual([
+      row({ money: money(2) }), rows[2],
+    ]);
+    expect(rows[0].money.amount).toBe(1);
+  });
+
   it("sums repeat calls but preserves channel, estimate, model and currency boundaries", () => {
     const rows = [
       row(),

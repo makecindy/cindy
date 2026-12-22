@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn.js';
-import { createCompanionMirror, mirrorMessageText, splitMirrorText, type CompanionMirrorCursor, type CompanionMirrorRow } from '../mirror.js';
+import { createCompanionMirror, mirrorMessageText, mirrorUploadTextPieces, splitMirrorText, type CompanionMirrorCursor, type CompanionMirrorRow } from '../mirror.js';
 import { fakeApi, memoryState, rejection } from './fakes.js';
 
 const ROOM = '10000000-0000-4000-8000-000000000001';
@@ -82,6 +82,23 @@ describe('splitMirrorText', () => {
   });
 });
 
+describe('mirrorUploadTextPieces', () => {
+  it('lists the exact room texts a mirrored row can produce', () => {
+    const withFiles = row('user', { text: 'look', images: [{ url: 'x', originalName: 'cat.png' }], files: [{ name: 'a.pdf', path: '/a.pdf' }] });
+    expect(mirrorUploadTextPieces(withFiles)).toEqual(['look\n[附件: cat.png]\n[附件: a.pdf]', 'look']);
+    expect(mirrorUploadTextPieces(row('user', { text: '', images: [{ url: 'x', originalName: 'cat.png' }], files: [] })))
+      .toEqual(['[附件: cat.png]', '']);
+    expect(mirrorUploadTextPieces(reply('hello'))).toEqual(['hello']);
+    expect(mirrorUploadTextPieces(row('tool_use', { name: 'Bash' }))).toEqual([]);
+    expect(mirrorUploadTextPieces(user('old', { clientId: 'cloud-history:abc' }))).toEqual([]);
+  });
+
+  it('includes every split piece of a long message', () => {
+    const long = `${'a'.repeat(30_000)}${'b'.repeat(30_000)}${'c'.repeat(5_000)}`;
+    expect(mirrorUploadTextPieces(reply(long))).toEqual([...new Set(splitMirrorText(long))]);
+  });
+});
+
 function setup(rows: CompanionMirrorRow[], failImport?: (call: number) => boolean, uploadMedia?: Parameters<typeof createCompanionMirror>[0]['uploadMedia'],
   replyAttachments?: Parameters<typeof createCompanionMirror>[0]['replyAttachments']) {
   let imports = 0;
@@ -128,6 +145,39 @@ describe('companion conversation mirror', () => {
     await t.mirror.syncBot('bot', 'actor', 'Mia');
     expect(t.calls.filter(call => call.route === '/conversations')).toHaveLength(1);
     expect(t.imported()[1]!.map(m => m.content[0]!.text)).toEqual(['again']);
+  });
+
+  it('replaces NUL in mirrored text and source labels without changing the local rows or skipping later messages', async () => {
+    const forwarded = user('a\0b\0c\\u0000', { agentMeta: JSON.stringify({
+      origin: { kind: 'session', senderSessionId: 's', senderSessionTitle: 'A\0B' },
+    }) });
+    const rows = [forwarded, reply('\0'), user('next')];
+    const original = structuredClone(rows);
+    const t = setup(rows, call => call === 1);
+    await expect(t.mirror.syncBot('bot', 'actor', 'Mia')).rejects.toThrow('UNAVAILABLE');
+    expect(t.state.bot('bot')?.mirror?.id).toBe('');
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    const imports = t.calls.filter(call => call.route.endsWith('/import'));
+    expect(imports).toHaveLength(2);
+    expect(imports[1]!.data).toEqual(imports[0]!.data);
+    expect(t.imported()[1]!.map(m => m.content[0]!.text)).toEqual(['〔来自任务「A\uFFFDB」〕\na\uFFFDb\uFFFDc\\u0000', '\uFFFD', 'next']);
+    expect(t.state.bot('bot')?.mirror?.id).toBe(rows[2]!.id);
+    expect(rows).toEqual(original);
+  });
+
+  it('replaces NUL in uploaded names and fallback placeholders without duplicating the uploaded file', async () => {
+    const message = row('user', { text: 'see\0this', files: [
+      { name: 'a\0.pdf', path: '/tmp/a.pdf' }, { name: 'b\0.pdf', path: '/tmp/b.pdf' },
+    ] });
+    const t = setup([message], undefined, async (_room, _source, [file]) => {
+      if (file!.path === '/tmp/b.pdf') throw new Error('ATTACHMENT_UNAVAILABLE');
+      return [{ type: 'media', mediaId: 'm-1', caption: file!.name }];
+    });
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    expect(t.imported()[0]![0]!.content).toEqual([
+      { type: 'text', text: 'see\uFFFDthis\n[附件: b\uFFFD.pdf]' },
+      { type: 'media', mediaId: 'm-1', caption: 'a\uFFFD.pdf' },
+    ]);
   });
 
   it('does not mirror failed sampling attempts as replies', async () => {
@@ -400,5 +450,46 @@ describe('cursor safety', () => {
     t.rows.push(next);
     await t.mirror.syncBot('bot', 'actor', 'Mia');
     expect(t.imported().at(-1)!.map(m => m.content[0]!.text)).toEqual(['typed after']);
+  });
+
+  it('skips rows at or before sessionClearedAt during backfill and incremental mirror', async () => {
+    const before = user('before clear', { createdAt: 10_000 });
+    const atBoundary = reply('at clear', { createdAt: 20_000 });
+    const after = user('after clear', { createdAt: 30_000 });
+    const rows = [before, atBoundary, after];
+    let clearedAt: number | null = 20_000;
+    const { api, calls } = fakeApi((route, method) => {
+      if (route === '/conversations' && method === 'POST') return { id: ROOM };
+      if (route.endsWith('/import')) return { messages: [] };
+      throw new Error(`unexpected ${route}`);
+    });
+    const { state } = memoryState();
+    const mirror = createCompanionMirror({
+      api,
+      state,
+      humanActorId: () => 'human',
+      canonicalSession: async () => 'session-1',
+      sessionClearedAt: async () => clearedAt,
+      rowsAfter: async (_sessionId, cursor, limit) => rows
+        .filter(r => r.createdAt > cursor.createdAt || (r.createdAt === cursor.createdAt && r.id > cursor.id))
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+        .slice(0, limit),
+      latestRows: async (_sessionId, limit) => [...rows].reverse().slice(0, limit),
+    });
+    const importedTexts = () => calls
+      .filter(call => call.route.endsWith('/import'))
+      .flatMap(call => (call.data as { messages: Array<{ content: Array<{ text: string }> }> }).messages)
+      .map(message => message.content[0]!.text);
+
+    await mirror.syncBot('bot', 'actor', 'Mia');
+    expect(importedTexts()).toEqual(['after clear']);
+
+    clearedAt = 40_000;
+    rows.push(
+      reply('pre-second-clear', { createdAt: 35_000 }),
+      user('post-second-clear', { createdAt: 45_000 }),
+    );
+    await mirror.syncBot('bot', 'actor', 'Mia');
+    expect(importedTexts()).toEqual(['after clear', 'post-second-clear']);
   });
 });

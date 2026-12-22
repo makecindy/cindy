@@ -63,6 +63,7 @@ export function useDeviceProviders(
   enabled = true,
 ): UseDeviceProvidersResult {
   const deviceId = enabled ? rawDeviceId : undefined;
+  const displayDeviceId = deviceId ?? rawDeviceId;
   const maker = useMobileMakerTransport(deviceId ?? '');
   const { connectionEpoch, status, recovering } = useDeviceLinkPeerRecovery(deviceId);
   const canRereadOnEviction = useRef(true);
@@ -71,17 +72,18 @@ export function useDeviceProviders(
     deviceId: string | undefined;
     payload: DeviceProvidersPayload;
   }>(() => ({
-    deviceId,
-    payload: deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD,
+    deviceId: displayDeviceId,
+    payload: displayDeviceId ? getCachedDeviceProviders(displayDeviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD,
   }));
   const setPayload = (next: DeviceProvidersPayload) => setPayloadState({ deviceId, payload: next });
-  const payload = payloadState.deviceId === deviceId
+  const payload = payloadState.deviceId === displayDeviceId
     ? payloadState.payload
-    : (deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD);
+    : (displayDeviceId ? getCachedDeviceProviders(displayDeviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorDeviceId, setErrorDeviceId] = useState<string | null>(null);
   const [staleDeviceId, setStaleDeviceId] = useState<string | null>(null);
+  const [freshInvalidatedDeviceId, setFreshInvalidatedDeviceId] = useState<string | null>(null);
   const [catalogGeneration, setCatalogGeneration] = useState(() => deviceId ? getDeviceProvidersGen(deviceId) : 0);
   const [readyFor, setReadyFor] = useState<string | null>(() => {
     if (!deviceId) return null;
@@ -97,11 +99,17 @@ export function useDeviceProviders(
   useEffect(() => {
     setCatalogGeneration(deviceId ? getDeviceProvidersGen(deviceId) : 0);
     if (!deviceId) {
-      setPayload(EMPTY_PAYLOAD);
+      if (!rawDeviceId) {
+        setPayload(EMPTY_PAYLOAD);
+        setReadyFor(null);
+      } else {
+        const retained = getCachedDeviceProviders(rawDeviceId, { allowRetainedDisplay: true });
+        setPayloadState({ deviceId: rawDeviceId, payload: retained ?? EMPTY_PAYLOAD });
+      }
       setError(null);
       setStaleDeviceId(null);
+      setFreshInvalidatedDeviceId(null);
       setLoading(false);
-      setReadyFor(null);
       return;
     }
     let cancelled = false;
@@ -118,6 +126,7 @@ export function useDeviceProviders(
       setReadyFor(null);
       setLoading(false);
       setStaleDeviceId(null);
+      setFreshInvalidatedDeviceId(null);
       setError(formatRemoteError(error));
       setErrorDeviceId(deviceId);
     });
@@ -126,6 +135,7 @@ export function useDeviceProviders(
       setPayload(next);
       setError(null);
       setStaleDeviceId(null);
+      setFreshInvalidatedDeviceId(null);
       setLoading(false);
       setReadyFor(deviceId);
       setReadyGen(getDeviceProvidersGen(deviceId));
@@ -137,9 +147,11 @@ export function useDeviceProviders(
       setReadyFor(null);
       if (reason === 'fresh-invalidate') {
         setStaleDeviceId(null);
+        setFreshInvalidatedDeviceId(deviceId);
         setLoading(false);
         return;
       }
+      setFreshInvalidatedDeviceId(null);
       if (reason === 'stale') {
         setStaleDeviceId(deviceId);
         setLoading(false);
@@ -173,6 +185,7 @@ export function useDeviceProviders(
       setPayload(cached);
       setError(null);
       setStaleDeviceId(null);
+      setFreshInvalidatedDeviceId(null);
       setLoading(false);
       setReadyFor(deviceId);
       setReadyGen(getDeviceProvidersGen(deviceId));
@@ -223,7 +236,7 @@ export function useDeviceProviders(
       unsubscribeError();
       stopDisk();
     };
-  }, [connectionEpoch, deviceId, maker]);
+  }, [connectionEpoch, deviceId, maker, rawDeviceId]);
 
   const needsRecovery = errorDeviceId === deviceId && error !== null && canRecoverProviderRead(error);
   useEffect(() => {
@@ -300,7 +313,20 @@ export function useDeviceProviders(
     );
   }, [connectionEpoch, deviceId, maker, pickerOpen, recovering, status]);
 
-  const ready = deviceId !== undefined && readyFor === deviceId && readyGen === getDeviceProvidersGen(deviceId);
+  const epochMatches = deviceId !== undefined && (() => {
+    const epoch = getDeviceFetchEpoch(deviceId);
+    return epoch === undefined || epoch === connectionEpoch;
+  })();
+  const liveCachedReady = deviceId !== undefined
+    && epochMatches
+    && getCachedDeviceProviders(deviceId) !== undefined
+    && !(errorDeviceId === deviceId && error !== null)
+    && staleDeviceId !== deviceId
+    && freshInvalidatedDeviceId !== deviceId;
+  const ready = deviceId !== undefined && (
+    (readyFor === deviceId && readyGen === getDeviceProvidersGen(deviceId) && epochMatches)
+    || liveCachedReady
+  );
   const retained = useRetainedProviderModel(deviceId, maker, ready ? payload : undefined, retainedModel, pickerOpen);
   const pending = useRetainedProviderModel(deviceId, maker, ready ? payload : undefined, pendingModel, pickerOpen);
   const display = useMemo(() => taskProviderCatalog(payload, retained.catalog, pending.catalog),
