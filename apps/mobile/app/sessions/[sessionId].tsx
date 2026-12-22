@@ -2641,6 +2641,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     companionResource?.ref.kind === 'bot' ? { source: 'bot' } : currentSession,
     false,
   );
+  const lastAckKeyRef = useRef<string | null>(null);
   const companionReadable = companionChat && companionResource?.ref.kind === 'bot'
     && !companionEntry.readOnly && !companionEntry.threadRootSessionId && !companionEntry.threadRootClientId;
   const companionHistoryEntry = useCompanionEntry(
@@ -2649,7 +2650,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     companionReadable ? companionResource.display.lastReadAt : undefined,
     companionReadable ? peekRemoteResourceReadAt(auth.user?.id ?? '', deviceId, companionResource.ref.id) : undefined,
   );
-  const lastAckKeyRef = useRef<string | null>(null);
   const permanentReadFailureRef = useRef<{ owner: ReturnType<typeof getMobileAuthOwner>; key: string; epoch: number } | null>(null);
   const sessionResourceCards = useSessionResourceCards(
     deviceId, deviceName, sessionId, currentSession?.source, remoteSessionRunning,
