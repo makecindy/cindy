@@ -945,9 +945,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         if (isMailCurrent()) noteAutonomousActivity(id);
         return mailCards.handleRecords(id, payload, isMailCurrent);
       },
-      handle: (id, payload, isMailCurrent) => {
+      handle: async (ghost, payload, isMailCurrent) => {
+        const id = installedGhostStoragePart(ghost);
         if (isMailCurrent()) noteAutonomousActivity(id);
-        return mailCards.handle(id, payload, isMailCurrent);
+        const confirm = cardDelivery.captureMailUpdate(ghost, payload);
+        const result = await mailCards.handle(id, payload, isMailCurrent);
+        if (confirm && result.ok && isMailCurrent()) {
+          await confirm().catch(() => log.warn('mail attachment confirmation read failed'));
+        }
+        return result;
       },
     },
     cards: {

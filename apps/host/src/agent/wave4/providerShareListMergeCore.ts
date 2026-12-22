@@ -65,12 +65,17 @@ function unreadableVault(error: unknown): boolean {
   return error instanceof Error && (error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE' || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
 }
 
+export const PROVIDER_SHARE_LIST_SOURCE_NOTES = {
+  sourceRoute: 'sourceRoute 给 G1 闸门和 owner-write 的别名缺失防护判断列表行来源，宁可报 unknown 也不误报 legacy：只有恰好一个列表源持有该分享、它是当前端点的服务器旧列表，并且最近一轮列表要查的每个 Agent-Net 源都已有成功读取、没有失败或待确认的失效时才算 legacy。Agent-Net 源读取失败（含它把同一分享报成 Agent-Net、因 AGENT_NET_SHARING_ROUTE_CONFLICT 被拒）或首次读取还没回来时，旧列表里的行也报 unknown，下次全部读取成功后恢复。只看最近一轮实际要查的源：不再查询的源留下的失败不挡 legacy，它留在缓存里的行仍按持有者计数。',
+} as const;
+
 export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
-  type State = { key: string; lists: Map<string, Listed>; health: Map<string, Health>; unqueried: Map<string, number>; reads: Set<Read> };
+  type State = { key: string; lists: Map<string, Listed>; health: Map<string, Health>; unqueried: Map<string, number>; reads: Set<Read>;
+    polled: Map<string, ReadonlySet<string>> };
   let authority: State | null = null;
   const state = () => {
     const key = deps.authorityOwnerKey();
-    if (authority?.key !== key) authority = { key, lists: new Map(), health: new Map(), unqueried: new Map(), reads: new Set() };
+    if (authority?.key !== key) authority = { key, lists: new Map(), health: new Map(), unqueried: new Map(), reads: new Set(), polled: new Map() };
     return authority;
   };
   const live = () => authority && authority.key === deps.authorityOwnerKey() ? authority : null;
@@ -131,6 +136,7 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
       return health.revision;
     });
     for (const source of sources) current.reads.add(source);
+    current.polled.set(path, new Set(sources.map(source => source.key)));
     const values: Settled[] = new Array(sources.length);
 
     const remember = (source: Source & { route: AgentNetSharingRoute }, row: Row) => {
@@ -364,8 +370,27 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
     return owners;
   }
   const sourceOf = (received: boolean, shareId: string) => sources(received).get(shareId);
+  function sourceRoute(received: boolean, shareId: string): 'legacy' | 'agent-net' | 'unknown' {
+    const current = live(), path = received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH, holders: string[] = [];
+    if (!current) return 'unknown';
+    for (const [key, items] of current.lists) {
+      if ((key.startsWith(path + '[') || key.startsWith(path + ':')) && items.some(item => item.shareId === shareId)) holders.push(key);
+    }
+    if (holders.length !== 1) return 'unknown';
+    const [key] = holders as [string];
+    if (key.startsWith(path + '[')) return 'agent-net';
+    if (key !== listKey(received)) return 'unknown';
+    const polled = current.polled.get(path);
+    if (!polled?.has(key)) return 'unknown';
+    for (const source of polled) {
+      if (!source.startsWith(path + '[')) continue;
+      const health = current.health.get(source);
+      if (!health?.confirmed || health.failed || (health.invalidatedRevision ?? 0) > (health.evidenceRevision ?? 0)) return 'unknown';
+    }
+    return 'legacy';
+  }
 
-  return { aggregate, invalidate, forgetMember, captureMemberCommit, sources, sourceOf, epoch: (): object | null => live() };
+  return { aggregate, invalidate, forgetMember, captureMemberCommit, sources, sourceOf, sourceRoute, epoch: (): object | null => live() };
 }
 
 type HostAgentNetShareRoutes = ReturnType<typeof createHostAgentNetShareRoutes>;

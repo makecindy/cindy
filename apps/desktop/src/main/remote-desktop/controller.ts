@@ -129,6 +129,7 @@ const HANDOFF_WINDOW_OPS = new Set([
   'control',
   'presentation',
   'input',
+  'switchInputSource',
   'offer',
   'ice',
   'viewerHidden',
@@ -178,6 +179,7 @@ export interface DesktopControllerDeps {
     displayId?: string,
     lease?: string,
   ): void | Promise<boolean>;
+  switchInputSource?(): Promise<boolean>;
   windowDisplay?: {
     switchInput(displayId: string, lease?: string): Promise<boolean>;
     moveHere(displayId: string): Promise<boolean>;
@@ -1594,6 +1596,7 @@ export class RemoteDesktopController {
         connectionTakeover: true,
         autoControl: caps.canControl === true,
         ...(editableClick ? { editableClick: true } : {}),
+        ...(this.deps.switchInputSource && caps.canControl ? { switchInputSource: true } : {}),
         ...(this.deps.windowDisplay && caps.canControl && publicDisplays.length > 1 ? { windowDisplay: true } : {}),
         ...(this.deps.multiDisplay && caps.enabled && publicDisplays.length > 1 ? { multiDisplay: true } : {}),
         resolutionRestore: Boolean(
@@ -2230,6 +2233,16 @@ export class RemoteDesktopController {
         const moved = await this.deps.windowDisplay.moveHere(active.display.id);
         this.require(peer, active.lease);
         return { moved };
+      }
+      case 'switchInputSource': {
+        if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
+        if (!this.deps.switchInputSource) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+        if (this.locking || this.starting || this.privacyOperation || this.anyInputStarting())
+          throw new Error('DESKTOP_DISPLAY_BUSY');
+        active.lastInputAt = this.idleNow();
+        const switched = await this.deps.switchInputSource();
+        this.require(peer, active.lease);
+        return { switched };
       }
       case 'windowAction': {
         if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');

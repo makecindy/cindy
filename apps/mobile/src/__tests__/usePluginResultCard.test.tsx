@@ -537,6 +537,16 @@ describe('plugin card lifecycle on Mobile', () => {
     h.link.status = 'online'; await render();
     expect(current.blocks?.[0].fallbackMarkdown).toBe('done');
   });
+  it('reports an offline or missing host so that the card retry can be disabled', async () => {
+    h.link.status = 'offline'; await render();
+    expect(current.offline).toBe(true); expect(current.error).toBe(true);
+    h.link.status = 'online'; await render();
+    expect(current.offline).toBe(false); expect(current.error).toBe(false);
+    function NoDeviceProbe() { current = usePluginResultCard(undefined, 's', 'c'); return null; }
+    root ??= createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(NoDeviceProbe)); });
+    expect(current.offline).toBe(true); expect(current.error).toBe(true);
+  });
   it('drops cached content when the host revokes access', async () => {
     await render(); expect(current.blocks?.length).toBe(1);
     h.get.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { code: 'NOT_FOUND' }));
