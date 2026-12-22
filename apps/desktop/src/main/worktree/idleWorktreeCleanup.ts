@@ -263,11 +263,16 @@ export function parsePorcelainWorktrees(
   return out;
 }
 
+export function isConfirmedNonRepository(error: unknown): boolean {
+  return error instanceof GitExecError && error.exitCode === 128 && !error.timedOut && !error.aborted &&
+    /^(?:fatal:\s*)?not a git repository(?:\s*\(|\s*$)/i.test(error.stderr.trim());
+}
+
 async function resolveMainRepoRoot(
   input: string,
   exec: typeof gitExec,
   realpathFn: (p: string) => Promise<string>,
-  options: { requireGitRepo: true; deps?: IdleCleanupDeps },
+  options: { requireGitRepo: true; rejectUnverified?: boolean; deps?: IdleCleanupDeps },
 ): Promise<string | null>;
 async function resolveMainRepoRoot(
   input: string,
@@ -279,11 +284,11 @@ async function resolveMainRepoRoot(
   input: string,
   exec: typeof gitExec,
   realpathFn: (p: string) => Promise<string>,
-  options?: { requireGitRepo?: boolean; deps?: IdleCleanupDeps },
+  options?: { requireGitRepo?: boolean; rejectUnverified?: boolean; deps?: IdleCleanupDeps },
 ): Promise<string | null> {
   const physical = await resolveExistingDirectory(input, realpathFn);
   if (!physical) {
-    if (options?.requireGitRepo) return null;
+    if (options?.requireGitRepo && !options.rejectUnverified) return null;
     throw Object.assign(new Error(`Repository directory does not exist: ${input}`), { code: 'ENOENT' });
   }
   if (options?.requireGitRepo) exec = beginRepoScan(physical, options.deps).track(exec);
@@ -302,6 +307,7 @@ async function resolveMainRepoRoot(
     }
   } catch (err) {
     if (options?.requireGitRepo && (isGitSpawnEnoent(err) || isGitTimeoutError(err))) throw err;
+    if (options?.rejectUnverified && !isConfirmedNonRepository(err)) throw err;
     if (
       err instanceof GitExecError &&
       (err.exitCode === 128 || (err.exitCode === null && err.cause?.code === 'ENOENT'))
@@ -2160,17 +2166,22 @@ async function scanStorageOverview(
   const isGitUnavailable = createGitUnavailableCheck(limitedExec, GIT_READ_OPTS);
   for (const raw of mode.kind === 'ui' && mode.requestedRepo && !admittedRepos ? [mode.requestedRepo] : rawRepos) {
     if (uniqueRoots.length >= (mode.kind === 'ui' && mode.demand ? 1 : MAX_OVERVIEW_REPOS)) break;
-    if (mode.kind === 'ui' && mode.demand?.aborted) break;
+    if (requestSignal?.aborted) {
+      unavailableRoots += 1;
+      break;
+    }
     try {
-      const repoRoot = admittedRepos ? raw : await resolveMainRepoRoot(raw, limitedExec, realpathFn, { requireGitRepo: true, deps });
+      const repoRoot = admittedRepos ? raw : await resolveMainRepoRoot(raw, limitedExec, realpathFn, {
+        requireGitRepo: true, rejectUnverified: mode.kind === 'ui' && mode.requestedRepo !== undefined, deps,
+      });
       if (!repoRoot) continue;
       const key = normalizePathKey(repoRoot);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       uniqueRoots.push(repoRoot);
     } catch (err) {
-      if (err instanceof RepoScanCoolingDown || isGitTimeoutError(err)) unavailableRoots += 1;
-      else if (await isGitUnavailable(err)) break;
+      unavailableRoots += 1;
+      if (await isGitUnavailable(err)) break;
     }
   }
 
@@ -2225,7 +2236,7 @@ async function scanStorageOverview(
   const perRepo = await mapBounded(
     uniqueRoots,
     repoConcurrency,
-    async (repoRoot): Promise<{ repo?: WorktreeRepoStorageOverview; unavailableCount: number } | null> => {
+    async (repoRoot): Promise<{ repo?: WorktreeRepoStorageOverview; unavailableCount: number }> => {
       try {
         const listing = admittedRepos
           ? await admittedRepos.listCandidates(repoRoot)
@@ -2237,7 +2248,7 @@ async function scanStorageOverview(
         const safeItems = listing.items.filter((i) => i.category === 'safe');
         const idleItems = listing.items.filter((i) => i.category !== 'protected' && !i.unchecked);
         const unavailableCount = listing.items.filter((i) => i.unchecked || i.protectedReason === 'check-unavailable').length
-          || Number(listing.nextCursor !== undefined);
+          || Number(listing.nextCursor !== undefined || (listing.items.length === 0 && requestSignal?.aborted === true));
         if (idleItems.length === 0 && !listing.candidateCount) return { unavailableCount };
         const activeCount = listing.items.filter((i) => i.category === 'protected' && !i.unchecked).length;
         return {
@@ -2254,20 +2265,19 @@ async function scanStorageOverview(
             safePaths: safeItems.map((i) => i.path),
           },
         };
-      } catch (error) {
-        if (error instanceof RepoScanCoolingDown || isGitTimeoutError(error)) return { unavailableCount: 1 };
-        return null;
+      } catch {
+        return { unavailableCount: 1 };
       }
     },
   );
 
   const repos = perRepo
-    .flatMap(item => item?.repo ? [item.repo] : [])
+    .flatMap(item => item.repo ? [item.repo] : [])
     .sort((a, b) => b.totalIdleBytes - a.totalIdleBytes);
 
   const totalIdleBytes = repos.reduce((sum, r) => sum + r.totalIdleBytes, 0);
   const safeReclaimableBytes = repos.reduce((sum, r) => sum + r.safeReclaimableBytes, 0);
-  const unavailableCount = perRepo.reduce((sum, item) => sum + (item?.unavailableCount ?? 0), unavailableRoots);
+  const unavailableCount = perRepo.reduce((sum, item) => sum + item.unavailableCount, unavailableRoots);
 
   return {
     repos,

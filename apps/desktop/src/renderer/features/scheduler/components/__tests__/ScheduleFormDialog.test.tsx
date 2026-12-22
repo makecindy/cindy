@@ -130,6 +130,7 @@ vi.mock('../ScheduleChips', async (importOriginal) => ({
 }));
 
 import { ScheduleFormDialog } from '../ScheduleFormDialog';
+import { updateScheduleOnDevice } from '../../lib/schedulerTransport';
 
 function schedule(patch: Partial<Schedule> = {}): Schedule {
   return { id: 'schedule', name: 'Test', prompt: 'Check work', agentKind: 'codex',
@@ -213,6 +214,22 @@ it('saves the selected Worker ID from the owning-task picker', async () => {
   await waitFor(() => expect(h.onSubmit).toHaveBeenCalledWith(
     expect.objectContaining({ targetSessionId: 'worker-b' }), true,
   ));
+});
+
+it('does not send clears for a binding or model group the opened remote automation never had', async () => {
+  const invoke = vi.fn(async () => ({}));
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  const initial = schedule();
+  const h = mount(initial);
+  h.save();
+  await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(1));
+  const submitted = h.onSubmit.mock.calls[0][0] as Record<string, unknown>;
+  expect(Object.prototype.hasOwnProperty.call(submitted, 'targetSessionId')).toBe(true);
+  expect(Object.prototype.hasOwnProperty.call(submitted, 'modelGroup')).toBe(true);
+  await updateScheduleOnDevice('dev-a', initial.id, submitted, initial);
+  const wire = JSON.parse(JSON.stringify(invoke.mock.calls))[0][2][1];
+  expect(wire).not.toHaveProperty('targetSessionId');
+  expect(wire).not.toHaveProperty('modelGroup');
 });
 
 it('keeps the saved sender visible but does not offer an unavailable group sender', async () => {
@@ -1385,4 +1402,94 @@ it('loads remote host plugin engine catalogue so remote ACP automations can be s
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(state.warning).not.toHaveBeenCalled();
+});
+
+it('keeps edit mode and shared plugin engine metadata frozen while closing after save', async () => {
+  const sharedDeviceId = 'share:lizi';
+  const sharedEngine = {
+    key: 'agy:engine',
+    providerId: 'acp-plugin:agy:engine',
+    ghostId: 'agy',
+    harnessId: 'engine',
+    name: 'Google Gemini',
+    availability: { state: 'available' as const },
+    models: [{ id: 'gemini-neon', displayName: 'Gemini Neon' }],
+    permissionModes: [],
+    defaultPermissionMode: 'default',
+    remoteUse: { supported: true, enabled: true },
+  };
+  state.pluginEngineShares = [{ deviceId: sharedDeviceId, name: 'Lizi' }];
+  Object.assign(window.electronAPI, {
+    deviceLink: {
+      invoke: vi.fn(async (deviceId: string, channel: string) => (
+        deviceId === sharedDeviceId && channel === 'maker:list-plugin-engines' ? [sharedEngine] : []
+      )),
+    },
+  });
+  const initial = schedule({
+    agentKind: 'acp',
+    providerId: sharedEngine.providerId,
+    model: 'gemini-neon',
+    modelAgentKind: 'acp',
+    agentDeviceId: sharedDeviceId,
+    modelAgentDeviceId: sharedDeviceId,
+  });
+  const onSubmit = vi.fn(async () => {});
+  const onOpenChange = vi.fn();
+  const view = render(
+    <ScheduleFormDialog
+      open
+      initial={initial}
+      onOpenChange={onOpenChange}
+      onSubmit={onSubmit}
+    />,
+  );
+
+  await screen.findByRole('button', { name: 'Google Gemini gemini-neon' });
+  expect(screen.getByText('scheduler.editor.promptDialog.titleEdit')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+
+  view.rerender(
+    <ScheduleFormDialog
+      open={false}
+      initial={null}
+      onOpenChange={onOpenChange}
+      onSubmit={onSubmit}
+    />,
+  );
+
+  expect(screen.getByText('scheduler.editor.promptDialog.titleEdit')).toBeTruthy();
+  expect(screen.queryByText('scheduler.editor.promptDialog.titleCreate')).toBeNull();
+  expect(screen.queryByText('scheduler.template.blank')).toBeNull();
+  expect(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }).textContent)
+    .toContain('scheduler.editor.promptDialog.save');
+  const closingSelection = JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!);
+  expect(closingSelection.pluginEngines.active).toMatchObject({
+    providerId: sharedEngine.providerId,
+    modelId: 'gemini-neon',
+    deviceId: sharedDeviceId,
+  });
+  expect(closingSelection.pluginEngines.engines).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      providerId: sharedEngine.providerId,
+      deviceId: sharedDeviceId,
+      name: 'Google Gemini',
+    }),
+  ]));
+  expect(state.modelRouteCalls.at(-1)).toMatchObject({
+    controlledDeviceId: undefined,
+    leadAgentDeviceId: null,
+  });
+
+  view.rerender(
+    <ScheduleFormDialog
+      open
+      initial={null}
+      onOpenChange={onOpenChange}
+      onSubmit={onSubmit}
+    />,
+  );
+  expect(screen.getByText('scheduler.editor.promptDialog.titleCreate')).toBeTruthy();
 });

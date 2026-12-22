@@ -271,6 +271,70 @@ describe('scan(清理预检:三个暂存区保护贯通)', () => {
 });
 
 describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
+  it.each([1, 2])('counts a failed removal among %i stale temporary files and retries only the remainder', async count => {
+    const handlers = makeHandlers();
+    const bucket = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
+    fs.mkdirSync(bucket, { recursive: true });
+    const past = new Date(Date.now() - OLD_MS);
+    const files = Array.from({ length: count }, (_, i) => path.join(bucket, `.tmp-old-${i}`));
+    for (const file of files) {
+      fs.writeFileSync(file, 'stale');
+      fs.utimesSync(file, past, past);
+    }
+    const fresh = path.join(bucket, '.tmp-writing');
+    fs.writeFileSync(fresh, 'fresh');
+    const params = { draftUrls: [], zeroRefHashes: [], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: true };
+    expect(await handlers.scan({ draftUrls: [] })).toMatchObject({ success: true, tmpFileCount: count });
+    const rm = vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('busy'));
+    try {
+      expect(await handlers.cleanup(params)).toMatchObject({
+        protectionComplete: true, tmpFilesRemoved: count - 1, tmpFilesSkipped: 1,
+      });
+      expect(files.filter(file => fs.existsSync(file))).toEqual([rm.mock.calls[0][0]]);
+    } finally {
+      rm.mockRestore();
+    }
+    expect(await handlers.scan({ draftUrls: [] })).toMatchObject({ success: true, tmpFileCount: 1 });
+    expect(await handlers.cleanup(params)).toMatchObject({
+      protectionComplete: true, tmpFilesRemoved: 1, tmpFilesSkipped: 0,
+    });
+    expect(files.some(file => fs.existsSync(file))).toBe(false);
+    expect(fs.readFileSync(fresh, 'utf8')).toBe('fresh');
+  });
+
+  it('keeps temporary file counts when draft protection expires during cleanup', async () => {
+    const bucket = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
+    fs.mkdirSync(bucket, { recursive: true });
+    const past = new Date(Date.now() - OLD_MS);
+    const files = ['.tmp-first', '.tmp-second'].map(name => path.join(bucket, name));
+    for (const file of files) {
+      fs.writeFileSync(file, 'stale');
+      fs.utimesSync(file, past, past);
+    }
+    let draftRevision = 0;
+    const handlers = createStorageIpcHandlers({
+      db, legacyRootDir: legacyRoot,
+      getQueueScanTexts: () => [],
+      loadSnapshotPayloads: async () => [],
+      getRegisteredDraftUrls: () => [],
+      draftRevision: () => draftRevision,
+    });
+    const remove = fs.promises.rm.bind(fs.promises);
+    const rm = vi.spyOn(fs.promises, 'rm').mockImplementationOnce(async (...args) => {
+      await remove(...args);
+      draftRevision++;
+    });
+    try {
+      expect(await handlers.cleanup({
+        draftUrls: [], zeroRefHashes: [], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: true,
+      })).toMatchObject({ protectionComplete: false, tmpFilesRemoved: 1, tmpFilesSkipped: 1 });
+      expect(rm).toHaveBeenCalledTimes(1);
+      expect(files.filter(file => fs.existsSync(file))).toHaveLength(1);
+    } finally {
+      rm.mockRestore();
+    }
+  });
+
   it('withholds legacy directories and tmp files while protection is incomplete', async () => {
     const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
     const outboxDir = path.join(tmpUserData, 'owners', 'queued-owner');

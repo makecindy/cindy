@@ -926,6 +926,10 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       if (!input.market) return Promise.resolve(null);
       return market().onWriteAuthorityResumed();
     },
+    setupMarketLifecycle(runtime: unknown) {
+      verify();
+      return input.market ? marketInstall().setupLifecycle(runtime) : null;
+    },
     pendingMarketIdleUpgradeCount() {
       if (!input.market) return 0;
       return market().pendingIdleUpgradeCount();
@@ -973,6 +977,7 @@ export interface BatchTwoPorts {
   members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
   setup: Omit<Setup, 'current'>;
   setupLink?(): SetupLink | null;
+  setupPreviewSkills(): Promise<ReadonlyMap<string, { enabled: boolean }>>;
   setupExecution?: SetupHostExecutor;
   taskLink?(): TaskCopyReceiverLink | null;
   taskVersion?(): string | undefined;
@@ -1433,7 +1438,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   let number = 0;
   const senders = new WeakMap<DocumentRegistration, number>();
   const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink,
-    execute: input.setupExecution });
+    previewSkills: () => input.setupPreviewSkills(), execute: input.setupExecution });
   const copies = new Set<Promise<unknown>>();
   const copyTask = assembleTaskCopySource(profile, input, holdGeneration, {
     signal: lifetime,
@@ -2600,6 +2605,12 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         if (!inputs?.market || !batch) return Promise.resolve(null);
         return batch.onMarketWriteAuthorityResumed();
       },
+      setupMarketLifecycle(runtime: unknown) {
+        verify();
+        if (!inputs?.market) return null;
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        return batch.setupMarketLifecycle(runtime);
+      },
       pendingMarketIdleUpgradeCount() {
         if (!inputs?.market || !batch) return 0;
         return batch.pendingMarketIdleUpgradeCount();
@@ -2732,6 +2743,9 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     onMarketWriteAuthorityResumed() {
       return active?.onMarketWriteAuthorityResumed() ?? Promise.resolve(null);
+    },
+    setupMarketLifecycle(runtime: unknown) {
+      return active?.setupMarketLifecycle(runtime) ?? null;
     },
     pendingMarketIdleUpgradeCount() {
       return active?.pendingMarketIdleUpgradeCount() ?? 0;

@@ -270,7 +270,7 @@ export function registerWorktreeIpc(
     }
     const demand = viewId ? beginWorktreeProbeDemand(storageOwner(event), viewId) : boundedWorktreeProbeSignal();
     const requestedRepo = typeof rawRepo === 'string' && rawRepo.length <= 32768 && path.isAbsolute(rawRepo) && !rawRepo.includes('\0') ? rawRepo : undefined;
-    if (scoped && !requestedRepo) return { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    if (scoped && !requestedRepo) return { repos: [], unavailableCount: 1, totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
     return listWorktreeStorageOverview(undefined, undefined, { includeSizeTimestamp, demand, requestedRepo,
       page: rawPage ? storagePage(rawPage) : { forceRefresh: !viewId && input === true },
       sizeMode: 'background',

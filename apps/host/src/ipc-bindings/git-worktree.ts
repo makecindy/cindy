@@ -25,7 +25,7 @@ import {
 import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
-import { isDirectManagedWorktreeChild } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
+import { isConfirmedNonRepository, isDirectManagedWorktreeChild } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
@@ -401,6 +401,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     physical: string,
     scope: Awaited<ReturnType<typeof readOwnerWorktreeScope>>,
     budget: ReadOnlyGitBudget,
+    onUnavailable?: () => void,
   ): Promise<WorktreeBrowseRepository | null> {
     let output: string;
     try {
@@ -409,6 +410,10 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         physical, budget,
       ));
     } catch (error) {
+      if (onUnavailable && error instanceof GitExecError) {
+        if (!isConfirmedNonRepository(error)) onUnavailable();
+        return null;
+      }
       if (/not a git repository/i.test((error as { stderr?: string }).stderr ?? '')) return null;
       throw error;
     }
@@ -452,24 +457,28 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       }
       activeSignal.throwIfAborted();
     };
-    const readRepository = async (physical: string, scanSignal?: AbortSignal) => {
+    const readRepository = async (physical: string, scanSignal?: AbortSignal, onUnavailable?: () => void) => {
       const activeSignal = scanSignal ?? signal;
       const scanBudget = scanSignal ? { ...backgroundGitBudget(), signal: scanSignal } : budget;
       await assertCheckout(physical, activeSignal);
-      const repo = await browseRepository(physical, { ...scope, signal: activeSignal }, scanBudget);
+      const repo = await browseRepository(physical, { ...scope, signal: activeSignal }, scanBudget, onUnavailable);
       if (repo && repo.root !== physical) await assertCheckout(repo.root, activeSignal);
       return repo;
     };
-    const resolveCheckout = async (candidate: string, scanSignal?: AbortSignal) => {
+    const resolveCheckout = async (candidate: string, scanSignal?: AbortSignal, onUnavailable?: () => void) => {
       const activeSignal = scanSignal ?? signal;
       activeSignal.throwIfAborted();
       const physical = path.isAbsolute(candidate) ? await resolveOwnedDirectory(candidate, { ...scope, signal: activeSignal }) : null;
-      if (!physical) return null;
+      if (!physical) {
+        onUnavailable?.();
+        return null;
+      }
       try {
-        return await readRepository(physical, scanSignal);
+        return await readRepository(physical, scanSignal, onUnavailable);
       } catch (error) {
-        if (isIpcError(error) && error.code === 'PERMISSION_DENIED') return null;
-        throw error;
+        if (!isIpcError(error) || error.code !== 'PERMISSION_DENIED') throw error;
+        onUnavailable?.();
+        return null;
       }
     };
     const resolveMissingCheckout = async (candidate: string, scanSignal?: AbortSignal) => {
@@ -575,16 +584,25 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     }
     const demand = viewId ? beginWorktreeProbeDemand(storageOwner(ctx), viewId) : boundedWorktreeProbeSignal();
     const requestedRepo = includeSizeTimestamp && typeof args[3] === 'string' ? requireWorkdir(args[3]) : undefined;
-    if (scoped && !requestedRepo) return { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    const unchecked = { repos: [], unavailableCount: 1, totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    if (scoped && !requestedRepo) return unchecked;
     const input = await browseScope(ctx, admission, { allowRegisteredProjects: requestedRepo !== undefined, signal: demand });
     const repos = new Map<string, typeof input>();
     const commonDirs = new Set<string>();
     for (const dir of requestedRepo ? [requestedRepo] : input.scope.roots) {
-      if (demand?.aborted) break;
-      const repo = await input.resolveCheckout(dir);
+      if (demand.aborted) {
+        if (repos.size === 0) return unchecked;
+        break;
+      }
+      let unavailable = false;
+      const repo = await input.resolveCheckout(dir, undefined, requestedRepo ? () => { unavailable = true; } : undefined);
+      if (unavailable) return unchecked;
       if (!repo || commonDirs.has(repo.commonDir)) continue;
       const scan = await scanPrimaryRepo(repo, input);
-      if (!scan) continue;
+      if (!scan) {
+        if (requestedRepo) return unchecked;
+        continue;
+      }
       commonDirs.add(repo.commonDir);
       repos.set(scan.root, scan.input);
       if (repos.size === (demand ? 1 : 24)) break;

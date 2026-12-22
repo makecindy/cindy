@@ -542,6 +542,64 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(verify).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { state: 'git-missing', unavailable: 1 },
+    { state: 'spawn-denied', unavailable: 1 },
+    { state: 'unsafe-repository', unavailable: 1 },
+    { state: 'unreadable-repository', unavailable: 1 },
+    { state: 'missing-gitdir', unavailable: 1 },
+    { state: 'missing-directory', unavailable: 1 },
+    { state: 'listing-failed', unavailable: 1 },
+    { state: 'budget-before-root', unavailable: 1 },
+    { state: 'budget-during-root', unavailable: 1 },
+    { state: 'budget-after-listing', unavailable: 1 },
+    { state: 'not-a-repository', unavailable: undefined },
+    { state: 'no-worktrees', unavailable: undefined },
+    { state: 'all-active', unavailable: undefined },
+  ])('marks a selected project overview only when its check is incomplete ($state)', async ({ state, unavailable }) => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const active = path.join(managedRoot, 'active');
+    fs.mkdirSync(active);
+    const view = new AbortController();
+    const expire = () => view.abort(new DOMException('View budget exhausted', 'TimeoutError'));
+    if (state === 'budget-before-root') expire();
+    const fail = (args: readonly string[], exitCode: number | null, stderr: string, code?: string) => new GitExecError({
+      args, exitCode, stdout: '', stderr, ...(code ? { cause: Object.assign(new Error(code), { code }) } : {}),
+    });
+    const gitExec: NonNullable<IdleCleanupDeps['gitExec']> = async args => {
+      if (state === 'git-missing') throw fail(args, null, '', 'ENOENT');
+      if (state === 'spawn-denied') throw fail(args, null, '', 'EACCES');
+      if (state === 'unsafe-repository') throw fail(args, 128, 'fatal: detected dubious ownership in repository');
+      if (state === 'unreadable-repository') throw fail(args, 128, 'fatal: not a git repository: missing/worktrees/linked');
+      if (state === 'missing-gitdir') throw fail(args, 128, 'fatal: gitfile does not point to a valid repository: missing');
+      if (state === 'not-a-repository') throw fail(args, 128, 'fatal: not a git repository (or any of the parent directories): .git');
+      if (state === 'budget-during-root') {
+        expire();
+        throw new GitExecError({ args, exitCode: null, stdout: '', stderr: '', aborted: true });
+      }
+      if (args.includes('--git-common-dir')) return { stdout: path.join(repo, '.git'), stderr: '' };
+      if (args[0] === 'worktree') {
+        if (state === 'listing-failed') throw fail(args, 128, 'fatal: unable to read worktree metadata');
+        if (state === 'budget-after-listing') expire();
+        return { stdout: porcelainEntry(repo, 'main') + (state === 'no-worktrees' ? '' : porcelainEntry(active)), stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
+    const overview = await listWorktreeStorageOverview({
+      gitExec, probeScope: repo, probeQueue: new WorktreeProbeQueue(() => false),
+      listKnownBaseRepos: async () => [], readActiveSessionPaths: async () => [{ path: active, running: true }],
+      listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main', estimateDiskBytes: async () => null,
+    }, undefined, {
+      includeSizeTimestamp: true, demand: view.signal,
+      requestedRepo: state === 'missing-directory' ? path.join(repo, 'missing') : repo,
+    });
+    expect(overview.unavailableCount).toBe(unavailable);
+    expect(overview.repos.map(item => [item.idleCount, item.activeCount, item.candidateCount]))
+      .toEqual(state === 'all-active' ? [[0, 1, 1]] : []);
+    expect(overview.repos.flatMap(item => item.safePaths)).toEqual([]);
+  });
+
   it('reads the system volume snapshot without spawning worktree probes', async () => {
     worktreeProbeMetrics.reset();
     const { repo } = makeFixtureRepo();

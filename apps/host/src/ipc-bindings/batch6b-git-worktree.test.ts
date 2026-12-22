@@ -231,6 +231,38 @@ test('Host scoped overview probes only a small sample of the selected repository
   assert.ok(counters.every(metric => metric.elapsedMs >= 0));
 });
 
+test('Host scoped overview distinguishes unchecked projects from confirmed empty ones', { timeout: 25_000 }, async t => {
+  const { root, otherRepo, outside, db, git, invoke } = await fixture(t);
+  const plain = path.join(root, 'plain');
+  const removed = path.join(root, 'removed');
+  const lone = path.join(root, 'lone');
+  for (const dir of [plain, lone]) fs.mkdirSync(dir);
+  git('-C', lone, 'init', '-b', 'main');
+  const broken = path.join(root, 'broken');
+  fs.mkdirSync(broken);
+  fs.writeFileSync(path.join(broken, '.git'), 'gitdir: ../gone/worktrees/linked\n');
+  for (const dir of [plain, removed, lone, outside, broken]) {
+    await drizzle(db).insert(recentWorkdirs).values({ path: dir, lastUsedAt: 1 });
+  }
+  db.prepare('UPDATE sessions SET working_dir = ?, project_dir = ?, worktree_path = NULL').run(outside, outside);
+  const scan = async (channel: string, args: unknown[]) => {
+    const { status, body } = await invoke('worktree:storage-overview' + channel, args);
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(body.result.repos, []);
+    return body.result.unavailableCount;
+  };
+  const selected = (dir: string) => scan(':v3', [true, false, 'empty-view', dir, { forceRefresh: true }]);
+  assert.equal(await selected(plain), undefined);
+  assert.equal(await selected(lone), undefined);
+  assert.equal(await selected(removed), 1);
+  assert.equal(await selected(otherRepo), 1);
+  assert.equal(await selected(outside), 1);
+  assert.equal(await scan(':v3', [true, false, 'empty-view']), 1);
+  assert.equal(await selected(broken), 1);
+  assert.equal(await scan('', []), undefined);
+  assert.equal(await scan(':v2', [true]), undefined);
+});
+
 test('Host measures only the registered local session worktree and shares the size cache', { timeout: 15_000 }, async t => {
   const { db, foreign, invoke, priorityCommands } = await fixture(t);
   worktreeProbeMetrics.reset();

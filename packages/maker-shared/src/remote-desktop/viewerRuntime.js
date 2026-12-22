@@ -2412,14 +2412,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   let relayAfterDirect = false;
   let videoPresented = false,
     videoFrameCallback = null,
-    videoPaintCallback = null;
+    videoPaintCallback = null,
+    videoFrameFallbackTimer = null;
   function cancelVideoHandoff() {
     if (videoFrameCallback !== null)
       video.cancelVideoFrameCallback?.(videoFrameCallback);
     if (videoPaintCallback !== null) cancelAnimationFrame(videoPaintCallback);
-    videoFrameCallback = videoPaintCallback = null;
+    clearTimeout(videoFrameFallbackTimer);
+    videoFrameCallback = videoPaintCallback = videoFrameFallbackTimer = null;
   }
   function revealVideo(g) {
+    clearTimeout(videoFrameFallbackTimer);
+    videoFrameFallbackTimer = null;
     post({ type: "videoFrameReady", attemptId });
     videoPaintCallback = requestAnimationFrame(() => {
       if (g !== generation) return;
@@ -2994,6 +2998,24 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             videoFrameCallback = null;
             revealVideo(g);
           });
+          const scheduleStaticVideoFallback = () => {
+            clearTimeout(videoFrameFallbackTimer);
+            videoFrameFallbackTimer = setTimeout(() => {
+              videoFrameFallbackTimer = null;
+              if (g !== generation || videoPresented) return;
+              if (
+                video.readyState >= 2 &&
+                video.videoWidth > 0 &&
+                video.videoHeight > 0
+              ) {
+                cancelVideoHandoff();
+                revealVideo(g);
+              } else if (videoFrameCallback !== null) {
+                scheduleStaticVideoFallback();
+              }
+            }, 350);
+          };
+          scheduleStaticVideoFallback();
         } else waitForVideoFrame(g);
       };
       video.onplaying = watchFirstFrame;
