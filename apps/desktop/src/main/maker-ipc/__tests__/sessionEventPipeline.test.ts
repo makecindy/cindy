@@ -392,6 +392,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     broadcastToAllWindows: effects.fn('broadcast'),
     deliverCodexGeneratedImage: vi.fn<(sessionId: string, event: AgentEvent) => Promise<readonly AgentEvent[]>>(async () => []),
     autoResumeBookkeeping: {
+      takeModelFallbackDetails: vi.fn(),
       discardReplacementProvenByProviderEvent: vi.fn(),
       clearFailedTurnCompletionTail: vi.fn(),
       settleOutcome: vi.fn(),
@@ -538,6 +539,38 @@ function ordered(...names: string[]) {
 }
 
 describe('production Session event pipeline', () => {
+  it.each([
+    ['invalid request', 400, 'HTTP 400 invalid_request'],
+    ['exhausted budget', 503, 'HTTP 503 unavailable'],
+  ] as const)('keeps the accepted replacement on one ordinary terminal row (%s)', async (_, errorStatus, message) => {
+    const h = harness();
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: vi.fn(), markOutcome: vi.fn(), rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    Object.assign(h.dependencies, { autoResumeBookkeeping: book });
+    h.deps.redactEventForRenderer.mockImplementation(value => value);
+    const coordinator = h.deps.agentInputCoordinatorHolder;
+    coordinator.getActiveInputClientId.mockReturnValue('replacement');
+    book.beginAttempt('task', 1);
+    book.stashSuppressedError('task', { message: 'HTTP 403 sk-syntheticexample' }, 1);
+    book.noteModelGroupSwitch('task', 1, { fromModel: 'A', toModel: 'B' });
+    book.bindSuppressedErrorToClient('task', 1, 'replacement');
+    expect(book.discardSuppressedErrorForRetry('task', 'replacement')).toBe(true);
+    const data = { message, errorStatus, isTerminal: true, errorInstanceId: 'instance-b' };
+    const modelFallbackDetails = 'A: HTTP 403 [REDACTED_KEY]\n\nB: ' + message;
+    try {
+      h.emit(event('error', data));
+      await microtasks();
+      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledExactlyOnceWith(
+        'task', { ...data, modelFallbackDetails }, expect.anything(), 'error-row',
+      );
+      expect(coordinator.bindErrorPersistId).toHaveBeenCalledExactlyOnceWith(
+        'task', 'error-row', message, expect.objectContaining({ modelFallbackDetails }),
+      );
+      expect(effects.fn('reserveTurnErrorPersistId')).toHaveBeenCalledOnce();
+    } finally { await h.dispose(); }
+  });
+
   it('binds the reserved error row to the snapshot owner before broadcasting it', async () => {
     const current = harness();
     current.deps.redactEventForRenderer.mockImplementation(value => value);

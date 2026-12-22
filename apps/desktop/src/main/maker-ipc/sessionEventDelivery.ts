@@ -16,6 +16,7 @@ import {
   SessionTurnActivityTracker,
   SessionListActivityTracker,
 } from './sessionTurnActivityTracker.js';
+import type { AutoResumeBookkeeping } from './autoResumeBookkeeping.js';
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionStreamResult } from './sessionEventStream.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
@@ -24,6 +25,7 @@ import {
   type TurnNotificationRegistry,
 } from './turnNotificationState.js';
 export interface DeliverSessionEventDeps {
+  readonly autoResumeBookkeeping: Pick<AutoResumeBookkeeping, 'takeModelFallbackDetails'>;
   readonly sessionListActivityTracker: SessionListActivityTracker;
   readonly attemptBotCompactRuntimeRefresh: (session: Session, reason: string) => void;
   readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'captureWorkerTerminalTurn'> | null;
@@ -91,6 +93,7 @@ export function deliverSessionEvent(
     isGatewayProxyTokenRecovery,
   } = prepared;
   let { persistId } = stream;
+  let modelFallbackDetails: string | undefined;
   const { resolvedContent } = stream;
   if (isGatewayProxyTokenRecovery) deps.reportAgentCindyGatewayKeyRejected?.();
   const workerTerminalCapture =
@@ -126,11 +129,21 @@ export function deliverSessionEvent(
       } | null,
       eventAgentMeta,
     );
+    const message = (broadcastEvent.data as { message?: unknown } | null)?.message;
+    if (persistId && prepared.activeInputId && typeof message === 'string' && message) {
+      modelFallbackDetails = deps.autoResumeBookkeeping.takeModelFallbackDetails(
+        session.id, prepared.activeInputId, message, event.turnAttemptToken,
+      );
+    }
   }
   if (persistId && event.type === 'error') {
     const message = (broadcastEvent.data as { message?: unknown } | null)?.message;
     if (typeof message === 'string') {
-      deps.agentInputCoordinatorHolder?.bindErrorPersistId(session.id, persistId, message);
+      if (modelFallbackDetails) {
+        deps.agentInputCoordinatorHolder?.bindErrorPersistId(session.id, persistId, message, { modelFallbackDetails, emit: true });
+      } else {
+        deps.agentInputCoordinatorHolder?.bindErrorPersistId(session.id, persistId, message);
+      }
     }
   }
   if (session.agentKind === 'acp') observePluginEngineEvent(session.id, event);
@@ -213,7 +226,7 @@ export function deliverSessionEvent(
   if (isTerminalTurnErrorEvent(event)) {
     deps.gitSnapshotCoordinator?.onTurnAbort(session.id);
   }
-  return { persistId, workerTerminalCapture, providerGroupHoldId };
+  return { persistId, workerTerminalCapture, providerGroupHoldId, modelFallbackDetails };
 }
 
 export type SessionDeliveryResult = ReturnType<typeof deliverSessionEvent>;

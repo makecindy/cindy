@@ -357,13 +357,10 @@ export function finishSessionTerminalEvent(
           providerGroupHeldWorkerTerminal = true;
         }
       } else {
+        const data = attributedEvent.data as { message?: unknown; reason?: unknown; sdkError?: unknown } | null;
         onTurnErrorEvent(
           session.id,
-          attributedEvent.data as {
-            message?: unknown;
-            reason?: unknown;
-            sdkError?: unknown;
-          } | null,
+          delivery.modelFallbackDetails ? { ...data, modelFallbackDetails: delivery.modelFallbackDetails } : data,
           eventAgentMeta,
           persistId,
         );
