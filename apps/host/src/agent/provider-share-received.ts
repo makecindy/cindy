@@ -157,6 +157,7 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
         return confirmed.get(source)!;
       };
     },
+    ownedListSource: (shareId: string) => lists.sourceRoute(false, shareId),
     listReceived: () => readListing(true, () => listingApi.listReceived()),
     listOwned: () => readListing(false, () => listingApi.listOwned()),
     forgetMember: lists.forgetMember,

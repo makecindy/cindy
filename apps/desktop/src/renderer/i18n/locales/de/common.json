@@ -1555,7 +1555,10 @@
       "detachToNewWindow": "In neuem Fenster lösen",
       "dropToMergeSlot": "Zum Zusammenführen loslassen",
       "dragToMergeHint": "Loslassen, um {{display}} ins Zielfenster zu holen",
-      "dragChildToMergeHint": "{{display}} auf eine andere Tab-Leiste ziehen zum Zusammenführen"
+      "dragChildToMergeHint": "{{display}} auf eine andere Tab-Leiste ziehen zum Zusammenführen",
+      "switchInputSource": "Entfernte Eingabemethode wechseln",
+      "localIme": "Lokale Eingabemethode verwenden",
+      "localImeHint": "Standardmäßig wird die Eingabemethode des entfernten Computers verwendet. Aktiviere diese Option, wenn dort keine passende Eingabemethode installiert ist."
     },
     "settingUnsupported": "Dieser Computer unterstützt diese Einstellung noch nicht",
     "privacyScreen": "Sichtschutz während der Verbindung",
@@ -12310,7 +12313,39 @@
     "title": "Lokale Daten konnten nicht geöffnet werden",
     "description": "Versuche es erneut oder kehre zu den Anmeldeoptionen zurück und wähle erneut einen Modus.",
     "retry": "Erneut versuchen",
-    "backToLogin": "Zurück zur Anmeldung"
+    "backToLogin": "Zurück zur Anmeldung",
+    "guestAdoption": {
+      "title": "Inhalte aus der Zeit vor der Anmeldung übernehmen?",
+      "description": "Eine Kopie geht an dieses Konto. Im Status „Nicht angemeldet“ wird nichts entfernt.",
+      "items": {
+        "tasks": "Aufgaben",
+        "projects": "Projekte",
+        "schedules": "Geplante Aufgaben",
+        "memory": "Gedächtnis",
+        "partners": "Freunde",
+        "customProviders": "Benutzerdefinierte Anbieter",
+        "nativeSubscriptions": "Claude-/Codex-Abos"
+      },
+      "transferNote": "Wechselt zu diesem Konto",
+      "hint": "Plugins, MCP-Verbindungen, Gruppenchats mit Freunden und Chats zwischen Freunden werden nicht übernommen · Nach „Nicht jetzt“ fragen wir nicht mehr",
+      "accept": "Übernehmen",
+      "decline": "Nicht jetzt",
+      "adoptingTitle": "Inhalte werden übernommen…",
+      "resumingTitle": "Wird fortgesetzt…",
+      "adoptingDescription": "Bei vielen Inhalten dauert das einige Minuten. Beim Beenden geht nichts verloren, es geht beim nächsten Start weiter.",
+      "progressLabel": "Fortschritt",
+      "phase": {
+        "copying": "Daten werden kopiert",
+        "pruning": "Auswahl wird vorbereitet",
+        "files": "Projekte und Gedächtnis werden kopiert",
+        "finishing": "Wird abgeschlossen"
+      },
+      "failedTitle": "Übernahme nicht abgeschlossen",
+      "failedDescription": "Die Inhalte im Status „Nicht angemeldet“ sind unverändert. Du kannst es erneut versuchen.",
+      "skip": "Nicht übernehmen",
+      "retry": "Erneut versuchen",
+      "done": "Inhalte aus der Zeit vor der Anmeldung übernommen"
+    }
   },
   "login": {
     "networkResponseHint": "Der Anmeldedienst hat eine unerwartete Antwort zurückgegeben. Ein Netzwerkzwischengerät oder Proxy blockiert möglicherweise die Anfrage. Prüfe die Netzwerk- und Proxy-Einstellungen.",
@@ -13986,6 +14021,13 @@
       "runningTaskTitle": "Laufende Aufgaben stoppen und Konto wechseln?",
       "runningTaskDescription": "Es laufen gerade Aufgaben. Beim Kontowechsel werden sie zuerst gestoppt. Unfertige Arbeit wird nicht fortgesetzt.",
       "runningTaskConfirm": "Aufgaben stoppen und wechseln",
+      "scheduleTitle": "Konto wechseln?",
+      "scheduleDescription_one": "{{count}} geplante Aufgabe dieses Kontos wird pausiert und läuft weiter, wenn du zurückwechselst.",
+      "scheduleDescription_other": "{{count}} geplante Aufgaben dieses Kontos werden pausiert und laufen weiter, wenn du zurückwechselst.",
+      "scheduleConfirm": "Wechseln",
+      "scheduleContinue": "Weiter",
+      "runningTaskWithSchedulesDescription_one": "Es laufen gerade Aufgaben. Beim Wechseln werden sie beendet, und {{count}} geplante Aufgabe wird bis zum Zurückwechseln pausiert.",
+      "runningTaskWithSchedulesDescription_other": "Es laufen gerade Aufgaben. Beim Wechseln werden sie beendet, und {{count}} geplante Aufgaben werden bis zum Zurückwechseln pausiert.",
       "startFailed": "Die Anmeldeseite konnte nicht geöffnet werden. Versuche es später erneut",
       "addAccount": "Bei einem anderen Konto anmelden",
       "back": "Zurück",
@@ -19470,6 +19512,7 @@
       "piManagerUnavailable": "Der Remote-Pi-Manager ist noch nicht bereit. Versuche es in Kürze erneut. Falls das Problem bestehen bleibt, installiere Pi unter Einstellungen → Remote-Rechner neu.",
       "piBundledNodeMissing": "Auf dem Remote-Host fehlt die Laufzeitumgebung (Node.js). Klappe den Host unter Einstellungen → Remote-Rechner auf und klicke zuerst bei Claude Code oder Codex auf „Installieren“ (beide enthalten Node.js). Starte dann eine Pi-Aufgabe.",
       "remoteCompactEncryptedContent": "Die Kontextkomprimierung ist fehlgeschlagen, weil das Modell den verschlüsselten Verlauf nicht lesen konnte. Die automatische Fortsetzung wurde nicht abgeschlossen. Versuche es erneut, um eine Wiederherstellung zu versuchen.",
+      "inputItemLimit": "Die Anfrage enthält zu viele Eingabeelemente. Starte eine neue Aufgabe mit den Angaben, die du zum Fortfahren brauchst.",
       "contextOverflow": "Diese Anfrage überschreitet das Kontextlimit des Modells. Starte eine neue Aufgabe mit deinem Ziel und den Angaben, die du zum Fortfahren brauchst. Große Eingaben oder Anhänge kannst du aufteilen.",
       "attachmentAccessDeniedTitle": "Cindy kann den ursprünglichen Anhang nicht lesen. Die Nachricht wurde nicht gesendet.",
       "attachmentAccessDeniedRecovery": "Speichere eine Kopie unter Downloads oder in einem anderen zugänglichen Ordner, entferne den ursprünglichen Anhang und füge die Kopie über die Anhang-Schaltfläche hinzu, bevor du erneut sendest.",
@@ -24856,6 +24899,8 @@
     "confirm": {
       "logoutTitle": "Abmelden",
       "logoutDescription": "Vom aktuellen Konto abmelden?",
+      "logoutScheduleDescription_one": "{{count}} geplante Aufgabe wird pausiert und läuft nach der nächsten Anmeldung weiter.",
+      "logoutScheduleDescription_other": "{{count}} geplante Aufgaben werden pausiert und laufen nach der nächsten Anmeldung weiter.",
       "logoutConfirm": "Abmelden",
       "cancel": "Abbrechen",
       "sessionExpiredTitle": "Anmeldung abgelaufen",

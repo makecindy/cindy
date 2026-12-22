@@ -432,7 +432,7 @@ it.each([
   pointer('pointerup');
   vi.advanceTimersByTime(50);
   messages = [];
-  const input = document.getElementById('keyboard-input')!;
+  const input = stage;
   const key = (code: string, down: boolean) => input.dispatchEvent(new KeyboardEvent(
     down ? 'keydown' : 'keyup', { code, ctrlKey: code === 'ControlLeft' && down, bubbles: true },
   ));
@@ -467,7 +467,7 @@ it('keeps a complete fallback paste within the native byte budget before the fir
   pointer('pointerup');
   vi.advanceTimersByTime(50);
   messages = [];
-  const input = document.getElementById('keyboard-input')!;
+  const input = stage;
   const text = 'a'.repeat(30 * 1024);
   input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlLeft', ctrlKey: true, bubbles: true }));
   input.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }),
@@ -482,14 +482,21 @@ it('keeps a complete fallback paste within the native byte budget before the fir
   expect(messages.some(m => m.type === 'inputOverflow' || m.type === 'pasteTooLong')).toBe(false);
 });
 
-it.each([true, false])('uses the local paste event once on an input-only Mac with desktopFiles=%s', desktopFiles => {
-  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles,
+const pasteModes = [true, false].flatMap(desktopFiles =>
+  [false, true].flatMap(localIme =>
+    ['ControlLeft', 'ControlRight'].map(ctrl => ({ desktopFiles, localIme, ctrl })),
+  ),
+);
+
+it.each(pasteModes)('uses the local paste event once on an input-only Mac with $ctrl, localIme=$localIme, files=$desktopFiles', ({ desktopFiles, localIme, ctrl }) => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles, localIme, extendedKeys: true,
     fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
   viewer.receive({ type: 'control', enabled: true });
   pointer('pointerdown');
   pointer('pointerup');
   messages = [];
-  const input = document.getElementById('keyboard-input')!;
+  const input = localIme ? document.getElementById('keyboard-input')! : stage;
+  expect(document.activeElement).toBe(input);
   const key = (code: string, down: boolean, repeat = false) =>
     input.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
       code, ctrlKey: down || code === 'KeyV', bubbles: true, repeat, cancelable: true,
@@ -498,19 +505,19 @@ it.each([true, false])('uses the local paste event once on an input-only Mac wit
     new Event('paste', { bubbles: true, cancelable: true }),
     { clipboardData: { files, getData: (type: string) => type === 'text/plain' ? '示例\u200b!😀' : '' } },
   ));
-  key('ControlLeft', true);
+  key(ctrl, true);
   expect(key('KeyV', true)).toBe(true);
   expect(paste([])).toBe(false);
   expect(key('KeyV', true, true)).toBe(false);
   key('KeyV', false);
-  key('ControlLeft', false);
+  key(ctrl, false);
   vi.advanceTimersByTime(100);
   expect(events().filter(e => e.kind === 'key' || e.kind === 'text')).toEqual([
-    { kind: 'key', code: 'ControlLeft', down: true },
-    { kind: 'key', code: 'ControlLeft', down: false },
+    { kind: 'key', code: ctrl, down: true },
+    { kind: 'key', code: ctrl, down: false },
     { kind: 'text', text: '示例\u200b!😀' },
-    { kind: 'key', code: 'ControlLeft', down: true },
-    { kind: 'key', code: 'ControlLeft', down: false },
+    { kind: 'key', code: ctrl, down: true },
+    { kind: 'key', code: ctrl, down: false },
   ]);
   expect(messages.filter(m => m.type === 'fileIntent' || m.type === 'clipboardIntent')).toEqual([]);
   paste([{}]);
@@ -522,24 +529,25 @@ it.each([true, false])('uses the local paste event once on an input-only Mac wit
   expect(events().filter(e => e.kind === 'text')).toHaveLength(1);
 });
 
-it.each([true, false])('queues one Windows Ctrl+V for a Mac with desktopFiles=%s', desktopFiles => {
-  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles,
+it.each(pasteModes)('queues one Windows Ctrl+V for a Mac with $ctrl, localIme=$localIme, files=$desktopFiles', ({ desktopFiles, localIme, ctrl }) => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles, localIme, extendedKeys: true,
     fileClipboard: true, clipboardModifier: 'meta', ctrlPasteOnHost: true });
   viewer.receive({ type: 'control', enabled: true });
   pointer('pointerdown');
   pointer('pointerup');
   messages = [];
-  const input = document.getElementById('keyboard-input')!;
+  const input = localIme ? document.getElementById('keyboard-input')! : stage;
+  expect(document.activeElement).toBe(input);
   const key = (code: string, down: boolean, repeat = false) =>
     input.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
       code, ctrlKey: down || code === 'KeyV', bubbles: true, repeat, cancelable: true,
     }));
-  key('ControlLeft', true);
+  key(ctrl, true);
   vi.advanceTimersByTime(40);
   key('KeyV', true);
   key('KeyV', true, true);
   key('KeyV', false);
-  key('ControlLeft', false);
+  key(ctrl, false);
   key('Enter', true);
   key('Enter', false);
   vi.advanceTimersByTime(1500);
@@ -548,28 +556,29 @@ it.each([true, false])('queues one Windows Ctrl+V for a Mac with desktopFiles=%s
     type: desktopFiles ? 'fileIntent' : 'clipboardIntent', action: 'paste', pasteId: expect.any(Number),
   })]);
   expect(events().filter(e => e.kind === 'key').map(e => [e.code, e.down])).toEqual([
-    ['ControlLeft', true], ['ControlLeft', false],
+    [ctrl, true], [ctrl, false],
   ]);
   viewer.receive({ type: 'hostPasteDone', pasteId: intents[0].pasteId });
   vi.advanceTimersByTime(40);
   expect(events().filter(e => e.code === 'KeyV')).toEqual([]);
   expect(events().filter(e => e.kind === 'key').map(e => [e.code, e.down])).toEqual([
-    ['ControlLeft', true], ['ControlLeft', false], ['Enter', true], ['Enter', false],
+    [ctrl, true], [ctrl, false], ['Enter', true], ['Enter', false],
   ]);
 });
 
-function macToWindowsKeys() {
+function macToWindowsKeys(extendedKeys = false) {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
-    desktopFiles: true, fileClipboard: true, macKeyboard: true, clipboardModifier: 'control' });
+    desktopFiles: true, fileClipboard: true, macKeyboard: true, clipboardModifier: 'control',
+    extendedKeys });
   viewer.receive({ type: 'control', enabled: true });
   pointer('pointerdown');
   pointer('pointerup');
   vi.advanceTimersByTime(70);
   messages = [];
-  const input = document.getElementById('keyboard-input')!;
+  const target = document.getElementById('stage')!;
   return (code: string, down: boolean) => {
-    input.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
-      bubbles: true, code, metaKey: code !== 'MetaLeft' || down,
+    target.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
+      bubbles: true, code, metaKey: (code !== 'MetaLeft' && code !== 'MetaRight') || down,
     }));
     vi.advanceTimersByTime(70);
   };
@@ -585,6 +594,42 @@ it.each(['copy', 'paste'])('keeps the Mac Command key out of Windows file %s eve
   viewer.receive({ type: 'hostPasteDone', pasteId: intents[0].pasteId });
   vi.advanceTimersByTime(70);
   expect(events().filter(e => e.kind === 'key')).toEqual([]);
+});
+
+it.each(['copy', 'paste'])('defers MetaRight on Mac-to-Windows file %s when extendedKeys is enabled and preserves intentional tap', action => {
+  const key = macToWindowsKeys(true);
+  key('MetaRight', true);
+  key(action === 'copy' ? 'KeyC' : 'KeyV', true);
+  const intents = messages.filter(m => m.type === 'fileIntent');
+  expect(intents.map(m => m.action)).toEqual([action]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents[0].pasteId });
+  vi.advanceTimersByTime(70);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+  key('MetaRight', false);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+
+  messages = [];
+  key('MetaRight', true);
+  key('MetaRight', false);
+  expect(events().map(e => [e.code, e.down])).toEqual([
+    ['MetaRight', true],
+    ['MetaRight', false],
+  ]);
+
+  messages = [];
+  key('MetaRight', true);
+  key('KeyA', true);
+  key('KeyC', true);
+  const secondIntent = messages.find(m => m.type === 'fileIntent')!;
+  viewer.receive({ type: 'hostPasteDone', pasteId: secondIntent.pasteId });
+  vi.advanceTimersByTime(70);
+  key('MetaRight', false);
+  expect(events().map(e => [e.code, e.down])).toEqual([
+    ['MetaRight', true],
+    ['KeyA', true],
+    ['KeyA', false],
+    ['MetaRight', false],
+  ]);
 });
 
 it('pastes ordinary text once using Ctrl+V after Mac file detection and keeps Command held for the next chord', () => {
@@ -757,6 +802,7 @@ it('sends a recovery release through the acknowledged path even while a host pas
 });
 
 it('resumes desktop keys and fresh text only after control returns from a media interruption', () => {
+  viewer.receive({ type: 'inputMode', localIme: true });
   pointer('pointerdown');
   pointer('pointerup');
   const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
@@ -789,16 +835,16 @@ it('resumes desktop keys and fresh text only after control returns from a media 
 });
 
 it('does not start keyboard capture on recovery or restore it after switching to view-only', () => {
-  const input = document.getElementById('keyboard-input')!;
+  const stage = document.getElementById('stage')!;
   viewer.receive({ type: 'control', enabled: false, release: true });
   viewer.receive({ type: 'control', enabled: true });
-  expect(document.activeElement).not.toBe(input);
+  expect(document.activeElement).not.toBe(stage);
   pointer('pointerdown');
   pointer('pointerup');
-  expect(document.activeElement).toBe(input);
+  expect(document.activeElement).toBe(stage);
   viewer.receive({ type: 'control', enabled: false });
   viewer.receive({ type: 'control', enabled: true });
-  expect(document.activeElement).not.toBe(input);
+  expect(document.activeElement).not.toBe(stage);
 });
 
 it.each<[string, () => void]>([
@@ -823,16 +869,17 @@ it.each<[string, () => void]>([
 ])('does not reclaim keyboard focus after %s during recovery', (_, interrupt) => {
   pointer('pointerdown');
   pointer('pointerup');
+  const stage = document.getElementById('stage')!;
   const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
-  expect(document.activeElement).toBe(input);
+  expect(document.activeElement).toBe(stage);
   viewer.receive({ type: 'control', enabled: false, release: true });
   interrupt();
   viewer.receive({ type: 'control', enabled: true });
-  expect(document.activeElement).not.toBe(input);
+  expect(document.activeElement).not.toBe(stage);
   expect(input.readOnly).toBe(true);
   pointer('pointerdown');
   pointer('pointerup');
-  expect(document.activeElement).toBe(input);
+  expect(document.activeElement).toBe(stage);
   expect(input.readOnly).toBe(false);
 });
 
@@ -891,7 +938,7 @@ it('does not replay queued post-paste input or restore released modifiers after 
   vi.advanceTimersByTime(34);
   const paste = messages.find((m) => m.type === 'clipboardIntent')!;
   down('KeyA');
-  input.blur();
+  stage.blur();
   messages = [];
   vi.advanceTimersByTime(34);
   expect(events()).toEqual([]);
@@ -1056,7 +1103,7 @@ it('forgets Command-held keys when the picture loses keyboard focus', () => {
     input.dispatchEvent(new KeyboardEvent(type, { code, metaKey, bubbles: true }));
   key('keydown', 'MetaLeft', true);
   key('keydown', 'KeyC', true);
-  input.blur();
+  stage.blur();
   pointer('pointerdown');
   pointer('pointerup');
   messages = [];
@@ -1297,9 +1344,9 @@ it('flushes discrete inputs immediately and coalesces motion on a short 8ms wind
   expect(JSON.parse(channel.send.mock.calls[1][0]).events).toEqual([
     { kind: 'move', x: 0.4, y: 0.5 },
   ]);
-  const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
-  input.focus();
-  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter', bubbles: true }));
+  const stage = document.getElementById('stage')!;
+  stage.focus();
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter', bubbles: true }));
   expect(channel.send).toHaveBeenCalledTimes(3);
   expect(JSON.parse(channel.send.mock.calls[2][0]).events).toEqual([
     { kind: 'key', code: 'Enter', down: true },
@@ -1341,12 +1388,38 @@ async function connectInputChannels(options: Record<string, unknown> = {}) {
   return { reliable, unordered, configs, config };
 }
 
-function pasteFallbackText(text: string) {
-  document.getElementById('keyboard-input')!.dispatchEvent(Object.assign(
+function pasteFallbackText(text: string, target = stage) {
+  target.dispatchEvent(Object.assign(
     new Event('paste', { bubbles: true, cancelable: true }),
     { clipboardData: { files: [], getData: () => text } },
   ));
 }
+
+it('follows IME focus changes and normalizes right Ctrl for an older input-only Mac', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  viewer.receive({ type: 'inputMode', localIme: true });
+  const input = document.getElementById('keyboard-input')!;
+  expect(document.activeElement).toBe(input);
+  messages = [];
+  pasteFallbackText('stale stage');
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlRight', ctrlKey: true, bubbles: true }));
+  pasteFallbackText('本地', input);
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true }));
+  vi.advanceTimersByTime(100);
+  expect(events().filter(e => e.kind === 'key').map(e => [e.code, e.down])).toEqual([
+    ['ControlLeft', true], ['ControlLeft', false], ['ControlLeft', true], ['ControlLeft', false],
+  ]);
+  viewer.receive({ type: 'inputMode', localIme: false });
+  expect(document.activeElement).toBe(stage);
+  pasteFallbackText('stale input', input);
+  pasteFallbackText('远程');
+  vi.advanceTimersByTime(100);
+  expect(events().filter(e => e.kind === 'text').map(e => e.text)).toEqual(['本地', '远程']);
+});
 
 it('counts pending and dispatched chunks together and clears reservations for the next lease', () => {
   const init = (epoch: string) => {
@@ -1485,11 +1558,102 @@ it('routes pure pointer moves over unordered input-move-v1 while keeping discret
     { type: 'channelClosed', epoch: 'lease', attemptId: config.attemptId },
   ]);
 });
-it('commits IME text once and never forwards local toolbar keyboard input', () => {
+it('forwards raw physical keys through stage focus by default so the remote IME composes natively', () => {
   pointer('pointerdown');
   pointer('pointerup');
+  expect(document.activeElement).toBe(stage);
+  messages = [];
+  for (const [code, key] of [
+    ['KeyF', 'f'],
+    ['KeyD', 'Process'],
+    ['Space', ' '],
+    ['Digit1', '1'],
+    ['Backspace', 'Backspace'],
+    ['Enter', 'Enter'],
+  ] as const) {
+    const down = new KeyboardEvent('keydown', { code, key, bubbles: true, cancelable: true });
+    stage.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    stage.dispatchEvent(new KeyboardEvent('keyup', { code, key, bubbles: true, cancelable: true }));
+  }
+  vi.advanceTimersByTime(34);
+  expect(events().filter((e) => e.kind === 'text')).toEqual([]);
+  expect(events().filter((e) => e.kind === 'key').map((e) => (e.down ? '+' : '-') + e.code)).toEqual([
+    '+KeyF',
+    '-KeyF',
+    '+KeyD',
+    '-KeyD',
+    '+Space',
+    '-Space',
+    '+Digit1',
+    '-Digit1',
+    '+Backspace',
+    '-Backspace',
+    '+Enter',
+    '-Enter',
+  ]);
+  stage.blur();
+  messages = [];
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', bubbles: true }));
+  vi.advanceTimersByTime(34);
+  expect(events().some((e) => e.kind === 'key' && e.code === 'KeyA')).toBe(false);
+});
+
+it('gates CapsLock and right-side modifiers on extendedKeys and taps CapsLock on macOS keydown and keyup', () => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  vi.advanceTimersByTime(34);
+  expect(events().filter((e) => e.kind === 'key')).toEqual([
+    { kind: 'key', code: 'ShiftLeft', down: true },
+    { kind: 'key', code: 'ShiftLeft', down: false },
+  ]);
+
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease',
+    width: 1000,
+    height: 600,
+    extendedKeys: true,
+    macKeyboard: true,
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  vi.advanceTimersByTime(34);
+  expect(events().filter((e) => e.kind === 'key').map((e) => (e.down ? '+' : '-') + e.code)).toEqual([
+    '+ShiftRight',
+    '-ShiftRight',
+    '+ControlRight',
+    '-ControlRight',
+    '+CapsLock',
+    '-CapsLock',
+    '+CapsLock',
+    '-CapsLock',
+  ]);
+});
+
+it('commits local IME text once, reports live composition preedit, and restores focus via focusInput', () => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  viewer.receive({ type: 'inputMode', localIme: true });
   const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
-  input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  expect(document.activeElement).toBe(input);
+  messages = [];
+  input.dispatchEvent(new CompositionEvent('compositionstart', { data: 'n', bubbles: true }));
+  input.value = '\u200bni hao';
+  input.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'ni hao', bubbles: true }));
   input.dispatchEvent(
     new KeyboardEvent('keydown', {
       code: 'KeyN',
@@ -1498,13 +1662,24 @@ it('commits IME text once and never forwards local toolbar keyboard input', () =
       bubbles: true,
     }),
   );
-  input.value = '你好';
+  input.value = '\u200b你好';
   input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  expect(
+    messages.filter((m) => m.type === 'composition').map(({ active, text }) => ({ active, text })),
+  ).toEqual([
+    { active: true, text: 'n' },
+    { active: true, text: 'ni hao' },
+    { active: false, text: '' },
+  ]);
   expect(events().filter((e) => e.kind === 'text')).toEqual([{ kind: 'text', text: '你好' }]);
   input.blur();
   document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', bubbles: true }));
   vi.advanceTimersByTime(34);
   expect(events().some((e) => e.kind === 'key' && e.code === 'KeyA')).toBe(false);
+  viewer.receive({ type: 'focusInput' });
+  expect(document.activeElement).toBe(input);
+  viewer.receive({ type: 'inputMode', localIme: false });
+  expect(document.activeElement).toBe(stage);
 });
 it('releases held buttons on window blur and disposal removes all timers', () => {
   pointer('pointerdown');

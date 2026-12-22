@@ -218,7 +218,7 @@ export function createSetupMigrationHost(input: {
           admission();
           pin = link.captureRemoteAgentAccess(id, true);
         };
-        const reply = await link.invokeRemoteWorker(id, SETUP_SNAPSHOT_CHANNEL, [request], before, true);
+        const reply = await link.invokeRemoteWorker(id, SETUP_SNAPSHOT_CHANNEL, [request], before, true, registration.signal);
         const sent = pin ?? expired();
         if (request.action === 'caps') guards.set(id, sent);
         write();

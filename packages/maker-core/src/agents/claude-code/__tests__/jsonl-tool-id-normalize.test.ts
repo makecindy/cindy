@@ -19,11 +19,17 @@ function assistantEntry(uuid: string, blocks: unknown[], parentUuid?: string): s
   });
 }
 
-function userEntry(uuid: string, blocks: unknown[], parentUuid?: string): string {
+function userEntry(
+  uuid: string,
+  blocks: unknown[],
+  parentUuid?: string,
+  sourceToolAssistantUUID?: string,
+): string {
   return JSON.stringify({
     type: 'user',
     uuid,
     ...(parentUuid ? { parentUuid } : {}),
+    ...(sourceToolAssistantUUID ? { sourceToolAssistantUUID } : {}),
     message: { role: 'user', content: blocks },
   });
 }
@@ -50,12 +56,41 @@ function contentOf(entry: Record<string, unknown>): Array<Record<string, unknown
 function allCallIds(text: string): string[] {
   const ids: string[] = [];
   for (const entry of parseEntries(text)) {
-    for (const b of contentOf(entry)) {
+    const message = entry.message as Record<string, unknown> | undefined;
+    if (!message || !Array.isArray(message.content)) continue;
+    for (const b of message.content as Array<Record<string, unknown>>) {
       if (b.type === 'tool_use') ids.push(b.id as string);
     }
   }
   return ids;
 }
+
+it('preserves numeric call IDs across JSONL round trips and compacted results', () => {
+  const text = [
+    userEntry('u0', [toolResult('call_0007')]),
+    assistantEntry('a1', [toolUse('call_9007199254740993')]),
+    userEntry('u1', [toolResult('call_9007199254740993')]),
+  ].join('\n') + '\n';
+  const result = normalizeClaudeJsonlToolIdsText(text);
+  expect(result.text).toBe(text);
+  expect(result.changed).toBe(false);
+});
+
+it('still pairs duplicate call IDs and offsets tool sequences in mixed histories', () => {
+  const text = [
+    assistantEntry('a1', [toolUse('call_42'), toolUse('Bash_42')]),
+    userEntry('u1', [toolResult('call_42'), toolResult('Bash_42')]),
+    assistantEntry('a2', [toolUse('call_42')]),
+    userEntry('u2', [toolResult('call_42')]),
+  ].join('\n');
+  const result = normalizeClaudeJsonlToolIdsText(text);
+  const entries = parseEntries(result.text);
+  expect(contentOf(entries[0]).map((block) => block.id)).toEqual(['call_42', 'Bash_x42']);
+  expect(contentOf(entries[1]).map((block) => block.tool_use_id)).toEqual(['call_42', 'Bash_x42']);
+  expect(contentOf(entries[2])[0].id).toBe('call_42_dup2');
+  expect(contentOf(entries[3])[0].tool_use_id).toBe('call_42_dup2');
+  expect(normalizeClaudeJsonlToolIdsText(result.text).changed).toBe(false);
+});
 
 describe('normalizeClaudeJsonlToolIdsText', () => {
   it('无 tool_use 的会话原样返回(同引用)', () => {
@@ -742,6 +777,150 @@ describe('normalizeClaudeJsonlToolIdsText', () => {
     expect(result.changed).toBe(true);
     expect(result.text.endsWith('\n')).toBe(false);
   });
+
+  it('压缩边界后的同来源结果副本复用原调用映射, 不回退到首次调用', () => {
+    const compactBoundary = JSON.stringify({
+      type: 'system',
+      subtype: 'compact_boundary',
+      uuid: 'cb-1',
+      logicalParentUuid: 'u2',
+      compactMetadata: { trigger: 'auto', postTokens: 12000 },
+    });
+    const text = [
+      assistantEntry('a1', [toolUse('Edit_7', 'Edit')]),
+      userEntry('u1', [toolResult('Edit_7', 'first result')], 'a1', 'a1'),
+      assistantEntry('a2', [toolUse('Edit_7', 'Edit')], 'u1'),
+      userEntry('u2', [toolResult('Edit_7', 'second result')], 'a2', 'a2'),
+      compactBoundary,
+      userEntry('u2', [toolResult('Edit_7', 'second result')], 'a2', 'a2'),
+      userEntry('u2-copy', [toolResult('Edit_7', 'second result copy')], 'a2', 'a2'),
+    ].join('\n') + '\n';
+
+    const result = normalizeClaudeJsonlToolIdsText(text);
+    expect(result.changed).toBe(true);
+    const rawLines = result.text.trim().split('\n');
+    expect(rawLines[4]).toBe(compactBoundary);
+    const entries = parseEntries(result.text);
+    expect(contentOf(entries[0])[0].id).toBe('Edit_x7');
+    expect(contentOf(entries[1])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[2])[0].id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[3])[0].tool_use_id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[5])[0].tool_use_id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[6])[0].tool_use_id).toBe('Edit_7_dup2');
+
+    const secondPass = normalizeClaudeJsonlToolIdsText(result.text);
+    expect(secondPass.changed).toBe(false);
+    expect(secondPass.skipped).toBe(true);
+    expect(secondPass.text).toBe(result.text);
+  });
+
+  it('同父两个重铸调用按调用顺序返回带 sourceToolAssistantUUID 的结果时不互换', () => {
+    const text = [
+      assistantEntry('a1', [toolUse('Edit_7', 'Edit')], 'parent-1'),
+      assistantEntry('a2', [toolUse('Edit_7', 'Edit')], 'parent-1'),
+      userEntry('u1', [toolResult('Edit_7', 'from a1')], 'parent-1', 'a1'),
+      userEntry('u2', [toolResult('Edit_7', 'from a2')], 'parent-1', 'a2'),
+    ].join('\n') + '\n';
+
+    const result = normalizeClaudeJsonlToolIdsText(text);
+    expect(result.changed).toBe(true);
+    const entries = parseEntries(result.text);
+    expect(contentOf(entries[0])[0].id).toBe('Edit_x7');
+    expect(contentOf(entries[1])[0].id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[2])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[3])[0].tool_use_id).toBe('Edit_7_dup2');
+
+    const secondPass = normalizeClaudeJsonlToolIdsText(result.text);
+    expect(secondPass.changed).toBe(false);
+    expect(secondPass.skipped).toBe(true);
+  });
+
+  it('同一 assistant 并行同 id 调用的结果副本按 uuid 精确复用且不窃取兄弟 open call', () => {
+    const compactBoundary = JSON.stringify({
+      type: 'system',
+      subtype: 'compact_boundary',
+      uuid: 'cb-2',
+    });
+    const text = [
+      assistantEntry('a1', [toolUse('Edit_7', 'Edit'), toolUse('Edit_7', 'Edit')]),
+      userEntry('u1a', [toolResult('Edit_7', 'first parallel')], 'a1', 'a1'),
+      userEntry('u1a', [toolResult('Edit_7', 'first parallel replay')], 'a1', 'a1'),
+      userEntry('u1b', [toolResult('Edit_7', 'second parallel')], 'u1a', 'a1'),
+      compactBoundary,
+      userEntry('u1b', [toolResult('Edit_7', 'second parallel after compact')], 'u1a', 'a1'),
+      userEntry('u1-both-copy', [toolResult('Edit_7', 'c1'), toolResult('Edit_7', 'c2')], 'cb-2', 'a1'),
+    ].join('\n') + '\n';
+
+    const result = normalizeClaudeJsonlToolIdsText(text);
+    const entries = parseEntries(result.text);
+    expect(contentOf(entries[0]).map((b) => b.id)).toEqual(['Edit_x7', 'Edit_7_dup2']);
+    expect(contentOf(entries[1])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[2])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[3])[0].tool_use_id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[5])[0].tool_use_id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[6]).map((b) => b.tool_use_id)).toEqual(['Edit_x7', 'Edit_7_dup2']);
+  });
+
+  it('已消费调用的迟到结果副本不窃取后续未配对调用的 open call', () => {
+    const text = [
+      assistantEntry('a1', [toolUse('Edit_7', 'Edit')]),
+      userEntry('u1', [toolResult('Edit_7', 'r1')], 'a1', 'a1'),
+      assistantEntry('a2', [toolUse('Edit_7', 'Edit')], 'u1'),
+      userEntry('u1-late-copy', [toolResult('Edit_7', 'r1 copy')], 'a1', 'a1'),
+      userEntry('u2', [toolResult('Edit_7', 'r2')], 'a2', 'a2'),
+    ].join('\n') + '\n';
+
+    const result = normalizeClaudeJsonlToolIdsText(text);
+    const entries = parseEntries(result.text);
+    expect(contentOf(entries[0])[0].id).toBe('Edit_x7');
+    expect(contentOf(entries[1])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[2])[0].id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[3])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[4])[0].tool_use_id).toBe('Edit_7_dup2');
+  });
+
+  it('完整复制一对 assistant+user 到压缩边界后各自保持配对且不撞旧 id', () => {
+    const compactBoundary = JSON.stringify({
+      type: 'system',
+      subtype: 'compact_boundary',
+      uuid: 'cb-3',
+    });
+    const text = [
+      assistantEntry('a1', [toolUse('Edit_7', 'Edit')]),
+      userEntry('u1', [toolResult('Edit_7', 'r1')], 'a1', 'a1'),
+      assistantEntry('a2', [toolUse('Edit_7', 'Edit')], 'u1'),
+      userEntry('u2', [toolResult('Edit_7', 'r2')], 'a2', 'a2'),
+      compactBoundary,
+      assistantEntry('a2', [toolUse('Edit_7', 'Edit')], 'cb-3'),
+      userEntry('u2', [toolResult('Edit_7', 'r2')], 'a2', 'a2'),
+      userEntry('u2', [toolResult('Edit_7', 'r2 extra copy')], 'a2', 'a2'),
+    ].join('\n') + '\n';
+
+    const result = normalizeClaudeJsonlToolIdsText(text);
+    const entries = parseEntries(result.text);
+    expect(contentOf(entries[0])[0].id).toBe('Edit_x7');
+    expect(contentOf(entries[1])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[2])[0].id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[3])[0].tool_use_id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[5])[0].id).toBe('Edit_7_dup3');
+    expect(contentOf(entries[6])[0].tool_use_id).toBe('Edit_7_dup3');
+    expect(contentOf(entries[7])[0].tool_use_id).toBe('Edit_7_dup3');
+    expect(new Set(allCallIds(result.text)).size).toBe(3);
+  });
+
+  it('未命中的 sourceToolAssistantUUID 回退到既有位置与父作用域配对', () => {
+    const text = [
+      assistantEntry('a-remapped-1', [toolUse('Edit_7', 'Edit')], 'parent-fork'),
+      assistantEntry('a-remapped-2', [toolUse('Edit_7', 'Edit')], 'parent-fork'),
+      userEntry('u-fork', [toolResult('Edit_7', 'latest retry')], 'parent-fork', 'missing-old-uuid'),
+    ].join('\n') + '\n';
+
+    const result = normalizeClaudeJsonlToolIdsText(text);
+    const entries = parseEntries(result.text);
+    expect(contentOf(entries[0])[0].id).toBe('Edit_x7');
+    expect(contentOf(entries[1])[0].id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[2])[0].tool_use_id).toBe('Edit_7_dup2');
+  });
 });
 
 describe('normalizeClaudeSessionJsonlToolIds', () => {
@@ -1025,6 +1204,49 @@ describe('normalizeClaudeSessionJsonlToolIds', () => {
     expect(actual.backupPath).toBeDefined();
     expect(await readFile(actual.backupPath!, 'utf8')).toBe(original);
     expect(await readFile(filePath, 'utf8')).toBe(expected.text);
+
+    const secondPass = await normalizeClaudeSessionJsonlToolIds(filePath);
+    expect(secondPass.changed).toBe(false);
+    expect(secondPass.skipped).toBe(true);
+    expect(secondPass.backupPath).toBeUndefined();
+  });
+
+  it('文件入口对压缩后结果副本与显式来源同父结果保持一致映射且幂等', async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'jsonl-source-uuid-'));
+    const filePath = path.join(tmpDir, 'session.jsonl');
+    const compactBoundary = JSON.stringify({
+      type: 'system',
+      subtype: 'compact_boundary',
+      uuid: 'cb-file-1',
+      logicalParentUuid: 'u2',
+    });
+    const original = [
+      assistantEntry('a1', [{ type: 'tool_use', id: 'Edit_7', name: 'Edit', input: { note: 'Edit_7' } }], 'parent-p'),
+      assistantEntry('a2', [{ type: 'tool_use', id: 'Edit_7', name: 'Edit', input: { note: 'Edit_7' } }], 'parent-p'),
+      userEntry('u1', [toolResult('Edit_7', 'result 1')], 'parent-p', 'a1'),
+      userEntry('u2', [toolResult('Edit_7', 'result 2')], 'parent-p', 'a2'),
+      compactBoundary,
+      userEntry('u2', [toolResult('Edit_7', 'result 2')], 'parent-p', 'a2'),
+    ].join('\n') + '\n';
+    await writeFile(filePath, original, 'utf8');
+
+    const expected = normalizeClaudeJsonlToolIdsText(original);
+    const actual = await normalizeClaudeSessionJsonlToolIds(filePath);
+    expect(actual.changed).toBe(true);
+    expect(actual.backupPath).toBeDefined();
+    expect(await readFile(actual.backupPath!, 'utf8')).toBe(original);
+
+    const rewritten = await readFile(filePath, 'utf8');
+    expect(rewritten).toBe(expected.text);
+    const rawLines = rewritten.trim().split('\n');
+    expect(rawLines[4]).toBe(compactBoundary);
+    const entries = parseEntries(rewritten);
+    expect(contentOf(entries[0])[0].id).toBe('Edit_x7');
+    expect((contentOf(entries[0])[0].input as Record<string, unknown>).note).toBe('Edit_7');
+    expect(contentOf(entries[1])[0].id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[2])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[3])[0].tool_use_id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[5])[0].tool_use_id).toBe('Edit_7_dup2');
 
     const secondPass = await normalizeClaudeSessionJsonlToolIds(filePath);
     expect(secondPass.changed).toBe(false);
