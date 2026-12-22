@@ -16,7 +16,9 @@ import type { Wave4Scope } from './runtimeOwners.js';
 import { settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
 import { providers } from './taskReceiveCore.js';
 import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
-import { assertUnbound, checkMoveSource, finishPeerMove, moveRevision, readMoveBindings } from './taskMoveCore.js';
+import type { RestoredBindings, TaskMoveBindingsBundle } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
+import { readTaskBindings, settleTaskBindings, type TaskBindingOwners } from './taskBindingsCore.js';
+import { bindingMark, checkMoveSource, finishPeerMove, movableBindings, moveRevision, sameBindingMark } from './taskMoveCore.js';
 import { assertCopyableSource, assertPortableMessages, checkSentImages } from './taskSnapshotCore.js';
 import { openTaskProject } from './taskWorkspaceCore.js';
 import { taskWaitInputs, taskWaitWitness, validTaskWait, type TaskTurns, type Turn } from './taskWaitingCore.js';
@@ -74,12 +76,15 @@ function snapshot(deviceId: string, record: OutgoingCopy, waiting = false): Task
     supported: true, deviceId, stage: record.stage, targetDeviceId: record.targetDeviceId, targetSessionId: record.targetSessionId,
     ...(record.move && { moving: true }), ...(waiting && record.waitingForTurn && { waitingForTurn: true }),
     ...(record.error && { error: record.error }),
+    ...(!!record.movedBindings?.length && { movedBindings: record.movedBindings }),
+    ...(!!record.pausedBindings?.length && { pausedBindings: record.pausedBindings }),
   };
 }
 
 function validWait(record: OutgoingCopy & Pick<PendingCopy, 'peerCleanup'>) {
   return record.stage === 'preparing' && record.move === true && typeof record.autoContinue === 'boolean' &&
     Number.isSafeInteger(record.waitingForTurn) && validTaskWait(record.peerWait) && !record.peerMove && !record.peerCopyDigest &&
+    record.peerBindings === undefined && record.bindingBasis === undefined &&
     !record.peerCleanup && !record.finalized && !record.error;
 }
 
@@ -93,11 +98,13 @@ export function createTaskCopySource(input: {
   taskLink?(): TaskCopySourceLink | null;
   holdGeneration(): number;
   background: TaskCopyBackground;
+  bindings?(): TaskBindingOwners | null | undefined;
 }) {
   const observed = new WeakMap<object, Observation>();
   const offers = new WeakMap<object, Offer>();
   const watches = new Map<string, { stop(): void }>();
   const link = () => input.taskLink?.();
+  const owners = () => input.bindings?.() ?? null;
   return async (args: readonly unknown[], req: HostIpcHandlerContext, grant: Wave4Scope) => {
     if (args.length !== 2 || !req.registerReplyCheck || getDeviceLinkInvokeContext()) denied();
     return run(args[0], args[1], req.owner.dataOwnerId ?? denied(), grant, req.registerReplyCheck);
@@ -226,7 +233,8 @@ export function createTaskCopySource(input: {
             (record.targetProject !== null && (typeof record.targetProject !== 'string' || !record.targetProject)) ||
             ((record.stage === 'preparing' || record.peerWait !== undefined || record.waitingForTurn !== undefined) && !validWait(record)) ||
             (record.move ? record.move !== true || typeof record.autoContinue !== 'boolean' ||
-              (record.stage === 'complete') !== !!record.finalized : record.finalized || record.peerMove) ||
+              (record.stage === 'complete') !== !!record.finalized
+              : record.finalized || record.peerMove || record.peerBindings !== undefined || record.bindingBasis !== undefined) ||
             record.targetDeviceId === source.device || isSharedTaskPeer(record.targetDeviceId) ||
             record.workingDir !== members[0].workingDir || fileIdentity(file) !== revision) denied();
         const outgoing = path.join(root, 'outgoing');
@@ -235,13 +243,26 @@ export function createTaskCopySource(input: {
         const waiting = record.stage === 'preparing' && !staged;
         return { record, revision, transferring, waiting, finished: record.stage === 'complete' || record.stage === 'cancelled' };
       }
-      const finishMove = (saved: OutgoingCopy, guard: () => void) => finishPeerMove(saved, db.client, guard);
+      const finishMove = async (saved: OutgoingCopy, guard: () => void, restored?: RestoredBindings) => {
+        await finishPeerMove(saved, db.client, guard);
+        if (!saved.bindingBasis) return;
+        const bound = owners();
+        if (!bound) throw new Error('MIGRATION_HOST_NOT_READY');
+        const { moved, paused } = await settleTaskBindings({
+          sessionId: saved.sessionId, basis: saved.bindingBasis, restored, owners: bound, check: guard,
+        });
+        return {
+          ...(restored && { restoredBindings: restored }),
+          ...(moved.length > 0 && { movedBindings: moved }), ...(paused.length > 0 && { pausedBindings: paused }),
+        };
+      };
 
       if (action.action === 'move-info') {
         offers.delete(document);
         const running = source.busy(id);
         const turn = running ? source.turns?.capture(id, members[0].workingDir) : undefined;
-        const bindings = await readMoveBindings(db.client, id, check);
+        const found = await readTaskBindings(db.client, id, check);
+        const bindings = found.shown;
         let blocked: string | undefined;
         try {
           assertCopyableSource(members[0], source.version);
@@ -251,7 +272,7 @@ export function createTaskCopySource(input: {
           checkMoveSource(members[0]);
           openTaskProject(members[0].workingDir, source.profile, true, check);
           await assertPortableMessages(db.client, id, check);
-          if (bindings.length) throw new Error('MIGRATION_TASK_BOUND');
+          await movableBindings(db.client, id, check, owners());
           if (running && !turn) throw new Error('MIGRATION_TASK_RUNNING');
         } catch (error) {
           check();
@@ -276,22 +297,27 @@ export function createTaskCopySource(input: {
         };
         const settled = async () => {
           await recheck(false);
-          if (move) await assertUnbound(db.client, id, exact);
+          const found = move ? await movableBindings(db.client, id, exact, owners()) : undefined;
           exact();
+          return found;
         };
         const idle = async () => {
           if (move && record.peerMove && await moveRevision(db.client, source.profile, member, exact, record.id) !== record.peerMove)
             changed();
-          await settled();
+          const found = await settled();
+          if (found && record.peerMove && !sameBindingMark(found, record)) changed();
         };
         exact();
         await source.drain();
         await settled();
+        let bindings: TaskMoveBindingsBundle | undefined;
         if (move) {
           record.peerMove = await moveRevision(db.client, source.profile, member, exact, record.id, {
             capture(proof) { record.peerGit = proof; },
           });
-          await settled();
+          const found = await settled() ?? changed();
+          Object.assign(record, bindingMark(found));
+          if (record.peerBindings) bindings = found.bundle;
         }
         const publish = (next: OutgoingCopy) => {
           exact();
@@ -302,7 +328,7 @@ export function createTaskCopySource(input: {
           if (!isDeepStrictEqual(journal.read(id), next)) denied();
         };
         const result = await sendTaskCopy({
-          owner, member, root, profile: source.profile, version, db: db.client,
+          owner, member, root, profile: source.profile, version, db: db.client, bindings,
           signal: grant.signal, settlement: authority, check: exact, recheck: idle, record, publish,
           settle: pending => settleTaskCopy({
             owner, record: pending, settlement: authority, cancel: false, signal: grant.signal, check: exact, publish, finishMove,
@@ -374,7 +400,7 @@ export function createTaskCopySource(input: {
         if (move) checkMoveSource(member);
         openTaskProject(member.workingDir, source.profile, !!move, check);
         await assertPortableMessages(db.client, id, check);
-        if (move) await assertUnbound(db.client, id, check);
+        const found = move ? await movableBindings(db.client, id, check, owners()) : undefined;
         const caps = await remoteCaps(target);
         check();
         if (!member.providerId || !caps.agents?.includes('acp') || !caps.acpProviders?.includes(member.providerId)) unsupported();
@@ -420,7 +446,7 @@ export function createTaskCopySource(input: {
           await preflightTaskCopy(record, authority, {
             transferBytes: estimate.bytes, unpackedBytes: estimate.bytes, entries: estimate.fileCount,
             manifestBytes: 0, contextBytes: 0, repositoryBytes: 0,
-          }, exact);
+          }, exact, 0, !!found && !!bindingMark(found).peerBindings);
           const waiting: OutgoingCopy = { ...record, peerWait: {
             inputs: await taskWaitInputs(db.client, id, exact),
             witness: taskWaitWitness(owner, record, directory(member.workingDir) ?? denied(), member.providerId),
@@ -563,7 +589,7 @@ export function createTaskCopySource(input: {
                   if (await moveRevision(db.client, source.profile, member, pending, expected.id,
                     expected.peerGit && { sent: expected.peerGit }) !== expected.peerMove) changed();
                   await recheck();
-                  await assertUnbound(db.client, id, pending);
+                  if (!sameBindingMark(await movableBindings(db.client, id, pending, owners()), expected)) changed();
                 }
                 const resending = () => {
                   guard();

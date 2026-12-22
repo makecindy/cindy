@@ -445,6 +445,10 @@ iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，�
 
 - 沿用 `maker:task-copy`，不新增通道、动作或中转帧。约定见[任务复制的图片与 Git 历史](protocol-compatibility/task-copy-media-git.md)。
 
+## Host 间任务移动交接计划与 Goal
+
+- 沿用 `maker:task-copy`，只在 `preflight`、工作区清单 `move` 与 `receipt` 追加可选字段。旧对端在上传前以 `MIGRATION_UNSUPPORTED` 拒绝。约定见[任务移动交接计划与 Goal](protocol-compatibility/task-copy-bindings.md)。
+
 ## 历史阅读窗口正向翻页
 
 - `local-db:messages:view-after` 是独立只读通道，对应 Node Host 的 `POST /api/messages/history-view-after`。入参为 `(sessionId, { anchorId, anchorKind?, inclusive?, lazyDetails? })`，只读持久化历史。旧通道 `local-db:messages:view` 继续承担读取最新窗口及向前回溯，沿用原有差量编码与工作块订阅。
