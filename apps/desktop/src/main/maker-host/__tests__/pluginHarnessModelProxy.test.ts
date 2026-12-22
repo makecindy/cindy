@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
-import { BUNDLED_CATALOG, mergeWithBundled, providerPresetOAuth, providerPresetOAuthRuntimes, type CustomProviderConfig } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, mergeWithBundled, parseCatalog, providerPresetOAuth, providerPresetOAuthRuntimes, type CustomProviderConfig } from '@cindy/model-providers';
 import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
 
 import {
@@ -139,6 +139,23 @@ describe('pluginHarnessModelProxy', () => {
       });
       expect(existingRoute.requestPath).toBe(liveRoute.requestPath);
       await expect(liveRoute.assertAuthorized?.()).resolves.toBeUndefined();
+      const entryLimits = parseCatalog({
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: nextRegistryRevision(4),
+          models: registry.models.map(entry =>
+            entry.routes.some(route => route.providerId === 'minimax-cn' && route.modelId === modelId)
+              ? { ...entry, maxOutputTokens: 262_144 }
+              : entry,
+          ),
+          interfaceProfiles: registry.interfaceProfiles,
+        },
+      });
+      setActiveCatalog(mergeWithBundled(entryLimits), { authorityCatalog: entryLimits });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', maxOutputTokens: 262_144,
+      });
       setActiveCatalog(BUNDLED_CATALOG);
       await expect(resolve()).resolves.toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 524_288 });
     } finally {

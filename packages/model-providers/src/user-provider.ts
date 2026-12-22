@@ -659,15 +659,16 @@ export function buildUserProvider(
           break;
         }
       }
-      const interfaceDefaults = planMetadata && (rt.requestPath || storedModel.route?.requestPath) && rt.catalogPresetId === 'minimax-cn'
+      const metadataInterface = planMetadata && (rt.requestPath || storedModel.route?.requestPath) && rt.catalogPresetId === 'minimax-cn'
         ? availableModelInterfaces(interfaceRegistry, rt.catalogPresetId, m.id, planRoute.baseUrl, agent)
           .find(candidate => candidate.wireModelId === m.id &&
             (!storedModel.interfaceId || storedModel.interfaceId === 'auto' ||
               candidate.profileId === storedModel.interfaceId) &&
             withoutTrailingSlashes(candidate.route.baseUrl) === withoutTrailingSlashes(planRoute.baseUrl) &&
             candidate.route.wireProtocol === planRoute.wireProtocol &&
-            miniMaxPlanModelMetadata(m.id, oauth, candidate.route))?.defaults
-        : m.selectedInterface?.defaults;
+            miniMaxPlanModelMetadata(m.id, oauth, candidate.route))
+        : m.selectedInterface;
+      const interfaceDefaults = metadataInterface?.defaults;
       const publishedContextMax = interfaceDefaults?.contextWindowMax ?? publishedPlanDefaults?.contextWindowMax;
       const planFallback = planMetadata?.contextWindow !== undefined &&
         publishedPlanDefaults?.contextWindow === undefined &&
@@ -701,9 +702,9 @@ export function buildUserProvider(
         : m;
       const projected = toCatalogModel(
         modelForProjection,
-        m.selectedInterface?.providerId ?? (followsPreset && sameRoute ? preset!.id : config.id),
+        metadataInterface?.providerId ?? (followsPreset && sameRoute ? preset!.id : config.id),
         agent,
-        options.modelRegistry ?? (m.selectedInterface ? BUNDLED_CATALOG.modelRegistry : undefined),
+        options.modelRegistry ?? (metadataInterface ? interfaceRegistry : undefined),
         defaults,
         nativeCodex ? 'openai' : undefined,
         generationDefaults,
