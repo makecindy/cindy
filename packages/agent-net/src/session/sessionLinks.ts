@@ -1129,10 +1129,6 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (!outcome.ok) {
       const code = outcome.error.code;
       if (code === 'INVOKE_TIMEOUT') {
-        if (expiredBeforeDelivery(outcome)) {
-          this.options.log.debug(`agent-net session request expired before delivery ${description} elapsed=${elapsedMs}ms`);
-          return;
-        }
         if (cancelled) {
           this.options.log.debug(`agent-net session request cancelled ${description} elapsed=${elapsedMs}ms`);
           return;
@@ -1140,6 +1136,10 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         if (elapsedMs >= Math.max(SUSPEND_WAKE_ELAPSED_FLOOR_MS, timeoutMs * 2)) {
           this.options.log.debug(`agent-net session request expired across suspend ${description} elapsed=${elapsedMs}ms`);
           if (this.live(dst) === session) this.options.onSuspendWakeDetected?.();
+          return;
+        }
+        if (expiredBeforeDelivery(outcome)) {
+          this.options.log.debug(`agent-net session request expired before delivery ${description} elapsed=${elapsedMs}ms`);
           return;
         }
         this.options.log.warn(`agent-net session request timeout ${description} elapsed=${elapsedMs}ms`);
