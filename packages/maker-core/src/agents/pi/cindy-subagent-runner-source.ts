@@ -210,6 +210,7 @@ function terminateOwnedTree(child, signal) {
         const killed = spawnSync('taskkill', args, {
           windowsHide: true,
           stdio: 'ignore',
+          timeout: 5_000,
         });
         // taskkill fails by exit status, not by throwing, so without this check
         // the fallback below is unreachable on Windows.

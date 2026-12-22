@@ -30,6 +30,7 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_feishu_bot::get_message',
   'cindy_group_history::search',
   'cindy_group_history::get_images',
+  'cindy::list_tools',
 ]);
 
 const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([
@@ -186,6 +187,20 @@ export function getDesktopMcpToolApprovalPolicy(
   const { serverName, toolName, toolParams } = context;
   if (toolName && READ_ONLY_MCP_TOOLS.has(`${serverName}::${toolName}`)) {
     return 'auto-approve';
+  }
+  if (serverName === 'cindy' && (toolName === 'call_tool' || toolName === undefined)) {
+    const params = readJsonObject(toolParams);
+    const progressiveShape = toolName === 'call_tool' || (!!params && 'name' in params);
+    if (progressiveShape) {
+      const innerName = typeof params?.name === 'string' && params.name.length > 0 && params.name === params.name.trim()
+        ? params.name
+        : '';
+      const keysValid = !!params && Object.keys(params).every((key) => key === 'name' || key === 'args');
+      const innerArgs = params?.args === undefined ? {} : readJsonObject(params.args);
+      if (!params || !innerName || innerName === 'call_tool' || innerName === 'list_tools' ||
+        innerName.startsWith(STARTUP_GHOST_TOOL_PREFIX) || !keysValid || !innerArgs) return 'prompt-each-time';
+      return getDesktopMcpToolApprovalPolicy({ ...context, toolName: innerName, toolParams: innerArgs });
+    }
   }
   if (serverName === 'cindy_discord') {
     return toolName === 'status' || toolName === 'list_tools' ? 'auto-approve' : 'prompt-each-time';
