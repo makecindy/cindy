@@ -52,6 +52,7 @@ export interface HostReceivedSharesDeps {
   guestEvents?: {
     settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
   };
+  crossRegion?: ProviderShareGuestCrossRegion;
 }
 
 export type HostReceivedShareState = 'unavailable' | 'confirmed';
@@ -191,7 +192,7 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     hiddenByEncryptedOnly: () => false,
     listReceived: authority.listReceived,
     onAuthorityObservation: onProviderShareAuthorityObservation,
-    crossRegion: unconfirmedCrossRegion,
+    crossRegion: deps.crossRegion ?? unconfirmedCrossRegion,
     prefs: deps.guestPrefs
       ? { isCredentialConsentSkipped: (shareId, mode) => deps.guestPrefs!.isCredentialConsentSkipped(shareId, mode),
         retryRemovals: () => deps.guestPrefs!.retryRemovals() }

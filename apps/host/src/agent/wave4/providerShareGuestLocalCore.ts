@@ -29,6 +29,7 @@ import type { createHostAgentNetShareRoutes } from './agentNetShareRoutesCore.js
 import type { HostReceivedShareAccess } from './providerShareAccessCore.js';
 
 type Region = 'cn' | 'global';
+type Crossing = ProviderShareGuestRequestSources['crossRegion'];
 type Prepared = { result: unknown } | { commit(check: () => void): Promise<unknown> };
 type GuestRequests = ReturnType<HostReceivedShareAccess['requests']>;
 
@@ -61,9 +62,15 @@ export interface ProviderShareGuestLocalPrefs {
   credentialConsentSkipped(shareId: string): boolean;
 }
 
+export interface ProviderShareGuestLocalCrossRegion {
+  resolve(intent: ProviderShareInvitationIntent): Promise<Region>;
+  requests(guard: () => void, background: () => void): Crossing;
+}
+
 export interface ProviderShareGuestLocalSources {
   receivedShares(): HostReceivedShareAccess | null;
   network?(): ProviderShareGuestLocalNetwork | null;
+  crossRegion?(): ProviderShareGuestLocalCrossRegion | null;
   agentNet?(): ProviderShareGuestLocalAgentNet | null;
   prefs?: ProviderShareGuestLocalPrefs;
   sha256Hex(value: string): string;
@@ -75,6 +82,22 @@ export interface ProviderShareGuestLocalSources {
 const NETWORK_ACTIONS = new Set<string>(['preview', 'send-request', 'get-request', 'withdraw', 'leave']);
 const PREFS_ACTIONS = new Set<string>(['leave', 'set-credential-consent']);
 const READ_ACTIONS = new Set<string>(['preview', 'get-request']);
+
+const NO_CROSS_REGION: Crossing = {
+  preview: () => notCrossRegion(),
+  sendRequest: () => notCrossRegion(),
+  getRequest: () => notCrossRegion(),
+  withdraw: () => notCrossRegion(),
+  leave: async () => false,
+  refresh: () => notCrossRegion(),
+  waitForReceived: async () => true,
+};
+
+function previewWrites(link: string, network: ProviderShareGuestLocalNetwork): boolean {
+  if (parseAgentNetSharingInvitation(link, 'provider-share')) return true;
+  const intent = parseProviderShareInvitationIntent(link) ?? parseProviderShareLink(link);
+  return !!intent && providerShareLinkRegion(intent, { local: network.endpoint() }) !== 'local';
+}
 
 function unavailable(message: string): never {
   throwIpcError('PRECONDITION_FAILED', message);
@@ -113,7 +136,8 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
     }
     const agentNet = network ? sources.agentNet?.() ?? null : null;
     if (network?.encryptedSharing() && !agentNet) unsupported('Encrypted provider sharing is not available on this computer yet');
-    return { received, requests, network, agentNet, prefs };
+    const cross = network ? sources.crossRegion?.() ?? null : null;
+    return { received, requests, network, agentNet, prefs, cross };
   }
 
   function guestSources(
@@ -122,6 +146,7 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
     network: ProviderShareGuestLocalNetwork | null,
     agentNet: ProviderShareGuestLocalAgentNet | null,
     prefs: ProviderShareGuestLocalPrefs | null,
+    cross: ProviderShareGuestLocalCrossRegion | null,
     guard: () => void,
   ): ProviderShareGuestRequestSources {
     const scoped = () => {
@@ -130,6 +155,7 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
     const runtime = () => {
       scoped();
       if (network && sources.network?.() !== network) unavailable('Provider share scope changed');
+      if (cross && sources.crossRegion?.() !== cross) unavailable('Provider share scope changed');
     };
     const requireNetwork = () => network ?? unavailable('Provider sharing service is unavailable on this computer');
     const liveNetwork = () => sources.network?.() ?? unavailable('Provider sharing service is unavailable on this computer');
@@ -226,8 +252,11 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
         if (encrypted) return encrypted;
         const intent = parseProviderShareInvitationIntent(link) ?? parseProviderShareLink(link);
         if (!intent) throwIpcError('INVALID_PARAMS', 'Invalid provider share link');
-        if (providerShareLinkRegion(intent, { local: net.endpoint() }) !== 'local') notCrossRegion();
-        return { invitation: intent.invitation, region: null };
+        if (providerShareLinkRegion(intent, { local: net.endpoint() }) === 'local') return { invitation: intent.invitation, region: null };
+        if (!cross) notCrossRegion();
+        const region = await cross.resolve(intent);
+        runtime();
+        return { invitation: intent.invitation, region };
       },
       api: {
         preview: invitation => commandApi().preview(invitation),
@@ -242,15 +271,7 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
         if (typeof card !== 'string' || !card || card.length > 8192) throwIpcError('PROVIDER_SHARE_IDENTITY_INVALID', 'Identity card unavailable');
         return card;
       },
-      crossRegion: {
-        preview: () => notCrossRegion(),
-        sendRequest: () => notCrossRegion(),
-        getRequest: () => notCrossRegion(),
-        withdraw: () => notCrossRegion(),
-        leave: async () => false,
-        refresh: () => notCrossRegion(),
-        waitForReceived: async () => true,
-      },
+      crossRegion: cross ? cross.requests(() => { runtime(); guard(); }, scoped) : NO_CROSS_REGION,
       refreshReceived: reason => requests.refresh(reason),
       refreshReceivedAfterCurrent: reason => requests.refreshAfterCurrent(reason),
       prefs: {
@@ -275,17 +296,18 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
         if (raw.action !== action) throwIpcError('INVALID_PARAMS', 'Unknown command');
         scope.assertCurrent();
         const command = parseProviderShareGuestRequestCommand(raw);
-        const { received, requests, network, agentNet, prefs } = requirements(command);
-        if (READ_ACTIONS.has(command.action)) {
+        const { received, requests, network, agentNet, prefs, cross } = requirements(command);
+        const writes = command.action === 'preview' && !!network && previewWrites(command.link, network);
+        if (READ_ACTIONS.has(command.action) && !writes) {
           const read = () => scope.assertCurrent();
-          const result = await createProviderShareGuestRequests(guestSources(received, requests, network, agentNet, prefs, read)).execute(command, read);
+          const result = await createProviderShareGuestRequests(guestSources(received, requests, network, agentNet, prefs, cross, read)).execute(command, read);
           scope.assertCurrent();
           return { result };
         }
         return {
           async commit(check) {
             check();
-            return createProviderShareGuestRequests(guestSources(received, requests, network, agentNet, prefs, check)).execute(command, check);
+            return createProviderShareGuestRequests(guestSources(received, requests, network, agentNet, prefs, cross, check)).execute(command, check);
           },
         };
       },

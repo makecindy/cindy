@@ -162,6 +162,10 @@ export function createHostCrossRegionReceived(ports: HostCrossRegionPorts) {
       state.requestRevision++;
       if (state.shares.length === 0) state.loaded = false;
     },
+    markPresent(region: CrossRegion): Promise<void> {
+      const rt = open();
+      return rt ? markers.write(rt.account, region, true, false, () => current(rt)) : Promise.resolve();
+    },
     stop: discard,
     status(region: CrossRegion): HostCrossRegionStatus {
       const state = live()?.regions.get(region);
