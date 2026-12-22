@@ -4347,6 +4347,7 @@ interface ElectronAPI {
       success: boolean;
       sharedTeams?: Array<{ id: number; slug: string; name: string }>;
       visibleDepts?: string[];
+      visibility?: 'private' | 'shared' | 'public';
       audience?: import('../shared/skillhubAudience').SkillAudience;
       updatedAt?: string;
       error?: string;

@@ -34,7 +34,7 @@ export function VisibilityEditorDialog({
   open,
   onOpenChange,
   skillName,
-  currentTier,
+  currentTier: listedTier,
   currentOwnerType,
   publicReview,
   onSaved,
@@ -50,7 +50,8 @@ export function VisibilityEditorDialog({
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [tier, setTier] = useState<VisibilityTier>(currentTier);
+  const [currentTier, setCurrentTier] = useState<VisibilityTier>(listedTier);
+  const [tier, setTier] = useState<VisibilityTier>(listedTier);
   const organization = identityPolicy.ownerType === 'organization';
   const [audienceBase, setAudienceBase] = useState<{ draft: AudienceDraft; updatedAt: string; replaceIdentityAudience: boolean } | null>(null);
   const [audienceDraft, setAudienceDraft] = useState<AudienceDraft>(() => ({ ...ALL_MEMBERS_DRAFT }));
@@ -61,7 +62,8 @@ export function VisibilityEditorDialog({
       return;
     }
     setLoading(organization);
-    setTier(currentTier);
+    setCurrentTier(listedTier);
+    setTier(listedTier);
     setLoadError(null);
     setAudienceBase(null);
     setAudienceDraft({ ...ALL_MEMBERS_DRAFT });
@@ -76,7 +78,11 @@ export function VisibilityEditorDialog({
       if (!res.success) {
         setLoadError(marketActionErrorMessage(res.error, res.errorCode));
       } else if (res.audience && res.updatedAt) {
-        const current = currentTier === 'team' ? res.audience : { type: 'all' as const };
+        const current = res.audience;
+        const latestTier = res.visibility === 'shared' ? 'team'
+          : res.visibility ?? (current.type === 'matchAny' ? 'team' : listedTier);
+        setCurrentTier(latestTier);
+        setTier(latestTier);
         const ids = current.type === 'matchAny' ? current.membershipIds ?? [] : [];
         const known = ids.length
           ? await window.electronAPI.pluginAuthor.lookupColleagues(ids).catch(() => [])
@@ -95,7 +101,7 @@ export function VisibilityEditorDialog({
       setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [open, currentTier, organization, skillName]);
+  }, [open, listedTier, organization, skillName]);
 
   const showsAudience = tier === 'team' && audienceBase !== null;
   const audience = showsAudience ? skillAudienceOfDraft(audienceDraft) : null;

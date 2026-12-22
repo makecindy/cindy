@@ -49,6 +49,14 @@ describe('SkillHub helper tools', () => {
     expect((await registry.call('publish_skill', { ...publication, sessionId: 'forged' })).isError).toBe(true);
     expect(execute).not.toHaveBeenCalled();
   });
+  it('forwards the call cancellation signal outside the publish payload', async () => {
+    const { registry, context, execute } = fixture();
+    const call = new AbortController();
+    const input = { ...publication, visibility: 'shared' };
+    await registry.call('publish_skill', input, call.signal);
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ action: 'publish', input }, context, call.signal);
+  });
+
   it('unwraps the XML-style {item:[...]} folded slug arrays on publish', async () => {
     const { registry, execute } = fixture();
     const result = await registry.call('publish_skill', {

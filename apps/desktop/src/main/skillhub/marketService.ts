@@ -307,16 +307,21 @@ export class SkillhubMarketService {
       visibleDepts?: string[];
       audienceMode?: 'all' | 'departments';
       visibilityAudience?: unknown;
+      visibility?: 'shared' | 'public' | 'private';
       updatedAt?: string;
     }>(`/api/skills-hub/skills/${encodeURIComponent(name)}/visibility`);
     const audience = skillAudienceFromServer(result);
-    if (!audience && (result.visibilityAudience !== undefined || result.audienceMode !== undefined || result.visibleDepts !== undefined)) {
+    const { visibility } = result;
+    const invalidTier = visibility !== undefined && visibility !== 'shared' && visibility !== 'private' && visibility !== 'public';
+    if (invalidTier || (!audience && (result.visibilityAudience !== undefined || result.audienceMode !== undefined || result.visibleDepts !== undefined))) {
+      log.warn('getPublishedVisibility', { stage: 'validate-response', code: 'AUDIENCE_UNSUPPORTED' });
       throw new ServerApiError('AUDIENCE_UNSUPPORTED', 409, 'Unsupported Skill audience');
     }
     return {
       success: true as const,
       sharedTeams: result.sharedTeams ?? [],
       visibleDepts: result.visibleDepts ?? [],
+      ...(visibility ? { visibility } : {}),
       ...(audience ? { audience } : {}),
       ...(typeof result.updatedAt === 'string' ? { updatedAt: result.updatedAt } : {}),
     };

@@ -225,7 +225,7 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
     'result.sharedTeams[]': {'id': 'required', 'slug': 'required', 'name': 'required'},
   },
   'skillhub:get-published-visibility:v2': {
-    'result': {'success': 'required', 'error': 'optional', 'errorCode': 'optional', 'sharedTeams': 'optional', 'visibleDepts': 'optional', 'audience': 'optional', 'updatedAt': 'optional'},
+    'result': {'success': 'required', 'error': 'optional', 'errorCode': 'optional', 'sharedTeams': 'optional', 'visibleDepts': 'optional', 'visibility': 'optional', 'audience': 'optional', 'updatedAt': 'optional'},
     'result.audience': { 'type': 'required', 'departmentIds': 'optional', 'membershipIds': 'optional', 'emails': 'optional' },
     'result.sharedTeams[]': {'id': 'required', 'slug': 'required', 'name': 'required'},
   },

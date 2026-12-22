@@ -31,17 +31,18 @@ export type SkillhubAgentRequest =
 export type SkillhubAgentCallback = (
   request: SkillhubAgentRequest,
   context: LiziMcpSessionContext,
+  signal?: AbortSignal,
 ) => Promise<ControlResult<Record<string, unknown>, string>>;
 
 export function registerSkillhubTools(registry: XdtHelperToolRegistry, deps: {
   getSessionContext: () => LiziMcpSessionContext;
   execute: SkillhubAgentCallback;
 }): void {
-  const execute = async (request: SkillhubAgentRequest) => {
+  const execute = async (request: SkillhubAgentRequest, signal?: AbortSignal) => {
     const context = deps.getSessionContext();
     if (!context.sessionId) return errorPayload('NO_SESSION_CONTEXT', 'No Cindy task is bound to this call.');
     if (context.remoteHostId) return errorPayload('UNSUPPORTED_CAPABILITY', 'SkillHub tools require a local Cindy task. For uploads, copy remote Skill files to the Cindy host first.');
-    const result = await deps.execute(request, context);
+    const result = signal ? await deps.execute(request, context, signal) : await deps.execute(request, context);
     return result.ok ? okPayload(result) : errorPayload(result.errorCode, result.message);
   };
   registry.register({
@@ -67,11 +68,11 @@ export function registerSkillhubTools(registry: XdtHelperToolRegistry, deps: {
     name: 'publish_skill', category: 'skills',
     description: 'Upload a local Skill folder to SkillHub or publish a new version of your own Skill. Use only when the user requests upload/publication. path must contain SKILL.md; name must match its frontmatter. mode=create requires explicit visibility; ownership comes from the signed-in identity. Organization identities: unless the user already said where to publish, ask 「发布到公开市场，还是给团队使用？」; shared opens a confirmation card on this computer where the user chooses who on the team can see the Skill (all members, or specific departments, members and emails), preselected from audience_hint (department names, member names or emails exactly as the user said them; only when the user named who should see it). Nothing is uploaded if the user cancels (CANCELLED). Ownership comes from the signed-in identity. mode=update requires confirmed authorship and management access and preserves visibility and ownership. Version is assigned by the server. Success means uploaded, not necessarily approved. If the result is uncertain, check status before retrying.',
     inputShape: publishShape,
-    handler: async (input) => {
+    handler: async (input, signal) => {
       if (input.mode === 'create' && !input.visibility) return errorPayload('INVALID_ARGS', 'First publication requires the user’s visibility choice.');
       if (input.mode === 'update' && (input.visibility || input.visible_slugs || input.audience_hint || input.tags)) return errorPayload('INVALID_ARGS', 'Updates preserve visibility, ownership and tags. Omit those fields.');
       if (input.visibility && input.visibility !== 'shared' && (input.visible_slugs || input.audience_hint)) return errorPayload('INVALID_ARGS', 'Sharing targets require shared visibility.');
-      return execute({ action: 'publish', input });
+      return execute({ action: 'publish', input }, signal);
     },
   });
   registry.register({

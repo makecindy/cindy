@@ -4,6 +4,12 @@ import { SkillhubMarketService, normalizeSkillhubSlugs, skillhubIpcError, type S
 import { ServerApiError, type ApiFetchOptions } from '../../serverApiClient';
 import type { HubSkillInfoForDesktop } from '../infoMapping';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger', async (original) => {
+  const actual = await original<typeof import('../../logger')>();
+  return { ...actual, createLogger: (scope: string) => ({ ...actual.createLogger(scope), warn }) };
+});
+
 type FetchCall = { path: string; opts?: Omit<ApiFetchOptions, 'baseUrl'> };
 
 function makeFetch(responses: unknown[]) {
@@ -314,9 +320,18 @@ describe('SkillhubMarketService', () => {
   });
 
   it('does not offer a department-only rewrite of an unreadable member rule', async () => {
-    const { fetch } = makeFetch([{ visibilityAudience: { type: 'matchAny', roles: ['admin'] }, audienceMode: 'all' }]);
+    warn.mockClear();
+    const { fetch } = makeFetch([{ visibilityAudience: { type: 'matchAny', roles: ['admin'], emails: ['private@example.com'] }, audienceMode: 'all' }]);
     await expect(new SkillhubMarketService({ fetch }).getPublishedVisibility('demo'))
       .rejects.toMatchObject({ code: 'AUDIENCE_UNSUPPORTED' });
+    expect(warn).toHaveBeenCalledExactlyOnceWith('getPublishedVisibility', { stage: 'validate-response', code: 'AUDIENCE_UNSUPPORTED' });
+  });
+
+  it('reads the authoritative visibility together with its audience and revision', async () => {
+    const visibilityAudience = { type: 'matchAny', departmentIds: ['d1'] };
+    const { fetch } = makeFetch([{ visibility: 'shared', visibilityAudience, updatedAt: 'version-2' }]);
+    await expect(new SkillhubMarketService({ fetch }).getPublishedVisibility('demo'))
+      .resolves.toMatchObject({ visibility: 'shared', audience: visibilityAudience, updatedAt: 'version-2' });
   });
 
   it('rejects deprecated slugs and stale audience input before the write', async () => {

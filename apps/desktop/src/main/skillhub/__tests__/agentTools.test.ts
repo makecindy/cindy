@@ -87,7 +87,7 @@ describe('SkillHub agent host adapter', () => {
     const f = fixture();
     expect(await f.execute(f.request, f.context)).toMatchObject({ ok: true, name: 'release-notes', version: '1.0.1', status: 'uploaded' });
     expect(f.authorizePath).not.toHaveBeenCalled();
-    expect(f.publish).toHaveBeenCalledWith(expect.objectContaining({ absolutePath: skillPath, name: 'release-notes', isFirstPublish: true, visibility: 'PRIVATE', description: 'Summarize releases' }), undefined, { isCurrent: expect.any(Function) });
+    expect(f.publish).toHaveBeenCalledWith(expect.objectContaining({ absolutePath: skillPath, name: 'release-notes', isFirstPublish: true, visibility: 'PRIVATE', description: 'Summarize releases' }), undefined, { isCurrent: expect.any(Function), signal: expect.any(AbortSignal) });
     expect(f.publish.mock.calls[0]![0]).not.toHaveProperty('version');
   });
   it('updates the original author’s publication and preserves visibility/ownership', async () => {
@@ -157,6 +157,26 @@ describe('SkillHub agent host adapter', () => {
     late.resolve();
     expect(await result).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
     expect(f.publish).not.toHaveBeenCalled();
+    expect(await f.execute(request, f.context)).toMatchObject({ ok: true });
+    expect(f.publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a late confirmation after cancelling only the MCP call, keeping the session usable', async () => {
+    const f = fixture();
+    f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['DEPARTMENT_SCOPED'], readOnlyReason: null });
+    const request = { action: 'publish', input: {
+      path: skillPath, name: 'release-notes', mode: 'create', visibility: 'shared',
+    } } as const;
+    const call = new AbortController();
+    f.confirmTeamPublish.mockImplementationOnce(async () => {
+      call.abort();
+      return { confirmed: true, audience: { type: 'all' } };
+    });
+    expect(await f.execute(request, f.context, call.signal)).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(f.confirmTeamPublish.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(await f.execute(request, f.context, call.signal)).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.confirmTeamPublish).toHaveBeenCalledTimes(1);
     expect(await f.execute(request, f.context)).toMatchObject({ ok: true });
     expect(f.publish).toHaveBeenCalledTimes(1);
   });

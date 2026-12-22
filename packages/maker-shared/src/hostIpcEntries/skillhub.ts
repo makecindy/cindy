@@ -104,6 +104,7 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   }) },
   { ...read, channel: 'skillhub:get-published-visibility:v2', params: [object({ name: text, catalogScope: browsePublished.catalogScope })], result: marketResult({
     sharedTeams: optional(array(object({ id: number, slug: text, name: text }))), visibleDepts: optional(array(text)),
+    visibility: optional(choice('private', 'shared', 'public')),
     audience: optional(skillAudience), updatedAt: optional(bounded(64)),
   }) },
   { ...read, channel: 'skillhub:get-scan-status', params: [object({ slug: published.name, version: published.version, catalogScope: published.catalogScope })],

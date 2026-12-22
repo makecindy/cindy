@@ -88,6 +88,22 @@ it('declines an outdated confirmation when the active organization changed', () 
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+it.each(['shared', undefined] as const)('keeps restricted access when the cached public tier is stale (visibility %s)', async visibility => {
+  vi.mocked(window.electronAPI.skillhub.getPublishedVisibility).mockResolvedValueOnce({
+    success: true, visibility, audience: { type: 'matchAny', membershipIds: ['member'], emails: ['future@example.com'] }, updatedAt: 'latest',
+  });
+  render(<VisibilityEditorDialog open skillName="demo" currentTier="public"
+    onOpenChange={vi.fn()} onSaved={vi.fn()} onUnconfirmed={vi.fn()} />);
+  expect(await screen.findByText('future@example.com')).toBeTruthy();
+  const save = screen.getByRole('button', { name: 'skillhub.visibilityEditor.save' });
+  expect(setPublishedVisibility).not.toHaveBeenCalled();
+  fireEvent.click(save);
+  await waitFor(() => expect(setPublishedVisibility).toHaveBeenCalledExactlyOnceWith({
+    name: 'demo', previousCatalogScope: 'team', visibility: 'shared', audience,
+    replaceIdentityAudience: true, expectedUpdatedAt: 'latest',
+  }));
+});
+
 it('reads the saved rule before allowing a versioned change back to everyone', async () => {
   const saved = vi.fn();
   render(<VisibilityEditorDialog open skillName="demo" currentTier="team"

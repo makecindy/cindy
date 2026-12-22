@@ -44,7 +44,7 @@ export function createSkillhubAgentTools(deps: {
   authorizePath: (request: SessionPathAuthorizationRequest) => Promise<SessionPathAuthorization>;
   getServices?: () => SkillhubAgentServices | undefined;
 }): SkillhubAgentCallback {
-  return async (request, context) => {
+  return async (request, context, requestSignal) => {
     if (!context.sessionId || context.remoteHostId || !deps.isCurrentSession(context)) {
       return fail('NO_SESSION_CONTEXT', 'A current local Cindy task is required.');
     }
@@ -53,7 +53,7 @@ export function createSkillhubAgentTools(deps: {
     const owner = host.ownerScope();
     if (!owner) return fail('UNAUTHORIZED', 'Sign in to Cindy to search SkillHub or publish your Skills.');
     let publishTask: ReturnType<typeof beginSkillPublishTask> | undefined;
-    const isCurrent = () => !publishTask?.signal.aborted && host.ownerScope() === owner && deps.isCurrentSession(context);
+    const isCurrent = () => !requestSignal?.aborted && !publishTask?.signal.aborted && host.ownerScope() === owner && deps.isCurrentSession(context);
     const changed = () => fail('CANCELLED', 'The active account or task changed. Check the published version before retrying.');
     try {
       if (request.action === 'search') {
@@ -108,7 +108,9 @@ export function createSkillhubAgentTools(deps: {
       }
 
       const input = request.input;
+      if (requestSignal?.aborted) return changed();
       publishTask = beginSkillPublishTask(context.sessionId);
+      const signal = requestSignal ? AbortSignal.any([publishTask.signal, requestSignal]) : publishTask.signal;
       if (!path.isAbsolute(input.path) || input.path.includes('\0')) return fail('INVALID_ARGS', 'path must be an absolute local Skill folder.');
       if (input.mode === 'create' && (!input.visibility || !host.policy().allowedVisibilities.includes(wireVisibility(input.visibility)))) {
         return fail('INVALID_VISIBILITY', 'Choose a visibility supported by the signed-in identity; list_my_published_skills returns the available choices.');
@@ -169,7 +171,7 @@ export function createSkillhubAgentTools(deps: {
       let audience: SkillAudience | undefined;
       if (visibility === 'shared') {
         const chosen = await host.confirmTeamPublish({
-          signal: publishTask.signal,
+          signal,
           name: input.name,
           displayName: input.display_name ?? null,
           ...(input.audience_hint ? { audienceHint: input.audience_hint } : {}),
@@ -190,7 +192,7 @@ export function createSkillhubAgentTools(deps: {
           tags: input.tags,
           ...(audience ? { audience } : {}),
         } : {}),
-      }, undefined, { isCurrent: isAuthorized });
+      }, undefined, { isCurrent: isAuthorized, signal });
       if (result.success && result.result) return {
         ok: true, name: result.result.name, version: result.result.version, status: 'uploaded',
         ...(visibility ? {
