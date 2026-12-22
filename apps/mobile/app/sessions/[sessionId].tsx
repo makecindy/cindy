@@ -10194,9 +10194,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         && optimisticPatch
         && deviceId
         && writeGuard?.isLatest()
-        && sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch))
       ) {
-        needsPostSettleReseed = true;
+        const hadMaskedPush = sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch));
+        if ((applied === false && opts.recover !== 'refetch') || hadMaskedPush) {
+          needsPostSettleReseed = true;
+        }
       }
       return applied !== false;
     } catch (err) {
@@ -10217,9 +10219,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         && optimisticPatch
         && deviceId
         && writeGuard?.isLatest()
-        && sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch))
       ) {
-        needsPostSettleReseed = true;
+        const hadMaskedPush = sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch));
+        if (opts.recover !== 'refetch' || hadMaskedPush) {
+          needsPostSettleReseed = true;
+        }
       }
       setError(formatRemoteError(err));
       return false;
@@ -10229,10 +10233,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         writeGuard.markSettled();
         remoteSessionStore.noteLocalSessionMutation(deviceId);
       }
+      setControlBusy(false);
       if (needsPostSettleReseed && deviceId) {
         requestPostSettleModelSync(deviceId, sessionId, optimisticPatch ? Object.keys(optimisticPatch) : undefined);
       }
-      setControlBusy(false);
     }
   }, [
     controlBusy,
@@ -10367,7 +10371,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       void runControlAction(
         () => maker.setPlanMode(sessionId, next),
         { planModeEnabled: next },
-        { recover: 'refetch', protectModelSelection: true },
+        { protectModelSelection: true },
       );
       return;
     }
@@ -10376,7 +10380,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       void runControlAction(
         () => maker.setPermissionMode(sessionId, 'plan'),
         { permissionMode: 'plan' },
-        { recover: 'refetch', protectModelSelection: true },
+        { protectModelSelection: true },
       );
       return;
     }
@@ -10386,7 +10390,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     void runControlAction(
       () => maker.setPermissionMode(sessionId, restored),
       { permissionMode: restored },
-      { recover: 'refetch', protectModelSelection: true },
+      { protectModelSelection: true },
     );
   }, [canUseRemoteSessionControls, currentSession, maker, planModeCapability, runControlAction, runtimeOptions, sessionId]);
   const displayPermissionMode = legacyPlanModeOn
@@ -10403,7 +10407,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       await runControlAction(
         () => maker.setPermissionMode(sessionId, mode),
         { permissionMode: mode },
-        { recover: 'refetch', protectModelSelection: true },
+        { protectModelSelection: true },
       );
     })();
   }, [currentSession, maker, runControlAction, sessionId]);

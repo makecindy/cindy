@@ -829,10 +829,11 @@ describe('production session recovery callbacks', () => {
     remoteSessionStore.clear();
     remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [baseRow]);
     const setPerm = deferred<void>();
+    const pendingPermRefetch = deferred<RemoteSession>();
     const maker = {
       setPermissionMode: vi.fn(() => setPerm.promise),
       setPlanMode: vi.fn<() => Promise<void>>(async () => undefined),
-      getSession: vi.fn<() => Promise<RemoteSession>>(async () => ({ ...baseRow, permissionMode: 'ask' })),
+      getSession: vi.fn<() => Promise<RemoteSession>>(() => pendingPermRefetch.promise),
       getSessionAgentSwitchIntent: vi.fn(async () => null),
     };
     const setError = vi.fn();
@@ -888,28 +889,20 @@ describe('production session recovery callbacks', () => {
     await vi.waitFor(() => {
       expect(busy).toBe(false);
     });
-    expect(maker.getSession).toHaveBeenCalledWith('s-perm');
-    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('ask');
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('bypassPermissions');
     expect(setError).toHaveBeenCalledWith('permission policy denied');
+    expect(maker.getSession).toHaveBeenCalledWith('s-perm');
 
-    maker.setPermissionMode.mockRejectedValueOnce(new Error('network down'));
-    maker.getSession.mockRejectedValueOnce(new Error('still offline'));
-    const fallbackRow = { ...baseRow, permissionMode: 'ask' };
-    const runFallback = pageCallback('runControlAction', { ...baseBindings, currentSession: fallbackRow });
-    const selectFallback = pageCallback('selectSessionPermissionMode', {
-      currentSession: fallbackRow,
-      maker,
-      runControlAction: runFallback,
-      sessionId: 's-perm',
-    });
-    selectFallback('bypassPermissions');
+    pendingPermRefetch.resolve({ ...baseRow, permissionMode: 'ask' });
     await vi.waitFor(() => {
-      expect(setError).toHaveBeenCalledWith('network down');
+      expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('ask');
     });
-    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('ask');
 
+    const fallbackRow = { ...baseRow, permissionMode: 'ask' };
     const setPlan = deferred<void>();
+    const pendingPlanRefetch = deferred<RemoteSession>();
     maker.setPlanMode.mockReturnValueOnce(setPlan.promise);
+    maker.getSession.mockReturnValueOnce(pendingPlanRefetch.promise);
     const runPlan = pageCallback('runControlAction', { ...baseBindings, currentSession: fallbackRow });
     const togglePlanMode = pageCallback('togglePlanMode', {
       canUseRemoteSessionControls: true,
@@ -923,14 +916,27 @@ describe('production session recovery callbacks', () => {
     });
     togglePlanMode(true);
     await tick();
+    expect(busy).toBe(true);
     expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(true);
     remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [{ ...fallbackRow, planModeEnabled: false }]);
     expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(true);
-    setPlan.resolve();
-    await tick();
+
+    setPlan.reject(new Error('plan mode rejected'));
+    await vi.waitFor(() => {
+      expect(busy).toBe(false);
+    });
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(false);
+    expect(setError).toHaveBeenCalledWith('plan mode rejected');
+
+    pendingPlanRefetch.resolve({ ...fallbackRow, planModeEnabled: true });
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(true);
+    });
 
     const setLegacyPlan = deferred<void>();
+    const pendingLegacyPlanRefetch = deferred<RemoteSession>();
     maker.setPermissionMode.mockReturnValueOnce(setLegacyPlan.promise);
+    maker.getSession.mockReturnValueOnce(pendingLegacyPlanRefetch.promise);
     const runLegacyPlan = pageCallback('runControlAction', { ...baseBindings, currentSession: fallbackRow });
     const toggleLegacyPlan = pageCallback('togglePlanMode', {
       canUseRemoteSessionControls: true,
@@ -944,11 +950,37 @@ describe('production session recovery callbacks', () => {
     });
     toggleLegacyPlan(true);
     await tick();
+    expect(busy).toBe(true);
     expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('plan');
     remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [{ ...fallbackRow, permissionMode: 'ask' }]);
     expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('plan');
-    setLegacyPlan.resolve();
+
+    setLegacyPlan.reject(new Error('legacy plan rejected'));
+    await vi.waitFor(() => {
+      expect(busy).toBe(false);
+    });
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('ask');
+    expect(setError).toHaveBeenCalledWith('legacy plan rejected');
+
+    pendingLegacyPlanRefetch.resolve({ ...fallbackRow, permissionMode: 'plan' });
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('plan');
+    });
+
+    maker.getSession.mockClear();
+    maker.setPermissionMode.mockResolvedValueOnce(undefined);
+    const okRow = { ...fallbackRow, permissionMode: 'plan' };
+    const runOk = pageCallback('runControlAction', { ...baseBindings, currentSession: okRow });
+    const selectOk = pageCallback('selectSessionPermissionMode', {
+      currentSession: okRow,
+      maker,
+      runControlAction: runOk,
+      sessionId: 's-perm',
+    });
+    selectOk('default');
     await tick();
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('default');
+    expect(maker.getSession).not.toHaveBeenCalled();
 
     remoteSessionStore.clear();
   });

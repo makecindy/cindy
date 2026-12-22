@@ -72,13 +72,13 @@ export default function NotificationSettingsScreen() {
 
   const togglePushNotifications = useCallback(async () => {
     if (pushBusy) return;
-    pushEnabledSeqRef.current += 1;
     setPushBusy(true);
     setPushMessage(null);
     const next = !pushEnabled;
     try {
       if (!next) {
         await writePushEnabled(false);
+        pushEnabledSeqRef.current += 1;
         setPushEnabled(false);
         try {
           await syncPushRegistration({ enabled: false, apiFetch: auth.apiFetch });
@@ -88,7 +88,10 @@ export default function NotificationSettingsScreen() {
         return;
       }
       const result = await enablePushNotifications({ apiFetch: auth.apiFetch,
-        onEnabled: () => setPushEnabled(true) });
+        onEnabled: () => {
+          pushEnabledSeqRef.current += 1;
+          setPushEnabled(true);
+        } });
       if (result === 'permission-denied') {
         setPushMessage(t('settings.notifications.permissionDenied'));
         return;

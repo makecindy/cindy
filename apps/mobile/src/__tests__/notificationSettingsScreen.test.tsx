@@ -320,4 +320,29 @@ describe('NotificationSettingsScreen stale-read protection', () => {
       setMobileDebugSink(undefined);
     }
   });
+
+  it('still applies the initial saved push state when an early enable attempt fails before writing', async () => {
+    const slowPushRead = deferred<boolean>();
+    mocks.readPushEnabled.mockReturnValueOnce(slowPushRead.promise);
+    mocks.enablePushNotifications.mockRejectedValueOnce(new Error('registration unavailable'));
+
+    await act(async () => {
+      root.render(<NotificationSettingsScreen />);
+    });
+
+    const pushButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings.notifications.taskDone"]',
+    )!;
+    expect(pushButton.dataset.value).toBe('false');
+
+    await act(async () => {
+      pushButton.click();
+    });
+    expect(pushButton.dataset.value).toBe('false');
+
+    await act(async () => {
+      slowPushRead.resolve(true);
+    });
+    expect(pushButton.dataset.value).toBe('true');
+  });
 });
