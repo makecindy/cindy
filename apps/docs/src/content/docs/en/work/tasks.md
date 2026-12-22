@@ -52,6 +52,8 @@ sources:
   - "apps/mobile/src/session/MessageRenderer.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
+  - "apps/host/src/agent/wave4/taskCopyCore.ts"
+  - "apps/host/src/agent/wave4/taskWaitingCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
@@ -62,8 +64,8 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-20
-verifiedRevision: 51d39b08f9307b7ba560e8e654261ec71e08c733
+verified: 2026-12-22
+verifiedRevision: 9c2ccbb2d982d9f3ae0d2f906da662771d92c436
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -162,6 +164,7 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 - By default the task continues as soon as it arrives. To have it wait for your next message instead, clear **Continue automatically when it arrives** in the dialog; Cindy remembers your choice.
 - If a moved Pi task reports that its model source is disconnected, open the task on the destination computer, choose a connected source in the model picker, and select **Retry**. The original continuation is still at the front of the queue.
 - If the task is running, choose whether to move it when the current turn ends or to stop it now and move it. Sending a new message while it waits keeps the task where it is.
+- If the banner says the move was interrupted after the turn ended or stopped, check the reason it shows. If the other computer is offline or Cindy is undergoing maintenance, select **Try again** once it’s available. To cancel the move, select **Keep it here**. If you lost permission to control the other computer, the task stays here. Restore access before starting a new move.
 - The model, reasoning effort and permission mode stay the same. If the other computer doesn’t have the same model, the task continues with one that is available, and the divider in the conversation says so.
 - Automations and the goal attached to the task move with it and keep working on the new computer; on the original computer those automations are removed and the goal stops. Script automations and automations that run a command before starting, use a custom webhook, or send results to a configured Cindy group stay paused on the original computer. Teammate routines also stay there and skip the moved task when they run. The dialog lists what moves along and what stays.
 - Messages other tasks send to the original task are forwarded to the task on the new computer, and the sender is told the new address. Messages to the original task from an IM conversation, an official bot or a Feishu / Lark card get a reply saying which computer the task moved to. Share links are closed when the task moves.
