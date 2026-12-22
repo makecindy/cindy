@@ -213,7 +213,7 @@ export function SelectionQuoteButton({
   getQuoteMetadata,
   onAskInSideChat,
 }: {
-  onAskInSideChat?: (quote: string) => Promise<boolean>;
+  onAskInSideChat?: (quote: string, options?: { continueCurrent?: boolean }) => Promise<boolean>;
   sessionId: string;
   draftKey?: string;
   dismissOnCopy?: boolean;
@@ -341,10 +341,13 @@ export function SelectionQuoteButton({
         {t('chat.quote.addToChat')}
       </Button>
       {onAskInSideChat && <Button variant="secondary" size="sm" compact type="button" disabled={openingSideChat}
-        onClick={async () => {
+        title={t('chat.sideChat.continueHint')}
+        onClick={async (e) => {
+          const quote = anchor.text.slice(0, QUOTE_MAX_CHARS);
+          const continueCurrent = e.ctrlKey || e.metaKey;
           setOpeningSideChat(true);
           try {
-            if (await onAskInSideChat(anchor.text.slice(0, QUOTE_MAX_CHARS))) {
+            if (await (continueCurrent ? onAskInSideChat(quote, { continueCurrent }) : onAskInSideChat(quote))) {
               window.getSelection()?.removeAllRanges();
               setAnchor(null);
             }

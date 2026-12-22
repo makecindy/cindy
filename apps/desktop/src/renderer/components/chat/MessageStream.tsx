@@ -453,7 +453,7 @@ type MessageStreamProps = {
   onExitReadingLocation?: () => void;
   onLocateNavTarget?: (clientId: string, isCurrent?: () => boolean) => Promise<boolean>;
   historyVisibleAfter?: number;
-  onAskInSideChat?: (quote: string) => Promise<boolean>;
+  onAskInSideChat?: (quote: string, options?: { continueCurrent?: boolean }) => Promise<boolean>;
   sessionId?: string;
   quoteDraftKey?: string;
   sessionTitle?: string | null;

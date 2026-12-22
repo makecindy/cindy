@@ -56,6 +56,7 @@ import {
   setPendingSideChatQueuedSend,
 } from '../../plugins/side-chat/pendingSideChat';
 import {
+  continueSideChatTab,
   openSideChatTab,
   reopenLinkedSideChat,
   restoreSideChatTabs,
@@ -600,5 +601,74 @@ describe('side chat task entry', () => {
     mocks.create.mockRejectedValueOnce(new Error(wireError));
     expect(await openSideChatTab('parent')).toBe(true);
     await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expectedKey));
+  });
+
+  describe('continueSideChatTab', () => {
+    const tab = (id: string, childId: string | null, deviceId: string | null = null) =>
+      ({ id, kind: 'side-chat', state: { sessionId: childId, deviceId } });
+
+    it('appends the quote to the existing follow-up draft and focuses its tab', async () => {
+      mocks.tabs = [tab('t1', 'child-1'), tab('t2', 'child-2')];
+      expect(await continueSideChatTab('parent', 'quoted')).toBe(true);
+      expect(mocks.quote).toHaveBeenCalledExactlyOnceWith('child-2', { text: 'quoted' });
+      expect(mocks.activate).toHaveBeenCalledExactlyOnceWith('parent', 't2');
+      expect(mocks.reveal).toHaveBeenCalledExactlyOnceWith('open', { sessionId: 'parent', userInitiated: true });
+      expect(mocks.add).not.toHaveBeenCalled();
+    });
+
+    it('appends repeatedly to the draft key the composer uses for a tab opened in this session', async () => {
+      expect(await openSideChatTab('parent')).toBe(true);
+      await vi.waitFor(() => expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'ready' }));
+      const draftKey = getPendingSideChat('tab-0')!.draftKey;
+      mocks.quote.mockClear();
+      expect(await continueSideChatTab('parent', 'first')).toBe(true);
+      expect(await continueSideChatTab('parent', 'second')).toBe(true);
+      expect(mocks.quote.mock.calls).toEqual([[draftKey, { text: 'first' }], [draftKey, { text: 'second' }]]);
+    });
+
+    it('merges a detached sidebar back before continuing', async () => {
+      mocks.getWindow.mockResolvedValue({ detached: true });
+      mocks.tabs = [tab('t1', 'child-1')];
+      expect(await continueSideChatTab('parent', 'quoted')).toBe(true);
+      expect(mocks.merge).toHaveBeenCalledWith('parent');
+    });
+
+    it('returns false when there is no follow-up to continue', async () => {
+      mocks.list.mockResolvedValue([]);
+      mocks.tabs = [{ id: 'x', kind: 'terminal', state: null }, tab('t1', null), tab('t2', 'other', 'device-b')];
+      expect(await continueSideChatTab('parent', 'quoted')).toBe(false);
+      expect(mocks.quote).not.toHaveBeenCalled();
+      expect(mocks.activate).not.toHaveBeenCalled();
+    });
+
+    it('restores a follow-up known to the host but missing from the bucket before falling back', async () => {
+      expect(await continueSideChatTab('parent', 'quoted')).toBe(true);
+      expect(mocks.list).toHaveBeenCalledExactlyOnceWith('parent');
+      expect(mocks.quote).toHaveBeenCalledExactlyOnceWith('child', { text: 'quoted' });
+      expect(mocks.activate).toHaveBeenCalledExactlyOnceWith('parent', 'tab-0');
+      expect(mocks.create).not.toHaveBeenCalled();
+    });
+
+    it('returns false without appending the quote when tab activation fails', async () => {
+      mocks.tabs = [tab('t1', 'child-1')];
+      mocks.activate.mockRejectedValueOnce(new Error('persist failed'));
+      expect(await continueSideChatTab('parent', 'quoted')).toBe(false);
+      expect(mocks.quote).not.toHaveBeenCalled();
+    });
+
+    it('activates the follow-up tab before appending the quote', async () => {
+      mocks.tabs = [tab('t1', 'child-1')];
+      expect(await continueSideChatTab('parent', 'quoted')).toBe(true);
+      expect(mocks.activate.mock.invocationCallOrder[0]).toBeLessThan(mocks.quote.mock.invocationCallOrder[0]);
+    });
+
+    it('skips a tab whose creation is still pending', async () => {
+      mocks.create.mockReturnValueOnce(new Promise(() => undefined));
+      expect(await openSideChatTab('parent')).toBe(true);
+      expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'creating' });
+      mocks.tabs = [tab('t9', 'child-9'), ...mocks.tabs];
+      expect(await continueSideChatTab('parent', 'quoted')).toBe(true);
+      expect(mocks.quote).toHaveBeenLastCalledWith('child-9', { text: 'quoted' });
+    });
   });
 });
