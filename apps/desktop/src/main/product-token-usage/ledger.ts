@@ -221,8 +221,12 @@ export function publicModelFamily(model: string, officialCatalog: Catalog = BUND
   return catalogModelIdentity(officialCatalog).resolver.family(model);
 }
 
+function classifiedFamily(family: string | undefined): ModelFamily | undefined {
+  return family === 'other' || family === 'unknown' ? undefined : family;
+}
+
 function knownFamily(resolver: ModelIdentityResolver, name: string): ModelFamily | undefined {
-  return resolver.familyOf(name) ?? resolver.familyOf(name.split(/[._-]/)[0]);
+  return classifiedFamily(resolver.familyOf(name)) ?? classifiedFamily(resolver.familyOf(name.split(/[._-]/)[0]));
 }
 
 function magpieOwnersFamily(resolver: ModelIdentityResolver, owners: readonly string[]): ModelFamily | undefined {
@@ -256,7 +260,7 @@ export function resolveModelFamily(
 }
 
 export function publicModelFamilyHint(group: string | undefined, officialCatalog: Catalog): string | undefined {
-  return group?.trim() ? catalogModelIdentity(officialCatalog).resolver.familyOf(group) : undefined;
+  return group?.trim() ? classifiedFamily(catalogModelIdentity(officialCatalog).resolver.familyOf(group)) : undefined;
 }
 
 function digest(secret: string, parts: string[]) {
