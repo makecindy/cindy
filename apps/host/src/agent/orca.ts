@@ -110,6 +110,7 @@ interface HostOrcaPorts {
   assertProviderExecutionSupported(sessionId: string, providerId?: string | null): void;
   readProviderViews(): Promise<ProviderView[]>;
   readClaudeApiKey(): string | null;
+  warmPluginEnginePoolAccounts: NonNullable<CreatePorts['warmPluginEnginePoolAccounts']>;
   admitPluginEngine: NonNullable<CreatePorts['admitPluginEngineWorker']>;
   selfDeviceId(): string | null;
   remoteInvoke(deviceId: string, channel: string, args: unknown[], assertRequestCurrent?: () => void): Promise<InvokeResultPayload>;
@@ -698,6 +699,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
         throw error;
       }
     },
+    warmPluginEnginePoolAccounts: ports.warmPluginEnginePoolAccounts,
     admitPluginEngineWorker: ports.admitPluginEngine,
     addOrUpdateWorker: async (input, check) => { await store.addOrUpdateWorker(input, check); },
     async markOrcaRoleIfNeeded(id, role, check) {

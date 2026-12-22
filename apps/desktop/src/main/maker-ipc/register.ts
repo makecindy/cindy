@@ -83,6 +83,7 @@ import {
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
+  warmPluginEnginePoolAccounts,
 } from '../plugin-engine-accounts/runtime.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import { prepareRestoredOrcaReportAcceptance } from '../maker-host/index.js';
@@ -21757,6 +21758,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const bootstrapped = await bootstrapSession(opts, assertLease);
       return { ...bootstrapped, releaseIfCurrent: async () => { await maker.closeSessionIfCurrent(bootstrapped.session); } };
     },
+    warmPluginEnginePoolAccounts,
     admitPluginEngineWorker: resolveDispatchedPluginEngine,
     addOrUpdateWorker: async (worker, check) => {
       await addOrUpdateWorker(worker, check);
