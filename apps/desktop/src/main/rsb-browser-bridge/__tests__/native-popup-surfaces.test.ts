@@ -491,4 +491,45 @@ describe('main-owned RSB native popup surfaces', () => {
     expect(() => update(event, { surfaceId, bounds, visible: true, revision: 1 })).toThrow();
   });
 
+  it('retains a visible popup and its pins after failed detach and close until destruction is confirmed', () => {
+    flags.popupOverlay = true;
+    const owner = makeContents(1);
+    const popup = makeContents(2);
+    const win = makeWindow();
+    electronMocks.windows.set(owner, win);
+    const surfaceId = createRsbNativePopupSurface(owner as never, popup as never)!;
+    attributeRsbNativePopupSurface(surfaceId, { tabId: 'opener' });
+    const event = { sender: owner };
+    electronMocks.handlers.get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!(event, { surfaceId, sessionId: 'session', tabId: 'tab' });
+    const close = electronMocks.handlers.get(RSB_NATIVE_POPUP_CLOSE_CHANNEL)!;
+    const update = electronMocks.handlers.get(RSB_NATIVE_POPUP_SET_BOUNDS_CHANNEL)!;
+    const bounds = { x: 10, y: 10, width: 20, height: 20 };
+    update(event, { surfaceId, bounds, visible: true, revision: 1 });
+    const view = electronMocks.views[0];
+    view.setVisible.mockImplementation(() => { throw new Error('hide failed'); });
+    win.contentView.removeChildView.mockImplementation(() => { throw new Error('detach failed'); });
+    vi.mocked(popup.close).mockImplementation(() => { throw new Error('close failed'); });
+
+    try {
+      expect(() => close(event, { surfaceId })).toThrow();
+      expect(() => update(event, { surfaceId, bounds, visible: false, revision: 2 })).toThrow();
+      expect(() => update(event, { surfaceId, bounds, visible: true, revision: 3 })).toThrow();
+      expect(win.children.has(view)).toBe(true);
+      expect(view.visible).toBe(true);
+      expect(hasActiveRsbNativePopupSurfaces()).toBe(true);
+      expect(isRsbNativePopupWebContentsId(popup.id)).toBe(true);
+      for (const unpin of pinReleases) expect(unpin).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      popup.destroyed = true;
+      popup.emit('destroyed');
+    }
+
+    expect(hasActiveRsbNativePopupSurfaces()).toBe(false);
+    expect(isRsbNativePopupWebContentsId(popup.id)).toBe(false);
+    for (const unpin of pinReleases) expect(unpin).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith('tab', popup.id);
+    expect(update(event, { surfaceId, bounds, visible: false, revision: 4 })).toEqual({ ok: true });
+  });
+
 });

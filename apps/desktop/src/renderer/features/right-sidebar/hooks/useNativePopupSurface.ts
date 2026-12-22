@@ -47,6 +47,13 @@ function isCoveredByGlobalOverlay(slot: HTMLElement, x: number, y: number): bool
 }
 
 const HIDDEN_BOUNDS = { x: 0, y: 0, width: 1, height: 1 };
+const HIDE_RETRY_DELAY_MS = 16;
+interface PopupMount {
+  supersede(): readonly NativeSurfaceRect[];
+  unsubscribe(): void;
+}
+
+const popupMounts = new WeakMap<Document, Map<string, PopupMount>>();
 let popupBoundsRevision = 0;
 
 function visibleSlotRect(slot: HTMLElement, window: Window): NativeSurfaceRect | null {
@@ -104,31 +111,51 @@ function watchPopupBounds(
     ? (geometry ? visibleSlotRect(slot, window) : legacySlotRect(slot.getBoundingClientRect(), window))
     : null;
 
+  const mounts = popupMounts.get(document) ?? new Map<string, PopupMount>();
+  popupMounts.set(document, mounts);
+  const previousMount = mounts.get(surfaceId);
+  let inheritedBounds = previousMount?.supersede() ?? [];
   let disposed = false;
+  let superseded = false;
   let frame = 0;
   let mayBeVisible = true;
   let lastShown: NativeSurfaceRect | undefined;
-  let lastPotentialBounds = readBounds();
+  let lastPotentialBounds: NativeSurfaceRect | null = null;
   let lastAppliedBounds: NativeSurfaceRect | null = null;
   let applying = false;
   let hiding: Promise<void> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  const forgetMount = () => {
+    if (mounts.get(surfaceId) === mount) mounts.delete(surfaceId);
+    unsubscribe?.();
+  };
+  const hideOnce = async () => {
+    const result = await setBounds(HIDDEN_BOUNDS, false);
+    if (result?.ok !== true) throw new Error('Native popup hide was not confirmed');
+  };
   const hide = (): Promise<void> | undefined => {
+    if (superseded) return hiding;
     window.cancelAnimationFrame(frame);
     takeFocus(false);
     lastShown = undefined;
     if (hiding || !mayBeVisible) return hiding;
-    const pending = setBounds(HIDDEN_BOUNDS, false).then(result => {
-      if (result?.ok !== true) throw new Error('Native popup hide was not confirmed');
-      mayBeVisible = false;
-      lastAppliedBounds = null;
-      lastPotentialBounds = null;
+    const pending = hideOnce().catch(async () => {
+      await new Promise(resolve => window.setTimeout(resolve, HIDE_RETRY_DELAY_MS));
+      if (!superseded) await hideOnce();
     });
     hiding = pending;
     void pending.then(() => {
+      if (superseded) return;
       hiding = undefined;
-      if (disposed) unsubscribe?.();
+      mayBeVisible = false;
+      inheritedBounds = [];
+      lastAppliedBounds = null;
+      lastPotentialBounds = null;
+      if (overlay) refreshNativeSurfaceOcclusion(document);
+      if (disposed) forgetMount();
       else schedule();
     }, () => {
+      if (superseded) return;
       hiding = undefined;
     });
     return pending;
@@ -139,7 +166,7 @@ function watchPopupBounds(
     || (overlay && document.fullscreenElement && !document.fullscreenElement.contains(slot))
     || isCoveredByGlobalOverlay(slot, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   const reconcile = (allowShow: boolean) => {
-    if (disposed) return;
+    if (disposed || superseded) return;
     const bounds = readBounds();
     if (!bounds || isCovered(bounds)) {
       takeFocus(false);
@@ -154,8 +181,11 @@ function watchPopupBounds(
     lastPotentialBounds = bounds;
     mayBeVisible = true;
     applying = true;
-    void setBounds(bounds, true, focus).then(() => {
-      if (mayBeVisible) lastAppliedBounds = bounds;
+    void setBounds(bounds, true, focus).then(result => {
+      if (mayBeVisible && result?.ok === true) {
+        inheritedBounds = [];
+        lastAppliedBounds = bounds;
+      }
       applying = false;
       if (!disposed) schedule();
     }, () => {
@@ -165,25 +195,40 @@ function watchPopupBounds(
   };
   const schedule = () => {
     window.cancelAnimationFrame(frame);
-    if (disposed) return;
+    if (disposed || superseded) return;
     frame = window.requestAnimationFrame(() => reconcile(true));
   };
   const sync = () => {
-    if (!isVisible() && !mayBeVisible) return;
+    if (superseded || (!isVisible() && !mayBeVisible)) return;
     if (overlay) refreshNativeSurfaceOcclusion(document);
     reconcile(false);
     schedule();
+  };
+  const onViewportResize = () => {
+    if (geometry) lastShown = undefined;
+    sync();
   };
   const surface: Parameters<typeof subscribeNativeSurfaceOcclusion>[1] = {
     bounds: () => [
       disposed ? null : readBounds(),
       lastPotentialBounds,
       lastAppliedBounds,
+      ...inheritedBounds,
     ],
     hide,
     sync: schedule,
   };
-  const unsubscribe = overlay ? subscribeNativeSurfaceOcclusion(document, surface) : undefined;
+  const mount: PopupMount = {
+    supersede: () => {
+      superseded = true;
+      window.cancelAnimationFrame(frame);
+      return [lastPotentialBounds, lastAppliedBounds, ...inheritedBounds].filter(bounds => bounds !== null);
+    },
+    unsubscribe: () => unsubscribe?.(),
+  };
+  mounts.set(surfaceId, mount);
+  unsubscribe = overlay ? subscribeNativeSurfaceOcclusion(document, surface) : undefined;
+  previousMount?.unsubscribe();
   const resizeObserver = new ResizeObserver(sync);
   resizeObserver.observe(slot);
   const intersectionObserver = new IntersectionObserver(sync);
@@ -193,31 +238,33 @@ function watchPopupBounds(
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['class', 'style', 'hidden', 'open', 'data-state'],
+    attributeFilter: ['class', 'style', 'hidden', 'open', 'data-state', 'data-exiting'],
   });
   document.addEventListener('fullscreenchange', sync);
   document.addEventListener('transitionend', sync, true);
   document.addEventListener('animationend', sync, true);
-  window.addEventListener('resize', sync);
+  window.addEventListener('resize', onViewportResize);
   window.addEventListener('scroll', sync, true);
-  viewport?.addEventListener('resize', sync);
+  viewport?.addEventListener('resize', onViewportResize);
   viewport?.addEventListener('scroll', sync);
   sync();
   const dispose = () => {
     disposed = true;
     window.cancelAnimationFrame(frame);
-    const hidden = hide();
-    if (hidden) void hidden.catch(() => undefined);
-    else unsubscribe?.();
+    if (!superseded) {
+      const hidden = hide();
+      if (hidden) void hidden.catch(() => undefined);
+      else forgetMount();
+    }
     resizeObserver.disconnect();
     intersectionObserver.disconnect();
     overlayObserver.disconnect();
     document.removeEventListener('fullscreenchange', sync);
     document.removeEventListener('transitionend', sync, true);
     document.removeEventListener('animationend', sync, true);
-    window.removeEventListener('resize', sync);
+    window.removeEventListener('resize', onViewportResize);
     window.removeEventListener('scroll', sync, true);
-    viewport?.removeEventListener('resize', sync);
+    viewport?.removeEventListener('resize', onViewportResize);
     viewport?.removeEventListener('scroll', sync);
   };
   return { sync, dispose };

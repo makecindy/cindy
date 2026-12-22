@@ -42,6 +42,12 @@ function overlaps(occluder: Occluder, bounds: NativeSurfaceRect): boolean {
   return intersectNativeSurfaceRects(bounds, occluder.element.getBoundingClientRect()) !== null;
 }
 
+function keepsExitOcclusion(occluder: Occluder, surface: NativeSurface): boolean {
+  const { element } = occluder;
+  return element.isConnected && occluder.affected.has(surface)
+    && (element.dataset.state === 'closed' || element.dataset.exiting === 'true');
+}
+
 function suspendOverlay(element: HTMLElement): () => void {
   const previousClip = element.style.getPropertyValue('clip-path');
   const previousPriority = element.style.getPropertyPriority('clip-path');
@@ -93,7 +99,10 @@ export function refreshNativeSurfaceOcclusion(document: Document): void {
   const surfaces = Array.from(state.surfaces, surface => ({ surface, bounds: surface.bounds() }));
   for (const occluder of state.occluders) {
     const waiting = surfaces.flatMap(({ surface, bounds }) => {
-      if (!occluder.affected.has(surface) && !bounds.some(rect => rect !== null && overlaps(occluder, rect))) return [];
+      if (!keepsExitOcclusion(occluder, surface) && !bounds.some(rect => rect !== null && overlaps(occluder, rect))) {
+        occluder.affected.delete(surface);
+        return [];
+      }
       occluder.affected.add(surface);
       const hidden = surface.hide();
       return hidden ? [hidden] : [];
@@ -104,7 +113,7 @@ export function refreshNativeSurfaceOcclusion(document: Document): void {
 
 export function isNativeSurfaceOccluded(document: Document, bounds: NativeSurfaceRect, surface?: NativeSurface): boolean {
   for (const occluder of documents.get(document)?.occluders ?? []) {
-    if ((surface && occluder.affected.has(surface)) || overlaps(occluder, bounds)) return true;
+    if ((surface && keepsExitOcclusion(occluder, surface)) || overlaps(occluder, bounds)) return true;
   }
   return false;
 }

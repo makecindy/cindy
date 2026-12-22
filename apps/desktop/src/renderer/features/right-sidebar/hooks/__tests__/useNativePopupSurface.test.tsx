@@ -5,8 +5,11 @@ import { useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { registerNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 import { VideoLightbox } from '@/components/chat/VideoLightbox';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { registerNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
+
+import { toNativeSurfaceBounds } from '../../../../../shared/nativeSurfaceGeometry';
 import { useNativePopupSurface } from '../useNativePopupSurface';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -352,6 +355,116 @@ describe('native popup visibility beneath global previews', () => {
     native.setBounds.mockResolvedValue({ ok: true });
     release();
     modal.remove();
+  });
+
+  it('admits clicks and Enter in an open confirmation only after a successful hide retry', async () => {
+    native.claim.mockResolvedValue({ alive: true, snapshot, popupOverlay: true });
+    native.setBounds.mockResolvedValue({ ok: true });
+    vi.stubGlobal('MutationObserver', class { observe() {} disconnect() {} });
+    render(<NativeTab />);
+    await flushFrame();
+    expectVisible(true);
+    native.setBounds.mockRejectedValueOnce(new Error('temporary hide failure'));
+    const onConfirm = vi.fn();
+    const dialog = render(<ConfirmDialog open onOpenChange={vi.fn()} onConfirm={onConfirm}
+      title="Permission" confirmText="Allow" requireTypedConfirmation={{ expected: 'allow', label: 'Type allow' }} />);
+    const input = dialog.getByLabelText('Type allow');
+    const button = dialog.getByRole('button', { name: 'Allow', hidden: true });
+    const panel = input.closest('[style*="clip-path"]') as HTMLElement;
+    expect(panel.style.clipPath).toBe('inset(50%)');
+    fireEvent.change(input, { target: { value: 'allow' } });
+    fireEvent.click(button);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onConfirm).not.toHaveBeenCalled();
+    await flushFrame();
+    await flushFrame();
+    expect(panel.style.clipPath).toBe('');
+    fireEvent.click(button);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onConfirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('retires an unmounted watcher when the same surface is shown at a new location', async () => {
+    native.claim.mockResolvedValue({ alive: true, snapshot, popupOverlay: true });
+    native.setBounds.mockResolvedValue({ ok: true });
+    let rect = slotRect;
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      return this.hasAttribute('data-native-slot') ? rect : panelRect;
+    });
+    const first = render(<NativeTab />);
+    await flushFrame();
+    expectVisible(true);
+    native.setBounds.mockImplementation(async ({ visible }) => {
+      if (!visible) throw new Error('temporary hide failure');
+      return { ok: true };
+    });
+    first.unmount();
+    native.setBounds.mockClear();
+    await act(async () => { await Promise.resolve(); });
+    rect = new DOMRect(80, 40, 300, 700);
+    render(<NativeTab />);
+    await flushFrame();
+    expectVisible(true);
+    expect(native.setBounds.mock.calls.filter(([input]) => !input.visible && input.revision !== undefined)).toEqual([]);
+    native.setBounds.mockResolvedValue({ ok: true });
+    native.setBounds.mockClear();
+    const corner = document.createElement('div');
+    corner.getBoundingClientRect = () => new DOMRect(601, 41, 6, 6);
+    document.body.append(corner);
+    const release = registerNativeSurfaceOccluder(corner, 'local');
+    try {
+      await flushFrame();
+      expect(native.setBounds.mock.calls.filter(([input]) => !input.visible)).toEqual([]);
+    } finally {
+      release();
+      corner.remove();
+    }
+  });
+
+  it('restores a popup when a mounted drag preview moves out of its bounds', async () => {
+    native.claim.mockResolvedValue({ alive: true, snapshot, popupOverlay: true });
+    native.setBounds.mockResolvedValue({ ok: true });
+    render(<NativeTab />);
+    await flushFrame();
+    expectVisible(true);
+
+    let dragRect = new DOMRect(20, 40, 20, 20);
+    const preview = document.createElement('div');
+    preview.getBoundingClientRect = () => dragRect;
+    document.body.append(preview);
+    const release = registerNativeSurfaceOccluder(preview, 'local');
+    try {
+      dragRect = new DOMRect(601, 41, 20, 20);
+      preview.style.transform = 'translateX(581px)';
+      await flushFrame();
+      expectVisible(false);
+      dragRect = new DOMRect(20, 40, 20, 20);
+      preview.style.transform = 'translateX(0px)';
+      await flushFrame();
+      expect(preview.isConnected).toBe(true);
+      expectVisible(true);
+    } finally {
+      release();
+      preview.remove();
+    }
+  });
+
+  it('sends unchanged CSS bounds after resize so the host reapplies its new zoom once', async () => {
+    native.claim.mockResolvedValue({ alive: true, snapshot, popupGeometry: true });
+    vi.mocked(Element.prototype.getBoundingClientRect).mockReturnValue(new DOMRect(40, 40, 120, 120));
+    let zoom = 1;
+    const applied = vi.fn();
+    native.setBounds.mockImplementation(async ({ bounds, visible }) => {
+      if (visible) applied(toNativeSurfaceBounds(bounds, zoom, { width: 1200, height: 800 }));
+      return { ok: true };
+    });
+    render(<NativeTab />);
+    await flushFrame();
+    expect(applied).toHaveBeenLastCalledWith({ x: 40, y: 40, width: 120, height: 120 });
+    zoom = 1.25;
+    fireEvent(window, new Event('resize'));
+    await flushFrame();
+    expect(applied).toHaveBeenLastCalledWith({ x: 50, y: 50, width: 150, height: 150 });
   });
 
 });
