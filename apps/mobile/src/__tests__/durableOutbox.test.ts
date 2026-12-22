@@ -3800,6 +3800,38 @@ describe('voice text polished after release', () => {
     }));
   });
 
+  it('re-prepares a waiting message that already saved its raw text', async () => {
+    const { store, deps, runner } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('voice-prepared'),
+      prepared: { clientId: 'voice-prepared', text: spoken } as QueuedRemoteMessage,
+      enqueueStarted: false,
+    };
+    await store.add(record);
+    await polishReturns(record, 'Keep this message.');
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'Keep this message.' }),
+      prepared: expect.objectContaining({ text: 'Keep this message.' }),
+    }));
+  });
+
+  it('keeps the polished words when the first attempt to save them failed', async () => {
+    const { store, deps, runner } = await setup();
+    const record = message('voice-retry');
+    await store.add(record);
+    await polishReturns(record, 'Keep this message.');
+    const update = vi.spyOn(store, 'update').mockRejectedValueOnce(new Error('OUTBOX_STALE_WRITE'));
+    await runner.run();
+    update.mockRestore();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    runner.wake();
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'Keep this message.' }),
+    }));
+  });
+
   it('never changes a message that may already have reached the computer', async () => {
     const { store, deps, runner } = await setup();
     const record = message('voice-handed-over');

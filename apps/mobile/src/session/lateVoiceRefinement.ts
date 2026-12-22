@@ -26,13 +26,19 @@ export function trackLateVoiceRefinement(
   });
 }
 
+export function settleLateVoiceRefinement(clientId: string): void {
+  tracked.delete(clientId);
+}
+
 export function lateVoiceRefinementPatch(record: DurableOutboxRecord): Partial<DurableOutboxRecord> | undefined {
   const { item, creation, template } = record;
   const entry = tracked.get(item.clientId);
   if (!entry?.refinedText) return undefined;
-  tracked.delete(item.clientId);
   const { submittedText, refinedText: text } = entry;
-  if (item.text !== submittedText || (template && template.text !== submittedText)) return undefined;
+  if (item.text !== submittedText || (template && template.text !== submittedText)) {
+    tracked.delete(item.clientId);
+    return undefined;
+  }
   return {
     item: { ...item, text },
     ...(creation?.draft.firstMessage === submittedText

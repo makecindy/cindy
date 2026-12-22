@@ -1,6 +1,6 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
-import { lateVoiceRefinementPatch } from "./lateVoiceRefinement";
+import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
@@ -216,7 +216,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     };
     const applyRefinedText = async () => {
       const patch = lateVoiceRefinementPatch(record);
-      if (patch) await update(patch);
+      if (!patch) return;
+      await update(record.prepared ? { ...patch, prepared: undefined } : patch);
+      settleLateVoiceRefinement(record.item.clientId);
     };
     const finish = async (cancelled = false) => {
       if (!current(record)) return;
@@ -784,6 +786,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         });
         if (!current(record)) return;
         deps.discardUploads(record, superseded);
+      }
+      if (record.prepared && record.enqueueStarted === false && !resending) {
+        await applyRefinedText();
+        if (!current(record)) return;
       }
       if (!record.prepared) {
         beginPhase('uploads');
