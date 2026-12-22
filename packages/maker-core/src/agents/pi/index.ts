@@ -4735,6 +4735,7 @@ export class PiAgent extends BaseAgent {
               serverName: mcpTarget.serverName,
               toolName: mcpTarget.toolName,
               toolParams: input,
+              ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
             });
             if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
               return policy;
@@ -9593,11 +9594,13 @@ export class PiAgent extends BaseAgent {
           const classifier = this.deps.getMcpToolApprovalPolicy;
           if (!classifier) return null;
           if (!mcpTarget) return null;
+          const permissionSessionId = getPermissionCtx().sessionId;
           try {
             const policy = classifier({
               serverName: mcpTarget.serverName,
               toolName: mcpTarget.toolName,
               toolParams: input,
+              ...(permissionSessionId ? { sessionId: permissionSessionId } : {}),
             });
             if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
               return policy;
