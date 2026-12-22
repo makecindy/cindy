@@ -42,7 +42,7 @@ vi.mock('react-native', async () => {
     Animated: { Value, View: view, Text: view, createAnimatedComponent: (component: unknown) => component,
       timing: idle, loop: idle, sequence: idle },
     AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
-    Platform: { OS: 'ios', select: (options: any) => options.ios ?? options.default },
+    Platform: { get OS() { return sim.os; }, select: (options: any) => options[sim.os] ?? options.default },
     StyleSheet: { create: (styles: unknown) => styles, flatten: (style: unknown) => style, hairlineWidth: 1, absoluteFill: {} },
     Easing: { linear: (n: number) => n, bezier: () => (n: number) => n, step1: (n: number) => n },
     AccessibilityInfo: {
@@ -56,6 +56,7 @@ vi.mock('react-native', async () => {
   };
 });
 const sim = vi.hoisted(() => ({
+  os: 'ios' as 'ios' | 'android',
   viewport: 640,
   width: 320,
   offset: 0,
@@ -209,6 +210,22 @@ import { MessageHistoryActive, MessageHistoryPositioning } from "@/session/messa
 import { companionEntryUsesReadMark, COMPANION_UNREAD_BACKFILL_PAGES, useCompanionEntry } from "@/session/companionEntryPosition";
 import type { RemoteMessage } from "@/session/types";
 
+const iosKit = { MessageRenderer, MessageHistoryActive, MessageHistoryPositioning };
+let kit = iosKit;
+async function onPlatform(os: 'ios' | 'android', run: () => Promise<void>) {
+  if (os === 'ios') return run();
+  sim.os = os;
+  vi.resetModules();
+  kit = {
+    MessageRenderer: (await import("@/session/MessageRenderer")).MessageRenderer,
+    ...await import("@/session/messageHistoryActivity"),
+  };
+  try { await run(); } finally {
+    sim.os = 'ios';
+    kit = iosKit;
+  }
+}
+
 const BASE = Date.parse('2026-03-02T08:00:00Z');
 function conversation(count: number, longIds: string[] = []): RemoteMessage[] {
   return Array.from({ length: count }, (_, index) => {
@@ -234,14 +251,14 @@ function open(messages: RemoteMessage[], props: Record<string, unknown> = {}, he
   const host = document.createElement('div');
   const root = createRoot(host);
   const element = ({ active = true, ...extra }: Record<string, unknown> = {}) => (
-    <MessageHistoryPositioning.Provider value={active as boolean}>
-      <MessageHistoryActive.Provider value={active as boolean}>
-        <MessageRenderer items={items} companion remoteDeviceId="desk" scrollResetKey="companion-dm"
+    <kit.MessageHistoryPositioning.Provider value={active as boolean}>
+      <kit.MessageHistoryActive.Provider value={active as boolean}>
+        <kit.MessageRenderer items={items} companion remoteDeviceId="desk" scrollResetKey="companion-dm"
           topOverlayHeight={56} bottomOverlayHeight={88} contentBottomInset={88}
           readingTail={{ clientId: messages.at(-1)!.clientId! }} readingTailFresh
           {...props} {...extra} />
-      </MessageHistoryActive.Provider>
-    </MessageHistoryPositioning.Provider>
+      </kit.MessageHistoryActive.Provider>
+    </kit.MessageHistoryPositioning.Provider>
   );
   act(() => root.render(element()));
   const settle = () => {
@@ -404,8 +421,8 @@ describe('opening a one-on-one companion chat', () => {
 });
 
 const PAGE = 20;
-function paged(total: number, readId: string, extra: Record<string, unknown> = {}, heights: Record<string, number> = {}) {
-  const all = conversation(total);
+function paged(source: number | RemoteMessage[], readId: string, extra: Record<string, unknown> = {}, heights: Record<string, number> = {}) {
+  const all = typeof source === 'number' ? conversation(source) : source;
   let loaded = PAGE;
   const onLoadEarlier = vi.fn();
   const pageProps = () => ({ canLoadEarlier: loaded < all.length, loadEarlierProgressKey: 'page-' + loaded });
@@ -439,6 +456,26 @@ describe('opening a companion chat whose first unread reply is on an earlier pag
     expect(r.loadedFrom()).toBe('m61');
     expect(r.top('m62')).toBe(TOP_BAR + 64);
     r.unmount();
+  });
+
+  it.each(['android', 'ios'] as const)('keeps paging on %s after an earlier page brings no replies and its request settles late', async (os) => {
+    const all = conversation(80).map((message, index) => index >= 40 && index < 60
+      ? { ...message, role: 'user', content: 'Question ' + message.id, agentMeta: null } as RemoteMessage
+      : message);
+    await onPlatform(os, async () => {
+      const r = paged(all, 'm30');
+      try {
+        for (let round = 0; round < 4; round++) {
+          r.serve();
+          await act(async () => { await Promise.resolve(); });
+          r.settle();
+        }
+        expect(r.onLoadEarlier).toHaveBeenCalledTimes(2);
+        expect(r.top('m32')).toBe(TOP_BAR + 64);
+      } finally {
+        r.unmount();
+      }
+    });
   });
 
   it('stops paging and leaves the reader where they scrolled to while a page is loading', () => {

@@ -3782,7 +3782,7 @@ export function MessageRenderer({
     if (state.target === null && loadingEarlier !== true) state.pending = false;
   }, [
     companion, historyActive, historyPositioning, listData, companionEntryVisit, companionEntryReadAt, readingTailFresh,
-    canLoadEarlier, loadingEarlier, historyProgressKey, followLatestRequestKey, focusRunKey,
+    canLoadEarlier, loadingEarlier, historyProgressKey, loadEarlierEvaluationVersion, followLatestRequestKey, focusRunKey,
     canUseReadingTail, enterCompanionHistory, holdCompanionLatestReplyAtBottom, isUserControllingScroll,
     requestLoadEarlier, seekCompanionFirstUnread,
   ]);
