@@ -80,6 +80,7 @@ import {
   listPluginEnginePoolSources,
   listPluginEngineSeparateProviders,
   readPluginEnginePoolModels,
+  refreshPluginEngineModelReports,
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
@@ -9569,7 +9570,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       onChange: onPluginEnginePrefsChanged,
     },
     readTaskUsage: readPluginEngineTaskUsage,
+    currentOwnerStamp: getActiveDataOwnerPushStamp,
     accountProviders: {
+      refreshReports: refreshPluginEngineModelReports,
       list: listPluginEngineSeparateProviders,
       models: readPluginEnginePoolModels,
       sources: listPluginEnginePoolSources,

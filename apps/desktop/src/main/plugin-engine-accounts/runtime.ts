@@ -407,6 +407,14 @@ function isUsageFresh(cached: { usage: GhostHarnessUsage | null; at: number } | 
 }
 
 export async function warmPluginEnginePoolAccounts(providerId: string, selectionModel?: string): Promise<void> {
+  return warmPool(providerId, selectionModel === undefined, selectionModel);
+}
+
+export function refreshPluginEngineModelReports(providerId: string): Promise<void> {
+  return warmPool(providerId, false);
+}
+
+async function warmPool(providerId: string, includeUsage: boolean, selectionModel?: string): Promise<void> {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return;
   if (selectionModel !== undefined && pluginAccountModelSource(ref.engineKey, selectionModel) !== 'reported') return;
@@ -414,14 +422,14 @@ export async function warmPluginEnginePoolAccounts(providerId: string, selection
   if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
   const pool = effectivePluginEnginePool(ref.engineKey);
   const now = Date.now();
-  const reportsUsage = selectionModel === undefined && Boolean(liveEngine(ref.engineKey)?.reportsUsage);
+  const reportsUsage = includeUsage && Boolean(liveEngine(ref.engineKey)?.reportsUsage);
   const reads = providerAccounts(pool, ref.suffix)
     .filter((account) => !account.paused
       && ![...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id)
       && (!isStatusFresh(state.status.get(accountKey(ref.engineKey, account.id)), now)
         || (reportsUsage && !isUsageFresh(state.usage.get(accountKey(ref.engineKey, account.id)), now))))
     .map((account) => Promise.all([readStatus(state, ref, account.id),
-      selectionModel === undefined ? readUsage(state, ref, account.id) : undefined]).catch(() => undefined));
+      includeUsage ? readUsage(state, ref, account.id) : undefined]).catch(() => undefined));
   if (reads.length === 0) return;
   await Promise.all(reads);
 }

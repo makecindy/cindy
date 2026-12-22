@@ -130,6 +130,7 @@ function register(
     isDeviceLinkInvoke: () => deviceLink,
     remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
     settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+    currentOwnerStamp: () => ({ dataOwnerId: host.owner, ownerGeneration: 1 }),
     isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
   }));
   const invoke = (channel: string, input?: unknown) => handlers.get(channel)!({}, input);
@@ -605,6 +606,37 @@ describe('plugin engines with accounts', () => {
     expect(await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'share:other' })).toBeNull();
     expect(await usage({}, KEY)).toBeNull();
     expect(readTaskUsage).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['remote', 'disable', 'withdrawn', 'owner'])('revalidates expired reports for %s', async mode => {
+    const provider = 'acp-plugin:' + KEY;
+    const models = new Set(['neon']);
+    let stale = true;
+    const refreshReports = vi.fn(async () => {
+      stale = false;
+      if (mode === 'withdrawn') models.clear();
+      if (mode === 'owner') host.owner += '-changed';
+    });
+    const ipc = register([dsh({ accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] } })], {
+      list: () => [],
+      sources: () => [stale ? { admissible: true, needsModelRefresh: true } : { admissible: true, supportedModelIds: models }],
+      refreshReports,
+      onChange: () => () => {},
+    });
+    await ipc.listFromAnotherDevice();
+    expect(refreshReports).not.toHaveBeenCalled();
+    if (mode === 'remote') {
+      remoteAccess.allowed.add(provider);
+      const views = await ipc.listFromAnotherDevice({ includeIcons: false });
+      expect(views[0]?.models.map(model => model.id)).toContain('neon');
+      await ipc.listFromAnotherDevice();
+    } else {
+      const request = ipc.set({ key: KEY, models: { ids: ['neon'], disabled: true } });
+      if (mode === 'disable') await request;
+      else await expect(request).rejects.toThrow(mode === 'owner' ? /account changed/ : /Unknown plugin engine model/);
+      expect(isPluginEngineModelTurnedOff(provider, 'neon')).toBe(mode === 'disable');
+    }
+    expect(refreshReports).toHaveBeenCalledExactlyOnceWith(provider);
   });
 
   it('supplements a declared catalog alongside fresh inherited accounts only in the selected pool', async () => {

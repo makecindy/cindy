@@ -17,6 +17,7 @@ import {
   listPluginEnginePoolSources,
   listPluginEngineSeparateProviders,
   readPluginEnginePoolModels,
+  refreshPluginEngineModelReports,
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
 } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -72,7 +73,9 @@ export function createHostPluginEngines(deps: HostPluginEnginesDeps) {
       onChange: onPluginEnginePrefsChanged,
     },
     readTaskUsage: readPluginEngineTaskUsage,
+    currentOwnerStamp: getActiveDataOwnerPushStamp,
     accountProviders: {
+      refreshReports: refreshPluginEngineModelReports,
       list: listPluginEngineSeparateProviders,
       models: readPluginEnginePoolModels,
       sources: listPluginEnginePoolSources,

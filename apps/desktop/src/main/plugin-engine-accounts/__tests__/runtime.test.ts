@@ -110,6 +110,7 @@ const {
   onPluginEngineAccountsChanged,
   onLocalPluginAccountQuotaModelsChanged,
   pluginUsageState,
+  refreshPluginEngineModelReports,
   warmPluginEnginePoolAccounts,
 } = await import('../runtime.js');
 const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
@@ -2321,6 +2322,27 @@ describe('plugin engine account pool', () => {
       await warmPluginEnginePoolAccounts(PROVIDER, 'neon');
       expect(read).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes expired catalog reports without reading usage or retaining withdrawn models', async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(B, { state: 'signed-in', models: ['neon'] });
+    await refreshPluginEngineModelReports(PROVIDER);
+    const source = () => listPluginEnginePoolSources(PROVIDER)?.find(account => account.id === B);
+    expect(source()?.supportedModelIds).toEqual(new Set(['neon']));
+    const usage = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      expect(source()?.needsModelRefresh).toBe(true);
+      h.status.set(B, { state: 'signed-in', models: ['hydrogen'] });
+      await refreshPluginEngineModelReports(PROVIDER);
+      expect(source()?.supportedModelIds).toEqual(new Set(['hydrogen']));
+      expect(usage).not.toHaveBeenCalled();
+    } finally {
+      usage.mockRestore();
       vi.useRealTimers();
     }
   });
