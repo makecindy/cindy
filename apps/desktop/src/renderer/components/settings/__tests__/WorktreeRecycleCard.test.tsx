@@ -313,6 +313,103 @@ describe('worktree storage governance (P2)', () => {
     expect(cleanIdle).not.toHaveBeenCalled();
   });
 
+  it.each(['active', 'empty'] as const)('does not report the whole project as idle-free when its last batch is %s', async (lastBatch) => {
+    const project = '/projects/batched';
+    const otherProject = '/projects/other';
+    const recentWorkdirs = vi.mocked(useRecentWorkdirs);
+    let paths = [project, otherProject];
+    recentWorkdirs.mockImplementation(() => ({
+      entries: paths.map(path => ({ path, exists: true }) as ReturnType<typeof useRecentWorkdirs>['entries'][number]),
+      isLoading: false,
+      error: null,
+      refresh: vi.fn(),
+    }));
+    onTestFinished(() => { recentWorkdirs.mockReset(); });
+    const none = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false };
+    const inUse = (baseRepo: string) => ({
+      ...none,
+      repos: [{
+        baseRepo, name: 'in use', idleCount: 0, safeCount: 0, activeCount: 1, safePaths: [],
+        totalIdleBytes: 0, safeReclaimableBytes: 0, candidateCount: 1, measuredCount: 0,
+      }],
+    });
+    const firstBatch = {
+      ...none,
+      unavailableCount: 1,
+      repos: [{
+        baseRepo: project, name: 'first batch', idleCount: 1, safeCount: 1, activeCount: 0,
+        safePaths: [project + '/.cindy-worktrees/idle'], totalIdleBytes: 10, safeReclaimableBytes: 10,
+        candidateCount: 1, measuredCount: 1, nextCursor: 'second-batch',
+      }],
+    };
+    const overview = vi.fn();
+    const cleanIdle = vi.fn();
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]) },
+        worktreeStorageOverview: vi.fn(),
+        worktreeStorageOverviewV3: (manual: boolean, cancel?: boolean, ...params: unknown[]) =>
+          cancel ? Promise.resolve(none) : overview(manual, ...params),
+        worktreeCleanupIdle: cleanIdle,
+      },
+      configurable: true,
+    });
+    const emptyKey = 'settings.worktreeStorage.overviewEmpty';
+    const incompleteKey = 'settings.worktreeStorage.overviewIncomplete';
+    const nextBatch = () => screen.getByRole('button', { name: 'ccAgent.worktreeStorage.nextBatch' });
+    const expectIncomplete = async (calls: number) => {
+      await waitFor(() => expect(overview).toHaveBeenCalledTimes(calls));
+      await waitFor(() => expect(screen.queryByText('settings.worktreeStorage.overviewSummary')).toBeNull());
+      expect(screen.getByText(incompleteKey)).toBeTruthy();
+      expect(screen.queryByText(emptyKey)).toBeNull();
+      expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+    };
+
+    overview.mockResolvedValueOnce(firstBatch);
+    const view = render(<WorktreeRecycleCard />);
+    await screen.findByText('first batch');
+
+    overview.mockRejectedValueOnce(new Error('scan refused'));
+    await act(async () => { fireEvent.click(nextBatch()); });
+    expect(overview).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('first batch')).toBeTruthy();
+    expect(screen.getByText('settings.worktreeStorage.overviewSummary')).toBeTruthy();
+
+    const pending = Promise.withResolvers<WorktreeStorageOverviewResponse>();
+    overview.mockReturnValueOnce(pending.promise);
+    fireEvent.click(nextBatch());
+    await waitFor(() => expect(overview).toHaveBeenCalledTimes(3));
+    expect(screen.getByText('first batch')).toBeTruthy();
+    const last = lastBatch === 'active' ? inUse(project) : none;
+    await act(async () => pending.resolve(last));
+    await expectIncomplete(3);
+    expect(overview).toHaveBeenLastCalledWith(false, expect.any(String), project, { cursor: 'second-batch', forceRefresh: false });
+
+    overview.mockResolvedValueOnce(last);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' })); });
+    await expectIncomplete(4);
+    expect(overview).toHaveBeenLastCalledWith(true, expect.any(String), project, { cursor: 'second-batch', forceRefresh: true });
+
+    overview.mockResolvedValueOnce(inUse(otherProject));
+    paths = [otherProject];
+    view.rerender(<WorktreeRecycleCard />);
+    await screen.findByText(emptyKey);
+    expect(screen.queryByText(incompleteKey)).toBeNull();
+    expect(overview).toHaveBeenLastCalledWith(false, expect.any(String), otherProject, { cursor: undefined, forceRefresh: false });
+
+    const reopened = Promise.withResolvers<WorktreeStorageOverviewResponse>();
+    overview.mockReturnValueOnce(reopened.promise);
+    paths = [project];
+    view.rerender(<WorktreeRecycleCard />);
+    await screen.findByText('first batch');
+    await waitFor(() => expect(overview).toHaveBeenCalledTimes(6));
+    expect(overview).toHaveBeenLastCalledWith(false, expect.any(String), project, { cursor: undefined, forceRefresh: false });
+    await act(async () => reopened.resolve(inUse(project)));
+    await screen.findByText(emptyKey);
+    expect(screen.queryByText(incompleteKey)).toBeNull();
+    expect(cleanIdle).not.toHaveBeenCalled();
+  });
+
   it('keeps the retry hint for a deferred V3 project scan with unchecked worktrees', async () => {
     const project = '/projects/deferred';
     const recentWorkdirs = vi.mocked(useRecentWorkdirs);

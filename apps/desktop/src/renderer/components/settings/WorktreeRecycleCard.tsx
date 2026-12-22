@@ -85,6 +85,7 @@ export function WorktreeRecycleCard() {
     customized: false,
   });
   const [overview, setOverview] = useState<WorktreeStorageOverviewResponse | null>(null);
+  const [showsLaterBatch, setShowsLaterBatch] = useState(false);
   const [cleaningRepo, setCleaningRepo] = useState<string | null>(null);
   const overviewBusy = useRef(false);
   const viewRef = useRef<{ id: string; project?: string; cursor?: string } | null>(null);
@@ -124,7 +125,8 @@ export function WorktreeRecycleCard() {
           ? readWorktreeOverview(refreshSizes, false, view.id, view.project, { cursor: nextCursor ?? view.cursor, forceRefresh: refreshSizes }).then((nextOverview) => {
               if (nextOverview && mountedRef.current && viewRef.current === view && isDataOwnerGenerationCurrent(owner)) {
                 if (nextCursor) view.cursor = nextCursor;
-                else worktreeRecycleOverviewCache.set(overviewCacheKey(view.project), { overview: nextOverview }, owner);
+                if (view.cursor === undefined) worktreeRecycleOverviewCache.set(overviewCacheKey(view.project), { overview: nextOverview }, owner);
+                setShowsLaterBatch(view.cursor !== undefined);
                 setOverview(nextOverview);
               }
             }).catch(() => undefined)
@@ -141,6 +143,7 @@ export function WorktreeRecycleCard() {
   }, [refreshPolicy]);
   useEffect(() => {
     if (!visible || (projectsLoading && !project)) return;
+    setShowsLaterBatch(false);
     if (!project && window.electronAPI?.worktreeStorageOverviewV3) {
       setOverview(null);
       void refreshPolicy();
@@ -503,7 +506,7 @@ export function WorktreeRecycleCard() {
   const hasUnavailableWorktrees = (overview?.unavailableCount ?? 0) > 0;
   const scopedOverview = Boolean(project || overview?.repos.some(repo => repo.candidateCount !== undefined));
   const incompleteScopedOverview = scopedOverview && overview !== null && (
-    overview.probesPending === true || overview.repos.some(repo =>
+    showsLaterBatch || overview.probesPending === true || overview.repos.some(repo =>
       repo.candidateCount === undefined || repo.candidateCount !== repo.activeCount || !!repo.nextCursor || repo.retryLater === true,
     )
   );
