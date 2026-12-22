@@ -170,6 +170,35 @@ describe('useContextSheetMediaAssets', () => {
     expect(result.current.assets).toEqual(library);
   });
 
+  it('授权被收回后，缓存的照片不会因之后的读取失败重新出现', async () => {
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
+    await act(async () => {});
+    expect(result.current.assets).toEqual(library);
+
+    mediaLibrary.getPermissionsAsync.mockResolvedValueOnce({ granted: false, canAskAgain: false });
+    await act(() => prefetchContextSheetMediaAssets('recent'));
+    expect(result.current.assets).toEqual([]);
+
+    failNextRead('getPermissionsAsync');
+    await notifyLibraryChanged();
+    await act(async () => { result.current.requestPermission(); });
+    expect(result.current.status).not.toBe('ready');
+    expect(result.current.assets).toEqual([]);
+  });
+
+  it('读取失败后，同一条照片条之后被别处刷新成功时恢复显示', async () => {
+    failNextRead('exeForMetadata');
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'screenshots' }));
+    await act(async () => {});
+    expect(result.current.status).toBe('unavailable');
+
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    await act(() => prefetchContextSheetMediaAssets('screenshots'));
+    expect(result.current.status).toBe('ready');
+    expect(result.current.assets).toEqual(library);
+  });
+
   it('只在面板打开期间监听相册变化', async () => {
     mediaLibrary.exeForMetadata.mockResolvedValue(found(library));
     const strip = renderHook(({ enabled }) => useContextSheetMediaAssets({ enabled, kind: 'recent' }), {

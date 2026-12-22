@@ -96,11 +96,20 @@ async function refreshAssetsCache(kind: ContextSheetMediaKind, first: number, pe
   for (const listener of [...cacheListeners]) listener();
 }
 
+function clearAssetsCache(): void {
+  if (assetsCache.size === 0) return;
+  assetsCache.clear();
+  for (const listener of [...cacheListeners]) listener();
+}
+
 export async function prefetchContextSheetMediaAssets(kind: ContextSheetMediaKind = 'recent'): Promise<void> {
   if (!canBrowsePhotoLibraryDirectly(Platform.OS)) return;
   try {
     const { permission, permissionMs } = await readPhotoPermission();
-    if (!permission.granted) return;
+    if (!permission.granted) {
+      clearAssetsCache();
+      return;
+    }
     if (Platform.OS === 'ios' && permission.accessPrivileges === 'limited') return;
     await refreshAssetsCache(kind, DEFAULT_FIRST[kind], permissionMs);
   } catch {
@@ -133,6 +142,7 @@ export function useContextSheetMediaAssets(input: {
       if (seq !== loadSeqRef.current) return;
       setLibraryReadable(permission.granted);
       if (!permission.granted) {
+        clearAssetsCache();
         setReadStatus('denied');
         return;
       }
@@ -189,7 +199,9 @@ export function useContextSheetMediaAssets(input: {
     })();
   }, [load]);
 
-  const status = cached && (readStatus === 'idle' || readStatus === 'loading') ? 'ready' : readStatus;
+  const status = cached && (readStatus === 'idle' || readStatus === 'loading' || readStatus === 'unavailable')
+    ? 'ready'
+    : readStatus;
   return { assets: cached ?? NO_ASSETS, requestPermission, status };
 }
 
