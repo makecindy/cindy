@@ -1609,6 +1609,11 @@ export function BranchWorktreeChip({
     </Tip>
   );
 
+  const returnToMainPane = () => {
+    popoverInteractedRef.current = false;
+    setSecondaryPane(null);
+  };
+
   const hasAnyListItems =
     (linkedWorktrees?.length ?? 0) > 0 || allBranches.length > 0;
 
@@ -1651,23 +1656,23 @@ export function BranchWorktreeChip({
           }
           if (secondaryPane !== null) {
             e.preventDefault();
-            setSecondaryPane(null);
+            returnToMainPane();
           }
         }}
         className="flex max-h-[min(600px,var(--radix-popover-content-available-height))] w-[min(356px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-popover p-0 shadow-[shadow:var(--shadow-menu)]"
       >
         {secondaryPane === 'guide' ? (
-          <BranchGuidePane onBack={() => setSecondaryPane(null)} />
+          <BranchGuidePane onBack={returnToMainPane} />
         ) : secondaryPane === 'cleanup' && clutter.summary ? (
           <WorkspaceCleanupPane
             baseRepo={baseRepo}
             deviceId={deviceId}
             summary={clutter.summary}
             showRedDot={clutter.showRedDot}
-            onBack={() => setSecondaryPane(null)}
+            onBack={returnToMainPane}
             onSnoozeRedDot={() => {
               clutter.snoozeRedDot();
-              setSecondaryPane(null);
+              returnToMainPane();
               toast.info(t('newChat.workspaceCleanup.snoozedToast'));
             }}
             onStartCleanup={triggerOrganizeWorkspace}
@@ -1810,7 +1815,10 @@ export function BranchWorktreeChip({
               <div className="p-1.5">
                 <button
                   type="button"
-                  onClick={onRetryBranches}
+                  onClick={() => {
+                    popoverInteractedRef.current = false;
+                    onRetryBranches();
+                  }}
                   className={cn(
                     'w-full cursor-pointer rounded-lg px-3 py-2 text-left text-12 text-muted-foreground hover:bg-accent hover:text-accent-foreground',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',

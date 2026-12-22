@@ -265,6 +265,21 @@ describe('Switch input compatibility', () => {
     expect(changed.mock.calls).toEqual([[false]]);
   });
 
+  it('preserves cancelled-drag click suppression across repeated Escape or unrelated keydowns', () => {
+    const changed = vi.fn();
+    render(<Switch onCheckedChange={changed} />);
+    const track = prepare(screen.getByRole('switch'));
+    fireEvent.pointerDown(track, { clientX: 106, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(track, { clientX: 130, pointerId: 1 });
+    fireEvent.keyDown(track, { key: 'Escape' });
+    fireEvent.keyDown(track, { key: 'Escape', repeat: true });
+    fireEvent.keyDown(document, { key: 'Shift' });
+    fireEvent.pointerUp(track, { pointerId: 1 });
+    fireEvent.click(track, { detail: 1 });
+    expect(changed).not.toHaveBeenCalled();
+    expect(track.dataset.state).toBe('unchecked');
+  });
+
   it('keeps keyboard activation working after a cancelled drag without a trailing click', () => {
     const changed = vi.fn();
     render(<Switch onCheckedChange={changed} />);

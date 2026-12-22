@@ -2686,4 +2686,17 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     fireEvent.click(toggle, { detail: 1 });
     expect(onToggle).toHaveBeenCalledWith(false);
   });
+
+  it('restores branch search focus when returning from a secondary pane', async () => {
+    render(<BranchWorktreeChip {...props} />);
+    await openPopover();
+    const guideBtn = screen.getByTestId('workspace-guide-icon-btn');
+    fireEvent.pointerDown(guideBtn, { button: 0, pointerId: 1 });
+    fireEvent.click(guideBtn);
+    const backBtn = await screen.findByRole('button', { name: 'newChat.workspaceCapsule.back' });
+    fireEvent.pointerDown(backBtn, { button: 0, pointerId: 1 });
+    fireEvent.click(backBtn);
+    const searchInput = await screen.findByRole('combobox');
+    expect(document.activeElement).toBe(searchInput);
+  });
 });

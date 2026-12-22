@@ -71,14 +71,9 @@ const Switch = React.forwardRef<
         capture: true,
         once: true,
       });
-      doc.addEventListener('keydown', clearClickSuppression, {
-        capture: true,
-        once: true,
-      });
       const timer = expireAfterTurn && win ? win.setTimeout(clearClickSuppression, 0) : null;
       suppressPointerClick.current = () => {
         doc.removeEventListener('pointerdown', clearClickSuppression, true);
-        doc.removeEventListener('keydown', clearClickSuppression, true);
         if (timer !== null && win) win.clearTimeout(timer);
       };
     };
@@ -277,7 +272,10 @@ const Switch = React.forwardRef<
         onKeyDown={(event) => {
           onKeyDown?.(event);
           if (event.defaultPrevented || disabled) return;
-          if (event.key === ' ' || event.key === 'Enter') setPressed(true);
+          if (event.key === ' ' || event.key === 'Enter') {
+            if (!event.repeat) clearClickSuppression();
+            setPressed(true);
+          }
           if (event.key === 'Escape') cancel();
         }}
         onKeyUp={(event) => {
