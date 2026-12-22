@@ -43,7 +43,7 @@ sources:
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
 verified: 2026-12-22
-verifiedRevision: 6560299070c0bcfccab7574e167f03ba157a7671
+verifiedRevision: 85a43b3efb34e6d104a21ca736519569b772e2bb
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -84,7 +84,7 @@ After taking control of the Mac desktop, copy plain text on Windows. On supporte
 
 You can also click the remote text field and press Ctrl+V once. Cindy verifies the write before pasting once. If the write fails or the clipboard changes, Cindy displays “Could not paste. Make sure remote control is available and try again.” It does not paste stale content. Check that you still have control, then copy the text again and retry.
 
-On older connections without text clipboard support, Ctrl+V enters plain text directly and leaves the Mac clipboard unchanged. The Paste menu may be unavailable or paste old content. If you see “Clipboard content is too large. Reduce its size and try again.”, Cindy rejected the entire paste. If you just pasted another section, pause remote input for about 10 seconds and try again. If the message persists, paste smaller sections.
+On older connections without text clipboard support, Ctrl+V enters plain text directly and leaves the Mac clipboard unchanged. The Paste menu may be unavailable or paste old content. If you see “Clipboard content is too large. Reduce its size and try again.”, Cindy rejected the entire paste. If you just pasted another section, pause remote input for about 10 seconds and try again. If the message persists, paste smaller sections. If the connection supports multiple displays, Cindy divides the available input capacity among the displays reported by the Mac. You may need smaller sections even with only one window open.
 
 ## Transfer files between computers
 
