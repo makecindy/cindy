@@ -6,12 +6,11 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/lib/toast';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { ChatReactionReads, useChatReactions } from '../useChatReactions';
+import { ChatReactionReads, createDesktopRecentGroupReactions, useChatReactions } from '../useChatReactions';
 import { GroupReactionFixture } from './GroupReactionFixture';
 import type { BotGroupMemberView, BotGroupMessageView, ChatReactor } from '../../../../shared/botGroupChat';
 
-const mocks = vi.hoisted(() => ({ react: vi.fn(), reactors: vi.fn(), ownerCurrent: true }));
-// Interpolating stand-in so the assertions read the composed label, not bare keys.
+const mocks = vi.hoisted(() => ({ react: vi.fn(), reactors: vi.fn(), reactorsPage: vi.fn(), ownerCurrent: true }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' },
   t: (key: string, o?: Record<string, unknown>) => {
     const name = key.replace('bots.groupChat.server.', '');
@@ -20,6 +19,8 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en
     if (name === 'reactorsUnavailable') return `${o?.count} unavailable`;
     if (name === 'reactionTotal') return `${o?.emoji} · ${o?.count} reactions`;
     if (name === 'reactionCount') return `${o?.emoji} · ${o?.count}`;
+    if (name === 'reactionPeople') return `${o?.count} reactions`;
+    if (name === 'reactorsRemaining') return `and ${o?.count} more`;
     if (name === 'reactionWho') return `${o?.emoji} · ${o?.count}: ${o?.names}`;
     return name;
   } }) }));
@@ -38,7 +39,6 @@ const members = [
   member('a', 'Dash', 'https://example.test/dash.png'),
   member('c1', 'Cindy (Chris)', 'https://example.test/cindy-chris.png'),
   member('c2', 'Cindy (Dana)', 'https://example.test/cindy-dana.png'),
-  // A different actor with the same display name must never lend its picture.
   member('z2', 'Zoe', 'https://example.test/other-zoe.png'),
   member('z', 'Zoe'),
 ];
@@ -48,7 +48,6 @@ const actions = (reactions: BotGroupMessageView['reactions'], props: {
   reactionReads?: ChatReactionReads; onChanged?: () => void; groupId?: string;
 } = {}) =>
   <GroupReactionFixture pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} shareScope="group:room" groupId="room" message={message(reactions)} members={members} onChanged={vi.fn()} {...props} />;
-// The message toolbar expects the app-level tooltip provider.
 const render = (ui: ReactNode) => {
   const view = renderUI(<Tooltip.Provider>{ui}</Tooltip.Provider>);
   return { ...view, rerender: (next: ReactNode) => view.rerender(<Tooltip.Provider>{next}</Tooltip.Provider>) };
@@ -86,14 +85,98 @@ it('puts the latest addition first and keeps that order through timeline echoes'
   expect(mocks.react).toHaveBeenCalledTimes(4);
 });
 
+it('orders six quick reactions after a clock rollback, even when writes finish out of order', async () => {
+  const key = 'cindy.group-reactions.recent.v1.quick-reaction-owner';
+  const ahead = Date.now() + 86_400_000;
+  localStorage.setItem(key, JSON.stringify(['👍', '❤️', '😂', '🎉', '👀', '🙏'].map((emoji, i) => ({ emoji, usedAt: ahead - i }))));
+  setDataOwnerGeneration('quick-reaction-owner');
+  try {
+    render(<>{actions([])}{actions([], { groupId: 'other-room' })}</>);
+    const triggers = screen.getAllByRole('button', { name: 'addReaction' });
+    const select = (index: number, emoji: string) => {
+      fireEvent.click(triggers[index]!);
+      fireEvent.click(screen.getByRole('button', { name: emoji }));
+    };
+    let finishFirst!: (result: { ok: true }) => void;
+    mocks.react.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+    select(0, '🎉');
+    select(1, '👀');
+    await act(async () => finishFirst({ ok: true }));
+    mocks.react.mockResolvedValueOnce({ ok: false });
+    select(0, '🙏');
+    await act(async () => {});
+    fireEvent.click(triggers[1]!);
+    const order = () => Array.from(screen.getByRole('dialog').querySelectorAll('button[aria-pressed]'),
+      button => button.getAttribute('aria-label'));
+    await waitFor(() => expect(order()).toEqual(['👀', '🎉', '👍', '❤️', '😂', '🙏']));
+    act(() => setDataOwnerGeneration('another-quick-reaction-owner'));
+    expect(order()).toEqual(['👍', '❤️', '😂', '🎉', '👀', '🙏']);
+  } finally {
+    localStorage.removeItem(key);
+    act(() => setDataOwnerGeneration(null));
+  }
+});
+
+it.each(['in order', 'reversed', 'concurrent'])('restores cross-window tap order after a clock rollback with %s receipts', async receipts => {
+  const locks = new Map<string, Promise<unknown>>();
+  vi.stubGlobal('navigator', { locks: { request<T>(key: string, write: () => Promise<T>) {
+    const operation = (locks.get(key) ?? Promise.resolve()).then(write);
+    locks.set(key, operation);
+    return operation;
+  } } });
+  const firstWindow = createDesktopRecentGroupReactions();
+  const secondWindow = createDesktopRecentGroupReactions();
+  const owner = 'quick-reaction-windows-' + receipts;
+  const key = 'cindy.group-reactions.recent.v1.' + encodeURIComponent(owner);
+  localStorage.setItem(key, JSON.stringify([{ emoji: '💯', usedAt: 2000 }]));
+  await Promise.all([firstWindow.load(owner), secondWindow.load(owner)]);
+  const now = vi.spyOn(Date, 'now');
+  try {
+    now.mockReturnValue(1000);
+    const first = firstWindow.addition(owner, '🌱');
+    now.mockReturnValue(1100);
+    const second = secondWindow.addition(owner, '🚀');
+    if (receipts === 'concurrent') await Promise.all([first(), second()]);
+    else {
+      for (const accept of receipts === 'reversed' ? [second, first] : [first, second]) await accept();
+    }
+    const reopened = createDesktopRecentGroupReactions();
+    await reopened.load(owner);
+    expect(reopened.choices(owner).slice(0, 3)).toEqual(['🚀', '🌱', '💯']);
+  } finally {
+    now.mockRestore();
+    localStorage.removeItem(key);
+    localStorage.removeItem(key + '/order');
+  }
+});
+
+it('keeps the accepted addition when leaving a group discards a queued undo', async () => {
+  setDataOwnerGeneration('quick-reaction-navigation');
+  try {
+    let accept!: () => void;
+    mocks.react.mockImplementationOnce(() => new Promise(resolve => { accept = () => resolve({ ok: true }); }));
+    const view = render(actions([]));
+    fireEvent.click(screen.getByRole('button', { name: 'addReaction' }));
+    fireEvent.click(screen.getByRole('button', { name: '🎉' }));
+    fireEvent.click(screen.getByRole('button', { name: '🎉 · 1' }));
+    view.unmount();
+    await act(async () => accept());
+    expect(mocks.react.mock.calls.map(([request]) => request.present)).toEqual([true]);
+    render(actions([], { groupId: 'next-room' }));
+    fireEvent.click(screen.getByRole('button', { name: 'addReaction' }));
+    expect(screen.getByRole('dialog').querySelector('button[aria-pressed]')?.getAttribute('aria-label')).toBe('🎉');
+  } finally {
+    act(() => setDataOwnerGeneration(null));
+  }
+});
+
 describe('reaction avatars', () => {
   it('shows a few reactors as avatars without hovering, matched to members by actor ID', async () => {
-    mocks.reactors.mockResolvedValue({ ok: true, reactors: [
+    mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [
       reactor('c2', 'Cindy (Dana)'), reactor('a', 'Dash', { isSelf: true }), reactor('c1', 'Cindy (Chris)'),
     ] });
     render(actions([{ emoji: '👍', count: 3, me: true }]));
-    expect(mocks.reactors).toHaveBeenCalledWith({ groupId: 'room', messageId: 'root', emoji: '👍' });
-    // The current actor first; same-name companions keep their own avatars.
+    expect(mocks.reactorsPage).toHaveBeenCalledWith({ groupId: 'room', messageId: 'root', emoji: '👍' });
     await waitFor(() => expect(images()).toEqual([
       'https://example.test/dash.png', 'https://example.test/cindy-chris.png', 'https://example.test/cindy-dana.png',
     ]));
@@ -108,29 +191,27 @@ describe('reaction avatars', () => {
       constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) { observers.push(callback); }
       observe() {} disconnect() {}
     });
-    mocks.reactors.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
+    mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
     render(actions([{ emoji: '👍', count: 1, me: false }]));
-    // Off-screen history badges keep their slots without reading.
     expect(avatars()?.children).toHaveLength(1);
-    expect(mocks.reactors).not.toHaveBeenCalled();
+    expect(mocks.reactorsPage).not.toHaveBeenCalled();
     act(() => observers.forEach(notify => notify([{ isIntersecting: true }])));
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe'));
-    // Scrolling away and back does not re-read the same reaction state.
     act(() => observers.forEach(notify => notify([{ isIntersecting: false }])));
     act(() => observers.forEach(notify => notify([{ isIntersecting: true }])));
-    expect(mocks.reactors).toHaveBeenCalledTimes(1);
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the count above the avatar limit and reads nothing', () => {
     render(actions([{ emoji: '👍', count: 4, me: false }]));
     expect(badge().textContent).toBe('👍4');
     expect(avatars()).toBeNull();
-    expect(mocks.reactors).not.toHaveBeenCalled();
+    expect(mocks.reactorsPage).not.toHaveBeenCalled();
   });
 
   it('reserves one slot per reactor while loading and falls back to the count if the read fails', async () => {
     let resolve!: (value: unknown) => void;
-    mocks.reactors.mockImplementation(() => new Promise(r => { resolve = r; }));
+    mocks.reactorsPage.mockImplementation(() => new Promise(r => { resolve = r; }));
     render(actions([{ emoji: '👍', count: 2, me: false }]));
     expect(avatars()?.children).toHaveLength(2);
     await act(async () => { resolve({ ok: false, errorCode: 'REQUEST_FAILED' }); });
@@ -140,71 +221,67 @@ describe('reaction avatars', () => {
   });
 
   it('keeps the count while the list disagrees with it, never showing a partial set of faces', async () => {
-    mocks.reactors.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
+    mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
     render(actions([{ emoji: '👍', count: 2, me: false }]));
     await waitFor(() => expect(badge().textContent).toBe('👍2'));
     expect(images()).toEqual([]);
   });
 
-  it('degrades honestly for former and unresolved members', async () => {
-    mocks.reactors.mockResolvedValue({ ok: true, reactors: [reactor('x', null), reactor('f', 'Ada', { formerMember: true }), reactor('z', 'Zoe')] });
+  it('shows plain names for former members and counts unresolved names', async () => {
+    mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [reactor('x', null), reactor('f', 'Ada', { formerMember: true }), reactor('z', 'Zoe')] });
     render(actions([{ emoji: '👍', count: 3, me: false }]));
-    await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 3: Zoe, Ada (left), and 1 unavailable'));
-    // No member record: initials only, never a borrowed picture or invented name.
+    await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 3: Zoe, Ada, and 1 unavailable'));
     expect(images()).toEqual([]);
     expect(avatars()?.textContent).toBe('ZA?');
   });
 
   it('re-reads after a live change and never shows reactors from an earlier state', async () => {
     let resolveFirst!: (value: unknown) => void;
-    mocks.reactors.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+    mocks.reactorsPage.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
       .mockResolvedValueOnce({ ok: true, reactors: [reactor('a', 'Dash', { isSelf: true }), reactor('z', 'Zoe')] });
     const view = render(actions([{ emoji: '👍', count: 1, me: false }]));
-    // A remote add arrives before the first read settles.
     view.rerender(actions([{ emoji: '👍', count: 2, me: true }]));
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 2: You and Zoe'));
     await act(async () => { resolveFirst({ ok: true, reactors: [reactor('z', 'Zoe')] }); });
     expect(badge().getAttribute('aria-label')).toBe('👍 · 2: You and Zoe');
-    expect(mocks.reactors).toHaveBeenCalledTimes(2);
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(2);
   });
 
   it('re-reads when who reacted changes but the count does not', async () => {
-    mocks.reactors.mockResolvedValueOnce({ ok: true, reactors: [reactor('z', 'Zoe')] })
+    mocks.reactorsPage.mockResolvedValueOnce({ ok: true, reactors: [reactor('z', 'Zoe')] })
       .mockResolvedValueOnce({ ok: true, reactors: [reactor('c1', 'Cindy (Chris)')] });
     const view = render(<GroupReactionFixture pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} shareScope="group:room" groupId="room" members={members} onChanged={vi.fn()}
       reactionRevision={3} message={message([{ emoji: '👍', count: 1, me: false }])} />);
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe'));
-    // Zoe removed 👍 and Chris's companion added it: same count and `me`, a new room reaction revision.
     view.rerender(<GroupReactionFixture pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} shareScope="group:room" groupId="room" members={members} onChanged={vi.fn()}
       reactionRevision={4} message={message([{ emoji: '👍', count: 1, me: false }])} />);
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Cindy (Chris)'));
     expect(images()).toEqual(['https://example.test/cindy-chris.png']);
   });
 
-  it('marks a reactor who left after the read, without another read', async () => {
-    mocks.reactors.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
+  it('keeps the name of a reactor who left after the read, without another read', async () => {
+    mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
     const view = render(actions([{ emoji: '👍', count: 1, me: false }]));
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe'));
-    // Zoe leaves; her reaction stays and the member list no longer has her.
     view.rerender(<GroupReactionFixture pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} shareScope="group:room" groupId="room" members={members.filter(m => m.actorId !== 'z')}
       onChanged={vi.fn()} message={message([{ emoji: '👍', count: 1, me: false }])} />);
-    expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe (left)');
-    expect(mocks.reactors).toHaveBeenCalledTimes(1);
+    expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe');
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(1);
   });
 
   it('follows member renames without another read', async () => {
-    mocks.reactors.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
+    mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
     const view = render(actions([{ emoji: '👍', count: 1, me: false }]));
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe'));
     const renamed = members.map(m => m.actorId === 'z' ? { ...m, name: 'Zoey' } : m);
     view.rerender(<GroupReactionFixture pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} shareScope="group:room" groupId="room" members={renamed} onChanged={vi.fn()}
       message={message([{ emoji: '👍', count: 1, me: false }])} />);
     expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoey');
-    expect(mocks.reactors).toHaveBeenCalledTimes(1);
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(1);
   });
 
   it('keeps click as the toggle', async () => {
-    mocks.reactors.mockResolvedValue({ ok: true, reactors: [reactor('a', 'Dash', { isSelf: true })] });
+    mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [reactor('a', 'Dash', { isSelf: true })] });
     render(actions([{ emoji: '👍', count: 1, me: true }]));
     await waitFor(() => expect(images()).toHaveLength(1));
     fireEvent.click(badge());
@@ -313,7 +390,7 @@ describe('reaction avatars', () => {
     fireEvent.click(screen.getByRole('button', { name: '🎉' }));
     const selected = screen.getByRole('button', { name: '🎉 · 1' });
     expect(selected.getAttribute('aria-pressed')).toBe('true');
-    expect(mocks.reactors).not.toHaveBeenCalled();
+    expect(mocks.reactorsPage).not.toHaveBeenCalled();
     fireEvent.click(selected);
     expect(screen.queryByRole('button', { name: '🎉 · 1' })).toBeNull();
     expect(mocks.react).toHaveBeenCalledTimes(1);
@@ -324,12 +401,12 @@ describe('reaction avatars', () => {
   it('reuses pending and completed reactor reads when the stacked badge reopens', async () => {
     let resolve!: (value: unknown) => void;
     const pending = new Promise(r => { resolve = r; });
-    mocks.reactors.mockReturnValue(pending);
+    mocks.reactorsPage.mockReturnValue(pending);
     render(actions([{ emoji: '👍', count: 1, me: false }, { emoji: '❤️', count: 1, me: false }]));
     const toggle = screen.getByRole('button', { name: '👍 ❤️ · 2 reactions' });
-    expect(mocks.reactors).not.toHaveBeenCalled();
+    expect(mocks.reactorsPage).not.toHaveBeenCalled();
     fireEvent.click(toggle);
-    expect(mocks.reactors).toHaveBeenCalledTimes(2);
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(2);
     fireEvent.click(toggle);
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(toggle);
@@ -338,31 +415,119 @@ describe('reaction avatars', () => {
     fireEvent.click(toggle);
     fireEvent.click(toggle);
     await waitFor(() => expect(badge().getAttribute('aria-label')).toContain('Zoe'));
-    expect(mocks.reactors).toHaveBeenCalledTimes(2);
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(2);
   });
 
   it('retries only the failed roster when the stacked badge is reopened', async () => {
     const zoe = { ok: true, reactors: [reactor('z', 'Zoe')] };
-    mocks.reactors.mockResolvedValueOnce({ ok: false }).mockResolvedValue(zoe);
+    mocks.reactorsPage.mockResolvedValueOnce({ ok: false }).mockResolvedValue(zoe);
     render(actions([{ emoji: '👍', count: 1, me: false }, { emoji: '❤️', count: 1, me: false }]));
     const toggle = screen.getByRole('button', { name: '👍 ❤️ · 2 reactions' });
     await act(async () => fireEvent.click(toggle));
     expect(badge().getAttribute('aria-label')).toBe('👍 · 1');
-    expect(mocks.reactors).toHaveBeenCalledTimes(2);
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(2);
     fireEvent.click(toggle);
     await act(async () => fireEvent.click(toggle));
     expect(badge().getAttribute('aria-label')).toContain('Zoe');
-    expect(mocks.reactors.mock.calls.map(([r]) => r.emoji)).toEqual(['👍', '❤️', '👍']);
+    expect(mocks.reactorsPage.mock.calls.map(([r]) => r.emoji)).toEqual(['👍', '❤️', '👍']);
   });
 
   it('shows the reactor name when the compact badge receives keyboard focus', async () => {
-    mocks.reactors.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
+    mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
     render(actions([{ emoji: '👍', count: 1, me: false }]));
     await waitFor(() => expect(badge().getAttribute('aria-label')).toContain('Zoe'));
     act(() => badge().focus());
     const tip = await screen.findByRole('tooltip');
     expect(tip.textContent).toContain('Zoe');
     expect(badge().getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('loads a large badge only after sustained hover and shows the remainder without another read', async () => {
+    const loaded = Array.from({ length: 100 }, (_, i) => reactor(String(i), `Person ${i}`));
+    mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: loaded });
+    const view = render(actions([{ emoji: '👍', count: 128, me: false }]));
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerEnter(badge());
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      fireEvent.pointerLeave(badge());
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      expect(mocks.reactorsPage).not.toHaveBeenCalled();
+
+      fireEvent.pointerEnter(badge());
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      const card = screen.getByRole('region', { name: '128 reactions' });
+      expect(card.textContent).toContain('Person 99');
+      expect(card.textContent).toContain('and 28 more');
+      expect(badge().getAttribute('aria-expanded')).toBeNull();
+      expect(badge().getAttribute('aria-describedby')).toBe(card.id);
+      fireEvent.pointerLeave(badge());
+      fireEvent.pointerEnter(card);
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      expect(screen.getByRole('region', { name: '128 reactions' })).toBe(card);
+
+      fireEvent.keyDown(badge(), { key: 'Escape' });
+      expect(screen.queryByRole('region', { name: '128 reactions' })).toBeNull();
+      fireEvent.pointerEnter(badge());
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      expect(mocks.reactorsPage).toHaveBeenCalledExactlyOnceWith({ groupId: 'room', messageId: 'root', emoji: '👍' });
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the stacked dialog open when Escape dismisses the names card', async () => {
+    mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [reactor('a', 'Dash')] });
+    render(actions([{ emoji: '👍', count: 4, me: false }, { emoji: '❤️', count: 5, me: false }]));
+    fireEvent.click(screen.getByRole('button', { name: '👍 ❤️ · 9 reactions' }));
+    const details = screen.getByRole('dialog');
+    expect(details.hasAttribute('data-share-exclude')).toBe(true);
+    fireEvent.pointerEnter(badge());
+    const card = await screen.findByRole('tooltip');
+    expect(card.textContent).toContain('Dash');
+    expect(card.hasAttribute('data-share-exclude')).toBe(true);
+    fireEvent.keyDown(badge(), { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(screen.getByRole('dialog')).toBe(details);
+    fireEvent.keyDown(badge(), { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('honors a retry deadline and only retries a failed hover on a later opening', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.reactorsPage.mockResolvedValueOnce({ ok: false, errorCode: 'RATE_LIMITED', retryAt: Date.now() + 2_000 });
+      mocks.reactorsPage.mockResolvedValueOnce({ ok: true, reactors: [reactor('a', 'Dash')] });
+      render(actions([{ emoji: '👍', count: 4, me: false }]));
+      const open = async () => {
+        fireEvent.pointerEnter(badge());
+        await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      };
+      await open();
+      expect(screen.getByRole('tooltip').textContent).toContain('reactorsLoadFailed');
+      fireEvent.keyDown(badge(), { key: 'Escape' });
+      await open();
+      expect(mocks.reactorsPage).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(badge(), { key: 'Escape' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(mocks.reactorsPage).toHaveBeenCalledTimes(1);
+      await open();
+      expect(screen.getByRole('tooltip').textContent).toContain('Dash');
+      expect(mocks.reactorsPage).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['channel_unknown', '[UNSUPPORTED_CAPABILITY] Capability is not supported in host client mode'])(
+    'keeps the count when the connection does not support a single-page roster (%s)', async error => {
+    mocks.reactorsPage.mockRejectedValueOnce(new Error(error));
+    render(actions([{ emoji: '👍', count: 4, me: false }]));
+    act(() => badge().focus());
+    const card = await screen.findByRole('tooltip');
+    expect(card.textContent).toContain('4 reactions');
+    expect(card.textContent).not.toContain('reactorsLoadFailed');
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(1);
+    expect(mocks.reactors).not.toHaveBeenCalled();
   });
 
   it('holds an acknowledged undo until a read started after that write confirms it', async () => {
@@ -400,7 +565,7 @@ describe('reaction avatars', () => {
 
   it('drops a read that settles after the account changed', async () => {
     let resolve!: (value: unknown) => void;
-    mocks.reactors.mockImplementation(() => new Promise(r => { resolve = r; }));
+    mocks.reactorsPage.mockImplementation(() => new Promise(r => { resolve = r; }));
     render(actions([{ emoji: '👍', count: 1, me: false }]));
     mocks.ownerCurrent = false;
     await act(async () => { resolve({ ok: true, reactors: [reactor('z', 'Zoe')] }); });

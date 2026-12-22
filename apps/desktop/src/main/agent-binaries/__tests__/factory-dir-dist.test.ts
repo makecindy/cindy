@@ -1,14 +1,3 @@
-/**
- * factory.ts tar-gz-dir(整目录分发,pi 形态)回归。
- *
- * 覆盖:
- *  - CDN 约定布局(归档根即完整 dist):解压后主执行文件 + 旁侧资产就位,
- *    写 .verified,归档中间文件被清理;
- *  - 上游 Unix 包嵌套布局(dist 包在与主执行文件同名的目录里):容错上移;
- *  - 归档缺主执行文件:prepare 失败,不写 .verified;
- *  - optionalAsset:manifest 缺字段时 peekNeedsDownload 返回 false(可选资产
- *    不计入 splash 下载步数),非 optional 保持保守 true。
- */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,7 +15,6 @@ const mocks = vi.hoisted(() => ({
   backgroundDownload: vi.fn(),
   fetchManifest: vi.fn(async () => ({ app: {} })),
   cachedManifest: { current: { app: {} } as { app: Record<string, never> } | null },
-  // 每个用例把要打包进 tar.gz 的源目录塞进来,download mock 现打包成归档落盘。
   archiveState: { srcDir: '' },
   asset: {
     current: {
@@ -68,7 +56,6 @@ const BIN_NAME = 'pi-test-bin';
 
 interface DownloadOpts { targetPath: string; signal?: AbortSignal }
 
-/** download mock 成功实现:把 archiveState.srcDir 打成真实 tar.gz 落到 targetPath。 */
 async function fulfillDownloadWithTarGz(opts: DownloadOpts) {
   fs.mkdirSync(path.dirname(opts.targetPath), { recursive: true });
   await createTar(
@@ -96,7 +83,6 @@ function makeProvisioner(overrides?: { optionalAsset?: boolean; binaryName?: str
   });
 }
 
-/** 造一个临时源目录;layout 'flat' = dist 平铺在根, 'nested' = 包在同名子目录里。 */
 function stageDist(layout: 'flat' | 'nested', withBinary = true): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-dist-src-'));
   const distDir = layout === 'flat' ? root : path.join(root, BIN_NAME);
@@ -122,9 +108,6 @@ beforeEach(() => {
 });
 
 describe('createBinaryProvisioner tar-gz-dir', () => {
-  // A cached Codex archive has a nested bin/codex entrypoint. Unlike download(),
-  // copying a local archive does not create its parent; retain real extraction
-  // and auxiliary files in this regression. Tier: unit, unique temporary files.
   it('adopts a prefetched directory package with a nested entrypoint without downloading on startup', async () => {
     const source = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-prefetch-'));
     const binaryName = path.join('bin', process.platform === 'win32' ? 'codex.exe' : 'codex');
@@ -221,7 +204,6 @@ describe('createBinaryProvisioner tar-gz-dir', () => {
     const versionDir = path.dirname(result.binaryPath);
     expect(fs.statSync(result.binaryPath).isFile()).toBe(true);
     expect(fs.existsSync(path.join(versionDir, 'theme', 'dark.json'))).toBe(true);
-    // 嵌套壳目录不残留
     expect(fs.existsSync(path.join(versionDir, '.dist-extract-tmp'))).toBe(false);
   });
 

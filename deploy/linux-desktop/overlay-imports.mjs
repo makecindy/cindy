@@ -1,6 +1,3 @@
-// Overlays add imports after a module's own imports, never before them. The main bundle runs
-// modules in import order: an import placed first loads its whole graph ahead of the module's
-// own imports, and a module in an import cycle can then read a binding before it is initialized.
 import assert from 'node:assert/strict';
 import ts from 'typescript';
 
@@ -12,7 +9,6 @@ function moduleRequests(code, file) {
     || (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)));
 }
 
-/** Insert import lines right after the module's last import or re-export. */
 export function addImports(code, file, lines) {
   const own = moduleRequests(code, file);
   const text = lines.join('\n');
@@ -21,7 +17,6 @@ export function addImports(code, file, lines) {
   return `${code.slice(0, end)}\n${text}${code.slice(end)}`;
 }
 
-/** The module's own imports must still come first, in their order. */
 export function assertImportOrderKept(before, after, file) {
   const specifiers = code => moduleRequests(code, file)
     .map(node => (node.moduleSpecifier ?? node.moduleReference.expression).text);

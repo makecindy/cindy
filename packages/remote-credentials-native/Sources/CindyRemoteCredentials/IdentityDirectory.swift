@@ -2,8 +2,6 @@ import Foundation
 
 public enum IdentityRealm: String, Codable, Sendable { case global, cn }
 
-/// Metadata used by the encrypted channel. Peer trust is established by a
-/// local pin after explicit setup over the account-authenticated connection.
 public struct ChannelIdentity {
   public let id: String
   public let membershipId: String

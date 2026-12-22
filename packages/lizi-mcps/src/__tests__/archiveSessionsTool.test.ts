@@ -1,7 +1,3 @@
-/**
- * archive_sessions / unarchive_sessions / snooze_sessions 工具单测 —— schema 护栏 + host 透传 + 当前会话保护。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -52,8 +48,6 @@ function setup(opts?: { sessionId?: string; remote?: ArchiveSessionsDeps['setRem
   return { registry, setSessionsStatus, sessionId };
 }
 
-// #12464, unit: mixed-device batches must fail before dispatch; a partial
-// remote receipt must retain device-qualified IDs for all three outcomes.
 it('keeps a pin batch on one computer and qualifies partial unpin receipts', async () => {
   const registry = new XdtHelperToolRegistry();
   const setSessionsPinned = vi.fn(async () => ({
@@ -83,7 +77,6 @@ describe('archive_sessions tool', () => {
       sessionIds: ['s1', 's2'],
       status: 'archived',
     });
-    // 折叠形态也要自愈(glm 兼容层 <item> 序列化,同 #6369/images 病),不得报 INVALID_ARGS。
     await registry.call('archive_sessions', { session_ids: { item: ['s3', 's4'] } });
     expect(setSessionsStatus).toHaveBeenLastCalledWith({
       sessionIds: ['s3', 's4'],
@@ -166,6 +159,38 @@ describe('archive_sessions tool', () => {
     const res = await registry.call('archive_sessions', { session_ids: [] });
     expect(res.isError).toBe(true);
     expect(parse(res)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  });
+
+  it('forwards only_if_safe locally, surfaces skipped items, and rejects remote only_if_safe', async () => {
+    const remote = vi.fn();
+    const setSessionsStatus: ArchiveSessionsDeps['setSessionsStatus'] = vi.fn(async () => ({
+      ok: true as const,
+      changed: [{ sessionId: 's1', title: 'Done', workingDir: '/tmp/p', status: 'archived' as const }],
+      skipped: [{ sessionId: 's2', reason: 'user_engaged' }],
+    }));
+    const reg = new XdtHelperToolRegistry();
+    registerArchiveSessionsTool(reg, {
+      getSessionContext: () => ({ sessionId: 'current-session', agentKind: 'claude-code', workingDir: '/tmp/p' }),
+      setSessionsStatus,
+      setRemoteSessionsStatus: remote,
+    });
+    const ok = await reg.call('archive_sessions', { session_ids: ['s1', 's2'], only_if_safe: true });
+    expect(ok.isError).toBeUndefined();
+    expect(setSessionsStatus).toHaveBeenCalledWith({
+      sessionIds: ['s1', 's2'],
+      status: 'archived',
+      onlyIfSafe: true,
+    });
+    expect(parse(ok)).toMatchObject({
+      ok: true,
+      count: 1,
+      changed: [{ session_id: 's1', status: 'archived' }],
+      skipped: [{ session_id: 's2', reason: 'user_engaged' }],
+    });
+    const rejected = await reg.call('archive_sessions', { session_ids: ['studio::s1'], only_if_safe: true });
+    expect(rejected.isError).toBe(true);
+    expect(parse(rejected).errorCode).toBe('INVALID_ARGS');
+    expect(remote).not.toHaveBeenCalled();
   });
 });
 
@@ -271,9 +296,6 @@ describe('unarchive_sessions tool', () => {
   });
 });
 
-// Agent snooze_sessions (2026-11-22 parity with the inbox's 稍后处理 / 取回): the tool
-// normalizes the wake time to the host's stored form so receipts compare exactly, and
-// routes one computer per batch through the same splitter as archiving.
 describe('snooze_sessions tool', () => {
   function snoozeSetup(remote?: SnoozeSessionsDeps['setRemoteSessionsSnooze']) {
     const local = vi.fn(async ({ sessionIds, snoozedUntil }: { sessionIds: string[]; snoozedUntil: string | null }) => ({

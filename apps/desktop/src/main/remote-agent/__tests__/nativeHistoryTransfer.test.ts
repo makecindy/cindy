@@ -3,7 +3,15 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createNativeHistoryTransfer, NATIVE_HISTORY_CHUNK_BYTES, transferNativeHistory, type NativeHistoryManifest } from '../nativeHistoryTransfer';
+import { claudeSessionOwnerDigest } from '../claudeSessionOwner';
+import {
+  createNativeHistoryTransfer,
+  NATIVE_HISTORY_ACCOUNT_MISMATCH,
+  NATIVE_HISTORY_CHUNK_BYTES,
+  parseNativeHistoryManifest,
+  transferNativeHistory,
+  type NativeHistoryManifest,
+} from '../nativeHistoryTransfer';
 import { createRemoteAgentHost } from '../host/runHost';
 
 const nativeId = '11111111-1111-4111-8111-111111111111';
@@ -41,6 +49,25 @@ describe('native history transfer', () => {
     expect(await fs.readdir(path.join(root, 'target-staging'))).toEqual([]);
   });
 
+  it('allows the original owner to release a cancelled export while guarding every read', async () => {
+    const h = setup();
+    await fs.writeFile(h.sourceFile, h.bytes);
+    let owner = 1;
+    const stop = new AbortController();
+    const assertOwner = () => { if (owner !== 1) throw new Error('owner changed'); };
+    const assertCurrent = () => { assertOwner(); stop.signal.throwIfAborted(); };
+    const { id } = await h.source('scope', { action: 'export', kind: 'codex', nativeId }, root, assertCurrent,
+      undefined, assertOwner) as { id: string };
+    stop.abort(new Error('cancelled'));
+    await expect(h.source('scope', { action: 'read', id, offset: 0 }, root, assertOwner)).rejects.toThrow('cancelled');
+    owner++;
+    await expect(h.source('scope', { action: 'release', id }, root, () => {})).rejects.toThrow('owner changed');
+    owner = 1;
+    await h.source('scope', { action: 'release', id }, root, assertOwner);
+    expect(await fs.readdir(path.join(root, 'source-staging'))).toEqual([]);
+    expect(await fs.readFile(h.sourceFile)).toEqual(h.bytes);
+  });
+
   it('does not publish partial or corrupted history', async () => {
     const h = setup(Buffer.from('original'));
     const { id } = await h.target('scope', { action: 'import', manifest: h.manifest }, root, () => {}) as { id: string };
@@ -51,9 +78,6 @@ describe('native history transfer', () => {
     expect(h.restore).not.toHaveBeenCalled();
   });
 
-  // Unit: the live export must verify a completed Pi reply and its exact prefix.
-  // Offline restore (2026-11-18) needs an immutable snapshot even if the writer has
-  // already appended the next user entry. The closed-source tests cannot catch this.
   it('negotiates only the verified tail and refuses a Pi file that started the next turn', async () => {
     const h = setup();
     const first = '{"type":"session"}\n';
@@ -142,21 +166,107 @@ describe('native history transfer', () => {
       ...h.manifest, state: { threads: [{ id: 'another-thread' }], threadDynamicTools: [], threadSpawnEdges: [] },
     } }, root, () => {})).rejects.toThrow('REMOTE_AGENT_INVALID');
   });
+
+  it('attaches Claude session-owner digest on export and rejects mismatched targets before streaming chunks', async () => {
+    const content = Buffer.from([
+      JSON.stringify({ type: 'session-owner', accountUuid: 'acct-a', organizationUuid: 'org-a', via: 'login', sessionId: nativeId }),
+      JSON.stringify({ type: 'user', sessionId: nativeId, message: { content: 'work' } }),
+    ].join('\n') + '\n');
+    const sourceFile = path.join(root, 'claude-source.jsonl');
+    await fs.writeFile(sourceFile, content);
+    const prepareImport = vi.fn(async (manifest: NativeHistoryManifest) => {
+      if (manifest.claudeOwner !== claudeSessionOwnerDigest('acct-b', 'org-b')) {
+        throw new Error(NATIVE_HISTORY_ACCOUNT_MISMATCH);
+      }
+    });
+    const restore = vi.fn(async () => '22222222-2222-4222-8222-222222222222');
+    const source = createNativeHistoryTransfer(path.join(root, 'claude-src-stage'), {
+      locate: async () => ({ file: sourceFile }),
+      restore,
+    });
+    const target = createNativeHistoryTransfer(path.join(root, 'claude-dst-stage'), {
+      locate: async () => ({ file: sourceFile }),
+      prepareImport,
+      restore,
+    });
+    const sourceCalls: string[] = [];
+    const targetCalls: string[] = [];
+    await expect(transferNativeHistory(
+      command => { sourceCalls.push(command.action); return source('owner:task', command, root, () => {}); },
+      command => { targetCalls.push(command.action); return target('owner:task', command, root, () => {}); },
+      'claude-code',
+      nativeId,
+      () => {},
+      undefined,
+      { providerId: 'anthropic', targetSupportsClaudeAccountCheck: true },
+    )).rejects.toThrow(NATIVE_HISTORY_ACCOUNT_MISMATCH);
+    expect(sourceCalls).toEqual(['export', 'release']);
+    expect(targetCalls).toEqual(['import']);
+    expect(prepareImport).toHaveBeenCalledWith(
+      expect.objectContaining({ claudeOwner: claudeSessionOwnerDigest('acct-a', 'org-a') }),
+      expect.objectContaining({ providerId: 'anthropic' }),
+      expect.any(Function),
+    );
+    expect(restore).not.toHaveBeenCalled();
+    expect(await fs.readdir(path.join(root, 'claude-src-stage'))).toEqual([]);
+  });
+
+  it('fails closed before calling an old target when a Claude transcript carries a session-owner', async () => {
+    const content = Buffer.from(JSON.stringify({
+      type: 'session-owner', accountUuid: 'acct-a', organizationUuid: 'org-a', via: 'login', sessionId: nativeId,
+    }) + '\n');
+    const sourceFile = path.join(root, 'claude-old-target.jsonl');
+    await fs.writeFile(sourceFile, content);
+    const source = createNativeHistoryTransfer(path.join(root, 'claude-old-src-stage'), {
+      locate: async () => ({ file: sourceFile }),
+      restore: vi.fn(),
+    });
+    const target = vi.fn();
+    await expect(transferNativeHistory(
+      command => source('owner:task', command, root, () => {}),
+      target,
+      'claude-code',
+      nativeId,
+      () => {},
+      undefined,
+      { providerId: 'anthropic', targetSupportsClaudeAccountCheck: false },
+    )).rejects.toThrow(NATIVE_HISTORY_ACCOUNT_MISMATCH);
+    expect(target).not.toHaveBeenCalled();
+    expect(await fs.readdir(path.join(root, 'claude-old-src-stage'))).toEqual([]);
+  });
+
+  it('validates claudeOwner manifest field strictly', () => {
+    const digest = claudeSessionOwnerDigest('acct-a', 'org-a');
+    expect(parseNativeHistoryManifest({
+      kind: 'claude-code', nativeId, bytes: 10, sha256: 'a'.repeat(64), claudeOwner: digest,
+    }).claudeOwner).toBe(digest);
+    expect(() => parseNativeHistoryManifest({
+      kind: 'codex', nativeId, bytes: 10, sha256: 'a'.repeat(64), claudeOwner: digest,
+    })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseNativeHistoryManifest({
+      kind: 'claude-code', nativeId, bytes: 10, sha256: 'a'.repeat(64), claudeOwner: 'raw-email@example.test',
+    })).toThrow('REMOTE_AGENT_INVALID');
+  });
 });
 
 it('only advertises and accepts native transfer for same-account callers', async () => {
-  const nativeHistory = vi.fn(async () => ({ ok: true }));
+  const nativeHistory = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
   const host = createRemoteAgentHost({
     nativeHistory, isAgentAvailable: () => true, startHosted: vi.fn(),
     isControllerAuthorized: () => true, controllerTrust: controller => controller === 'guest' ? 'guest' : 'owner',
     captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: root,
   });
   try {
-    expect(await host.handle('owner-device', { op: 'caps' })).toMatchObject({ nativeHistoryTransfer: true });
+    expect(await host.handle('owner-device', { op: 'caps' })).toMatchObject({
+      nativeHistoryTransfer: true,
+      nativeHistoryClaudeAccountCheck: true,
+    });
     expect(await host.handle('guest', { op: 'caps' })).not.toHaveProperty('nativeHistoryTransfer');
+    expect(await host.handle('guest', { op: 'caps' })).not.toHaveProperty('nativeHistoryClaudeAccountCheck');
     await expect(host.handle('guest', { op: 'native-history', sessionId: 'task', command: { action: 'export', kind: 'codex', nativeId } })).rejects.toThrow('REMOTE_AGENT_UNSUPPORTED');
     expect(nativeHistory).not.toHaveBeenCalled();
     await host.handle('owner-device', { op: 'native-history', sessionId: 'task', command: { action: 'export', kind: 'codex', nativeId } });
     expect(nativeHistory).toHaveBeenCalledOnce();
+    expect(nativeHistory.mock.calls[0]?.[6]).toEqual({ taskSessionId: expect.any(String) });
   } finally { host.dispose(); }
 });

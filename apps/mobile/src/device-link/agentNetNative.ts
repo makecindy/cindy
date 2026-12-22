@@ -16,10 +16,10 @@ export interface NativeAgentNetOptions {
   udp?: boolean;
   enhancedTransport?: boolean;
 }
-/** Trusted app adapter. Private seeds never enter AsyncStorage, logs or an RPC. */
 export class MobileAgentNetEngine implements NativeEnginePort {
   private destroyed = false;
   private unsubscribe: (() => void) | null = null;
+  get isDestroyed(): boolean { return this.destroyed; }
   private constructor(
     private readonly handle: string,
     readonly identity: NativeAgentNetIdentity,
@@ -27,6 +27,16 @@ export class MobileAgentNetEngine implements NativeEnginePort {
   ) {}
 
   static available(): boolean { return agentNetNative !== null; }
+  static supportsLocalIpAddresses(): boolean { return typeof agentNetNative?.localIpAddresses === 'function'; }
+  static async localIpAddresses(): Promise<string[] | null> {
+    if (typeof agentNetNative?.localIpAddresses !== 'function') return null;
+    return agentNetNative.localIpAddresses();
+  }
+  static supportsResolveHost(): boolean { return typeof agentNetNative?.resolveHost === 'function'; }
+  static async resolveHost(host: string): Promise<string | null> {
+    if (typeof agentNetNative?.resolveHost !== 'function') return null;
+    return agentNetNative.resolveHost(host);
+  }
   static async create(options: NativeAgentNetOptions, routeGuard: () => void): Promise<MobileAgentNetEngine> {
     if (!agentNetNative) throw new Error('AGENT_NET_NATIVE_BINARY_REQUIRED');
     const owner = getMobileAuthOwner();
@@ -62,12 +72,10 @@ export class MobileAgentNetEngine implements NativeEnginePort {
     if (!response.ok) throw new Error(response.code || 'AGENT_NET_NATIVE_COMMAND_FAILED');
     return response.value as T;
   }
-  /** Only binaries that have it (see `AgentNetNativeModule.wait`); the transport also checks the engine's features. */
   wait = agentNetNative?.wait ? async (maxMs: number): Promise<boolean> => {
     if (this.destroyed || !agentNetNative?.wait) throw new Error('AGENT_NET_ENGINE_CLOSED');
     return agentNetNative.wait(this.handle, maxMs);
   } : undefined;
-  /** Only binaries that have it (see `AgentNetNativeModule.io`); the transport also checks the engine's features. */
   io = agentNetNative?.io ? async (input: Uint8Array, waitMs = 0, kick = false): Promise<Uint8Array> => {
     if (this.destroyed || !agentNetNative?.io) throw new Error('AGENT_NET_ENGINE_CLOSED');
     this.assertCurrent();

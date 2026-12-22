@@ -15,7 +15,6 @@ import { GiftCardFace } from './GiftCardFace';
 import { formatGiftCardAmount } from './giftCardPurchase';
 
 interface GiftCardEmailDialogProps {
-  /** 要发的卡；null 时弹窗关闭。 */
   card: BillingPurchasedGiftCard | null;
   onClose: () => void;
   onSend: (card: BillingPurchasedGiftCard, email: string) => Promise<BillingSendGiftCardEmailResult>;
@@ -27,35 +26,21 @@ type SendError =
   | { kind: 'cooldown'; until: number | null }
   | { kind: 'failed' };
 
-/**
- * 服务端说「冷却中」却没给出剩余时间（没有可用的 Retry-After）时按这个时长倒计时：与服务端
- * 的单卡冷却（emailCooldownSeconds，60 秒）一致。期间不能再点发送，到时间后可以再试。
- */
 export const GIFT_CARD_EMAIL_FALLBACK_COOLDOWN_MS = 60_000;
 
-/** 距离冷却结束还有几秒；已结束或时间不可读时为 0。 */
 export function giftCardEmailCooldownSeconds(until: number | null, now: number): number {
   if (until === null || !Number.isFinite(until)) return 0;
   return Math.max(0, Math.ceil((until - now) / 1000));
 }
 
-/**
- * 把一张没送出去的卡发到对方邮箱：填收件邮箱，看一眼对方会收到什么，然后发送。
- * 邮件异步发出，结果回到卡片的状态里；同一张卡冷却结束后可以再发，也可以换个邮箱。
- */
 export function GiftCardEmailDialog({ card, onClose, onSend }: GiftCardEmailDialogProps) {
   return (
     <Dialog.Root open={card !== null} onOpenChange={(next) => !next && onClose()}>
-      {/* 换一张卡就是一张新表单：从这张卡上次发到的邮箱开始（没发过就空着）。 */}
       {card && <GiftCardEmailForm key={card.cardId} card={card} onClose={onClose} onSend={onSend} />}
     </Dialog.Root>
   );
 }
 
-/**
- * 冷却到什么时候：优先用服务端这次给的时间；没有时用这张卡记录的下次可发时间；都没有（或已过）
- * 就从现在起按 GIFT_CARD_EMAIL_FALLBACK_COOLDOWN_MS 计，不能当作已经冷却完毕。
- */
 function cooldownDeadline(retryAt: number | null, card: BillingPurchasedGiftCard, now: number): number {
   if (retryAt !== null && Number.isFinite(retryAt) && retryAt > now) return retryAt;
   const recorded = card.email ? Date.parse(card.email.nextAvailableAt) : Number.NaN;
@@ -88,7 +73,6 @@ function GiftCardEmailForm({
         : null;
   const cooldown = giftCardEmailCooldownSeconds(cooldownUntil, now);
 
-  // 冷却中每秒更新一次倒计时；结束或关闭（卸载）后停止。
   useEffect(() => {
     if (cooldown <= 0) return undefined;
     const timer = window.setTimeout(() => setNow(Date.now()), 1_000);

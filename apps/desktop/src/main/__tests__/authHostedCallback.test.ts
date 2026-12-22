@@ -14,10 +14,6 @@ import {
   runHostedCallbackPolling,
 } from '../authHostedCallback';
 
-/**
- * 驱动轮询循环的测试替身:虚拟时钟 + 脚本化的 poll 响应。
- * sleep 直接把虚拟时钟推进对应毫秒,循环不会真的等待。
- */
 function createPollHarness(
   script: Array<(() => Promise<unknown>) | Record<string, unknown>>,
 ) {
@@ -59,7 +55,6 @@ describe('hostedCallbackPollDelayMs', () => {
     expect(hostedCallbackPollDelayMs(HOSTED_CALLBACK_POLL_BACKOFF_AFTER_MS - 1)).toBe(
       HOSTED_CALLBACK_POLL_FAST_INTERVAL_MS,
     );
-    // 阈值本身即已退避,避免边界上多跑一轮快轮询。
     expect(hostedCallbackPollDelayMs(HOSTED_CALLBACK_POLL_BACKOFF_AFTER_MS)).toBe(
       HOSTED_CALLBACK_POLL_SLOW_INTERVAL_MS,
     );
@@ -97,7 +92,6 @@ describe('createDesktopPollCredentials', () => {
     expect(clientState).toBe(deriveClientStateFromPollSecret(pollSecret));
     expect(clientState).not.toBe(pollSecret);
     expect(clientState).not.toContain(pollSecret);
-    // base64url 的 sha256 = 43 字符,不含 +/= 三个字符
     expect(clientState).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });
 
@@ -106,7 +100,6 @@ describe('createDesktopPollCredentials', () => {
     const b = createDesktopPollCredentials();
     expect(a.pollSecret).not.toBe(b.pollSecret);
     expect(a.clientState).not.toBe(b.clientState);
-    // randomBytes(32) 的 base64url = 43 字符
     expect(a.pollSecret).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });
 
@@ -213,7 +206,6 @@ describe('runHostedCallbackPolling', () => {
     await expect(
       runHostedCallbackPolling({ ...harness.deps, timeoutMs: 3_000 }),
     ).resolves.toEqual({ error: 'REQUEST_TIMEOUT' });
-    // 3s 预算 / 1s 间隔 = 3 次轮询后耗尽。
     expect(harness.calls).toBe(3);
   });
 
@@ -235,7 +227,6 @@ describe('runHostedCallbackPolling', () => {
     const harness = createPollHarness([
       async () => {
         attempt += 1;
-        // 失败 / 成功交替:失败次数远超上限,但从不连续到上限。
         if (attempt % 2 === 1) throw new Error('flaky');
         if (attempt >= 12) return { status: 'ok', code: 'auth-code' };
         return { status: 'pending' };

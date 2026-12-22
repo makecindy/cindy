@@ -80,7 +80,6 @@ it("rejects broken references instead of silently losing labels", () => {
   ).toThrow();
 });
 
-// Compatibility tier: legacy clients validate fastMode as a boolean. Content is never rewritten.
 it("projects Ultrafast as an additive setting and restores it for new clients", () => {
   const rows = [{ id: 's1', fastMode: 'ultrafast', runtimeEffective: { fastMode: 'ultrafast' },
     messages: [{ content: { fastMode: 'ultrafast' } }] }, { id: 's2', fastMode: false }];
@@ -100,8 +99,6 @@ it("projects Ultrafast as an additive setting and restores it for new clients", 
     .toEqual(favorite);
 });
 
-// Protocol regression: real draft snapshots and teammate settings have distinct nesting.
-// The session-list fixture above did not exercise these channels or model-keyed preferences.
 it("keeps legacy draft and teammate speeds boolean while new clients recover the exact tier", () => {
   const defaults = {
     model: 'gpt-6.1-sol', fastMode: 'ultrafast',

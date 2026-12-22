@@ -3,11 +3,13 @@ import { stat } from 'node:fs/promises';
 import { getBlobInfo } from '../../cindy-media/ledger';
 import { getCurrentDbClientSnapshot } from '../../localDb/client/current';
 import { getGroupHistoryImages, type GroupHistorySearchLane } from './groupHistorySearch';
-import { parseBlobUrl, resolveSafe } from '../../cindy-media/blobStore.desktop';
+import { createBlobStore } from '../../cindy-media/blobStore';
+import { getUserDataDir } from '../../userDataPath';
 import type { GroupHistoryAccessScope } from './groupHistoryAccess';
 import { DEFAULT_GROUP_WINDOW_RETENTION, recordGroupWindowEntry } from './groupWindowCore';
 
-/** Only host-received, managed media is indexed; never accept a filesystem path or CDN URL. */
+const { parseBlobUrl, resolveSafe } = createBlobStore({ getUserDataDir });
+
 export function receivedImageRefs(attachments: readonly IMAttachment[]) {
   return attachments
     .flatMap((attachment) =>
@@ -47,7 +49,6 @@ export async function recordReceivedImageMessage(args: {
 }): Promise<void> {
   if (!args.scope.lane || args.protectedContent) return;
   const refs = receivedImageRefs(args.attachments);
-  // Text-only history already belongs to the channel/session. This index adds only images.
   if (!refs.length) return;
   await recordGroupWindowEntry(
     {
@@ -64,7 +65,6 @@ export async function recordReceivedImageMessage(args: {
   );
 }
 
-/** Materialize only images indexed on the selected window rows in this account and lane. */
 export async function receivedWindowImages(lane: GroupHistorySearchLane, messageIds: readonly string[],
   currentFiles: readonly IMAttachment[]): Promise<IMAttachment[]> {
   if (!messageIds.length) return [];

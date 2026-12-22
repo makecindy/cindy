@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
@@ -13,22 +14,11 @@ const ARRIVAL_NOTICE_KEYS: Record<CompanionArrivalNoticeKind, string> = {
   partial_content: 'bots.cloud.arrivalPartialContent',
 };
 
-/**
- * The notices shown per bot while main's dismissal is not yet read back, so a snapshot that still
- * carries them never repeats the toast. An entry ends as soon as that dismissal and refresh are
- * done (or failed), so the next arrival of the same companion is a new one and shows again; an
- * entry of another account is never honoured.
- */
 const shown = new Map<string, { owner: DataOwnerGeneration; batch: string }>();
 
-/**
- * One line after a companion arrived on this computer for what its old setup could not keep (the
- * permission level never travels; a saved model that is not usable here is replaced by this
- * computer's default). Shown when its chat opens, then dismissed in main
- * (docs/product-rules/cloud-companions.md §2).
- */
 export function useCompanionArrivalNotice(botId: string | undefined, name: string | undefined): void {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const notices = useCompanionCloud().actors.find((actor) => actor.externalId === botId)?.arrivalNotices;
   useEffect(() => {
     if (!botId || !notices?.length) return;
@@ -38,11 +28,24 @@ export function useCompanionArrivalNotice(botId: string | undefined, name: strin
     const entry = { owner: getDataOwnerGeneration(), batch };
     shown.set(botId, entry);
     for (const notice of notices) {
-      toast.info(t(ARRIVAL_NOTICE_KEYS[notice] ?? 'bots.cloud.arrivalPermissions', { name: name ?? '' }));
+      const message = t(ARRIVAL_NOTICE_KEYS[notice] ?? 'bots.cloud.arrivalPermissions', { name: name ?? '' });
+      if (notice === 'model_setup') {
+        toast.info(message, {
+          duration: 8000,
+          pauseOnHover: true,
+          action: {
+            label: t('bots.model.openSettings'),
+            onClick: () => {
+              if (isDataOwnerGenerationCurrent(entry.owner)) navigate('/settings?tab=model-groups&section=buddies');
+            },
+          },
+        });
+      } else {
+        toast.info(message);
+      }
     }
-    // Whether main dismissed it or not, the dedupe ends here; a failed dismissal may show again next time.
     void Promise.resolve(companionCloudApi()?.dismissCompanionArrivalNotices?.(botId))
       .then(() => refreshCompanionCloudSettled(), () => undefined)
       .finally(() => { if (shown.get(botId) === entry) shown.delete(botId); });
-  }, [botId, name, notices, t]);
+  }, [botId, name, navigate, notices, t]);
 }

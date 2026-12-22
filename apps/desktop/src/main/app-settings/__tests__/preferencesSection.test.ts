@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-// Unit: the preferences section through the real settings service. Only the window round trip
-// (manageAppPreferences) and the instance identity are stubbed; the other sections' stores are
-// stubbed so loading the section list touches no disk.
 const state = vi.hoisted(() => ({ instance: false }));
 const manageAppPreferences = vi.hoisted(() => vi.fn());
 vi.mock('../preferences.js', () => ({ manageAppPreferences }));
@@ -42,8 +39,6 @@ beforeEach(() => {
   }));
 });
 
-// Unit: a save based on an earlier read reaches each built-in section's write, which applies
-// nothing once that read is out of date.
 describe('a save checked against its read', () => {
   const service = createAppSettingsService(appSettingsSections);
   const stale = { assertUnchanged: () => { throw new Error('CONFLICT'); } };
@@ -56,7 +51,6 @@ describe('a save checked against its read', () => {
     expect(resetGitSafetySettings).not.toHaveBeenCalled();
     expect(writeAgentResourceSetting).not.toHaveBeenCalled();
     expect(onPersisted).not.toHaveBeenCalled();
-    // Appearance checks inside its store's update, and the app window compares its preferences.
     vi.mocked(readAppearanceSettingsState).mockReturnValue({ value: {}, defaults: {} } as never);
     await service({ operation: 'update', section: 'appearance', patch: { uiSize: 14 } }, async () => {}, { guard: stale });
     expect(() => vi.mocked(updateAppearanceFromSettings).mock.calls[0]![1]!.assertCurrent!()).toThrow('CONFLICT');

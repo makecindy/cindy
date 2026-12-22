@@ -80,10 +80,6 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
     expect(result?.storeClientIds).toHaveLength(0);
   });
 
-  // Regression: a long task's "本对话" total jumped between the full history
-  // value and only the loaded page whenever the chat window trimmed or reseeded
-  // its oldest rows. Rows leaving the top of the window still exist in the DB;
-  // only rows removed from inside the window (delete / rewind / edit) are gone.
   it.each([
     {
       name: 'keeps history costs for rows that only scrolled out of the loaded window',
@@ -125,8 +121,6 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
 });
 
 describe('resolveEstimatedValueTurnCostEntry', () => {
-  // PR #12622: estimates outside the loaded message window are replayed from
-  // the history projection without the original billing details.
   it.each(['subscription', 'provider', 'unknown', undefined] as const)(
     'preserves the recorded legacy %s classification on history replay',
     (billingSource) => {
@@ -146,8 +140,6 @@ describe('resolveEstimatedValueTurnCostEntry', () => {
     },
   );
 
-  // PR #12622: the session estimate keeps the subscription source and only
-  // the model amount when the same turn includes a separately charged image.
   it('retains subscription value alongside a separate media charge', () => {
     const subscription = usdEstimate(0.53);
     const image: RegionalMoney = { amount: 0.22, currency: 'USD', approximate: false, kind: 'actual-cost' };
@@ -164,7 +156,6 @@ describe('resolveEstimatedValueTurnCostEntry', () => {
     })).toEqual({ clientId: 'image-in-subscription-turn', money: subscription });
   });
 
-  // Unit: persisted model evidence and the live segment must produce the same two values on replay.
   it('preserves the other native estimate without counting the primary model twice', () => {
     const dollars = usdEstimate(2);
     const yuan = { ...usdEstimate(7), currency: 'CNY' as const };
@@ -190,6 +181,18 @@ describe('resolveEstimatedValueTurnCostEntry', () => {
         turnUsageDetails: GPT_DETAILS,
       })?.money.amount,
     ).toBeCloseTo(2.011);
+  });
+
+  it('preserves an explicit ACP reference estimate that matches the stale Codex formula', () => {
+    const money: RegionalMoney = { ...usdEstimate(8.76), estimateReasons: ['reference-price'] };
+    const payload = { clientId: 'acp', turnMoney: money, turnCostIsEstimate: true, turnUsageDetails: GPT_DETAILS };
+    expect(resolveEstimatedValueTurnCostEntry(payload)?.money).toEqual(money);
+    const snapshot = {
+      messages: [{ ...assistantMessage('acp'), ...payload }],
+      historyLoaded: true,
+      hasMoreMessages: false,
+    };
+    expect(syncEstimatedValueCostsFromStoreSnapshot(new Map(), [], snapshot)?.costs.get('acp')).toEqual([money]);
   });
 
   it('corrects stale legacy estimates after their CN fixed-FX projection', () => {

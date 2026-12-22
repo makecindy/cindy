@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { resolveJavaRuntimeEnv } from './java-runtime-env.mjs';
 import { resolveMobileE2eProfile } from './mobile-e2e-profile.mjs';
 import { probeMetroOwnership } from './sim-metro.mjs';
+import { extractSimWhoamiUdidArgs } from './lib/sim-whoami.mjs';
+import { checkBootedTarget, pinnedIosPlatform } from './lib/maestro-ios-target.mjs';
 
 const scriptDir = resolve(fileURLToPath(import.meta.url), '..');
 const mobileRoot = resolve(scriptDir, '..');
@@ -18,7 +20,8 @@ const loginScenario = 'providers:email-only';
 const options = parseArgs(process.argv.slice(2));
 const profile = resolveMobileE2eProfile(options.profile ?? process.env.XDT_MOBILE_E2E_PROFILE);
 const appId = options.appId ?? process.env.XDT_MOBILE_E2E_APP_ID ?? profile?.appId ?? defaultAppId;
-const platform = options.platform ?? process.env.XDT_MOBILE_E2E_PLATFORM ?? profile?.platform ?? 'auto';
+const requestedPlatform = options.platform ?? process.env.XDT_MOBILE_E2E_PLATFORM ?? profile?.platform ?? 'auto';
+const platform = options.simulatorUdid ? pinnedIosPlatform(requestedPlatform) : requestedPlatform;
 const clearState = normalizeBooleanEnv(
   options.clearState
     ?? process.env.XDT_MOBILE_E2E_CLEAR_STATE
@@ -65,6 +68,7 @@ if (options.dryRun) {
   console.log(`- profile: ${profile?.name ?? '<none>'}`);
   console.log(`- platform: ${platform}`);
   console.log(`- clear state: ${clearState}`);
+  if (options.simulatorUdid) console.log('- udid: ' + options.simulatorUdid);
   if (expoUrl) console.log(`- expo url: ${expoUrl}`);
   if (expoUrl) console.log(`- expo launch delay: ${expoLaunchDelayMs}ms`);
   if (expoUrl) console.log(`- expo terminate before open: ${expoTerminateBeforeOpen}`);
@@ -74,8 +78,6 @@ if (options.dryRun) {
   process.exit(0);
 }
 
-// Dry runs only validate/print the plan; Java discovery can start slow external
-// processes and is needed only when actually running Maestro.
 const toolEnv = resolveJavaRuntimeEnv(process.env);
 
 if (includesLogin) {
@@ -92,6 +94,7 @@ if (includesLogin) {
 if (!options.skipDoctor) {
   runNodeScript(doctorScript, [
     '--require-maestro',
+    ...(options.simulatorUdid ? ['--udid', options.simulatorUdid] : []),
     '--platform',
     platform,
     '--app-id',
@@ -99,6 +102,7 @@ if (!options.skipDoctor) {
     ...(expoUrl ? ['--expo-url', expoUrl] : []),
   ]);
 } else {
+  if (options.simulatorUdid) checkBootedTarget(options.simulatorUdid);
   assertMaestroInstalled();
 }
 
@@ -113,6 +117,7 @@ for (const flow of resolvedFlows) {
   const result = spawnSync(
     'maestro',
     [
+      ...(options.simulatorUdid ? ['--device', options.simulatorUdid] : []),
       'test',
       '-e',
       `APP_ID=${appId}`,
@@ -143,8 +148,12 @@ for (const flow of resolvedFlows) {
   }
 }
 
-function parseArgs(args) {
+function parseArgs(argv) {
+  const { simulatorUdid, passthrough: args } = argv.some(arg => arg === '--udid' || arg.startsWith('--udid='))
+    ? extractSimWhoamiUdidArgs(argv)
+    : { simulatorUdid: null, passthrough: argv };
   const parsed = {
+    simulatorUdid,
     clearState: undefined,
     appId: undefined,
     dryRun: false,
@@ -239,7 +248,7 @@ function openExpoUrl(url, platform) {
   const targetPlatform = resolveExpoOpenPlatform(platform);
   if (targetPlatform === 'ios') {
     if (expoTerminateBeforeOpen === 'true') terminateExpoApp(platform);
-    const result = spawnSync('xcrun', ['simctl', 'openurl', 'booted', url], { encoding: 'utf8' });
+    const result = spawnSync('xcrun', ['simctl', 'openurl', options.simulatorUdid ?? 'booted', url], { encoding: 'utf8' });
     if (result.status !== 0) {
       throw new Error(`Failed to open Expo URL ${url}: ${result.stderr || result.stdout || result.status}`);
     }
@@ -269,7 +278,7 @@ function terminateExpoApp(platform) {
 function terminateApp(targetAppId, platform) {
   const targetPlatform = resolveExpoOpenPlatform(platform);
   if (targetPlatform === 'ios') {
-    spawnSync('xcrun', ['simctl', 'terminate', 'booted', targetAppId], { encoding: 'utf8' });
+    spawnSync('xcrun', ['simctl', 'terminate', options.simulatorUdid ?? 'booted', targetAppId], { encoding: 'utf8' });
     return;
   }
   spawnSync('adb', ['shell', 'am', 'force-stop', targetAppId], { encoding: 'utf8' });
@@ -278,7 +287,8 @@ function terminateApp(targetAppId, platform) {
 function launchNativeApp(targetAppId, platform) {
   const targetPlatform = resolveExpoOpenPlatform(platform);
   if (targetPlatform === 'ios') {
-    spawnSync('xcrun', ['simctl', 'launch', 'booted', targetAppId], { encoding: 'utf8' });
+    const result = spawnSync('xcrun', ['simctl', 'launch', options.simulatorUdid ?? 'booted', targetAppId], { encoding: 'utf8' });
+    if (options.simulatorUdid && result.status !== 0) throw new Error('Failed to launch on ' + options.simulatorUdid);
     return;
   }
   spawnSync('adb', ['shell', 'monkey', '-p', targetAppId, '1'], { encoding: 'utf8' });

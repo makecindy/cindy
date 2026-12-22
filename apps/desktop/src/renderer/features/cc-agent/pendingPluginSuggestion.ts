@@ -6,9 +6,7 @@ export interface PluginSuggestionRequest {
   ownerId: string;
   targetKey: string;
   workingDir: string | null;
-  /** Route to resume on after setup; omitted = the new-task draft. */
   returnTo?: string;
-  /** Set when the request came from the `/` palette: resume by filling `/<skillName> `. */
   skillName?: string;
 }
 export interface PendingPluginSuggestion extends PluginSuggestionRequest {
@@ -42,7 +40,6 @@ export function cancelPendingPluginSuggestion(nonce?: string): void {
     publish();
   }
 }
-/** Whether `ghostId` is the plugin this request is about (same namespace and id). */
 export function pendingSuggestionIsForGhost(request: PluginSuggestionRequest, ghostId: string): boolean {
   const suggestionPluginId = request.suggestion.pluginId;
   const suggestionIdentity =

@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：recordModelGroupDecision / readModelGroupDecisions——设置页「最近的选择」列出的条目、
- *   顺序与条数，以及落盘文件里只有组与模型信息。
- * - Bug／规则依据：docs/product-rules/model-groups.md 总览「最近的选择」；docs/dev-rules/credentials-and-local-storage.md
- *   （按账号存放、有上限、损坏不阻断）。
- * - 现有覆盖缺口：pick.test.ts 只覆盖选谁，不覆盖选完后的记录。
- * - 最小失败输入：连记 51 次（第 1 条应被挤掉、最新在前）；文件内容不是 JSON；组已被删除（missing）；
- *   旧版经模式留下的条目（2026-11-11 模式并入路线）；选中另一台电脑上的来源时漏记运行位置。
- * - tier：unit，临时目录里的真实文件读写，账号目录经 mock 指过去。
- * - 实测耗时：单独运行约 1.2 秒（pnpm exec vitest run src/main/model-groups/__tests__/decisionLog.test.ts）。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -83,5 +71,23 @@ describe('model group decision log', () => {
     if (remote.outcome === 'routed') remote.route = { ...remote.route, agentDeviceId: 'dev-2' };
     recordModelGroupDecision({ type: 'route', id: 'r1' }, remote, 1);
     expect(readModelGroupDecisions()[0]).toMatchObject({ providerId: 'chatgpt-work', agentDeviceId: 'dev-2' });
+  });
+
+  it('keeps a pick that went on to credits with when its quota returns, and shows a reason it does not know as no reason', () => {
+    const credits = routed(1);
+    if (credits.outcome === 'routed') {
+      credits.why = 'creditsFallback';
+      credits.trace = [{
+        agentKind: 'codex', providerId: 'chatgpt-work', model: 'gpt-5.6', modelName: 'GPT-5.6', sourceName: 'ChatGPT Plus',
+        state: 'picked', why: 'creditsFallback', quota: null, limitedUntilMs: 9_000,
+      }];
+    }
+    recordModelGroupDecision({ type: 'route', id: 'r1' }, credits, 1);
+    expect(readModelGroupDecisions()[0]).toMatchObject({ why: 'creditsFallback', limitedUntilMs: 9_000 });
+
+    fs.writeFileSync(paths.file, JSON.stringify({ decisions: [{ ...readModelGroupDecisions()[0], why: 'fromNextVersion' }] }));
+    const [unknown] = readModelGroupDecisions();
+    expect(unknown).toMatchObject({ outcome: 'routed', sourceName: 'ChatGPT Plus' });
+    expect('why' in unknown).toBe(false);
   });
 });

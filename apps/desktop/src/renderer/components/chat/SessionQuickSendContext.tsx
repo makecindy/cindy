@@ -1,9 +1,9 @@
-// Lets a message-level control send text as the user through the session's own send path; null outside the session view.
 import { createContext, useContext } from 'react';
+import type { RichPluginCaller } from '@cindy/maker-shared/rich-answer';
 
 export interface SessionQuickSend {
-  /** Resolves false when the session refused the message (read-only, locked, failed). */
   send(text: string, options?: { literalText?: boolean; independent?: boolean }): Promise<boolean>;
+  callPlugin?: RichPluginCaller;
 }
 
 const SessionQuickSendContext = createContext<SessionQuickSend | null>(null);

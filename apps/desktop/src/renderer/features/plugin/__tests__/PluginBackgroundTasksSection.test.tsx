@@ -3,7 +3,7 @@
  * 打开任务走 /cc-agent 路由、「显示到任务列表」调用宿主 IPC 并刷新。
  * @vitest-environment jsdom
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -99,6 +99,26 @@ describe('PluginBackgroundTasksSection', () => {
     listBackgroundTasks.mockResolvedValue({ items: [] });
     renderSection();
     expect(await screen.findByText('settings.ghosts.backgroundTasks.empty')).toBeTruthy();
+    const refresh = screen.getByRole('button', { name: 'settings.ghosts.backgroundTasks.refresh' });
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    act(() => refresh.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('settings.ghosts.backgroundTasks.refresh');
+  });
+
+  it.each(['success', 'error'])('keeps a revoked task out of the latest list after a stale %s', async outcome => {
+    const first = Promise.withResolvers<{ items: unknown[] }>();
+    listBackgroundTasks.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ items: [] });
+    renderSection();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.backgroundTasks.refresh' }));
+    expect(await screen.findByText('settings.ghosts.backgroundTasks.empty')).toBeTruthy();
+
+    await act(async () => {
+      if (outcome === 'error') first.reject(new Error('Earlier read failed'));
+      else first.resolve({ items: [{ taskId: 'revoked', title: 'Revoked task', status: 'active', updatedAt: 3, running: false }] });
+    });
+    expect(screen.queryByText('Revoked task')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.backgroundTasks.open' })).toBeNull();
+    expect(screen.getByText('settings.ghosts.backgroundTasks.empty')).toBeTruthy();
   });
 
   it('refreshes when a hiddenAt patch arrives', async () => {

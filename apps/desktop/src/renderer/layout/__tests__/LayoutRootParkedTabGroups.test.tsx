@@ -1,19 +1,6 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:MainLayout 同时挂 `useTabGroupPanes` 与 `LayoutRoot`。可观察的是
- *   聊天页 → `/plugins` → 聊天页往返时,左 / 上 / 下边组 pane 里的 TabBody 挂载 / 卸载次数
- *   (webview 宿主随它销毁重建 = 整页重载)。
- * - Bug / 规则依据:makecindy/cindy#8081。离开聊天页时 `enabled=false` 注销边组 kind,
- *   引擎把 pane 整体卸掉;回来再注册、整页重载。
- * - 现有覆盖缺口:tabGroupPanes.test 只断言注册表有无 kind,LayoutRoot.test 不接真实
- *   的 `useTabGroupPanes`,没有任何用例看到 pane 内容有没有被重建,也没有用例看到停放态
- *   的版面(容器 0 尺寸、无分割线)。
- * - 最小失败输入:一个全局插件页签放进左组,`onChatRoute` 从 true 切到 false 再切回 true。
- * - tier:unit(jsdom,localStorage 全局页签 + stub layout 桥,TabGroupPanel 换成挂载计数桩)。
- */
 
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const probe = vi.hoisted(() => ({
@@ -34,7 +21,6 @@ vi.mock('@/features/right-sidebar/TabGroupPanel', async () => {
   const React = await import('react');
   const cache: Record<string, () => unknown> = {};
   return {
-    // TabBody 的替身:只数挂载 / 卸载,效果等同 webview 宿主的创建 / 销毁。
     tabGroupPanelComponent: (groupId: string) => {
       cache[groupId] ??= function TabBodyProbe() {
         React.useEffect(() => {
@@ -51,6 +37,7 @@ vi.mock('@/features/right-sidebar/TabGroupPanel', async () => {
 });
 
 import { createDefaultLayout, type Layout } from '../../../shared/layoutTree';
+import { LayoutResetControl } from '@/components/settings/LayoutResetControl';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   __resetGlobalTabsForTest,
@@ -60,6 +47,7 @@ import { _resetStore } from '@/features/right-sidebar/store';
 import { useTabGroupPanes } from '@/features/right-sidebar/tabGroupPanes';
 import {
   __resetTabGroupsForTest,
+  getTabGroup,
   setTabGroup,
 } from '@/features/right-sidebar/tabGroups';
 import { __resetSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
@@ -72,11 +60,14 @@ import { __resetPanelRegistryForTest } from '../../panels/registry';
 import { LayoutRoot } from '../LayoutRoot';
 
 let currentLayout: Layout;
-let changedListeners: Array<(payload: { layout: Layout }) => void>;
+type LayoutChangedPayload = { layout: Layout; reset?: true; tabGroupResetToken?: string };
+type LayoutResetResult = { layout: Layout; persisted: boolean };
+let changedListeners: Array<(payload: LayoutChangedPayload) => void>;
 const setLayoutMock = vi.fn(async (layout: Layout) => {
   currentLayout = layout;
   changedListeners.forEach((cb) => cb({ layout }));
 });
+const resetLayoutMock = vi.fn<(token?: string) => Promise<LayoutResetResult>>();
 
 const bridge: BuiltinPanelBridge = {
   sessionList: <div data-testid="p-sessions" />,
@@ -84,7 +75,6 @@ const bridge: BuiltinPanelBridge = {
   rightTabs: <div data-testid="p-right" />,
 };
 
-/** MainLayout 的相关部分:`enabled` = 窗口能承载边组,`onChatRoute` = 内容区在聊天路由。 */
 function Harness({ onChatRoute, enabled = true }: { onChatRoute: boolean; enabled?: boolean }) {
   useTabGroupPanes({ sessionId: null, enabled, onChatRoute, remoteHostId: null });
   return (
@@ -110,16 +100,22 @@ beforeEach(() => {
   currentLayout = createDefaultLayout();
   changedListeners = [];
   setLayoutMock.mockClear();
+  resetLayoutMock.mockReset();
+  resetLayoutMock.mockImplementation(async (token) => {
+    broadcastReset(token);
+    return { layout: createDefaultLayout(), persisted: true };
+  });
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     layout: {
       getStateSync: () => ({ layout: currentLayout }),
-      onChanged: (cb: (payload: { layout: Layout }) => void) => {
+      onChanged: (cb: (payload: LayoutChangedPayload) => void) => {
         changedListeners.push(cb);
         return () => {
           changedListeners = changedListeners.filter((l) => l !== cb);
         };
       },
       set: setLayoutMock,
+      reset: resetLayoutMock,
     },
     sidebarTabWindow: {},
   };
@@ -136,6 +132,7 @@ afterEach(() => {
   __resetPanelRegistryForTest();
   __resetBuiltinPanelsForTest();
   installedGhostsMock.list = [];
+  delete window.__cindyLayout;
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
@@ -149,13 +146,213 @@ function dividerCount(): number {
   return document.querySelectorAll('[data-testid="layout-divider"]').length;
 }
 
+function broadcastReset(token?: string, persisted = true): void {
+  currentLayout = createDefaultLayout();
+  changedListeners.forEach((cb) => cb({
+    layout: currentLayout,
+    ...(persisted && { reset: true as const }),
+    ...(persisted && token && { tabGroupResetToken: token }),
+  }));
+}
+
+function clickSettingsReset(): HTMLButtonElement {
+  const settings = render(<LayoutResetControl />);
+  const button = settings.container.querySelector<HTMLButtonElement>('#settings-layout-reset button')!;
+  fireEvent.click(button);
+  expect(button.disabled).toBe(true);
+  return button;
+}
+
+it('恢复默认布局后，已停靠到左侧的标签回右侧且重开后不再生成左面板', async () => {
+  const tab = addGlobalPluginTab('alpha')!;
+  setTabGroup(tab.id, 'left');
+  const { rerender, unmount } = render(<Harness onChatRoute />);
+  expect(rootChild('left')).toBeTruthy();
+  expect(screen.getByTestId('tab-body-left')).toBeTruthy();
+
+  rerender(<Harness onChatRoute={false} />);
+  const settings = render(<LayoutResetControl />);
+  const reset = settings.container.querySelector<HTMLButtonElement>('#settings-layout-reset button')!;
+  fireEvent.click(reset);
+  await waitFor(() => expect(reset.disabled).toBe(false));
+  settings.unmount();
+  rerender(<Harness onChatRoute />);
+
+  expect(screen.queryByTestId('tab-body-left')).toBeNull();
+  expect(getTabGroup(tab.id)).toBe('right');
+  unmount();
+  __resetTabGroupsForTest();
+  render(<Harness onChatRoute />);
+  expect(screen.queryByTestId('tab-body-left')).toBeNull();
+  expect(getTabGroup(tab.id)).toBe('right');
+});
+
+it('聊天窗口先收到恢复通知时，不用旧标签位置重写默认布局，完成后可以重新停靠', async () => {
+  const tab = addGlobalPluginTab('alpha')!;
+  setTabGroup(tab.id, 'left');
+  render(<Harness onChatRoute />);
+  expect(rootChild('left')).toBeTruthy();
+  setLayoutMock.mockClear();
+
+  const pending = Promise.withResolvers<LayoutResetResult>();
+  resetLayoutMock.mockReturnValueOnce(pending.promise);
+  const button = clickSettingsReset();
+  const token = resetLayoutMock.mock.calls[0][0];
+  act(() => broadcastReset(token));
+  expect(getTabGroup(tab.id)).toBe('left');
+  expect(setLayoutMock).not.toHaveBeenCalled();
+  expect(currentLayout).toEqual(createDefaultLayout());
+
+  await act(async () => pending.resolve({ layout: createDefaultLayout(), persisted: true }));
+  expect(button.disabled).toBe(false);
+  expect(getTabGroup(tab.id)).toBe('right');
+  act(() => setTabGroup(tab.id, 'bottom'));
+  expect(setLayoutMock).toHaveBeenCalledOnce();
+  expect(columnCell('bottom')).toBeTruthy();
+});
+
+it('重置发起窗口未完成存储清理时，不无限期隐藏仍停靠的标签', () => {
+  vi.useFakeTimers();
+  try {
+    const tab = addGlobalPluginTab('alpha')!;
+    setTabGroup(tab.id, 'left');
+    render(<Harness onChatRoute />);
+    const pending = Promise.withResolvers<LayoutResetResult>();
+    resetLayoutMock.mockReturnValueOnce(pending.promise);
+    clickSettingsReset();
+    const token = resetLayoutMock.mock.calls[0][0];
+    act(() => broadcastReset(token));
+    expect(rootChild('left')).toBeNull();
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(getTabGroup(tab.id)).toBe('left');
+    expect(rootChild('left')).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('布局写盘成功但标签位置清理失败时，仍停靠的标签立即重新可见', async () => {
+  const tab = addGlobalPluginTab('alpha')!;
+  setTabGroup(tab.id, 'left');
+  render(<Harness onChatRoute />);
+  const pending = Promise.withResolvers<LayoutResetResult>();
+  resetLayoutMock.mockReturnValueOnce(pending.promise);
+  const button = clickSettingsReset();
+  const token = resetLayoutMock.mock.calls[0][0];
+  act(() => broadcastReset(token));
+  expect(rootChild('left')).toBeNull();
+  const remove = Storage.prototype.removeItem;
+  const denied = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, key) {
+    if (key === 'xdt:sidebarTabGroups:v1:owner-a') throw new Error('storage cleanup denied');
+    return remove.call(this, key);
+  });
+  try {
+    await act(async () => pending.resolve({ layout: createDefaultLayout(), persisted: true }));
+    expect(button.disabled).toBe(false);
+    expect(getTabGroup(tab.id)).toBe('left');
+    expect(rootChild('left')).toBeTruthy();
+  } finally {
+    denied.mockRestore();
+  }
+});
+
+it('账号 A 的恢复通知晚于切换到账号 B 时，B 的已停靠标签仍显示原位置', async () => {
+  const aTab = addGlobalPluginTab('alpha')!;
+  setTabGroup(aTab.id, 'left');
+  const { rerender } = render(<Harness onChatRoute />);
+  expect(rootChild('left')).toBeTruthy();
+
+  const pending = Promise.withResolvers<LayoutResetResult>();
+  resetLayoutMock.mockReturnValueOnce(pending.promise);
+  const button = clickSettingsReset();
+  const token = resetLayoutMock.mock.calls[0][0];
+
+  let bTabId = '';
+  act(() => {
+    setDataOwnerGeneration('owner-b', 2);
+    bTabId = addGlobalPluginTab('beta')!.id;
+    setTabGroup(bTabId, 'bottom');
+  });
+  rerender(<Harness onChatRoute />);
+  expect(columnCell('bottom')).toBeTruthy();
+  setLayoutMock.mockClear();
+
+  act(() => broadcastReset(token));
+  expect(getTabGroup(bTabId)).toBe('bottom');
+  expect(columnCell('bottom')).toBeTruthy();
+  expect(setLayoutMock).toHaveBeenCalledOnce();
+
+  await act(async () => pending.resolve({ layout: createDefaultLayout(), persisted: true }));
+  expect(button.disabled).toBe(false);
+  expect(getTabGroup(bTabId)).toBe('bottom');
+  expect(columnCell('bottom')).toBeTruthy();
+  act(() => setDataOwnerGeneration('owner-a', 3));
+  expect(getTabGroup(aTab.id)).toBe('right');
+});
+
+it('恢复回执先于通知到达时，重新停靠的标签不会被迟到的通知隐藏', async () => {
+  const tab = addGlobalPluginTab('alpha')!;
+  setTabGroup(tab.id, 'left');
+  render(<Harness onChatRoute />);
+  expect(rootChild('left')).toBeTruthy();
+
+  const pending = Promise.withResolvers<LayoutResetResult>();
+  resetLayoutMock.mockReturnValueOnce(pending.promise);
+  const button = clickSettingsReset();
+  const token = resetLayoutMock.mock.calls[0][0];
+  currentLayout = createDefaultLayout();
+  await act(async () => pending.resolve({ layout: currentLayout, persisted: true }));
+  expect(button.disabled).toBe(false);
+  expect(getTabGroup(tab.id)).toBe('right');
+
+  setLayoutMock.mockClear();
+  act(() => {
+    setTabGroup(tab.id, 'top');
+    broadcastReset(token);
+  });
+  expect(getTabGroup(tab.id)).toBe('top');
+  expect(columnCell('top')).toBeTruthy();
+  expect(setLayoutMock).toHaveBeenCalledOnce();
+});
+
+it('开发调试 reset 只重置布局树，仍按已保存的标签位置重建边组', async () => {
+  const tab = addGlobalPluginTab('alpha')!;
+  setTabGroup(tab.id, 'left');
+  render(<Harness onChatRoute />);
+  expect(rootChild('left')).toBeTruthy();
+  setLayoutMock.mockClear();
+
+  await act(async () => { await window.__cindyLayout!.reset(); });
+  expect(resetLayoutMock).toHaveBeenCalledWith();
+  expect(getTabGroup(tab.id)).toBe('left');
+  expect(rootChild('left')).toBeTruthy();
+  expect(setLayoutMock).toHaveBeenCalledOnce();
+});
+
+it('恢复布局树写盘失败时，保留标签位置并重建原边组', async () => {
+  const tab = addGlobalPluginTab('alpha')!;
+  setTabGroup(tab.id, 'left');
+  render(<Harness onChatRoute />);
+  expect(rootChild('left')).toBeTruthy();
+  setLayoutMock.mockClear();
+
+  const pending = Promise.withResolvers<LayoutResetResult>();
+  resetLayoutMock.mockReturnValueOnce(pending.promise);
+  const button = clickSettingsReset();
+  act(() => broadcastReset(resetLayoutMock.mock.calls[0][0], false));
+  await act(async () => pending.resolve({ layout: createDefaultLayout(), persisted: false }));
+  expect(button.disabled).toBe(false);
+  expect(getTabGroup(tab.id)).toBe('left');
+  expect(rootChild('left')).toBeTruthy();
+  expect(setLayoutMock).toHaveBeenCalledOnce();
+});
+
 describe('边组 pane 往返不重建(#8081)', () => {
   it.each(GROUPS)('%s 组:聊天页 → /plugins → 聊天页,TabBody 挂载 1 次、卸载 0 次', (group) => {
     const tab = addGlobalPluginTab('alpha')!;
     act(() => setTabGroup(tab.id, group));
     const { rerender } = render(<Harness onChatRoute />);
     expect(probe.mounts[group]).toBe(1);
-    // 同一个 DOM 节点贯穿往返 = 祖先链没有换类型 / 换位置(否则 Electron guest 仍会重建)。
     const body = screen.getByTestId(`tab-body-${group}`);
     const treeBefore = JSON.stringify(currentLayout);
     const writesBefore = setLayoutMock.mock.calls.length;
@@ -169,7 +366,6 @@ describe('边组 pane 往返不重建(#8081)', () => {
     expect(probe.mounts[group]).toBe(1);
     expect(probe.unmounts[group] ?? 0).toBe(0);
     expect(screen.getByTestId(`tab-body-${group}`)).toBe(body);
-    // 往返只是视图态:树里的 fraction 不动,也不写布局。
     expect(JSON.stringify(currentLayout)).toBe(treeBefore);
     expect(setLayoutMock.mock.calls.length).toBe(writesBefore);
   });
@@ -203,7 +399,6 @@ describe('停放中的边组版面', () => {
     expect(parked.className).toContain('w-0');
     expect(parked.contains(screen.getByTestId('tab-body-left'))).toBe(true);
     expect(dividerCount()).toBe(1);
-    // 聊天区仍是根上的弹性格,没有被分到固定宽度。
     expect(screen.getByTestId('p-chat').closest('[style*="width"]')).toBeNull();
 
     rerender(<Harness onChatRoute />);

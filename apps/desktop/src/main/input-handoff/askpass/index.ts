@@ -12,7 +12,6 @@ export function initInputHandoffAskpass(deps: AskpassHostDeps): AskpassHost {
   return host;
 }
 
-/** `AgentRuntimeConfig.taskShellEnv` for all three harnesses. Empty until ready or when unsupported. */
 export function inputHandoffTaskShellEnv(ctx: { sessionId: string }): Record<string, string> {
   return host?.envFor(ctx.sessionId) ?? {};
 }

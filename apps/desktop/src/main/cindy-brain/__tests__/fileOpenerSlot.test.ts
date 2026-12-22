@@ -1,13 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：GhostFileOpenerSlot.open / handleResult。用户「用默认应用打开」时，
- *   文件是交给插件（handled）还是回落系统默认应用（未处理的各原因），以及发给插件的 open-file 事件。
- * - 规则依据：plugin-security-and-authoring.md §1.2 fileOpener、§2「身份由主机反查而非信任自报」；
- *   插件不可用时不能让文件打不开（回落默认应用）。
- * - 现有覆盖缺口：新能力。
- * - 最小失败输入：别的插件冒名回执；插件不回执；用户关掉了开关；插件没声明 node。
- * - tier：unit（注入假插件列表、运行时与投递，假时钟；无真实进程）。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -55,6 +45,36 @@ afterEach(() => {
 });
 
 describe('GhostFileOpenerSlot', () => {
+  it('lists approved matches without waking plugins and sends only to the chosen instance', async () => {
+    const { slot, sent, deps } = setup([
+      plugin('first'), plugin('disabled', { enabled: false }), plugin('unapproved', { approved: false }),
+      plugin('off'), plugin('notes', { extensions: ['.md'] }), plugin('second'),
+    ], { isEnabledByUser: (id) => id !== 'off' });
+    expect(slot.list(FILE)).toEqual([
+      { instanceId: 'first', name: 'Plugin first' },
+      { instanceId: 'second', name: 'Plugin second' },
+    ]);
+    expect(slot.list('README.MD')).toEqual([{ instanceId: 'notes', name: 'Plugin notes' }]);
+    expect(slot.list('report.pdf')).toEqual([]);
+    expect(deps.wake).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(0);
+    const pending = slot.open(FILE, () => true, 'second');
+    expect(sent.map((entry) => entry.instanceId)).toEqual(['second']);
+    slot.handleResult('second', { requestId: 'req-1', ok: true });
+    await expect(pending).resolves.toMatchObject({ handled: true, instanceId: 'second' });
+  });
+
+  it('rechecks a selection without falling back to another matching plugin', async () => {
+    const selected = plugin('second');
+    const { slot, sent } = setup([plugin('first'), selected]);
+    expect(slot.list(FILE)).toHaveLength(2);
+    selected.enabled = false;
+    await expect(slot.open(FILE, () => true, 'second')).resolves.toEqual({
+      handled: false, reason: 'no-plugin',
+    });
+    expect(sent).toHaveLength(0);
+  });
+
   it('does not deliver an open request that loses its account during startup', async () => {
     let current = true;
     const send = vi.fn(() => true);

@@ -22,10 +22,6 @@ function matchSubscriptionProviderId(
   return pattern.test(value) ? value : null;
 }
 
-/** Old controllers read these provider-level channels without knowing about account pools.
- * undefined means the existing handler must answer; null is an authoritative empty pool.
- * Default-account cards opt out using an appended argument that older hosts already ignore.
- */
 export async function readLegacySubscriptionQuota(
   read: ReadPoolUsage,
   channel: string,
@@ -56,8 +52,6 @@ export async function readLegacySubscriptionQuota(
     scope = args[1];
   } else return undefined;
 
-  // Built-in default-account cards opt out of pool aggregation; created subscription
-  // providers (`anthropic-sub-*` / `openai-sub-*`) have no legacy CLI default slot.
   if (providerId === provider && scope === DEFAULT_ACCOUNT_USAGE_SCOPE) return undefined;
 
   const sessionId = scope && typeof scope === 'object' && !Array.isArray(scope)
@@ -79,8 +73,6 @@ export async function readLegacySubscriptionQuota(
   const usage = pool.codexUsage;
   if (!usage) return null;
   const buckets = usage.appServerBuckets ?? {};
-  // Keep a general bucket at the legacy top level; a model-only bucket must never
-  // become another model's quota. Every returned bucket retains its own timestamp.
   const general = buckets.codex ?? buckets.__default__ ?? usage.webSnapshot;
   if (channel === 'maker:usage:codex-rate-limits') {
     const now = Date.now();
@@ -105,9 +97,6 @@ export async function readLegacySubscriptionQuota(
     source: 'codex-app-server',
     appServerBuckets: buckets,
     ...(typeof sessionId === 'string' || providerId !== provider ? { nativeAccountPool: true } : {}),
-    // Old bridge consumers cannot express model-specific native pool buckets.
-    // Unknown lets the execution host select/check the real account; relabeling
-    // a native bucket as WHAM could incorrectly exclude a usable bridge model.
     webSnapshot: null,
   };
 }

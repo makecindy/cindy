@@ -1,11 +1,3 @@
-/**
- * Request-scoped worktree file reads for git-review.
- *
- * Local review uses the controller filesystem. SSH review installs a backend
- * backed by the controlled-side file service, so a remote POSIX path is never
- * handed to the controller's node:fs APIs.
- */
-
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fs } from 'node:fs';
 
@@ -33,6 +25,10 @@ export function withReviewFileExecutionBackend<T>(
   task: () => Promise<T>,
 ): Promise<T> {
   return executionBackend.run(backend, task);
+}
+
+export function hasReviewFileExecutionBackend(): boolean {
+  return executionBackend.getStore() !== undefined;
 }
 
 function lexicalWorktreePath(repoRoot: string, gitPath: string): string {

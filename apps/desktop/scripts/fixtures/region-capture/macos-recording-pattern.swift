@@ -1,5 +1,3 @@
-// Explicit live-capture benchmark only. A generated pattern covers one display;
-// no desktop image is persisted. EOF closes it without activating another app.
 import AppKit
 
 let app = NSApplication.shared

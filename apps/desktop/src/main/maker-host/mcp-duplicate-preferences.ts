@@ -1,7 +1,4 @@
 
-// The preferences themselves live in mcpDuplicatePreferencesCore.ts (shared with the Node Host).
-// This module builds the single Desktop instance; its ports resolve Electron and the Desktop MCP
-// registry when called, never when this module loads.
 import { createMcpDuplicatePreferences } from './mcpDuplicatePreferencesCore.js';
 import { app } from 'electron';
 import { readCustomMcpToken } from '../secrets/providerSecretStore.js';

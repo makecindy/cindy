@@ -1,10 +1,3 @@
-// Verifies TabRegistry contract:
-//  - report / release lifecycle, including replace-by-same-tabId
-//  - destroyed listener self-prunes on guest crash
-//  - reconcile drops stale rows only when their webContents is also dead
-//  - pin set + listener firing semantics (only on transitions)
-//  - getWebContentsByTabId returns null for missing / destroyed targets
-
 import { describe, expect, it, vi } from 'vitest';
 import type { WebContents } from 'electron';
 
@@ -103,7 +96,6 @@ describe('TabRegistry — report / lookup / release', () => {
     expect(registry.findByWebContentsId(102)?.sessionId).toBe('s2');
     expect(registry.findByWebContentsId(999)).toBeNull();
 
-    // release 后反查同步失联 —— popup 路由不能拿到 stale 归属。
     registry.release('t1');
     expect(registry.findByWebContentsId(101)).toBeNull();
   });
@@ -122,8 +114,6 @@ describe('TabRegistry — report / lookup / release', () => {
   });
 
   it('stale release (mismatched webContentsId) is ignored — host migration race', () => {
-    // 宿主迁移竞态:旧 renderer 的 release(带旧 wcid)晚于新 renderer 的 report
-    // 到达 —— 不能删掉新窗口刚注册的记录。
     const { registry, wcMap } = buildRegistry();
     const oldWc = fakeWc(101);
     const newWc = fakeWc(202);
@@ -131,9 +121,7 @@ describe('TabRegistry — report / lookup / release', () => {
     wcMap.set(202, newWc);
 
     registry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
-    // 新 renderer 抢先 report 了新 webContentsId
     registry.report({ sessionId: 's1', tabId: 't1', webContentsId: 202 });
-    // 旧 renderer 的 stale release 姗姗来迟
     registry.release('t1', 101);
 
     expect(registry.getWebContentsByTabId('t1')).toBe(newWc as unknown as WebContents);
@@ -175,10 +163,6 @@ describe('TabRegistry — report / lookup / release', () => {
   });
 
   it('two tabs aliased to the same webContentsId both clean up on destroy (P1-2)', () => {
-    // Pathological but possible: a renderer bug reports the same wcid for
-    // two different tabIds. The destroyed-listener is keyed by tabId (not
-    // wcid) so each tab gets its own cleanup, and when the shared wc dies,
-    // ONLY the tab whose recorded wcid still matches gets dropped.
     const { registry, wcMap } = buildRegistry();
     const wc = fakeWc(101);
     wcMap.set(101, wc);
@@ -186,12 +170,10 @@ describe('TabRegistry — report / lookup / release', () => {
     registry.report({ sessionId: 's1', tabId: 'tabA', webContentsId: 101 });
     registry.report({ sessionId: 's1', tabId: 'tabB', webContentsId: 101 });
 
-    // Both listeners installed — wc has two `destroyed` subscribers.
     expect(wc.listeners.get('destroyed')?.length).toBe(2);
 
     wc.fireDestroyed();
 
-    // Both tabs cleaned (their recorded wcid matches the dead one).
     expect(registry.getWebContentsByTabId('tabA')).toBeNull();
     expect(registry.getWebContentsByTabId('tabB')).toBeNull();
   });
@@ -214,7 +196,6 @@ describe('TabRegistry — report / lookup / release', () => {
     wcMap.set(101, wc);
 
     registry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
-    // Don't fire the destroyed event — simulate the listener missing fire.
     wc.destroyed = true;
 
     expect(registry.getWebContentsByTabId('t1')).toBeNull();
@@ -242,7 +223,7 @@ describe('TabRegistry — reconcile (drop-only)', () => {
 
     registry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
     registry.report({ sessionId: 's1', tabId: 't2', webContentsId: 202 });
-    deadWc.destroyed = true; // killed, listener missed
+    deadWc.destroyed = true;
 
     const result = registry.reconcile(['t1']);
 
@@ -260,8 +241,6 @@ describe('TabRegistry — reconcile (drop-only)', () => {
     registry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
     registry.report({ sessionId: 's1', tabId: 't2', webContentsId: 202 });
 
-    // The renderer hasn't observed t2 yet (mount race), but its wc is alive —
-    // keep it.
     const result = registry.reconcile(['t1']);
 
     expect(result.dropped).toEqual([]);
@@ -270,8 +249,6 @@ describe('TabRegistry — reconcile (drop-only)', () => {
 
   it('reconcile is drop-only — unknown tabIds in liveTabIds do NOT auto-create rows', () => {
     const { registry } = buildRegistry();
-    // Renderer claims t-new is alive but we never got a report — main has no
-    // webContentsId for it, so nothing to upsert. Snapshot is drop-only.
     registry.reconcile(['t-new']);
     expect(registry.listAll()).toEqual([]);
   });
@@ -282,7 +259,7 @@ describe('TabRegistry — reconcile (drop-only)', () => {
     wcMap.set(101, wc);
     registry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
     registry.pin('t1');
-    registry.pin('t-detached'); // pin without a report — still surfaces
+    registry.pin('t-detached');
 
     const result = registry.reconcile(['t1']);
 
@@ -300,7 +277,6 @@ describe('TabRegistry — pin set', () => {
     expect(registry.isPinned('t1')).toBe(true);
     expect(listener).toHaveBeenCalledWith('t1', true);
 
-    // Same-state pin is a no-op (no listener fire).
     listener.mockClear();
     expect(registry.pin('t1')).toBe(false);
     expect(listener).not.toHaveBeenCalled();

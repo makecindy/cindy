@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** Newly added images open the card; completing uploads respect an explicit collapse. */
 export function useComposerImageExpansion(
   imageCount: number,
   imageSelectionRevision: number,
@@ -8,8 +7,6 @@ export function useComposerImageExpansion(
   const previousSelectionRevision = useRef(imageSelectionRevision);
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => {
-    // Selection and completion can cancel each other out in the pending count.
-    // The upload hook reports actual additions, including native paste starts.
     if (
       imageSelectionRevision !== previousSelectionRevision.current ||
       imageCount === 0

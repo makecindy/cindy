@@ -1,5 +1,8 @@
+import { groupSessions } from '../../../src/renderer/features/cc-agent/lib/projectGrouping';
+import { fuzzyFilterAndRank } from '../../../src/renderer/features/cc-agent/lib/fuzzyMatch';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
 import {
+  ConversationSearchBox,
   SearchResultsBody,
   type SearchResultTaskMenuActions,
 } from '../../../src/renderer/features/cc-agent/sidebar/ConversationSearchBox';
@@ -14,19 +17,40 @@ const tags = [
   { id: 'later', name: 'Later', nameCustomized: true, color: 'blue' as const, favoriteOrder: null, revision: 1 },
 ];
 const results: ConversationSearchResultItem[] = [
-  { title: 'Search labels', tags },
+  { title: 'Searchable labels', tags },
   { title: 'Search a very long task title that should truncate before hiding its labels', tags },
   { title: 'Search without labels', tags: [] },
   { title: 'Search from an older host' },
 ].map((row, index) => ({
   session: {
     id: `fixture-${index}`, ...row,
-    workingDir: null, workspaceKind: 'dialogue', agentKind: 'cc', status: 'active',
+    workingDir: index === 0 ? '/projects/research' : null, workspaceKind: 'dialogue', agentKind: 'cc', status: 'active',
     userSendAt: null, updatedAt: '2026-01-01T00:00:00.000Z', createdAt: '2026-01-01T00:00:00.000Z',
     _count: { messages: 2 },
   },
   matchKind: 'title', titleMatchIndices: [0, 1, 2, 3, 4, 5], titleScore: 1,
   contentHit: null, contentHits: [], rankScore: 1,
+}));
+
+const emojiQuery = '🚀';
+const emojiResults = fuzzyFilterAndRank(
+  ['📌 发布计划 🚀', '🙂 周报 🪀', '🚀 新版本上线'],
+  emojiQuery,
+  title => title,
+).map(({ item: title, indices, score }, index) => ({
+  ...results[2],
+  session: { ...results[2].session, id: `emoji-${index}`, title },
+  titleMatchIndices: indices,
+  titleScore: score,
+}));
+
+const pathHighlightResults = [
+  ['adjacent', '/😀/AaAa/İ/AbCd'],
+  ['scattered', '/A-a-A-a-A-a-A-a-A/keep-end'],
+].map(([id, workingDir]) => ({
+  ...results[0],
+  session: { ...results[0].session, id, workingDir },
+  titleMatchIndices: [],
 }));
 
 const companionResult: ConversationSearchResultItem = {
@@ -60,6 +84,12 @@ const liveById = new Map(
   ]),
 );
 
+const filterProjectNames = ['cindy-demo', 'design-system', ...Array.from({ length: 16 }, (_, i) => `demo-project-${i + 1}`)];
+const filterProjects = groupSessions(filterProjectNames.map(name => ({
+  ...buildFallbackSessionFromSearchSummary(results[0].session),
+  id: `fixture-${name}`, workingDir: `/projects/${name}`, workspaceKind: 'project', userSendAt: results[0].session.updatedAt,
+}))).projects;
+
 const fixtureTaskMenu: SearchResultTaskMenuActions = createSearchResultTaskMenuActions({
   resolveSession: (summary) => liveById.get(summary.id) ?? null,
   onAction: forbid('taskMenu.onAction'),
@@ -72,6 +102,12 @@ const fixtureTaskMenu: SearchResultTaskMenuActions = createSearchResultTaskMenuA
 mountPage({
   route: '/',
   host: {
+    sidebarSettings: {
+      loadSnapshot: () => ({ dataOwnerId: null, ownerGeneration: 0, pinnedOrderIsAuthoritative: true,
+        pinnedOrder: [], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] }),
+      onPinnedOrderChanged: subscription('pinnedOrder'),
+      onHiddenProjectKeysChanged: subscription('hiddenProjects'),
+    },
     ghosts: {
       listSync: () => ({ ghosts: [] }),
       onChanged: subscription('installedGhosts'),
@@ -97,9 +133,12 @@ mountPage({
       openSessionInNewWindow: forbid('maker.openSessionInNewWindow'),
     },
   },
-  render: (ctx) => (
+  render: (ctx) => ctx.case === 'pinned-filter' ? (
+    <ConversationSearchBox navigate={() => {}} allKnownProjects={filterProjects} allowedSessionIds={[]}
+      hiddenProjectKeys={new Set()} defaultOpen />
+  ) : (
     <SearchResultsBody
-      trimmed="Search"
+      trimmed={ctx.case === 'emoji-titles' ? emojiQuery : ctx.case === 'path-highlights' ? 'a İ abc bcd' : 'Search'}
       status="done"
       results={
         ctx.case === 'many-tags'
@@ -116,7 +155,8 @@ mountPage({
             }))
           : ctx.case === 'context-menu'
             ? contextMenuResults
-            : results
+            : ctx.case === 'emoji-titles' ? emojiResults
+              : ctx.case === 'path-highlights' ? pathHighlightResults : results
       }
       taskMenu={ctx.case === 'context-menu' ? fixtureTaskMenu : undefined}
       onSelect={(item) => {

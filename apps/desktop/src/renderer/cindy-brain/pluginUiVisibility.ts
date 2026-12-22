@@ -8,7 +8,6 @@ export const subscribePluginUiRegions = (changed: () => void) => { listeners.add
 export const getPluginUiRegions = () => current;
 export const usePluginUiRegions = () => useSyncExternalStore(subscribePluginUiRegions, getPluginUiRegions, getPluginUiRegions);
 
-/** Renderer projection of Main's window presentation; does not persist layout or preferences. */
 export function applyPluginUiRegions(values: PluginUiRegions): void {
   if (PLUGIN_UI_REGIONS.every(key => values[key] === current[key])) return;
   current = values;

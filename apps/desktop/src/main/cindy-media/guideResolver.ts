@@ -1,6 +1,5 @@
 export type MediaGuideSource = 'auto' | 'official';
 
-/** Discovery has no loaded state. A prepared invocation owns its own snapshot. */
 export async function resolveMediaGuide<T>(source: MediaGuideSource, ports: {
   readCustom(): T | null;
   readOfficial(): Promise<T | null>;

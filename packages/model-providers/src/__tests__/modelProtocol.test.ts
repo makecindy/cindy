@@ -30,8 +30,6 @@ function fixture(api?: PiModelApi) {
 }
 
 describe('per-model protocol comparison', () => {
-  // Chris 2026-10-30: an API the upstream offers is used as is, even when the gateway
-  // serves it for another vendor's model. Only Cindy's local conversion is compatibility.
   it('treats every Gateway front door as offered and still recommends Pi for a Google model', () => {
     const { provider, byAgent } = fixture('google-generative-ai');
     const result = modelProtocolComparison(provider, byAgent);
@@ -121,7 +119,6 @@ describe('per-model protocol comparison', () => {
     ).toBe('openai-responses');
   });
 
-  // Local conversion changes the engine side only; the API it reaches is still one the upstream serves.
   it('lists a converted outbound API among upstream APIs', () => {
     const claude = { ...model, route: { baseUrl: 'https://example.invalid/v1', wireProtocol: 'openai-chat' as const } };
     const provider = { id: 'custom', source: 'user', agents: ['claude-code'], routing: {}, models: { 'claude-code': [claude] } } as unknown as Provider;
@@ -154,7 +151,6 @@ describe('per-model protocol comparison', () => {
     expect(resolveAgentCapability(providers, 'other', model.id, 'codex')?.protocolMode).toBe(
       'matching',
     );
-    // The ChatGPT subscription bridge converts Claude Code requests locally to Responses.
     const subscription = {
       ...provider,
       id: 'openai',

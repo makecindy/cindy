@@ -1,6 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
-// Unit: the one switch that decides whether this app starts any cloud instance code.
 const state = vi.hoisted(() => ({ configured: false, instance: null as object | null }));
 vi.mock('../../clientEndpointsService', () => ({
   isCloudInstanceServiceConfigured: () => state.configured,

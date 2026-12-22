@@ -1,6 +1,5 @@
 import type { AgentEvent } from '@cindy/maker-core';
 
-/** Hold the previous turn's completion until the queue or outstanding worker reports drain. */
 export class DeferredSessionCompletions {
   private readonly entries = new Map<string, { event: AgentEvent; suppressAttention: boolean }>();
 

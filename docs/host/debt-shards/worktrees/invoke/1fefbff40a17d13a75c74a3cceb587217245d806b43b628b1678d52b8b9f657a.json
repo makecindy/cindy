@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "worktree:generate-name",
+  "row": "| `worktree:generate-name` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

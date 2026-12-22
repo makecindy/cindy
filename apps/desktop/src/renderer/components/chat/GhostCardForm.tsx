@@ -19,7 +19,6 @@ import { formatByteSize } from '@cindy/maker-shared/file-preview';
 import { ImageLightbox } from './ImageLightbox';
 import { useTranslation } from 'react-i18next';
 
-/** Native card editor; autosaves never replace newer local edits. */
 export function GhostCardForm({
   fields,
   disabled,
@@ -39,8 +38,6 @@ export function GhostCardForm({
   images?: { cid: string; url: string }[];
   expanded?: boolean;
   onEnlarge?: () => void;
-  /** Where this window can load a card image from; undefined = not available (yet). Remote cards
-   *  only: their images stay on the task's computer. Omitted = use the card's own address. */
   mediaUrl?: (url: string) => string | undefined;
 }) {
   const { t } = useTranslation();
@@ -270,7 +267,6 @@ export function GhostCardForm({
   );
 }
 
-/** Grow with the draft and card width so signatures are visible during review. */
 function CardTextarea({ expanded = false, ...props }: TextareaProps & { expanded?: boolean }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {

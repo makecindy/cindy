@@ -1,34 +1,68 @@
-/**
- * 分离侧栏窗口「合并回主窗口」的唯一出口。
- *
- * 不可持久化会话(device-link 远程)的 tab 只在本 renderer 内存里,必须随
- * setDetached(false) 交接给主窗;可持久化会话的快照为 null,主窗按 SQLite 重新水合。
- */
-
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
-import { browserWebviewPool } from './browserWebviewPool';
-import { getBucket, getSingleTabSnapshot, getTabSnapshot } from '../store';
+import { ensureSidebarTabWindowsStateReady } from '@/lib/sidebarTabWindowState';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
+import type { SidebarReturnPhase } from '../../../../shared/sidebarTabWindow';
+import { isTabHostedHere } from './tabHosting';
+import { ensureHydrated, getBucket, getSingleTabSnapshot, getTabSnapshot, settleTabStateWrites } from '../store';
+
+async function returnAfterSaving(
+  phase: (value: SidebarReturnPhase) => Promise<unknown>,
+  commit: () => Promise<boolean>,
+): Promise<void> {
+  await phase('prepare');
+  let committed = false;
+  try {
+    committed = await commit();
+  } finally {
+    if (!committed) await phase('cancel').catch(() => {});
+  }
+}
 
 export async function mergeSidebarWindowBack(
   sessionId: string | null | undefined,
   tabId?: string,
+  ready?: Promise<void>,
 ): Promise<void> {
-  // 页签独立窗口:只交回指定的那个页签(不可持久化会话附内存态);窗口清空后 main 关窗。
   if (isSidebarTabWindow()) {
-    if (!tabId) return;
-    const snapshot = getSingleTabSnapshot(sessionId, tabId);
-    // 多页签窗口合并回去后窗口往往还在:必须先把这个页签的浏览器 guest 释放掉,否则它在
-    // 本窗口后台继续跑,主窗又按同一状态新建一份,两份页面写同一个页签状态。
+    const mergeBack = window.electronAPI.sidebarTabWindow?.mergeBack;
+    if (!tabId || !mergeBack) return;
     if (
       sessionId &&
       getBucket(sessionId).tabs.some((t) => t.id === tabId && t.kind === 'web-browser')
     ) {
-      browserWebviewPool.release(tabId);
+      const owner = getDataOwnerGeneration();
+      return returnAfterSaving((phase) => mergeBack({ tabId, snapshot: null, phase }), async () => {
+        await (ready ?? ensureHydrated(sessionId));
+        await settleTabStateWrites(sessionId, tabId);
+        if (
+          !isDataOwnerGenerationCurrent(owner) ||
+          !isTabHostedHere(tabId) ||
+          !getBucket(sessionId).tabs.some((tab) => tab.id === tabId)
+        ) return false;
+        await mergeBack({ tabId, snapshot: getSingleTabSnapshot(sessionId, tabId) });
+        return true;
+      });
     }
-    await window.electronAPI.sidebarTabWindow?.mergeBack?.({ tabId, snapshot });
+    await mergeBack({ tabId, snapshot: getSingleTabSnapshot(sessionId, tabId) });
     return;
   }
-  const snapshot = getTabSnapshot(sessionId);
-  const handoff = snapshot ? { snapshots: [snapshot] } : undefined;
-  await window.electronAPI.rightSidebarWindow.setDetached(false, handoff);
+  const sidebar = window.electronAPI.rightSidebarWindow;
+  const merge = () => {
+    const snapshot = getTabSnapshot(sessionId);
+    return sidebar.setDetached(false, snapshot ? { snapshots: [snapshot] } : undefined);
+  };
+  if (!isSidebarWindow()) {
+    await merge();
+    return;
+  }
+  const owner = getDataOwnerGeneration();
+  return returnAfterSaving((phase) => sidebar.setDetached(false, undefined, phase), async () => {
+    if (sessionId) await ensureHydrated(sessionId);
+    await ensureSidebarTabWindowsStateReady();
+    await settleTabStateWrites();
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+    await merge();
+    return true;
+  });
 }

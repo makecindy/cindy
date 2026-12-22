@@ -18,7 +18,6 @@ export interface AppRegistrationSuccessResult {
 }
 
 interface AppRegistrationBrandDiscovery {
-  /** Brand reported before credentials are complete (including pending responses). */
   tenantBrand?: LarkBrand;
 }
 
@@ -37,7 +36,6 @@ type HttpPostForm = (
 
 const log = makeScopedLogger('appRegistration');
 
-// 飞书 / Lark 的协议固定域名 —— 包内端点单点定义(2026-07 端点收敛),按 brand 二选一。
 export const FEISHU_ACCOUNTS_BASE_URL = 'https://accounts.feishu.cn';
 export const LARK_ACCOUNTS_BASE_URL = 'https://accounts.larksuite.com';
 export const FEISHU_OPEN_BASE_URL = 'https://open.feishu.cn';
@@ -79,16 +77,7 @@ export async function requestAppRegistration(
   form.set('archetype', 'PersonalAgent');
   form.set('auth_method', 'client_secret');
   form.set('request_user_info', 'open_id tenant_brand');
-  // 注: 飞书 OAuth device-code app/registration 没有公开的事件订阅参数。
-  // PersonalAgent archetype 默认只订 im.message.receive_v1, card.action.trigger
-  // 等其它事件需要用户登录飞书开放平台 console 手动添加 (UI 内部 API
-  // /developers/v1/callback/update 走 user session cookie + csrf, 程序无法调用)。
-  // 对照实现: lark-cli 同样不在此处订阅, 在 consume preflight 时报错让用户去 console
-  // (https://github.com/larksuite/cli/blob/main/internal/auth/app_registration.go).
 
-  // Device-code registration always bootstraps on Feishu. `brand` only picks
-  // the user-facing verification host; polling discovers the issuing tenant
-  // and switches to Lark when required.
   const res = await httpPostForm(registrationEndpoint('feishu'), form);
   const data = asRecord(res.body);
   const apiError = getString(data, 'error');

@@ -19,10 +19,8 @@ interface NativeAppIcon {
 }
 
 export interface AppIconState {
-  /** Choices this installed build can show, in the shared display order. */
   icons: AppIcon[];
   current: AppIcon;
-  /** Whether this system can show the dark artwork (iOS 18+ home screen icon styles). */
   darkArtwork: boolean;
 }
 
@@ -34,11 +32,6 @@ function nativeAppIcon(): NativeAppIcon | null {
   }
 }
 
-/**
- * The shared icon list arrives with JavaScript updates, the icons themselves
- * only with a native build: offer what both sides know. Null hides the
- * setting (Android, older builds, devices that cannot switch icons).
- */
 export function resolveAppIconState(native: NativeAppIconState): AppIconState | null {
   if (!native.supported) return null;
   const available = new Set(native.available);
@@ -65,7 +58,6 @@ export async function readAppIconState(): Promise<AppIconState | null> {
   }
 }
 
-/** Rejects when iOS refuses the change; the system shows its own confirmation. */
 export async function applyAppIcon(icon: AppIcon): Promise<void> {
   const native = nativeAppIcon();
   if (!native) throw new Error('App icons are not available in this build');

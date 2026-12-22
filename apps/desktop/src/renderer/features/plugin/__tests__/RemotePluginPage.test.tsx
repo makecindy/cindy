@@ -51,13 +51,19 @@ vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
   ),
 }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { device?: string }) =>
+      key === 'settings.ghosts.remote.updateRequired'
+        ? `Update Cindy on ${options?.device ?? '{{device}}'} to read its plugins.` : key,
+    i18n: { language: 'en' },
+  }),
   initReactI18next: { type: '3rdParty', init: vi.fn() },
   I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm }),
 }));
+vi.mock('../PluginShareButton', () => ({ PluginShareButton: () => null }));
 vi.mock('../GhostPluginPage', () => ({
   GhostPluginCard: ({ item, onManage, updateVersion, onUpdate }: {
     item: { name: string };
@@ -70,7 +76,7 @@ vi.mock('../GhostPluginPage', () => ({
       {updateVersion && onUpdate ? <button onClick={onUpdate}>Update to {updateVersion}</button> : null}
     </>
   ),
-  MarketPluginCard: ({ item }: { item: { name: string } }) => <output>{item.name}</output>,
+  MarketPluginCard: ({ item, onSelect }: { item: { name: string }; onSelect(): void }) => <button onClick={onSelect}>{item.name}</button>,
 }));
 vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../GhostPluginDetailView')>()),
@@ -78,6 +84,9 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
     toggleDisabled: boolean;
     onToggle(value: boolean): void;
     remoteConfiguration: React.ReactNode;
+    remoteFileUpdate?: boolean;
+    onUpdateFromFile(): void;
+    onUninstall?: () => void;
     onBack(): void;
     detail: { enabled: boolean };
   }) => (
@@ -88,6 +97,8 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
       </button>
       {props.remoteConfiguration}
       <button onClick={props.onBack}>Back</button>
+      {props.remoteFileUpdate ? <button onClick={props.onUpdateFromFile}>settings.ghosts.detail.updateFromFile</button> : null}
+      {props.onUninstall ? <button onClick={props.onUninstall}>Uninstall</button> : null}
     </>
   ),
 }));
@@ -179,8 +190,6 @@ beforeEach(() => {
   resetPluginCatalogMemoryForTest();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView = vi.fn();
-  // Supply the actual scroller geometry omitted by jsdom now that only real
-  // virtual rows are rendered.
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.tagName === 'MAIN' ? 800 : 150; });
@@ -220,8 +229,9 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-function openSourceMenu() {
-  fireEvent.keyDown(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }), { key: 'ArrowDown' });
+function sourceChoice(key: string) {
+  return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' }))
+    .getByRole('radio', { name: new RegExp(`^${key.replaceAll('.', '\\.')}\\d*$`) });
 }
 
 describe('selected plugin host', () => {
@@ -314,9 +324,6 @@ describe('selected plugin host', () => {
     expect(localGhosts).not.toHaveBeenCalled();
   });
 
-  // Unit / review finding 4: old Host snapshots were covered, but their finished
-  // recommendation placeholder was not. Keep three slots while capabilities
-  // are unknown, then remove them for either supported version-1 fallback.
   it.each(['version-1', 'invalid-params'] as const)('finishes recommendation loading on a non-paging Host: %s', async fallback => {
     const normal = invoke.getMockImplementation()!;
     let finish!: () => void;
@@ -339,8 +346,6 @@ describe('selected plugin host', () => {
     expect(invoke.mock.calls.some(call => call[2]?.[0]?.actionId === 'management:snapshot' && Object.keys(call[2][0].input).length === 0)).toBe(true);
   });
 
-  // Unit: distinguishing unknown from unsupported must not collapse a new
-  // Host's slots before its recommendations arrive (or finish with an error).
   it.each(['success', 'failure'] as const)('keeps the paging Host recommendation slots until its read finishes: %s', async outcome => {
     const normal = invoke.getMockImplementation()!;
     let finish!: (value: unknown) => void, fail!: (error: Error) => void;
@@ -356,7 +361,7 @@ describe('selected plugin host', () => {
     const section = screen.getByText('settings.ghosts.page.todayRecommendations').closest('section')!;
     expect(section.querySelectorAll('[data-recommendation-placeholder][aria-hidden="true"]')).toHaveLength(3);
     const items = Array.from({ length: 3 }, (_, index) => ({ pluginId: `rec-${index}`, ghostId: `rec-${index}`, name: `Recommendation ${index}`,
-      scope: 'public', publisherKind: 'official', releaseId: `release-${index}`, installState: 'not-installed' }));
+      scope: 'public', publisherKind: 'official', sourceType: 'server', releaseId: `release-${index}`, installState: 'not-installed' }));
     await act(async () => {
       if (outcome === 'success') finish(items);
       else fail(new Error('recommendations unavailable'));
@@ -365,16 +370,54 @@ describe('selected plugin host', () => {
       expect(screen.getByText('Recommendation 0')).toBeTruthy();
       expect(section.querySelectorAll('[data-recommendation-placeholder]')).toHaveLength(0);
     } else expect(screen.queryByText('settings.ghosts.page.todayRecommendations')).toBeNull();
+    expect(invoke.mock.calls.filter(call => call[2]?.[0]?.input?.read === 'recommendations').map(call => call[2][0].input))
+      .toEqual([{ read: 'recommendations', query: { publishers: 'public' } }]);
   });
 
-  // Unit / Codex 4583060230: cached paging capability made a hidden/offline
-  // remount read recommendations and erase them on failure. Foreground-only
-  // tests missed this effect: retain three cached items, then retry on activation.
+  it('opens and installs a community recommendation on the selected Host', async () => {
+    const normal = invoke.getMockImplementation()!;
+    const community: PluginMarketItem = {
+      pluginId: 'community-market', ghostId: 'community-notes', namespace: null, name: 'Community Notes',
+      description: null, author: 'Community', publisherKind: 'personal', scope: 'public', organizationId: null,
+      defaultInstall: false, releaseId: 'community-release', version: '1.0.0', publishedAt: '2026-11-26T00:00:00.000Z',
+      icon: null, installState: 'not-installed', enabled: null, sourceType: 'server', sourceMarketName: null,
+    };
+    const pool: PluginMarketItem[] = [community,
+      { ...community, pluginId: 'official-market', name: 'Official Notes', publisherKind: 'official' },
+      { ...community, pluginId: 'legacy-market', name: 'Legacy Notes', publisherKind: null },
+      { ...community, pluginId: 'installed-market', name: 'Installed Notes', installState: 'installed' },
+    ];
+    const manifest = { schemaVersion: 3, minCindyVersion: '0.1.61', id: community.ghostId,
+      name: community.name, version: community.version, kind: 'chip', entry: 'main.js' };
+    invoke.mockImplementation(async (device, channel, args) => {
+      if (args[0]?.input?.read === 'capabilities') return { effects: [], result: { catalogPaging: true } };
+      if (args[0]?.input?.read === 'recommendations') return { effects: [], result: pool };
+      if (args[0]?.actionId === 'management:market-detail') return { effects: [], result: { ...community, manifest } };
+      return normal(device, channel, args);
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
+    fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
+    const card = await screen.findByRole('button', { name: community.name });
+    expect(screen.queryByText('Installed Notes')).toBeNull();
+    fireEvent.click(card);
+    const install = await screen.findByRole('button', { name: 'settings.ghosts.market.install' });
+    fireEvent.click(install);
+    await waitFor(() => expect(notices.success).toHaveBeenCalledWith('settings.ghosts.remote.success'));
+    expect(invoke).toHaveBeenCalledWith('computer-a', 'maker:remote-resources:invoke', [expect.objectContaining({
+      actionId: 'management:begin', input: expect.objectContaining({
+        kind: 'install', pluginId: community.pluginId, expectedReleaseId: community.releaseId,
+        expectedManifest: expect.objectContaining({ id: community.ghostId }),
+      }),
+    })]);
+    expect(invoke.mock.calls.filter(call => call[2]?.[0]?.input?.read === 'recommendations')).toHaveLength(1);
+    expect(localGhosts).not.toHaveBeenCalled();
+  });
+
   it.each(['hidden', 'offline'] as const)('retains cached recommendations until the remote page is readable: %s', async blocked => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
     const normal = invoke.getMockImplementation()!;
     const items = Array.from({ length: 3 }, (_, index) => ({ pluginId: `rec-${index}`, ghostId: `rec-${index}`, name: `Recommendation ${index}`,
-      scope: 'public', publisherKind: 'official', releaseId: `release-${index}`, installState: 'not-installed' }));
+      scope: 'public', publisherKind: 'official', sourceType: 'server', releaseId: `release-${index}`, installState: 'not-installed' }));
     let fail = false;
     const recommendations = vi.fn(async () => {
       if (fail) throw new Error('Host unavailable');
@@ -410,9 +453,6 @@ describe('selected plugin host', () => {
     expect(recommendations).toHaveBeenCalledTimes(3);
   });
 
-  // Unit / Codex 4583482682: hidden remounts previously tested the installed
-  // tab only. A cached market tab older than 30 seconds must retain its data
-  // without catalog/count reads, then refresh each once through activation.
   it('defers stale market pages and counts on a hidden remount until activation', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
     const normal = invoke.getMockImplementation()!;
@@ -453,9 +493,6 @@ describe('selected plugin host', () => {
     expect(catalog.mock.calls.filter(([query]) => query.counts)).toHaveLength(1);
   });
 
-  // Unit / Greptile 4583847638: activation can finish the catalog before the
-  // installed snapshot. An unchanged late snapshot must not force a second
-  // round; a changed source still replaces already-read cards immediately.
   it.each(['unchanged', 'source-changed'] as const)('refreshes a returning market once before a slow snapshot: %s', async outcome => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
     const normal = invoke.getMockImplementation()!;
@@ -503,8 +540,6 @@ describe('selected plugin host', () => {
     } else expect(catalog.mock.calls.filter(([query]) => !query.counts).length).toBeGreaterThan(1);
   });
 
-  // Unit, #9487: reconnect previously refreshed the snapshot but retained stale market pages.
-  // The same installed set with a changed market release must display the new card.
   it('refreshes cached market cards after reconnect when installed versions are unchanged', async () => {
     let marketName = 'Old market release';
     const normal = invoke.getMockImplementation()!;
@@ -519,8 +554,7 @@ describe('selected plugin host', () => {
     const mounted = render(view(true));
     await screen.findByText('computer-a');
     fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
-    openSourceMenu();
-    fireEvent.click(screen.getByRole('option', { name: 'settings.ghosts.page.filterAll' }));
+    fireEvent.click(sourceChoice('settings.ghosts.page.filterAll'));
     await screen.findByText('Old market release');
     mounted.rerender(view(false));
     marketName = 'New market release';
@@ -529,10 +563,6 @@ describe('selected plugin host', () => {
     expect(screen.queryByText('Old market release')).toBeNull();
   });
 
-  // Unit / Codex C2: while unmounted the page cannot observe Host pushes.
-  // Reconnect tests keep the component mounted and miss a fresh cached remount.
-  // Re-enter within 30 seconds: show the cache during the read, then adopt the
-  // changed installed list, or preserve it with the existing read-failure UI.
   it.each(['success', 'failure'] as const)('revalidates a warm remote snapshot after remount: %s', async outcome => {
     vi.spyOn(Date, 'now').mockReturnValue(10_000);
     const first = render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
@@ -561,9 +591,6 @@ describe('selected plugin host', () => {
     }
   });
 
-  // Unit / Codex C3 (approved convergence): Settings keeps this page mounted
-  // under a hidden Skills tab. Online/mounted tests missed background focus
-  // reads; initial-hidden and subsequently-hidden paths share the same guard.
   it.each(['initially-hidden', 'hidden-after-read'] as const)('does not read a hidden remote Host on foreground: %s', async path => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
     const normal = invoke.getMockImplementation()!;
@@ -792,8 +819,6 @@ describe('selected plugin host', () => {
     await screen.findByTestId('original-settings');
     expect((screen.getByText('Disable') as HTMLButtonElement).disabled).toBe(false);
   });
-  // A page fixed to a computer it already names (cloud settings) leaves out only the
-  // plain 「正在管理」 notice; what this page alone knows still shows here.
   it('leaves the plain managing notice to the hosting page and keeps offline', async () => {
     projects();
     const device = { deviceId: 'computer-a', name: 'A' };
@@ -856,6 +881,97 @@ describe('selected plugin host', () => {
       attachment: 'sandbox-transferred-package',
     });
   });
+  it('warns in the remote confirmation when the Host reports a changed custom-market source', async () => {
+    const pick = vi.fn(async () => ({ attachment: 'sandbox-transferred-package' }));
+    Object.assign(window.electronAPI.deviceLink, { pickPluginPackage: pick });
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) => {
+      const request = args?.[0];
+      if (request?.actionId === 'management:begin' || request?.actionId === 'management:operation')
+        return { effects: [], result: { operationId: request.input.operationId, phase: 'confirmation', consent: {
+          requestId: 'source-switch', initiator: 'user', origin: 'custom-market', originLabel: 'Acme',
+          originSource: { kind: 'git', repository: 'git.example.test/acme/plugins', sourceId: 'AbCdEfGhIjKlMnOpQrStUv' },
+          originSourceChanged: true,
+          facts: { kind: 'update', ghostId: 'weather', name: 'Weather', version: '2.0.0', previousVersion: '1.0.0',
+            added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false },
+        } } };
+      return normal(device, channel, args);
+    });
+    confirm.mockResolvedValue(false);
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.install' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalled());
+    const [options] = confirm.mock.calls[0] as unknown as [{ content: Parameters<typeof render>[0] }];
+    const { unmount } = render(options.content);
+    expect(screen.getByText('settings.ghosts.installConsent.originSourceChanged')).toBeTruthy();
+    unmount();
+  });
+  it('reports a failed file transfer as an action failure', async () => {
+    Object.assign(window.electronAPI.deviceLink, {
+      pickPluginPackage: vi.fn(async () => { throw new Error('FILE_PEER_CANCELLED'); }),
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.click(screen.getByRole('button', { name: 'computer-b' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.updateFromFile' }));
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(
+      'settings.ghosts.remote.actionFailed', expect.objectContaining({ action: expect.any(Object) }),
+    ));
+    expect(notices.error).not.toHaveBeenCalledWith(
+      'settings.ghosts.remote.readFailed', expect.anything(),
+    );
+    expect(invoke.mock.calls.some((call) => call[2][0].actionId === 'management:begin')).toBe(false);
+  });
+  it('keeps installed plugins visible with guidance while hiding file install and file update', async () => {
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation((device, channel, args) =>
+      args[0]?.actionId === 'management:snapshot' && args[0].input?.read !== 'capabilities'
+        ? Promise.resolve({ effects: [], result: { ...snapshot(device), installFile: false } })
+        : normal(device, channel, args),
+    );
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.page.addPluginAria' })).toBeNull();
+    expect(screen.getByText('settings.ghosts.remote.fileInstallUnavailable')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'computer-b' }));
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.updateFromFile' })).toBeNull();
+  });
+  it('reserves the add control while file-install capability is loading', async () => {
+    const normal = invoke.getMockImplementation()!;
+    let finish!: (value: unknown) => void;
+    invoke.mockImplementation((device, channel, args) =>
+      args[0]?.actionId === 'management:snapshot' && args[0].input?.read !== 'capabilities'
+        ? new Promise(resolve => { finish = resolve; })
+        : normal(device, channel, args),
+    );
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    const add = screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' });
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+    await act(async () => finish({ effects: [], result: { ...snapshot('computer-b'), installFile: false } }));
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.page.addPluginAria' })).toBeNull();
+  });
+  it.each([
+    ['GHOST_REINSTALL_CLEANUP_PENDING', 'reinstallCleanupPending'],
+    ['GHOST_REINSTALL_STARTUP_CLEANUP_PENDING', 'reinstallStartupCleanupPending'],
+  ])('shows %s on the existing file install entry', async (errorCode, key) => {
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) =>
+      args[0]?.actionId === 'management:begin'
+        ? { effects: [], result: { operationId: args[0].input.operationId, phase: 'failed', errorCode } }
+        : normal(device, channel, args),
+    );
+    Object.assign(window.electronAPI.deviceLink, {
+      pickPluginPackage: vi.fn(async () => ({ attachment: 'sandbox-transferred-package' })),
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.install' }));
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(`settings.ghosts.errors.${key}`));
+  });
   it('keeps add-plugin disabled while offline', async () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online={false} />);
     expect(
@@ -882,6 +998,30 @@ describe('selected plugin host', () => {
     ui.rerender(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online active />);
     await screen.findByText('computer-a');
   });
+  it('preserves a corrupt receipt fingerprint when uninstalling a remote plugin', async () => {
+    const fingerprint = 'a'.repeat(64);
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) => {
+      if (args[0]?.actionId === 'management:snapshot') {
+        const data = snapshot(device);
+        (data.ghosts[0] as { approval: unknown }).approval = { state: 'invalid', fingerprint };
+        return { effects: [], result: data };
+      }
+      return normal(device, channel, args);
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
+    fireEvent.click(await screen.findByText('computer-a'));
+    fireEvent.click(screen.getByText('Uninstall'));
+    await waitFor(() =>
+      expect(invoke.mock.calls.some((c) => c[2][0].actionId === 'management:begin')).toBe(true),
+    );
+    const call = invoke.mock.calls.find((c) => c[2][0].actionId === 'management:begin')!;
+    expect(call[2][0].input).toMatchObject({
+      kind: 'uninstall',
+      expectedInstalledApproval: 'invalid:' + fingerprint,
+    });
+  });
+
   it('routes enable/disable with target physical instance and approval without reading the local store', async () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
     fireEvent.click(await screen.findByText('computer-a'));
@@ -1124,6 +1264,16 @@ describe('selected plugin host', () => {
     expect(screen.getByText('settings.ghosts.remote.unsupported')).toBeTruthy();
     expect(invoke.mock.calls.some((c) => c[2][0].actionId === 'management:begin')).toBe(false);
   });
+  it('asks to update an old computer instead of offering a futile refresh', async () => {
+    invoke.mockRejectedValue(new Error(
+      "[CHANNEL_NOT_ALLOWED] channel 'maker:remote-resources:manifest' not allowed remotely",
+    ));
+    render(<RemotePluginPage device={{ deviceId: 'old', name: 'Old' }} online />);
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(
+      'Update Cindy on Old to read its plugins.',
+      { action: undefined },
+    ));
+  });
   const legacyItem = {
     ref: { collectionId: 'plugins', kind: 'plugin', id: '_ns__team__notes' },
     revision: 'r1',
@@ -1323,8 +1473,6 @@ describe('selected plugin host', () => {
   });
 });
 
-// unit: the remote task prompt must negotiate before sending, and a lost approval
-// receipt must never replay consent. Minimum input: one pending UI plugin and one answer.
 describe('remote task interactive-page consent prompt', () => {
   function setup(capability: boolean, lost = false) {
     const normal = invoke.getMockImplementation()!;
@@ -1363,15 +1511,11 @@ describe('remote task interactive-page consent prompt', () => {
     const begin = invoke.mock.calls.find(c => c[2]?.[0]?.actionId === 'management:begin')!;
     expect(begin[2][0].input).toMatchObject({ kind: 'approve-ui', uiConsentVersion: 1 });
     expect(confirm).toHaveBeenCalledOnce();
-    // Poll with fake time; no network replay and no second consent dialog.
     await act(async () => { await vi.advanceTimersByTimeAsync(2400); });
     expect(invoke.mock.calls.filter(c => c[2]?.[0]?.actionId === 'management:operation').length).toBeGreaterThan(1);
     expect(invoke.mock.calls.filter(c => c[2]?.[0]?.actionId === 'management:answer')).toHaveLength(1);
     expect(confirm).toHaveBeenCalledOnce();
   });
-  // #4423428047, unit: real prompt + RPC adapter; previous coverage only rejected
-  // an already-created operation. A stale begin must refresh and allow an explicit
-  // retry; a lost begin receipt must keep querying without replaying approval.
   it.each(['NOT_FOUND', 'receipt lost'])('recovers a %s begin without replaying it', async failure => {
     setup(true);
     const normal = invoke.getMockImplementation()!;
@@ -1416,8 +1560,6 @@ describe('remote task interactive-page consent prompt', () => {
       expect(notices.error).not.toHaveBeenCalled();
     }
   });
-  // M04, unit: a confirmation for an updated install fails; the prompt must not
-  // silently disappear. Existing tests only covered success and lost receipts.
   it('shows the existing changed-plugin notice for a stale page approval', async () => {
     setup(true);
     const normal = invoke.getMockImplementation()!;
@@ -1439,8 +1581,6 @@ describe('remote task interactive-page consent prompt', () => {
     expect(invoke.mock.calls.filter(c => c[2]?.[0]?.actionId === 'management:answer')).toHaveLength(1);
     expect(screen.queryByText('newChat.pluginUi.ready')).toBeNull();
   });
-  // Unit: a failed notification read after a successful empty snapshot must remain
-  // stale, without retrying in a loop; the next actual composer subscription retries.
   it('retries stale discovery on remount after a failed plugin notification read', async () => {
     setup(true);
     const normal = invoke.getMockImplementation()!;
@@ -1474,8 +1614,6 @@ describe('remote task interactive-page consent prompt', () => {
     second.unmount();
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   });
-  // Unit: notifications arriving during a failing read must get one follow-up,
-  // even when the composer stays mounted and no further events arrive.
   it('keeps a coalesced refresh queued during a failed consent read', async () => {
     setup(true);
     const normal = invoke.getMockImplementation()!;
@@ -1511,8 +1649,6 @@ describe('remote task interactive-page consent prompt', () => {
     ui.unmount();
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   });
-  // Unit: neither relay nor target disconnects replay missed plugin notifications.
-  // Exercise the retained production entry with no mounted consumers, then remount.
   it.each(['relay', 'target', 'target-before-relay', 'peer-reset', 'peer-reopened'])('invalidates retained discovery across a %s disconnect without consumers', async source => {
     setup(true);
     const normal = invoke.getMockImplementation()!;
@@ -1554,8 +1690,6 @@ describe('remote task interactive-page consent prompt', () => {
         if (source !== 'relay') presence({ deviceId: 'computer-a', online: false } as never);
         if (source !== 'target') status({ status: 'connecting' });
         if (source === 'target') presence({ deviceId: 'computer-a', online: true } as never);
-        // A new relay connection never replays target presence. The directory can
-        // confirm online on remount even though this entry saw the old offline push.
         else status({ status: 'online' });
       }
       await vi.advanceTimersByTimeAsync(1000);
@@ -1572,8 +1706,6 @@ describe('remote task interactive-page consent prompt', () => {
     expect(offPeerReset).toHaveBeenCalledOnce();
     expect(offPeerReopened).toHaveBeenCalledOnce();
   });
-  // Unit: the real directory Hook initially reports offline until getState settles.
-  // A second composer used to destroy the first composer's live shared subscription.
   it('preserves shared consent through directory initialization and refreshes after a real disconnect', async () => {
     setup(true);
     directoryMode.real = true;
@@ -1617,7 +1749,6 @@ describe('remote task interactive-page consent prompt', () => {
     expect(subscribe).toHaveBeenCalledTimes(2);
     first.unmount();
     second.unmount();
-    // All-composer route replacement also starts with the real Hook's offline value.
     const switched = render(<RemotePluginUiEnablePrompt deviceId="computer-a" />);
     await act(async () => {});
     expect(reads()).toBe(3);
@@ -1625,8 +1756,6 @@ describe('remote task interactive-page consent prompt', () => {
     switched.unmount();
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   });
-  // Unit: two actual composers and 45 notifications previously caused 90 full reads.
-  // Exercise capability negotiation, old Hosts and the shared production subscription.
   it.each([true, false])('shares and coalesces consent reads (compact Host: %s)', async compact => {
     setup(true);
     const normal = invoke.getMockImplementation()!;
@@ -1674,11 +1803,6 @@ describe('remote task interactive-page consent prompt', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     vi.useRealTimers();
   });
-  // Unit, real prompt + push listener. Every remote task composer mounts this prompt; a
-  // working teammate's status pushes re-read the ~1 MB plugin snapshot each time and
-  // starved the link to that computer (2026-11-03: 86 snapshots, 129.5 MB). Plugin
-  // changes are always pushed with collectionId "plugins"; other collections must not
-  // re-read it, while a plugin change still must.
   it.each([
     ['teammates', 0],
     ['bot-groups', 0],
@@ -1708,17 +1832,14 @@ describe('remote task interactive-page consent prompt', () => {
 
 });
 
-// Unit / round-5: the remote source control shares the same viewport contract.
-// The old remote setter did not start the new list when its bar was pinned.
 it.each([[120, 50], [-50, 0]])('switches a remote source without forcing an unpinned bar (top=%s)', async (top, expected) => {
   render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
   await screen.findByText('computer-a');
   fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
   const marker = document.querySelector('[data-catalog-region="heading"]')!.previousElementSibling!;
   const root = screen.getByRole('main');
-  openSourceMenu();
-  expect(screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.official' }).getAttribute('data-state')).toBe('checked');
-  const option = screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.community' });
+  expect(sourceChoice('settings.ghosts.market.publisherKind.official').getAttribute('aria-checked')).toBe('true');
+  const option = sourceChoice('settings.ghosts.market.publisherKind.community');
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
   vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 800, 0));
   root.scrollTop = 50; fireEvent.click(option);

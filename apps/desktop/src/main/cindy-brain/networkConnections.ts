@@ -24,8 +24,6 @@ interface Connection {
   detach(): void;
 }
 
-/** Host-owned live connections. Both launchers use this same cursor buffer and
- * lifetime implementation; transports never receive credentials or authority. */
 export class HostNetworkConnections {
   private readonly entries = new Map<string, Connection>();
   private readonly pending = new Set<Promise<unknown>>();
@@ -34,6 +32,14 @@ export class HostNetworkConnections {
 
   count(owner: string): number {
     return [...this.entries.values()].filter(entry => entry.owner === owner).length;
+  }
+
+  activeExchangeCount(): number {
+    let count = this.pending.size;
+    for (const entry of this.entries.values()) {
+      if (!entry.socket || entry.socket.readyState === WebSocket.CONNECTING || entry.socket.bufferedAmount > 0) count += 1;
+    }
+    return count;
   }
 
   private create(owner: string, assertCurrent: () => void, signal?: AbortSignal): Connection {

@@ -1,7 +1,6 @@
 import { expect, it } from 'vitest';
 import { workspacePathsEqual } from '@/session/workspaceSelection';
 
-// Remote host path strings; independent of the test runner's filesystem.
 it.each([
   ['D:\\projects\\cindy', 'd:/PROJECTS/cindy/'],
   ['D:\\', 'd:/'],

@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { usageCostTotals, type UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import { formatTurnCostMoney } from '@/lib/usageFormat';
+import { groupConversationCosts } from '@/lib/turnUsageModels';
 
 const subtotalKinds = ['actual-cost', 'value-estimate'] as const;
 
@@ -24,7 +25,8 @@ export function UsageCostDetails({ rows }: { rows: UsageCostRow[] | null | undef
         </p>
       ) : (
         ['conversation', 'additional'].map((category) => {
-          const group = rows.filter((row) => row.category === category);
+          const items = rows.filter((row) => row.category === category);
+          const group = category === 'conversation' ? groupConversationCosts(items) : items;
           if (!group.length) return null;
           return (
             <section key={category} className="space-y-2">
@@ -32,7 +34,7 @@ export function UsageCostDetails({ rows }: { rows: UsageCostRow[] | null | undef
                 <span>{t(`usageCost.${category}`)}</span>
                 <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
                   {subtotalKinds.flatMap((kind) => {
-                    const matchingRows = group.filter((row) => row.money.kind === kind);
+                    const matchingRows = items.filter((row) => row.money.kind === kind);
                     return usageCostTotals(matchingRows).map((money) => (
                       <span key={`${kind}-${money.currency}`}>
                         {t(usageCostKindLabel(kind, matchingRows

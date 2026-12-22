@@ -324,7 +324,6 @@ describe('history Main admission and owner boundary', () => {
       });
       const signal = new AbortController().signal;
       const publish = vi.fn(async () => {
-        // Real card persistence re-enters this same route lock.
         expect(h.routeLocks.has(task.sessionId)).toBe(false);
       });
       const result = integrateCompletionForBuild(task, signal, publish);
@@ -812,7 +811,6 @@ describe('history Main admission and owner boundary', () => {
   });
 });
 
-/** Two independent completed tasks; the newer row is intentionally listed first. */
 async function batchFixture() {
   const original = h.rows[0];
   h.rows = [

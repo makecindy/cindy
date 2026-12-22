@@ -6,11 +6,6 @@ import type { TemplateCapability } from '../types.js';
 
 const CAPABILITY_VOCABULARY: TemplateCapability[] = ['worktree', 'pr', 'web', 'params'];
 
-/**
- * 提取 prompt 里的 {{param}} 占位符集合。
- * 正则与运行时替换（engine/template.ts）完全一致：更宽松的写法（如 `{{ topic }}`）
- * 会测试通过但运行时不替换。
- */
 function promptPlaceholders(prompt: string): Set<string> {
   const keys = new Set<string>();
   for (const match of prompt.matchAll(/\{\{([A-Za-z0-9_-]+)\}\}/g)) {
@@ -30,7 +25,6 @@ describe('BUILTIN_TEMPLATES', () => {
     for (const template of BUILTIN_TEMPLATES) {
       expect(categoryIds.has(template.category), `${template.id} category`).toBe(true);
     }
-    // desktop 模板网格是两列，每类超过 2 条会折行（2026-07-24 产品确认每类固定 2 条）。
     for (const category of TEMPLATE_CATEGORIES) {
       expect(
         BUILTIN_TEMPLATES.filter((t) => t.category === category.id).length,
@@ -82,8 +76,6 @@ describe('BUILTIN_TEMPLATES', () => {
           capability,
         );
       }
-      // chip 与真实行为字段联动，防止手工双写漂移：
-      // 有参数 ⇔ 标 params；开 worktree ⇔ 标 worktree。
       expect(capabilities.includes('params'), `${template.id} params chip`).toBe(
         (template.parameters ?? []).length > 0,
       );

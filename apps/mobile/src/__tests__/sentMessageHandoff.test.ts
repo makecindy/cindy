@@ -82,7 +82,6 @@ describe('sent message handoff', () => {
     const raw = [firstSwitch, echo, secondSwitch, ...(echoed ? [nextEcho] : [])];
     const expected = ['switch-first', 'sent', 'switch-next', 'next'];
     expect(projectOptimisticUserMessages(raw, slots).map((message) => message.clientId)).toEqual(expected);
-    // A stale history page can still omit the first echo held by its reservation.
     expect(projectOptimisticUserMessages(raw.filter((message) => message.clientId !== 'sent'), slots)
       .map((message) => message.clientId)).toEqual(expected);
     const history = [firstSwitch, echo, secondSwitch, nextEcho];
@@ -107,7 +106,6 @@ describe('sent message handoff', () => {
     const snapshot = view.getSnapshot();
     const displayed = handoff.reconcile(snapshot, []).messages;
     let slots = appendOptimisticUserMessage([], [], queued, 's', displayed);
-    // A fresh push received before React renders must also precede the send.
     const freshSlots = appendOptimisticUserMessage([], [freshReply], queued, 's', displayed);
     expect(projectOptimisticUserMessages([...displayed, freshReply, nextReply], freshSlots)
       .map((row) => row.clientId)).toEqual(['previous-user', 'previous-reply', 'fresh-reply', 'sent', 'next-reply']);
@@ -125,7 +123,7 @@ describe('sent message handoff', () => {
       'message-previous-user', 'message-previous-reply', 'message-sent', 'message-next-reply',
     ];
     expect(render()).toEqual(expected);
-    await view.refresh(); // A stale history refresh must retain the same position.
+    await view.refresh();
     expect(render()).toEqual(expected);
     history = [previousUser, previousReply, echo, nextReply];
     await view.refresh();
@@ -157,7 +155,7 @@ describe('sent message handoff', () => {
     };
     expect(render([], new Set(['sent'])).map((item) => item.key)).toEqual(['message-sent']);
     expect(render([echo]).map((item) => item.key)).toEqual(['message-sent']);
-    await view.refresh(); // A page requested before enqueue finishes after the push.
+    await view.refresh();
     const stale = render([echo]);
     expect(stale.map((item) => item.key)).toEqual(['message-sent']);
     expect(JSON.stringify(stale)).toContain('authoritative hello');
@@ -166,7 +164,6 @@ describe('sent message handoff', () => {
     await view.refresh();
     expect(render([echo]).map((item) => item.key)).toEqual(['message-sent']);
     expect(slots).toHaveLength(0);
-    // After ownership transfers, clear/rewind must not resurrect a local copy.
     history = [];
     await view.refresh();
     expect(render([])).toEqual([]);
@@ -175,7 +172,6 @@ describe('sent message handoff', () => {
 
   it.each([false, true])('covers drain before the queued frame commits (reserved=%s)', (reserved) => {
     let slots = reserved ? appendOptimisticUserMessage([], [], queued, 's') : [];
-    // React never observed pendingQueue=[queued]. Completion still owns the bubble.
     const settling = settleEnqueueResult([], queued, true, queueInput());
     slots = [...reconcileOptimisticUserMessages(slots, [], new Set(settling.map((item) => item.clientId)), none)];
     const pending = buildPendingSendItems({ queue: [], settling, outbox: [], hiddenClientIds: none,
@@ -274,6 +270,40 @@ describe('sent message handoff', () => {
     expect(settleEnqueueResult([], queued, true, queueInput([], { [field]: new Set(['sent']) }))).toEqual([]);
   });
 
+  it('requires an ordered, finished reply for the confirmed input across history and live windows', async () => {
+    const input = { ...echo, rowid: 10 };
+    const reply: RemoteMessage = { ...input, id: 'reply', clientId: 'reply', role: 'assistant', rowid: 11,
+      createdAt: '2026-09-17T00:00:02Z', agentMeta: { turnCompleted: true } };
+    const previous = { ...reply, id: 'old', clientId: 'old', createdAt: '2026-09-16T23:59:59Z', rowid: 9 };
+    const view = new HistoryViewController<RemoteMessage>({
+      page: async () => ({ version: 1, items: projectHistoryView([previous, input], false), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    const snapshot = view.getSnapshot();
+    const scope = { sessionId: input.sessionId, clientIds: new Set([input.clientId]) };
+    const settled = (...live: RemoteMessage[]) => repliedHistoryUserClientIds(snapshot, live, scope).has(input.clientId);
+    const other = { ...input, id: 'other', clientId: 'other', createdAt: '2026-09-17T00:00:01Z' };
+    expect(repliedHistoryUserClientIds(snapshot, [reply])).toEqual(none);
+    expect(repliedHistoryUserClientIds(snapshot, [reply], { ...scope, clientIds: new Set(['other']) })).toEqual(none);
+    expect(settled({ ...reply, sessionId: 'elsewhere' })).toBe(false);
+    expect(settled({ ...previous, createdAt: reply.createdAt })).toBe(false);
+    expect(settled({ ...reply, createdAt: '2026-09-16T23:59:59Z' })).toBe(false);
+    expect(settled({ ...reply, createdAt: input.createdAt, rowid: 9 })).toBe(false);
+    expect(settled({ ...reply, createdAt: input.createdAt, rowid: undefined })).toBe(false);
+    expect(settled({ ...reply, createdAt: 'invalid' })).toBe(false);
+    expect(settled({ ...reply, agentMeta: null })).toBe(false);
+    expect(settled({ ...reply, agentMeta: { isStreaming: true, turnCompleted: true } })).toBe(false);
+    expect(settled({ ...reply, content: { streaming: true } })).toBe(false);
+    expect(settled({ ...reply, id: 'mobile-stream-reply' })).toBe(false);
+    expect(settled(other, reply)).toBe(false);
+    expect(settled({ ...other, createdAt: input.createdAt, rowid: undefined }, reply)).toBe(false);
+    expect(settled({ ...reply, createdAt: input.createdAt })).toBe(true);
+    expect(settled({ ...other, createdAt: '2026-09-16T23:59:59Z' }, reply)).toBe(true);
+    expect(settled({ ...reply, rowid: undefined })).toBe(true);
+  });
+
   it('只有后面已出现消息的已确认用户行才算 turn 跑过', async () => {
     const previousReply: RemoteMessage = { ...echo, id: 'previous-reply', clientId: 'previous-reply', role: 'assistant', createdAt: '2026-09-16T23:59:10Z' };
     const reply: RemoteMessage = { ...previousReply, id: 'reply', clientId: 'reply', createdAt: '2026-09-17T00:00:10Z' };
@@ -284,9 +314,7 @@ describe('sent message handoff', () => {
       expanded: async () => undefined,
     });
     await view.refresh();
-    // 权威历史已落库用户行、实时推送还停在上一条回复:派发前钩子期间,不算跑过。
     expect(repliedHistoryUserClientIds(view.getSnapshot(), [previousReply])).toEqual(new Set());
-    // 实时推送先到回复(快速 turn),权威历史还没刷新:算跑过。
     expect(repliedHistoryUserClientIds(view.getSnapshot(), [echo, reply])).toEqual(new Set(['sent']));
     history = [previousReply, echo, reply];
     await view.refresh();

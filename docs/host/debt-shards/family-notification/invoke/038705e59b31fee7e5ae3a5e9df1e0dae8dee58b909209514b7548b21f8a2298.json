@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "notification:list-manual-unread",
+  "row": "| `notification:list-manual-unread` | invoke | contract | — | 0 | `appBadgeService.ts` |",
+  "retiredDebt": false
+}

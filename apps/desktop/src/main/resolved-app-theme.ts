@@ -6,12 +6,10 @@ export function isAppThemeMode(value: unknown): value is AppThemeMode {
   return value === 'system' || value === 'light' || value === 'dark';
 }
 
-/** Keep the renderer-resolved app theme available for windows created later. */
 export function rememberResolvedAppTheme(isDark: boolean): void {
   lastResolvedIsDark = isDark;
 }
 
-/** Fall back to the persisted theme snapshot until the renderer resolves this run's preference. */
 export function resolveAppThemeIsDark(
   systemIsDark: boolean,
   persistedMode: AppThemeMode = 'system',

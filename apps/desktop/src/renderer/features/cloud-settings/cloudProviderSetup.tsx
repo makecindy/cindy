@@ -25,7 +25,6 @@ const AGENTS: Agent[] = ['claude-code', 'codex', 'pi'];
 const hasHeaders = (headers: unknown) =>
   !!headers && typeof headers === 'object' && Object.keys(headers).length > 0;
 
-/** Request headers move from the configuration into the secrets; keys never stay inline. */
 export function splitProviderSecrets(
   config: CustomProviderConfig,
   keys: Partial<Record<Agent, string>> = {},
@@ -54,7 +53,6 @@ export function splitProviderSecrets(
   };
 }
 
-/** API key and request headers of a probe; the rest is staged in the clear. */
 function splitProbe<T extends { apiKey?: string | null; headers?: Record<string, string> }>(
   input: T,
 ): { request: Omit<T, 'apiKey' | 'headers'>; secrets: CloudProviderSetupSecrets | null } {
@@ -66,11 +64,6 @@ function splitProbe<T extends { apiKey?: string | null; headers?: Record<string,
   return { request, secrets: Object.keys(secrets).length ? secrets : null };
 }
 
-/**
- * The cloud instance as the wizard's and connection form's setup source. Steps without
- * secrets use the private channel; API keys, request headers and sign-ins run on the
- * instance's setup ticket, whose sign-in prompt the wizard shows.
- */
 export function useCloudProviderSetup({
   supported,
   send,
@@ -81,7 +74,6 @@ export function useCloudProviderSetup({
   auth: Auth;
 }): {
   source: ProviderSetupSource | null;
-  /** The instance's own Claude Code, Codex or Grok sign-in (the detail header's button). */
   nativeLogin(
     agent: 'claude' | 'codex' | 'xai',
     method?: 'browser' | 'device',
@@ -91,12 +83,9 @@ export function useCloudProviderSetup({
   sendRef.current = send;
   const authRef = useRef(auth);
   authRef.current = auth;
-  // A ticket runs once; a used one is replaced by listing again.
   const used = useRef(new Set<string>());
   const value = async <T,>(request: CloudProviderWrite): Promise<T> =>
     (await sendRef.current(request)).value as T;
-  // The instance runs one ticket operation at a time and refuses an overlapping one, while
-  // the local form freely saves during a detection. Queue them and wait until it is idle.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const detectTurn = useRef(0);
   const idle = async () => {
@@ -107,7 +96,6 @@ export function useCloudProviderSetup({
     throw new Error('SETUP_BUSY');
   };
 
-  /** Resolves undefined when `wanted` says a newer request superseded it before its turn. */
   const apply = (
     kind: CloudProviderSetupKind,
     request: Record<string, unknown>,
@@ -130,7 +118,6 @@ export function useCloudProviderSetup({
     const find = (items: ManagementItem[] | undefined) =>
       items?.find((item) => item.id === CLOUD_PROVIDER_SETUP_ITEM);
     let item = find(authRef.current.items);
-    // Tickets expire after a few minutes and run once; list again for a fresh one.
     const stale = (candidate: ManagementItem | undefined) =>
       !candidate?.actions[0] ||
       used.current.has(candidate.actions[0].id) ||
@@ -190,15 +177,12 @@ export function useCloudProviderSetup({
         ) as never;
       },
       async detectProvider(input) {
-        // A started remote detection cannot be withdrawn; the form ignores a superseded result.
-        // Withdrawing still skips a keyed detection that is queued and has not started.
         if ('cancel' in input) {
           detectTurn.current++;
           return { candidates: [], reason: 'insufficient_evidence' };
         }
         const { request, secrets } = splitProbe(input);
         if (!secrets) return value({ op: 'detect', request: input }) as never;
-        // Only the latest keyed detection spends a ticket; queued older ones are skipped.
         const turn = ++detectTurn.current;
         return ((await apply('detect', request, secrets, () => turn === detectTurn.current)) ?? {
           candidates: [],
@@ -237,7 +221,6 @@ export function useCloudProviderSetup({
       deleteCustomProvider: (providerId) =>
         value({ op: 'custom-delete', providerId: storedCustomProviderId(providerId) }),
       async readCustomProviderKey() {
-        // Saved keys stay on the instance; the form asks again only when an endpoint changes.
         throw new Error('KEY_ON_INSTANCE');
       },
       async providerOAuthLogin(providerId, options) {
@@ -248,8 +231,6 @@ export function useCloudProviderSetup({
           })) as { ok: boolean; reason?: string };
         } catch (error) {
           if (!(error instanceof Error) || error.message !== 'SETUP_FAILED') throw error;
-          // The sign-in did not finish: a real failure, which the shared wizard says in its own
-          // words, 「X 登录失败，请重试」.
           return { ok: false, reason: 'login_failed' };
         }
       },
@@ -260,7 +241,6 @@ export function useCloudProviderSetup({
       localAccountLogin: (kind) => nativeLogin(kind),
       cancelLocalAccountLogin: cancel,
     }),
-    // Methods read the latest catalog and tickets through refs.
     [],
   );
 
@@ -278,7 +258,6 @@ export function useCloudProviderSetup({
   };
 }
 
-/** A running sign-in on the instance: device code, browser link, or the callback form. */
 export function CloudLoginPrompt({ auth, disabled = false }: { auth: Auth; disabled?: boolean }) {
   const { t } = useTranslation();
   const prompt = auth.prompt;
@@ -327,7 +306,6 @@ export function CloudLoginPrompt({ auth, disabled = false }: { auth: Auth; disab
         )}
       </div>
     );
-  // Progress read back after an unknown result: what it is doing, or that it cannot be read.
   if (auth.settling)
     return (
       <CloudAuthProgress
