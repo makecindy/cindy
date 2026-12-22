@@ -635,6 +635,74 @@ describe('model advanced editor', () => {
     result.unmount();
   });
 
+  describe('configured windows on a subscription plan', () => {
+    const id = 'deepseek-v4.1-flash-economy';
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'volcengine-agent-plan')!;
+    const presetWindow = preset.runtimes.pi!.models.find(item => item.id === id)!.contextWindow!;
+    const planDrawer = (windows: Partial<Record<typeof agents[number], number>>, presets = BUNDLED_CATALOG.presets) => {
+      const source = { ...buildUserProvider({ id: 'ark-plan', name: 'Plan', runtimes: Object.fromEntries(agents.map(agent => [agent, {
+        ...preset.runtimes[agent]!, catalogPresetId: preset.id,
+        models: [{ id, name: 'Economy', ...(windows[agent] ? { contextWindow: windows[agent] } : {}) }],
+      }])) }, { presets, modelRegistry: BUNDLED_CATALOG.modelRegistry ?? undefined }), connected: true } as ProviderView;
+      return <ModelAdvancedDrawer provider={source} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+        row={{ id, name: 'Economy', avail: [...agents], byAgent: Object.fromEntries(agents.map(agent => [agent, source.models[agent]![0]])) }}
+        onDisable={vi.fn()} disabled={false} paymentRequired={false} />;
+    };
+    const input = () => screen.getByLabelText<HTMLInputElement>('settings.providers.models.advanced.contextLimitAria');
+
+    it('shows the configured window, lets a saved limit override it and resets back to it', () => {
+      const windows = { 'claude-code': 500_000, codex: 500_000, pi: 500_000 };
+      const rendered = render(planDrawer(windows));
+      expect(input().value).toBe('500000');
+      fireEvent.change(input(), { target: { value: '1024k' } });
+      fireEvent.keyDown(input(), { key: 'Enter' });
+      expect(mocks.setLimit).toHaveBeenCalledWith(1_024_000);
+      mocks.limit = 300_000;
+      rendered.rerender(planDrawer(windows));
+      expect(input().value).toBe('300000');
+      const heading = screen.getByRole('heading', { name: 'settings.providers.models.advanced.contextLimit' });
+      fireEvent.click(within(heading.closest('section')!).getByRole('button', { name: 'settings.providers.models.advanced.restoreDefault' }));
+      expect(mocks.reset).toHaveBeenCalledOnce();
+      expect(input().value).toBe('500000');
+    });
+
+    const refreshedPresets = (windows: Record<typeof agents[number], number>) => BUNDLED_CATALOG.presets!.map(item => item.id !== preset.id ? item : {
+      ...item, runtimes: Object.fromEntries(agents.map(agent => [agent, { ...item.runtimes[agent]!,
+        models: item.runtimes[agent]!.models.map(model => model.id === id ? { ...model, contextWindow: windows[agent] } : model) }])),
+    });
+
+    it('shows the refreshed plan window, keeps a saved limit separate and resets back to it', () => {
+      const presets = refreshedPresets({ 'claude-code': 1_024_000, codex: 1_024_000, pi: 1_024_000 });
+      const rendered = render(planDrawer({}, presets));
+      expect(input().value).toBe('1024000');
+      expect(screen.queryByText('1.02M')).toBeNull();
+      expect(mocks.setLimit).not.toHaveBeenCalled();
+      expect(mocks.priceProps.mock.lastCall?.[0].subscriptionPricing('codex')).toBe(true);
+      mocks.limit = 300_000;
+      rendered.rerender(planDrawer({}, presets));
+      expect(input().value).toBe('300000');
+      const heading = screen.getByRole('heading', { name: 'settings.providers.models.advanced.contextLimit' });
+      fireEvent.click(within(heading.closest('section')!).getByRole('button', { name: 'settings.providers.models.advanced.restoreDefault' }));
+      expect(mocks.reset).toHaveBeenCalledOnce();
+      expect(input().value).toBe('1024000');
+    });
+
+    it.each(agents)('marks only %s when the refreshed window differs there', (agent) => {
+      const windows = { 'claude-code': 1_024_000, codex: 1_024_000, pi: 1_024_000, [agent]: 640_000 };
+      render(planDrawer({}, refreshedPresets(windows)));
+      const primary = input().value === '640000';
+      expect(screen.queryAllByText('640K')).toHaveLength(primary ? 0 : 1);
+      expect(screen.queryAllByText('1.02M')).toHaveLength(primary ? 2 : 0);
+    });
+
+    it('marks only the engine whose configured window differs', () => {
+      render(planDrawer({ codex: 500_000 }));
+      expect(input().value).toBe(String(presetWindow));
+      expect(screen.getAllByText('500K')).toHaveLength(1);
+    });
+  });
+
   it('does not display metered model specs or prices for a Kimi Code connection', () => {
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
     const endpoint = preset.runtimes.codex!;
