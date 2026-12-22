@@ -856,6 +856,10 @@ async function recoverIncompleteDatabasePublication(
   targetDb: string,
 ): Promise<DatabasePublicationRecovery> {
   const pending = `${targetDb}${DB_COPY_PENDING_SUFFIX}`;
+  const removePending = async (): Promise<void> => {
+    await deps.fs.removeIfExists(`${pending}.bak`);
+    await deps.fs.removeIfExists(pending);
+  };
   const raw = readAtomicFileSync(pending);
   if (raw === null) return 'clean';
   const marker = parsePendingDatabaseCopyMarker(raw);
@@ -864,7 +868,7 @@ async function recoverIncompleteDatabasePublication(
   const targetState = await databaseFileGroupState(deps, targetDb);
   if (marker.phase === 'claiming') {
     if (targetState.mainExists || targetState.sidecarExists) return 'ambiguous';
-    await deps.fs.removeIfExists(pending);
+    await removePending();
     return 'clean';
   }
   if (marker.phase === 'published') {
@@ -873,12 +877,12 @@ async function recoverIncompleteDatabasePublication(
         await deps.fs.removeIfExists(`${targetDb}${suffix}`);
       }
     }
-    await deps.fs.removeIfExists(pending);
+    await removePending();
     return 'clean';
   }
 
   if (marker.phase === 'raced') {
-    await deps.fs.removeIfExists(pending).catch(() => undefined);
+    await removePending().catch(() => undefined);
     return 'clean';
   }
 
@@ -886,7 +890,7 @@ async function recoverIncompleteDatabasePublication(
   for (const suffix of DB_SIDECAR_SUFFIXES) {
     await deps.fs.removeIfExists(`${targetDb}${suffix}`);
   }
-  await deps.fs.removeIfExists(pending);
+  await removePending();
   return 'clean';
 }
 

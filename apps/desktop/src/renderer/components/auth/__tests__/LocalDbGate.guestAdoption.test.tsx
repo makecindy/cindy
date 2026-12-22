@@ -234,6 +234,25 @@ describe('LocalDbGate guest adoption', () => {
     expect(toastMock.success).not.toHaveBeenCalled();
   });
 
+  it('keeps a submitted skip when startup returns a failure so the in-place retry cannot resume the carry', async () => {
+    const { api } = stubElectronApi();
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: false, error: { code: 'GUEST_ADOPTION_FAILED', message: 'fixture failure' } })
+      .mockResolvedValueOnce({ ready: false, error: { code: 'DB_SCHEMA_LOCKED', message: 'lease busy' } })
+      .mockResolvedValueOnce({ ready: true });
+    renderGate();
+    await flushAsync();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.skip' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(2, 'user-1', undefined, { accept: false });
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbFatal.schemaLease.retry' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(3, 'user-1', undefined, { accept: false });
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+  });
+
   it('preserves an accept selection across transient retries and clears it when the owner generation changes', async () => {
     const { api } = stubElectronApi();
     api.localDb.ensureReady

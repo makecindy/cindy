@@ -492,6 +492,21 @@ describe('adoptLocalProfileDatabase', () => {
     await expect(fs.readFile(target, 'utf8')).resolves.toBe('someone-else');
   });
 
+  it('keeps a published database when a stale copying backup outlives the published marker', async () => {
+    const { root, deps } = await fixture();
+    const target = path.join(root, 'cindy-owner-a.db');
+    const pending = `${target}.local-profile-copy-pending`;
+    await fs.writeFile(target, 'published-bytes');
+    await fs.writeFile(pending, JSON.stringify({ version: 1, attemptId: 'done', phase: 'published' }));
+    await fs.writeFile(`${pending}.bak`, JSON.stringify({ version: 1, attemptId: 'done', phase: 'copying' }));
+
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('published-bytes');
+    await expect(fs.access(pending)).rejects.toThrow();
+    await expect(fs.access(`${pending}.bak`)).rejects.toThrow();
+  });
+
   it('preserves a raced cloud target when pending-marker cleanup fails', async () => {
     const { root } = await fixture();
     const target = path.join(root, 'cindy-owner-a.db');

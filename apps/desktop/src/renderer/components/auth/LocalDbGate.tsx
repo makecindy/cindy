@@ -156,6 +156,9 @@ export function LocalDbGate() {
         if (hasPendingRecovery && recoveryRequestRef.current === undefined) {
           recoveryRequestRef.current = recovery;
         }
+        if (submittedGuestAdoption !== undefined && guestAdoptionRequestRef.current === undefined) {
+          guestAdoptionRequestRef.current = submittedGuestAdoption;
+        }
         log.error('ensureReady failed', ready.error);
         setDecision({
           phase: 'fatal',
