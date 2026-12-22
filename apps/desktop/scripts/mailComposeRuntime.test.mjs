@@ -1991,3 +1991,41 @@ test('an accepted attachment reports its own click receipt and a rejected one is
   });
   assert.deepEqual(f.receipts.at(-1), { type: 'card-action-ack', clickId: rejectedId, status: 'rejected' });
 });
+
+test('a queued attachment stays accepted when another edit advances the revision', async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let gate = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (gate) {
+        gate = false;
+        started.resolve();
+        await release.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-race',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'race.txt', bytes: 8 },
+  });
+  await started.promise;
+  await f.card('change', { ...f.cardValues(), subject: 'Other edit' });
+  release.resolve();
+  await pending;
+  assert.deepEqual(f.receipts.find(receipt => receipt.clickId === 'attach-race'), {
+    type: 'card-action-ack', clickId: 'attach-race', status: 'accepted',
+  });
+  await f.advance(2000);
+  assert.equal(f.current().attachments[0]?.filename, 'race.txt');
+  assert.equal(f.current().headers.subject, 'Other edit');
+});

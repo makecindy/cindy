@@ -1409,10 +1409,12 @@ var cindyMail = (function () {
       if (["change", "attach", "image", "quote"].includes(match[1])) {
         if (match[1] === "change" && !formChanged && (edit.syncing || edit.savedRevision === edit.revision)) return;
         const canPublishEdit = () => isLiveDraft(key, edit) && edit.revision === actionRevision;
-        if (!canPublishEdit()) return;
+        const superseded = () => ['attach', 'image'].includes(match[1]) && attachmentQueued
+          ? { ok: true, accepted: true } : undefined;
+        if (!canPublishEdit()) return superseded();
         clearTimeout(edit.timer);
         var selected = await adapter.selectAccount(record.account);
-        if (!canPublishEdit()) return;
+        if (!canPublishEdit()) return superseded();
         if (selected.ok)
           await showMailDraft(
             { callId: record.callId },
@@ -1426,7 +1428,7 @@ var cindyMail = (function () {
             undefined,
             canPublishEdit,
           );
-        if (!canPublishEdit()) return;
+        if (!canPublishEdit()) return superseded();
         scheduleMailSave(key, record.callId, copy.failed);
         if (['attach', 'image'].includes(match[1]))
           return attachmentQueued ? { ok: true, accepted: true } : { ok: false, execution: 'not_executed', message: copy.failed };
