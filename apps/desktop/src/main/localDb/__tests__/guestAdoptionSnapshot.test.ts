@@ -481,6 +481,39 @@ describe('guest adoption snapshot', () => {
     expect(add('profile-avatar', 0)).toBe(true);
   });
 
+  it('treats media still being made or charged as existing account content', () => {
+    const withInvocation = (state: string) => {
+      const file = freshDb();
+      const db = createBetterSqliteDatabase(file);
+      try {
+        db.prepare(
+          `INSERT INTO media_invocations (id, owner, model_id, capability, guide_revision, guide_json, state, task_id,
+             response_json, created_at, updated_at) VALUES ('i-1', 'owner-fixture', 'model', 'image', 'r', '{}', ?, 't-1', NULL, 1, 1)`,
+        ).run(state);
+      } finally {
+        db.close();
+      }
+      return isGuestAdoptionTargetDbEmpty(file);
+    };
+    const withSettlement = (state: string) => {
+      const file = freshDb();
+      const db = createBetterSqliteDatabase(file);
+      try {
+        db.prepare(
+          `INSERT INTO video_settlements (ref, owner, task_id, gateway_origin, poll_path, model, created_at, observed_at,
+             attempt, currency, state) VALUES ('v-1', 'owner-fixture', 't-1', 'https://gateway.invalid', '/poll', 'model', 1, 1, 0, 'USD', ?)`,
+        ).run(state);
+      } finally {
+        db.close();
+      }
+      return isGuestAdoptionTargetDbEmpty(file);
+    };
+    for (const state of ['prepared', 'submitting', 'pending', 'unknown']) expect(withInvocation(state)).toBe(false);
+    for (const state of ['complete', 'failed']) expect(withInvocation(state)).toBe(true);
+    expect(withSettlement('pending')).toBe(false);
+    expect(withSettlement('complete')).toBe(true);
+  });
+
   it('treats saved project names as existing account content', () => {
     const file = freshDb();
     const db = createBetterSqliteDatabase(file);

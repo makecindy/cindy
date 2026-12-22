@@ -195,6 +195,20 @@ function hasAccountMedia(db: SnapshotDb): boolean {
   );
 }
 
+const UNFINISHED_WORK = [
+  ['media_invocations', "state NOT IN ('complete', 'failed')"],
+  ['video_settlements', "state = 'pending'"],
+] as const;
+
+function hasUnfinishedWork(db: SnapshotDb): boolean {
+  return UNFINISHED_WORK.some(
+    ([table, unfinished]) =>
+      hasTable(db, table) &&
+      hasColumn(db, table, 'state') &&
+      db.prepare(`SELECT 1 FROM ${quoted(table)} WHERE ${unfinished} LIMIT 1`).get() !== undefined,
+  );
+}
+
 function hasCustomTaskTags(db: SnapshotDb): boolean {
   if (!hasTable(db, 'task_tags')) return false;
   const edited = [
@@ -231,7 +245,8 @@ export function isGuestAdoptionTargetDbEmpty(dbFile: string): boolean {
           db.prepare(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).get() === undefined,
       ) &&
       !hasCustomTaskTags(db) &&
-      !hasAccountMedia(db)
+      !hasAccountMedia(db) &&
+      !hasUnfinishedWork(db)
     );
   } finally {
     db.close();
