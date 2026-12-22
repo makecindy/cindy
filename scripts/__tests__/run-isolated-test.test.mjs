@@ -9,6 +9,7 @@ import { withNodeTestBudget } from "../shared/node-test-budget.mjs";
 import { acquireLocalWorkBudget } from "../shared/local-work-budget.mjs";
 import {
   EXIT_ISOLATION_STOP,
+  TSX_CACHE_DIR_NAME,
   buildIsolatedEnv,
   cloneDirectoryCow,
   findInheritedGitEnvKeys,
@@ -50,14 +51,15 @@ test("buildIsolatedEnv rejects inherited GIT_* in strict mode and scrubs them wh
         PATH: "/usr/bin",
         GIT_DIR: "/shared/.git",
         SSH_AUTH_SOCK: "/tmp/agent.sock",
+        TSX_DISABLE_CACHE: "1",
       },
       strictGitEnv: false,
     });
-    assert.equal(scrubbed.env.TSX_DISABLE_CACHE, "1");
+    assert.equal("TSX_DISABLE_CACHE" in scrubbed.env, false);
     assert.equal(scrubbed.env.GIT_DIR, undefined);
     assert.equal(scrubbed.env.SSH_AUTH_SOCK, undefined);
     assert.equal(scrubbed.env.HOME, path.join(sandbox, "home"));
-    assert.equal(scrubbed.env.TMPDIR, path.join(sandbox, "tmp"));
+    for (const key of ["TMPDIR", "TEMP", "TMP"]) assert.equal(scrubbed.env[key], path.join(sandbox, "tmp"));
     assert.equal(
       scrubbed.env.NODE_COMPILE_CACHE,
       path.join(sandbox, "tmp", "node-compile-cache"),
@@ -85,6 +87,15 @@ test("slimSandboxDirectory removes read-only heavy assets while keeping logs and
     fs.mkdirSync(offlineDir, { recursive: true });
     fs.writeFileSync(path.join(offlineDir, "index.js"), "export default 1;\n", "utf8");
 
+    const caches = ["tmp", path.join("tmp", "case-1")].map((dir) => path.join(sandbox, dir, TSX_CACHE_DIR_NAME));
+    for (const cache of caches) {
+      fs.mkdirSync(cache, { recursive: true });
+      fs.writeFileSync(path.join(cache, "17965-0a1b"), "{}", "utf8");
+    }
+    const lookalike = path.join(sandbox, "tmp", "tsx-fixture", "case.ts");
+    fs.mkdirSync(path.dirname(lookalike), { recursive: true });
+    fs.writeFileSync(lookalike, "export {};\n", "utf8");
+
     const nmPkg = path.join(sandbox, "repo", "node_modules", "ro-pkg");
     fs.mkdirSync(nmPkg, { recursive: true });
     const roFile = path.join(nmPkg, "entry.js");
@@ -102,11 +113,14 @@ test("slimSandboxDirectory removes read-only heavy assets while keeping logs and
     }
 
     const dry = slimSandboxDirectory(sandbox, { dryRun: true });
-    assert.equal(dry.removed.length, 3);
+    assert.equal(dry.removed.length, 5);
     assert.equal(fs.existsSync(depsTar), true);
+    assert.deepEqual(caches.map((cache) => fs.existsSync(cache)), [true, true]);
 
     const applied = slimSandboxDirectory(sandbox, { dryRun: false });
-    assert.equal(applied.removed.length, 3);
+    assert.equal(applied.removed.length, 5);
+    assert.deepEqual(caches.map((cache) => fs.existsSync(cache)), [false, false]);
+    assert.equal(fs.readFileSync(lookalike, "utf8"), "export {};\n");
     assert.equal(fs.existsSync(depsTar), false);
     assert.equal(fs.existsSync(path.join(sandbox, "offline-deps")), false);
     assert.equal(fs.existsSync(path.join(sandbox, "repo", "node_modules")), false);
@@ -148,7 +162,7 @@ test("CLI blocks inherited GIT_DIR with exit 78 and slims heavy assets on failin
     );
     const probeScript = [
       "const fs = require('node:fs');",
-      "if (process.env.TSX_DISABLE_CACHE !== '1') process.exit(91);",
+      "if ('TSX_DISABLE_CACHE' in process.env) process.exit(91);",
       "if (Object.keys(process.env).some((k) => k.toUpperCase().startsWith('GIT_'))) process.exit(92);",
       "fs.writeFileSync(process.argv[1], 'kept-on-fail', 'utf8');",
       "process.exit(23);",
@@ -178,7 +192,6 @@ test("CLI blocks inherited GIT_DIR with exit 78 and slims heavy assets on failin
     assert.equal(fs.readFileSync(logPath, "utf8"), "kept-on-fail");
     const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
     assert.equal(receipt.exitCode, 23);
-    assert.equal(receipt.tsxDisableCache, "1");
     assert.equal(receipt.cleanup.removed.length, 1);
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
@@ -239,9 +252,89 @@ test("buildIsolatedEnv rejects extra environment values that override isolation 
       extraEnv: { MY_FLAG: "1" },
     });
     assert.equal(ok.env.MY_FLAG, "1");
-    assert.equal(ok.env.TSX_DISABLE_CACHE, "1");
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("each run transpiles into its own tsx cache and leaves none behind in any cleanup mode", () => {
+  const root = makeTempDir("cindy-iso-tsx-");
+  try {
+    const shared = path.join(root, "shared-tmp");
+    fs.mkdirSync(shared);
+    const probe = path.join(root, "probe.ts");
+    fs.writeFileSync(probe, "const ready: boolean = true;\nif (!ready) process.exit(1);\n", "utf8");
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")),
+    );
+    Object.assign(env, { TMPDIR: shared, TEMP: shared, TMP: shared, TSX_DISABLE_CACHE: "1" });
+    const driver = [
+      "const { execFileSync } = require('node:child_process');",
+      "const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');",
+      "const [probe, report] = process.argv.slice(1);",
+      "execFileSync(process.execPath, ['--import', 'tsx', probe]);",
+      "const [name] = fs.readdirSync(os.tmpdir()).filter((entry) => entry.startsWith('tsx-'));",
+      "const cache = path.join(os.tmpdir(), name);",
+      "fs.cpSync(cache, path.join(os.tmpdir(), 'case-1', name), { recursive: true });",
+      "fs.writeFileSync(report, JSON.stringify(fs.readdirSync(cache)));",
+    ].join(" ");
+
+    for (const cleanup of ["slim", "all", "none"]) {
+      const sandbox = path.join(root, cleanup);
+      const stale = path.join(sandbox, "tmp", TSX_CACHE_DIR_NAME, "stale");
+      fs.mkdirSync(path.dirname(stale), { recursive: true });
+      fs.writeFileSync(stale, "{}", "utf8");
+      fs.mkdirSync(path.join(sandbox, "node_modules"));
+      const report = path.join(root, cleanup + ".json");
+      const run = spawnSync(
+        process.execPath,
+        [RUNNER_PATH, "--sandbox", sandbox, "--cleanup", cleanup, "--", process.execPath, "-e", driver, probe, report],
+        { cwd: path.dirname(RUNNER_PATH), env, encoding: "utf8" },
+      );
+      assert.equal(run.status, 0, run.stderr);
+      const cached = JSON.parse(fs.readFileSync(report, "utf8"));
+      assert.ok(cached.length > 0, cleanup);
+      assert.equal(cached.includes("stale"), false, cleanup);
+      const left = fs.readdirSync(root, { recursive: true }).filter((entry) => path.basename(entry).startsWith("tsx-"));
+      assert.deepEqual(left, [], cleanup);
+      assert.equal(fs.existsSync(path.join(sandbox, "tmp", "case-1")), cleanup !== "all", cleanup);
+      assert.equal(fs.existsSync(path.join(sandbox, "node_modules")), cleanup === "none", cleanup);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CLI --cleanup none drops the tsx cache of a linked sandbox without touching anything else", () => {
+  const root = makeTempDir("cindy-iso-none-");
+  const locked = path.join(root, "real", "locked");
+  try {
+    fs.mkdirSync(locked, { recursive: true });
+    if (process.platform !== "win32") fs.chmodSync(locked, 0o000);
+    const linked = path.join(root, "linked");
+    fs.symlinkSync(path.join(root, "real"), linked, process.platform === "win32" ? "junction" : "dir");
+    const script = [
+      "const fs = require('node:fs'); const path = require('node:path');",
+      "fs.mkdirSync(path.join(process.env.TMPDIR, process.argv[1]));",
+      "fs.writeFileSync(path.join(process.env.TMPDIR, 'deps.tar'), 'kept');",
+    ].join(" ");
+    const run = spawnSync(
+      process.execPath,
+      [RUNNER_PATH, "--sandbox", linked, "--cleanup", "none", "--", process.execPath, "-e", script, TSX_CACHE_DIR_NAME],
+      {
+        env: Object.fromEntries(
+          Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")),
+        ),
+        encoding: "utf8",
+      },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(path.join(root, "real", "tmp", TSX_CACHE_DIR_NAME)), false);
+    assert.equal(fs.readFileSync(path.join(root, "real", "tmp", "deps.tar"), "utf8"), "kept");
+    if (process.platform !== "win32") assert.equal(fs.statSync(locked).mode & 0o777, 0);
+  } finally {
+    if (process.platform !== "win32") fs.chmodSync(locked, 0o700);
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
