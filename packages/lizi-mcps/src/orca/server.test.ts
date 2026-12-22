@@ -13,6 +13,7 @@ const BASE = {
   idle_ms: 0,
   restored_from_storage: false,
   result: 'partial output',
+  turnError: null,
 };
 
 function payloadOf(result: unknown): Record<string, unknown> {
