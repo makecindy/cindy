@@ -23,14 +23,18 @@ export function DiagramDocumentPreview({
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const drawio = /\.(drawio(?:\.svg)?|dio)$/i.test(name);
-  const cachedDrawio = drawio ? getCachedDrawioRuntime() : null;
-  const [loadedDrawio, setLoadedDrawio] = useState<string | null>(null);
-  const drawioJs = cachedDrawio ?? loadedDrawio;
+  const [loadedDrawio, setLoadedDrawio] = useState<string | null>(() => (drawio ? getCachedDrawioRuntime() : null));
+  const cachedDrawio = drawio && loadedDrawio === null ? getCachedDrawioRuntime() : null;
+  const drawioJs = loadedDrawio ?? cachedDrawio;
   useEffect(() => {
     setFailed(false);
   }, [name, source]);
   useEffect(() => {
-    if (!drawio || drawioJs !== null) return;
+    if (!drawio || loadedDrawio !== null) return;
+    if (cachedDrawio !== null) {
+      setLoadedDrawio(cachedDrawio);
+      return;
+    }
     let cancelled = false;
     void loadDrawioRuntime()
       .then((runtimeJs) => {
@@ -45,7 +49,7 @@ export function DiagramDocumentPreview({
     return () => {
       cancelled = true;
     };
-  }, [drawio, drawioJs, name, source, retry]);
+  }, [drawio, loadedDrawio, cachedDrawio, name, source, retry]);
   const html = useMemo(() => {
     if (!drawio || drawioJs === null) return "";
     const options = JSON.stringify({

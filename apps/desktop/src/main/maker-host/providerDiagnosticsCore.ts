@@ -570,8 +570,10 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
       } catch { }
     }
     const retryAt = cls.code === 'RATE_LIMITED' ? providerRetryAfterAt(res.headers.get('retry-after'), Date.now()) : undefined;
+    const billingCode = cls.billingCode === 'budget_exceeded' ? 'insufficient_quota'
+      : cls.billingCode === 'insufficient_balance_error' ? 'credit_balance_exhausted' : cls.billingCode;
     return { ok: false, code: cls.code, status: res.status, latencyMs, detail: cls.detail,
-      ...(cls.billingCode ? { billingCode: cls.billingCode } : {}), ...(retryAt !== undefined ? { retryAt } : {}) };
+      ...(billingCode ? { billingCode } : {}), ...(retryAt !== undefined ? { retryAt } : {}) };
   }
 
   async function resolveSavedProbeSpec(providerId: string, agent: AgentKind, probeModelId?: string): Promise<ProviderProbeSpec> {

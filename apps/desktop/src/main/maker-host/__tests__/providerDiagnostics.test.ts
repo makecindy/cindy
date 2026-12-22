@@ -85,9 +85,19 @@ describe('classifyProviderError', () => {
     { code: 'organization_usage_limit_exceeded' },
     { code: 'insufficient_quota' },
     { type: 'insufficient_quota' },
+    { type: 'budget_exceeded', code: '429', budget: { scope: 'user' } },
+    { type: 'budget_exceeded', code: '429' },
+    { type: 'insufficient_balance_error', code: '429' },
   ])('classifies HTTP 429 billing evidence $code$type', (error) => {
     expect(classifyProviderError({ status: 429, bodyText: JSON.stringify({ error }) }))
       .toMatchObject({ code: 'QUOTA_EXCEEDED', retryable: false });
+  });
+
+  it('keeps a 429 with budget wording but a rate-limit type retryable', () => {
+    expect(classifyProviderError({
+      status: 429,
+      bodyText: JSON.stringify({ error: { type: 'rate_limit_error', code: 'rate_limit_exceeded', message: 'budget_exceeded' } }),
+    })).toMatchObject({ code: 'RATE_LIMITED', retryable: true });
   });
 
   it('preserves a structured rate-limit code ahead of a compatibility type', () => {
@@ -836,6 +846,17 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
 }, 10_000);
 
 describe('runProviderProbe（注入 fetch，不联网）', () => {
+  it.each([
+    ['budget_exceeded', 'insufficient_quota'],
+    ['insufficient_balance_error', 'credit_balance_exhausted'],
+  ])('reports %s using an existing connection-probe billing code', async (type, billingCode) => {
+    const result = await runProviderProbe(
+      { agent: 'codex', baseUrl: 'http://127.0.0.1:38383/v1', modelId: 'probe-model', apiKey: 'local-fixture' },
+      async () => Response.json({ error: { type, code: '429' } }, { status: 429 }),
+    );
+    expect(result).toMatchObject({ ok: false, status: 429, code: 'QUOTA_EXCEEDED', billingCode });
+  });
+
   it.each([
     [400, '400 The provided model identifier is invalid.', 'MODEL_NOT_FOUND', undefined],
     [403, '403 invalid token', 'AUTH_INVALID', undefined],

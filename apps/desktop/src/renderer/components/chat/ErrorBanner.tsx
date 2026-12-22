@@ -43,6 +43,7 @@ import {
   parseAgentErrorCode,
   parseGeminiInputRateLimit,
   PROVIDER_SAFETY_REFUSAL_REASON,
+  REQUEST_BUDGET_EXCEEDED_REASON,
   localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
   requiresAgentErrorConfigurationChange,
@@ -76,7 +77,7 @@ import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
-import { errorReasonI18nKey as resolveErrorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal } from './errorReasonI18n';
+import { errorReasonI18nKey as resolveErrorReasonI18nKey, isInputLimitGuidance, localizeReconnectStall, localizeSafetyRefusal } from './errorReasonI18n';
 import { isCodexSharedAuthLinkUnavailableError } from '../../../shared/codexAuthReason';
 import { getToolLoopI18nKey } from './toolLoopI18n';
 import {
@@ -473,7 +474,7 @@ export function ErrorBanner({
     openAiReconnectRequired ||
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
   const isSessionOwnerRefused = isClaudeSessionOwnerRefusedError(error, errorReason);
-  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch
+  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch || errorReason === REQUEST_BUDGET_EXCEEDED_REASON
     || (isSessionOwnerRefused && Boolean(providerGroupSwitch ?? modelGroupSwitch));
   const safeRetryText = !hideRetry && retryText ? retryText : null;
   const switchRetryText = !hideRetryBase && retryText ? retryText : null;
@@ -481,7 +482,7 @@ export function ErrorBanner({
   let showQueuedSendRecovery = canRetryQueueHead && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE'
     && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
   const continueFallbackAllowed =
-    !isRecoverable && errorReasonI18nKey !== 'chat.errorBanner.contextOverflow' && !requiresAgentErrorConfigurationChange(error);
+    !isRecoverable && !isInputLimitGuidance(errorReasonI18nKey) && !requiresAgentErrorConfigurationChange(error);
   const retryAction = safeRetryText
     ? () => onRetry(safeRetryText)
     : !hideRetry && continueFallbackAllowed

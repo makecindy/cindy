@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { hasOfficialBoundTask } from '../../../../desktop/src/main/hook-control/taskCards.js';
 import type { DbClient } from '../../../../desktop/src/main/localDb/client/DbClient.js';
 import { writeMessageRow } from '../../../../desktop/src/main/localDb/messageWrite.js';
@@ -6,6 +7,7 @@ import type { SourceSession } from '../../../../desktop/src/main/task-migration/
 import {
   captureTaskRepository, verifyTaskRepository, type RepositoryProof,
 } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
+import { bindingsDigest, hasBindings, readTaskBindings, type TaskBindingOwners, type TaskBindings } from './taskBindingsCore.js';
 import type { OutgoingCopy } from './taskSendCore.js';
 import { inventoryProject, openTaskProject } from './taskWorkspaceCore.js';
 
@@ -17,23 +19,25 @@ export function checkMoveSource(member: SourceSession) {
   if (hasOfficialBoundTask(member.id)) throw new Error('MIGRATION_TASK_BUSY');
 }
 
-export async function readMoveBindings(db: Pick<DbClient, 'queryOne'>, sessionId: string, check: () => void) {
-  check();
-  const row = await db.queryOne<{ schedule: number; goal: number; shared: number; im: number }>(
-    `SELECT EXISTS(SELECT 1 FROM schedules WHERE target_session_id = ? AND status IN ('active', 'paused')) AS schedule,
-       EXISTS(SELECT 1 FROM session_goals WHERE session_id = ? AND status NOT IN ('complete', 'budgetLimited')) AS goal,
-       EXISTS(SELECT 1 FROM shared_task_events WHERE session_id = ? GROUP BY shared_task_id HAVING max(terminal) = 0) AS shared,
-       EXISTS(SELECT 1 FROM im_bindings WHERE target_session_id = ?) AS im`,
-    [sessionId, sessionId, sessionId, sessionId],
-  );
-  check();
-  if (!row) changed();
-  return (['schedule', 'goal', 'shared', 'im'] as const).filter(kind => row[kind])
-    .map(kind => ({ kind: kind === 'shared' ? 'share' as const : kind }));
+export async function movableBindings(
+  db: DbClient, sessionId: string, check: () => void, owners: TaskBindingOwners | null | undefined,
+): Promise<TaskBindings> {
+  const found = await readTaskBindings(db, sessionId, check);
+  if (!found.movable || ((hasBindings(found.bundle) || found.basis.schedules.length) && !owners))
+    throw new Error('MIGRATION_TASK_BOUND');
+  return found;
 }
 
-export async function assertUnbound(db: Pick<DbClient, 'queryOne'>, sessionId: string, check: () => void) {
-  if ((await readMoveBindings(db, sessionId, check)).length) throw new Error('MIGRATION_TASK_BOUND');
+export function bindingMark(found: TaskBindings): Pick<OutgoingCopy, 'peerBindings' | 'bindingBasis'> {
+  return {
+    ...(hasBindings(found.bundle) && { peerBindings: bindingsDigest(found.bundle) }),
+    ...((found.basis.schedules.length > 0 || found.basis.goals.length > 0) && { bindingBasis: found.basis }),
+  };
+}
+
+export function sameBindingMark(found: TaskBindings, record: OutgoingCopy) {
+  const mark = bindingMark(found);
+  return mark.peerBindings === record.peerBindings && isDeepStrictEqual(mark.bindingBasis, record.bindingBasis);
 }
 
 export async function moveRevision(

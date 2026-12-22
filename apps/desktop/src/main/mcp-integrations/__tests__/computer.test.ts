@@ -2947,6 +2947,7 @@ describe('computer mcp integration', () => {
 
   describe('Windows MCP startup budget', () => {
     const sessionId = 'windows-slow-start';
+    const startupSnapshot = { ok: true, degraded: true, source: 'xdmaker_win32_fallback', windows: [] };
 
     beforeEach(() => {
       setPlatform('win32');
@@ -2994,13 +2995,14 @@ describe('computer mcp integration', () => {
       const handshake = createDeferred<void>();
       resolveCuaMcpArgsMock.mockReturnValueOnce(probe.promise);
       mcpConnectMock.mockReturnValueOnce(handshake.promise);
+      mockWin32FallbackSpawn({ windows: [], processes: [] });
       try {
         const outcome = Promise.allSettled([runtime.callComputerDriverTool('list_windows', {}, { sessionId })]);
         await vi.advanceTimersByTimeAsync(3_000);
         probe.resolve(['mcp']);
         await vi.advanceTimersByTimeAsync(7_000);
         expect(mcpCloseMock).toHaveBeenCalledTimes(1);
-        expect(await outcome).toMatchObject([{ status: 'rejected', reason: { code: 'COMPUTER_DRIVER_ERROR' } }]);
+        expect(await outcome).toMatchObject([{ status: 'fulfilled', value: startupSnapshot }]);
         expect(mcpCallToolMock).not.toHaveBeenCalled();
       } finally {
         handshake.resolve();
@@ -3011,13 +3013,14 @@ describe('computer mcp integration', () => {
     it('closes a stalled probe and ignores its late result', async () => {
       const probe = createDeferred<string[]>();
       resolveCuaMcpArgsMock.mockReturnValueOnce(probe.promise);
+      mockWin32FallbackSpawn({ windows: [], processes: [] });
       const call = callComputerDriverTool('list_windows', {}, { sessionId });
       const outcome = Promise.allSettled([call]);
       await vi.advanceTimersByTimeAsync(10_000);
       expect(mcpCloseMock).toHaveBeenCalledTimes(1);
       probe.resolve(['mcp']);
       await vi.advanceTimersByTimeAsync(0);
-      expect(await outcome).toMatchObject([{ status: 'rejected', reason: { code: 'COMPUTER_DRIVER_ERROR' } }]);
+      expect(await outcome).toMatchObject([{ status: 'fulfilled', value: startupSnapshot }]);
       expect(transportCtorMock).not.toHaveBeenCalled();
       expect(mcpCallToolMock).not.toHaveBeenCalled();
     });
@@ -3026,17 +3029,17 @@ describe('computer mcp integration', () => {
       const handshake = createDeferred<void>();
       mcpConnectMock.mockReturnValueOnce(handshake.promise);
       if (phase === 'tools/list') mcpListToolsMock.mockReturnValueOnce(createDeferred<unknown>().promise);
+      mockWin32FallbackSpawn({ windows: [], processes: [] });
       const call = callComputerDriverTool('list_windows', {}, { sessionId });
-      const failure = expect(call).rejects.toMatchObject({
-        code: 'COMPUTER_DRIVER_ERROR',
-        message: expect.stringContaining('startup timed out after 10000ms'),
-      });
+      const snapshot = expect(call).resolves.toMatchObject(startupSnapshot);
       await vi.advanceTimersByTimeAsync(8_000);
       if (phase === 'tools/list') handshake.resolve();
       await vi.advanceTimersByTimeAsync(1_999);
       expect(mcpCloseMock).not.toHaveBeenCalled();
+      expect(spawnMock.mock.calls.filter(isWin32FallbackSpawnCall)).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(1);
-      await failure;
+      await snapshot;
+      expect(spawnMock.mock.calls.filter(isWin32FallbackSpawnCall)).toHaveLength(1);
       expect(mcpCloseMock).toHaveBeenCalledTimes(1);
       expect(mcpCallToolMock).not.toHaveBeenCalled();
 
