@@ -25,6 +25,8 @@ import {
   PLUGIN_ENGINES_INVOKE,
   PLUGIN_ENGINES_PUSH,
   isPureHostRoutedPluginEngine,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
   pluginEngineProviderId,
   isPluginEngineEffort,
   type PluginEnginePermissionMode,
@@ -245,6 +247,30 @@ export function listPluginEngineViews(): PluginEngineView[] {
   return getPluginHarnessRegistry().list().flatMap((harness) => [toView(harness), ...separateProviderViews(harness)]);
 }
 
+export function refreshPluginEngineModelsForAdmission(providerId: string | null | undefined): Promise<void> | undefined {
+  const key = pluginEngineKeyFromProviderId(providerId);
+  const accounts = accountProvidersAccess;
+  if (!key || !accounts || pluginEngineHostProviderIdFromProviderId(providerId)) return;
+  const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
+  const harness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
+  if (!harness?.accounts?.methods.length || harness.models?.length || harness.availability.state === 'unavailable') return;
+  const owner = getDataOwnerLifetime();
+  const pending: Promise<unknown>[] = [];
+  accounts.models(pluginEngineProviderId(key), pending);
+  if (!pending.length) return;
+  return Promise.all(pending).then(() => {
+    if (owner !== getDataOwnerLifetime() || isAppSessionBoundaryPending() || accounts !== accountProvidersAccess) {
+      throwIpcError('PERMISSION_DENIED', 'The account changed while checking plugin engine models');
+    }
+  });
+}
+
+export async function listPluginEngineViewsForAdmission(providerId: string | null | undefined): Promise<PluginEngineView[]> {
+  const refresh = refreshPluginEngineModelsForAdmission(providerId);
+  if (refresh) await refresh;
+  return listPluginEngineViews();
+}
+
 function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
   if (view.availability.state === 'unavailable') return view;
   const reportedModelDetails = getReportedPluginEngineModelDetails(view.providerId);
@@ -384,6 +410,12 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       const omitIcons = input && typeof input === 'object' && !Array.isArray(input)
         && (input as { includeIcons?: unknown }).includeIcons === false;
       const engines = listPluginEngineViews();
+      if (omitIcons) {
+        const pending = engines.filter(engine => engine.accounts && !engine.boundByokModels)
+          .map(engine => refreshPluginEngineModelsForAdmission(engine.providerId))
+          .filter(Boolean);
+        if (pending.length) return Promise.all(pending).then(() => remotePluginEngineViews(listPluginEngineViews(), false));
+      }
       const views = remotePluginEngineViews(engines, true);
       if (lastRemotePayload && JSON.stringify(views) !== lastRemotePayload) {
         lastPayload = '';
@@ -460,22 +492,14 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
     }
     const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
-    const currentHarness = () => getPluginHarnessRegistry().list().find((item) => item.key === engineKey);
-    let harness = currentHarness();
-    if ((patch.models?.disabled || patch.modelEffort?.effort) && harness?.accounts?.methods.length
-      && !harness.models?.length && accountProvidersAccess) {
-      const owner = getDataOwnerLifetime();
-      const pending: Promise<unknown>[] = [];
-      accountProvidersAccess.models(pluginEngineProviderId(key), pending);
-      if (pending.length) {
-        await Promise.all(pending);
-        if (owner !== getDataOwnerLifetime() || isAppSessionBoundaryPending() || settingsAccess !== access
-          || (ownerStamp && !opts.isCurrentOwner?.(ownerStamp))) {
-          throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
-        }
-        harness = currentHarness();
+    if (patch.models?.disabled || patch.modelEffort?.effort) {
+      const refresh = refreshPluginEngineModelsForAdmission(pluginEngineProviderId(key));
+      if (refresh) await refresh;
+      if (settingsAccess !== access || (ownerStamp && !opts.isCurrentOwner?.(ownerStamp))) {
+        throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
       }
     }
+    const harness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
     const sets = typeof patch.name === 'string' || patch.hidden === true || patch.suspended === true
       || patch.models?.disabled === true || Boolean(patch.modelEffort?.effort);
     if (sets && !harness) throwIpcError('NOT_FOUND', 'The plugin that provides this engine is disabled or removed');

@@ -394,7 +394,7 @@ import {
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from './autoReviewUserIntent.js';
 import { redactEventForRenderer } from './rendererEventRedaction.js';
 import { getPluginEngineHandoffWindow, getPluginEngineResumeSupport } from '../maker-host/pluginEngineModelCache.js';
-import { listPluginEngineViews, pluginEngineDescriptors, pluginEngineModelsOf, pluginEngineSettingsOf, registerPluginEnginesIpc } from './pluginEnginesIpc.js';
+import { listPluginEngineViews, listPluginEngineViewsForAdmission, pluginEngineDescriptors, pluginEngineModelsOf, pluginEngineSettingsOf, refreshPluginEngineModelsForAdmission, registerPluginEnginesIpc } from './pluginEnginesIpc.js';
 import { pluginEngineRemoteUse, setPluginEngineRemoteUse } from '../maker-host/pluginEngineRemoteUse.js';
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs, updatePluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
 import { admitMobileBoundByokSelection } from './mobileBoundByok.js';
@@ -11032,7 +11032,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }) {
     if (target.fastMode) throw new Error('Plugin engines do not support Fast');
     const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
-    const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();
+    const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : await listPluginEngineViewsForAdmission(target.providerId);
     const admitted = admitDispatchedPluginEngineTarget(
       target,
       engines,
@@ -15972,7 +15972,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   hasCindyAiApiKey: true,
                 };
               },
-              readLocalPluginEngines: () => listPluginEngineViews(),
+              readLocalPluginEngines: listPluginEngineViewsForAdmission,
               readDevicePluginEngines: (deviceId) => readOfferedRemotePluginEngines(deviceId),
             });
             if (!route.ok) {
@@ -17530,7 +17530,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             model: route.model, effort: (route.effort || undefined) as Effort | undefined, fastMode: route.fastMode } : undefined;
         },
         readRemoteRouting: async (id, agent) => deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, id), agent),
-        readLocalPluginEngines: () => listPluginEngineViews(),
+        readLocalPluginEngines: listPluginEngineViewsForAdmission,
         readRemotePluginEngines: (id) => readOfferedRemotePluginEngines(id),
       }),
       prepareWorktree: async (id, directory, baseRef, signal) => {
@@ -18612,6 +18612,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   setSessionOpeningModelAdmission(async (body, sourceSessionId) => {
     if (isPluginEngineKind(body.agentKind)) {
+      if (!body.agentDeviceId && !body.remoteHostId) await refreshPluginEngineModelsForAdmission(body.providerId);
       const overrides = readModelDisableOverrides();
       const isRemoteDisabled = (deviceId: string, providerId: string) =>
         isProviderDisabled(overrides, remoteProviderDisableKey(deviceId, providerId));
@@ -18625,12 +18626,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind };
   });
   const readPluginRouteProviders = (deviceId: string) => readDeviceProviderViews(remoteBackgroundInvoke, deviceId);
-  const admitLocalPluginEngineTaskRoute = (selection: {
+  const admitLocalPluginEngineTaskRoute = async (selection: {
     providerId?: string | null;
     model?: string;
     effort?: string | null;
     fastMode?: boolean | 'ultrafast';
-  }): PluginTaskRoute => {
+  }): Promise<PluginTaskRoute> => {
     if (selection.fastMode === true || selection.fastMode === 'ultrafast') {
       throw new Error('插件引擎不支持 Fast 模式，请重新选择模型');
     }
@@ -18641,7 +18642,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         model: selection.model?.trim() || 'default',
         effort: selection.effort ?? '',
       },
-      listPluginEngineViews(),
+      await listPluginEngineViewsForAdmission(providerId),
       readModelDisableOverrides(),
     );
     return {
@@ -18663,7 +18664,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return;
     }
     if (config.agentKind === 'acp') {
-      admitLocalPluginEngineTaskRoute(config);
+      await admitLocalPluginEngineTaskRoute(config);
       return;
     }
     await resolveSessionExecution(config);
@@ -18685,7 +18686,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         fastMode: route.fastMode, agentDeviceId: route.agentDeviceId };
     }
     if (config.agentKind === 'acp') {
-      const route = admitLocalPluginEngineTaskRoute(config);
+      const route = await admitLocalPluginEngineTaskRoute(config);
       return {
         agentKind: 'acp',
         model: route.model,
@@ -18695,7 +18696,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     }
     if (!config.agentKind && !config.model && !config.providerId && existing?.agentKind === 'acp') {
-      const route = admitLocalPluginEngineTaskRoute(existing);
+      const route = await admitLocalPluginEngineTaskRoute(existing);
       return {
         agentKind: 'acp',
         model: route.model,
@@ -18860,7 +18861,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                     readPluginEngines: readRemotePluginEngines,
                     assertCurrent: () => assertPlugin(pluginId),
                   })
-                : admitLocalPluginEngineTaskRoute(acpCandidate);
+                : await admitLocalPluginEngineTaskRoute(acpCandidate);
               assertPlugin(pluginId);
             } catch {
               picked = null;
@@ -18901,7 +18902,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (callId && !sourceSessionId && !(selection.agentKind && selection.model && selection.providerId)) throw new PluginTaskError('ROUTE_UNAVAILABLE', '发起任务已不可用，请重新调用，或在面板选择模型后创建任务');
       if (selection.agentKind === 'acp') {
         try {
-          const admitted = admitLocalPluginEngineTaskRoute(selection);
+          const admitted = await admitLocalPluginEngineTaskRoute(selection);
           assertPlugin(pluginId);
           return admitted;
         } catch (error) {
@@ -18930,7 +18931,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             );
           }
           try {
-            const admitted = admitLocalPluginEngineTaskRoute({
+            const admitted = await admitLocalPluginEngineTaskRoute({
               providerId: sourceMeta.providerId,
               model: sourceMeta.model,
               effort: sourceMeta.effort,

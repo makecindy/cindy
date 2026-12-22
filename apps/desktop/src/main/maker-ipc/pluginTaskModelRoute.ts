@@ -362,7 +362,7 @@ export interface ResolveSharedImProjectPluginRouteDeps {
     model: string;
     effort: string;
     fastMode: false;
-  }): PluginTaskRoute;
+  }): PluginTaskRoute | Promise<PluginTaskRoute>;
   readProviders(deviceId: string): Promise<ProviderView[]>;
   readPluginEngines(deviceId: string): Promise<readonly PluginEngineView[]>;
   isRemotePluginEngineDisabled?(deviceId: string, providerId: string): boolean;
@@ -412,7 +412,7 @@ export async function resolveSharedImProjectPluginRoute(
     }
     let route: PluginTaskRoute;
     try {
-      route = deps.admitLocalPluginEngine({
+      route = await deps.admitLocalPluginEngine({
         providerId,
         model,
         effort,

@@ -156,6 +156,60 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it('waits for account catalog revalidation before admitting a dispatched task', async () => {
+    const { registerPluginEnginesIpc, listPluginEngineViewsForAdmission } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    const { admitDispatchedPluginEngineTarget } = await import('../../maker-ipc/pluginEngineSessionAdmission.js');
+    const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
+    const disabledModels: string[] = [];
+    let readRemote!: () => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) readRemote = () => listener({} as never, { includeIcons: false });
+      },
+      isDeviceLinkInvoke: () => true,
+      assertTrusted: () => {},
+      broadcast: () => {},
+      settings: { read: () => ({ disabledModels }), update: async () => {}, onChange: () => () => {} },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      const target = { providerId: PROVIDER, model: 'extra', effort: 'high' };
+      const admit = async () => admitDispatchedPluginEngineTarget(target, await listPluginEngineViewsForAdmission(PROVIDER));
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.mocked(readPluginHarnessAccountStatus).mockClear();
+      vi.setSystemTime(Date.now() + 60_001);
+      const results = await Promise.all([admit(), admit()]);
+      expect(results.map(item => item.effort)).toEqual(['high', 'high']);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 60_001);
+      expect(await readRemote()).toMatchObject([{ models: [{ id: 'extra', efforts: ['high'] }] }]);
+      vi.setSystemTime(Date.now() + 60_001);
+      const pending = admit();
+      disabledModels.push('extra');
+      await expect(pending).rejects.toThrow('does not offer');
+      disabledModels.pop();
+      vi.setSystemTime(Date.now() + 60_001);
+      h.status.get(A)!.models = [];
+      await expect(admit()).rejects.toThrow('does not offer');
+      vi.setSystemTime(Date.now() + 60_001);
+      h.status.get(A)!.models = ['extra'];
+      const oldOwner = admit();
+      h.lifetime++;
+      await expect(oldOwner).rejects.toThrow('PERMISSION_DENIED');
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
   it('revalidates expired account models before writing preferences and rejects revocation or owner changes', async () => {
     const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
     const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
