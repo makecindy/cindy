@@ -59,7 +59,7 @@ import { removeOfflineInboxIntent } from '@/features/device-link/offlineInboxInt
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
-import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   clearSessionAttention,
   clearSystemSessionAttention,
@@ -352,7 +352,9 @@ export function BotTaskDetailPane({
     if (!session || remoteWritesBlocked) return;
     const confirmed = await confirm({
       title: t('ccAgent.sidebar.confirmDelete.title'),
-      description: t('ccAgent.sidebar.confirmDelete.description'),
+      description:
+        t('ccAgent.sidebar.confirmDelete.description') +
+        (isOrcaLeadSession(session) ? ' ' + t('ccAgent.sidebar.confirmDelete.collaborationHint') : ''),
       confirmText: t('ccAgent.sidebar.confirmDelete.confirm'),
       cancelText: t('ccAgent.sidebar.confirmDelete.cancel'),
       confirmVariant: 'destructive',
