@@ -200,6 +200,29 @@ describe.each(['codex', 'claude-code'] as const)('GLM efforts on automatic prese
     expect(projectGlm([{ ...target, reasoning: true, reasoningEfforts: ['low'], reasoningDefaultEffort: 'low' }])[0])
       .toMatchObject({ efforts: ['low'], defaultEffort: 'low' });
   });
+
+  it('respects discovery that disables reasoning without listing efforts', () => {
+    const models = mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data: [
+      source, { ...target, supportsReasoning: false },
+    ] }, 'https://relay.example/v1/models')!);
+    const config = { id: 'fixture', name: 'Fixture', runtimes: {
+      [agent]: { ...runtime, catalogPresetId: preset.id, models },
+    } };
+    const provider = buildUserProvider(config, BUNDLED_CATALOG);
+    const choices = deriveModelList({ providers: [{ ...provider, connected: true } as ProviderView], agent, providerScope: 'as-given' });
+    expect(choices.find(model => model.id === source.id)).toMatchObject({ efforts: ['low', 'high', 'max'], defaultEffort: 'high' });
+    expect(choices.find(model => model.id === target.id)).toMatchObject({ supportsReasoning: false, efforts: [], defaultEffort: null });
+  });
+
+  it.each([false, true])('uses the latest reasoning declaration (%s) over saved discovery', supportsReasoning => {
+    const models = [source, { ...target, discoveredMetadata: { supportsReasoning: !supportsReasoning } }];
+    const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+      [agent]: { ...runtime, catalogPresetId: preset.id, models },
+    } }, { ...BUNDLED_CATALOG, getDiscoveredModelMetadata: (_, model) => model.id === target.id ? { supportsReasoning } : undefined });
+    expect(provider.models[agent]![1]).toMatchObject({
+      supportsReasoning, efforts: supportsReasoning ? ['low', 'high', 'max'] : [], defaultEffort: supportsReasoning ? 'high' : null,
+    });
+  });
 });
 
 describe('generation capabilities of predecessors that follow the connection route', () => {

@@ -618,7 +618,9 @@ export function buildUserProvider(
         ? [...previousModelGenerations(baseId, codingPlanModels, id => id), baseId].map(id =>
             generationCapabilities(findBaseModel(interfaceRegistry, id)?.defaults))
         : [];
-      const glmPredecessor = m.id === 'glm-5.4' && automaticProfile
+      const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
+      const supportsReasoning = m.supportsReasoning ?? liveMetadata?.supportsReasoning ?? m.discoveredMetadata?.supportsReasoning;
+      const glmPredecessor = m.id === 'glm-5.4' && automaticProfile && supportsReasoning !== false
         ? resolvedModels.findLast(candidate => candidate.m.id === 'glm-5.3') : undefined;
       const glmDefaults = glmPredecessor && glmPredecessor.automaticProfile === automaticProfile && glmPredecessor.protocol === protocol
         ? findBaseModel(interfaceRegistry, glmPredecessor.m.id)?.defaults : undefined;
@@ -657,7 +659,6 @@ export function buildUserProvider(
         return routeNativeApi !== undefined ? routeNativeApi
           : resolveCatalogModelNativeApi(source, baseModel?.id ?? m.id, projected.mode);
       };
-      const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
       const projected = toCatalogModel(
         m,
         m.selectedInterface?.providerId ?? (followsPreset && sameRoute ? preset!.id : config.id),

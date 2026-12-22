@@ -37,10 +37,13 @@ function providers(long: boolean): ProviderView[] {
 }
 const ready = { status: 'ready' as const, refresh: () => {} };
 
-function glmProviders(engine: unknown): ProviderView[] {
+function glmProviders(engine: unknown, noReasoning: boolean): ProviderView[] {
   const agent = engine === 'cc' ? 'claude-code' : 'codex';
   const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'aliyun-bailian-token-plan-cn')!;
-  const models = [{ id: 'glm-5.4', name: 'GLM-5.4' }, { id: 'glm-5.3', name: 'GLM-5.3' }];
+  const models = [
+    { id: 'glm-5.4', name: 'GLM-5.4', discoveredMetadata: noReasoning ? { supportsReasoning: false } : undefined },
+    { id: 'glm-5.3', name: 'GLM-5.3' },
+  ];
   const provider = buildUserProvider({ id: 'token-plan', name: preset.name, runtimes: {
     [agent]: { ...preset.runtimes[agent]!, catalogPresetId: preset.id, models },
   } }, BUNDLED_CATALOG);
@@ -48,7 +51,8 @@ function glmProviders(engine: unknown): ProviderView[] {
 }
 
 function Fixture({ data }: { data: Record<string, unknown> }) {
-  const catalog = useMemo(() => data.providerId === 'token-plan' ? glmProviders(data.engine) : providers(data.long === true), [data]);
+  const catalog = useMemo(() => data.providerId === 'token-plan'
+    ? glmProviders(data.engine, data.noReasoning === true) : providers(data.long === true), [data]);
   const [current, setCurrent] = useState({
     providerId: String(data.providerId ?? 'openai'), modelId: String(data.modelId ?? 'gpt-6-astra'),
     effort: (data.effort ?? 'medium') as Effort, fast: false as boolean | 'ultrafast', engine: (data.engine ?? 'codex') as Engine,
