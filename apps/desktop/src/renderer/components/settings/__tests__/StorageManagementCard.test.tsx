@@ -1359,6 +1359,21 @@ describe('StorageManagementCard database cleanup', () => {
     await waitFor(() => expect(document.body.dataset.appInteractionLocked).toBeUndefined());
   });
 
+  it('only requests archive counts on demand and allows retry after a preview error', async () => {
+    const preview = vi.mocked(window.electronAPI.taskManagement.preview);
+    preview.mockRejectedValueOnce(new Error('offline'));
+    render(<StorageManagementCard />);
+    const button = await screen.findByRole('button', { name: 'taskManagement.preview' });
+    expect(preview).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await screen.findByText('taskManagement.loadFailed');
+    fireEvent.click(button);
+    await screen.findByText('taskManagement.candidateCount');
+    expect(preview).toHaveBeenCalledWith(7);
+    expect(translateMock).toHaveBeenCalledWith('taskManagement.keptCount', { count: 23 });
+    expect(screen.queryByText('taskManagement.loadFailed')).toBeNull();
+  });
+
   it('renders proportional composition segments, inline cache sizes, and hides auto-archive reset at defaults', async () => {
     vi.mocked(window.electronAPI.localDb.databaseSizeWarning.measure).mockResolvedValue({
       databaseBytes: 4 * 1024 ** 3,

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/contexts/AuthContext';
+import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
@@ -13,10 +14,40 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { toast } from '@/lib/toast';
-import { DEFAULT_TASK_ARCHIVE_SETTINGS, type TaskArchiveSettings } from '../../../shared/taskManagement';
+import { DEFAULT_TASK_ARCHIVE_SETTINGS, type TaskArchivePreview, type TaskArchiveSettings } from '../../../shared/taskManagement';
 import { taskManagementSettings } from './TaskManagement.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
 import { ResetGroupButton } from '@/components/ui/reset-buttons';
+
+function ArchivePreview({ days }: { days: number }) {
+  const { t } = useTranslation();
+  const [result, setResult] = useState<TaskArchivePreview | 'loading' | 'error'>();
+  const preview = async () => {
+    setResult('loading');
+    try {
+      setResult(await window.electronAPI.taskManagement.preview(days));
+    } catch {
+      setResult('error');
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="secondary" size="sm" disabled={result === 'loading'} onClick={() => void preview()}>
+        {t('taskManagement.preview')}
+      </Button>
+      <span role="status" className="text-12 text-[var(--text-secondary)]">
+        {result === 'loading' && t('taskManagement.loading')}
+        {result === 'error' && t('taskManagement.loadFailed')}
+        {typeof result === 'object' && (
+          <span className="flex flex-wrap gap-2">
+            <span>{t('taskManagement.candidateCount', { count: result.candidateCount })}</span>
+            <span>{t('taskManagement.keptCount', { count: result.keptCount })}</span>
+          </span>
+        )}
+      </span>
+    </div>
+  );
+}
 
 export function TaskManagementSection() {
   const { t } = useTranslation();
@@ -179,6 +210,9 @@ export function TaskManagementSection() {
         />
         <SettingsBlock>
           <p className="text-12 text-[var(--text-secondary)]">{t('taskManagement.archiveHint')}</p>
+          {settings?.enabled && !saving && !error && !invalid && value === settings.days && (
+            <ArchivePreview key={JSON.stringify([dataOwnerId, dataOwnerGeneration, dataOwnerRecoveryEpoch, value])} days={value} />
+          )}
         </SettingsBlock>
       </SettingsCard>
     </SettingsSection>
