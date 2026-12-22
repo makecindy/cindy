@@ -511,6 +511,7 @@ import {
   setControllerDisplayName,
   setControllerFallbackDisplayName,
   purgeRevokedController,
+  dropControllersBeforeRevocation,
   getActiveControllers,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
@@ -536,6 +537,7 @@ import {
   DeviceLinkError,
   PROTOCOL_VERSION,
   PROVIDER_GROUP_REMOTE_CHANNEL,
+  providerShareGuestPeer,
   TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT,
   SESSION_ACTIVITY_CHANNEL,
   parseTransportPayload,
@@ -605,6 +607,34 @@ describe('被控端控制链路生命周期', () => {
       dropAllControllers(client, reason);
       expect(abortAll).toHaveBeenCalledExactlyOnceWith(reason === 'shutdown' ? 'app-quit' : 'navigation');
     } finally { setRemoteAgentHandler(null); }
+  });
+
+  it('evicts cached personal files on same-account controller revocation and revocation-version drops even without active runs', () => {
+    const { client } = makeFakeClient();
+    const evicted: Array<(controller: string) => boolean> = [];
+    setRemoteAgentHandler({
+      handle: vi.fn(),
+      abortAll: vi.fn(),
+      evictPersonalFileCache: (match) => { evicted.push(match); },
+    });
+    try {
+      purgeRevokedController('ctrl-idle');
+      expect(evicted).toHaveLength(1);
+      expect(evicted[0]!('ctrl-idle')).toBe(true);
+      expect(evicted[0]!('ctrl-other')).toBe(false);
+
+      dropControllersBeforeRevocation(client, 'revoked', 1, () => 2, new Set(['ctrl-restored']));
+      expect(evicted).toHaveLength(2);
+      expect(evicted[1]!('ctrl-restored')).toBe(true);
+      expect(evicted[1]!('ctrl-other')).toBe(false);
+
+      dropControllersBeforeRevocation(client, 'toggle-off', 2);
+      expect(evicted).toHaveLength(3);
+      expect(evicted[2]!('ctrl-other')).toBe(true);
+      expect(evicted[2]!(providerShareGuestPeer('share-1', 'member-1', 'guest-1'))).toBe(false);
+    } finally {
+      setRemoteAgentHandler(null);
+    }
   });
 
   beforeEach(() => {

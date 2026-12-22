@@ -312,6 +312,30 @@ describe('HostPersonalFileCache', () => {
       vi.useRealTimers();
     }
   });
+
+  it('evicts unauthorized controllers immediately on lookup and sweep even without explicit eviction call', () => {
+    const authorized = new Set(['ctrl-a', 'ctrl-b']);
+    const cache = new HostPersonalFileCache({
+      isOwnerCurrent: () => true,
+      isControllerAuthorized: (controller) => authorized.has(controller),
+    });
+    const receiptA = cache.commit('ctrl-a', 'owner', { files: [wireFile('.agents/skills/a/SKILL.md', 'alpha')] });
+    const receiptB = cache.commit('ctrl-b', 'owner', { files: [wireFile('.agents/skills/b/SKILL.md', 'beta')] });
+    expect(receiptA?.complete).toBe(true);
+    expect(receiptB?.complete).toBe(true);
+    expect(cache.bucketCount).toBe(2);
+
+    authorized.delete('ctrl-a');
+    expect(cache.describeForCaps('ctrl-a').bucketId).toBeUndefined();
+    expect(cache.bucketCount).toBe(1);
+    expect(cache.describeForCaps('ctrl-b').bucketId).toBe(receiptB?.bucketId);
+
+    authorized.delete('ctrl-b');
+    cache.sweep();
+    expect(cache.bucketCount).toBe(0);
+    expect(cache.totalBytes).toBe(0);
+    cache.dispose();
+  });
 });
 
 describe('wire personal.fileCache validation and receipt parsing', () => {
@@ -1337,5 +1361,30 @@ describe('remote-agent personalFileCache roundtrip', () => {
         }, { sessionId: 'sess-a', virtualWorkspace: true }),
       },
     })).rejects.toThrow('REMOTE_AGENT_PERSONAL_CACHE_MISS');
+  });
+
+  it('evicts cached files for an idle same-account controller via evictPersonalFileCache without affecting other controllers', async () => {
+    const skillBody = `same-account-skill-${'k'.repeat(200)}`;
+    const harness = createHarness();
+    const openPayload = baseOpenPayload({
+      files: [wireFile('.agents/skills/demo/SKILL.md', skillBody)],
+      fileCache: { version: 1 },
+    });
+
+    await harness.host.handle('ctrl-a', { op: 'open', runId: RUN_1, agentKind: 'pi', payload: { json: openPayload } });
+    await harness.host.handle('ctrl-b', { op: 'open', runId: RUN_2, agentKind: 'pi', payload: { json: openPayload } });
+    await harness.host.handle('ctrl-a', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+
+    const capsABefore = await harness.host.handle('ctrl-a', { op: 'caps' }) as { personalFileCache: { bucketId?: string } };
+    const capsBBefore = await harness.host.handle('ctrl-b', { op: 'caps' }) as { personalFileCache: { bucketId?: string } };
+    expect(capsABefore.personalFileCache.bucketId).toBeTruthy();
+    expect(capsBBefore.personalFileCache.bucketId).toBeTruthy();
+
+    harness.host.evictPersonalFileCache((controller) => controller === 'ctrl-a');
+
+    const capsAAfter = await harness.host.handle('ctrl-a', { op: 'caps' }) as { personalFileCache: { bucketId?: string } };
+    const capsBAfter = await harness.host.handle('ctrl-b', { op: 'caps' }) as { personalFileCache: { bucketId?: string } };
+    expect(capsAAfter.personalFileCache.bucketId).toBeUndefined();
+    expect(capsBAfter.personalFileCache.bucketId).toBe(capsBBefore.personalFileCache.bucketId);
   });
 });

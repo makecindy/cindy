@@ -23,6 +23,7 @@ export type PersonalFileCacheScope = 'files' | 'managedFiles';
 
 export interface HostPersonalFileCacheOptions {
   isOwnerCurrent(owner: unknown): boolean;
+  isControllerAuthorized?(controller: string): boolean;
   now?: () => number;
   newId?: () => string;
   maxControllerBytes?: number;
@@ -92,12 +93,14 @@ export class HostPersonalFileCache {
   private readonly idleMs: number;
   private readonly maxEntriesPerController: number;
   private readonly isOwnerCurrent: (owner: unknown) => boolean;
+  private readonly isControllerAuthorized?: (controller: string) => boolean;
   private totalAccountedBytes = 0;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
   constructor(options: HostPersonalFileCacheOptions) {
     this.isOwnerCurrent = options.isOwnerCurrent;
+    this.isControllerAuthorized = options.isControllerAuthorized;
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? randomUUID;
     this.maxControllerBytes = options.maxControllerBytes ?? PERSONAL_FILE_CACHE_MAX_CONTROLLER_BYTES;
@@ -384,7 +387,9 @@ export class HostPersonalFileCache {
   sweep(): void {
     const t = this.now();
     for (const [controller, bucket] of [...this.buckets.entries()]) {
-      if (!this.isOwnerCurrent(bucket.owner) || t - bucket.touchedAt > this.idleMs) {
+      if (!this.isOwnerCurrent(bucket.owner)
+        || (this.isControllerAuthorized && !this.isControllerAuthorized(controller))
+        || t - bucket.touchedAt > this.idleMs) {
         this.deleteBucket(controller, bucket);
         continue;
       }
@@ -424,7 +429,9 @@ export class HostPersonalFileCache {
     const bucket = this.buckets.get(controller);
     if (!bucket) return undefined;
     const t = this.now();
-    if (!this.isOwnerCurrent(bucket.owner) || t - bucket.touchedAt > this.idleMs) {
+    if (!this.isOwnerCurrent(bucket.owner)
+      || (this.isControllerAuthorized && !this.isControllerAuthorized(controller))
+      || t - bucket.touchedAt > this.idleMs) {
       this.deleteBucket(controller, bucket);
       this.scheduleExpiryTimer();
       return undefined;

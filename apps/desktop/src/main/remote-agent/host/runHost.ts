@@ -340,7 +340,7 @@ export interface RemoteAgentHostDeps {
   runsRoot: string;
   archiveStartupId?: string;
   archiveGenerationLimit?: number;
-  personalFileCache?: Omit<HostPersonalFileCacheOptions, 'isOwnerCurrent' | 'now'>;
+  personalFileCache?: Omit<HostPersonalFileCacheOptions, 'isOwnerCurrent' | 'isControllerAuthorized' | 'now'>;
   readMemory?: HostMemoryReader;
   idleResidentReclaim?: Partial<IdleResidentReclaimPolicy> | false;
   now?: () => number;
@@ -746,6 +746,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     now,
     newId: deps.personalFileCache?.newId ?? randomUUID,
     isOwnerCurrent: deps.isOwnerCurrent,
+    isControllerAuthorized: deps.isControllerAuthorized,
   });
   function boundProvider(run: Run): string | null {
     return (run.hostSessionId ? deps.readHostedSessionProvider?.(run.hostSessionId) : null)
@@ -5738,6 +5739,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           : run.relay && !run.relay.modelAccess && run.providerId
             && deps.providerAccess?.restricted?.(run.providerId, run.controller, run.sessionId)))
         .map(run => finishRun(run, 'access-revoked', 'navigation')));
+    },
+    evictPersonalFileCache(match: (controller: string) => boolean): void {
+      personalFileCache.evictControllers(match);
     },
     async abortControllers(match: (controller: string) => boolean): Promise<void> {
       personalFileCache.evictControllers(match);

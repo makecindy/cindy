@@ -2746,6 +2746,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         return host.handle(controller, raw);
       },
       abortAll: (reason) => { void host.abortAll(reason); },
+      evictPersonalFileCache: (match) => host.evictPersonalFileCache(match),
       abortControllers: (match) => host.abortControllers(match),
       revalidateModelAccess: () => host.revalidateModelAccess(),
       activeControllers: () => host.activeControllers(),
@@ -3240,6 +3241,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!daemonInboundBridgeAttached) {
         dispatch.dropAllControllers(client, 'shutdown');
       } else if (!value.remoteControlEnabled || !deps.canRegister()) {
+        remoteAgentHost?.evictPersonalFileCache(() => true);
         dispatch.noteDaemonEdgeOffline();
       }
       client.stop();
