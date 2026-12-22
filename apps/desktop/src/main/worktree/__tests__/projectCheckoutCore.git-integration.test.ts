@@ -636,6 +636,7 @@ async function withOwnedWorkerReceiver<T>(
   run: (receiver: ReturnType<typeof createOwnedWorkerReceiverHandler>, db: Database.Database, isRunning: () => boolean,
     setRuntime: (id: string, running: boolean) => void) => Promise<T>,
   beforeStart?: () => void,
+  archive?: { publishArchive: Parameters<typeof createOwnedWorkerReceiverHandler>[0]['publishArchive']; deferRecycle: boolean },
 ): Promise<T> {
   const sqlite = new Database(':memory:');
   for (const table of [schema.sessions, schema.orcaTeams, schema.orcaWorkers]) {
@@ -654,7 +655,10 @@ async function withOwnedWorkerReceiver<T>(
       caller: () => ({ controllerDeviceId: controllerId, assertAccess: guard, assertProject: async () => {} }),
       admitWrite: () => guard,
       readPreference: async () => null,
-      recycle: (meta, options, check) => createScopedDesktopRecycler(check).recycleManagedWorktree(meta, options),
+      recycle: async (meta, options, check) => {
+        if (archive?.deferRecycle) return false;
+        return createScopedDesktopRecycler(check).recycleManagedWorktree(meta, options);
+      },
       async start(request, checkout, check, insert) {
         check();
         beforeStart?.();
@@ -671,7 +675,7 @@ async function withOwnedWorkerReceiver<T>(
       async stop(id, check) { check(); running.delete(id); },
       runtimeIdentity: id => running.get(id),
       isRuntimeAlive: id => running.has(id),
-      publishArchive: () => {},
+      publishArchive: archive?.publishArchive ?? (() => {}),
     });
     return await run(receiver, sqlite, () => running.size > 0, (id, alive) => {
       if (alive) running.set(id, {});
@@ -1263,10 +1267,12 @@ it('protects a prepared Worker checkout when its ledger cannot be read', async (
   });
 }, 30_000);
 
-it('archives the real execution task, restores dirty data, and detaches it from its Lead', async () => {
+it.each(['direct', 'retry'])('archives the real execution task, restores dirty data, and detaches it from its Lead (%s)', async mode => {
   const source = await reserve();
+  const publishArchive = vi.fn();
+  const archive = { publishArchive, deferRecycle: mode === 'retry' };
   await withOwnedWorkerReceiver(async (receiver, sqlite, isRunning, setRuntime) => {
-    const identity = { sessionId: 'end-to-end-owned', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const identity = { sessionId: `end-to-end-owned-${mode}`, workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
     const reply = await receiver({
       ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
       title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
@@ -1280,7 +1286,18 @@ it('archives the real execution task, restores dirty data, and detaches it from 
     setRuntime(identity.sessionId, false);
     expect(isRunning()).toBe(false);
 
+    if (archive.deferRecycle) {
+      expect(await receiver({ ...identity, action: 'archive' })).toMatchObject({ ...identity, state: 'pending' });
+      expect(publishArchive.mock.calls).toEqual([[identity.sessionId, { status: 'archived' }]]);
+      expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead FROM sessions WHERE id=?').get(identity.sessionId))
+        .toEqual({ status: 'archived', lead: expect.any(String) });
+      archive.deferRecycle = false;
+    }
     expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
+    expect(publishArchive.mock.calls).toEqual([
+      [identity.sessionId, { status: 'archived' }],
+      [identity.sessionId, { status: 'archived', orcaRemoteLead: null }],
+    ]);
     expect(isRunning()).toBe(false);
     expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead FROM sessions WHERE id=?').get(identity.sessionId))
       .toEqual({ status: 'archived', lead: null });
@@ -1299,5 +1316,5 @@ it('archives the real execution task, restores dirty data, and detaches it from 
     expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
     expect(sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId)).toBeNull();
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
-  });
+  }, undefined, archive);
 }, 30_000);

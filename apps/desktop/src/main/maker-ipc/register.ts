@@ -9108,7 +9108,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let readPendingModelGroupTarget: ((sessionId: string) => ReturnType<typeof projectPendingModelGroupTarget>) | null = null;
   const projectTaskModelGroupBinding = (
     sessionId: string,
-    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
+    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null; sdkSessionId?: string | null },
   ) => {
     const deviceLink = getDeviceLinkInvokeContext();
     if (deviceLink?.sharedTask) return undefined;
@@ -9126,7 +9126,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         deferredFastMode: saved?.kind === 'route' ? saved.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current: target,
-        readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
+        readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId, target.sdkSessionId),
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
         includeRemoteAlignmentTarget: !deviceLink,
       });
@@ -13337,7 +13337,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     stop: (id, check) => remoteWorkerHost.stopOwnedRuntime(id, check),
     runtimeIdentity: id => maker.getSession(id) ?? undefined,
     isRuntimeAlive: id => !!maker.getSession(id) || hasPendingRemoteStart(id),
-    publishArchive: id => broadcastSessionPatched(id, { status: 'archived' }),
+    publishArchive: broadcastSessionPatched,
   });
   registerOrcaRemoteWorkerHandlers(makerSessionRegistry, remoteWorkerHost);
 

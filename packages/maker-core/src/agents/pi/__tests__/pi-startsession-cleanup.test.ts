@@ -390,6 +390,8 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       expect(realpathSync(sessionFile)).toBe(realpathSync(authFile));
     }
     expect(JSON.parse(readFileSync(path.join(runtime, 'models.json'), 'utf8')).providers).not.toHaveProperty('native-fixture');
+    expect(JSON.parse(readFileSync(knobs.spawnedEnvs.at(-1)!.CINDY_PI_SUBAGENT_RUNTIME_FILE!, 'utf8')))
+      .toMatchObject({ provider: 'native-fixture', model: 'm', allowParentModelInheritance: false });
     expect(await handle.previewModelSwitch?.('m', { providerId: 'xd' })).toMatchObject({ action: 'rebuild' });
     const refreshedBeforeClose = '{"native-fixture":{"type":"oauth","expires":20}}';
     if (copyAuth) writeFileSync(sessionFile, refreshedBeforeClose);

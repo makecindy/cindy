@@ -3451,6 +3451,8 @@ export class PiAgent extends BaseAgent {
         ...(next.model ? { model: next.model } : {}),
         ...(next.provider ? { provider: next.provider } : {}),
         modelRoutes: subagentModelRoutes,
+        ...(next.provider && nativeProviderById.get(next.provider)?.nativeAuth
+          ? { allowParentModelInheritance: false } : {}),
         ...(next.pending ? { pending: true } : {}),
       };
       const run = subagentRuntimeWriteChain.then(async (): Promise<boolean> => {
@@ -7056,7 +7058,7 @@ export class PiAgent extends BaseAgent {
             Boolean(gatewaySubagentProxyToken));
         }
         for (const spec of nextProviders) {
-          if (spec.id === PI_PROVIDER_ID) continue;
+          if (spec.id === PI_PROVIDER_ID || spec.nativeAuth) continue;
           const source = spec.sourceProviderId ?? spec.id;
           if (this.deps.isNativeProviderSourceConnected?.(source) === false) continue;
           const wasRegistered = subagentProxyTokens.has(source);
@@ -9659,12 +9661,8 @@ export class PiAgent extends BaseAgent {
               : '';
       const question = [title || `Pi extension ${method}`, body].filter(Boolean).join('\n\n');
       const uiStrings = resolvePiExtensionUiStrings(this.deps);
-      const questionOptions =
-        method === 'select'
-          ? options.map((label) => ({ label }))
-          : method === 'confirm'
-            ? [{ label: uiStrings.confirm }, { label: uiStrings.cancel }]
-            : undefined;
+      const confirmChoices = method === 'confirm' ? [uiStrings.confirm, uiStrings.cancel] : undefined;
+      const questionOptions = method === 'select' ? options : confirmChoices;
       void Promise.resolve(
         context.resolver({
           kind: 'ask_user_question',
@@ -9673,8 +9671,10 @@ export class PiAgent extends BaseAgent {
             {
               question,
               header: title || 'Pi extension',
-              ...(questionOptions ? { options: questionOptions } : {}),
-              ...(method === 'select' ? { answerConstraints: { required: false } } : {}),
+              ...(questionOptions ? {
+                options: questionOptions.map((label) => ({ label })),
+                answerConstraints: { required: false, ...(confirmChoices ? { choices: confirmChoices } : {}) },
+              } : {}),
             },
           ],
         }),
@@ -9686,11 +9686,14 @@ export class PiAgent extends BaseAgent {
           }
           const answer = decision.answers[question];
           if (method === 'confirm') {
-            if (answer === uiStrings.confirm || answer === uiStrings.cancel) context.recordUserClarification(question, answer);
+            const choice = decision.dismissed || decision.inProgress || decision.skippedKeys?.includes(question)
+              ? undefined
+              : answer;
+            if (choice === uiStrings.confirm || choice === uiStrings.cancel) context.recordUserClarification(question, choice);
             proc.send({
               type: 'extension_ui_response',
               id,
-              confirmed: answer === uiStrings.confirm,
+              confirmed: choice === uiStrings.confirm && choice !== uiStrings.cancel,
             });
             return;
           }

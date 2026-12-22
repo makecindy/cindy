@@ -9841,6 +9841,10 @@ describe("live screen controls", () => {
       shape = { width: 390, height: 844 };
       expect((await settle(2000)).length).toBeGreaterThan(0);
       expect(geometry().at(-1)).toBe("390x844");
+      const beforeTuck = heartbeats();
+      const deviceButtonTucked = await settle(600);
+      expect(deviceButtonTucked).toEqual(["update"]);
+      expect(heartbeats()).toBe(beforeTuck);
       expect(await beat()).toEqual([]);
       expect(await beat()).toEqual([]);
     });
