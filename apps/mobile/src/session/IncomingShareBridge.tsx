@@ -41,11 +41,6 @@ export function IncomingShareBridge() {
             while (active && refreshQueued) {
               refreshQueued = false;
               try {
-                const { cleanupExpiredIncomingShares } = await import('@/session/incomingShareCleanup');
-                await cleanupExpiredIncomingShares();
-              } catch { }
-              if (!active) return;
-              try {
                 await hydrateIncomingShareLedger?.();
               } catch { }
               if (!active) return;
@@ -59,6 +54,11 @@ export function IncomingShareBridge() {
                 });
                 if (active) resolveResumeSource('share', false);
               }
+              if (!active) return;
+              try {
+                const { cleanupExpiredIncomingShares } = await import('@/session/incomingShareCleanup');
+                await cleanupExpiredIncomingShares();
+              } catch { }
             }
           } finally { refreshing = false; }
         })();
