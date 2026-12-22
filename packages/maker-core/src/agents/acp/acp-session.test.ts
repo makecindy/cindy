@@ -2540,6 +2540,37 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  const unreadableMedia = 'INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+
+  it.each([
+    [unreadableMedia, 400],
+    [`agent executor error: generating and executing: ${unreadableMedia}`, 400],
+    [`User quoted: "${unreadableMedia}"`, undefined],
+    [`${unreadableMedia} was quoted by the user`, undefined],
+    [unreadableMedia.replace('400', '500'), undefined],
+    [unreadableMedia.replace('400', '429'), undefined],
+    [unreadableMedia.replace('INVALID_ARGUMENT', 'INTERNAL'), undefined],
+    [unreadableMedia.replace('INVALID_ARGUMENT (code 400): ', ''), undefined],
+    ['INVALID_ARGUMENT (code 400): Unable to process input: the request is malformed.', undefined],
+    ['INVALID_ARGUMENT (code 400): Request contains an invalid argument.', undefined],
+  ] as const)('reports status 400 only for an unreadable media rejection: %s', async (message, errorStatus) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    const data = events.at(-1)?.data as Record<string, unknown>;
+    expect(data).toMatchObject({
+      isTerminal: true,
+      reason: 'acp-request-failed',
+      message: `ACP session/prompt failed (-32603): ${message}`,
+    });
+    expect(data.errorStatus).toBe(errorStatus);
+    expect(agent.prompts).toHaveLength(1);
+    await session.close();
+  });
+
   it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
