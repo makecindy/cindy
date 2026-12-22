@@ -461,7 +461,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         nickname: m.nickname,
         ...(m.kind === 'bot' ? { aliases: [chatGroupQualifiedMemberName(m, s.members)] } : {}),
       }));
-    return members.length ? resolveBotGroupMentions(text, { members, allLabels: [] }).botIds.filter(id => id !== excludeActorId) : [];
+    return members.length ? resolveBotGroupMentions(text, { members, allLabels: [], requireCompleteQualifiedLabel: true }).botIds.filter(id => id !== excludeActorId) : [];
   }
 
   async function listJoinedRooms(includeArchived: boolean): Promise<Room[]> {

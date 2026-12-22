@@ -1643,4 +1643,22 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     });
     expect(h.requests.at(-1)?.body).toMatchObject({ mentions: [BOT_ACTOR_ID] });
   });
+
+  it.each([
+    ['@Nova (Alice Wang)', []],
+    ['@Nova (Unknown)', []],
+    ['@Nova (Dash)', [BOT_ACTOR_ID]],
+    ['@Nova', [BOT_ACTOR_ID]],
+  ])('resolves scheduled point names as a whole: %s', async (label, mentions) => {
+    const h = createHarness({ extraMembers: [{
+      ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+      id: '10000000-0000-4000-8000-000000000099', state: 'left',
+      ownerActorId: PEER_HUMAN_ID, ownerName: 'Alice Wang',
+    }] });
+    await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA, threadRootId: MSG_MAIN_USER, actorId: ASSISTANT_ID,
+      text: label + ' follow up', operationId: 'sched-run-qualified-complete',
+    });
+    expect(h.requests.at(-1)?.body).toMatchObject({ mentions });
+  });
 });

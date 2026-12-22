@@ -156,6 +156,7 @@ interface MentionInput {
   allLabels: readonly string[];
   allBotLabels?: readonly string[];
   tracked?: readonly BotGroupTrackedMention[];
+  requireCompleteQualifiedLabel?: boolean;
 }
 
 export function ambiguousBotGroupMentionLabels(text: string, input: MentionInput): string[] {
@@ -177,6 +178,7 @@ export function resolveBotGroupMentions(
   let all = false;
   let allBots = false;
   for (const token of scanMentionTokens(text, entries, input.tracked)) {
+    if (input.requireCompleteQualifiedLabel && !token.picked && /^[ \t]+\([^()\r\n]+\)/.test(text.slice(token.end))) continue;
     if (token.entry.all) all = true;
     if (token.entry.allBots) allBots = true;
     for (const botId of token.picked ? token.entry.botIds : typedTargets(token.entry).botIds) {
