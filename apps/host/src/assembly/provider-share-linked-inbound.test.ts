@@ -209,6 +209,59 @@ test('admission waiting on owned guest access is refused when the owner scope ch
   assert.equal(owned, 0);
 });
 
+test('admission re-checks the L1 verdict and policy revision after every wait', async () => {
+  const { owner: { state, inbound } } = world();
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const held = () => {
+    let release!: (value: boolean) => void;
+    state.ownedGuest = () => new Promise(resolve => { release = resolve; });
+    return (value: boolean) => release(value);
+  };
+  for (const flip of [
+    () => { state.admission = () => false; },
+    () => { state.admission = () => null; },
+    () => { state.admission = () => { throw new Error('vault'); }; },
+    () => { state.revision++; },
+  ]) {
+    state.admission = () => true;
+    const release = held();
+    const pending = inbound.authorize(request());
+    await tick();
+    flip();
+    release(true);
+    assert.equal(await pending, false);
+  }
+  state.admission = () => true;
+  const release = held();
+  const steady = inbound.authorize(request());
+  await tick();
+  release(true);
+  assert.equal(await steady, true);
+  state.admission = () => null;
+  let owned = 0;
+  state.ownedGuest = async () => { owned++; return true; };
+  for (const flip of [() => { state.admission = () => false; }, () => { state.revision++; }]) {
+    state.admission = () => null;
+    let route!: (value: boolean) => void;
+    state.sharingRoute = () => new Promise(resolve => { route = resolve; });
+    const pending = inbound.authorize(request());
+    await tick();
+    flip();
+    route(true);
+    assert.equal(await pending, false);
+  }
+  assert.equal(owned, 0);
+  state.admission = () => null;
+  state.sharingRoute = () => true;
+  let late!: (value: boolean) => void;
+  state.ownedGuest = () => new Promise(resolve => { late = resolve; });
+  const routed = inbound.authorize(request());
+  await tick();
+  state.admission = () => false;
+  late(true);
+  assert.equal(await routed, false);
+});
+
 test('scope is stable per owner key, login generation and device and goes dark when replaced', () => {
   const { owner, ownerClient, workerClient } = world();
   const { state, inbound } = owner;
@@ -427,7 +480,8 @@ test('executor proof refuses a grant naming a different host and logs the mismat
   assert.equal(exec.inbound.proof(exec.executor, bad, 'owner-2'), null);
   await assert.rejects(exec.inbound.wait(exec.executor, bad, 'owner-2'), /Invalid providerShare identifier/);
   assert.equal(exec.warnings.length, 5);
-  assert.match(exec.warnings[4]!, /mismatch check skipped/);
+  assert.equal(exec.warnings[4], 'linked executor mismatch check skipped: stage=grant-lookup code=LOOKUP_FAILED');
+  assert.ok(exec.warnings.every(line => !/Invalid|identifier|Error/.test(line)));
 });
 
 test('owner binding is reference counted, conflicting owners fail closed and proof capture follows it', () => {
