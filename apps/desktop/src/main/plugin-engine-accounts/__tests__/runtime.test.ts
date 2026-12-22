@@ -156,7 +156,8 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
-  it('waits for account catalog revalidation before admitting a dispatched task', async () => {
+  it('revalidates the account catalog for task dispatch and session switches before enforcing model settings', async () => {
+    const { admitLocalPluginEngineSwitchTarget } = await import('../../maker-ipc/pluginEngineLocalAdmission.js');
     const { registerPluginEnginesIpc, listPluginEngineViewsForAdmission } = await import('../../maker-ipc/pluginEnginesIpc.js');
     const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
     const { admitDispatchedPluginEngineTarget } = await import('../../maker-ipc/pluginEngineSessionAdmission.js');
@@ -191,6 +192,10 @@ describe('plugin engine account pool', () => {
       expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
       vi.setSystemTime(Date.now() + 60_001);
       expect(await readRemote()).toMatchObject([{ models: [{ id: 'extra', efforts: ['high'] }] }]);
+      disabledModels.push('other');
+      vi.setSystemTime(Date.now() + 60_001);
+      await expect(admitLocalPluginEngineSwitchTarget(target)).resolves.toMatchObject({ model: 'extra', effort: 'high' });
+      disabledModels.pop();
       vi.setSystemTime(Date.now() + 60_001);
       const pending = admit();
       disabledModels.push('extra');
