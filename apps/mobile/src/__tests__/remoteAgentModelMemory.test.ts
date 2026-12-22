@@ -105,6 +105,46 @@ describe('remoteAgentModelMemory', () => {
     expect(remoteAgentModelMemoryFor('dev-a').getEffort('codex', 'openai', 'gpt-6')).toBeUndefined();
   });
 
+  it('旧设置读失败时不覆盖磁盘，重新载入后保存本次修改', async () => {
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    remoteAgentModelMemoryFor('dev-a').setEffort('codex', 'openai', 'gpt-6', 'high');
+    await __flushForTest();
+    __resetForTest();
+    vi.mocked(storage.setItem).mockClear();
+
+    vi.mocked(storage.getItem).mockRejectedValueOnce(new Error('read failed'));
+    const memory = remoteAgentModelMemoryFor('dev-b');
+    memory.setFast('codex', 'openai', 'gpt-6', false);
+    await __flushForTest();
+    expect(memory.getFast('codex', 'openai', 'gpt-6')).toBe(false);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    await hydrateRemoteAgentModelMemory();
+
+    __resetForTest();
+    await hydrateRemoteAgentModelMemory();
+    expect(remoteAgentModelMemoryFor('dev-a').getEffort('codex', 'openai', 'gpt-6')).toBe('high');
+    expect(remoteAgentModelMemoryFor('dev-b').getFast('codex', 'openai', 'gpt-6')).toBe(false);
+  });
+
+  it('一次清除写失败后再清另一项，不从旧快照恢复第一项', async () => {
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const memory = remoteAgentModelMemoryFor('dev-a');
+    memory.setEffort('codex', 'openai', 'gpt-6', 'high');
+    memory.setFast('codex', 'openai', 'gpt-6', true);
+    await __flushForTest();
+    vi.mocked(storage.setItem).mockRejectedValueOnce(new Error('write failed'));
+    memory.clearEffort!('codex', 'openai', 'gpt-6');
+    await __flushForTest();
+    memory.clearFast!('codex', 'openai', 'gpt-6');
+    await __flushForTest();
+
+    __resetForTest();
+    await hydrateRemoteAgentModelMemory();
+    const after = remoteAgentModelMemoryFor('dev-a');
+    expect(after.getEffort('codex', 'openai', 'gpt-6')).toBeUndefined();
+    expect(after.getFast('codex', 'openai', 'gpt-6')).toBeUndefined();
+  });
+
   it('损坏的存储和空 deviceId 都不抛,空 deviceId 不落盘', async () => {
     store.set(__storageKeyFor(''), '{oops');
     __resetForTest();
