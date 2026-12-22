@@ -141,6 +141,7 @@ import {
   X,
 } from 'lucide-react-native';
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   Animated,
@@ -747,6 +748,7 @@ interface MessageActions {
   busyAction?: MobileMessageActionBusyKind | null;
   canLoadEarlier?: boolean;
   loadingEarlier?: boolean;
+  jumpLocating?: boolean;
   screenWidth?: number;
   isSessionStreaming?: boolean;
   makerTurnRunning?: boolean;
@@ -847,6 +849,7 @@ export function MessageRenderer({
   continuationTurnClientId,
   continuationInFlightProjectionCapability,
   loadingEarlier,
+  jumpLocating,
   loadEarlierProgressKey,
   focusedRequestKey,
   queueFooter,
@@ -1944,6 +1947,11 @@ export function MessageRenderer({
     loading: loadingEarlier === true,
     visibleMessageCount: listData.length,
   });
+  const jumpLocatingLabel = jumpLocating === true ? t('session.questions.locating') : null;
+  useEffect(() => {
+    if (!jumpLocatingLabel || Platform.OS !== 'ios') return;
+    AccessibilityInfo.announceForAccessibilityWithOptions(jumpLocatingLabel, { queue: true });
+  }, [jumpLocatingLabel]);
   const handleShareableMessageViewChange = useCallback((clientId: string, view: ViewInstance | null) => {
     if (view) {
       shareableMessageViewsRef.current.set(clientId, view);
@@ -3931,21 +3939,24 @@ export function MessageRenderer({
     <>
       {processLeadingSpace !== null && processLeadingSpace > 0 && <View style={{ height: processLeadingSpace }} />}
       {conversationHeader}
-      {loadEarlierAction.visible ? (
+      {jumpLocating === true || loadEarlierAction.visible ? (
         <MessageListActionButton
-          accessibilityLabel={loadEarlierAction.accessibilityLabel}
+          accessibilityLabel={jumpLocatingLabel ?? loadEarlierAction.accessibilityLabel}
+          busy={jumpLocating === true}
           disabled={loadEarlierAction.disabled}
-          onPress={handleLoadEarlierPress}
+          onPress={loadEarlierAction.visible ? handleLoadEarlierPress : undefined}
           style={styles.loadEarlierButton}
           testID="message.loadEarlierButton"
         >
-          <Text style={styles.loadEarlierText}>{loadEarlierAction.label}</Text>
+          <Text style={styles.loadEarlierText}>{jumpLocatingLabel ?? loadEarlierAction.label}</Text>
         </MessageListActionButton>
       ) : null}
     </>
   ), [
     conversationHeader,
     handleLoadEarlierPress,
+    jumpLocating,
+    jumpLocatingLabel,
     loadEarlierAction.accessibilityLabel,
     loadEarlierAction.disabled,
     loadEarlierAction.label,
@@ -3954,6 +3965,19 @@ export function MessageRenderer({
     styles.loadEarlierButton,
     styles.loadEarlierText,
   ]);
+  const jumpLocatingCue = jumpLocating === true ? (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      pointerEvents="none"
+      style={[styles.jumpLocatingCue, { top: (topOverlayHeight ?? 0) + spacing.sm }]}
+      testID="message.jumpLocatingCue"
+    >
+      <View style={[styles.loadEarlierButton, styles.jumpLocatingPill]}>
+        <Text style={styles.loadEarlierText}>{jumpLocatingLabel}</Text>
+      </View>
+    </View>
+  ) : null;
   const listFooterElement = useMemo(() => (
     (queueFooter || processViewport.footerHeight > 0
       ? <>{queueFooter}{processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight }} />}</>
@@ -4042,6 +4066,7 @@ export function MessageRenderer({
       {!listRevealed ? <Animated.View pointerEvents="none" accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants" testID="message.entryCover"
         style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface, opacity: initialRevealCoverOpacity }]} /> : null}
+      {jumpLocatingCue}
       </View>
       {shareSelectionActive && stickyShareClientId ? (
         <View
@@ -11568,6 +11593,17 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.md,
   },
   loadEarlierText: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
+  jumpLocatingCue: {
+    alignItems: 'center',
+    left: 0,
+    position: 'absolute',
+    right: 0,
+  },
+  jumpLocatingPill: {
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   foldText: { flex: 1, minWidth: 0 },
   foldTitle: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
   foldTitlePlain: {

@@ -4,6 +4,7 @@
     "current": "Actual",
     "loadEarlier": "Cargar preguntas anteriores",
     "loading": "Cargando…",
+    "locating": "Buscando…",
     "count_one": "{{count}} pregunta",
     "count_other": "{{count}} preguntas",
     "countMore": "{{count}}+ preguntas",

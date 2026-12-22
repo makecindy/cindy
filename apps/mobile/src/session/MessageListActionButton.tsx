@@ -7,6 +7,7 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 export function MessageListActionButton({
   accessibilityLabel,
+  busy = false,
   children,
   disabled = false,
   onPress,
@@ -15,6 +16,7 @@ export function MessageListActionButton({
   hitSlop,
 }: {
   accessibilityLabel: string;
+  busy?: boolean;
   children: ReactNode;
   disabled?: boolean;
   onPress?: () => void;
@@ -48,7 +50,7 @@ export function MessageListActionButton({
     <AnimatedPressable
       accessibilityLabel={accessibilityLabel}
       accessibilityRole="button"
-      accessibilityState={{ disabled: interactionDisabled }}
+      accessibilityState={{ busy: busy || undefined, disabled: interactionDisabled }}
       disabled={interactionDisabled}
       onPress={interactionDisabled ? undefined : onPress}
       onPressIn={() => setPressed(true)}
@@ -57,7 +59,7 @@ export function MessageListActionButton({
         style,
         appearStyle,
         pressed && !interactionDisabled && styles.pressed,
-        interactionDisabled && styles.disabled,
+        (interactionDisabled || busy) && styles.disabled,
       ]}
       testID={testID}
       hitSlop={hitSlop}
