@@ -1,6 +1,5 @@
 function enabled(value: string | undefined): boolean {
-  const normalized = value?.trim().toLowerCase();
-  return normalized === '1' || normalized === 'true' || normalized === 'on';
+  return value?.trim() === '1';
 }
 
 export const pluginWebContentsViewFlags = Object.freeze({

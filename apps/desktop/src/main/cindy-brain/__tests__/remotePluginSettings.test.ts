@@ -35,6 +35,8 @@ vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
   session: {
     fromPartition: (id: string) => {
+      const cached = mock.sessions.get(id);
+      if (cached) return cached;
       const value = makeSession(id);
       mock.sessions.set(id, value);
       return value;
@@ -374,13 +376,15 @@ describe('original remote plugin settings', () => {
       const localPartition = ownerScopedGhostPartitionForInstalledGhost(f.ghost, {
         mode: 'cloud', dataOwnerId: 'owner', generation: 1,
       })!;
-      session.fromPartition(localPartition);
-      const localSession = mock.sessions.get(localPartition)!;
+      const localSession = session.fromPartition(localPartition);
+      expect(session.fromPartition(localPartition)).toBe(localSession);
       const { view, fetch } = await f.open();
       expect(view.partition).toBe('remote-plugin-settings:' + view.id);
+      expect(view.partition).not.toBe(localPartition);
       expect(new URL(view.src).protocol).toBe('cindy-ghost:');
       expect(new URL(view.src).hostname).toBe(f.ghost.manifest.id);
       const remoteSession = mock.sessions.get(view.partition)!;
+      expect(session.fromPartition(view.partition)).toBe(remoteSession);
       expect(remoteSession).not.toBe(localSession);
       const guest = Object.assign(new EventEmitter(), {
         id: 42, isDestroyed: () => false, setWindowOpenHandler: vi.fn(), close: vi.fn(),
