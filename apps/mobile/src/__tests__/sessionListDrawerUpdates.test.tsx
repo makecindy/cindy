@@ -373,6 +373,38 @@ describe('shared Home drawer host', () => {
     await act(async () => native.popup![1]('next rename'));
     expect(native.popup![0]).toBe('next rename');
   });
+  it.each([false, true])('keeps popups usable while the iOS drawer is presenting and after a reopen (shared=%s)', async shared => {
+    native.residentAvailable = native.sharedAvailable = true;
+    native.presentationEnabled = shared;
+    const render = (open: boolean) => {
+      const drawer = <SessionListDrawer {...props} open={open} aboveSystemBar retainedHeight={900} />;
+      return root.render(<ResidentHomeListProvider>
+        {shared ? <SharedTaskListProvider>{drawer}</SharedTaskListProvider> : drawer}
+      </ResidentHomeListProvider>);
+    };
+    await act(async () => render(true));
+    if (!shared) {
+      await act(async () => native.popup![1]('early'));
+      expect(native.popup![0]).toBe('early');
+    }
+    await act(async () => native.modalOnShow?.());
+    await act(async () => native.popup![1]('shown'));
+    expect(native.popup![0]).toBe('shown');
+    await act(async () => render(false));
+    await act(async () => native.modalOnDismiss?.());
+    expect(native.popup![0]).toBeNull();
+    await act(async () => render(true));
+    if (!shared) {
+      await act(async () => native.popup![1]('early again'));
+      expect(native.popup![0]).toBe('early again');
+    } else {
+      await act(async () => native.popup![1]('too early'));
+      expect(native.popup![0]).toBeNull();
+    }
+    await act(async () => native.modalOnShow?.());
+    await act(async () => native.popup![1]('shown again'));
+    expect(native.popup![0]).toBe('shown again');
+  });
   it('drops a popup requested in the same frame that closes the drawer', async () => {
     native.reduceMotion = false;
     const render = (open: boolean) => root.render(<ResidentHomeListProvider>

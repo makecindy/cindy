@@ -540,10 +540,10 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const listActive = mounted && !collapsingColumn
     && (!coordinateIosFloatingModal || persistent || !aboveSystemBar || floatingModalPhase === 'presented');
   const contentInteractive = open && (!sharedList || !retainHome || listActive);
-  const [popupHost, setPopupHost] = useState<'column' | 'drawer' | null>(persistent ? 'column' : null);
+  const [popupHost, setPopupHost] = useState<'idle' | 'column' | 'drawer' | null>(persistent ? 'column' : 'idle');
   const nextPopupHost = persistent ? 'column'
-    : open ? (listActive ? 'drawer' : popupHost)
-      : popupHost === 'column' ? popupHost : null;
+    : open ? (contentInteractive ? 'drawer' : popupHost)
+      : popupHost === 'column' || popupHost === 'idle' ? popupHost : null;
   if (popupHost !== nextPopupHost) setPopupHost(nextPopupHost);
   const popupsDismissed = nextPopupHost === null;
   const scopedHomeContent = useMemo(() => <HomePopupsDismissedContext.Provider value={popupsDismissed}>
