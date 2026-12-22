@@ -155,6 +155,8 @@ function setup({ deleted = true, hidden = false, nativeShift = 0, prependedGroup
     scrollbarDragStartTopRef: ref(null),
     suppressHeightCompensationUntilRef: ref(0),
     pendingReanchorScrollRef: ref(null),
+    readingHandoffSectionRef: ref(null),
+    section: null,
     deferredDeleteCompensationRef: ref(false),
     restoreSnapshotRef: ref(null),
     refreshViewportAnchor,

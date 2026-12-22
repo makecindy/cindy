@@ -1,6 +1,6 @@
 import { authorizeSharedTaskOperation, sharedTaskGuestPeer } from '@cindy/device-link';
 import { HistoryViewController, historyWorkSummaries, projectHistoryView, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, captureSharedTaskPush, setSharedTaskDispatchHost, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
 import type { SharedTaskHost } from '../sharedTaskHost.js';
 
@@ -81,6 +81,16 @@ describe('sharedTask dispatch scope', () => {
       .toThrow('PERMISSION_DENIED');
   });
 
+  it('permits forward paging only for the shared task and only with history.read', () => {
+    const channel = 'local-db:messages:view-after';
+    const opts = { anchorId: 'visible' };
+    const readOnly = { ...capture(), authorize: vi.fn((operation: string) => operation === 'history.read') };
+    expect(() => assertSharedTaskInvoke(readOnly, { channel, args: ['task', opts] })).not.toThrow();
+    expect(readOnly.authorize.mock.calls.map(([operation]) => operation)).toEqual(['history.read']);
+    expect(() => assertSharedTaskInvoke(readOnly, { channel, args: ['other', opts] })).toThrow('PERMISSION_DENIED');
+    expect(() => assertSharedTaskInvoke({ ...readOnly, authorize: () => false }, { channel, args: ['task', opts] }))
+      .toThrow('PERMISSION_DENIED');
+  });
   it('allows shared task history and stopping the Agent, rejecting another task', () => {
     for (const channel of ['local-db:messages:list', 'maker:input:stop']) {
       expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task'] })).not.toThrow();

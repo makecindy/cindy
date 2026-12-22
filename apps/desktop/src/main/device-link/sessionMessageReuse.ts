@@ -20,7 +20,7 @@ export function encodeMessageBodies(
   args: unknown[] | undefined,
   value: unknown,
 ): unknown {
-  if (channel !== 'local-db:messages:view' && channel !== 'local-db:messages:list') return value;
+  if (channel !== 'local-db:messages:view' && channel !== 'local-db:messages:view-after' && channel !== 'local-db:messages:list') return value;
   if (messageRecord(value) && value.format === MESSAGE_BODY_FORMAT) return value;
   const options = args?.[1];
   const request = messageRecord(options) ? options.messageBodies : undefined;
