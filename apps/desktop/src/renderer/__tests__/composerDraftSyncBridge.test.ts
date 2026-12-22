@@ -1708,6 +1708,44 @@ describe('composerDraftSyncBridge', () => {
     return text;
   }
 
+  it.each(['quota', 'newer replay', 'equal time'])('restores the newest durable fallback after a deferred edit: %s', async mode => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'deferred-quota';
+    const key = ownerPrefix + sessionKey;
+    const original = plainTextToComposerDocument('original');
+    const edited = plainTextToComposerDocument('edited');
+    const updatedAt = Date.now() - 1000;
+    expect(writePersistedComposerDraft(key, original, updatedAt)).toBe(true);
+    expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+      v: 1, text: original, updatedAt, missingHostHandler: true,
+    })).toBe(true);
+    const bridge = createBridge({ isKnownLocalSession: () => false });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const setItem = Storage.prototype.setItem;
+    const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, storageKey, value) {
+      if (storageKey === 'cindy.localComposerDraftReplay.v1:' + key) throw new DOMException('quota', 'QuotaExceededError');
+      setItem.call(this, storageKey, value);
+    });
+    try {
+      bridge.stageLocalTextEdit(sessionKey, edited);
+    } finally {
+      quota.mockRestore();
+      bridge.resetForTest();
+    }
+    const [saved] = readPersistedComposerDrafts(ownerPrefix);
+    expect(saved.text).toEqual(edited);
+    expect(readMissingHostDrafts(ownerPrefix)[0].text).toEqual(original);
+    if (mode !== 'quota') expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+      v: 1, text: original, updatedAt: saved.updatedAt + (mode === 'equal time' ? 0 : 1), missingHostHandler: true,
+    })).toBe(true);
+    activeText.clear();
+    localMutate.mockRejectedValueOnce(new Error('No handler registered'));
+    localList.mockRejectedValueOnce(new Error('No handler registered'));
+    await createBridge({ isKnownLocalSession: () => true }).hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(mode === 'quota' ? edited : original);
+  });
+
   it('accepts newer Host text independently of an older legacy import without a staged edit', async () => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });
@@ -1970,6 +2008,37 @@ describe('composerDraftSyncBridge', () => {
     device = 'mac-mini';
     bridge.resumeLegacyDrafts();
     expect(activeText.get(sessionKey)).toEqual(text);
+  });
+
+  it.each(['deleted', 'already empty', 'newer', 'offline', 'switched'])('bounds replay cleanup after remote text deletion: %s', async mode => {
+    const sessionKey = 'remote-delete';
+    const fallback = await seedMissingHandlerDraft(sessionKey);
+    const newer = plainTextToComposerDocument('another window');
+    let device: string | null = null;
+    const options = { resolveRemoteSessionDeviceId: () => device };
+    const bridge = createBridge(options);
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(fallback);
+    device = 'mac-mini';
+    activeText.set(sessionKey, null);
+    if (mode === 'offline') remoteInvoke.mockRejectedValueOnce(new Error('offline'));
+    else remoteInvoke.mockResolvedValueOnce({ applied: mode !== 'already empty', draft: null, revision: 3 });
+    const write = bridge.pushText(sessionKey, null);
+    if (mode === 'switched') device = 'other-device';
+    if (mode === 'newer') expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+      v: 1, text: newer, updatedAt: Date.now() + 10000, missingHostHandler: true,
+    })).toBe(true);
+    await write;
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    bridge.resetForTest();
+    if (mode === 'offline' || mode === 'switched') {
+      expect(readMissingHostDrafts(ownerPrefix)[0].text).toEqual(fallback);
+      return;
+    }
+    activeText.clear();
+    device = null;
+    await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(mode === 'newer' ? newer : undefined);
   });
 
   it.each(['sent', 'confirmed', 'push', 'newer', 'same text newer'] as const)('retires a replay-only draft on remote handoff: %s', async mode => {

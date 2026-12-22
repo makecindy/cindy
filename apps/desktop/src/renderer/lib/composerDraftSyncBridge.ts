@@ -1175,6 +1175,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
 
+    if (window.electronAPI?.hostClientMode && !plain.trim() && !response.draft?.text.trim() &&
+        remoteSessionDeviceFor(localKey, key) === deviceId) {
+      updateMissingHostDraft(key, undefined, updatedAt);
+    }
     rememberSyncedText(revKey, response.revision, plain, richKey);
     const remaining = dirtyRemoteTextByKey.get(key);
     persistRemoteSnapshot(
@@ -1590,7 +1594,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (!window.electronAPI?.hostClientMode) return;
     const records = new Map(listed?.drafts.map(draft => [draft.sessionKey, draft]));
     const recoverable = new Map(failedLocalImports);
-    for (const item of readMissingHostDrafts(prefix)) recoverable.set(prefix + item.sessionId, item);
+    for (const item of readMissingHostDrafts(prefix)) {
+      const key = prefix + item.sessionId;
+      const imported = recoverable.get(key);
+      if (!imported || item.updatedAt >= imported.updatedAt) recoverable.set(key, item);
+    }
     for (const item of recoverable.values()) {
       const { sessionId, text, updatedAt } = item;
       const key = prefix + sessionId;
