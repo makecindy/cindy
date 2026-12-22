@@ -1464,8 +1464,15 @@ function handleAssistant(
   ctx: TranslateContext,
 ): void {
   const assistantMeta = extractAssistantMeta(msg);
-  const previousRequest = ctx.turn.pendingApiError?.agentMeta?.requestId;
-  if (!msg.error || msg.parent_tool_use_id || (previousRequest && previousRequest !== assistantMeta.requestId)) {
+  const pending = ctx.turn.pendingApiError;
+  const preserveMainError = Boolean(
+    msg.error &&
+    msg.parent_tool_use_id &&
+    pending?.agentMeta &&
+    !pending.agentMeta.parentUuid,
+  );
+  const previousRequest = pending?.agentMeta?.requestId;
+  if (!preserveMainError && (!msg.error || msg.parent_tool_use_id || (previousRequest && previousRequest !== assistantMeta.requestId))) {
     ctx.turn.rejectedSubscriptionWindows = undefined;
   }
   if (
@@ -1489,7 +1496,7 @@ function handleAssistant(
   const messageStopIsRefusal = isSafetyRefusalStopReason(msg.message?.stop_reason) || stopDetailsIsRefusal;
 
   if (msg.error) {
-    if (preserveMainFallback) return;
+    if (preserveMainFallback || preserveMainError) return;
     const errorText = (msg.message?.content ?? [])
       .map((b) => {
         const blk = b as { type?: string; text?: string };

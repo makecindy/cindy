@@ -345,6 +345,236 @@ describe('ClaudeCodeAgent auto-continued turn in-flight tracking', () => {
     }
   });
 
+  it.each([
+    { label: 'same-turn-subagent-quota', source: 'same-turn', childError: 'rate_limit', childText: "You've hit your weekly limit", mainFailed: true, expectedReset: true, expectedSdkError: 'rate_limit', expectedMessage: "You've hit your weekly limit" },
+    { label: 'cached-subagent-quota', source: 'cached', childError: 'rate_limit', childText: "You've hit your weekly limit", mainFailed: true, expectedReset: true, expectedSdkError: 'rate_limit', expectedMessage: "You've hit your weekly limit" },
+    { label: 'same-turn-subagent-500', source: 'same-turn', childError: 'server_error', childText: 'API Error: 500', mainFailed: true, expectedReset: true, expectedSdkError: 'rate_limit', expectedMessage: "You've hit your weekly limit" },
+    { label: 'cached-subagent-500', source: 'cached', childError: 'server_error', childText: 'API Error: 500', mainFailed: true, expectedReset: true, expectedSdkError: 'rate_limit', expectedMessage: "You've hit your weekly limit" },
+    { label: 'subagent-only-quota', source: 'same-turn', childError: 'rate_limit', childText: "You've hit your weekly limit", mainFailed: false, expectedReset: false, expectedSdkError: 'rate_limit', expectedMessage: "You've hit your weekly limit" },
+  ] as const)('preserves main quota error when a subagent assistant error arrives before result ($label)', async ({ source, childError, childText, mainFailed, expectedReset, expectedSdkError, expectedMessage }) => {
+    const { session, stream, events } = await startSessionWithStream(true, { providerId: 'anthropic', model: 'claude-opus-4-6' });
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    const weekly = "You've hit your weekly limit";
+    try {
+      if (source === 'cached') {
+        await session!.send('first');
+        stream.emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt } });
+        stream.emit(successResult());
+        await waitFor(() => events.some(e => e.type === 'done'), 'cached turn settled');
+        events.length = 0;
+      }
+      await session!.send('quota');
+      if (source === 'same-turn') {
+        stream.emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt } });
+      }
+      if (mainFailed) {
+        stream.emit({
+          type: 'assistant',
+          error: 'rate_limit',
+          parent_tool_use_id: null,
+          request_id: 'req-main-1',
+          message: { id: 'main', model: 'claude-opus-4-6', content: [{ type: 'text', text: weekly }] },
+        });
+      }
+      stream.emit({
+        type: 'assistant',
+        error: childError,
+        parent_tool_use_id: 'sub-task',
+        request_id: 'req-sub-1',
+        message: { id: 'sub', model: 'claude-opus-4-6', content: [{ type: 'text', text: childText }] },
+      });
+      stream.emit({ ...successResult(), is_error: true, terminal_reason: 'api_error', result: weekly });
+      await waitFor(() => events.some(e => e.type === 'done'), 'subagent assistant error turn settled');
+      const terminal = events.filter(e => e.type === 'error').at(-1)?.data as Record<string, unknown>;
+      expect(terminal).toMatchObject({ isTerminal: true, sdkError: expectedSdkError, message: expectedMessage });
+      if (expectedReset) {
+        expect(terminal).toHaveProperty('usageResetAt', resetsAt * 1000);
+        expect(terminal.errorStatus).not.toBe(500);
+        if (source === 'same-turn') expect(terminal.usageLimit).toBe(true);
+      } else {
+        expect(terminal).not.toHaveProperty('usageResetAt');
+      }
+    } finally {
+      stream.end();
+      await session!.close();
+    }
+  });
+
+  it('keeps a subagent login error when an api_retry preceded it and result is empty', async () => {
+    const { session, stream, events } = await startSessionWithStream(true, { providerId: 'anthropic', model: 'claude-opus-4-6' });
+    try {
+      await session!.send('subagent-retry-login');
+      stream.emit({
+        type: 'system',
+        subtype: 'api_retry',
+        error_status: 429,
+        error: 'rate_limit',
+        attempt: 1,
+        max_retries: 3,
+        retry_delay_ms: 1000,
+      });
+      stream.emit({
+        type: 'assistant',
+        error: 'authentication_failed',
+        parent_tool_use_id: 'sub-task',
+        request_id: 'req-sub-login',
+        message: { id: 'sub-login', model: 'claude-opus-4-6', content: [{ type: 'text', text: 'Please run /login' }] },
+      });
+      stream.emit({ ...successResult(), is_error: true, terminal_reason: 'api_error', result: '' });
+      await waitFor(() => events.some(e => e.type === 'done'), 'subagent login error settled');
+      const terminal = events.filter(e => e.type === 'error').at(-1)?.data as Record<string, unknown>;
+      expect(terminal).toMatchObject({ isTerminal: true, sdkError: 'authentication_failed', message: 'Please run /login' });
+      expect(terminal).not.toHaveProperty('usageResetAt');
+    } finally {
+      stream.end();
+      await session!.close();
+    }
+  });
+
+  it('omits usageResetAt when a subagent weekly limit follows an api_retry without a main assistant error', async () => {
+    const { session, stream, events } = await startSessionWithStream(true, { providerId: 'anthropic', model: 'claude-opus-4-6' });
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    const weekly = "You've hit your weekly limit";
+    try {
+      await session!.send('first');
+      stream.emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt } });
+      stream.emit(successResult());
+      await waitFor(() => events.some(e => e.type === 'done'), 'cached turn settled');
+      events.length = 0;
+
+      await session!.send('subagent-retry-weekly');
+      stream.emit({
+        type: 'system',
+        subtype: 'api_retry',
+        error_status: 429,
+        error: 'rate_limit',
+        attempt: 1,
+        max_retries: 3,
+        retry_delay_ms: 1000,
+      });
+      stream.emit({
+        type: 'assistant',
+        error: 'rate_limit',
+        parent_tool_use_id: 'sub-task',
+        request_id: 'req-sub-weekly',
+        message: { id: 'sub-weekly', model: 'claude-opus-4-6', content: [{ type: 'text', text: weekly }] },
+      });
+      stream.emit({ ...successResult(), is_error: true, terminal_reason: 'api_error', result: weekly });
+      await waitFor(() => events.some(e => e.type === 'done'), 'subagent weekly error settled');
+      const terminal = events.filter(e => e.type === 'error').at(-1)?.data as Record<string, unknown>;
+      expect(terminal).toMatchObject({ isTerminal: true, sdkError: 'rate_limit', message: weekly });
+      expect(terminal).not.toHaveProperty('usageResetAt');
+    } finally {
+      stream.end();
+      await session!.close();
+    }
+  });
+
+  it('replaces an earlier main error when the main conversation emits a newer assistant error', async () => {
+    const { session, stream, events } = await startSessionWithStream(true, { providerId: 'anthropic', model: 'claude-opus-4-6' });
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    try {
+      await session!.send('quota-then-500');
+      stream.emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt } });
+      stream.emit({
+        type: 'assistant',
+        error: 'rate_limit',
+        parent_tool_use_id: null,
+        request_id: 'req-main-1',
+        message: { id: 'main-1', model: 'claude-opus-4-6', content: [{ type: 'text', text: "You've hit your weekly limit" }] },
+      });
+      stream.emit({
+        type: 'assistant',
+        error: 'server_error',
+        parent_tool_use_id: null,
+        request_id: 'req-main-2',
+        message: { id: 'main-2', model: 'claude-opus-4-6', content: [{ type: 'text', text: 'API Error: 500' }] },
+      });
+      stream.emit({ ...successResult(), is_error: true, terminal_reason: 'api_error', result: 'API Error: 500' });
+      await waitFor(() => events.some(e => e.type === 'done'), 'newer main error settled');
+      const terminal = events.filter(e => e.type === 'error').at(-1)?.data as Record<string, unknown>;
+      expect(terminal).toMatchObject({ isTerminal: true, sdkError: 'server_error', message: 'API Error: 500' });
+      expect(terminal).not.toHaveProperty('usageResetAt');
+    } finally {
+      stream.end();
+      await session!.close();
+    }
+  });
+
+  it('uses the 5-hour reset instead of a previous turn weekly reset on a subsequent session limit', async () => {
+    const { session, stream, events } = await startSessionWithStream(true, { providerId: 'anthropic', model: 'claude-opus-4-6' });
+    const now = Math.floor(Date.now() / 1000);
+    const weeklyReset = now + 72 * 3600;
+    const fiveHourReset = now + 5 * 3600;
+    try {
+      await session!.send('weekly-turn');
+      stream.emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt: weeklyReset } });
+      stream.emit({
+        type: 'assistant',
+        error: 'rate_limit',
+        parent_tool_use_id: null,
+        message: { id: 'weekly-1', model: 'claude-opus-4-6', content: [{ type: 'text', text: "You've hit your weekly limit" }] },
+      });
+      stream.emit({ ...successResult(), is_error: true, terminal_reason: 'api_error', result: "You've hit your weekly limit" });
+      await waitFor(() => events.some(e => e.type === 'done'), 'weekly turn settled');
+      const firstTerminal = events.filter(e => e.type === 'error').at(-1)?.data as Record<string, unknown>;
+      expect(firstTerminal).toMatchObject({ isTerminal: true, usageResetAt: weeklyReset * 1000 });
+
+      events.length = 0;
+      await session!.send('session-turn');
+      stream.emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: fiveHourReset } });
+      stream.emit({
+        type: 'assistant',
+        error: 'rate_limit',
+        parent_tool_use_id: null,
+        message: { id: 'session-2', model: 'claude-opus-4-6', content: [{ type: 'text', text: "You've hit your session limit" }] },
+      });
+      stream.emit({ ...successResult(), is_error: true, terminal_reason: 'api_error', result: "You've hit your session limit" });
+      await waitFor(() => events.some(e => e.type === 'done'), 'session turn settled');
+      const secondTerminal = events.filter(e => e.type === 'error').at(-1)?.data as Record<string, unknown>;
+      expect(secondTerminal).toMatchObject({ isTerminal: true, sdkError: 'rate_limit', usageResetAt: fiveHourReset * 1000 });
+      expect(secondTerminal.usageResetAt).not.toBe(weeklyReset * 1000);
+    } finally {
+      stream.end();
+      await session!.close();
+    }
+  });
+
+  it('does not carry a previous turn weekly reset into a subsequent HTTP 500 error', async () => {
+    const { session, stream, events } = await startSessionWithStream(true, { providerId: 'anthropic', model: 'claude-opus-4-6' });
+    const weeklyReset = Math.floor(Date.now() / 1000) + 72 * 3600;
+    try {
+      await session!.send('weekly-turn');
+      stream.emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt: weeklyReset } });
+      stream.emit({
+        type: 'assistant',
+        error: 'rate_limit',
+        parent_tool_use_id: null,
+        message: { id: 'weekly-1', model: 'claude-opus-4-6', content: [{ type: 'text', text: "You've hit your weekly limit" }] },
+      });
+      stream.emit({ ...successResult(), is_error: true, terminal_reason: 'api_error', result: "You've hit your weekly limit" });
+      await waitFor(() => events.some(e => e.type === 'done'), 'weekly turn settled');
+      const firstTerminal = events.filter(e => e.type === 'error').at(-1)?.data as Record<string, unknown>;
+      expect(firstTerminal).toMatchObject({ isTerminal: true, usageResetAt: weeklyReset * 1000 });
+
+      events.length = 0;
+      await session!.send('server-500-turn');
+      stream.emit({
+        type: 'assistant',
+        error: 'server_error',
+        parent_tool_use_id: null,
+        message: { id: 'err-500', model: 'claude-opus-4-6', content: [{ type: 'text', text: 'API Error: 500' }] },
+      });
+      stream.emit({ ...successResult(), is_error: true, terminal_reason: 'api_error', result: 'API Error: 500' });
+      await waitFor(() => events.some(e => e.type === 'done'), '500 turn settled');
+      const secondTerminal = events.filter(e => e.type === 'error').at(-1)?.data as Record<string, unknown>;
+      expect(secondTerminal).toMatchObject({ isTerminal: true, sdkError: 'server_error', message: 'API Error: 500' });
+      expect(secondTerminal).not.toHaveProperty('usageResetAt');
+    } finally {
+      stream.end();
+      await session!.close();
+    }
+  });
 
   it('delivers a quota failure and reset deadline when an automatic turn produces no text', async () => {
     const { session, stream, events } = await startSessionWithStream(true);
