@@ -1969,5 +1969,32 @@ describe('late cold-start cache hydrate', () => {
     expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
   });
 
-});
+  it('keeps the pending reseed marker when a presence update arrives while the peer is still revoked', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
 
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+
+    subscribe.mockClear();
+    const pendingSubscribe = deferred<object>();
+    subscribe.mockImplementation((peer: string) =>
+      peer === 'slow' ? pendingSubscribe.promise : Promise.resolve({}));
+    act(() => listeners.onPresenceChanged({ ...peers.find((p) => p.deviceId === 'slow')! }));
+    await settle();
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+
+    act(() => revokedDevicesStore.clearRevoked('slow'));
+    await settle();
+    subscribe.mockImplementation(async () => ({}));
+    pendingSubscribe.resolve({});
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+});
