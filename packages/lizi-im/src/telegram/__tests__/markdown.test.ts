@@ -78,6 +78,30 @@ describe('markdownToTelegramHtml', () => {
     );
   });
 
+  it('does not apply inline emphasis inside link URLs or across rendered anchor tags', () => {
+    expect(
+      markdownToTelegramHtml('[tests](https://github.com/org/repo/blob/main/src/__tests__/a.ts)').html,
+    ).toBe('<a href="https://github.com/org/repo/blob/main/src/__tests__/a.ts">tests</a>');
+
+    expect(
+      markdownToTelegramHtml('[a](https://example.com/foo__1) and [b](https://example.com/bar__2)').html,
+    ).toBe(
+      '<a href="https://example.com/foo__1">a</a> and <a href="https://example.com/bar__2">b</a>',
+    );
+
+    expect(markdownToTelegramHtml('![](https://example.com/__tests__/a.png)').html).toBe(
+      '<a href="https://example.com/__tests__/a.png">https://example.com/__tests__/a.png</a>',
+    );
+
+    expect(markdownToTelegramHtml('[a](https://example.com/**foo**/~~bar~~)').html).toBe(
+      '<a href="https://example.com/**foo**/~~bar~~">a</a>',
+    );
+
+    expect(
+      markdownToTelegramHtml('**see [__tests__](https://example.com/__tests__/a.ts) now**').html,
+    ).toBe('<b>see <a href="https://example.com/__tests__/a.ts"><b>tests</b></a> now</b>');
+  });
+
   it('renders GFM tables as aligned monospace pre blocks in HTML fallback', () => {
     const md = [
       '| 指标 | 数值 | 状态 |',
