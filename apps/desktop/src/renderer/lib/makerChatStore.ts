@@ -2215,6 +2215,7 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   steerImageNames.clear();
   remoteHistoryPrefetchedAt.clear();
   remoteHistoryPrefetchNegativeCache.clear();
+  forwardHistoryUnsupportedUntil.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   pendingDeferredLightSessions.clear();
@@ -11052,6 +11053,7 @@ function __teardownGlobalListeners(): void {
   steerImageNames.clear();
   remoteHistoryPrefetchedAt.clear();
   remoteHistoryPrefetchNegativeCache.clear();
+  forwardHistoryUnsupportedUntil.clear();
   _viewedSessions.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();

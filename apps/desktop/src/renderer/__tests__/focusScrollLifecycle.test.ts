@@ -436,7 +436,8 @@ describe('MessageStream focus cancellation wiring', () => {
       'const pinAutoFollowForUserDownIntent = useCallback(() => {',
       'const scrollbarDragStartTopRef',
     );
-    expect(pin).toContain('if (section || !windowCoversEndRef.current) return');
+    expect(pin).toContain('if (!windowCoversEndRef.current) return');
+    expect(pin).toContain('if (sectionRef.current) return');
     expect(pin).toContain('setUnreadKeys(NO_UNREAD_KEYS)');
     expect(pin).toContain('setFirstVisibleItemKey(null)');
   });

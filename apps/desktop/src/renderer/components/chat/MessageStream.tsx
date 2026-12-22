@@ -5462,7 +5462,7 @@ export function MessageStream({
     setIsNearBottom(true);
     setUnreadKeys(NO_UNREAD_KEYS);
     setFirstVisibleItemKey(null);
-  }, [section]);
+  }, []);
 
   const scrollbarDragStartTopRef = useRef<number | null>(null);
   const endScrollbarDrag = useCallback(() => {
@@ -8257,7 +8257,7 @@ export function MessageStream({
                 </GeneratedImagesShownOutsideContext.Provider>
                 {section && onResumeTimeline && (
                   <div className="flex items-center justify-center gap-2 border-t border-border py-2" data-history-gap>
-                    {(following.needsManualLoad || historySnapshot?.reconnectPending || historySnapshot?.newerError) && (
+                    {(following.needsManualLoad || historySnapshot?.hasMoreNewer || historySnapshot?.reconnectPending) && (
                       <Button variant="secondary" tone="quiet" size="sm" loading={following.loading} onClick={async () => {
                         if (await following.loadFollowing() === 'failed') toast.error(t('ccAgent.search.jumpFailed'));
                       }}>{t('chat.loadFollowingMessages')}</Button>

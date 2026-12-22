@@ -714,7 +714,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const readStartedAt = Date.now();
     if (!older) this.latestReadStartedAtMs = readStartedAt;
     this.pageErrorOlder = false;
-    this.publish({ loading: true, error: null });
+    this.publish({ loading: true, error: null, ...(older ? { olderError: null } : {}) });
     try {
       let page: HistoryViewPage<T> | null | undefined;
       if (older && savedGapForOlder && savedGapForOlder.bridgedPrefix.length > 0 && !savedGapForOlder.hasMore) {
@@ -1331,13 +1331,14 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     return null;
   }
 
-  loadNewer(): Promise<'extended' | 'history-end' | 'noop'> {
+  loadNewer(isCurrent: () => boolean = () => true): Promise<'extended' | 'history-end' | 'noop'> {
     if (this.newerPromise) return this.newerPromise;
     const cursor = this.state.nextNewerCursor;
     const pageAfter = this.transport.pageAfter;
     if (!this.isActive() || !this.state.hasMoreNewer || !cursor || !pageAfter) return Promise.resolve('noop');
     const generation = this.generation;
-    const current = () => this.isActive() && generation === this.generation;
+    const active = () => this.isActive() && generation === this.generation;
+    const current = () => active() && isCurrent();
     const promise = Promise.resolve().then(async () => {
       if (!current()) return 'noop';
       this.publish({ loadingNewer: true, newerError: null });
@@ -1375,7 +1376,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         if (current()) this.publish({ newerError: error });
         return 'noop';
       } finally {
-        if (current()) this.publish({ loadingNewer: false });
+        if (active()) this.publish({ loadingNewer: false });
       }
     });
     this.newerPromise = promise;
@@ -1412,21 +1413,22 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     } else if (section.state.hasMoreNewer !== false) return false;
     const details = new Map(this.state.details);
     const expanded = new Set(this.state.expanded);
-    const sectionRevisions = new Map(historyWorkSummaries(section.state.items).map(({ key, revision }) => [key, revision]));
+    const sectionRevisions = new Map(historyWorkSummaries(section.state.items).map((summary) => [summary.key, historyDetailRevision(summary)]));
     const summaries = historyWorkSummaries(items);
     for (const summary of summaries) {
+      const revision = historyDetailRevision(summary);
       const previous = section.state.details.get(summary.key);
-      if (previous && previous.revision === summary.revision) {
-        if (details.get(summary.key)?.revision !== summary.revision || previous.complete) {
+      if (previous && previous.revision === revision) {
+        if (details.get(summary.key)?.revision !== revision || previous.complete) {
           details.set(summary.key, { ...previous, loading: false });
         }
       }
-      if (section.state.expanded.has(summary.key) && sectionRevisions.get(summary.key) === summary.revision) expanded.add(summary.key);
+      if (section.state.expanded.has(summary.key) && sectionRevisions.get(summary.key) === revision) expanded.add(summary.key);
     }
     if (matches && !historyViewLeaves(items).some((item) => item.type === 'messages' && item.messages.some(matches))
-      && !summaries.some(({ key, revision }) => {
-        const detail = details.get(key);
-        return detail?.revision === revision && detail.messages.some(matches);
+      && !summaries.some((summary) => {
+        const detail = details.get(summary.key);
+        return detail?.revision === historyDetailRevision(summary) && detail.messages.some(matches);
       })) return false;
     const extendsOlder = items !== tailItems;
     const supersedesOlder = extendsOlder && this.pageOlder && this.state.loading;

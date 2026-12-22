@@ -1092,7 +1092,7 @@ describe('MessageStream follow-latest lifecycle', () => {
     await tail.refresh();
     const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
     const { result, unmount } = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false));
-    const mounted = mountStream(sessionId, undefined, 'outline', [latest], {},
+    const mounted = mountStream(sessionId, undefined, 'outline', [latest], {}, false,
       (viewport) => viewport.querySelector('[data-message-client-id="following"]') ? 40 : 0);
     try {
       await act(async () => { expect(await result.current.locateNavRailTarget(target.clientId)).toBe(true); });
@@ -1187,7 +1187,7 @@ describe('MessageStream follow-latest lifecycle', () => {
     const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
     const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
     const { result, unmount } = renderHook(() => useSessionMessageNavigation('reading-handoff-pixel', null, undefined, false));
-    const mounted = mountStream('reading-handoff-pixel', undefined, 'outline', [latest], {},
+    const mounted = mountStream('reading-handoff-pixel', undefined, 'outline', [latest], {}, false,
       (viewport) => viewport.querySelector('[data-history-gap]') ? 0 : 40);
     try {
       await act(async () => { await result.current.locateNavRailTarget(target.clientId); });

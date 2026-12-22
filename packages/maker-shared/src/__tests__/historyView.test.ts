@@ -1879,19 +1879,26 @@ describe('bidirectional history sections', () => {
     expect(section.getSnapshot()).toMatchObject({ hasMoreNewer: false, nextNewerCursor: null, newerError: null });
   });
 
-  it('discards an in-flight continuation when the section loses its owner', async () => {
+  it.each(['section', 'navigation'])('discards an in-flight continuation when its %s is cancelled', async (owner) => {
     let release!: (page: ReturnType<typeof forward>) => void;
     const pageAfter = vi.fn().mockResolvedValueOnce(forward([5, 6], '6'))
-      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }))
+      .mockResolvedValueOnce(forward([7], null));
     const tail = new HistoryViewController<HistoryMessageSource>({ page: vi.fn(), pageAfter, details: vi.fn(), expanded: vi.fn() });
     const { section } = (await tail.openReadingWindowFrom({ anchorId: '5' }, () => true, () => true))!;
-    const pending = section.loadNewer();
+    let current = true;
+    const pending = section.loadNewer(() => current);
     await Promise.resolve();
     expect(section.getSnapshot().loadingNewer).toBe(true);
-    section.setActive(false);
+    if (owner === 'section') section.setActive(false);
+    else current = false;
     release(forward([7], null));
     expect(await pending).toBe('noop');
     expect(section.getSnapshot()).toMatchObject({ items: messages(5, 6), loadingNewer: false });
+    if (owner === 'navigation') {
+      expect(await section.loadNewer()).toBe('history-end');
+      expect(section.getSnapshot().items).toEqual(messages(5, 6, 7));
+    }
   });
 
   it.each(['older', 'latest'] as const)('hands off safely with a %s request still in flight', async (direction) => {
@@ -2027,6 +2034,7 @@ describe('bidirectional history sections', () => {
     const thought = row(2, 'thinking', 'target within work');
     const items = projectHistoryView([row(1, 'user', 'before'), thought, row(3, 'assistant', 'answer')], false, true);
     const summary = historyWorkSummaries(items)[0];
+    summary.contentRevision = 'stable-folded-content';
     const details = vi.fn(async () => ({ version: 1 as const, messages: [thought], hasMore: false, nextCursor: null }));
     const tail = new HistoryViewController<HistoryMessageSource>({
       page: async () => ({ ...older([]), items: contained ? items : items.slice(1) }),

@@ -240,7 +240,7 @@ it('gives up joining when the older cursor stops advancing', async () => {
 
 it('joins the tail only when the stored overlap ID is confirmed', async () => {
   const { locate, rows } = await fixture();
-  const reading = (await locate(1176))?.location;
+  const reading = (await locate(1156))?.location;
   if (!reading) throw new Error('Missing direct history section');
   const anchor = toChatRow(rows[1182]);
   vi.mocked(aroundMessagesByClientIdFor).mockResolvedValueOnce([rows[1182]]);
@@ -363,6 +363,21 @@ it.each(['PERMISSION_DENIED', 'INVOKE_TIMEOUT', 'DEVICE_LINK_NOT_CONNECTED'])(
     expect(section.getSnapshot()).toBe(before);
   },
 );
+
+it.each([false, true])('opens a cold legacy target directly when the far page misses it or hits a range limit (budget=%s)', async (budget) => {
+  const rows = Array.from({ length: 200 }, (_, index) => storedMessage(index));
+  const { tail, page, pageAfter, locate } = await fixture(rows);
+  pageAfter.mockRejectedValueOnce(missingForwardChannel);
+  if (budget) page.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] History page would split tool context'));
+  const locateOnTail = vi.spyOn(tail, 'locate');
+  const reading = (await locate(41))?.location;
+  expect(reading?.section.getSnapshot()).toMatchObject({ legacyForwardOnly: true, ready: true });
+  const sectionRows = historyViewLeaves(reading!.section.getSnapshot().items)
+    .flatMap((item) => item.type === 'messages' ? item.messages : []);
+  expect(sectionRows.map(({ id }) => id)).toContain(rows[40].id);
+  expect(page.mock.calls).toEqual([[undefined], [rows[100].id], [rows[48].id]]);
+  expect(locateOnTail).not.toHaveBeenCalled();
+});
 
 it('aligns a reprojected legacy page that starts before the old middle window', async () => {
   const rows = Array.from({ length: 201 }, (_, n) => storedMessage(n,
