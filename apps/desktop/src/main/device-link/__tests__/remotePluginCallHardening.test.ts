@@ -1195,4 +1195,77 @@ describe('Remote plugin call Astra P0/P1 hardening regressions', () => {
       vi.useRealTimers();
     }
   });
+
+  it('reserves daemon envelope headroom under 2 MiB and falls back to PAYLOAD_TOO_LARGE receipt if sendReceipt throws PAYLOAD_TOO_LARGE', async () => {
+    const delivered: Array<{ caller: string; frame: unknown }> = [];
+    const manager = new RemotePluginCallManager({
+      execute: async () => ({
+        ok: true,
+        result: { blob: 'x'.repeat(2 * 1024 * 1024 - 200) },
+      }),
+      sendReceipt: (caller, frame) => {
+        const daemonWrapped = JSON.stringify({
+          type: 'push',
+          targetDeviceId: caller,
+          channel: 'device-link:remote-plugin:receipt:v1',
+          payload: frame,
+          connectionEpoch: 1,
+          linkGeneration: 1,
+        });
+        if (Buffer.byteLength(daemonWrapped, 'utf8') > 2 * 1024 * 1024) {
+          throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'push frame exceeds 2097152 bytes');
+        }
+        delivered.push({ caller, frame });
+      },
+    });
+
+    const submitted = manager.submit('dev-a', {
+      version: 1,
+      op: 'call-submit',
+      callId: 'near-2mib-call',
+      ghostId: 'feishu',
+      tool: 'dump',
+    });
+    expect(submitted.ok).toBe(true);
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.frame).toMatchObject({
+      callId: 'near-2mib-call',
+      response: { ok: false, errorCode: 'PAYLOAD_TOO_LARGE' },
+    });
+    expect(manager.getStatus('dev-a', 'near-2mib-call')).toMatchObject({
+      ok: true,
+      state: 'done',
+      response: { ok: false, errorCode: 'PAYLOAD_TOO_LARGE' },
+    });
+
+    const fallbackDelivered: Array<{ caller: string; frame: unknown }> = [];
+    const strictTransportManager = new RemotePluginCallManager({
+      execute: async () => ({ ok: true, result: { text: 'still-too-large-for-custom-transport' } }),
+      sendReceipt: (caller, frame) => {
+        if (frame.response.ok) {
+          throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'custom transport envelope limit exceeded');
+        }
+        fallbackDelivered.push({ caller, frame });
+      },
+    });
+    strictTransportManager.submit('dev-a', {
+      version: 1,
+      op: 'call-submit',
+      callId: 'strict-transport-call',
+      ghostId: 'feishu',
+      tool: 'dump',
+    });
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    expect(fallbackDelivered).toHaveLength(1);
+    expect(fallbackDelivered[0]?.frame).toMatchObject({
+      callId: 'strict-transport-call',
+      response: { ok: false, errorCode: 'PAYLOAD_TOO_LARGE' },
+    });
+    expect(strictTransportManager.getStatus('dev-a', 'strict-transport-call')).toMatchObject({
+      ok: true,
+      state: 'done',
+      response: { ok: false, errorCode: 'PAYLOAD_TOO_LARGE' },
+    });
+  });
 });

@@ -130,7 +130,8 @@ export const REMOTE_PLUGIN_MAX_CONCURRENT_PER_CALLER = 8;
 export const REMOTE_PLUGIN_MAX_CONCURRENT_GLOBAL = 24;
 export const REMOTE_PLUGIN_RECEIPT_CACHE_MAX = 512;
 export const REMOTE_PLUGIN_RECEIPT_TTL_MS = 10 * 60_000;
-export const REMOTE_PLUGIN_MAX_RECEIPT_FRAME_BYTES = 2 * 1024 * 1024;
+export const REMOTE_PLUGIN_RECEIPT_ENVELOPE_HEADROOM_BYTES = 16 * 1024;
+export const REMOTE_PLUGIN_MAX_RECEIPT_FRAME_BYTES = 2 * 1024 * 1024 - REMOTE_PLUGIN_RECEIPT_ENVELOPE_HEADROOM_BYTES;
 
 export function remotePluginNamespaceKey(namespace: string | null | undefined): string {
   if (namespace === null) return 'null';
@@ -647,6 +648,18 @@ export class RemotePluginCallManager {
     });
   }
 
+  private buildPayloadTooLargeFrame(callId: string): RemotePluginReceiptPushFrame {
+    return {
+      version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+      callId,
+      response: {
+        ok: false,
+        errorCode: 'PAYLOAD_TOO_LARGE',
+        message: uiText('remotePluginCall.payloadTooLarge', '远程插件返回的数据超过跨设备传输上限（2 MiB），请缩小查询范围或在插件所在电脑本地处理。'),
+      },
+    };
+  }
+
   private guardFrameSize(
     callId: string,
     response: RemotePluginReceiptPushFrame['response'],
@@ -658,15 +671,35 @@ export class RemotePluginCallManager {
       response,
     };
     if (measureJsonBytes(candidate) <= maxBytes) return candidate;
-    return {
-      version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
-      callId,
-      response: {
-        ok: false,
-        errorCode: 'PAYLOAD_TOO_LARGE',
-        message: uiText('remotePluginCall.payloadTooLarge', '远程插件返回的数据超过跨设备传输上限（2 MiB），请缩小查询范围或在插件所在电脑本地处理。'),
-      },
-    };
+    return this.buildPayloadTooLargeFrame(callId);
+  }
+
+  private deliverReceipt(
+    callerDeviceId: string,
+    callId: string,
+    generation: number,
+    frame: RemotePluginReceiptPushFrame,
+  ): void {
+    try {
+      this.deps.sendReceipt(callerDeviceId, frame);
+    } catch (err) {
+      const errCode = err instanceof DeviceLinkError
+        ? err.code
+        : (err !== null && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+          ? (err as { code: string }).code
+          : undefined);
+      const isTooLarge = errCode === 'PAYLOAD_TOO_LARGE';
+      const alreadyTooLarge = !frame.response.ok && frame.response.errorCode === 'PAYLOAD_TOO_LARGE';
+      if (!isTooLarge || alreadyTooLarge) return;
+      const fallback = this.buildPayloadTooLargeFrame(callId);
+      if (this.generationFor(callerDeviceId) === generation) {
+        this.storeReceipt(callerDeviceId, callId, generation, fallback.response);
+      }
+      try {
+        this.deps.sendReceipt(callerDeviceId, fallback);
+      } catch {
+      }
+    }
   }
 
   submit(
@@ -684,10 +717,7 @@ export class RemotePluginCallManager {
     const done = this.receipts.get(key);
     if (done && done.generation === currentGen) {
       const frame = this.guardFrameSize(callId, done.response);
-      try {
-        this.deps.sendReceipt(callerDeviceId, frame);
-      } catch {
-      }
+      this.deliverReceipt(callerDeviceId, callId, currentGen, frame);
       return { ok: true, accepted: true, callId, deduped: true };
     }
     if (done && done.generation !== currentGen) {
@@ -743,10 +773,7 @@ export class RemotePluginCallManager {
         if (!isGenerationCurrent()) return;
         const frame = this.guardFrameSize(callId, response);
         this.storeReceipt(callerDeviceId, callId, currentGen, frame.response);
-        try {
-          this.deps.sendReceipt(callerDeviceId, frame);
-        } catch {
-        }
+        this.deliverReceipt(callerDeviceId, callId, currentGen, frame);
       })
       .finally(() => {
         if (this.inFlight.get(key) === entry) {
