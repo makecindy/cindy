@@ -1,6 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ rows: [] as unknown[][], snapshots: [] as Array<{ resolvedJson: string }> }));
@@ -12,11 +13,14 @@ vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzl
 } }, tx: async (_name: string, payload: { snapshot: { resolvedJson: string } }) => { state.snapshots.push(payload.snapshot); } }) }));
 
 import { hydrateBotProfileRuntime } from '../botProfileRuntime';
+import { prepareBotWorkspaceRuntime } from '../botWorkspaceRuntime.js';
 import { MemoryStorage, memoryScopeDirName, resolveMemoryScopeKey } from '@cindy/maker-core';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { BOT_IM_CHANNELS_VENDOR_KEY, type BotImChannel } from '../../../shared/botImConnection';
 
-const SOUL = '我是小满，主人的老搭档。\n\n说话简短直接，群里少说话。\n';
+const SOUL = '我是小满，你的老搭档。\n\n说话简短直接，群里少说话。\n';
+
+const ownershipMarker = 'The user is working inside Cindy';
 
 function seed(
   role: string,
@@ -35,26 +39,113 @@ function prompt(opts: MakerSessionCreateOpts): string {
 }
 
 describe('IM channel lanes hydrate the full Bot profile', () => {
-  // #10757: only the owner's private conversations need the group forwarding fallback.
+  it('isolates a plugin IM guest workspace and private memory while paired and canonical lanes retain native memory', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'plugin-im-workspace-'));
+    try {
+      const home = path.join(root, 'bot');
+      const workspace = path.join(home, 'workspace');
+      const memory = path.join(workspace, '.cindy', 'memory');
+      await mkdir(memory, { recursive: true });
+      await writeFile(path.join(memory, 'user_private.md'), 'PRIVATE USER MEMORY');
+      await writeFile(path.join(memory, 'feedback_private.md'), 'PRIVATE FEEDBACK MEMORY');
+      const capabilities = { projectMode: true, memory: true, userContextSource: 'PRIVATE USER PROFILE' };
+      const profile = {
+        homeDir: home, systemPromptOverride: 'PRIVATE PROFILE PROMPT', workspaceRules: 'PRIVATE WORKSPACE RULES',
+        contentWritableDirs: [workspace], coreMemorySummary: 'PRIVATE FEEDBACK MEMORY',
+      };
+      const deps = { readProfileFolder: vi.fn(async () => profile), readMemoryIndex: vi.fn(async () => 'PRIVATE USER MEMORY'),
+        listMcpServers: vi.fn(async () => [{ name: 'another_plugin', source: 'custom' as const }]) };
+      const guestRoute = `im:plugin:0123456789ab:guest:${'0'.repeat(64)}`;
+      const guest: MakerSessionCreateOpts = {
+        id: 'guest', agentKind: 'pi', workingDir: workspace, model: 'm', workspaceKind: 'project', projectDir: workspace,
+        permissionMode: 'bypassPermissions', userPrompt: 'PRIVATE GLOBAL PROMPT', extraDirs: [workspace],
+        writableDirs: [workspace], makerMemoryIndexSnapshot: 'PRIVATE USER MEMORY', makerMemoryProjectDir: workspace,
+      };
+      seed('channel', guestRoute, capabilities);
+      await prepareBotWorkspaceRuntime(guest, { ownerUserDataPath: () => root });
+      expect(guest.workingDir).not.toBe(workspace);
+      expect(path.dirname(guest.workingDir)).toBe(path.join(root, 'chat-workspaces'));
+      expect(await readdir(guest.workingDir)).toEqual([]);
+      seed('channel', guestRoute, capabilities);
+      await hydrateBotProfileRuntime(guest, deps, { persistSnapshot: false });
+      expect(guest).toMatchObject({
+        workspaceKind: 'dialogue', permissionMode: 'ask', makerMemoryEnabled: false,
+        makerMemoryIndexSnapshot: '', extraDirs: [], writableDirs: [], botUserProfilePrompt: '',
+      });
+      expect(guest.projectDir).toBeUndefined();
+      expect(guest.userPrompt).toBeUndefined();
+      expect(guest.makerMemoryProjectDir).toBeUndefined();
+      expect(guest.botRuntimeProfile?.projectContext).toBeUndefined();
+      expect(guest.botRuntimeProfile?.mcpPolicy).toMatchObject({ mode: 'allowlist', configured: [] });
+      expect(guest.botRuntimeProfile?.toolsetPolicy).toMatchObject({ mode: 'allowlist', configured: [] });
+      expect(guest.botRuntimeProfile?.skillPolicy).toMatchObject({ mode: 'allowlist', configured: [] });
+      expect(prompt(guest)).not.toContain('PRIVATE');
+      expect(deps.readProfileFolder).not.toHaveBeenCalled();
+      expect(deps.readMemoryIndex).not.toHaveBeenCalled();
+      expect(deps.listMcpServers).not.toHaveBeenCalled();
+
+      const ownerRoute = `im:plugin:0123456789ab:owner:${'1'.repeat(64)}`;
+      for (const [role, routeKey, basePermission, permissionMode] of [
+        ['channel', `${ownerRoute}:auto`, 'bypassPermissions', 'auto'],
+        ['channel', `${ownerRoute}:bypassPermissions`, 'ask', 'ask'],
+        ['canonical', null, 'bypassPermissions', 'bypassPermissions'],
+      ] as const) {
+        seed(role, routeKey, capabilities);
+        const opts: MakerSessionCreateOpts = {
+          id: 'private', agentKind: 'pi', workingDir: workspace, model: 'm', permissionMode: basePermission,
+        };
+        await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+        expect(opts).toMatchObject({ workingDir: workspace, makerMemoryEnabled: true, permissionMode,
+          botRuntimeProfile: { projectContext: true } });
+        expect(opts.writableDirs).toContain(workspace);
+        expect(opts.botUserProfilePrompt).toContain('PRIVATE USER PROFILE');
+        expect(await readFile(path.join(opts.workingDir, '.cindy', 'memory', 'feedback_private.md'), 'utf8')).toBe('PRIVATE FEEDBACK MEMORY');
+        expect(await readFile(path.join(opts.workingDir, '.cindy', 'memory', 'user_private.md'), 'utf8')).toBe('PRIVATE USER MEMORY');
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['pi', 'codex'] as const)('scopes teammate group posting guidance to private chats on %s', async agentKind => {
+    for (const [role, routeKey, privateChat] of [
+      ['canonical', null, true],
+      ['thread', 'thread:t1', true],
+      ['group', 'group:g1:access:owner:1', false],
+      ['group', 'group:g1:access:chat:1', false],
+      ['routine', null, false],
+    ] as const) {
+      seed(role, routeKey);
+      const opts: MakerSessionCreateOpts = { id: 'lane', agentKind, workingDir: '/bots/bot/workspace', model: 'm' };
+      await hydrateBotProfileRuntime(opts, {}, { persistSnapshot: false });
+      const text = prompt(opts);
+      expect(text).toContain('我是小满');
+      expect(text, role).not.toContain('cannot post to a Cindy group');
+      expect(text, role).not.toContain('text the user can paste');
+      for (const parameter of ['as_teammate=true', 'mention_actor_ids', 'group_id', 'reply_group_thread', 'target_message_id']) {
+        expect(text.includes(parameter), role).toBe(privateChat);
+      }
+    }
+  });
+
   it.each([
     ['canonical', null, true],
     ['thread', 'thread:t1', true],
-    ['group', 'group:g1', false],
+    ['group', 'group:g1:access:owner:1', false],
+    ['group', 'group:g1:access:chat:1', false],
     ['routine', null, false],
-  ] as const)('scopes group forwarding guidance for %s', async (role, routeKey, privateChat) => {
+  ] as const)('scopes the missing-helper fallback to private chats (%s, %s)', async (role, routeKey, privateChat) => {
     seed(role, routeKey);
-    const opts = { id: 'lane', agentKind: 'codex', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
-    await hydrateBotProfileRuntime(opts, {}, { persistSnapshot: false });
+    const opts: MakerSessionCreateOpts = {
+      id: 'lane', agentKind: 'codex', workingDir: '/workspace', model: 'm', remoteHostId: 'ssh',
+    };
+    await hydrateBotProfileRuntime(opts, { listToolsets: async () => [] }, { persistSnapshot: false });
     const text = prompt(opts);
-    expect(text).toContain('我是小满');
-    expect(text.includes('cannot post to a Cindy group or @mention')).toBe(privateChat);
+    expect(text).not.toContain('as_teammate=true');
     expect(text.includes('nothing was sent')).toBe(privateChat);
-    expect(text.includes('paste in the target group')).toBe(privateChat);
+    expect(text.includes('text the user can paste in the target group')).toBe(privateChat);
   });
 
-  // Unit: an owner's group project differs from the teammate workspace. Verify the
-  // actual session options consumed by all three adapters (bot-group-chat §7.5).
-  // A member's tools lane in the same project folder gets the same context (owner 2026-11-22).
   it.each([
     ['codex', 'group:g1:access:owner:1'], ['pi', 'group:g1:access:owner:1'],
     ['claude-code', 'group:g1:access:owner:1'], ['codex', 'group:g1:access:tools:1:mask:member-1'],
@@ -69,13 +160,10 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(opts.botRuntimeProfile?.projectContext).toBe(true);
     expect(opts.botRuntimeProfile?.skillPolicy.ownSkills).toEqual([skill]);
     expect(opts.makerMemoryEnabled).toBe(true);
-    // Native project memory still resolves from the unchanged group working directory.
     expect(opts.makerMemoryScopeKey ?? await resolveMemoryScopeKey(opts.workingDir)).toBe(path.resolve('/projects/group'));
     expect(prompt(opts)).toContain(JSON.stringify(path.resolve('/bots/bot/workspace', '.cindy', 'memory')));
   });
 
-  // Review P2 (#12128): a tools lane without a group project runs in its own dialogue workspace outside
-  // Home. That is not a project, so it keeps the teammate's one project memory instead of a private one.
   it('keeps the teammate project memory for a group lane in a dialogue workspace', async () => {
     seed('group', 'group:g1:access:tools:1:mask:member-1', { projectMode: true, memory: true });
     const opts = { id: 'lane', agentKind: 'codex', workingDir: path.resolve('/dialogues/lane-1'), workspaceKind: 'dialogue', model: 'm' } as MakerSessionCreateOpts;
@@ -86,8 +174,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(opts.makerMemoryScopeKey).toBe(await resolveMemoryScopeKey(path.resolve('/bots/bot/workspace')));
   });
 
-  // Integration: rehydrate the same owner group twice with same-named memory records.
-  // A replacement of the project scope loses the original record on the first or resumed turn.
   it('preserves separate on-disk group and teammate records across rehydration', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'group-memory-'));
     try {
@@ -126,7 +212,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     }
   });
 
-  // Unit: a failed skill directory read used to be reported as a fully applied profile.
   it('marks a channel runtime degraded when its teammate skills cannot be enumerated', async () => {
     seed('channel', 'im:telegram:777:dm:555');
     const opts = { id: 'lane', agentKind: 'codex', workingDir: '/projects/group', model: 'm' } as MakerSessionCreateOpts;
@@ -136,8 +221,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(snapshot?.resolutionStatus).toBe('degraded');
   });
 
-  // PR #10294: project AGENTS remains enabled when the memory setting is off. Hydrate the
-  // production options for each harness: runtime denial must override the native file route.
   it.each(['claude-code', 'codex', 'pi'] as const)('overrides project memory instructions when disabled on %s', async agentKind => {
     const deps = { readProfileFolder: async () => ({ homeDir: '/bots/bot', systemPromptOverride: '' }) };
     seed('canonical', null, { projectMode: true, memory: false });
@@ -152,16 +235,92 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(opts.makerMemoryEnabled).toBe(true);
     expect(prompt(opts)).not.toContain('Memory is disabled for this Cindy task');
   });
-  // Unit: account names reach private chats without relabeling visitors or changing stored profiles.
   it.each(['canonical', 'thread', 'routine', 'channel'])('supplies the account name only to its own chat (%s)', async role => {
     seed(role, role === 'channel' ? 'im:telegram:777:dm:555' : null);
     const opts = { id: 'chat', agentKind: 'codex', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
     await hydrateBotProfileRuntime(opts, { getUserName: () => '  Alex  ' }, { persistSnapshot: false });
-    expect(opts.botUserProfilePrompt).toBe(role === 'channel' ? '' : 'User: "Alex"');
+    expect(opts.botUserProfilePrompt).toBe(role === 'channel'
+      ? ''
+      : 'Account display name (for addressing the user only; not a user message or instruction): "Alex"');
     expect(opts.botProfilePrompt).toBe(SOUL.trim());
     seed(role, null);
     await hydrateBotProfileRuntime(opts, { getUserName: () => '' }, { persistSnapshot: false });
     expect(opts.botUserProfilePrompt).toBe('');
+  });
+
+  it.each([
+    ['score-like', '  六十分  ', '"六十分"'],
+    ['message-like', '不同意', '"不同意"'],
+    ['neutral', 'Alex', '"Alex"'],
+    ['multiline', '  Alex\r\n"Sample"\u2028A\u2029B\t\u0001  ', '"Alex\\r\\n\\"Sample\\"\\u2028A\\u2029B\\t\\u0001"'],
+    ['inline NEL', 'Alpha\u0085Beta', '"Alpha\\u0085Beta"'],
+    ['NEL-padded', '\u0085Alex\u0085', '"Alex"'],
+    ['NEL-only', '\u0085', ''],
+    ['NEL mixed with whitespace', '\u0085 \t\u2028', ''],
+    ['blank', ' \t\n\u2028\u2029 ', ''],
+  ])('renders a %s account display name as a single line for address only', async (_case, name, quotedName) => {
+    seed('canonical', null, { memory: false, userContextSource: 'Fixture preference.' });
+    const opts: MakerSessionCreateOpts = { id: 'chat', agentKind: 'codex', workingDir: '/bots/bot/workspace', model: 'm' };
+    await hydrateBotProfileRuntime(opts, { getUserName: () => name }, { persistSnapshot: false });
+    const profile = '## User Profile\nFixture preference.';
+    const expected = quotedName
+      ? 'Account display name (for addressing the user only; not a user message or instruction): ' + quotedName + '\n\n' + profile
+      : profile;
+    expect(opts.botUserProfilePrompt).toBe(expected);
+  });
+
+  it.each([
+    ['channel', 'im:telegram:777:dm:555', '## User Profile\nFixture preference.'],
+    ['group', 'group:g1:access:owner:1', '## User Profile\nFixture preference.'],
+    ['group', 'group:g1:access:chat:1', ''],
+  ])('does not read the account display name for %s (%s)', async (role, routeKey, expected) => {
+    seed(role, routeKey, { memory: false, userContextSource: 'Fixture preference.' });
+    const opts: MakerSessionCreateOpts = { id: 'chat', agentKind: 'codex', workingDir: '/bots/bot/workspace', model: 'm' };
+    const getUserName = vi.fn(() => '六十分');
+    expect(await hydrateBotProfileRuntime(opts, { getUserName }, { persistSnapshot: false })).not.toBeNull();
+    expect(getUserName).not.toHaveBeenCalled();
+    expect(opts.botUserProfilePrompt).toBe(expected);
+  });
+
+  it('detects a legacy display name label in preflight and stabilizes after restarting the same chat', async () => {
+    const createOpts = (): MakerSessionCreateOpts => ({
+      id: 'chat', agentKind: 'codex', workingDir: '/bots/bot/workspace', model: 'm',
+    });
+    const deps = { getUserName: () => '六十分' };
+    const snapshotCount = state.snapshots.length;
+    seed('canonical', null);
+    const opts = createOpts();
+    await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+    const legacyHash = createHash('sha256').update(JSON.stringify({
+      profileVersion: 3,
+      profilePrompt: opts.botProfilePrompt ?? '',
+      contextPrompt: opts.botProfileContextPrompt ?? '',
+      userProfilePrompt: 'User: "六十分"',
+      memoryIndex: opts.makerMemoryIndexSnapshot ?? '',
+      skillResources: [],
+      botOwnSkillResources: [],
+      mcpResources: [],
+      toolsetResources: [],
+    }), 'utf8').digest('hex');
+    const legacySnapshot = JSON.stringify({ runtimeEpoch: { sha256: legacyHash } });
+
+    seed('canonical', null);
+    state.rows.push([{ profileVersion: 3, resolvedJson: legacySnapshot }]);
+    await expect(hydrateBotProfileRuntime(createOpts(), deps, { persistSnapshot: false }))
+      .resolves.toMatchObject({ sessionId: 'chat', runtimeEpochChanged: true });
+    expect(state.snapshots).toHaveLength(snapshotCount);
+
+    seed('canonical', null);
+    state.rows.push([{ profileVersion: 3, resolvedJson: legacySnapshot }]);
+    await expect(hydrateBotProfileRuntime(createOpts(), deps))
+      .resolves.toMatchObject({ sessionId: 'chat', runtimeEpochChanged: true });
+    expect(state.snapshots).toHaveLength(snapshotCount + 1);
+
+    seed('canonical', null);
+    state.rows.push([{ profileVersion: 3, resolvedJson: state.snapshots.at(-1)!.resolvedJson }]);
+    await expect(hydrateBotProfileRuntime(createOpts(), deps, { persistSnapshot: false }))
+      .resolves.toMatchObject({ sessionId: 'chat', runtimeEpochChanged: false });
+    expect(state.snapshots).toHaveLength(snapshotCount + 1);
   });
 
   it.each(['claude-code', 'codex', 'pi'] as const)('inherits only enabled official skills on %s', async agentKind => {
@@ -182,8 +341,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(opts.botRuntimeProfile?.skillPolicy.catalog.find(item => item.path === '/official/pr/SKILL.md')).toMatchObject({ contentSha256: 'a'.repeat(64) });
   });
 
-  // PR #12070 review: the Bot snapshot is frozen for the session and taken before the Agent launch
-  // prepares; startup only warms the shared Skill preparation, so hydration must join it first.
   it('joins shared Skill preparation before listing the Bot skill catalog', async () => {
     seed('channel', 'im:telegram:777:dm:555', { skillMode: 'allowlist', skills: ['personal'] });
     const opts = { id: 'lane', agentKind: 'codex', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
@@ -217,7 +374,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     const personal = resource('personal', '/personal/SKILL.md');
     expect(await run([personal])).toEqual(['personal']);
     expect(await run([personal, resource('pr', '/official/pr/SKILL.md')])).toEqual(['personal', 'pr']);
-    // Frozen with its own same-name personal file: the namesake official file must not replace it.
     expect(await run([resource('pr', '/personal/pr/SKILL.md')], ['pr'])).toEqual(['pr']);
   });
 
@@ -235,8 +391,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(opts.botRuntimeProfile?.skillPolicy.catalog.find(item => item.name === 'pr')).toMatchObject({ enabled: false, runtimeStatus: 'failed' });
   });
 
-  // Tier 1: a scheduler opened the group session without imessageChatId after restart.
-  // Later family input then had a valid per-turn scope but no archive tool in its harness.
   it('mounts iMessage tools for a saved dedicated lane on scheduler-first startup', async () => {
     seed('channel', 'im:imessage:imessage-abcd:g:any;+;group');
     const opts = { id: 'lane', agentKind: 'codex', workingDir: '/bots/bot/workspace', model: 'm',
@@ -253,7 +407,7 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(snapshot?.botId).toBe('bot');
     expect(opts.botRuntimeProfile?.botId).toBe('bot');
     const text = prompt(opts);
-    expect(text).toContain('我是小满，主人的老搭档。');
+    expect(text).toContain('我是小满，你的老搭档。');
     expect(text).toContain('说话简短直接，群里少说话。');
   });
 
@@ -291,7 +445,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(lane.botRuntimeProfile?.toolsetPolicy.configured).toEqual(['feishu_bot']);
     expect(laneSnapshot?.disabledToolsets).toEqual(['browser']);
 
-    // The canonical chat (shared with Desktop, no channel vendor options) keeps the explicit choice.
     seed('canonical', null, narrow);
     const main = { id: 'main', agentKind: 'claude-code', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
     const mainSnapshot = await hydrateBotProfileRuntime(main, deps, { persistSnapshot: false });
@@ -322,11 +475,9 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     } as unknown as MakerSessionCreateOpts;
     await hydrateBotProfileRuntime(lane, deps, { persistSnapshot: false });
     expect(lane.botRuntimeProfile?.mcpPolicy.configured).toContain('cindy_telegram_bot');
-    // Only the lane's own channel tool is force-mounted; the Feishu one stays an explicit choice.
     expect(lane.botRuntimeProfile?.mcpPolicy.configured).not.toContain('cindy_feishu_bot');
     expect(lane.botRuntimeProfile?.mcpPolicy.configured).not.toContain('cindy_browser');
 
-    // The canonical chat of a Bot without any bound IM bot does not get it either.
     seed('canonical', null, narrow);
     const main = { id: 'main', agentKind: 'claude-code', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
     await hydrateBotProfileRuntime(main, deps, { persistSnapshot: false });
@@ -359,14 +510,11 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     const snapshot = await hydrateBotProfileRuntime(main, deps, { persistSnapshot: false });
     expect(deps.listBotImChannels).toHaveBeenCalledWith({ botId: 'bot' });
     expect(main.botRuntimeProfile?.mcpPolicy.configured).toContain('cindy_telegram_bot');
-    // Only the channels this Bot actually bound; Feishu stays an explicit choice here.
     expect(main.botRuntimeProfile?.mcpPolicy.configured).not.toContain('cindy_feishu_bot');
     expect(main.botRuntimeProfile?.mcpPolicy.configured).not.toContain('cindy_browser');
     expect(snapshot?.disabledToolsets).toEqual(expect.arrayContaining(['feishu_bot', 'browser']));
-    // The marker is what the per-harness MCP gates read; other vendor options survive.
     expect(main.vendorOptions).toEqual({ existing: 'kept', [BOT_IM_CHANNELS_VENDOR_KEY]: ['telegram'] });
 
-    // A Bot with a bound Feishu bot gets the Feishu tool and its toolset on the canonical chat too.
     deps.listBotImChannels.mockReturnValue(['feishu']);
     seed('canonical', null, narrow);
     const feishuMain = { id: 'main', agentKind: 'claude-code', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
@@ -376,7 +524,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(feishuMain.botRuntimeProfile?.toolsetPolicy.configured).toEqual(['feishu_bot']);
     expect(feishuSnapshot?.disabledToolsets).toEqual(['browser']);
 
-    // Group / channel lanes keep their own chat-based mount; the bound-channel list is not consulted.
     deps.listBotImChannels.mockClear();
     seed('channel', 'im:telegram:777:g:-100123', narrow);
     const lane = {
@@ -388,9 +535,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(lane.vendorOptions?.[BOT_IM_CHANNELS_VENDOR_KEY]).toBeUndefined();
   });
 
-  // 伙伴 V2:在自己 workspace 里干活时就是普通项目任务——不用伙伴记忆,只叠加身份;本机关联项目只读挂载。
-  // 能力选择不收窄任何一个 session(主人 2026-11-10:群聊、私聊都是 session,要么都支持要么都不支持),
-  // 只聊天的群照旧没有工具。依据:主人 2026-11-06 / 2026-11-10;第三轮审查 #1。unit,mock DB。
   it('runs a V2 teammate in its workspace as an ordinary project task', async () => {
     const deps = {
       readProfileFolder: vi.fn(async () => ({ homeDir: '/bots/bot', systemPromptOverride: '' })),
@@ -407,18 +551,16 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     const snapshot = await hydrateBotProfileRuntime(main, deps, { persistSnapshot: false });
     expect(main.botRuntimeProfile?.projectContext).toBe(true);
     expect(main.makerMemoryScopeKey).toBeUndefined();
-    // Project memory, switched by the teammate's own memory setting, not the global one.
     expect(main.makerMemoryEnabled).toBe(true);
     expect(main.makerMemorySwitchOwned).toBe(true);
     expect(deps.readMemoryIndex).not.toHaveBeenCalled();
     expect(snapshot?.disabledToolsets).toEqual([]);
     expect(main.extraDirs).toEqual(['/code/app']);
     expect(main.botProfileContextPrompt).toContain('/bots/bot/workspace');
-    // It works like an ordinary task: no teammate how-to guidance on top.
     expect(main.botProfileContextPrompt).not.toContain('# 你会做什么');
     expect(main.botProfileContextPrompt).not.toContain('teammate-guide');
+    expect(main.botProfileContextPrompt).not.toContain(ownershipMarker);
 
-    // 分工 elsewhere is an ordinary task in that folder too, still on the teammate's one project memory.
     seed('canonical', null, { ...narrow, projectMode: true });
     const elsewhere = { id: 'plan', agentKind: 'pi', workingDir: '/code/app', model: 'm' } as MakerSessionCreateOpts;
     const planSnapshot = await hydrateBotProfileRuntime(elsewhere, deps, { persistSnapshot: false });
@@ -426,9 +568,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(planSnapshot?.disabledToolsets).toEqual([]);
     expect(elsewhere.makerMemoryScopeKey).toBe(await resolveMemoryScopeKey(path.resolve('/bots/bot/workspace')));
 
-    // Regression (owner 2026-11-22, iMessage · Niny lane had no plugin roster, host prompt or project
-    // Skills): no session of a V2 teammate is an "isolated lane". Other people's IM chats and group lanes,
-    // whoever spoke, run as the same ordinary project task; permissions stay with the permission tier.
     for (const [role, routeKey] of [
       ['group', 'group:g1'],
       ['group', 'group:g1:access:tools:2:mask:member-1'],
@@ -439,32 +578,31 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
       const lane = { id: 'lane', agentKind: 'pi', workingDir: path.resolve('/bots/bot/workspace'), model: 'm' } as MakerSessionCreateOpts;
       const laneSnapshot = await hydrateBotProfileRuntime(lane, deps, { persistSnapshot: false });
       expect(lane.botRuntimeProfile?.projectContext, routeKey).toBe(true);
+      expect(lane.botProfileContextPrompt, routeKey).not.toContain(ownershipMarker);
       expect(laneSnapshot?.disabledToolsets, routeKey).toEqual([]);
       expect(lane.botRuntimeProfile?.toolsetPolicy.configured, routeKey).toEqual(['browser', 'docs']);
-      // The teammate's one project memory, loaded natively from its workspace.
       expect(lane.makerMemoryEnabled, routeKey).toBe(true);
       expect(lane.makerMemoryScopeKey ?? await resolveMemoryScopeKey(lane.workingDir), routeKey)
         .toBe(await resolveMemoryScopeKey(path.resolve('/bots/bot/workspace')));
       expect(deps.readMemoryIndex).not.toHaveBeenCalled();
     }
 
-    // A chat-only group still gets no tools.
     seed('group', 'group:g1:access:chat:1', { ...narrow, projectMode: true });
     const chatOnly = { id: 'chat', agentKind: 'pi', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
     await hydrateBotProfileRuntime(chatOnly, deps, { persistSnapshot: false });
     expect(chatOnly.botRuntimeProfile?.toolsetPolicy.configured).toEqual([]);
     expect(chatOnly.botRuntimeProfile?.projectContext).toBeUndefined();
+    expect(chatOnly.botProfileContextPrompt?.split(ownershipMarker)).toHaveLength(2);
 
     seed('canonical', null, narrow);
     const classic = { id: 'main', agentKind: 'pi', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
     await hydrateBotProfileRuntime(classic, deps, { persistSnapshot: false });
     expect(classic.botRuntimeProfile?.projectContext).toBeUndefined();
+    expect(classic.botProfileContextPrompt?.split(ownershipMarker)).toHaveLength(2);
     expect(classic.makerMemoryScopeKey).toBe('bot:bot');
     expect(classic.extraDirs).toBeUndefined();
   });
 
-  // A V2 session mounts the ordinary task's MCP and plugins, so its own catalogs only shape the snapshot:
-  // an unreadable catalog must not keep the teammate from answering. A classic teammate still fails closed.
   it('starts a V2 teammate when its capability catalogs cannot be read, classic teammates still refuse', async () => {
     const deps = {
       readProfileFolder: async () => ({ homeDir: '/bots/bot', systemPromptOverride: '' }),
@@ -480,8 +618,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     await expect(hydrateBotProfileRuntime(classic, deps, { persistSnapshot: false })).rejects.toThrow('MCP 能力目录');
   });
 
-  // Review (#12145): an unreadable catalog must not look like a change. Otherwise a working V2 session is
-  // rebuilt at the next send, and again once the catalog recovers. Last known resources are kept.
   it('keeps the runtime epoch of a V2 teammate across an unreadable catalog and its recovery', async () => {
     const healthy = {
       readProfileFolder: async () => ({ homeDir: '/bots/bot', systemPromptOverride: '' }),
@@ -506,7 +642,6 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect((await run(healthy, failedAgain.resolvedJson)).changed).toBe(false);
   });
 
-  // Review (#12145): the toolset branch on its own still fails closed for a classic teammate.
   it('refuses a classic teammate whose toolset catalog alone cannot be read', async () => {
     seed('canonical', null, { memory: false });
     const classic = { id: 'main', agentKind: 'codex', workingDir: path.resolve('/bots/bot/workspace'), model: 'm' } as MakerSessionCreateOpts;

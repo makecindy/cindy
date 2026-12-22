@@ -1,10 +1,3 @@
-//! 真实 UDP 和真实时钟下的性能测试，只用于测试，不进入产品。流量是合成数据，也没有加密。
-//!
-//! 本机：`netperf local --filter 丢包 --seconds 20`，回环 UDP 中间过一个按模拟器参数加损伤的代理。
-//! 公网：服务器 `netperf server --bind 0.0.0.0:47811 --peer 客户端公网地址`，
-//! 客户端 `netperf client --bind 0.0.0.0:本地端口 --server 服务器地址`。
-//! 云安全组通常挡入站 UDP，所以服务器先往客户端的公网映射发包打洞。
-
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::net::{SocketAddr, UdpSocket};
@@ -32,7 +25,6 @@ const MODE_ECHO: u8 = 2;
 const ECHO_BYTES: usize = 200;
 const ECHO_INTERVAL_US: u64 = 20_000;
 
-/// 仅测试宿主读取环境变量；传输核心不依赖进程环境。
 fn recovery_policy() -> RecoveryPolicy {
     match std::env::var("AGENT_NET_POLICY").as_deref() {
         Ok("lean") => RecoveryPolicy::Lean,
@@ -67,7 +59,6 @@ mod sys {
     #[cfg(target_os = "linux")]
     pub const SOCKET_LEVEL: c_int = 1;
     #[cfg(target_os = "linux")]
-    // SO_SNDBUFFORCE、SO_RCVBUFFORCE：只影响这个 socket，不用改系统的 rmem_max。
     pub const BUFFER_OPTIONS: [c_int; 2] = [32, 33];
     #[cfg(not(target_os = "linux"))]
     pub const SOCKET_LEVEL: c_int = 0xffff;
@@ -84,7 +75,6 @@ fn open_socket(bind: &str) -> UdpSocket {
     let socket = UdpSocket::bind(bind).expect("bind");
     socket.set_nonblocking(true).expect("nonblocking");
     for option in sys::BUFFER_OPTIONS {
-        // SAFETY: fd 有效，value 在调用期间存活，长度与类型一致。
         let result = unsafe {
             sys::setsockopt(socket.as_raw_fd(), sys::SOCKET_LEVEL, option, (&BUFFER_BYTES as *const i32).cast(), 4)
         };
@@ -95,11 +85,9 @@ fn open_socket(bind: &str) -> UdpSocket {
     socket
 }
 
-/// 等到 socket 可读或超时。系统定时器只有毫秒精度，这正是产品里会遇到的情况。
 fn wait_readable(socket: &UdpSocket, timeout_us: u64) {
     let mut poll_fd = sys::PollFd { fd: socket.as_raw_fd(), events: sys::POLLIN, revents: 0 };
     let timeout_ms = timeout_us.div_ceil(1000).min(1000) as i32;
-    // SAFETY: poll_fd 在调用期间存活，数量为 1。
     unsafe { sys::poll(&mut poll_fd, 1, timeout_ms) };
 }
 
@@ -180,7 +168,6 @@ fn send_control(socket: &UdpSocket, peer: SocketAddr, kind: u8, body: &[u8]) {
     let _ = socket.send_to(&out, peer);
 }
 
-/// 一次测试里一端的状态。外层只负责把包喂进来，节奏全由核心决定。
 struct Session {
     run: u32,
     peer: Box<dyn Peer>,
@@ -223,7 +210,6 @@ impl Session {
     }
 }
 
-/// 把批量数据源源不断写进连接，写满就下次再来。
 fn fill(peer: &mut dyn Peer, now: u64, written: &mut u64, total: u64) {
     static CHUNK: [u8; 16 * 1024] = [0x5A; 16 * 1024];
     while *written < total {
@@ -427,7 +413,6 @@ fn run_client(socket: &UdpSocket, server: SocketAddr, plan: Plan, limit_us: u64)
             };
             if done {
                 let seconds = (clock() - start) as f64 / 1e6;
-                // 下载和交互由客户端先结束，要问服务器发了多少字节才算得出开销。
                 let asked_at = clock();
                 let mut last_ask = 0;
                 while server_stats.is_none() && clock() - asked_at < 2_000_000 {
@@ -464,7 +449,6 @@ fn percentile(values: &[u64], percentile: f64) -> f64 {
     sorted[index.clamp(1, sorted.len()) - 1] as f64 / 1000.0
 }
 
-/// 模拟器的链路模型放到真实时钟上：两个 socket 之间按 `Link` 算出的时间转发。
 fn impair(front: UdpSocket, back: UdpSocket, client: Arc<OnceLock<SocketAddr>>, server: SocketAddr, link: (LinkProfile, LinkProfile), stop: Arc<AtomicBool>) {
     let mut up = Link::new(link.0, 1);
     let mut down = Link::new(link.1, 2);
@@ -521,7 +505,6 @@ struct Tally {
     detail: String,
 }
 
-/// 每一轮里各协议轮流跑一次：公网状况几分钟内就会变，依次测完一种再测下一种，会把波动算到某一方头上。
 fn run_matrix(socket: &UdpSocket, server: SocketAddr, label: &str, args: &Args, next_run: &mut u32) {
     let mib = args.number("--mib", 8);
     let rounds = args.number("--rounds", 3);
@@ -535,7 +518,6 @@ fn run_matrix(socket: &UdpSocket, server: SocketAddr, label: &str, args: &Args, 
             let mut tallies: [Tally; 5] = Default::default();
             for round in 0..rounds as usize {
                 for offset in 0..protocols.len() {
-                    // 每轮换一个起点，谁都不会总排在前面。
                     let index = (round + offset) % protocols.len();
                     *next_run += 1;
                     let bytes = if mode == MODE_ECHO { 500 * ECHO_BYTES as u64 } else { mib << 20 };
@@ -551,7 +533,6 @@ fn run_matrix(socket: &UdpSocket, server: SocketAddr, label: &str, args: &Args, 
                     tally.failures += report.send_failures;
                     tally.latencies.extend(report.latencies_us);
                     tally.detail = report.detail;
-                    // 让上一轮残留的队列排空，不影响下一轮。
                     std::thread::sleep(std::time::Duration::from_millis(300));
                 }
             }
@@ -595,7 +576,6 @@ fn main() {
             let server: SocketAddr = args.value("--server").expect("--server").parse().expect("--server");
             let begin = clock();
             let mut buffer = [0u8; MAX_DATAGRAM];
-            // 服务器的打洞包到了才算路径通。
             loop {
                 let _ = socket.send_to(&[0u8; 5], server);
                 if socket.recv_from(&mut buffer).is_ok() {

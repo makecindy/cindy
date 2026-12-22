@@ -29,8 +29,6 @@ function channel(
 }
 
 describe('Codex standalone Images API', () => {
-  // #8673 / unit: use the standalone serializer, not public-API assumptions.
-  // Explicit native fields used to be dropped and background overwritten.
   it('forwards native options for generation and editing over the subscription JSON protocol', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => response());
     const nativeParameters = { background: 'transparent', output_format: 'png', future_option: { enabled: false, strength: 0 } };
@@ -71,7 +69,6 @@ describe('Codex standalone Images API', () => {
     });
     expect(init?.headers).not.toHaveProperty('OpenAI-Beta');
     expect(result.data).toEqual([{ b64_json: image }]);
-    // Preserve the returned bytes; requested size is not authoritative output metadata.
     expect(result).not.toHaveProperty('size');
     expect(fetch).toHaveBeenCalledTimes(1);
   });

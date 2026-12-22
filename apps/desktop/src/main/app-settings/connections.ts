@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   isLoopbackProviderUrl,
   mergeDiscoveredRuntimeModels,
+  openRouterDiscoveryCatalogUrl,
   runtimeCustomProviderId,
   type AgentKind,
   type CustomProviderConfig,
@@ -56,7 +57,6 @@ const busyReceipt = (busyCount: number) => ({
   busyCount,
 });
 
-/** Agent configuration uses Settings transactions; secrets never cross the tool boundary. */
 export async function manageProviderConnection(
   change: Change,
   api: Actions,
@@ -77,7 +77,6 @@ export async function manageProviderConnection(
   if (change.action === 'test') {
     const result = await api.test(change.providerId, change.agent);
     await guard();
-    // Upstream error bodies can echo authentication material. Only classification crosses MCP.
     return {
       providerId: change.providerId,
       verification: {
@@ -120,7 +119,6 @@ export async function manageProviderConnection(
     if (busy && !interrupt) return busyReceipt(busy);
     const keys: Partial<Record<AgentKind, string>> = {};
     try {
-      // Reuse an answer only for identical endpoint sets; never silently share it across origins.
       const groups = new Map<string, AgentKind[]>();
       for (const [agent, runtime] of Object.entries(runtimes)) {
         if (!runtime) continue;
@@ -264,6 +262,8 @@ export async function manageProviderConnection(
         : mergeDiscoveredRuntimeModels(
           fetched?.glmFlashProbe === 'unavailable' ? runtime.models.map(clearGlmFlashDiscovery) : runtime.models,
           fetched?.models ?? [],
+          false,
+          !!openRouterDiscoveryCatalogUrl(runtime.baseUrl, runtime.modelsUrl ?? current.auth?.oauth?.modelsDiscoveryUrl),
         );
     return {
       ...current,

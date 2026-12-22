@@ -1,10 +1,3 @@
-/**
- * Unit tests for Mobile Markdown document image extraction, path/security
- * resolution, bounded progressive fetching, gallery building, and tap parsing.
- * Value: pins relative (`./`, `../`), absolute, `file://`, carousel, HTML
- * `<p><img></p>`, UNC/SSH security boundaries, memory budget caps, and
- * ImageLightbox gallery alignment without requiring RN/WebView runtime mocks.
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -66,21 +59,17 @@ describe('resolveMarkdownDocumentImageTarget', () => {
   it('enforces SSH workdir containment, UNC protection, and image extension whitelist', () => {
     const ssh = { sessionId: 's1', remoteHostId: 'host-1', workdir: '/srv/repo' };
 
-    // Inside SSH workdir (even after ../ normalization) → allowed with SSH context.
     const inside = resolveMarkdownDocumentImageTarget('../assets/ok.png', '/srv/repo/docs/a.md', { ssh });
     expect(inside.kind).toBe('remote');
     expect(inside.fetchUrl).toContain('remoteHostId=host-1');
     expect(inside.fetchUrl).toContain(`path=${encodeURIComponent('/srv/repo/assets/ok.png')}`);
 
-    // Outside SSH workdir → fail-closed.
     expect(resolveMarkdownDocumentImageTarget('/etc/secret.png', '/srv/repo/docs/a.md', { ssh }).kind).toBe('unresolvable');
     expect(resolveMarkdownDocumentImageTarget('../../outside.png', '/srv/repo/docs/a.md', { ssh }).kind).toBe('unresolvable');
     expect(resolveMarkdownDocumentImageTarget('xdt-image://local/a.png', '/srv/repo/docs/a.md', { ssh }).kind).toBe('unresolvable');
 
-    // UNC share outside Windows workdir → blocked.
     expect(resolveMarkdownDocumentImageTarget('file://attacker/share/p.png', 'C:\\proj\\readme.md').kind).toBe('unresolvable');
 
-    // Non-image files & unsafe schemes → blocked.
     expect(resolveMarkdownDocumentImageTarget('./secret.env', '/repo/readme.md').kind).toBe('unresolvable');
     expect(resolveMarkdownDocumentImageTarget('javascript:alert(1)', '/repo/readme.md').kind).toBe('unresolvable');
   });
@@ -133,8 +122,6 @@ describe('collectMarkdownDocumentImages + progressive fetch + gallery', () => {
 
     expect(seen).toEqual(['/tmp/a.png', '/tmp/b.png']);
     expect(map.get('/tmp/a.png')).toEqual({ status: 'ready', uri: 'data:image/webp;base64,AAAA' });
-    // Second image exceeds remaining totalBudgetChars → marked deferred (not error)
-    // so the user can still tap it to open full-res ImageLightbox on demand.
     expect(map.get('/tmp/b.png')).toEqual({ status: 'deferred' });
   });
 

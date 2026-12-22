@@ -1,12 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:botLinkedProjectStore 的关联项目读写与云端搬家读写;workbench.json 里旧的
- *   tasks(V1 判断)原样保留,搬家不丢另一台电脑的数据。
- * - 规则依据:cloud-companions.md §2(损坏文件不得读成空、搬家不改写别的电脑的路径);关联项目只是上下文。
- * - 现有覆盖缺口:随 V1 工作台删除从 botWorkbenchService.test.ts 移来,行为不变;旧判断不再被读取,只透传。
- * - 最小失败输入:带 directories/tasks 的旧文件;损坏文件;写链中途失败。
- * - tier:unit(临时目录真实文件 I/O,无 Electron)。
- */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -112,7 +103,6 @@ describe('linked projects moving with the companion', () => {
   it('absorbs the cleanup rejection when a write fails and keeps the chain usable', async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'bot-workbench-'));
     const file = path.join(botProfileDir(root, 'bot-1'), 'workbench.json');
-    // workbench.json 是目录 → mutate 的 rename 失败。
     await mkdir(file, { recursive: true });
     const rejections: unknown[] = [];
     const onUnhandled = (reason: unknown) => rejections.push(reason);
@@ -132,9 +122,6 @@ describe('linked projects moving with the companion', () => {
   });
 });
 
-// Linked-project restoration: existing tests only cover legacy judgment/cloud transport.
-// Production storage must keep multiple associations, other computers and judgments; no task ownership is written.
-// Minimal regression: add/remove a second directory beside a legacy directory. Tier: unit, isolated temporary files.
 describe('linked projects', () => {
   it('retains legacy links and judgments while independently adding and removing multiple projects', async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'bot-projects-'));

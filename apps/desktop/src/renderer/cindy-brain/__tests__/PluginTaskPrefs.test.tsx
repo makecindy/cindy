@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PluginTaskPrefs } from '../PluginTaskPrefs';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 
 const state = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
   auxiliaryModelLabel: 'Grok 4.6' as string | null | undefined,
+  ready: undefined as boolean | undefined,
   save: vi.fn(),
+  listeners: new Set<(payload: { ghostId: string | null }) => void>(),
 }));
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
@@ -18,7 +21,6 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/hooks/useAvailableAgents', () => ({ useModelPickerAgents: () => [] }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
-  // Like the real hook: a controlled computer that lists its own sources reads them through itself.
   useModelRouteDevices: ({ controlledDeviceId }: { controlledDeviceId: string | null }) => ({
     leadAgentDeviceId: null,
     devices: [{ deviceId: 'share:abc', name: 'Shared' }],
@@ -42,6 +44,24 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({ ModelSelector: (props: a
     providerId: 'acp-plugin:antigravity:agy', modelId: 'gemini-4-neon', effort: 'high',
   })}>acp</button> : null}
   <span data-testid="trigger-catalog">{props.deviceId ?? 'local'}</span>
+  {props.modelGroups?.onPickMerged ? (
+    <button
+      data-testid="pick-merged"
+      onClick={() => {
+        void props.modelGroups.onPickMerged(
+          { type: 'route', id: 'src:auto:openai:gpt-6.2-sol' },
+          { effort: 'xhigh', fastMode: 'ultrafast' },
+        );
+      }}
+    >
+      merged
+    </button>
+  ) : null}
+  {props.deviceId ? (
+    <button onClick={props.readModelGroupDevices}>
+      {props.modelGroups?.config.routes[0]?.name ?? 'Open model picker'}
+    </button>
+  ) : null}
   </>
 ) }));
 vi.mock('@/components/new-chat/PermissionSelector', () => ({ PermissionSelector: (props: any) => (
@@ -57,15 +77,26 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({ PermissionSelector:
 beforeEach(() => {
   state.config = {};
   state.auxiliaryModelLabel = 'Grok 4.6';
-  state.save.mockReset().mockImplementation(async (_id, config) => ({ config }));
+  state.ready = undefined;
+  state.listeners.clear();
+  state.save.mockReset().mockImplementation(async (_id, config) => {
+    state.config = (config ?? {}) as Record<string, unknown>;
+    return { config: state.config };
+  });
   (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
-    errandPrefsSync: () => ({ config: state.config, auxiliaryModelLabel: state.auxiliaryModelLabel }),
+    errandPrefsSync: () => ({
+      config: state.config,
+      auxiliaryModelLabel: state.auxiliaryModelLabel,
+      ...(state.ready === undefined ? {} : { ready: state.ready }),
+    }),
     setErrandConfig: state.save,
+    onErrandPrefsChanged: (listener: (payload: { ghostId: string | null }) => void) => {
+      state.listeners.add(listener);
+      return () => { state.listeners.delete(listener); };
+    },
   } };
 });
 afterEach(cleanup);
-// unit: the shared picker must expose and persist the ordinary three modes,
-// without silently changing a retained legacy setting just by opening the page.
 it('offers full access and saves only after the user changes the legacy choice', async () => {
   state.config = { permissionMode: 'acceptEdits' };
   render(<PluginTaskPrefs ghostId="plugin" />);
@@ -76,6 +107,82 @@ it('offers full access and saves only after the user changes the legacy choice',
   fireEvent.click(screen.getByTestId('permission-mode-bypassPermissions'));
   await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', { permissionMode: 'bypassPermissions' }));
 });
+it('blocks a whole-card save until the client-mode snapshot lands, then re-reads it', async () => {
+  state.ready = false;
+  render(<PluginTaskPrefs ghostId="plugin" />);
+  fireEvent.click(screen.getByTestId('permission-mode-auto'));
+  expect(state.save).not.toHaveBeenCalled();
+
+  state.ready = true;
+  state.config = { agentKind: 'codex', providerId: 'openai', model: 'synth-model' };
+  act(() => { for (const listener of state.listeners) listener({ ghostId: 'plugin' }); });
+
+  expect(screen.getByTestId('model').textContent).toBe('codex/openai/synth-model');
+  fireEvent.click(screen.getByTestId('permission-mode-auto'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', {
+    agentKind: 'codex', providerId: 'openai', model: 'synth-model', permissionMode: 'auto',
+  }));
+});
+
+it('re-reads once after subscribing so a snapshot that lands in the gap is not missed', async () => {
+  let reads = 0;
+  (window as unknown as { electronAPI: { ghosts: { errandPrefsSync: () => unknown } } }).electronAPI.ghosts.errandPrefsSync = () => {
+    reads += 1;
+    return reads === 1
+      ? { config: {}, auxiliaryModelLabel: null, ready: false }
+      : { config: { agentKind: 'codex', providerId: 'openai', model: 'snap-model' }, auxiliaryModelLabel: null, ready: true };
+  };
+  render(<PluginTaskPrefs ghostId="plugin" />);
+  await waitFor(() => expect(screen.getByTestId('model').textContent).toBe('codex/openai/snap-model'));
+  fireEvent.click(screen.getByTestId('permission-mode-auto'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', {
+    agentKind: 'codex', providerId: 'openai', model: 'snap-model', permissionMode: 'auto',
+  }));
+});
+
+it('keeps the card locked when a not-ready notification lands during a whole-card save', async () => {
+  state.config = { permissionMode: 'ask' };
+  let settle!: (value: { config: Record<string, unknown> }) => void;
+  state.save.mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
+  render(<PluginTaskPrefs ghostId="plugin" />);
+
+  fireEvent.click(screen.getByTestId('permission-mode-auto'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledTimes(1));
+
+  state.ready = false;
+  act(() => { for (const listener of state.listeners) listener({ ghostId: 'plugin' }); });
+  await act(async () => { settle({ config: { permissionMode: 'auto' } }); });
+
+  await waitFor(() => expect((screen.getByTestId('permission') as HTMLButtonElement).disabled).toBe(true));
+  fireEvent.click(screen.getByTestId('permission-mode-bypassPermissions'));
+  expect(state.save).toHaveBeenCalledTimes(1);
+});
+
+it('re-reads the mirror after a stale save receipt so the next edit keeps the recovered model', async () => {
+  state.config = { permissionMode: 'ask' };
+  let settle!: (value: { config: Record<string, unknown> }) => void;
+  state.save.mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
+  render(<PluginTaskPrefs ghostId="plugin" />);
+
+  fireEvent.click(screen.getByTestId('permission-mode-auto'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledTimes(1));
+
+  state.config = { agentKind: 'codex', providerId: 'openai', model: 'fixture-old-model', permissionMode: 'ask' };
+  act(() => { for (const listener of state.listeners) listener({ ghostId: 'plugin' }); });
+  await act(async () => { settle({ config: { permissionMode: 'ask' } }); });
+
+  expect(screen.getByTestId('model').textContent).toBe('codex/openai/fixture-old-model');
+  state.save.mockImplementationOnce(async (_id, config) => ({ config }));
+  fireEvent.click(screen.getByTestId('permission-mode-bypassPermissions'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledTimes(2));
+  expect(state.save.mock.calls[1][1]).toEqual({
+    agentKind: 'codex',
+    providerId: 'openai',
+    model: 'fixture-old-model',
+    permissionMode: 'bypassPermissions',
+  });
+});
+
 it.each([undefined, 'medium'])('changing Fast preserves only the configured effort (%s), never the display fallback', async effort => {
   state.config = {agentKind:'codex',providerId:'openai',model:'configured-model',effort};
   render(<PluginTaskPrefs ghostId="plugin" />);
@@ -87,9 +194,7 @@ it('follows the system auxiliary model by default, without previewing a new-task
   expect(screen.getByTestId('model').textContent).toBe('settings.ghosts.detail.errandPrefs.followAuxiliary:Grok 4.6');
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.title')).toBeTruthy();
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.desc')).toBeTruthy();
-  expect(screen.queryByText('settings.ghosts.detail.errandPrefs.restoreModel')).toBeNull();
   expect(screen.getByTestId('permission').textContent).toBe('ask');
-  // Following the default is already the state; selecting it again writes nothing.
   fireEvent.click(screen.getByTestId('follow'));
   expect(state.save).not.toHaveBeenCalled();
 });
@@ -106,10 +211,7 @@ it('saves the complete selected combination as the plugin model', async () => {
     permissionMode: 'auto', agentKind: 'codex', providerId: 'openai', model: 'chosen', agentDeviceId: null, effort: 'high', fastMode: false,
   }));
   expect(screen.getByTestId('model').textContent).toBe('codex/openai/chosen');
-  expect(screen.getByText('settings.ghosts.detail.errandPrefs.restoreModel')).toBeTruthy();
 });
-// Rule (2026-11-16, model-selector-unified.md): a task-creating plugin lists other computers and
-// shares like an ordinary task, and a row there is saved with its run location. tier: unit.
 it('saves a remote row together with its run location and explains the quick-answer fallback', async () => {
   render(<PluginTaskPrefs ghostId="plugin" />);
   fireEvent.click(screen.getByTestId('remote-row'));
@@ -118,12 +220,6 @@ it('saves a remote row together with its run location and explains the quick-ans
   }));
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.remoteQuickAnswerHint')).toBeTruthy();
 });
-// Production entry: the real PluginTaskPrefs hands the saved route's catalog to the model field
-// (ModelSelector's deviceId contract: non-empty = resolve the trigger on that catalog).
-// Bug: a model saved from another computer or a received share was saved, but the field resolved it
-// on the plugin computer's own catalog and showed "model info unavailable". Gap: the case above
-// checks only the save, not how the saved route is shown again. Minimal failing input: a saved
-// agentDeviceId 'share:abc', locally or on a controlled plugin computer. tier: unit (jsdom).
 it.each([
   ['a saved share on this computer resolves on its own catalog', 'share:abc', false, true, 'share:abc'],
   ['a saved share of a controlled computer is read through that computer', 'share:abc', true, true,
@@ -142,6 +238,36 @@ it.each([
   } } : {})} />);
   expect(screen.getByTestId('trigger-catalog').textContent).toBe(expected);
 });
+it('reloads remote plugin routes from the model field after the initial read fails', async () => {
+  const owner = getDataOwnerGeneration();
+  setDataOwnerGeneration('plugin-prefs-test', owner.generation + 1);
+  const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+    if (channel !== 'model-groups:get') return {};
+    return { routes: [{ id: 'fallback', name: 'Remote fallback', strategy: 'order', candidates: [] }] };
+  });
+  invoke.mockRejectedValueOnce(new Error('Temporary model-groups read failure'));
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  const reads = () => invoke.mock.calls.filter(([, channel]) => channel === 'model-groups:get');
+
+  try {
+    await act(async () => {
+      render(<PluginTaskPrefs ghostId="plugin" remote={{
+        deviceId: 'host',
+        value: { revision: '1', config: {}, permissionModes: ['ask'], defaultPermissionMode: 'ask' },
+        auxiliaryModelLabel: null,
+        onChange: vi.fn(),
+      }} />);
+    });
+    expect(reads()).toHaveLength(1);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open model picker' })));
+    expect(reads()).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Remote fallback' })).toBeTruthy();
+  } finally {
+    cleanup();
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+  }
+});
+
 it('quick-answer-only plugins show just the model row', () => {
   render(<PluginTaskPrefs ghostId="plugin" showTaskRows={false} />);
   expect(screen.queryByTestId('remote-row')).toBeNull();
@@ -167,12 +293,10 @@ it('preserves legacy permissions until the user explicitly chooses an ordinary m
   await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', { permissionMode: 'ask' }));
   expect(screen.queryByText('settings.ghosts.detail.errandPrefs.legacyPermissionHint')).toBeNull();
 });
-it.each(['restoreModel', 'follow'])('resetting the model via %s preserves explicitly selected permissions and directory', async (control) => {
+it('resetting the model via the follow row preserves explicitly selected permissions and directory', async () => {
   state.config = { agentKind: 'codex', model: 'old', providerId: 'old-connection', permissionMode: 'auto', workingDir: '/selected' };
   render(<PluginTaskPrefs ghostId="plugin" />);
-  fireEvent.click(control === 'follow'
-    ? screen.getByTestId('follow')
-    : screen.getByText('settings.ghosts.detail.errandPrefs.restoreModel'));
+  fireEvent.click(screen.getByTestId('follow'));
   await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', { permissionMode: 'auto', workingDir: '/selected' }));
   expect(screen.getByTestId('model').textContent).toBe('settings.ghosts.detail.errandPrefs.followAuxiliary:Grok 4.6');
 });
@@ -202,4 +326,108 @@ it('saves a plugin-engine (acp) selection with fastMode false for task-capable p
     effort: 'high',
     fastMode: false,
   }));
+});
+
+it('resolves merged provider routes via onPickMerged with context and localOnly when showTaskRows is false', async () => {
+  const resolve = vi.fn(async () => ({
+    outcome: 'routed',
+    groupName: 'GPT-6.2-Sol',
+    route: {
+      agentKind: 'codex',
+      providerId: 'openai-b',
+      model: 'gpt-6.2-sol',
+      effort: 'xhigh',
+      fastMode: 'ultrafast',
+    },
+    modelName: 'GPT-6.2-Sol',
+    sourceName: 'OpenAI',
+    why: 'expiring',
+    quota: null,
+    trace: [],
+  }));
+  Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {
+    modelGroups: {
+      get: vi.fn(async () => ({ routes: [] })),
+      resolve,
+      onChanged: () => () => {},
+    },
+  });
+  render(<PluginTaskPrefs ghostId="plugin" showTaskRows={false} />);
+  fireEvent.click(screen.getByTestId('pick-merged'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledTimes(1));
+  expect(resolve).toHaveBeenCalledWith({
+    selection: { type: 'route', id: 'src:auto:openai:gpt-6.2-sol' },
+    dryRun: true,
+    context: { effort: 'xhigh', fastMode: 'ultrafast' },
+    location: { agentDeviceId: null },
+  });
+  expect(state.save).toHaveBeenCalledWith('plugin', {
+    agentKind: 'codex',
+    providerId: 'openai-b',
+    model: 'gpt-6.2-sol',
+    agentDeviceId: null,
+    effort: 'xhigh',
+    fastMode: 'ultrafast',
+    modelGroup: 'src:auto:openai:gpt-6.2-sol',
+  });
+});
+
+it('resolves remote plugin merged provider routes with dryRun on the remote host', async () => {
+  const owner = getDataOwnerGeneration();
+  setDataOwnerGeneration('plugin-prefs-merged-test', owner.generation + 1);
+  const onChange = vi.fn();
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'model-groups:get') {
+      return { routes: [{ id: 'src:auto:openai:gpt-6.2-sol', name: 'GPT-6.2-Sol', strategy: 'expiring', candidates: [] }] };
+    }
+    if (channel === 'model-groups:resolve') {
+      return {
+        outcome: 'routed',
+        groupName: 'GPT-6.2-Sol',
+        route: {
+          agentKind: 'codex',
+          providerId: 'openai-host',
+          model: 'gpt-6.2-sol',
+          effort: 'xhigh',
+          fastMode: true,
+        },
+        modelName: 'GPT-6.2-Sol',
+        sourceName: 'OpenAI',
+        why: 'expiring',
+        quota: null,
+        trace: [],
+      };
+    }
+    return {};
+  });
+  Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {
+    deviceLink: { invoke },
+  });
+  try {
+    render(<PluginTaskPrefs ghostId="plugin" remote={{
+      deviceId: 'host-merged',
+      value: { revision: '1', config: {}, permissionModes: ['ask'], defaultPermissionMode: 'ask' },
+      auxiliaryModelLabel: null,
+      onChange,
+    }} />);
+    fireEvent.click(await screen.findByTestId('pick-merged'));
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    expect(invoke).toHaveBeenCalledWith('host-merged', 'model-groups:resolve', [{
+      selection: { type: 'route', id: 'src:auto:openai:gpt-6.2-sol' },
+      context: { effort: 'xhigh', fastMode: 'ultrafast' },
+      dryRun: true,
+    }]);
+    expect(onChange).toHaveBeenCalledWith({
+      agentKind: 'codex',
+      providerId: 'openai-host',
+      model: 'gpt-6.2-sol',
+      agentDeviceId: null,
+      effort: 'xhigh',
+      fastMode: true,
+      modelGroup: 'src:auto:openai:gpt-6.2-sol',
+    });
+  } finally {
+    cleanup();
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+  }
 });

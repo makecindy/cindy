@@ -3,8 +3,6 @@ import { resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
-// Execute the real page cleanup without mounting unrelated network/UI services.
-// The audio session represents the already-playing remote desktop PiP.
 function pageCleanup(page: string, recording: boolean, starting: boolean) {
   const source = ts.createSourceFile(
     page,
@@ -41,7 +39,9 @@ function pageCleanup(page: string, recording: boolean, starting: boolean) {
   expect(cleanups).toHaveLength(1);
   const cancel = vi.fn(async () => undefined);
   const abort = vi.fn();
+  const retryAbort = vi.fn();
   const discardPendingPrewarm = vi.fn();
+  const cancelHoldToTalk = vi.fn();
   const audio = { category: "playback", active: true };
   const setAudioModeAsync = vi.fn(async () => {
     audio.category = "ambient";
@@ -52,6 +52,8 @@ function pageCleanup(page: string, recording: boolean, starting: boolean) {
     voicePermissionRequestAbortRef: { current: { abort } },
     voicePermissionRequestInFlightRef: { current: starting },
     voiceStartupSeqRef: { current: 1 },
+    voiceRetryRunSeqRef: { current: 0 },
+    voiceRetryAbortRef: { current: { abort: retryAbort } },
     voiceStartupInFlightRef: { current: starting },
     voiceStopInFlightRef: { current: false },
     voiceRecordingActiveRef: { current: recording },
@@ -64,6 +66,8 @@ function pageCleanup(page: string, recording: boolean, starting: boolean) {
     setComposerVoiceHoldArmed: vi.fn(),
     voiceCaretPlacementSeqRef: { current: 0 },
     setVoiceCaretPlacementPending: vi.fn(),
+    holdToTalkHybridDriverRef: { current: { cancel: cancelHoldToTalk } },
+    holdToTalkDraftSnapshotRef: { current: {} },
     discardPendingPrewarm,
     setAudioModeAsync,
   };
@@ -79,7 +83,9 @@ function pageCleanup(page: string, recording: boolean, starting: boolean) {
     cleanup,
     cancel,
     abort,
+    retryAbort,
     discardPendingPrewarm,
+    cancelHoldToTalk,
     audio,
     setAudioModeAsync,
     bindings,
@@ -100,10 +106,13 @@ describe.each(["new.tsx", "[sessionId].tsx"])("%s audio cleanup", (page) => {
       expect(run.setAudioModeAsync).not.toHaveBeenCalled();
       expect(run.cancel).toHaveBeenCalledTimes(recording ? 1 : 0);
       expect(run.abort).toHaveBeenCalledOnce();
+      expect(run.retryAbort).toHaveBeenCalledOnce();
       expect(run.discardPendingPrewarm).toHaveBeenCalledOnce();
       expect(run.bindings.voiceControllerSessionRef).toEqual({ current: null });
       expect(run.bindings.voiceStartupSeqRef).toEqual({ current: 2 });
       if (page === "[sessionId].tsx") {
+        expect(run.cancelHoldToTalk).toHaveBeenCalledOnce();
+        expect(run.bindings.holdToTalkDraftSnapshotRef).toEqual({ current: null });
         expect(run.bindings.setVoiceState).toHaveBeenCalledWith("idle");
         expect(run.bindings.setVoiceCaretPlacementPending).toHaveBeenCalledWith(false);
         expect(run.bindings.voiceCaretPlacementSeqRef).toEqual({ current: 1 });

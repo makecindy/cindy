@@ -17,7 +17,6 @@ function isInsideProjectAgentDirectory(workingDir: string, absolutePath: string)
   return relPath;
 }
 
-/** Project Agent definitions are engine-independent @ candidates, even while Codex or Pi is active. */
 export function listAtProjectAgentResources(
   items: readonly AgentCustomization[],
   workingDir: string,
@@ -78,7 +77,6 @@ export function mergeAtProjectAgentResources(
   };
 }
 
-/** Native project Agents are an executable capability of Claude Code only. */
 export function supportsAtProjectAgentResources(agentKind: AgentKind): boolean {
   return agentKind === 'claude-code';
 }
@@ -88,7 +86,6 @@ function isProjectAgentPath(relPath: string): boolean {
   return normalized === '.claude/agents' || normalized.startsWith('.claude/agents/');
 }
 
-/** Apply the engine boundary and keep Claude Agent definitions out of ordinary file results. */
 export function finalizeAtProjectAgentResources(
   agentKind: AgentKind,
   base: readonly AtResourceItem[],

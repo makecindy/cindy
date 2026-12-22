@@ -1,20 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * Test value (§3.2):
- * - Production entry: real MarkdownRenderer / UserMessageUrlLink -> PrLinkHoverPopover ->
- *   PrRefsProvider -> PrSummaryPopoverContent (same popover body as GitContextBadge).
- * - Rules: recognized PR/MR links in chat open the summary popover after 300ms mouse hover
- *   and fetch status on demand (local IPC or device-link remote channel); non-PR links and
- *   untrusted Market markdown (allowPrivilegedLinks=false) never fetch or open; link click
- *   and right-click menu dismiss the hover popover without losing original link actions.
- * - Gap: existing tests cover header GitContextBadge and chat link click/context-menu,
- *   not chat-body PR/MR hover popovers or on-demand hover status fetches.
- * - Minimal inputs: hover GitHub PR / GitLab MR links in MarkdownRenderer and UserMessageUrlLink,
- *   click/right-click an open hover link, hover between two links, and hover in a remote session.
- * - Tier: renderer unit (jsdom, fake timers, mocked IPC), <3s in isolation.
- */
-
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { PrStatusResult } from '@cindy/maker-shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -186,7 +171,6 @@ describe('PrLinkHoverPopover in chat messages', () => {
     );
 
     const link = screen.getByRole('link', { name: 'PR #42' });
-    // Idle link triggers zero status fetches.
     expect(mocks.getPrStatuses).not.toHaveBeenCalled();
 
     hover(link, 'over');
@@ -207,17 +191,54 @@ describe('PrLinkHoverPopover in chat messages', () => {
     expect(dialog.textContent).toContain('ccAgent.gitContext.pr.checksTotal {"count":4}');
     expect(dialog.textContent).toContain('ccAgent.gitContext.pr.unresolvedLabel');
 
-    // Moving pointer from link into popover keeps it open.
     hover(link, 'out');
     advance(100);
     hover(dialog, 'over');
     advance(400);
     expect(screen.getByRole('dialog')).toBeTruthy();
 
-    // Leaving the popover closes it after 300ms.
     hover(dialog, 'out');
     advance(300);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('renders bare GitHub links as inline chips with the PR title, keeping authored labels', async () => {
+    mocks.getPrStatuses.mockResolvedValue([
+      {
+        ok: true, provider: 'github', host: 'github.com', owner: 'octo', repo: 'repo', prNumber: 42,
+        status: 'merged', title: 'Add chat PR hover popover', htmlUrl: 'https://github.com/octo/repo/pull/42',
+        branch: 'feat/pr-hover', unresolvedCount: 0, conflicts: false,
+      },
+    ]);
+    const content = 'Done: https://github.com/octo/repo/pull/42 and https://github.com/octo/repo/issues/7, see [notes](https://github.com/octo/repo/pull/42).';
+    const { unmount } = render(
+      <PrRefsProvider>
+        <MarkdownRenderer workingDir="/tmp" currentSessionId="session-1" readableBareLinks content={content} />
+      </PrRefsProvider>,
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(mocks.getPrStatuses).toHaveBeenCalledWith([{ owner: 'octo', repo: 'repo', prNumber: 42 }]);
+    const pr = document.querySelector('[data-github-link-chip="pull"]')!;
+    expect(pr.getAttribute('data-pr-status')).toBe('merged');
+    expect(pr.textContent).toContain('Add chat PR hover popover#42');
+    expect(pr.closest('a')?.getAttribute('href')).toBe('https://github.com/octo/repo/pull/42');
+    expect(document.querySelector('[data-github-link-chip="issue"]')?.textContent).toContain('octo/repo#7');
+    expect(screen.getByRole('link', { name: 'notes' })).toBeTruthy();
+    unmount();
+
+    mocks.getPrStatuses.mockClear();
+    mocks.session = { id: 'session-1', deviceLinkDeviceId: 'remote-dev' };
+    render(
+      <PrRefsProvider>
+        <MarkdownRenderer workingDir="/tmp" currentSessionId="session-1" readableBareLinks content={content} />
+      </PrRefsProvider>,
+    );
+    await flushMicrotasks();
+    expect(mocks.getPrStatuses).not.toHaveBeenCalled();
+    expect(mocks.deviceInvoke).not.toHaveBeenCalledWith('remote-dev', 'git-context:pr-status', expect.anything());
+    expect(document.querySelector('[data-github-link-chip="pull"]')?.textContent).toContain('octo/repo#42');
   });
 
   it('shows GitLab MR summary popover on UserMessageUrlLink hover and dismisses on click or right-click', async () => {
@@ -265,11 +286,9 @@ describe('PrLinkHoverPopover in chat messages', () => {
     expect(dialog.textContent).toContain('team/sub/app !19');
     expect(dialog.textContent).toContain('Migrate MR hover card');
 
-    // Right-click dismisses the hover popover so context menu never stacks over it.
     fireEvent.contextMenu(link, { clientX: 12, clientY: 16 });
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    // Re-hovering after pointer leave reopens cleanly; clicking opens link and dismisses popover.
     hover(link, 'out');
     hover(link, 'over');
     advance(300);
@@ -315,7 +334,6 @@ describe('PrLinkHoverPopover in chat messages', () => {
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(screen.getByRole('dialog').textContent).toContain('PR title 1');
 
-    // Moving straight to the second link replaces the first popover without waiting another 300ms.
     hover(first, 'out');
     hover(second, 'over');
     await flushMicrotasks();
@@ -415,7 +433,6 @@ describe('PrLinkHoverPopover in chat messages', () => {
       </PrRefsProvider>,
     );
 
-    // First render is local-candidate (<a>); after batch resolve it transitions to resolved-local (<button> chip).
     expect(screen.getByRole('link', { name: 'README.md' })).toBeTruthy();
     await flushMicrotasks();
     expect(screen.getByRole('button', { name: /README\.md/ })).toBeTruthy();
@@ -503,13 +520,11 @@ describe('PrLinkHoverPopover in chat messages', () => {
     );
 
     const [first, second] = screen.getAllByRole('link');
-    // Hover #11 so its remote query occupies remote-dev's serial lane.
     hover(first, 'over');
     advance(300);
     await flushMicrotasks();
     expect(mocks.deviceInvoke).toHaveBeenCalledTimes(1);
 
-    // Move to #12 (queues behind #11 on remote-dev), then leave #12 so its popover closes before dequeue.
     hover(first, 'out');
     hover(second, 'over');
     await flushMicrotasks();
@@ -517,7 +532,6 @@ describe('PrLinkHoverPopover in chat messages', () => {
     advance(300);
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    // Release #11; #12's queued task should see no active hover watcher and skip deviceLink.invoke.
     resolveFirst([]);
     await flushMicrotasks();
     expect(mocks.deviceInvoke).toHaveBeenCalledTimes(1);

@@ -2,7 +2,6 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 
-/** Only mount for a task running on this computer; remote settings belong to its execution host. */
 export function AutoReviewRecoveryActions() {
   const navigate = useNavigate();
   const { t } = useTranslation();

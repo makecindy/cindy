@@ -7,22 +7,22 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { providerShareGuestPeer } from '@cindy/device-link';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost';
 
-const scope = vi.hoisted(() => ({ root: '', owner: '' }));
+const scope = vi.hoisted(() => ({ root: '', owner: '', info: vi.fn(), warn: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => scope.owner,
   isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (...parts: string[]) => path.join(scope.root, ...parts),
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: scope.info, warn: scope.warn }) }));
 
 beforeEach(() => {
   scope.root = fs.mkdtempSync(path.join(os.tmpdir(), 'standby-cleanup-'));
   scope.owner = scope.root;
+  scope.info.mockClear();
+  scope.warn.mockClear();
 });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(scope.root, { recursive: true, force: true }); });
 
-// Production cleanup/store with fake persisted guest history: an EBUSY failure
-// must survive a process restart without allowing a new membership to reuse it.
 it.each([null, 2])('keeps pendingCleanup until deletion is confirmed (next approval=%s)', async joinedAt => {
   const peer = providerShareGuestPeer('fake-share', 'fake-member', 'fake-device');
   const digest = createHash('sha256').update(peer).digest('hex').slice(0, 32);
@@ -62,10 +62,60 @@ it.each([null, 2])('keeps pendingCleanup until deletion is confirmed (next appro
     members = await import('../providerShareAvailabilityGuests');
     members.configureStandbyGuestCleanup(controller => host.purgeControllers(value => value === controller, true));
     expect(members.knownStandbyGuests()).toContain(peer);
+    expect(members.pendingCleanupStandbyGuests()).toEqual([peer]);
     await members.reconcileStandbyGuest(peer, joinedAt);
+    expect(members.pendingCleanupStandbyGuests()).toEqual([]);
     expect(fs.existsSync(home)).toBe(false);
     expect(JSON.parse(fs.readFileSync(index, 'utf8'))).toEqual({});
     expect(JSON.parse(fs.readFileSync(memberFile, 'utf8')).members[peer]).toEqual(joinedAt === null ? undefined : { joinedAt });
     expect(purge).toHaveBeenCalledWith([], ['fake-native']);
   } finally { await host.dispose(); }
+});
+
+it('skips locking, reloading, and writing on no-op standby guest reconciles while observing external changes', async () => {
+  const peer = providerShareGuestPeer('fake-share', 'fake-member', 'fake-device');
+  const unknown = providerShareGuestPeer('fake-share', 'unknown-member', 'fake-device');
+  const memberFile = path.join(scope.root, 'provider-share-standby-members.json');
+  const cleanup = vi.fn(async () => {});
+  const members = await import('../providerShareAvailabilityGuests');
+  members.configureStandbyGuestCleanup(cleanup);
+
+  await members.reconcileStandbyGuest(unknown, null);
+  expect(fs.existsSync(memberFile)).toBe(false);
+
+  await members.reconcileStandbyGuest(peer, 1);
+  const timestamp = new Date('2020-01-01T00:00:00Z');
+  fs.utimesSync(memberFile, timestamp, timestamp);
+  expect(members.knownStandbyGuests()).toEqual([peer]);
+
+  scope.info.mockClear();
+  const readFile = vi.spyOn(fs, 'readFileSync');
+  const writeFile = vi.spyOn(fs, 'writeFileSync');
+  try {
+    await members.reconcileStandbyGuest(peer, 1);
+    await members.reconcileStandbyGuest(unknown, null);
+    expect(readFile.mock.calls.filter(([target]) => target === memberFile)).toEqual([]);
+    expect(writeFile.mock.calls.filter(([target]) => target === `${memberFile}.tmp`)).toEqual([]);
+    expect(scope.info).not.toHaveBeenCalled();
+    expect(fs.statSync(memberFile).mtimeMs).toBe(timestamp.getTime());
+    expect(cleanup).not.toHaveBeenCalled();
+
+    fs.writeFileSync(
+      `${memberFile}.ext`,
+      JSON.stringify({ members: { [peer]: { joinedAt: 1, pendingCleanup: true } } }),
+    );
+    fs.renameSync(`${memberFile}.ext`, memberFile);
+    await members.reconcileStandbyGuest(peer, 1);
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith(peer, true);
+    expect(JSON.parse(fs.readFileSync(memberFile, 'utf8')).members[peer]).toEqual({ joinedAt: 1 });
+
+    fs.writeFileSync(`${memberFile}.bad`, '{broken');
+    fs.renameSync(`${memberFile}.bad`, memberFile);
+    await expect(members.reconcileStandbyGuest(unknown, null)).rejects.toThrow(
+      'Standby membership history could not be read',
+    );
+  } finally {
+    readFile.mockRestore();
+    writeFile.mockRestore();
+  }
 });

@@ -10,7 +10,6 @@ import { HostSettingsError } from './operations.js';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
 type Key = Pick<WorkspaceProviderSourceEntry, 'channel' | 'teamId' | 'workspace'>;
 const idFor = (row: Key) => createHash('sha256').update(JSON.stringify([row.channel, row.teamId, row.workspace])).digest('base64url');
-// Official bots share one set of project sources; per-channel rows are older data kept as is.
 const shared = (row: Key) => row.channel === SHARED_PREFS_CHANNEL;
 function project(state: ReturnType<ReturnType<typeof getHostWorkspaceProviderSourceStore>['inspect']>) {
   if (state.status !== 'ready') return state;
@@ -52,7 +51,6 @@ export const nativeWorkspaceProviderSettings = {
       const changed = !before.value.entries.some(old => settingsValuesEqual(row, old));
       if (changed && (!(context?.targets ?? []).some(target => idFor(target) === row.workspaceId)
         || !catalog.providers.some(provider => provider.id === row.providerId && provider.connected && !provider.suspended && !provider.modelDiscoveryFailure))) throw new HostSettingsError('MODEL_UNAVAILABLE');
-      // 仅对本次改动了供应商的行清掉智能路由；未改动的行由 commitHostWorkspaceProviderSources 保留原元数据。
       return {
         channel: key.channel,
         teamId: key.teamId,

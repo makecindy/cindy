@@ -17,7 +17,6 @@ export type PluginSettingsCommand =
   | { kind: "authorization-result"; requestId: string }
   | { kind: "close" };
 
-/** Only accepted inside a signed, encrypted v3 exchange bound to a settings-page lease. */
 export interface PluginSettingsRequest {
   op: "settings";
   id: string;

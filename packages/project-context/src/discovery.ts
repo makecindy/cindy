@@ -4,20 +4,13 @@ import yaml from 'js-yaml';
 import micromatch from 'micromatch';
 import type { ConfigFile, DiscoveredModule } from './types.js';
 
-/**
- * File extensions treated as "source code". A discovered directory with zero such
- * files is skipped — it's almost always a vendored binary mirror, prebuilt asset
- * pack, or pure-doc folder, none of which need an agent-maintained module file.
- */
 const SOURCE_EXTENSIONS = new Set([
-  // JavaScript family
   '.ts',
   '.tsx',
   '.js',
   '.jsx',
   '.mjs',
   '.cjs',
-  // Other languages
   '.go',
   '.rs',
   '.py',
@@ -35,11 +28,9 @@ const SOURCE_EXTENSIONS = new Set([
   '.scala',
   '.lua',
   '.sh',
-  // Frontend frameworks / templating
   '.vue',
   '.svelte',
   '.astro',
-  // Markup + styles (covers static-only sites and component libraries)
   '.html',
   '.htm',
   '.css',
@@ -51,27 +42,15 @@ const SOURCE_EXTENSIONS = new Set([
 const SCAN_MAX_DEPTH = 4;
 const SCAN_SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', '.git', '.next', '.cache']);
 
-/**
- * Auto-discover module roots in priority order (D4):
- *   1. config.module_roots (explicit)
- *   2. pnpm-workspace.yaml `packages` field
- *   3. package.json `workspaces` field (npm/yarn workspaces)
- *   4. Unsupported markers (go.mod / Cargo.toml) -> error
- *
- * Candidate dirs that contain no source files are filtered out (e.g. apps/*-bin).
- */
 export function discoverModules(repoRoot: string, config: ConfigFile): DiscoveredModule[] {
-  const roots = resolveModuleRoots(repoRoot, config);
-  // Module-level ignore: drop these dirs even if they otherwise qualify. Used
-  // for self-referential / meta packages that should not have an auto-refreshed
-  // knowledge file (e.g. project-context itself). See ConfigFile.module_ignore.
+  const { roots, exclusions = [] } = resolveModuleRoots(repoRoot, config);
   const moduleIgnore = new Set(
     (config.module_ignore ?? []).map((p) => p.replace(/\\/g, '/').replace(/\/+$/, '')),
   );
   const modules: DiscoveredModule[] = [];
   for (const root of roots) {
     for (const dir of expandGlobToDirs(repoRoot, root)) {
-      if (moduleIgnore.has(dir)) continue;
+      if (moduleIgnore.has(dir) || exclusions.some((pattern) => micromatch.isMatch(dir, pattern))) continue;
       if (!hasSourceFiles(path.join(repoRoot, dir))) continue;
       modules.push({
         id: kebabIdFromPath(dir),
@@ -79,7 +58,6 @@ export function discoverModules(repoRoot: string, config: ConfigFile): Discovere
       });
     }
   }
-  // Dedup by id (in case multiple globs overlap).
   const seen = new Set<string>();
   return modules.filter((m) => {
     if (seen.has(m.id)) return false;
@@ -88,11 +66,6 @@ export function discoverModules(repoRoot: string, config: ConfigFile): Discovere
   });
 }
 
-/**
- * Shallow recursive scan: returns true as soon as ONE source file is found.
- * Bounded by SCAN_MAX_DEPTH and skips known noise dirs to keep init fast on
- * large monorepos.
- */
 function hasSourceFiles(absDir: string, depth = 0): boolean {
   if (depth > SCAN_MAX_DEPTH) return false;
   let entries: fs.Dirent[];
@@ -115,9 +88,9 @@ function hasSourceFiles(absDir: string, depth = 0): boolean {
   return false;
 }
 
-function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
+function resolveModuleRoots(repoRoot: string, config: ConfigFile): { roots: string[]; exclusions?: string[] } {
   if (config.module_roots && config.module_roots.length > 0) {
-    return config.module_roots;
+    return { roots: config.module_roots };
   }
 
   const pnpmWorkspacePath = path.join(repoRoot, 'pnpm-workspace.yaml');
@@ -126,7 +99,16 @@ function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
       | { packages?: string[] }
       | undefined;
     if (parsed?.packages && parsed.packages.length > 0) {
-      return parsed.packages;
+      const roots: string[] = [];
+      const exclusions: string[] = [];
+      for (const pattern of parsed.packages) {
+        if (pattern.startsWith('!')) {
+          exclusions.push(pattern.slice(1).replace(/\\/g, '/').replace(/\/+$/, ''));
+        } else {
+          roots.push(pattern);
+        }
+      }
+      return { roots, exclusions };
     }
   }
 
@@ -137,10 +119,10 @@ function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
     };
     const ws = parsed.workspaces;
     if (Array.isArray(ws)) {
-      if (ws.length > 0) return ws;
+      if (ws.length > 0) return { roots: ws };
     } else if (ws && typeof ws === 'object') {
       if (Array.isArray(ws.packages) && ws.packages.length > 0) {
-        return ws.packages;
+        return { roots: ws.packages };
       }
     }
   }
@@ -160,11 +142,6 @@ function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
   );
 }
 
-/**
- * Expand a single root pattern to a list of directories that exist on disk.
- * Supports literal paths ("packages/foo") and a single trailing /* glob ("packages/*").
- * MVP keeps this simple — no recursive ** globs, no negation.
- */
 function expandGlobToDirs(repoRoot: string, pattern: string): string[] {
   const normalized = pattern.replace(/\\/g, '/').replace(/\/+$/, '');
   if (!normalized.includes('*')) {

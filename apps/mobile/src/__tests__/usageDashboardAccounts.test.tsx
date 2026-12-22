@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { fireEvent, render as renderUI } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
-import { ANTIGRAVITY_MARK_PATH } from '@cindy/maker-shared/branding';
 import type { MobileUsageWidgetSnapshot as Snapshot, MobileUsageWidgetSource as Source } from '@cindy/maker-shared/device-link-contract';
 import { UsageQuotaColumns } from '@/widgets/UsageQuotaColumns';
 import { DrawerUsage, UsageDashboard } from '@/widgets/UsageDashboard';
@@ -13,11 +13,13 @@ const sync = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock('@/widgets/usageWidgetSync', () => ({
   automaticUsageState: () => sync.state, readUsageWidgetStore: () => null, subscribeUsageWidgetStore: () => () => {},
 }));
-vi.mock('@/session/MobileProviderMark', () => ({ MobileProviderMark: () => null }));
-// Reduce Motion as the phone last reported it; null is "not known yet".
+vi.mock('@/components/MobilePrimitives', () => ({ MainWindowOptionButton: ({ label }: { label: string }) => <button>{label}</button> }));
+vi.mock('@/session/MobileProviderMark', () => ({
+  MobileProviderMark: ({ logoKind }: { logoKind?: string }) =>
+    logoKind ? <u data-logo-kind={logoKind} /> : null,
+}));
 const motion = vi.hoisted(() => ({ reduced: true as boolean | null }));
 vi.mock('@/hooks/useReduceMotion', () => ({ getCachedReduceMotionEnabled: () => motion.reduced }));
-// Worklets run inline: the first frame of an animated prop is what a static render shows.
 vi.mock('react-native-reanimated', () => ({
   default: { createAnimatedComponent: (component: unknown) => component },
   useSharedValue: (value: unknown) => ({ value }), useAnimatedProps: (props: () => unknown) => props(),
@@ -26,9 +28,7 @@ vi.mock('react-native-reanimated', () => ({
 vi.mock('react-native-svg', () => ({
   default: ({ opacity, children }: { opacity?: number; children?: ReactNode }) => <i data-tube-opacity={opacity}>{children}</i>,
   G: ({ children }: { children?: ReactNode }) => children,
-  // The well and the liquid are both Rects; the liquid is drawn last.
   Rect: ({ fill, fillOpacity }: { fill?: string; fillOpacity?: number }) => <b data-liquid={fill} data-liquid-opacity={fillOpacity} />,
-  // The hatch of a reserve tube is a plain Path; only the opening liquid has animated props.
   Path: ({ animatedProps, d }: { animatedProps?: { d: string }; d?: string }) =>
     animatedProps ? <u data-opening={animatedProps.d} /> : d ? <u data-path={d} /> : null,
   Defs: () => null, ClipPath: () => null, LinearGradient: () => null, Stop: () => null,
@@ -37,13 +37,14 @@ vi.mock('lucide-react-native', () => ({ ChevronRight: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: ReactNode }) => <span>{children}</span> }));
 vi.mock('react-native', () => ({
-  // Chart segments carry their series color as an inline background.
-  View: ({ children, style }: { children?: ReactNode; style?: { backgroundColor?: string } }) =>
-    <div data-fill={style?.backgroundColor}>{children}</div>,
-  Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({ children, style, accessibilityLabel }: { children?: ReactNode; style?: { backgroundColor?: string }; accessibilityLabel?: string }) =>
+    <div data-fill={style?.backgroundColor} aria-label={accessibilityLabel}>{children}</div>,
+  Pressable: ({ children, onPress, accessibilityState }: {
+    children?: ReactNode; onPress?: () => void; accessibilityState?: { expanded?: boolean };
+  }) => <button onClick={onPress} aria-expanded={accessibilityState?.expanded}>{children}</button>,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
-// Every theme color resolves to its own token name, so assertions can name colors.
 vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: new Proxy({}, { get: (_, token) => token }) }), useThemedStyles: () => ({}),
   iconSize: { sm: 16 },
@@ -62,13 +63,20 @@ function render(membershipKind: string, sources: Source[]) {
   return renderToStaticMarkup(<UsageDashboard snapshot={snapshotOf(sources)} />);
 }
 
-// The widget uses the same source kind for a period budget and a personal wallet.
-// Exercise UsageDashboard/UsageQuotaColumns output (unit): one subscription with
-// value 68 and unit % must display 68%, and an org wallet must display a budget.
-// SSR splits the value/unit across nested Text elements, so parse its text rather
-// than stripping tags with a regex (CodeQL #522). DOMParser keeps scripts inert.
-// Standalone Vitest wall time: 1.91s (2026-11-19); five existing cases, no new test.
 describe('usage overview for different account types', () => {
+  it('limits the drawer preview after grouping and keeps the original account list for All models', () => {
+    const accounts = Array.from({ length: 5 }, (_, i) => ({ ...subscription, id: String(i), name: 'Plan ' + i }));
+    const snapshot = snapshotOf(accounts, { routing: { defaultScope: 'merged', allModelsLabel: 'All models',
+      scopes: [{ id: 'merged', label: 'Providers', sources: [{ ...subscription, accountCount: 5 }] }] } });
+    sync.state = { kind: 'snapshot', snapshot, deviceName: 'Studio' };
+    const drawer = () => renderToStaticMarkup(<DrawerUsage onOpen={() => {}} />);
+    expect(drawer()).toContain('×5');
+    expect(drawer()).not.toMatch(/Plan 0|\+1/);
+    snapshot.routing!.defaultScope = 'all';
+    expect(drawer()).toContain('Plan 0');
+    expect(drawer()).toContain('+1');
+  });
+
   it('shows a plan without inventing an account balance', () => {
     const html = render('personal', [subscription]);
     expect(new DOMParser().parseFromString(html, 'text/html').body.textContent).toContain('68%');
@@ -88,6 +96,29 @@ describe('usage overview for different account types', () => {
   });
 });
 
+describe('daily ACP reference values', () => {
+  it.each([
+    { acpEstimate: 0.2, acpMissingPrice: true, expected: '¥0.20 · session.menu.usage.partialEstimate' },
+    { acpEstimate: 0.002, acpMissingPrice: false, expected: '<¥0.01' },
+    { acpEstimate: undefined, acpMissingPrice: true, expected: 'session.menu.usage.estimateUnavailable' },
+    { acpEstimate: 0, acpMissingPrice: false, expected: '¥0.00' },
+    { acpEstimate: 0, acpMissingPrice: true, expected: '¥0.00 · session.menu.usage.partialEstimate' },
+    { acpEstimate: undefined, acpMissingPrice: undefined, expected: 'session.menu.usage.estimateUnavailable' },
+  ])('shows $expected independently of the paid amount', ({ acpEstimate, acpMissingPrice, expected }) => {
+    const snapshot = snapshotOf([], {
+      moneySymbol: '¥',
+      usage: {
+        scope: 'local',
+        days: ['2026-12-11'],
+        daily: [{ tokens: [0, 0, 0, 0, 300000], money: [0, 0, 0], paid: 0, acpEstimate, acpMissingPrice }],
+      },
+    });
+    const html = renderToStaticMarkup(<UsageDashboard snapshot={snapshot} />);
+    const text = new DOMParser().parseFromString(html, 'text/html').body.textContent;
+    expect(text).toContain('session.menu.usage.estimatedValue ' + expected + ' · session.menu.usage.actualCost ¥0.00');
+  });
+});
+
 describe('widget quota countdowns', () => {
   const strings = {
     'durationShort.days': '{{d}}d',
@@ -97,20 +128,20 @@ describe('widget quota countdowns', () => {
   function columns(source: Source, compact = false) {
     return renderToStaticMarkup(<UsageQuotaColumns sources={[source]} strings={strings} compact={compact} />);
   }
-  // Unit / #12735: a legacy ACP source in the real quota panel has the brand
-  // name but no logo. Ordinary subscriptions with that label keep their mark.
-  it('draws the Antigravity arch for a legacy plugin quota source', () => {
+  it('draws the Google Gemini mark for a legacy Antigravity plugin quota source', () => {
     const legacy = { ...subscription, name: 'Antigravity', monogram: 'A' };
-    expect(columns({ ...legacy, id: 'remote:computer:acp-plugin:legacy:cli' })).toContain(ANTIGRAVITY_MARK_PATH);
+    expect(columns({ ...legacy, id: 'remote:computer:acp-plugin:legacy:cli' })).toContain('data-logo-kind="google"');
     const detail = { title: 'Antigravity', plan: '', rings: [], bigValue: '68', bigUnit: '%',
       bigColor: null, bigCompact: false, bigCaption: '', legend: [] };
     expect(columns({ ...legacy, id: 'remote:computer:acp-plugin:legacy:cli', name: 'Office Mac', detail }))
-      .toContain(ANTIGRAVITY_MARK_PATH);
-    expect(columns(legacy)).not.toContain(ANTIGRAVITY_MARK_PATH);
+      .toContain('data-logo-kind="google"');
+    expect(columns(legacy)).not.toContain('data-logo-kind="google"');
   });
   it('uses the reset deadline in both layouts and rounds compact durations to the largest unit', () => {
     const source = { ...subscription, when: 'old time', resetsAtMs: Date.now() + 36 * 3_600_000 + 30_000 };
-    expect(columns(source)).toContain('Resets in 1d 12h');
+    const full = columns(source);
+    expect(full).toContain('>1d 12h<');
+    expect(full).toContain('Resets in 1d 12h');
     expect(columns(source, true)).toContain('>1d<');
   });
   it('keeps the offline reading age and waits for a fresh reading after a reset', () => {
@@ -120,9 +151,6 @@ describe('widget quota countdowns', () => {
   });
 });
 
-// Both cases enter through the rendered drawer card and details page (unit, shared cost with the
-// file above). The age is judged on the phone: a computer that went offline cannot mark its own
-// last snapshot as old, so this cannot be covered from the snapshot builder.
 describe('old readings', () => {
   const strings = { today: 'Today', updatedHours: 'Updated {{n}}h ago' };
   function views(ageMs: number) {
@@ -144,7 +172,6 @@ describe('old readings', () => {
   });
 });
 
-// The details page (unit): the daily bars and the share list must describe the same series.
 describe('model shares', () => {
   function page(models: string[], modelTokens: number[]) {
     const usage: Snapshot['usage'] = { scope: 'local', days: ['2026-11-19'],
@@ -155,13 +182,49 @@ describe('model shares', () => {
     return { text: body.textContent ?? '', fills: [...body.querySelectorAll('[data-fill]')].map(node => node.getAttribute('data-fill')) };
   }
   const sumOf = (values: number[]) => values.reduce((a, b) => a + b, 0);
+  it('expands Other without counting hidden models twice and keeps the unreported remainder on older hosts', () => {
+    const usage: Snapshot['usage'] = {
+      scope: 'all', days: ['2026-11-18', '2026-11-19'],
+      models: ['A', 'B', 'C', 'D', 'E'].map(name => ({ name, harness: 'pi' })),
+      daily: [[30, 20, 15, 10, 5, 4], [20, 20, 15, 10, 5, 6]].map(modelTokens => ({
+        money: [0, 0, 0], paid: 0, tokens: [0, 0, sumOf(modelTokens)], models: modelTokens.map(() => 0), modelTokens,
+      })),
+    };
+    const dashboard = (otherModelTokens?: Snapshot['usage']['otherModelTokens']) =>
+      <UsageDashboard snapshot={snapshotOf([], { usage: { ...usage, otherModelTokens } })} />;
+    const ui = renderUI(dashboard([{ name: 'F', tokens: 7 }, { name: 'G', tokens: 3 }]));
+    const toggle = () => ui.getByRole('button', { name: /devices.usageOther/ });
+    expect(toggle().textContent).toContain('25% · 40');
+    expect(ui.queryByText('D')).toBeNull();
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(ui.container.textContent).toContain('D20E10F7G3');
+    expect(ui.queryByText('message.usageCost.unavailable')).toBeNull();
+    ui.rerender(dashboard([{ name: 'F', tokens: 11 }]));
+    expect(ui.queryByText('F')).toBeNull();
+    expect(ui.container.textContent).toContain('D20E10message.usageCost.unavailable10');
+    ui.rerender(dashboard());
+    expect(ui.queryByText('F')).toBeNull();
+    expect(ui.container.textContent).toContain('D20E10message.usageCost.unavailable10');
+    fireEvent.click(toggle());
+    expect(ui.queryByText('D')).toBeNull();
+    ui.unmount();
+  });
+  it('keeps one Other row when legacy engine totals already include a large unknown bucket', () => {
+    const usage: Snapshot['usage'] = { scope: 'local', days: ['2026-11-19'],
+      daily: [{ money: [0, 0, 0], paid: 0, tokens: [20, 15, 10, 50, 5] }] };
+    const ui = renderUI(<UsageDashboard snapshot={snapshotOf([], { usage })} />);
+    expect(ui.getByText('devices.usageOther')).toBeTruthy();
+    fireEvent.click(ui.getByRole('button', { name: /devices.usageOther/ }));
+    expect(ui.container.textContent).toContain('models.pluginEngines.genericName5message.usageCost.unavailable50');
+    ui.unmount();
+  });
   it('merges everything past the three largest models into one grey Other, in the bars too', () => {
-    // Five models and an empty remainder: the fourth and fifth palette colors must not be drawn.
     const { text, fills } = page(['A', 'B', 'C', 'D', 'E'], [50, 40, 30, 20, 10, 0]);
     expect(new Set(fills)).toEqual(new Set(['taskTagTeal', 'taskTagPink', 'taskTagPurple', 'taskTagGray']));
-    expect(fills.filter(fill => fill === 'taskTagGray')).toHaveLength(2); // one bar segment, one list dot
+    expect(fills.filter(fill => fill === 'taskTagGray')).toHaveLength(2);
     expect(text).toContain('devices.usageOther');
-    expect(text).toContain('20% · 30'); // D + E
+    expect(text).toContain('20% · 30');
     expect(text).not.toMatch(/[DE]\d/);
   });
   it('lists four series as they are', () => {
@@ -171,8 +234,6 @@ describe('model shares', () => {
   });
 });
 
-// Rendered drawer card and details page (unit): which palette the tubes wear is decided by the
-// surface, so it is checked where each surface asks for it.
 describe('tube liquid by surface', () => {
   function liquids(level: Source['level']) {
     const snapshot = snapshotOf([{ ...subscription, level }]);
@@ -192,9 +253,6 @@ describe('tube liquid by surface', () => {
   });
 });
 
-// Rendered drawer card and details page (unit). The first frame is what matters here: an opening
-// starts from empty and zero, and anyone who has not turned Reduce Motion off must get the final
-// picture at once. The motion itself is covered in usageOpeningMotion.test.ts.
 describe('opening motion', () => {
   function firstFrame(reduced: boolean | null) {
     motion.reduced = reduced;
@@ -211,7 +269,6 @@ describe('opening motion', () => {
     expect(drawer.querySelector('[data-opening]')?.getAttribute('data-opening')).toBe('M0 0');
     expect(drawer.textContent).toContain('\u20070%');
     expect(drawer.textContent).toContain('\u2007\u20070K');
-    // The details page is not an opening: it shows its readings as they are.
     expect(details.querySelector('[data-opening]')).toBeNull();
     expect(details.textContent).toContain('68%');
   });
@@ -225,8 +282,6 @@ describe('opening motion', () => {
   });
 });
 
-// Drawer card before any reading (unit, rendered DrawerUsage). The card used to say "no account
-// quota" for both cases; a computer that is too old must instead say that updating it helps.
 describe('drawer without a reading', () => {
   it.each([
     [null, 'devices.usageWaiting'],
@@ -237,4 +292,14 @@ describe('drawer without a reading', () => {
     expect(html).toContain(copy);
     expect(html).not.toContain('session.menu.usage.quotaUnavailable');
   });
+});
+
+it('includes ACP tokens and value when the desktop sends harness buckets', () => {
+  const snapshot = snapshotOf([], { usage: { scope: 'local', days: ['2026-12-02'], daily: [
+    { money: [1, 0, 0], paid: 1, tokens: [100, 0, 0, 0, 400], acpEstimate: 2 },
+  ] } });
+  const html = renderToStaticMarkup(<UsageDashboard snapshot={snapshot} />);
+  expect(html).toContain('$3.00');
+  expect(html).toContain('models.pluginEngines.genericName');
+  expect(html).toContain('data-fill="taskTagPurple"');
 });

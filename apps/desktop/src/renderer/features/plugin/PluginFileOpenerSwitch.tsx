@@ -5,10 +5,6 @@ import { useTranslation } from 'react-i18next';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 
-/**
- * 插件详情「配置」区的「用这个插件打开文件」开关。只在插件声明了 `fileOpener` 时渲染;
- * 默认开,关掉后 Host 不再把这些类型的文件交给它,改用系统默认应用。
- */
 export function PluginFileOpenerSwitch({
   ghostId,
   name,

@@ -1,9 +1,3 @@
-/**
- * 阶段 11 偏好帧(prefs.get / prefs.set / prefs.state)测试:
- *   1. 构造 -> 序列化 -> 解析 round-trip(含部分更新的 undefined/null 混合)
- *   2. 校验负例: requestId / workspace / patch 字段类型 / bound 联动 / 条目形状
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -62,7 +56,6 @@ describe('prefs 帧 round-trip', () => {
         permissionMode: 'ask',
       }),
     );
-    // 只动 effort, 其余缺席(JSON.stringify 会剥掉 undefined, round-trip 仍等价)
     roundTrip(makePrefsSet({ requestId: 'req-3', workspace: 'cindy', effort: 'low' }));
     roundTrip(makePrefsSet({ requestId: 'req-4', workspace: 'blog', permissionMode: null }));
   });

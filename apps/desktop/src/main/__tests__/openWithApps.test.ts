@@ -19,7 +19,6 @@ describe('parseCommandLineExe', () => {
       'C:\\Program Files\\App\\app.exe',
     );
     expect(parseCommandLineExe('C:\\Tools\\a.exe %1')).toBe('C:\\Tools\\a.exe');
-    // 无引号但路径含空格的老注册表项:按 .exe 边界截。
     expect(parseCommandLineExe('C:\\Program Files\\App\\app.exe /open %1')).toBe(
       'C:\\Program Files\\App\\app.exe',
     );
@@ -73,7 +72,6 @@ describe('reg.exe output parsing', () => {
 
 describe('reg.exe output decoding', () => {
   it('decodes GBK bytes with codepage 936 (中文系统 reg.exe 实际输出)', () => {
-    // 「工作表」的 GBK 编码字节;按 UTF-8 解会全变 U+FFFD。
     const gbk = new Uint8Array([0xb9, 0xa4, 0xd7, 0xf7, 0xb1, 0xed]);
     expect(decodeRegOutput(gbk, 936)).toBe('工作表');
     expect(decodeRegOutput(gbk, null)).toContain('�');
@@ -93,7 +91,6 @@ describe('reg.exe output decoding', () => {
   });
 });
 
-/** 以「.xlsx 有 MRU + ProgId 两个来源」为形状的假注册表。 */
 function makeDeps(overrides: Partial<OpenWithDeps> = {}): OpenWithDeps & {
   spawnDetached: ReturnType<typeof vi.fn>;
 } {
@@ -166,7 +163,6 @@ describe('createOpenWithHandlers.open', () => {
   it('rejects appIds that never came from an enumeration', async () => {
     const deps = makeDeps();
     const handlers = createOpenWithHandlers(deps);
-    // 未 list 先 open:映射为空,任何 appId(包括看似路径的字符串)都拒绝。
     await expect(
       handlers.open({ filePath: FILE, appId: 'C:\\evil\\payload.exe' }),
     ).rejects.toThrow(/NOT_FOUND/);
@@ -182,15 +178,6 @@ describe('createOpenWithHandlers.open', () => {
   });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：createOpenWithHandlers 的 list → open；断言真正交给系统启动的参数。
- * - Bug 依据：ElyOffice 登记 `"…\ely-doc-start.exe" ely-doc ElyDoc "%1"`，旧实现只传
- *   [文件路径]，启动器把路径当成第一个参数，弹出「ElyDoc 无法启动」。
- * - 现有覆盖缺口：上面的用例只有 `"%1"` 单参数命令，看不出登记参数被丢弃。
- * - 最小失败输入：ProgId 命令 `"C:\Ely\ely-doc-start.exe" ely-doc ElyDoc "%1"`。
- * - tier：unit（注入假注册表与 spawn，无真实进程）。
- */
 describe('createOpenWithHandlers.open with registered launch arguments', () => {
   const DOC = 'C:\\work\\季度 报告.docx';
   const progIdDeps = (command: string) =>
@@ -256,8 +243,6 @@ describe('createOpenWithHandlers.open with registered launch arguments', () => {
 
 describe('createOpenWithHandlers surface', () => {
   it('exposes only list/open — no system OpenAs dialog escape hatch', () => {
-    // 「选择其他应用…」已下线(系统 OpenAs 对话框实测起不来,且与 Codex 形态
-    // 不符),对应的 choose handler 与 showOpenAppDialog 依赖一并移除。
     const handlers = createOpenWithHandlers(makeDeps());
     expect(Object.keys(handlers).sort()).toEqual(['list', 'open']);
   });

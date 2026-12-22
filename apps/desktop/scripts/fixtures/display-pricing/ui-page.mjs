@@ -41,8 +41,6 @@ export default {
       await discount.waitFor();
       await page.getByText('↓40%', { exact: true }).waitFor();
     }
-    // Browser regression: the original range split across lines in the real video drawer.
-    // Measure rendered text, not Tailwind classes; tier must sit above the amount group.
     if (ui.case === 'video') {
       const layout = await page.getByText('¥0.05–¥0.2', { exact: true }).evaluate(original => {
         const amounts = original.parentElement;
@@ -60,8 +58,6 @@ export default {
         throw Error(`Broken video quote wrapping: ${JSON.stringify(layout)}`);
       }
     }
-    // Browser regression: multiple quotes used to share a line with a separator.
-    // Check rendered positions so wrapping and right alignment hold across locales/themes.
     if (['default', 'compact', 'mixed-components'].includes(ui.case)) {
       const layout = await page
         .getByText(await ui.t('settings.providers.models.advanced.price.input'), { exact: true })

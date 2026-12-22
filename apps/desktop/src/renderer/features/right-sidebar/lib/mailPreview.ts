@@ -6,7 +6,6 @@ import { addOrFocusSingletonTab, ensureHydrated, patchTabState } from '../store'
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 
-/** Link opening and card enlargement must both see the last typed edit. */
 async function waitForMailEdits(sessionId: string): Promise<void> {
   if (await pendingGhostCardFormDelivery(sessionId) === false) throw new Error('Draft sync failed');
 }
@@ -20,8 +19,6 @@ export async function readMailPreview(sessionId: string, url: string, read: bool
   }]) : await window.electronAPI.ghosts.mailPreview(sessionId, url, read, opened, providerId);
   const value = deviceId ? (raw as { blocks?: { data?: unknown }[] })?.blocks?.[0]?.data : raw;
   const result = value as { supported?: unknown; message?: unknown; draftCallId?: unknown; error?: unknown; providerId?: unknown; providers?: unknown } | undefined;
-  // A downgraded remote host may ignore query. Never display another reader's
-  // body when an explicit selection was requested but not acknowledged.
   if (providerId && result?.providerId !== providerId && result?.message)
     return { supported: true, message: null, error: 'MAIL_PROVIDER_UNAVAILABLE', draftCallId: undefined, providerId: undefined, providers: undefined };
   return { supported: result?.supported === true, message: parseMailMessage(result?.message), error: typeof result?.error === 'string' ? result.error : undefined,
@@ -42,7 +39,6 @@ export async function openMailPreview(sessionId: string, url: string): Promise<v
   requestRightSidebarVisibility('open', { sessionId });
 }
 
-/** The sidebar refers to the existing card; it never creates a second draft. */
 export async function openMailCard(sessionId: string, callId: string): Promise<void> {
   await waitForMailEdits(sessionId);
   const routed = await routeSidebarCommand({ type: 'open-mail-card', sessionId, callId });

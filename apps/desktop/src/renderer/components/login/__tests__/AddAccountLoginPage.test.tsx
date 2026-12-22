@@ -28,7 +28,6 @@ vi.mock('@/lib/toast', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => auth,
 }));
-// The real App shell has completed environment checks before opening this route.
 vi.mock('@/contexts/EnvCheckContext', () => ({
   useEnvCheck: () => ({ status: 'passed' }),
 }));

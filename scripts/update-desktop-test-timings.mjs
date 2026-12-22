@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// Refresh apps/desktop/src/test/vitest/fileTimings.json, which the Desktop
-// timing sequencer uses to balance CI unit shards.
-//
-//   pnpm update:desktop-test-timings --run <run id>[,<run id>...]
-//   pnpm update:desktop-test-timings --dir <downloaded artifact directory>
-//
-// Use green client-ci runs; the Windows shards are the critical path, so their
-// per-file worker time is the weight. Hosted Windows runners differ in speed by
-// up to ~2x, and every file is measured on whichever runner its shard got, so
-// each report is first divided by that runner's speed factor (its mean fixed
-// per-file cost: environment + prepare + setup, relative to all reports).
-// Several runs are averaged. Files missing from the data fall back to the
-// median, so a stale file only costs balance, never coverage.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,7 +34,6 @@ function listJson(dir) {
 
 const fixedCost = (timing) => timing.environmentMs + timing.prepareMs + timing.setupMs;
 
-/** Machine-normalized mean worker time per file across all shard reports. */
 export function mergeShardTimings(reports) {
 	const perReport = reports.map((report) => {
 		if (report?.version !== 1 || typeof report.files !== 'object') throw new Error('unexpected timing report format');

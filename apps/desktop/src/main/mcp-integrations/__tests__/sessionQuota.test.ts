@@ -20,8 +20,6 @@ function ports(overrides: Partial<SessionQuotaPorts> = {}): SessionQuotaPorts {
   };
 }
 
-// #11274: the same provider can run on two computers. Only the actual executor
-// receives the lookup; account identifiers from its native response stay private.
 it.each(['local', 'device'] as const)('projects the bound account on %s', async source => {
   const deviceId = source === 'device' ? 'other-computer' : null;
   const deps = ports({ readRoute: async () => ({ ...route, deviceId }) });

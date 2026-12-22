@@ -1,12 +1,3 @@
-//! Names and locations derived from the Cindy installation that asked for
-//! lock-screen control.
-//!
-//! The SYSTEM service runs from a copy in a protected directory rather than
-//! from the installation, which may sit somewhere the current user can write.
-//! Its own path therefore cannot be the shared identity. Every participant —
-//! the copy inside the installation, the staged copy, and the Main-only
-//! library — derives the same identity from the installation directory
-//! instead, so none of them has to be told where the others are.
 #![allow(dead_code)]
 use crate::win::*;
 use sha2::{Digest, Sha256};
@@ -16,18 +7,10 @@ use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::*};
 
 pub const HOST_EXE: &str = "cindy-windows-desktop-host.exe";
 pub const INPUT_EXE: &str = "cindy-windows-desktop-input.exe";
-/// A copy used only as the elevated setup bootstrap. It is never registered
-/// as the service image and is removed with the staging directory.
 pub const BOOTSTRAP_EXE: &str = "cindy-windows-desktop-bootstrap.exe";
-/// Records which installation this staged copy serves. It lives in the
-/// protected directory, so the service reads an administrator-written value
-/// rather than trusting a path handed to it over the pipe.
 pub const INSTALL_RECORD: &str = "install.txt";
-/// One subdirectory per installation lives under this Program Files folder.
 pub const STAGING_ROOT: &str = "Cindy Remote Desktop";
 
-/// The installation directory a bundled helper belongs to. The helper ships at
-/// `<install>/resources/tools/remote-desktop/<exe>`.
 pub fn install_of(bundled_exe: &Path) -> Option<&Path> {
     bundled_exe
         .parent()
@@ -36,9 +19,6 @@ pub fn install_of(bundled_exe: &Path) -> Option<&Path> {
         .and_then(Path::parent)
 }
 
-/// A stable id for one installation. Two installations — Cindy and CindyDev,
-/// or two copies of the same edition — never share a service, a pipe or a
-/// staged executable.
 pub fn install_id(install: &Path) -> String {
     let path = install.to_string_lossy().to_lowercase();
     format!("{:x}", Sha256::digest(path.as_bytes()))[..32].to_string()
@@ -52,13 +32,10 @@ pub fn pipe_name(service: &str) -> String {
     format!(r"\\.\pipe\{service}")
 }
 
-/// Where this installation's staged copy of the helpers lives.
 pub fn staged_dir(program_files: &Path, id: &str) -> PathBuf {
     program_files.join(STAGING_ROOT).join(id)
 }
 
-/// The machine's Program Files directory — the only place this host accepts a
-/// SYSTEM service executable from.
 pub fn program_files() -> Staged<PathBuf> {
     let mut raw = ptr::null_mut();
     if unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, ptr::null_mut(), &mut raw) } < 0
@@ -79,8 +56,6 @@ pub fn program_files() -> Staged<PathBuf> {
     })
 }
 
-/// Everything a helper inside the installation needs to address its own
-/// staged copy.
 pub struct Installation {
     pub install: PathBuf,
     pub id: String,
@@ -89,11 +64,6 @@ pub struct Installation {
 }
 
 impl Installation {
-    /// Derived by a helper running from inside the installation.
-    ///
-    /// The path is canonicalized first: the service, the setup command and the
-    /// Main-only library each arrive here with a path of their own, and they
-    /// have to agree on one id or they address different services.
     pub fn of_bundled(bundled_exe: &Path) -> Staged<Self> {
         let program_files = program_files()?;
         let bundled = bundled_exe.canonicalize().stage(Step::ProtectedOpen)?;
@@ -124,10 +94,6 @@ impl Installation {
     }
 }
 
-/// What the staged copy can work out about itself from its own location,
-/// before anything has been verified. The service manager starts it by path,
-/// so its directory is the staging directory and that directory's name is the
-/// installation id.
 pub struct StagedCopy {
     pub dir: PathBuf,
     pub id: String,
@@ -163,9 +129,6 @@ impl StagedCopy {
     pub fn pipe(&self) -> String {
         pipe_name(&self.service())
     }
-    /// The installation this copy serves. Read only after the directory has
-    /// been proven writable by administrators alone, since the answer decides
-    /// which process may drive the service.
     pub fn install(&self) -> Staged<InstallRecord> {
         let record =
             std::fs::read_to_string(self.dir.join(INSTALL_RECORD)).stage(Step::StageRecord)?;
@@ -179,8 +142,6 @@ impl StagedCopy {
         if lines.next().is_some() {
             return refuse(Step::StageRecord);
         }
-        // The directory name is the hash of the installation path, so a record
-        // naming a different installation cannot redirect this service.
         if !install.is_absolute() || install_id(&install) != self.id {
             return refuse(Step::StageRecord);
         }
@@ -195,12 +156,6 @@ impl StagedCopy {
 mod tests {
     use super::*;
 
-    /// The service name is agreed on by three processes that each know a
-    /// different path: the helper inside the installation, the staged copy the
-    /// service manager starts, and the Node-API library in Cindy's main
-    /// process. If these two derivations ever disagree, the setup command and
-    /// the service it just installed address different pipes, and every
-    /// connection fails with an identity error that names nothing useful.
     #[test]
     fn staged_copy_and_installation_agree_on_one_service_name() {
         let install = Path::new(r"C:\Users\someone\AppData\Local\Programs\Cindy");
@@ -228,9 +183,6 @@ mod tests {
         assert_eq!(upper.len(), 32);
     }
 
-    /// The directory name becomes a service name and a pipe name, so a copy
-    /// sitting somewhere unexpected must be refused rather than used to build
-    /// those names out of arbitrary text.
     #[test]
     fn staged_copy_refuses_a_directory_that_is_not_an_installation_id() {
         for directory in [

@@ -17,7 +17,7 @@ export default {
       partial: 'export const useDeviceLinkDeviceList = () => [];',
     },
     'src/renderer/features/device-link/useMachineSwitcher': {
-      partial: "export const useEffectiveSelectedMachineId = () => 'all';",
+      partial: "export const useEffectiveSelectedMachineId = () => 'all'; export const useMachineSwitcher = () => ({ devices: [], select() {} });",
     },
     'src/renderer/features/cc-agent/hooks/useRemoteHostProjectOrders': {
       partial: "export const useLocalHostProjectOrder = () => ({ snapshot: undefined }); export const useRemoteHostProjectOrders = () => ({ orders: new Map() }); export const projectOrderWriteScopeForSelection = () => ({ kind: 'viewer' }); export const controllerManualOrderForDevice = () => [];",
@@ -50,17 +50,17 @@ export default {
       .click({ force: true });
     await page
       .getByRole('menuitem')
-      .filter({ hasText: await ui.t('ccAgent.sidebar.filterHeading') })
+      .filter({ hasText: await ui.t('ccAgent.sidebar.hideHeading') })
       .first()
       .press('ArrowRight');
     await page
-      .getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.filterHideAutomations'), exact: true })
+      .getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.hideOptions.automations'), exact: true })
       .click();
     await page.waitForFunction(
       () => document.querySelectorAll('[data-testid="text-rows"] [data-session-id]').length === 3,
     );
     await page
-      .getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.filterHideTaskCreated'), exact: true })
+      .getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.hideOptions.taskCreated'), exact: true })
       .click();
     await page.waitForFunction(
       () => document.querySelectorAll('[data-testid="text-rows"] [data-session-id]').length === 2,

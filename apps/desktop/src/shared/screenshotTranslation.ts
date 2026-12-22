@@ -1,6 +1,5 @@
 import { modernLocaleOf, resolveSystemLocale } from './locale';
 
-/** Translation targets are independent of the app's UI locale catalogue. */
 export const SCREENSHOT_TRANSLATION_LANGUAGES = [
   'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'it',
   'pt-PT', 'pt-BR', 'ru', 'ar', 'hi', 'th', 'vi', 'id', 'ms', 'tr', 'nl', 'pl', 'uk',
@@ -25,7 +24,6 @@ export function resolveScreenshotTranslationLanguage(preference: unknown, uiLoca
 }
 
 export function screenshotTranslationLanguageName(language: ScreenshotTranslationLanguage, locale: string): string {
-  // Script names distinguish Simplified / Traditional, rather than naming countries.
   const tag = language === 'zh-CN' ? 'zh-Hans' : language === 'zh-TW' ? 'zh-Hant' : language;
   return new Intl.DisplayNames([modernLocaleOf(resolveSystemLocale(locale))], { type: 'language' }).of(tag) ?? tag;
 }

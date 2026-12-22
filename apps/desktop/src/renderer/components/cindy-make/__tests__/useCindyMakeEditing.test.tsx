@@ -64,7 +64,6 @@ it('consumes History continuation while keeping input and optional actions avail
   fireEvent.click(screen.getByText('continue'));
   expect(screen.getByTestId('composer').textContent).toBe('input');
   expect(screen.getByTestId('editing').textContent).toBe('next');
-  // Reopening preserves input without needing a navigation intent.
   result.unmount();
   render(
     <MemoryRouter initialEntries={['/cc-agent/task']}>

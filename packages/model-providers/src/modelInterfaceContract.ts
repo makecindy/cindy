@@ -26,8 +26,6 @@ function bindingError(v: Record<string, unknown>): boolean {
     (v.retired !== undefined && typeof v.retired !== 'boolean');
 }
 
-/** Keep this wire validator mirrored in Server. Unknown APIs/requirements are
- * valid data; execution excludes them. Broken references reject the whole snapshot. */
 export function modelInterfacesError(value: Record<string, unknown>): string | null {
   if (value.schemaVersion !== 6) return null;
   const profiles = value.interfaceProfiles ?? [];
@@ -45,7 +43,6 @@ export function modelInterfacesError(value: Record<string, unknown>): string | n
     if (ids.has(profile.id)) return 'duplicate interface profile';
     ids.set(profile.id, profile);
   }
-  // Only an absent field defaults to empty; an explicit null must fail the array contract.
   const rules = value.recommendedAgents === undefined ? [] : value.recommendedAgents;
   if (!Array.isArray(rules) || rules.length > 4096) return 'recommendedAgents must be an array';
   const ruleKeys = new Set<string>();
@@ -60,7 +57,7 @@ export function modelInterfacesError(value: Record<string, unknown>): string | n
     ruleKeys.add(key);
   }
   for (const entry of (Array.isArray(value.models) ? value.models : []) as Record<string, unknown>[]) {
-    if (!object(entry)) continue; // ordinary registry validator owns entry shape
+    if (!object(entry)) continue;
     if (entry.nativeApis !== undefined && entry.nativeApis !== null &&
         (!strings(entry.nativeApis) || !entry.nativeApis.length || entry.nativeApis.some(api => !(MODEL_NATIVE_APIS as readonly string[]).includes(api)))) return 'invalid nativeApis';
     if (!Array.isArray(entry.routes)) continue;
@@ -86,14 +83,12 @@ export function modelInterfacesError(value: Record<string, unknown>): string | n
   return null;
 }
 
-/** Released V6 parsers reject unknown registry fields: only capable clients receive recommendations. */
 export function withoutRecommendedAgents(registry: ModelRegistry): ModelRegistry {
   if (registry.recommendedAgents === undefined) return registry;
   const { recommendedAgents: _recommended, ...rest } = registry;
   return rest;
 }
 
-/** Exact legacy contract: no new fields, defaults or priority changes leak into V5. */
 export function projectRegistryV5(registry: ModelRegistry): ModelRegistry {
   if (registry.schemaVersion < 6) return registry;
   const { interfaceProfiles: _profiles, recommendedAgents: _recommended, ...legacy } = registry;

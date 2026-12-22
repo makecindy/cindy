@@ -8,11 +8,13 @@ afterEach(() => setMainLocale('en'));
 describe('Feishu control copy follows the interface language', () => {
   it('reads the current locale at send time, not at import time', () => {
     setMainLocale('zh-CN');
-    expect(ui.slash.new).toBe('🌱 新存档已开 — 之前的对话清掉了，从头聊~');
+    expect(ui.slash.new).toBe('🌱 新任务已创建。之前的消息仍在原任务里。');
+    expect(ui.slash.help).toContain('/new         创建新任务，保留原任务的消息');
     expect(ui.cards.control.btnExit).toBe('🚪 退出');
 
     setMainLocale('en');
-    expect(ui.slash.new).toBe("🌱 Fresh start — I've cleared our previous conversation. Let's begin again!");
+    expect(ui.slash.new).toBe('🌱 New session created. Earlier messages stay in the previous session.');
+    expect(ui.slash.help).toContain('/new         Create a new session (previous messages are kept)');
     expect(ui.cards.control.btnExit).toBe('🚪 Exit');
     expect(ui.cards.permission.btnAllowOnce).toBe('✅ Allow once');
     expect(ui.slash.help).toContain('/exctr       End remote control and return to our DM');

@@ -3,7 +3,6 @@ import { useRef } from 'react';
 import { MobileDownloadDialog } from '../../../src/renderer/components/sidebar/MobileDownloadDialog';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
 
-/** 示例登录码：内容不可用于登录，只用来渲染二维码。 */
 const payload = encodeQrLoginUrl('https://cindy.example/download/', {
   kind: 'handoff',
   region: 'global',
@@ -29,7 +28,7 @@ function Page() {
 
 void mountPage({
   host: (ctx) => {
-    const claimed = (ctx.data as { claimed?: boolean }).claimed === true;
+    const { claimed = false, linked = false } = ctx.data as { claimed?: boolean; linked?: boolean };
     const expiresAt = () => new Date(Date.now() + 110_000).toISOString();
     return {
       clientEndpoints: { websiteUrl: 'https://cindy.example' },
@@ -52,6 +51,12 @@ void mountPage({
               deviceId: 'desktop-device-1', name: 'MacBook Pro', platform: 'darwin', appVersion: '1.0.0',
               lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true,
             },
+            ...(linked
+              ? [{
+                  deviceId: 'mobile-device-1', name: 'iPhone', platform: 'ios', appVersion: '1.0.0',
+                  lastSeenAt: null, online: false, busy: false, remoteControlEnabled: false, controlEnabled: true, isSelf: false,
+                }]
+              : []),
           ],
         }),
         onPresenceChanged: subscription('presenceChanged'),
@@ -62,7 +67,6 @@ void mountPage({
       authQrHandoffState: async () => (claimed
         ? { success: true, status: 'claimed', expiresAt: expiresAt(), requester: { clientType: 'mobile', deviceName: 'iPhone', platform: 'ios' } }
         : { success: true, status: 'pending', expiresAt: expiresAt() }),
-      // 允许 / 拒绝会改变登录态，截图场景不点。
       authQrHandoffDecide: forbid('authQrHandoffDecide'),
     };
   },

@@ -1,13 +1,3 @@
-/**
- * PrLinkHoverPopover — 聊天消息内 PR / MR 链接的悬停详情浮窗。
- *
- * 与会话顶栏 GitContextBadge 共用同一套浮窗主体（PrSummaryPopoverContent）、
- * 状态缓存（PrRefsContext）与延迟节拍（300ms 进 / 300ms 出）：
- *   - 静止态零订阅、零 IPC、不改链接样式（遵守 DESIGN.md §14.5 常显下划线约束）
- *   - 鼠标悬停满 300ms 后挂载浮窗；若缓存未命中，按需向本机 / 远程补查单条 PR/MR 状态
- *   - 保持链接原有的左键/中键/修饰键打开与右键菜单语义；点击或打开右键菜单时立即收起浮窗
- */
-
 import {
   useCallback,
   useEffect,
@@ -36,14 +26,24 @@ import {
 import type { PrGuidanceAction } from '@/features/cc-agent/gitContextPrVisuals';
 import { useChatSessionFile } from './ChatSessionFileContext';
 
-/** 同屏多条 PR/MR 链接间切换时，保证只展开一枚悬停浮窗且切换无缝。 */
+export function usePrLinkContext(sessionId?: string) {
+  const fileCtx = useChatSessionFile();
+  const effectiveSessionId = sessionId ?? fileCtx.sessionId;
+  const cacheSessionId = effectiveSessionId ?? CHAT_LINK_HOVER_SESSION_BUCKET;
+  const session = effectiveSessionId ? sessionsStore.findById(effectiveSessionId) : undefined;
+  const deviceLinkDeviceId =
+    (fileCtx.origin.kind === 'device' ? fileCtx.origin.deviceId : undefined) ??
+    session?.deviceLinkDeviceId ??
+    (effectiveSessionId ? getStickySessionDeviceId(effectiveSessionId) : undefined);
+  return { effectiveSessionId, cacheSessionId, session, deviceLinkDeviceId };
+}
+
 let activeHoverClose: (() => void) | null = null;
 
 export interface PrLinkHoverTriggerProps {
   onPointerEnter: (event: PointerEvent<HTMLAnchorElement>) => void;
   onPointerLeave: (event: PointerEvent<HTMLAnchorElement>) => void;
   onPointerDown: (event: PointerEvent<HTMLAnchorElement>) => void;
-  /** 点击激活或右键菜单弹出前调用，立即收起浮窗并抑制原地重弹。 */
   onDismiss: () => void;
 }
 
@@ -237,13 +237,7 @@ function PrLinkHoverActive({
 }) {
   const { t } = useTranslation();
   const fileCtx = useChatSessionFile();
-  const effectiveSessionId = sessionId ?? fileCtx.sessionId;
-  const cacheSessionId = effectiveSessionId ?? CHAT_LINK_HOVER_SESSION_BUCKET;
-  const session = effectiveSessionId ? sessionsStore.findById(effectiveSessionId) : undefined;
-  const deviceLinkDeviceId =
-    (fileCtx.origin.kind === 'device' ? fileCtx.origin.deviceId : undefined) ??
-    session?.deviceLinkDeviceId ??
-    (effectiveSessionId ? getStickySessionDeviceId(effectiveSessionId) : undefined);
+  const { effectiveSessionId, cacheSessionId, session, deviceLinkDeviceId } = usePrLinkContext(sessionId);
   const remoteHostId =
     (fileCtx.origin.kind === 'ssh' ? fileCtx.origin.remoteHostId : undefined) ??
     session?.remoteHostId ??

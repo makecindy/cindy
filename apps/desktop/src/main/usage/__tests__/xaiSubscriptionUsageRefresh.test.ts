@@ -60,6 +60,34 @@ describe('createXaiSubscriptionUsageReader', () => {
     expect(recordSnapshot).toHaveBeenCalledWith(fresh);
   });
 
+  it.each([
+    { identified: true, before: 0, after: 10, from: 'Free', to: 'Free', expected: 1 },
+    { identified: false, before: 0, after: 10, from: 'Free', to: 'Free', expected: 0 },
+    { identified: true, before: 10, after: 10, from: 'Free', to: 'Free', expected: 0 },
+    { identified: true, before: 0, after: 0, from: 'Free', to: 'SuperGrok', expected: 1 },
+  ])('uses a fresh subscription transition (identified=$identified, $before→$after, $from→$to)', async sample => {
+    const cached = { ...makeSnapshot(1), prepaidBalance: sample.before, planLabel: sample.from, accountFingerprint: 'account' };
+    const fresh = { ...makeSnapshot(2), prepaidBalance: sample.after, planLabel: sample.to, accountFingerprint: sample.identified ? 'account' : null };
+    const { deps } = makeDeps({ cached, fetchSnapshot: vi.fn().mockResolvedValue(fresh) });
+    const recover = vi.fn();
+    const reader = createXaiSubscriptionUsageReader({ ...deps, captureBillingRecovery: () => recover });
+    await reader.read();
+    await settle();
+    expect(recover).toHaveBeenCalledTimes(sample.expected);
+  });
+
+  it('records the fresh account snapshot even if clearing the scheduler hold fails', async () => {
+    const cached = { ...makeSnapshot(1), prepaidBalance: 0, accountFingerprint: 'account' };
+    const fresh = { ...cached, updatedAt: 2, prepaidBalance: 10 };
+    const { deps } = makeDeps({ cached, fetchSnapshot: vi.fn().mockResolvedValue(fresh) });
+    const error = new Error('simulated scheduler store error');
+    const reader = createXaiSubscriptionUsageReader({ ...deps, captureBillingRecovery: () => () => { throw error; } });
+    await reader.read();
+    await settle();
+    expect(deps.onRefreshError).toHaveBeenCalledWith(error);
+    expect(deps.recordSnapshot).toHaveBeenCalledExactlyOnceWith(fresh);
+  });
+
   it('clears on logout and on explicit credential change before refetching', async () => {
     const { deps, clearSnapshot, fetchSnapshot } = makeDeps({
       cached: makeSnapshot(0),
@@ -282,19 +310,16 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
 
-    // Passive poll (activity: false) stays on 25m idle cadence.
     now += 8 * 60_000;
     reader.triggerRefresh({ activity: false });
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
 
-    // Crossing resetsAt at +10m triggers a single re-check.
     now += 2 * 60_000;
     await reader.read();
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(2);
 
-    // Stale reset does not loop; idle polls wait 25m.
     now += 24 * 60_000;
     await reader.read();
     await settle();
@@ -304,7 +329,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(3);
 
-    // Turn activity (default activity: true) switches to 3m active cadence.
     now += 2 * 60_000;
     reader.triggerRefresh();
     await settle();
@@ -314,7 +338,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(4);
 
-    // Manual refresh respects 15s cooldown then bypasses the 25m idle window.
     now += 10_000;
     reader.triggerRefresh({ manual: true });
     await settle();
@@ -335,7 +358,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     deps.now = () => now;
     const reader = createXaiSubscriptionUsageReader(deps);
 
-    // Initial transient null -> enters 5m backoff instead of 25m idle throttle.
     await reader.read();
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
@@ -345,7 +367,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
 
-    // At +5m: retries, gets generic error -> doubles backoff to 10m.
     now += 60_000;
     await reader.read();
     await settle();
@@ -357,7 +378,6 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(2);
 
-    // At +10m: retries and succeeds.
     now += 60_000;
     await reader.read();
     await settle();

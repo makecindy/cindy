@@ -24,7 +24,6 @@ const directory = () => {
   return created;
 };
 
-/** A settings store reduced to what the handover touches: customized values and a guarded patch. */
 function store(customized: Record<string, unknown>, knownKeys: string[] = Object.keys(customized)) {
   const applyPatch = vi.fn(async (select: (here: Record<string, unknown>) => Record<string, unknown>) => {
     const values = Object.fromEntries(Object.entries(select({ ...customized })).filter(([key]) => knownKeys.includes(key)));
@@ -53,7 +52,6 @@ describe('handover settings snapshot', () => {
 
   it('never offers the stores that decide how the app updates itself', () => {
     const ids = SETUP_SETTINGS_GROUPS.map((entry) => entry.id);
-    // These two exist in the shared list; the handover must keep leaving them out by name.
     expect(ids).toEqual(expect.arrayContaining(['autoUpdate', 'updateChannel']));
     const all = SETUP_SETTINGS_GROUPS.map((entry) => group(entry.id, store({ value: 1 }).settings, entry.platforms ? [...entry.platforms] : undefined));
     const collected = Object.keys(collectHandoverSettings(all, 'linux').groups);
@@ -67,7 +65,6 @@ describe('handover settings snapshot', () => {
     expect(writeHandoverSettings(owner, groups, 'linux')).toBe(true);
     const file = path.join(owner, 'handover', HANDOVER_SETTINGS_FILE);
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ version: 1, groups: { appearance: { theme: 'dark' } } });
-    // POSIX modes only; the instance runs on Linux.
     if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     expect(fs.readdirSync(path.dirname(file))).toEqual([HANDOVER_SETTINGS_FILE]);
     expect(writeHandoverSettings(owner, groups, 'linux')).toBe(false);
@@ -88,7 +85,6 @@ describe('handover settings inbox', () => {
     expect(appearance.customized).toEqual({ theme: 'light', fontSize: 15 });
     expect(collaboration.customized).toEqual({ mode: 'review' });
     expect(update.settings.applyPatch).not.toHaveBeenCalled();
-    // Offered once: the entry is gone, and a second start changes nothing.
     expect(fs.existsSync(entry)).toBe(false);
     expect(await applyHandoverInbox(root, groups, 'linux')).toEqual([]);
   });
@@ -113,7 +109,6 @@ describe('cloud handover settings lifecycle', () => {
     let active: string | null = null;
     const stop = startCloudHandoverSettings({ membershipId: 'member-a', activeOwnerId: () => active, ownerDirectory: () => owner, userDataDirectory: () => root, warn, intervalMs: 60_000 });
     await vi.advanceTimersByTimeAsync(5_000);
-    // Signed out, or someone else: nothing is read or written.
     expect(fs.existsSync(path.join(root, 'handover-inbox', 'handover-1'))).toBe(true);
     expect(fs.existsSync(path.join(owner, 'handover'))).toBe(false);
     active = 'member-b';
@@ -126,7 +121,6 @@ describe('cloud handover settings lifecycle', () => {
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).version).toBe(1);
     fs.rmSync(file);
     stop();
-    // The quitting write restores it even though no timer fired in between.
     expect(fs.existsSync(file)).toBe(true);
     expect(warn).not.toHaveBeenCalled();
   });

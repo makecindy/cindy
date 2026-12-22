@@ -7,7 +7,6 @@ import {
   pluginMarketOrganizationAccessErrorKey,
 } from '../pluginMarketErrorKey';
 
-// 非英文语言包按需加载；getFixedT(locale) 只读已加载的语言。
 beforeAll(async () => {
   await i18n.loadLanguages([...SUPPORTED_LOCALES]);
 });
@@ -76,7 +75,6 @@ describe('pluginMarketErrorKey', () => {
     }
   });
 
-  // #6357: no English fallback or generic account/version-change copy in any locale.
   it.each([...SUPPORTED_LOCALES])('renders authorization expiry distinctly in %s', (locale) => {
     const key = pluginMarketErrorKey(serializedIpcError('GHOST_DOWNLOAD_AUTHORIZATION_EXPIRED'));
     const message = i18n.getResource(locale, 'common', key);
@@ -95,7 +93,6 @@ describe('pluginMarketErrorKey', () => {
   it('maps a reserved id to the actionable shared install copy instead of generic retry guidance', () => {
     const key = pluginMarketErrorKey(serializedIpcError('GHOST_ID_RESERVED'));
 
-    // This excludes keeping the default branch that tells users to retry a permanently rejected id.
     expect(key).toBe('settings.ghosts.errors.idReserved');
     expect(key).not.toBe('settings.ghosts.market.errors.generic');
   });
@@ -107,12 +104,9 @@ describe('pluginMarketErrorKey', () => {
       const rawMessage = i18n.getResource(locale, 'common', key);
       const message = i18n.getFixedT(locale)(key).toString();
 
-      // The raw resource check excludes a missing locale being hidden by English fallback.
       expect(rawMessage).toEqual(expect.any(String));
-      // These assertions exclude a broken defaultVariables path leaving a literal placeholder.
       expect(message).toContain(GHOST_OFFICIAL_ID_PREFIX);
       expect(message).not.toContain('{{');
-      // This excludes the market channel silently falling back to its generic retry toast.
       expect(message).not.toBe(i18n.getFixedT(locale)('settings.ghosts.market.errors.generic'));
     },
   );
@@ -130,9 +124,7 @@ describe('pluginMarketErrorKey', () => {
       const rawMessage = i18n.getResource(locale, 'common', key);
       const message = i18n.getFixedT(locale)(key).toString();
 
-      // Reading the locale's raw resource excludes a missing key being hidden by English fallback.
       expect(rawMessage).toEqual(expect.any(String));
-      // These fragments exclude falling back to the generic retry toast or reusing author-facing copy.
       expect(rawMessage).toContain('redirectPort');
       expect(rawMessage).toContain(publisherAction);
       expect(message).toBe(rawMessage);

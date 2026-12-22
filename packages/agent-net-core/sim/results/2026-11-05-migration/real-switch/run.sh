@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# 用法：run.sh 名称 开始的 Unix 秒 客户端参数...：到点开始传输，同时每秒记一次路由和地址。
 D="$TEMP/agent-net-real"; name=$1; at=$2; shift 2
 while [ "$(date +%s)" -lt "$at" ]; do sleep 0.2; done
 ( while [ ! -f "$D/$name.done" ]; do

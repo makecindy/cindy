@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ByokProvidersResponse } from '@cindy/model-providers';
+import type { ByokProvidersResponse, ByokProvider } from '@cindy/model-providers';
 const state = vi.hoisted(() => ({
   reader: null as null | ((id: string, agent: string) => string | null),
   endpointReader: null as null | ((id: string) => string | null),
   managedProviderReader: null as null | ((id: string) => boolean),
+  readyOrganizationReader: null as null | ((id: string) => string | null),
   publish: vi.fn(),
   fetch: vi.fn(),
   gate: vi.fn(),
@@ -13,7 +14,11 @@ vi.mock('../../maker-host/active-catalog.js', () => ({ setManagedProviders: stat
 vi.mock('../../maker-host/provider-route.js', () => ({
   beginProviderRouteMutation: state.gate,
 }));
-vi.mock('../byokCredentials.js', () => ({
+vi.mock('../byokCredentials.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../byokCredentials.js')>(),
+  setReadyByokOrganizationReader: (reader: NonNullable<typeof state.readyOrganizationReader>) => {
+    state.readyOrganizationReader = reader;
+  },
   setByokCredentialReader: (reader: NonNullable<typeof state.reader>) => {
     state.reader = reader;
   },
@@ -30,6 +35,7 @@ vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: () => 'https://api.example.invalid',
 }));
 import { createByokRuntime } from '../byokRuntime.js';
+import { boundByokModelsForRecord, readByokPluginDirectory } from '../byokCredentials.js';
 import { getByokPricing, setByokPricing } from '../byokPricing.js';
 const provider = {
   id: 'byok-a',
@@ -74,8 +80,120 @@ beforeEach(() => {
   state.gate.mockImplementation(() => Object.assign(vi.fn(), { commit: vi.fn() }));
 });
 describe('BYOK Main runtime', () => {
-  // Unit: a display-only update for an existing enterprise connection is visible
-  // to the provider registry without forcing a route generation change.
+  it('exposes ready organization authority only with a matching installed credential', async () => {
+    const runtime = createByokRuntime();
+    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
+    const readyOrganization = () => state.readyOrganizationReader?.('byok-a');
+    expect(readyOrganization()).toBeNull();
+    state.fetch.mockResolvedValueOnce(directory).mockResolvedValueOnce(credentials);
+    await runtime.sync();
+    expect(readyOrganization()).toBe('org-a');
+    runtime.setOwner({ scope: 'b:cn:1', organizationId: 'org-b' });
+    expect(readyOrganization()).toBeNull();
+  });
+
+  it('refreshes the plugin engine on qualification changes while only publishing updated guide copy', async () => {
+    const bindingChanged = vi.fn();
+    const runtime = createByokRuntime(undefined, undefined, undefined, undefined, undefined, bindingChanged);
+    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
+    const bound: ByokProvider = { ...provider,
+      pluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' },
+      models: [{ id: 'byok/a/chat', name: 'Chat', mode: 'chat', contextWindow: 128000, agents: [], perAgent: {},
+        pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    const locked: ByokProvider = { ...bound, upstreamAccess: { state: 'requires_application', reason: 'revoked' } };
+    async function sync(next: ByokProvider, revision: string, confirmed = true) {
+      state.fetch.mockResolvedValueOnce({ ...directory, schemaVersion: 3, revision, providers: [next],
+        capabilities: confirmed ? ['byok_plugin_engines', 'byok_upstream_guide_copy'] : [] }).mockResolvedValueOnce(credentials);
+      await runtime.sync();
+      expect(runtime.getStatus().state).toBe('ready');
+    }
+    const key = () => state.reader?.(bound.id, 'byok-plugin');
+    await sync(bound, '1');
+    expect(key()).toBe('invalid-test-key');
+    bindingChanged.mockClear();
+    await sync(locked, '2');
+    expect(key()).toBeNull();
+    expect(bindingChanged).toHaveBeenCalledOnce();
+    bindingChanged.mockClear();
+    await sync({ ...locked, upstreamGuide: { description: 'Updated application instructions' } }, '3');
+    expect(key()).toBeNull();
+    expect(bindingChanged).not.toHaveBeenCalled();
+    expect(state.publish.mock.lastCall?.[0][0].byokPluginModels[0].upstreamGuide)
+      .toEqual({ description: 'Updated application instructions' });
+    await sync(provider as ByokProvider, '4', false);
+    expect(key()).toBeNull();
+    expect(state.publish.mock.lastCall?.[0][0].byokPluginModels[0]).toMatchObject({ disabled: true });
+    expect(state.publish.mock.lastCall?.[0][0].byokPluginModels[0]).not.toHaveProperty('upstreamAccess');
+    bindingChanged.mockClear();
+    await sync(bound, '5');
+    expect(key()).toBe('invalid-test-key');
+    expect(bindingChanged).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a plugin paused across unconfirmed directories without blocking a current built-in route', async () => {
+    const runtime = createByokRuntime();
+    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
+    const ordinary = provider as ByokProvider;
+    const modelId = ordinary.models[0]!.id;
+    const binding = { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' } as const;
+    const bound: ByokProvider = { ...ordinary, pluginEngine: binding, models: [{ ...ordinary.models[0]!,
+      agents: ['claude-code'], perAgent: { 'claude-code': { wireProtocol: 'anthropic-messages' } },
+      pluginEngine: { wireProtocol: 'anthropic-messages' } }] };
+    const plain: ByokProvider = { ...bound, pluginEngine: undefined, models: bound.models.map(({ pluginEngine: _engine, ...model }) => model) };
+    const locked: ByokProvider = { ...plain, upstreamAccess: { state: 'requires_application', reason: 'revoked', applyUrl: 'https://apply.example.test/old' } };
+    async function sync(providers: ByokProvider[], revision: string, confirmed = false, schemaVersion = 3) {
+      state.fetch.mockResolvedValueOnce({ ...directory, schemaVersion, revision, providers,
+        ...(schemaVersion === 3 ? { capabilities: confirmed ? ['byok_plugin_engines'] : [] } : {}) }).mockResolvedValueOnce(credentials);
+      await runtime.sync();
+      expect(runtime.getStatus().state).toBe('ready');
+    }
+    const allowed = () => boundByokModelsForRecord(binding, readByokPluginDirectory());
+    const key = () => state.reader?.(bound.id, 'byok-plugin');
+    await sync([bound], '1', true);
+    expect(allowed()).toEqual({ [bound.id]: [modelId] });
+    expect(key()).toBe('invalid-test-key');
+    await sync([locked], '2');
+    expect(allowed()).toEqual({ [bound.id]: [] });
+    expect(key()).toBeNull();
+    await sync([plain], '3');
+    expect(allowed()).toEqual({ [bound.id]: [] });
+    expect(key()).toBeNull();
+    let projected = state.publish.mock.lastCall?.[0][0];
+    expect(projected.models['claude-code'][0]).not.toHaveProperty('upstreamAccess');
+    expect(projected.byokPluginModels[0]).toMatchObject({ disabled: true, byokPluginOnly: false });
+    expect(state.reader?.(bound.id, 'claude-code')).toBe('invalid-test-key');
+    await sync([], '4', false, 2);
+    expect(allowed()).toEqual({ [bound.id]: [] });
+    expect(key()).toBeNull();
+    projected = state.publish.mock.lastCall?.[0][0];
+    expect(projected.byokPluginModels[0]).not.toHaveProperty('upstreamAccess');
+    expect(projected.byokPluginModels[0].byokPluginOnly).toBe(false);
+    await sync([bound], '5', true);
+    expect(allowed()).toEqual({ [bound.id]: [modelId] });
+    expect(key()).toBe('invalid-test-key');
+    await sync([locked], '6');
+    runtime.setOwner({ scope: 'b:cn:1', organizationId: 'org-a' });
+    expect(readByokPluginDirectory().pausedPluginProviderIds).toEqual(new Set());
+    expect(key()).toBeNull();
+  });
+
+  it('publishes built-in route evidence for a bound model while its credential is pending', async () => {
+    const runtime = createByokRuntime();
+    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
+    const bound = { ...provider,
+      pluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' },
+      models: [{ ...provider.models[0], agents: ['claude-code'], perAgent: { 'claude-code': { wireProtocol: 'anthropic-messages' } },
+        pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    state.fetch.mockResolvedValueOnce({ ...directory, schemaVersion: 3, capabilities: ['byok_plugin_engines'], providers: [bound] })
+      .mockResolvedValueOnce({ ...credentials, credentials: [{ providerId: bound.id, connectionRevision: 1, status: 'pending' }] });
+    await runtime.sync();
+    expect(runtime.getStatus().providers).toEqual([{ providerId: bound.id, state: 'pending' }]);
+    expect(state.publish.mock.lastCall?.[0][0]).toMatchObject({ models: {}, byokPluginModels: [{ byokPluginOnly: false }] });
+    runtime.setOwner(null);
+  });
+
   it('publishes artwork while pending and ready, then clears it on removal', async () => {
     const runtime = createByokRuntime();
     runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
@@ -101,7 +219,7 @@ describe('BYOK Main runtime', () => {
     await runtime.sync();
     for (const [index, endpoint] of ['providers', 'credentials'].entries()) {
       const path = `/api/model-access/byok/${endpoint}`;
-      expect(state.fetch).toHaveBeenNthCalledWith(index + 1, `${path}?schemaVersion=${endpoint === 'providers' ? 2 : 1}`, expect.objectContaining({
+      expect(state.fetch).toHaveBeenNthCalledWith(index + 1, `${path}?schemaVersion=${endpoint === 'providers' ? 3 : 1}`, expect.objectContaining({
         logLabel: path,
         redactErrorDetails: true,
         allowedRedactedErrorCodes: expect.arrayContaining(['ORG_AI_GATEWAY_ERROR', 'BYOK_UNAVAILABLE']),
@@ -411,7 +529,6 @@ describe('BYOK Main runtime', () => {
       if (change === 'add-claude') expect(published.models['claude-code']).toHaveLength(1);
       if (change === 'add-image') expect(published.imageModels).toHaveLength(1);
 
-      // The same unchanged Codex snapshot must still expire when the shared key rotates.
       state.gate.mockClear();
       const rotated = structuredClone(credentials);
       rotated.credentials[0].apiKey = 'invalid-rotated-test-key';

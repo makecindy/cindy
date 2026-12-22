@@ -62,14 +62,11 @@ describe('agent resource settings store', () => {
   });
 
   it('does not clobber out-of-process file edits when writing another key', () => {
-    // 隐藏配置约定:直接改文件也是正式入口。写路径必须先按 mtime 失效缓存,
-    // 否则 writePatch 基于旧 overrides 计算,把手改的其它 key 静默覆盖回去。
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-resource-store-'));
     configureUserDataDir(userDataDir);
     const file = path.join(userDataDir, 'agent-resource-settings.json');
     try {
-      writeAgentResourceSetting('maxConcurrentCommands', 5); // 建立缓存
-      // 进程外手改:补一个 processPriority override,并保证 mtime 前进
+      writeAgentResourceSetting('maxConcurrentCommands', 5);
       const onDisk = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, unknown>;
       fs.writeFileSync(file, JSON.stringify({ ...onDisk, processPriority: 'low' }, null, 2));
       const bumped = new Date(Date.now() + 5_000);
@@ -78,7 +75,7 @@ describe('agent resource settings store', () => {
       writeAgentResourceSetting('capToolchainThreads', true);
 
       const finalOnDisk = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, unknown>;
-      expect(finalOnDisk.processPriority).toBe('low'); // 手改不被覆盖
+      expect(finalOnDisk.processPriority).toBe('low');
       expect(finalOnDisk.maxConcurrentCommands).toBe(5);
       expect(finalOnDisk.capToolchainThreads).toBe(true);
       expect(readAgentResourceSettings()).toEqual({

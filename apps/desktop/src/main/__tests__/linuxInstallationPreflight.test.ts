@@ -3,8 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findLinuxUserInstallation, linuxUserDesktopName, recognizeLinuxUserInstallation } from '../linuxInstallation';
 
-// In-memory filesystem answers keep ownership/ACL cases deterministic on all
-// hosts, including root and Windows where chmod cannot model Linux access.
 describe('Linux user installation preflight', () => {
   const home = path.resolve('fixture-home');
   const prefix = path.join(home, 'cindy');

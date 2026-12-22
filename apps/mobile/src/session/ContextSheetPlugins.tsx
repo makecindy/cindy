@@ -6,11 +6,20 @@ import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+} from '@/device-link/selfHostedRelayRouting';
 import { ContextSheetGroup, ContextSheetRow } from './ContextSheet';
 import { detectComposerPluginTrigger, filterComposerPlugins } from './composerPlugins';
-import type { ComposerPlugin } from './remoteComposerPlugins';
+import { coldStartRelayKey } from './mobileColdStartCache';
+import {
+  readCachedComposerPluginCommands,
+  type ComposerPlugin,
+} from './remoteComposerPlugins';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
 interface PluginCatalogOptions {
@@ -21,20 +30,44 @@ interface PluginCatalogOptions {
 
 function useComposerPluginCatalog({ deviceId, workingDir, enabled }: PluginCatalogOptions) {
   const { accountGeneration } = useAuth();
-  const { openLink, connectionEpoch } = useDeviceLink();
+  const { openLink } = useDeviceLinkActions();
+  const { connectionEpoch } = useDeviceLinkPeerConnection(deviceId);
   const maker = useMobileMakerTransport(deviceId ?? '');
-  const scope = JSON.stringify([accountGeneration, deviceId, workingDir ?? '', connectionEpoch]);
+  const owner = getMobileAuthOwner();
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGen = getSelfHostedRelayRouteGeneration();
+  const scope = JSON.stringify([accountGeneration, relayKey, relayGen, deviceId, workingDir ?? '', connectionEpoch]);
   const [retry, setRetry] = useState(0);
-  const [result, setResult] = useState<{ scope: string; plugins: ComposerPlugin[]; loading: boolean; failed: boolean }>();
+  const readSeed = (): ComposerPlugin[] | null => (
+    deviceId && !owner.switching
+      ? readCachedComposerPluginCommands(deviceId, workingDir, owner)
+      : null
+  );
+  const [result, setResult] = useState<{ scope: string; plugins: ComposerPlugin[]; loading: boolean; failed: boolean } | undefined>(() => {
+    const seeded = enabled ? readSeed() : null;
+    return seeded ? { scope, plugins: seeded, loading: false, failed: false } : undefined;
+  });
 
   useEffect(() => {
     if (!enabled || !deviceId) return;
     let cancelled = false;
-    const owner = getMobileAuthOwner();
-    const current = () => !cancelled && isMobileAuthOwnerCurrent(owner);
-    setResult((previous) => previous?.scope === scope && !previous.failed
-      ? previous
-      : { scope, plugins: [], loading: true, failed: false });
+    const ownerAtStart = getMobileAuthOwner();
+    const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
+    const relayGenAtStart = getSelfHostedRelayRouteGeneration();
+    const current = () => (
+      !cancelled
+      && isMobileAuthOwnerCurrent(ownerAtStart)
+      && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
+      && getSelfHostedRelayRouteGeneration() === relayGenAtStart
+    );
+    const seeded = !ownerAtStart.switching
+      ? readCachedComposerPluginCommands(deviceId, workingDir, ownerAtStart)
+      : null;
+    setResult((previous) => {
+      if (previous?.scope === scope && !previous.failed) return previous;
+      if (seeded) return { scope, plugins: seeded, loading: false, failed: false };
+      return { scope, plugins: [], loading: true, failed: false };
+    });
     void openLink(deviceId).then(() => {
       if (!current()) return null;
       return maker.listComposerPlugins(workingDir);
@@ -46,7 +79,14 @@ function useComposerPluginCatalog({ deviceId, workingDir, enabled }: PluginCatal
     return () => { cancelled = true; };
   }, [deviceId, enabled, maker, openLink, retry, scope, workingDir]);
 
-  return { current: result?.scope === scope ? result : undefined, reload: () => setRetry((value) => value + 1) };
+  const currentResult = result?.scope === scope
+    ? result
+    : (() => {
+        const seeded = enabled ? readSeed() : null;
+        return seeded ? { scope, plugins: seeded, loading: false, failed: false } : undefined;
+      })();
+
+  return { current: currentResult, reload: () => setRetry((value) => value + 1) };
 }
 
 export function ContextSheetPlugins({ disabled, onOpen, testID }: {
@@ -71,12 +111,10 @@ export function ContextSheetPlugins({ disabled, onOpen, testID }: {
   );
 }
 
-export function ComposerPluginPalette({ deviceId, workingDir, draft, enabled, visible, disabled, horizontalInset = 0, maxHeight, onSelect, testID }: {
+export function ComposerPluginPalette({ deviceId, workingDir, draft, disabled, horizontalInset = 0, maxHeight, onSelect, testID }: {
   deviceId?: string;
   workingDir?: string;
   draft: string;
-  enabled: boolean;
-  visible: boolean;
   disabled?: boolean;
   horizontalInset?: number;
   maxHeight?: number;
@@ -86,14 +124,25 @@ export function ComposerPluginPalette({ deviceId, workingDir, draft, enabled, vi
   const styles = useThemedStyles(makePluginPaletteStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const { current, reload } = useComposerPluginCatalog({ deviceId, workingDir, enabled });
-  if (!visible) return null;
   const trigger = detectComposerPluginTrigger(draft);
-  const visiblePlugins = current ? filterComposerPlugins(current.plugins, trigger?.query ?? '') : [];
+  const { current, reload } = useComposerPluginCatalog({ deviceId, workingDir, enabled: trigger !== null });
+  if (!trigger) return null;
+  const visiblePlugins = current ? filterComposerPlugins(current.plugins, trigger.query) : [];
   const icon = <Plug color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />;
   let status: ReactNode = null;
   if (!deviceId) status = <TextStatus text={t('session.common.pluginsChooseDevice')} styles={styles} />;
-  else if (current?.failed) status = <Pressable onPress={reload} style={styles.statusRow} testID={testID + '.retry'}><RotateCcw color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} /><TextStatus text={t('session.common.pluginsReload')} styles={styles} /></Pressable>;
+  else if (current?.failed) status = (
+    <Pressable
+      accessibilityLabel={t('session.common.pluginsReload')}
+      accessibilityRole="button"
+      onPress={reload}
+      style={({ pressed }) => [styles.statusRow, pressed && styles.rowPressed]}
+      testID={testID + '.retry'}
+    >
+      <RotateCcw color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+      <TextStatus text={t('session.common.pluginsReload')} styles={styles} />
+    </Pressable>
+  );
   else if (!current || current.loading) status = <View style={styles.statusRow}><ActivityIndicator color={colors.textSecondary} /><TextStatus text={t('session.common.pluginsLoading')} styles={styles} /></View>;
   else if (current.plugins.length === 0) status = <TextStatus text={t('session.common.pluginsEmpty')} styles={styles} />;
   else if (visiblePlugins.length === 0) status = <TextStatus text={t('session.common.noMatchingCommands')} styles={styles} />;

@@ -8,8 +8,22 @@ import { createOverrideSettingsFile } from '../maker-host/override-settings-file
 import { createLogger } from '../logger.js';
 
 
-export function createAvailabilityPolicy(disableShareAvailability: (shareId: string) => Promise<void>) {
-/** Remember before publishing, so a restart/offline settings edit cannot forget a cloud grant. */
+export function isShareAvailabilityNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; statusCode?: unknown; status?: unknown };
+  const status = typeof candidate.statusCode === 'number'
+    ? candidate.statusCode
+    : typeof candidate.status === 'number'
+      ? candidate.status
+      : undefined;
+  return candidate.code === 'NOT_FOUND' && status === 404;
+}
+
+export function createAvailabilityPolicy(
+  disableShareAvailability: (shareId: string) => Promise<void>,
+  options?: { assertWritable?: () => void },
+) {
+const log = createLogger('provider-share-availability');
 const registry = createOverrideSettingsFile<{ shares: Record<string, string> | null }>({
   filePath: () => ownerScopedUserDataPath('provider-share-availability.json'), scopeKey: activeOwnerScopeKey,
   defaults: () => {
@@ -20,7 +34,7 @@ const registry = createOverrideSettingsFile<{ shares: Record<string, string> | n
     if (!shares || typeof shares !== 'object' || Array.isArray(shares)) return { shares: null };
     if (Object.entries(shares).some(([id, provider]) => !id || id.length > 512 || typeof provider !== 'string' || !provider)) return { shares: null };
     return { shares: { ...shares } as Record<string, string> };
-  }, log: createLogger('provider-share-availability'), label: 'provider-share-availability',
+  }, log, label: 'provider-share-availability',
   maxBytes: 1024 * 1024, preserveUnreadableFile: true, logLoadedValue: false,
 });
 const mutation = new AsyncLocalStorage<{ active: boolean }>();
@@ -46,24 +60,36 @@ async function rememberAvailabilityShare(shareId: string, providerId: string): P
     return { shares: { ...value.shares, [shareId]: providerId } };
   });
 }
-/** Cloud revocation must precede acknowledging a narrower local permission. */
 function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work: () => Promise<T>): Promise<T> {
   const owner = activeOwnerScopeKey();
   const run = async () => {
     if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
+    options?.assertWritable?.();
     registry.invalidateIfChanged();
     const registered = registry.read().shares;
     if (registered === null) throw new Error('Shared standby registrations could not be read');
     const shares = Object.entries(registered).filter(([, provider]) => !providerId || provider === providerId);
     if (shares.length) {
-      for (const [id] of shares) await disableShareAvailability(id);
+      for (const [id] of shares) {
+        options?.assertWritable?.();
+        try {
+          await disableShareAvailability(id);
+        } catch (error) {
+          if (!isShareAvailabilityNotFoundError(error)) throw error;
+          log.debug('shared standby registration already absent on server; pruning stale entry');
+        }
+      }
       if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
+      options?.assertWritable?.();
       await registry.updateAtomic(({ value }) => {
+        options?.assertWritable?.();
         const retained = { ...value.shares };
         for (const [id] of shares) delete retained[id];
         return { shares: retained };
       });
     }
+    if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
+    options?.assertWritable?.();
     return work();
   };
   if (mutation.getStore()?.active) return run();

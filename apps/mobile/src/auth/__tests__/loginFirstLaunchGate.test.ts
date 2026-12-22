@@ -6,9 +6,6 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { resolveStartupSplashHandoff } from '../startupSplashContinuity';
 
-// Greptile P1 / DESIGN §16.5: do not flash the system dark theme while first-launch
-// storage is pending. Evaluate the real eager module per boot, without resetting
-// the runner's dependency graph, and execute its actual brand-stage consumer.
 const gateCode = ts.transpileModule(readFileSync(resolve(process.cwd(), 'src/auth/loginFirstLaunchGate.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
 const stageAst = ts.createSourceFile('stage.tsx', readFileSync(resolve(process.cwd(), 'src/components/MobileLoginHandoffStage.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const stageNode = stageAst.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'MobileLoginHandoffStage');

@@ -3,7 +3,6 @@ import type { ProviderView } from '@cindy/model-providers/registry';
 import { i18n } from '@/i18n';
 import { agentAuthGateHint, agentAuthGateVerdict } from '@/session/agentAuthGate';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -44,7 +43,6 @@ describe('agentAuthGateVerdict', () => {
   });
 
   it('returns unauthenticated when no provider for that agent is connected', () => {
-    // openai 只服务 codex 且已连接;claude-code 一个已连接来源都没有(截图场景:no_key)。
     const providers = [
       provider({ id: 'xd', agents: ['claude-code', 'codex'], connected: false }),
       provider({ id: 'openai', agents: ['codex'], connected: true }),

@@ -1,13 +1,3 @@
-/**
- * xaiSubscriptionUsageRefresh — SuperGrok 周用量 cached-first reader。
- *
- * 单源全量替换。登录 / 登出 / 换号走 syncForCredentialChange:**先清快照再读新凭证**,
- * 避免凭证读取期间并发 read() 把旧账号周用量交出去。
- *
- * 同 token 的并发 refresh 复用 in-flight,不排队加打;只有换了凭证才排队。
- * 节流默认 60s。429 指数退避。401/403 只清配额快照并进入冷却,不断开登录。
- */
-
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
@@ -28,6 +18,7 @@ interface XaiSubscriptionUsageRefreshDeps {
   fetchSnapshot(
     args: XaiSubscriptionCredentialInfo,
   ): Promise<XaiSubscriptionUsageSnapshot | 'empty' | null>;
+  captureBillingRecovery?(): (() => void) | undefined;
   recordSnapshot(snapshot: XaiSubscriptionUsageSnapshot): Promise<void>;
   clearSnapshot(): Promise<void>;
   readCachedSnapshot(): Promise<XaiSubscriptionUsageSnapshot | null>;
@@ -86,7 +77,6 @@ export function createXaiSubscriptionUsageReader(
   let inFlight: Promise<void> | null = null;
   let inFlightToken: string | null = null;
   let inFlightGeneration = 0;
-  // 只记「需要再跑一次」,不存 token。排空时重读当前凭证,迟到的旧 token 盖不掉新号。
   let queuedReplay = false;
   let lastRefreshAt = 0;
   let lastAttemptAt = 0;
@@ -149,10 +139,17 @@ export function createXaiSubscriptionUsageReader(
     attemptSeq: number,
   ): Promise<void> {
     try {
+      let recoverBilling: (() => void) | undefined;
+      try {
+        recoverBilling = deps.captureBillingRecovery?.();
+      } catch (err) {
+        deps.onRefreshError(err);
+      }
+      const previous = recoverBilling ? await deps.readCachedSnapshot().catch(() => null) : null;
       const result = await deps.fetchSnapshot(credentials);
       if (generation !== refreshGeneration) return;
       const stillCurrent = await readCredentialsSafe();
-      if (!stillCurrent || stillCurrent.accessToken !== credentials.accessToken) return;
+      if (generation !== refreshGeneration || !stillCurrent || stillCurrent.accessToken !== credentials.accessToken) return;
       if (result === 'empty') {
         await deps.clearSnapshot();
         markSuccessSettled();
@@ -163,6 +160,15 @@ export function createXaiSubscriptionUsageReader(
       if (!result) {
         enterFailureBackoff();
         return;
+      }
+      if (recoverBilling && result.accountFingerprint && previous?.accountFingerprint === result.accountFingerprint &&
+          previous.updatedAt != null && result.updatedAt != null && previous.updatedAt < result.updatedAt) {
+        const toppedUp = previous.prepaidBalance != null && previous.prepaidBalance <= 0 && (result.prepaidBalance ?? 0) > 0;
+        const subscribed = previous.planLabel?.trim().toLowerCase() === 'free' &&
+          /^supergrok(?: heavy)?$/i.test(result.planLabel?.trim() ?? '');
+        if (toppedUp || subscribed) {
+          try { recoverBilling(); } catch (err) { deps.onRefreshError(err); }
+        }
       }
       await deps.recordSnapshot(result);
       markSuccessSettled();
@@ -197,8 +203,6 @@ export function createXaiSubscriptionUsageReader(
   ): void {
     const now = deps.now();
     if (inFlight) {
-      // 同凭证且仍是同一世代:复用在途请求。clear 已经提升 generation,
-      // 或后来的调用带了别的 token 时,只记「要再跑」,排空时重读当前凭证。
       if (inFlightToken === credentials.accessToken && inFlightGeneration === refreshGeneration) {
         return;
       }
@@ -296,7 +300,6 @@ export function createXaiSubscriptionUsageReader(
     },
 
     async syncForCredentialChange(): Promise<void> {
-      // 先清再读凭证:凭证读取稍慢时,并发 read() 不能再把旧快照交出去。
       hadCredentials = false;
       await clearCachedSnapshot({ resetThrottle: true });
       const credentials = await readCredentialsSafe();

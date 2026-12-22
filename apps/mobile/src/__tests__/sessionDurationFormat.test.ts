@@ -8,7 +8,6 @@ import ko from '../i18n/locales/ko/message.json';
 import { formatLocalizedDuration, formatLocalizedSeconds } from '../session/sessionDurationFormat';
 import { formatMobileSystemCard } from '../session/systemCard';
 
-// Exercise the real catalogs without loading native system-locale detection.
 const state = vi.hoisted(() => ({ catalog: {} as Record<string, unknown> }));
 vi.mock('@/i18n', () => ({
   i18n: {
