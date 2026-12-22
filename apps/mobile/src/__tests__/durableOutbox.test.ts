@@ -45,6 +45,7 @@ import {
   createDurableOutboxDelivery,
   type DeliveryProjection,
 } from "../session/durableOutboxDelivery";
+import { trackLateVoiceRefinement } from '../session/lateVoiceRefinement';
 import type { QueuedRemoteMessage, RemoteMessage, RemoteSession } from "../session/types";
 import { remoteSessionStore } from "../session/remoteSessionStore";
 import { appendOptimisticUserMessage, confirmedHistoryUserClientIds, projectOptimisticUserMessages, repliedHistoryUserClientIds, type OptimisticUserMessage } from '../session/optimisticUserMessages';
@@ -3754,5 +3755,89 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(attempt).toBe(3);
     expect(store.getSnapshot()[0]?.sendAtMs).toEqual(expect.any(Number));
     expect(getProjection).not.toHaveBeenCalled();
+  });
+});
+
+describe('voice text polished after release', () => {
+  const spoken = message().item.text;
+  const polishReturns = async (record: DurableOutboxRecord, text: string | undefined) => {
+    const refinedText = Promise.resolve(text);
+    trackLateVoiceRefinement(record.item, { submittedText: spoken, refinedText });
+    await refinedText;
+  };
+
+  it('replaces the words of a message that is still waiting on the phone', async () => {
+    const { store, deps } = await setup();
+    let connected = false;
+    const runner = createDurableOutboxDelivery({ ...deps, canRun: () => connected });
+    const record = message('voice-waiting');
+    await store.add(record);
+    const polished = deferred<string | undefined>();
+    trackLateVoiceRefinement(record.item, { submittedText: spoken, refinedText: polished.promise });
+    await runner.run();
+    polished.resolve(' Keep this message. ');
+    await polished.promise;
+    connected = true;
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ clientId: 'voice-waiting', text: 'Keep this message.' }),
+      prepared: expect.objectContaining({ clientId: 'voice-waiting', text: 'Keep this message.' }),
+    }));
+  });
+
+  it.each([
+    ['nothing better came back', undefined, spoken],
+    ['the message was edited meanwhile', 'Keep this message.', 'my own words'],
+  ])('sends the saved words when %s', async (reason, polished, saved) => {
+    const { store, deps, runner } = await setup();
+    const record = message(reason);
+    await store.add(record);
+    await polishReturns(record, polished);
+    await store.update(record, { item: { ...record.item, text: saved } });
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: saved }), prepared: expect.objectContaining({ text: saved }),
+    }));
+  });
+
+  it('never changes a message that may already have reached the computer', async () => {
+    const { store, deps, runner } = await setup();
+    const record = message('voice-handed-over');
+    await store.add(record);
+    deps.enqueue.mockRejectedValueOnce(new Error('response lost'));
+    await runner.run();
+    await polishReturns(record, 'Keep this message.');
+    runner.wake();
+    await runner.run();
+    expect(deps.enqueue.mock.calls.map(([sent]) => [sent.item.text, sent.prepared?.text])).toEqual([[spoken, spoken], [spoken, spoken]]);
+  });
+
+  it('creates the task from the polished words when the first request never got through', async () => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('voice-new-task'),
+      creation: {
+        draft: { workspaceKind: 'dialogue', firstMessage: spoken } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+        deviceName: 'Mac', needsHostCreation: true, planModeArm: false, restorePermissionMode: null,
+      },
+    };
+    const attempts: Array<Array<string | undefined>> = [];
+    const createSessionAndEnqueue = vi.fn(async (sent: DurableOutboxRecord, first: QueuedRemoteMessage) => {
+      attempts.push([sent.item.text, sent.creation?.draft.firstMessage, first.text]);
+      if (attempts.length === 1) throw new DeviceLinkError('BACKPRESSURE', 'queue busy');
+      return { kind: 'accepted' as const, projection: { ...projection(), inputDeliveryVersion: 1 as const, accepted: true } };
+    });
+    const runner = createDurableOutboxDelivery({
+      ...deps, createSessionAndEnqueue, session: async () => null, retryable: isAutoRecoveringRemoteError,
+    });
+    await store.add(record);
+    await runner.run();
+    await polishReturns(record, 'Keep this message.');
+    runner.wake();
+    await runner.run();
+    expect(attempts).toEqual([
+      [spoken, spoken, spoken],
+      ['Keep this message.', 'Keep this message.', 'Keep this message.'],
+    ]);
   });
 });

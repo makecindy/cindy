@@ -1,5 +1,6 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
+import { lateVoiceRefinementPatch } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
@@ -213,6 +214,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       record = await deps.store.update(record, patch);
       attempted.add(record);
     };
+    const applyRefinedText = async () => {
+      const patch = lateVoiceRefinementPatch(record);
+      if (patch) await update(patch);
+    };
     const finish = async (cancelled = false) => {
       if (!current(record)) return;
       if (!isDurableOutboxSettled(record)) {
@@ -406,6 +411,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (!current(record) || !deps.canRun(record)) return;
         if (record.uploads.length) stage('uploads');
         beginPhase('prepare');
+        await applyRefinedText();
         const optimisticSession = deps.optimisticSessionForCreation?.(record);
         const preparedFirst = record.prepared ?? await deps.prepare(record, optimisticSession);
         if (!current(record) || !deps.canRun(record)) return;
@@ -869,6 +875,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         const session = sessionRead ? await sessionRead : undefined;
         if (!current(record)) return;
         beginPhase('prepare');
+        await applyRefinedText();
         const prepared = await deps.prepare(record, session);
         if (!current(record)) return;
         preparation = {
