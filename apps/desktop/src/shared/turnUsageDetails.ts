@@ -63,6 +63,7 @@ export interface BuildTurnUsageDetailsInput extends UsageBillingSource {
     | null
     | undefined
   >;
+  costUsdIsEstimate?: boolean;
   durationMs?: number;
   turnDurationMs?: number;
   firstUserRound?: boolean;
@@ -93,6 +94,7 @@ function uniqueModels(models: BuildTurnUsageDetailsInput['models']): string[] | 
 
 function sanitizePerModelCost(
   list: BuildTurnUsageDetailsInput['perModelCost'],
+  costUsdIsEstimate?: boolean,
 ): TurnUsageDetails['perModelCost'] {
   if (!list || !Array.isArray(list)) return undefined;
   const rows: NonNullable<TurnUsageDetails['perModelCost']> = [];
@@ -102,7 +104,7 @@ function sanitizePerModelCost(
     const structured = normalizeRegionalMoney(item.money);
     const legacy =
       typeof item.costUsd === 'number' && Number.isFinite(item.costUsd) && item.costUsd > 0
-        ? legacyUsdMoney(item.costUsd)
+        ? legacyUsdMoney(item.costUsd, costUsdIsEstimate)
         : undefined;
     const money = structured ?? legacy;
     if (!model || !money || money.amount <= 0) continue;
@@ -246,7 +248,7 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
     .filter((value): value is RegionalMoney => !!value && value.amount > 0);
   const estimatedAmounts = input.estimatedAmounts?.map(normalizeRegionalMoney)
     .filter((value): value is RegionalMoney => value?.kind === 'value-estimate' && value.amount > 0);
-  const perModelCost = sanitizePerModelCost(input.perModelCost);
+  const perModelCost = sanitizePerModelCost(input.perModelCost, input.costUsdIsEstimate);
   const videoSettlements = normalizeVideoSettlementDisplays(input.videoSettlements);
   const additionalCosts = input.additionalCosts?.map(normalizeRegionalMoney).filter((money): money is RegionalMoney => !!money);
   if (totalTokens <= 0 && turnDurationMs === undefined && !additionalCosts?.length && !estimatedAmounts?.length && !actualAmounts?.length && !userTurnAmounts?.length && !perModelCost?.length && !videoSettlements?.length) return null;
@@ -285,12 +287,13 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
   };
 }
 
-export function normalizeTurnUsageDetails(value: unknown): TurnUsageDetails | undefined {
+export function normalizeTurnUsageDetails(value: unknown, costUsdIsEstimate = false): TurnUsageDetails | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
   return (
     buildTurnUsageDetails({
       ...normalizeUsageBillingSource(raw),
+      costUsdIsEstimate,
       actualAmounts: Array.isArray(raw.actualAmounts) ? raw.actualAmounts : undefined,
       userTurnAmounts: Array.isArray(raw.userTurnAmounts) ? raw.userTurnAmounts : undefined,
       estimatedAmounts: Array.isArray(raw.estimatedAmounts) ? raw.estimatedAmounts : undefined,

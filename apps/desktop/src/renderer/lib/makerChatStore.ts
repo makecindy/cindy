@@ -9366,7 +9366,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     if (!p?.sessionId || !p.clientId) return;
     getRemoteHistoryView(p.sessionId)?.invalidate();
     const turnCostIsEstimate = p.turnCostIsEstimate === true;
-    const turnUsageDetails = normalizeTurnUsageDetails(p.turnUsageDetails);
+    const turnUsageDetails = normalizeTurnUsageDetails(p.turnUsageDetails, turnCostIsEstimate);
     const normalizedTurnMoney = normalizeRegionalMoney(p.turnMoney);
     const legacyTurnCostUsd =
       typeof p.turnCostUsd === 'number' && p.turnCostUsd > 0
@@ -9374,7 +9374,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         : undefined;
     const turnMoney =
       normalizedTurnMoney ??
-      (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd) : undefined);
+      (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd, turnCostIsEstimate) : undefined);
     const { sessionId, clientId } = p;
     const userTurnMoney =
       normalizeRegionalMoney(p.userTurnMoney) ??
@@ -19941,7 +19941,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     }
     const agentMeta = m.agentMeta;
     const turnUsageDetails =
-      m.role === 'assistant' ? normalizeTurnUsageDetails(agentMeta?.turnUsageDetails) : undefined;
+      m.role === 'assistant' ? normalizeTurnUsageDetails(agentMeta?.turnUsageDetails, agentMeta?.turnCostIsEstimate === true) : undefined;
     const normalizedTurnMoney =
       m.role === 'assistant' ? normalizeRegionalMoney(agentMeta?.turnCost) : undefined;
     const legacyTurnCostUsd =
@@ -19958,7 +19958,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     const persistedTurnMoney =
       m.role === 'assistant'
         ? (normalizedTurnMoney ??
-          (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd) : undefined))
+          (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd, agentMeta?.turnCostIsEstimate === true) : undefined))
         : undefined;
     const persistedUserTurnMoney =
       m.role === 'assistant' && agentMeta
@@ -20096,15 +20096,18 @@ function projectLegacyUserTurnCosts(
   let hasRealUserBoundary = false;
   let costUsd = 0;
   let hasEstimatedValue = false;
+  let hasActualCost = false;
   for (const message of serverMsgs) {
     if (message.role === 'user' && message.agentMeta?.autoResume !== true) {
       hasRealUserBoundary = true;
       costUsd = 0;
       hasEstimatedValue = false;
+      hasActualCost = Array.isArray(message.agentMeta?.mediaCosts) && message.agentMeta.mediaCosts.length > 0;
       continue;
     }
     if (message.role !== 'assistant' || !hasRealUserBoundary) continue;
     const meta = message.agentMeta;
+    hasActualCost ||= Boolean(meta?.turnCost ?? meta?.turnCostUsd) && meta?.turnCostIsEstimate !== true;
     if (
       typeof meta?.turnCostUsd !== 'number' ||
       !Number.isFinite(meta.turnCostUsd) ||
@@ -20114,14 +20117,14 @@ function projectLegacyUserTurnCosts(
     }
     costUsd += meta.turnCostUsd;
     hasEstimatedValue ||= meta.turnCostIsEstimate === true;
-    if (
-      !normalizeRegionalMoney(meta.userTurnCost) &&
-      (typeof meta.userTurnCostUsd !== 'number' || !(meta.userTurnCostUsd > 0))
-    ) {
+    if (!normalizeRegionalMoney(meta.userTurnCost)) {
+      const recorded = typeof meta.userTurnCostUsd === 'number' && meta.userTurnCostUsd > 0;
+      const userTurnCostUsd = recorded ? meta.userTurnCostUsd! : costUsd;
+      const userTurnCostIsEstimate = recorded ? meta.userTurnCostIsEstimate === true : hasEstimatedValue;
       projected.set(message.clientId, {
-        userTurnMoney: legacyUsdMoney(costUsd),
-        userTurnCostUsd: costUsd,
-        userTurnCostIsEstimate: hasEstimatedValue,
+        userTurnMoney: legacyUsdMoney(userTurnCostUsd, userTurnCostIsEstimate && !hasActualCost && userTurnCostUsd - costUsd < 1e-9),
+        userTurnCostUsd,
+        userTurnCostIsEstimate,
       });
     }
   }

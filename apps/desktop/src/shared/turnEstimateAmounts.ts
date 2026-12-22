@@ -101,7 +101,7 @@ export function turnEstimateAmounts(
   const hasPrimaryEstimate = meta.turnCostIsEstimate === true || primary?.kind === 'value-estimate';
   const supplementalAmounts = supplementalConversationEstimates(meta);
   if (!hasPrimaryEstimate && !supplementalAmounts.length) return [];
-  const details = normalizeTurnUsageDetails(meta.turnUsageDetails);
+  const details = normalizeTurnUsageDetails(meta.turnUsageDetails, meta.turnCostIsEstimate === true);
   const supplemental = supplementalAmounts.map(money => {
     const rows = details?.perModelCost?.filter(row => row.money.currency === money.currency && row.money.kind === 'value-estimate');
     return withEstimateSource(money, details && { ...details, perModelCost: rows });
