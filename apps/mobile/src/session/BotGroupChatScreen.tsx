@@ -326,6 +326,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     threadPageRetries?: number;
     threadEntryFloor?: string;
     threadEntryRevision?: number;
+    threadReadDeferred?: boolean;
     awaitingEntryLayout?: boolean;
   }>({ owner: '' });
   const [savedRead, setSavedRead] = useState<{ visit: typeof mainUnread.current; at: number | null } | null>(null);
@@ -701,13 +702,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       visit.awaitingEntryLayout = !!id;
       stickToBottom.current = !id;
     }
+    const earlier = readBefore !== undefined && chat.loadOlder && tailFloor != null && BigInt(tailFloor) > BigInt(readBefore) + BigInt(1)
+      && (visit.threadPagePending || visit.threadPageCursors?.has(tailFloor) || (visit.threadPageCursors?.size ?? 0) < CHAT_LOAD_MAX_BACKFILL_PAGES)
+      ? tailFloor : undefined;
+    visit.threadReadDeferred = earlier !== undefined && (visit.threadPagePending || !visit.threadPageCursors?.has(earlier));
     if (readBefore !== undefined && chat.verified !== false) {
-      if (chat.loadOlder && tailFloor != null && BigInt(tailFloor) > BigInt(readBefore) + BigInt(1)
-        && (visit.threadPagePending || visit.threadPageCursors?.has(tailFloor) || (visit.threadPageCursors?.size ?? 0) < CHAT_LOAD_MAX_BACKFILL_PAGES)) {
-        earlierThreadPage = tailFloor;
-      } else {
-        visit.entrySettled = true;
-      }
+      earlierThreadPage = earlier;
+      if (earlier === undefined) visit.entrySettled = true;
     }
   }
   useEffect(() => {
@@ -825,7 +826,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     return () => clearTimeout(timer);
   }, [dismissedReadingOwner, viewportOwner]);
   const acknowledge = useCallback(() => {
-    if (separate || waitingForRead || !focused || AppState.currentState !== 'active' || !stickToBottom.current || pauseReadUntilInteraction.current || !group) return;
+    if (separate || waitingForRead || !focused || AppState.currentState !== 'active' || !stickToBottom.current || pauseReadUntilInteraction.current || mainUnread.current.threadReadDeferred || !group) return;
     const measured = viewport.current;
     if (measured.owner !== viewportOwner || measured.measuredGroup !== group
       || measured.viewportHeight <= 0 || measured.contentHeight <= 0
@@ -1385,6 +1386,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (!threadRootId) return;
     mainUnread.current.entrySettled = true;
     mainUnread.current.awaitingEntryLayout = false;
+    mainUnread.current.threadReadDeferred = false;
   }, [threadRootId]);
   const send = async (input: BotGroupSendInput) => {
     settleThreadEntry();
@@ -1458,6 +1460,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (stickToBottom.current) mentionPositionLocked.current = false;
     if (!visit.awaitingEntryLayout && !locatingMention.current && !mentionPositionLocked.current) stickToBottom.current = !processViewport.inspecting.current && (jumpingToBottom.current || atBottom);
     updateAwayFromBottom(processViewport.inspecting.current || !atBottom);
+    if (visit.entrySettled) visit.threadReadDeferred = false;
     acknowledge();
     if (threadRootId && userScrolled.current && !jumpingToBottom.current && !olderError && contentOffset.y < (messageHeights.current.get(threadRootId) ?? 0) + 160) loadOlderReplies();
   };
@@ -1615,6 +1618,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       userScrolled.current = true;
       visit.awaitingEntryLayout = false;
       visit.entrySettled = true;
+      visit.threadReadDeferred = false;
     },
     onLoad: () => {
       if (readingModeRef.current) {
@@ -1945,6 +1949,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             pauseReadUntilInteraction.current = false;
             visit.entrySettled = true;
             visit.awaitingEntryLayout = false;
+            visit.threadReadDeferred = false;
             jumpingToBottom.current = true;
             processViewport.resume();
             stickToBottom.current = true;
