@@ -94,3 +94,34 @@ it('does not retry desktop TURN denial when local clock is accurate and resets o
   await expect(requestDesktopTurn(makeClient(), grant, recoveryFetch, { action: 'revoke' })).resolves.toEqual({ revoked: true });
   expect(recordedAt.at(-1)).toBe(Date.now());
 });
+
+it.each([
+  { action: 'ice' as const, peerDeviceId: 'phone-1' },
+  { action: 'revoke' as const },
+])('caps remote-daemon desktop TURN $action retries at 1 when every rejection shifts Date by >60s', async (operation) => {
+  vi.useFakeTimers();
+  const baseNow = new Date('2026-12-23T07:30:00.000Z').getTime();
+  vi.setSystemTime(baseNow);
+  const identity = generateIdentity('daemon-cap');
+  const root = generateKeyPairSync('ed25519').privateKey;
+  const certificate = issueCertificate(root, {
+    networkId: 'account:test', subject: 'account', identity, role: 'owner', now: baseNow,
+  });
+  const rootPublicKey = publicBytes(root);
+  const grant = {
+    baseUrl: `https://turn-cap-${operation.action}.invalid`,
+    grantId: randomBytes(32).toString('base64url'),
+    expiresAt: baseNow + 600_000,
+  };
+  let shift = 0;
+  const fetchImpl = vi.fn<typeof fetch>(async () => {
+    shift += 120_000;
+    return Response.json(
+      { error: { code: 'FORBIDDEN' } },
+      { status: 403, headers: { date: new Date(baseNow - shift).toUTCString() } },
+    );
+  });
+  const client = new AgentNetClient('https://agent-cap-daemon.invalid', identity, certificate, rootPublicKey);
+  await expect(requestDesktopTurn(client, grant, fetchImpl, operation)).rejects.toThrow('DESKTOP_TURN_DENIED');
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+});

@@ -97,9 +97,9 @@ export class AgentNetSharingClient {
     return this.cardRequest;
   }
   async request<T = unknown>(resource: string, options: SharingRequestOptions): Promise<T> {
-    return this.requestWithClockRetry<T>(resource, options, false, Date.now() + 15_000);
+    return this.requestWithClockRetry<T>(resource, options, false);
   }
-  private async requestWithClockRetry<T = unknown>(resource: string, options: SharingRequestOptions, retriedClockSkew: boolean, deadlineAt: number): Promise<T> {
+  private async requestWithClockRetry<T = unknown>(resource: string, options: SharingRequestOptions, retriedClockSkew: boolean, deadlineAt?: number): Promise<T> {
     this.current(options.isCurrent);
     const resourcePath = /^\/api\/device-link\/(shared-tasks|provider-shares)(\/|$)/.test(resource)
       ? resource.replace('/api/device-link/', '/api/agent-net/sharing/')
@@ -132,8 +132,11 @@ export class AgentNetSharingClient {
       const signature = await signer.sign(requestPayload(options.method, path, toBase64Url(this.options.hash(utf8(body))), proof));
       this.current(options.isCurrent); applicant = toBase64Url(utf8(JSON.stringify({ ...proof, signature })));
     }
-    const remainingMs = Math.max(1, deadlineAt - Date.now());
-    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), remainingMs);
+    const activeDeadline = deadlineAt ?? performance.now() + 15_000;
+    const remainingMs = activeDeadline - performance.now();
+    const controller = new AbortController();
+    const timer = remainingMs > 0 ? setTimeout(() => controller.abort(), remainingMs) : null;
+    if (remainingMs <= 0) controller.abort();
     const abort = () => controller.abort();
     if (options.signal?.aborted) controller.abort(); else options.signal?.addEventListener('abort', abort, { once: true });
     this.requests.add(controller);
@@ -163,7 +166,7 @@ export class AgentNetSharingClient {
             && (errorCode === 'ACCOUNT_AUTH_INVALID' || errorCode === 'PRIVATE_IDENTITY_INVALID' || errorCode === 'PROOF_INVALID'))
           || (response.status === 403 && Boolean(options.applicant)
             && (errorCode === 'PERMISSION_DENIED' || errorCode === 'FORBIDDEN'));
-        if (!retriedClockSkew && clockAdjusted && deadlineAt - Date.now() > 0 && retryableAuthCode) {
+        if (!retriedClockSkew && clockAdjusted && activeDeadline - performance.now() > 0 && retryableAuthCode) {
           shouldRetryClockSkew = true;
         } else {
           if (response.status === 401) this.cached = null;
@@ -175,10 +178,10 @@ export class AgentNetSharingClient {
         this.current(options.isCurrent);
         return value as T;
       }
-    } finally { clearTimeout(timer); controller.abort(); options.signal?.removeEventListener('abort', abort); this.requests.delete(controller); this.receipts.delete(controller); }
+    } finally { if (timer) clearTimeout(timer); controller.abort(); options.signal?.removeEventListener('abort', abort); this.requests.delete(controller); this.receipts.delete(controller); }
     if (shouldRetryClockSkew) {
       this.current(options.isCurrent);
-      return this.requestWithClockRetry<T>(resource, options, true, deadlineAt);
+      return this.requestWithClockRetry<T>(resource, options, true, activeDeadline);
     }
     throw new AgentNetSharingError(401, 'AGENT_NET_SHARING_FAILED');
   }

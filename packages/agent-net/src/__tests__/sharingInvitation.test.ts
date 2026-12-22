@@ -375,3 +375,84 @@ it('clamps sharing origins issuedAt to [certificate.issuedAt, Date.now()] even i
   });
   expect(postedIssuedAt[1]).toBe(certTime);
 });
+
+it('starts AgentNetSharingClient 15s timeout only at first fetch dispatch and shares remaining monotonic budget on retry', async () => {
+  vi.useFakeTimers();
+  const serverNow = new Date('2026-12-23T04:30:00.000Z').getTime();
+  vi.setSystemTime(serverNow);
+  const { identity, bootstrap } = createPrivateNetwork('Sharing timeout');
+  const signer = {
+    identity,
+    sign: async (text: string) => signature(identity.signingPrivateKey, text),
+    random: async () => toBase64Url(new Uint8Array(18).fill(11)),
+  };
+  const abortableDelay = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
+  const slowCardClient = new AgentNetSharingClient({
+    base: 'https://sharing-slow-card.example.test',
+    networkId: bootstrap.networkId,
+    rootPublicKey: bootstrap.rootPublicKey,
+    signer,
+    assertCurrent() {},
+    hash: bytes => bytes,
+    getIdentityCard: async () => {
+      await abortableDelay(11_000);
+      return issuedCard();
+    },
+    fetch: vi.fn(async (_url, init) => {
+      await abortableDelay(5_000, init?.signal ?? undefined);
+      return Response.json({ sharedTasks: ['ok'] });
+    }),
+  });
+  const slowCardPromise = slowCardClient.request('/api/device-link/shared-tasks', { method: 'GET' });
+  await vi.advanceTimersByTimeAsync(11_000);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect(slowCardPromise).resolves.toEqual({ sharedTasks: ['ok'] });
+  slowCardClient.close();
+
+  vi.setSystemTime(serverNow + 135_000);
+  let attempt = 0;
+  let retryAbortedAt = 0;
+  let firstDispatchAt = 0;
+  const retryClient = new AgentNetSharingClient({
+    base: 'https://sharing-retry-budget.example.test',
+    networkId: bootstrap.networkId,
+    rootPublicKey: bootstrap.rootPublicKey,
+    signer,
+    assertCurrent() {},
+    hash: bytes => bytes,
+    getIdentityCard: async () => issuedCard(),
+    fetch: vi.fn(async (_url, init) => {
+      attempt++;
+      if (attempt === 1) {
+        firstDispatchAt = performance.now();
+        await abortableDelay(10_000, init?.signal ?? undefined);
+        vi.setSystemTime(Date.now() + 120_000);
+        return Response.json(
+          { error: { code: 'ACCOUNT_AUTH_INVALID' } },
+          { status: 401, headers: { date: new Date(serverNow).toUTCString() } },
+        );
+      }
+      try {
+        await abortableDelay(10_000, init?.signal ?? undefined);
+      } catch (error) {
+        retryAbortedAt = performance.now();
+        throw error;
+      }
+      return Response.json({ sharedTasks: [] });
+    }),
+  });
+  const retryPromise = retryClient.request('/api/device-link/shared-tasks', { method: 'GET' });
+  const caught = retryPromise.catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(await caught).toBeInstanceOf(Error);
+  expect(attempt).toBe(2);
+  expect(retryAbortedAt - firstDispatchAt).toBe(15_000);
+  retryClient.close();
+});

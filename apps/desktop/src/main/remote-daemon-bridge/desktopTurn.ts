@@ -76,10 +76,10 @@ export function createDesktopTurnProvisioner(profile: string) {
         fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
         fs.writeFileSync(file, grantId, { mode: 0o600 });
         const clockOffsets = client.clockOffsetStore();
-        const deadlineAt = Date.now() + 8000;
+        const deadlineAt = performance.now() + 8000;
         let result: { grantId: string; expiresIn: number } | undefined;
         for (let attempt = 0; attempt < 2; attempt++) {
-          const remainingMs = deadlineAt - Date.now();
+          const remainingMs = deadlineAt - performance.now();
           if (remainingMs <= 0) throw new Error('TURN_GRANT_TIMEOUT');
           const signedOffset = clockOffsets.offsetMs(baseUrl);
           let clockAdjusted = false;

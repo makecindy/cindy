@@ -386,14 +386,15 @@ export class PortableAgentNetClient implements SocketClient {
   }
   private async mediaRequest<T>(method: string, resource: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, body?: Uint8Array, range?: string, signal?: AbortSignal,
     extraHeaders: Record<string, string> = {}, beforeSend?: () => void): Promise<T> {
-    return this.mediaRequestWithClockRetry(method, resource, consume, body, range, signal, extraHeaders, beforeSend, false, Date.now() + 60_000);
+    return this.mediaRequestWithClockRetry(method, resource, consume, body, range, signal, extraHeaders, beforeSend, false);
   }
   private async mediaRequestWithClockRetry<T>(method: string, resource: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, body: Uint8Array | undefined, range: string | undefined, signal: AbortSignal | undefined,
-    extraHeaders: Record<string, string>, beforeSend: (() => void) | undefined, retriedClockSkew: boolean, deadlineAt: number): Promise<T> {
+    extraHeaders: Record<string, string>, beforeSend: (() => void) | undefined, retriedClockSkew: boolean, deadlineAt?: number): Promise<T> {
     const path = this.path(resource), signedOffset = this.clockOffsetMs(), authorization = await this.header(method, path, body);
     this.options.assertCurrent();
     beforeSend?.();
-    const remainingMs = deadlineAt - Date.now();
+    const activeDeadline = deadlineAt ?? performance.now() + 60_000;
+    const remainingMs = activeDeadline - performance.now();
     if (remainingMs <= 0) throw new PortableAgentNetClientError(0, 'AGENT_NET_REQUEST_TIMEOUT');
     const controller = new AbortController();
     let timer = setTimeout(() => controller.abort(), remainingMs);
@@ -415,7 +416,7 @@ export class PortableAgentNetClient implements SocketClient {
         this.options.assertCurrent();
         if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
         const err = requestError(response, errorBody, 'AGENT_NET_MEDIA_REQUEST_FAILED');
-        if (!retriedClockSkew && response.status === 401 && err.code === 'PROOF_INVALID' && clockAdjusted && deadlineAt - Date.now() > 0) {
+        if (!retriedClockSkew && response.status === 401 && err.code === 'PROOF_INVALID' && clockAdjusted && activeDeadline - performance.now() > 0) {
           shouldRetryClockSkew = true;
         } else {
           throw err;
@@ -438,7 +439,7 @@ export class PortableAgentNetClient implements SocketClient {
       controller.abort();
     }
     if (shouldRetryClockSkew) {
-      return this.mediaRequestWithClockRetry(method, resource, consume, body, range, signal, extraHeaders, beforeSend, true, deadlineAt);
+      return this.mediaRequestWithClockRetry(method, resource, consume, body, range, signal, extraHeaders, beforeSend, true, activeDeadline);
     }
     throw new PortableAgentNetClientError(401, 'PROOF_INVALID');
   }

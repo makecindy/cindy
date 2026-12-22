@@ -1,10 +1,13 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createPrivateNetwork, generateIdentity, signature, verifyCertificate } from '@cindy/agent-net-relay';
+import { createPrivateNetwork, generateIdentity, signature, verifyCertificate, verifySignature } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { MEDIA_ENCRYPTED_HEADER_BYTES as HEADER, resetAgentNetClockOffsets, type DelegationRequest } from '@cindy/agent-net-protocol';
+import { MEDIA_ENCRYPTED_HEADER_BYTES as HEADER, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, resetAgentNetClockOffsets, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { PortableAgentNetClient, type BinarySocket } from '../portableClient.js';
+import { AgentNetSharingClient } from '../sharingClient.js';
+import { createProviderShareMembershipReader } from '../sharingMemberships.js';
+import { syncAgentNetSharingOrigins } from '../sharingOrigins.js';
 import { readNativeMedia } from '../nativeMedia.js';
 import type { NativeEnginePort } from '../nativeTransport.js';
 
@@ -1108,35 +1111,40 @@ it('falls back to /api/agent-net/info on node websocket upgrade 401 when the upg
   expect(Math.abs(wsAttempts[1]! - serverNow)).toBeLessThanOrEqual(2_000);
 });
 
-it.each(['portable', 'node'] as const)('calibrates and retries media read/chunk 401 PROOF_INVALID once on cold start (%s)', async kind => {
+it.each(['portable', 'node'] as const)('calibrates and retries media read and putMediaChunk independently from cold start on 401 PROOF_INVALID (%s)', async kind => {
   vi.useFakeTimers();
   const serverNow = new Date('2026-12-23T02:45:00.000Z').getTime();
   vi.setSystemTime(serverNow + 135_000);
-  const relayUrl = `https://media-skew-${kind}.example.test`;
+  const readRelayUrl = `https://media-read-skew-${kind}.example.test`;
+  const uploadRelayUrl = `https://media-upload-skew-${kind}.example.test`;
   const identity = generateIdentity(`media-skew-${kind}`);
   const { bootstrap } = createPrivateNetwork('Media skew', identity);
-  const statuses: number[] = [];
-  const fetchStub: typeof globalThis.fetch = vi.fn(async (url, init) => {
+  const readStatuses: number[] = [];
+  const uploadStatuses: number[] = [];
+  const fetchStub: typeof globalThis.fetch = vi.fn(async (_url, init) => {
     const auth = new Headers(init?.headers).get('authorization') ?? '';
     const decoded = JSON.parse(Buffer.from(auth.slice('AgentNet '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
     const headers = { date: new Date(serverNow).toUTCString() };
+    const isPut = init?.method === 'PUT';
+    const target = isPut ? uploadStatuses : readStatuses;
     if (Math.abs(decoded.proof.at - serverNow) > 90_000) {
-      statuses.push(401);
+      target.push(401);
       return Response.json({ error: { code: 'PROOF_INVALID' } }, { status: 401, headers });
     }
-    statuses.push(200);
-    if (init?.method === 'PUT') return Response.json({ received: 4, complete: true }, { headers });
+    target.push(200);
+    if (isPut) return Response.json({ received: 4, complete: true }, { headers });
     return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers });
   });
   if (kind === 'node') {
-    const client = new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub });
-    const res = await client.mediaResponse('m1');
+    const reader = new AgentNetClient(readRelayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub });
+    const res = await reader.mediaResponse('m1');
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
-    const second = new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub });
-    await expect(second.putMediaChunk('m2', 0, new Uint8Array([5, 6, 7, 8]))).resolves.toEqual({ received: 4, complete: true });
-    expect(statuses).toEqual([401, 200, 200]);
+    const uploader = new AgentNetClient(uploadRelayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub });
+    await expect(uploader.putMediaChunk('m2', 0, new Uint8Array([5, 6, 7, 8]))).resolves.toEqual({ received: 4, complete: true });
+    expect(readStatuses).toEqual([401, 200]);
+    expect(uploadStatuses).toEqual([401, 200]);
   } else {
-    const makePortable = () => new PortableAgentNetClient(relayUrl, {
+    const makePortable = (base: string) => new PortableAgentNetClient(base, {
       identity,
       sign: async text => signature(identity.signingPrivateKey, text),
       random: async () => Buffer.alloc(32, 41).toString('base64url'),
@@ -1147,9 +1155,284 @@ it.each(['portable', 'node'] as const)('calibrates and retries media read/chunk 
       sha256: value => createHash('sha256').update(value).digest('base64url'),
       createWebSocket() { throw new Error('unused'); },
     });
-    const bytes = await makePortable().withMediaResponse('m1', 'bytes=0-3', async res => new Uint8Array(await res.arrayBuffer()));
+    const bytes = await makePortable(readRelayUrl).withMediaResponse('m1', 'bytes=0-3', async res => new Uint8Array(await res.arrayBuffer()));
     expect(bytes).toEqual(new Uint8Array([1, 2, 3, 4]));
-    await expect(makePortable().putMediaChunk('m2', 0, new Uint8Array([5, 6, 7, 8]))).resolves.toEqual({ received: 4, complete: true });
-    expect(statuses).toEqual([401, 200, 200]);
+    await expect(makePortable(uploadRelayUrl).putMediaChunk('m2', 0, new Uint8Array([5, 6, 7, 8]))).resolves.toEqual({ received: 4, complete: true });
+    expect(readStatuses).toEqual([401, 200]);
+    expect(uploadStatuses).toEqual([401, 200]);
   }
+});
+
+it('starts portable media 60s timeout only at first fetch dispatch and shares remaining monotonic budget on retry', async () => {
+  vi.useFakeTimers();
+  const serverNow = new Date('2026-12-23T02:50:00.000Z').getTime();
+  vi.setSystemTime(serverNow);
+  const identity = generateIdentity('media-timeout');
+  const { bootstrap } = createPrivateNetwork('Media timeout', identity);
+  const abortableDelay = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
+  const slowSignClient = new PortableAgentNetClient('https://media-slow-sign.example.test', {
+    identity,
+    sign: async text => {
+      await abortableDelay(40_000);
+      return signature(identity.signingPrivateKey, text);
+    },
+    random: async () => Buffer.alloc(32, 43).toString('base64url'),
+  }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+    verifyCertificate,
+    assertCurrent() {},
+    fetch: vi.fn(async (_url, init) => {
+      await abortableDelay(30_000, init?.signal ?? undefined);
+      return Response.json({ received: 4, complete: true });
+    }),
+    sha256: value => createHash('sha256').update(value).digest('base64url'),
+    createWebSocket() { throw new Error('unused'); },
+  });
+  const slowSignPromise = slowSignClient.putMediaChunk('m-slow', 0, new Uint8Array([1, 2, 3, 4]));
+  await vi.advanceTimersByTimeAsync(40_000);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(slowSignPromise).resolves.toEqual({ received: 4, complete: true });
+
+  vi.setSystemTime(serverNow + 135_000);
+  let attempt = 0;
+  let firstDispatchAt = 0;
+  let retryAbortedAt = 0;
+  const retryBudgetClient = new PortableAgentNetClient('https://media-retry-budget.example.test', {
+    identity,
+    sign: async text => signature(identity.signingPrivateKey, text),
+    random: async () => Buffer.alloc(32, 47).toString('base64url'),
+  }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+    verifyCertificate,
+    assertCurrent() {},
+    fetch: vi.fn(async (_url, init) => {
+      attempt++;
+      if (attempt === 1) {
+        firstDispatchAt = performance.now();
+        await abortableDelay(45_000, init?.signal ?? undefined);
+        vi.setSystemTime(Date.now() + 120_000);
+        return Response.json(
+          { error: { code: 'PROOF_INVALID' } },
+          { status: 401, headers: { date: new Date(serverNow).toUTCString() } },
+        );
+      }
+      try {
+        await abortableDelay(30_000, init?.signal ?? undefined);
+      } catch (error) {
+        retryAbortedAt = performance.now();
+        throw error;
+      }
+      return Response.json({ received: 4, complete: true });
+    }),
+    sha256: value => createHash('sha256').update(value).digest('base64url'),
+    createWebSocket() { throw new Error('unused'); },
+  });
+  const retryPromise = retryBudgetClient.putMediaChunk('m-retry', 0, new Uint8Array([1, 2, 3, 4]));
+  const caught = retryPromise.catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(45_000);
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(await caught).toMatchObject({ code: 'AGENT_NET_REQUEST_TIMEOUT' });
+  expect(attempt).toBe(2);
+  expect(retryAbortedAt - firstDispatchAt).toBe(60_000);
+});
+
+it.each([
+  'node-request',
+  'portable-request',
+  'node-media-read',
+  'portable-media-read',
+  'node-media-upload',
+  'portable-media-upload',
+  'node-connect',
+  'node-connect-info',
+  'portable-connect',
+  'sharing-client',
+  'sharing-memberships',
+  'sharing-origins-401',
+  'sharing-origins-400',
+] as const)('caps clock skew retries at 1 for %s even when every rejection shifts Date by >60s', async pathCase => {
+  vi.useFakeTimers();
+  const baseNow = new Date('2026-12-23T03:30:00.000Z').getTime();
+  vi.setSystemTime(baseNow - 600_000);
+  const identity = generateIdentity(`cap-${pathCase}`);
+  const { bootstrap } = createPrivateNetwork(`Cap ${pathCase}`, identity);
+  vi.setSystemTime(baseNow);
+  const relayUrl = `https://retry-cap-${pathCase}.example.test`;
+  let shift = 0;
+  const nextDateHeader = () => {
+    shift += 120_000;
+    return { date: new Date(baseNow - shift).toUTCString() };
+  };
+  let attempts = 0;
+  const signer = {
+    identity,
+    sign: async (text: string) => signature(identity.signingPrivateKey, text),
+    random: async () => Buffer.alloc(32, 53).toString('base64url'),
+  };
+  const makeCard = async () => {
+    const iat = Math.floor(baseNow / 1000);
+    const card = ['e30', Buffer.from(JSON.stringify({ iat, exp: iat + 300 })).toString('base64url'), 'sig'].join('.');
+    return { card, expiresAt: new Date((iat + 300) * 1000).toISOString() };
+  };
+
+  if (pathCase === 'node-request' || pathCase === 'node-media-read' || pathCase === 'node-media-upload') {
+    const fetchStub: typeof globalThis.fetch = vi.fn(async () => {
+      attempts++;
+      return Response.json({ error: { code: 'PROOF_INVALID' } }, { status: 401, headers: nextDateHeader() });
+    });
+    const client = new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub });
+    const run = pathCase === 'node-request'
+      ? client.request('GET', '/directory')
+      : pathCase === 'node-media-read'
+        ? client.mediaResponse('m1')
+        : client.putMediaChunk('m1', 0, new Uint8Array([1, 2, 3, 4]));
+    await expect(run).rejects.toMatchObject({ status: 401, code: 'PROOF_INVALID' });
+    expect(attempts).toBe(2);
+    return;
+  }
+
+  if (pathCase === 'portable-request' || pathCase === 'portable-media-read' || pathCase === 'portable-media-upload') {
+    const fetchStub: typeof globalThis.fetch = vi.fn(async () => {
+      attempts++;
+      return Response.json({ error: { code: 'PROOF_INVALID' } }, { status: 401, headers: nextDateHeader() });
+    });
+    const client = new PortableAgentNetClient(relayUrl, signer, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+      verifyCertificate,
+      assertCurrent() {},
+      fetch: fetchStub,
+      sha256: value => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket() { throw new Error('unused'); },
+    });
+    const run = pathCase === 'portable-request'
+      ? client.request('GET', '/directory')
+      : pathCase === 'portable-media-read'
+        ? client.withMediaResponse('m1', 'bytes=0-3', async res => new Uint8Array(await res.arrayBuffer()))
+        : client.putMediaChunk('m1', 0, new Uint8Array([1, 2, 3, 4]));
+    await expect(run).rejects.toMatchObject({ status: 401, code: 'PROOF_INVALID' });
+    expect(attempts).toBe(2);
+    return;
+  }
+
+  if (pathCase === 'node-connect' || pathCase === 'node-connect-info') {
+    const fetchStub: typeof globalThis.fetch = vi.fn(async () => Response.json(
+      { protocolVersion: 2 },
+      { status: 200, headers: nextDateHeader() },
+    ));
+    const client = new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, {
+      fetch: fetchStub,
+      createWebSocket: () => {
+        attempts++;
+        const ws = Object.assign(new EventEmitter(), {
+          readyState: 1, bufferedAmount: 0,
+          send() {}, close() {}, terminate() {},
+        });
+        ws.on('newListener', (event) => {
+          if (event !== 'message') return;
+          queueMicrotask(() => ws.emit('unexpected-response', {}, {
+            statusCode: 401,
+            headers: pathCase === 'node-connect' ? nextDateHeader() : {},
+            resume() {},
+          }));
+        });
+        return ws as never;
+      },
+    });
+    await expect(client.connect()).rejects.toThrow('AGENT_NET_UPGRADE_401');
+    expect(attempts).toBe(2);
+    return;
+  }
+
+  if (pathCase === 'portable-connect') {
+    const fetchStub: typeof globalThis.fetch = vi.fn(async () => Response.json(
+      { protocolVersion: 2 },
+      { status: 200, headers: nextDateHeader() },
+    ));
+    const client = new PortableAgentNetClient(relayUrl, signer, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+      verifyCertificate,
+      assertCurrent() {},
+      fetch: fetchStub,
+      sha256: value => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket: () => {
+        attempts++;
+        let fail: BinarySocket['onerror'] = null;
+        return {
+          readyState: 1, bufferedAmount: 0, binaryType: '', onmessage: null, onclose: null,
+          get onerror() { return fail; },
+          set onerror(cb) { fail = cb; if (cb) queueMicrotask(() => cb({ message: 'HTTP 401 Unauthorized' })); },
+          send() {}, close() {},
+        };
+      },
+    });
+    await expect(client.connect()).rejects.toThrow('AGENT_NET_UPGRADE_401');
+    expect(attempts).toBe(2);
+    return;
+  }
+
+  if (pathCase === 'sharing-client') {
+    const fetchStub: typeof globalThis.fetch = vi.fn(async () => {
+      attempts++;
+      return Response.json({ error: { code: 'ACCOUNT_AUTH_INVALID' } }, { status: 401, headers: nextDateHeader() });
+    });
+    const client = new AgentNetSharingClient({
+      base: relayUrl,
+      networkId: bootstrap.networkId,
+      rootPublicKey: bootstrap.rootPublicKey,
+      signer,
+      assertCurrent() {},
+      hash: bytes => createHash('sha256').update(bytes).digest(),
+      getIdentityCard: makeCard,
+      fetch: fetchStub,
+    });
+    try {
+      await expect(client.request('/api/device-link/shared-tasks', { method: 'GET' })).rejects.toMatchObject({ status: 401, code: 'ACCOUNT_AUTH_INVALID' });
+      expect(attempts).toBe(2);
+    } finally {
+      client.close();
+    }
+    return;
+  }
+
+  if (pathCase === 'sharing-memberships') {
+    const fetchStub: typeof globalThis.fetch = vi.fn(async (url) => {
+      if (new URL(String(url)).pathname === '/api/agent-net/info') {
+        return Response.json({ features: [PROVIDER_SHARE_MEMBERSHIPS_FEATURE] });
+      }
+      attempts++;
+      return Response.json({ error: { code: 'ACCOUNT_AUTH_INVALID' } }, { status: 401, headers: nextDateHeader() });
+    });
+    const reader = createProviderShareMembershipReader({
+      signer,
+      hash: bytes => createHash('sha256').update(bytes).digest(),
+      getIdentityCard: makeCard,
+      assertCurrent() {},
+      fetch: fetchStub,
+    });
+    await expect(reader.read(relayUrl)).rejects.toMatchObject({ status: 401, code: 'ACCOUNT_AUTH_INVALID' });
+    expect(attempts).toBe(2);
+    return;
+  }
+
+  const origin = { server: 'https://friend.example.test', networkId: 'private:friend', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
+  const is401 = pathCase === 'sharing-origins-401';
+  const fetchStub: typeof globalThis.fetch = vi.fn(async () => {
+    attempts++;
+    return Response.json(
+      { error: { code: is401 ? 'PROOF_INVALID' : 'INVALID_SHARING_ORIGINS' } },
+      { status: is401 ? 401 : 400, headers: nextDateHeader() },
+    );
+  });
+  const client = new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub });
+  await expect(syncAgentNetSharingOrigins({
+    client,
+    signer,
+    origins: [origin],
+    assertCurrent() {},
+    verifyCertificate,
+    verifySignature,
+  })).rejects.toMatchObject({ status: is401 ? 401 : 400 });
+  expect(attempts).toBe(2);
 });

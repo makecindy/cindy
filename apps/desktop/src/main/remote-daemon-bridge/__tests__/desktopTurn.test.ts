@@ -182,3 +182,51 @@ it('does not retry desktop TURN PUT 403 when local clock is accurate', async () 
     await rm(profile, { recursive: true, force: true });
   }
 });
+
+it('caps desktop TURN PUT retries at 1 even when every 403 shifts Date by more than 60s', async () => {
+  vi.useFakeTimers();
+  const baseNow = new Date('2026-12-23T05:45:00.000Z').getTime();
+  vi.setSystemTime(baseNow);
+  const profile = await mkdtemp(path.join(os.tmpdir(), 'desktop-turn-cap-'));
+  try {
+    const identity = generateIdentity('host');
+    const root = generateKeyPairSync('ed25519').privateKey;
+    const certificate = issueCertificate(root, {
+      networkId: 'account:test', subject: 'account', identity, role: 'owner', now: baseNow,
+    });
+    const rootPublicKey = publicBytes(root);
+    test.client = new AgentNetClient('https://agent-cap.invalid', identity, certificate, rootPublicKey);
+    const config = {
+      mode: 'agent-net' as const, relayUrl: test.client.base, deviceName: 'Mac', certificate, rootPublicKey,
+      signingPrivateKey: identity.signingPrivateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
+      transportPrivateKey: identity.transportPrivateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
+    };
+    let shift = 0;
+    const fetchMock = vi.fn(async () => {
+      shift += 120_000;
+      return Response.json(
+        { error: { code: 'FORBIDDEN' } },
+        { status: 403, headers: { date: new Date(baseNow - shift).toUTCString() } },
+      );
+    });
+    const apiClient = createServerApiClient({
+      fetch: fetchMock,
+      locale: () => 'zh-CN',
+      auth: {
+        getAccessToken: () => test.token,
+        refresh: async () => false,
+        invalidateSession: async () => undefined,
+      },
+      log: { debug() {}, warn() {}, error() {} },
+    });
+    test.request.mockImplementation((...args: Parameters<typeof apiClient>) => apiClient(...args));
+    const provisioner = createDesktopTurnProvisioner(profile);
+    expect(await provisioner.provision(config, 'grant-cap', () => true)).toEqual(config);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally {
+    test.request.mockReset();
+    test.client = null;
+    vi.useRealTimers();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
