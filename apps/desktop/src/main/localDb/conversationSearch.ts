@@ -233,12 +233,19 @@ export async function searchConversations(
     .sort((a, b) => b.score - a.score || activityMs(b.session) - activityMs(a.session) || a.index - b.index);
 
   if (parsedQuery.explicit) {
-    const hits: Array<{ session: ConversationSearchSessionSummary; hit: ConversationSearchContentHit }> = [];
-    const counts = new Map<string, number>();
+    type ExplicitHitEntry = {
+      createdAt: number;
+      id: string;
+      session: ConversationSearchSessionSummary;
+      hit: ConversationSearchContentHit;
+    };
+    const hitsBySession = new Map<string, ExplicitHitEntry[]>();
     const seenMessageIds = new Set<string>();
     const explicitJoin = parsedQuery.all ? 'AND' : 'OR';
     const phraseMatch = buildExplicitMessagesFtsMatch(parsedQuery.terms, explicitJoin);
     const fallbackMatch = buildExplicitFallbackMessagesFtsMatch(parsedQuery.terms, explicitJoin);
+    const compareExplicitHits = (a: { createdAt: number; id: string }, b: { createdAt: number; id: string }) =>
+      b.createdAt - a.createdAt || b.id.localeCompare(a.id);
     const scanExplicitMatches = async (match: string | null, maxPages: number): Promise<boolean> => {
       let capped = false;
       for (let page = 0; page < maxPages; page++) {
@@ -258,18 +265,27 @@ export async function searchConversations(
             ]);
         for (const row of rows.slice(0, EXPLICIT_CONTENT_PAGE_LIMIT)) {
           if (seenMessageIds.has(row.id)) continue;
+          const bucket = hitsBySession.get(row.sessionId);
+          if (bucket && bucket.length >= 3 && compareExplicitHits(row, bucket[2]!) >= 0) continue;
           const visible = visibleMessageTextForConversationSearch(row.role, row.content, row.agentMeta);
           if (!matchExplicitConversationSearchText(visible, parsedQuery)) continue;
           seenMessageIds.add(row.id);
-          const count = counts.get(row.sessionId) ?? 0;
-          if (count >= 3) continue;
-          counts.set(row.sessionId, count + 1);
           const preview = normalizeConversationContentPreview(row.role, row.content, query, 180, row.agentMeta);
-          hits.push({ session: sessionSummaries.get(row.sessionId)!, hit: {
-            messageId: row.id, messageClientId: row.clientId, role: row.role,
-            createdAt: new Date(row.createdAt).toISOString(), snippet: preview.snippet,
-            preview: preview.preview, score: 1, ftsRank: 1, vectorRank: null,
-          } });
+          const nextEntry: ExplicitHitEntry = {
+            createdAt: row.createdAt,
+            id: row.id,
+            session: sessionSummaries.get(row.sessionId)!,
+            hit: {
+              messageId: row.id, messageClientId: row.clientId, role: row.role,
+              createdAt: new Date(row.createdAt).toISOString(), snippet: preview.snippet,
+              preview: preview.preview, score: 1, ftsRank: 1, vectorRank: null,
+            },
+          };
+          const nextBucket = bucket ?? [];
+          nextBucket.push(nextEntry);
+          nextBucket.sort(compareExplicitHits);
+          if (nextBucket.length > 3) nextBucket.length = 3;
+          if (!bucket) hitsBySession.set(row.sessionId, nextBucket);
         }
         if (rows.length <= EXPLICIT_CONTENT_PAGE_LIMIT) break;
         capped = page === maxPages - 1;
@@ -279,13 +295,13 @@ export async function searchConversations(
     const phraseCapped = await scanExplicitMatches(phraseMatch, EXPLICIT_CONTENT_MAX_PAGES);
     let poolCapped = phraseCapped;
     if (!phraseCapped && fallbackMatch !== phraseMatch) {
-      const hadPhraseHits = hits.length > 0;
-      const fallbackCapped = await scanExplicitMatches(
-        fallbackMatch,
-        hadPhraseHits ? 1 : EXPLICIT_CONTENT_MAX_PAGES,
-      );
-      if (!hadPhraseHits) poolCapped = fallbackCapped;
+      const fallbackCapped = await scanExplicitMatches(fallbackMatch, EXPLICIT_CONTENT_MAX_PAGES);
+      poolCapped = phraseCapped || fallbackCapped;
     }
+    const hits = [...hitsBySession.values()]
+      .flat()
+      .sort(compareExplicitHits)
+      .map(({ session, hit }) => ({ session, hit }));
     const explicitCloudHits = await resolveCloudCompanionContentHits({
       cloudHits: await cloudHitsPromise,
       cloudCandidateByBot,
@@ -339,11 +355,7 @@ export async function searchConversations(
         ? hit.ftsRank
         : null;
     if (ftsRank === null && hit.vectorRank === null) continue;
-    const scoreBoost = visibleTextContainsLiteralQuery(visibleText, query)
-      ? EXACT_MATCH_SCORE_BOOST
-      : visibleTextMatchesAllMessagesFtsTokens(visibleText, query)
-        ? ALL_TOKENS_SCORE_BOOST
-        : 0;
+    const scoreBoost = contentRelevanceScoreBoost(visibleText, query);
     contentHits.push({
       session,
       hit: {
@@ -392,6 +404,14 @@ const DIRECT_CLIENT_PREFIX_START = 'chat-direct:';
 const DIRECT_CLIENT_PREFIX_END = 'chat-direct;';
 const CLOUD_SEARCH_HITS_PER_BOT = 3;
 const SQL_IN_CHUNK_SIZE = 400;
+
+function contentRelevanceScoreBoost(visibleText: string, query: string): number {
+  return visibleTextContainsLiteralQuery(visibleText, query)
+    ? EXACT_MATCH_SCORE_BOOST
+    : visibleTextMatchesAllMessagesFtsTokens(visibleText, query)
+      ? ALL_TOKENS_SCORE_BOOST
+      : 0;
+}
 
 async function resolveCloudCompanionContentHits(input: {
   cloudHits: readonly CompanionCloudSearchHit[];
@@ -457,7 +477,12 @@ async function resolveCloudCompanionContentHits(input: {
       gte(messages.clientId, DIRECT_CLIENT_PREFIX_START), lt(messages.clientId, DIRECT_CLIENT_PREFIX_END))).all());
     const seenCloudIds = new Set<string>();
     let added = 0;
-    for (const hit of [...botHits].sort((a, b) => b.createdAt - a.createdAt)) {
+    const rankedBotHits = botHits.map((hit) => {
+      const visibleText = visibleMessageTextForConversationSearch(hit.role, hit.text, null);
+      const boost = input.explicit ? 0 : contentRelevanceScoreBoost(visibleText, input.query);
+      return { hit, boost };
+    }).sort((a, b) => b.boost - a.boost || b.hit.createdAt - a.hit.createdAt);
+    for (const { hit, boost } of rankedBotHits) {
       if (added >= CLOUD_SEARCH_HITS_PER_BOT) break;
       if (seenCloudIds.has(hit.messageId)) continue;
       seenCloudIds.add(hit.messageId);
@@ -468,7 +493,7 @@ async function resolveCloudCompanionContentHits(input: {
         hit: {
           messageId: `cloud:${hit.messageId}`, messageClientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${hit.messageId}`,
           role: hit.role, createdAt: new Date(hit.createdAt).toISOString(), snippet: preview.snippet, preview: preview.preview,
-          score: input.explicit ? 1 : 0.5, ftsRank: null, vectorRank: null,
+          score: input.explicit ? 1 : 0.5 + boost, ftsRank: null, vectorRank: null,
         },
       });
       added += 1;

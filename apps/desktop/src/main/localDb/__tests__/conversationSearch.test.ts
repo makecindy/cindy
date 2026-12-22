@@ -376,25 +376,108 @@ describe('explicit task search', () => {
       }
 
       const quotedUnderscore = await searchConversations({ query: '"ios_build_manifest"' });
-      expect(quotedUnderscore.poolCapped).toBe(false);
+      expect(quotedUnderscore.poolCapped).toBe(true);
       expect(quotedUnderscore.results.map((item) => item.session.id)).toEqual(['target']);
       expect(quotedUnderscore.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-manifest']);
       expect(quotedUnderscore.results[0]?.contentHit?.snippet).toContain('ios_build_manifest');
 
       const quotedPrefix = await searchConversations({ query: '"ios_build_man"' });
-      expect(quotedPrefix.poolCapped).toBe(false);
+      expect(quotedPrefix.poolCapped).toBe(true);
       expect(quotedPrefix.results.map((item) => item.session.id)).toEqual(['target']);
       expect(quotedPrefix.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-manifest']);
 
       const quotedPhrase = await searchConversations({ query: '"login error"' });
-      expect(quotedPhrase.poolCapped).toBe(false);
+      expect(quotedPhrase.poolCapped).toBe(true);
       expect(quotedPhrase.results.map((item) => item.session.id)).toEqual(['target']);
       expect(quotedPhrase.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-phrase']);
       expect(quotedPhrase.results[0]?.contentHit?.snippet).toContain('login error');
 
       const curlyQuoted = await searchConversations({ query: '“ios_build_manifest”' });
-      expect(curlyQuoted.poolCapped).toBe(false);
+      expect(curlyQuoted.poolCapped).toBe(true);
       expect(curlyQuoted.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-manifest']);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('keeps fallback budget, truncation accuracy, newest-3 per session, and cloud relevance tiers', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'multi', 1000, null);
+      insertSearchSession(db, 'structured-old', 900, null);
+      insertSearchSession(db, 'noise', 2000, null);
+      add('raw-1', 'multi', 'login error 1', 100);
+      add('raw-2', 'multi', 'login error 2', 110);
+      add('raw-3', 'multi', 'login error 3', 120);
+      add('json-newest', 'multi', JSON.stringify([{ type: 'text', text: 'login\nerror newest' }]), 500);
+      add('json-beyond-200', 'structured-old', JSON.stringify([{ type: 'text', text: 'login\nerror old' }]), 90);
+      for (let index = 0; index < 210; index++) {
+        add(`login-fine-${index}`, 'noise', `login fine ${index}`, 1000 + index);
+      }
+
+      const merged = await searchConversations({ query: '"login error"' });
+      expect(merged.poolCapped).toBe(false);
+      expect(merged.results.map((item) => item.session.id).sort()).toEqual(['multi', 'structured-old']);
+      const multiResult = merged.results.find((item) => item.session.id === 'multi');
+      expect(multiResult?.contentHits.map((hit) => hit.messageId)).toEqual(['json-newest', 'raw-3', 'raw-2']);
+
+      insertSearchSession(db, 'bot-cloud', 100, null);
+      insertSearchSession(db, 'local-all', 5000, null);
+      db.exec(`
+        UPDATE sessions SET title = 'Cloud', source = 'bot' WHERE id = 'bot-cloud';
+        INSERT INTO bot_profiles (id, display_name, status) VALUES ('bot-1', 'Cloud', 'active');
+        INSERT INTO bot_session_links (session_id, bot_id, role) VALUES ('bot-cloud', 'bot-1', 'canonical');
+      `);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run('local-all-msg', 'local-all-client', 'local-all', 'assistant', 'login worked, then error happened', 5000, null);
+      mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+        hits: [
+          {
+            messageId: 'local-all-msg',
+            sessionId: 'local-all',
+            role: 'assistant',
+            createdAt: 5000,
+            snippet: 'login worked, then error happened',
+            score: 0.03,
+            ftsRank: 1,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{
+              id: 'local-all-msg',
+              sessionId: 'local-all',
+              role: 'assistant',
+              content: 'login worked, then error happened',
+              toolUseId: null,
+              agentMeta: null,
+              createdAt: 5000,
+              rewindAt: null,
+              isHit: true,
+            }],
+          },
+        ],
+        sessions: {},
+        vectorUsed: false,
+        vectorSkipReason: null,
+        nextOffset: null,
+        hasMore: false,
+        poolSize: 1,
+        poolCapped: false,
+      });
+      const cloudRanked = await searchConversations(
+        { query: 'login error', semanticMode: 'keyword', limit: 2 },
+        {
+          searchCloudCompanions: async () => [
+            { teammateId: 'bot-1', messageId: 'cloud-exact', role: 'assistant', text: 'hit login error on startup', createdAt: 100 },
+          ],
+        },
+      );
+      expect(cloudRanked.results.map((item) => item.session.id)).toEqual(['bot-cloud', 'local-all']);
     } finally { clearCurrentDbClient(client); db.close(); }
   });
 
