@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { XdtHelperToolRegistry } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperToolRegistry.js';
+import { registerGetTaskDigestTool } from '../../../../../../packages/lizi-mcps/src/xdt-helper/get_task_digest.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { GhostIdleReaper } from '../ghostIdleReaper.js';
 import { PluginHostToolPollGuard } from '../hostToolPollGuard.js';
-import { handlePluginHostToolRequest } from '../hostToolSlot.js';
+import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { GhostRuntimeState } from '../runtime/GhostRuntime.js';
 
 function makeGhost(
@@ -123,67 +125,103 @@ describe('GhostIdleReaper', () => {
 });
 
 describe('PluginHostToolPollGuard', () => {
-  it('paces repeated get_task_digest idle polls before the generic history threshold', async () => {
-    let now = 10_000;
-    const sleeps: number[] = [];
-    const guard = new PluginHostToolPollGuard({
-      minIntervalMs: 2_500,
-      now: () => now,
-      sleep: async (ms) => {
-        sleeps.push(ms);
-        now += ms;
+  it.each([
+    { interval: 1_000, valid: true, times: [0, 1000, 2000, 3000, 4000, 6500, 9000, 11500, 14000, 16500], idle: 5 },
+    { interval: 3_000, valid: true, times: [0, 3000, 6000, 9000, 12000, 15000], idle: 0 },
+    { interval: 1_000, valid: false, times: [0, 1000, 6500, 11500, 16500], idle: 8 },
+    { interval: 3_000, valid: false, times: [0, 3000, 9000, 15000], idle: 2 },
+    { interval: 3_000, valid: true, times: [0, 3000, 6000, 9000, 12000, 15000], idle: 0, businessError: true },
+  ])('dispatches digest polls for 18 seconds (%j)', async ({ interval, valid, times, idle, businessError }) => {
+    let now = 0;
+    const guard = new PluginHostToolPollGuard({ now: () => now, sleep: async ms => { now += ms; } });
+    const ghost = makeGhost('monitor', { agent: { hostTools: ['history'] } });
+    const registry = new XdtHelperToolRegistry();
+    const taskDigest = vi.fn().mockResolvedValue(businessError
+      ? { ok: false, errorCode: 'INVALID_ARGS', message: 'Unknown device' }
+      : { ok: true, digest: { session_id: 'task-1', title: 'Test', phase: 'idle' } });
+    registerGetTaskDigestTool(registry, { history: {
+      taskDigest, listWorkdirs: vi.fn(), listSessions: vi.fn(), getMessages: vi.fn(), searchChatHistory: vi.fn(),
+    } });
+    const executed: number[] = [];
+    const close = vi.fn(async () => {});
+    const decisions: boolean[] = [];
+    const ports: PluginHostToolPorts = {
+      getGhost: () => ghost,
+      owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+      createRuntime: () => ({
+        describe: name => registry.get(name),
+        call: (name, args) => {
+          executed.push(now);
+          return registry.call(name, args);
+        },
+        close,
+      }),
+      paceIdlePoll: async input => {
+        const decision = await guard.pace(input);
+        if (now < 18_000) decisions.push(decision.isIdlePoll);
+        return decision;
       },
-    });
-
-    const first = await guard.pace({
-      pluginId: 'conversation-map',
-      server: 'cindy_helper',
-      tool: 'get_task_digest',
-      argsJson: JSON.stringify({ session_id: 'task-1' }),
-      current: () => true,
-    });
-    expect(first.isIdlePoll).toBe(false);
-
-    now += 100;
-    const second = await guard.pace({
-      pluginId: 'conversation-map',
-      server: 'cindy_helper',
-      tool: 'get_task_digest',
-      argsJson: JSON.stringify({ session_id: 'task-1' }),
-      current: () => true,
-    });
-
-    expect(second).toMatchObject({ paced: true, delayMs: 2_400, isIdlePoll: true });
-    expect(sleeps).toEqual([2_400]);
+    };
+    const poll = (args: Record<string, string>, current = () => now < 18_000) => handlePluginHostToolRequest('monitor', {
+      type: 'host-tool-request', server: 'cindy_helper', tool: 'get_task_digest', args,
+    }, current, ports);
+    for (let tick = 0; tick < 18_000; tick += interval) {
+      now = Math.max(now, tick);
+      const result = await poll(valid ? { session_id: 'task-1' } : { id: 'task-1' });
+      if (now >= 18_000) break;
+      const expected = valid && !businessError ? '"ok":true' : '"INVALID_ARGS"';
+      expect(result.content[0]).toMatchObject({ text: expect.stringContaining(expected) });
+    }
+    expect(executed).toEqual(times);
+    expect(decisions).toHaveLength(interval === 1_000 ? 10 : 6);
+    expect(decisions.filter(Boolean)).toHaveLength(idle);
+    expect(taskDigest).toHaveBeenCalledTimes(valid ? times.length : 0);
+    expect(close).toHaveBeenCalledTimes(decisions.length + Number(now >= 18_000));
+    if (!valid) {
+      expect((await poll({ session_id: 'task-1' }, () => true)).isError).toBeFalsy();
+      expect(taskDigest).toHaveBeenCalledOnce();
+    }
   });
 
-  it('staggers an initial burst of identical get_task_digest idle polls', async () => {
+  it('checks for repeated schema errors again after a queued poll wakes', async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(20_000);
-    const guard = new PluginHostToolPollGuard();
-    const settled: Array<{ paced: boolean; delayMs: number }> = [];
-    const pending = Array.from({ length: 6 }, () => guard.pace({
-      pluginId: 'conversation-map',
-      server: 'cindy_helper',
-      tool: 'get_task_digest',
-      argsJson: JSON.stringify({ session_id: 'task-1' }),
-      current: () => true,
-    }).then((result) => {
-      settled.push({ paced: result.paced, delayMs: result.delayMs });
-    }));
+    const guard = new PluginHostToolPollGuard({ threshold: 3 });
+    const poll = () => guard.pace({
+      pluginId: 'monitor', server: 'cindy_helper', tool: 'list_sessions', argsJson: '{}', current: () => true,
+    });
+    const first = await poll();
+    const second = await poll();
+    const pending = poll();
+    first.recordResult!(true);
+    second.recordResult!(true);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(await pending).toMatchObject({ rejectInvalidArgs: true, delayMs: 2_500 });
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect((await poll()).rejectInvalidArgs).toBeUndefined();
+  });
 
-    await Promise.resolve();
-    expect(settled).toHaveLength(1);
-    expect(settled[0]).toEqual({ paced: false, delayMs: 0 });
-
-    await vi.advanceTimersByTimeAsync(2_499);
-    expect(settled).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(settled).toHaveLength(2);
-    expect(settled[1]!.delayMs).toBe(2_500);
-
-    await vi.advanceTimersByTimeAsync(30_000);
-    await Promise.all(pending);
+  it.each(['get_task_digest', 'list_sessions', 'get_session_runtime'])('isolates consecutive input errors and resets on foreground activity for %s', async tool => {
+    let foreground = false;
+    let now = 0;
+    const guard = new PluginHostToolPollGuard({ now: () => now, isForegroundActive: () => foreground });
+    const poll = (argsJson = '{}', pluginId = 'monitor') => guard.pace({
+      pluginId, server: 'cindy_helper', tool, argsJson, current: () => true,
+    });
+    (await poll()).recordResult!(true);
+    now += 3_000;
+    (await poll()).recordResult!(false);
+    now += 3_000;
+    (await poll()).recordResult!(true);
+    now += 3_000;
+    (await poll()).recordResult!(true);
+    expect(await poll()).toMatchObject({ rejectInvalidArgs: true, isIdlePoll: true });
+    expect((await poll('{"id":"second"}')).isIdlePoll).toBe(false);
+    expect((await poll('{}', 'another')).isIdlePoll).toBe(false);
+    foreground = true;
+    expect(await poll()).toEqual({ paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false });
+    foreground = false;
+    now += 3_000;
+    expect((await poll()).isIdlePoll).toBe(false);
   });
 
   it('paces repeated identical idle history polls, warns throttled, and leaves pagination or foreground calls unpaced', async () => {
@@ -244,6 +282,7 @@ describe('PluginHostToolPollGuard', () => {
     expect(paced1).toEqual({
       paced: true,
       delayMs: 1_950,
+      recordResult: expect.any(Function),
       suppressInfoLog: true,
       isIdlePoll: true,
     });

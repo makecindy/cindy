@@ -4,7 +4,8 @@ import { GHOST_PROVIDER_INFO_SERVER, GHOST_PROVIDER_INFO_TOOL, parseGhostProvide
 import { projectProviderInfo, type ProviderInfoReading } from './providerInfoSlot.js';
 import type { ModelRegistry } from '@cindy/model-providers';
 import { MODEL_PRICES_SERVER, resolvePluginModelPrices, type PluginModelPriceOverrideSource } from './modelPricesSlot.js';
-import type { HostToolCaller, HostToolRuntime } from '@cindy/mcps';
+import type { HostToolCaller, HostToolRuntime, XdtHelperToolResult } from '@cindy/mcps';
+import type { PollDecision } from './hostToolPollGuard.js';
 import type { GhostPipeHostToolRequest, InstalledGhost } from '../../shared/ghost.js';
 import { ghostControlPointActive, ghostInstallApprovalToken } from '../../shared/ghost.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
@@ -35,7 +36,7 @@ export interface PluginHostToolPorts {
     tool: string;
     argsJson: string;
     current: () => boolean;
-  }): Promise<{ suppressInfoLog?: boolean }>;
+  }): Promise<Partial<PollDecision>>;
   retainedToolResults?(): ToolResultRetention;
   isControlPointSelected?(sessionId: string, point: RetainedPayloadPoint, pluginId: string): boolean;
   modelRegistry?(): ModelRegistry | null;
@@ -44,6 +45,20 @@ export interface PluginHostToolPorts {
 }
 
 const fail = (errorCode: string, message?: string) => ({ isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode, ...(message ? { message } : {}) }) }] });
+
+function isSchemaValidationFailure(result: XdtHelperToolResult, tool: string): boolean {
+  if (result.isError !== true) return false;
+  const block = result.content[0];
+  if (block?.type !== 'text') return false;
+  try {
+    const payload = JSON.parse(block.text);
+    return payload?.ok === false && payload.errorCode === 'INVALID_ARGS' && payload.data?.tool === tool
+      && Array.isArray(payload.data.validation_errors) && payload.data.validation_errors.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 const SERVICE_GROUPS: Readonly<Record<string, GhostHostToolGroup>> = {
   cindy_browser: 'browser', cindy_computer: 'computer', cindy_ssh: 'ssh', cindy_docs: 'docs',
 };
@@ -203,7 +218,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
       pollControl = await ports.paceIdlePoll({ pluginId: id, server, tool: definition.name, argsJson, current: sleepCurrent });
       assertCurrent();
     }
-    const result = await runPluginHostToolCall({
+    const result = pollControl?.rejectInvalidArgs ? fail('INVALID_ARGS') : await runPluginHostToolCall({
       caller, server, tool: definition.name, argsJson,
       ...(callId !== undefined ? { callId } : {}),
       assertCurrent, assertDeliveryCurrent,
@@ -211,6 +226,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     closeStarted = true;
     await runtime.close();
     assertCurrent();
+    pollControl?.recordResult?.(isSchemaValidationFailure(result, definition.name));
     if (!pollControl?.suppressInfoLog) ports.recordCall?.(id, server, definition.name);
     return result;
   } catch (error) {
