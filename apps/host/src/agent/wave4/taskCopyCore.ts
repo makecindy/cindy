@@ -13,6 +13,7 @@ import { migrationScope } from '../../../../desktop/src/main/task-migration/jour
 import { createTaskSourceInspection, estimateTaskSource, type SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { Wave4Scope } from './runtimeOwners.js';
+import { taskPeerRefusal } from './taskCopyWindowCore.js';
 import { settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
 import { providers } from './taskReceiveCore.js';
 import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
@@ -144,7 +145,8 @@ export function createTaskCopySource(input: {
       preSend();
       const reply = await peer.link.invokeTaskMigration(id, TASK_MIGRATION_CHANNEL, [{ action: 'caps' }], { preSend });
       preSend();
-      const view = reply.ok ? reply.result as TaskMigrationView : unsupported();
+      if (!reply.ok) throw new Error(taskPeerRefusal(reply.error));
+      const view = reply.result as TaskMigrationView;
       if (view?.supported !== true || view.deviceId !== id) unsupported();
       return view;
     };
