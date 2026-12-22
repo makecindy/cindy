@@ -1,7 +1,8 @@
-import { useSyncExternalStore } from 'react';
+import { useContext, useSyncExternalStore } from 'react';
 import { ArrowUpRight, ChevronRight, CornerDownRight, ListTodo } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
+import { BotGroupViewSessionContext } from './botGroupViewSessionContext';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
@@ -99,11 +100,13 @@ export function BotGroupLiveTaskCard({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const viewSession = useContext(BotGroupViewSessionContext);
   const state = t(`bots.groupChat.task.live.${task.state}`);
   const asked = task.requesterName ? t('bots.groupChat.task.askedBy', { requester: task.requesterName }) : '';
   const status = [asked, state, task.summary].filter(Boolean).join(' · ');
   const open = () => {
     if (!task.here && task.deviceId) remoteProjectsStore.pinSessionOrigin(task.deviceId, task.taskId);
+    if (viewSession && task.deviceId) return viewSession(task.taskId, task.here ? 'local' : task.deviceId);
     void resolveSessionRoute(task.taskId, undefined, task.here ? undefined : { remote: true }).then(route => navigate(route));
   };
   const title = task.title || t('bots.groupChat.task.untitled');
@@ -156,6 +159,7 @@ function BotGroupPrivateTaskEntry({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const viewSession = useContext(BotGroupViewSessionContext);
   const cloud = useCompanionCloud();
   const selfDeviceId = cloud?.selfDeviceId ?? null;
   const deviceId = taskRef.deviceId ?? fallbackDeviceId ?? null;
@@ -187,6 +191,7 @@ function BotGroupPrivateTaskEntry({
   const dot = status === 'needs-action' ? 'awaiting' : status === 'error' ? 'error' : null;
   const open = () => {
     if (!here && deviceId) remoteProjectsStore.pinSessionOrigin(deviceId, taskRef.taskId);
+    if (viewSession && deviceId && taskRef.deviceId !== null) return viewSession(taskRef.taskId, here ? 'local' : deviceId);
     void resolveSessionRoute(taskRef.taskId, undefined, here ? undefined : { remote: true }).then(route => navigate(route));
   };
   return (
