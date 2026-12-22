@@ -548,9 +548,10 @@ test('a late start never replaces the newer start that superseded it', async t =
   const port = await freePort();
   g.gate(true);
   const first = g.host.start({ port });
-  await until(() => g.launches.length === 1, 'the first launch');
-  const second = g.host.start({ port });
+  let second!: ReturnType<typeof g.host.start>;
   try {
+    await until(() => g.launches.length === 1, 'the first launch');
+    second = g.host.start({ port });
     g.launches[0]!.release();
     assert.deepEqual(await first, { status: 'superseded' });
     assert.equal(g.servers.length, 1);
@@ -644,17 +645,18 @@ test('the shared runner itself closes a late server even when a launch skips its
     started.push(server);
     return server;
   });
-  await until(() => runner.state().status === 'starting', 'the late launch');
   const bind = Promise.withResolvers<void>();
   let waiting = false;
-  const successor = runner.start('second', async () => {
-    waiting = true;
-    await bind.promise;
-    const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port });
-    started.push(server);
-    return server;
-  });
+  let successor!: ReturnType<typeof runner.start>;
   try {
+    await until(() => runner.state().status === 'starting', 'the late launch');
+    successor = runner.start('second', async () => {
+      waiting = true;
+      await bind.promise;
+      const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port });
+      started.push(server);
+      return server;
+    });
     release.resolve();
     assert.deepEqual(await late, { status: 'superseded' });
     assert.equal(started.length, 1);
@@ -662,6 +664,7 @@ test('the shared runner itself closes a late server even when a launch skips its
     await until(() => waiting, 'the successor launch');
     await refused(port);
   } finally {
+    release.resolve();
     bind.resolve();
   }
   const next = await successor;
