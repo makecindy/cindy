@@ -23,6 +23,7 @@ sources:
   - "apps/desktop/src/renderer/hooks/useControllableDevices.ts"
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
   - "apps/desktop/src/renderer/features/remote-desktop/viewerController.ts"
+  - "packages/maker-shared/src/remote-desktop/viewerRuntime.js"
   - "apps/desktop/native/remote-desktop/macos-input.swift"
   - "apps/remote-daemon/src/platform/standbyClipboard.ts"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
@@ -41,8 +42,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-21
-verifiedRevision: 66cdcb2d8a233e0b9421d8b249751072be12f7b0
+verified: 2026-12-22
+verifiedRevision: 6560299070c0bcfccab7574e167f03ba157a7671
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -83,7 +84,7 @@ Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了
 
 也可以点一下远程输入框，按一次 Ctrl+V。Cindy 确认写入成功后才粘贴一次。如果写入失败或剪贴板内容已改变，Cindy 会提示「未能粘贴，请确认远程桌面仍可操作后重试。」，不会粘贴旧内容。请确认仍有控制权，重新复制后再试。
 
-如果旧版连接不支持文本剪贴板，Ctrl+V 会直接输入纯文本，Mac 剪贴板不会更新，右键粘贴可能不可用或得到旧内容。如果提示「剪贴板内容过大，请缩小后重试。」，本次文本不会输入，请分段复制粘贴。
+如果旧版连接不支持文本剪贴板，Ctrl+V 会直接输入纯文本，Mac 剪贴板不会更新，右键粘贴可能不可用或得到旧内容。如果提示「剪贴板内容过大，请缩小后重试。」，本次文本不会输入。连续粘贴时遇到此提示，可以暂停远程操作约 10 秒再试。如果仍有提示，请分成更小的段落粘贴。
 
 ## 在两台电脑之间传文件
 

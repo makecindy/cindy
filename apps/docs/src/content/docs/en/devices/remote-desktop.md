@@ -23,6 +23,7 @@ sources:
   - "apps/desktop/src/renderer/hooks/useControllableDevices.ts"
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
   - "apps/desktop/src/renderer/features/remote-desktop/viewerController.ts"
+  - "packages/maker-shared/src/remote-desktop/viewerRuntime.js"
   - "apps/desktop/native/remote-desktop/macos-input.swift"
   - "apps/remote-daemon/src/platform/standbyClipboard.ts"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
@@ -41,8 +42,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-21
-verifiedRevision: 66cdcb2d8a233e0b9421d8b249751072be12f7b0
+verified: 2026-12-22
+verifiedRevision: 6560299070c0bcfccab7574e167f03ba157a7671
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -83,7 +84,7 @@ After taking control of the Mac desktop, copy plain text on Windows. On supporte
 
 You can also click the remote text field and press Ctrl+V once. Cindy verifies the write before pasting once. If the write fails or the clipboard changes, Cindy displays “Could not paste. Make sure remote control is available and try again.” It does not paste stale content. Check that you still have control, then copy the text again and retry.
 
-On older connections without text clipboard support, Ctrl+V enters plain text directly and leaves the Mac clipboard unchanged. The Paste menu may be unavailable or paste old content. If you see “Clipboard content is too large. Reduce its size and try again.”, Cindy rejects the entire paste. Copy and paste smaller sections.
+On older connections without text clipboard support, Ctrl+V enters plain text directly and leaves the Mac clipboard unchanged. The Paste menu may be unavailable or paste old content. If you see “Clipboard content is too large. Reduce its size and try again.”, Cindy rejected the entire paste. If you just pasted another section, pause remote input for about 10 seconds and try again. If the message persists, paste smaller sections.
 
 ## Transfer files between computers
 
