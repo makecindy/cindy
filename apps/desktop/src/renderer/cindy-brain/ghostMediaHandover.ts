@@ -97,14 +97,12 @@ export async function attachGhostMediaToSession(
 }
 
 function appendDraftAttachment(sessionId: string, attached: AttachedFile): void {
-  const existing = getDraft(sessionId);
+  const existing = getDraft(sessionId) ?? { text: null, attachments: [] };
   saveDraft(
     sessionId,
     {
-      text: existing?.text ?? null,
-      attachments: [...(existing?.attachments ?? []), attached],
-      quotes: existing?.quotes ?? [],
-      browserComments: existing?.browserComments ?? [],
+      ...existing,
+      attachments: [...existing.attachments, attached],
     },
     { preserveRemoteOptimisticRecovery: true },
   );
