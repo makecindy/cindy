@@ -854,6 +854,7 @@
     },
     "viewAllConversations": "すべてのタスク {{count}} 件を表示",
     "viewAllRuns": "すべての実行 {{count}} 回を表示",
+    "viewAllRunsEntry": "すべての実行を表示",
     "preview": {
       "needAttention": "要対応 {{count}} 件",
       "waiting": "対応待ち {{count}} 件",

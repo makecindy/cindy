@@ -854,6 +854,7 @@
     },
     "viewAllConversations": "Lihat semua {{count}} tugas",
     "viewAllRuns": "Lihat semua {{count}} eksekusi",
+    "viewAllRunsEntry": "Lihat semua eksekusi",
     "preview": {
       "needAttention": "{{count}} perlu perhatian",
       "waiting": "{{count}} menunggu",

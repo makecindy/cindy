@@ -7141,6 +7141,7 @@ function AutomationGroupChildren({
     [activeSelectionId, group, homeStatusVersion],
   );
   const hasViewAllRow = hiddenCount > 0 && !!onOpenGroup;
+  const viewAllLabel = t('devices.list.viewAllRunsEntry');
   const viewport = useContext(HomeListViewportContext);
   const childrenRef = useAnimatedRef<ViewInstance>();
   const layoutRevision = useSharedValue(0);
@@ -7208,7 +7209,7 @@ function AutomationGroupChildren({
       {range.trailingSpacerHeight > 0 ? <View pointerEvents="none" style={{ height: range.trailingSpacerHeight }} /> : null}
       {hasViewAllRow ? (
         <HomeReadingRow
-          accessibilityLabel={t('devices.list.viewAllRuns', { count: group.sessionCount })}
+          accessibilityLabel={viewAllLabel}
           accessibilityRole="button"
           onPress={() => onOpenGroup?.(group)}
           rowStyle={styles.viewAllRow}
@@ -7219,7 +7220,7 @@ function AutomationGroupChildren({
           testID={`${testID}.automationViewAll`}
         >
           <Text style={styles.projectViewAllText} numberOfLines={1}>
-            {t('devices.list.viewAllRuns', { count: group.sessionCount })}
+            {viewAllLabel}
           </Text>
           <ChevronRight color={colors.textTertiary} size={iconSize.action} strokeWidth={iconStroke.regular} />
         </HomeReadingRow>

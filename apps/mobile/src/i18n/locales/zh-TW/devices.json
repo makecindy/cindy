@@ -854,6 +854,7 @@
     },
     "viewAllConversations": "檢視全部 {{count}} 條任務",
     "viewAllRuns": "檢視全部 {{count}} 次執行",
+    "viewAllRunsEntry": "檢視全部執行",
     "preview": {
       "needAttention": "{{count}} 個需關注",
       "waiting": "等待處理 {{count}} 個",

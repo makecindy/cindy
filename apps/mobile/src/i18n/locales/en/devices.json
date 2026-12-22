@@ -854,6 +854,7 @@
     },
     "viewAllConversations": "View all {{count}} sessions",
     "viewAllRuns": "View all {{count}} runs",
+    "viewAllRunsEntry": "View all runs",
     "preview": {
       "needAttention": "{{count}} need attention",
       "waiting": "{{count}} waiting",
