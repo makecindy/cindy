@@ -8633,6 +8633,86 @@ describe('PluginMarketService install consent', () => {
     return { item, h };
   }
 
+  it('clears a server consent hold after a confirmed BYOK binding update completes', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byok-attention-settle-'));
+    roots.push(root);
+    const manager = new GhostManager({
+      getRootDir: () => path.join(root, 'ghosts'),
+      mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir),
+    });
+    runtime.receiptManager = manager;
+    setCurrentOrganization();
+    const raw = {
+      schemaVersion: 3, id: 'cindy-org-factory-droid', name: 'Factory Droid', version: '0.1.0',
+      minCindyVersion: '0.1.170', entry: 'main.js', launch: 'resident', settingsHtml: 'settings.html',
+      confirm: true, network: { hosts: ['downloads.factory.ai'] },
+      node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['node/entry.cjs'] },
+      harnesses: [{ id: 'droid', name: 'Factory Droid', protocol: 'acp', entry: 'node/entry.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' } }],
+    };
+    const item = summary({ ghostId: raw.id, name: raw.name, description: null, author: null,
+      scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
+    let file = await writeTestCindyPackage(path.join(root, 'bridge.cindy'), raw, {
+      'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+    });
+    const bytes = fs.readFileSync(file);
+    item.currentRelease = { ...item.currentRelease, version: raw.version,
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
+    const h = harness([item]);
+    let latest = raw;
+    h.api.detail.mockImplementation(async () => parsedDetail(item, { ...latest, namespace: 'acme' }));
+    h.api.download.mockImplementation(async () => ({ url: 'https://downloads.test.invalid/plugin.cindy', expiresAt: '2099-01-01T00:00:00.000Z',
+      sha256: item.currentRelease.sha256, sizeBytes: item.currentRelease.sizeBytes, pluginId: item.id, releaseId: item.currentRelease.id,
+      ghostId: item.ghostId, namespace: 'acme' }));
+    vi.mocked(downloadVerifiedPlugin).mockImplementation(async (_url, _expected, target) => { fs.copyFileSync(file, target); });
+    runtime.install.mockImplementation(async (packagePath: string, opts: { consent: GhostInstallConsentDecision; assertCurrent?: () => void }) => {
+      opts.assertCurrent?.();
+      const inspected = await manager.inspect(packagePath, 'stored-release');
+      if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
+      const existing = manager.list()[0];
+      const approved = verifyGhostPackageApproval(opts.consent, existing ?? null, inspected.manifest, inspected.packageSha256);
+      const result = existing
+        ? await manager.update(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release',
+          expectedInstalledApproval: ghostInstallApprovalToken(existing.approval) })
+        : await manager.install(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release', initiallyEnabled: true });
+      if ('rejection' in result) throw new Error(result.rejection.reason);
+      return result.ghost;
+    });
+    const supplier: ByokProvider = { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1,
+      pluginEngine: { market: 'organization', pluginId: item.id, ghostId: item.ghostId, name: item.name },
+      models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, authoritative: true, providers: [supplier] }));
+    try {
+      await h.service.reconcileByokBindings();
+      latest = { ...raw, version: '0.1.1', network: { hosts: ['downloads.factory.ai', 'factory.ai'] } };
+      file = await writeTestCindyPackage(path.join(root, 'bridge-0.1.1.cindy'), latest, {
+        'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+      });
+      const next = fs.readFileSync(file);
+      item.currentRelease = { ...item.currentRelease, id: 'c' + 'e'.repeat(24), version: '0.1.1',
+        sha256: crypto.createHash('sha256').update(next).digest('hex'), sizeBytes: next.length };
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({
+        source: 'server', pluginId: item.id, releaseKey: item.currentRelease.id,
+      })]);
+
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      const approve = vi.fn(async () => true);
+      await h.service.retryByokBinding(item.id, approve);
+      expect(approve).toHaveBeenCalledOnce();
+      expect(manager.list()[0]?.manifest.version).toBe('0.1.1');
+      expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: item.currentRelease.id });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('clears a replaced source hold only after the matching runtime install completes', async () => {
     const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     try {

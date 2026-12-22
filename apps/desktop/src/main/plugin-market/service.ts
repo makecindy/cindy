@@ -1299,11 +1299,15 @@ export class PluginMarketService {
     await this.idleUpgradeCoordinator?.tick();
   }
 
+  private settleCompletedInstallAttention(pluginId: string, runtimeId?: string): void {
+    this.clearAutomaticUpgradeConsentHoldsForPlugin(pluginId);
+    if (runtimeId) this.clearUninstalledPluginAttention(runtimeId);
+  }
+
   settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string): void {
     if (!deferred) {
       this.clearDeferredManualUpgradeForPlugin(pluginId);
-      this.clearAutomaticUpgradeConsentHoldsForPlugin(pluginId);
-      if (runtimeId) this.clearUninstalledPluginAttention(runtimeId);
+      this.settleCompletedInstallAttention(pluginId, runtimeId);
     }
     this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === pluginId);
   }
@@ -1644,7 +1648,7 @@ export class PluginMarketService {
   private clearAutomaticUpgradeConsentHoldsForPlugin(pluginId: string, owner?: ActiveAppSession): void {
     let removed = false;
     if (owner) {
-      for (const source of ['server', 'custom'] as const) {
+      for (const source of ['server', 'custom', 'organization-default', 'byok-binding'] as const) {
         const key = this.automaticUpgradeRetryKey(owner, source, pluginId);
         if (this.automaticUpgradeConsentHolds.delete(key)) removed = true;
       }
@@ -1653,7 +1657,10 @@ export class PluginMarketService {
         const parts = key.split('\u0000');
         const source = parts[2];
         const heldPluginId = parts.slice(3).join('\u0000');
-        if ((source === 'server' || source === 'custom') && heldPluginId === pluginId) {
+        if (
+          (source === 'server' || source === 'custom' || source === 'organization-default' || source === 'byok-binding')
+          && heldPluginId === pluginId
+        ) {
           this.automaticUpgradeConsentHolds.delete(key);
           removed = true;
         }
@@ -3595,6 +3602,7 @@ export class PluginMarketService {
           const installedRows = matchesIdentity(detail.ghostId);
           if (installedRows.length) {
             this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
+            this.settleCompletedInstallAttention(detail.id, detail.ghostId);
             setByokPluginInstallState(installedRows, 'installed');
           }
         };
