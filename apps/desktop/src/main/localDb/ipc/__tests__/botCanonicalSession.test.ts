@@ -2994,6 +2994,34 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it('starts a source-routed group lane on the saved effort without replacing an existing lane', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
+      harness: 'codex', model: 'gpt', providerId: 'openai',
+      modelChain: [{ harness: 'codex', model: 'gpt', providerId: 'openai', effort: 'max', fastMode: false, modelGroup: 'src:openai' }],
+    }));
+    modelSettings.setBotModelGroupPreview(async (_groupId, pick) => (
+      { harness: 'codex', model: 'gpt', providerId: 'openai', effort: pick?.savedEffort ?? '', fastMode: false }));
+    const effort = (id: string) => (h.sqlite!.prepare('SELECT effort FROM sessions WHERE id = ?').get(id) as { effort: string | null }).effort;
+    const ensure = () => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null });
+    try {
+      const lane = await ensure();
+      if (!lane.ok) throw new Error(lane.message);
+      expect(effort(lane.sessionId)).toBe('max');
+      h.sqlite!.prepare("UPDATE sessions SET effort = 'low' WHERE id = ?").run(lane.sessionId);
+      expect(await ensure()).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      expect(effort(lane.sessionId)).toBe('low');
+      h.sqlite!.prepare("UPDATE sessions SET model = 'old-model' WHERE id = ?").run(lane.sessionId);
+      const moved = await ensure();
+      if (!moved.ok) throw new Error(moved.message);
+      expect(moved.sessionId).not.toBe(lane.sessionId);
+      expect(effort(moved.sessionId)).toBe('max');
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
   it('refuses a read-only guest lane on an engine that cannot open the project read-only, before creating a session', async () => {
     h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
