@@ -447,6 +447,7 @@ vi.mock("lucide-react-native", () => ({
   LockKeyhole: () => null,
   ScanFace: () => null,
   Keyboard: () => null,
+  Globe: () => null,
   SlidersHorizontal: () => null,
   X: () => null,
   Camera: () => null,
@@ -6717,6 +6718,119 @@ describe("remote desktop controls", () => {
         .filter((m) => m.type === "mouseButtons")
         .at(-1),
     ).toMatchObject({ bottomInset: 280, keyboardOpen: true });
+  });
+
+  it("shows floating IME preedit during phone keyboard composition and clears on mode switch", async () => {
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("keyboard").click());
+
+    await viewerMessage({
+      type: "composition",
+      active: true,
+      text: "fang dong",
+    });
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).not.toBeNull();
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]')
+        ?.textContent,
+    ).toBe("fang dong");
+
+    await viewerMessage({ type: "composition", active: false, text: "" });
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).toBeNull();
+
+    await viewerMessage({ type: "composition", active: true, text: "ni hao" });
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).not.toBeNull();
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).toBeNull();
+  });
+
+  it("switches remote input source via capability op and falls back to shortcut on legacy hosts", async () => {
+    const original = fixture.invoke.getMockImplementation()!;
+    let hostSwitchCap = true;
+    let hostPlatform: "darwin" | "win32" = "darwin";
+    let switchOps = 0;
+    fixture.invoke.mockImplementation((...args) => {
+      const op = args[2][0];
+      if (op.op === "capabilities") {
+        return Promise.resolve({
+          version: 1,
+          enabled: true,
+          canControl: true,
+          autoControl: true,
+          platform: hostPlatform,
+          extendedKeys: hostSwitchCap,
+          switchInputSource: hostSwitchCap,
+          displays: [{ id: "main", name: "Main", width: 1920, height: 1080 }],
+        });
+      }
+      if (op.op === "switchInputSource") {
+        switchOps++;
+        return Promise.resolve({ switched: true });
+      }
+      return original(...args);
+    });
+
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    expect(sent().find((m) => m.type === "init")).toMatchObject({
+      extendedKeys: true,
+      macKeyboard: true,
+    });
+    act(() => button("keyboard").click());
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    act(() =>
+      fixture.views["remoteDesktop.keys"].onLayout({
+        nativeEvent: { layout: { width: 370, height: 220 } },
+      }),
+    );
+    await act(async () => {
+      fixture.views["remoteDesktop.key.switchInputSource"].onAccessibilityAction();
+    });
+    expect(switchOps).toBe(1);
+
+    act(() => root.unmount());
+    hostSwitchCap = false;
+    hostPlatform = "win32";
+    fixture.platform = "android";
+    fixture.size = { width: 844, height: 390 };
+    root = createRoot(host);
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    expect(
+      sent()
+        .filter((m) => m.type === "init")
+        .at(-1),
+    ).toMatchObject({
+      extendedKeys: false,
+      macKeyboard: false,
+    });
+    act(() => button("keyboard").click());
+    act(() =>
+      fixture.views["remoteDesktop.keys"].onLayout({
+        nativeEvent: { layout: { width: 780, height: 44 } },
+      }),
+    );
+    await act(async () => {
+      fixture.views["remoteDesktop.key.switchInputSource"].onAccessibilityAction();
+    });
+    expect(sent()).toContainEqual({
+      type: "events",
+      events: [
+        { kind: "key", code: "MetaLeft", down: true },
+        { kind: "key", code: "Space", down: true },
+        { kind: "key", code: "Space", down: false },
+        { kind: "key", code: "MetaLeft", down: false },
+      ],
+    });
   });
 
   it("keeps a video answer arriving after control initialization and ignores it after exit", async () => {

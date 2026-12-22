@@ -1543,7 +1543,10 @@
       "detachToNewWindow": "析為獨窗",
       "dropToMergeSlot": "釋手合入此窗",
       "dragToMergeHint": "釋手合 {{display}} 入目標窗",
-      "dragChildToMergeHint": "拖 {{display}} 至他窗頁籤欄以合"
+      "dragChildToMergeHint": "拖 {{display}} 至他窗頁籤欄以合",
+      "switchInputSource": "切遠端輸入法",
+      "localIme": "用本機輸入法",
+      "localImeHint": "預設徑用遠方之機輸入法。若遠端未備所需輸入法，可啟此項。"
     },
     "settingUnsupported": "此機端尚不支援此設定",
     "privacyScreen": "連時啟隱私畫面",

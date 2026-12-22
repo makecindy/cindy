@@ -1555,7 +1555,10 @@
       "detachToNewWindow": "Detach to new window",
       "dropToMergeSlot": "Drop to merge here",
       "dragToMergeHint": "Release to merge {{display}} into target window",
-      "dragChildToMergeHint": "Drag {{display}} to another tab bar to merge"
+      "dragChildToMergeHint": "Drag {{display}} to another tab bar to merge",
+      "switchInputSource": "Switch remote input method",
+      "localIme": "Use local input method",
+      "localImeHint": "Uses the remote computer’s input method by default. Turn this on when the remote computer has no matching input method."
     },
     "settingUnsupported": "This computer does not support this setting yet",
     "privacyScreen": "Privacy screen while connected",

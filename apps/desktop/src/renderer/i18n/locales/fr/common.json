@@ -1573,7 +1573,10 @@
       "detachToNewWindow": "Détacher dans une nouvelle fenêtre",
       "dropToMergeSlot": "Relâchez pour fusionner ici",
       "dragToMergeHint": "Relâchez pour fusionner {{display}} dans la fenêtre cible",
-      "dragChildToMergeHint": "Glissez {{display}} vers une autre barre d’onglets pour fusionner"
+      "dragChildToMergeHint": "Glissez {{display}} vers une autre barre d’onglets pour fusionner",
+      "switchInputSource": "Changer la méthode de saisie distante",
+      "localIme": "Utiliser la méthode de saisie locale",
+      "localImeHint": "Utilise par défaut la méthode de saisie de l’ordinateur distant. Activez cette option s’il ne dispose pas d’une méthode de saisie adaptée."
     },
     "settingUnsupported": "Cet ordinateur ne prend pas encore en charge ce paramètre",
     "privacyScreen": "Écran de confidentialité pendant la connexion",

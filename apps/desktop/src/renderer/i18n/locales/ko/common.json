@@ -1543,7 +1543,10 @@
       "detachToNewWindow": "새 창으로 분리",
       "dropToMergeSlot": "놓아서 이 창에 합치기",
       "dragToMergeHint": "놓으면 {{display}}을(를) 대상 창에 합칩니다",
-      "dragChildToMergeHint": "{{display}}을(를) 다른 탭 표시줄로 끌어 합치기"
+      "dragChildToMergeHint": "{{display}}을(를) 다른 탭 표시줄로 끌어 합치기",
+      "switchInputSource": "원격 입력기 전환",
+      "localIme": "로컬 입력기 사용",
+      "localImeHint": "기본적으로 원격 컴퓨터의 입력기를 사용합니다. 원격 컴퓨터에 해당 입력기가 없을 때 켜세요."
     },
     "settingUnsupported": "이 컴퓨터는 아직 이 설정을 지원하지 않습니다",
     "privacyScreen": "연결 중 프라이버시 화면 사용",
