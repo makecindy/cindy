@@ -324,12 +324,9 @@ export function createLowPriorityReadGate(
         opened.served ||= success && !superseded;
       }
       if (focus !== opened || (opened && !opened.isCurrent())) return;
-      // Only a page sync that ran its reads and ended in error stops waiting. A stale, superseded or early-returning
-      // sync reports plain `false`, and the page may still be about to read.
       const failedSync = !!opened?.pageSync && errored && opened.pendingReads === 0;
       if (opened ? opened.pendingReads > 0 || (!opened.served && !failedSync) : !success) return;
       if (superseded) return;
-      // A cellular window keeps waiting for the page's next attempt: the link may still be coming back.
       if (failedSync && hold?.cellular) return;
       focus = undefined;
       if (!hold || limit !== 0) return;
