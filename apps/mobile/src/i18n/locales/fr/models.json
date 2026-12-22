@@ -116,7 +116,7 @@
       "minute": "min",
       "second": "s"
     },
-    "groupBadge_many": "Groupe de fournisseurs · {{count}} ordinateurs",
+    "groupBadge_many": "Groupe d'ordinateurs · {{count}} ordinateurs",
     "quotaAverage": "Moyenne restante : {{percent}} %",
     "quotaUpdating": "Quota en attente de mise à jour",
     "quotaResetSoon": "Réinitialisation proche",
