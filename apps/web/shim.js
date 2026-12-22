@@ -79,14 +79,93 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     sidebar: boot.sidebar ?? { pinnedOrder: [], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] },
     voiceInput: boot.voiceInput ?? { settings: {}, history: [] },
   };
+  let ownerGeneration = 1;
+  let ownerGenerationKnown = false;
+  let ownerDataStale = false;
+  let ownerRead = null;
   const ownerStamp = () => ({
-    dataOwnerId: boot.auth?.ownerId ?? null,
-    ownerGeneration: 1,
+    dataOwnerId: window.__cindyBoot?.auth?.ownerId ?? null,
+    ownerGeneration,
   });
   const pinnedOrder = () => Array.from(settingsMirror.sidebar.pinnedOrder ?? []);
+  function publishSidebar() {
+    const { pinnedOrder: order, hiddenProjectKeys, hiddenMainViewGhostIds } = settingsMirror.sidebar;
+    emit('sidebarSettings.onPinnedOrderChanged', Array.from(order ?? []), ownerStamp());
+    emit('sidebarSettings.onHiddenProjectKeysChanged', Array.from(hiddenProjectKeys ?? []), ownerStamp());
+    emit('sidebarSettings.onHiddenMainViewGhostIdsChanged', Array.from(hiddenMainViewGhostIds ?? []), ownerStamp());
+  }
+  const sameOwner = (a, b) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
+  function adoptOwnerData(profile) {
+    settingsMirror.sidebar = profile.sidebar;
+    ownerDataStale = false;
+    publishSidebar();
+    if (settingsMirror.voiceInput || !profile.voiceInput?.settings) return;
+    settingsMirror.voiceInput = profile.voiceInput;
+    syncSnapshots.delete('voiceInput.getDataSnapshot\u0000[]');
+    emit('voiceInput.onDataChanged', { ...profile.voiceInput, history: [] });
+  }
+  async function readOwnerData(read) {
+    do {
+      read.again = false;
+      try {
+        const profile = await rpc('/profile');
+        if (ownerRead !== read) return;
+        const confirmed = await rpc('/auth/state');
+        if (ownerRead !== read) return;
+        if (read.again) continue;
+        if (!confirmed || !sameOwner(confirmed, read.stamp)) break;
+        if (profile?.sidebar && typeof profile.sidebar === 'object') adoptOwnerData(profile);
+      } catch {
+        if (ownerRead !== read) return;
+      }
+    } while (read.again);
+    ownerRead = null;
+  }
+  function refreshOwnerData() {
+    const stamp = ownerStamp();
+    if (!stamp.dataOwnerId) return;
+    ownerDataStale = true;
+    if (ownerRead && sameOwner(ownerRead.stamp, stamp)) {
+      ownerRead.again = true;
+      return;
+    }
+    ownerRead = { stamp, again: false };
+    void readOwnerData(ownerRead);
+  }
+  function applyAuthState(state) {
+    const previous = ownerStamp();
+    (window.__cindyBoot ??= {}).auth = { user: state.user, ownerId: state.dataOwnerId, realm: signedInRealm(state) };
+    if (Number.isInteger(state.ownerGeneration)) ownerGeneration = state.ownerGeneration;
+    const owner = ownerStamp();
+    const ownerChanged = previous.dataOwnerId !== owner.dataOwnerId;
+    const stampChanged = ownerChanged || previous.ownerGeneration !== owner.ownerGeneration;
+    const sessionReplaced = ownerChanged || (stampChanged && ownerGenerationKnown);
+    if (Number.isInteger(state.ownerGeneration)) ownerGenerationKnown = true;
+    if (stampChanged) {
+      ownerRead = null;
+      syncSnapshots.delete('sidebarSettings.loadSnapshot\u0000[]');
+      syncSnapshots.delete('maker.claimLegacyModelVisibilityOwner\u0000[]');
+    }
+    if (ownerChanged) {
+      settingsMirror.sidebar = {};
+      settingsMirror.voiceInput = null;
+      ownerDataStale = false;
+      syncSnapshots.delete('voiceInput.getDataSnapshot\u0000[]');
+    }
+    emit('onAuthStateChange', state);
+    if (stampChanged) publishSidebar();
+    if (sessionReplaced || ownerDataStale) refreshOwnerData();
+  }
   function saveSidebar(change) {
-    return rpc('/settings/sidebar/set', { value: { ...change, dataOwnerId: ownerStamp().dataOwnerId } }).then((saved) => {
+    const stamp = ownerStamp();
+    const generationKnown = ownerGenerationKnown;
+    return rpc('/settings/sidebar/set', { value: { ...change, dataOwnerId: stamp.dataOwnerId } }).then((saved) => {
+      const current = ownerStamp();
+      if (generationKnown ? !sameOwner(current, stamp) : current.dataOwnerId !== stamp.dataOwnerId) {
+        throw new Error('sidebar change was made for another account');
+      }
       if (saved && typeof saved === 'object') settingsMirror.sidebar = saved;
+      if (ownerRead) ownerRead.again = true;
       return settingsMirror.sidebar;
     });
   }
@@ -270,7 +349,10 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       return undefined;
     },
     'reportStartupGateStall': () => undefined,
-    'voiceInput.getDataSnapshot': () => settingsMirror.voiceInput,
+    'voiceInput.getDataSnapshot': () => {
+      if (!settingsMirror.voiceInput) throw new Error('voice input data is not loaded for this account');
+      return settingsMirror.voiceInput;
+    },
     'maker.send': async (args) => {
       const [sessionId, message, createOpts] = args ?? [];
       const prompt = typeof message === 'string' ? message : (message?.content ?? '');
@@ -386,8 +468,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'maker.setThinkingEnabled': (args) => rpc('/sessions/set-thinking-enabled', { sessionId: args?.[0], enabled: args?.[1] }),
     'maker.listDesktopCommands': () => ({ success: true, commands: STATIC.emptyList }),
     'maker.claimLegacyModelVisibilityOwner': () => ({
-      dataOwnerId: window.__cindyBoot?.auth?.ownerId ?? null,
-      ownerGeneration: 1,
+      ...ownerStamp(),
       canWriteOwnerScoped: Boolean(window.__cindyBoot?.auth?.ownerId),
       claimed: false,
       claimedByOtherOwner: false,
@@ -476,6 +557,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     },
     'localThemes.listSync': () => STATIC.localThemes,
     'authHasPersistedSessionHintSync': () => Boolean(boot.auth?.user),
+    'authGetOrgSplashSync': () => null,
     'appearanceSettings.getSync': () => settingsMirror.appearance,
     'appearanceSettings.get': () => Promise.resolve({ value: settingsMirror.appearance, overrides: {} }),
     'appearanceSettings.setPatch': async (args) => {
@@ -886,6 +968,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'appearanceSettings.getSync': true,
     'appShortcuts.getState': true,
     'voiceInput.getReadinessCached': true,
+    'voiceInput.getHistory': true,
+    'voiceInput.getHistoryForRefinement': true,
     'voiceInput.getSystemPermissionsCached': true,
   };
 
@@ -925,8 +1009,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       beforeEvents: async (signal) => {
         const auth = await requestHost('/api/auth/state', null, 'POST', signal);
         if (signal.aborted) return;
-        (window.__cindyBoot ??= {}).auth = { user: auth.user, ownerId: auth.dataOwnerId, realm: signedInRealm(auth) };
-        emit('onAuthStateChange', auth);
+        ownerRead = null;
+        applyAuthState(auth);
       },
       onState: (state) => {
         connectionState = state;
@@ -936,8 +1020,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         (window.__hostEvents ??= []).push(parsed);
         if (window.__hostEvents.length > 200) window.__hostEvents.shift();
         if (parsed.type === 'auth_changed') {
-          (window.__cindyBoot ??= {}).auth = { user: parsed.user, ownerId: parsed.dataOwnerId, realm: signedInRealm(parsed) };
-          emit('onAuthStateChange', parsed);
+          applyAuthState(parsed);
         } else if (parsed.type === 'interaction_request') {
           emit('maker.onInteractionRequest', { sessionId: parsed.sessionId, request: parsed.request });
         } else if (parsed.type === 'interaction_dismissed') {
@@ -980,14 +1063,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             settingsMirror.appShortcuts = parsed.value;
             emit('appShortcuts.onChanged', parsed.value);
           } else if (parsed.domain === 'sidebar') {
-            settingsMirror.sidebar = parsed.value;
-            syncSnapshots.delete('sidebarSettings.loadSnapshot\u0000[]');
-            if (Array.isArray(parsed.value?.pinnedOrder)) {
-              emit('sidebarSettings.onPinnedOrderChanged', parsed.value.pinnedOrder, ownerStamp());
-            }
-            if (Array.isArray(parsed.value?.hiddenProjectKeys)) {
-              emit('sidebarSettings.onHiddenProjectKeysChanged', parsed.value.hiddenProjectKeys, ownerStamp());
-            }
+            refreshOwnerData();
           }
         } else if (parsed.type === 'appearance_changed') {
           settingsMirror.appearance = parsed.appearance;
