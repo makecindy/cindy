@@ -2741,13 +2741,15 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     );
 
     await h.service.snapshot();
-    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+    const initial = h.service.listAutomaticUpdateAttention();
+    expect(initial).toHaveLength(1);
+    expect(initial[0]?.sourceUnavailable).toBeUndefined();
 
     onConsentHoldsChanged.mockClear();
     fs.renameSync(marketDir, backupDir);
     try {
       await h.service.snapshot({ discoveryOnly: true });
-      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([{ ...initial[0], sourceUnavailable: true }]);
       expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
     } finally {
       fs.renameSync(backupDir, marketDir);
@@ -2755,7 +2757,7 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
 
     onConsentHoldsChanged.mockClear();
     await h.service.snapshot({ discoveryOnly: true });
-    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+    expect(h.service.listAutomaticUpdateAttention()).toEqual(initial);
     expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
 
     onConsentHoldsChanged.mockClear();

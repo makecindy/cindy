@@ -4,6 +4,7 @@ export interface PluginUpdateAttentionHold {
   releaseKey: string;
   contentKey: string;
   busy?: boolean;
+  sourceUnavailable?: boolean;
 }
 
 export function automaticUpdateRequiresConsent(
@@ -15,20 +16,6 @@ export function automaticUpdateRequiresConsent(
     && contentKey !== undefined
     && held.releaseKey === releaseId
     && held.contentKey === contentKey;
-}
-
-export function visibleAttentionHolds(
-  holds: readonly PluginUpdateAttentionHold[],
-  unavailable: { server: boolean; customSourceNames: readonly string[] },
-): PluginUpdateAttentionHold[] {
-  const names = new Set(unavailable.customSourceNames);
-  return holds.filter((hold) => {
-    if (hold.source === 'server') return !unavailable.server;
-    const market = hold.pluginId.startsWith('custom:')
-      ? decodeURIComponent(hold.pluginId.slice('custom:'.length).split('/')[0] ?? '')
-      : '';
-    return market === '' || !names.has(market);
-  });
 }
 
 export function pluginUpdateAttentionHoldKey(
@@ -109,5 +96,7 @@ export function shouldShowPluginUpdateAttention(input: {
 }): boolean {
   if (!input.sameOwner || input.secondaryOrSidebarWindow) return false;
   const ignoredKeys = new Set(input.ignoredBatchKey?.split('\n'));
-  return input.holds.some((hold) => !hold.busy && !ignoredKeys.has(pluginUpdateAttentionHoldKey(hold)));
+  return input.holds.some((hold) => !hold.busy
+    && !hold.sourceUnavailable
+    && !ignoredKeys.has(pluginUpdateAttentionHoldKey(hold)));
 }

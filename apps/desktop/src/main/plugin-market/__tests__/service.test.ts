@@ -8753,8 +8753,8 @@ describe('PluginMarketService install consent', () => {
     expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
   });
 
-  it('hides server attention holds when the server catalog is unavailable and preserves that state across custom-only queries', async () => {
-    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+  it('keeps the offline server hold and its unavailable flag across custom-only queries', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     const onConsentHoldsChanged = vi.fn();
     h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
 
@@ -8764,11 +8764,18 @@ describe('PluginMarketService install consent', () => {
     onConsentHoldsChanged.mockClear();
     h.api.read.mockRejectedValueOnce(new Error('market offline'));
     await h.service.snapshot({ discoveryOnly: true });
-    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    const offline = [{
+      source: 'server',
+      pluginId: item.id,
+      releaseKey: item.currentRelease.id,
+      contentKey: item.currentRelease.id,
+      sourceUnavailable: true,
+    }];
+    expect(h.service.listAutomaticUpdateAttention()).toEqual(offline);
     expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
 
     await h.service.query({ scope: 'custom', counts: false });
-    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(h.service.listAutomaticUpdateAttention()).toEqual(offline);
   });
 
   it('prunes server attention holds and notifies when a held plugin disappears from a healthy server catalog', async () => {
@@ -8824,17 +8831,19 @@ describe('PluginMarketService install consent', () => {
     h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
     try {
       await h.service.snapshot();
-      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      const initial = h.service.listAutomaticUpdateAttention();
+      expect(initial).toHaveLength(1);
+      expect(initial[0]?.sourceUnavailable).toBeUndefined();
 
       onConsentHoldsChanged.mockClear();
       h.api.read.mockRejectedValueOnce(new Error('server unreachable'));
       await expect(h.service.refreshCatalogForForeground()).rejects.toThrow('server unreachable');
-      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([{ ...initial[0], sourceUnavailable: true }]);
       expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
 
       onConsentHoldsChanged.mockClear();
       await expect(h.service.refreshCatalogForForeground()).resolves.toBe('completed');
-      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(initial);
       expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
     } finally {
       h.service.disposeIdleUpgradeGate();

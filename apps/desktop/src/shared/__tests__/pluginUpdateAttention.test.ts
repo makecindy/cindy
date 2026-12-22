@@ -6,7 +6,6 @@ import {
   mergeIgnoredPluginUpdateAttentionBatch,
   pluginUpdateAttentionBatchKey,
   shouldShowPluginUpdateAttention,
-  visibleAttentionHolds,
   type PluginUpdateAttentionHold,
 } from '../pluginUpdateAttention';
 
@@ -103,17 +102,14 @@ describe('plugin update attention', () => {
     expect(holds.size).toBe(0);
   });
 
-  it('drops holds whose source is unavailable', () => {
-    const custom = {
-      source: 'custom' as const,
-      pluginId: 'custom:Unreachable%20Plugins/weather',
-      releaseKey: 'release-2',
-      contentKey: 'digest',
-    };
-    expect(visibleAttentionHolds([hold, custom], {
-      server: true,
-      customSourceNames: ['Unreachable Plugins'],
-    })).toEqual([]);
+  it('suppresses only unavailable holds and keeps their dismissal keys stable', () => {
+    const offline = { ...hold, sourceUnavailable: true };
+    const input = { ignoredBatchKey: null, sameOwner: true, secondaryOrSidebarWindow: false };
+    expect(shouldShowPluginUpdateAttention({ ...input, holds: [offline] })).toBe(false);
+    expect(shouldShowPluginUpdateAttention({ ...input, holds: [offline, secondHold] })).toBe(true);
+    const ignoredBatchKey = mergeIgnoredPluginUpdateAttentionBatch(null, [offline, secondHold]);
+    expect(shouldShowPluginUpdateAttention({ ...input, ignoredBatchKey, holds: [hold, secondHold] })).toBe(false);
+    expect(shouldShowPluginUpdateAttention({ ...input, holds: [hold] })).toBe(true);
   });
 
   it('does not notify when the hold still matches', () => {

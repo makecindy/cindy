@@ -185,9 +185,13 @@ describe('pluginUpdateAttentionStore', () => {
     await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
   });
 
-  it('ignores a busy custom update until its package content changes', async () => {
+  it.each([
+    ['busy', { busy: true }],
+    ['offline', { sourceUnavailable: true }],
+    ['busy and offline', { busy: true, sourceUnavailable: true }],
+  ] as const)('ignores a %s custom update until its package content changes', async (_, flags) => {
     const customHold = { ...holdA, source: 'custom' as const, pluginId: 'custom:market/plugin', contentKey: 'package-a' };
-    holds = [{ ...customHold, busy: true }];
+    holds = [{ ...customHold, ...flags }];
     render(<AttentionProbe />);
     await waitFor(() => expect(listUpdateAttention).toHaveBeenCalledOnce());
     expect(screen.getByTestId('attention').textContent).toBe('off');

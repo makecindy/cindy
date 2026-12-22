@@ -47,6 +47,7 @@ export const PLUGIN_MARKET_IPC: readonly HostIpcEntry[] = [
       releaseKey: text,
       contentKey: text,
       busy: { ...boolean, optional: true },
+      sourceUnavailable: { ...boolean, optional: true },
     }) } },
   { ...read, contractVersion: 2, nativeOnly: true, channel: 'plugin-market:official-model-plugins',
     params: [{ ...text, maxLength: 4096, optional: true, nullable: true }],

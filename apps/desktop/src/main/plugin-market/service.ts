@@ -81,7 +81,7 @@ import type {
   PluginRemovalUserNotice,
   PluginMarketSourceIdentity,
 } from '../../shared/pluginMarket.js';
-import { visibleAttentionHolds } from '../../shared/pluginUpdateAttention.js';
+import type { PluginUpdateAttentionHold } from '../../shared/pluginUpdateAttention.js';
 import {
   customMarketPluginId,
   customMarketReleaseId,
@@ -1803,11 +1803,12 @@ export class PluginMarketService {
     });
   }
 
-  listAutomaticUpdateAttention(): import('../../shared/pluginUpdateAttention').PluginUpdateAttentionHold[] {
+  listAutomaticUpdateAttention(): PluginUpdateAttentionHold[] {
     if (!canCaptureMarketOwner()) return [];
     const owner = getActiveAppSession();
     const prefix = [owner.mode, owner.dataOwnerId].join('\u0000') + '\u0000';
-    const holds: import('../../shared/pluginUpdateAttention').PluginUpdateAttentionHold[] = [];
+    const holds: PluginUpdateAttentionHold[] = [];
+    const sameAvailabilityOwner = this.attentionAvailabilityOwnerKey === this.attentionOwnerKey(owner);
     for (const [key, held] of this.automaticUpgradeConsentHolds) {
       if (!key.startsWith(prefix) || held.ownerGeneration !== owner.generation) continue;
       const rest = key.slice(prefix.length).split('\u0000');
@@ -1816,16 +1817,16 @@ export class PluginMarketService {
       if (source !== 'server' && source !== 'custom') continue;
       const scheduled = this.deferredManualUpgrades.get(this.deferredManualUpgradeKey(owner, pluginId));
       if (scheduled?.releaseId === held.releaseKey) continue;
+      const sourceUnavailable = sameAvailabilityOwner && (source === 'server'
+        ? this.serverCatalogUnavailable
+        : this.unavailableCustomSourceNames.has(parseCustomMarketPluginId(pluginId)?.marketName ?? ''));
       holds.push({
         source, pluginId, releaseKey: held.releaseKey, contentKey: held.contentKey,
         ...(this.isAttentionHoldBusy(held) ? { busy: true } : {}),
+        ...(sourceUnavailable ? { sourceUnavailable: true } : {}),
       });
     }
-    const sameAvailabilityOwner = this.attentionAvailabilityOwnerKey === this.attentionOwnerKey(owner);
-    return visibleAttentionHolds(holds, {
-      server: sameAvailabilityOwner && this.serverCatalogUnavailable,
-      customSourceNames: sameAvailabilityOwner ? [...this.unavailableCustomSourceNames] : [],
-    });
+    return holds;
   }
 
   noteAttentionAvailability(

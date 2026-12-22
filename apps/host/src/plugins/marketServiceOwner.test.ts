@@ -1056,13 +1056,14 @@ async function heldUpdateFixture(t: TestContext) {
 test('foreground catalog failures and recovery update the background attention owner', async t => {
   const { commands, state, open } = await heldUpdateFixture(t);
   const healthy = state.after;
+  const initial = commands.listAutomaticUpdateAttention();
   state.after = () => new Response(null, { status: 503 });
   await commands['plugin-market:query'](open().request, { counts: false });
-  assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
+  assert.deepEqual(commands.listAutomaticUpdateAttention(), [{ ...initial[0], sourceUnavailable: true }]);
   state.after = healthy;
   const recovered = await commands['plugin-market:query'](open().request, { counts: false });
   assert.equal(recovered.unavailableReason, null);
-  assert.equal(commands.listAutomaticUpdateAttention().length, 1);
+  assert.deepEqual(commands.listAutomaticUpdateAttention(), initial);
 });
 
 test('successful Host market uninstall clears its consent hold and publishes the change', async t => {
