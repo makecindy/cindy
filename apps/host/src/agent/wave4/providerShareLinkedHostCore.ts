@@ -1,17 +1,21 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { AgentNetSharingClient, AgentNetSharingError, type SharingRequestOptions } from '@cindy/agent-net';
-import type { DelegationRequest } from '@cindy/agent-net-protocol';
+import { agentNetSharingSubject, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { identityFromSeed, signature } from '@cindy/agent-net-relay';
 import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import {
   LINKED_SHARES_LIMITS, findHostedGuest, fitHostedVaultBudget, hostedGuestKey, linkedVaultValid, nextHostedGuestAt,
   sameLinkedRoute, withHostedGuest, withPendingUnlink, withoutHostedGuests,
-  type HostedGuest, type HostedLink, type LinkRoute, type LinkedGuestRef, type LinkedSharesVault,
+  type HostedGuest, type HostedLink, type JoinedLink, type LinkRoute, type LinkedGuestRef, type LinkedSharesVault,
 } from '../../../../desktop/src/main/device-link/agentNetLinkedSharesVaultCore.js';
 import {
   parseProviderShareAgentNetLinkRequest, type ProviderShareAgentNetLinkResponse,
 } from '../../../../desktop/src/shared/providerShareAgentNetLink.js';
+import { createLinkedJoiner, type ProviderShareLinkedJoinSources } from './providerShareLinkedJoinCore.js';
+import {
+  createLinkedLive, type LinkedLiveTimers, type LinkedScopedBinding, type LinkedScopedSocketOpener, type ProviderShareLinkedLiveSources,
+} from './providerShareLinkedLiveCore.js';
 
 export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   dormant: '属主侧关联分享（§17 L1）：登记来宾双钥、来访准入、撤回、待解绑与恢复。休眠，不注册通道、不进 hostIpcEntries，不起定时器；待解绑的重试只记下一次可推进的时间，由调用方再调 reconcile。',
@@ -24,10 +28,14 @@ export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   superseded: '登记请求发出前记下撤回序号；服务器答复时这个来宾已被撤回、或这个分享已进入待解绑，就丢弃这次答复、不写回来宾，返回 link-failed，来宾需要重新发起登记。',
   grantless: '调用方拿不到写权时传 null，apply 只改内存、不落盘，也不在这里重新捕获写权；只有落盘本身失败才算没保存。',
   retry: 'reconcile 只要还有待解绑没推进（落盘失败、没有写权、没有成员客户端或服务器失败），就返回下一次可推进的时间（至多 unlinkRetryMs 后），不返回 null；属主换了才返回 null。',
-  unsaved: '内存里有没落盘的改动（无写权的撤权、服务器 remove 成功后清理待解绑时写权丢了、换网络直接丢弃的待解绑）时记 unsaved；reconcile 拿到写权就先把当前内存整份补存（文件被桌面改过则照常退场重读，墓碑保证撤权与解绑不回来），补存成功前一直返回重试时间。补存的是当前内存，期间新登记的来宾和分享会一并保存，不会被误删。重开存储时只要还有墓碑（上次撤权、解绑或退出加入没存上）就记 unsaved，写权回来无需别的写入即可补存。补存失败不挡本轮：属主不再拥有的分享照常在内存拒绝、记墓碑并让执行委托失效，再返回重试时间；但只要内存还有没存上的改动就不向服务器发解绑（写入时才发现文件被改等情况下内存可能已过时），等存储落盘后再解绑；补存时存储被改过而退场，就按新读出的存储重来一次（重新捕获写权、核对代次）。',
+  unsaved: '内存里有没落盘的改动（无写权的撤权、服务器 remove 成功后清理待解绑时写权丢了、换网络直接丢弃的待解绑）时记 unsaved；reconcile 拿到写权就先把当前内存整份补存（文件被桌面改过则照常退场重读，墓碑保证撤权与解绑不回来），补存成功前一直返回重试时间。补存的是当前内存，期间新登记的来宾和分享会一并保存，不会被误删。重开存储时只要还有墓碑（上次撤权、解绑或退出加入没存上，三种都算）就记 unsaved，写权回来无需别的写入即可补存。补存失败不挡本轮：属主不再拥有的分享照常在内存拒绝、记墓碑并让执行委托失效，再返回重试时间；但只要内存还有没存上的改动就不向服务器发解绑（写入时才发现文件被改等情况下内存可能已过时），等存储落盘后再解绑；补存时存储被改过而退场，就按新读出的存储重来一次（重新捕获写权、核对代次）。',
   route: '来宾换到新路由登记时，同一分享在旧路由下的其他来宾随之移除，也调用 invalidate 让它们之前捕获的授权失效。',
   admission: '准入记活跃时落盘若发现存储已被改过而退场旧状态，这次准入改用重新读出的存储再判一次（不再记活跃），不凭旧状态放行。',
   stale: '向服务器发解绑前重读存储密文：桌面在上次失败后改过存储（例如重新登记了这个分享并存回来宾双钥）就退场旧状态，按新读出的存储重来一次，只解绑新存储里仍是待解绑的分享，不凭内存里过时的待解绑删掉桌面刚恢复的服务器链接；没有待解绑时不重读，读不出就等下次重试。',
+  provisional: '重开存储时由解绑墓碑套成待解绑的分享先算暂定：拒绝来访，但 reconcile 用属主列表确认前，其他写入（登记、活动、撤权、加入方提交与退出）都按存储里原来的样子（去掉已撤权来宾）写回，墓碑留着；属主仍不拥有才由 reconcile 确认写成待解绑。这样桌面重新登记后的任何先到写入都不会把待解绑写进文件、再引出 remove。内存里已待解绑、存储里还没记下的分享（暂定的，或本次 reconcile 刚标记还没存上的），其来宾被撤权时也按存储那份记墓碑、撤回授权，属主重新拥有后重读存储也不会让它回来。',
+  reowned: 'reconcile 先清掉属主重新拥有的分享的解绑墓碑：开关关再开或换代次期间桌面重新登记了同一分享时，重开存储不再把它改回待解绑、也不向服务器发 remove；当前内存里它已因墓碑或本次未存上的解绑成了待解绑，就退场按存储重读。撤权与退出加入的墓碑不受影响；只清当前代次所在存储的墓碑，其他存储不受这次属主列表影响。',
+  joiner: '加入方（L2）与属主侧共用同一份存储、写权和墓碑：退出加入按 [shareId, seed] 记墓碑，落盘失败或重开存储后仍保持退出。',
+  live: '加入方套接字（L3）在提供 liveNet 时由这里装好交给加入方；套接字守卫要求同一份状态仍是当前、加入方仍满足条件、该链接种子与成员未变。状态退场（换属主、存储被改）时停掉全部套接字，由下一轮加入方调用按需重装。调用方自带 joiner.live 时以调用方为准。',
   member: '属主客户端必须是官方服务、账号网络、本机设备的直连成员客户端；supportsLinked 缺省视为不支持，返回 relay-unsupported。',
 } as const;
 
@@ -63,6 +71,19 @@ export interface ProviderShareLinkedHostSources {
   business(route: LinkRoute, member: AgentNetClient, seed: string, check: () => void): LinkedBusinessClient;
   log: { info(message: string): void; warn(message: string): void };
   now?(): number;
+  joiner?: ProviderShareLinkedJoinSources;
+  liveNet?: ProviderShareLinkedLiveNet;
+}
+
+export interface ProviderShareLinkedLiveNet {
+  binding(): LinkedScopedBinding | null;
+  node(): LinkedScopedSocketOpener | null;
+  user(): string | null;
+  transport: ProviderShareLinkedLiveSources['transport'];
+  timers: LinkedLiveTimers;
+  business(route: LinkRoute, seed: string, check: () => void): AgentNetSharingClient;
+  random?(): number;
+  factories?: Pick<ProviderShareLinkedLiveSources, 'createClient' | 'createLease' | 'createApi'>;
 }
 
 interface State {
@@ -76,6 +97,8 @@ interface State {
   lastTouchSaveAt: number;
   unlinkRetryAt: Map<string, number>;
   unsaved: boolean;
+  saved: LinkedSharesVault;
+  provisional: Set<string>;
 }
 
 type Grant = { check(): void };
@@ -88,28 +111,48 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
   const now = () => sources.now?.() ?? Date.now();
   let state: State | null = null;
   let closed = false;
-  const tombstones = new Map<string, { revoked: Map<string, LinkedGuestRef>; unlinked: Set<string> }>();
+  const tombstones = new Map<string, { revoked: Map<string, LinkedGuestRef>; unlinked: Set<string>; forgotten: Set<string> }>();
   const withdrawnAt = new Map<string, number>();
   let withdrawals = 0;
   const shareMark = (shareId: string) => JSON.stringify(['share', shareId]);
+  const joinedMark = (link: { shareId: string; seed: string }) => JSON.stringify([link.shareId, link.seed]);
 
   function tombstonesFor(id: string) {
     let entry = tombstones.get(id);
-    if (!entry) { entry = { revoked: new Map(), unlinked: new Set() }; tombstones.set(id, entry); }
+    if (!entry) { entry = { revoked: new Map(), unlinked: new Set(), forgotten: new Set() }; tombstones.set(id, entry); }
     return entry;
   }
 
-  function restrict(id: string, vault: LinkedSharesVault): LinkedSharesVault {
+  function restrict(id: string, vault: LinkedSharesVault, unlink = true): LinkedSharesVault {
     const entry = tombstones.get(id);
     if (!entry) return vault;
-    return { ...vault, hosted: vault.hosted.map(h => entry.unlinked.has(h.shareId)
+    return { ...vault, hosted: vault.hosted.map(h => unlink && entry.unlinked.has(h.shareId)
       ? (h.pendingUnlink ? h : { ...h, guests: [], pendingUnlink: true as const })
-      : { ...h, guests: h.guests.filter(g => !entry.revoked.has(hostedGuestKey(h.shareId, g))) }) };
+      : { ...h, guests: h.guests.filter(g => !entry.revoked.has(hostedGuestKey(h.shareId, g))) }),
+      joined: vault.joined.filter(j => !entry.forgotten.has(joinedMark(j))) };
+  }
+
+  function reowned(owned: ReadonlyMap<string, ReadonlySet<string>>) {
+    const key = sources.scope();
+    if (closed || !key) return;
+    let id: string;
+    try { id = state?.key === key ? state.store.id : sources.vault(key).id; } catch { return; }
+    const entry = tombstones.get(id);
+    if (!entry) return;
+    let reread = false;
+    for (const shareId of entry.unlinked) {
+      if (!owned.has(shareId)) continue;
+      entry.unlinked.delete(shareId);
+      if (state?.store.id === id && state.vault.hosted.some(h => h.shareId === shareId && h.pendingUnlink)) reread = true;
+    }
+    if (entry.revoked.size + entry.unlinked.size + entry.forgotten.size === 0) tombstones.delete(id);
+    if (reread) retire();
   }
 
   function retire() {
     const s = state;
     state = null;
+    live?.stopAll();
     if (s) for (const client of s.business.values()) client.close();
   }
 
@@ -117,9 +160,22 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     if (closed || state !== s || sources.scope() !== s.key) throw ownerChanged();
   }
 
+  function durable(s: State, vault: LinkedSharesVault): LinkedSharesVault {
+    const held = (h: HostedLink) => h.pendingUnlink && s.provisional.has(h.shareId);
+    if (!vault.hosted.some(held)) return vault;
+    const revoked = tombstones.get(s.store.id)?.revoked;
+    const hosted: HostedLink[] = [];
+    for (const h of vault.hosted) {
+      if (!held(h)) { hosted.push(h); continue; }
+      const saved = s.saved.hosted.find(f => f.shareId === h.shareId);
+      if (saved) hosted.push({ ...saved, guests: saved.guests.filter(g => !revoked?.has(hostedGuestKey(h.shareId, g))) });
+    }
+    return { ...vault, hosted };
+  }
+
   function encode(s: State, vault: LinkedSharesVault) {
     guard(s);
-    const cipher = s.codec.encrypt(JSON.stringify(vault));
+    const cipher = s.codec.encrypt(JSON.stringify(durable(s, vault)));
     guard(s);
     return cipher;
   }
@@ -144,10 +200,13 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
       vault = saved;
     }
     if (sources.scope() !== key || closed) throw ownerChanged();
+    const saved = restrict(store.id, vault, false);
     vault = restrict(store.id, vault);
     const marks = tombstones.get(store.id);
-    const unsaved = !!marks && marks.revoked.size + marks.unlinked.size > 0;
-    state = { key, store, codec, cipher, vault, business: new Map(), persistedAt: new Map(), lastTouchSaveAt: 0, unlinkRetryAt: new Map(), unsaved };
+    const unsaved = !!marks && marks.revoked.size + marks.unlinked.size + marks.forgotten.size > 0;
+    const provisional = new Set(saved.hosted.filter(h => !h.pendingUnlink && marks?.unlinked.has(h.shareId)).map(h => h.shareId));
+    state = { key, store, codec, cipher, vault, business: new Map(), persistedAt: new Map(), lastTouchSaveAt: 0, unlinkRetryAt: new Map(), unsaved,
+      saved, provisional };
     return state;
   }
 
@@ -167,11 +226,15 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     }
     const cipher = encrypted ?? encode(s, s.vault);
     if (Buffer.byteLength(cipher, 'utf8') > LINKED_SHARES_LIMITS.vaultBytes) throw new Error('AGENT_NET_LINKED_SHARES_TOO_LARGE');
+    const written = durable(s, s.vault);
     s.store.write(cipher, () => { guard(s); grant.check(); });
     s.cipher = cipher;
+    s.saved = written;
     s.unsaved = false;
     s.persistedAt.clear();
-    tombstones.delete(s.store.id);
+    for (const shareId of s.provisional) if (!s.vault.hosted.some(h => h.shareId === shareId && h.pendingUnlink)) s.provisional.delete(shareId);
+    if (s.provisional.size) tombstones.set(s.store.id, { revoked: new Map(), unlinked: new Set(s.provisional), forgotten: new Set() });
+    else tombstones.delete(s.store.id);
   }
 
   function apply(s: State, vault: LinkedSharesVault, label: string, grant: Grant | null) {
@@ -349,7 +412,11 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
   async function revokeGuests(match: (controller: string) => boolean): Promise<void> {
     const s = tryOpen();
     if (!s) return;
-    const { hosted, removed } = withoutHostedGuests(s.vault, ref => match(providerShareGuestPeer(ref.shareId, ref.memberId, ref.deviceId)));
+    const hit = (ref: LinkedGuestRef) => match(providerShareGuestPeer(ref.shareId, ref.memberId, ref.deviceId));
+    const { hosted, removed } = withoutHostedGuests(s.vault, hit);
+    const held = withoutHostedGuests({ ...s.saved, hosted: s.saved.hosted.filter(h => !h.pendingUnlink
+      && s.vault.hosted.some(v => v.shareId === h.shareId && v.pendingUnlink)) }, hit).removed;
+    removed.push(...held.filter(ref => !removed.some(r => hostedGuestKey(r.shareId, r) === hostedGuestKey(ref.shareId, ref))));
     if (!removed.length) return;
     const marks = tombstonesFor(s.store.id);
     for (const ref of removed) {
@@ -377,8 +444,10 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
   }
 
   async function reconcileOnce(owned: ReadonlyMap<string, ReadonlySet<string>>, reopen: boolean): Promise<{ nextAt: number | null }> {
+    reowned(owned);
     const s = tryOpen();
     if (!s) return { nextAt: null };
+    if (s.provisional.size) { s.provisional.clear(); s.unsaved = true; }
     let grant: Grant | null = null;
     try { grant = sources.authority.capture(); } catch { grant = null; }
     const ours = () => state === s || (state === null && !closed && sources.scope() === s.key);
@@ -450,6 +519,66 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     };
   }
 
+  const liveNet = sources.liveNet;
+  const live: ReturnType<typeof createLinkedLive> | null = liveNet ? createLinkedLive({
+    binding: () => liveNet.binding(),
+    node: () => liveNet.node(),
+    current(link) {
+      const s = state;
+      if (!s) throw ownerChanged();
+      guard(s);
+      if (sources.joiner?.eligible() !== true
+        || !s.vault.joined.some(j => j.shareId === link.shareId && j.seed === link.seed && j.memberId === link.memberId)) throw ownerChanged();
+    },
+    device: () => sources.device(),
+    guestSubject(route) {
+      const user = liveNet.user();
+      return user ? agentNetSharingSubject(user, sources.realm(), route.region) : null;
+    },
+    business(route, check) {
+      const s = state;
+      if (!s) throw ownerChanged();
+      return liveNet.business(route, s.vault.seed, () => { guard(s); check(); });
+    },
+    transport: liveNet.transport,
+    joined: (): readonly JoinedLink[] => joiner.joined(),
+    notedExecutor: (shareId, device): boolean => joiner.notedExecutor(shareId, device),
+    leave: (shareId, link): void => { joiner.leave(shareId, link); },
+    hostUnavailable: (shareId, link): void => { joiner.relink(shareId, link).catch((error: unknown) => sources.log.warn(`linked share relink failed: ${String(error)}`)); },
+    timers: liveNet.timers,
+    now,
+    random: liveNet.random,
+    log: sources.log,
+    ...liveNet.factories,
+  }) : null;
+  const joinerSources: ProviderShareLinkedJoinSources | undefined = sources.joiner && live && !sources.joiner.live
+    ? { ...sources.joiner, eligible: () => sources.joiner!.eligible(), live: live.port }
+    : sources.joiner;
+
+  const joiner = createLinkedJoiner<State>({
+    open,
+    tryOpen,
+    current: s => state === s && !closed,
+    guard,
+    capture() { try { return sources.authority.capture(); } catch { return null; } },
+    commit(s, vault, grant) {
+      const previous = s.vault;
+      s.vault = vault;
+      try { persist(s, grant); } catch (error) {
+        if (state === s) s.vault = previous;
+        throw error;
+      }
+    },
+    apply,
+    forgotten: (s, link) => { tombstonesFor(s.store.id).forgotten.add(joinedMark(link)); },
+    device: () => sources.device(),
+    official: () => sources.official(),
+    realm: () => sources.realm(),
+    now,
+    log: sources.log,
+    sources: joinerSources,
+  });
+
   return {
     link,
     admission,
@@ -457,6 +586,8 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     reconcile,
     hosted,
     executorSource,
+    joiner,
+    live,
     close() { closed = true; retire(); },
   };
 }
@@ -465,13 +596,13 @@ export type ProviderShareLinkedHost = ReturnType<typeof createProviderShareLinke
 
 export function createLinkedBusinessClient(input: {
   route: LinkRoute;
-  member: AgentNetClient;
+  member?: AgentNetClient;
   seed: string;
   device: string;
   fetch: typeof fetch;
   identityCard(nonce: string, check: () => void): Promise<{ card: string; expiresAt: string }>;
   check(): void;
-}): LinkedBusinessClient {
+}): AgentNetSharingClient {
   const identity = identityFromSeed('cindy-agent-net/linked-sharing-business/1', input.seed, input.device);
   return new AgentNetSharingClient({
     base: input.route.server, networkId: input.route.networkId, rootPublicKey: input.route.rootPublicKey,
@@ -480,7 +611,7 @@ export function createLinkedBusinessClient(input: {
     hash: (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(),
     assertCurrent: input.check,
     fetch: input.fetch,
-    memberAuthorization: (method, resource, body) => { input.check(); return input.member.header(method, resource, body); },
+    memberAuthorization: input.member ? (method, resource, body) => { input.check(); return input.member!.header(method, resource, body); } : undefined,
     getIdentityCard: nonce => input.identityCard(nonce, input.check),
   });
 }

@@ -220,6 +220,7 @@ function BubbleHarness({ body, kind = 'user', automationOrigin: origin }) {
   const displayBubbleBody = body;
   const bubbleBody = body;
   const hasPluginInvocations = false;
+  const pluginDirective = undefined;
   const userBubbleColors = undefined;
   const wallpaper = 'none';
   const wallpaperActive = false;
