@@ -402,10 +402,23 @@ describe('foreground reads without a network transition', () => {
     const list = gate.run('pr', start, prs);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(start).not.toHaveBeenCalled();
-    sync(false);
+    sync.failed();
     await vi.advanceTimersByTimeAsync(250);
     await expect(list).resolves.toBe(1);
     expect(summary).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ trigger: 'task-sync', releasedBy: 'idle' }));
+    gate.dispose();
+  });
+
+  it('keeps holding lists when a page sync ends without a result because it was stale or superseded', async () => {
+    const gate = createLowPriorityReadGate();
+    const sync = gate.beginTaskSync('visible', yes)!;
+    const start = vi.fn(async () => 1);
+    const list = gate.run('pr', start, prs);
+    sync(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(36_000);
+    await expect(list).resolves.toBe(1);
     gate.dispose();
   });
 

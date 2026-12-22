@@ -4829,6 +4829,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const formatted = formatRemoteError(err);
         setSyncError(formatted);
         latchOutboxTransportHold(formatted);
+        finishTaskSync?.failed();
         throw err;
       }
     } finally {

@@ -75,7 +75,7 @@ interface QueuedRead {
   waiters: { resolve(value: unknown): void; reject(reason: unknown): void }[];
 }
 
-export type LatestReadHandle = ((success?: boolean) => void) & { sending(): void };
+export type LatestReadHandle = ((success?: boolean) => void) & { sending(): void; failed(): void };
 
 interface ReadProtectionSummary {
   trigger: 'foreground' | 'cellular' | 'focus' | 'task-sync';
@@ -315,7 +315,7 @@ export function createLowPriorityReadGate(
     if (!window && !opened) return;
     if (opened) opened.pendingReads += 1;
     let settled = false;
-    const finish = (success = true) => {
+    const finish = (success = true, errored = false) => {
       if (settled) return;
       settled = true;
       const superseded = !!hold && hold !== window && (hold.cellular || !opened);
@@ -324,8 +324,9 @@ export function createLowPriorityReadGate(
         opened.served ||= success && !superseded;
       }
       if (focus !== opened || (opened && !opened.isCurrent())) return;
-      // A page sync reports once per attempt, retries happen inside it, so a failed end means nothing is reading any more.
-      const failedSync = !!opened?.pageSync && !success && opened.pendingReads === 0;
+      // Only a page sync that ran its reads and ended in error stops waiting. A stale, superseded or early-returning
+      // sync reports plain `false`, and the page may still be about to read.
+      const failedSync = !!opened?.pageSync && errored && opened.pendingReads === 0;
       if (opened ? opened.pendingReads > 0 || (!opened.served && !failedSync) : !success) return;
       if (superseded) return;
       // A cellular window keeps waiting for the page's next attempt: the link may still be coming back.
@@ -337,6 +338,7 @@ export function createLowPriorityReadGate(
       recoveryTimer = setTimeout(() => resume(failedSync ? 'idle' : 'latest'), Math.max(0, Math.min(RAMP_STEP_MS, hold.until - now())));
     };
     finish.sending = () => { window = hold; };
+    finish.failed = () => finish(false, true);
     return finish;
   };
 
