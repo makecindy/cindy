@@ -5395,6 +5395,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               getEffort: () => mutableEffort,
               getPermissionMode: () => mutablePermissionMode,
               getFastMode: () => mutableFastMode,
+              resolveRequestStartedAt: opts.resolveRequestStartedAt,
               getSdkSessionId: () => sdkSessionId,
               modelUsageCumulativeStartsAtZero: () =>
                 modelUsageStartsAtZeroQueries.has(currentQ),

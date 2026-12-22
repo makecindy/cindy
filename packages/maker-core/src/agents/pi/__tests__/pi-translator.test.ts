@@ -14,6 +14,7 @@ import {
   PI_DEFAULT_RUNNING_STATUS,
   pushPiTurnStartReset,
   pushPiTurnStartStatus,
+  recordPiRequestStartedAt,
   rollbackPiHostTurnStart,
   translatePiEvent,
   usageSnapshotOf,
@@ -3979,4 +3980,62 @@ describe('#10651 DSML output', () => {
       }
     },
   );
+});
+
+describe('Pi request dispatch timestamps', () => {
+  it('stamps each turn usage segment with its recorded request dispatch time across multiple calls', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const firstDispatchedAt = Date.parse('2026-12-21T11:59:58+08:00');
+    const secondDispatchedAt = Date.parse('2026-12-21T12:00:05+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+
+      recordPiRequestStartedAt(ctx, firstDispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'toolUse',
+            content: [],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      recordPiRequestStartedAt(ctx, secondDispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 2000, output: 200 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number; inputTokens: number }> };
+      };
+      expect(done.usage?.segments).toHaveLength(2);
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(firstDispatchedAt);
+      expect(done.usage?.segments?.[1]?.requestedAt).toBe(secondDispatchedAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(firstDispatchedAt);
+      expect(ctx.usageReceipts[1]?.requestedAt).toBe(secondDispatchedAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
 });

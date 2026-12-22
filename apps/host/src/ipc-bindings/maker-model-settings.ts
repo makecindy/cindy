@@ -156,6 +156,31 @@ const PRIORITY_PRICE_FIELDS = {
   inputTokenPriceBands: 'optional',
 } as const satisfies ResultFields<NonNullable<ModelPriceQuote['priority']>>;
 
+const MODEL_PRICE_TIME_OF_USE_TARIFF_FIELDS = {
+  inputPerMtok: 'required',
+  outputPerMtok: 'required',
+  cacheReadPerMtok: 'optional',
+  cacheCreatePerMtok: 'optional',
+  cacheCreate1hPerMtok: 'optional',
+} as const satisfies ResultFields<NonNullable<ModelPriceQuote['timeOfUse']>['offPeak']>;
+
+const MODEL_PRICE_TIME_OF_USE_FIELDS = {
+  schedule: 'required',
+  offPeak: 'required',
+} as const satisfies ResultFields<NonNullable<ModelPriceQuote['timeOfUse']>>;
+
+const MODEL_PRICE_OVERRIDE_TIME_OF_USE_OFF_PEAK_FIELDS = {
+  inputPerMtok: 'required',
+  outputPerMtok: 'required',
+  cacheReadPerMtok: 'optional',
+  cacheCreatePerMtok: 'optional',
+} as const satisfies ResultFields<NonNullable<ModelPriceOverrideValues['timeOfUse']>['offPeak']>;
+
+const MODEL_PRICE_OVERRIDE_TIME_OF_USE_FIELDS = {
+  schedule: 'required',
+  offPeak: 'required',
+} as const satisfies ResultFields<NonNullable<ModelPriceOverrideValues['timeOfUse']>>;
+
 const MODEL_PRICE_QUOTE_FIELDS = {
   providerId: 'required',
   modelId: 'required',
@@ -169,6 +194,7 @@ const MODEL_PRICE_QUOTE_FIELDS = {
   cacheCreate1hPerMtok: 'optional',
   priority: 'optional',
   inputTokenPriceBands: 'optional',
+  timeOfUse: 'optional',
   costDiscount: 'optional',
   currencyInferred: 'optional',
 } as const satisfies ResultFields<ModelPriceQuote>;
@@ -179,6 +205,7 @@ const MODEL_PRICE_OVERRIDE_VALUES_FIELDS = {
   outputPerMtok: 'optional',
   cacheReadPerMtok: 'optional',
   cacheCreatePerMtok: 'optional',
+  timeOfUse: 'optional',
 } as const satisfies ResultFields<ModelPriceOverrideValues>;
 
 const MODEL_PRICE_OVERRIDE_VIEW_FIELDS = {
@@ -190,6 +217,7 @@ const MODEL_PRICE_OVERRIDE_VIEW_FIELDS = {
   conflict: 'required',
   registryUpdatedAt: 'required',
   allowedCurrencies: 'required',
+  timeOfUseSchedule: 'optional',
 } as const satisfies ResultFields<ModelPriceOverrideView>;
 
 const PRICE_OVERRIDE_TABLES = {
@@ -199,11 +227,17 @@ const PRICE_OVERRIDE_TABLES = {
   'result.reference.priority': PRIORITY_PRICE_FIELDS,
   'result.reference.priority.inputTokenPriceBands[]': PRICE_BAND_FIELDS,
   'result.reference.inputTokenPriceBands[]': PRICE_BAND_FIELDS,
+  'result.reference.timeOfUse': MODEL_PRICE_TIME_OF_USE_FIELDS,
+  'result.reference.timeOfUse.offPeak': MODEL_PRICE_TIME_OF_USE_TARIFF_FIELDS,
   'result.effective': MODEL_PRICE_QUOTE_FIELDS,
   'result.effective.priority': PRIORITY_PRICE_FIELDS,
   'result.effective.priority.inputTokenPriceBands[]': PRICE_BAND_FIELDS,
   'result.effective.inputTokenPriceBands[]': PRICE_BAND_FIELDS,
+  'result.effective.timeOfUse': MODEL_PRICE_TIME_OF_USE_FIELDS,
+  'result.effective.timeOfUse.offPeak': MODEL_PRICE_TIME_OF_USE_TARIFF_FIELDS,
   'result.override': MODEL_PRICE_OVERRIDE_VALUES_FIELDS,
+  'result.override.timeOfUse': MODEL_PRICE_OVERRIDE_TIME_OF_USE_FIELDS,
+  'result.override.timeOfUse.offPeak': MODEL_PRICE_OVERRIDE_TIME_OF_USE_OFF_PEAK_FIELDS,
 } as const;
 
 const SUBAGENT_DEFAULTS_FIELDS = {
@@ -326,6 +360,46 @@ function parseDesiredPrice(value: unknown): ModelPriceOverrideDesiredQuote {
   ) {
     throwIpcError('INVALID_PARAMS', 'invalid price override quote');
   }
+  let timeOfUse: ModelPriceOverrideDesiredQuote['timeOfUse'];
+  if (quote.timeOfUse === null) {
+    timeOfUse = null;
+  } else if (quote.timeOfUse !== undefined) {
+    if (!quote.timeOfUse || typeof quote.timeOfUse !== 'object' || Array.isArray(quote.timeOfUse)) {
+      throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+    }
+    const rawTimeOfUse = quote.timeOfUse as Record<string, unknown>;
+    const rawOffPeak = rawTimeOfUse.offPeak;
+    if (
+      rawTimeOfUse.schedule !== 'deepseek-official'
+      || !rawOffPeak
+      || typeof rawOffPeak !== 'object'
+      || Array.isArray(rawOffPeak)
+    ) {
+      throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+    }
+    const offPeak = rawOffPeak as Record<string, unknown>;
+    if (
+      !validNumber(offPeak.inputPerMtok)
+      || !validNumber(offPeak.outputPerMtok)
+      || !validNullableNumber(offPeak.cacheReadPerMtok)
+      || !validNullableNumber(offPeak.cacheCreatePerMtok)
+    ) {
+      throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+    }
+    timeOfUse = {
+      schedule: 'deepseek-official',
+      offPeak: {
+        inputPerMtok: offPeak.inputPerMtok,
+        outputPerMtok: offPeak.outputPerMtok,
+        ...(offPeak.cacheReadPerMtok === null || validNumber(offPeak.cacheReadPerMtok)
+          ? { cacheReadPerMtok: offPeak.cacheReadPerMtok }
+          : {}),
+        ...(offPeak.cacheCreatePerMtok === null || validNumber(offPeak.cacheCreatePerMtok)
+          ? { cacheCreatePerMtok: offPeak.cacheCreatePerMtok }
+          : {}),
+      },
+    };
+  }
   return {
     currency: quote.currency,
     inputPerMtok: quote.inputPerMtok,
@@ -336,6 +410,7 @@ function parseDesiredPrice(value: unknown): ModelPriceOverrideDesiredQuote {
     ...(quote.cacheCreatePerMtok === null || validNumber(quote.cacheCreatePerMtok)
       ? { cacheCreatePerMtok: quote.cacheCreatePerMtok }
       : {}),
+    ...(timeOfUse !== undefined ? { timeOfUse } : {}),
   };
 }
 
@@ -778,6 +853,9 @@ export function makerModelSettingsIpcBindings(
             displayPricingProvider(target.providerId),
           );
         } catch (err) {
+          if (err instanceof Error && err.name === 'ModelPriceTimeOfUseUnsupportedError') {
+            throwIpcError('INVALID_PARAMS', err.message);
+          }
           log.warn('model price override persist failed', {
             providerId: target.providerId,
             agent: target.agent,

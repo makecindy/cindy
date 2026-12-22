@@ -1,5 +1,6 @@
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { bindHttpModelRequest, observeClaudeModelResponse } from './model-request-usage.js';
+import { captureClaudeRequestStartedAt, createUsagePricingObserver } from './model-usage-pricing.js';
 
 import { getSessionSubscriptionAccount } from '../subscription-accounts/session.js';
 import {
@@ -160,6 +161,7 @@ let _startPromise: Promise<void> | null = null;
 let _stopPromise: Promise<void> | null = null;
 let _disposeGeneration = 0;
 const requestSizeProviders = new WeakMap<Readonly<Record<string, string>>, string>();
+const claudeRequestDispatchedAt = new WeakMap<Readonly<Record<string, string>>, number>();
 
 let _readGatewayKey: () => string | null = () => null;
 
@@ -1005,6 +1007,7 @@ function createModelRoutingTransform(): RoutingTransform {
     };
     const finalize = (resolved: RoutingDecision | null): RoutingDecision | null | Promise<RoutingDecision | null> => {
       if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
+      claudeRequestDispatchedAt.set(ctx.headers, Date.now());
       requestSizeProviders.set(ctx.headers, fastIdentities.get(ctx.headers)?.providerId ?? 'xd');
       resolved = withSubscriptionFastRequestPolicy(resolved, fastIdentities.get(ctx.headers) ?? {}, ctx);
       const finish = (decision: RoutingDecision | null) => withOwnerBoundaryDispatchGate(
@@ -1111,6 +1114,36 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         ownerBoundDispatchUnsafe(ctx) ? ownerBoundaryPendingRoute() : null,
       responseObserver: composeResponseObservers(
         observeClaudeModelResponse,
+        (ctx) => {
+          const startedAt = claudeRequestDispatchedAt.get(ctx.requestHeaders);
+          claudeRequestDispatchedAt.delete(ctx.requestHeaders);
+          if (startedAt === undefined || ctx.status < 200 || ctx.status >= 300) return null;
+          const sdkSessionId = ctx.requestHeaders['x-claude-code-session-id'];
+          const sessionId = sdkSessionId ? observeCcSessionId(sdkSessionId) : null;
+          if (!sessionId) return null;
+          let recorded = false;
+          return createUsagePricingObserver(
+            ctx.responseHeaders['content-type'] ?? '',
+            (value) => {
+              if (recorded || !value || typeof value !== 'object') return;
+              const event = value as Record<string, unknown>;
+              const rawId =
+                event.type === 'message_start' && event.message && typeof event.message === 'object'
+                  ? (event.message as Record<string, unknown>).id
+                  : event.id;
+              if (
+                typeof rawId === 'string' &&
+                rawId.trim() &&
+                (!event.type || event.type === 'message_start' || event.type === 'message')
+              ) {
+                recorded = true;
+                captureClaudeRequestStartedAt(sessionId, rawId.trim(), startedAt);
+              }
+            },
+            ctx.responseHeaders['content-encoding'] ?? '',
+            'id',
+          );
+        },
         createClaudeSubagentUsageResponseObserver(),
         createClaudeFastModeResponseObserver(log),
         createClaudeRateLimitHeadersObserver(),

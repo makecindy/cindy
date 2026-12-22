@@ -1071,6 +1071,14 @@ function main() {
           scheduleStatus();
           return;
         }
+        if (event.type === 'message_start' && (!event.message || event.message.role === 'assistant')) {
+          const ts = event.message && typeof event.message.timestamp === 'number'
+            && Number.isFinite(event.message.timestamp) && event.message.timestamp > 0
+            ? event.message.timestamp
+            : Date.now();
+          task.lastRequestStartedAt = ts;
+          return;
+        }
         if (event.type === 'message_end' && event.message && event.message.role === 'assistant') {
           const text = textOf(event.message);
           task.resultReady = event.message.stopReason !== 'toolUse'
@@ -1088,6 +1096,11 @@ function main() {
             task.outputTruncated = bounded.truncated;
           }
           const requestUsage = usageOf(event.message);
+          const requestedAt = typeof task.lastRequestStartedAt === 'number'
+            && Number.isFinite(task.lastRequestStartedAt) && task.lastRequestStartedAt > 0
+            ? task.lastRequestStartedAt
+            : undefined;
+          task.lastRequestStartedAt = undefined;
           addUsage(task.usage, requestUsage);
           task.usageSegments.push({
             id: task.childId + ':' + String(task.usageSegments.length + 1),
@@ -1099,6 +1112,7 @@ function main() {
             cacheRead: requestUsage.cacheRead,
             cacheWrite: requestUsage.cacheWrite,
             cost: requestUsage.cost,
+            ...(requestedAt !== undefined ? { requestedAt: requestedAt } : {}),
           });
           scheduleStatus();
           return;

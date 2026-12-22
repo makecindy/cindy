@@ -42,7 +42,11 @@ export function inspectModelPreferences(domain: ModelPreferenceDomain): State {
         const quote = readModelPriceOverrideView(item, getActiveCatalog().modelRegistry).effective;
         if (!quote) throw new HostSettingsError('UNREADABLE');
         return { harness: item.agent, providerId: item.providerId, modelId: item.modelId, currency: quote.currency,
-          inputPerMtok: quote.inputPerMtok, outputPerMtok: quote.outputPerMtok, cacheReadPerMtok: quote.cacheReadPerMtok ?? null, cacheCreatePerMtok: quote.cacheCreatePerMtok ?? null };
+          inputPerMtok: quote.inputPerMtok, outputPerMtok: quote.outputPerMtok, cacheReadPerMtok: quote.cacheReadPerMtok ?? null, cacheCreatePerMtok: quote.cacheCreatePerMtok ?? null,
+          ...(quote.timeOfUse ? { timeOfUse: { schedule: quote.timeOfUse.schedule, offPeak: {
+            inputPerMtok: quote.timeOfUse.offPeak.inputPerMtok, outputPerMtok: quote.timeOfUse.offPeak.outputPerMtok,
+            cacheReadPerMtok: quote.timeOfUse.offPeak.cacheReadPerMtok ?? null, cacheCreatePerMtok: quote.timeOfUse.offPeak.cacheCreatePerMtok ?? null,
+          } } } : {}) };
       });
       return ready(domain, state.revision, { entries });
     }

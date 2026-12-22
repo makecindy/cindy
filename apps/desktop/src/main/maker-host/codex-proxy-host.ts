@@ -4272,6 +4272,7 @@ async function createCodexProxyHandle(
       .then(available => available && current() ? identity : undefined, () => undefined);
   }
   const routeWithUsageEncoding: RoutingTransform = (body, ctx) => {
+    requestDispatchedAt.set(ctx.headers, Date.now());
     if (ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
       const threadId = selectedThreadIdFromHeaders(ctx.headers);
       if (threadId && threadToSession.has(threadId)) {
@@ -4754,15 +4755,24 @@ async function createCodexProxyHandle(
         )
       : null;
   };
+  const requestDispatchedAt = new WeakMap<object, number>();
   const observeUsagePricing: ResponseObserver = ctx => {
     if (ctx.status < 200 || ctx.status >= 300) return null;
     let record = pricing.get(ctx.reqId);
     if (!record && ctx.method === 'POST') {
       const reqPath = ctx.url.split('?', 1)[0]?.replace(/\/+$/, '') ?? '';
-      if (reqPath.endsWith('/responses') && !guardianParentThreadIdFromHeaders(ctx.requestHeaders)) {
+      if (
+        (reqPath.endsWith('/responses') || reqPath.endsWith('/chat/completions')) &&
+        !guardianParentThreadIdFromHeaders(ctx.requestHeaders)
+      ) {
         const sessionId = sessionIdFromHeaders(ctx.requestHeaders);
         if (sessionId) {
-          record = captureUsagePricing(sessionId, undefined, selectedThreadIdFromObserver(ctx) || undefined);
+          record = captureUsagePricing(
+            sessionId,
+            undefined,
+            selectedThreadIdFromObserver(ctx) || undefined,
+            requestDispatchedAt.get(ctx.requestHeaders),
+          );
         }
       }
     }

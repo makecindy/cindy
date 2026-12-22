@@ -118,6 +118,7 @@ export interface RuntimeState {
   mainOpenRequest: { requestId?: string; sawAssistant: boolean } | null;
   activeUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
   pendingUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
+  activeUsageRequestedAtBySegment: Map<string, number>;
   toolResultBatchSeq: number;
   usageSegmentSeq: number;
   generation: ClaudeGenerationState;
@@ -145,6 +146,7 @@ export function newRuntimeState(): RuntimeState {
     mainOpenRequest: null,
     activeUsagePriceVariantByParent: new Map(),
     pendingUsagePriceVariantByParent: new Map(),
+    activeUsageRequestedAtBySegment: new Map(),
     toolResultBatchSeq: 0,
     usageSegmentSeq: 0,
     generation: newClaudeGenerationState(),
@@ -732,6 +734,7 @@ interface TranslateContext {
   getEffort: () => string;
   getPermissionMode: () => string;
   getFastMode?: () => boolean;
+  resolveRequestStartedAt?: (messageId: string) => number | undefined;
   onSessionId: (sdkSessionId: string | undefined) => void;
   getSdkSessionId: () => string | undefined;
   modelUsageCumulativeStartsAtZero?: () => boolean;
@@ -1623,12 +1626,16 @@ function handleAssistant(
             || typeof rawAssistantUsage.cache_creation_input_tokens === 'number',
         };
       }
+      const assistantRequestedAt =
+        ctx.rt.activeUsageRequestedAtBySegment.get(segmentId) ??
+        (assistantRequestId ? ctx.resolveRequestStartedAt?.(assistantRequestId) : undefined);
       ctx.tracker.upsertApiCallUsage(
         segmentId,
         {
           id: segmentId,
           model: assistantModel ?? streamModel ?? ctx.getModel(),
           priceVariant,
+          ...(assistantRequestedAt !== undefined ? { requestedAt: assistantRequestedAt } : {}),
           inputTokens: dIn,
           outputTokens: dOut,
           cacheReadTokens: dCacheRead,
@@ -1944,10 +1951,12 @@ function handleStreamEvent(
         'cache_read_input_tokens',
       ].every((field) => Number.isFinite(usage[field]) && usage[field]! >= 0);
       const previousOutput = ctx.tracker.getTurnUsage().output;
+      const deltaRequestedAt = ctx.rt.activeUsageRequestedAtBySegment.get(segmentId);
       ctx.tracker.upsertApiCallUsage(segmentId, {
         id: segmentId,
         model: streamModel ?? ctx.getModel(),
         priceVariant,
+        ...(deltaRequestedAt !== undefined ? { requestedAt: deltaRequestedAt } : {}),
         inputTokens: dIn,
         outputTokens: dOut,
         cacheReadTokens: dCacheRead,
@@ -2029,6 +2038,11 @@ function handleStreamEvent(
       (ctx.getFastMode?.() ? 'priority' : 'standard');
     ctx.rt.pendingUsagePriceVariantByParent.delete(parentStreamKey);
     ctx.rt.activeUsagePriceVariantByParent.set(parentStreamKey, priceVariant);
+    const requestedAt =
+      (typeof eventRequestId === 'string' && eventRequestId
+        ? ctx.resolveRequestStartedAt?.(eventRequestId)
+        : undefined) ?? Date.now();
+    ctx.rt.activeUsageRequestedAtBySegment.set(segmentId, requestedAt);
 
     const usage = event.message?.usage as Record<string, number> | undefined;
     if (usage) {
@@ -2041,6 +2055,7 @@ function handleStreamEvent(
           id: segmentId,
           model: event.message?.model ?? streamModel ?? ctx.getModel(),
           priceVariant,
+          requestedAt,
           inputTokens: dIn,
           outputTokens: 0,
           cacheReadTokens: dCacheRead,
@@ -2672,6 +2687,7 @@ function handleResult(
   });
   resetTurnState(ctx.turn);
   ctx.rt.activeUsageSegmentByParent.clear();
+  ctx.rt.activeUsageRequestedAtBySegment.clear();
   ctx.rt.usageSegmentIdByRequest.clear();
   ctx.rt.mainRequestToolUseIds.clear();
   resetClaudeGenerationTiming(ctx.rt.generation);
