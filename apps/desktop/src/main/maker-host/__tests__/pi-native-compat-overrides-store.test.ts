@@ -19,8 +19,6 @@ afterAll(() => {
   for (const dir of fixtureDirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 beforeEach(() => {
-  // Each case needs its own lock path: a killed child can leave an advisory
-  // record that Windows cannot reclaim within the next case's wait budget.
   root.path = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-compat-'));
   fixtureDirs.push(root.path);
   file = path.join(root.path, 'pi-native-compat-overrides.json');
@@ -81,8 +79,12 @@ describe('learned cache compatibility', () => {
   });
   it('allows precise reset by removing an entry and observes file replacement', async () => {
     await record('a', 'model', fix, a);
+    const tick = new Date(Math.floor(Date.now() / 1000) * 1000);
+    fs.utimesSync(file, tick, tick);
+    expect(read('a', 'model', a)).toEqual(fix);
     const replacement = file + '.replacement';
-    fs.writeFileSync(replacement, JSON.stringify({ routes: {} }));
+    fs.writeFileSync(replacement, JSON.stringify({ routes: {} }).padEnd(fs.statSync(file).size));
+    fs.utimesSync(replacement, tick, tick);
     fs.renameSync(replacement, file);
     expect(read('a', 'model', a)).toBeUndefined();
   });
@@ -95,10 +97,9 @@ describe('learned cache compatibility', () => {
 });
 
 
-// Real child processes execute the production bridge wrapper. A controlled
-// rename barrier holds one writer after its disk read, reproducing lost updates
-// without relying on scheduler timing; the other writer must observe the lock.
-function cacheProcess(id: string, options: { pause?: boolean; failWrite?: boolean; failRelease?: 'once' | 'held' } = {}) {
+function cacheProcess(id: string, options: {
+  pause?: boolean; failWrite?: boolean; failRelease?: 'once' | 'held'; releaseOnContention?: string;
+} = {}) {
   const release = path.join(root.path, 'release-' + id);
   const script = `
 import * as fs from 'node:fs';
@@ -117,6 +118,7 @@ const registry = { getProvider() {}, getRegisteredNativeProvider() {} };
 let pendingTimers = 0;
 let calls = 0, pause = ${Boolean(options.pause)}, failWrite = ${Boolean(options.failWrite)};
 let releaseFailure = ${JSON.stringify(options.failRelease ?? '')};
+let releaseOnContention = ${JSON.stringify(options.releaseOnContention ?? '')};
 const api = runInNewContext(${JSON.stringify(PI_CACHE_RECOVERY_SOURCE + '\ninstallCindyCacheRecovery(pi)')}, {
   ...fs, path, process: { pid: process.pid, platform: process.platform, uptime: () => process.uptime(), kill: (...a) => process.kill(...a),
     env: { PI_CODING_AGENT_DIR: '/fixture', CINDY_PI_CACHE_COMPAT_FILE: file } },
@@ -131,6 +133,16 @@ const api = runInNewContext(${JSON.stringify(PI_CACHE_RECOVERY_SOURCE + '\ninsta
   pi: { on: (event, fn) => handlers.set(event, fn) },
   statSync: (name, ...args) => name === ruleFile ? { size: rule.length } : fs.statSync(name, ...args),
   readFileSync: (name, ...a) => name === ruleFile ? rule : fs.readFileSync(name, ...a),
+  openSync: (name, ...args) => {
+    try { return fs.openSync(name, ...args); }
+    catch (error) {
+      if (name === file + '.lock' && error.code === 'EEXIST' && releaseOnContention) {
+        fs.writeFileSync(releaseOnContention, 'release'); releaseOnContention = '';
+        process.send({ event: 'lock-contended' });
+      }
+      throw error;
+    }
+  },
   writeFileSync: (name, ...a) => {
     if (failWrite && typeof name === 'string' && name.endsWith('.tmp')) throw new Error('fixture write failure');
     return fs.writeFileSync(name, ...a);
@@ -217,7 +229,7 @@ process.send({ event: 'ready', key });
 describe('native and Desktop cache writers share one lock', () => {
   it.each(['native', 'desktop'])('merges an overlapping %s writer after a native read', async writer => {
     const first = cacheProcess('first', { pause: true });
-    const second = writer === 'native' ? cacheProcess('second') : undefined;
+    const second = writer === 'native' ? cacheProcess('second', { releaseOnContention: first.release }) : undefined;
     try {
       await first.event('ready');
       if (second) await second.event('ready');
@@ -232,10 +244,13 @@ describe('native and Desktop cache writers share one lock', () => {
       const other = second
         ? (second.send('start'), second.event('success'))
         : record('desktop', 'second', fix, b);
-      if (second) await other;
-      else await vi.waitFor(() => expect(attempted).toBe(true));
+      if (second) {
+        await other;
+        await second.event('lock-contended');
+        await second.event('persistence-idle');
+      } else await vi.waitFor(() => expect(attempted).toBe(true));
       spy.mockRestore();
-      fs.writeFileSync(first.release, 'release');
+      if (!second) fs.writeFileSync(first.release, 'release');
       expect((await first.event('success')).events).toEqual(['done']);
       await other;
       await vi.waitFor(() => expect(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).routes)).toHaveLength(2));
@@ -253,10 +268,12 @@ describe('native and Desktop cache writers share one lock', () => {
         expect(status.held).toBe(true);
         native.send('start');
         expect((await native.event('success')).events).toEqual(['done']);
-        // Actual Desktop writer queues behind this same lock, as does native.
         expect(fs.existsSync(file)).toBe(false);
       });
       expect(await record('desktop', 'other', fix, b)).toBe(true);
+      await native.event('persistence-idle');
+      native.send('next');
+      expect((await native.event('next')).sent).toEqual([{ model: 'waiting' }]);
       await vi.waitFor(() => expect(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).routes)).toHaveLength(2));
     } finally { await native.stop(); }
   });
@@ -292,8 +309,6 @@ describe('native and Desktop cache writers share one lock', () => {
       if (credential === 'malformed') fs.writeFileSync(marker, '{bad-json');
       if (credential === 'oversized') fs.writeFileSync(marker, JSON.stringify({ gateFile: path.basename(gate!), nonce: held.nonce, padding: 'x'.repeat(4096) }));
       if (credential === 'directory') { fs.rmSync(marker); fs.mkdirSync(marker); }
-      // The Desktop process remains alive, and its own production release
-      // function, rather than this fixture, minted the original credential.
       await native.event('ready'); native.send('start');
       const first = await native.event('success');
       expect(first.events).toEqual(['done']); expect(first.calls).toBe(2);
@@ -327,8 +342,6 @@ describe('native and Desktop cache writers share one lock', () => {
       if (failRelease === 'held') {
         await native.event('persistence-idle');
         expect(fs.existsSync(file + '.lock')).toBe(true);
-        // The successful learning is already durable, so there is no memory
-        // write to incidentally clean up this owner's abandoned lock.
         native.send('next');
         const next = await native.event('next');
         expect(next.events).toEqual(['done']); expect(next.calls).toBe(3);
@@ -351,7 +364,6 @@ describe('native and Desktop cache writers share one lock', () => {
       const result = await native.event('success');
       expect(result.events).toEqual(['done']); expect(result.calls).toBe(2);
       if (failure === 'corrupt') expect(fs.readFileSync(file, 'utf8')).toBe('{bad-json');
-      // Wait until the bounded lock attempt ends before allowing persistence.
       if (failure === 'busy') await native.event('persistence-idle');
       fs.rmSync(file + '.lock', { force: true });
       if (failure === 'corrupt') fs.rmSync(file);

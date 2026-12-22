@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { Editor, Node } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -13,6 +12,8 @@ import {
   ComposerBulletList,
   ComposerListItem,
   ComposerOrderedList,
+  handleComposerListEnter,
+  handleComposerTextPaste,
   handleStructuredListBackspace,
   handleStructuredListBreak,
   isTopLevelBlockSelection,
@@ -22,9 +23,11 @@ import {
 import {
   serializeEditorContent,
   serializeEditorSlice,
+  transformComposerCopiedSlice,
 } from '@/components/new-chat/composerContentSerialization';
 import { parseChatQuoteSegments } from '@/lib/chatQuotes';
 import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
+import { normalizeComposerDocumentJSON, plainTextToComposerDocument } from '@/lib/composerListDocument';
 
 const TestMentionChip = Node.create({
   name: 'mentionChip',
@@ -128,6 +131,213 @@ afterEach(() => {
   for (const editor of editors.splice(0)) editor.destroy();
 });
 
+describe('structured list clipboard', () => {
+  function numberedEditor(marker = '、') {
+    const editor = makeEditor({
+      type: 'doc',
+      content: [
+        {
+          type: 'orderedList',
+          attrs: { start: 1, marker, separator: marker === '、' ? '' : ' ' },
+          content: ['111222333', '444555666', '777888999'].map((text) => ({
+            type: 'listItem',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+          })),
+        },
+      ],
+    });
+    return withClipboard(editor);
+  }
+
+  function withClipboard(editor: Editor) {
+    editor.view.setProps({
+      transformCopied: transformComposerCopiedSlice,
+      clipboardTextSerializer: (slice) => serializeEditorSlice(editor, slice),
+    });
+    const starts: number[] = [];
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText) starts.push(pos);
+    });
+    return { editor, starts };
+  }
+
+  function copy(editor: Editor, from: number, to: number) {
+    editor.commands.setTextSelection({ from, to });
+    const { dom, text } = editor.view.serializeForClipboard(editor.state.selection.content());
+    return { html: dom.innerHTML, text };
+  }
+
+  function paste(editor: Editor, { html, text }: { html?: string; text: string }) {
+    editor.view.setProps({
+      handlePaste: (view, _event, slice) => handleComposerTextPaste(view, text, html, slice),
+    });
+    const event = new Event('paste') as ClipboardEvent;
+    if (html) editor.view.pasteHTML(html, event);
+    else editor.view.pasteText(text, event);
+  }
+
+  it('pastes the selected suffix without the source ordinal into another row', () => {
+    const { editor, starts } = numberedEditor();
+    const clipboard = copy(editor, starts[0] + 6, starts[0] + 9);
+    expect(clipboard.text).toBe('333');
+    expect(clipboard.html).not.toContain('<ol');
+    editor.commands.setTextSelection(starts[1] + 9);
+    paste(editor, clipboard);
+    expect(serializeEditorContent(editor).text).toBe('1、111222333\n2、444555666333\n3、777888999');
+  });
+
+  it.each(['、', '.', ')'])('distinguishes a prefix from a whole row for %s', (marker) => {
+    const { editor, starts } = numberedEditor(marker);
+    expect(copy(editor, starts[1], starts[1] + 3).text).toBe('444');
+    expect(copy(editor, starts[1], starts[1] + 9).text).toBe(
+      `2${marker}${marker === '、' ? '' : ' '}444555666`,
+    );
+  });
+
+  it('round-trips multiple rows into a list selection without duplicating markers', () => {
+    const { editor, starts } = numberedEditor();
+    const clipboard = copy(editor, starts[1], starts[2] + 9);
+    expect(clipboard.text).toBe('2、444555666\n3、777888999');
+    paste(editor, clipboard);
+    expect(editor.state.doc.firstChild?.childCount).toBe(3);
+    expect(serializeEditorContent(editor).text).toBe('1、111222333\n2、444555666\n3、777888999');
+  });
+
+  it.each([
+    ['ul', 0, '- AfooB'],
+    ['ul', 1, '- Afoo\n- barB'],
+    ['ol', 1, '1. Afoo\n2. barB'],
+  ] as const)('merges copied bullets into a %s item through row %i', (tag, last, expected) => {
+    const source = makeEditor();
+    source.commands.setContent('<ul><li><p>foo</p></li><li><p>bar</p></li></ul>');
+    const { starts } = withClipboard(source);
+    const clipboard = copy(source, starts[0], source.state.doc.resolve(starts[last]).end());
+    expect(clipboard.text).toBe(last === 0 ? '- foo' : '- foo\n- bar');
+    const target = makeEditor();
+    target.commands.setContent(`<${tag}><li><p>AB</p></li></${tag}>`);
+    target.commands.setTextSelection(withClipboard(target).starts[0] + 1);
+    paste(target, clipboard);
+    target.state.doc.check();
+    expect(serializeEditorContent(target).text).toBe(expected);
+    expect(target.state.doc.firstChild?.childCount).toBe(last + 1);
+  });
+
+  it('preserves a copied bullet subtree in an empty composer', () => {
+    const source = makeEditor();
+    source.commands.setContent(
+      '<ul data-marker="+"><li><p>parent</p><ul><li><p>child</p></li></ul></li></ul>',
+    );
+    const { starts } = withClipboard(source);
+    const target = makeEditor();
+    paste(target, copy(source, starts[0], source.state.doc.resolve(starts[1]).end()));
+    target.state.doc.check();
+    expect(target.getJSON()).toEqual(source.getJSON());
+  });
+
+  it('keeps every row when the slice contains the list items without their parent', () => {
+    const { editor, starts } = numberedEditor();
+    editor.commands.setTextSelection({ from: starts[1], to: starts[2] + 9 });
+    const slice = editor.state.doc.slice(starts[1], starts[2] + 9);
+    expect(serializeEditorSlice(editor, slice)).toBe('2、444555666\n3、777888999');
+  });
+
+  it('merges copied rows at the caret and continues the destination numbering', () => {
+    const { editor, starts } = numberedEditor();
+    const clipboard = copy(editor, starts[1], starts[2] + 9);
+    editor.commands.setTextSelection(starts[0] + 3);
+    paste(editor, clipboard);
+    expect(serializeEditorContent(editor).text).toBe(
+      '1、111444555666\n2、777888999222333\n3、444555666\n4、777888999',
+    );
+  });
+
+  it('keeps the copied row boundaries in an empty composer', () => {
+    const { editor, starts } = numberedEditor();
+    const target = makeEditor();
+    paste(target, copy(editor, starts[1], starts[2] + 9));
+    expect(target.view.dom.querySelectorAll('ol > li')).toHaveLength(2);
+    expect(serializeEditorContent(target).text).toBe('2、444555666\n3、777888999');
+    expect(handleStructuredListBreak(target.view)).toBe(true);
+    expect(serializeEditorContent(target).text).toBe('2、444555666\n3、777888999\n4、');
+  });
+
+  it.each([
+    ['empty', 2, 2, '6) child'],
+    ['all', 2, 3, '6) child\n7) third'],
+    ['paragraph', 2, 4, '6) child\n7) third\n4. after'],
+    ['empty', 0, 3, '3. first\n   5) prior\n   6) child\n   7) third'],
+  ] as const)('pastes only selected list levels into %s (%i to %i)', (dest, start, end, expected) => {
+    const source = makeEditor();
+    source.commands.setContent(
+      '<ol start="3"><li><p>first</p><ol start="5" data-marker=")">' +
+        '<li><p>prior</p></li><li><p>child</p></li><li><p>third</p></li>' +
+        '</ol></li><li><p>after</p></li></ol>',
+    );
+    const { starts } = withClipboard(source);
+    const target = dest === 'all' ? numberedEditor().editor : makeEditor();
+    if (dest === 'all') {
+      target.view.dispatch(target.state.tr.setSelection(new AllSelection(target.state.doc)));
+    } else if (dest === 'paragraph') {
+      target.commands.setContent('<p>replace</p>');
+      target.commands.setTextSelection({ from: 1, to: target.state.doc.content.size - 1 });
+    }
+    const clipboard = copy(source, starts[start], source.state.doc.resolve(starts[end]).end());
+    expect(clipboard.text).toBe(expected);
+    paste(target, clipboard);
+    target.state.doc.check();
+    expect(serializeEditorContent(target).text).toBe(expected);
+    expect(target.state.doc.firstChild?.attrs.start).toBe(start === 0 ? 3 : 6);
+  });
+
+  it('drops every unselected ancestor above a nested CJK list', () => {
+    const source = makeEditor();
+    source.commands.setContent(
+      '<ul><li><p>outer</p><ol><li><p>parent</p><ol start="8" data-marker="、">' +
+        '<li><p>子项</p></li></ol></li></ol></li></ul>',
+    );
+    const { starts } = withClipboard(source);
+    const target = makeEditor();
+    paste(target, copy(source, starts[2], source.state.doc.resolve(starts[2]).end()));
+    target.state.doc.check();
+    expect(target.state.doc.firstChild?.type.name).toBe('orderedList');
+    expect(serializeEditorContent(target).text).toBe('8、子项');
+    expect(handleStructuredListBreak(target.view)).toBe(true);
+    expect(serializeEditorContent(target).text).toBe('8、子项\n9、');
+  });
+
+  it('keeps the original marker and all three rows when copying a whole list', () => {
+    const { editor } = numberedEditor();
+    editor.view.dispatch(editor.state.tr.setSelection(new AllSelection(editor.state.doc)));
+    const { dom, text } = editor.view.serializeForClipboard(editor.state.selection.content());
+    const target = makeEditor();
+    paste(target, { html: dom.innerHTML, text });
+    expect(text).toBe('1、111222333\n2、444555666\n3、777888999');
+    expect(target.getJSON()).toEqual(editor.getJSON());
+  });
+
+  it('replaces a whole document with structured rows and Windows line breaks', () => {
+    const { editor } = numberedEditor();
+    editor.view.dispatch(editor.state.tr.setSelection(new AllSelection(editor.state.doc)));
+    paste(editor, { text: '2. a\r\n3. b' });
+    expect(editor.view.dom.querySelectorAll('ol > li')).toHaveLength(2);
+    expect(serializeEditorContent(editor).text).toBe('2. a\n3. b');
+  });
+
+  it.each([undefined, '<p>A</p><p></p><p>B</p>'])(
+    'preserves blank lines inside a row (HTML: %s)',
+    (html) => {
+      const { editor, starts } = numberedEditor();
+      editor.commands.setTextSelection(starts[1] + 3);
+      paste(editor, { text: 'A\r\n\r\nB', html });
+      expect(editor.view.dom.querySelectorAll('br:not(.ProseMirror-trailingBreak)')).toHaveLength(2);
+      expect(serializeEditorContent(editor).text).toBe(
+        '1、111222333\n2、444A\n  \n  B555666\n3、777888999',
+      );
+      expect(copy(editor, starts[1] + 3, starts[1] + 7).text).toBe('A\n\nB');
+    },
+  );
+});
+
 describe('composer structured list input rules', () => {
   it.each([
     {
@@ -181,7 +391,7 @@ describe('composer structured list input rules', () => {
     expect(editor.state.doc.firstChild?.textContent).toBe('  - ');
   });
 
-  it.each(['0. ', '0001. '])('keeps %s as plain text', (typed) => {
+  it.each(['0. ', '0001. ', '123、', '324325、'])('keeps %s as plain text', (typed) => {
     const editor = makeEditor();
 
     typeThroughInputRules(editor, typed);
@@ -211,29 +421,6 @@ describe('composer structured list input rules', () => {
     expect(editor.state.doc.firstChild?.childCount).toBe(1);
     expect(editor.state.doc.lastChild?.type.name).toBe('orderedList');
     expect(editor.state.doc.lastChild?.attrs.start).toBe(3);
-  });
-
-  it('reserves the full-width CJK marker separately from the ordinal digits', () => {
-    const editor = makeEditor();
-
-    typeThroughInputRules(editor, '2、');
-
-    const list = editor.view.dom.querySelector('ol');
-    expect(list?.getAttribute('data-marker')).toBe('、');
-    expect(list?.getAttribute('data-marker-digits')).toBe('1');
-
-    const css = readFileSync(resolve(__dirname, '..', 'styles', 'globals.css'), 'utf8');
-    const baseListRule = css.match(
-      /\[data-chat-input-root\]\s+\.ProseMirror\s+:is\(ul,\s*ol\)\s*\{([\s\S]*?)\r?\n\s*\}/,
-    )?.[1];
-    const cjkMarkerRule = css.match(
-      /\[data-chat-input-root\]\s+\.ProseMirror\s+ol\[data-marker='、'\]\s*\{([\s\S]*?)\r?\n\s*\}/,
-    )?.[1];
-    expect(baseListRule).toContain('--composer-list-marker-extra: 0em;');
-    expect(baseListRule).toContain(
-      'var(--composer-list-padding, 1.5em) + var(--composer-list-marker-extra, 0em)',
-    );
-    expect(cjkMarkerRule).toContain('--composer-list-marker-extra: 0.7em;');
   });
 
   it('reserves enough marker width for long ordered-list numbers', () => {
@@ -295,6 +482,82 @@ describe('composer structured list input rules', () => {
       ]);
     },
   );
+
+  it.each([
+    { afterIntro: false, existingItemText: '', followingText: '后面的正文' },
+    { afterIntro: true, existingItemText: '第一项', followingText: '后面的正文' },
+    { afterIntro: true, existingItemText: '', followingText: '' },
+  ])('keeps the following line outside a list (afterIntro=$afterIntro, text=$followingText)', ({
+    afterIntro,
+    existingItemText,
+    followingText,
+  }) => {
+    const intro = '说明';
+    const firstItem = '第一项';
+    const editor = makeEditor({
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [
+          ...(afterIntro ? [{ type: 'text', text: intro }, { type: 'hardBreak' }] : []),
+          ...(existingItemText ? [{ type: 'text', text: existingItemText }] : []),
+          { type: 'hardBreak' },
+          ...(followingText ? [{ type: 'text', text: followingText }] : []),
+        ],
+      }],
+    });
+    editor.commands.setTextSelection(afterIntro ? 2 + intro.length : 1);
+    typeThroughInputRules(editor, '1、');
+    if (existingItemText) {
+      editor.commands.setTextSelection(editor.state.selection.from + existingItemText.length);
+    } else {
+      typeThroughInputRules(editor, firstItem);
+    }
+    const newline = () => handleComposerListEnter(
+      editor.view,
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }),
+      'enter',
+    );
+    expect(newline()).toBe(true);
+    typeThroughInputRules(editor, '第二项');
+    expect(newline()).toBe(true);
+    expect(newline()).toBe(true);
+
+    const { doc, selection } = editor.state;
+    const listIndex = afterIntro ? 1 : 0;
+    expect(doc.child(listIndex).type.name).toBe('orderedList');
+    expect(doc.child(listIndex).childCount).toBe(2);
+    expect(doc.child(listIndex).firstChild?.textContent).toBe(firstItem);
+    expect(selection.$from.depth).toBe(1);
+    expect(selection.$from.parent.textContent).toBe('');
+    expect(doc.lastChild?.type.name).toBe('paragraph');
+    expect(doc.lastChild?.textContent).toBe(followingText);
+    expect(doc.childCount).toBe(listIndex + 3);
+  });
+
+  it('continues structured lists on plain Enter in smart mode when multiline is active', () => {
+    const editor = makeEditor({
+      type: 'doc',
+      content: [
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'first' }] }],
+            },
+          ],
+        },
+      ],
+    });
+    selectDocumentEnd(editor);
+
+    const enter = new KeyboardEvent('keydown', { key: 'Enter' });
+    expect(handleComposerListEnter(editor.view, enter, 'smart', false)).toBe(false);
+    expect(handleComposerListEnter(editor.view, enter, 'smart', true)).toBe(true);
+    expect(editor.state.doc.firstChild?.type.name).toBe('bulletList');
+    expect(editor.state.doc.firstChild?.childCount).toBe(2);
+  });
 
   it('turns a marker after an empty hard-break paragraph following a list into structure', () => {
     const editor = makeEditor({
@@ -775,7 +1038,7 @@ describe('composer live plain-list promotion', () => {
     expect(editor.state.doc.lastChild?.type.name).toBe('paragraph');
   });
 
-  it('keeps optional CJK spacing during live promotion', () => {
+  it('leaves a CJK ordinal row literal when it lands outside input rules', () => {
     const editor = makeEditor({
       type: 'doc',
       content: [
@@ -787,8 +1050,8 @@ describe('composer live plain-list promotion', () => {
     });
     selectDocumentEnd(editor);
 
-    expect(promoteTrailingPlainListParagraph(editor.view)).toBe(true);
-    expect(serializeEditorContent(editor).text).toBe('3、 项目');
+    expect(promoteTrailingPlainListParagraph(editor.view)).toBe(false);
+    expect(editor.state.doc.firstChild?.type.name).toBe('paragraph');
   });
 
   it('does not promote a multiline paragraph as one list item', () => {
@@ -1524,7 +1787,7 @@ describe('composer structured list serialization', () => {
       editor.state.selection.to,
     );
 
-    expect(serializeEditorSlice(editor, slice)).toBe('2. eco');
+    expect(serializeEditorSlice(editor, slice)).toBe('eco');
   });
 
   it('keeps the visible ordinal when copying an empty ordered-list item', () => {
@@ -1622,6 +1885,11 @@ describe('composer structured list serialization', () => {
     const copied = serializeEditorSlice(editor, slice);
     expect(copied).toContain('6. nested-second');
     expect(copied).not.toContain('1. nested-second');
+    expect(serializeEditorSlice(editor, editor.state.selection.content())).toBe(
+      '6. nested-second\n2. outer-second',
+    );
+    editor.commands.setTextSelection({ from: nestedSecondPosition, to: nestedSecondPosition + 6 });
+    expect(serializeEditorSlice(editor, editor.state.selection.content())).toBe('nested');
   });
 
   it('preserves nested markers and projects atom ranges into wire offsets', () => {
@@ -1847,7 +2115,6 @@ describe('composer structured list serialization', () => {
     }]);
   });
 
-  // 近况里点一条待办插进来的 chip：发出去要带稳定 Todo ID，不能被当成文件提及。
   it('serializes a teammate Todo chip as a structured reference carrying its id', () => {
     const href = 'cindy://bot-todo/bot-1/todo-7';
     const editor = makeEditor({
@@ -1874,5 +2141,73 @@ describe('composer structured list serialization', () => {
       todoId: 'todo-7',
       title: '回 [MagicLizi] 的邮件',
     }]);
+  });
+});
+
+describe('properties from fix history', () => {
+  const sep = fc.constantFrom(' ', '  ', '\t');
+  const body = fc.constantFrom('', 'a', '中文 x', 'b  c', '`x`', '[ ] task');
+  const line = fc.oneof(
+    fc.tuple(fc.constantFrom('-', '+', '*', '•'), sep, body).map(([m, s, b]) => `${m}${s}${b}`),
+    fc.tuple(fc.oneof(fc.integer({ min: 1, max: 12 }), fc.integer({ min: 1, max: 999_999_999 })), fc.constantFrom('.', ')'), sep, body)
+      .map(([n, m, s, b]) => `${n}${m}${s}${b}`),
+    fc.tuple(fc.integer({ min: 1, max: 300 }), fc.constantFrom('', ' ', '中文')).map(([n, b]) => `${n}、${b}`),
+    fc.constantFrom('', 'plain', '中文 段落', '```', '```ts', '~~~', '  - nested', '   1. nested', '1.5 is a number', '-x', '\u200b', '#1 item', '> quote'),
+  );
+  const sendable = (lines: string[]) => {
+    const text = lines.join('\n');
+    return text.trimStart() === text && (text.trimEnd() === text || /^(?:[-+*•]|[1-9]\d{0,8}[.)])[ \t]+$/.test(lines.at(-1)!));
+  };
+  const hardBreakDoc = (lines: string[]) => {
+    const content: Record<string, unknown>[] = [];
+    lines.forEach((l, i) => {
+      if (i > 0) content.push({ type: 'hardBreak' });
+      if (l) content.push({ type: 'text', text: l });
+    });
+    return { type: 'doc', content: [{ type: 'paragraph', ...(content.length ? { content } : {}) }] };
+  };
+
+  it('pasted or restored text round-trips byte-for-byte through the structured editor', () => {
+    const editor = makeEditor();
+    fc.assert(
+      fc.property(fc.array(line, { minLength: 1, maxLength: 6 }), fc.boolean(), (lines, asDraft) => {
+        fc.pre(sendable(lines));
+        const text = lines.join('\n');
+        editor.commands.setContent(asDraft ? normalizeComposerDocumentJSON(hardBreakDoc(lines)) : plainTextToComposerDocument(text));
+        expect(serializeEditorContent(editor).text).toBe(text);
+      }),
+      { seed: 0x3d01, numRuns: 250 },
+    );
+  });
+
+  it('Enter on an item that renders nothing exits the list like an empty item', () => {
+    const editor = makeEditor();
+    const invisible = fc
+      .array(fc.constantFrom(' ', '\t', '\u00a0', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad'), { minLength: 1, maxLength: 4 })
+      .map((c) => c.join(''));
+    fc.assert(
+      fc.property(fc.constantFrom('bulletList', 'orderedList'), invisible, (listType, text) => {
+        editor.commands.setContent({
+          type: 'doc',
+          content: [{ type: listType, content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }] }],
+        });
+        selectDocumentEnd(editor);
+        expect(handleStructuredListBreak(editor.view)).toBe(true);
+        expect(editor.getJSON().content).toEqual([{ type: 'paragraph' }]);
+      }),
+      { seed: 0x3d02, numRuns: 60 },
+    );
+  });
+
+  it('typing N、 builds a list exactly for ordinals 1–99', () => {
+    const editor = makeEditor();
+    fc.assert(
+      fc.property(fc.oneof(fc.integer({ min: 1, max: 120 }), fc.integer({ min: 1, max: 999_999_999 })), (n) => {
+        editor.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+        typeThroughInputRules(editor, `${n}、`);
+        expect([n, editor.state.doc.firstChild?.type.name]).toEqual([n, n <= 99 ? 'orderedList' : 'paragraph']);
+      }),
+      { seed: 0x3d03, numRuns: 60 },
+    );
   });
 });

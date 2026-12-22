@@ -1,9 +1,3 @@
-/**
- * pickBranchLabel 单测 — 分支 chip 的来源优先级。
- * 重点回归:branchSource='workingDir' 且会话有 PR 引用时,PR 分支还没加载出来
- * (no-token / 加载中 / fetch 失败,prBranch=null)绝不能退回共享 working_dir 分支。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { pickBranchLabel } from '../features/cc-agent/gitContextPrVisuals';
@@ -19,6 +13,12 @@ describe('pickBranchLabel', () => {
     expect(
       pickBranchLabel({ localBranch: 'feat/wt', prBranch: null, branchSource: 'worktree', hasPrRefs: false }),
     ).toBe('feat/wt');
+  });
+
+  it('切到新 linked worktree 后，旧 PR 分支不能盖过当前 worktree 分支', () => {
+    expect(
+      pickBranchLabel({ localBranch: 'fix/new', prBranch: 'fix/old', branchSource: 'worktree', hasPrRefs: true }),
+    ).toBe('fix/new');
   });
 
   it('remote 来源可信:显示远端分支,即使有 PR 也优先', () => {

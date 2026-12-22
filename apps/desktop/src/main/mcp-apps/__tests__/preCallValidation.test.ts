@@ -5,7 +5,7 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { McpAppRecord } from '../../../shared/mcpApps.js';
 import { AppConnection } from '../connection.js';
 import { McpAppsHost } from '../host.js';
-import { createAppServerProxy } from '../serverProxy.js';
+import { createAppServerProxy } from '../serverProxy.desktop.js';
 import { setMcpAppsHost, registerAppServer, clearAppServerConfigs } from '../runtime.js';
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -45,6 +45,7 @@ async function fixture() {
     callTool,
   } as unknown as Client);
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => config,
     readCard: async (_session, id) => {
@@ -165,7 +166,7 @@ describe('MCP App pre-call validation and card finalization', () => {
         expect.objectContaining({
           result: {
             isError: true,
-            content: [{ type: 'text', text: 'MCP App tool execution failed' }],
+            content: [{ type: 'text', text: 'Interactive view tool execution failed' }],
           },
         }),
       ]);

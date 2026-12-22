@@ -58,11 +58,9 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   try {
     await call(deleted, 'idle');
     const healthyPid = await call(healthy, 'idle');
-    // One cached in-flight client and one uncached parallel client.
     pending = [call(deleted, 'running', true), call(deleted, 'running', true)];
     const settled = Promise.allSettled(pending);
     await vi.waitFor(() => expect(pids).toHaveLength(3), { timeout: 5000 });
-    // Failure to remove the vault still cannot revive deleted credential holders.
     cleanup.mockImplementationOnce(async () => {
       for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
       throw new Error('fixture vault busy');
@@ -71,7 +69,6 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     expect((await settled).every(result => result.status === 'rejected')).toBe(true);
     expect(() => deleted.assertOwner()).toThrow('COMPANION_DELETED');
     await expect(call(deleted, 'idle')).rejects.toThrow('COMPANION_DELETED');
-    // Simulate a DB lookup started before deletion returning its old row late.
     await expect(scopeFor('deleted')).rejects.toThrow('COMPANION_DELETED');
     expect(await call(healthy, 'idle')).toBe(healthyPid);
     await finishCompanionEnvironmentRemoval(h.root, 'deleted', () => {});

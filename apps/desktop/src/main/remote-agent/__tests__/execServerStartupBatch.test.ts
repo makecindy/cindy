@@ -1,27 +1,28 @@
-/**
- * Production startup batch: serial manifest probes must become pipelined native RPCs,
- * without treating existing/denied/unknown paths as absent (remote adaptation contract).
- * Existing mirror tests cover static absence, not speculative replies or invalidation.
- * Minimal input: one manifest metadata query plus out-of-order native replies. Unit tier,
- * no filesystem/socket/process; real process timing is in startupProbe.e2e.test.ts.
- * Standalone measured wall time: 265ms.
- */
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { createExecServerShortcut, EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createExecServerStartupBatch } from '../host/execServerStartupBatch';
 
 const base = path.resolve('batch-fixture');
 const uri = (dir: string, marker = '.codex-plugin') => pathToFileURL(path.join(dir, marker, 'plugin.json')).href;
 const query = (id: string | number, target = uri(base), extra = {}) => JSON.stringify({ id, method: 'fs/getMetadata', params: { path: target, ...extra } });
-function fixture(shortcut: (data: string) => string | null = () => null) {
+function fixture(shortcut: (data: string) => string | null = () => null, extra?: { initialActive?: boolean; onProgress?: () => void }) {
   const forwarded: string[] = [];
   const answered: string[] = [];
-  const batch = createExecServerStartupBatch({ shortcut, forward: data => forwarded.push(data), answer: data => answered.push(data) });
+  const batch = createExecServerStartupBatch({
+    shortcut,
+    forward: data => forwarded.push(data),
+    answer: data => answered.push(data),
+    ...extra,
+  });
   const reply = (target: string, value: object) => {
-    const request = forwarded.map(data => JSON.parse(data)).find(rpc => rpc.params.path === target);
+    const request = [...forwarded]
+      .reverse()
+      .map(data => JSON.parse(data))
+      .find(rpc => typeof rpc.id === 'string' && rpc.id.startsWith('cindy-startup-') && rpc.params.path === target);
     expect(request).toBeDefined();
     return batch.response(JSON.stringify({ id: request.id, ...value }));
   };
@@ -56,13 +57,13 @@ describe('native startup manifest batching', () => {
     { result: { isFile: true } },
     { error: { code: -32001, message: 'denied' } },
     { error: { code: -32601, message: 'unsupported' } },
-  ])('forwards the original request for existing files and non-NotFound errors: %j', value => {
+  ])('answers held queries once for existing files and non-NotFound errors without caching: %j', value => {
     const f = fixture();
     const original = query('original');
     f.batch.request(original);
     f.reply(uri(base), value);
-    expect(f.forwarded.at(-1)).toBe(original);
-    expect(f.answered).toEqual([]);
+    expect(f.forwarded).not.toContain(original);
+    expect(f.answered.map(data => JSON.parse(data))).toEqual([{ id: 'original', ...value }]);
     expect(f.batch.request(query('again'))).toBe(false);
   });
 
@@ -70,10 +71,33 @@ describe('native startup manifest batching', () => {
     const f = fixture();
     const original = query('original');
     expect(f.batch.request(original)).toBe(true);
-    // The tunnel permits replies larger than the 16 KiB request optimization budget.
     expect(f.reply(uri(base), { error: { code: -32001, message: 'x'.repeat(20 * 1024) } })).toBe(true);
-    expect(f.forwarded.at(-1)).toBe(original);
-    expect(f.answered).toEqual([]);
+    expect(f.forwarded).not.toContain(original);
+    expect(JSON.parse(f.answered[0])).toMatchObject({ id: 'original', error: { code: -32001 } });
+  });
+
+  it('delivers an existing manifest after one slow round trip and re-queries after startup invalidation', async () => {
+    vi.useFakeTimers();
+    try {
+      const forwarded: string[] = [];
+      const answered: string[] = [];
+      const batch = createExecServerStartupBatch({
+        shortcut: () => null,
+        forward: data => {
+          forwarded.push(data);
+          const rpc = JSON.parse(data);
+          setTimeout(() => batch.response(JSON.stringify({ id: rpc.id, result: { isFile: true } })), 4400);
+        },
+        answer: data => answered.push(data),
+      });
+      batch.request(query('slow'));
+      const count = forwarded.length;
+      await vi.advanceTimersByTimeAsync(4400);
+      expect(answered.map(data => JSON.parse(data))).toEqual([{ id: 'slow', result: { isFile: true } }]);
+      expect(forwarded).toHaveLength(count);
+      batch.finish();
+      expect(batch.request(query('fresh'))).toBe(false);
+    } finally { vi.useRealTimers(); }
   });
 
   it('uses the original sandbox and never reuses a result under different permissions or for file content', () => {
@@ -108,5 +132,89 @@ describe('native startup manifest batching', () => {
     expect(f.forwarded).toHaveLength(128);
     expect(f.batch.request(query(2, uri(path.parse(base).root)))).toBe(false);
     expect(f.batch.request(query(3, uri(path.join(base, 'unrelated'))))).toBe(false);
+  });
+
+  it('keeps batching active across fs/getMetadataBatch, pipelines multiple roots within budget, and re-arms fresh turn windows', () => {
+    const onProgress = vi.fn();
+    const projectSkill = path.join(base, 'project', '.agents', 'skills', 's1');
+    const homeSkill = path.join(base, 'home', '.agents', 'skills', 'h1');
+    const f = fixture(() => null, { initialActive: false, onProgress });
+    expect(f.batch.request(query(1, uri(projectSkill)))).toBe(false);
+
+    f.batch.beginWindow();
+    expect(f.batch.request(JSON.stringify({ id: 2, method: 'fs/getMetadataBatch', params: { paths: [uri(projectSkill)], sandbox: null } }))).toBe(false);
+    expect(f.batch.request(query(3, uri(projectSkill), { sandbox: null }))).toBe(true);
+    const afterFirstRoot = f.forwarded.length;
+    expect(f.batch.request(query(4, uri(homeSkill), { sandbox: null }))).toBe(true);
+    expect(f.forwarded.length).toBeGreaterThan(afterFirstRoot);
+
+    const staleRequest = f.forwarded.map(data => JSON.parse(data)).find(rpc => rpc.params.path === uri(projectSkill));
+    expect(f.reply(uri(homeSkill), { error: { code: -32004, message: 'missing' } })).toBe(true);
+    expect(onProgress).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(f.answered[0])).toMatchObject({ id: 4, error: { code: -32004 } });
+
+    f.batch.beginWindow();
+    expect(f.batch.response(JSON.stringify({ id: staleRequest.id, error: { code: -32004, message: 'stale' } }))).toBe(true);
+    expect(onProgress).toHaveBeenCalledTimes(2);
+    expect(f.answered).toHaveLength(1);
+    expect(f.batch.request(query(5, uri(homeSkill), { sandbox: null }))).toBe(true);
+    expect(f.reply(uri(homeSkill), { result: { isFile: true } })).toBe(true);
+    expect(JSON.parse(f.answered[1])).toMatchObject({ id: 5, result: { isFile: true } });
+  });
+
+  it('shortcuts fs/getMetadataBatch only when every path in the batch is unreachable on the task computer', () => {
+    const mirrorRoot = path.join(base, 'mirror');
+    const mappedRoot = path.join(mirrorRoot, 'workspace', 'p', 'mapped');
+    const shortcut = createExecServerShortcut({ mirrorRoot, mappedRoot });
+    const paddedA = pathToFileURL(path.join(mirrorRoot, 'workspace', 'p', '.git')).href;
+    const paddedB = pathToFileURL(path.join(mirrorRoot, 'workspace', '.git')).href;
+    const reachable = pathToFileURL(path.join(mappedRoot, '.git')).href;
+
+    const allAbsent = shortcut(JSON.stringify({ id: 10, method: 'fs/getMetadataBatch', params: { paths: [paddedA, paddedB], sandbox: null } }));
+    expect(JSON.parse(allAbsent!)).toEqual({
+      id: 10,
+      result: {
+        results: [
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
+        ],
+      },
+    });
+    expect(shortcut(JSON.stringify({ id: 11, method: 'fs/getMetadataBatch', params: { paths: [paddedA, reachable], sandbox: null } }))).toBeNull();
+    expect(shortcut(JSON.stringify({ id: 12, method: 'fs/getMetadataBatch', params: { paths: [], sandbox: null } }))).toBeNull();
+  });
+
+  it('keeps batching active across oversized read-only fs/getMetadataBatch payloads and finishes on oversized writes', () => {
+    const f = fixture();
+    const skillDir = path.join(base, 'repo', '.agents', 'skills', 's1');
+    const primary = uri(skillDir, '.codex-plugin');
+    const sibling = uri(skillDir, '.claude-plugin');
+    const largePaths = Array.from({ length: 300 }, (_, i) => pathToFileURL(path.join(base, 'repo', `long-directory-segment-name-${i}`, '.git')).href);
+    const largeBatch = JSON.stringify({ id: 1, method: 'fs/getMetadataBatch', params: { paths: largePaths, sandbox: null } });
+    expect(largeBatch.length).toBeGreaterThan(16 * 1024);
+    expect(f.batch.request(largeBatch)).toBe(false);
+
+    expect(f.batch.request(query(2, primary))).toBe(true);
+    expect(f.reply(sibling, { error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } })).toBe(true);
+    expect(f.batch.request(query(3, sibling))).toBe(true);
+    expect(JSON.parse(f.answered.at(-1)!)).toMatchObject({ id: 3, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+
+    const largeWrite = JSON.stringify({ id: 4, method: 'fs/writeFile', params: { path: primary, data: 'x'.repeat(20 * 1024) } });
+    expect(f.batch.request(largeWrite)).toBe(false);
+    expect(f.batch.request(query(5, sibling))).toBe(false);
+  });
+
+  it('normalizes percent-encoded manifest URIs to match canonical batch entries', () => {
+    const f = fixture();
+    const skillDir = path.join(base, 'repo', '.agents', 'skills', 'my skill');
+    const canonical = uri(skillDir, '.codex-plugin');
+    const nonCanonical = canonical.replace('plugin.json', '%70lugin.json');
+    expect(nonCanonical).not.toBe(canonical);
+
+    expect(f.batch.request(query(1, nonCanonical))).toBe(true);
+    expect(f.reply(canonical, { error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } })).toBe(true);
+    expect(JSON.parse(f.answered[0])).toMatchObject({ id: 1, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+    expect(f.batch.request(query(2, nonCanonical))).toBe(true);
+    expect(JSON.parse(f.answered[1])).toMatchObject({ id: 2, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
   });
 });

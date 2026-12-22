@@ -1,4 +1,3 @@
-/** Explicit Electron integration check; never launches or restarts Cindy. */
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -10,7 +9,7 @@ import http from 'node:http';
 import process from 'node:process';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { build } from 'esbuild';
-import { startMockAppServer, createMockAppServer } from './mcp-apps-mock.mjs';
+import { startMockAppServer, createMockAppServer, viewStateAppHtml, viewStateHelperHtml } from './mcp-apps-mock.mjs';
 import { hostSdkFixture } from './mcp-apps-host-sdk-fixture.mjs';
 import { pluginUiFixture } from './plugin-ui-fixture.mjs';
 import { authorFixture } from './plugin-author-fixture.mjs';
@@ -20,9 +19,13 @@ import { createRawAppServer } from './mcp-apps-raw-fixture.mjs';
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'cindy-mcp-app-sandbox-'));
 const independent = process.argv.includes('--raw');
+const helperMode = process.argv.find(arg => arg.startsWith('--state-helpers='))?.split('=')[1];
+const navigationRecovery = process.argv.find(arg => arg.startsWith('--navigation-recovery='))?.split('=')[1];
+const viewStateMode = process.argv.includes('--view-state') || !!helperMode || !!navigationRecovery;
 const authorMode = process.argv.find(arg => arg.startsWith('--author='))?.split('=')[1];
 const handoffMode = process.argv.includes('--handoff');
-const hostSdk = process.argv.includes('--host-sdk');
+const composerDrag = process.argv.includes('--composer-drag');
+const hostSdk = process.argv.includes('--host-sdk') || composerDrag;
 const bom = process.argv.includes('--bom');
 const pluginView = process.argv.includes('--plugin') || !!authorMode || hostSdk || bom || handoffMode;
 const remoteView = process.argv.includes('--remote');
@@ -56,6 +59,7 @@ const endpoint = await startMockAppServer({
     : createMockAppServer,
 });
 try {
+  if (viewStateMode) await writeFile(path.join(temporary, 'view-state.html'), helperMode ? await viewStateHelperHtml(helperMode) : await viewStateAppHtml());
   if (pluginView) await writeFile(path.join(temporary, 'fixture.txt'), 'host-only-file');
   if (pluginView) {
     const fixture = handoffMode ? await handoffFixture() : hostSdk ? hostSdkFixture(allowed) : authorMode ? await authorFixture(authorMode, temporary) : await pluginUiFixture(independent, independent ? allowed : undefined, true);
@@ -64,6 +68,7 @@ try {
   }
   await writeFile(
     path.join(temporary, 'preload.cjs'),
+    (navigationRecovery ? "require('electron').contextBridge.exposeInMainWorld('electronAPI', {maker: {mcpApps: (_id,input) => require('electron').ipcRenderer.invoke('test:mcp-app', input)}});" : '') +
     "require('electron').contextBridge.exposeInMainWorld('testHost', {invoke: input => require('electron').ipcRenderer.invoke('test:mcp-app', input)});",
     'utf8',
   );
@@ -71,9 +76,24 @@ try {
     bundle: true,
     write: false,
     format: 'iife',
+    tsconfig: path.resolve(scriptDir, '../tsconfig.json'),
+    ...(navigationRecovery ? { loader: { '.css': 'empty' }, define: { 'import.meta.env': '{}' } } : {}),
     stdin: {
       resolveDir: scriptDir,
-      contents: `
+      contents: navigationRecovery ? `
+    import { createElement } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import i18next from 'i18next';
+    import { I18nextProvider } from 'react-i18next';
+    import { McpAppCard } from '../src/renderer/components/chat/McpAppCard.tsx';
+    const element = document.createElement('main');
+    document.body.appendChild(element);
+    const locale = i18next.createInstance();
+    void locale.init({lng:'en',resources:{en:{translation:{mcpApps:{loadFailed:'View failed'}}}}}).then(() => {
+      createRoot(element).render(createElement(I18nextProvider, {i18n:locale},
+        createElement(McpAppCard, {sessionId:'task',clientId:'card',title:'Navigation fixture'})));
+    });
+  ` : `
     import { McpAppController } from '@cindy/maker-shared/mcp-app-controller';
     window.testState = {sizes:[]};
     let frame;
@@ -112,6 +132,7 @@ try {
       { name: 'host-sdk-raw', setup(builder) {
         builder.onResolve({ filter: /ext-apps\/app-with-deps\?raw$/ }, () => ({ path: createRequire(import.meta.url).resolve('@modelcontextprotocol/ext-apps/app-with-deps'), namespace: 'sdk-raw' }));
         builder.onLoad({ filter: /.*/, namespace: 'sdk-raw' }, async args => ({ contents: await readFile(args.path, 'utf8'), loader: 'text' }));
+        builder.onResolve({ filter: /(?:viewStateSdk(?:React)?|composerAttachmentSdk)\.js\?raw$/ }, args => ({ path: path.resolve(scriptDir, '../src/main/mcp-apps', args.path.split('/').pop().replace('?raw', '')), namespace: 'sdk-raw' }));
       } },
       {
         name: 'test-only-owner',
@@ -132,6 +153,8 @@ try {
     import assert from 'node:assert/strict';
     import { readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
     import { open as openFile } from 'node:fs/promises';
+    import { verifyComposerDrag } from './mcp-apps-composer-drag.verify.mjs';
+    import { supportsComposerDrag } from '../src/main/mcp-apps/composerDrag.ts';
     import { saveAppDownload } from '../src/main/mcp-apps/downloadFile.ts';
     import { buildRangedFileResponse } from '../src/main/cindy-media/rangeResponse.ts';
     import { runInNewContext } from 'node:vm';
@@ -146,7 +169,7 @@ try {
     import { app, BrowserWindow, protocol, ipcMain, net, nativeImage } from 'electron';
     import { McpAppsHost, appServerRevision } from '../src/main/mcp-apps/host.ts';
     import { AppConnection } from '../src/main/mcp-apps/connection.ts';
-    import { createAppServerProxy } from '../src/main/mcp-apps/serverProxy.ts';
+    import { createAppServerProxy } from '../src/main/mcp-apps/serverProxy.desktop.ts';
     import { setMcpAppsHost, registerAppServer } from '../src/main/mcp-apps/runtime.ts';
     import { Client } from '@modelcontextprotocol/sdk/client/index.js';
     import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -159,7 +182,7 @@ try {
     protocol.registerSchemesAsPrivileged([mcpAppSchemePrivilege]);
     globalThis.mcpTestOwner={};
     let window, host, connection, forbidden, modelFacade, modelClient, stableCatalog, stableInstructions, runtimeMetrics, requests=0, stage='initialize';
-    const wait=async predicate=>{const end=Date.now()+10000;while(Date.now()<end){if(await predicate())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error('MCP App browser check timed out: '+stage);};
+    const wait=async predicate=>{const end=Date.now()+10000;while(Date.now()<end){if(await predicate())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error('Interactive view browser check timed out: '+stage);};
     void app.whenReady().then(async()=>{
       forbidden=http.createServer((_req,res)=>{requests++;res.setHeader('Access-Control-Allow-Origin','*');res.end('forbidden');});
       await new Promise(resolve=>forbidden.listen(0,'127.0.0.1',resolve));
@@ -194,11 +217,22 @@ try {
           sendToGhost:(_id,payload)=>{if(payload.type==='tool-call')sdkDispatched.push(payload.args?.text);handler(payload);return true;}});
         runInNewContext(fixture.main,{setTimeout,cindy:{fetch:request=>networkSlot.handleFetchRequest(ghost.manifest.id,request),library:request=>{assert.ok(authorVault);assert.ok(['writeBegin','writeChunk','writeCommit','writeAbort'].includes(request.op));return authorVault[request.op](request);},onHostMessage:fn=>{handler=fn;},send:payload=>payload.type==='tool-progress'?dispatcher.handleToolProgress(ghost.manifest.id,payload):dispatcher.handleToolResult(ghost.manifest.id,payload)}});
         executePlugin=async(name,args,onProgress)=>{const reply=await dispatcher.callGhostTool({ghostId:ghost.manifest.id,tool:name,args,onProgress});assert.equal(reply.ok,true);if(authorMode==='loader'){loaderCalls.push({name,args});return loaderResultOverride??reply.result;}return reply.result;};
-        config={id:'example',url:'',transport:'in-process',plugin:{instance:ghost.manifest.id,revision:'fixture',packageSha256:'fixture',title:ghost.manifest.name,trust:'unverified',domains:independent||process.env.CINDY_MCP_APP_TEST_HOST_SDK==='1'?[allowed]:[],assertCurrent(){},
+        config={id:'example',url:'',transport:'in-process',plugin:{assetPage:()=>undefined,browserFeatures:()=>undefined,instance:ghost.manifest.id,revision:'fixture',packageSha256:'fixture',title:ghost.manifest.name,trust:'unverified',domains:independent||process.env.CINDY_MCP_APP_TEST_HOST_SDK==='1'?[allowed]:[],assertCurrent(){},
           createTransport:()=>createPluginAppTransport({instance:ghost.manifest.id,revision:'fixture',tools:ghost.manifest.tools,ui:ghost.manifest.mcpApps?.ui,hosts:ghost.manifest.network?.hosts,assertCurrent(){},readHtml:()=>fixture.html,
             call:(grant,args)=>executePlugin(grant.tool,args,grant.onProgress)})}};
       }
       connection=new AppConnection(config);const client=await connection.getClient();
+      const viewStateMode=process.env.CINDY_MCP_APP_TEST_VIEW_STATE==='1';
+      let savedState=null, readFails=false, legacyPage=false, omitAddons=false;
+      const helperMode=process.env.CINDY_MCP_APP_TEST_HELPERS;
+      if(viewStateMode){
+        const resource=connection.resource.bind(connection);
+        connection.resource=async(...args)=>{
+          const response=await resource(...args);
+          if(!legacyPage)response.result.contents[0].text=readFileSync(process.env.CINDY_MCP_APP_TEST_DIR+'/view-state.html','utf8');
+          return response;
+        };
+      }
       let sdkUpstreamSignal; const sdkIds=[];
       if(process.env.CINDY_MCP_APP_TEST_HOST_SDK==='1'){
         const call=client.callTool.bind(client);
@@ -206,6 +240,7 @@ try {
       }
       const tool=(await connection.tools()).find(tool=>tool.name===(handoffMode?'open_import':authorMode==='loader'?'open_view':authorMode==='files'?'open_showcase':authorMode?'open_view':independent?'open_metrics':'draft_form'));
       if(process.env.CINDY_MCP_APP_TEST_HOST_SDK==='1' && process.env.CINDY_MCP_APP_TEST_REMOTE!=='1') tool._meta['cindy/attachments']=[{type:'resource_link',name:'fixture.txt',uri:'library:fixture.txt'}];
+      if(process.env.CINDY_MCP_APP_TEST_COMPOSER_DRAG==='1') tool._meta['cindy/attachments'].push({type:'resource_link',name:'fixture.png',uri:loaderImageUri,mimeType:'image/png'});
       // A conversation image handed over with ghost_call.attachments; the generated page reads it from hostContext.
       if(authorMode==='loader') tool._meta['cindy/attachments']=[{type:'resource_link',name:'fixture.png',uri:loaderImageUri,mimeType:'image/png'}];
       const args=authorMode==='loader'?{intent:'请打开一个可以查看和编辑记录的页面'}:independent?{threshold:75}:{title:'AI draft',body:'Review before creating'};
@@ -214,7 +249,21 @@ try {
       let record={version:1,serverId:'example',serverRevision:appServerRevision(config),resourceUri:tool._meta.ui.resourceUri,tool:cardTool,arguments:args,result:authorMode==='loader'?pluginAppResult(result):result};
       if(authorMode==='loader'){assert.ok(result._meta.view.html.includes('<style>'));assert.deepEqual(Object.keys(pluginModelResult(result)),['content']);}
       let turns=0, receivedImages=[], pageApprovals=0, approvalGate, sdkApprovalSignal, sdkReleaseApproval;
-      host=new McpAppsHost({downloadFile:pluginMode?input=>saveAppDownload({...input,showSaveDialog:async name=>process.env.CINDY_MCP_APP_TEST_DIR+'/saved-'+name}):undefined,pluginFiles:handoffMode?createPluginFileAccess({libraryPath:async()=>null,libraryMime:()=>'application/octet-stream',
+      const composerDrag = process.env.CINDY_MCP_APP_TEST_COMPOSER_DRAG === '1';
+      const dragAttachments = [], dragTray = new Map();
+      host=new McpAppsHost({
+        localPluginEnvironment: () => undefined,
+        composerDrag: composerDrag ? () => supportsComposerDrag(process.platform, process.versions.electron) : undefined,
+        hasComposerAttachment: composerDrag ? async ({resourceKey}) => dragTray.has(resourceKey) : undefined,
+        sendComposerAttachment: composerDrag ? async ({name,resourceKey,bytes}) => {
+          dragTray.set(resourceKey,name);
+          dragAttachments.push([name,Buffer.from(bytes)]);
+        } : undefined,
+        viewState:viewStateMode?()=>({
+          read:async()=>{if(readFails)throw new Error('fixture storage unavailable');return structuredClone(savedState);},
+          save:async snapshot=>{savedState=snapshot.json===null?null:JSON.parse(snapshot.json);},
+        }):undefined,
+        downloadFile:pluginMode?input=>saveAppDownload({...input,showSaveDialog:async name=>process.env.CINDY_MCP_APP_TEST_DIR+'/saved-'+name}):undefined,pluginFiles:handoffMode?createPluginFileAccess({libraryPath:async()=>null,libraryMime:()=>'application/octet-stream',
         openHandoff:async(instance,ref)=>{const opened=await handoffStore.open(instance,ref);return opened&&{file:opened.file,size:opened.info.size,mimeType:opened.info.mimeType};}}):pluginMode?{
         describe:async(_instance,uri)=>{if(authorVault&&uri.startsWith('library:')){const file=await authorVault.stat({path:uri.slice('library:'.length)});return file.ok&&file.kind==='file'?{mimeType:'text/plain',size:file.bytes}:null;}if(uri===loaderImageUri)return {mimeType:'image/png',size:loaderImage.length};return uri==='library:fixture.txt'?{mimeType:'text/plain',size:14}:uri==='cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png'?{mimeType:'image/png',size:8}:null;},
         read:async(_instance,uri,request)=>{
@@ -224,6 +273,10 @@ try {
           return buildRangedFileResponse({file,totalSize:14,mimeType:'text/plain',rangeHeader:request.headers.get('range'),cacheControl:'no-store',signal:request.signal});
         }
       }:undefined,owner:()=>globalThis.mcpTestOwner,config:()=>config,readCard:async()=>record,writeCard:async(_s,_c,value)=>{record=value;},authorizeTool:async(_s,_t,args,signal)=>{pageApprovals++;if(args.text==='old-document'){sdkApprovalSignal=signal;await new Promise(resolve=>sdkReleaseApproval=resolve);}if(approvalGate)await approvalGate;},sendMessage:async(_s,_r,_c,_guard,files)=>{turns++;receivedImages=files??[];},disposeDocument:removeMcpAppDocument});
+      if(helperMode){
+        const open=host.open.bind(host);
+        host.open=async(...args)=>{const doc=await open(...args);if(omitAddons&&doc.sdk)doc.sdk={source:doc.sdk.source};return doc;};
+      }
       if(process.env.CINDY_MCP_APP_TEST_HOST_SDK==='1'){
         const dispatch=host.dispatch.bind(host);
         host.dispatch=(caller,session,id,message)=>{if(message.method==='tools/call'&&message.params.name==='echo')sdkIds.push({text:message.params.arguments.text,id:message.id});return dispatch(caller,session,id,message);};
@@ -269,9 +322,12 @@ try {
           assert.equal(device,'fixture-device');preSend();
           return handleMcpAppOperation(host,'device:fixture-controller',session,input);
         },openLink:async()=>{}});
+      const navigationOperations=[];
       ipcMain.handle('test:mcp-app',async(event,input)=>{
+        if(process.env.CINDY_MCP_APP_TEST_NAVIGATION_RECOVERY)navigationOperations.push(input.op);
         assert.equal(event.senderFrame,event.sender.mainFrame);
         const caller='renderer:'+event.sender.id;
+        if(composerDrag && input.op==='redeem-drag') return host.redeemComposerAttachmentDrag(caller,'task',input.ticket);
         if(process.env.CINDY_MCP_APP_TEST_REMOTE==='1')return remoteViews.control(caller,'fixture-device','task',input);
         return handleMcpAppOperation(host,caller,'task',input,{
           supply:(doc)=>supplyMcpAppDocument(doc,caller,raw=>handleMcpAppFrameOperation(host,caller,'task',doc.viewId,raw,async()=>{})),
@@ -280,18 +336,140 @@ try {
       window=new BrowserWindow({show:false,width:800,height:700,webPreferences:{preload:process.env.CINDY_MCP_APP_TEST_DIR+'/preload.cjs',sandbox:true,contextIsolation:true,nodeIntegration:false,nodeIntegrationInSubFrames:false,nodeIntegrationInWorker:false,webSecurity:true,allowRunningInsecureContent:false,experimentalFeatures:false,plugins:false,navigateOnDragDrop:false}});
       window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
       await window.loadFile(process.env.CINDY_MCP_APP_TEST_DIR+'/host.html');
+      const inner=()=>window.webContents.mainFrame.framesInSubtree.find(frame=>frame.url.includes('-view/resource'));
+      if(process.env.CINDY_MCP_APP_TEST_NAVIGATION_RECOVERY){
+        stage='recover a lost resource in McpAppCard';
+        const ready=async()=>{
+          await wait(()=>inner()?.executeJavaScript('typeof window.stateProbe!=="undefined"'));
+          return inner().executeJavaScript('window.stateProbe.ready');
+        };
+        const viewId=()=>window.webContents.executeJavaScript('document.querySelector("iframe")?.src');
+        const navigate=()=>inner().executeJavaScript(process.env.CINDY_MCP_APP_TEST_NAVIGATION_RECOVERY==='link'
+          ? '(()=>{const link=document.createElement("a");link.href='+JSON.stringify(denied)+';document.body.appendChild(link);link.click();})()'
+          : 'location.href='+JSON.stringify(denied)).catch(()=>{});
+        await ready();
+        const saved={version:1,page:3,filter:'unread'};
+        assert.deepEqual(await inner().executeJavaScript('stateProbe.save('+JSON.stringify(saved)+')'),{});
+        assert.deepEqual(savedState,saved);
+        const first=await viewId();
+        await inner().executeJavaScript('location.hash="route"; history.pushState(null,"","#detail")');
+        assert.equal(await viewId(),first);
+        assert.equal(await inner().executeJavaScript('location.hash'),'#detail');
+        await navigate();
+        await wait(async()=>{const next=await viewId();return next&&next!==first;});
+        const recovered=await ready();
+        assert.deepEqual(recovered.context['cindy/view-state'],saved);
+        assert.equal(await inner().executeJavaScript('document.querySelector("output").textContent'),JSON.stringify(saved));
+        console.log('NAVIGATION_RECOVERY_RESTORED '+process.env.CINDY_MCP_APP_TEST_NAVIGATION_RECOVERY+' Electron '+process.versions.electron);
+        stage='stop after repeated resource loss';
+        await navigate();
+        const readError=()=>window.webContents.executeJavaScript(\`document.querySelector('[role="alert"]')?.textContent\`);
+        try { await wait(readError); } catch(error) { console.log('Navigation operations',navigationOperations); throw error; }
+        assert.equal(await readError(),'View failed');
+        await wait(async()=>!(await viewId()));
+        assert.deepEqual(navigationOperations.filter(op=>op==='open'||op==='teardown'),['open','teardown','open','teardown']);
+        assert.equal(requests,0);
+        console.log('NAVIGATION_RECOVERY_STOPPED '+process.env.CINDY_MCP_APP_TEST_NAVIGATION_RECOVERY+' Electron '+process.versions.electron);
+        return;
+      }
       try { await wait(()=>window.webContents.executeJavaScript('window.testState.initialized===true')); }
       catch (error) { console.log('Frame state',window.webContents.mainFrame.framesInSubtree.map(frame=>frame.url),await window.webContents.executeJavaScript('window.testState')); throw error; }
       assert.deepEqual(await window.webContents.executeJavaScript(
         'Object.keys(window.testController.document).sort()'),['prefersBorder','transport','viewId']);
       assert.equal(await window.webContents.executeJavaScript(
         'window.testController.document.transport'),'sandbox');
-      const inner=()=>window.webContents.mainFrame.framesInSubtree.find(frame=>frame.url.includes('-view/resource'));
       assert.equal(await window.webContents.executeJavaScript(
         "window.testHost.invoke({op:'message',viewId:window.testController.document.viewId,message:{jsonrpc:'2.0',id:'forged',method:'tools/list'}}).then(()=>false,()=>true)"),true);
+      if(viewStateMode){
+        // Integration tier: host/DB unit tests cannot detect official SDK schema loss or
+        // sandbox forwarding regressions. Minimal cases: one save/remount, one failed
+        // read, and the unchanged old form calling its ordinary tool on the new host.
+        const ready=async()=>{
+          await wait(()=>inner()?.executeJavaScript('typeof window.stateProbe!=="undefined"'));
+          return inner().executeJavaScript('window.stateProbe.ready');
+        };
+        const reopen=async()=>{
+          const oldId=await window.webContents.executeJavaScript('window.testController.document.viewId');
+          await window.webContents.executeJavaScript('window.testController.close()');
+          await window.loadFile(process.env.CINDY_MCP_APP_TEST_DIR+'/host.html');
+          await wait(()=>window.webContents.executeJavaScript('window.testState.initialized===true'));
+          assert.notEqual(await window.webContents.executeJavaScript('window.testController.document.viewId'),oldId);
+        };
+        stage='view state save receipt';
+        const initial=await ready();
+        assert.equal(initial.capabilities.experimental['cindy/view-state'].maxBytes,65536);
+        assert.equal(initial.context['cindy/view-state'],null);
+        let saved={version:1,page:3,filter:'unread'};
+        assert.deepEqual(await inner().executeJavaScript('window.stateProbe.save('+JSON.stringify(saved)+')'),{});
+        assert.deepEqual(savedState,saved,'success must follow storage commit');
+        if(helperMode==='react'){
+          stage='same button event edits then flushes';
+          await inner().executeJavaScript('window.stateProbe.sameEvent()');
+          saved={...saved,page:5};
+          assert.deepEqual(savedState,saved,'same-event flush must confirm both functional updates');
+          await wait(()=>inner().executeJavaScript('document.querySelector("output").textContent==='+JSON.stringify(JSON.stringify(saved))));
+          console.log('STATE_HELPER_SAME_EVENT_VERDICT=passed (button click, two updates, confirmed latest value)');
+        }
+        stage='view state first render after remount';
+        await reopen();
+        const restored=await ready();
+        assert.deepEqual(restored.context['cindy/view-state'],saved);
+        assert.equal(await inner().executeJavaScript('document.querySelector("output").textContent'),JSON.stringify(saved));
+        assert.equal(await inner().executeJavaScript('window.stateProbe.renders.every(value=>value==='+JSON.stringify(JSON.stringify(saved))+')'),true,'no default render before restoration');
+        stage='view state failed read';
+        readFails=true;
+        await reopen();
+        const unavailable=await ready();
+        assert.equal(Object.hasOwn(unavailable.capabilities.experimental??{},'cindy/view-state'),false);
+        assert.equal(Object.hasOwn(unavailable.context,'cindy/view-state'),false);
+        assert.deepEqual(savedState,saved,'failed read must preserve saved bytes');
+        if(helperMode){
+          stage='helper unsupported host';
+          const local={version:1,page:9,filter:'local'};
+          assert.equal(await inner().executeJavaScript('stateProbe.save('+JSON.stringify(local)+').then(()=>false,()=>true)'),true);
+          await wait(()=>inner().executeJavaScript('document.querySelector("output").textContent==='+JSON.stringify(JSON.stringify(local))));
+          assert.deepEqual(savedState,saved);
+          stage='helper missing on old viewer'; readFails=false;omitAddons=true;
+          await reopen();const absent=await ready();assert.equal(absent.loaded,false);
+          assert.equal(await inner().executeJavaScript('stateProbe.save('+JSON.stringify(local)+').then(()=>false,()=>true)'),true);
+          await wait(()=>inner().executeJavaScript('document.querySelector("output").textContent==='+JSON.stringify(JSON.stringify(local))));
+          assert.deepEqual(savedState,saved);
+          omitAddons=false;
+        }
+        stage='legacy page on state-capable host';
+        readFails=false;legacyPage=true;
+        await reopen();
+        await wait(()=>inner()?.executeJavaScript('document.querySelector("#title")?.value==="AI draft"'));
+        assert.equal(await inner().executeJavaScript('document.querySelector("#body").value'),'Review before creating');
+        // Resolve on the actual tool result changing the DOM; no fixed-duration wait.
+        const status=await inner().executeJavaScript('new Promise(resolve=>{const status=document.querySelector("#status");const observer=new MutationObserver(()=>{if(status.textContent.includes("已创建模拟申请")){observer.disconnect();resolve(status.textContent);}});observer.observe(status,{childList:true});document.querySelector("#submit").click();})');
+        assert.match(status,/已创建模拟申请 1/);
+        assert.equal(pageApprovals,1);
+        assert.deepEqual(savedState,saved,'legacy page must not change saved state');
+        console.log('Interactive view state browser checks passed: save receipt, first-render restoration, failed-read capability omission, legacy tool call');
+        return;
+      }
       if (process.env.CINDY_MCP_APP_TEST_HOST_SDK==='1') {
         stage='host SDK first generated page';
         await wait(()=>inner()?.executeJavaScript('window.pageState?.ready===true'));
+        if (composerDrag) {
+          if (supportsComposerDrag(process.platform, process.versions.electron)) {
+            stage='native composer drag';
+            await verifyComposerDrag(window.webContents,inner(),wait,loaderImageUri,name=>{
+              const entry=[...dragTray].find(([,value])=>value===name);
+              assert.ok(entry,'attachment is present before removal');
+              dragTray.delete(entry[0]);
+            });
+            const png=['fixture.png',loaderImage], text=['fixture.txt',Buffer.from('host-only-file')];
+            assert.deepEqual(dragAttachments,[png,text,png,text]);
+            assert.equal(turns,0);
+            console.log('COMPOSER_DRAG_VERDICT=passed (four trusted cross-frame drops, PNG/text bytes, removal and re-add, rebuilt controls, zero turns)');
+          } else {
+            assert.equal(await inner().executeJavaScript('!!sdkApp.getHostCapabilities().experimental["cindy/composer-attachment"].drag'),false);
+            console.log('COMPOSER_DRAG_VERDICT=button-only (unverified platform)');
+          }
+          return;
+        }
         assert.equal(await inner().executeJavaScript('window.pageState.page'),1);
         assert.equal(await inner().executeJavaScript('window.loaderCompatMode'), 'CSS1Compat');
         assert.equal(await inner().executeJavaScript('window.computedSdkLoaded&&window.externalSdkLoaded'),true);
@@ -739,7 +917,11 @@ try {
     CINDY_MCP_APP_TEST_PLUGIN: pluginView ? '1' : '0',
     CINDY_MCP_APP_TEST_URL: endpoint.url,
     CINDY_MCP_APP_TEST_RAW: independent ? '1' : '0',
+    CINDY_MCP_APP_TEST_COMPOSER_DRAG: composerDrag ? '1' : '0',
     CINDY_MCP_APP_TEST_HOST_SDK: hostSdk ? '1' : '0',
+    CINDY_MCP_APP_TEST_NAVIGATION_RECOVERY: navigationRecovery || undefined,
+    CINDY_MCP_APP_TEST_VIEW_STATE: viewStateMode ? '1' : '0',
+    CINDY_MCP_APP_TEST_HELPERS: helperMode ?? '',
     CINDY_MCP_APP_TEST_BOM: bom ? '1' : '0',
     CINDY_MCP_APP_TEST_REMOTE: remoteView ? '1' : '0',
     CINDY_MCP_APP_TEST_METRICS: measureMetrics ? '1' : '0',
@@ -773,7 +955,6 @@ try {
   await endpoint.close();
   assets.closeAllConnections();
   await new Promise((resolve) => assets.close(resolve));
-  // mkdtemp guarantees a private task directory under os.tmpdir().
   assert.equal(path.dirname(path.resolve(temporary)), path.resolve(os.tmpdir()));
   assert.ok(path.basename(temporary).startsWith('cindy-mcp-app-sandbox-'));
   await rm(temporary, { recursive: true, force: true });

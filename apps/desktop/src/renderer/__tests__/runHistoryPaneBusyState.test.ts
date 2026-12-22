@@ -17,6 +17,14 @@ vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: [] }),
 }));
 
+vi.mock('@/features/scheduler/components/WebhookTriggerPanel', () => ({
+  WebhookTriggerPanel: () => null,
+}));
+
+vi.mock('@/features/scheduler/hooks/useProjectLabel', () => ({
+  useProjectLabel: () => (workingDir: string) => workingDir,
+}));
+
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({
     confirm: vi.fn(async () => true),
@@ -118,7 +126,6 @@ describe('RunHistoryPane busy state', () => {
   it('does not disable another schedule while a different run-now action is pending', () => {
     const onRunNow = vi.fn();
 
-    // schedule-a has a run-now in flight (runNowBusy=true comes from SchedulerPage's useRunNowBusyGuard)
     const view = render(renderPane(makeSchedule('schedule-a'), onRunNow, true));
 
     expect(
@@ -126,7 +133,6 @@ describe('RunHistoryPane busy state', () => {
         .disabled,
     ).toBe(true);
 
-    // Switch to schedule-b — parent passes runNowBusy=false because schedule-b has no pending run-now
     view.rerender(renderPane(makeSchedule('schedule-b'), onRunNow, false));
 
     expect(

@@ -1,41 +1,83 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
-import type { Schedule, ScheduleMutationGuard } from '@cindy/maker-scheduler';
+import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
+import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
+import { DEFAULT_LOCALE, modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
+import type { DispatchReceiptStatus } from './dispatchReceipt.js';
 
 type Call = Parameters<ToolCallAuthorizer>[0];
 type Decision = Awaited<ReturnType<ToolCallAuthorizer>>;
 
-/** These names describe effects, not tool visibility or an Agent permission mode. */
 export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
-  'send_to_agent',
-  'continue_workbench_task',
-  'set_workbench_task_responsibility',
+  'create_teammate',
+  'delete_teammate',
+  'move_teammate_home',
   'set_teammate_project',
+  'configure_teammate_imessage_group',
+  'remove_teammate_personal_skill',
   'send_to_session',
   'steer_session',
   'stop_session_turn',
+  'control_session',
   'set_session_runtime',
+  'set_session_context_window',
+  'set_session_tool_catalog',
   'set_app_default_model',
   'update_app_settings',
+  'import_theme_package',
   'set_model_configuration',
   'configure_model_provider',
+  'set_provider_share_member_status',
+  'set_provider_share_model_access',
+  'configure_provider_group',
+  'configure_provider_policy',
+  'manage_custom_routes',
+  'configure_model_connection',
+  'manage_media_guide',
   'reset_app_settings',
   'update_session_queued_message',
   'cancel_session_queued_message',
   'steer_session_queued_message',
   'move_session_queued_message',
-  'start_session_task',
-  'message_session_task',
-  'stop_session_task',
-  'advance_session_task_route',
+  'hold_session_queued_message',
+  'release_session_queue_hold',
   'archive_sessions',
   'unarchive_sessions',
+  'complete_sessions',
+  'open_session',
+  'pin_sessions',
+  'unpin_sessions',
+  'snooze_sessions',
+  'delete_session',
+  'fork_session',
+  'rewind_session',
+  'export_session',
+  'import_session',
   'rename_sessions',
   'move_session',
+  'hibernate_task_worktree',
   'manage_session_prs',
+  'create_shared_task_invitation',
+  'request_remote_control',
+  'start_ai_virtual_display',
+  'stop_ai_virtual_display',
+  'move_window_to_ai_virtual_display',
+  'wake_machine',
+  'send_group_message',
+  'reply_group_thread',
+  'set_group_reaction',
 ]);
+
+export function isProjectAccessAction(tool: string | undefined, args: unknown): boolean {
+  if (tool === 'create_project') return true;
+  if (tool !== 'update_project_info') return false;
+  const input = args as { field?: unknown; value?: unknown } | null;
+  if (!input || input.field !== 'profile') return false;
+  return !!input.value && typeof input.value === 'object' && 'directories' in input.value;
+}
 
 export const ORCA_TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'start_team',
@@ -49,185 +91,341 @@ export const ORCA_TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'merge_queued_messages',
   'steer_queued_message',
   'move_queued_message',
+  'hold_queued_message',
+  'release_queue_hold',
   'idle_worker',
   'end_team',
   'archive_worker',
+  'set_worker_runtime',
 ]);
 
-/** A confirmed new delegation may advance only its own live execution. */
-export const DELEGATED_TASK_ACTIONS = ['message_session_task', 'stop_session_task'] as const;
-
-/**
- * Who a teammate turn speaks for, decided by the Host before any permission mode applies.
- * - owner: the owner typed this turn (or a verified owner request in a group / IM lane);
- * - entrusted: a standing owner grant (an owner-created routine, the teammate's own Orca team);
- * - autonomous: anything else (follow-up wake-ups, teammate messages, non-owner speakers).
- * Ordinary (non-teammate) callers carry no principal and keep the normal permission flow.
- */
-export type TaskActionPrincipal = 'owner' | 'entrusted' | 'autonomous';
+export interface TaskActionDispatchReceipt {
+  targetSessionId: string;
+  status?: DispatchReceiptStatus;
+  receiptRoute?: true;
+}
 
 export interface TaskActionScope {
-  /** Host identity/active-input generation, captured before the confirmation. */
+  getUiLocale?(): SupportedLocale;
   key: string;
   ownerInput: boolean;
-  principal?: TaskActionPrincipal;
-  routine?: { botId: string; id: string; revision: number };
-  /** Complete persisted schedule captured for an approved command/resume action. */
-  scheduleGuard?: ScheduleMutationGuard;
-  /** Existing, explicitly confirmed delegation; never inferred from creator/follower. */
   delegated: boolean;
-  /** Rechecked at mutation; includes account, target and delegation revocation. */
+  deniedReason?: string;
+  dispatchReceipt?: TaskActionDispatchReceipt;
   assertCurrent(): Promise<void>;
-  /** Host generation check for existing synchronous commit/pre-send callbacks. */
   assertCurrentSync?(): void;
-  /** Queued delivery outlives the admitting turn: real revocation only, no live turn facts. */
   assertDeliveryCurrent?(): Promise<void>;
+  rewindBoundary?<T>(sessionId: string, clientId: string, phase: 'stop' | 'native-close', operation: () => T | Promise<T>): Promise<T>;
+  rewindTarget?: { sessionId: string; clientId: string };
+  startRewind?(): void;
+  finishRewind?(): void;
 }
 
 interface ActionContext {
-  sessionId: string;
+  sessionId?: string;
+  caller?: Extract<NonNullable<Call['caller']>, { kind: 'plugin' }>;
   tool: string;
   fingerprint: string;
-  principal?: TaskActionPrincipal;
-  routine?: TaskActionScope['routine'];
-  scheduleGuard?: ScheduleMutationGuard;
   assertCurrent(): Promise<void>;
   assertCurrentSync?(): void;
   assertDeliveryCurrent(): Promise<void>;
+  rewindBoundary?: TaskActionScope['rewindBoundary'];
+  rewindTarget?: TaskActionScope['rewindTarget'];
+  dispatchReceipt?: TaskActionDispatchReceipt;
 }
 const actionContext = new AsyncLocalStorage<ActionContext>();
+export function taskActionCallerKey(): string | undefined {
+  const current = actionContext.getStore();
+  return current?.caller ? `plugin:${current.caller.pluginId}`
+    : current?.sessionId ? `task:${current.sessionId}` : undefined;
+}
 export const TASK_ACTION_INPUT_GUARD = Symbol('task-action-input-guard');
-export type TaskActionDeliveryGuard = (() => Promise<void>) & {
+export const LOCAL_TASK_ACTION_DELIVERY_BASELINE = Symbol('local-task-action-delivery-baseline');
+export const LOCAL_TASK_ACTION_INPUT_AUTH = Symbol('local-task-action-input-auth');
+const TASK_ACTION_RAW_DELIVERY_GUARD = Symbol('task-action-raw-delivery-guard');
+
+export interface LocalTaskActionDeliveryBaseline {
+  readonly senderSessionId: string;
+  readonly senderClearedAt: number | null;
+  readonly senderClearBoundaryMs: number | null;
+  readonly senderBotId?: string;
+  readonly orcaTeam?: {
+    readonly teamId: string;
+    readonly workerSessionId: string;
+  };
+}
+
+export interface PersistedLocalTaskActionAuth extends LocalTaskActionDeliveryBaseline {
+  readonly textDigest: string;
+}
+
+type TaskActionDeliveryCallbacks = {
   onSettled?: () => Promise<void>;
+  onRecordedDispatchRejected?: () => void;
+  [LOCAL_TASK_ACTION_DELIVERY_BASELINE]?: LocalTaskActionDeliveryBaseline;
+};
+export type TaskActionDeliveryGuard = (() => Promise<void>) & TaskActionDeliveryCallbacks;
+type BoundLocalTaskActionAuth = {
+  readonly target: string;
+  readonly clientId: string;
+  readonly auth: PersistedLocalTaskActionAuth;
 };
 type GuardedInput = AgentInputQueuedMessage & {
-  [TASK_ACTION_INPUT_GUARD]?: ((target: string, item: AgentInputQueuedMessage) => Promise<void>) & {
-    onSettled?: () => Promise<void>;
+  [TASK_ACTION_INPUT_GUARD]?: ((target: string, item: AgentInputQueuedMessage) => Promise<void>) & TaskActionDeliveryCallbacks & {
+    [TASK_ACTION_RAW_DELIVERY_GUARD]?: TaskActionDeliveryGuard;
   };
+  [LOCAL_TASK_ACTION_INPUT_AUTH]?: BoundLocalTaskActionAuth;
 };
 
-const denied = (errorCode = 'TASK_ACTION_AUTHORIZATION_REQUIRED'): Decision => ({
+export function tagLocalTaskActionDeliveryGuard<T extends TaskActionDeliveryGuard>(
+  guard: T,
+  baseline: LocalTaskActionDeliveryBaseline,
+): T {
+  const normalized: LocalTaskActionDeliveryBaseline = {
+    senderSessionId: baseline.senderSessionId,
+    senderClearedAt: baseline.senderClearedAt,
+    senderClearBoundaryMs: baseline.senderClearBoundaryMs,
+    ...(baseline.senderBotId ? { senderBotId: baseline.senderBotId } : {}),
+    ...(baseline.orcaTeam
+      ? {
+          orcaTeam: {
+            teamId: baseline.orcaTeam.teamId,
+            workerSessionId: baseline.orcaTeam.workerSessionId,
+          },
+        }
+      : {}),
+  };
+  guard[LOCAL_TASK_ACTION_DELIVERY_BASELINE] = normalized;
+  return guard;
+}
+
+export function copyLocalTaskActionDeliveryBaseline<T extends TaskActionDeliveryGuard>(
+  target: T,
+  source: TaskActionDeliveryGuard | undefined,
+): T {
+  const baseline = source?.[LOCAL_TASK_ACTION_DELIVERY_BASELINE];
+  if (baseline) tagLocalTaskActionDeliveryGuard(target, baseline);
+  return target;
+}
+
+export function copyTaskActionDeliveryCallbacks<T extends TaskActionDeliveryGuard>(
+  target: T,
+  source: TaskActionDeliveryGuard | undefined,
+): T {
+  if (source?.onSettled) target.onSettled = source.onSettled;
+  if (source?.onRecordedDispatchRejected) target.onRecordedDispatchRejected = source.onRecordedDispatchRejected;
+  return target;
+}
+
+export function preserveLocalTaskActionDeliveryGuard<T extends TaskActionDeliveryGuard>(
+  target: T,
+  source: TaskActionDeliveryGuard | undefined,
+): T {
+  return copyTaskActionDeliveryCallbacks(copyLocalTaskActionDeliveryBaseline(target, source), source);
+}
+
+export function clearLocalTaskActionInputAuth(item: AgentInputQueuedMessage): void {
+  Reflect.deleteProperty(item, LOCAL_TASK_ACTION_INPUT_AUTH);
+}
+
+function digestFileSummary(
+  files: AgentInputQueuedMessage['files'] | AgentInputQueuedMessage['contextFiles'],
+) {
+  return files?.map((file) => [
+    file.id,
+    file.name,
+    file.path,
+    file.ext,
+    file.size,
+    file.category,
+    file.mimeType,
+    file.url ?? null,
+  ]) ?? null;
+}
+
+function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
+  if (!origin) return null;
+  if (origin.kind === 'session') {
+    return [
+      'session',
+      origin.senderSessionId,
+      origin.senderBotId ?? null,
+      origin.displayText ?? null,
+      origin.groupThread ?? null,
+      origin.groupRequest ?? null,
+      origin.pluginReply ?? null,
+      ...(origin.dispatchReceipt ? [['dispatch-receipt', origin.dispatchReceipt.status ?? null]] : []),
+    ];
+  }
+  if (origin.kind === 'orca') {
+    return [
+      'orca',
+      origin.senderLabel,
+      origin.senderSessionId ?? null,
+    ];
+  }
+  return ['scheduler', origin.scheduleId, origin.runId ?? null];
+}
+
+function hasUnpersistableChatImagePayload(item: AgentInputQueuedMessage): boolean {
+  return (item.chatMessage?.images ?? []).some(
+    (image) => !!image && typeof image === 'object' && 'base64' in image,
+  );
+}
+
+function digestChatMessageSummary(chatMessage: AgentInputQueuedMessage['chatMessage']) {
+  if (!chatMessage) return null;
+  return [
+    chatMessage.clientId,
+    chatMessage.role,
+    chatMessage.content,
+    chatMessage.images?.filter((image) => !('base64' in image)) ?? null,
+    chatMessage.files ?? null,
+    chatMessage.quotesEncoded ?? null,
+    chatMessage.agentReferences ?? null,
+    chatMessage.pastedTextRanges ?? null,
+    chatMessage.slashCommandRanges ?? null,
+  ];
+}
+
+export function localTaskActionAuthDigest(
+  targetSessionId: string,
+  item: AgentInputQueuedMessage,
+  baseline: LocalTaskActionDeliveryBaseline,
+): string {
+  const stable = sanitizeQueuedMessageForPersistence(item);
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        targetSessionId,
+        stable.clientId,
+        stable.text,
+        [
+          baseline.senderSessionId,
+          baseline.senderClearedAt,
+          baseline.senderClearBoundaryMs,
+          baseline.senderBotId ?? null,
+          baseline.orcaTeam ? [baseline.orcaTeam.teamId, baseline.orcaTeam.workerSessionId] : null,
+        ],
+        stable.persistedContent,
+        stable.sessionRefs ?? null,
+        stable.sessionRefDevices ?? null,
+        stable.mentions ?? null,
+        stable.agentReferences ?? null,
+        digestChatMessageSummary(stable.chatMessage),
+        digestOriginSummary(stable.origin),
+        digestFileSummary(stable.files),
+        digestFileSummary(stable.contextFiles),
+        stable.autoReviewUserText ?? null,
+        stable.silent === true,
+        stable.toolsDisabled === true,
+        stable.feishuCardReply ?? null,
+        stable.feishuGuestScope ?? null,
+        stable.sharedTaskAuthor ?? null,
+      ]),
+    )
+    .digest('hex');
+}
+
+function isNonEmptyBoundedString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256;
+}
+
+function isNullableNonNegativeFiniteNumber(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
+}
+
+const LOCAL_TASK_ACTION_AUTH_KEYS: ReadonlySet<string> = new Set([
+  'senderSessionId',
+  'senderClearedAt',
+  'senderClearBoundaryMs',
+  'senderBotId',
+  'orcaTeam',
+  'textDigest',
+]);
+
+export function isPersistedLocalTaskActionAuth(value: unknown): value is PersistedLocalTaskActionAuth {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!LOCAL_TASK_ACTION_AUTH_KEYS.has(key)) return false;
+  }
+  if (!isNonEmptyBoundedString(record.senderSessionId) || record.senderSessionId.includes('::')) {
+    return false;
+  }
+  if (!isNullableNonNegativeFiniteNumber(record.senderClearedAt)) return false;
+  if (!isNullableNonNegativeFiniteNumber(record.senderClearBoundaryMs)) return false;
+  if (record.senderBotId !== undefined && !isNonEmptyBoundedString(record.senderBotId)) {
+    return false;
+  }
+  if (record.orcaTeam !== undefined) {
+    if (!record.orcaTeam || typeof record.orcaTeam !== 'object' || Array.isArray(record.orcaTeam)) {
+      return false;
+    }
+    const team = record.orcaTeam as Record<string, unknown>;
+    const teamKeys = Object.keys(team);
+    if (
+      teamKeys.length !== 2
+      || !isNonEmptyBoundedString(team.teamId)
+      || !isNonEmptyBoundedString(team.workerSessionId)
+    ) {
+      return false;
+    }
+  }
+  return typeof record.textDigest === 'string' && /^[a-f0-9]{64}$/.test(record.textDigest);
+}
+
+export function isLocalTaskActionRestorableItem(item: AgentInputQueuedMessage): boolean {
+  return item.taskActionRequiresAuthorization === true
+    && !item.clientId.startsWith('remote-task-action:')
+    && !item.sourcePlugin
+    && !item.botTaskCoordination
+    && !(item.origin?.kind === 'session' && item.origin.senderSessionId.includes('::'))
+    && !(item.origin?.kind === 'orca' && item.origin.senderSessionId?.includes('::'));
+}
+
+function isPersistableLocalTaskActionItem(item: AgentInputQueuedMessage): boolean {
+  return isLocalTaskActionRestorableItem(item) && !hasUnpersistableChatImagePayload(item);
+}
+
+export function readPersistedLocalTaskActionAuth(
+  target: string,
+  item: AgentInputQueuedMessage,
+): PersistedLocalTaskActionAuth | undefined {
+  const bound = (item as GuardedInput)[LOCAL_TASK_ACTION_INPUT_AUTH];
+  if (!bound || !isPersistableLocalTaskActionItem(item)) return undefined;
+  if (
+    bound.target !== target
+    || bound.clientId !== item.clientId
+    || bound.auth.textDigest !== localTaskActionAuthDigest(target, item, bound.auth)
+  ) {
+    return undefined;
+  }
+  return bound.auth;
+}
+
+const denied = (errorCode = 'TASK_ACTION_AUTHORIZATION_REQUIRED', reason?: string): Decision => ({
   ok: false,
   errorCode,
   message:
-    'The host could not admit this action for the current turn. Prepare the target, action and content for the owner instead of retrying.',
+    'The host could not admit this action for the current turn. Prepare the target, action and content for the owner instead of retrying.'
+    + (reason ? ` Reason: ${reason}` : ''),
 });
 
 
 export const HELPER_AUTOMATION_ACTION_TOOLS: ReadonlySet<string> = new Set([
-  'routine_save', 'routine_delete', 'routine_run_now', 'schedule_set_pre_run_hook',
-  // Re-enabling a feature the owner switched off is a resume (teammate-authority.md).
+  'schedule_set_pre_run_hook',
   'set_teammate_capability', 'set_bot_capability',
 ]);
 
-/** Side-effect coverage, not an allowlist of what autonomous teammates may do. */
 export const SCHEDULER_TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
-  'routine_save', 'routine_delete', 'routine_run_now',
   'schedule_create', 'schedule_update', 'schedule_delete', 'schedule_run_now',
   'schedule_pause', 'schedule_resume', 'schedule_set_pre_run_hook',
+  'schedule_webhook_release', 'schedule_webhook_restore',
 ]);
 
-export type TaskActionRisk = 'remove' | 'permission' | 'resume' | 'command' | 'authority';
-export type TaskActionScheduleDefinition = Pick<Schedule,
-  'id' | 'name' | 'prompt' | 'persistentSession' | 'useWorktree' | 'executionMode' | 'scriptConfig' | 'preRunHook' | 'workingDir' | 'targetSessionId'> & {
-  hookInstallation?: { workingDir?: string; fallbackDir: string };
-  preRunWorkingDir?: string;
-  mutationGuard?: ScheduleMutationGuard;
-};
 export interface TaskActionConfirmation {
   server: string;
-  risk?: TaskActionRisk;
-  details?: Record<string, unknown>;
-}
-
-export interface TaskActionTarget {
-  details: Record<string, unknown>;
-  assertCurrent(): void;
-}
-
-export interface TaskActionRoutineSnapshot {
-  prompt: string;
-  builtin?: boolean;
-  preRunCommand?: string;
-  details?: Record<string, unknown>;
-  enabled: boolean;
-  revision: number;
-  assertCurrent(): void;
-}
-
-/** Independent Agent runs use the runner's existing Full Access default; bound
- * continuations inherit their target permissions. Persistent runs may create a replacement. */
-export function taskActionStartsIndependentAgent(call: Pick<Call, 'server' | 'tool' | 'args'>,
-  schedule?: TaskActionScheduleDefinition | null): boolean {
-  if (call.server !== 'cindy_scheduler' || !['schedule_create', 'schedule_update', 'schedule_run_now', 'schedule_resume'].includes(call.tool))
-    return false;
-  const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args)
-    ? call.args as Record<string, unknown> : {};
-  const definition = ['schedule_run_now', 'schedule_resume'].includes(call.tool) ? schedule : { ...schedule, ...args };
-  const bindsCurrent = call.tool !== 'schedule_run_now' && args.bindToCurrentSession === true;
-  return (definition?.executionMode ?? 'agent') === 'agent' &&
-    typeof definition?.prompt === 'string' && !!definition.prompt.trim() &&
-    (definition.persistentSession === true ||
-      (!(typeof definition.targetSessionId === 'string' && definition.targetSessionId.trim()) && !bindsCurrent));
-}
-
-/** This existing helper creation path starts Full Access; directory overrides inherit
- * the caller's permissions and existing-target sends keep their normal flow. */
-export function taskActionCreatesFullAccessTask(call: Pick<Call, 'server' | 'tool' | 'args'>): boolean {
-  const args = call.args as Record<string, unknown> | undefined;
-  return call.server === 'cindy_helper' && call.tool === 'send_to_session' &&
-    !args?.target_session_id && args?.working_dir === undefined;
-}
-
-/** A small, explicit risk list. Everything else follows the task's normal permissions. */
-export function taskActionRisk(call: Pick<Call, 'server' | 'tool' | 'args'>,
-  facts?: { routineEnabled?: boolean; routinePrompt?: string; routineBuiltin?: boolean; routinePreRunCommand?: string; schedule?: TaskActionScheduleDefinition | null }): TaskActionRisk | undefined {
-  const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args)
-    ? call.args as Record<string, unknown> : {};
-  if (taskActionCreatesFullAccessTask(call)) return 'command';
-  // The local scheduler is a trusted MCP, but its script runner bypasses the
-  // harness's shell approval. Classify the command effect, not all scheduler writes.
-  if ((call.server === 'cindy_helper' || call.server === 'cindy_scheduler') &&
-    call.tool === 'schedule_set_pre_run_hook' &&
-    [args.script, args.description].some(value => typeof value === 'string' && value.trim()))
-    return 'command'; // both surfaces install and self-test through the same handler
-  if (call.server === 'cindy_scheduler') {
-    if (['schedule_create', 'schedule_update', 'schedule_run_now', 'schedule_resume'].includes(call.tool)) {
-      const definition = call.tool === 'schedule_run_now' ? facts?.schedule
-        : { ...facts?.schedule, ...args };
-      const hook = definition?.preRunHook;
-      if (definition?.executionMode === 'script' ||
-        (hook && typeof hook === 'object' && 'command' in hook && typeof hook.command === 'string' && hook.command.trim()))
-        return 'command';
-    }
-  }
-  if (call.tool === 'schedule_resume' && (taskActionStartsIndependentAgent(call, facts?.schedule) || facts?.schedule?.executionMode === 'script' || facts?.schedule?.preRunHook?.command?.trim()))
-    return 'command';
-  if (taskActionStartsIndependentAgent(call, facts?.schedule) &&
-    (call.tool !== 'schedule_update' ||
-      (['prompt', 'workingDir', 'useWorktree', 'executionMode', 'targetSessionId', 'persistentSession'] as const)
-        .some(key => key in args && args[key] !== facts?.schedule?.[key]))) return 'command';
-  if (call.tool === 'routine_run_now' && facts?.routinePreRunCommand?.trim()) return 'command';
-  const routineHook = args.preRunHook;
-  if (call.tool === 'routine_save' && routineHook && typeof routineHook === 'object' &&
-    'command' in routineHook && typeof routineHook.command === 'string' && routineHook.command.trim() &&
-    routineHook.command !== facts?.routinePreRunCommand) return 'command';
-  if (call.tool === 'routine_delete' || call.tool === 'schedule_delete')
-    return 'remove';
-  if (call.tool === 'message_session_task' && args.decision !== undefined) return 'permission';
-  if ((call.tool === 'routine_save' && args.enabled === true || call.tool === 'routine_run_now') &&
-    facts?.routineEnabled === false) return 'resume';
-  // An active custom routine becomes a standing owner instruction on its next run.
-  // Drafts stay ordinary; manually running a draft requires the resume decision above.
-  if (call.tool === 'routine_save' && args.enabled === true && !facts?.routineBuiltin &&
-    typeof args.prompt === 'string' && args.prompt.trim() && args.prompt !== facts?.routinePrompt)
-    return 'authority';
-  if ((call.tool === 'message_session_task' && args.mode === 'resume') || call.tool === 'schedule_resume')
-    return 'resume';
-  // The owner's off switch for memory or a system Skill stands until the owner turns it back on.
-  if ((call.tool === 'set_teammate_capability' || call.tool === 'set_bot_capability') &&
-    args.kind === 'feature' && args.joined === true) return 'resume';
-  return undefined;
 }
 
 export function taskActionFingerprint(call: Pick<Call, 'tool' | 'args'>): string {
@@ -236,7 +434,6 @@ export function taskActionFingerprint(call: Pick<Call, 'tool' | 'args'>): string
     .digest('hex');
 }
 
-/** One Host-confirmed call, consumed once. Direct and progressive tools use this same gate. */
 export function createTaskActionAuthorizer(deps: {
   capture(call: Call): Promise<TaskActionScope | null>;
   confirm(sessionId: string, tool: string, args: unknown): Promise<boolean>;
@@ -244,17 +441,37 @@ export function createTaskActionAuthorizer(deps: {
   return async (call) => {
     const protectedAction =
       call.server === 'cindy_helper'
-        ? TASK_ACTION_TOOLS.has(call.tool) || HELPER_AUTOMATION_ACTION_TOOLS.has(call.tool)
-        : call.server === 'cindy_scheduler' ? SCHEDULER_TASK_ACTION_TOOLS.has(call.tool)
-        : call.server === 'cindy_orca' && ORCA_TASK_ACTION_TOOLS.has(call.tool);
-    if (!protectedAction || (call.tool === 'manage_session_prs' && (call.args as Record<string, unknown>)?.action === 'list')) return { ok: true };
+        ? TASK_ACTION_TOOLS.has(call.tool) ||
+          isProjectAccessAction(call.tool, call.args) ||
+          isTeammateManagementWriteAction(call.tool, call.args) ||
+          HELPER_AUTOMATION_ACTION_TOOLS.has(call.tool) ||
+          (call.tool === 'teammate_workspace_migration' &&
+            !['preview', 'status'].includes(String((call.args as Record<string, unknown>)?.action)))
+        : call.server === 'cindy_scheduler'
+          ? SCHEDULER_TASK_ACTION_TOOLS.has(call.tool)
+          : call.server === 'cindy_orca' && ORCA_TASK_ACTION_TOOLS.has(call.tool);
+    if (
+      !protectedAction ||
+      (call.tool === 'manage_session_prs' &&
+        (call.args as Record<string, unknown>)?.action === 'list') ||
+      (call.tool === 'manage_media_guide' &&
+        ['get', 'validate'].includes(
+          String(
+            ((call.args as Record<string, unknown>)?.change as Record<string, unknown>)?.action,
+          ),
+        )) ||
+      ((call.tool === 'configure_provider_group' || call.tool === 'configure_provider_policy' || call.tool === 'manage_custom_routes') &&
+        (call.tool === 'configure_provider_group' ? ['get', 'candidates'] : call.tool === 'manage_custom_routes' ? ['list', 'get'] : ['get']).includes(
+          String(((call.args as Record<string, unknown>)?.change as Record<string, unknown>)?.action),
+        ))
+    )
+      return { ok: true };
     const scope = await deps.capture(call);
-    if (!scope) return { ok: true }; // ordinary user-delegated Agent task, unchanged
+    if (!scope) return { ok: true };
     if (!call.sessionId) return denied();
     const fingerprint = taskActionFingerprint(call);
     if (!scope.delegated) {
-      // An automatic check proposes work in its report; it must not manufacture approval cards.
-      if (!scope.ownerInput) return denied();
+      if (!scope.ownerInput) return denied(undefined, scope.deniedReason);
       if (!(await deps.confirm(call.sessionId, call.tool, structuredClone(call.args))))
         return denied('USER_CANCELLED');
     }
@@ -262,8 +479,6 @@ export function createTaskActionAuthorizer(deps: {
   };
 }
 
-/** Keep admission evidence for downstream writes/queues, including ordinary owner
- * requests that bypass the autonomous-action gate. This does not prompt the owner. */
 export async function admitTaskAction(
   call: Call,
   scope: TaskActionScope,
@@ -272,7 +487,37 @@ export async function admitTaskAction(
   if (!call.sessionId) return denied();
   try {
     await scope.assertCurrent();
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === 'HOST_NOT_READY') {
+      return { ok: false, errorCode: 'HOST_NOT_READY', message: 'The host is not ready to check this action yet.' };
+    }
+    if (error instanceof TaskActionAuthorizationError && error.reason)
+      return { ok: false, errorCode: error.code, message: error.reason };
+    if (isDbTransportOutcomeUnknown(error) || (typeof error === 'object' && error !== null &&
+      'code' in error && (error.code === DB_RPC_CANCELLED || error.code === DB_TRANSPORT_NOT_SENT))) {
+      const locale = modernLocaleOf(scope.getUiLocale?.() ?? DEFAULT_LOCALE);
+      const hints: Partial<Record<SupportedLocale, string>> = {
+        'zh-CN': '本次操作未执行。宿主暂时无法校验权限。宿主恢复后，请在新回合根据当时的任务要求和权限重新校验。',
+        'zh-TW': '本次操作未執行。宿主暫時無法校驗權限。宿主恢復後，請在新回合根據當時的任務要求和權限重新校驗。',
+      };
+      return {
+        ok: false,
+        errorCode: 'HOST_NOT_READY',
+        message: hints[locale] ?? 'This action was not executed. The host cannot check its authorization right now. Once the host recovers, recheck in a new turn against the current task instructions and permissions.',
+      };
+    }
+    if (call.server === 'cindy_orca' && call.tool === 'send_to_worker') {
+      const locale = modernLocaleOf(scope.getUiLocale?.() ?? DEFAULT_LOCALE);
+      const hints: Partial<Record<SupportedLocale, string>> = {
+        'zh-CN': '这条消息未发送。请在新回合根据当时的任务要求和权限判断是否仍应发送。',
+        'zh-TW': '這則訊息未送出。請在新回合根據當時的任務要求和權限，判斷是否仍應送出。',
+      };
+      return {
+        ok: false,
+        errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+        message: hints[locale] ?? 'This message was not sent. In a new turn, use the current task instructions and permissions to decide whether to send it.',
+      };
+    }
     return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
   }
   let consumed = false;
@@ -282,67 +527,76 @@ export async function admitTaskAction(
       if (consumed || fingerprint !== taskActionFingerprint(call))
         throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
       consumed = true;
-      await scope.assertCurrent();
-      return actionContext.run(
-        {
-          sessionId: call.sessionId!,
-          tool: call.tool,
-          fingerprint,
-          principal: scope.principal,
-          routine: scope.routine,
-          ...(scope.scheduleGuard ? { scheduleGuard: scope.scheduleGuard } : {}),
-          assertCurrent: scope.assertCurrent,
-          assertCurrentSync: scope.assertCurrentSync,
-          assertDeliveryCurrent: scope.assertDeliveryCurrent ?? scope.assertCurrent,
-        },
-        operation,
-      );
+      try {
+        scope.startRewind?.();
+        await scope.assertCurrent();
+        const result = actionContext.run(
+          {
+            sessionId: call.sessionId!,
+            tool: call.tool,
+            fingerprint,
+            assertCurrent: scope.assertCurrent,
+            assertCurrentSync: scope.assertCurrentSync,
+            assertDeliveryCurrent: scope.assertDeliveryCurrent ?? scope.assertCurrent,
+            rewindBoundary: scope.rewindBoundary,
+            rewindTarget: scope.rewindTarget,
+            ...(scope.dispatchReceipt ? { dispatchReceipt: { ...scope.dispatchReceipt } } : {}),
+          },
+          operation,
+        );
+        return scope.finishRewind ? await result : result;
+      } finally { scope.finishRewind?.(); }
     },
   };
 }
 
-/** Host-only creation evidence; no tool parameter can mint this snapshot. */
-export function approvedTaskDelegation(
-  callerSessionId: string,
-): { version: 1; actions: readonly string[] } | undefined {
+export function admitPluginTaskAction(call: Call, assertCurrent: () => void, assertDeliveryCurrent = assertCurrent): Decision {
+  if (call.caller?.kind !== 'plugin' || call.sessionId !== undefined) return denied();
+  const caller = call.caller;
+  const fingerprint = taskActionFingerprint(call);
+  let consumed = false;
+  return {
+    ok: true,
+    run: async operation => {
+      if (consumed || fingerprint !== taskActionFingerprint(call)) throw new TaskActionAuthorizationError();
+      consumed = true;
+      const assertActive = (guard = assertCurrent) => {
+        try { guard(); } catch { throw new TaskActionAuthorizationError(); }
+      };
+      assertActive();
+      return actionContext.run({ caller, tool: call.tool, fingerprint,
+        assertCurrent: async () => assertActive(), assertCurrentSync: () => assertActive(),
+        assertDeliveryCurrent: async () => assertActive(assertDeliveryCurrent),
+      }, operation);
+    },
+  };
+}
+
+export async function assertTaskActionCurrent(rewindSessionId?: string, rewindClientId?: string): Promise<void> {
   const current = actionContext.getStore();
-  return current?.sessionId === callerSessionId && current.tool === 'start_session_task'
-    ? { version: 1, actions: DELEGATED_TASK_ACTIONS }
-    : undefined;
+  if (rewindSessionId !== undefined && current?.rewindTarget &&
+    (current.rewindTarget.sessionId !== rewindSessionId || current.rewindTarget.clientId !== rewindClientId))
+    throw new TaskActionAuthorizationError();
+  await current?.assertCurrent();
 }
 
-/** Host-decided principal of the admitted call, for receipts. Tool arguments cannot set it. */
-export function taskActionPrincipal(callerSessionId: string): TaskActionPrincipal | undefined {
+export function runTaskActionRewindBoundary<T>(
+  sessionId: string, clientId: string | undefined, phase: 'stop' | 'native-close', operation: () => T | Promise<T>,
+): T | Promise<T> {
   const current = actionContext.getStore();
-  return current?.sessionId === callerSessionId ? current.principal : undefined;
+  return current?.rewindBoundary
+    ? current.rewindBoundary(sessionId, clientId ?? current.rewindTarget?.clientId ?? '', phase, operation)
+    : operation();
 }
 
-/** Bind a routine save or manual execution to the service's atomic revision check. */
-export function taskActionRoutineRevision(botId: string, id?: string): number | undefined {
-  const current = actionContext.getStore();
-  return current && ['routine_save', 'routine_run_now'].includes(current.tool) && current.routine?.botId === botId && current.routine.id === id
-    ? current.routine.revision : undefined;
-}
-
-/** Host-only schedule snapshot for the scheduler mutation guard. */
-export function taskActionScheduleGuard(): ScheduleMutationGuard | undefined {
-  return actionContext.getStore()?.scheduleGuard;
-}
-
-export async function assertTaskActionCurrent(): Promise<void> {
-  await actionContext.getStore()?.assertCurrent();
-}
-
-/** An independent inbound request must not inherit the action that lazily started
- * its shared transport. This clears only task-action evidence, not MCP routing;
- * the request still passes the normal token, caller and per-tool authorization. */
 export function runTaskActionRequest<T>(operation: () => Promise<T>): Promise<T> {
   return actionContext.exit(operation);
 }
 
-/** Cover in-process callers too: authorize this invocation without ambient evidence,
- * then execute under only the returned admission. A bare allow intentionally keeps
- * ordinary-task semantics (no Bot delegation evidence or forced queue). */
+export function runOutsideTaskActionContext<T>(operation: () => T): T {
+  return actionContext.exit(operation);
+}
+
 export function isolateTaskActionAuthorizer(authorize: ToolCallAuthorizer): ToolCallAuthorizer {
   return (call) => runTaskActionRequest(async () => {
     const decision = await authorize(call);
@@ -355,21 +609,13 @@ export function isolateTaskActionAuthorizer(authorize: ToolCallAuthorizer): Tool
   });
 }
 
-/** Host lifecycle only: durable completion delivery is not another invocation
- * of the tool that started the task. Its caller must validate the persisted
- * delegation/run and recipient; this does not authorize any Agent task action. */
-export function runHostCompletionDelivery<T>(operation: () => Promise<T>): Promise<T> {
-  return actionContext.exit(operation);
-}
-
-/** Existing lifecycle callbacks can outlive the AsyncLocalStorage call itself. */
 export function captureTaskActionGuard(): (() => Promise<void>) | undefined {
   return actionContext.getStore()?.assertCurrent;
 }
 
 export class TaskActionAuthorizationError extends Error {
   readonly code = 'TASK_ACTION_AUTHORIZATION_EXPIRED';
-  constructor() {
+  constructor(readonly reason?: string) {
     super('TASK_ACTION_AUTHORIZATION_EXPIRED');
   }
 }
@@ -380,12 +626,6 @@ const REVOKED_MESSAGES: ReadonlySet<string> = new Set([
   'OWNER_SCOPE_CHANGED',
 ]);
 
-/**
- * Whether a delivery-guard rejection proves the grant is gone. A check that merely failed
- * (group transport outage, database not ready, anything unknown) is not a revocation: its
- * message stays queued for retry instead of being destroyed. Group errors are matched by
- * code (`GROUP_AUTHORIZATION_UNAVAILABLE` is the temporary one) to avoid importing the group module.
- */
 export function taskActionRevocationCode(error: unknown): string | undefined {
   if (error instanceof TaskActionAuthorizationError) return 'TASK_ACTION_AUTHORIZATION_EXPIRED';
   if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'GROUP_AUTHORIZATION_REQUIRED')
@@ -397,7 +637,6 @@ export function isTaskActionRevoked(error: unknown): boolean {
   return taskActionRevocationCode(error) !== undefined;
 }
 
-/** Capture once; late callbacks must not pick up another invocation's authority. */
 export function captureTaskActionSyncGuard(): (() => void) | undefined {
   const current = actionContext.getStore();
   if (!current) return undefined;
@@ -412,12 +651,25 @@ export function hasTaskActionAuthorization(callerSessionId?: string): boolean {
   return !!current && (!callerSessionId || current.sessionId === callerSessionId);
 }
 
-/** Used by authenticated handoff transport, never returned to the model. */
+export function readTaskActionDispatchReceipt(
+  targetSessionId: string | undefined,
+  senderSessionId: string | undefined,
+): { status?: DispatchReceiptStatus } | undefined {
+  const current = actionContext.getStore();
+  const receipt = current?.dispatchReceipt;
+  if (!receipt || !targetSessionId || !senderSessionId || current.sessionId !== senderSessionId) return undefined;
+  if (receipt.targetSessionId !== targetSessionId) return undefined;
+  return receipt.status ? { status: receipt.status } : {};
+}
+
+export function isTaskActionAdmittedByReceiptRoute(): boolean {
+  return actionContext.getStore()?.dispatchReceipt?.receiptRoute === true;
+}
+
 export function captureTaskActionDeliveryGuard(): (() => Promise<void>) | undefined {
   return actionContext.getStore()?.assertDeliveryCurrent;
 }
 
-/** Keep the immutable reviewed body bound to the queued item, including same-turn steering. */
 export function bindTaskActionInput(
   target: string,
   item: AgentInputQueuedMessage,
@@ -426,38 +678,83 @@ export function bindTaskActionInput(
   const current = actionContext.getStore();
   const validate = deliveryGuard ?? current?.assertDeliveryCurrent;
   if (!validate) return;
-  const onSettled =
-    deliveryGuard?.onSettled ?? (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]?.onSettled;
+  const previous = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
+  const onSettled = deliveryGuard?.onSettled ?? previous?.onSettled;
+  const onRecordedDispatchRejected = deliveryGuard?.onRecordedDispatchRejected ?? previous?.onRecordedDispatchRejected;
   const text = item.text;
   const clientId = item.clientId;
   item.taskActionRequiresAuthorization = true;
+  const baseline = (validate as TaskActionDeliveryGuard)[LOCAL_TASK_ACTION_DELIVERY_BASELINE];
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD] = async (actualTarget, actualItem) => {
     if (actualItem.text !== text || actualItem.clientId !== clientId || actualTarget !== target)
       throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
     await validate();
   };
+  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]![TASK_ACTION_RAW_DELIVERY_GUARD] = validate as TaskActionDeliveryGuard;
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onSettled = onSettled;
+  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onRecordedDispatchRejected = onRecordedDispatchRejected;
+  if (baseline && isPersistableLocalTaskActionItem(item)) {
+    (item as GuardedInput)[LOCAL_TASK_ACTION_INPUT_AUTH] = {
+      target,
+      clientId,
+      auth: {
+        ...baseline,
+        textDigest: localTaskActionAuthDigest(target, item, baseline),
+      },
+    };
+  } else {
+    Reflect.deleteProperty(item, LOCAL_TASK_ACTION_INPUT_AUTH);
+  }
 }
 
-/** Delivery/discard cleanup uses the existing queue lifecycle, never authorizes a retry. */
+export function taskActionInputEditGuard(
+  target: string,
+  item: AgentInputQueuedMessage,
+): TaskActionDeliveryGuard | undefined {
+  const guard = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
+  const raw = guard?.[TASK_ACTION_RAW_DELIVERY_GUARD];
+  return raw?.[LOCAL_TASK_ACTION_DELIVERY_BASELINE] && isLocalTaskActionRestorableItem(item)
+    ? copyTaskActionDeliveryCallbacks(raw, guard as unknown as TaskActionDeliveryGuard)
+    : undefined;
+}
+
+export function notifyRecordedTaskActionDispatchRejected(item: AgentInputQueuedMessage): void {
+  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]?.onRecordedDispatchRejected?.();
+}
+
 export async function settleTaskActionInput(item: AgentInputQueuedMessage): Promise<void> {
   await (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]?.onSettled?.();
 }
 
-/** Restored legacy Bot input has attribution, not consent. Never infer a grant from that data. */
 export function taskActionInputGuard(
   target: string,
   item: AgentInputQueuedMessage,
-): (() => Promise<void>) | undefined {
+): TaskActionDeliveryGuard | undefined {
   const guard = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
-  if (guard) return () => guard(target, item);
+  if (guard) {
+    const wrapped = copyTaskActionDeliveryCallbacks(
+      (() => guard(target, item)) as TaskActionDeliveryGuard,
+      guard as unknown as TaskActionDeliveryGuard,
+    );
+    const bound = (item as GuardedInput)[LOCAL_TASK_ACTION_INPUT_AUTH];
+    if (
+      bound
+      && bound.target === target
+      && bound.clientId === item.clientId
+      && isPersistableLocalTaskActionItem(item)
+      && bound.auth.textDigest === localTaskActionAuthDigest(target, item, bound.auth)
+    ) {
+      const { textDigest: _ignored, ...baseline } = bound.auth;
+      tagLocalTaskActionDeliveryGuard(wrapped, baseline);
+    }
+    return wrapped;
+  }
   if (
     item.taskActionRequiresAuthorization ||
     item.clientId.startsWith('remote-task-action:') ||
     (item.origin?.kind === 'session' &&
-      (item.origin.senderBotId || item.origin.senderSessionId.includes('::')) &&
-      !item.botTaskCoordination &&
-      !item.clientId.startsWith('bot-dm:'))
+      item.origin.senderSessionId.includes('::') &&
+      !item.botTaskCoordination)
   )
     return async () => {
       throw new Error('TASK_ACTION_AUTHORIZATION_REQUIRED');
@@ -465,7 +762,21 @@ export function taskActionInputGuard(
   return undefined;
 }
 
-/** Share the existing pre-persistence / pre-vendor guard lifecycle with App cards. */
+export function acceptTaskActionRecoveryCopy(
+  original: AgentInputQueuedMessage,
+  copy: AgentInputQueuedMessage,
+): AgentInputQueuedMessage {
+  if (!taskActionInputGuard('', original)) return copy;
+  delete copy.taskActionRequiresAuthorization;
+  Reflect.deleteProperty(copy, LOCAL_TASK_ACTION_INPUT_AUTH);
+  const accepted: NonNullable<GuardedInput[typeof TASK_ACTION_INPUT_GUARD]> = async () => {};
+  const originalGuard = (original as GuardedInput)[TASK_ACTION_INPUT_GUARD];
+  accepted.onSettled = originalGuard?.onSettled;
+  accepted.onRecordedDispatchRejected = originalGuard?.onRecordedDispatchRejected;
+  (copy as GuardedInput)[TASK_ACTION_INPUT_GUARD] = accepted;
+  return copy;
+}
+
 export function combineInputGuards(
   ...guards: Array<(() => Promise<void>) | undefined>
 ): (() => Promise<void>) | undefined {

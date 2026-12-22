@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GripVertical, Pause, Play, Pencil, Square, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { MAX_RECORDING_MS, recordingControlsBounds, type RegionCaptureBegin } from '../../../shared/regionCapture';
+import { Tip } from '@/components/ui/tooltip';
+import { MAX_RECORDING_MS, recordingControlsBounds, recordingControlsTipSide, type RegionCaptureBegin } from '../../../shared/regionCapture';
 import type { RegionScreenshotBitmap } from '../../../shared/regionScreenshot';
 import { bitmapToImageData, type RegionScreenshotOverlayBridge } from './bridge';
 import { CaptureRecorder } from './captureRecorder';
@@ -23,9 +24,10 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     audio: null as Awaited<ReturnType<typeof nativeAudioStream>> | null, audioFailed: false, audioChanging: false,
     active: true, inFlight: null as Promise<void> | null, recorder: null as CaptureRecorder | null,
     canvas: null as HTMLCanvasElement | null,
+    ctx: null as CanvasRenderingContext2D | null,
     imageData: undefined as ImageData | undefined,
     bitmap: begin.first, marks: [] as Mark[], draft: null as Mark | null,
-    elapsed: 0, startedAt: 0,
+    elapsed: 0, lastDisplayedSecond: -1, startedAt: 0,
   });
   const [phase, setPhase] = useState<Phase>(runtime.current.phase);
   const [error, setError] = useState('');
@@ -35,6 +37,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
   const [expanded, setExpanded] = useState(false);
   const layout = begin.recordingLayout!;
   const [controls, setControls] = useState(layout.controls);
+  const tipSide = recordingControlsTipSide(controls, begin.selection);
   const drag = useRef<{ pointerId: number; x: number; y: number; left: number; top: number; point: Point } | null>(null);
   const controlsRequest = useRef(0);
   const [tool, setTool] = useState<Mark['kind'] | null>(null);
@@ -53,8 +56,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
 
   async function suspendAudio() {
     const audio = runtime.current.audio;
-    // pause() invalidates in-flight reads synchronously before the host closes.
-    // Keep the destination track live for the paused MediaRecorder.
     if (audio) await Promise.all([audio.pause(), bridge.stopAudio(token)]);
   }
 
@@ -95,36 +96,45 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
 
   function paint(bitmap: RegionScreenshotBitmap, pointer: Point | null = null) {
     const state = runtime.current;
-    state.canvas ??= document.createElement('canvas');
+    if (!state.canvas) {
+      state.canvas = document.createElement('canvas');
+      state.ctx = state.canvas.getContext('2d', begin.mode === 'gif' ? { willReadFrequently: true } : { alpha: false })!;
+    }
     const canvas = state.canvas;
     if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) { canvas.width = bitmap.width; canvas.height = bitmap.height; }
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    const ctx = state.ctx!;
     state.imageData = bitmapToImageData(bitmap, state.imageData);
     ctx.putImageData(state.imageData, 0, 0);
-    {
+    if (state.marks.length || state.draft) {
       ctx.strokeStyle = SCREENSHOT_INK.red;
       ctx.lineWidth = Math.max(2, bitmap.width / 350);
       ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-      for (const mark of state.draft ? [...state.marks, state.draft] : state.marks) {
-        const points = mark.points.map((point) => ({ x: point.x * bitmap.width, y: point.y * bitmap.height }));
+      const markCount = state.marks.length + (state.draft ? 1 : 0);
+      for (let i = 0; i < markCount; i++) {
+        const mark = i < state.marks.length ? state.marks[i] : state.draft!;
+        const points = mark.points;
         const first = points[0], last = points[points.length - 1];
         if (!first || !last) continue;
+        const x0 = first.x * bitmap.width, y0 = first.y * bitmap.height;
+        const x1 = last.x * bitmap.width, y1 = last.y * bitmap.height;
         ctx.beginPath();
-        if (mark.kind === 'rect') ctx.rect(first.x, first.y, last.x - first.x, last.y - first.y);
+        if (mark.kind === 'rect') ctx.rect(x0, y0, x1 - x0, y1 - y0);
         else {
-          ctx.moveTo(first.x, first.y);
-          for (const point of mark.kind === 'arrow' ? [last] : points.slice(1)) ctx.lineTo(point.x, point.y);
+          ctx.moveTo(x0, y0);
           if (mark.kind === 'arrow') {
-            const angle = Math.atan2(last.y - first.y, last.x - first.x), length = ctx.lineWidth * 5;
-            for (const delta of [-0.5, 0.5]) { ctx.moveTo(last.x, last.y); ctx.lineTo(last.x - length * Math.cos(angle + delta), last.y - length * Math.sin(angle + delta)); }
+            ctx.lineTo(x1, y1);
+            const angle = Math.atan2(y1 - y0, x1 - x0), length = ctx.lineWidth * 5;
+            for (const delta of [-0.5, 0.5]) { ctx.moveTo(x1, y1); ctx.lineTo(x1 - length * Math.cos(angle + delta), y1 - length * Math.sin(angle + delta)); }
+          } else {
+            for (let j = 1; j < points.length; j++) ctx.lineTo(points[j].x * bitmap.width, points[j].y * bitmap.height);
           }
         }
         ctx.stroke();
       }
-      if (pointer) {
-        ctx.fillStyle = SCREENSHOT_INK.white; ctx.strokeStyle = SCREENSHOT_INK.black; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.moveTo(pointer.x, pointer.y); ctx.lineTo(pointer.x + 5, pointer.y + 19); ctx.lineTo(pointer.x + 9, pointer.y + 12); ctx.lineTo(pointer.x + 16, pointer.y + 11); ctx.closePath(); ctx.fill(); ctx.stroke();
-      }
+    }
+    if (pointer) {
+      ctx.fillStyle = SCREENSHOT_INK.white; ctx.strokeStyle = SCREENSHOT_INK.black; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(pointer.x, pointer.y); ctx.lineTo(pointer.x + 5, pointer.y + 19); ctx.lineTo(pointer.x + 9, pointer.y + 12); ctx.lineTo(pointer.x + 16, pointer.y + 11); ctx.closePath(); ctx.fill(); ctx.stroke();
     }
     const target = preview.current;
     if (target) {
@@ -143,13 +153,18 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
       state.bitmap = frame.image;
       paint(frame.image, frame.cursor);
       if (!state.recorder) {
-        state.startedAt = performance.now(); state.elapsed = 0;
-        state.recorder = new CaptureRecorder(state.canvas!, begin.mode === 'gif' ? 'gif' : 'webm', () => { setStatus('limit'); void finish(); }, undefined, state.audio?.track);
+        state.startedAt = performance.now(); state.elapsed = 0; state.lastDisplayedSecond = -1;
+        state.recorder = new CaptureRecorder(state.canvas!, begin.mode === 'gif' ? 'gif' : 'mp4', () => { setStatus('limit'); void finish(); }, undefined, state.audio?.track);
       }
-      await state.recorder.add(currentTime());
+      const now = currentTime();
+      await state.recorder.add(now);
       if (!state.active || state.phase !== 'capturing') return;
-      setElapsed(Math.floor(currentTime() / 1000) * 1000);
-      if (currentTime() >= MAX_RECORDING_MS) { setStatus('limit'); queueMicrotask(() => void finish()); }
+      const wholeSecond = Math.floor(now / 1000);
+      if (wholeSecond !== state.lastDisplayedSecond) {
+        state.lastDisplayedSecond = wholeSecond;
+        setElapsed(wholeSecond * 1000);
+      }
+      if (now >= MAX_RECORDING_MS) { setStatus('limit'); queueMicrotask(() => void finish()); }
     }
   }
 
@@ -159,6 +174,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     paint(begin.first);
     if (begin.mode === 'video') void start();
     let timer: ReturnType<typeof setTimeout>;
+    const frameInterval = begin.mode === 'video' ? 33 : 100;
     const tick = async () => {
       if (!state.active) return;
       const tickStarted = performance.now();
@@ -167,7 +183,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
         setCountdown(remaining);
         if (!remaining) {
           state.startedAt = performance.now(); changePhase('capturing');
-          // Let the countdown leave the compositor before capturing the first frame.
           timer = setTimeout(tick, 150);
           return;
         }
@@ -180,11 +195,10 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
         await state.inFlight;
         state.inFlight = null;
       }
-      if (state.active) timer = setTimeout(tick, Math.max(0, 100 - (performance.now() - tickStarted)));
+      if (state.active) timer = setTimeout(tick, Math.max(0, frameInterval - (performance.now() - tickStarted)));
     };
     timer = setTimeout(tick, 250);
     return () => { state.active = false; clearTimeout(timer); state.recorder?.dispose(); stopAudio(); };
-    // A capture's lifetime is the component's lifetime; all changing options live in runtime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -205,8 +219,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
           if (!state.active || state.phase !== 'paused' || state.audio !== audio) {
             await bridge.stopAudio(token); return;
           }
-          // A device may be temporarily unavailable. Retain the paused track and
-          // recording so the user can retry or finish what was already captured.
           if (error) { setError(error); return; }
           await audio.resume();
           if (!state.active || state.phase !== 'paused' || state.audio !== audio) { stopAudio(); return; }
@@ -230,7 +242,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     state.recorder?.pause(at);
     changePhase('finishing');
     const audioPaused = suspendAudio().catch(() => {});
-    // Finish after any in-flight sample; it will see the changed phase and discard its frame.
     await state.inFlight;
     await audioPaused;
     if (!state.active) return;
@@ -250,7 +261,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
 
   async function previewRecording(bytes: Uint8Array<ArrayBuffer>) {
     try {
-      const opened = await bridge.previewRecording(token, bytes, begin.mode === 'gif' ? 'gif' : 'webm');
+      const opened = await bridge.previewRecording(token, bytes, begin.mode === 'gif' ? 'gif' : 'mp4');
       if (!opened && runtime.current.active) setError('previewUnavailable');
     } catch { if (runtime.current.active) setError('previewUnavailable'); }
   }
@@ -259,7 +270,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     if (!result) return;
     setSaving(true);
     try {
-      if (await bridge.saveRecording(token, result, begin.mode === 'gif' ? 'gif' : 'webm')) setStatus('saved');
+      if (await bridge.saveRecording(token, result, begin.mode === 'gif' ? 'gif' : 'mp4')) setStatus('saved');
     } catch { setError('exportFailed'); }
     finally { if (runtime.current.active) setSaving(false); }
   }
@@ -290,7 +301,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     const start = drag.current;
     if (!start || start.pointerId !== event.pointerId) return;
     drag.current = null;
-    // Use the final pointer position, not the last React render / IPC response.
     void moveControls(expanded, finalPoint ?? start.point);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }
@@ -298,7 +308,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
   return <div className="pointer-events-none fixed inset-0 select-none text-12 text-[var(--text-primary)]">
     <div className="absolute border-2 border-[var(--focus-ring)]" style={{ left: begin.selection.x - 2, top: begin.selection.y - 2, width: begin.selection.width + 4, height: begin.selection.height + 4 }} />
     {phase === 'countdown' && <div className="absolute flex items-center justify-center" style={{ left: begin.selection.x, top: begin.selection.y, width: begin.selection.width, height: begin.selection.height }}>
-      <span role="status" aria-label={t('regionScreenshot.live.countdown', { count: countdown })} className="flex h-40 w-40 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] font-semibold leading-none tabular-nums shadow-lg" style={{ fontSize: 64 }}>{countdown}</span>
+      <span role="status" aria-label={t('regionScreenshot.live.countdown', { count: countdown })} className="flex h-40 w-40 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] font-semibold leading-none tabular-nums shadow-[shadow:var(--shadow-menu)]" style={{ fontSize: 64 }}>{countdown}</span>
     </div>}
     <section aria-label={t('regionScreenshot.live.video')} className="pointer-events-auto absolute flex flex-col gap-1 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-2" style={{ left: controls.x, top: controls.y, width: controls.width, height: controls.height }}>
     <div className="flex shrink-0 items-center gap-1">
@@ -316,7 +326,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
         onLostPointerCapture={(event) => endDrag(event)}
         onKeyDown={(event) => { const delta = { ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, -10], ArrowDown: [0, 10] }[event.key]; if (delta) { event.preventDefault(); void moveControls(expanded, { x: controls.x + delta[0], y: controls.y + delta[1] }); } }}>
         <span className="flex w-7 shrink-0 justify-center"><GripVertical size={14} /></span>
-        {phase !== 'ready' && phase !== 'preparing' && <><span className="text-[var(--text-secondary)]">{begin.mode === 'gif' ? 'GIF' : 'WebM'}</span>
+        {phase !== 'ready' && phase !== 'preparing' && <><span className="text-[var(--text-secondary)]">{begin.mode === 'gif' ? 'GIF' : 'MP4'}</span>
         <span className="whitespace-nowrap font-medium tabular-nums">{`${Math.floor(elapsed / 60_000)}:${String(Math.floor(elapsed / 1000) % 60).padStart(2, '0')}`} / 5:00</span></>}
       </button>
       {(phase === 'ready' || phase === 'preparing') && <>
@@ -325,15 +335,15 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
         <Button size="xs" variant="cta" disabled={phase === 'preparing'} onClick={() => void start()}><Play size={14} />{t('regionScreenshot.live.start')}</Button>
       </>}
       {(phase === 'capturing' || phase === 'paused') && <>
-        <Button size="xs" variant="secondary" tone={expanded ? 'default' : 'quiet'} className="w-7 px-0" aria-label={t('regionScreenshot.live.annotate')} aria-pressed={expanded} onClick={() => void moveControls(!expanded)}><Pencil size={14} /></Button>
-        <Button size="xs" variant="secondary" tone="quiet" className="w-7 px-0" disabled={audioChanging || runtime.current.audioFailed} aria-label={t(`regionScreenshot.live.${phase === 'capturing' ? 'pause' : 'resume'}`)} onClick={() => void pause()}>{phase === 'capturing' ? <Pause size={14} /> : <Play size={14} />}</Button>
+        <Tip text={t('regionScreenshot.live.annotate')} side={tipSide}><Button size="sm" variant="secondary" tone={expanded ? 'default' : 'quiet'} className="w-7 px-0" aria-label={t('regionScreenshot.live.annotate')} aria-pressed={expanded} onClick={() => void moveControls(!expanded)}><Pencil size={14} /></Button></Tip>
+        <Tip text={t(`regionScreenshot.live.${phase === 'capturing' ? 'pause' : 'resume'}`)} side={tipSide}><Button size="sm" variant="secondary" tone="quiet" className="w-7 px-0" disabled={audioChanging || runtime.current.audioFailed} aria-label={t(`regionScreenshot.live.${phase === 'capturing' ? 'pause' : 'resume'}`)} onClick={() => void pause()}>{phase === 'capturing' ? <Pause size={14} /> : <Play size={14} />}</Button></Tip>
       </>}
       {(phase === 'capturing' || phase === 'paused' || phase === 'finishing') && <Button size="xs" variant="cta" disabled={phase === 'finishing'} onClick={() => void finish()}><Square size={12} />{t(`regionScreenshot.live.${phase === 'finishing' ? 'finishing' : 'finish'}`)}</Button>}
       {phase === 'done' && result && <>
         <Button size="xs" variant="secondary" onClick={() => void previewRecording(result)}>{t('regionScreenshot.live.preview')}</Button>
         <Button size="xs" variant="cta" disabled={saving} onClick={() => void saveRecording()}>{t('regionScreenshot.save')}</Button>
       </>}
-      <Button size="xs" variant="secondary" tone="quiet" className="w-7 px-0" disabled={saving || phase === 'finishing'} aria-label={t('regionScreenshot.cancel')} onClick={() => bridge.cancel(token)}><X size={14} /></Button>
+      <Tip text={t('regionScreenshot.cancel')} side={tipSide}><Button size="sm" variant="secondary" tone="quiet" className="w-7 px-0" disabled={saving || phase === 'finishing'} aria-label={t('regionScreenshot.cancel')} onClick={() => bridge.cancel(token)}><X size={14} /></Button></Tip>
     </div>
     <p role={error ? 'alert' : 'status'} className={`truncate ${error ? 'text-[var(--text-danger)]' : 'text-[var(--text-secondary)]'}`} title={error ? t(`regionScreenshot.live.${error}`) : undefined}>{t(`regionScreenshot.live.${error || (phase === 'ready' ? 'audioHint' : phase === 'preparing' ? 'preparingAudio' : phase === 'countdown' ? 'countdownHint' : phase === 'finishing' ? 'finishing' : status || (phase === 'paused' ? 'paused' : phase === 'done' ? 'done' : 'recording'))}`)}</p>
     {expanded && <><div className="flex min-h-12 flex-1 items-center justify-center overflow-hidden">

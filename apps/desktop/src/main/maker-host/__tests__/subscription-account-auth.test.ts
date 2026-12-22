@@ -36,7 +36,7 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
     },
   },
 }));
-vi.mock('../grok-oauth-login.js', () => ({
+vi.mock('../grok-oauth-login.desktop.js', () => ({
   runGrokOAuthLogin: (...args: unknown[]) => state.login(...args),
   getGrokAccessToken: async (id: string) => JSON.parse(state.secrets.get(`${state.scope}:${id}`) ?? 'null')?.access_token,
   peekGrokAccessToken: (id: string) => JSON.parse(state.secrets.get(`${state.scope}:${id}`) ?? 'null')?.access_token ?? null,
@@ -46,7 +46,7 @@ vi.mock('../grok-oauth-login.js', () => ({
   logoutGrok: (id: string) => { state.secrets.delete(`${state.scope}:${id}`); },
   resetGrokOAuthMemoryCache: vi.fn(),
 }));
-vi.mock('../outbound-fetch.js', () => ({ outboundFetch: (...args: unknown[]) => state.fetch(...args) }));
+vi.mock('../outbound-fetch.desktop.js', () => ({ outboundFetch: (...args: unknown[]) => state.fetch(...args) }));
 import {
   loginSubscriptionAccount,
   cancelSubscriptionAccountLogin,
@@ -82,7 +82,6 @@ describe('independent subscription account credentials', () => {
     });
     expect(await refreshSubscriptionAccountModels('claude-a')).toBe(false);
     expect(state.fetch).not.toHaveBeenCalled();
-    // 已存的凭证不被静默删除;用户删除账号时才清。
     expect(storedToken('claude-a')).toBe('fake-stored');
     removeSubscriptionAccountCredentialsReversibly('claude-a');
     expect(storedToken('claude-a')).toBeUndefined();
@@ -147,7 +146,6 @@ describe('independent subscription account credentials', () => {
       state.removeFails = true;
       return { ok: true };
     });
-    // persist and pre-cleanup checks succeed; cancellation arrives at the post-cleanup check.
     await expect(loginSubscriptionAccount(id, () => ++checks < 3)).rejects.toThrow('Failed to restore credentials');
   });
   afterEach(async () => {
@@ -163,7 +161,6 @@ describe('independent subscription account credentials', () => {
     expect(await refreshSubscriptionAccountModels(id)).toBe(true);
     expect(await refreshSubscriptionAccountModels(peer)).toBe(true);
     expect(discoveredIds(id).some(m => m.includes('account-only-old'))).toBe(true);
-    // Start another old-account request before replacing its credentials.
     let release!: (value: Response) => void;
     state.fetch.mockImplementation(() => new Promise<Response>(resolve => { release = resolve; }));
     const stale = refreshSubscriptionAccountModels(id);

@@ -387,7 +387,7 @@ describe('Bot authorization transcript lifecycle (Grok parity)', () => {
       await flush();
     }
     const card = structuredClone(h.card());
-    h.stored.clear(); // load no longer finds a visible row after clear or rewind
+    h.stored.clear();
     vi.mocked(h.adapter.execute).mockClear();
     const command = {
       kind: 'plugin_setup', action: 'run_action',
@@ -452,7 +452,7 @@ describe('Bot authorization transcript lifecycle (Grok parity)', () => {
   it.each(['resolve', 'submit'])('retires a rejected %s action when its recovery write also fails', async (operation) => {
     const h = harness();
     await h.service.request('s', { kind: 'plugin', id: 'p' });
-    const unavailable = new Error('Authorization owner or teammate is unavailable');
+    const unavailable = new Error("Authorization owner or buddy is unavailable");
     h.deps.adapter.mockRejectedValue(unavailable);
     h.deps.save.mockRejectedValue(unavailable);
     const accepted = operation === 'resolve' ? await h.click() : await h.service.submit(
@@ -461,13 +461,12 @@ describe('Bot authorization transcript lifecycle (Grok parity)', () => {
     );
     expect(accepted).toBe(true);
     await flush();
-    await vi.advanceTimersByTimeAsync(0); // let detached rejection handlers settle
+    await vi.advanceTimersByTimeAsync(0);
     expect(h.deps.warn).toHaveBeenCalledWith(unavailable);
     expect(h.listeners.size).toBe(0);
     expect(h.adapter.execute).not.toHaveBeenCalled();
     expect(h.deps.resume).not.toHaveBeenCalled();
-    // A subsequent click must revalidate restoration, not reuse the invalid entry.
-    await expect(h.click()).rejects.toThrow('teammate is unavailable');
+    await expect(h.click()).rejects.toThrow('buddy is unavailable');
     expect(h.listeners.size).toBe(0);
     await h.service.dispose();
   });
@@ -693,7 +692,6 @@ it('retires an OAuth waiter when the card is rewound during completion persisten
   await flush();
   h.deps.save.mockImplementationOnce(async (card) => {
     h.stored.set(card.snapshot.requestId, structuredClone(card));
-    // The Host load predicate now excludes the row through rewindAt.
     h.deps.load.mockResolvedValue(null);
   });
   h.complete();
@@ -822,7 +820,6 @@ it('retires a cancelled entry when its terminal save fails so a later request is
 it('reassesses after saving the subscribed card when readiness changed before subscribe', async () => {
   const h = harness();
   const required = await h.adapter.assess();
-  // Return a stale read while completing configuration before the caller attaches.
   h.adapter.assess = vi.fn<BotAuthorizationAdapter['assess']>(async () => {
     return { state: 'ready' as const, revision: 2, groups: [] };
   }).mockImplementationOnce(async () => {

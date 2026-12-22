@@ -1,3 +1,4 @@
+import { guardProviderTask, runDesktopProviderWork } from './writeBarrierCore.js';
 import { REMOTE_AGENT_CHANNEL, parseRemoteAgentCaps, providerShareGuestPeer } from '@cindy/device-link';
 import type { RemoteAgentFastPolicy } from '@cindy/device-link';
 import { supportsSubscriptionFastPolicy } from '@cindy/model-providers';
@@ -10,92 +11,44 @@ import { readProviderGroup, listProviderGroups } from './store.js';
 import { groupFastPolicyStore } from './fastPolicyStore.js';
 import { checkProviderShareDelegation } from '../device-link/providerShareApi.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
+import { createGroupFastPolicySync } from './fastPolicySyncCore.js';
 
 const eligible = (group: string) =>
   supportsSubscriptionFastPolicy(getActiveCatalog().providers.find((p) => p.id === group));
-const LOCAL_TARGET = '@local';
-const targets = (group: string) => {
-  const config = readProviderGroup(group);
-  if (!config) return [];
-  // A guest may already have been assigned here by another group. Local
-  // enforcement is independent of membership, so its source must also receive
-  // later prohibitions/releases when this group has only remote members.
-  return [
-    ...new Set([
-      LOCAL_TARGET,
-      ...config.members.flatMap((member) =>
-        member.kind === 'local' ? [] : member.agentDeviceId ? [member.agentDeviceId] : [],
-      ),
-    ]),
-  ];
-};
-const syncing = new Map<string, Promise<void>>();
-const RETRY_INITIAL_MS = 5_000;
-const RETRY_MAX_MS = 5 * 60_000;
-interface TargetRetry {
-  delayMs: number;
-  retryAt: number;
-}
-let retryOwner: string | undefined;
-const retries = new Map<string, { revision: number; targets: Map<string, TargetRetry> }>();
 
-function retriesFor(group: string, revision: number): Map<string, TargetRetry> {
-  const owner = activeOwnerScopeKey();
-  if (retryOwner !== owner) {
-    retries.clear();
-    retryOwner = owner;
-  }
-  let state = retries.get(group);
-  if (state?.revision !== revision) {
-    state = { revision, targets: new Map() };
-    retries.set(group, state);
-  }
-  return state.targets;
+const fastPolicySync = createGroupFastPolicySync({
+  store: groupFastPolicyStore,
+  readGroup: readProviderGroup,
+  listGroups: listProviderGroups,
+  eligible,
+  ownerKey: activeOwnerScopeKey,
+  captureScope: () => captureProviderManagementScope(),
+  invoke: (device, request) => remoteBackgroundInvoke(device, REMOTE_AGENT_CHANNEL, [request]),
+  receiveLocal: async (command) => {
+    const self = getSelfDeviceId();
+    if (!self) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Computer identity is not ready');
+    return receiveGroupFastPolicy(self, command);
+  },
+  notify: () => notifySubscriptionFastPolicyChanged(),
+  run: runDesktopProviderWork,
+});
+const send = fastPolicySync.send;
+
+export const groupFastPolicyForGrant = guardProviderTask(groupFastPolicyForGrantWork);
+
+async function groupFastPolicyForGrantWork(group: string): Promise<RemoteAgentFastPolicy | undefined> {
+  if (!eligible(group)) return undefined;
+  const assertCurrent = captureProviderManagementScope();
+  let policy;
+  try { policy = await groupFastPolicyStore.prepare(group, readProviderGroup(group)?.allowFast !== false, [], assertCurrent); }
+  catch { assertCurrent(); return undefined; }
+  assertCurrent();
+  return { group, revision: policy.revision, allowFast: policy.allowFast };
 }
 
-async function send(
-  device: string,
-  command: RemoteAgentFastPolicy,
-  assertCurrent: () => void,
-): Promise<void> {
-  assertCurrent();
-  const invoke = async (request: Record<string, unknown>) => {
-    try {
-      return await remoteBackgroundInvoke(device, REMOTE_AGENT_CHANNEL, [request]);
-    } catch {
-      // Transport failures can reject instead of returning an IPC error. Keep
-      // them retryable without disguising an owner change as a link failure.
-      assertCurrent();
-      throw new Error(
-        '[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy executor is unreachable',
-      );
-    }
-  };
-  const caps = await invoke({ op: 'caps' });
-  assertCurrent();
-  if (!caps.ok) {
-    throw new Error('[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy executor is unreachable');
-  }
-  if (!parseRemoteAgentCaps(caps.result).subscriptionFastPolicy) {
-    throw new Error(
-      '[REMOTE_AGENT_PEER_TOO_OLD] Update this computer to enforce the subscription Fast policy',
-    );
-  }
-  const result = await invoke({ op: 'fast-policy', ...command });
-  assertCurrent();
-  const ack = (result.ok ? result.result : undefined) as
-    { revision?: number; allowFast?: boolean } | undefined;
-  if (
-    !result.ok ||
-    !ack ||
-    ack.revision !== command.revision ||
-    ack.allowFast !== command.allowFast
-  ) {
-    throw new Error('[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy has not been confirmed');
-  }
-}
+export const receiveGroupFastPolicy = guardProviderTask(receiveGroupFastPolicyWork);
 
-export async function receiveGroupFastPolicy(
+async function receiveGroupFastPolicyWork(
   origin: string,
   command: RemoteAgentFastPolicy,
 ): Promise<unknown> {
@@ -106,8 +59,6 @@ export async function receiveGroupFastPolicy(
     const guest = providerShareGuestPeer(delegated.shareId, delegated.memberId, delegated.guestDeviceId);
     const self = getSelfDeviceId();
     if (!self) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Computer identity is not ready');
-    // Prebind before M grants an executable task lease. Only the server-approved
-    // O may name this guest's task; an unrelated same-account device is not O.
     const approved = await checkProviderShareDelegation({ ...delegated, executorDeviceId: self });
     assertCurrent();
     if (getSelfDeviceId() !== self || !approved.active || approved.ownerDeviceId !== origin
@@ -122,38 +73,50 @@ export async function receiveGroupFastPolicy(
     getSelfDeviceId(),
     assertCurrent,
     directTask,
+    false,
+    origin === getSelfDeviceId(),
   );
   await notifySubscriptionFastPolicyChanged();
   assertCurrent();
-  return result;
+  return { revision: result.revision, allowFast: result.allowFast };
 }
 
-export async function bindLocalHostedGroupFastPolicy(
+export const bindLocalHostedGroupFastPolicy = guardProviderTask(bindLocalHostedGroupFastPolicyWork);
+
+async function bindLocalHostedGroupFastPolicyWork(
   group: string,
   hostSessionId: string,
 ): Promise<void> {
   if (!eligible(group)) return;
   const assertCurrent = captureProviderManagementScope();
-  const state = await groupFastPolicyStore.prepare(
-    group,
-    readProviderGroup(group)?.allowFast !== false,
-    [],
-    assertCurrent,
-  );
   const self = getSelfDeviceId();
   if (!self) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Computer identity is not ready');
-  await groupFastPolicyStore.receive(
-    self,
-    { group, ...state, binding: { sessionId: hostSessionId } },
-    self,
-    assertCurrent,
-    hostSessionId,
-  );
-  await notifySubscriptionFastPolicyChanged();
+  try {
+    const state = await groupFastPolicyStore.prepare(
+      group,
+      readProviderGroup(group)?.allowFast !== false,
+      [],
+      assertCurrent,
+    );
+    await groupFastPolicyStore.receive(
+      self,
+      { group, ...state, binding: { sessionId: hostSessionId } },
+      self,
+      assertCurrent,
+      hostSessionId,
+      false,
+      true,
+    );
+    await notifySubscriptionFastPolicyChanged().catch(() => undefined);
+  } catch {
+    assertCurrent();
+    groupFastPolicyStore.suppress(hostSessionId, self, group);
+  }
 }
 
-/** Registration is authenticated from group owner to executor, before returning a route to the consumer. */
-export async function bindGroupFastPolicy(input: {
+export const bindGroupFastPolicy = guardProviderTask(bindGroupFastPolicyWork);
+
+async function bindGroupFastPolicyWork(input: {
   group: string;
   deviceId?: string | null;
   sessionId: string;
@@ -164,12 +127,21 @@ export async function bindGroupFastPolicy(input: {
   if (!eligible(input.group)) return;
   const assertCurrent = captureProviderManagementScope();
   const config = readProviderGroup(input.group);
-  const state = await groupFastPolicyStore.prepare(
+  let state;
+  try { state = await groupFastPolicyStore.prepare(
     input.group,
     config?.allowFast !== false,
     input.deviceId ? [input.deviceId] : [],
     assertCurrent,
-  );
+  ); } catch (error) {
+    assertCurrent();
+    if (input.deviceId) {
+      const caps = await remoteBackgroundInvoke(input.deviceId, REMOTE_AGENT_CHANNEL, [{ op: 'caps' }]);
+      assertCurrent();
+      if (caps.ok && parseRemoteAgentCaps(caps.result).subscriptionFastPolicyCache) return;
+    }
+    throw error;
+  }
   const command: RemoteAgentFastPolicy = {
     group: input.group,
     revision: state.revision,
@@ -183,8 +155,7 @@ export async function bindGroupFastPolicy(input: {
   };
   if (input.deviceId) {
     try {
-      await send(input.deviceId, command, assertCurrent);
-      await groupFastPolicyStore.acknowledge(
+      if (await send(input.deviceId, command, assertCurrent, true)) await groupFastPolicyStore.acknowledge(
         input.group,
         input.deviceId,
         state.revision,
@@ -192,9 +163,6 @@ export async function bindGroupFastPolicy(input: {
       );
     } catch (error) {
       assertCurrent();
-      // A delegated direct task needs a durable per-task binding even while
-      // Fast is allowed, so a later group prohibition can reach this task.
-      // Legacy same-account relays retain allowed-by-default compatibility.
       if (!state.allowFast || input.providerShareGuest) throw error;
     }
   } else {
@@ -204,116 +172,10 @@ export async function bindGroupFastPolicy(input: {
   }
 }
 
-export function groupFastPolicyPending(group: string): boolean {
-  if (!eligible(group)) return false;
-  const state = groupFastPolicyStore.outgoing()[group];
-  if (!state) return readProviderGroup(group)?.allowFast === false;
-  return (
-    state.allowFast !== (readProviderGroup(group)?.allowFast !== false) ||
-    Object.values(state.targets).some((ack) => ack !== state.revision) ||
-    targets(group).some((device) => state.targets[device] !== state.revision)
-  );
-}
+export const groupFastPolicyPending = fastPolicySync.pending;
 
 export function syncGroupFastPolicy(group: string): Promise<void> {
-  if (!eligible(group) && !groupFastPolicyStore.outgoing()[group]) return Promise.resolve();
-  const key = `${activeOwnerScopeKey()}\0${group}`;
-  const current = syncing.get(key);
-  if (current) {
-    const assertCurrent = captureProviderManagementScope();
-    return current.then(() => {
-      assertCurrent();
-      const state = groupFastPolicyStore.outgoing()[group];
-      // Share an in-flight retry instead of queuing another full retry for
-      // every poll. A genuine settings change still waits for its own revision.
-      if (
-        !state ||
-        state.allowFast !== (!eligible(group) || readProviderGroup(group)?.allowFast !== false) ||
-        JSON.stringify(state.members) !== JSON.stringify([...new Set(targets(group))].sort())
-      ) {
-        return syncGroupFastPolicy(group);
-      }
-    });
-  }
-  const work = (async () => {
-    const assertCurrent = captureProviderManagementScope();
-    const config = readProviderGroup(group);
-    const destinations = targets(group);
-    const state = await groupFastPolicyStore.prepare(
-      group,
-      !eligible(group) || config?.allowFast !== false,
-      destinations,
-      assertCurrent,
-      true,
-    );
-    assertCurrent();
-    const active = new Set(destinations);
-    const retryTargets = retriesFor(group, state.revision);
-    for (const device of retryTargets.keys()) {
-      if (state.targets[device] === undefined || state.targets[device] === state.revision) {
-        retryTargets.delete(device);
-      }
-    }
-    await Promise.allSettled(
-      Object.entries(state.targets)
-        .filter(([, ack]) => ack !== state.revision)
-        .map(async ([device]) => {
-          const retry = retryTargets.get(device);
-          if (retry && performance.now() < retry.retryAt) return;
-          const command = {
-            group,
-            revision: state.revision,
-            allowFast: active.has(device) ? state.allowFast : true,
-          };
-          try {
-            if (device === LOCAL_TARGET) {
-              const self = getSelfDeviceId();
-              if (!self)
-                throw new Error('[REMOTE_AGENT_UNAVAILABLE] Computer identity is not ready');
-              await receiveGroupFastPolicy(self, command);
-            } else await send(device, command, assertCurrent);
-            await groupFastPolicyStore.acknowledge(group, device, state.revision, assertCurrent);
-            retryTargets.delete(device);
-          } catch (error) {
-            assertCurrent();
-            const delayMs = retry ? Math.min(retry.delayMs * 2, RETRY_MAX_MS) : RETRY_INITIAL_MS;
-            retryTargets.set(device, { delayMs, retryAt: performance.now() + delayMs });
-            throw error;
-          }
-        }),
-    );
-    assertCurrent();
-    await notifySubscriptionFastPolicyChanged();
-  })().finally(() => {
-    if (syncing.get(key) === work) syncing.delete(key);
-  });
-  syncing.set(key, work);
-  return work;
+  return fastPolicySync.sync(group);
 }
 
-/** Poll pending revisions; each failed target backs off without resetting shared links. */
-export function startGroupFastPolicySync(): () => void {
-  const sync = () => {
-    const outgoing = groupFastPolicyStore.outgoing();
-    const groups = listProviderGroups();
-    for (const group of new Set([...Object.keys(outgoing), ...Object.keys(groups)])) {
-      if (!eligible(group) && !outgoing[group]) continue;
-      if (syncing.has(`${activeOwnerScopeKey()}\0${group}`)) continue;
-      const state = outgoing[group];
-      if (
-        !state ||
-        state.allowFast !== (!eligible(group) || groups[group]?.allowFast !== false) ||
-        JSON.stringify(state.members) !== JSON.stringify([...new Set(targets(group))].sort()) ||
-        Object.values(state.targets).some((ack) => ack !== state.revision)
-      ) {
-        void syncGroupFastPolicy(group).catch(() => undefined);
-      }
-    }
-  };
-  const timer = setInterval(sync, 5_000);
-  timer.unref?.();
-  return () => {
-    clearInterval(timer);
-    retries.clear();
-  };
-}
+export const startGroupFastPolicySync = fastPolicySync.start;

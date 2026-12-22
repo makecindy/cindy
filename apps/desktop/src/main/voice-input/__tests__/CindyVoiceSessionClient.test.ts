@@ -28,7 +28,7 @@ vi.mock('../../authManager.js', () => ({
 vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: vi.fn(() => 'https://voice.example.com'),
 }));
-vi.mock('../../serverApiClient.js', () => ({
+vi.mock('../../serverApiClient.desktop.js', () => ({
   ServerApiError,
   serverApiFetch,
 }));
@@ -60,10 +60,12 @@ describe('CindyVoiceRunContext', () => {
       .mockResolvedValueOnce(SESSION);
     const context = new CindyVoiceRunContext('zh-CN', 'qwen-plus');
 
-    await expect(context.createAsrConnection('qwen-asr-flash-realtime')).resolves.toEqual({
-      websocketUrl: SESSION.asr.websocketUrl,
-      authorizationToken: SESSION.ticket,
-    });
+    await expect(context.createAsrConnection('qwen-asr-flash-realtime')).resolves.toEqual(
+      expect.objectContaining({
+        websocketUrl: SESSION.asr.websocketUrl,
+        authorizationToken: SESSION.ticket,
+      }),
+    );
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(serverApiFetch).toHaveBeenCalledTimes(2);
     expect(serverApiFetch.mock.calls[0]).toEqual(serverApiFetch.mock.calls[1]);
@@ -83,7 +85,6 @@ describe('CindyVoiceRunContext', () => {
     expect(context.refineRequestBudget()).toEqual({ sessionKey: '', limit: 2 });
     await context.createAsrConnection('qwen-asr-flash-realtime');
     expect(context.refineRequestBudget()).toEqual({ sessionKey: 'session-1', limit: 2 });
-    // A reconnect allocates a new session; refines go to it, so its limit applies.
     await context.createAsrConnection('qwen-asr-flash-realtime');
     expect(context.refineRequestBudget()).toEqual({ sessionKey: 'session-2', limit: 8 });
   });
@@ -95,15 +96,15 @@ describe('CindyVoiceRunContext', () => {
       .mockResolvedValueOnce({ ...SESSION, refiner: { enabled: false } });
     const context = new CindyVoiceRunContext('zh-CN', 'auto');
 
-    await expect(context.createAsrConnection('qwen-asr-flash-realtime')).resolves.toEqual({
-      websocketUrl: SESSION.asr.websocketUrl,
-      authorizationToken: SESSION.ticket,
-    });
-    // The retry drops managed refinement so ASR still works...
+    await expect(context.createAsrConnection('qwen-asr-flash-realtime')).resolves.toEqual(
+      expect.objectContaining({
+        websocketUrl: SESSION.asr.websocketUrl,
+        authorizationToken: SESSION.ticket,
+      }),
+    );
     expect(serverApiFetch).toHaveBeenCalledTimes(2);
     const retryBody = (serverApiFetch.mock.calls[1][1] as { body: { refinerProvider?: string } }).body;
     expect(retryBody.refinerProvider).toBeUndefined();
-    // ...and refine/warmup fail fast instead of hitting a server without the contract.
     await expect(context.createRefinerTarget('auto')).rejects.toThrow('does not support managed refinement');
     await expect(
       context.warmRefiner({ system: 's', user: {}, promptCacheKey: 'k' }),
@@ -120,9 +121,6 @@ describe('CindyVoiceRunContext', () => {
   });
 
   it('keeps trying managed refinement on later ASR candidates when the retry also fails', async () => {
-    // A 400 caused by the ASR candidate itself (not the 'auto' marker) fails
-    // the no-refiner retry too; the next candidate on the same run context
-    // must still request managed refinement.
     serverApiFetch.mockReset();
     serverApiFetch
       .mockRejectedValueOnce(new ServerApiError('INVALID_PARAMS', 400, 'unsupported ASR provider'))
@@ -131,10 +129,12 @@ describe('CindyVoiceRunContext', () => {
     const context = new CindyVoiceRunContext('zh-CN', 'auto');
 
     await expect(context.createAsrConnection('bad-candidate')).rejects.toThrow('unsupported ASR provider');
-    await expect(context.createAsrConnection('qwen-asr-flash-realtime')).resolves.toEqual({
-      websocketUrl: SESSION.asr.websocketUrl,
-      authorizationToken: SESSION.ticket,
-    });
+    await expect(context.createAsrConnection('qwen-asr-flash-realtime')).resolves.toEqual(
+      expect.objectContaining({
+        websocketUrl: SESSION.asr.websocketUrl,
+        authorizationToken: SESSION.ticket,
+      }),
+    );
     const thirdBody = (serverApiFetch.mock.calls[2][1] as { body: { refinerProvider?: string } }).body;
     expect(thirdBody.refinerProvider).toBe('auto');
   });
@@ -153,11 +153,62 @@ describe('CindyVoiceRunContext', () => {
     const first = context.createAsrConnection('qwen-asr-flash-realtime');
     await Promise.resolve();
     const second = context.createAsrConnection('qwen-asr-flash-realtime');
-    await expect(second).resolves.toEqual({
-      websocketUrl: SESSION.asr.websocketUrl,
-      authorizationToken: SESSION.ticket,
-    });
+    await expect(second).resolves.toEqual(
+      expect.objectContaining({
+        websocketUrl: SESSION.asr.websocketUrl,
+        authorizationToken: SESSION.ticket,
+      }),
+    );
     resolveFirst(SESSION);
     await expect(first).rejects.toThrow('superseded by a newer provider attempt');
+  });
+
+  it('tracks optional server-declared supportedContextFields and defaults to false on legacy servers', async () => {
+    serverApiFetch.mockReset();
+    serverApiFetch
+      .mockResolvedValueOnce(SESSION)
+      .mockResolvedValueOnce({
+        ...SESSION,
+        sessionId: 'session-2',
+        refiner: {
+          enabled: true,
+          provider: 'auto',
+          supportedContextFields: ['activeApp'],
+        },
+      });
+    const context = new CindyVoiceRunContext('zh-CN', 'auto');
+
+    expect(context.supportsRefinementContextField('activeApp')).toBe(false);
+    await context.createAsrConnection('qwen-asr-flash-realtime');
+    expect(context.supportsRefinementContextField('activeApp')).toBe(false);
+
+    await context.createAsrConnection('qwen-asr-flash-realtime');
+    expect(context.supportsRefinementContextField('activeApp')).toBe(true);
+    expect(context.supportsRefinementContextField('unknownField')).toBe(false);
+  });
+
+  it('tracks server-reported maxSessionMs and applies single-step WS upgrade response headers', async () => {
+    serverApiFetch.mockReset();
+    serverApiFetch.mockResolvedValueOnce({
+      ...SESSION,
+      maxSessionMs: 120_000,
+    });
+    const context = new CindyVoiceRunContext('zh-CN', 'auto');
+    expect(context.maxSessionMs()).toBe(180_000);
+
+    const connection = await context.createAsrConnection('qwen-asr-flash-realtime');
+    expect(context.maxSessionMs()).toBe(120_000);
+    expect(connection.handshakeMode).toBe('ticket');
+
+    connection.onUpgradeResponse?.({
+      'x-voice-session-id': 'upgraded-session-9',
+      'x-voice-max-session-ms': '240000',
+      'x-voice-max-refine-requests': '10',
+    });
+    expect(context.maxSessionMs()).toBe(240_000);
+    expect(context.refineRequestBudget()).toEqual({
+      sessionKey: 'upgraded-session-9',
+      limit: 10,
+    });
   });
 });

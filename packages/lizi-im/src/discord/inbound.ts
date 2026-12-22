@@ -22,6 +22,20 @@ export interface MessageLike {
   type?: string | number;
 }
 
+export type GuildMessageLike = MessageLike & {
+  guildId?: string | null;
+  guild?: { name?: string } | null;
+  channel?: {
+    id?: string;
+    name?: string;
+    type?: number;
+    parentId?: string | null;
+    parent?: { name?: string } | null;
+  };
+  member?: { displayName?: string | null } | null;
+  mentions?: { has(user: string, options?: Record<string, boolean>): boolean };
+};
+
 export interface AttachmentLike {
   id?: string;
   name?: string;
@@ -36,25 +50,28 @@ export interface StickerLike {
   name?: string;
 }
 
-export async function normalizeDmMessage(
+export interface InboundRoute {
+  senderId: string;
+  text: string;
+  interactionSource: NonNullable<IMMessageEvent['interactionSource']>;
+  speaker: NonNullable<IMMessageEvent['speaker']>;
+}
+
+export interface InboundContext {
+  contextId: string;
+  download: (url: string) => Promise<Uint8Array>;
+  media?: IMHostMediaCache;
+  files?: IMHostFileStaging;
+  stagedDiscards?: Array<() => Promise<void>>;
+}
+
+export async function normalizeInboundMessage(
   m: MessageLike,
-  ctx: {
-    contextId: string;
-    download: (url: string) => Promise<Uint8Array>;
-    /** host 媒体总仓: 图片与音视频入内容寻址仓; 缺省时这类附件标不支持。 */
-    media?: IMHostMediaCache;
-    /** host 文件暂存: 非媒体文件; 缺省时标不支持。均不写 legacy 目录。 */
-    files?: IMHostFileStaging;
-    /** 暂存成功后的回滚句柄 — 下载期间配置换代时由调用方逐个调用。 */
-    stagedDiscards?: Array<() => Promise<void>>;
-  },
+  ctx: InboundContext,
+  route?: InboundRoute,
 ): Promise<IMMessageEvent | null> {
   const chatId = m.channelId ?? m.channel?.id ?? '';
   if (!chatId) {
-    // Malformed event without a resolvable channel (e.g. partial presence
-    // or guild event leaking through the DM filter). Return null so the
-    // transport suppresses it entirely — emitting an event with an empty
-    // chatId could inject non-DM content into the owner's agent session.
     return null;
   }
   const attachments: IMAttachment[] = [];
@@ -72,9 +89,7 @@ export async function normalizeDmMessage(
   for (let i = 0; i < messageAttachments.length; i += 1) {
     const attachment = messageAttachments[i];
     const originalName = attachment.name ?? attachment.filename ?? attachment.id ?? 'attachment';
-    // 平台附件 id 全局唯一, 缺失时退 `msgId-序号` —— host 据此免重下。
     const token = attachment.id ?? `${m.id}-${i}`;
-    // 去处只由共用判据决定(MIME 与扩展名任一命中; contentType 常缺或给 octet-stream)。
     const { kind: destination, mimeType } = classifyInboundAttachment(attachment.contentType, originalName);
     const unsupportedType =
       destination === 'av' ? (mimeType.startsWith('audio/') ? 'audio' : 'video') : destination;
@@ -83,7 +98,6 @@ export async function normalizeDmMessage(
       unsupported.push({ type: 'oversize', label: originalName });
       continue;
     }
-    // 没有受控去处就不下载: 图片/音视频要媒体总仓, 其余要文件暂存。
     const canStore =
       destination === 'image'
         ? Boolean(ctx.media)
@@ -104,7 +118,6 @@ export async function normalizeDmMessage(
     }
     try {
       if (destination === 'image') {
-        // 落库前一律可回收暂存(staging): 换代可回滚; 消息落库时由 host pin 成用户附件。
         const promoted = await ctx.media!.cacheImage({ integration: 'discord', token, buffer, mimeType, staging: true });
         if (promoted.discard) ctx.stagedDiscards?.push(promoted.discard);
         attachments.push({
@@ -130,23 +143,23 @@ export async function normalizeDmMessage(
         attachments.push({ kind: 'file', absPath: staged.absPath, originalName, mimeType });
       }
     } catch {
-      // host 仓拒收(白名单外格式 / 未就绪): 如实标不支持, 不降级写 legacy 目录。
       unsupported.push({ type: unsupportedType, label: originalName });
     }
   }
 
   return {
     channelName: 'discord',
-    interactionSource: {
+    interactionSource: route?.interactionSource ?? {
       chatName: m.channel?.name ?? m.author.globalName ?? m.author.username,
       senderName: m.author.globalName ?? m.author.username ?? m.author.id,
       messageUrl: `https://discord.com/channels/@me/${chatId}/${m.id}`,
     },
-    senderId: m.author.id,
+    senderId: route?.senderId ?? m.author.id,
     chatId,
     contextId: ctx.contextId,
     messageId: encodeMessageId(chatId, m.id),
-    text: m.content ?? '',
+    text: route ? route.text : (m.content ?? ''),
+    ...(route ? { invoked: true, speaker: route.speaker } : {}),
     attachments,
     unsupported,
     threadTs: undefined,
@@ -172,4 +185,17 @@ function hasValues<T>(source: unknown): source is { values(): IterableIterator<T
 
 function isVoiceMessage(m: MessageLike): boolean {
   return m.type === 'voice' || m.type === 'VoiceMessage';
+}
+
+export function isBotMentioned(
+  m: { mentions?: { has(user: string, options?: Record<string, boolean>): boolean } },
+  botUserId: string,
+): boolean {
+  if (!botUserId || !m.mentions) return false;
+  return m.mentions.has(botUserId, { ignoreRoles: true, ignoreEveryone: true });
+}
+
+export function stripBotMention(content: string, botUserId: string): string {
+  if (!botUserId) return content.trim();
+  return content.split(`<@${botUserId}>`).join('').split(`<@!${botUserId}>`).join('').trim();
 }

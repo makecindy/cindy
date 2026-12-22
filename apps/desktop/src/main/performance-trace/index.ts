@@ -2,6 +2,7 @@ import { app, ipcMain, shell, type BrowserWindow, type WebContents } from 'elect
 import { mkdir, writeFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
 import {
   PERFORMANCE_TRACE_CHANNEL,
   PERFORMANCE_TRACE_EVENTS_CHANNEL,
@@ -31,7 +32,6 @@ let registered = false;
 export function initPerformanceTraceService(getMainWindow: () => BrowserWindow | null): void {
   if (registered) return;
   registered = true;
-  // Capture the owner's path at start; a later account switch must not redirect the save.
   const directories = new Map<string, string>();
   const directory = (id: string) => {
     const result = directories.get(id);
@@ -42,7 +42,7 @@ export function initPerformanceTraceService(getMainWindow: () => BrowserWindow |
   const controller = new PerformanceTraceController({
     now: Date.now,
     owner: activeOwnerScopeKey,
-    reportId: () => generateUploadCode((size) => crypto.randomBytes(size)),
+    reportId: () => generateUploadCode((size) => crypto.randomBytes(size), CURRENT_CINDY_REGION),
     environment: () => ({
       appVersion: app.getVersion(),
       platform: process.platform,

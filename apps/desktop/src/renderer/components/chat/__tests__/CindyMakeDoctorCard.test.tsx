@@ -22,6 +22,7 @@ import { useCindyMakeState } from '@/lib/cindyMakeState';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { MAKE_DOCTOR_CHECK_IDS, type MakeDoctorReport } from '../../../../shared/cindyMakeDoctor';
+import { initialDownloadProgress } from '../../../../shared/downloadProgress';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 const opening = vi.hoisted(() => ({
   get: vi.fn(),
@@ -53,7 +54,6 @@ vi.mock('@/features/device-link/stickySessionOrigin', () => ({
   getStickySessionDeviceId: vi.fn(),
 }));
 vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBots: () => [] }));
-// Partner task cards have their own integration suite; isolate this sibling variant.
 vi.mock('@/features/bots/BotCollaborationCard', () => ({
   BotSessionTaskCard: () => null,
   BotSessionTaskMessageTrace: () => null,
@@ -874,6 +874,34 @@ describe('doctor card interactions', () => {
         report={{
           ...report,
           mode: 'prepare',
+          status: 'running',
+          checks: [
+            {
+              id: 'node',
+              status: 'downloading',
+              progress: { loaded: 50, total: 100, percent: 50 },
+              download: {
+                ...initialDownloadProgress('retrying', 100),
+                loaded: 50,
+                percent: 50,
+                attempt: 2,
+                retryReason: 'slow',
+              },
+            },
+          ],
+        }}
+        onStop={vi.fn()}
+        onRecheck={retry}
+      />,
+    );
+    expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+    expect(screen.getByText('downloadProgress.retry.slow')).toBeTruthy();
+    view.rerender(
+      <MakeDoctorReportCard
+        report={{
+          ...report,
+          mode: 'prepare',
           checks: [{ id: 'node', status: 'failed', reason: 'checksum' }],
         }}
         onStop={vi.fn()}
@@ -978,7 +1006,7 @@ describe('doctor card interactions', () => {
     expect(content.querySelector('b')).toBeNull();
     expect(screen.getByText('cindyMake.request')).toBeTruthy();
     expect(screen.queryByText('cindyMakeDoctor.recheck')).toBeNull();
-    expect(screen.getAllByRole('button')).toHaveLength(2); // Collapse and details only.
+    expect(screen.getAllByRole('button')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'cindyMakeDoctor.title' }));
     expect(screen.queryByText(/literal HTML/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'cindyMakeDoctor.title' }));

@@ -1,0 +1,447 @@
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+import { homedir } from 'node:os';
+import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
+import { and, eq, isNull, ne, or } from 'drizzle-orm';
+import { collapseWorktreeDirForGrouping } from '@cindy/maker-shared/worktree-paths';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { ownerScopedPath } from '../dataOwnerPath.js';
+import { getUserDataDir } from '../userDataPath.js';
+import { assertBotHome, captureWorkspaceResources } from '../workspace-migration/service.js';
+import { createLogger } from '../logger.js';
+import { tryGetDbClient } from '../localDb/client/current.js';
+import { listRecentWorkdirs, listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
+import { listProjectAliases, upsertProjectAlias } from '../localDb/ipc/projectAliasesCore.js';
+import { botSessionLinks, recentWorkdirs, sessionImports, sessions } from '../localDb/schema.js';
+import { inspectSidebarHiddenProjectKeys, loadSidebarSettingsSnapshot, setLocalProjectHidden } from '../sidebarSettingsStoreCore.js';
+import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
+import { workingDirEquals } from '../../shared/workingDir.js';
+import type { ProjectsRootState } from '../../shared/projectsRoot.js';
+import { readProjectsRootDirectory } from '../projects-root-settings.js';
+import type { DbClient } from '../localDb/client/DbClient.js';
+import { isIpcError, isIpcErrorCode } from '../../shared/ipc-errors.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import {
+  validateLocalProjectDirectory,
+  validateExistingLocalProjectDirectory,
+} from '../projectDirectoryRoot.js';
+import { withLocalProjectContext, type LocalProjectContext } from './localProjectContext.js';
+
+const identity = (directory: string) =>
+  projectKeyComparisonKey(`local:${directory}`, process.platform);
+const log = createLogger('mcp/projects');
+let nextWorkspaceWarning = 0;
+
+function unavailableWorkspace(stage: 'capture' | 'recheck' | 'validate') {
+  const now = Date.now();
+  if (now >= nextWorkspaceWarning) {
+    nextWorkspaceWarning = now + 60_000;
+    log.warn('Buddy project lookup failed', { stage, code: 'WORKSPACE_UNAVAILABLE' });
+  }
+  return null;
+}
+
+interface BuddyWorkspace {
+  botId: string;
+  directory: string;
+}
+
+async function readSessionPlacement(sessionId: string) {
+  const client = tryGetDbClient();
+  if (!client || isAppSessionBoundaryPending()) throw new Error('Project storage unavailable');
+  const owner = getActiveDataOwnerPushStamp();
+  const [row] = await client.drizzle
+    .select({
+      source: sessions.source,
+      hiddenAt: sessions.hiddenAt,
+      status: sessions.status,
+      projectDir: sessions.projectDir,
+      workingDir: sessions.workingDir,
+      workspaceKind: sessions.workspaceKind,
+      remoteHostId: sessions.remoteHostId,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  let buddyProject: BuddyWorkspace | null = null;
+  const folder = teammateFolderOfProjectPath(row?.workingDir);
+  if (row?.source === 'bot' && row.workspaceKind === 'dialogue' && !row.remoteHostId && row.workingDir && folder) {
+    const [link] = await client.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
+      .from(botSessionLinks).where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
+    if (link && link.role !== 'group' && teammateFolderName(link.botId) === folder)
+      buddyProject = { botId: link.botId, directory: row.workingDir };
+  }
+  const current = getActiveDataOwnerPushStamp();
+  if (
+    isAppSessionBoundaryPending() ||
+    tryGetDbClient() !== client ||
+    current.dataOwnerId !== owner.dataOwnerId ||
+    current.ownerGeneration !== owner.ownerGeneration
+  )
+    throw new Error('Active account changed');
+  if (!row) throw new Error('Calling task unavailable');
+  return {
+    projectDir:
+      row.workspaceKind === 'dialogue'
+        ? null
+        : (row.projectDir ??
+          (row.workingDir ? collapseWorktreeDirForGrouping(row.workingDir) : null)),
+    buddyProject,
+    canInheritImport: !!row.projectDir && row.hiddenAt == null && row.status !== 'deleted' && !row.remoteHostId,
+    workspaceKind: row.workspaceKind,
+    remoteHostId: row.remoteHostId,
+  };
+}
+
+export async function readCurrentSessionProject(sessionId: string) {
+  const { projectDir, workspaceKind, remoteHostId } = await readSessionPlacement(sessionId);
+  return { projectDir, workspaceKind, remoteHostId };
+}
+
+export function listVisibleRegisteredProjectPaths() {
+  return withLocalProjectContext(undefined, async context => {
+    const paths = await listRegisteredProjectPaths(context.client);
+    context.assertCurrent();
+    const hidden = new Set(loadSidebarSettingsSnapshot().hiddenProjectKeys.map(key => projectKeyComparisonKey(key, process.platform)));
+    return { ok: true as const, paths: paths.filter(directory => !hidden.has(identity(directory))) };
+  });
+}
+
+function registeredProjectRows(context: LocalProjectContext) {
+  return context.client.drizzle
+    .select({ path: recentWorkdirs.path })
+    .from(recentWorkdirs);
+}
+
+async function requireProjectPath(
+  context: LocalProjectContext,
+  directory: string,
+  mode: 'registered' | 'inherited' = 'registered',
+): Promise<string> {
+  const rows = await registeredProjectRows(context);
+  context.assertCurrent();
+  const match = rows.find((row) => identity(row.path) === identity(directory));
+  if (!match && mode === 'inherited' && await hasImportedProject(context, directory)) return directory;
+  if (!match)
+    throwIpcError(
+      'NOT_FOUND',
+      'Project is not registered. Use list_projects to find it or create_project to add it.',
+    );
+  return match.path;
+}
+
+async function hasImportedProject(context: LocalProjectContext, directory: string) {
+  const logical = validateLocalProjectDirectory(directory);
+  if (!logical.ok || !workingDirEquals(logical.workingDir, directory)) return false;
+  const [match] = await context.client.drizzle
+    .select({ id: sessions.id })
+    .from(sessions)
+    .innerJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
+    .where(and(
+      eq(sessions.workingDir, directory),
+      or(isNull(sessions.projectDir), eq(sessions.projectDir, directory)),
+      eq(sessions.workspaceKind, 'project'),
+      isNull(sessions.remoteHostId),
+      isNull(sessions.hiddenAt),
+      ne(sessions.status, 'deleted'),
+      ne(sessionImports.source, 'shared'),
+      eq(sessionImports.status, 'ready'),
+    ))
+    .limit(1);
+  context.assertCurrent();
+  return !!match;
+}
+
+async function nearestVisibleProject(
+  context: LocalProjectContext,
+  workingDir: string,
+  mode: 'registered' | 'user' | 'preview' = 'registered',
+): Promise<string | null> {
+  if (!path.isAbsolute(workingDir) || workingDir.includes('\0')) return null;
+  if (process.platform !== 'win32' && workingDir.includes('\\')) return null;
+  const rows = await registeredProjectRows(context);
+  context.assertCurrent();
+  const keys = mode === 'preview' ? inspectSidebarHiddenProjectKeys() : loadSidebarSettingsSnapshot().hiddenProjectKeys;
+  const hidden = keys && new Set(keys.map(key => projectKeyComparisonKey(key, process.platform)));
+  const requested = path.normalize(workingDir);
+  for (let directory = requested; ;) {
+    const match = rows.find((row) => workingDirEquals(row.path, directory));
+    const imported = !match && mode !== 'registered' && directory === requested &&
+      !hidden?.has(identity(workingDir)) && await hasImportedProject(context, workingDir);
+    if (match || imported) {
+      if (!hidden) throwIpcError('PRECONDITION_FAILED', 'Sidebar project visibility is not available yet');
+      const candidate = match?.path ?? workingDir;
+      if (!hidden.has(identity(candidate))) {
+        const checked = await validateExistingLocalProjectDirectory(candidate).catch(() => null);
+        context.assertCurrent();
+        if (checked?.ok) return candidate;
+      }
+    }
+    const parent = path.dirname(directory);
+    if (parent === directory) return null;
+    directory = parent;
+  }
+}
+
+async function visibleBuddyProject(context: LocalProjectContext, { botId, directory }: BuddyWorkspace) {
+  if (!path.isAbsolute(directory) || directory.includes('\0')) return null;
+  if (process.platform !== 'win32' && directory.includes('\\')) return null;
+  const rows = await registeredProjectRows(context);
+  context.assertCurrent();
+  if (!rows.length) return null;
+  const direct = rows.find(row => workingDirEquals(row.path, directory));
+  if (direct) {
+    if (loadSidebarSettingsSnapshot().hiddenProjectKeys.some(
+      key => projectKeyComparisonKey(key, process.platform) === identity(direct.path),
+    )) return null;
+    const checked = await validateExistingLocalProjectDirectory(direct.path).catch(() => unavailableWorkspace('validate'));
+    context.assertCurrent();
+    return checked?.ok ? direct.path : null;
+  }
+  if (!context.owner.dataOwnerId) return null;
+  const profile = getUserDataDir();
+  const owner = ownerScopedPath(profile, context.owner.dataOwnerId);
+  if (!workingDirEquals(directory, path.join(owner, 'bots', teammateFolderName(botId), 'workspace'))) return null;
+  const workspace = await captureWorkspaceResources(owner, botId).catch(() => unavailableWorkspace('capture'));
+  context.assertCurrent();
+  if (!workspace?.completedRedirect) return null;
+  const matches = rows.filter(row => workingDirEquals(row.path, workspace.directory));
+  if (matches.length !== 1) return null;
+  const project = matches[0].path;
+  const checked = await validateExistingLocalProjectDirectory(project).catch(() => unavailableWorkspace('validate'));
+  context.assertCurrent();
+  if (!checked?.ok || !workingDirEquals(checked.workingDir, workspace.directory)) return null;
+  try {
+    await assertBotHome(owner, botId);
+    workspace.assertCurrent();
+  } catch {
+    return unavailableWorkspace('recheck');
+  }
+  context.assertCurrent();
+  const keys = inspectSidebarHiddenProjectKeys(profile);
+  if (!keys) return null;
+  const hidden = new Set(keys.map(key => projectKeyComparisonKey(key, process.platform)));
+  return hidden.has(identity(directory)) || hidden.has(identity(project)) ? null : project;
+}
+
+export async function projectForUserTask(workingDir: string, mode: 'user' | 'preview' = 'user') {
+  const result = await withLocalProjectContext(undefined, async context => ({
+    ok: true as const,
+    projectDir: await nearestVisibleProject(context, workingDir, mode),
+  }));
+  if (!result.ok) throwIpcError(isIpcErrorCode(result.errorCode) ? result.errorCode : 'PRECONDITION_FAILED', result.message);
+  return { projectDir: result.projectDir, workspaceKind: result.projectDir ? 'project' as const : 'dialogue' as const };
+}
+
+export async function readNewTaskWorkspaceKind(workingDir: string) {
+  return (await projectForUserTask(workingDir, 'preview')).workspaceKind;
+}
+
+export async function resolveSessionProject(params: {
+  callerSessionId?: string;
+  projectDir?: string | null;
+  workingDir?: string;
+}) {
+  return withLocalProjectContext(params.callerSessionId, async (context) => {
+    let selected = params.projectDir;
+    if (selected === undefined) {
+      const source = params.callerSessionId
+        ? await readSessionPlacement(params.callerSessionId)
+        : { workspaceKind: 'dialogue', projectDir: null, buddyProject: null };
+      context.assertCurrent();
+      if (source.workspaceKind === 'dialogue') {
+        const containing = params.workingDir
+          ? await nearestVisibleProject(context, params.workingDir)
+          : null;
+        if (containing)
+          return {
+            ok: true as const,
+            projectDir: containing,
+            projectFromWorkingDir: true as const,
+          };
+        if (params.workingDir === undefined && source.buddyProject)
+          return { ok: true as const, projectDir: await visibleBuddyProject(context, source.buddyProject) };
+        selected = null;
+      } else if (source.workspaceKind === 'project' && source.projectDir)
+        return validateTaskProject(context, source.projectDir, source.canInheritImport ? 'inherited' : 'registered');
+      else
+        return {
+          ok: false as const,
+          errorCode: 'INVALID_ARGS',
+          message:
+            '无法确定来源任务的项目。请指定已有项目的 project_path，或传 null 创建不绑项目的任务。',
+        };
+    }
+    if (selected === null) return { ok: true as const, projectDir: null };
+    return validateTaskProject(context, selected);
+  });
+}
+
+export async function validateTaskProject(
+  context: LocalProjectContext,
+  selected: string,
+  mode: 'registered' | 'inherited' = 'registered',
+) {
+  const directory = validateLocalProjectDirectory(selected);
+  if (!directory.ok) return directory;
+  const projectDir = await requireProjectPath(context, directory.workingDir, mode);
+  const hidden = loadSidebarSettingsSnapshot().hiddenProjectKeys.some(
+    (key) => projectKeyComparisonKey(key, process.platform) === identity(projectDir),
+  );
+  if (hidden)
+    return {
+      ok: false as const,
+      errorCode: 'INVALID_ARGS',
+      message:
+        '项目已移除，请选择 list_projects 中的可见项目；确需恢复时显式调用 create_project。',
+    };
+  const checked = await validateExistingLocalProjectDirectory(projectDir);
+  if (!checked.ok) return checked;
+  context.assertCurrent();
+  return { ok: true as const, projectDir };
+}
+
+export async function validateGroupProjectDir(dir: string) {
+  const checked = await withLocalProjectContext(undefined, async context => {
+    try {
+      return await validateTaskProject(context, dir);
+    } catch (error) {
+      if (isIpcError(error) && error.code === 'NOT_FOUND')
+        return { ok: false as const, errorCode: 'PROJECT_NOT_REGISTERED', message: '先将这个文件夹添加为项目，再重新选择。' };
+      throw error;
+    }
+  });
+  if (checked.ok) return { ok: true as const, dir: checked.projectDir };
+  if (checked.errorCode === 'PROJECT_NOT_REGISTERED')
+    return { ok: false as const, errorCode: 'PROJECT_NOT_REGISTERED' as const, message: checked.message };
+  return { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: '项目文件夹不可用' };
+}
+
+export async function registeredTaskProject(dir: string): Promise<string | null> {
+  const result = await resolveSessionProject({ projectDir: dir });
+  if (result.ok) return result.projectDir;
+  if (result.errorCode === 'NOT_FOUND' || result.errorCode === 'INVALID_ARGS' || result.errorCode === 'NOT_A_DIRECTORY') return null;
+  throw new Error(result.message);
+}
+
+export async function projectForNewTask(workingDir?: string, projectDir?: string | null) {
+  if (projectDir === null || (!workingDir && projectDir === undefined))
+    return { projectDir: null, workspaceKind: 'dialogue' as const };
+  const result = await resolveSessionProject({ workingDir, projectDir });
+  if (!result.ok) throw new Error(result.message);
+  return { projectDir: result.projectDir, workspaceKind: result.projectDir ? 'project' as const : 'dialogue' as const };
+}
+
+export { inferProjectsRoot } from '../projectRootInference.js';
+import { inferProjectsRoot } from '../projectRootInference.js';
+
+export async function resolveProjectsRoot(
+  client: DbClient,
+  catalog?: ReadonlyArray<{ path: string; exists: boolean }>,
+): Promise<ProjectsRootState> {
+  const setting = readProjectsRootDirectory();
+  let root: Omit<ProjectsRootState, 'exists'>;
+  if (setting) {
+    root = { path: setting, source: 'setting' };
+  } else {
+    const hidden = new Set(
+      loadSidebarSettingsSnapshot().hiddenProjectKeys.map((key) =>
+        projectKeyComparisonKey(key, process.platform),
+      ),
+    );
+    const visible = (catalog ?? (await listRecentWorkdirs(client)))
+      .filter((row) => row.exists && !hidden.has(identity(row.path)))
+      .map((row) => row.path);
+    const inferred = inferProjectsRoot(visible);
+    root = inferred
+      ? { path: inferred, source: 'inferred' }
+      : { path: path.join(homedir(), 'Projects'), source: 'default' };
+  }
+  const exists = await stat(root.path).then(
+    (info) => info.isDirectory(),
+    () => false,
+  );
+  return { ...root, exists };
+}
+
+export async function listProjects(params: {
+  callerSessionId?: string;
+  includeHidden: boolean;
+  offset: number;
+  limit: number;
+}) {
+  return withLocalProjectContext(params.callerSessionId, async (context) => {
+    const [directories, aliases] = await Promise.all([
+      listRecentWorkdirs(context.client),
+      listProjectAliases(context.client),
+    ]);
+    context.assertCurrent();
+    const hidden = new Set(
+      loadSidebarSettingsSnapshot().hiddenProjectKeys.map((key) =>
+        projectKeyComparisonKey(key, process.platform),
+      ),
+    );
+    const names = new Map<string | null, string>();
+    for (const row of aliases) {
+      const key = projectKeyComparisonKey(row.projectKey, process.platform);
+      if (!names.has(key)) names.set(key, row.alias);
+    }
+    const projects = directories
+      .map((row) => {
+        const key = identity(row.path);
+        const alias = names.get(key) ?? null;
+        return {
+          workingDir: row.path,
+          directoryName: path.basename(row.path) || row.path,
+          alias,
+          hidden: hidden.has(key),
+          exists: row.exists,
+          lastUsedAt: row.lastUsedAt,
+        };
+      })
+      .filter((row) => params.includeHidden || !row.hidden);
+    const end = params.offset + params.limit;
+    const projectsRoot = await resolveProjectsRoot(context.client, directories);
+    context.assertCurrent();
+    return {
+      ok: true as const,
+      projects: projects.slice(params.offset, end),
+      total: projects.length,
+      nextOffset: end < projects.length ? end : null,
+      projectsRoot,
+    };
+  });
+}
+
+export async function renameProject(params: {
+  callerSessionId?: string;
+  workingDir: string;
+  name: string;
+}) {
+  const directory = validateLocalProjectDirectory(params.workingDir);
+  if (!directory.ok) return directory;
+  return withLocalProjectContext(params.callerSessionId, async (context) => {
+    const workingDir = await requireProjectPath(context, directory.workingDir);
+    const saved = await upsertProjectAlias(
+      `local:${workingDir}`,
+      params.name,
+      process.platform,
+      context,
+    );
+    return {
+      ok: true as const,
+      workingDir,
+      alias: saved?.alias ?? null,
+    };
+  });
+}
+
+export async function removeProject(params: { callerSessionId?: string; workingDir: string }) {
+  const directory = validateLocalProjectDirectory(params.workingDir);
+  if (!directory.ok) return directory;
+  return withLocalProjectContext(params.callerSessionId, async (context) => {
+    const workingDir = await requireProjectPath(context, directory.workingDir);
+    await setLocalProjectHidden(workingDir, true, context.owner, context.assertCurrent);
+    return { ok: true as const, workingDir, removed: true };
+  });
+}

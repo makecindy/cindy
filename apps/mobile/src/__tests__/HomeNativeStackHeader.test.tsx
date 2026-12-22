@@ -3,16 +3,42 @@ import { act, createElement as el, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ dark: false, frameWidth: 390, naturalWidth: null as number | null }));
+const h = vi.hoisted(() => ({
+  dark: false, frameWidth: 390, naturalWidth: null as number | null,
+  detachedHeader: false, options: {} as any, loops: new Set<object>(), appListeners: new Set<() => void>(),
+  menuFrame: null as [number, number] | null, detachedToolbar: false, toolbarItems: [] as any[],
+}));
 vi.mock('react-native', () => ({
+  AppState: { currentState: 'active', addEventListener: (_event: string, listener: () => void) => {
+    h.appListeners.add(listener);
+    return { remove: () => h.appListeners.delete(listener) };
+  } },
+  Animated: {
+    Value: class { setValue() {} interpolate() { return this; } },
+    View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
+    timing: () => ({}),
+    loop: () => {
+      const loop = { start: () => h.loops.add(loop), stop: () => h.loops.delete(loop) };
+      return loop;
+    },
+  },
+  Easing: { linear: (value: number) => value },
   StyleSheet: { create: (value: unknown) => value },
   Image: () => null,
-  Pressable: ({ children }: any) => el('div', null, typeof children === 'function' ? children({ pressed: false }) : children),
-  View: ({ children, onLayout, style }: any) => {
-    // The hidden measuring row reports the title's natural width, as on device.
-    useEffect(() => { if (onLayout && h.naturalWidth != null) onLayout({ nativeEvent: { layout: { width: h.naturalWidth } } }); }, [onLayout]);
+  Pressable: ({ children, style }: any) => {
+    const flat = [typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity);
+    const pick = (key: string) => flat.reduce((found: unknown, s: any) => s?.[key] ?? found, undefined);
+    return el('div', { 'data-title-hit': true, 'data-padding-left': pick('paddingLeft'), 'data-margin-left': pick('marginLeft') },
+      typeof children === 'function' ? children({ pressed: false }) : children);
+  },
+  View: ({ children, onLayout, style, ref }: any) => {
     const width = [style].flat(Infinity).reduce((found: unknown, s: any) => s?.width ?? found, undefined);
-    return el('div', { 'data-width': typeof width === 'number' ? width : undefined }, children);
+    const reported = typeof width === 'number' ? width : h.naturalWidth;
+    useEffect(() => { if (onLayout && reported != null) onLayout({ nativeEvent: { layout: { width: reported } } }); }, [onLayout, reported]);
+    const attach = (node: any) => {
+      if (ref && node) ref.current = Object.assign(node, { measureInWindow: (cb: any) => cb(h.menuFrame?.[0] ?? 0, 0, h.menuFrame?.[1] ?? 0, 44) });
+    };
+    return el('div', { 'data-width': typeof width === 'number' ? width : undefined, ref: attach }, children);
   },
 }));
 vi.mock('react-native-safe-area-context', () => ({
@@ -20,7 +46,13 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock('expo-router', () => ({ Stack: {
+  Screen: ({ options }: any) => { h.options = options; return h.detachedHeader ? null : options.headerTitle(); },
+  Header: () => null,
   Toolbar: Object.assign(({ children }: any) => children, {
+    View: ({ children }: any) => {
+      if (h.detachedToolbar) { h.toolbarItems.push(children); return null; }
+      return el('div', { 'data-testid': 'custom-toolbar-item' }, children);
+    },
     Button: () => null,
     Menu: ({ icon, iconRenderingMode, accessibilityLabel }: any) => el('div', {
       'data-testid': 'display-menu', 'data-icon': icon, 'data-rendering': iconRenderingMode, 'aria-label': accessibilityLabel,
@@ -28,25 +60,20 @@ vi.mock('expo-router', () => ({ Stack: {
     MenuAction: () => null,
   }),
 } }));
-vi.mock('lucide-react-native', () => ({ ChevronDown: () => null }));
+vi.mock('lucide-react-native', () => ({ ChevronDown: () => null, LoaderCircle: () => el('i') }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => false }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', null, children) }));
-vi.mock('@/components/QuietSyncIndicator', () => ({ QuietSyncIndicator: () => null }));
-vi.mock('@/components/ConnectionNoticeOverlay', () => ({ useDelayedConnectionNotice: () => false }));
+vi.mock('@/components/ConnectionNoticeOverlay', () => ({ useDelayedConnectionNotice: (active: boolean) => active }));
 vi.mock('@/platform/chrome/NativePullDownMenu', () => ({
   NativePullDownMenu: ({ children }: any) => children,
   usesNativePullDownMenu: () => true,
 }));
 vi.mock('@/platform/chrome/SimpleStackHeader', () => ({ usesNativeStackHeader: () => true }));
-// Keep the real centered-width arithmetic; only the bar chrome is replaced.
-vi.mock('@/platform/chrome/HomeStackHeader', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/platform/chrome/HomeStackHeader')>(),
-  HomeStackHeader: ({ title, children }: any) => el('div', null, title, children),
-}));
 vi.mock('@/platform/chrome/homeMenuIcon', () => ({ homeMenuIcon: 'home-menu', homeMenuArtworkSize: 26 }));
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: () => null }));
 vi.mock('@/platform/chrome/homeDisplayIcon', () => ({
   homeDisplayIcon: 'plain-ellipsis',
-  homeDisplayAttentionIcon: { light: 'ellipsis-dot-light', dark: 'ellipsis-dot-dark' },
 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -59,7 +86,20 @@ vi.mock('@/theme', async () => {
     typeScale: tokens.typeScale,
   };
 });
+vi.mock('@/session/useHomeSessionResume', () => ({ useHomeSessionResume: () => {} }));
+vi.mock('@/session/useHomeMode', () => ({ useHomeMode: () => ({ hydrated: true }) }));
+vi.mock('@/session/useOptionalHeaderHeight', () => ({ useOptionalHeaderHeight: () => 72 }));
+vi.mock('@/session/SessionHeaderNativeControls', () => ({ SessionHeaderNativeBlur: () => el('i', { 'data-route-blur': true }) }));
+vi.mock('@/session/HomeSurface', () => ({ MobileHome: () => el(HomeNativeStackHeader, {
+  displayA11y: 'Display', displayActions: [], menuA11y: 'Open menu', onDisplayAction: vi.fn(),
+  onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Desktop', showRemoteGuide: false,
+  title: 'QA device', titleA11y: 'Select device',
+}) }));
+import HomeScreen from '../../app/devices/index';
+import { AppWallpaperContext, useAppWallpaper } from '@/theme/wallpaper';
+import { compositeFill, contrastRatio } from './wallpaperContrast';
 import { HomeNativeStackHeader } from '@/platform/chrome/HomeNativeStackHeader';
+import { AnimationVisibilityProvider } from '@/hooks/useLoopingAnimation';
 
 let root: Root;
 let node: HTMLDivElement;
@@ -68,59 +108,175 @@ beforeEach(() => {
   h.dark = false;
   h.frameWidth = 390;
   h.naturalWidth = null;
+  h.menuFrame = null;
+  h.detachedToolbar = false;
+  h.toolbarItems = [];
+  h.detachedHeader = false;
+  h.options = {};
   node = document.createElement('div');
   root = createRoot(node);
 });
-afterEach(async () => { await act(async () => root.unmount()); });
+afterEach(async () => {
+  await act(async () => root.unmount());
+  expect(h.loops.size).toBe(0);
+  expect(h.appListeners.size).toBe(0);
+});
 
-async function renderMenu(displayBadge: boolean) {
+async function renderMenu(displayA11y: string) {
   await act(async () => root.render(el(HomeNativeStackHeader, {
-    displayA11y: 'Display settings', displayActions: [], displayBadge, menuA11y: 'Open menu',
+    displayA11y, displayActions: [], menuA11y: 'Open menu',
     onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
-    onSelectScope: vi.fn(), scopeActions: [], showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
+    showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
   })));
   return node.querySelector('[data-testid="display-menu"]')!;
 }
 
-// 在看「已归档」任务时首页「⋯」带 6pt 提醒点。点是 statusAccent 色的原色图,不随模板着色,
-// 所以按深浅色各一张;无提醒时保持模板着色的同一 glyph。空 Stack.Toolbar.Badge 会被画成大圆,不可替代。
-it.each([
-  [false, false, 'plain-ellipsis', 'template'],
-  [true, false, 'ellipsis-dot-light', 'original'],
-  [true, true, 'ellipsis-dot-dark', 'original'],
-] as const)('badge=%s dark=%s gives the display menu icon %s (%s)', async (badge, dark, icon, rendering) => {
+it.each([false, true])('uses a plain display menu icon and reads the archive status (dark=%s)', async (dark) => {
   h.dark = dark;
-  const menu = await renderMenu(badge);
-  expect(menu.getAttribute('data-icon')).toBe(icon);
-  expect(menu.getAttribute('data-rendering')).toBe(rendering);
-  expect(menu.getAttribute('aria-label')).toBe('Display settings');
+  const menu = await renderMenu('Display settings, Archived');
+  expect(menu.getAttribute('data-icon')).toBe('plain-ellipsis');
+  expect(menu.getAttribute('data-rendering')).toBe('template');
+  expect(menu.getAttribute('aria-label')).toBe('Display settings, Archived');
 });
 
-async function renderTitleWidth(props: { statusRowReserve?: number; remoteDesktop: boolean }) {
+it.each(['light', 'dark'] as const)('backs the home device selector with one header material in %s mode', async mode => {
+  h.dark = mode === 'dark';
+  function Home({ visibility, selected }: { visibility: number; selected: 'custom' | 'none' }) {
+    const defaults = useAppWallpaper();
+    return <AppWallpaperContext.Provider value={{ ...defaults, selected, appearance: { visibility, blur: 0 } }}><HomeScreen /></AppWallpaperContext.Provider>;
+  }
+  for (const [selected, visibility] of [['custom', 100], ['custom', 0], ['none', 100]] as const) {
+    await act(async () => root.render(<Home selected={selected} visibility={visibility} />));
+    expect(node.textContent).toContain('QA device');
+    const visible = selected === 'custom' && visibility > 0;
+    expect(h.options.headerBlurEffect).toBe(visible ? (h.dark ? 'systemMaterialDark' : 'systemMaterialLight') : undefined);
+    expect(!!node.querySelector('[data-route-blur]')).toBe(!visible);
+    if (visible) {
+      expect(contrastRatio(h.options.headerTintColor, compositeFill(h.options.headerStyle.backgroundColor, h.dark ? '#ffffff' : '#000000'))).toBeGreaterThanOrEqual(4.5);
+    } else expect(h.options.headerStyle.backgroundColor).toBe('transparent');
+  }
+});
+
+async function renderTitleWidth(props: { statusRowReserve?: number; remoteDesktop: boolean; keepMenuTopLeft?: boolean }) {
   await act(async () => root.render(el(HomeNativeStackHeader, {
-    displayA11y: 'Display settings', displayActions: [], displayBadge: false, menuA11y: 'Open menu',
+    displayA11y: 'Display settings', displayActions: [], menuA11y: 'Open menu',
     onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
     onOpenRemoteDesktop: props.remoteDesktop ? vi.fn() : undefined, statusRowReserve: props.statusRowReserve,
-    onSelectScope: vi.fn(), scopeActions: [], showRemoteGuide: false, title: 'Dash MacBook Pro', titleA11y: 'Select scope',
+    keepMenuTopLeft: props.keepMenuTopLeft,
+    showRemoteGuide: false, title: 'Dash MacBook Pro', titleA11y: 'Select scope',
   })));
-  // The outermost sized view is the title frame handed to the native bar.
   return Number(node.querySelector('[data-width]')!.getAttribute('data-width'));
 }
 
-// Regression: Duo portrait home (2026-11-03). The bar shares the status row there, so UIKit puts
-// the trailing items left of the status area; a title sized for the full 662pt bar ran under them.
-// Widths come from the real centeredHomeTitleWidth. A 238pt reserve (status area with a Live
-// Activity, as in the report) moves the trailing items left of the bar's center, so no name can be
-// centered on the bar: every name takes the gap before the shifted items instead of 360pt.
 it.each([
-  // [reserve, remote desktop, natural title width, expected title view width]
-  [238, true, 150, 224], // even a short name: the gap up to the shifted trailing pill
+  [238, true, 150, 224],
   [238, true, 300, 224],
-  [238, false, 150, 268], // one trailing item is still asymmetric beside the status area
-  [60, false, 150, 360], // a narrow status area still leaves room to center on the bar
-  [0, false, 300, 360], // ordinary wide bar keeps its centered cap
+  [238, false, 150, 268],
+  [60, false, 150, 360],
+  [0, false, 300, 360],
 ] as const)('Duo reserve=%s remote=%s natural=%s sizes the title view to %s', async (reserve, remoteDesktop, natural, width) => {
   h.frameWidth = 662;
   h.naturalWidth = natural;
   expect(await renderTitleWidth({ statusRowReserve: reserve, remoteDesktop })).toBe(width);
+});
+
+it('carries visibility into a native title rendered outside the home route', async () => {
+  h.detachedHeader = true;
+  const headerNode = document.createElement('div');
+  const headerRoot = createRoot(headerNode);
+  const props = {
+    displayA11y: 'Display settings', displayActions: [], menuA11y: 'Open menu',
+    onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
+    showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
+  };
+  const syncingHeader = el(HomeNativeStackHeader, { ...props, syncing: true });
+  const render = async (visible: boolean, syncing = true) => {
+    await act(async () => root.render(el(AnimationVisibilityProvider, { visible,
+      children: syncing ? syncingHeader : el(HomeNativeStackHeader, { ...props, syncing: false }),
+    })));
+    await act(async () => headerRoot.render(h.options.headerTitle()));
+  };
+  try {
+    await render(true);
+    expect(h.loops.size).toBe(1);
+    const glyph = headerNode.querySelector('[data-testid="connection.quietSync"]');
+    expect(glyph).not.toBeNull();
+    await render(false);
+    expect(h.loops.size).toBe(0);
+    expect(headerNode.querySelector('[data-testid="connection.quietSync"]')).toBe(glyph);
+    expect(headerNode.textContent).toContain('All tasks');
+    await render(true);
+    expect(h.loops.size).toBe(1);
+    await render(false, false);
+    expect(h.loops.size).toBe(0);
+    expect(headerNode.querySelector('[data-testid="connection.quietSync"]')).toBeNull();
+    await render(true, false);
+    expect(h.loops.size).toBe(0);
+  } finally {
+    await act(async () => headerRoot.unmount());
+  }
+});
+
+async function renderSideTitle(natural: number, menuFrame: [number, number] | null, frameWidth = 382) {
+  vi.useFakeTimers();
+  try {
+    h.frameWidth = frameWidth;
+    h.naturalWidth = natural;
+    h.menuFrame = menuFrame;
+    await renderTitleWidth({ remoteDesktop: true, keepMenuTopLeft: true });
+    await act(async () => { vi.advanceTimersByTime(300); });
+    const item = [...node.querySelectorAll('[data-testid="custom-toolbar-item"]')]
+      .find((candidate) => candidate.textContent?.includes('Dash MacBook Pro'))!;
+    return { width: Number(item.querySelector('[data-width]')!.getAttribute('data-width')), hit: item.querySelector('[data-title-hit]')! };
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+it.each([
+  [300, null, 0, 4],
+  [92, [22, 44], 0, 33],
+  [300, [22, 44], -34, 4],
+] as const)('Duo vertical system bar natural=%s menu=%j starts the title at margin %s padding %s',
+  async (natural, menu, margin, padding) => {
+    const { width, hit } = await renderSideTitle(natural, menu as [number, number] | null);
+    expect(width).toBe(270);
+    expect(Number(hit.getAttribute('data-margin-left'))).toBe(margin);
+    expect(Number(hit.getAttribute('data-padding-left'))).toBe(padding);
+  });
+
+it('Duo wide window keeps a tap target of a centered short title inside the trailing item', async () => {
+  const { width, hit } = await renderSideTitle(92, [22, 44], 900);
+  expect(width).toBe(360);
+  expect(Number(hit.getAttribute('data-margin-left'))).toBe(-56);
+  expect(Number(hit.getAttribute('data-padding-left'))).toBe(4);
+});
+
+it('carries visibility into the Duo trailing title item rendered outside the home route', async () => {
+  h.detachedToolbar = true;
+  const itemNode = document.createElement('div');
+  const itemRoot = createRoot(itemNode);
+  const props = {
+    displayA11y: 'Display settings', displayActions: [], menuA11y: 'Open menu',
+    onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
+    showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
+    keepMenuTopLeft: true, syncing: true,
+  };
+  const syncingHeader = el(HomeNativeStackHeader, props);
+  const render = async (visible: boolean) => {
+    h.toolbarItems = [];
+    await act(async () => root.render(el(AnimationVisibilityProvider, { visible, children: syncingHeader })));
+    await act(async () => itemRoot.render(h.toolbarItems.at(-1)));
+  };
+  try {
+    await render(true);
+    expect(h.loops.size).toBe(1);
+    await render(false);
+    expect(h.loops.size).toBe(0);
+    expect(itemNode.textContent).toContain('All tasks');
+    await render(true);
+    expect(h.loops.size).toBe(1);
+  } finally {
+    await act(async () => itemRoot.unmount());
+  }
 });

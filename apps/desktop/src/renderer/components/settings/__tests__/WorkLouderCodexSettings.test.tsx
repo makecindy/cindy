@@ -15,7 +15,6 @@ beforeAll(() => {
 
 import {
   WORKLOUDER_CODEX_EMPTY_DEVICE_STATE,
-  WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS,
   createWorkLouderCodexDefaultSettings,
 } from '../../../../shared/workLouderCodex';
 
@@ -44,7 +43,6 @@ const mocks = vi.hoisted(() => ({
       distance?: number;
     }) => void
   >,
-  /** Which rule the six task keys follow; drives whether they are clickable. */
   agentSource: 'sidebar' as string,
   layout: null as ReturnType<typeof createWorkLouderCodexDefaultSettings>['layout'] | null,
   deviceEnabled: true,
@@ -394,7 +392,6 @@ describe('WorkLouderCodexSettings', () => {
   it('sets all six task keys at once, since they follow one shared rule', async () => {
     render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
-    // One control for the set, not one per key.
     await chooseSelectOption(
       'settings.shortcuts.workLouderCodex.agentKeys.source.label',
       'settings.shortcuts.workLouderCodex.agentKeys.source.options.last-sent',
@@ -420,7 +417,6 @@ describe('WorkLouderCodexSettings', () => {
     mocks.agentSource = 'custom';
     render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
-    // Now each key is its own target, and its editor writes only that slot.
     fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
     await chooseSelectOption('settings.shortcuts.workLouderCodex.actions.choose', 'New Task');
 
@@ -437,7 +433,6 @@ describe('WorkLouderCodexSettings', () => {
         name: /settings\.shortcuts\.workLouderCodex\.layout\.keyboard\.analogStick/,
       }),
     );
-    // One select per direction; the first is "up".
     const [up] = screen.getAllByRole('combobox', {
       name: 'settings.shortcuts.workLouderCodex.actions.choose',
     });
@@ -756,18 +751,6 @@ describe('WorkLouderCodexSettings', () => {
     ).toBeTruthy();
   });
 
-  it('explains the six-light firmware limit when more than six task keys are set', () => {
-    mocks.deviceType = 'creator-micro-2';
-    const layout = createWorkLouderCodexDefaultSettings('creator-micro-2').layout;
-    layout.taskKeys = [...WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS];
-    mocks.layout = layout;
-    render(<WorkLouderCodexSettings model="creator-micro-2" onBack={vi.fn()} />);
-
-    expect(
-      screen.getByText('settings.shortcuts.workLouderCodex.agentKeys.lightingLimit'),
-    ).toBeTruthy();
-  });
-
   it('offers 2U merge on Creator action keys', () => {
     mocks.deviceType = 'creator-micro-2';
     mocks.layout = createWorkLouderCodexDefaultSettings('creator-micro-2').layout;
@@ -799,7 +782,7 @@ describe('WorkLouderCodexSettings', () => {
     });
   });
 
-  it('does not offer a custom assignment for unlit extra task keys', () => {
+  it('does not offer a custom assignment for extra task keys', () => {
     mocks.agentSource = 'custom';
     const layout = createWorkLouderCodexDefaultSettings().layout;
     layout.taskKeys = ['AG00', 'AG01', 'AG02', 'AG03', 'AG04', 'AG05', 'ACT07'];
@@ -807,7 +790,6 @@ describe('WorkLouderCodexSettings', () => {
     render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
     fireEvent.click(screen.getByRole('button', { name: /ACT07/ }));
-    expect(screen.getByText('settings.shortcuts.workLouderCodex.agentKeys.unlitKey')).toBeTruthy();
     expect(
       screen.queryByRole('combobox', {
         name: 'settings.shortcuts.workLouderCodex.actions.choose',

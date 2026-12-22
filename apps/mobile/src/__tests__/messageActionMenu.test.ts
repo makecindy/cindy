@@ -11,8 +11,6 @@ import { i18n } from '@/i18n';
 import { buildMobileMessageMenu } from '@/session/messageActionMenu';
 import { iconSize } from '@/theme/tokens';
 
-// Run the actual component hooks and callbacks; only native sheet animation is
-// injected. A click must close first, then dispatch once on the native onClosed.
 const sheetSource = ts.createSourceFile('MessageActionSheet.tsx', readFileSync(resolve(process.cwd(), 'src/session/MessageActionSheet.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const sheetFunction = sheetSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'MessageActionSheet');
 if (!sheetFunction) throw new Error('MessageActionSheet production component is missing');
@@ -29,16 +27,21 @@ const ActionSheet = executeSheet(sheetFunction.getText(sheetSource).replace('exp
   View: native, Text: native, Pressable: native,
   useThemedStyles: () => ({}), makeStyles: icon, useTheme: () => ({ colors: {} }),
   useSafeAreaInsets: () => ({ bottom: 0 }), spacing: { md: 16 }, iconSize, iconStroke: { regular: 1.5 },
-  BlurBackdrop: icon, ACTION_ICONS: { 'add-to-chat': icon, 'copy-link': icon, rewind: icon, delete: icon },
+  BlurBackdrop: icon, ACTION_ICONS: { 'add-to-chat': icon, 'copy-link': icon, edit: icon, rewind: icon, delete: icon },
   SheetModal: (props: any) => { sheet.props = props; return React.createElement('div', null, props.children); },
 });
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
 describe('mobile message action menu', () => {
+  it('preserves the read or stop intent in the selected menu key', () => {
+    const options = { canAddToChat: false, canCopyLink: false, canDelete: false, canRewind: false };
+    expect(buildMobileMessageMenu({ ...options, readAction: 'readAloud' })[0].id).toBe('read-aloud');
+    expect(buildMobileMessageMenu({ ...options, readAction: 'stopReadAloud' })[0].id).toBe('stop-read-aloud');
+  });
+
   it('matches desktop order, natural language, and destructive grouping', () => {
     expect(buildMobileMessageMenu({
       canAddToChat: true,
@@ -53,8 +56,14 @@ describe('mobile message action menu', () => {
     ]);
   });
 
+  it('lists edit before rewind while the task is running', () => {
+    expect(buildMobileMessageMenu({
+      canAddToChat: false, canCopyLink: true, canDelete: false, canEditInMenu: true, canRewind: true,
+    }).map((item) => item.id)).toEqual(['copy-link', 'edit', 'rewind']);
+  });
+
   it('ships each native menu image as a template at every iOS scale', () => {
-    const items = buildMobileMessageMenu({ canAddToChat: true, canCopyLink: true, canDelete: true, canRewind: true });
+    const items = buildMobileMessageMenu({ canAddToChat: true, canCopyLink: true, canDelete: true, canEditInMenu: true, canRewind: true });
     for (const item of items) {
       const directory = resolve(process.cwd(), 'assets/message-menu', `${item.image}.imageset`);
       const fingerprintConfig = require('../../fingerprint.config.cjs');

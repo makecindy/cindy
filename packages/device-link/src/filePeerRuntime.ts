@@ -3,13 +3,12 @@
 export type FilePeerCloseReason = "failed" | "closed" | "disconnect-timeout";
 
 export interface FilePeerRuntimeBridge {
-  /** Local lifecycle event, never a wire message. */
+  observePeerConnection?(pc: RTCPeerConnection): () => void;
   closed?(connection: string, reason?: FilePeerCloseReason): void;
   read(connection: string, ticket: string, offset: number): Promise<string>;
+  readBatch?(connection: string, ticket: string, offset: number, maxBytes: number): Promise<string>;
   write(sink: string, offset: number, base64: string): Promise<void>;
-  /** Local bridge capability only; coalesces already-arrived frames up to 256 KiB. */
   writeBatch?(sink: string, offset: number, base64: string): Promise<void>;
-  /** `body` carries a request's binary payload (see RPC_BODY_MAX_BYTES). */
   invoke?(
     connection: string,
     payload: string,
@@ -17,14 +16,8 @@ export interface FilePeerRuntimeBridge {
   ): Promise<string>;
 }
 
-/**
- * A request may append up to 1 MiB of raw bytes after its JSON fragments. Peers that do
- * not advertise `caps.streamAttachments` close the channel on binary frames, so callers
- * send a body only to capable peers.
- */
 export const RPC_BODY_MAX_BYTES = 1024 * 1024;
 
-/** Diagnostics only: application-level progress of the latest receive on a peer. */
 interface ReceiveProgress {
   size: number;
   startedAt: number;
@@ -38,7 +31,6 @@ interface ReceiveProgress {
   writeMaxMs: number;
   lastDataAt: number;
 }
-/** Diagnostics only: application-level progress of the latest files-v2 send on a peer. */
 interface SendProgress {
   startedAt: number;
   sent: number;
@@ -51,6 +43,7 @@ interface SendProgress {
 }
 interface PeerState {
   pc: RTCPeerConnection;
+  closePeer: () => void;
   dc: RTCDataChannel | null;
   busy: boolean;
   recv?: ReceiveProgress;
@@ -58,13 +51,6 @@ interface PeerState {
   disconnectTimer?: ReturnType<typeof setTimeout>;
 }
 
-/**
- * Trusted browser transport, also serialized into Mobile's isolated transport WebView.
- * Keep the factory self-contained: no credentials, paths, imports or user HTML enter it.
- * V2 keeps a bounded 1 MiB credit window in flight; disk writes replenish credit.
- * V1 remains available for peers that did not advertise streaming support.
- */
-/** 调用方只能在默认 15 秒与 1 小时之间放宽单次 RPC 等待(大附件 finish 要整读重算摘要)。 */
 function rpcTimeoutMs(value: unknown): number {
   return Number.isSafeInteger(value) && (value as number) > 15000
     ? Math.min(value as number, 60 * 60_000)
@@ -105,11 +91,7 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
         body?: { remaining: number; parts: Uint8Array[] };
       }
     >();
-    // A body's binary frames directly follow its last JSON fragment: send() emits a whole
-    // message synchronously on an ordered channel, so nothing can interleave.
     let receivingBody: string | undefined;
-    // An incomplete message closes the connection only after this long without any new frame:
-    // a slow but live link keeps a body alive however long it takes.
     const stallMs = 15000;
     let sequence = 0;
     let active = 0;
@@ -162,8 +144,6 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
       const f = receivingBody ? fragments.get(receivingBody) : undefined;
       if (!f?.body || !(data instanceof ArrayBuffer)) throw new Error();
       const bytes = new Uint8Array(data);
-      // Exactly the sender's framing (16 KiB, shorter only at the end), like the files-v2 receive
-      // path: a peer cannot make the body arrive as millions of tiny frames.
       if (bytes.length !== Math.min(16384, f.body.remaining)) throw new Error();
       f.body.parts.push(bytes);
       f.body.remaining -= bytes.length;
@@ -271,15 +251,16 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
     });
   }
   function close(id: string, reason?: FilePeerCloseReason) {
+    const p = peers.get(id);
     const rpc = rpcPeers.get(id);
     rpcPeers.delete(id);
     rpc?.close();
-    const p = peers.get(id);
     peers.delete(id);
     clearTimeout(p?.disconnectTimer);
     p?.dc?.close();
-    p?.pc.close();
     if (p) {
+      p.pc.ondatachannel = null;
+      p.closePeer();
       if (reason) bridge.closed?.(id, reason);
       else bridge.closed?.(id);
     }
@@ -287,14 +268,11 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
   function create(id: string, servers: RTCIceServer[]) {
     if (peers.has(id) || peers.size >= 4) throw new Error("FILE_PEER_BUSY");
     const pc = new RTCPeerConnection({ iceServers: servers });
-    const p: PeerState = { pc, dc: null, busy: false };
+    const p: PeerState = { pc, dc: null, busy: false, closePeer: bridge.observePeerConnection?.(pc) ?? (() => pc.close()) };
     peers.set(id, p);
     pc.onconnectionstatechange = () => {
       if (peers.get(id) !== p) return;
       if (pc.connectionState === "disconnected") {
-        // ICE can recover without replacing the established direct path. Bound
-        // this grace by the existing command/stall budget; repeated events do
-        // not extend it, and terminal failure/explicit cancellation still close.
         p.disconnectTimer ??= setTimeout(() => {
           if (peers.get(id) === p) close(id, "disconnect-timeout");
         }, 15000);
@@ -331,16 +309,31 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
       throw new Error("FILE_PEER_CLOSED");
     return pc.localDescription.sdp;
   }
-  function decode(text: string) {
-    if (
-      text.length > 22000 ||
-      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-        text,
+  function isCanonicalBase64(text: string) {
+    const len = text.length;
+    if (len === 0) return true;
+    if (len % 4 !== 0) return false;
+    const pad = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+    const end = len - pad;
+    for (let index = 0; index < end; index += 1) {
+      const code = text.charCodeAt(index);
+      if (
+        (code >= 0x41 && code <= 0x5a) ||
+        (code >= 0x61 && code <= 0x7a) ||
+        (code >= 0x30 && code <= 0x39) ||
+        code === 0x2b ||
+        code === 0x2f
       )
-    )
+        continue;
+      return false;
+    }
+    return true;
+  }
+  function decode(text: string, limit = chunkBytes) {
+    if (text.length > Math.ceil(limit / 3) * 4 || !isCanonicalBase64(text))
       throw new Error("FILE_PEER_BLOCK");
     const s = atob(text);
-    if (s.length > chunkBytes) throw new Error("FILE_PEER_BLOCK");
+    if (s.length > limit) throw new Error("FILE_PEER_BLOCK");
     return Uint8Array.from(s, (c) => c.charCodeAt(0));
   }
   async function offer(id: string, servers: RTCIceServer[], streaming = false) {
@@ -381,13 +374,17 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
           try {
             while (source && source.credit > 0) {
               const current = source;
-              current.credit--;
+              const limit = bridge.readBatch ? Math.min(current.credit, 16) * chunkBytes : chunkBytes;
               const readStartedAt = Date.now();
-              const bytes = decode(
-                await bridge.read(id, current.ticket, current.offset),
-              );
+              const bytes = decode(bridge.readBatch
+                ? await bridge.readBatch(id, current.ticket, current.offset, limit)
+                : await bridge.read(id, current.ticket, current.offset), limit);
               if (peers.get(id) !== p || channel.readyState !== "open") return;
-              channel.send(bytes.buffer);
+              if (bytes.length > limit) throw new Error('FILE_PEER_BLOCK');
+              for (let at = 0; at < Math.max(1, bytes.length); at += chunkBytes) {
+                channel.send(bytes.slice(at, at + chunkBytes).buffer);
+                current.credit--;
+              }
               current.offset += bytes.length;
               if (p.send) {
                 const ms = Date.now() - readStartedAt;
@@ -399,7 +396,6 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
               }
               if (!bytes.length) source = undefined;
             }
-            // Out of credit before EOF: the receiver has not confirmed enough writes yet.
             if (source && p.send && p.send.waitingSince === null)
               p.send.waitingSince = Date.now();
           } catch {
@@ -602,7 +598,6 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
                 const parts = writeQueue.splice(0, count);
                 const length = parts.reduce((sum, part) => sum + part.length, 0);
                 const writeStartedAt = Date.now();
-                // Bounded spreads avoid one concatenation per byte and the engine's argument limit.
                 let binary = '';
                 for (const part of parts) {
                   for (let offset = 0; offset < part.length; offset += 8192)
@@ -662,7 +657,6 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
         return;
       }
       let offset = 0;
-      // Also request a zero-byte EOF block: the source rechecks size/mtime before completion.
       while (offset <= size) {
         const batch = await new Promise<Uint8Array[]>((resolve, reject) => {
           const blocks: Uint8Array[] = [];
@@ -720,7 +714,6 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
     }
   }
   return {
-    /** `body` is base64 so string-only bridges (Mobile WebView) can pass it; it travels as raw bytes. */
     async invoke(
       id: string,
       payload: string,
@@ -733,9 +726,7 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
       if (
         typeof body !== "string" ||
         body.length > Math.ceil(RPC_BODY_MAX_BYTES / 3) * 4 ||
-        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-          body,
-        )
+        !isCanonicalBase64(body)
       )
         throw new Error("FILE_PEER_RPC_SIZE");
       return rpc.request(
@@ -768,9 +759,6 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
       const remote = selected?.remoteCandidateId
         ? entries.get(selected.remoteCandidateId)
         : undefined;
-      // Diagnostics beyond the original four fields: counters, candidate kinds and
-      // application progress only. Addresses, ports, URLs and payloads never leave here.
-      // Engines expose different subsets; absent metrics are omitted, never reported as 0.
       const pick = (
         source: Record<string, unknown> | undefined,
         keys: string[],
@@ -788,7 +776,6 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
       };
       let transport: Record<string, unknown> | undefined;
       let channel: Record<string, unknown> | undefined;
-      // Gathered candidate kinds and pair states explain why ICE settled on relay.
       const count = (bucket: Record<string, number>, key: unknown) => {
         const name =
           typeof key === "string" && key.length <= 16 ? key : "other";
@@ -798,7 +785,6 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
         local: {} as Record<string, number>,
         remote: {} as Record<string, number>,
         pairs: {} as Record<string, number>,
-        // Client→TURN transport of each gathered relay candidate (udp / tcp / tls).
         localRelay: {} as Record<string, number>,
       };
       report.forEach((entry) => {
@@ -819,7 +805,6 @@ export function createFilePeerRuntime(bridge: FilePeerRuntimeBridge) {
       const now = Date.now();
       const recv = p.recv;
       const send = p.send;
-      // Bounded check outcomes, without candidate IDs, addresses or credentials.
       const checks = [...entries.values()]
         .filter((entry) => entry.type === "candidate-pair")
         .slice(0, 8)

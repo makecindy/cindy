@@ -1,27 +1,48 @@
+import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import { isKimiCodingProviderView } from '../../../shared/kimiCodingUsage';
-import { useEffect, useState } from 'react';
+import { isOpenCodeGoProviderView } from '../../../shared/opencodeGoUsage';
+import { useEffect } from 'react';
+import { useMinuteClock } from '@/hooks/useMinuteClock';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { ProviderView } from '@cindy/model-providers';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
-import { useAccountUsage, type RateLimitSnapshot } from '@/hooks/useAccountUsage';
-import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
-import { useClaudeSubscriptionUsage } from '@/hooks/useClaudeSubscriptionUsage';
-import { useRemoteClaudeSubscriptionUsage } from '@/hooks/useRemoteClaudeSubscriptionUsage';
+import {
+  useAccountUsage,
+  requestCodexAccountRefresh,
+  type RateLimitSnapshot,
+} from '@/hooks/useAccountUsage';
+import { useCodexRateLimits, requestCodexRateLimitsRefresh } from '@/hooks/useCodexRateLimits';
+import {
+  useClaudeSubscriptionUsage,
+  requestClaudeSubscriptionRefresh,
+} from '@/hooks/useClaudeSubscriptionUsage';
+import {
+  useRemoteClaudeSubscriptionUsage,
+  requestRemoteClaudeSubscriptionRefresh,
+} from '@/hooks/useRemoteClaudeSubscriptionUsage';
+import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLinkReconnectEpoch';
 import {
   selectRemoteCodexAccountUsage,
   useRemoteCodexAccountUsage,
+  useRemoteCodexRefreshState,
+  requestRemoteCodexLiveRefresh,
+  useRemoteCodexRateLimits,
   useRemoteXaiSubscriptionUsage,
+  requestRemoteCodexAccountRefresh,
+  requestRemoteCodexRateLimitsRefresh,
+  requestRemoteXaiSubscriptionRefresh,
 } from '@/hooks/useRemoteDeviceUsage';
 import {
   useXaiSubscriptionUsage,
   requestXaiSubscriptionRefresh,
 } from '@/hooks/useXaiSubscriptionUsage';
 import { isXaiWeeklyUsageCurrent } from '../../../shared/xaiSubscriptionUsage';
-import { providerWeeklyQuotaSource } from '../new-chat/useProviderWeeklyQuota';
+import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
 import {
+  buildOpenCodeGoUsageCard,
   buildKimiUsageCard,
   buildClaudeUsageCard,
   buildCodexUsageCard,
@@ -29,8 +50,6 @@ import {
   type UsageCardAccount,
 } from '../status/usageCardModel';
 
-/** Same account/card semantics as the task card; never use a model-specific bucket
- * as the generic account quota or borrow data from another provider connection. */
 export function buildSettingsCodexUsageCard(
   snapshot: MobileCodexRateLimitsResult | null,
   account: RateLimitSnapshot | null,
@@ -38,6 +57,15 @@ export function buildSettingsCodexUsageCard(
   nowMs: number,
   locale?: string,
 ): UsageCardAccount {
+  const nativeAccountId = snapshot?.account.accountId;
+  const mirrorAccountId = account?.accountId;
+  const sameAccount = nativeAccountId && mirrorAccountId && (
+    nativeAccountId === mirrorAccountId ||
+    (nativeAccountId.startsWith('…') && nativeAccountId === `…${mirrorAccountId.slice(-6)}`)
+  );
+  const fallback = !snapshot || sameAccount
+    ? account
+    : null;
   const direct = snapshot
     ? matchCodexBucketForModel(
         snapshot.rateLimitsByLimitId ?? {
@@ -47,87 +75,92 @@ export function buildSettingsCodexUsageCard(
         nowMs,
       )
     : null;
-  // A populated bucket table is authoritative, including an empty generic slot.
   const quota =
     snapshot?.rateLimitsByLimitId != null
       ? direct
       : direct?.primary || direct?.secondary
         ? direct
-        : account;
-  const planType = [snapshot?.account.planType, direct?.planType, account?.planType].find(
+        : fallback;
+  const planType = [snapshot?.account.planType, direct?.planType, fallback?.planType].find(
     (value) =>
       typeof value === 'string' && value.trim() && value.trim().toLowerCase() !== 'unknown',
   );
+  const credits = fallback?.credits;
   return buildCodexUsageCard(
-    quota || planType ? { ...quota, planType, credits: account?.credits } : null,
-    null, // Reset count and expiry belong to the collapsible reset list.
+    quota || planType ? { ...quota, planType, credits } : null,
+    null,
     t,
     nowMs,
     locale,
   );
 }
 
-export function useProviderSubscriptionCard(provider?: ProviderView): UsageCardAccount | null {
+export function useProviderSubscriptionCard(
+  provider?: ProviderView,
+  options: { live?: boolean } = {},
+): UsageCardAccount | null {
   const { t, i18n } = useTranslation();
-  // Suspension only disables routing; settings must still show the saved account.
-  const source = provider ? providerWeeklyQuotaSource({ ...provider, suspended: false }) : null;
+  const source = provider ? providerUsageReaderSource({ ...provider, suspended: false }) : null;
   const providerId = provider?.id ?? 'openai';
-  const { snapshot } = useCodexRateLimits(source === 'codex', providerId);
+  const { snapshot, failed, refreshing, refresh } = useCodexRateLimits(source === 'codex', providerId, options);
   const account = useAccountUsage(
     undefined,
     source === 'codex' ? 'codex' : undefined,
     'app-server',
     undefined,
     providerId,
+    options,
   );
-  const claude = useClaudeSubscriptionUsage(source === 'claude', providerId);
-  const xai = useXaiSubscriptionUsage(source === 'xai', providerId);
-  const [nowMs, setNowMs] = useState(Date.now);
+  const claude = useClaudeSubscriptionUsage(source === 'claude', providerId, options);
+  const xai = useXaiSubscriptionUsage(source === 'xai', providerId, options);
+  const nowMs = useMinuteClock(!!source);
   useEffect(() => {
-    if (!source) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, [source]);
-  useEffect(() => {
-    if (source === 'xai' && !isXaiWeeklyUsageCurrent(xai, nowMs)) requestXaiSubscriptionRefresh(providerId);
-  }, [source, xai, nowMs, providerId]);
-  if (source === 'codex' && (snapshot || account))
-    return buildSettingsCodexUsageCard(
+    if (!options.live && source === 'xai' && !isXaiWeeklyUsageCurrent(xai, nowMs)) requestXaiSubscriptionRefresh(providerId);
+  }, [source, xai, nowMs, providerId, options.live]);
+  if (source === 'codex' && (snapshot || account || failed)) {
+    const card = buildSettingsCodexUsageCard(
       snapshot,
       account,
       t,
       nowMs,
       i18n?.resolvedLanguage ?? i18n?.language,
     );
+    if (failed) card.refreshFailure = { retry: refresh, retrying: refreshing };
+    return card;
+  }
   if (source === 'claude' && claude) return buildClaudeUsageCard(claude, t);
   if (source === 'xai' && xai) return buildXaiUsageCard(xai, null, t, nowMs);
   return null;
 }
 
-/**
- * 同账号另一台电脑上一个供应商连接的订阅额度卡：经 device-link 读那台的余量镜像，与任务底部用量条
- * 读同一份(按电脑 + 供应商分开缓存)，不借用本机同名账号。Codex 取账号的通用额度槽，不取模型专属桶。
- */
 function useRemoteProviderSubscriptionCard(
   provider: ProviderView | undefined,
   deviceId: string | null,
+  groupLive: boolean,
+  refreshEpoch: number,
 ): UsageCardAccount | null {
   const { t, i18n } = useTranslation();
-  const source = provider && deviceId ? providerWeeklyQuotaSource({ ...provider, suspended: false }) : null;
+  const source = provider && deviceId ? providerUsageReaderSource({ ...provider, suspended: false }) : null;
   const providerId = provider?.id ?? 'openai';
-  const codex = useRemoteCodexAccountUsage(source === 'codex' ? deviceId : null, providerId, { live: true });
-  const claude = useRemoteClaudeSubscriptionUsage(source === 'claude' ? deviceId : null, providerId);
-  const xai = useRemoteXaiSubscriptionUsage(source === 'xai' ? deviceId : null, providerId);
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    if (!source) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, [source]);
+  const liveObservation = groupLive ? { live: true, refreshEpoch } : { live: false };
+  const codex = useRemoteCodexAccountUsage(source === 'codex' ? deviceId : null, providerId, { live: !groupLive, groupLive, refreshEpoch });
+  const codexRefresh = useRemoteCodexRefreshState(source === 'codex' && !groupLive ? deviceId : null, providerId);
+  const limits = useRemoteCodexRateLimits(groupLive && source === 'codex' ? deviceId : null, providerId);
+  const claude = useRemoteClaudeSubscriptionUsage(source === 'claude' ? deviceId : null, providerId, liveObservation);
+  const xai = useRemoteXaiSubscriptionUsage(source === 'xai' ? deviceId : null, providerId, liveObservation);
+  const nowMs = useMinuteClock(!!source);
   if (source === 'codex') {
     const account = selectRemoteCodexAccountUsage(codex, 'app-server');
-    return account
-      ? buildCodexUsageCard(account, null, t, nowMs, i18n?.resolvedLanguage ?? i18n?.language)
+    if (!groupLive) {
+      if (!account && !codexRefresh.failed) return null;
+      const card = buildCodexUsageCard(account, null, t, nowMs, i18n?.resolvedLanguage ?? i18n?.language);
+      if (codexRefresh.failed && deviceId) card.refreshFailure = {
+        retry: () => requestRemoteCodexLiveRefresh(deviceId, providerId), retrying: codexRefresh.refreshing,
+      };
+      return card;
+    }
+    return limits || account
+      ? buildSettingsCodexUsageCard(limits, account, t, nowMs, i18n?.resolvedLanguage ?? i18n?.language)
       : null;
   }
   if (source === 'claude' && claude) return buildClaudeUsageCard(claude, t);
@@ -135,15 +168,68 @@ function useRemoteProviderSubscriptionCard(
   return null;
 }
 
-/** 一个供应商连接的订阅额度卡：`deviceId` 为 null 读本机账号，否则读同账号那台电脑上的账号。 */
+export { useLiveQuotaForeground };
+
 export function useDeviceProviderSubscriptionCard(
   provider: ProviderView | undefined,
   deviceId: string | null,
+  options: { live?: boolean; active?: boolean } = {},
 ): UsageCardAccount | null {
-  const local = useProviderSubscriptionCard(deviceId === null ? provider : undefined);
-  const remote = useRemoteProviderSubscriptionCard(deviceId === null ? undefined : provider, deviceId);
+  const foreground = useLiveQuotaForeground(options.live === true);
+  const active = !options.live || (options.active !== false && foreground);
+  const activeProvider = active ? provider : undefined;
+  const source = activeProvider
+    ? providerUsageReaderSource({ ...activeProvider, suspended: false })
+    : null;
+  const providerId = activeProvider?.id;
+  const epoch = useDeviceLinkReconnectEpoch(
+    options.live && source ? deviceId ?? undefined : undefined,
+    options.live ? true : undefined,
+  );
+  const local = useProviderSubscriptionCard(deviceId === null ? activeProvider : undefined, {
+    live: options.live === true,
+  });
+  const remote = useRemoteProviderSubscriptionCard(
+    deviceId === null ? undefined : activeProvider,
+    deviceId,
+    options.live === true,
+    epoch,
+  );
+  useEffect(() => {
+    if (!options.live || !source || !providerId) return;
+    const timer = window.setInterval(
+      () => refreshSubscriptionCard(source, providerId, deviceId, { background: true }),
+      15_000,
+    );
+    return () => window.clearInterval(timer);
+  }, [options.live, source, providerId, deviceId]);
   const { t } = useTranslation();
-  const kimi = useProviderAccountUsage(deviceId && isKimiCodingProviderView(provider) ? provider : undefined, undefined, deviceId);
+  const opencodeGo = useProviderAccountUsage(
+    provider && isOpenCodeGoProviderView(provider) ? provider : undefined,
+    undefined,
+    deviceId,
+    { live: options.live === true, active, refreshEpoch: epoch },
+  );
+  const kimi = useProviderAccountUsage(
+    deviceId && isKimiCodingProviderView(provider) ? provider : undefined,
+    undefined,
+    deviceId,
+    { live: options.live === true, active, refreshEpoch: epoch },
+  );
+  if (opencodeGo.supported) {
+    const snapshot = opencodeGo.result?.status === 'ready' ? opencodeGo.result.snapshot : null;
+    const card = buildOpenCodeGoUsageCard(
+      snapshot?.kind === 'opencode-go-quota' ? snapshot : null,
+      t,
+    );
+    if (opencodeGo.result?.status === 'unavailable') {
+      card.emptyText = t(`providerAccountUsage.error.${opencodeGo.result.error}`);
+    }
+    if (opencodeGo.result?.status === 'ready' && opencodeGo.result.stale) {
+      card.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+    }
+    return card;
+  }
   if (deviceId && kimi.supported) {
     const snapshot = kimi.result?.status === 'ready' ? kimi.result.snapshot : null;
     const card = buildKimiUsageCard(snapshot?.kind === 'kimi-coding-quota' ? snapshot : null, t);
@@ -152,4 +238,24 @@ export function useDeviceProviderSubscriptionCard(
     return card;
   }
   return deviceId === null ? local : remote;
+}
+
+function refreshSubscriptionCard(
+  source: NonNullable<ReturnType<typeof providerUsageReaderSource>>,
+  providerId: string,
+  deviceId: string | null,
+  scheduling?: { background?: boolean },
+): void {
+  if (deviceId) {
+    if (source === 'codex') {
+      requestRemoteCodexRateLimitsRefresh(deviceId, providerId, false, scheduling);
+      requestRemoteCodexAccountRefresh(deviceId, providerId, false, scheduling);
+    } else if (source === 'claude') {
+      requestRemoteClaudeSubscriptionRefresh(deviceId, providerId, false, scheduling);
+    } else if (source === 'xai') requestRemoteXaiSubscriptionRefresh(deviceId, providerId, false, scheduling);
+  } else if (source === 'codex') {
+    requestCodexRateLimitsRefresh(providerId);
+    requestCodexAccountRefresh(providerId, true);
+  } else if (source === 'claude') requestClaudeSubscriptionRefresh(providerId, true);
+  else if (source === 'xai') requestXaiSubscriptionRefresh(providerId, true);
 }

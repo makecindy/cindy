@@ -1,20 +1,31 @@
 import { and, eq, isNull } from 'drizzle-orm';
 
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { buildImDefaultRouteRecord, parseImDefaultRouteRecord } from '../im/shared/channelDefaultRoute.js';
 import type { SessionRouteRow } from '../im/shared/channelDefaultRouteSync.js';
 
-/** 只跟随有创建记录的官方任务；历史任务和被接管的桌面任务不按值猜测。 */
+const HOOK_FINGERPRINT_PREFIX = '["hook",';
+
+function isHookFingerprint(fp: string): boolean {
+  if (fp.startsWith(HOOK_FINGERPRINT_PREFIX)) return true;
+  try {
+    const outer: unknown = JSON.parse(fp);
+    return Array.isArray(outer) && typeof outer[0] === 'string'
+      && outer[0].startsWith(HOOK_FINGERPRINT_PREFIX);
+  } catch {
+    return false;
+  }
+}
+
 export function isHookDefaultRouteRow(row: SessionRouteRow): boolean {
   const record = parseImDefaultRouteRecord(row.imDefaultRoute);
   return row.status === 'active' && !row.remoteHostId && !row.orcaRole && !!row.model
     && !row.imBotContextId && !row.feishuBotAppId
-    && record?.fp.startsWith('["hook",') === true;
+    && record !== null && isHookFingerprint(record.fp);
 }
 
-/** 新任务记录实际落地路由；同值手动选择留下的记录也不能覆盖。 */
 export async function writeHookDefaultRouteRecord(sessionId: string, fingerprint: string): Promise<void> {
   const db = getDbClient();
   const [row] = await db.drizzle
@@ -34,7 +45,7 @@ export async function writeHookDefaultRouteRecord(sessionId: string, fingerprint
     .update(sessions)
     .set({
       imDefaultRoute: buildImDefaultRouteRecord(fingerprint, {
-        agentKind: dbToMakerAgentKind(row.agentKind),
+        agentKind: dbToMakerEngineKind(row.agentKind),
         model: row.model,
         providerId: row.providerId?.trim() || null,
         agentDeviceId: row.agentDeviceId ?? null,

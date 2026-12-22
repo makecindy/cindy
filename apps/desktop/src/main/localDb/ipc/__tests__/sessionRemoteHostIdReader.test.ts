@@ -1,9 +1,3 @@
-/**
- * createSessionRemoteHostIdReader 的缓存语义:
- * 查询成功(含行不存在)缓存;DB 异常返回 null 但不缓存——瞬时 DB 失败
- * 不得永久关闭该 session 的 remote ensure 兜底。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -47,14 +41,17 @@ vi.mock('../../dialogueWorkspace', () => ({ ensureDialogueWorkspaceDir: vi.fn() 
 vi.mock('../../../git-context/prRefsStore', () => ({
   recomputePrRefsForSession: vi.fn(async () => undefined),
 }));
-vi.mock('../../../imageCacheStore', () => ({ removeSession: vi.fn(async () => undefined) }));
+vi.mock('../../../imageCacheStore.desktop', () => ({ removeSession: vi.fn(async () => undefined) }));
 vi.mock('../recentWorkdirs', () => ({ upsertRecentWorkdir: vi.fn(async () => undefined) }));
 vi.mock('../../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: vi.fn(() => undefined),
   tapWindowBroadcast: vi.fn(),
 }));
-vi.mock('../../agentIslandSessionPatch', () => ({ notifyAgentIslandSessionPatch: vi.fn() }));
-vi.mock('../../../messagePersistBroadcaster', () => ({ noteSessionClearBoundary: vi.fn() }));
+vi.mock('../../agentIslandSessionPatch', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../agentIslandSessionPatch')>(),
+  notifyAgentIslandSessionPatch: vi.fn(),
+}));
+vi.mock('../../../messagePersistBroadcaster.desktop', () => ({ noteSessionClearBoundary: vi.fn() }));
 vi.mock('../../../sessionIds', () => ({ resolveBusinessSessionId: (id: string) => id }));
 
 import { createSessionRemoteHostIdReader } from '../sessions';
@@ -87,12 +84,10 @@ describe('createSessionRemoteHostIdReader', () => {
     h.failNext.value = true;
     await expect(read('s1')).resolves.toBeNull();
 
-    // 瞬时失败后第二次调用必须重新查库,拿到真实 remoteHostId。
     h.row = { remoteHostId: 'host-1' };
     await expect(read('s1')).resolves.toBe('host-1');
     expect(h.selectCalls.count).toBe(1);
 
-    // 成功后才进缓存。
     await expect(read('s1')).resolves.toBe('host-1');
     expect(h.selectCalls.count).toBe(1);
   });

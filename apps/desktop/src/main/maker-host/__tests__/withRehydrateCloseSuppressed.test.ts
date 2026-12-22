@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-import { createRehydrateCloseSuppression } from '../rehydrateCloseSuppression';
+import { createRehydrateCloseSuppression, shouldSkipOnCloseSideEffects } from '../rehydrateCloseSuppression';
 
 function makeLog() {
   return {
@@ -59,7 +59,6 @@ describe('withRehydrateCloseSuppressed', () => {
 
     suppression.suppressAllForShutdown();
 
-    // 任意 session,不需要事先 withSuppressed 登记
     await suppression.runOnCloseSideEffects('session-a', sideEffect);
     await suppression.runOnCloseSideEffects('session-b', sideEffect);
 
@@ -69,7 +68,6 @@ describe('withRehydrateCloseSuppressed', () => {
       { sessionId: 'session-a' },
     );
 
-    // per-session 抑制窗口结束也不解除 shutdown 抑制
     await suppression.withSuppressed('session-a', async () => undefined);
     await suppression.runOnCloseSideEffects('session-a', sideEffect);
     expect(sideEffect).not.toHaveBeenCalled();
@@ -90,18 +88,15 @@ describe('withRehydrateCloseSuppressed', () => {
     const suppression = createRehydrateCloseSuppression(makeLog());
     const sideEffect = vi.fn(async () => undefined);
 
-    // 窗口外:未抑制 → register 的 onSessionClosed 会照常执行。
     expect(suppression.isSuppressed('session-1')).toBe(false);
     await suppression.runOnCloseSideEffects('session-1', sideEffect);
     expect(sideEffect).toHaveBeenCalledTimes(1);
 
-    // 窗口内:抑制 → register 跳过 coordinator.onSessionClosed(#1930 修复点)。
     await suppression.withSuppressed('session-1', async () => {
       expect(suppression.isSuppressed('session-1')).toBe(true);
       await suppression.runOnCloseSideEffects('session-1', sideEffect);
     });
 
-    // 窗口结束:恢复放行。
     expect(suppression.isSuppressed('session-1')).toBe(false);
     await suppression.runOnCloseSideEffects('session-1', sideEffect);
     expect(sideEffect).toHaveBeenCalledTimes(2);
@@ -133,5 +128,30 @@ describe('withRehydrateCloseSuppressed', () => {
       'rehydrate suppress timeout, releasing',
       { sessionId: 'session-1' },
     );
+  });
+
+  it('skip skips side-effects even after the suppression window has been released', async () => {
+    const log = makeLog();
+    const suppression = createRehydrateCloseSuppression(log);
+    const sideEffect = vi.fn(async () => undefined);
+
+    await suppression.withSuppressed('session-1', async () => undefined);
+    await suppression.runOnCloseSideEffects('session-1', sideEffect, { skip: true });
+
+    expect(sideEffect).not.toHaveBeenCalled();
+    expect(log.debug).toHaveBeenCalledWith(
+      'skip onClose side-effects: transient close',
+      { sessionId: 'session-1' },
+    );
+    await suppression.runOnCloseSideEffects('session-1', sideEffect);
+    expect(sideEffect).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats runtime-refresh closes as transient without any suppression window', () => {
+    expect(shouldSkipOnCloseSideEffects({ reason: 'runtime-refresh', transient: false }, false)).toBe(true);
+    expect(shouldSkipOnCloseSideEffects({ reason: 'agent-switch', transient: true }, false)).toBe(true);
+    expect(shouldSkipOnCloseSideEffects({ reason: 'unexpected', transient: false }, true)).toBe(true);
+    expect(shouldSkipOnCloseSideEffects({ reason: 'requested', transient: false }, false)).toBe(false);
+    expect(shouldSkipOnCloseSideEffects({ reason: 'unexpected', transient: false }, false)).toBe(false);
   });
 });

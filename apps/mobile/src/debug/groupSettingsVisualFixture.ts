@@ -1,8 +1,3 @@
-/**
- * Synthetic shared group for the existing __DEV__ visual-mock provider (never an account or a live bot):
- * open /companions/groups/settings-qa?deviceId=cindy-visual-mock-mac to see its settings as the owner.
- * Writes change this in-memory copy only and are gone on restart.
- */
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 
 const NOW = 1793250000000;
@@ -11,6 +6,7 @@ const teammate = (id: string, name: string, owned: boolean, avatar: string) => (
 let group = {
   id: 'settings-qa', name: 'Cindy 讨论', topic: 'Cindy 产品与群聊体验', serverBacked: true, supportsSettingsManagement: true,
   supportsMentionAudiences: true, allowMentionAllBots: true,
+  supportsBotReplyInThread: true, botReplyInThread: false,
   supportsMemberRemoval: true, supportsListRemoval: true, supportsGroupLeave: true, supportsDissolve: true, selfActorId: 'qa-me', revision: 3,
   description: '讨论 Cindy 的产品方向、群聊体验和伙伴协作。\n提问时 @ 对应的伙伴；要写代码的事交给负责人安排分工，会在项目文件夹里新开分支。',
   replyMode: 'mentioned', speakingMode: 'auto', organizerBotId: 'qa-cindy', projectDir: null, projectDirName: 'cindy', archived: false,
@@ -21,13 +17,18 @@ let group = {
 
 export function groupSettingsVisualFixture(channel: string, raw: unknown): unknown {
   const request = raw as { ref?: { id?: string }; resourceRef?: { id?: string }; actionId?: string; input?: Record<string, unknown> };
-  if ((request?.ref?.id ?? request?.resourceRef?.id) !== 'settings-qa') return undefined;
+  const id = request?.ref?.id ?? request?.resourceRef?.id;
+  if (id !== 'settings-qa' && id !== 'process-qa') return undefined;
   if (channel === 'maker:remote-resources:get') return {
-    ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: 'settings-qa' }, revision: String(group.revision),
+    ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id }, revision: String(group.revision),
     display: { title: group.name }, actions: [], links: [],
     blocks: [{ id: 'chat', primitive: BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: group.description, data: {
-      ...group, plans: [], createdAt: NOW, updatedAt: NOW,
-      messages: [{ id: 'qa-1', sequence: 1, kind: 'message', authorKind: 'user', authorBotId: 'qa-wang', authorName: '王悦', isSelf: false,
+      ...group, id, plans: [], createdAt: NOW, updatedAt: NOW,
+      messages: id === 'process-qa' ? ['empty', 'unavailable', 'tools'].map((kind, index) => ({
+        id: `process-${kind}`, sequence: index + 1, kind: 'message', authorKind: 'bot', authorBotId: 'qa-cindy', authorName: 'Cindy',
+        content: kind === 'tools' ? '已经查到天气信息。' : '想看哪个城市的天气？', createdAt: NOW + index,
+        process: { groupId: id, executionId: `qa-${kind}`, sessionId: `qa-process-${kind}`, clientId: 'qa-source', durationMs: 250137 },
+      })) : [{ id: 'qa-1', sequence: 1, kind: 'message', authorKind: 'user', authorBotId: 'qa-wang', authorName: '王悦', isSelf: false,
         content: '@Cindy 群设置这版看一下手机上的效果。', createdAt: NOW }],
     } }],
   };

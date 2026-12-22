@@ -3,14 +3,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/**
- * useSplash phase 表单测(implementation-plan Step 3b WHAT3:phase 表 + 动作映射)。
- *
- * 状态机零删改约束的回归锚:envStatus→phase 映射、spawn 覆盖、fade-out 触发、
- * 三失败弹窗 booleans 与 CTA 动作语义(manifest/download=重试、spawn=前往下载,
- * useSplash.ts 现网动作映射,v6.12)。
- */
-
 const mocks = vi.hoisted(() => ({
   envStatus: 'idle' as string,
   step: undefined as 1 | 2 | undefined,
@@ -18,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   checkEnvironment: vi.fn(async () => undefined),
   authInitializing: false,
   coverHeld: false,
+  ownerBoundaryPending: false,
   updateErrorCode: undefined as string | undefined,
   hasPersistedSession: false,
 }));
@@ -48,7 +41,11 @@ vi.mock('@/hooks/useUpdateStatus', () => ({
 }));
 
 vi.mock('@/contexts/AppShellCoverContext', () => ({
-  useAppShellCover: () => ({ coverHeld: mocks.coverHeld, reportLocalDbGate: () => {} }),
+  useAppShellCover: () => ({
+    coverHeld: mocks.coverHeld,
+    startupTarget: mocks.authInitializing || mocks.coverHeld || mocks.ownerBoundaryPending ? 'splash' : 'app',
+    reportLocalDbGate: () => {},
+  }),
 }));
 
 import { useSplash } from '../useSplash';
@@ -61,6 +58,7 @@ describe('useSplash phase 表', () => {
     mocks.totalSteps = undefined;
     mocks.authInitializing = false;
     mocks.coverHeld = false;
+    mocks.ownerBoundaryPending = false;
     mocks.updateErrorCode = undefined;
     mocks.hasPersistedSession = false;
     mocks.checkEnvironment.mockClear();
@@ -124,7 +122,6 @@ describe('useSplash phase 表', () => {
     const { result } = renderHook(() => useSplash());
     expect(result.current.phase).toBe('splash_passed');
 
-    // 3s 地板前不淡出
     act(() => {
       vi.advanceTimersByTime(2_999);
     });
@@ -134,11 +131,32 @@ describe('useSplash phase 表', () => {
     });
     expect(result.current.phase).toBe('fading_out');
 
-    // FADE_FALLBACK 500ms → splash_done(onTransitionEnd 兜底)
     act(() => {
       vi.advanceTimersByTime(500);
     });
     expect(result.current.phase).toBe('splash_done');
+  });
+
+  it('cancels an in-flight fade when the target returns to pending and preserves environment errors', () => {
+    mocks.envStatus = 'passed';
+    const hook = renderHook(() => useSplash());
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(hook.result.current.phase).toBe('fading_out');
+    const oldTransitionEnd = hook.result.current.onTransitionEnd;
+    mocks.ownerBoundaryPending = true;
+    hook.rerender();
+    act(() => {
+      oldTransitionEnd({ propertyName: 'opacity' } as React.TransitionEvent);
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(hook.result.current.phase).toBe('splash_passed');
+    mocks.ownerBoundaryPending = false;
+    hook.rerender();
+    expect(hook.result.current.phase).toBe('fading_out');
+    mocks.envStatus = 'failed';
+    mocks.ownerBoundaryPending = true;
+    hook.rerender();
+    expect(hook.result.current.phase).toBe('splash_failed');
   });
 
   it('已有持久会话的返回启动使用 2s 地板，仍等待真实就绪条件', () => {
@@ -167,10 +185,6 @@ describe('useSplash phase 表', () => {
     expect(result.current.phase).toBe('splash_done');
   });
 
-  // 测试价值：生产入口 useSplash；返回启动时认证或本地数据库未就绪，用户应继续看到启动盖。
-  // #7808 的 2s 地板新增返回启动分支；原有未就绪用例只走首次启动，漏掉这一时序。
-  // 最小输入为已有持久会话 + passed + 单一未就绪门；unit 使用假时钟验证解除后才淡出。
-  // 本文件单独运行实测 0.618s。
   it('返回启动认证未完成时，超过 2s 仍等认证完成才淡出', () => {
     mocks.envStatus = 'passed';
     mocks.hasPersistedSession = true;
@@ -235,7 +249,6 @@ describe('useSplash phase 表', () => {
 
     act(() => result.current.onSpawnFailedDownload());
     expect(openSpy).toHaveBeenCalledWith('https://cindy.example/download', '_blank');
-    // spawn CTA 禁 retry:不得追加 checkEnvironment 调用(v6.12/v6.14)
     expect(mocks.checkEnvironment).toHaveBeenCalledTimes(2);
     openSpy.mockRestore();
   });

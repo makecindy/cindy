@@ -4,17 +4,6 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, LiziMcpSessionContext } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/**
- * 伙伴自己沉淀技能的工具面(批次 ζ「学会的本事」)。
- *
- * 与 `bot_durable_notes` 同构:host 注入回调才注册,归属一律由 host 从
- * callerSessionId 反查,工具层不接受 botId 参数 —— 模型报不出「我是谁」,也就
- * 无法写到别的伙伴名下。
- *
- * 与记忆的分工:`memory_write` 记的是「我知道什么」,这里存的是「这类事我怎么
- * 做」,并且会在下一次会话被 harness 真正挂载成技能。
- */
-
 export interface BotSkillSummaryWire {
   slug: string;
   name: string;
@@ -28,7 +17,6 @@ export interface BotSkillSummaryWire {
 export interface BotSkillCallbacks {
   save(params: {
     callerSessionId: string;
-    /** 当前运行实例;IM 专线上 host 据此读逐轮渠道作用域判定「是不是主人触发的轮次」。 */
     callerSessionInstanceId?: string;
     name: string;
     description: string;
@@ -76,7 +64,7 @@ export function registerBotSkillTools(
     category: 'bots',
     description:
       '用户明确要求把一套做法记成技能、或纠正已有技能时,存成 / 更新当前伙伴自己的一个技能(真技能文件,不是记忆分片)。'
-      + '其他时候不在对话里新建技能,宿主的夜间学习会把反复出现的做法整理成技能。'
+      + '其他时候不在对话里新建技能,每天的回顾自动化会把反复出现的做法整理成技能。'
       + '同名技能会被原地更新 —— 发现更好的做法就用同一个 name 再存一次。'
       + 'body 写成可照做的步骤,不要写这一次的具体结论。'
       + '需要当前运行位置支持伙伴自有 Skill 存储；远端未挂载时返回不可用，不会代写本机，也不能声称已保存或生效。'

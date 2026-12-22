@@ -4,8 +4,11 @@ export default {
   name: 'im-default-model',
   entry: './fixture.tsx',
   viewport: { width: 660, height: 520 },
-  real: 'IM defaults settings, real model selector, automatic model resolution and restore action',
-  notCovered: 'Live credentials and model discovery; host supplies a catalog and settings writes',
+  real: 'IM defaults settings, real model selector, automatic model resolution and the automatic first row',
+  notCovered: 'Account sign-in, live credentials and model discovery; host supplies a catalog and settings writes',
+  stubs: {
+    'src/renderer/contexts/AuthContext': { partial: `export const useAuth = () => ({ mode: 'local', dataOwnerId: 'fixture-account', user: null });` },
+  },
   cases: {
     default: { about: 'Automatic selection shows the actual model' },
     'im-automatic': { about: 'Automatic selection shows the actual model' },
@@ -17,19 +20,14 @@ export default {
     await page.locator('section').waitFor();
   },
   async check(page, ui) {
+    const trigger = page.locator('button[aria-haspopup="listbox"]').first();
     if (ui.case === 'im-fixed') {
-      await page
-        .getByRole('button', {
-          name: await ui.t('settings.imBot.defaults.useAutomatic'),
-          exact: true,
-        })
-        .click();
+      await trigger.click();
+      const follow = page.locator('[data-follow-session-row]');
+      assert.ok((await follow.textContent())?.includes(await ui.t('newChat.modelSelector.follow.automatic')));
+      await follow.click();
+      await page.locator('[data-follow-session-row]').waitFor({ state: 'detached' });
     }
-    assert.ok(
-      await page
-        .getByText(await ui.t('settings.imBot.defaults.automatic'), { exact: true })
-        .isVisible(),
-    );
     if (ui.case === 'im-unavailable') {
       assert.ok(
         await page
@@ -37,7 +35,11 @@ export default {
           .isVisible(),
       );
     } else {
-      assert.ok(await page.getByText('GPT-6.1-Sol', { exact: true }).isVisible());
+      assert.ok(await trigger.getByText('GPT-6.1-Sol', { exact: true }).isVisible());
+      assert.equal(
+        (await trigger.locator('[data-follow-badge]').textContent())?.trim(),
+        await ui.t('newChat.modelSelector.follow.badgeAuto'),
+      );
     }
   },
 };

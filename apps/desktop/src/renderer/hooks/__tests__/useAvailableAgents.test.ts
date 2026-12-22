@@ -67,8 +67,61 @@ describe('useAvailableAgents roster cache', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  // PR #8950: distinguish an initial failure from a pending lookup so a creation
-  // consumer can fail open. Existing coverage started with a successful roster.
+  it('never reports the previous computer roster as the newly selected computer', async () => {
+    const computerB = deferred<RuntimeAgentKind[]>();
+    const { api } = installDeviceLinkApi();
+    api.invoke.mockImplementation(async (deviceId: string) =>
+      deviceId === 'computer-a' ? ['claude-code'] : computerB.promise,
+    );
+    const { useAvailableAgents } = await import('../useAvailableAgents');
+    const seen: Array<{ deviceId: string; loaded: boolean; pi: boolean }> = [];
+    const { result, rerender } = renderHook(
+      ({ deviceId }: { deviceId: string }) => {
+        const roster = useAvailableAgents(deviceId);
+        seen.push({ deviceId, loaded: roster.loaded, pi: roster.availableVendors.has('pi') });
+        return roster;
+      },
+      { initialProps: { deviceId: 'computer-a' } },
+    );
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    seen.length = 0;
+    rerender({ deviceId: 'computer-b' });
+    expect(seen.filter((row) => row.loaded)).toEqual([]);
+    await act(async () => {
+      computerB.resolve(['claude-code', 'pi']);
+      await computerB.promise;
+    });
+    await waitFor(() => expect(result.current).toMatchObject({ loaded: true }));
+    expect(result.current.availableVendors.has('pi')).toBe(true);
+  });
+
+  it('offers a retry only after an enabled lookup has failed and recovers without a focus change', async () => {
+    const pending = deferred<RuntimeAgentKind[]>();
+    const { api } = installMakerApi();
+    api.listAvailableAgents.mockRejectedValueOnce(new Error('initial roster unavailable'))
+      .mockReturnValueOnce(pending.promise);
+    const { useAvailableAgents } = await import('../useAvailableAgents');
+    const view = renderHook(({ enabled }) => useAvailableAgents(null, enabled), { initialProps: { enabled: false } });
+    expect(view.result.current.retry).toBeUndefined();
+    expect(api.listAvailableAgents).not.toHaveBeenCalled();
+    view.rerender({ enabled: true });
+    expect(view.result.current.loading).toBe(true);
+    expect(view.result.current.retry).toBeUndefined();
+    await waitFor(() => expect(view.result.current.loading).toBe(false));
+    expect(view.result.current.loaded).toBe(false);
+    expect(view.result.current.retry).toEqual(expect.any(Function));
+    expect(api.listAvailableAgents).toHaveBeenCalledTimes(1);
+    act(() => view.result.current.retry?.());
+    expect(view.result.current.loading).toBe(true);
+    expect(view.result.current.retry).toBeUndefined();
+    expect(api.listAvailableAgents).toHaveBeenCalledTimes(2);
+    await act(async () => { pending.resolve(['pi']); });
+    await waitFor(() => expect(view.result.current.loaded).toBe(true));
+    expect(view.result.current.availableVendors).toEqual(new Set(['pi']));
+    expect(view.result.current.retry).toBeUndefined();
+    expect(api.listAvailableAgents).toHaveBeenCalledTimes(2);
+  });
+
   it('finishes failed lookups without treating the unknown roster as authoritative', async () => {
     const pending = deferred<RuntimeAgentKind[]>();
     const { api, listeners } = installMakerApi();
@@ -107,6 +160,53 @@ describe('useAvailableAgents roster cache', () => {
     expect(getCachedAvailableVendors()).toBeNull();
     first.unmount();
     second.unmount();
+  });
+
+  it('does not read or subscribe to a disabled picker roster and resumes the same target when enabled', async () => {
+    const { api } = installDeviceLinkApi();
+    api.invoke.mockResolvedValue(['codex']);
+    const { useModelPickerAgents } = await import('../useAvailableAgents');
+    const view = renderHook(({ enabled }) => useModelPickerAgents('codex', 'device-1', enabled), {
+      initialProps: { enabled: false },
+    });
+    expect(view.result.current).toBeUndefined();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(api.invoke).not.toHaveBeenCalled();
+
+    view.rerender({ enabled: true });
+    await waitFor(() => expect(view.result.current).toEqual(['codex']));
+    expect(api.invoke).toHaveBeenCalledExactlyOnceWith('device-1', 'maker:list-available-agents', []);
+    view.rerender({ enabled: false });
+    api.invoke.mockClear();
+    const future = Date.now() + 16_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(future);
+    try {
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(view.result.current).toBeUndefined();
+      expect(api.invoke).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('never asks a shared-task host for its roster, while a shared model still reads it', async () => {
+    const { sharedTaskHostPeer } = await import('@cindy/device-link');
+    const { api, statusListeners } = installDeviceLinkApi();
+    api.invoke.mockResolvedValue(['codex']);
+    const { useAvailableAgents } = await import('../useAvailableAgents');
+    const guest = renderHook(() => useAvailableAgents(sharedTaskHostPeer('shared-task', 'host-device')));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      for (const listener of statusListeners) listener({ status: 'online' });
+    });
+    expect(guest.result.current).toEqual({ availableVendors: new Set(), loaded: false, loading: false });
+    expect(api.invoke).not.toHaveBeenCalled();
+
+    const sharedModel = renderHook(() => useAvailableAgents('share:share-1'));
+    await waitFor(() => expect(sharedModel.result.current.loaded).toBe(true));
+    expect(api.invoke).toHaveBeenCalledExactlyOnceWith('share:share-1', 'maker:list-available-agents', []);
+    guest.unmount();
+    sharedModel.unmount();
   });
 
   it('ignores a pre-change roster response that resolves after the change push', async () => {
@@ -160,35 +260,6 @@ describe('useAvailableAgents roster cache', () => {
     expect(api.invoke).toHaveBeenCalledTimes(2);
   });
 
-  it('never reports the previous computer roster as the newly selected computer', async () => {
-    const computerB = deferred<RuntimeAgentKind[]>();
-    const { api } = installDeviceLinkApi();
-    api.invoke.mockImplementation(async (deviceId: string) =>
-      deviceId === 'computer-a' ? ['claude-code'] : computerB.promise,
-    );
-    const { useAvailableAgents } = await import('../useAvailableAgents');
-    const seen: Array<{ deviceId: string; loaded: boolean; pi: boolean }> = [];
-    const { result, rerender } = renderHook(
-      ({ deviceId }: { deviceId: string }) => {
-        const roster = useAvailableAgents(deviceId);
-        seen.push({ deviceId, loaded: roster.loaded, pi: roster.availableVendors.has('pi') });
-        return roster;
-      },
-      { initialProps: { deviceId: 'computer-a' } },
-    );
-    await waitFor(() => expect(result.current.loaded).toBe(true));
-    seen.length = 0;
-    rerender({ deviceId: 'computer-b' });
-    // computer-a 已加载、没有 Pi:换到 computer-b 的每一次渲染都不能据此判 Pi 不可用。
-    expect(seen.filter((row) => row.loaded)).toEqual([]);
-    await act(async () => {
-      computerB.resolve(['claude-code', 'pi']);
-      await computerB.promise;
-    });
-    await waitFor(() => expect(result.current).toMatchObject({ loaded: true }));
-    expect(result.current.availableVendors.has('pi')).toBe(true);
-  });
-
   it('refetches a remote roster after the selected device reconnects', async () => {
     const first = deferred<RuntimeAgentKind[]>();
     const second = deferred<RuntimeAgentKind[]>();
@@ -226,7 +297,7 @@ describe('useAvailableAgents roster cache', () => {
     const first = renderHook(() => useAvailableAgents('computer-a'));
     const second = renderHook(() => useAvailableAgents('computer-b'));
     await waitFor(() => expect(first.result.current.loaded && second.result.current.loaded).toBe(true));
-    first.unmount(); // Cached devices must still invalidate even without a listener.
+    first.unmount();
     api.invoke.mockClear();
     vi.mocked(prefetchDeviceCapabilities).mockClear();
 
@@ -247,7 +318,6 @@ describe('useAvailableAgents roster cache', () => {
     await waitFor(() => expect(remounted.result.current.loaded).toBe(true));
     expect(api.invoke).toHaveBeenCalledExactlyOnceWith('computer-a', 'maker:list-available-agents', []);
 
-    // The ignored phone must not enter the cache-key set and get probed on relay recovery either.
     await act(async () => {
       for (const listener of statusListeners) listener({ status: 'online' });
     });

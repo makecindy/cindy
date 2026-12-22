@@ -1,14 +1,3 @@
-/**
- * 端点清单阻断框四语文案的术语门禁(影子 catalog 第四处)。
- *
- * 为什么需要:`scripts/check-i18n-glossary.mjs` 只读 renderer 的 locale JSON,而这个框
- * 弹在 createWindow 之前——renderer 与 i18next 都还不存在,文案只能手写在 main 侧的
- * `endpointManifestDialogCopy.ts` 里,根门禁扫不到。它还是**启动失败时用户看到的唯一
- * 一屏**,措辞与标点出错的代价不比应用内文案小。
- *
- * 判定逻辑复用 scripts/shared/glossary-rules.mjs,与根门禁、mobile 影子 catalog、
- * 原生菜单与 OAuth 结果页 catalog 同一套,避免各处规则悄悄漂移。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -17,9 +6,11 @@ import { describe, expect, it } from 'vitest';
 import {
   ELLIPSIS_LOCALES,
   HALFWIDTH_PUNCT_LOCALES,
+  auditEnglishCopy,
   findCaseMismatch,
   findHalfWidthPunct,
   hasAsciiEllipsis,
+  makeEnglishCopyExemptChecker,
   makeExemptChecker,
   normalizeForPunctuation,
   occursIn,
@@ -50,14 +41,12 @@ const glossary = JSON.parse(
   locales: string[];
   sourceLocale: string;
   punctuationExempt?: string[];
+  englishCopyExempt?: Record<string, string[]>;
   terms: GlossaryTerm[];
 };
 
-/**
- * 摊平成 (locale, key, value)。前缀必须是 `desktop:`——glossary.json 的 exempt 按
- * `^(desktop|mobile/xxx):` 校验并匹配,自造前缀会让豁免对本 catalog 静默失效
- * (同 applicationMenuLabels.test.ts 的注释)。用 `endpointDialog.` 子命名空间区分来源。
- */
+const KNOWN_ENGLISH_COPY_ISSUES: readonly string[] = [];
+
 const entries = Object.entries(ENDPOINT_MANIFEST_DIALOG_COPY).flatMap(([locale, copy]) =>
   Object.entries(copy).map(([key, value]) => ({
     locale,
@@ -66,10 +55,8 @@ const entries = Object.entries(ENDPOINT_MANIFEST_DIALOG_COPY).flatMap(([locale, 
   })),
 );
 
-/** 标点豁免:与根门禁同源,只作用于半角标点检查(不含省略号)。 */
 const isHalfWidthExempt = makeExemptChecker(glossary.punctuationExempt);
 
-/** key → 英文源文案,供条件禁用按英文源判断。 */
 const sourceByKey = new Map(
   entries.filter((e) => e.locale === glossary.sourceLocale).map((e) => [e.key, e.value]),
 );
@@ -143,5 +130,14 @@ describe('端点清单弹框文案符合术语表', () => {
       }
     }
     expect(violations, `端点弹框标点不符:\n${violations.join('\n')}`).toEqual([]);
+  });
+
+  it('英文写法符合 DESIGN.md §11.1 / §11.2', () => {
+    const { added, stale } = auditEnglishCopy(
+      entries.filter((e) => e.locale === glossary.sourceLocale),
+      { isExempt: makeEnglishCopyExemptChecker(glossary.englishCopyExempt), known: KNOWN_ENGLISH_COPY_ISSUES },
+    );
+    expect(added, `端点清单弹框英文写法违规:\n${added.join('\n')}`).toEqual([]);
+    expect(stale, '端点清单弹框已修好的英文写法存量请从清单删除').toEqual([]);
   });
 });

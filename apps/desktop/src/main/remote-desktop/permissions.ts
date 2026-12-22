@@ -5,11 +5,11 @@ import type {
 } from '@cindy/device-link';
 import { desktopPermissionReady } from '@cindy/device-link';
 
-/** Readiness is independent of the persisted opt-in. Reads never open OS UI. */
 export class RemoteDesktopPermissionsService {
   private reading: Promise<RemoteDesktopPermissions> | null = null;
   private generation = 0;
   private opening = false;
+  private readonly openedSettings = new Map<DesktopPermission, 'standard' | 'separate'>();
   private requestAbort: AbortController | null = null;
   guideOpen = false;
   constructor(
@@ -21,9 +21,12 @@ export class RemoteDesktopPermissionsService {
         permission: DesktopPermission,
         isCurrent: () => boolean,
         signal: AbortSignal,
-      ): Promise<void>;
-      openSettings(permission: DesktopPermission): Promise<void>;
+      ): Promise<boolean>;
+      openSettings(permission: DesktopPermission, separateWindow: boolean): Promise<void>;
+      settingsOpened?(permission: DesktopPermission): void;
+      closeAccessory?(): void;
       showGuide(): void;
+      guideChanged?(): void;
     },
   ) {}
   read(): Promise<RemoteDesktopPermissions> {
@@ -36,8 +39,9 @@ export class RemoteDesktopPermissionsService {
       try {
         screenRecording = this.deps.screen();
       } catch {
-        /* unknown is not granted */
       }
+      if (desktopPermissionReady(screenRecording)) this.openedSettings.delete('screenRecording');
+      if (desktopPermissionReady(accessibility)) this.openedSettings.delete('accessibility');
       return { screenRecording, accessibility };
     })().finally(() => {
       this.reading = null;
@@ -48,10 +52,14 @@ export class RemoteDesktopPermissionsService {
     if (!this.deps.required || this.guideOpen) return;
     this.guideOpen = true;
     this.deps.showGuide();
+    this.deps.guideChanged?.();
   }
-  async showIfNeeded(stillEnabled: () => boolean): Promise<void> {
+  async showIfNeeded(
+    stillEnabled: () => boolean,
+    read: () => Promise<RemoteDesktopPermissions> = () => this.read(),
+  ): Promise<void> {
     const generation = this.generation;
-    const status = await this.read();
+    const status = await read();
     if (
       generation === this.generation &&
       stillEnabled() &&
@@ -63,7 +71,14 @@ export class RemoteDesktopPermissionsService {
   dismiss(): void {
     this.generation++;
     this.requestAbort?.abort();
+    this.deps.closeAccessory?.();
+    this.openedSettings.clear();
+    if (!this.guideOpen) return;
     this.guideOpen = false;
+    this.deps.guideChanged?.();
+  }
+  get separateWindowRetries(): DesktopPermission[] {
+    return [...this.openedSettings].filter(([, state]) => state === 'standard').map(([permission]) => permission);
   }
   async open(permission: DesktopPermission): Promise<void> {
     if (!this.deps.required || this.opening) return;
@@ -71,12 +86,31 @@ export class RemoteDesktopPermissionsService {
     const abort = new AbortController();
     this.requestAbort = abort;
     this.opening = true;
+    this.deps.closeAccessory?.();
     try {
-      // A failed prompt must still offer the exact System Settings pane.
-      await this.deps
+      if (this.openedSettings.get(permission) === 'standard') {
+        this.openedSettings.set(permission, 'separate');
+        try {
+          await this.deps.openSettings(permission, true);
+        } catch {
+          if (generation === this.generation && this.openedSettings.has(permission)) {
+            await this.deps.openSettings(permission, false);
+          }
+        }
+        if (generation === this.generation) this.deps.settingsOpened?.(permission);
+        return;
+      }
+      const granted = await this.deps
         .request(permission, () => generation === this.generation, abort.signal)
-        .catch(() => {});
-      if (generation === this.generation) await this.deps.openSettings(permission);
+        .catch(() => false);
+      if (generation !== this.generation) return;
+      if (granted) {
+        this.openedSettings.delete(permission);
+        return;
+      }
+      if (!this.openedSettings.has(permission)) this.openedSettings.set(permission, 'standard');
+      await this.deps.openSettings(permission, false);
+      if (generation === this.generation) this.deps.settingsOpened?.(permission);
     } finally {
       if (this.requestAbort === abort) this.requestAbort = null;
       this.opening = false;

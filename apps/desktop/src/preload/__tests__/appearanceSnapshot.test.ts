@@ -62,11 +62,11 @@ describe.each(['sidebar', 'resource'])('%s appearance startup', (kind) => {
     emit({ ...latest, wallpaperId: 'cindy-window' });
     emit(latest);
     expect(bridge.getSync()).toEqual(latest);
-    // Settings remain read-only; only app-content hosts can request official media.
     expect(Object.keys(bridge).sort()).toEqual([
       'ensureWallpaperImage',
       'ensureWallpaperVideo',
       'getSync',
+      'loadPluginFont',
       'onChanged',
       'onWallpaperDownloadProgress',
     ]);
@@ -129,5 +129,5 @@ describe.each(['sidebar', 'resource'])('%s appearance startup', (kind) => {
 
 it('keeps the default appearance snapshot free of download or mutation capabilities', async () => {
   const { createAppearanceSnapshotBridge } = await import('../appearanceSnapshot');
-  expect(Object.keys(createAppearanceSnapshotBridge()).sort()).toEqual(['getSync', 'onChanged']);
+  expect(Object.keys(createAppearanceSnapshotBridge()).sort()).toEqual(['getSync', 'loadPluginFont', 'onChanged']);
 });

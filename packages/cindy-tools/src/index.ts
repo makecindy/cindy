@@ -1,6 +1,17 @@
 export {
+  MCP_NUMERIC_SCHEMA_FORMATS,
+  createMcpAjvInstance,
+  createMcpJsonSchemaValidator,
+  getSharedMcpJsonSchemaValidator,
+  resetSharedMcpJsonSchemaValidatorForTests,
+  type McpJsonSchemaValidatorOptions,
+} from './mcpJsonSchemaValidator.js';
+export {
   buildGhostRosterPrompt,
+  formatGhostRoster,
+  truncateGhostRosterBrief,
   createCindyGhostsMcpServer,
+  prepareStartupGhostToolInputSchema,
   handleForgeGuide,
   handleForgeInstall,
   handleForgePack,
@@ -16,8 +27,10 @@ export {
 } from './ghost/mcpServer.js';
 export type {
   CindyForgePackErrorCode,
+  CindyForgeAuthoringReview,
   CindyForgePackResult,
   CindyForgeInstallResult,
+  CindyForgePublishAudienceHint,
   CindyForgePublishErrorCode,
   CindyForgePublishResult,
   CindyForgePublishStatusResult,
@@ -30,6 +43,8 @@ export type {
   CindyGhostInfoHostResult,
   CindyGhostInfoResult,
   CindyGhostManualErrorCode,
+  CindyGhostManualHit,
+  CindyGhostManualRequest,
   CindyGhostManualIndexItem,
   CindyGhostManualResult,
   CindyGhostSetupAllowedAction,
@@ -39,6 +54,14 @@ export type {
   CindyGhostSetupRequirementState,
   CindyGhostToolInfo,
   CindyGhostsMcpDeps,
+  GhostRosterItem,
+  GhostRosterOptions,
+  GhostRosterRank,
+  PluginManagementTarget,
+  PluginUninstallTarget,
+  PluginSettingsAction,
+  PluginAutomationHostAction,
   CindyMediaCapability,
   CindyMediaToolRequest,
+  CindyEvaluateToolRequest,
 } from './types.js';

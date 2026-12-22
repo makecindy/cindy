@@ -1,4 +1,3 @@
-/** Pure xAI discovery parsing, shared by runtime refresh and the sync CLI. */
 import { effortRank, type Effort, type CatalogModel } from '@cindy/model-providers';
 
 export interface XaiDiscoveredModel {
@@ -42,14 +41,6 @@ function effort(value: unknown): Effort | undefined {
   return typeof value === 'string' && VALID_EFFORTS.has(value) ? (value as Effort) : undefined;
 }
 
-/**
- * 档位数组一律**规范升序**(低 → 高)。x.ai 的 `/v1/models` 下发的是**降序**
- * (Chris 2026-08-19 实测:`['high','medium','low']`),而全仓消费端(EffortSlider 的
- * 按下标画轴、`efforts[0]`=最低 / `efforts.at(-1)`=最高的取值点)契约都是升序 ——
- * 原序透传出去,Grok 4.5 的滑杆整条轴反向,用户以为在拉高、实际每次都写 low。
- * 顺序是**表示细节**,在入库这一点归一,payload / 磁盘缓存怎么排都不再泄漏到下游;
- * `parseCachedXaiModels` 复用本函数,已落盘的降序缓存下次读取即被纠正,不必等刷新。
- */
 function canonicalEffortOrder(list: readonly Effort[]): Effort[] {
   return [...list].sort((a, b) => effortRank(a) - effortRank(b));
 }
@@ -71,7 +62,6 @@ function canonicalModelId(raw: string): string {
   return raw.startsWith('xai/') ? raw : `xai/${raw}`;
 }
 
-/** Parse membership without guessing missing capability fields. */
 export function parseXaiAccountModels(payload: unknown): XaiDiscoveredModel[] {
   if (!isRecord(payload) || !Array.isArray(payload.data)) {
     throw new Error('xAI account model discovery returned an invalid models payload');
@@ -104,8 +94,6 @@ export function parseXaiAccountModels(payload: unknown): XaiDiscoveredModel[] {
     } else if (efforts === undefined && declaredDefault) {
       efforts = [declaredDefault];
     } else if (efforts && declaredDefault && !efforts.includes(declaredDefault)) {
-      // 追加后重排:declaredDefault 直接 push 到尾部会破坏 parseReasoningEfforts
-      // 已经建立的规范升序(见 canonicalEffortOrder)。
       efforts = canonicalEffortOrder([...efforts, declaredDefault]);
     }
     const name = stringField(value, 'name');

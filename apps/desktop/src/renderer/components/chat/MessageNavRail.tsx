@@ -1,40 +1,11 @@
-/**
- * MessageNavRail
- * ---------------------------------------------------------------------------
- * 聊天区左缘的"提问导航条":每条用户提问一根短刻度,当前正在阅读的提问加深,
- * hover 显示"提问 + 回答摘要"预览卡,点击跳转到那一轮的顶部。
- *
- * 职责定义(设计推导起点):长 agent 对话的意义单元是"轮次"(提问→回答),
- * 导航条同时承担 ①定位(当前项)②跳转(落点框住整轮)③识别(预览卡)。
- *
- * 显隐(活跃深、空闲浅,不完全隐没):
- *   - 前提条件:真实提问 ≥ NAV_RAIL_MIN_ENTRIES 且内容列左侧留白足够
- *     (窄窗口 / 嵌入面板自然隐藏,绝不压在气泡上);
- *   - 满足前提后**常驻但分两档**:滚动、鼠标滑到左缘、悬停刻度时全亮;
- *     静止阅读 NAV_RAIL_IDLE_HIDE_MS 后**减淡**为浅灰(2026-07-28 验收
- *     定稿:完全淡出会让人忘记它的存在,减淡保留"地图在这"的心理暗示,
- *     阅读态噪音仍然很低)。
- *
- * 入口去重:导航条**完整覆盖导航**(出场且未截断)时,父级抑制右上角
- * "跳到上一条提问"chip —— 同一个导航任务只保留一套入口(经
- * onNavCoverageChange 上报)。刻度被截断的超长会话里 chip 回归,截断区
- * 仍有导航可用(PR #830 review)。
- *
- * 几何职责分工:
- *   - 本组件只做 DOM 测量(scroll + ResizeObserver,rAF 节流,与
- *     usePrevUserMessageInView 同款套路)并渲染;
- *   - 判定与规划是纯函数,在 messageNavRailModel.ts,node 环境直接单测;
- *   - 点击后的跳转(含渲染窗口外目标的扩窗、落点计算)由 MessageStream 的
- *     onJump 承接,那边持有 firstVisibleItemKey / chip-jump 抑制协议等状态。
- *
- * pending 态:点击后目标立即显示为当前项(乐观),平滑滚动落定(几何判定
- * 追上)或用户产生主动滚动意图(wheel / touch / 方向键)时回归几何真值;
- * 3s 安全兜底防"点完不动"卡住乐观态,与 CHIP_JUMP_SAFETY_MS 同源经验值。
- */
-
 import {
+  type CSSProperties,
+  memo,
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -42,6 +13,12 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
+import { formatAbsolute } from '@/hooks/useRelativeTime';
+import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
+import { hookTaskCardHeading, ImIcon, usePluginRelayPlatform } from './HookTaskCard';
+import { OrcaMessageHeading } from './OrcaMessageHeading';
+import { MessageSourceLabels, QueueSourceDeviceTag } from './MessageSourceLabels';
 import { cn } from '@/lib/utils';
 import { Tooltip } from '@/components/ui/tooltip';
 
@@ -50,58 +27,156 @@ import {
   NAV_RAIL_ACTIVE_FUDGE_PX,
   NAV_RAIL_MIN_AVAIL_HEIGHT_PX,
   NAV_RAIL_MIN_ENTRIES,
+  NAV_RAIL_PROMPT_MAX_CHARS,
   NAV_RAIL_RANGE_BOTTOM_EDGE_PX,
   hasNavRailRoom,
-  pickActiveNavId,
-  pickVisibleNavRange,
-  planNavRailTicks,
-  planNavRailTickWidth,
+  nearestOwnNavIndex,
+  pickActiveNavIdFromMounted,
+  pickVisibleNavRangeFromMounted,
+  planNavRailScrollLayout,
   planNavRailTickProgress,
+  planNavRailTickWidth,
+  previousOwnNavIndex,
+  type MountedNavAnchor,
   type NavRailEntry,
 } from './messageNavRailModel';
 import { forwardNavRailWheel } from './messageNavRailWheel';
+import { useMessageNavRailOnlyOwnPreference } from '@/hooks/useMessageNavRailOnlyOwnPreference';
 
-// 乐观 pending 态的安全兜底时长,对齐 MessageStream 的 CHIP_JUMP_SAFETY_MS。
 const PENDING_SAFETY_MS = 3000;
-// 静止这么久后减淡(不隐没) — 节奏对齐全局滚动条自动隐藏
-// (lib/scrollbarAutoHide.ts 的 .is-scrolling,2s)。
 const NAV_RAIL_IDLE_HIDE_MS = 2000;
-// 空闲档的整条不透明度。全亮 100% / 空闲减淡到这个值,保留"地图在这"的
-// 存在感又不抢阅读注意力(2026-07-28 实机验收定的档位)。
-const NAV_RAIL_IDLE_OPACITY_CLASS = 'opacity-40';
-// 鼠标滑进滚动容器左缘这么宽的区域时唤醒导航条(mousemove 探测,不放
-// pointer-events 层,避免挡住从留白处起手的划选)。
+const NAV_RAIL_IDLE_OPACITY = 0.4;
+const NAV_RAIL_TICK_OPACITY = 0.65;
+const FILTER_SLOT_PX = 26;
 const WAKE_GUTTER_PX = 48;
-// 刻度带的上下保留:顶部对齐内容区 pt-7;底部在输入 overlay 之上再让 16px。
 const RAIL_TOP_PX = 28;
 const RAIL_BOTTOM_EXTRA_PX = 16;
+const ACTIVE_SCROLL_MARGIN_PX = 18;
+const PREVIEW_OPEN_DELAY_MS = 150;
+const PREVIEW_SKIP_DELAY_MS = 700;
+const NAV_RAIL_OVERSCAN_TICKS = 6;
+const LOAD_OLDER_THRESHOLD_PX = 108;
+const SCRUB_EDGE_ZONE_PX = 18;
+const SCRUB_AUTO_SCROLL_MIN_PX = 3;
+const SCRUB_AUTO_SCROLL_MAX_PX = 14;
 
 export interface MessageNavRailProps {
-  /** 已加载的全部真实提问(deriveNavRailEntries 产物,时间正序)。 */
   entries: NavRailEntry[];
-  /** MessageStream 的滚动容器 ref,测量与锚点查询都以它为根。 */
+  loadedEntryIds?: ReadonlySet<string>;
+  hasMoreOlder?: boolean;
+  onLoadOlder?: () => void;
   scrollRef: { readonly current: HTMLDivElement | null };
-  /** 内容列 maxWidth(与 MessageStream contentRef 的 maxWidth 同值)。 */
   contentMaxWidth: number;
-  /** ResizeObserver 测量时读取最新宽度，避免把连续像素变化回灌给 React。 */
   getContentMaxWidth?: () => number;
-  /** 底部输入 overlay 高度(resolvedBottomPadding),刻度带避开这段。 */
   bottomOffset: number;
-  /** 点击刻度 → 跳到该提问。目标可能在渲染窗口外,由父级扩窗后滚动。 */
   onJump: (clientId: string) => void;
-  /**
-   * "导航条完整覆盖导航"变化上报(出场资格 && 刻度未截断)。父级用它做
-   * 入口去重:覆盖时抑制"跳到上一条提问"chip;导航条缺席或截断了更早
-   * 刻度时 chip 回归。与淡入淡出无关 —— chip 只在滚动时出现,而滚动一定
-   * 会唤醒导航条,按覆盖态抑制即可,信号稳定不闪烁。
-   */
   onNavCoverageChange?: (covers: boolean) => void;
-  /** 切会话重置几何与 pending 态(与 usePrevUserMessageInView 同款)。 */
   resetKey?: string;
+  sessionId?: string;
+  viewerAccountId?: string | null;
+  remoteDeviceId?: string;
 }
 
-export function MessageNavRail({
+function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?: string }) {
+  const { t } = useTranslation();
+  const { sourceDevice, sourcePlugin, automationOrigin, sharedAuthorName, hookSource, createdAt } = entry.sender;
+  const authorName = entry.responderName ?? sharedAuthorName;
+  const { name: relayPlatformName } = usePluginRelayPlatform(hookSource?.im, sourcePlugin, sessionId);
+  const time = formatAbsolute(createdAt);
+  let author;
+  if (entry.isOwn) {
+    author = <>{t('chat.messageNavRail.you')}{sourceDevice && <QueueSourceDeviceTag device={sourceDevice} separator />}</>;
+  } else {
+    const labels = (origin?: typeof automationOrigin) => (
+      <MessageSourceLabels automationOrigin={origin} sourceDevice={sourceDevice} sourcePlugin={sourcePlugin}
+        hostSessionId={sessionId} align="start" />
+    );
+    author = (
+      <>
+        {authorName && <span className="truncate">{authorName}</span>}
+        {entry.orcaSource ? (
+          <>{labels(automationOrigin)}<OrcaMessageHeading source={entry.orcaSource} origin={automationOrigin} /></>
+        ) : hookSource ? (
+          <>{labels()}<ImIcon im={relayPlatformName ? '' : hookSource.im} /><span className="truncate">{hookTaskCardHeading(hookSource.im, hookSource.origin, t, relayPlatformName).label}</span></>
+        ) : labels(automationOrigin)}
+      </>
+    );
+  }
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+      <SessionNavigationModeProvider mode="sidebar-embedded">{author}</SessionNavigationModeProvider>
+      {entry.isAnswer && <span className="shrink-0 text-[var(--text-tertiary)]">{t('chat.messageNavRail.answeredQuestion')}</span>}
+      {time && <time dateTime={createdAt} title={time} className="shrink-0 text-[var(--text-tertiary)]">· {time.slice(11, 16)}</time>}
+    </div>
+  );
+}
+
+function NavRailPreview({ entry, preview, sessionId, viewerAccountId, remoteDeviceId, preserveDuringScrub = false }: {
+  entry: NavRailEntry;
+  preview: string;
+  sessionId?: string;
+  viewerAccountId?: string | null;
+  remoteDeviceId?: string;
+  preserveDuringScrub?: boolean;
+}) {
+  if (!preview) return null;
+  const ownBubble = !entry.isAnswer && !entry.orcaSource && isDesktopOwnUserBubble(entry.sender, {
+    accountId: viewerAccountId ?? null,
+    remoteDeviceId,
+  });
+  const showBubbleFrame = entry.isOwn || ownBubble;
+  return (
+    <Tooltip.Content
+      side="right"
+      onPointerDownOutside={preserveDuringScrub ? event => {
+        const target = event.detail.originalEvent.target;
+        if (target instanceof Element && target.closest('[data-message-nav-index]')) event.preventDefault();
+      } : undefined}
+      className={cn(
+        'max-w-[380px] break-normal px-3 py-2',
+        'border-[var(--border-default)] bg-[hsl(var(--popover))] text-[hsl(var(--popover-foreground))]',
+        'dark:border-[var(--border-default)]',
+      )}
+    >
+      <div className="flex max-w-[344px] flex-col gap-1">
+        <PreviewHeading entry={entry} sessionId={sessionId} />
+        <span className={cn('text-13', showBubbleFrame
+          ? cn(
+            ownBubble && 'chat-own-bubble',
+            'max-w-full self-start rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-2.5 py-1 font-medium text-[var(--msg-user-text)]',
+          )
+          : 'truncate text-[var(--text-secondary)]')}>
+          {showBubbleFrame ? <span className="line-clamp-2 whitespace-normal break-words">{preview}</span> : preview}
+        </span>
+        {entry.answerExcerpt ? (
+          <span className="line-clamp-3 whitespace-normal break-normal text-13 leading-relaxed text-[var(--text-tertiary)]">
+            {entry.answerExcerpt}
+          </span>
+        ) : null}
+      </div>
+    </Tooltip.Content>
+  );
+}
+
+function computeScrubEdgeScrollDelta(clientY: number, rect: { top: number; bottom: number }): number {
+  if (clientY < rect.top + SCRUB_EDGE_ZONE_PX) {
+    const depth = rect.top + SCRUB_EDGE_ZONE_PX - clientY;
+    const ratio = Math.min(1, depth / (SCRUB_EDGE_ZONE_PX * 2));
+    return -(SCRUB_AUTO_SCROLL_MIN_PX + ratio * (SCRUB_AUTO_SCROLL_MAX_PX - SCRUB_AUTO_SCROLL_MIN_PX));
+  }
+  if (clientY > rect.bottom - SCRUB_EDGE_ZONE_PX) {
+    const depth = clientY - (rect.bottom - SCRUB_EDGE_ZONE_PX);
+    const ratio = Math.min(1, depth / (SCRUB_EDGE_ZONE_PX * 2));
+    return SCRUB_AUTO_SCROLL_MIN_PX + ratio * (SCRUB_AUTO_SCROLL_MAX_PX - SCRUB_AUTO_SCROLL_MIN_PX);
+  }
+  return 0;
+}
+
+export const MessageNavRail = memo(function MessageNavRail({
   entries,
+  loadedEntryIds,
+  hasMoreOlder = false,
+  onLoadOlder,
   scrollRef,
   contentMaxWidth,
   getContentMaxWidth,
@@ -109,47 +184,78 @@ export function MessageNavRail({
   onJump,
   onNavCoverageChange,
   resetKey,
+  sessionId,
+  viewerAccountId,
+  remoteDeviceId,
 }: MessageNavRailProps) {
   const { t } = useTranslation();
+  const previewDescriptionPrefix = useId();
 
+  const mixed = useMemo(() => entries.some(e => e.isOwn) && entries.some(e => !e.isOwn), [entries]);
+  const [onlyOwn, setOnlyOwn] = useMessageNavRailOnlyOwnPreference();
+  const filtered = mixed && onlyOwn;
+  const [railHovered, setRailHovered] = useState(false);
+  const [filterFocused, setFilterFocused] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
-  // 视口内可见轮次的范围(整段提亮,与"当前项加长"互补)。存 id 而非下标:
-  // 测量与渲染之间 entries 可能已更新,按 id 回查最稳。
   const [visibleRange, setVisibleRange] = useState<{ startId: string; endId: string } | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
   const [scrubId, setScrubId] = useState<string | null>(null);
+  const [scrubOriginId, setScrubOriginId] = useState<string | null>(null);
+  const [previewReady, setPreviewReady] = useState(false);
   const [hasRoom, setHasRoom] = useState(false);
   const [availHeight, setAvailHeight] = useState(0);
-  // 淡入淡出:挂载即亮(给切进会话的用户一个初始定位),此后随活动唤醒。
   const [awake, setAwake] = useState(true);
+  const [listScrollTop, setListScrollTop] = useState(0);
+  const [edgeFade, setEdgeFade] = useState<{ top: boolean; bottom: boolean }>({
+    top: false,
+    bottom: false,
+  });
 
   const rafRef = useRef<number | null>(null);
+  const scrubAutoScrollRafRef = useRef<number | null>(null);
   const pendingTimerRef = useRef<number | null>(null);
   const idleTimerRef = useRef<number | null>(null);
+  const previewOpenTimerRef = useRef<number | null>(null);
+  const previewSkipTimerRef = useRef<number | null>(null);
+  const previewWarmRef = useRef(false);
   const hoveringRef = useRef(false);
+  const pointerYRef = useRef<number | null>(null);
   const railRef = useRef<HTMLElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const initialScrollDoneRef = useRef(false);
+  const lastFollowedActiveIdRef = useRef<string | null>(null);
+  const prevTopAnchorRef = useRef<{ firstId: string; length: number } | null>(null);
   const scrubRef = useRef<{
     pointerId: number;
     startY: number;
     moved: boolean;
-    lastJumpedIndex: number | null;
+    lastJumpedClientId: string | null;
+    pendingDeferredClientId: string | null;
     button: HTMLButtonElement;
   } | null>(null);
   const suppressClickRef = useRef(false);
-  // 容器左缘缓存,给高频 mousemove 的左缘唤醒判定用,免得每次事件都
-  // getBoundingClientRect 强制布局读;measure(scroll/resize 都会触发)时刷新。
+  const detachScrubEndRef = useRef<(() => void) | null>(null);
   const containerLeftRef = useRef(0);
-  // 测量回调经 rAF 异步触发,entries 派生的 id 列表 / 布局参数用 ref 透传
-  // 拿最新值,避免把大数组挂进依赖链让监听器反复重挂。id 列表按 entries
-  // 引用缓存,长会话滚动的高频测量不逐帧重新分配数组(Copilot review);
-  // 初值空占位,首次渲染即被下面的引用比较填充,不在每次 render 白算一遍。
-  const measureIdsRef = useRef<{ source: readonly NavRailEntry[] | null; ids: string[] }>({
+  const measureIndexRef = useRef<{
+    source: readonly NavRailEntry[] | null;
+    ids: string[];
+    idToIndex: Map<string, number>;
+  }>({
     source: null,
     ids: [],
+    idToIndex: new Map(),
   });
-  if (measureIdsRef.current.source !== entries) {
-    measureIdsRef.current = { source: entries, ids: entries.map((e) => e.id) };
+  if (measureIndexRef.current.source !== entries) {
+    const ids = new Array<string>(entries.length);
+    const idToIndex = new Map<string, number>();
+    for (let i = 0; i < entries.length; i++) {
+      const id = entries[i].id;
+      ids[i] = id;
+      idToIndex.set(id, i);
+    }
+    measureIndexRef.current = { source: entries, ids, idToIndex };
   }
   const contentMaxWidthRef = useRef(contentMaxWidth);
   contentMaxWidthRef.current = contentMaxWidth;
@@ -157,19 +263,60 @@ export function MessageNavRail({
   getContentMaxWidthRef.current = getContentMaxWidth;
   const bottomOffsetRef = useRef(bottomOffset);
   bottomOffsetRef.current = bottomOffset;
+  const hasMoreOlderRef = useRef(hasMoreOlder);
+  hasMoreOlderRef.current = hasMoreOlder;
+  const onLoadOlderRef = useRef(onLoadOlder);
+  onLoadOlderRef.current = onLoadOlder;
 
-  // 切会话全部归零,防旧目标 / 旧乐观态残留;重新亮一次做初始定位。
+  const stopScrubAutoScroll = useCallback(() => {
+    if (scrubAutoScrollRafRef.current !== null) {
+      cancelAnimationFrame(scrubAutoScrollRafRef.current);
+      scrubAutoScrollRafRef.current = null;
+    }
+  }, []);
+
+  const clearPreviewTimers = useCallback(() => {
+    if (previewOpenTimerRef.current !== null) {
+      window.clearTimeout(previewOpenTimerRef.current);
+      previewOpenTimerRef.current = null;
+    }
+    if (previewSkipTimerRef.current !== null) {
+      window.clearTimeout(previewSkipTimerRef.current);
+      previewSkipTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
+    stopScrubAutoScroll();
+    detachScrubEndRef.current?.();
+    setRailHovered(false);
+    setFilterFocused(false);
+    hoveringRef.current = false;
+    pointerYRef.current = null;
+    previewWarmRef.current = false;
+    initialScrollDoneRef.current = false;
+    lastFollowedActiveIdRef.current = null;
+    prevTopAnchorRef.current = null;
     setActiveId(null);
     setVisibleRange(null);
     setPendingId(null);
     setHoveredId(null);
+    setFocusedId(null);
     setScrubId(null);
+    setScrubOriginId(null);
+    setPreviewReady(false);
+    setListScrollTop(0);
+    setEdgeFade({ top: false, bottom: false });
     scrubRef.current = null;
     setAwake(true);
-  }, [resetKey]);
+  }, [resetKey, stopScrubAutoScroll]);
 
-  // 唤醒 + 重排空闲淡出计时。悬停刻度期间不淡出(计时器到点重排)。
+  useEffect(() => {
+    if (!mixed) {
+      setFilterFocused(false);
+    }
+  }, [mixed]);
+
   const wake = useCallback(() => {
     setAwake((cur) => (cur ? cur : true));
     if (idleTimerRef.current !== null) {
@@ -188,6 +335,23 @@ export function MessageNavRail({
     scheduleHide();
   }, []);
 
+  const syncEdgeFade = useCallback(() => {
+    const list = listRef.current;
+    if (!list) {
+      setEdgeFade((cur) => (cur.top || cur.bottom ? { top: false, bottom: false } : cur));
+      return;
+    }
+    const top = list.scrollTop > 1 || hasMoreOlderRef.current;
+    const bottom = list.scrollTop + list.clientHeight < list.scrollHeight - 1;
+    setEdgeFade((cur) => (cur.top === top && cur.bottom === bottom ? cur : { top, bottom }));
+  }, []);
+
+  const maybeLoadOlderNearTop = useCallback((scrollTopPx: number) => {
+    if (hasMoreOlderRef.current && scrollTopPx <= LOAD_OLDER_THRESHOLD_PX) {
+      onLoadOlderRef.current?.();
+    }
+  }, []);
+
   const measure = useCallback(() => {
     rafRef.current = null;
     const root = scrollRef.current;
@@ -202,36 +366,34 @@ export function MessageNavRail({
       containerRect.height - bottomOffsetRef.current - RAIL_TOP_PX - RAIL_BOTTOM_EXTRA_PX,
     );
     setAvailHeight(avail);
-    const ids = measureIdsRef.current.ids;
-    // 组件常驻挂载,不出场(条数不足 / 窄窗 / 矮视口)时跳过逐条锚点测量,
-    // 短对话滚动不背 querySelector + 布局读的开销;room/avail 已更新,条件
-    // 翻转时下一次测量自然恢复(Copilot review)。
+    const { ids, idToIndex } = measureIndexRef.current;
     if (ids.length < NAV_RAIL_MIN_ENTRIES || !roomOk || avail < NAV_RAIL_MIN_AVAIL_HEIGHT_PX) {
       setActiveId((cur) => (cur === null ? cur : null));
       setVisibleRange((cur) => (cur === null ? cur : null));
       return;
     }
-    // 同一帧内 topAt 会被 active / range 两个判定反复调,缓存 DOM 测量。
-    const topCache = new Map<number, number | null>();
-    const topAt = (i: number): number | null => {
-      const cached = topCache.get(i);
-      if (cached !== undefined) return cached;
-      const el = root.querySelector(
-        `[data-message-client-id="${CSS.escape(ids[i])}"]`,
-      ) as HTMLElement | null;
-      const top = el ? el.getBoundingClientRect().top : null;
-      topCache.set(i, top);
-      return top;
-    };
-    const next = pickActiveNavId(ids, containerRect.top + NAV_RAIL_ACTIVE_FUDGE_PX, topAt);
+    const mounted: MountedNavAnchor[] = [];
+    for (const el of root.querySelectorAll<HTMLElement>('[data-message-client-id]')) {
+      const clientId = el.getAttribute('data-message-client-id');
+      if (!clientId) continue;
+      const index = idToIndex.get(clientId);
+      if (index === undefined) continue;
+      mounted.push({ index, top: el.getBoundingClientRect().top });
+    }
+    if (mounted.length > 1) {
+      mounted.sort((a, b) => a.index - b.index);
+    }
+    const next = pickActiveNavIdFromMounted(
+      ids,
+      containerRect.top + NAV_RAIL_ACTIVE_FUDGE_PX,
+      mounted,
+    );
     setActiveId((cur) => (cur === next ? cur : next));
-    // 有效视口 = 扣除容差后的边界:顶部与当前项共用同一条阈值线(空白余量
-    // 不算"看见了上一轮"),底部留 8px 防露头即亮。语义见 pickVisibleNavRange。
-    const range = pickVisibleNavRange(
+    const range = pickVisibleNavRangeFromMounted(
       ids,
       containerRect.top + NAV_RAIL_ACTIVE_FUDGE_PX,
       containerRect.bottom - NAV_RAIL_RANGE_BOTTOM_EDGE_PX,
-      topAt,
+      mounted,
     );
     const nextRange = range ? { startId: ids[range.startIndex], endId: ids[range.endIndex] } : null;
     setVisibleRange((cur) =>
@@ -245,7 +407,6 @@ export function MessageNavRail({
     }
   }, [measure]);
 
-  // 主动滚动意图(wheel / touch / 方向键)→ 放弃乐观 pending,回归几何真值。
   const dropPending = useCallback(() => {
     setPendingId((cur) => (cur === null ? cur : null));
   }, []);
@@ -257,10 +418,6 @@ export function MessageNavRail({
       wake();
       scheduleMeasure();
     };
-    // 左缘唤醒走 mousemove 探测而不是铺一层 pointer-events 热区:
-    // 留白区常被用来起手划选文本,热区会吃掉 mousedown。左缘坐标用
-    // measure 缓存的值(窗口纯平移导致的极小误差可接受),不在高频事件里
-    // 强制布局读。
     const onMouseMove = (e: MouseEvent) => {
       if (e.clientX - containerLeftRef.current <= WAKE_GUTTER_PX) {
         wake();
@@ -272,7 +429,6 @@ export function MessageNavRail({
     root.addEventListener('touchstart', dropPending, { passive: true });
     const ro = new ResizeObserver(() => scheduleMeasure());
     ro.observe(root);
-    // 初次同步:挂载后未滚动也能算出当前项与可用空间。
     scheduleMeasure();
     return () => {
       root.removeEventListener('scroll', onScroll);
@@ -289,36 +445,39 @@ export function MessageNavRail({
 
   useNavigationKeyListener(dropPending);
 
-  // 条目变化(新发消息 / load-more prepend)与喂进测量的布局 props 变化都要
-  // 重算。bottomOffset / contentMaxWidth 只经 ref 透传给 measure,不列进这里
-  // 的话 composer 撑高(多行输入 / 加附件)既不触发容器 resize 也不滚动,
-  // availHeight 与纵向出场门槛会停在旧值直到下次滚动(PR #830 review)。
   useEffect(() => {
     scheduleMeasure();
   }, [entries, bottomOffset, contentMaxWidth, getContentMaxWidth, scheduleMeasure]);
 
-  // 挂载亮相的那次也要按空闲节奏淡出。
   useEffect(() => {
     wake();
   }, [wake, resetKey]);
 
-  // 平滑滚动落定,几何判定追上乐观目标 → 乐观态使命完成,交还给几何。
   useEffect(() => {
     if (pendingId !== null && pendingId === activeId) {
       setPendingId(null);
     }
   }, [pendingId, activeId]);
 
-  // 出场资格:条数、横向留白、纵向空间三道门槛。纵向门槛防极矮视口 /
-  // 输入 overlay 占满高度时刻度溢出压到输入区(PR #830 review)。
   const eligible =
     entries.length >= NAV_RAIL_MIN_ENTRIES &&
     hasRoom &&
-    availHeight >= NAV_RAIL_MIN_AVAIL_HEIGHT_PX;
-  const plan = planNavRailTicks(entries.length, availHeight);
-  // 覆盖态上报(入口去重用);卸载时收回。截断时不算覆盖 —— 被截掉的
-  // 早期区域没有刻度,chip 必须回归兜底。
-  const railCoversNav = eligible && plan.hiddenCount === 0;
+    availHeight >= NAV_RAIL_MIN_AVAIL_HEIGHT_PX + (mixed ? FILTER_SLOT_PX : 0);
+  const displayActiveId = pendingId ?? activeId;
+  const activeIndex = useMemo(() => {
+    if (displayActiveId === null) return null;
+    const found = measureIndexRef.current.idToIndex.get(displayActiveId);
+    return found === undefined ? null : found;
+  }, [displayActiveId, entries]);
+
+  const layout = planNavRailScrollLayout(
+    entries.length,
+    availHeight - (mixed ? FILTER_SLOT_PX : 0),
+  );
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+
+  const railCoversNav = eligible;
   useEffect(() => {
     onNavCoverageChange?.(railCoversNav);
   }, [railCoversNav, onNavCoverageChange]);
@@ -330,14 +489,89 @@ export function MessageNavRail({
 
   useEffect(() => {
     return () => {
+      stopScrubAutoScroll();
       if (pendingTimerRef.current !== null) {
         window.clearTimeout(pendingTimerRef.current);
       }
       if (idleTimerRef.current !== null) {
         window.clearTimeout(idleTimerRef.current);
       }
+      clearPreviewTimers();
+      detachScrubEndRef.current?.();
     };
-  }, []);
+  }, [clearPreviewTimers, stopScrubAutoScroll]);
+
+  useLayoutEffect(() => {
+    const prev = prevTopAnchorRef.current;
+    const nextFirstId = entries[0]?.id ?? '';
+    prevTopAnchorRef.current = entries.length > 0 ? { firstId: nextFirstId, length: entries.length } : null;
+    if (!prev || !eligible || !layout.scrollable || entries.length <= prev.length) return;
+    const list = listRef.current;
+    if (!list) return;
+    const shiftedIndex = measureIndexRef.current.idToIndex.get(prev.firstId);
+    if (shiftedIndex !== undefined && shiftedIndex > 0) {
+      const nextScrollTop = list.scrollTop + shiftedIndex * layout.pitchPx;
+      list.scrollTop = nextScrollTop;
+      setListScrollTop(nextScrollTop);
+      syncEdgeFade();
+    }
+  }, [entries, eligible, layout.scrollable, layout.pitchPx, syncEdgeFade]);
+
+  useEffect(() => {
+    if (!eligible || !layout.scrollable) {
+      setListScrollTop((cur) => (cur === 0 ? cur : 0));
+      setEdgeFade((cur) => (cur.top || cur.bottom ? { top: false, bottom: false } : cur));
+      return;
+    }
+    const list = listRef.current;
+    if (!list) return;
+    const activeTargetId = activeIndex !== null ? (entries[activeIndex]?.id ?? null) : null;
+    const activeTargetChanged =
+      activeTargetId !== null && activeTargetId !== lastFollowedActiveIdRef.current;
+    if (
+      activeIndex !== null &&
+      (!initialScrollDoneRef.current ||
+        (activeTargetChanged && !hoveringRef.current && !scrubRef.current))
+    ) {
+      const itemTop = activeIndex * layout.pitchPx;
+      const itemBottom = itemTop + layout.pitchPx;
+      const viewHeight = list.clientHeight || layout.maxHeightPx;
+      const maxScrollTop = Math.max(0, layout.totalHeightPx - viewHeight);
+      let nextScrollTop = list.scrollTop;
+      if (!initialScrollDoneRef.current) {
+        nextScrollTop = Math.min(
+          maxScrollTop,
+          Math.max(0, itemTop - (viewHeight - layout.pitchPx) / 2),
+        );
+        initialScrollDoneRef.current = true;
+      } else if (itemTop < list.scrollTop + ACTIVE_SCROLL_MARGIN_PX) {
+        nextScrollTop = Math.max(0, itemTop - ACTIVE_SCROLL_MARGIN_PX);
+      } else if (itemBottom > list.scrollTop + viewHeight - ACTIVE_SCROLL_MARGIN_PX) {
+        nextScrollTop = Math.min(
+          maxScrollTop,
+          Math.max(0, itemBottom - viewHeight + ACTIVE_SCROLL_MARGIN_PX),
+        );
+      }
+      lastFollowedActiveIdRef.current = activeTargetId;
+      if (nextScrollTop !== list.scrollTop) {
+        list.scrollTop = nextScrollTop;
+        setListScrollTop(nextScrollTop);
+      }
+      maybeLoadOlderNearTop(nextScrollTop);
+    }
+    syncEdgeFade();
+  }, [
+    eligible,
+    layout.scrollable,
+    layout.pitchPx,
+    layout.maxHeightPx,
+    layout.totalHeightPx,
+    activeIndex,
+    entries,
+    hasMoreOlder,
+    maybeLoadOlderNearTop,
+    syncEdgeFade,
+  ]);
 
   const handleTickClick = useCallback(
     (clientId: string) => {
@@ -358,83 +592,230 @@ export function MessageNavRail({
     [onJump],
   );
 
-  const findScrubIndex = useCallback((clientY: number): number | null => {
-    const rail = railRef.current;
-    if (!rail) return null;
-    let nearest: { index: number; distance: number } | null = null;
-    for (const button of rail.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]')) {
-      const index = Number(button.dataset.messageNavIndex);
-      if (!Number.isInteger(index)) continue;
-      const rect = button.getBoundingClientRect();
-      const distance = Math.abs(clientY - (rect.top + rect.height / 2));
-      if (nearest === null || distance < nearest.distance) nearest = { index, distance };
-    }
-    return nearest?.index ?? null;
-  }, []);
+  const findScrubIndex = useCallback(
+    (clientY: number, clampToVisible = true): number | null => {
+      const list = listRef.current;
+      const curLayout = layoutRef.current;
+      if (!list || entries.length === 0) return null;
+      const rect = list.getBoundingClientRect();
+      const visibleHeight =
+        rect.height > 0
+          ? rect.height
+          : curLayout.scrollable
+            ? curLayout.maxHeightPx
+            : curLayout.totalHeightPx;
+      if (visibleHeight <= 0) return null;
+      const visibleBottom = rect.top + visibleHeight;
+      if (!clampToVisible && (clientY < rect.top || clientY >= visibleBottom)) {
+        return null;
+      }
+      const clampedY = Math.min(visibleBottom - 0.5, Math.max(rect.top, clientY));
+      const offsetInList = clampedY - rect.top + list.scrollTop;
+      const rawIndex = Math.floor(offsetInList / curLayout.pitchPx);
+      return Math.max(0, Math.min(entries.length - 1, rawIndex));
+    },
+    [entries.length],
+  );
 
-  const jumpToScrubIndex = useCallback(
-    (index: number) => {
-      const entry = entries[index];
-      if (!entry) return;
-      setScrubId(entry.id);
-      const scrub = scrubRef.current;
-      if (scrub?.lastJumpedIndex === index) return;
-      if (scrub) scrub.lastJumpedIndex = index;
-      setPendingId(entry.id);
+  const resolveTargetIndex = useCallback(
+    (index: number) => (filtered ? nearestOwnNavIndex(entries, index) : index),
+    [entries, filtered],
+  );
+
+  const commitJump = useCallback(
+    (entryId: string) => {
+      setPendingId(entryId);
       if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
       pendingTimerRef.current = window.setTimeout(() => {
         pendingTimerRef.current = null;
         setPendingId(null);
       }, PENDING_SAFETY_MS);
-      onJump(entry.id);
+      onJump(entryId);
     },
-    [entries, onJump],
+    [onJump],
   );
+
+  const jumpToScrubEntry = useCallback(
+    (entry: NavRailEntry) => {
+      setScrubId(entry.id);
+      const scrub = scrubRef.current;
+      if (scrub?.lastJumpedClientId === entry.id) return;
+      if (scrub) scrub.lastJumpedClientId = entry.id;
+      commitJump(entry.id);
+    },
+    [commitJump],
+  );
+
+  const applyScrubAtClientY = useCallback(
+    (clientY: number) => {
+      const scrub = scrubRef.current;
+      if (!scrub) return;
+      const index = findScrubIndex(clientY, true);
+      if (index === null) return;
+      const targetIndex = resolveTargetIndex(index);
+      const entry = entries[targetIndex];
+      if (!entry) return;
+      setScrubId(entry.id);
+      if (loadedEntryIds && !loadedEntryIds.has(entry.id)) {
+        scrub.pendingDeferredClientId = entry.id;
+        return;
+      }
+      scrub.pendingDeferredClientId = null;
+      jumpToScrubEntry(entry);
+    },
+    [entries, findScrubIndex, jumpToScrubEntry, loadedEntryIds, resolveTargetIndex],
+  );
+  const applyScrubAtClientYRef = useRef(applyScrubAtClientY);
+  applyScrubAtClientYRef.current = applyScrubAtClientY;
+
+  const ensureScrubAutoScroll = useCallback(() => {
+    if (scrubAutoScrollRafRef.current !== null) return;
+    const step = () => {
+      scrubAutoScrollRafRef.current = null;
+      const scrub = scrubRef.current;
+      const list = listRef.current;
+      const curLayout = layoutRef.current;
+      const pointerY = pointerYRef.current;
+      if (!scrub || !scrub.moved || !list || !curLayout.scrollable || pointerY === null) return;
+      const rect = list.getBoundingClientRect();
+      const visibleHeight = rect.height > 0 ? rect.height : curLayout.maxHeightPx;
+      if (visibleHeight <= 0) return;
+      const delta = computeScrubEdgeScrollDelta(pointerY, {
+        top: rect.top,
+        bottom: rect.top + visibleHeight,
+      });
+      if (delta === 0) return;
+      const maxScrollTop = Math.max(0, curLayout.totalHeightPx - visibleHeight);
+      const nextScrollTop = Math.max(0, Math.min(maxScrollTop, list.scrollTop + delta));
+      if (nextScrollTop !== list.scrollTop) {
+        list.scrollTop = nextScrollTop;
+        setListScrollTop(nextScrollTop);
+        syncEdgeFade();
+        maybeLoadOlderNearTop(nextScrollTop);
+        applyScrubAtClientYRef.current(pointerY);
+        scrubAutoScrollRafRef.current = requestAnimationFrame(step);
+      } else if (delta < 0) {
+        maybeLoadOlderNearTop(nextScrollTop);
+      }
+    };
+    scrubAutoScrollRafRef.current = requestAnimationFrame(step);
+  }, [maybeLoadOlderNearTop, syncEdgeFade]);
+
+  const endScrub = useCallback(
+    (commitAndSuppressClick: boolean) => {
+      const scrub = scrubRef.current;
+      if (!scrub) return;
+      stopScrubAutoScroll();
+      detachScrubEndRef.current?.();
+      if (scrub.button.hasPointerCapture?.(scrub.pointerId)) {
+        scrub.button.releasePointerCapture?.(scrub.pointerId);
+      }
+      const deferredClientId =
+        commitAndSuppressClick && scrub.moved ? scrub.pendingDeferredClientId : null;
+      suppressClickRef.current = commitAndSuppressClick && scrub.moved;
+      scrubRef.current = null;
+      setScrubId(null);
+      setScrubOriginId(null);
+      if (deferredClientId !== null) {
+        const currentIdx = measureIndexRef.current.idToIndex.get(deferredClientId);
+        if (currentIdx !== undefined) {
+          const target = entries[resolveTargetIndex(currentIdx)];
+          if (target) commitJump(target.id);
+        }
+      }
+    },
+    [commitJump, entries, resolveTargetIndex, stopScrubAutoScroll],
+  );
+  const endScrubRef = useRef(endScrub);
+  endScrubRef.current = endScrub;
+
+  const handleScrubPointerMove = useCallback(
+    (_clientX: number, clientY: number, pointerId: number) => {
+      pointerYRef.current = clientY;
+      const scrub = scrubRef.current;
+      if (!scrub || scrub.pointerId !== pointerId) return;
+      if (!scrub.moved && Math.abs(clientY - scrub.startY) < 3) return;
+      scrub.moved = true;
+      applyScrubAtClientY(clientY);
+      const list = listRef.current;
+      const curLayout = layoutRef.current;
+      if (list && curLayout.scrollable) {
+        const rect = list.getBoundingClientRect();
+        const visibleHeight = rect.height > 0 ? rect.height : curLayout.maxHeightPx;
+        const delta =
+          visibleHeight > 0
+            ? computeScrubEdgeScrollDelta(clientY, {
+                top: rect.top,
+                bottom: rect.top + visibleHeight,
+              })
+            : 0;
+        if (delta !== 0) {
+          ensureScrubAutoScroll();
+        } else {
+          stopScrubAutoScroll();
+        }
+      }
+    },
+    [applyScrubAtClientY, ensureScrubAutoScroll, stopScrubAutoScroll],
+  );
+  const scrubMoveRef = useRef(handleScrubPointerMove);
+  scrubMoveRef.current = handleScrubPointerMove;
 
   const handleTickPointerDown = useCallback(
     (index: number, event: ReactPointerEvent<HTMLButtonElement>) => {
       if (event.button !== 0) return;
       event.preventDefault();
       suppressClickRef.current = false;
+      pointerYRef.current = event.clientY;
       const button = event.currentTarget;
       scrubRef.current = {
         pointerId: event.pointerId,
         startY: event.clientY,
         moved: false,
-        lastJumpedIndex: null,
+        lastJumpedClientId: null,
+        pendingDeferredClientId: null,
         button,
       };
-      setScrubId(entries[index]?.id ?? null);
+      setScrubOriginId(entries[index]?.id ?? null);
+      setScrubId(entries[resolveTargetIndex(index)]?.id ?? null);
       wake();
       button.setPointerCapture?.(event.pointerId);
+      const pointerId = event.pointerId;
+      const onEnd = (endEvent: PointerEvent) => {
+        if (endEvent.pointerId !== pointerId) return;
+        detachScrubEndRef.current?.();
+        endScrubRef.current(true);
+      };
+      const onCancel = (cancelEvent: PointerEvent) => {
+        if (cancelEvent.pointerId !== pointerId) return;
+        detachScrubEndRef.current?.();
+        endScrubRef.current(false);
+      };
+      const onMove = (moveEvent: PointerEvent) => {
+        if (moveEvent.pointerId !== pointerId) return;
+        scrubMoveRef.current(moveEvent.clientX, moveEvent.clientY, pointerId);
+      };
+      const detach = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onEnd);
+        window.removeEventListener('pointercancel', onCancel);
+      };
+      detachScrubEndRef.current?.();
+      detachScrubEndRef.current = detach;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onEnd);
+      window.addEventListener('pointercancel', onCancel);
     },
-    [entries, wake],
-  );
-
-  const handleTickPointerMove = useCallback(
-    (event: ReactPointerEvent<HTMLButtonElement>) => {
-      const scrub = scrubRef.current;
-      if (!scrub || scrub.pointerId !== event.pointerId) return;
-      if (!scrub.moved && Math.abs(event.clientY - scrub.startY) < 3) return;
-      scrub.moved = true;
-      const index = findScrubIndex(event.clientY);
-      if (index !== null) jumpToScrubIndex(index);
-    },
-    [findScrubIndex, jumpToScrubIndex],
+    [entries, resolveTargetIndex, wake],
   );
 
   const finishScrub = useCallback(
-    (event: ReactPointerEvent<HTMLButtonElement>, suppressFollowUpClick: boolean) => {
+    (event: ReactPointerEvent<HTMLButtonElement>, commitAndSuppressClick: boolean) => {
       const scrub = scrubRef.current;
       if (!scrub || scrub.pointerId !== event.pointerId) return;
-      if (scrub.button.hasPointerCapture?.(event.pointerId)) {
-        scrub.button.releasePointerCapture?.(event.pointerId);
-      }
-      suppressClickRef.current = suppressFollowUpClick && scrub.moved;
-      scrubRef.current = null;
-      setScrubId(null);
+      endScrub(commitAndSuppressClick);
     },
-    [],
+    [endScrub],
   );
 
   const handleTickMouseEnter = useCallback(() => {
@@ -445,240 +826,390 @@ export function MessageNavRail({
     hoveringRef.current = false;
   }, []);
 
-  // 悬停刻度带时滚轮不能失灵:导航条是滚动容器的兄弟 overlay,刻度按钮
-  // pointer-events-auto 会成为 wheel 目标、冒泡不经过滚动容器,浏览器不会
-  // 替我们滚聊天区(PR #830 review)。补两件事,缺一不可:
-  //   1. 先把 wheel **重派**给滚动容器 —— root 上挂着既有的 wheel 意图监听
-  //      (本组件的 dropPending;MessageStream 的贴底跟随解锚 / 顶部意图
-  //      补页 / chip 抑制解除)。只补位移不补意图,贴底流式时在刻度带上滚
-  //      会被 pin-to-bottom 拽回、到顶后拉不出更早历史(对抗审查 P1)。
-  //      合成事件 untrusted、不产生默认滚动,与下一步不会双滚;先意图后
-  //      位移,对齐原生"监听先于默认滚动"的时序。
-  //   2. 再把增量转发成真实位移(见 messageNavRailWheel.ts)。产生的
-  //      scroll 事件经 root 的 onScroll 走 wake + scheduleMeasure。
+  const handleListScroll = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const nextScrollTop = list.scrollTop;
+    setListScrollTop(nextScrollTop);
+    wake();
+    syncEdgeFade();
+    maybeLoadOlderNearTop(nextScrollTop);
+    if (hoveringRef.current && pointerYRef.current !== null && !scrubRef.current) {
+      const index = findScrubIndex(pointerYRef.current, false);
+      if (index !== null && entries[index]) {
+        const nextId = entries[index].id;
+        setHoveredId((cur) => (cur === nextId ? cur : nextId));
+      } else {
+        setHoveredId((cur) => (cur === null ? cur : null));
+      }
+    }
+  }, [entries, findScrubIndex, maybeLoadOlderNearTop, syncEdgeFade, wake]);
+
   const handleRailWheel = useCallback(
     (e: ReactWheelEvent<HTMLElement>) => {
+      if (layout.scrollable) {
+        e.stopPropagation();
+        wake();
+        return;
+      }
       const root = scrollRef.current;
       if (!root) return;
       root.dispatchEvent(new WheelEvent('wheel', { deltaX: e.deltaX, deltaY: e.deltaY }));
       forwardNavRailWheel(root, e);
     },
-    [scrollRef],
+    [layout.scrollable, scrollRef, wake],
   );
+
+  const activePreviewCandidateId = scrubId ?? hoveredId ?? focusedId;
+  useEffect(() => {
+    if (previewOpenTimerRef.current !== null) {
+      window.clearTimeout(previewOpenTimerRef.current);
+      previewOpenTimerRef.current = null;
+    }
+    if (!activePreviewCandidateId) {
+      setPreviewReady(false);
+      if (previewWarmRef.current) {
+        if (previewSkipTimerRef.current !== null) {
+          window.clearTimeout(previewSkipTimerRef.current);
+        }
+        previewSkipTimerRef.current = window.setTimeout(() => {
+          previewSkipTimerRef.current = null;
+          previewWarmRef.current = false;
+        }, PREVIEW_SKIP_DELAY_MS);
+      }
+      return;
+    }
+    if (previewSkipTimerRef.current !== null) {
+      window.clearTimeout(previewSkipTimerRef.current);
+      previewSkipTimerRef.current = null;
+    }
+    if (scrubId !== null || previewWarmRef.current) {
+      previewWarmRef.current = true;
+      setPreviewReady(true);
+      return;
+    }
+    previewOpenTimerRef.current = window.setTimeout(() => {
+      previewOpenTimerRef.current = null;
+      previewWarmRef.current = true;
+      setPreviewReady(true);
+    }, PREVIEW_OPEN_DELAY_MS);
+  }, [activePreviewCandidateId, scrubId]);
+
+  const interactionId = scrubId ?? hoveredId;
+  const rawInteractionIndex =
+    interactionId === null ? -1 : (measureIndexRef.current.idToIndex.get(interactionId) ?? -1);
+  const interactionIndex = rawInteractionIndex < 0 ? -1 : resolveTargetIndex(rawInteractionIndex);
+
+  const rawPreviewIndex =
+    activePreviewCandidateId === null
+      ? -1
+      : (measureIndexRef.current.idToIndex.get(activePreviewCandidateId) ?? -1);
+  const previewIndex = rawPreviewIndex < 0 ? -1 : resolveTargetIndex(rawPreviewIndex);
 
   if (!eligible) return null;
 
-  const shown = entries.slice(plan.startIndex);
-  const displayActiveId = pendingId ?? activeId;
-  // 可见范围 id → 下标(渲染时按 id 回查,测量与渲染间 entries 变更也不会
-  // 错位)。单次遍历同时定位两端,滚动高频重渲下不扫两遍数组。
-  let rangeStartIdx = -1;
-  let rangeEndIdx = -1;
-  if (visibleRange) {
-    for (let i = 0; i < entries.length; i++) {
-      if (entries[i].id === visibleRange.startId) rangeStartIdx = i;
-      if (entries[i].id === visibleRange.endId) {
-        rangeEndIdx = i;
-        if (rangeStartIdx >= 0) break;
-      }
-    }
+  let rangeStartIdx = visibleRange
+    ? (measureIndexRef.current.idToIndex.get(visibleRange.startId) ?? -1)
+    : -1;
+  let rangeEndIdx = visibleRange
+    ? (measureIndexRef.current.idToIndex.get(visibleRange.endId) ?? -1)
+    : -1;
+  const readingIndex =
+    filtered && activeIndex !== null ? previousOwnNavIndex(entries, activeIndex) : activeIndex;
+  if (filtered && visibleRange) {
+    rangeStartIdx = previousOwnNavIndex(entries, rangeStartIdx);
+    rangeEndIdx = previousOwnNavIndex(entries, rangeEndIdx);
   }
-  // 空闲档只是减淡、仍然可见可点,指针事件常开(悬停刻度本身就会唤醒全亮)。
+  const firstOwnIndex = filtered ? entries.findIndex((e) => e.isOwn) : -1;
+  const highlightedIndex = filtered && readingIndex === -1 ? firstOwnIndex : readingIndex;
+  const filterLabel = t(filtered ? 'chat.messageNavRail.showAll' : 'chat.messageNavRail.onlyMine');
+  const previewForEntry = (entry: NavRailEntry) =>
+    entry.preview ||
+    (entry.attachmentsOnly
+      ? t('chat.messageNavRail.attachmentOnly', { count: entry.attachmentsOnly })
+      : '');
+
+  const viewHeight = layout.scrollable
+    ? listRef.current?.clientHeight || layout.maxHeightPx
+    : layout.totalHeightPx;
+  const visibleStartIdx = layout.scrollable
+    ? Math.max(0, Math.floor(listScrollTop / layout.pitchPx) - NAV_RAIL_OVERSCAN_TICKS)
+    : 0;
+  const visibleEndIdx = layout.scrollable
+    ? Math.min(
+        entries.length - 1,
+        Math.ceil((listScrollTop + viewHeight) / layout.pitchPx) + NAV_RAIL_OVERSCAN_TICKS,
+      )
+    : entries.length - 1;
+  const focusedIdx =
+    focusedId === null ? -1 : (measureIndexRef.current.idToIndex.get(focusedId) ?? -1);
+  const scrubOriginIdx =
+    scrubOriginId === null ? -1 : (measureIndexRef.current.idToIndex.get(scrubOriginId) ?? -1);
+  const extraIndices = [focusedIdx, scrubOriginIdx].filter(
+    (idx, pos, arr) =>
+      idx >= 0 &&
+      idx < entries.length &&
+      (idx < visibleStartIdx || idx > visibleEndIdx) &&
+      arr.indexOf(idx) === pos,
+  );
+  extraIndices.sort((a, b) => a - b);
+  const renderedIndices: number[] = [];
+  for (const idx of extraIndices) {
+    if (idx < visibleStartIdx) renderedIndices.push(idx);
+  }
+  for (let i = visibleStartIdx; i <= visibleEndIdx; i++) {
+    renderedIndices.push(i);
+  }
+  for (const idx of extraIndices) {
+    if (idx > visibleEndIdx) renderedIndices.push(idx);
+  }
+
+  const previewEntry = previewIndex >= 0 ? entries[previewIndex] : undefined;
+  const previewText = previewEntry ? previewForEntry(previewEntry) : '';
+  const sharedPreviewOpen = previewReady && Boolean(previewEntry && previewText);
   const tickEvents = 'pointer-events-auto';
 
   return (
     <nav
       ref={railRef}
       aria-label={t('chat.messageNavRail.aria')}
-      // 容器不吃事件,只有刻度自身 pointer-events-auto(空闲减淡时也可点,
-      // 见 tickEvents 注释),不挡左缘留白里的文字选择;justify-center 让
-      // 刻度组在(避开输入 overlay 的)带内垂直居中。
       className={cn(
-        'pointer-events-none absolute inset-y-0 left-2 z-30 flex w-6 flex-col items-stretch justify-center',
-        // §14.4 禁硬编码 duration / cubic-bezier。不透明度变化属 fast 档
-        // (150ms);原先是 Tailwind 的 duration-200 + ease-out。
+        'pointer-events-none absolute inset-y-0 left-2 z-page-overlay flex w-7 flex-col items-stretch justify-center',
         'transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
-        awake ? 'opacity-100' : NAV_RAIL_IDLE_OPACITY_CLASS,
       )}
-      style={{ paddingTop: RAIL_TOP_PX, paddingBottom: bottomOffset + RAIL_BOTTOM_EXTRA_PX }}
-      // wheel 事件从 pointer-events-auto 的刻度冒泡到这里统一转发,
-      // "更早还有 N 条"占位刻度一并覆盖。
+      style={{
+        paddingTop: RAIL_TOP_PX,
+        paddingBottom: bottomOffset + RAIL_BOTTOM_EXTRA_PX,
+        opacity: awake || filterFocused ? 1 : NAV_RAIL_IDLE_OPACITY,
+      }}
       onWheel={handleRailWheel}
     >
-      {/*
-       * 整条导轨共用一个 Provider。原先每根刻度包一层 <Tip>,而 Tip 内部是
-       * 无条件自带 <TooltipProvider> 的 —— 而 skipDelayDuration 是 **Provider
-       * 级**状态,跨刻度就是跨 Provider,新 Provider 没有"刚刚开过"的记忆,于是
-       * 每根都重新等满 delay。刻度纵距只有 9px,鼠标竖着划过去是连续闪断。
-       * 换成 primitives 挂在一个 Provider 下:首次 hover 等 150ms,之后 700ms 内
-       * 切到相邻刻度立即显示,竖向移动时预览卡只换内容、不中断。
-       * (在 <Tip> 外面套一层 Provider 没用 —— 内层会把外层遮住。)
-       */}
-      <Tooltip.Provider delayDuration={150} skipDelayDuration={700}>
-        {plan.hiddenCount > 0 ? (
-          <Tooltip.Root>
-            <Tooltip.Trigger asChild>
-              <div
-                className={cn('flex items-center justify-center', tickEvents)}
-                style={{ height: plan.pitchPx }}
-                onMouseEnter={handleTickMouseEnter}
-                onMouseLeave={handleTickMouseLeave}
-              >
-                <span
-                  aria-hidden="true"
-                  className="text-10 leading-none text-[var(--text-tertiary)]"
-                >
-                  ⋯
-                </span>
-              </div>
-            </Tooltip.Trigger>
-            {/* 占位刻度是**标签**,继续用默认 tooltip 面色(近黑),与下面的
-                内容预览卡两类不混 —— 面色决策同 #830 原状。 */}
-            <Tooltip.Content side="right">
-              {t('chat.messageNavRail.hiddenEarlier', { count: plan.hiddenCount })}
-            </Tooltip.Content>
-          </Tooltip.Root>
-        ) : null}
-        {shown.map((entry, i) => {
-          // 纯附件且无文件名的提问用 i18n 计数文案兜底(模型层不碰 i18n)。
-          const preview =
-            entry.preview ||
-            (entry.attachmentsOnly
-              ? t('chat.messageNavRail.attachmentOnly', { count: entry.attachmentsOnly })
-              : '');
-          const isActive = entry.id === displayActiveId;
-          const fullIdx = plan.startIndex + i;
-          const interactionId = scrubId ?? hoveredId;
-          const interactionIndex =
-            interactionId == null ? -1 : entries.findIndex((item) => item.id === interactionId);
-          const interactionDistance =
-            interactionIndex < 0 ? null : Math.abs(fullIdx - interactionIndex);
-          // 该轮次的内容当前正显示在视口里 → 提亮"屏上内容高亮";
-          // 当前项在提亮之上再加长,两个信号分工:范围 = 在看什么,长刻度 = 读到哪。
-          const inView = rangeStartIdx >= 0 && fullIdx >= rangeStartIdx && fullIdx <= rangeEndIdx;
-          // 自动化提问是系统注入的重复性消息,用更短的刻度保留其导航入口,
-          // 同时让手动提问成为更容易扫到的主节奏。当前项仍比普通自动刻度更长,
-          // 保持点击跳转后的定位反馈。
-          const tickWidthClass = planNavRailTickWidth({
-            distance: interactionDistance,
-            isActive,
-            inView,
-            isAutomation: entry.isAutomation,
-          });
-          const tickOpacityClass =
-            interactionDistance === 0
-              ? 'opacity-100'
-              : interactionDistance !== null
-                ? 'opacity-[0.65]'
-                : isActive
-                  ? 'opacity-90'
-                  : 'opacity-[0.65]';
-          const markerProgress = planNavRailTickProgress(interactionDistance);
-          return (
-            <Tooltip.Root key={entry.id}>
-              <Tooltip.Trigger asChild>
-                <button
-                  type="button"
-                  aria-label={t('chat.messageNavRail.jumpAria', {
-                    index: plan.startIndex + i + 1,
-                    preview,
-                  })}
-                  aria-current={isActive ? 'true' : undefined}
-                  data-message-nav-automation={entry.isAutomation ? 'true' : undefined}
-                  data-message-nav-index={fullIdx}
-                  onClick={() => handleTickClick(entry.id)}
-                  onMouseLeave={() => {
-                    handleTickMouseLeave();
-                    setHoveredId((current) => (current === entry.id ? null : current));
-                  }}
-                  onPointerEnter={() => {
-                    setHoveredId(entry.id);
-                    handleTickMouseEnter();
-                  }}
-                  onPointerDown={(event) => handleTickPointerDown(fullIdx, event)}
-                  onPointerMove={handleTickPointerMove}
-                  onPointerUp={(event) => finishScrub(event, true)}
-                  onPointerCancel={(event) => finishScrub(event, false)}
-                  onLostPointerCapture={(event) => finishScrub(event, false)}
-                  onMouseEnter={() => {
-                    setHoveredId(entry.id);
-                    handleTickMouseEnter();
-                  }}
-                  // 命中区吃满整格纵距,刻度线本体只有 2px 高。焦点环用全局
-                  // --focus-ring token(AgentTaskCard 同款),键盘 Tab 可见
-                  // (PR #830 review:纯 outline-none 会让键盘用户丢焦点)。
-                  className={cn(
-                    'group flex w-full items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                    tickEvents,
-                  )}
-                  style={{ height: plan.pitchPx }}
-                >
-                  <span
+      <Tooltip.Provider delayDuration={PREVIEW_OPEN_DELAY_MS} skipDelayDuration={PREVIEW_SKIP_DELAY_MS}>
+        <div
+          className={cn('relative flex flex-col items-stretch', mixed && 'pointer-events-auto')}
+          onMouseEnter={() => {
+            setRailHovered(true);
+            handleTickMouseEnter();
+          }}
+          onMouseMove={(event) => {
+            pointerYRef.current = event.clientY;
+            if (mixed) setRailHovered(true);
+            if (!filtered) return;
+            const target =
+              event.target instanceof Element
+                ? event.target.closest<HTMLElement>('[data-message-nav-index]')
+                : null;
+            setHoveredId(target ? entries[Number(target.dataset.messageNavIndex)]?.id ?? null : null);
+          }}
+          onMouseLeave={() => {
+            pointerYRef.current = null;
+            setRailHovered(false);
+            setHoveredId(null);
+            handleTickMouseLeave();
+          }}
+        >
+          {mixed && (
+            <div className="relative shrink-0" style={{ height: FILTER_SLOT_PX }}>
+              <Tooltip.Root>
+                <Tooltip.Trigger asChild>
+                  <button
+                    type="button"
+                    aria-label={filterLabel}
+                    aria-pressed={filtered}
+                    onClick={() => {
+                      setOnlyOwn(!onlyOwn);
+                      setHoveredId(null);
+                    }}
+                    onPointerDown={() => setFilterFocused(false)}
+                    onFocus={(event) => {
+                      setFilterFocused(event.currentTarget.matches(':focus-visible'));
+                      wake();
+                    }}
+                    onBlur={() => setFilterFocused(false)}
                     className={cn(
-                      // §14.4 禁硬编码 duration / cubic-bezier:base 档
-                      // (200ms)与原先的 duration-200 同值,曲线取尺寸插值的
-                      // ease-move。过渡属性从 all 收窄到实际会变的两项。
-                      'h-[2px] w-[26px] origin-left rounded-full',
-                      'transition-[transform,background-color] duration-[var(--motion-base)]',
-                      'ease-[var(--motion-ease-move)]',
-                      tickWidthClass,
-                      tickOpacityClass,
-                      interactionDistance === 0 ||
-                        (interactionDistance === null && (isActive || inView))
-                        ? 'bg-[var(--text-primary)]'
-                        : 'bg-[var(--text-secondary)] group-hover:bg-[var(--text-primary)]',
+                      'group/filter absolute -left-2 top-0 grid size-[22px] place-items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                      'transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] hover:text-[var(--text-primary)]',
+                      filtered || railHovered || filterFocused ? 'opacity-100' : 'pointer-events-none opacity-0',
+                      filtered ? 'text-[var(--text-secondary)]' : 'text-[var(--text-tertiary)]',
+                    )}
+                  >
+                    <svg aria-hidden="true" width="9" height="8" viewBox="0 0 9 8" fill="none"
+                      className="opacity-[var(--nav-filter-opacity)] group-hover/filter:opacity-100"
+                      style={{ '--nav-filter-opacity': filtered || filterFocused ? 1 : NAV_RAIL_TICK_OPACITY } as CSSProperties}>
+                      <path d="M.625 1.25h7.75M2.125 4h4.75M3.625 6.75h1.75" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                </Tooltip.Trigger>
+                <Tooltip.Content side="right">{filterLabel}</Tooltip.Content>
+              </Tooltip.Root>
+            </div>
+          )}
+          <div
+            ref={listRef}
+            data-testid="message-nav-rail-list"
+            data-scrollable={layout.scrollable ? 'true' : 'false'}
+            className={cn(
+              'relative w-full',
+              layout.scrollable
+                ? 'pointer-events-auto overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-hide'
+                : 'pointer-events-none',
+              layout.scrollable && edgeFade.top && 'folder-picker-fade-top',
+              layout.scrollable && edgeFade.bottom && 'folder-picker-fade-bottom',
+            )}
+            style={layout.maxHeightPx > 0 ? { maxHeight: layout.maxHeightPx } : undefined}
+            onScroll={layout.scrollable ? handleListScroll : undefined}
+          >
+            <div
+              data-testid="message-nav-rail-track"
+              className="relative w-full"
+              style={{ height: layout.totalHeightPx }}
+            >
+              {renderedIndices.map((fullIdx) => {
+                const entry = entries[fullIdx];
+                if (!entry) return null;
+                const preview = previewForEntry(entry);
+                const dimmed = filtered && !entry.isOwn;
+                const isActive = !dimmed && fullIdx === highlightedIndex;
+                const interactionDistance =
+                  dimmed || interactionIndex < 0 ? null : Math.abs(fullIdx - interactionIndex);
+                const inView =
+                  !dimmed &&
+                  (filtered || rangeStartIdx >= 0) &&
+                  fullIdx >= Math.max(0, rangeStartIdx) &&
+                  fullIdx <= rangeEndIdx;
+                const tickWidthClass = planNavRailTickWidth({
+                  distance: interactionDistance,
+                  isActive,
+                  inView,
+                });
+                const tickOpacity = dimmed
+                  ? NAV_RAIL_TICK_OPACITY * NAV_RAIL_IDLE_OPACITY
+                  : interactionDistance === 0
+                    ? 1
+                    : interactionDistance !== null
+                      ? NAV_RAIL_TICK_OPACITY
+                      : isActive
+                        ? 0.9
+                        : NAV_RAIL_TICK_OPACITY;
+                const markerProgress = planNavRailTickProgress(interactionDistance);
+                const descriptionId =
+                  !dimmed && entry.answerExcerpt
+                    ? `${previewDescriptionPrefix}-answer-${fullIdx}`
+                    : undefined;
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    aria-label={t('chat.messageNavRail.jumpAria', {
+                      index: fullIdx + 1,
+                      preview: entry.isAnswer
+                        ? `${t('chat.messageNavRail.answeredQuestion')} · ${preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS)}`
+                        : preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
+                    })}
+                    aria-describedby={descriptionId}
+                    tabIndex={dimmed ? -1 : undefined}
+                    aria-hidden={dimmed || undefined}
+                    aria-current={isActive ? 'true' : undefined}
+                    data-message-nav-index={fullIdx}
+                    onClick={() => {
+                      const target = entries[resolveTargetIndex(fullIdx)];
+                      if (target) handleTickClick(target.id);
+                    }}
+                    onMouseLeave={() => {
+                      if (!mixed) handleTickMouseLeave();
+                      if (!filtered) setHoveredId((current) => (current === entry.id ? null : current));
+                    }}
+                    onFocus={() => {
+                      if (filtered && !dimmed) setHoveredId(entry.id);
+                      else if (!filtered) setFocusedId(entry.id);
+                      wake();
+                    }}
+                    onBlur={() => {
+                      if (filtered) setHoveredId(null);
+                      else setFocusedId((cur) => (cur === entry.id ? null : cur));
+                    }}
+                    onPointerEnter={(event) => {
+                      pointerYRef.current = event.clientY;
+                      setHoveredId(entry.id);
+                      handleTickMouseEnter();
+                    }}
+                    onPointerDown={(event) => handleTickPointerDown(fullIdx, event)}
+                    onPointerUp={(event) => finishScrub(event, true)}
+                    onPointerCancel={(event) => finishScrub(event, false)}
+                    onLostPointerCapture={(event) => finishScrub(event, false)}
+                    onMouseEnter={(event) => {
+                      pointerYRef.current = event.clientY;
+                      setHoveredId(entry.id);
+                      handleTickMouseEnter();
+                    }}
+                    className={cn(
+                      'group absolute left-0 right-0 flex w-full shrink-0 items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                      tickEvents,
                     )}
                     style={{
-                      transform: `scaleX(${0.2308 + 0.7692 * markerProgress})`,
+                      top: fullIdx * layout.pitchPx,
+                      height: layout.pitchPx,
                     }}
-                  />
-                </button>
-              </Tooltip.Trigger>
-              {/*
-               * 预览卡 = 提问(加粗一行)+ 回答摘要(灰字,至多 3 行)。
-               * 摘要是识别的主载体:大量提问是"继续 / 重来"式短指令,只靠
-               * 提问认不出是哪一轮。回答未产生时只显示提问行。
-               *
-               * 面色刻意不用全局 tooltip token(亮暗两模式都是近黑,那是给
-               * "一句话标签"定的惯例):本卡是**内容预览**,语义对应 popover
-               * 内容面 —— 白底深字 / 暗色深面,多行正文可读性优先。旁边的
-               * "更早还有 N 条"是标签,继续用默认 tooltip 面色,两类不混。
-               * 覆盖类刻意与 TooltipContent 的原类同形式(任意值 bg-[...] /
-               * text-[...]),确保 tailwind-merge 归入同一冲突组、后写的必胜,
-               * 不赌歧义值的分组启发式。
-               * 阴影不覆盖:继承 TooltipContent 基座的浮层阴影决策,本卡不引入
-               * 新的深度样式(PR #830 review)。
-               *
-               * 无预览文本时不渲染 Content —— 与原先 <Tip text={null}> 的
-               * 透明传递等价(空内容不该冒出一个空卡)。
-               */}
-              {preview ? (
-                <Tooltip.Content
-                  side="right"
-                  className={cn(
-                    'max-w-[380px] break-normal px-3 py-2',
-                    'border-[var(--border-default)] bg-[hsl(var(--popover))] text-[hsl(var(--popover-foreground))]',
-                    'dark:border-[var(--border-default)]',
-                  )}
-                >
-                  <span className="flex max-w-[344px] flex-col gap-1">
-                    <span className="truncate text-13 font-medium">{preview}</span>
-                    {entry.answerExcerpt ? (
-                      // 摘要 = 三级文字档。原为「主文字色 × 50% 透明度」(多轮实机验收后
-                      // 用户直接指定,2026-07-28);2026-10-22 起文字是墨水阶梯,三级档
-                      // (浅 44% / 深 40%)与正文 88% × 50% 等值,改用档位 token,不再
-                      // 在文字色上叠透明度。调整仍须实机看效果。
-                      <span className="line-clamp-3 whitespace-normal break-normal text-13 leading-relaxed text-[var(--text-tertiary)]">
+                  >
+                    <span
+                      className={cn(
+                        'h-[2px] w-[26px] origin-left rounded-full',
+                        'transition-transform duration-[var(--motion-base)]',
+                        'ease-[var(--motion-ease-move)]',
+                        tickWidthClass,
+                        interactionDistance === 0 ||
+                          (interactionDistance === null && (isActive || inView))
+                          ? 'bg-[var(--text-primary)]'
+                          : 'bg-[var(--text-secondary)]',
+                        !filtered && 'group-hover:bg-[var(--text-primary)]',
+                      )}
+                      style={{
+                        transform: `scaleX(${0.2308 + 0.7692 * markerProgress})`,
+                        opacity: tickOpacity,
+                      }}
+                    />
+                    {descriptionId && (
+                      <span id={descriptionId} hidden>
                         {entry.answerExcerpt}
                       </span>
-                    ) : null}
-                  </span>
-                </Tooltip.Content>
-              ) : null}
-            </Tooltip.Root>
-          );
-        })}
+                    )}
+                  </button>
+                );
+              })}
+              <Tooltip.Root
+                open={sharedPreviewOpen}
+                onOpenChange={(nextOpen) => {
+                  if (!nextOpen && !scrubRef.current) {
+                    setHoveredId(null);
+                    setFocusedId(null);
+                  }
+                }}
+              >
+                <Tooltip.Trigger asChild>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-0 w-full"
+                    style={{
+                      top: Math.max(0, previewIndex) * layout.pitchPx,
+                      height: layout.pitchPx,
+                    }}
+                  />
+                </Tooltip.Trigger>
+                {previewEntry && previewText ? (
+                  <NavRailPreview
+                    entry={previewEntry}
+                    preview={previewText}
+                    sessionId={sessionId}
+                    viewerAccountId={viewerAccountId}
+                    remoteDeviceId={remoteDeviceId}
+                    preserveDuringScrub
+                  />
+                ) : null}
+              </Tooltip.Root>
+            </div>
+          </div>
+        </div>
       </Tooltip.Provider>
     </nav>
   );
-}
+});

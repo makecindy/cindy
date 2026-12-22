@@ -1,65 +1,108 @@
 import { collaborationSettings } from './CollaborationSection.settings-search';
-/**
- * CollaborationSection — multi-worker 协同设置 (softLimit / hardLimit / idleReleaseMinutes)。
- */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DEFAULT_ORCA_COLLABORATION_SETTINGS, type OrcaCollaborationSettings, type OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
+import { RemoteWorkerModelField } from './RemoteWorkerModelField';
 import { toast } from '@/lib/toast';
+import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
-import {
-  SETTINGS_CARD_CLASS,
-  SETTINGS_ROW_CLASS,
-  SETTINGS_ROW_DIVIDER_CLASS,
-  SETTINGS_ROW_HINT_CLASS,
-  SETTINGS_ROW_LABEL_CLASS,
-} from './settingsRowClasses';
 
-/** 带分割线的多行卡片:卡片自身不留内边距,由每行 `px-4 py-4` 承担(房规见 SubagentModelSection 卡 2)。 */
-const CARD_CLASS = SETTINGS_CARD_CLASS;
-/** 卡片内一行:左侧标签 + 说明,右侧控件相对整块垂直居中。 */
-const ROW_CLASS = SETTINGS_ROW_CLASS;
-const ROW_LABEL_CLASS = SETTINGS_ROW_LABEL_CLASS;
-const ROW_HINT_CLASS = SETTINGS_ROW_HINT_CLASS;
-const DIVIDER_CLASS = SETTINGS_ROW_DIVIDER_CLASS;
-
-/** 数字输入复用标准 Input md 档，设置封装保留旧局部主题覆盖，原生步进器不自绘。 */
-
-interface CollaborationSettings {
-  workerSoftLimit: number;
-  workerHardLimit: number;
-  workerIdleReleaseMinutes: number;
+interface CollaborationSettings extends OrcaCollaborationSettings {
   isCustomized?: boolean;
 }
 
-type CollaborationSettingKey =
-  | 'workerSoftLimit'
-  | 'workerHardLimit'
-  | 'workerIdleReleaseMinutes';
+type WorkerLimitKey = 'workerSoftLimit' | 'workerHardLimit';
+type CollaborationSettingKey = WorkerLimitKey | 'workerIdleReleaseMinutes';
+
+function WorkerLimitInput({ id, setting, settings, persist, resetControls }: {
+  id: string;
+  setting: WorkerLimitKey;
+  settings: CollaborationSettings;
+  persist: (key: WorkerLimitKey, value: number) => void;
+  resetControls: React.RefObject<HTMLDivElement | null>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const min = setting === 'workerSoftLimit' ? 1 : settings.workerSoftLimit;
+  const max = setting === 'workerSoftLimit' ? settings.workerHardLimit : 20;
+  const commit = (raw: number) => {
+    setDraft(null);
+    if (!Number.isInteger(raw) || raw <= 0) return;
+    const value = Math.max(min, Math.min(max, raw));
+    if (value !== settings[setting]) persist(setting, value);
+  };
+
+  return (
+    <SettingsTextInput
+      data-setting-id={collaborationSettings[setting].id}
+      id={id}
+      aria-describedby={`${id}-hint`}
+      type="number"
+      min={min}
+      max={max}
+      value={draft ?? String(settings[setting])}
+      onChange={(text) => {
+        const raw = Number(text);
+        const canAppendDigit = raw * 10 <= max;
+        if (!Number.isInteger(raw) || raw < min || canAppendDigit) setDraft(text);
+        else commit(raw);
+      }}
+      onBlur={(event) => {
+        if (resetControls.current?.contains(event.relatedTarget)) setDraft(null);
+        else if (draft !== null) commit(Number(draft));
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'Enter') event.currentTarget.blur();
+        if (event.key === 'Escape' && draft !== null) {
+          event.stopPropagation();
+          setDraft(null);
+        }
+      }}
+      size="md"
+      className="w-24 shrink-0"
+    />
+  );
+}
 
 export function CollaborationSection() {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<CollaborationSettings | null>(null);
+  const revision = useRef(0);
 
   useEffect(() => {
+    let current = true;
     void window.electronAPI.localDb.orcaWorkflows
       .getCollaborationSettings?.()
       .then((s) => {
         const c = s as CollaborationSettings;
-        if (c && typeof c.workerSoftLimit === 'number') setSettings(c);
+        if (current && c && typeof c.workerSoftLimit === 'number') setSettings(c);
       })
       .catch(() => {
-        setSettings({ workerSoftLimit: 5, workerHardLimit: 8, workerIdleReleaseMinutes: 0 });
+        if (current) setSettings({ ...DEFAULT_ORCA_COLLABORATION_SETTINGS });
       });
+    return () => {
+      current = false;
+      revision.current++;
+    };
   }, []);
 
   const persist = (key: CollaborationSettingKey, value: number) => {
-    setSettings((prev) => prev ? { ...prev, [key]: value, isCustomized: true } : prev);
+    const request = ++revision.current;
+    setSettings((prev) => (prev ? { ...prev, [key]: value, isCustomized: true } : prev));
     void window.electronAPI.localDb.orcaWorkflows
       .setCollaborationSetting?.(key, value)
-      .then((next) => setSettings(next as CollaborationSettings))
-      .catch(() => {});
+      .then((next) => {
+        if (request === revision.current) setSettings(next as CollaborationSettings);
+      })
+      .catch(async () => {
+        if (request !== revision.current) return;
+        toast.error(t('localAgent.saveFailed'));
+        const saved = await window.electronAPI.localDb.orcaWorkflows.getCollaborationSettings()
+          .catch(() => settings);
+        if (request === revision.current) setSettings(saved as CollaborationSettings);
+      });
   };
 
   if (!settings) {
@@ -71,110 +114,139 @@ export function CollaborationSection() {
   }
 
   return (
-    <div className="flex flex-col gap-[14px]">
-      {/* min-h 锁住标题行高度:DefaultOverrideControls 未自定义时返回 null,若不预留
-          高度,首次改动让「已自定义」+ 恢复按钮(30px)出现会把整段往下顶,列表抖一下。 */}
-      <div className="flex min-h-[30px] items-center justify-between gap-3">
-        <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-          {t('settings.collaboration.title')}
-        </h2>
-        <DefaultOverrideControls
-          isCustomized={Boolean(settings.isCustomized)}
-          onReset={() => {
-            void window.electronAPI.localDb.orcaWorkflows
-              .resetCollaborationSettings?.()
-              .then((next) => {
-                setSettings(next as CollaborationSettings);
-                toast.success(t('settings.defaults.restored'));
-              })
-              .catch((err) => {
-                toast.error(err instanceof Error ? err.message : t('settings.defaults.restoreFailed'));
-              });
+    <CollaborationSectionView
+      settings={settings}
+      persist={persist}
+      modelField={
+        <RemoteWorkerModelField
+          value={settings.remoteWorkerModel}
+          onChange={async (choice: OrcaRemoteWorkerDefault | null) => {
+            const request = ++revision.current;
+            try {
+              const next = await window.electronAPI.localDb.orcaWorkflows.setCollaborationSetting('remoteWorkerModel', choice);
+              if (request === revision.current) setSettings(next as CollaborationSettings);
+              return true;
+            } catch {
+              toast.error(t('localAgent.saveFailed'));
+              return false;
+            }
           }}
         />
-      </div>
+      }
+      reset={() => {
+        const request = ++revision.current;
+        void window.electronAPI.localDb.orcaWorkflows
+          .resetCollaborationSettings?.()
+          .then((next) => {
+            if (request !== revision.current) return;
+            setSettings(next as CollaborationSettings);
+            toast.success(t('settings.defaults.restored'));
+          })
+          .catch(() => toast.error(t('settings.defaults.restoreFailed')));
+      }}
+    />
+  );
+}
 
-      <div className={CARD_CLASS}>
-        {/* Worker Soft Limit */}
-        <label className={ROW_CLASS}>
-          <span className="flex min-w-0 flex-col gap-1">
-            <span id={collaborationSettings.workerSoftLimit.targetId} className={ROW_LABEL_CLASS} style={{ letterSpacing: '0.12px' }}>
+export function CollaborationSectionView({
+  settings,
+  persist,
+  reset,
+  headingStatus,
+  modelField,
+}: {
+  settings: CollaborationSettings;
+  persist: (key: CollaborationSettingKey, value: number) => void;
+  reset: () => void;
+  headingStatus?: React.ReactNode;
+  modelField?: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  const idPrefix = useId();
+  const resetControls = useRef<HTMLDivElement>(null);
+
+  return (
+    <SettingsSection
+      title={t('settings.collaboration.title')}
+      action={
+        headingStatus ??
+        <div ref={resetControls} className="flex min-h-[30px] items-center">
+          <DefaultOverrideControls
+            isCustomized={Boolean(settings.isCustomized)}
+            onReset={reset}
+          />
+        </div>
+      }
+    >
+      <SettingsCard>
+        {modelField && <SettingsRow
+          title={<span id={collaborationSettings.remoteWorkerModel.targetId}>{t(collaborationSettings.remoteWorkerModel.titleKey)}</span>}
+          hint={t(collaborationSettings.remoteWorkerModel.descriptionKey)}
+          wrap
+          trailing={modelField}
+        />}
+        <SettingsRow
+          title={
+            <label id={collaborationSettings.workerSoftLimit.targetId} htmlFor={`${idPrefix}-soft`}>
               {t(collaborationSettings.workerSoftLimit.titleKey)}
-            </span>
-            <span className={ROW_HINT_CLASS}>
-              {t(collaborationSettings.workerSoftLimit.descriptionKey)}
-            </span>
-          </span>
-          <SettingsTextInput data-setting-id={collaborationSettings.workerSoftLimit.id}
-            type="number"
-            min={1}
-            max={settings.workerHardLimit}
-            value={String(settings.workerSoftLimit)}
-            onChange={(text) => {
-              const v = Math.max(1, Math.min(settings.workerHardLimit, Number(text) || 1));
-              persist('workerSoftLimit', v);
-            }}
-            size="md"
-            className="w-24 shrink-0"
-          />
-        </label>
+            </label>
+          }
+          hint={<span id={`${idPrefix}-soft-hint`}>{t(collaborationSettings.workerSoftLimit.descriptionKey)}</span>}
+          trailing={
+            <WorkerLimitInput
+              id={`${idPrefix}-soft`}
+              setting="workerSoftLimit"
+              settings={settings}
+              persist={persist}
+              resetControls={resetControls}
+            />
+          }
+        />
 
-        <div className={DIVIDER_CLASS} />
-
-        {/* Worker Hard Limit */}
-        <label className={ROW_CLASS}>
-          <span className="flex min-w-0 flex-col gap-1">
-            <span id={collaborationSettings.workerHardLimit.targetId} className={ROW_LABEL_CLASS} style={{ letterSpacing: '0.12px' }}>
+        <SettingsRow
+          title={
+            <label id={collaborationSettings.workerHardLimit.targetId} htmlFor={`${idPrefix}-hard`}>
               {t(collaborationSettings.workerHardLimit.titleKey)}
-            </span>
-            <span className={ROW_HINT_CLASS}>
-              {t(collaborationSettings.workerHardLimit.descriptionKey)}
-            </span>
-          </span>
-          <SettingsTextInput data-setting-id={collaborationSettings.workerHardLimit.id}
-            type="number"
-            min={settings.workerSoftLimit}
-            max={20}
-            value={String(settings.workerHardLimit)}
-            onChange={(text) => {
-              const v = Math.max(
-                settings.workerSoftLimit,
-                Math.min(20, Number(text) || settings.workerSoftLimit),
-              );
-              persist('workerHardLimit', v);
-            }}
-            size="md"
-            className="w-24 shrink-0"
-          />
-        </label>
+            </label>
+          }
+          hint={<span id={`${idPrefix}-hard-hint`}>{t(collaborationSettings.workerHardLimit.descriptionKey)}</span>}
+          trailing={
+            <WorkerLimitInput
+              id={`${idPrefix}-hard`}
+              setting="workerHardLimit"
+              settings={settings}
+              persist={persist}
+              resetControls={resetControls}
+            />
+          }
+        />
 
-        <div className={DIVIDER_CLASS} />
-
-        {/* Idle Release Minutes */}
-        <label className={ROW_CLASS}>
-          <span className="flex min-w-0 flex-col gap-1">
-            <span id={collaborationSettings.idleRelease.targetId} className={ROW_LABEL_CLASS} style={{ letterSpacing: '0.12px' }}>
+        <SettingsRow
+          title={
+            <label id={collaborationSettings.idleRelease.targetId} htmlFor={`${idPrefix}-idle`}>
               {t(collaborationSettings.idleRelease.titleKey)}
-            </span>
-            <span className={ROW_HINT_CLASS}>
-              {t(collaborationSettings.idleRelease.descriptionKey)}
-            </span>
-          </span>
-          <SettingsTextInput data-setting-id={collaborationSettings.idleRelease.id}
-            type="number"
-            min={0}
-            max={120}
-            value={String(settings.workerIdleReleaseMinutes)}
-            onChange={(text) => {
-              const raw = Number(text);
-              const v = Math.max(0, Math.min(120, Number.isFinite(raw) ? Math.trunc(raw) : 0));
-              persist('workerIdleReleaseMinutes', v);
-            }}
-            size="md"
-            className="w-24 shrink-0"
-          />
-        </label>
-      </div>
-    </div>
+            </label>
+          }
+          hint={<span id={`${idPrefix}-idle-hint`}>{t(collaborationSettings.idleRelease.descriptionKey)}</span>}
+          trailing={
+            <SettingsTextInput data-setting-id={collaborationSettings.idleRelease.id}
+              id={`${idPrefix}-idle`}
+              aria-describedby={`${idPrefix}-idle-hint`}
+              type="number"
+              min={0}
+              max={120}
+              value={String(settings.workerIdleReleaseMinutes)}
+              onChange={(text) => {
+                const raw = Number(text);
+                const v = Math.max(0, Math.min(120, Number.isFinite(raw) ? Math.trunc(raw) : 0));
+                persist('workerIdleReleaseMinutes', v);
+              }}
+              size="md"
+              className="w-24 shrink-0"
+            />
+          }
+        />
+      </SettingsCard>
+    </SettingsSection>
   );
 }

@@ -1,33 +1,45 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
+import { useJsonSnapshotState } from '@/utils/useStableValue';
+import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import * as Crypto from 'expo-crypto';
 import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import { chatAccessLost, type ChatMessage } from './chatServerClient';
 import { useChatClient } from './useChatServer';
-import { peekCloudConversation, readCloudConversation, cacheCloudConversation, forgetCloudConversation, subscribeCloudConversationInvalidation } from './cloudConversationCache';
+import { peekCloudConversation, readCloudConversation, cacheCloudConversation, forgetCloudConversation, retainCloudConversationCache, subscribeCloudConversationInvalidation } from './cloudConversationCache';
 
-/** Same name-keyed room operation as the desktop (sha256 hex of the room name). */
 const sha256Hex = (text: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, text, { encoding: Crypto.CryptoEncoding.HEX });
 
 type RoomState = {
   identity: string; roomId: string | null; messages: ChatMessage[]; before: string | null;
   status: 'loading' | 'ready' | 'error'; loadingOlder: boolean;
   historyRevision?: string;
+  clearedAtMs?: number | null;
 };
 
-/** The companion's read-only 1:1 cloud conversation: the latest page, then older pages on demand. */
+function isMessageAtOrBeforeClear(message: ChatMessage, clearedAtMs: number | null | undefined): boolean {
+  if (typeof clearedAtMs !== 'number' || !Number.isSafeInteger(clearedAtMs) || clearedAtMs <= 0) return false;
+  const createdAt = Date.parse(message.createdAt);
+  return Number.isFinite(createdAt) && createdAt <= clearedAtMs;
+}
+
 export function useCloudCompanionRoom(actorId: string, name: string, enabled: boolean) {
   const api = useChatClient();
   const identity = `${api.owner}:${actorId}`;
   const active = useRef(identity); active.current = identity;
   const initial = (): RoomState => ({ identity, roomId: null, messages: [], before: null, status: 'loading', loadingOlder: false });
-  const [state, setState] = useState<RoomState>(() => { const saved = enabled ? peekCloudConversation(actorId) : null;
+  const [state, setState] = useJsonSnapshotState<RoomState>(() => { const saved = enabled ? peekCloudConversation(actorId) : null;
     return saved ? { ...initial(), ...saved, status: 'ready' } : initial(); });
   const latest = useRef(state); latest.current = state;
   const generation = useRef(0);
   const olderPending = useRef(false);
   const valid = () => api.current() && active.current === identity;
+  const activeRoomId = state.identity === identity ? state.roomId : null;
+  useEffect(() => {
+    if (!enabled || !actorId) return;
+    return retainCloudConversationCache(actorId, activeRoomId);
+  }, [actorId, activeRoomId, enabled]);
   useEffect(() => subscribeCloudConversationInvalidation(id => {
     if (id !== actorId || !valid()) return;
     generation.current++;
@@ -48,16 +60,42 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
     const previous = latest.current.identity === identity ? latest.current : null;
     try {
       const roomId = previous?.roomId ?? await api.client.companionRoom(actorId, name, sha256Hex);
-      const page = await api.client.history(roomId, undefined, previous?.messages.map(message => message.id));
+      const readClear = typeof api.client.companionClearBoundary === 'function'
+        ? api.client.companionClearBoundary(actorId).catch(() => previous?.clearedAtMs ?? null)
+        : Promise.resolve(previous?.clearedAtMs ?? null);
+      const [page, remoteClearedAt] = await Promise.all([
+        api.client.history(roomId, undefined, previous?.messages.map(message => message.id)),
+        readClear,
+      ]);
       if (run !== generation.current || !valid()) return;
-      // Keep pages already loaded above the refreshed newest page.
+      const clearedAtMs = typeof remoteClearedAt === 'number' && Number.isSafeInteger(remoteClearedAt) && remoteClearedAt > 0
+        ? (typeof previous?.clearedAtMs === 'number' ? Math.max(previous.clearedAtMs, remoteClearedAt) : remoteClearedAt)
+        : (previous?.clearedAtMs ?? null);
+      const visiblePage = page.messages.filter(message => !isMessageAtOrBeforeClear(message, clearedAtMs));
       const fresh = new Set(page.messages.map(message => message.id));
       const updates = new Map(page.messageUpdates?.map(message => [message.id, message]));
       const sameHistory = !page.historyRevision || page.historyRevision === previous?.historyRevision;
+      const hitClearBoundary = clearedAtMs !== null
+        && (page.messages.some(message => isMessageAtOrBeforeClear(message, clearedAtMs))
+          || (sameHistory && previous?.roomId === roomId
+            && previous.messages.some(message => isMessageAtOrBeforeClear(message, clearedAtMs))));
       const kept = sameHistory && previous?.roomId === roomId
-        ? previous.messages.filter(message => !fresh.has(message.id)).map(message => updates.get(message.id) ?? message) : [];
-      const next = { identity, roomId, messages: [...page.messages, ...kept], before: kept.length ? previous!.before : page.before,
-        historyRevision: page.historyRevision, status: 'ready' as const, loadingOlder: false };
+        ? previous.messages
+          .filter(message => !fresh.has(message.id) && !isMessageAtOrBeforeClear(message, clearedAtMs))
+          .map(message => updates.get(message.id) ?? message)
+          .filter(message => !isMessageAtOrBeforeClear(message, clearedAtMs))
+        : [];
+      const nextBefore = hitClearBoundary ? null : (kept.length ? previous!.before : page.before);
+      const next = reuseJsonSnapshot(previous, {
+        identity,
+        roomId,
+        messages: [...visiblePage, ...kept],
+        before: nextBefore,
+        historyRevision: page.historyRevision,
+        ...(clearedAtMs !== null ? { clearedAtMs } : {}),
+        status: 'ready' as const,
+        loadingOlder: false,
+      });
       void cacheCloudConversation(actorId, next); setState(next);
     } catch (error) {
       if (run !== generation.current || !valid()) return;
@@ -86,8 +124,11 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
         setState(old => ({ ...old, messages: [], before: null, status: 'loading', loadingOlder: false }));
         await reload(); return;
       }
+      const clearedAtMs = current.clearedAtMs ?? null;
       const ids = new Set(current.messages.map(message => message.id));
-      const next = { ...current, messages: [...current.messages, ...page.messages.filter(message => !ids.has(message.id))], before: page.before, loadingOlder: false };
+      const visibleOlder = page.messages.filter(message => !ids.has(message.id) && !isMessageAtOrBeforeClear(message, clearedAtMs));
+      const hitClearBoundary = clearedAtMs !== null && page.messages.some(message => isMessageAtOrBeforeClear(message, clearedAtMs));
+      const next = { ...current, messages: [...current.messages, ...visibleOlder], before: hitClearBoundary ? null : page.before, loadingOlder: false };
       void cacheCloudConversation(actorId, { ...next, roomId: current.roomId }); setState(next);
     } catch (error) {
       if (valid() && run === generation.current) {
@@ -96,13 +137,10 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
       }
     } finally {
       olderPending.current = false;
-      // A refresh can invalidate this page without replacing the visible state if it fails.
-      // Settle this request's loading indicator even when its message result was discarded.
       if (valid()) setState(old => old.identity === identity && old.roomId === current.roomId && old.loadingOlder
         ? { ...old, loadingOlder: false } : old);
     }
   }, [actorId, api, identity, reload]);
-  /** The signed address of one attachment, fetched when it is opened (a stale address is simply fetched again). */
   const media = useCallback(async (mediaId: string): Promise<BotGroupAttachment> => {
     const current = latest.current;
     if (current.identity !== identity || !current.roomId) throw new Error('OWNER_CHANGED');

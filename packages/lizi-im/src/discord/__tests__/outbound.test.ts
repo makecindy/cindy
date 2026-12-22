@@ -59,8 +59,8 @@ describe('DiscordIM outbound', () => {
     expect(result).toEqual({ messageId: 'dm-1|m1' });
   });
 
-  it('allows files exactly at the 8MiB boundary', async () => {
-    const file = tempFile(8 * 1024 * 1024);
+  it('lets Discord decide the target limit above 20 MiB', async () => {
+    const file = tempFile(24 * 1024 * 1024 + 1);
     const channel = makeChannel('dm-1');
     const im = makeIm(channel);
 
@@ -72,8 +72,8 @@ describe('DiscordIM outbound', () => {
     });
   });
 
-  it('rejects files over 8MiB before upload', async () => {
-    const file = tempFile(8 * 1024 * 1024 + 1);
+  it('rejects files occupying the entire 25 MiB request before upload', async () => {
+    const file = tempFile(25 * 1024 * 1024);
     const channel = makeChannel('dm-1');
     const im = makeIm(channel);
 
@@ -128,6 +128,21 @@ describe('DiscordIM outbound', () => {
     expect(channel.send).toHaveBeenCalledTimes(2);
     expect(fileAttachments(channel.send.mock.calls[0]?.[0])).toEqual(files.slice(0, 10));
     expect(fileAttachments(channel.send.mock.calls[1]?.[0])).toEqual(files.slice(10));
+  });
+
+  it('delivers the streaming final when a leading chunk contains only whitespace', async () => {
+    const channel = makeChannel('dm-1');
+    const progress = { ...await channel.messages.fetch(), delete: vi.fn(async () => {}) };
+    channel.messages.fetch.mockResolvedValue(progress);
+    const im = makeIm(channel);
+    const handle = await im.startStreamingText('user-1');
+    const answer = 'First line of the answer\nSecond line of the answer';
+
+    await handle.finalize(`${'\n'.repeat(2000)}${answer}`);
+
+    expect(progress.edit).toHaveBeenCalledWith(answer);
+    expect(progress.delete).not.toHaveBeenCalled();
+    expect(channel.send).toHaveBeenCalledTimes(1);
   });
 
   it('batches streaming image uploads by request size', async () => {

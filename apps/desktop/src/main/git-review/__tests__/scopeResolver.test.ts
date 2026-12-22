@@ -67,12 +67,32 @@ describe('git-review scopeResolver', () => {
       fallbackWorktreePath: '/repo/wt-store',
       fallbackWorkingDir: '/repo/main',
     });
-    // 生产侧会对 workdir/repoRoot 做 path.resolve,win32 下补盘符,期望值同样 resolve。
     expect(scope).toMatchObject({
       workdir: path.resolve('/repo/wt-store'),
       repoRoot: path.resolve('/repo/wt-store'),
       branch: 'xdt/task',
       disabledReason: null,
+    });
+  });
+
+  it('reports the selected linked worktree as the Review source when no managed binding exists', async () => {
+    const d = deps({
+      getSessionRow: vi.fn().mockResolvedValue({
+        id: 's1', workingDir: '/repo/wt-new', worktreePath: null, remoteHostId: null,
+      }),
+      getManagedWorktreePath: vi.fn().mockReturnValue(null),
+      resolveSessionDir: vi.fn().mockResolvedValue({
+        workdir: '/repo/wt-new', head: { kind: 'branch', branch: 'fix/new', shortSha: 'abc1234' }, source: 'worktree',
+      }),
+      git: vi.fn(async (args: readonly string[]) => ({
+        stdout: args.includes('--show-toplevel') ? '/repo/wt-new\n' : 'abcdef\n',
+        stderr: '', exitCode: 0,
+      })),
+    });
+    const scope = await resolveReviewScope('s1', d);
+    expect(scope).toMatchObject({ workdir: path.resolve('/repo/wt-new'), branch: 'fix/new', source: 'worktree' });
+    expect(scope.resolutionChain.find((step) => step.source === 'worktree')).toMatchObject({
+      path: '/repo/wt-new', ok: true,
     });
   });
 

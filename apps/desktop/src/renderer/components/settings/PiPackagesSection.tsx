@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, Puzzle, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -14,9 +14,16 @@ import type {
 import { isRelativeLocalPiPackageSource } from '@/../shared/piPackages';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
+import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsTextInput } from './SettingsTextInput';
 
 const CARD_CLASS = cn(
@@ -52,8 +59,6 @@ function packageRecoveryKey(recovery: unknown) {
 }
 
 function packageFailureMessage(message: string, t: ReturnType<typeof useTranslation>['t']): string {
-  // Electron preserves only code/message. Decode the existing optional suffix
-  // here; keep legacy plain messages, but never render machine diagnostic JSON.
   const offset = message.lastIndexOf(' {');
   if (offset < 0) return message;
   try {
@@ -167,16 +172,21 @@ function packageCompatibilityNoticeCount(pkg: PiPackageView): number {
   return resourceNotices + runtimeNotices + (pkg.warning ? 1 : 0);
 }
 
+const piPackagesCache = createOwnerScopedLruCache<string, { available: boolean; packages: PiPackageView[] }>(4);
+const PI_PACKAGES_CACHE_KEY = 'local';
+
 export function PiPackagesSection() {
   const { t } = useTranslation();
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const cachedPiPackages = piPackagesCache.get(PI_PACKAGES_CACHE_KEY, owner);
   const [source, setSource] = useState('');
-  const [packages, setPackages] = useState<PiPackageView[]>([]);
-  const [available, setAvailable] = useState(true);
-  const [loadState, setLoadState] = useState<PiPackagesLoadState>('loading');
+  const [packages, setPackages] = useState<PiPackageView[]>(() => cachedPiPackages?.packages ?? []);
+  const [available, setAvailable] = useState(() => cachedPiPackages?.available ?? true);
+  const [loadState, setLoadState] = useState<PiPackagesLoadState>(() => (cachedPiPackages ? 'ready' : 'loading'));
   const [busy, setBusy] = useState<PiPackageBusyOperation | null>(null);
   const [expandedSources, setExpandedSources] = useState<Set<string>>(() => new Set());
   const mountedRef = useRef(false);
-  const hasLoadedRef = useRef(false);
+  const hasLoadedRef = useRef(Boolean(cachedPiPackages));
   const loadGenerationRef = useRef(0);
   const mutationInFlightRef = useRef(false);
   const tRef = useRef(t);
@@ -184,16 +194,18 @@ export function PiPackagesSection() {
 
   const load = useCallback(async () => {
     const generation = ++loadGenerationRef.current;
+    const owner = getDataOwnerGeneration();
     if (!hasLoadedRef.current) setLoadState('loading');
     try {
       const result = await window.electronAPI.maker.listPiPackages();
-      if (!mountedRef.current || generation !== loadGenerationRef.current) return;
+      if (!mountedRef.current || generation !== loadGenerationRef.current || !isDataOwnerGenerationCurrent(owner)) return;
       hasLoadedRef.current = true;
+      piPackagesCache.set(PI_PACKAGES_CACHE_KEY, { available: result.available, packages: result.packages }, owner);
       setAvailable(result.available);
       setPackages(result.packages);
       setLoadState('ready');
     } catch {
-      if (!mountedRef.current || generation !== loadGenerationRef.current) return;
+      if (!mountedRef.current || generation !== loadGenerationRef.current || !isDataOwnerGenerationCurrent(owner)) return;
       setLoadState('error');
       toast.error(tRef.current('settings.piPackages.operationFailed'));
     }
@@ -212,6 +224,19 @@ export function PiPackagesSection() {
     };
   }, [load]);
 
+  const loadedOwnerRef = useRef(owner);
+  useEffect(() => {
+    if (loadedOwnerRef.current === owner) return;
+    loadedOwnerRef.current = owner;
+    const cached = piPackagesCache.get(PI_PACKAGES_CACHE_KEY, owner);
+    hasLoadedRef.current = Boolean(cached);
+    setPackages(cached?.packages ?? []);
+    setAvailable(cached?.available ?? true);
+    setLoadState(cached ? 'ready' : 'loading');
+    setExpandedSources(new Set());
+    void load();
+  }, [owner, load]);
+
   const runMutation = async (
     action: PiPackageMutationAction,
     packageSource: string,
@@ -227,8 +252,6 @@ export function PiPackagesSection() {
         ...options,
       });
       if (mountedRef.current) {
-        // Any older refresh started before this mutation must not overwrite the
-        // authoritative mutation receipt when it eventually resolves.
         loadGenerationRef.current += 1;
         hasLoadedRef.current = true;
         setLoadState(result.projectionUnavailable ? 'error' : 'ready');
@@ -238,16 +261,11 @@ export function PiPackagesSection() {
         }
         if (action === 'install' && result.affectedPackage?.enabled) setSource('');
       }
-      // A confirmed native success survives a missing Cindy projection. Older
-      // receipts still need their enabled-package evidence; changed alone is
-      // not proof that installation succeeded.
       if (action === 'install' && result.nativeCommandSucceeded !== true
         && result.affectedPackage?.enabled !== true) {
         toast.error(t('settings.piPackages.operationFailed'));
         return false;
       }
-      // Toasts are app-level feedback: even if the user leaves this panel while
-      // the host mutation is running, they still need the final outcome.
       const successKey =
         action === 'install' && result.affectedPackage?.enabled
           ? 'settings.piPackages.success.installEnabled'
@@ -266,8 +284,6 @@ export function PiPackagesSection() {
       }
       const diagnostic = result.diagnostics?.find((entry) => entry.phase === 'cindy-analysis');
       if (diagnostic) {
-        // Projection failure must not hide the host's recovery decision.
-        // Timeout/unknown outcomes may require checking state before retrying.
         const recoveryKey = packageRecoveryKey(diagnostic.recovery);
         toast.error(`${t('settings.piPackages.warning.analysisIncomplete')} ${t(recoveryKey)}`);
       }
@@ -301,30 +317,20 @@ export function PiPackagesSection() {
     });
   };
   return (
-    <div className="flex flex-col gap-8">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-          {t('settings.piPackages.title')}
-        </h2>
-        <p className="text-12 leading-[1.45] text-[var(--settings-section-desc)]">
-          {t('settings.piPackages.description')}
-        </p>
-      </div>
+    <SettingsSection
+      variant="page"
+      title={t('settings.piPackages.title')}
+      description={t('settings.piPackages.description')}
+    >
 
-      <section className="flex flex-col gap-3" aria-labelledby="pi-extension-install-title">
-        <div className="flex flex-col gap-1">
-          <h3
-            id="pi-extension-install-title"
-            className="text-14 font-medium text-[var(--settings-section-sublabel)]"
-          >
-            {t('settings.piPackages.installSectionTitle')}
-          </h3>
-          <p className="text-12 leading-[1.45] text-[var(--settings-section-desc)]">
-            {t('settings.piPackages.installSectionDescription')}
-          </p>
-        </div>
-        <div className={CARD_CLASS}>
-          <div className="flex items-center gap-2 px-4 py-4">
+      <SettingsSection
+        aria-labelledby="pi-extension-install-title"
+        titleId="pi-extension-install-title"
+        title={t('settings.piPackages.installSectionTitle')}
+        description={t('settings.piPackages.installSectionDescription')}
+      >
+        <SettingsCard>
+          <SettingsBlock className="flex items-center gap-2">
             <SettingsTextInput
               value={source}
               onChange={setSource}
@@ -352,21 +358,20 @@ export function PiPackagesSection() {
               {busy?.action === 'install' ? <Spinner size={14} /> : <Puzzle size={14} />}
               {t('settings.piPackages.install')}
             </Button>
-          </div>
-          <div className="mx-4 h-px bg-[var(--settings-theme-card-border)]" />
-          <p className="px-4 py-3 text-12 leading-[1.45] text-[var(--settings-section-desc)]">
-            {t('settings.piPackages.inspectionHint')}
-          </p>
-        </div>
-      </section>
+          </SettingsBlock>
+          <SettingsBlock>
+            <p className="text-12 leading-[1.45] text-[var(--settings-section-desc)]">
+              {t('settings.piPackages.inspectionHint')}
+            </p>
+          </SettingsBlock>
+        </SettingsCard>
+      </SettingsSection>
 
-      <section className="flex flex-col gap-3" aria-labelledby="pi-extension-installed-title">
-        <h3
-          id="pi-extension-installed-title"
-          className="text-14 font-medium text-[var(--settings-section-sublabel)]"
-        >
-          {t('settings.piPackages.installedSectionTitle')}
-        </h3>
+      <SettingsSection
+        aria-labelledby="pi-extension-installed-title"
+        titleId="pi-extension-installed-title"
+        title={t('settings.piPackages.installedSectionTitle')}
+      >
 
         {loadState === 'loading' && (
           <div
@@ -548,7 +553,7 @@ export function PiPackagesSection() {
             );
           })}
         </div>
-      </section>
-    </div>
+      </SettingsSection>
+    </SettingsSection>
   );
 }

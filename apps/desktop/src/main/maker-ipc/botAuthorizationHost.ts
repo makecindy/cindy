@@ -1,6 +1,6 @@
 import { getSessionRewindGeneration, withSendToSessionLock } from './sendToSessionLock.js';
 import { shell } from 'electron';
-import { t } from '../i18n.js';
+import { t } from '../i18n.desktop.js';
 import { and, eq, inArray, isNull, ne, or, gt, like, desc } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
 import { botSessionLinks, botProfiles, sessions, messages } from '../localDb/schema.js';
@@ -25,7 +25,7 @@ import {
 } from '../cindy-brain/index.js';
 import { getGhostSetupChangeBus } from '../cindy-brain/ghostSetupChangeBus.js';
 import { ghostInstallApprovalToken } from '../../shared/ghost.js';
-import { classifyGhostVisibility } from '../cindy-brain/ghostVisibility.js';
+import { classifyGhostVisibility } from '../cindy-brain/ghostVisibility.desktop.js';
 import { installedGhostStoragePart, installedGhostMutationTargetToken } from '../../shared/pluginIdentity.js';
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 import {
@@ -34,7 +34,7 @@ import {
   runGrokOAuthLogin,
   getGrokOAuthCredentialGeneration,
   cancelGrokOAuthLogin,
-} from '../maker-host/grok-oauth-login.js';
+} from '../maker-host/grok-oauth-login.desktop.js';
 import { toReauthInteractionAssessment } from '../cindy-brain/ghostSetupCoordinator.js';
 import { initBotAuthorizationService } from './botAuthorizationService.js';
 import { botAuthorizationImChannel, readBotAuthorizationCard } from '../../shared/botAuthorization.js';
@@ -44,34 +44,9 @@ import { sanitizeGhostSetupSnapshotForDesktop } from '../cindy-brain/ghostSetupI
 import { createLogger } from '../logger.js';
 const log = createLogger('bot-authorization');
 
-/** Uses the canonical DB link, never an agent-supplied bot identity. */
-export async function isBotAuthorizationSession(sessionId: string): Promise<boolean> {
-  return (await readBotAuthorizationBot(sessionId)) !== null;
-}
+export { isBotAuthorizationSession } from './botAuthorizationIdentity.js';
+import { isBotAuthorizationSession, readBotAuthorizationBot } from './botAuthorizationIdentity.js';
 
-/** The active teammate whose owner chat this session is; null for every other caller. */
-async function readBotAuthorizationBot(sessionId: string): Promise<{ id: string; name: string } | null> {
-  const [row] = await getDbClient()
-    .drizzle.select({ id: botSessionLinks.botId, status: botProfiles.status, name: botProfiles.displayName })
-    .from(botSessionLinks)
-    .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-    .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-    .where(
-      and(
-        eq(botSessionLinks.sessionId, sessionId),
-        // The owner's Bot Chat: the permanent Chat and its private-chat topics.
-        inArray(botSessionLinks.role, ['canonical', 'thread', 'routine']),
-        isNull(botSessionLinks.archivedAt),
-        ne(sessions.status, 'deleted'),
-        ne(sessions.status, 'archived'),
-        isNull(sessions.remoteHostId),
-      ),
-    )
-    .limit(1);
-  return row?.status === 'active' ? { id: row.id, name: row.name ?? '' } : null;
-}
-
-/** Adapts existing Host credentials and plugin configuration into the same card lifecycle. */
 export function initializeBotAuthorizationHost(
   resume: (card: BotAuthorizationCard, validate: () => Promise<void>, assertCurrent: () => void) => Promise<void>,
   captureInputGuard: (sessionId: string) => () => void = () => () => {},
@@ -85,7 +60,7 @@ export function initializeBotAuthorizationHost(
       !(await isBotAuthorizationSession(sessionId)) ||
       !isDataOwnerBroadcastScopeCurrent(scope)
     )
-      throw new Error('Authorization owner or teammate is unavailable');
+      throw new Error('Authorization owner or buddy is unavailable');
   };
   const service: Parameters<typeof initBotAuthorizationService>[0] = {
     async adapter(sessionId, target) {
@@ -100,7 +75,7 @@ export function initializeBotAuthorizationHost(
       const imChannel = target.kind === 'host' ? botAuthorizationImChannel(target.id) : null;
       if (imChannel) {
         const bot = await readBotAuthorizationBot(sessionId);
-        if (!bot) throw new Error('Authorization owner or teammate is unavailable');
+        if (!bot) throw new Error('Authorization owner or buddy is unavailable');
         return createBotImAuthorizationAdapter({
           channel: imChannel,
           bot,
@@ -124,7 +99,6 @@ export function initializeBotAuthorizationHost(
                 await getGrokAccessToken();
                 ready = hasGrokOAuthLogin();
               } catch {
-                /* offer login */
               }
             }
             await assertSession(sessionId);
@@ -205,8 +179,6 @@ export function initializeBotAuthorizationHost(
           const assessment = getGhostSetupAssessment(instanceId);
           if (!target.reauthorize) return assessment;
           const suggested = toReauthInteractionAssessment(assessment);
-          // A plugin-wide OAuth event (or successful action) cannot satisfy a
-          // credential whose authoritative scope/reauth requirement still exists.
           if (suggested) return suggested;
           if (reconnected) return assessment;
           if (assessment.state !== 'ready') return assessment;
@@ -288,7 +260,6 @@ export function initializeBotAuthorizationHost(
         const clientId = `bot-authorization:${card.snapshot.requestId}`;
         const phase = card.snapshot.steps.find((s) => s.phase !== 'satisfied')?.phase ?? 'satisfied';
         const fallback = `${card.snapshot.ghost.name} · ${t(`newChat.pluginSetup.phase.${phase}`)}${card.snapshot.terminal ? '' : ` · ${t('newChat.pluginSetup.completeOnDesktop')}`}`;
-        // Only the presentation is stored. Current assessment/actions are re-read on every click.
         assertCurrent?.();
         await createMessage(
           card.sessionId,

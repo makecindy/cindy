@@ -2,11 +2,19 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WallpaperSettingsProvider, useWallpaperSettings } from '../useWallpaperSettings';
+import {
+  WallpaperSettingsProvider,
+  useWallpaperSettings,
+  useSetRouteCompanionWallpaper,
+  usePreviewCompanionWallpaper,
+  useCompanionWallpaperSettings,
+} from '../useWallpaperSettings';
+import type { CompanionWallpaperMap } from '@/../shared/companionWallpapers';
 import { DEFAULT_APPEARANCE_SETTINGS } from '@/../shared/appearanceSettings';
 import type { WallpaperDownloadProgress } from '@/../shared/appearanceSettings';
 import manifest from '@/../shared/wallpaper-video-manifest.json';
 import { getBuiltinWallpaperBackground } from '@/lib/wallpaper';
+import { useReducedMotion } from '../useReducedMotion';
 
 function Controls() {
   const settings = useWallpaperSettings();
@@ -43,9 +51,33 @@ afterEach(() => {
 });
 
 describe('application wallpaper lifecycle', () => {
-  // #8591: A -> B must show B's preview immediately, then its decoded original.
-  // Existing coverage required retaining A instead. Minimal input: two selections
-  // with out-of-order image downloads; unit tier, real provider and canvas.
+  it('follows package motion through the detached window existing subscription', async () => {
+    const initial = { ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: 'cindy-window' as const,
+      wallpaperMotion: 'dynamic' as const, motion: 0 };
+    let changed!: (value: typeof initial) => void;
+    const unsubscribe = vi.fn(), ensureVideo = vi.fn().mockResolvedValue(null);
+    const onChanged = vi.fn(listener => { changed = listener; return unsubscribe; });
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal('electronAPI', { appearanceSettings: {
+      getSync: () => initial, onChanged, ensureWallpaperVideo: ensureVideo,
+      ensureWallpaperImage: vi.fn().mockResolvedValue(null),
+    } });
+    function Motion() { return <span data-testid="reduced">{String(useReducedMotion())}</span>; }
+    const { unmount } = render(<WallpaperSettingsProvider desktopBackground={false}><Motion /></WallpaperSettingsProvider>);
+    await act(async () => {});
+    expect(screen.getByTestId('reduced').textContent).toBe('true');
+    expect(ensureVideo).not.toHaveBeenCalled();
+    expect(document.querySelector('video')).toBeNull();
+    act(() => changed({ ...initial, motion: 1 }));
+    expect(screen.getByTestId('reduced').textContent).toBe('false');
+    await waitFor(() => expect(ensureVideo).toHaveBeenCalledExactlyOnceWith('cindy-window'));
+    act(() => changed(initial));
+    expect(screen.getByTestId('reduced').textContent).toBe('true');
+    expect(onChanged).toHaveBeenCalledOnce();
+    unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('shows the selected preview immediately, ignoring late downloads of the previous selection', async () => {
     const finishes = new Map<string, (url: string) => void>();
     const ensureImage = vi.fn(
@@ -109,9 +141,6 @@ describe('application wallpaper lifecycle', () => {
     expect(ensureVideo).not.toHaveBeenCalled();
   });
 
-  // #8591: failures used to pin A indefinitely. The asset hook's retry tests
-  // did not check the displayed canvas. Minimal input: ready A, failed B, retry;
-  // unit tier, covering both download and decode failures through the provider.
   it.each(['download', 'decode'])(
     'keeps B preview after %s failure and upgrades after retry',
     async (failure) => {
@@ -224,6 +253,7 @@ describe('application wallpaper lifecycle', () => {
         customWallpaperUrl: `cindy-media://client-wallpaper/${'a'.repeat(64)}.${ext}`,
       };
       const setPatch = vi.fn().mockResolvedValue(undefined);
+      const resetFields = vi.fn().mockResolvedValue(DEFAULT_APPEARANCE_SETTINGS);
       vi.stubGlobal('electronAPI', {
         appearanceSettings: {
           getSync: () => initial,
@@ -232,6 +262,7 @@ describe('application wallpaper lifecycle', () => {
             return () => {};
           },
           setPatch,
+          resetFields,
         },
       });
       const { unmount } = render(
@@ -254,8 +285,10 @@ describe('application wallpaper lifecycle', () => {
       expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('');
       fireEvent.click(screen.getByText('Reset'));
       await waitFor(() =>
-        expect(setPatch).toHaveBeenLastCalledWith(expect.objectContaining({ wallpaperBlur: null })),
+        expect(setPatch).toHaveBeenLastCalledWith({ wallpaperId: 'none', wallpaperOverlay: 0.2,
+          wallpaperVisibility: null, desktopVisibility: null, wallpaperBlur: null, wallpaperMotion: 'static' }),
       );
+      expect(resetFields).not.toHaveBeenCalled();
       expect(root.dataset.wallpaperBlur).toBeUndefined();
       unmount();
       expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('');
@@ -428,6 +461,32 @@ describe('application wallpaper lifecycle', () => {
       expect(style.getPropertyValue('--app-wallpaper-figure-position')).toBe('');
     },
   );
+  it('enables the desktop background with no wallpaper unless the window opts out', () => {
+    vi.stubGlobal('electronAPI', {
+      platform: 'darwin',
+      appearanceSettings: { getSync: () => ({
+        ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: 'none', desktopVisibility: 0.4,
+      }) },
+    });
+    const first = render(<WallpaperSettingsProvider><Controls /></WallpaperSettingsProvider>);
+    expect(document.documentElement.dataset.desktopBackground).toBe('true');
+    first.unmount();
+    render(<WallpaperSettingsProvider desktopBackground={false}><Controls /></WallpaperSettingsProvider>);
+    expect(document.documentElement.dataset.desktopBackground).toBeUndefined();
+  });
+  it.each(['darwin', 'win32'])('keeps the original %s backdrop at 0% desktop transparency', (platform) => {
+    vi.stubGlobal('electronAPI', {
+      platform,
+      appearanceSettings: {
+        getSync: () => ({ ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: 'none' }),
+        setPatch: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+    render(<WallpaperSettingsProvider><Controls /></WallpaperSettingsProvider>);
+    expect(document.documentElement.dataset.desktopBackground).toBeUndefined();
+    fireEvent.click(screen.getByText('Show Fully'));
+    expect(document.documentElement.dataset.desktopBackground).toBe('true');
+  });
   it('covers the document, including portals, and restores the theme on reset/unmount', () => {
     vi.stubGlobal('electronAPI', undefined);
     const { unmount } = render(
@@ -450,12 +509,13 @@ describe('application wallpaper lifecycle', () => {
 
   it('applies another window’s settings and removes the image when that window disables it', () => {
     let changed: (value: typeof DEFAULT_APPEARANCE_SETTINGS) => void = () => {};
-    const unsubscribe = vi.fn();
+    const unsubscribes: ReturnType<typeof vi.fn>[] = [];
     vi.stubGlobal('electronAPI', {
       appearanceSettings: {
         getSync: () => ({ ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: 'cindy-studio' }),
         onChanged: (fn: typeof changed) => {
           changed = fn;
+          const unsubscribe = vi.fn(); unsubscribes.push(unsubscribe);
           return unsubscribe;
         },
       },
@@ -469,7 +529,7 @@ describe('application wallpaper lifecycle', () => {
     act(() => changed({ ...DEFAULT_APPEARANCE_SETTINGS }));
     expect(document.documentElement.dataset.wallpaperActive).toBeUndefined();
     unmount();
-    expect(unsubscribe).toHaveBeenCalledOnce();
+    for (const unsubscribe of unsubscribes) expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
   it('rolls back the document background if saving the selection fails', async () => {
@@ -494,6 +554,7 @@ describe('application wallpaper lifecycle', () => {
   it('persists motion independently, follows other windows, and resets it with wallpaper', async () => {
     let changed: (value: typeof DEFAULT_APPEARANCE_SETTINGS) => void = () => {};
     const setPatch = vi.fn().mockResolvedValue(undefined);
+    const resetFields = vi.fn().mockResolvedValue(DEFAULT_APPEARANCE_SETTINGS);
     vi.stubGlobal('electronAPI', {
       appearanceSettings: {
         getSync: () => ({ ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: 'cindy-studio' }),
@@ -502,6 +563,7 @@ describe('application wallpaper lifecycle', () => {
           return () => {};
         },
         setPatch,
+        resetFields,
       },
     });
     render(
@@ -524,15 +586,186 @@ describe('application wallpaper lifecycle', () => {
     expect(screen.getByTestId('motion').textContent).toBe('static');
     fireEvent.click(screen.getByText('Animate'));
     fireEvent.click(screen.getByText('Reset'));
-    expect(screen.getByTestId('motion').textContent).toBe('static');
     await waitFor(() =>
-      expect(setPatch).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          wallpaperMotion: 'static',
-          wallpaperId: 'none',
-          wallpaperVisibility: null,
-        }),
-      ),
+      expect(setPatch).toHaveBeenLastCalledWith({ wallpaperId: 'none', wallpaperOverlay: 0.2,
+        wallpaperVisibility: null, desktopVisibility: null, wallpaperBlur: null, wallpaperMotion: 'static' }),
     );
+    expect(resetFields).not.toHaveBeenCalled();
+    expect(screen.getByTestId('motion').textContent).toBe('static');
+    expect(document.documentElement.dataset.wallpaperActive).toBeUndefined();
+  });
+
+  it('restores the active theme wallpaper from the shared owner on reset', async () => {
+    const theme = { ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: 'cindy-studio' as const,
+      wallpaperBlur: 6, wallpaperVisibility: 0.8 };
+    const resetFields = vi.fn().mockResolvedValue(theme);
+    const setPatch = vi.fn();
+    vi.stubGlobal('electronAPI', { appearanceSettings: {
+      getSync: () => ({ ...DEFAULT_APPEARANCE_SETTINGS, customizedKeys: ['wallpaperId'] }),
+      onChanged: () => () => {}, resetFields, setPatch,
+    } });
+    render(<WallpaperSettingsProvider><Controls /></WallpaperSettingsProvider>);
+    await act(async () => { fireEvent.click(screen.getByText('Reset')); });
+    expect(resetFields).toHaveBeenCalledExactlyOnceWith(['wallpaper', 'desktopVisibility']);
+    expect(setPatch).not.toHaveBeenCalled();
+    expect(document.documentElement.style.getPropertyValue('--app-wallpaper-image')).toBe(getBuiltinWallpaperBackground('cindy-studio'));
+    expect(document.documentElement.style.getPropertyValue('--app-wallpaper-blur')).toBe('6px');
+    expect(screen.getByTestId('visibility').textContent).toBe('0.8');
+  });
+
+  it('switches the whole window wallpaper per buddy and restores the app wallpaper when leaving', async () => {
+    let map: CompanionWallpaperMap = {
+      'bot-a': { wallpaperId: 'cindy-neon', wallpaperVisibility: 0.72, wallpaperBlur: 6 },
+      'bot-b': { wallpaperId: 'ocean-clouds', wallpaperVisibility: 0.5 },
+      'bot-plain': { wallpaperId: 'none' },
+    };
+    const setPatch = vi.fn(async (key: string, patch: Record<string, unknown>) => {
+      map = { ...map, [key]: { ...map[key], ...patch } };
+      return map;
+    });
+    const reset = vi.fn(async (key: string) => {
+      const next = { ...map };
+      delete next[key];
+      map = next;
+      return map;
+    });
+    vi.stubGlobal('electronAPI', {
+      appearanceSettings: {
+        getSync: () => ({
+          ...DEFAULT_APPEARANCE_SETTINGS,
+          wallpaperId: 'cindy-whisper',
+          wallpaperVisibility: 0.4,
+          wallpaperBlur: 2,
+        }),
+        onChanged: () => () => {},
+      },
+      companionWallpapers: {
+        getSync: () => map,
+        get: async () => map,
+        onChanged: () => () => {},
+        setPatch,
+        reset,
+      },
+    });
+
+    function PreviewPanel({ buddyKey }: { buddyKey: string }) {
+      usePreviewCompanionWallpaper(buddyKey);
+      const buddy = useCompanionWallpaperSettings(buddyKey);
+      return (
+        <button type="button" onClick={() => buddy.setWallpaper('dune-dawn')}>
+          Set Preview Buddy
+        </button>
+      );
+    }
+
+    function Harness({ routeKey, previewKey }: { routeKey: string | null; previewKey?: string | null }) {
+      useSetRouteCompanionWallpaper(routeKey);
+      return previewKey ? <PreviewPanel buddyKey={previewKey} /> : null;
+    }
+
+    const root = document.documentElement;
+    const { rerender } = render(
+      <WallpaperSettingsProvider>
+        <Harness routeKey={null} />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('cindy-whisper'),
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('2px');
+
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey="bot-a" />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('cindy-neon'),
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('6px');
+    expect(root.style.getPropertyValue('--background-visibility')).toBe('0.72');
+
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey="bot-b" />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('ocean-clouds'),
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('');
+
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey="bot-plain" />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.dataset.wallpaperActive).toBeUndefined();
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe('');
+
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey="bot-c" />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('cindy-whisper'),
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('2px');
+
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey={null} previewKey="bot-c" />
+      </WallpaperSettingsProvider>,
+    );
+    fireEvent.click(screen.getByText('Set Preview Buddy'));
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('dune-dawn'),
+    );
+    await waitFor(() =>
+      expect(setPatch).toHaveBeenCalledWith('bot-c', { wallpaperId: 'dune-dawn' }),
+    );
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey={null} previewKey={null} />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('cindy-whisper'),
+    );
+  });
+
+  it('rolls back a buddy wallpaper change when persistence fails', async () => {
+    const setPatch = vi.fn().mockRejectedValue(new Error('disk full'));
+    vi.stubGlobal('electronAPI', {
+      appearanceSettings: {
+        getSync: () => ({ ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: 'none' }),
+        onChanged: () => () => {},
+      },
+      companionWallpapers: {
+        getSync: () => ({}),
+        get: async () => ({}),
+        onChanged: () => () => {},
+        setPatch,
+      },
+    });
+    function BuddyControls() {
+      useSetRouteCompanionWallpaper('bot-err');
+      const buddy = useCompanionWallpaperSettings('bot-err');
+      return (
+        <button type="button" onClick={() => buddy.setWallpaper('cindy-neon')}>
+          Pick Neon
+        </button>
+      );
+    }
+    render(
+      <WallpaperSettingsProvider>
+        <BuddyControls />
+      </WallpaperSettingsProvider>,
+    );
+    fireEvent.click(screen.getByText('Pick Neon'));
+    expect(document.documentElement.dataset.wallpaperActive).toBe('true');
+    await waitFor(() => expect(setPatch).toHaveBeenCalledOnce());
+    await waitFor(() => expect(document.documentElement.dataset.wallpaperActive).toBeUndefined());
   });
 });

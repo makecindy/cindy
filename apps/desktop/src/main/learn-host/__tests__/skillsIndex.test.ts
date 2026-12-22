@@ -65,14 +65,12 @@ describe('listInstalledSkills — symlink 跟随', () => {
     const path = await import('node:path');
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'learn-skills-idx-'));
     const root = path.join(tmpHome, '.agents', 'skills');
-    // 真实目录 skill
     fs.mkdirSync(path.join(root, 'real-skill'), { recursive: true });
     fs.writeFileSync(
       path.join(root, 'real-skill', 'SKILL.md'),
       '---\nname: real-skill\ndescription: real one\n---\nBody',
       'utf8',
     );
-    // 共享链接流程挂进来的 symlink skill(目标在根外)
     const linkedTarget = path.join(tmpHome, 'elsewhere', 'linked-skill');
     fs.mkdirSync(linkedTarget, { recursive: true });
     fs.writeFileSync(
@@ -80,9 +78,7 @@ describe('listInstalledSkills — symlink 跟随', () => {
       '---\nname: linked-skill\ndescription: came from claude global\n---\nBody',
       'utf8',
     );
-    // 'junction':Windows 无特权也能建目录链接(POSIX 下该参数被忽略,行为不变)。
     fs.symlinkSync(linkedTarget, path.join(root, 'linked-skill'), 'junction');
-    // 悬空链接:junction 需要目标存在才能创建,先建再删目标制造悬空。
     const goneTarget = path.join(tmpHome, 'gone');
     fs.mkdirSync(goneTarget, { recursive: true });
     fs.symlinkSync(goneTarget, path.join(root, 'dangling'), 'junction');
@@ -141,8 +137,6 @@ describe('listInstalledSkills — symlink 跟随', () => {
     const path = await import('node:path');
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'learn-skills-idx-dup-'));
     const root = path.join(tmpHome, '.agents', 'skills');
-    // '@scope' sorts before 'same-name', so the nested Skill is discovered first
-    // unless direct Skills are collected before namespaces.
     const nested = path.join(root, '@scope', 'same-name');
     const direct = path.join(root, 'same-name');
     for (const skillDir of [nested, direct]) {
@@ -171,8 +165,6 @@ describe('listInstalledSkills — symlink 跟随', () => {
     const path = await import('node:path');
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'learn-skills-idx-cap-'));
     const root = path.join(tmpHome, '.agents', 'skills');
-    // Two namespaces, created in reverse name order so readdir order cannot be
-    // relied on; 101 entries exercises SKILLS_INDEX_MAX = 100.
     const names: string[] = [];
     for (let index = 100; index >= 0; index -= 1) {
       const name = `skill-${String(index).padStart(3, '0')}`;

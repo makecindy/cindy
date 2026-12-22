@@ -1,8 +1,3 @@
-/**
- * Alias regression: the production memoized selector must refresh its displayed name when only
- * the host snapshot changes. Existing option cases never passed a remote alias map. One unchanged
- * remote session plus rename/delete snapshots reproduces the stale-cache bug. Pure unit tier.
- */
 import { describe, expect, it } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { groupSessions, type GroupSessionsOptions } from '@/features/cc-agent/lib/projectGrouping';
@@ -22,9 +17,6 @@ function fixtures(): Session[] {
 }
 
 describe('project grouping structural reuse', () => {
-  // Unit regression: list refresh may expose a draft before its create response.
-  // Previously only row changes were covered; an unchanged row stayed in the
-  // unclassified section even after the new-task page claimed its identity.
   it('regroups an unchanged row when provisional draft identity changes', () => {
     const select = createProjectGroupsSelector();
     const rows = [{ ...fixtures()[1], userSendAt: null, _count: { messages: 0 } }];
@@ -88,7 +80,7 @@ describe('project grouping structural reuse', () => {
     expect(select(withMessage, {})).toEqual(groupSessions(withMessage));
   });
 
-  it('invalidates aliases, persistent projects, bots, pin inclusion, insertion and removal', () => {
+  it('invalidates aliases, persistent projects, pin inclusion, insertion and removal', () => {
     const select = createProjectGroupsSelector();
     let sessions = fixtures();
     const options: GroupSessionsOptions[] = [
@@ -100,11 +92,6 @@ describe('project grouping structural reuse', () => {
           { workingDir: '/empty', lastUsedAt: '2026-09-20', knownAgentKinds: ['cc'] },
         ],
       },
-      {
-        botOwnerBySessionId: new Map([
-          ['task-1', { botId: 'bot', displayName: 'Bot', avatar: '', avatarColor: '' }],
-        ]),
-      },
     ];
     for (const option of options) {
       expect(select(sessions, option)).toEqual(groupSessions(sessions, option));
@@ -115,7 +102,7 @@ describe('project grouping structural reuse', () => {
     expect(select(sessions, {})).toEqual(groupSessions(sessions));
   });
 
-  it('reuses equivalent persistent catalogues while retaining fresh pinned, dialogue and bot rows', () => {
+  it('reuses equivalent persistent catalogues while retaining fresh pinned and dialogue rows', () => {
     const select = createProjectGroupsSelector();
     const sessions = fixtures();
     sessions[1] = { ...sessions[1], workspaceKind: 'dialogue' };
@@ -124,9 +111,6 @@ describe('project grouping structural reuse', () => {
       persistentLocalProjects: [
         { workingDir: '/empty', lastUsedAt: '2026-09-01', knownAgentKinds: ['cc'] },
       ],
-      botOwnerBySessionId: new Map([
-        ['task-2', { botId: 'b', displayName: 'Bot', avatar: '', avatarColor: '' }],
-      ]),
     };
     const before = select(sessions, options);
     const next = sessions.map((s, i) =>
@@ -139,7 +123,6 @@ describe('project grouping structural reuse', () => {
     expect(after).toEqual(groupSessions(next, options));
     expect(after.pinned[0]).toBe(next[0]);
     expect(after.dialogues[0]).toBe(next[1]);
-    expect(after.bots[0].sessions[0]).toBe(next[2]);
     expect(after.projects.filter((p, i) => p === before.projects[i]).length).toBeGreaterThan(20);
   });
 });
@@ -161,6 +144,57 @@ function session(id: string, patch: Partial<Session> = {}): Session {
 }
 
 describe('project grouping projection', () => {
+  it('reuses untouched local and remote projects across device snapshots and reordered groups', () => {
+    const select = createProjectGroupsSelector();
+    const a = session('task', { deviceLinkDeviceId: 'A', workingDir: '/repo' });
+    const b = session('task', { deviceLinkDeviceId: 'B', workingDir: '/repo' });
+    const local = session('local');
+    const directory = {
+      workingDir: '/empty', deviceLinkDeviceId: 'B', deviceLinkDeviceName: 'Laptop',
+      deviceLinkConnectionStatus: 'connected' as const, knownAgentKinds: ['cc'], lastUsedAt: '2026-08-01',
+    };
+    const options = { persistentRemoteProjects: [directory] };
+    const before = select([a, b, local], options);
+    const previous = new Map(before.projects.map(project => [project.projectKey, project]));
+    const fresh = { ...a, userSendAt: '2026-09-01T00:00:00Z', title: 'latest' };
+    const rows = [b, local, fresh];
+    const next = select(rows, structuredClone(options));
+    const grouped = groupSessions(rows, options);
+    expect(next).toEqual(grouped);
+    expect(Object.keys(next)).toEqual(Object.keys(grouped));
+    expect(next.projects).toHaveLength(4);
+    expect(next.projects[0].sessions[0]).toBe(fresh);
+    expect(next.projects[0]).not.toBe(previous.get(next.projects[0].projectKey));
+    for (const project of next.projects.slice(1)) {
+      expect(project).toBe(previous.get(project.projectKey));
+    }
+    expect(select(rows, structuredClone(options))).toBe(next);
+    const changed = { persistentRemoteProjects: [{ ...directory, knownAgentKinds: ['pi'] }] };
+    const updated = select(rows, changed);
+    expect(updated).toEqual(groupSessions(rows, changed));
+    expect(updated.projects.find(p => p.workingDir === '/empty')?.persistentKnownAgentKinds).toEqual(['pi']);
+  });
+
+  it('keeps empty project metadata, device connectivity, and same-sized row replacements current', () => {
+    const select = createProjectGroupsSelector();
+    const row = session('one', { deviceLinkDeviceId: 'A', workingDir: '/repo' });
+    const directory = {
+      workingDir: '/empty', deviceLinkDeviceId: 'A', deviceLinkDeviceName: 'First',
+      deviceLinkConnectionStatus: 'connected' as const, knownAgentKinds: ['cc'], lastUsedAt: '2026-08-01',
+    };
+    const initial = select([row], { persistentRemoteProjects: [directory] });
+    const replacement = { ...row, id: 'two' };
+    const options = { persistentRemoteProjects: [{
+      ...directory, deviceLinkDeviceName: 'Second', deviceLinkConnectionStatus: 'disconnected' as const,
+    }] };
+    const next = select([replacement], options);
+    expect(next).toEqual(groupSessions([replacement], options));
+    expect(next.projects.find(p => p.workingDir === '/repo')?.sessions[0]).toBe(replacement);
+    expect(next.projects.find(p => p.workingDir === '/empty')).not.toBe(
+      initial.projects.find(p => p.workingDir === '/empty'),
+    );
+  });
+
   it('publishes row patches in every bucket without invalidating unrelated projects', () => {
     const rows = [session('a', { pinnedAt: '2026-08-01T00:00:00Z' }), session('b')];
     const options = { includePinnedInProjects: true };
@@ -228,7 +262,7 @@ describe('project grouping projection', () => {
     }
   });
 
-  it('invalidates aliases, platform, pinned/draft policy, persistent projects and bot ownership', () => {
+  it('invalidates aliases, platform, pinned/draft policy and persistent projects', () => {
     const rows = [session('a')];
     const select = createProjectGroupsSelector();
     const policies: GroupSessionsOptions[] = [
@@ -242,21 +276,11 @@ describe('project grouping projection', () => {
           { workingDir: '/empty', lastUsedAt: '2026-09-01T00:00:00Z', knownAgentKinds: ['pi'] },
         ],
       },
-      {
-        botOwnerBySessionId: new Map([
-          ['a', { botId: 'bot', displayName: 'Bot', avatar: 'star', avatarColor: 'blue' }],
-        ]),
-      },
     ];
     for (const options of policies)
       expect(select(rows, options)).toEqual(groupSessions(rows, options));
-    const options = policies.at(-1)!;
-    const updated = [{ ...rows[0], title: 'bot row update' }];
-    expect(select(updated, options)).toEqual(groupSessions(updated, options));
-    expect(select(updated, options).bots[0].sessions[0]).toBe(updated[0]);
   });
 
-  // Main's structural reuse must not retain old project names when only the host snapshot changes.
   it('refreshes a remote project name without requiring its session rows to change', () => {
     const rows = [session('a', { deviceLinkDeviceId: 'device', workingDir: '/repo' })];
     const select = createProjectGroupsSelector();
@@ -283,8 +307,6 @@ describe('project grouping projection', () => {
     expect(select(rows, { remoteProjectAliases, projectAliasMembers: rows }).projects[0].displayName).toBe('Local alias');
   });
 
-  // #7469, unit: equal-sized alias arrays can change identity even when the
-  // displayed rows do not. Existing coverage only added/removed members.
   it.each<Partial<Session>>([
     { remoteHostId: null },
     { workingDir: '/elsewhere' },
@@ -322,5 +344,15 @@ describe('project grouping projection', () => {
     ).toBe(first);
     const changed = { persistentLocalProjects: [{ ...projects[0], knownAgentKinds: ['cc'] }] };
     expect(select(rows, changed)).toEqual(groupSessions(rows, changed));
+  });
+
+  it('recomputes when includeEmptyLocalProjects changes', () => {
+    const rows = [session('a', { workingDir: '/active', userSendAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z' })];
+    const persistent = [{ workingDir: '/empty', lastUsedAt: '2026-09-01T00:00:00Z', knownAgentKinds: ['cc'] }];
+    const select = createProjectGroupsSelector();
+    const shown = select(rows, { persistentLocalProjects: persistent, includeEmptyLocalProjects: true });
+    expect(shown.projects.map((p) => p.workingDir)).toEqual(['/active', '/empty']);
+    const hidden = select(rows, { persistentLocalProjects: persistent, includeEmptyLocalProjects: false });
+    expect(hidden.projects.map((p) => p.workingDir)).toEqual(['/active']);
   });
 });

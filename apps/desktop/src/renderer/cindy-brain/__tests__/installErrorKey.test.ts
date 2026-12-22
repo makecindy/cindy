@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import { GHOST_OFFICIAL_ID_PREFIX } from '../../../shared/ghost';
-import i18n from '../../i18n';
+import i18n, { SUPPORTED_LOCALES } from '../../i18n';
 import { ghostInstallErrorKey } from '../installErrorKey';
+
+beforeAll(async () => {
+  await i18n.loadLanguages([...SUPPORTED_LOCALES]);
+});
 
 describe('ghostInstallErrorKey', () => {
   it('distinguishes a valid plugin that needs a newer Host from an invalid package', () => {
@@ -22,8 +26,6 @@ describe('ghostInstallErrorKey', () => {
     expect(ghostInstallErrorKey('GHOST_BROKER_REDIRECT_PORT_REQUIRED')).toBe(
       'settings.ghosts.errors.brokerRedirectPortRequired',
     );
-    // This control kills a broad remap that turns every malformed .cindy error
-    // into the Broker guidance.
     expect(ghostInstallErrorKey('GHOST_FILE_INVALID')).toBe('settings.ghosts.errors.fileInvalid');
   });
 
@@ -56,10 +58,8 @@ describe('ghostInstallErrorKey', () => {
       const rawMessage = i18n.getResource(locale, 'common', key);
       const message = i18n.getFixedT(locale)(key).toString();
 
-      // 原始资源存在排除缺 key 后静默回退英文；占位符排除硬写完整前缀表。
       expect(rawMessage).toEqual(expect.any(String));
       expect(rawMessage).toContain('{{reservedGhostIdPrefixes}}');
-      // 渲染结果排除默认变量漏接或插值失效。
       expect(message).toContain(GHOST_OFFICIAL_ID_PREFIX);
       expect(message).not.toContain('{{reservedGhostIdPrefixes}}');
     },
@@ -72,10 +72,8 @@ describe('ghostInstallErrorKey', () => {
       const rawMessage = i18n.getResource(locale, 'common', key);
       const message = i18n.getFixedT(locale)(key).toString();
 
-      // 原始资源存在排除缺 key 后静默回退英文；占位符排除硬写完整前缀表。
       expect(rawMessage).toEqual(expect.any(String));
       expect(rawMessage).toContain('{{reservedGhostIdPrefixes}}');
-      // 渲染结果排除默认变量漏接或插值失效。
       expect(message).toContain(GHOST_OFFICIAL_ID_PREFIX);
       expect(message).not.toContain('{{reservedGhostIdPrefixes}}');
     },
@@ -110,7 +108,6 @@ describe('ghostInstallErrorKey', () => {
       'settings.ghosts.market.sources.guide.rulesBody',
     );
 
-    // 只钉四个必要语义点，排除说明被重新写窄成仅禁止某一个装入来源。
     expect(rawMessage).toEqual(expect.any(String));
     for (const fragment of fragments) expect(rawMessage).toContain(fragment);
     expect(rawMessage).not.toContain('ghost_forge_pack');
@@ -132,8 +129,6 @@ describe('ghostInstallErrorKey', () => {
       'settings.ghosts.market.sources.guide.rulesBody',
     );
 
-    // This excludes the ambiguous Chinese order that placed the list before
-    // “official reserved prefix” and omitted that the prefix belongs to id.
     expect(rawMessage).toContain(fragment);
   });
 });

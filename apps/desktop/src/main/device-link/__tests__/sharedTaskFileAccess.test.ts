@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
 
 const snapshot = vi.hoisted(() => vi.fn());
-vi.mock('../../localDb/ipc/sessions.js', () => ({ getSessionFsSnapshot: snapshot }));
+vi.mock('../../localDb/sessionFsSnapshot.js', () => ({ getSessionFsSnapshot: snapshot }));
 
 import { admitSharedTaskFsWatchTopics, assertSharedTaskWorkdir } from '../sharedTaskFileAccess.js';
 import { releaseSharedTaskWatchesOnWorkdirChange } from '../sharedTaskDispatch.js';
@@ -59,7 +59,6 @@ describe('shared task workdir binding', () => {
     const admitted = await admitSharedTaskFsWatchTopics(capture(), ['fs-watch:/host/task', ...aliases]);
     expect([...admitted.verified]).toEqual(['fs-watch:/host/task']);
     expect(admitted.topics).toEqual(['fs-watch:/host/task']);
-    // A legacy unnormalized record still admits the exact path the guest received.
     snapshot.mockResolvedValueOnce({ workingDir: 'C:\\work\\task', remoteHostId: null, permissionMode: 'default', planModeEnabled: false });
     const legacy = await admitSharedTaskFsWatchTopics(capture(), ['fs-watch:C:\\work\\task', 'fs-watch:C:\\work\\task\\']);
     expect([...legacy.verified]).toEqual(['fs-watch:C:\\work\\task']);
@@ -69,14 +68,12 @@ describe('shared task workdir binding', () => {
     const steady = await admitSharedTaskFsWatchTopics(capture(), ['fs-watch:/host/task']);
     expect(steady.isFresh()).toBe(true);
     snapshot.mockImplementationOnce(async () => {
-      // The owner moves the task while the guest's admission reads the DB.
       releaseSharedTaskWatchesOnWorkdirChange('local-db:sessions:patched', { sessionId: 'task', patch: { workingDir: '/host/moved' } });
       return { workingDir: '/host/task', remoteHostId: null };
     });
     const raced = await admitSharedTaskFsWatchTopics(capture(), ['fs-watch:/host/task']);
     expect([...raced.verified]).toEqual(['fs-watch:/host/task']);
     expect(raced.isFresh()).toBe(false);
-    // An unrelated task's move does not invalidate this one.
     const other = await admitSharedTaskFsWatchTopics(capture(), ['fs-watch:/host/task']);
     releaseSharedTaskWatchesOnWorkdirChange('local-db:sessions:patched', { sessionId: 'other', patch: { workingDir: '/x' } });
     expect(other.isFresh()).toBe(true);

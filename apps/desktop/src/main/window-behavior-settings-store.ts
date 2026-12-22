@@ -1,22 +1,8 @@
-/**
- * window-behavior-settings-store —— main 进程对窗口交互行为开关的持久化。
- *
- * File: <userData>/window-behavior-settings.json
- *
- * Defaults:
- *  - swallowActivationClick: false (首次点击直接透传,双屏用户默认更顺手;
- *    这是相对 PR #446 / macOS 原生 acceptFirstMouse:false 的行为变更,想要
- *    防误触的用户需在设置里显式打开)
- *  - windowsCloseBehavior: null (Windows 首次关闭时弹窗询问,选择后持久化)
- *  - linuxCloseBehavior: null (Linux 首次关闭时弹窗询问,选择后持久化)
- *
- * swallowActivationClick 仍由 renderer localStorage 承担运行时事实标准,main
- * 侧文件只供下次创建 BrowserWindow 时读取。平台关闭行为则完全由 main 侧
- * 持久化与执行,renderer 通过 IPC 读写同一份状态。
- */
+import { validateAdditionalSettingsOverrides } from '../shared/settingsEditableCatalog.js';
 
 import { app } from 'electron';
 import path from 'node:path';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from './maker-host/override-settings-file.js';
@@ -26,23 +12,42 @@ import {
   type LinuxCloseBehavior,
   type WindowsCloseBehavior,
 } from '../shared/windowBehavior.js';
+import { isAwayGuardDelaySeconds, type AwayGuardDelaySeconds } from '../shared/awayGuard.js';
+
+import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './maker-host/settings-inspection.js';
 
 const log = desktopMakerLogger.child('window-behavior-settings-store');
+
+export function inspectWindowBehaviorSettings() {
+  return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
+    validate: (raw) => validateOptionalSettingsFields(raw, {
+      swallowActivationClick: isSettingBoolean,
+      windowsCloseBehavior: (value) => value === null || isWindowsCloseBehavior(value),
+      linuxCloseBehavior: (value) => value === null || isLinuxCloseBehavior(value),
+      awayGuard: isSettingBoolean,
+      awayGuardDelaySeconds: (value) => value === null || isAwayGuardDelaySeconds(value),
+    }),
+  });
+}
 
 export interface WindowBehaviorSettings {
   swallowActivationClick: boolean;
   windowsCloseBehavior: WindowsCloseBehavior | null;
   linuxCloseBehavior: LinuxCloseBehavior | null;
+  awayGuard: boolean;
+  awayGuardDelaySeconds: AwayGuardDelaySeconds | null;
 }
 
 const DEFAULTS: WindowBehaviorSettings = {
   swallowActivationClick: false,
   windowsCloseBehavior: null,
   linuxCloseBehavior: null,
+  awayGuard: false,
+  awayGuardDelaySeconds: null,
 };
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'window-behavior-settings.json');
+  return path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'window-behavior-settings.json');
 }
 
 function normalize(raw: unknown): WindowBehaviorSettings {
@@ -59,10 +64,15 @@ function normalize(raw: unknown): WindowBehaviorSettings {
     linuxCloseBehavior: isLinuxCloseBehavior(r.linuxCloseBehavior)
       ? r.linuxCloseBehavior
       : DEFAULTS.linuxCloseBehavior,
+    awayGuard: typeof r.awayGuard === 'boolean' ? r.awayGuard : DEFAULTS.awayGuard,
+    awayGuardDelaySeconds: isAwayGuardDelaySeconds(r.awayGuardDelaySeconds)
+      ? r.awayGuardDelaySeconds
+      : DEFAULTS.awayGuardDelaySeconds,
   };
 }
 
 const store = createOverrideSettingsFile<WindowBehaviorSettings>({
+  validateOverrides: raw => validateAdditionalSettingsOverrides('linuxWindow', raw),
   filePath: settingsFilePath,
   defaults: DEFAULTS,
   normalize,
@@ -89,7 +99,19 @@ export function writeLinuxCloseBehavior(linuxCloseBehavior: LinuxCloseBehavior):
   log.info('Linux close behavior written', { linuxCloseBehavior });
 }
 
+export function writeAwayGuard(awayGuard: boolean): void {
+  store.writePatch({ awayGuard });
+  log.info('away guard setting written', { awayGuard });
+}
+
+export function writeAwayGuardDelay(awayGuardDelaySeconds: AwayGuardDelaySeconds | null): void {
+  store.writePatch({ awayGuardDelaySeconds });
+  log.info('away guard delay written', { awayGuardDelaySeconds });
+}
+
 export const __testing = { normalize };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
-export const windowBehaviorPortableSettings = portableOverrideSettings(store);
+export const windowBehaviorPortableSettings = portableOverrideSettings(store, {
+  omitKeys: ['awayGuard', 'awayGuardDelaySeconds'],
+});
+export function getWindowBehaviorSettingsStore() { return store; }

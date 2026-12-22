@@ -14,10 +14,50 @@ import {
   type CustomProviderConfig,
   type Provider,
 } from '@cindy/model-providers';
+import { readByokPluginInstallState } from './byokCredentials.js';
 import type { ByokConnection } from './byokSync.js';
 
-/** Project trusted directory metadata into the existing routing/catalog shape. No secrets. */
-export function buildByokProvider({ provider, credential }: ByokConnection): Provider {
+export function byokProviderPresentation(provider: ByokConnection['provider'], pluginPaused = false) {
+  const invalid = provider.invalidPluginEngine;
+  const installState = readByokPluginInstallState(provider);
+  const displayBinding = provider.pluginEngine ?? (invalid ? { market: 'organization' as const, pluginId: invalid.pluginId ?? '', ghostId: invalid.ghostId ?? '', name: invalid.name ?? '' } : undefined);
+  return {
+    id: provider.id,
+    name: provider.name,
+    ...(displayBinding ? {
+      byokPluginEngine: displayBinding,
+      ...(invalid || installState === 'identity-mismatch' ? { byokPluginBindingInvalid: true as const } : {}),
+      byokPluginInstallState: installState === 'identity-mismatch' ? undefined : installState,
+      byokPluginModels: provider.models.flatMap((model): CatalogModel[] => (model.pluginEngine || model.invalidPluginEngineModel) ? [{
+        id: model.id,
+        name: model.name ?? model.id,
+        byokPluginEngine: model.pluginEngine,
+        byokPluginOnly: model.retainedBuiltInRoute ? false : model.agents && model.agents.length === 0,
+        mode: 'chat',
+        description: model.description,
+        group: model.group,
+        icon: model.icon,
+        sortOrder: model.sortOrder,
+        contextWindow: model.contextWindow ?? 200_000,
+        contextWindowVerified: model.contextWindow !== undefined,
+        maxOutput: model.maxOutputTokens,
+        efforts: [...(model.efforts ?? [])],
+        defaultEffort: model.defaultEffort ?? null,
+        defaultEnabled: model.defaultEnabled ?? true,
+        modalities: model.modalities,
+        currency: model.currency,
+        cost: effectiveGatewayModelCost(model),
+        costDiscount: model.costDiscount,
+        ...(provider.upstreamAccess ? { availability: 'requires_payment', upstreamAccess: provider.upstreamAccess,
+          ...(provider.upstreamGuide ? { upstreamGuide: provider.upstreamGuide } : {}),
+        } : pluginPaused ? { disabled: true } : {}),
+      }] : []),
+    } : {}),
+    ...(provider.icon ? { customIcon: provider.icon } : {}),
+  };
+}
+
+export function buildByokProvider({ provider, credential }: ByokConnection, pluginPaused = false): Provider {
   const inferenceBase = credential.endpoint.replace(/\/+$/, '').replace(/\/v1$/, '');
   const models: Provider['models'] = {};
   const routing: Provider['routing'] = {};
@@ -29,10 +69,9 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
     if (!entries.length) continue;
     agents.push(agent);
     routing[agent] = {
-      // Anthropic SDK appends /v1/messages, while Codex expects a /v1 base.
       upstream: agent === 'codex' ? `${inferenceBase}/v1` : inferenceBase,
       authStrategy: 'api-key-header',
-      // Pi consumes per-model piApi; the gateway accepts all declared protocols.
+      ...(agent === 'codex' ? { forceCindyCodexOriginator: true } : {}),
       wireProtocol: agent === 'claude-code' ? 'anthropic-messages' : 'openai-responses',
       ...(agent === 'codex' && provider.imageBinding
         ? {
@@ -49,7 +88,7 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
       const defaults = model.perAgent[agent]!;
       const declaredEfforts = defaults.efforts ?? model.efforts ?? [];
       const efforts =
-        agent === 'pi' ? declaredEfforts.filter((effort) => effort !== 'ultra') : declaredEfforts;
+        agent === 'pi' ? declaredEfforts.filter((effort) => effort !== 'ultra' && effort !== 'persistent') : declaredEfforts;
       const defaultEffort =
         defaults.defaultEffort !== undefined ? defaults.defaultEffort : model.defaultEffort;
       const projected: CatalogModel = {
@@ -104,11 +143,16 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
         undefined, defaults.defaultEffort,
       ));
       if (agent === 'pi') {
-        resolved.efforts = resolved.efforts.filter(effort => effort !== 'ultra');
+        resolved.efforts = resolved.efforts.filter(effort => effort !== 'ultra' && effort !== 'persistent');
         if (resolved.defaultEffort && !resolved.efforts.includes(resolved.defaultEffort)) resolved.defaultEffort = null;
       }
       resolved.defaultEnabled = (defaults.defaultEnabled ?? model.defaultEnabled ?? true) &&
         nativeModelAgents({ id: provider.id, routing }, { [agent]: resolved }).includes(agent);
+      if (provider.upstreamAccess) {
+        resolved.availability = 'requires_payment';
+        resolved.upstreamAccess = { ...provider.upstreamAccess };
+        if (provider.upstreamGuide) resolved.upstreamGuide = provider.upstreamGuide;
+      }
       return resolved;
     });
   }
@@ -124,8 +168,7 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
       defaultEnabled: model.defaultEnabled ?? true,
     }));
   return {
-    id: provider.id,
-    name: provider.name,
+    ...byokProviderPresentation(provider, pluginPaused),
     source: 'organization',
     auth: { method: 'managed' },
     access: { kind: 'managed' },
@@ -136,7 +179,6 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
   };
 }
 
-/** Ephemeral native-runtime input, never saved into the user's custom Provider table. */
 export function byokNativeConfigs(providers: readonly Provider[]): CustomProviderConfig[] {
   return providers
     .filter((provider) => isOrganizationManagedProvider(provider) && provider.agents.includes('pi'))
@@ -158,24 +200,22 @@ export function byokNativeConfigs(providers: readonly Provider[]): CustomProvide
             ...(model.route ? { route: model.route } : {}),
             supportsImageInput: model.supportsImageInput,
             reasoning: model.efforts.length > 0,
-            reasoningEfforts: model.efforts.filter((effort) => effort !== 'ultra'),
+            reasoningEfforts: model.efforts.filter((effort) => effort !== 'ultra' && effort !== 'persistent'),
             reasoningDefaultEffort:
-              model.defaultEffort === 'ultra' ? undefined : (model.defaultEffort ?? undefined),
+              model.defaultEffort === 'ultra' || model.defaultEffort === 'persistent'
+                ? undefined
+                : (model.defaultEffort ?? undefined),
           })),
         },
       },
     }));
 }
 
-/** Managed connections win an id collision without mixing a personal endpoint with a member key. */
 export function mergeByokNativeConfigs(
   personal: readonly CustomProviderConfig[],
   providers: readonly Provider[],
 ): CustomProviderConfig[] {
   const managed = byokNativeConfigs(providers);
-  // The organization directory owns its ids even while a credential is pending.
-  // Falling back to a same-id personal native config would combine the enterprise
-  // catalog selection with a personal endpoint or a keyless local runtime.
   const managedIds = new Set(
     providers.filter(isOrganizationManagedProvider).map((provider) => provider.id),
   );

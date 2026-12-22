@@ -3,10 +3,17 @@ import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ options: {} as any, dark: false }));
+const h = vi.hoisted(() => ({ options: {} as any, dark: false, layout: null as null | (() => void), menuFrame: [22, 44] as [number, number] }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => false }));
 vi.mock('react-native', () => ({
   StyleSheet: { create: (value: unknown) => value }, Image: ({ source, style }: any) => el('i', { 'data-artwork': source, style }),
-  View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
+  View: ({ children, testID, onLayout, ref }: any) => {
+    if (onLayout) h.layout = onLayout;
+    const attach = (node: any) => {
+      if (ref && node) ref.current = Object.assign(node, { measureInWindow: (cb: any) => cb(h.menuFrame[0], 0, h.menuFrame[1], 44) });
+    };
+    return el('div', { 'data-testid': testID, ref: attach }, children);
+  },
 }));
 vi.mock('expo-router', () => ({ Stack: {
   Screen: ({ options }: any) => { h.options = options; return options.headerTitle(); },
@@ -23,10 +30,10 @@ vi.mock('@/theme', async () => {
   const { lightColors, darkColors } = await import('@/theme/tokens');
   return { useTheme: () => ({ colors: h.dark ? darkColors : lightColors }) };
 });
-vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, accessibilityLabel, children }: any) =>
-  el('button', { onClick: onPress, 'data-testid': testID, 'aria-label': accessibilityLabel }, children) }));
+vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, accessibilityLabel, accessibilityValue, artworkSize, children }: any) =>
+  el('button', { onClick: onPress, 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-valuetext': accessibilityValue, 'data-artwork-size': artworkSize }, children) }));
 import { HomeStackHeader } from '@/platform/chrome/HomeStackHeader';
-import { lightColors, darkColors } from '@/theme/tokens';
+import { darkColors, lightColors, navigationChrome } from '@/theme/tokens';
 
 let root: Root;
 let node: HTMLDivElement;
@@ -63,4 +70,46 @@ it('keeps the Duo custom menu within the native toolbar and preserves its action
   expect(toolbar.querySelector('[data-artwork]')?.getAttribute('data-artwork')).toBe('narrow-home-menu');
   await act(async () => toolbar.querySelector('button')!.click());
   expect(open).toHaveBeenCalledOnce();
+});
+
+it('exposes the signed-in avatar and its live connection value on the native menu action', async () => {
+  const open = vi.fn();
+  const render = (value: string) => act(async () => root.render(el(HomeStackHeader, {
+    title: 'All tasks', menuA11y: 'Open menu', menuTestID: 'home.chromeMenu', onOpenMenu: open,
+    menuAvatar: { artwork: el('span', null, 'V'), value },
+  })));
+  await render('Connecting');
+  const menu = node.querySelector('button')!;
+  expect(menu.textContent).toBe('V');
+  expect(menu.getAttribute('aria-label')).toBe('Open menu');
+  expect(menu.getAttribute('aria-valuetext')).toBe('Connecting');
+  expect(menu.getAttribute('data-artwork-size')).toBe(String(navigationChrome.target));
+  await render('Connected to a computer');
+  expect(menu.getAttribute('aria-valuetext')).toBe('Connected to a computer');
+  await act(async () => menu.click());
+  expect(open).toHaveBeenCalledOnce();
+});
+
+it('reports the Duo menu frame after layout settles, restarts the wait on each layout and cancels on unmount', async () => {
+  vi.useFakeTimers();
+  try {
+    const onMenuFrame = vi.fn();
+    await act(async () => root.render(el(HomeStackHeader, {
+      title: el('span', null, 'All tasks'), menuA11y: 'Open menu', menuTestID: 'home.chromeMenu', onOpenMenu: vi.fn(),
+      keepMenuTopLeft: true, onMenuFrame,
+    })));
+    act(() => { h.layout!(); vi.advanceTimersByTime(200); });
+    expect(onMenuFrame).not.toHaveBeenCalled();
+    act(() => { h.layout!(); vi.advanceTimersByTime(200); });
+    expect(onMenuFrame).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(60); });
+    expect(onMenuFrame).toHaveBeenCalledExactlyOnceWith(22, 44);
+    act(() => { h.layout!(); });
+    await act(async () => root.unmount());
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(onMenuFrame).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+    root = createRoot(node);
+  }
 });

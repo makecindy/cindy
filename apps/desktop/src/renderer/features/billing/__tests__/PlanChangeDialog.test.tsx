@@ -47,10 +47,13 @@ function quoteReadyState(overrides: Partial<PlanChangeState> = {}): PlanChangeSt
 }
 
 describe('PlanChangeStatusDialog stale snapshot handling', () => {
-  it('renders a logo QR code with high error correction while awaiting Alipay payment', async () => {
+  it.each([
+    ['Alipay', 'https://u.alipay.cn/fixture'],
+    ['WeChat Pay', 'weixin://wxpay/bizpayurl?pr=fixture'],
+  ])('renders a logo QR code with high error correction while awaiting %s payment', async (_provider, value) => {
     const paymentAction = {
       type: 'QR_CODE' as const,
-      value: 'https://u.alipay.cn/fixture',
+      value,
       expiresAt: '2099-01-01T00:00:00.000Z',
     };
     const quoted = quoteReadyState().planChange!;
@@ -314,10 +317,12 @@ describe('PlanChangeTargetDialog product-first selection', () => {
     );
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(screen.queryByText('max_month_more')).toBeNull();
+    expect(screen.getAllByText(/^billing\.comparison\.rolloverMonthlySummary:/)).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: /billing.comparison.upgrade.*Max/ }));
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(screen.queryByText('max_month_more')).toBeNull();
+    expect(screen.getAllByText(/^billing\.comparison\.rolloverMonthly:/)).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: /\$200\.00/ }));
     expect(onSelect).toHaveBeenCalledWith(candidates[2]);
   });

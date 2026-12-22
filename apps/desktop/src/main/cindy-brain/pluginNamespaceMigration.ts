@@ -1,8 +1,3 @@
-/**
- * Upgrade census stored on the instance registry.
- * The first census records the legacy root directories present at that moment.
- * Later installs are not added to pendingRelIds.
- */
 import { isValidPluginNamespace, PLUGIN_PREFIX_PATTERN } from '@cindy/plugin-protocol';
 import { isValidGhostId } from '../../shared/ghost.js';
 import { hasDeliveryNamespace, resolvePluginNamespaceState } from '../../shared/pluginIdentity.js';
@@ -35,7 +30,6 @@ export type NamespaceClassification =
 export interface NamespaceCensusCandidate {
   ghostId: string;
   relId: string;
-  /** Receipt/ledger object; missing namespace field means pre-namespace. */
   identitySource?: object;
 }
 
@@ -166,12 +160,6 @@ function matchingOrganizationNamespace(
   return namespace && isValidPluginNamespace(namespace) ? namespace : null;
 }
 
-/**
- * An organization install removed before this client first ran leaves its
- * library under the bare id and no registry record. The market ledger still
- * holds the pre-namespace record, so only that same organization plugin may
- * take the bare key back.
- */
 export function canReclaimLegacyBareInstance(input: {
   pluginId: string;
   namespace: string;
@@ -203,11 +191,6 @@ export type NamespaceCommitPlan =
       basis: NamespaceMigrationBasis;
     };
 
-/**
- * Crash window: receipt may already carry namespace while the registry census
- * is still pending. Finish the registry record to match the receipt; do not reclassify.
- * Busy only blocks a first-time receipt write, not registry recovery.
- */
 export function planNamespaceCommit(input: {
   pending: boolean;
   busy: boolean;
@@ -239,10 +222,6 @@ export interface CensusApproval {
   };
 }
 
-/**
- * One-shot census of the legacy root directories present now.
- * Existing instance rows are not rewritten.
- */
 export function stampInstanceCensus(input: {
   registry: PluginInstanceRegistry;
   candidates: readonly NamespaceCensusCandidate[];
@@ -336,7 +315,6 @@ export interface PendingNamespaceCommitHost {
   notifyChanged(): void;
 }
 
-/** Stamp one pending bare install. Receipt and registry census update stay in this call. */
 export async function commitPendingNamespaceMigration(
   host: PendingNamespaceCommitHost,
   ghostId: string,
@@ -405,7 +383,6 @@ export interface PendingNamespaceReconcileHost {
   ownerContextKey(): string;
   preparePendingResident?(ghostId: string): Promise<boolean>;
   onPendingResidentDeferred?(ghostId: string): void;
-  /** committed false means a stop was not followed by a successful stamp. */
   onPendingResidentMigrationSettled?(ghostId: string, committed: boolean): void;
   readApproval(ghostId: string): GhostInstallReceiptReadResult;
   classify?(ghostId: string, marketSyncCompleted: boolean): NamespaceClassification;
@@ -419,7 +396,6 @@ export interface PendingNamespaceReconcileHost {
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
-/** Walk the stored census. One entry failing does not stop the rest. */
 export async function reconcilePendingNamespaceMigrations(
   host: PendingNamespaceReconcileHost,
   marketSyncCompleted: boolean,
@@ -436,9 +412,6 @@ export async function reconcilePendingNamespaceMigrations(
         kind: 'pending' as const,
         reason: 'awaiting-market-facts',
       };
-      // Stop only when this entry is about to be stamped. A pending result,
-      // such as a Forge install whose organization does not match, must leave
-      // the running plugin alone.
       if (marketSyncCompleted && classification.kind === 'commit') {
         const ready = await host.preparePendingResident?.(ghostId);
         if (host.ownerContextKey() !== ownerContextKey) return;
@@ -467,7 +440,6 @@ export async function reconcilePendingNamespaceMigrations(
         try {
           host.onPendingResidentMigrationSettled?.(ghostId, false);
         } catch {
-          // Restoring the plugin is best-effort; the entry is still deferred.
         }
       }
       if (marketSyncCompleted && host.ownerContextKey() === ownerContextKey) {

@@ -8,11 +8,13 @@ import { i18n } from "@/i18n";
 import { tokenizeCode } from "@/session/codeHighlight";
 import {
   mobileMarkdownInlineHasMark,
+  mobileMarkdownListMarkerText,
   parseMobileMarkdown,
   type MobileMarkdownBlock,
   type MobileMarkdownInline,
 } from "@/session/messageMarkdown";
 import type {
+  ConversationShareImage,
   ConversationShareMessage,
   ConversationShareWebViewColors,
 } from "@/session/conversationShareWebViewHtml";
@@ -38,8 +40,6 @@ type Run = Pick<
 > & { text: string };
 
 export function conservativeArialGlyphWidthEm(character: string): number {
-  // Native SVG has no synchronous glyph measurement. Round wide glyphs up so
-  // both the rich and redacted fallback layouts wrap before clipping.
   if (character === " ") return 0.33;
   if (character.codePointAt(0)! > 0x7f) return 1;
   if (character === "@") return 1.05;
@@ -55,15 +55,13 @@ export function conservativeArialGlyphWidthEm(character: string): number {
   return 0.68;
 }
 
-/** Pure native fallback layout. Keep Markdown structure instead of flattening it.
- * The caller retains whole-message redaction before choosing this path.
- */
 export function layoutConversationShareRichBody(
   message: ConversationShareMessage,
   colors: ConversationShareWebViewColors,
   x: number,
   y: number,
   width: number,
+  resolveMermaid?: (source: string) => ConversationShareImage | undefined,
 ) {
   const textBlocks: ConversationShareSvgTextBlock[] = [];
   const rectangles: ShareSvgRect[] = [];
@@ -81,8 +79,6 @@ export function layoutConversationShareRichBody(
     leading: number = lineHeight.bodyLarge,
   ): number {
     if (available <= 0) return 0;
-    // Even a single wide, bold glyph must fit in a narrow table cell.
-    // Keep the normal line spacing while shrinking only constrained text.
     size = Math.min(size, available / (1.05 * 1.08));
     let dx = 0;
     let dy = 0;
@@ -174,7 +170,6 @@ export function layoutConversationShareRichBody(
         bold: bold || mobileMarkdownInlineHasMark(inline, "strong"),
         italic: mobileMarkdownInlineHasMark(inline, "emphasis"),
         monospace: inline.type === "code",
-        // SVG 只能画一种装饰线;图片里的链接点不动,删除线(内容已作废)优先于链接下划线。
         decoration: mobileMarkdownInlineHasMark(inline, "strikethrough")
           ? "line-through"
           : inline.type === "link"
@@ -187,7 +182,13 @@ export function layoutConversationShareRichBody(
   }
 
   function block(value: MobileMarkdownBlock) {
-    if (value.type === "table") {
+    const diagram = value.type === "mermaid" ? resolveMermaid?.(value.text) : undefined;
+    if (diagram && value.type === "mermaid") {
+      const scale = Math.min(width / diagram.width, 320 / diagram.height, 1);
+      const height = diagram.height * scale;
+      images.push({ uri: diagram.uri, mermaidSource: value.text, x, y: cursor, width: diagram.width * scale, height });
+      cursor += height;
+    } else if (value.type === "table") {
       const rows = [value.header, ...value.rows.map((row) => row.cells)];
       const columns = Math.max(...rows.map((row) => row.length), 1);
       const cellWidth = width / columns;
@@ -225,11 +226,12 @@ export function layoutConversationShareRichBody(
     } else if (
       value.type === "code" ||
       value.type === "mermaid" ||
+      value.type === "svg" ||
       value.type === "math"
     ) {
       const top = cursor;
       const runs =
-        value.type === "code"
+        value.type === "code" || value.type === "svg"
           ? tokenizeCode(value.text, value.language).map((token) => ({
               text: token.text,
               color:
@@ -276,7 +278,8 @@ export function layoutConversationShareRichBody(
       const marker =
         typeof value.checked === "boolean"
           ? `${value.ordered ? `${value.marker} ` : ""}${value.checked ? "☑" : "☐"}`
-          : value.marker;
+          : value.depth ? mobileMarkdownListMarkerText(value).trim() : value.marker;
+      const indent = (value.depth ?? 0) * typeScale.bodyLarge;
       const markerUnits = Array.from(marker).reduce(
         (sum, character) => sum + conservativeArialGlyphWidthEm(character),
         0,
@@ -287,14 +290,19 @@ export function layoutConversationShareRichBody(
       );
       text(
         [{ text: marker, color: colors.textPrimary }],
-        x,
+        x + indent,
         cursor,
         markerWidth,
       );
       cursor += Math.max(
         lineHeight.body,
-        inlines(value.inlines, x + markerWidth, cursor, width - markerWidth),
+        inlines(value.inlines, x + indent + markerWidth, cursor, Math.max(1, width - indent - markerWidth)),
       );
+    } else if (value.type === "carousel") {
+      for (const slide of value.slides) {
+        slide.forEach(block);
+      }
+      return;
     } else {
       const heading = value.type === "heading";
       const size = heading
@@ -347,6 +355,7 @@ export function layoutConversationShareRichBody(
             left,
             top,
             available,
+            resolveMermaid,
           ),
         message.images,
       );

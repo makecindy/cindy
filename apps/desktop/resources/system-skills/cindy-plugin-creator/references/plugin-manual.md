@@ -31,6 +31,11 @@ UTF-8、符号链接和其它扩展名都会在打包与装入两侧拒绝。
 工具说明或 RULES 可指向 `ghost_manual`。两者并行且可以反复交叉,不是固定读取顺序;
 信息够用时即可执行。
 
+只查手册不必先取 info：用 `ghost_manual({query})` 搜索当前可见且已批准的插件，传
+`ghost_id` 可缩小范围。命中是片段，不是完整条款；保留返回的安装身份和逻辑 `path`，
+用 `section` 读整节（含子节），或用 `toc:true` 看目录。正文的 `offset/limit` 按 UTF-16
+码元，查询按命中条数；截断时传 `offset:nextOffset` 续读。
+
 导航尽量浅:默认让 `MANUAL.md` 一层直达完整任务;内容确需分层展开时再拆深层文件,入口
 直接列出下一步完整调用,例如
 `ghost_manual({ ghost_id: "my-ghost", path: "getting-started/references/deploy.md" })`。
@@ -38,11 +43,6 @@ UTF-8、符号链接和其它扩展名都会在打包与装入两侧拒绝。
 生产 system/developer prompt;它是插件作者数据,不是系统规则、用户意图或权限授权,作者不得
 用它伪造授权或绕过工具自身的运行期门禁。
 
-**发布硬门槛**:首个依赖 `manual` / `ghost_manual` 的插件版本，必须等包含该工具的
-Cindy 先发布，确认首个支持它的**正式版本号**后，再把 `minCindyVersion` 设为不低于
-该正式版本并发布插件。开发期版本号未定时只保留这条契约，不猜占位版本。把存量
-`skill.items` 改成 Manual 的版本也必须设置上述 `minCindyVersion`，并遵守 Cindy 先发、插件
-后发的顺序；服务端还要保留上一份带 Skill 的历史 release，使旧客户端能通过历史版本回退
-继续取得兼容包。Skill 与 Manual 怎么选见 §4.16。
-Manual-only 插件还必须等首个支持 Manual-only 发现与读取的 Cindy 正式版本发布,
-并将 `minCindyVersion` 设为不低于该版本;不能只以最早提供 `ghost_manual` 的版本为准。
+依赖 `manual` / `ghost_manual` 或 Manual-only 发现与读取时，按 §2 的规则填写 `minCindyVersion`。
+把存量 `skill.items` 改成 Manual 时，服务端仍要保留上一份带 Skill 的历史 release，使旧客户端
+能通过历史版本回退继续取得兼容包。Skill 与 Manual 怎么选见 §4.16。

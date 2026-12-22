@@ -9,6 +9,15 @@ import {
 import type { RemoteSession } from "@/session/types";
 import type { MobileCodexRateLimitsResult } from "@cindy/maker-shared/device-link-contract";
 
+const foreground = vi.hoisted(() => ({ listeners: new Set<(state: string) => void>() }));
+vi.mock('@/platform/appForegroundState', () => ({
+  getEffectiveAppState: () => 'active',
+  subscribeAppForegroundState: (listener: (state: string) => void) => {
+    foreground.listeners.add(listener);
+    return { remove: () => foreground.listeners.delete(listener) };
+  },
+}));
+
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => {
@@ -86,6 +95,27 @@ function harness(r: SessionMenuUsageReader) {
 }
 
 describe("menu usage refresh lifecycle", () => {
+  it('pauses in background, refreshes once when overdue and avoids a burst on quick returns', async () => {
+    vi.useFakeTimers();
+    const r = reader();
+    const h = harness(r);
+    await h.render();
+    const move = (state: 'active' | 'background') => act(async () => {
+      foreground.listeners.forEach(listener => listener(state));
+    });
+    await move('background');
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    expect(r.getSessionEstimatedValue).toHaveBeenCalledOnce();
+    await move('active');
+    await move('background');
+    await move('active');
+    expect(r.getSessionEstimatedValue).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(r.getCodexRateLimits).toHaveBeenCalledTimes(3);
+    await h.render(session('a'), false);
+    expect(foreground.listeners.size).toBe(0);
+  });
+
   it("reads on opening the primary sheet, polls only while visible, and retains values on reopening", async () => {
     vi.useFakeTimers();
     const r = reader();
@@ -105,7 +135,7 @@ describe("menu usage refresh lifecycle", () => {
     });
     expect(r.getCodexRateLimits).toHaveBeenCalledTimes(2);
     await h.render();
-    expect(h.value.account?.plan).toBe("pro");
+    expect(h.value.account?.plan).toBe("Pro");
   });
   it("refreshes on the reset snapshot and rejects a late pre-reset response", async () => {
     const r = reader();
@@ -142,7 +172,7 @@ describe("menu usage refresh lifecycle", () => {
     expect(h.value.account).toBeNull();
     expect(r.getCodexRateLimits).toHaveBeenCalledTimes(1);
     await h.render(session("a"), true, account);
-    expect(h.value.account?.plan).toBe("pro");
+    expect(h.value.account?.plan).toBe("Pro");
     expect(r.getCodexRateLimits).toHaveBeenCalledTimes(2);
   });
   it("drops late responses from the previous task and does not show its values in the next task", async () => {
@@ -160,7 +190,7 @@ describe("menu usage refresh lifecycle", () => {
         account: { ...account.account, planType: "old-account" },
       }),
     );
-    expect(h.value.account?.plan).toBe("pro");
+    expect(h.value.account?.plan).toBe("Pro");
   });
   it("clears account data when the same task switches provider and rejects its old in-flight result", async () => {
     const pending = deferred<MobileCodexRateLimitsResult>();
@@ -192,7 +222,6 @@ describe("menu usage refresh lifecycle", () => {
       agentKind: "pi" as const,
       model: "chatgpt/gpt-5",
     };
-    // A providerless non-bridge Pi model has no confirmed account route.
     const unresolved = { ...task, providerId: null, model: "gpt-5" };
     await h.render(task);
     await h.render(unresolved);
@@ -226,7 +255,7 @@ describe("menu usage refresh lifecycle", () => {
       new Error("DEVICE_OFFLINE"),
     );
     await act(async () => h.value.refresh());
-    expect(h.value.account?.plan).toBe("pro");
+    expect(h.value.account?.plan).toBe("Pro");
     expect(h.value.estimate?.amount).toBe(12);
     expect(h.value.accountFailed).toBe(true);
     expect(h.value.estimateFailed).toBe(true);
@@ -247,7 +276,6 @@ describe("menu usage refresh lifecycle", () => {
   });
 });
 
-// 远程 Agent:Agent 在另一台电脑上用那台的登录运行,账号余量读那台;任务价值仍读被控电脑。
 describe("menu usage with a remote Agent account", () => {
   async function renderWith(
     host: SessionMenuUsageReader,

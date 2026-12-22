@@ -99,3 +99,15 @@ describe('fileBrowser', () => {
     });
   });
 });
+
+it('includes adjacent videos and photos in folder order with the correct media type and file version', async () => {
+  const { buildFileBrowserGalleryImages } = await import('@/session/fileBrowserGallery');
+  const pages = buildFileBrowserGalleryImages(['one.mp4', 'two.png', 'three.pdf', 'four.mov'].map(name => ({
+    key: name, name, relPath: name, kind: 'file', thumb: name.endsWith('.png') ? 'image' : 'generic',
+    metaLabel: '2 KB', mtimeMs: 10, sizeBytes: 2048,
+  })), path => '/repo/' + path);
+  expect(pages.map(page => [page.title, page.payload.media.kind])).toEqual([
+    ['one.mp4', 'video'], ['two.png', 'image'], ['four.mov', 'video'],
+  ]);
+  expect(new URL(pages[2].url).searchParams.get('v')).toBe('10');
+});

@@ -76,7 +76,6 @@ function customToolInputFromArguments(argumentsText: string): string {
     const parsed = JSON.parse(argumentsText) as unknown;
     if (isObject(parsed) && typeof parsed.input === 'string') return parsed.input;
   } catch {
-    // Anthropic-compatible providers may emit free-form arguments rather than JSON.
   }
   return argumentsText;
 }
@@ -87,7 +86,6 @@ function toolSearchArgumentsFromText(argumentsText: string): JsonObject {
     const parsed = JSON.parse(argumentsText) as unknown;
     if (isObject(parsed)) return parsed;
   } catch {
-    // Preserve free-form search text from permissive Anthropic-compatible gateways.
   }
   return { query: argumentsText };
 }
@@ -97,8 +95,6 @@ function sanitizeToolArguments(
   mapping: ToolCallMapping,
 ): string {
   const fallback = argumentsText.trim().length > 0 ? argumentsText : '{}';
-  // Claude OAuth exposes its built-in Read tool on the reserved custom_Read wire
-  // identity. User-defined tools may share the display name without this identity.
   if (mapping.kind !== 'function' || mapping.wireName !== 'custom_Read') return fallback;
   try {
     const parsed = JSON.parse(fallback) as unknown;
@@ -204,9 +200,6 @@ export class AnthropicSseTranslator {
     const content = Array.isArray(message.content) ? message.content : [];
     content.forEach((block, index) => {
       if (!isObject(block)) return;
-      // A JSON Messages response is converted into the same delta sequence as SSE.
-      // Do not seed blockStart with text/thinking/signature, otherwise the synthetic
-      // deltas below would be accumulated a second time.
       const startBlock = { ...block };
       delete startBlock.text;
       delete startBlock.thinking;
@@ -444,9 +437,6 @@ export class AnthropicSseTranslator {
       const value = text(delta.partial_json);
       state.args += value;
       const mapping = mappingFor(this.toolContext, state.wireName);
-      // Anthropic represents custom-tool free-form input as a compatibility JSON
-      // object. Read also needs its arguments sanitized after the complete JSON has
-      // arrived. Emitting either partial form would poison Codex before the done event.
       if (
         mapping.kind === 'custom'
         || mapping.kind === 'tool_search'

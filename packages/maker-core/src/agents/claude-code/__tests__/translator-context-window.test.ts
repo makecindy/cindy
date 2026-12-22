@@ -221,10 +221,6 @@ describe('Claude Code translator context window', () => {
   });
 
   it('prefers maker catalog window over an inflated SDK 1M for budget-routed models', () => {
-    // 回归(防御性): 即便 SDK modelUsage 仍按 [1m] 历史口径上报 1M(toSdkModelString
-    // 已不再给 codex/* 加 [1m], 但此处保留对"SDK 若上报 1M"的兜底覆盖),
-    // catalog cc 侧权威值 272k 必须向下覆盖, 否则 auto-compact / memory-flush ratio
-    // 按 1M 算永不触发, 对话冲过折扣网关真实上限(~24 万 token)后空转, 会话"假死"。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
 
@@ -267,10 +263,6 @@ describe('Claude Code translator context window', () => {
   });
 
   it('does NOT override the SDK window with the catalog value on a mid-turn model switch', () => {
-    // 回归(Codex P2): turn 运行中切模型时 getModel() 已是新模型(codex/gpt-5.5, catalog 272k),
-    // 但 msg.modelUsage 还是产出本 result 的旧模型(gpt-5.5[1m], 1M)。此时 SDK 窗口(1M)才是
-    // 这一轮真实模型的窗口, 不能被新模型 catalog(272k)覆盖 —— 否则 Done 快照 / 压缩决策记错。
-    // 当前模型未命中 modelUsage(exact/prefix 都不中)→ source='max', >200K → 不覆盖。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
 
@@ -289,7 +281,7 @@ describe('Claude Code translator context window', () => {
         rt: newRuntimeState(),
         turn: createTurnState(),
         log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
-        getModel: () => 'codex/gpt-5.5', // 切到折扣版后, 旧的 gpt-5.5[1m] turn 才收口
+        getModel: () => 'codex/gpt-5.5',
         getEffort: () => 'high',
         getPermissionMode: () => 'auto',
         onSessionId: vi.fn(),
@@ -304,10 +296,6 @@ describe('Claude Code translator context window', () => {
   });
 
   it('does NOT override a similarly-prefixed other model window after a model switch (mini vs base)', () => {
-    // 回归(Codex P2): modelIdsMatchForContextWindow 用 startsWith 松匹配, 'gpt-5.4-mini' 会被
-    // 当成当前 'gpt-5.4' 的 prefix 命中。切到 gpt-5.4(catalog 1M)后, 旧的 gpt-5.4-mini(272k)
-    // turn 收口时不能把 mini 的真实 272k 覆盖成 gpt-5.4 的 1M —— 门控改用归一严格相等后, mini
-    // key 不等于 gpt-5.4 → 不覆盖, 保留 272k。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
 
@@ -326,14 +314,14 @@ describe('Claude Code translator context window', () => {
         rt: newRuntimeState(),
         turn: createTurnState(),
         log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
-        getModel: () => 'gpt-5.4', // 切到 base 模型后, 旧的 gpt-5.4-mini turn 才收口
+        getModel: () => 'gpt-5.4',
         getEffort: () => 'high',
         getPermissionMode: () => 'auto',
         onSessionId: vi.fn(),
         getSdkSessionId: () => undefined,
         getLogTitle: () => undefined,
         tracker,
-        getModelContextWindow: () => 1_000_000, // gpt-5.4 catalog window
+        getModelContextWindow: () => 1_000_000,
       },
     );
 
@@ -427,6 +415,53 @@ describe('Claude Code translator context window', () => {
     );
 
     expect(tracker.snapshot().contextTokens).toBe(105);
+  });
+
+  it('carries the 1h cache-write split from stream usage into done.usageSegments', () => {
+    const events: AgentEvent[] = [];
+    const queue = { push: (event: AgentEvent) => events.push(event) > 0 } as unknown as ReturnType<typeof createAsyncQueue<AgentEvent>>;
+    const usage = {
+      input_tokens: 2,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 106_846,
+      cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 106_846 },
+    };
+    const ctx = {
+      rt: newRuntimeState(),
+      turn: createTurnState(),
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      getModel: () => 'claude-opus-5-5',
+      getEffort: () => 'high' as const,
+      getPermissionMode: () => 'auto' as const,
+      onSessionId: vi.fn(),
+      getSdkSessionId: () => undefined,
+      getLogTitle: () => undefined,
+      tracker: new UsageTracker(),
+      getModelContextWindow: () => 1_000_000,
+    };
+    translateSdkMessage({
+      type: 'stream_event',
+      event: { type: 'message_start', message: { model: 'claude-opus-5-5', usage } },
+    }, queue, ctx);
+    translateSdkMessage({
+      type: 'stream_event',
+      event: { type: 'message_delta', usage: { ...usage, output_tokens: 501 } },
+    }, queue, ctx);
+    translateSdkMessage({
+      type: 'result',
+      stop_reason: 'end_turn',
+      total_cost_usd: 0,
+      num_turns: 1,
+      usage: { ...usage, output_tokens: 501 },
+      modelUsage: { 'claude-opus-5-5': { inputTokens: 2, outputTokens: 501, costUSD: 0 } },
+    }, queue, ctx);
+
+    const done = events.find((event) => event.type === 'done') as
+      | { data?: { usageSegments?: Array<Record<string, unknown>> } }
+      | undefined;
+    expect(done?.data?.usageSegments).toEqual([
+      expect.objectContaining({ cacheCreateTokens: 106_846, cacheCreate1hTokens: 106_846, outputTokens: 501 }),
+    ]);
   });
 
   it('uses result cache tokens for single-call turns even after message_start input usage', () => {

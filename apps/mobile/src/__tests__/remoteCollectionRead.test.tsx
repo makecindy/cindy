@@ -1,3 +1,4 @@
+import { stackState, reduceStack } from './navigationFixture';
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -83,11 +84,11 @@ it.each(['index', 'devices/index'])('migrates the retired collection by returnin
   h.params.collectionId = 'teammates';
   const router = StackRouter({ initialRouteName: name });
   const options = { routeNames: [name, 'resources/[collectionId]'], routeParamList: {}, routeGetIdList: {}, routeKeyChanges: [] };
-  let state = router.getInitialState(options);
+  let state = stackState(options, name);
   const home = state.routes[0];
-  state = router.getStateForAction(state, StackActions.push('resources/[collectionId]', { collectionId: 'teammates' }), options)! as typeof state;
+  state = reduceStack(router, state, StackActions.push('resources/[collectionId]', { collectionId: 'teammates' }), options);
   h.routes = state.routes;
-  h.dismiss.mockImplementationOnce(count => { state = router.getStateForAction(state, StackActions.pop(count), options)! as typeof state; });
+  h.dismiss.mockImplementationOnce(count => { state = reduceStack(router, state, StackActions.pop(count), options); });
   const container = document.createElement('div');
   const root = createRoot(container);
   try {
@@ -135,7 +136,6 @@ it('serializes bursts of generation pushes on the generic resource route and pre
     expect(h.list).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="remoteResources.item.bot-1"]')).not.toBeNull();
     const list = container.querySelector<HTMLDivElement>('[data-list]')!; list.scrollTop = 120;
-    // A queued refresh must not issue another RPC after leaving the route.
     h.list.mockReturnValue(new Promise(resolve => { settle = resolve; }));
     await act(async () => { notify('mac', { collectionId: 'tools' }); notify('mac', { collectionId: 'tools' }); });
     expect(container.querySelector('[data-list]')).toBe(list);

@@ -1,8 +1,33 @@
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { classifyFailure, isHeadlessTerminalEvent, codexMcpArgs, deriveTurnStallMs, extractProviderUsage, modelCapabilityAdditions, normalizeTraceEvents, piProjectSkillsEvidence } from './host.js';
+import { describe, expect, it, vi } from 'vitest';
+import { closeSessionWithDeadline, classifyFailure, isHeadlessTerminalEvent, codexMcpArgs, deriveTurnStallMs, extractProviderUsage, modelCapabilityAdditions, normalizeTraceEvents, piProjectSkillsEvidence } from './host.js';
 import { HeadlessRemoteMcpProvider } from './headless-integrations.js';
 import type { HeadlessProfile } from './profile.js';
+
+describe('session close deadline', () => {
+  it.each(['resolved', 'rejected', 'stalled'])('releases the timer when close is %s', async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const closed = vi.fn();
+      const closing = closeSessionWithDeadline({
+        async close() {
+          if (outcome === 'rejected') throw new Error('close failed');
+          if (outcome === 'stalled') await new Promise<void>(() => {});
+        },
+      }).then(closed);
+      if (outcome === 'stalled') {
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(closed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await closing;
+      expect(closed).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('Headless result classification', () => {
   it('derives a watchdog below the outer deadline', () => {
@@ -155,7 +180,6 @@ describe('Headless product-turn completion', () => {
     const event = { type: 'done' as const, data: {}, turnAttemptToken: 1, turnContinuationId: 7 };
     expect(isHeadlessTerminalEvent(event, session, 1)).toBe(false);
     expect(isHeadlessTerminalEvent({ type: 'status', data: { isRunning: false }, turnAttemptToken: 1 }, session, 1)).toBe(false);
-    // Even a cancelled claim keeps its SDK boundary nonterminal until Core's ordered terminal.
     expect(isHeadlessTerminalEvent(event, session, 1)).toBe(false);
     kind = 'done';
     expect(isHeadlessTerminalEvent({ type: 'done', data: {}, turnAttemptToken: 1 }, session, 1)).toBe(true);

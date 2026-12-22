@@ -10,14 +10,10 @@ import { personalizationDetailsSettings } from '../PersonalizationDetails.settin
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
-// Production hooks, observable DOM/scroll results (unit tier). The old single-frame
-// lookup lost targets that mounted after IPC, and a detached target could still be
-// highlighted after navigation. Fake timers/DOM insertion are the minimum inputs.
-// Standalone local run: 2.84s wall time; no real waits or IPC.
 const scrollTo = vi.fn();
 let targetTop = 100;
 let resized: ResizeObserverCallback;
-function Page({ ready = false, active = true }: { ready?: boolean; active?: boolean }) {
+function Page({ ready = false, active = true, hidden = false }: { ready?: boolean; active?: boolean; hidden?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const setting = useSettingDefinition(additionalSettings.browserTarget);
   useSettingsSectionTarget(active ? setting.anchorProps.id : null, ref, String(active), 'fallback');
@@ -25,7 +21,7 @@ function Page({ ready = false, active = true }: { ready?: boolean; active?: bool
     <div ref={ref}>
       <div id="fallback">Fallback</div>
       {ready && (
-        <div {...setting.anchorProps}>
+        <div {...setting.anchorProps} hidden={hidden}>
           <label>{setting.title}</label>
           <select {...setting.controlProps}>
             {setting.options.map((option) => (
@@ -59,6 +55,12 @@ beforeEach(() => {
   ) {
     return { top: this.id === 'settings-browser-target' ? targetTop : 0 } as DOMRect;
   });
+  vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    const rects = this.closest('[hidden]') ? [] : [{} as DOMRect];
+    return Object.assign(rects, { item: (index: number) => rects[index] ?? null }) as DOMRectList;
+  });
   Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: scrollTo });
 });
 afterEach(() => {
@@ -70,8 +72,6 @@ afterEach(() => {
 
 describe('settings definition and navigation', () => {
   it('gives the two link preferences distinct targets while retaining their selected defaults', () => {
-    // The migration replaces a shared section anchor with row targets. Mount the
-    // production section: a duplicated ID would send both results to the first row.
     render(<LinkOpenSection />);
     const web = document.getElementById(personalizationDetailsSettings.linkOpenWebLabel.targetId)!;
     const local = document.getElementById(personalizationDetailsSettings.linkOpenLocalLabel.targetId)!;
@@ -81,7 +81,6 @@ describe('settings definition and navigation', () => {
     expect(web.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.options.external');
     expect(local.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.options.sidebar');
   });
-  // A real settings page can grow above an already mounted target after IPC.
   it('follows late layout growth but yields immediately to user scrolling', () => {
     const view = render(<Page ready />);
     act(() => { vi.advanceTimersByTime(0); });
@@ -131,6 +130,28 @@ describe('settings definition and navigation', () => {
     ).toBe(false);
   });
 
+  it('uses the visible fallback while the exact target is hidden and follows it when revealed', async () => {
+    const view = render(<Page ready hidden />);
+    act(() => { vi.advanceTimersByTime(0); });
+    expect(
+      document.getElementById('fallback')?.classList.contains('settings-search-target-highlight'),
+    ).toBe(true);
+    expect(
+      document.getElementById('settings-browser-target')?.classList.contains('settings-search-target-highlight'),
+    ).toBe(false);
+    await act(async () => {
+      view.rerender(<Page ready />);
+    });
+    act(() => { resized([], {} as ResizeObserver); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 92, behavior: 'auto' });
+    expect(
+      document.getElementById('fallback')?.classList.contains('settings-search-target-highlight'),
+    ).toBe(false);
+    expect(
+      document.getElementById('settings-browser-target')?.classList.contains('settings-search-target-highlight'),
+    ).toBe(true);
+  });
+
   it.each(['navigate', 'expire'] as const)(
     'does not steal scroll after %s while waiting for a target',
     async (reason) => {
@@ -150,4 +171,36 @@ describe('settings definition and navigation', () => {
       expect(scrollTo).not.toHaveBeenCalled();
     },
   );
+
+  it('reserves sticky header height when scrolling a searched target into view', () => {
+    function StickyPage() {
+      const ref = useRef<HTMLDivElement>(null);
+      const setting = useSettingDefinition(additionalSettings.browserTarget);
+      useSettingsSectionTarget(setting.anchorProps.id, ref, 'sticky');
+      return (
+        <div ref={ref}>
+          <div data-settings-sticky-header="true" id="sticky-toolbar">
+            Toolbar
+          </div>
+          <div {...setting.anchorProps}>
+            <label>{setting.title}</label>
+          </div>
+        </div>
+      );
+    }
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.id === 'sticky-toolbar') return { top: 0, height: 92 } as DOMRect;
+      if (this.id === 'settings-browser-target') return { top: 500, height: 40 } as DOMRect;
+      return { top: 0, height: 0 } as DOMRect;
+    });
+
+    render(<StickyPage />);
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 400, behavior: 'auto' });
+  });
 });

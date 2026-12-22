@@ -42,9 +42,11 @@ describe('remote Claude environment', () => {
       CLAUDE_CODE_SUBSCRIPTION_TYPE: 'stale-tier',
       CLAUDE_CODE_RATE_LIMIT_TIER: 'stale-rate-limit',
       CLAUDE_CODE_SUBAGENT_MODEL: 'stale-model',
+      ANTHROPIC_SMALL_FAST_MODEL: 'shell/model',
       ANTHROPIC_BASE_URL: 'https://stale.example',
       ANTHROPIC_CUSTOM_HEADERS: 'Authorization: Bearer stale',
       CLAUDE_CONFIG_DIR: '/home/remote/.claude',
+      CLAUDE_SECURESTORAGE_CONFIG_DIR: '',
       CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
     };
     const remoteEnv = buildRemoteClaudeSdkEnv({
@@ -61,6 +63,8 @@ describe('remote Claude environment', () => {
       CLAUDE_CODE_ENTRYPOINT: 'claude-desktop',
       CLAUDE_CONFIG_DIR: '/home/remote/.xdt-server/v1/claude-home',
     });
+    const pinned = buildRemoteClaudeSdkEnv({ ANTHROPIC_SMALL_FAST_MODEL: 'session/model' }, daemonEnv);
+    expect(pinned.ANTHROPIC_SMALL_FAST_MODEL).toBe('session/model');
     expect(daemonEnv.CLAUDE_CODE_OAUTH_TOKEN).toBe('stale-remote-oauth');
   });
 
@@ -70,11 +74,13 @@ describe('remote Claude environment', () => {
       PATH: '/usr/bin',
       ANTHROPIC_API_KEY: 'stale-key',
       CINDY_CLAUDE_ACCOUNT_PROVIDER_ID: 'stale-account',
+      CLAUDE_SECURESTORAGE_CONFIG_DIR: '/home/remote/.claude-other',
       CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1',
     };
     expect(stripSensitiveAnthropicEnv(daemonEnv)).toEqual([
       'ANTHROPIC_API_KEY',
       'CINDY_CLAUDE_ACCOUNT_PROVIDER_ID',
+      'CLAUDE_SECURESTORAGE_CONFIG_DIR',
       'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
     ]);
     expect(daemonEnv).toEqual({ HOME: '/home/remote', PATH: '/usr/bin' });

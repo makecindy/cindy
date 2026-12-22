@@ -45,6 +45,13 @@ it("keeps every row and tag while reducing a >4MiB result below legacy frame lim
   );
   expect(decodeSessionTagCatalog(channel, packed)).toEqual(rows);
 });
+it("numbers tags independently of row order so a moved task leaves other rows byte-identical", () => {
+  const red = { id: "red", name: "Red" };
+  const blue = { id: "blue", name: "Blue" };
+  const before = encodeSessionTagCatalog(channel, options, [{ id: "a", tags: [red] }, { id: "b", tags: [blue] }]) as { sessions: unknown[] };
+  const after = encodeSessionTagCatalog(channel, options, [{ id: "b", tags: [blue] }, { id: "a", tags: [red] }]) as { sessions: unknown[] };
+  expect(after.sessions[1]).toEqual(before.sessions[0]);
+});
 it("preserves absent/empty tags, order and differing versions of the same tag ID", () => {
   const rows = [
     { id: "a" },
@@ -73,7 +80,6 @@ it("rejects broken references instead of silently losing labels", () => {
   ).toThrow();
 });
 
-// Compatibility tier: legacy clients validate fastMode as a boolean. Content is never rewritten.
 it("projects Ultrafast as an additive setting and restores it for new clients", () => {
   const rows = [{ id: 's1', fastMode: 'ultrafast', runtimeEffective: { fastMode: 'ultrafast' },
     messages: [{ content: { fastMode: 'ultrafast' } }] }, { id: 's2', fastMode: false }];
@@ -93,8 +99,6 @@ it("projects Ultrafast as an additive setting and restores it for new clients", 
     .toEqual(favorite);
 });
 
-// Protocol regression: real draft snapshots and teammate settings have distinct nesting.
-// The session-list fixture above did not exercise these channels or model-keyed preferences.
 it("keeps legacy draft and teammate speeds boolean while new clients recover the exact tier", () => {
   const defaults = {
     model: 'gpt-6.1-sol', fastMode: 'ultrafast',

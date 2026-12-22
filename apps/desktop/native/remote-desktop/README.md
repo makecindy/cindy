@@ -22,6 +22,34 @@ binding, rechecking and restoration. Run the Windows crate's `cargo test` with a
 task-specific `--target-dir` outside the checkout. It is separate from Node unit
 tests and does not prove lock/UAC or physical cross-device behavior.
 
+## Windows protected remote desktop startup
+
+In a Windows test environment, set `CINDY_WINDOWS_PRIVACY_SCREEN=1` in the
+environment of the host process that owns the session (desktop or standby).
+Restart that process for the test. The default stays off. This switch only
+gates remote desktop privacy. It leaves away protection and lock settings alone.
+
+On Windows 10 build 19041 or later, run the input helper with
+`--privacy-screen-check` from an unlocked physical console. The check creates
+hidden windows, never enables input blocking and prints `privacy-capable-v3`
+only if the console, display layout, window protection and hooks are available.
+A successful probe alone cannot establish physical coverage.
+
+For a protected connection the host starts `--privacy-screen`. It waits for a
+fresh `covered-v2` response covering every monitor before starting remote input
+and publishing the session. The native cover provides the local notice. The
+desktop suppresses its separate floating notice for a protected standby session.
+Two distinct physical Esc presses within three seconds disconnect the session.
+
+Before enabling by default, check both the embedded host and standby with a
+person at the PC. Place changing markers at the corners of every display and
+record all physical screens and the viewer together. Include mixed DPI and
+negative origins. Verify that the viewer can see and interact with the markers
+while the PC shows only the cover. Check local Esc twice, remote Esc, loss of
+the helper, a display change, lock, disconnect and reconnection. Check a
+standby connection with the desktop closed and then reopened. A failed or
+lost cover must end access without automatically starting an ordinary session.
+
 ## Windows service pipe access
 
 The broker pipe of the lock-screen control service grants interactive clients
@@ -108,3 +136,26 @@ main-page capture rejection, fake microphone capture, and webContents destructio
 Mixed microphone/legacy-desktop requests were rejected by Chromium's bad-IPC
 validation before our permission callback. These synthetic tests do not replace
 real system audio, Windows lock/UAC or mobile cross-NAT release validation.
+
+## Persistent remote-exit covers
+
+Windows `--away-guard` keeps physical keyboard/mouse input behind the cover while
+allowing injected input until local interaction starts locking. Mouse drift and
+release edges do not lock. Main EOF or missing heartbeats also requests a lock.
+`--lock-screen` reports success only after the current user's session is locked;
+`--lock-state` returns `locked`, `unlocked` or `unavailable`.
+[LockWorkStation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation)
+is asynchronous, so the helper checks the current session's
+[WTS SessionFlags](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w),
+not merely whether the input desktop changed (which can also mean UAC).
+No elevation or SYSTEM broker is needed to lock the caller's own session.
+A cover cannot protect a UAC desktop: startup refuses it, and an active guard
+requests locking if Windows changes away from the covered Default desktop.
+
+Hyprland's `away` command adopts its existing privacy token. Its watchdog and
+physical input request the system locker without dropping the mask. A confirmed
+compositor session lock releases the input fence so authentication works normally.
+Main's `stop` cannot uncover an unlocked persistent cover. `lock` requests the
+same transition for application shutdown. `gate.hpp` tests and the production
+watchdog-body test run without touching any real desktop; the full plugin must
+still be built and exercised against its pinned Hyprland ABI on Linux.

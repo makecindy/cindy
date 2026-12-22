@@ -19,16 +19,19 @@ import {
   builtInSkillPluginRoot,
   migrateBuiltInGlobalSkillLinks,
   activeCindyBuiltInAgentSkills,
-  BUILT_IN_SKILLS_BUNDLE_VERSION,
+  BUILT_IN_SKILLS_BUNDLE_VERSION_BASE,
+  BUILT_IN_SKILLS_VERSION_RECORDS_DIRECTORY,
   builtInSkillDescriptors,
   builtInSkillDescriptorsAsync,
   markCindyBuiltInAgentSkills,
   prepareBuiltInSkills,
+  readBuiltInSkillsBundleVersion,
   refreshBuiltInClaudeSkillLinks,
   resolveBundledSystemSkillsRoot,
 } from '../built-in-skills';
 
 const roots: string[] = [];
+const BUILT_IN_SKILLS_BUNDLE_VERSION = BUILT_IN_SKILLS_BUNDLE_VERSION_BASE + 1;
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-built-in-skills-'));
@@ -37,6 +40,7 @@ function fixture() {
   const source = path.join(bundledRoot, 'cindy-skill-creator');
   const learnSource = path.join(bundledRoot, 'learn');
   const pluginSource = path.join(bundledRoot, 'cindy-plugin-creator');
+  const themeSource = path.join(bundledRoot, 'cindy-theme-creator');
   const userDataDir = path.join(root, 'user-data');
   const appDataDir = path.join(root, 'app-data');
   const homeDir = path.join(root, 'home');
@@ -44,6 +48,11 @@ function fixture() {
   fs.mkdirSync(path.join(source, 'scripts'), { recursive: true });
   fs.mkdirSync(learnSource, { recursive: true });
   fs.mkdirSync(pluginSource, { recursive: true });
+  fs.mkdirSync(themeSource, { recursive: true });
+  fs.writeFileSync(
+    path.join(themeSource, 'SKILL.md'),
+    '---\nname: cindy-theme-creator\ndescription: Create Cindy themes\n---\n\n# Theme Creator\n',
+  );
   fs.writeFileSync(
     path.join(pluginSource, 'SKILL.md'),
     '---\nname: cindy-plugin-creator\ndescription: Create Cindy plugins\n---\n\n# Plugin Creator\n',
@@ -53,6 +62,9 @@ function fixture() {
     '---\nname: cindy-skill-creator\ndescription: Create Skills\n---\n\n# Creator\n',
   );
   fs.writeFileSync(path.join(source, 'scripts', 'validate.py'), 'print("ok")\n');
+  const versionRecords = path.join(bundledRoot, BUILT_IN_SKILLS_VERSION_RECORDS_DIRECTORY);
+  fs.mkdirSync(versionRecords, { recursive: true });
+  fs.writeFileSync(path.join(versionRecords, 'fixture.md'), 'fixture bundle\n');
   fs.writeFileSync(
     path.join(learnSource, 'SKILL.md'),
     '---\nname: learn\ndescription: Start Cindy Learn\n---\n\n# Learn\n',
@@ -63,8 +75,6 @@ function fixture() {
   ): Promise<T> => operation();
   const replaceDirectoryEntryAtomically = process.platform === 'win32'
     ? async (replacement: string, destination: string) => {
-      // Unit-test adapter only. The native helper has a dedicated Windows smoke
-      // test; keep these filesystem fixtures independent from Electron's app stub.
       const previousTarget = await fs.promises.readlink(destination);
       await fs.promises.unlink(destination);
       try {
@@ -98,15 +108,75 @@ afterEach(() => {
 });
 
 describe('built-in Skills', () => {
-  it('stays above every bundle version pre-release builds of the /pr removal wrote', () => {
-    // Builds that still shipped the built-in /pr reached 78. A lower number would make
-    // prepareBuiltInSkills keep their newer bundle (and its pr/ folder) instead of replacing it.
-    expect(BUILT_IN_SKILLS_BUNDLE_VERSION).toBeGreaterThan(78);
+  it('ships the theme creator and its verification resources through the managed bundle', async () => {
+    const input = fixture();
+    const result = await prepareBuiltInSkills({
+      ...input,
+      bundledRoot: path.resolve(__dirname, '../../../../resources/system-skills'),
+    });
+    expect(result.warnings).toEqual([]);
+    expect(result.projectionSafe).toBe(true);
+    const theme = result.descriptors.find((item) => item.name === 'cindy-theme-creator');
+    expect(theme).toBeDefined();
+    expect(fs.realpathSync(theme!.nativeClaudePath)).toBe(fs.realpathSync(theme!.absolutePath));
+    for (const resource of ['SKILL.md', 'references/capabilities.md', 'references/verification.md', 'scripts/validate_theme.py']) {
+      expect(fs.statSync(path.join(theme!.absolutePath, resource)).isFile()).toBe(true);
+    }
   });
 
-  // Unit: the new authoring Skill must survive real bundle materialization with
-  // every referenced chapter readable. Synthetic Skill fixtures did not cover
-  // shipping missing resources or diverging legacy-tool documentation.
+  it.each([83, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112].flatMap(bundleVersion => ['success', 'missing-source'].map(mode => ({ bundleVersion, mode }))))('upgrades the pre-theme bundle $bundleVersion without losing existing Skills ($mode)', async ({ bundleVersion, mode }) => {
+    const input = fixture();
+    const previous = await prepareBuiltInSkills({ ...input, bundleVersion });
+    const theme = previous.descriptors.find((item) => item.name === 'cindy-theme-creator')!;
+    const manifestPath = path.join(input.appDataDir, 'Cindy', 'shared-system-skills', '.cindy-system-skills.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    delete manifest.fingerprints[theme.name];
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    fs.rmSync(theme.absolutePath, { recursive: true });
+    fs.unlinkSync(theme.nativeClaudePath);
+    const existing = previous.descriptors.filter((item) => item.name !== theme.name);
+    expect(builtInSkillDescriptors(input.userDataDir, input.appDataDir)).toEqual(existing);
+    if (mode === 'missing-source') fs.rmSync(path.join(input.bundledRoot, theme.name), { recursive: true });
+
+    const shipped = await readBuiltInSkillsBundleVersion(path.resolve(__dirname, '../../../../resources/system-skills'));
+    const updated = await prepareBuiltInSkills({ ...input, bundleVersion: shipped });
+    expect(updated.projectionSafe).toBe(true);
+    expect(updated.descriptors).toEqual(mode === 'success' ? previous.descriptors : existing);
+    if (mode === 'success') expect(updated.warnings).toEqual([]);
+    else expect(updated.warnings.length).toBeGreaterThan(0);
+  });
+
+  it('stays above every bundle version pre-release builds of the /pr removal wrote', async () => {
+    const shipped = await readBuiltInSkillsBundleVersion(
+      path.resolve(__dirname, '../../../../resources/system-skills'),
+    );
+    expect(shipped).toBeGreaterThan(78);
+    expect(shipped).toBeGreaterThan(BUILT_IN_SKILLS_BUNDLE_VERSION_BASE);
+  });
+
+  it('counts one bundle version per record file and refuses a bundle without records', async () => {
+    const input = fixture();
+    const records = path.join(input.bundledRoot, BUILT_IN_SKILLS_VERSION_RECORDS_DIRECTORY);
+    expect(await readBuiltInSkillsBundleVersion(input.bundledRoot)).toBe(BUILT_IN_SKILLS_BUNDLE_VERSION_BASE + 1);
+
+    fs.writeFileSync(path.join(records, 'second.md'), 'second change\n');
+    fs.writeFileSync(path.join(records, 'notes.txt'), 'not a record\n');
+    fs.mkdirSync(path.join(records, 'nested.md'));
+    expect(await readBuiltInSkillsBundleVersion(input.bundledRoot)).toBe(BUILT_IN_SKILLS_BUNDLE_VERSION_BASE + 2);
+    const prepared = await prepareAndProjectBuiltInSkills(input);
+    expect(prepared.warnings).toEqual([]);
+    const manifest = JSON.parse(fs.readFileSync(
+      path.join(input.appDataDir, 'Cindy', 'shared-system-skills', '.cindy-system-skills.json'),
+      'utf8',
+    ));
+    expect(manifest.bundleVersion).toBe(BUILT_IN_SKILLS_BUNDLE_VERSION_BASE + 2);
+
+    fs.rmSync(records, { recursive: true });
+    await expect(prepareAndProjectBuiltInSkills(input)).rejects.toThrow(/version records are missing/);
+    fs.mkdirSync(records);
+    await expect(readBuiltInSkillsBundleVersion(input.bundledRoot)).rejects.toThrow(/version records are empty/);
+  });
+
   it('ships the plugin creator and all its references through the managed bundle', async () => {
     const input = fixture();
     const result = await prepareBuiltInSkills({
@@ -125,16 +195,12 @@ describe('built-in Skills', () => {
     }
     const references = path.join(plugin.absolutePath, 'references');
     const chapters = fs.readdirSync(references).filter(file => file.endsWith('.md')).sort();
-    // The legacy tool and native Skill loaders consume the same shipped bytes,
-    // even though capability filenames no longer encode the legacy chapter order.
     let remainingGuide = FORGE_GUIDE;
     for (const file of chapters) {
       const chapter = fs.readFileSync(path.join(references, file), 'utf8');
       expect(remainingGuide).toContain(chapter);
       remainingGuide = remainingGuide.replace(chapter, '');
     }
-    // Shipped examples are executable assets, not guide chapters. They must also
-    // survive the production Skill copy (a link to a missing example is unusable).
     for (const example of ['static/ghost.json', 'static/main.js', 'static/ui/page.html', 'loader/main.js', 'loader/ui/page.html', 'files/main.js', 'REFERENCE.md', 'README.md']) {
       expect(fs.statSync(path.join(references, 'examples/interactive-pages', example)).isFile()).toBe(true);
     }
@@ -142,8 +208,6 @@ describe('built-in Skills', () => {
     expect(new Set(referencePaths.map((file) => path.basename(file)))).toEqual(new Set(chapters));
   });
 
-  // Unit: existing installations have only the two previous built-ins. Updating
-  // must add the creator automatically and retain the other Skills' stable paths.
   it.each(['success', 'missing-source'] as const)('upgrades a two-Skill bundle without losing existing Skills (%s)', async (mode) => {
     const input = fixture();
     const previous = await prepareBuiltInSkills({ ...input, bundleVersion: 12 });
@@ -151,7 +215,6 @@ describe('built-in Skills', () => {
     const root = path.join(input.appDataDir, 'Cindy', 'shared-system-skills');
     const manifestPath = path.join(root, '.cindy-system-skills.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    // Model the previous shipped bundle, which did not contain this Skill.
     delete manifest.fingerprints['cindy-plugin-creator'];
     fs.writeFileSync(manifestPath, JSON.stringify(manifest));
     fs.rmSync(plugin.absolutePath, { recursive: true });
@@ -238,7 +301,7 @@ describe('built-in Skills', () => {
     expect(fs.readFileSync(path.join(repairedDescriptor.absolutePath, 'SKILL.md'), 'utf8')).toContain(
       '# Creator',
     );
-    expect(fs.existsSync(path.join(firstImmutablePath, 'SKILL.md'))).toBe(true);
+    expect(fs.readFileSync(path.join(firstImmutablePath, 'SKILL.md'), 'utf8')).toBe('# Tampered\n');
 
     fs.appendFileSync(path.join(input.source, 'SKILL.md'), '\nUpdated\n');
     const updated = await prepareAndProjectBuiltInSkills({
@@ -269,10 +332,14 @@ describe('built-in Skills', () => {
     const older = await prepareBuiltInSkills({ ...input, bundleVersion: 1 });
     expect(fs.readFileSync(path.join(descriptor.absolutePath, 'SKILL.md'), 'utf8')).toBe(installed);
     expect(older.warnings.join('\n')).toContain('only carries older bundle 1');
+    expect(older.persistentWarnings).toEqual([
+      'kept built-in Skill bundle 2; this build only carries older bundle 1',
+    ]);
 
     const conflicting = await prepareBuiltInSkills({ ...input, bundleVersion: 2 });
     expect(fs.readFileSync(path.join(descriptor.absolutePath, 'SKILL.md'), 'utf8')).toBe(installed);
     expect(conflicting.warnings.join('\n')).toContain('bundle version 2 was reused');
+    expect(conflicting.persistentWarnings).toEqual([]);
   });
 
   it('fails closed when an existing bundle manifest is corrupt', async () => {
@@ -537,7 +604,6 @@ describe('built-in Skills', () => {
     const committedCreatorBytes = fs.realpathSync(upgraded.descriptors[0]!.absolutePath);
     expect(committedCreatorBytes).not.toBe(oldCreatorBytes);
 
-    // Simulate termination after the manifest commit but before .active moved.
     fs.unlinkSync(activePath);
     fs.symlinkSync(oldActiveTarget, activePath, process.platform === 'win32' ? 'junction' : 'dir');
     const sharedLink = path.join(builtInSkillPluginRoot(input.userDataDir), 'skills', 'cindy-skill-creator');
@@ -594,8 +660,8 @@ describe('built-in Skills', () => {
       const target = fs.realpathSync(active);
       const skillPath = path.join(active, 'cindy-skill-creator');
       expect(prepared.projectionSafe).toBe(true);
-      expect(builtInSkillDescriptors(input.userDataDir, input.appDataDir)).toHaveLength(3);
-      await expect(builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir)).resolves.toHaveLength(3);
+      expect(builtInSkillDescriptors(input.userDataDir, input.appDataDir)).toHaveLength(4);
+      await expect(builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir)).resolves.toHaveLength(4);
       if (damage === 'modified-content') {
         fs.appendFileSync(path.join(skillPath, 'SKILL.md'), '\nChanged');
       } else if (damage === 'missing-manifest') {
@@ -638,8 +704,107 @@ describe('built-in Skills', () => {
     },
   );
 
-  // Unit: yielding identity verification must reject a publication that changes
-  // while bytes are being read; synchronous tampering coverage has no such race.
+  it('prepares an existing bundle with bounded independent verification reads', async () => {
+    const input = fixture();
+    await prepareBuiltInSkills(input);
+    const expected = builtInSkillDescriptors(input.userDataDir, input.appDataDir);
+    const targets = new Set(expected.map(item => fs.realpathSync.native(item.absolutePath)));
+    const readdir = fs.promises.readdir.bind(fs.promises);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let signalStarted!: () => void;
+    const firstStarted = new Promise<void>(resolve => { signalStarted = resolve; });
+    let started = 0;
+    vi.spyOn(fs.promises, 'readdir').mockImplementation(async (...args) => {
+      if (targets.has(fs.realpathSync.native(String(args[0])))) {
+        started += 1;
+        signalStarted();
+        await gate;
+      }
+      return readdir(...args);
+    });
+    const pending = prepareBuiltInSkills(input);
+    await firstStarted;
+    try {
+      expect(started).toBe(4);
+    } finally {
+      release();
+      const prepared = await pending;
+      expect(prepared.projectionSafe).toBe(true);
+      expect(prepared.warnings).toEqual([]);
+      expect(prepared.descriptors).toEqual(expected);
+    }
+  });
+
+  it.each([false, true])('reads bundled source fingerprints in four lanes and drains failures (errors=%s)', async (errors) => {
+    const input = fixture();
+    await prepareBuiltInSkills(input);
+    const expected = builtInSkillDescriptors(input.userDataDir, input.appDataDir);
+    const sources = expected.map(item => path.join(input.bundledRoot, item.name, 'SKILL.md'));
+    const stat = fs.promises.stat.bind(fs.promises);
+    let releaseFirst!: () => void;
+    let releaseRest!: () => void;
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const restGate = new Promise<void>(resolve => { releaseRest = resolve; });
+    let signalStarted!: () => void;
+    const firstStarted = new Promise<void>(resolve => { signalStarted = resolve; });
+    let started = 0;
+    let settled = false;
+    vi.spyOn(fs.promises, 'stat').mockImplementation(async (...args) => {
+      const index = sources.indexOf(String(args[0]));
+      if (index >= 0) {
+        started++;
+        signalStarted();
+        await (index === 0 ? firstGate : restGate);
+        if (errors && index < 2) throw new Error('fixture source unavailable');
+      }
+      return stat(...args);
+    });
+    const pending = prepareBuiltInSkills(input).finally(() => { settled = true; });
+    await firstStarted;
+    try {
+      expect(started).toBe(4);
+      releaseFirst();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(settled).toBe(false);
+    } finally {
+      releaseFirst();
+      releaseRest();
+      const prepared = await pending;
+      expect(prepared.projectionSafe).toBe(true);
+      expect(prepared.changed).toBe(false);
+      expect(prepared.descriptors).toEqual(expected);
+      expect(prepared.warnings).toEqual(errors ? expected.slice(0, 2).map(item =>
+        `could not materialize built-in Skill ${item.name}: bundled Skill is missing SKILL.md: ${path.join(input.bundledRoot, item.name)}`) : []);
+      expect(builtInSkillDescriptors(input.userDataDir, input.appDataDir)).toEqual(expected);
+    }
+  });
+
+  it('verifies independent built-in Skills in bounded parallel lanes without changing catalog order', async () => {
+    const input = fixture();
+    await prepareBuiltInSkills(input);
+    const expected = builtInSkillDescriptors(input.userDataDir, input.appDataDir);
+    const targets = new Set(expected.map(item => fs.realpathSync.native(item.absolutePath)));
+    const lstat = fs.promises.lstat.bind(fs.promises);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let started = 0;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+      if (args[1] === undefined && targets.has(fs.realpathSync.native(String(args[0])))) {
+        started += 1;
+        await gate;
+      }
+      return lstat(...args);
+    });
+    const pending = builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir);
+    try {
+      expect(started).toBe(4);
+    } finally {
+      release();
+      await expect(pending).resolves.toEqual(expected);
+    }
+  });
+
   it('withholds official identity when the manifest changes during async verification', async () => {
     const input = fixture();
     await prepareBuiltInSkills(input);
@@ -648,14 +813,9 @@ describe('built-in Skills', () => {
     const pending = builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir);
     fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, bundleVersion: manifest.bundleVersion + 1 }));
     await expect(pending).resolves.toEqual([]);
-    await expect(builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir)).resolves.toHaveLength(3);
+    await expect(builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir)).resolves.toHaveLength(4);
   });
 
-  // Unit, PR #8493: changes to an already-hashed Skill must be rejected even
-  // when its manifest and active target stay unchanged. Mutate during a later
-  // Skill read, without sleeps; earlier corruption tests only changed pre-read data.
-  // A linked app-data parent exercises the logical/physical path difference seen
-  // under macOS /var folders on every platform (engineering conventions section 3.3).
   it.each(['rewrite', 'add-file', 'replace-directory'] as const)(
     'rejects %s in an earlier Skill while a later Skill is being hashed', async damage => {
       const input = fixture();
@@ -757,8 +917,6 @@ describe('built-in Skills', () => {
     const root = path.join(input.appDataDir, 'Cindy', 'shared-system-skills');
     const orphanBundle = 'v10-aaaaaaaaaaaaaaaa-00000000-0000-0000-0000-000000000000';
     const orphanRoot = path.join(root, '.versions', orphanBundle);
-    // Copy the immutable bundle, not its .active junction/symlink. The orphan
-    // must be a separate directory, including on Windows without symlink rights.
     const bundleRoot = fs.realpathSync(path.dirname(initial.descriptors[0]!.absolutePath));
     fs.cpSync(bundleRoot, orphanRoot, {
       recursive: true,
@@ -1131,4 +1289,37 @@ describe('built-in Skills', () => {
       }),
     ).toBe(path.join('/app/resources', 'system-skills'));
   });
+
+  it.each(['rewrite-same-size', 'add-file'] as const)(
+    'reuses metadata-verified stamps on warm calls and still rejects post-warm %s tampering',
+    async (damage) => {
+      const input = fixture();
+      await prepareBuiltInSkills(input);
+      const first = await builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir);
+      expect(first).toHaveLength(4);
+
+      const readFileSpy = vi.spyOn(fs.promises, 'readFile');
+      try {
+        const warm = await builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir);
+        expect(warm).toEqual(first);
+        expect(readFileSpy).not.toHaveBeenCalled();
+      } finally {
+        readFileSpy.mockRestore();
+      }
+
+      const skillDir = fs.realpathSync.native(first[0]!.absolutePath);
+      if (damage === 'rewrite-same-size') {
+        const file = path.join(skillDir, 'SKILL.md');
+        const stat = fs.statSync(file);
+        const bytes = fs.readFileSync(file);
+        bytes[0] = bytes[0]! ^ 1;
+        fs.writeFileSync(file, bytes);
+        fs.utimesSync(file, stat.atime, stat.mtime);
+      } else {
+        fs.writeFileSync(path.join(skillDir, 'injected.md'), 'tampered');
+      }
+
+      await expect(builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir)).resolves.toEqual([]);
+    },
+  );
 });

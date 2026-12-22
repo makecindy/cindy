@@ -2,30 +2,35 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ scope: 'owner-a', boundaryPending: false, owned: [] as unknown[] }));
 const clipboard = vi.hoisted(() => ({ remember: vi.fn() }));
+vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: vi.fn(async () => null) }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => state.scope,
+  getDataOwnerLifetime: () => 0,
   isAppSessionBoundaryPending: () => state.boundaryPending,
 }));
 vi.mock('../../textClipboard.js', () => ({ rememberIssuedClipboardText: clipboard.remember }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: true }), getDeviceId: () => 'host-device' }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
-vi.mock('../settings-store.js', () => ({ readDeviceLinkSettings: () => ({ remoteControlEnabled: true }) }));
+vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ remoteControlEnabled: true }) }));
 vi.mock('../providerShareApi.js', () => ({
   providerShareOwnerKey: () => state.scope,
   providerShareApi: { listOwned: async () => state.owned },
 }));
 
+import * as initialWindows from '../providerShareApprovalWindows';
+import * as initialHost from '../providerShareHost';
+
 type Host = typeof import('../providerShareHost');
 let dir: string;
 let ownerA: string;
 let ownerB: string;
-let host: Host;
-let windows: typeof import('../providerShareApprovalWindows');
+let host: Host = initialHost;
+let windows: typeof import('../providerShareApprovalWindows') = initialWindows;
 const events = () => ({ changed: vi.fn(), requested: vi.fn(), watchedRequested: vi.fn(), revoked: vi.fn(), reconcile: vi.fn() });
 const request = { requestId: 'request-1', displayName: 'Guest', avatarUrl: null, region: 'global' as const,
   pairingCode: '0123', createdAt: '2026-10-15T08:00:00Z', expiresAt: '2026-10-16T08:00:00Z' };
@@ -45,15 +50,8 @@ async function loadProcess() {
   host = await import('../providerShareHost');
 }
 
-beforeAll(async () => {
-  windows = await import('../providerShareApprovalWindows');
-  host = await import('../providerShareHost');
-});
-
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-approval-window-'));
-  // Host teardown retains state by account for runtime reconnection. Distinct
-  // fake accounts keep cases isolated without reloading the module graph.
   ownerA = path.basename(dir) + '-a';
   ownerB = path.basename(dir) + '-b';
   state.scope = ownerA;
@@ -161,7 +159,7 @@ describe('approval ownership across a complete application restart', () => {
     host.startProviderShareHost(events());
     await host.quietProviderShareRequests('anthropic');
     host.stopProviderShareHost();
-    await loadProcess(); // 丢掉模块内存，模拟完整 Electron 主进程重启。
+    await loadProcess();
     state.owned = [ownedShare];
     const ev = events();
     host.startProviderShareHost(ev);
@@ -246,7 +244,7 @@ describe('approval ownership storage', () => {
     const { invokeProviderManagement } = await import('../../provider-group/managementClient');
     host.startProviderShareHost(events());
     const invoke = vi.fn(async () => {
-      host.stopProviderShareHost(); // 回包已到，账号没变，但设备互联的 runtime 已被停止。
+      host.stopProviderShareHost();
       return { ok: true as const, result: {
         result: { link: 'https://cindy.app/s#test', linkId: LINK_A, expiresAt: new Date(Date.now() + 60_000).toISOString() },
         respondedAt: Date.now(),

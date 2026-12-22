@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "task-management:request",
+  "row": "| `task-management:request` | invoke | contract | — | 0 | `task-management/ipc.desktop.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -1,33 +1,53 @@
-/**
- * 文言等古典界面下 AI 作答的输出风格(AsyncStorage,版本化 key)。
- *
- * 与显示语言同属这台手机的偏好:每轮随 uiLanguage 一起发给电脑,电脑只在
- * 远程轮次采用。发送路径同步读取,所以这里保留一份内存当前值,挂载时从
- * 存储恢复。
- */
-
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
-  DEFAULT_CLASSICAL_REPLY_STYLE,
+  classicalReplyStyleContextOf,
   isClassicalReplyStyle,
+  type ClassicalReplyStyleContext,
   type ClassicalReplyStyleId,
 } from '@cindy/maker-shared/classical-reply';
 
-const STORAGE_KEY = 'xdt-maker.mobile.classical-reply-style.v1';
+const STORAGE_KEYS = {
+  classical: 'xdt-maker.mobile.classical-reply-style.v1',
+  modern: 'xdt-maker.mobile.classical-reply-style.modern.v1',
+} as const satisfies Record<ClassicalReplyStyleContext, string>;
 
-let current: ClassicalReplyStyleId = DEFAULT_CLASSICAL_REPLY_STYLE;
+type StoredStyles = Record<ClassicalReplyStyleContext, ClassicalReplyStyleId | null>;
 
-export function currentClassicalStyle(): ClassicalReplyStyleId {
-  return current;
+const current: StoredStyles = { classical: null, modern: null };
+const dirtyContexts = new Set<ClassicalReplyStyleContext>();
+
+export function currentClassicalStyle(context: ClassicalReplyStyleContext): ClassicalReplyStyleId | null {
+  return current[context];
 }
 
-export async function readClassicalStyle(): Promise<ClassicalReplyStyleId> {
-  const raw = await AsyncStorage.getItem(STORAGE_KEY).catch(() => null);
-  current = isClassicalReplyStyle(raw) ? raw : DEFAULT_CLASSICAL_REPLY_STYLE;
-  return current;
+export function currentClassicalStyleForLocale(locale: string | null | undefined): ClassicalReplyStyleId | null {
+  return currentClassicalStyle(classicalReplyStyleContextOf(locale));
 }
 
-export async function saveClassicalStyle(style: ClassicalReplyStyleId): Promise<void> {
-  current = style;
-  await AsyncStorage.setItem(STORAGE_KEY, style).catch(() => undefined);
+let hydration: Promise<StoredStyles> | null = null;
+
+export function readClassicalStyle(): Promise<StoredStyles> {
+  hydration ??= (async () => {
+    const read = (key: string) => AsyncStorage.getItem(key).catch(() => null);
+    const [classical, modern] = await Promise.all([read(STORAGE_KEYS.classical), read(STORAGE_KEYS.modern)]);
+    if (!dirtyContexts.has('classical')) {
+      current.classical = isClassicalReplyStyle(classical) ? classical : null;
+    }
+    if (!dirtyContexts.has('modern')) {
+      current.modern = isClassicalReplyStyle(modern) ? modern : null;
+    }
+    return { ...current };
+  })();
+  return hydration;
 }
+
+export async function saveClassicalStyle(
+  context: ClassicalReplyStyleContext,
+  style: ClassicalReplyStyleId,
+): Promise<void> {
+  dirtyContexts.add(context);
+  current[context] = style;
+  await AsyncStorage.setItem(STORAGE_KEYS[context], style).catch(() => undefined);
+}
+
+void readClassicalStyle();

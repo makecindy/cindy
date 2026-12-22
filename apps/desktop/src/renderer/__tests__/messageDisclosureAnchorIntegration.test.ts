@@ -5,8 +5,6 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { viewportAnchorCorrection } from '../components/chat/messageViewportCompensation';
 
-// Execute the production click listeners and ResizeObserver together, with real
-// event propagation and controlled geometry for content inserted above a button.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -35,14 +33,17 @@ function setup({ header = false, nearBottom = false } = {}) {
   button.getBoundingClientRect = () => ({ top: documentTop - container.scrollTop }) as DOMRect;
   let resize!: () => void;
   let now = 0;
+  const isNearBottomRef = { current: nearBottom };
   const bindings = {
     useEffect: (callback: () => () => void) => cleanups.push(callback()),
     contentRef: { current: content },
+    itemsRef: { current: null },
     scrollRef: { current: container },
     restoringRef: { current: true },
     suppressHeightCompensationUntilRef: { current: 0 },
     disclosureAnchorRef: { current: null },
-    isNearBottomRef: { current: nearBottom },
+    isNearBottomRef,
+    unpinAutoFollowForUserUpIntent: vi.fn(() => { isNearBottomRef.current = false; }),
     CARD_EXPAND_PIN_SUPPRESS_MS: 500,
     CARD_EXPAND_TOGGLE_EVENT: 'xdt-card-expand-toggle',
     Element: window.Element,
@@ -79,8 +80,6 @@ describe('disclosure height compensation', () => {
   it.each([false, true])('does not chase a long-message footer after expanding (near bottom: %s)', (nearBottom) => {
     const view = setup({ nearBottom });
     view.icon.click();
-    // Revealed message text is above its footer: keeping the footer still would
-    // scroll past the beginning of the text the user just chose to read.
     view.moveButton(900);
     view.resize();
     expect(view.container.scrollTop).toBe(600);
@@ -96,7 +95,6 @@ describe('disclosure height compensation', () => {
     const view = setup({ header: eventType === 'click' });
     if (eventType === 'click') view.icon.click();
     else view.button.dispatchEvent(new CustomEvent(eventType, { bubbles: true }));
-    // Simulate native scroll anchoring moving a header when content grows below.
     view.container.scrollTop += 250;
     view.resize();
     expect(view.container.scrollTop).toBe(600);

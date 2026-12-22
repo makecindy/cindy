@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { decodeAccessTokenOrgSlug } from '../authTokenClaims';
+import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../authTokenClaims';
 
 function fakeJwt(payload: object): string {
   const b64 = (obj: object) => Buffer.from(JSON.stringify(obj)).toString('base64url');
@@ -26,5 +26,29 @@ describe('decodeAccessTokenOrgSlug', () => {
     expect(decodeAccessTokenOrgSlug('')).toBeNull();
     expect(decodeAccessTokenOrgSlug('not-a-jwt')).toBeNull();
     expect(decodeAccessTokenOrgSlug('a.@@invalid-base64@@.c')).toBeNull();
+  });
+
+  it('memoizes repeated lookups and updates when the token changes', () => {
+    const first = fakeJwt({ orgSlug: 'alpha' });
+    const second = fakeJwt({ orgSlug: 'beta' });
+    expect(decodeAccessTokenOrgSlug(first)).toBe('alpha');
+    expect(decodeAccessTokenOrgSlug(first)).toBe('alpha');
+    expect(decodeAccessTokenOrgSlug(second)).toBe('beta');
+    expect(decodeAccessTokenOrgSlug(null)).toBeNull();
+    expect(decodeAccessTokenOrgSlug(first)).toBe('alpha');
+  });
+});
+
+describe('accessTokenRefreshDelayMs', () => {
+  it('lands the next refresh 300 s before the token expires', () => {
+    const exp = 1_800_000_000;
+    const token = fakeJwt({ exp });
+    expect(accessTokenRefreshDelayMs(token, (exp - 3600) * 1000)).toBe(3300 * 1000);
+    expect((exp - 3600) * 1000 + accessTokenRefreshDelayMs(token, (exp - 3600) * 1000)).toBe((exp - 300) * 1000);
+    expect(accessTokenRefreshDelayMs(token, (exp - 60) * 1000)).toBeLessThanOrEqual(0);
+  });
+
+  it('throws on a token that is not a JWT, so the caller schedules nothing', () => {
+    expect(() => accessTokenRefreshDelayMs('not-a-jwt', 0)).toThrow();
   });
 });

@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, render, screen, renderHook } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import type { TFunction } from 'i18next';
 
-// #8010: quota reads also consult the controller identity. These component
-// fixtures have no auth host; keep its app bootstrap outside the mocked i18n.
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => null,
   useOptionalAuthDeviceId: () => null,
@@ -52,22 +50,45 @@ afterEach(() => {
 });
 
 describe('settings subscription card', () => {
+  it('keeps a failed Codex card visible even before the first quota arrives', () => {
+    const refresh = vi.fn();
+    mocks.rates.mockReturnValue({ snapshot: null, failed: true, refreshing: false, refresh });
+    mocks.account.mockReturnValue(null);
+    mocks.claude.mockReturnValue(null);
+    mocks.xai.mockReturnValue(null);
+    const provider = {
+      id: 'openai', name: 'OpenAI', connected: true, suspended: false,
+      auth: { method: 'oauth', native: 'codex' },
+      access: { kind: 'subscription', product: 'ChatGPT' },
+      agents: [], models: {}, routing: {},
+    } as unknown as ProviderView;
+    const hook = renderHook(() => useProviderSubscriptionCard(provider));
+    expect(hook.result.current).not.toBeNull();
+    render(<QuotaHoverCard variant="embedded" account={hook.result.current!} />);
+    expect(screen.getByRole('status').textContent).toContain('quotaCard.codexRefreshFailed');
+    fireEvent.click(screen.getByRole('button', { name: 'quotaCard.retryQuota' }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('renders secondary-only weekly quota and uses the task account plan instead of generic subscription', () => {
-    const data = buildSettingsCodexUsageCard(makeSnapshot(), { planType: 'pro' }, t, now);
+    const snapshot = makeSnapshot();
+    snapshot.account.accountId = 'same-account';
+    const data = buildSettingsCodexUsageCard(snapshot, { accountId: 'same-account', planType: 'pro' }, t, now);
     expect(data.planLabel).toBe('Pro');
     expect(data.windows).toHaveLength(1);
     render(<QuotaHoverCard variant="embedded" account={data} />);
     expect(screen.getByTestId('quota-plan-badge').textContent).toBe('Pro');
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('12');
-    expect(screen.getByText('Remaining 12%')).toBeTruthy();
+    expect(screen.getByText('12%').getAttribute('title')).toBe('Remaining 12%');
     expect(screen.getByTestId('quota-hover-card').className).not.toContain('w-[340px]');
     expect(screen.getByTestId('quota-hover-card').style.boxShadow).toBe('');
   });
   it('keeps valid plan fallback when direct identity reports unknown and shows plan without counters', () => {
     const snapshot = makeSnapshot();
+    snapshot.account.accountId = 'same-account';
     snapshot.account.planType = 'unknown';
     snapshot.rateLimits = {};
-    const data = buildSettingsCodexUsageCard(snapshot, { planType: 'pro' }, t, now);
+    const data = buildSettingsCodexUsageCard(snapshot, { accountId: 'same-account', planType: 'pro' }, t, now);
     expect(data.planLabel).toBe('Pro');
     expect(data.windows).toHaveLength(0);
   });
@@ -111,13 +132,14 @@ describe('settings subscription card', () => {
     expect(result.current?.planLabel).toBe('Pro');
     rerender({ id: 'second-account' });
     expect(result.current?.planLabel).toBe('Plus');
-    expect(mocks.rates).toHaveBeenLastCalledWith(true, 'second-account');
+    expect(mocks.rates).toHaveBeenLastCalledWith(true, 'second-account', {});
     expect(mocks.account).toHaveBeenLastCalledWith(
       undefined,
       'codex',
       'app-server',
       undefined,
       'second-account',
+      {},
     );
   });
 });

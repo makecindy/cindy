@@ -7,7 +7,10 @@ import {
   type WorkLouderCodexDeviceState,
 } from '../../shared/workLouderCodex.js';
 
-export { WORKLOUDER_CODEX_AGENT_SLOT_COUNT } from '../../shared/workLouderCodex.js';
+export {
+  WORKLOUDER_CODEX_AGENT_SLOT_COUNT,
+  WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT,
+} from '../../shared/workLouderCodex.js';
 
 export const enum WorkLouderLightingEffect {
   Off = 0,
@@ -19,7 +22,6 @@ export const enum WorkLouderLightingEffect {
   ShallowBreath = 6,
 }
 
-/** Hardware lighting consumes only the stable activity facets it renders. */
 export type WorkLouderCodexSessionActivity = Pick<
   AgentIslandSessionActivity,
   'sessionId' | 'phase' | 'attention' | 'compactDetail'
@@ -53,10 +55,6 @@ export type WorkLouderCodexHostRequest =
   | { kind: 'init'; sdkEntry: string; keymapBackupDir?: string; creatorKeymap?: string[][] }
   | { kind: 'listen' }
   | { kind: 'apply'; frame: WorkLouderCodexLightingFrame }
-  // Ask the host to verify the device is still there. The SDK has no
-  // disconnect event, so unplugging goes unnoticed until something tries to
-  // talk to the device — this is that something, driven by whoever is
-  // currently showing connection state.
   | { kind: 'probe' }
   | { kind: 'discover' }
   | { kind: 'rebind-creator-keymap'; keymap: string[][] }
@@ -68,7 +66,6 @@ export type WorkLouderCodexHostMessage =
       status: 'connected' | 'not-detected' | 'error';
       reason?: Exclude<WorkLouderCodexConnectionReason, 'sdk-unavailable'>;
     }
-  /** Legacy utility-host message retained for older host fakes and upgrades. */
   | { kind: 'agent-key'; slot: number }
   | { kind: 'device'; device: WorkLouderCodexDeviceState }
   | {
@@ -93,32 +90,22 @@ export interface WorkLouderCodexJoystickEvent {
   distance: number;
 }
 
-/**
- * Creator Micro 2's HID read loop goes idle between reports and the SDK logs
- * `hid_read_timeout`. That is silence, not an unplugged cable. Codex treats the
- * same timeout as "the cable came out".
- *
- * Both boards speak `v.oai.rgbcfg` / `v.oai.thstatus` / `v.oai.hid`. A lighting
- * RPC timeout must not tear down HID — ChatGPT keeps the notify subscription.
- */
 export function workLouderFirmwareIdlesHidRead(
   deviceType: 'codex-micro' | 'creator-micro-2' | null | undefined,
 ): boolean {
   return deviceType === 'creator-micro-2';
 }
 
-/**
- * Another process is using the vendor HID, or our own handle was closed under
- * an in-flight RPC. That is contention, not an unplugged cable — recycling the
- * host here just storms `0xE00002E2` / `device has been closed`.
- */
 export function isWorkLouderHidContention(detail: string): boolean {
-  return /0xE00002C1|0xE00002E2|device has been closed|\(iokit\/common\) not permitted/i.test(
+  return /0xE00002C5|device has been closed/i.test(detail);
+}
+
+export function isWorkLouderHidPermissionError(detail: string): boolean {
+  return /0xE00002E2|0xE00002C1|\(iokit\/common\) (?:not permitted|not privileged)/i.test(
     detail,
   );
 }
 
-/** Creator idle HID silence. Not an unplug, not a reason to probe liveness. */
 export function isWorkLouderIdleFirmwareError(
   detail: string,
   deviceType: 'codex-micro' | 'creator-micro-2' | null | undefined,
@@ -131,38 +118,21 @@ export function shouldRequestWorkLouderLivenessProbe(
   detail: string,
   deviceType: 'codex-micro' | 'creator-micro-2' | null | undefined,
 ): boolean {
-  if (isWorkLouderHidContention(detail)) return false;
+  if (isWorkLouderHidContention(detail) || isWorkLouderHidPermissionError(detail)) return false;
   if (isWorkLouderIdleFirmwareError(detail, deviceType)) return false;
   return true;
 }
-
-/**
- * The native SDK often logs a dead USB/BT handle instead of throwing.
- *
- * Lighting control-plane noise (`Error calling RPC`, `Request timed out`,
- * `No resolver found`, `RPC operation failed`) is not a dead cable. Treating
- * those as transport death unsubscribes `v.oai.hid` and makes Creator Micro 2
- * keys look dead while Codex still works.
- *
- * Creator's idle HID read also poisons the in-flight `device.status` RPC with
- * `Device disconnected`. That is the same silence as `hid_read_timeout`, not an
- * unplug. Codex still treats both the timeout and a disconnected handle as a
- * dead cable.
- *
- * HID contention (`0xE00002E2`, `device has been closed`) is also not a dead
- * cable — see `isWorkLouderHidContention`.
- */
 
 export function isWorkLouderSdkTransportDeath(
   detail: string,
   deviceType: 'codex-micro' | 'creator-micro-2' | null | undefined,
 ): boolean {
-  if (isWorkLouderHidContention(detail)) return false;
+  if (isWorkLouderHidContention(detail) || isWorkLouderHidPermissionError(detail)) return false;
   if (isWorkLouderIdleFirmwareError(detail, deviceType)) return false;
   if (/hid_read_timeout/i.test(detail)) {
     return Boolean(deviceType) && !workLouderFirmwareIdlesHidRead(deviceType);
   }
-  return /cannot send, no device connected|device disconnected|hid_unavailable|0xE00002C5|error sending message|could not write|hid device disconnected/i.test(
+  return /cannot send, no device connected|device disconnected|hid_unavailable|error sending message|could not write|hid device disconnected/i.test(
     detail,
   );
 }
@@ -172,10 +142,6 @@ const COLORS = {
   'needs-interaction': 0xffa000,
   completed: 0x35c759,
   error: 0xff453a,
-  /**
-   * Window-reopen red tuned for these LEDs.
-   * UI brand red `#DF0C27` / `#A61629` wash pink on the board.
-   */
   brand: 0xd0060c,
 } as const;
 
@@ -194,10 +160,6 @@ const PHASE_PRIORITY: Readonly<Record<WorkLouderCodexSessionActivity['phase'], n
   completed: 1,
 };
 
-/**
- * Projects Cindy's process-wide task activity into the two Codex Micro lighting
- * zones plus its six per-thread indicators.
- */
 export function createWorkLouderCodexLightingFrame(
   activity: readonly WorkLouderCodexSessionActivity[],
   slotSessionIds?: readonly string[],
@@ -218,21 +180,18 @@ export function createWorkLouderCodexLightingFrame(
   };
 }
 
-/** Extra Creator keys have no AG thread and would otherwise inherit this zone. */
 export function muteWorkLouderCodexKeyZone(
   frame: WorkLouderCodexLightingFrame,
 ): WorkLouderCodexLightingFrame {
   return { ...frame, keys: { ...OFF_SIDE } };
 }
 
-/** The ordered task assignment shared by the six LEDs and their physical keys. */
 export function selectWorkLouderCodexSlotActivity(
   activity: readonly WorkLouderCodexSessionActivity[],
 ): WorkLouderCodexSessionActivity[] {
   return activity.filter(isLightingVisibleActivity).slice(0, WORKLOUDER_CODEX_AGENT_SLOT_COUNT);
 }
 
-/** Aligns activity LEDs with an explicit six-task key assignment when one is available. */
 export function projectWorkLouderCodexSlotActivity(
   activity: readonly WorkLouderCodexSessionActivity[],
   slotSessionIds?: readonly string[],
@@ -250,7 +209,6 @@ export function projectWorkLouderCodexSlotActivity(
   });
 }
 
-/** Accept press events for Agent keys AG00 through AG12. */
 export function parseWorkLouderCodexAgentKeyPress(value: unknown): number | null {
   const event = parseWorkLouderCodexHidEvent(value);
   if (!event || event.act !== 1) return null;
@@ -276,13 +234,6 @@ export function parseWorkLouderCodexHidEvent(value: unknown): WorkLouderCodexHid
   return act === null ? null : { key, act };
 }
 
-/**
- * Creator Micro 2 often emits HID / stick reports as a bare JSON object
- * (`{k,act}` / `{a,d}`) instead of a JSON-RPC notify with `method: v.oai.hid`.
- * The official SDK then logs "Received RPC call without id and method" and
- * drops the report, so Cindy never sees the key. Rewrite those lines into the
- * notify the SDK already knows how to dispatch.
- */
 export function rewriteBareWorkLouderNotifyJson(data: string): string | null {
   const jsonStart = data.indexOf('{');
   if (jsonStart < 0) return null;
@@ -320,7 +271,6 @@ export function rewriteBareWorkLouderNotifyJson(data: string): string | null {
   return null;
 }
 
-/** Explicit `{ ok: false }` envelopes are failed hardware round trips, not empty telemetry. */
 export function isFailedWorkLouderRpcEnvelope(result: unknown): boolean {
   return Boolean(
     result &&
@@ -343,7 +293,6 @@ export function workLouderRpcFailureMessage(result: unknown): string {
   return 'Work Louder RPC failed';
 }
 
-/** Liveness/bind reads must throw on a failed envelope. Telemetry may still unwrap to `{}`. */
 export function readWorkLouderDeviceStatusOrThrow(result: unknown): {
   firmwareVersion?: string;
   batteryPercentage?: number;
@@ -357,7 +306,6 @@ export function readWorkLouderDeviceStatusOrThrow(result: unknown): {
   return unwrapWorkLouderDeviceStatus(result);
 }
 
-/** `getDeviceStatus` returns either a snapshot or the SDK `{ok, value}` envelope. */
 export function unwrapWorkLouderDeviceStatus(result: unknown): {
   firmwareVersion?: string;
   batteryPercentage?: number;
@@ -409,17 +357,9 @@ function readFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-/**
- * Creator Micro 2 ships as an open macropad: factory layers emit boot-protocol
- * keystrokes on the standard keyboard collection. Codex Micro ships with the
- * same keys bound to `KV_OAI_*`, which stops typing and emits `v.oai.hid`
- * instead. Cindy claims exclusivity the same way ChatGPT does — by writing
- * those keycodes into the active keymap layer.
- */
 export const WORKLOUDER_DEVICE_KEYMAP_FILE = 'keymap.json';
 export const WORKLOUDER_AGENT_KEY_MARKER = 'KV_OAI_AG00';
 export const CREATOR_MICRO_2_KEYMAP_RELOAD_MS = 2_500;
-/** Legacy owner-scoped fallback kept so an existing factory backup stays valid. */
 export const CREATOR_MICRO_2_KEYMAP_BACKUP_FILE = 'keymap-backup.json';
 
 export const CREATOR_MICRO_2_AGENT_KEYMAP: readonly (readonly string[])[] =
@@ -455,7 +395,6 @@ function unwrapWorkLouderRpcValue(result: unknown): unknown {
   return result;
 }
 
-/** `fs.read` may return a string, `{data}`, a parsed object, or an SDK envelope. */
 export function unwrapWorkLouderKeymapText(result: unknown): string | null {
   const payload = unwrapWorkLouderRpcValue(result);
   if (typeof payload === 'string') {
@@ -487,11 +426,6 @@ export function workLouderLayerHasAgentKeys(layer: WorkLouderKeymapLayer | undef
   return Boolean(layer && JSON.stringify(layer).includes(WORKLOUDER_AGENT_KEY_MARKER));
 }
 
-/**
- * Cindy occupies a board by replacing one active layer with a full `KV_OAI_*`
- * grid. Snapshot/restore identity is that layer — a stale Cindy map on some
- * other profile or layer must not skip capturing the layer about to be rewritten.
- */
 export function isCindyExclusiveAgentLayer(layer: WorkLouderKeymapLayer | undefined): boolean {
   const keymap = layer?.layout?.keymap;
   if (!Array.isArray(keymap)) return false;
@@ -501,6 +435,23 @@ export function isCindyExclusiveAgentLayer(layer: WorkLouderKeymapLayer | undefi
     codes.every((code) => code.startsWith('KV_OAI_')) &&
     codes.some((code) => code.includes('AG00'))
   );
+}
+
+export function isWorkLouderUnsupportedRpc(code: unknown, message: unknown): boolean {
+  if (code === -32601) return true;
+  const pattern =
+    /not[_ -]?supported|unsupported|not[_ -]?implemented|method[_ -]?not[_ -]?found|unknown[_ -]?method|enosys/i;
+  return (
+    (typeof code === 'string' && pattern.test(code)) ||
+    (typeof message === 'string' && pattern.test(message))
+  );
+}
+
+export function shouldSaveCreatorKeymapSession(
+  liveLayerIsCindy: boolean,
+  sessionExists: boolean,
+): boolean {
+  return !liveLayerIsCindy || !sessionExists;
 }
 
 export function isCindyExclusiveAgentKeymap(
@@ -513,10 +464,6 @@ export function isCindyExclusiveAgentKeymap(
   return isCindyExclusiveAgentLayer(document.profiles[profileIndex]?.layers?.[layerIndex]);
 }
 
-/**
- * `device.status.layer_index` is 1-based (ChatGPT uses layer 1). Returns a
- * 0-based index into `profiles[0].layers`, clamped to the keymap.
- */
 export function resolveWorkLouderActiveLayerIndex(
   layerIndex: number | undefined,
   layerCount: number,
@@ -529,7 +476,6 @@ export function resolveWorkLouderActiveLayerIndex(
   return Math.min(layerCount - 1, oneBased - 1);
 }
 
-/** Firmware profile index is 0-based in `device.status`. */
 export function resolveWorkLouderActiveProfileIndex(
   profileIndex: number | undefined,
   profileCount: number,
@@ -585,14 +531,6 @@ export function applyCreatorMicro2AgentLayer(
 
 const CREATOR_KEYMAP_BACKUP_ID_MAX = 64;
 
-/**
- * Stable-enough filename for one Creator Micro 2 factory keymap.
- *
- * The SDK HID object has no serial. Prefer HID `serialNumber` when the host
- * still has it; otherwise fall back to a sanitized `portPath` / `devicePid`.
- * Empty identity keeps the legacy `keymap-backup.json` so an existing owner
- * backup is not abandoned.
- */
 export function creatorMicro2KeymapBackupFileName(deviceId?: string | null): string {
   const sanitized = sanitizeCreatorKeymapBackupId(deviceId);
   return sanitized
@@ -600,7 +538,6 @@ export function creatorMicro2KeymapBackupFileName(deviceId?: string | null): str
     : CREATOR_MICRO_2_KEYMAP_BACKUP_FILE;
 }
 
-/** Per-occupancy snapshot restored when Cindy releases the board. */
 export function creatorMicro2KeymapSessionFileName(deviceId?: string | null): string {
   const sanitized = sanitizeCreatorKeymapBackupId(deviceId);
   return sanitized ? `keymap-session-${sanitized}.json` : 'keymap-session.json';
@@ -612,7 +549,6 @@ function sanitizeCreatorKeymapBackupId(deviceId: string | null | undefined): str
   return trimmed.slice(0, CREATOR_KEYMAP_BACKUP_ID_MAX);
 }
 
-/** Firmware may omit `act` (SDK marks it optional); treat that as a press. */
 function parseWorkLouderCodexHidAct(value: unknown): 0 | 1 | 2 | null {
   if (value === undefined || value === null) return 1;
   if (value === 0 || value === 1 || value === 2) return value;
@@ -648,7 +584,6 @@ export function isWorkLouderCodexLightingFrameOff(frame: WorkLouderCodexLighting
   );
 }
 
-/** Applies the user-facing overall brightness without mutating the semantic frame. */
 export function applyWorkLouderCodexLightingBrightness(
   frame: WorkLouderCodexLightingFrame,
   brightnessPercent: number,
@@ -682,12 +617,6 @@ export function createWorkLouderCodexOffFrame(
   };
 }
 
-/**
- * A short hello on the whole board — used when Cindy's window comes back
- * after being hidden or minimized. Snake and breath are the two animated
- * effects already proven on this hardware (running / waiting). Rainbow is
- * not: on an idle board it can look like the lights never came on.
- */
 export function createWorkLouderCodexWindowRevealFrame(
   threadCount: number = WORKLOUDER_CODEX_AGENT_SLOT_COUNT,
 ): WorkLouderCodexLightingFrame {
@@ -785,7 +714,8 @@ function isWorkLouderCodexDeviceState(value: unknown): value is WorkLouderCodexD
     (device.inputMonitoringPermission === 'granted' ||
       device.inputMonitoringPermission === 'denied' ||
       device.inputMonitoringPermission === 'unknown' ||
-      device.inputMonitoringPermission === 'not-required')
+      device.inputMonitoringPermission === 'not-required') &&
+    (device.factoryKeymap === undefined || typeof device.factoryKeymap === 'boolean')
   );
 }
 

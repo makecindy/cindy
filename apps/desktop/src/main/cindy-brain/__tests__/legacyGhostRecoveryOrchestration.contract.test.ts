@@ -1,17 +1,14 @@
-// Guard tier: engineering-conventions section 3.2. Existing cross-file
-// credential, permission, protocol, race, and design contracts are isolated
-// from runtime unit tests. No new input or assertion is introduced here.
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+const source = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/main/cindy-brain/index.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+
 describe('legacy Ghost recovery acknowledgement orchestration', () => {
   it('routes startup migration through the stable-owner task instead of timing callbacks', () => {
-    const source = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/main/cindy-brain/index.ts'),
-      'utf8',
-    ).replace(/\r\n?/g, '\n');
-
     expect(source).toContain('stableOwnerPostCommitTask = async (reason, scope) => {');
     expect(source).not.toContain("scheduleBuiltinReconcile('startup')");
     expect(source).not.toContain("scheduleBuiltinReconcile('auth-change')");
@@ -46,24 +43,57 @@ describe('legacy Ghost recovery acknowledgement orchestration', () => {
   });
 
   it('keeps both retry-pending and deterministic backfill failures in the durable marker', () => {
-    const source = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/main/cindy-brain/index.ts'),
-      'utf8',
-    ).replace(/\r\n?/g, '\n');
-    const start = source.indexOf(
-      'const backfill = await getGhostManager().backfillRecoveredLegacyGhosts(',
-    );
-    const end = source.indexOf("log.warn('recovered legacy ghost backfill pass failed'", start);
-    const acknowledgementBlock = source.slice(start, end);
+    const call = source.indexOf('if (recoveredLegacyIds.length > 0) {');
+    const warn = source.indexOf("log.warn('recovered legacy ghost backfill pass failed'", call);
+    expect(call).toBeGreaterThanOrEqual(0);
+    expect(warn).toBeGreaterThan(call);
+    const recoveryBlock = source.slice(call, warn);
+    expect(recoveryBlock).toContain('await settleRecoveredPlugins(expectedOwner.dataOwnerId, result, getGhostManager());');
+    expect(recoveryBlock).not.toContain('captureRecoveredLegacyNamespace(');
 
+    const recoveryCore = fs.readFileSync(new URL('../legacyPluginRecoveryCore.ts', import.meta.url), 'utf8');
+    const start = recoveryCore.indexOf('export async function settleRecoveredPlugins(');
+    const end = recoveryCore.indexOf('\n}', start);
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
-    expect(acknowledgementBlock).toContain('const pending = new Set(backfill.pending ?? []);');
-    expect(acknowledgementBlock).toContain('const failed = new Set(backfill.failed);');
-    expect(acknowledgementBlock).toContain(
-      'recoveredLegacyIds.filter((id) => !pending.has(id) && !failed.has(id))',
-    );
+    const acknowledgementBlock = recoveryCore.slice(start, end);
+    expect(acknowledgementBlock).toContain('const ids = result.recoveredIds ?? [];');
+    const backfill = acknowledgementBlock.indexOf('const backfill = await manager.backfillRecoveredLegacyGhosts(ids, {');
+    const blocked = acknowledgementBlock.indexOf('const blocked = new Set([...backfill.failed, ...(backfill.pending ?? [])]);');
+    const acknowledge = acknowledgementBlock.indexOf('await acknowledgeRecoveredLegacyGhosts(owner, ids.filter(id => !blocked.has(id)), deps);');
+    expect(backfill).toBeGreaterThanOrEqual(0);
+    expect(blocked).toBeGreaterThan(backfill);
+    expect(acknowledge).toBeGreaterThan(blocked);
+    const backfillOptions = acknowledgementBlock.slice(backfill, blocked);
+    expect(backfillOptions).toContain('includePending: true');
+    expect(backfillOptions).toContain('expectedApprovalProjectionSha256ById: result.recoveredApprovalProjectionSha256ById ?? {}');
     expect(acknowledgementBlock).not.toContain('captureRecoveredLegacyNamespace(');
-    expect(acknowledgementBlock).toContain('await acknowledgeRecoveredLegacyGhosts(');
+  });
+
+  it('warms task preferences before publishing a stable owner without awaiting provisioning', () => {
+    const start = source.indexOf('    onAuthStateChange(() => {');
+    const end = source.indexOf('\n    });', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    let listener!: () => void;
+    let pending = false;
+    const order: string[] = [];
+    const deps = {
+      onAuthStateChange: (callback: () => void) => { listener = callback; },
+      warmRuntimePluginSettings: () => { order.push('warm'); },
+      isAppSessionBoundaryPending: () => pending,
+      connectionTokenProviderSingleton: undefined,
+      invalidateForgePackTicketsForOwner: () => {}, getActiveAppSession: () => ({}),
+      ghostSessionFocusByWebContents: new Map(), getAppCapabilities: () => ({ canUseCindyAccountServices: true }),
+      suspendCindyAccountGhosts: () => {}, manager: { list: () => [] },
+      broadcastGhostsChanged: () => { order.push('publish'); }, broadcastGhostUnreadSnapshot: () => {},
+    };
+    new Function(...Object.keys(deps), source.slice(start, end + '\n    });'.length))(...Object.values(deps));
+    listener();
+    expect(order).toEqual(['warm', 'publish']);
+    order.length = 0;
+    pending = true;
+    listener();
+    expect(order).toEqual(['publish']);
   });
 });

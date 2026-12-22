@@ -45,6 +45,18 @@ describe('shared composer palette model', () => {
     ]);
   });
 
+  it('returns every prefix match for a scrollable palette and respects suggestion limits', () => {
+    const commands = Array.from({ length: 32 }, (_, index) => ({
+      kind: 'agent-skill' as const,
+      name: `review-${index}`,
+      source: 'skill' as const,
+      runtimeCommandName: `skill:review-${index}`,
+    }));
+    expect(filterSlashCommands(commands, '', 'all')).toEqual(commands);
+    expect(filterSlashCommands(commands, 'SKILL:review-', 'all')).toEqual(commands);
+    expect(filterSlashCommands(commands, 'review-')).toEqual(commands.slice(0, 8));
+  });
+
   it('merges desktop commands between skills and builtins (skill > desktop > builtin)', () => {
     const commands = mergeSlashCommands([
       { kind: 'agent-builtin', name: 'learn', description: 'builtin shadow' },
@@ -61,7 +73,6 @@ describe('shared composer palette model', () => {
       ['desktop', 'goal'],
       ['agent-builtin', 'compact'],
     ]);
-    // 第三参缺省 = 旧签名行为不变。
     expect(mergeSlashCommands([
       { kind: 'agent-builtin', name: 'compact', description: 'compact' },
     ], []).map((command) => command.name)).toEqual(['compact']);
@@ -205,6 +216,27 @@ describe('shared composer palette model', () => {
       slashCommandRuntimePrefixLength('/git', {
         name: 'git',
         runtimeCommandName: 'skill:git',
+      }),
+    ).toBe(0);
+  });
+
+  it('projects Claude Code managed Skill namespaces to the human slash label', () => {
+    const wire = '/cindy-plugin-cindy-github:pr 跟进';
+    const range = [{ start: 0, end: '/cindy-plugin-cindy-github:pr'.length }];
+    expect(projectSlashCommandsInText(wire, range)).toBe('/pr 跟进');
+    expect(slashCommandDisplayLabel('/cindy:learn')).toBe('/learn');
+    expect(slashCommandDisplayLabel('/cindy-plugin-cindy-github:')).toBe('/cindy-plugin-cindy-github:');
+    expect(restoreSlashCommandRuntimeAlias(wire, '/pr 再看看', range)).toBe(
+      '/cindy-plugin-cindy-github:pr 再看看',
+    );
+    const plugin = { name: 'pr', runtimeCommandName: 'cindy-plugin-cindy-github:pr' };
+    expect(slashCommandRuntimePrefixLength('/cindy-plugin-cindy-github:pr', plugin)).toBe(
+      'cindy-plugin-cindy-github:'.length,
+    );
+    expect(
+      slashCommandRuntimePrefixLength('/cindy-plugin-cindy-github:pr', {
+        name: 'cindy-plugin-cindy-github:pr',
+        runtimeCommandName: 'cindy-plugin-cindy-github:pr',
       }),
     ).toBe(0);
   });

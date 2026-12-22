@@ -1,12 +1,22 @@
 // @vitest-environment jsdom
 
-import { render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AppearanceSection } from '../AppearanceSection';
 
+const liveView = vi.hoisted(() => ({ available: true, enabled: false, toggle: vi.fn() }));
+vi.mock('@/lib/liveView', () => ({ useLiveView: () => liveView }));
+
 const themeState = vi.hoisted(() => ({ familyId: 'cindy' }));
+const themeCreation = vi.hoisted(() => ({ navigate: vi.fn(), prepareDraft: vi.fn(), error: vi.fn() }));
+
+vi.mock('react-router-dom', () => ({ useNavigate: () => themeCreation.navigate }));
+vi.mock('@/lib/themeCreatorDraft', () => ({
+  prefillThemeCreatorDraft: (prompt: string) => themeCreation.prepareDraft(prompt),
+}));
+vi.mock('@/lib/toast', () => ({ toast: { error: themeCreation.error, success: vi.fn() } }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -54,6 +64,7 @@ vi.mock('@/hooks/useWallpaperSettings', () => ({
     setWallpaper: vi.fn(),
     visibility: 0.37,
     setVisibility: vi.fn(),
+    previewVisibility: vi.fn(),
     previewBlur: vi.fn(),
     setMotion: vi.fn(),
     resetWallpaper: vi.fn(),
@@ -99,26 +110,87 @@ vi.mock('@/components/ui/slider', () => ({
   },
 }));
 
-vi.mock('../FontFamilyPicker', () => ({ FontFamilyPicker: () => null }));
+vi.mock('../FontFamilyPicker', () => ({ FontFamilyPicker: () => null, FontFamilyResetButton: () => null }));
 vi.mock('../LayoutResetControl', () => ({ LayoutResetControl: () => null }));
 
+async function chooseEffect(trigger: HTMLElement, optionName: string): Promise<void> {
+  Element.prototype.scrollIntoView = vi.fn();
+  fireEvent.click(trigger);
+  const option = await screen.findByRole('option', { name: optionName });
+  await act(async () => {
+    fireEvent.click(option);
+  });
+}
+
 describe('AppearanceSection accessibility', () => {
+  it('offers a single live window switch with a privacy notice and tracks window state', () => {
+    const { rerender } = render(<AppearanceSection />);
+    const selector = { name: 'settings.appearance.liveView.label' };
+    const control = screen.getByRole('switch', selector);
+    expect(control.getAttribute('aria-checked')).toBe('false');
+    expect(control.getAttribute('aria-describedby')).toBe(screen.getByText('settings.appearance.liveView.hint').id);
+    fireEvent.click(control);
+    expect(liveView.toggle).toHaveBeenCalledTimes(1);
+    try {
+      liveView.enabled = true;
+      rerender(<AppearanceSection />);
+      expect(screen.getByRole('switch', selector).getAttribute('aria-checked')).toBe('true');
+      liveView.available = false;
+      rerender(<AppearanceSection />);
+      expect(screen.queryByRole('switch', selector)).toBeNull();
+      expect(screen.queryByText('settings.appearance.liveView.hint')).toBeNull();
+    } finally {
+      liveView.available = true;
+      liveView.enabled = false;
+    }
+  });
+
+  it('opens the theme creation draft from the named theme action', async () => {
+    themeCreation.navigate.mockClear();
+    themeCreation.prepareDraft.mockResolvedValue('prepared');
+    render(<AppearanceSection />);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.appearance.createTheme.label' }));
+    await waitFor(() =>
+      expect(themeCreation.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+        state: expect.objectContaining({
+          workspacePrompt: 'dialogue',
+          workspaceTargetRequest: expect.objectContaining({
+            deviceId: null,
+            deviceName: null,
+            workingDir: null,
+            explicitNoProject: true,
+          }),
+        }),
+      }),
+    );
+  });
+
+  it('keeps the user in appearance settings when the creation Skill is unavailable', async () => {
+    themeCreation.navigate.mockClear();
+    themeCreation.error.mockClear();
+    themeCreation.prepareDraft.mockResolvedValue('unavailable');
+    render(<AppearanceSection />);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.appearance.createTheme.label' }));
+    await waitFor(() => expect(themeCreation.error).toHaveBeenCalledWith('settings.appearance.createTheme.unavailable'));
+    expect(themeCreation.navigate).not.toHaveBeenCalled();
+  });
+
   it('labels the UI, code and terminal font-size number inputs', () => {
     render(<AppearanceSection />);
     const visibility = screen.getByRole('slider', {
-      name: 'settings.appearance.wallpaper.visibilityLabel',
+      name: 'settings.appearance.wallpaper.desktopVisibilityLabel',
     });
     expect(visibility.getAttribute('min')).toBe('0');
     expect(visibility.getAttribute('max')).toBe('1');
     expect(visibility.getAttribute('step')).toBe('0.01');
     expect(visibility.getAttribute('aria-describedby')).toBe('wallpaper-visibility-hint');
     expect(screen.getByText('37%')).toBeTruthy();
-    const blur = screen.getByRole('slider', { name: 'settings.appearance.wallpaper.blurLabel' });
+    const blur = screen.getByRole('slider', { name: 'settings.appearance.wallpaper.desktopBlurLabel' });
     expect(blur.getAttribute('min')).toBe('0');
     expect(blur.getAttribute('max')).toBe('20');
     expect(blur.getAttribute('step')).toBe('1');
     expect(blur.getAttribute('aria-describedby')).toBe('wallpaper-blur-hint');
-    expect(blur.hasAttribute('disabled')).toBe(true);
+    expect(blur.hasAttribute('disabled')).toBe(false);
 
     const wallpapers = within(
       screen.getByRole('radiogroup', { name: 'settings.appearance.wallpaper.aria' }),
@@ -186,5 +258,44 @@ describe('AppearanceSection accessibility', () => {
       'true',
     ]);
     expect(screen.queryByText(/settings\.appearance\.singleVariant\..*Notice/)).toBeNull();
+  });
+
+  it('chooses the seasonal interface effect from a dropdown', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 9, 12));
+    try {
+      localStorage.removeItem('appearance.limitedAppearancePreference');
+      render(<AppearanceSection />);
+
+      const trigger = screen.getByRole('combobox', { name: 'settings.appearance.limitedAppearance.label' });
+      expect(trigger.textContent).toContain('settings.appearance.limitedAppearance.options.christmas');
+      const mascot = screen.getByRole('checkbox', { name: 'settings.appearance.limitedAppearance.mascot' });
+      expect((mascot as HTMLInputElement).checked).toBe(true);
+      fireEvent.click(mascot);
+      expect(localStorage.getItem('appearance.limitedAppearanceMascot')).toBe('off');
+      fireEvent.click(mascot);
+      expect(localStorage.getItem('appearance.limitedAppearanceMascot')).toBeNull();
+
+      await chooseEffect(trigger, 'settings.appearance.limitedAppearance.options.off');
+      await waitFor(() => expect(localStorage.getItem('appearance.limitedAppearancePreference')).toBe('off'));
+      expect(trigger.textContent).toContain('settings.appearance.limitedAppearance.options.off');
+      expect(screen.queryByRole('checkbox', { name: 'settings.appearance.limitedAppearance.mascot' })).toBeNull();
+
+      await chooseEffect(trigger, 'settings.appearance.limitedAppearance.options.christmas');
+      await waitFor(() => expect(localStorage.getItem('appearance.limitedAppearancePreference')).toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hides the interface effect row when no effect is in season', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 6, 1, 12));
+    try {
+      render(<AppearanceSection />);
+      expect(screen.queryByRole('combobox', { name: 'settings.appearance.limitedAppearance.label' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

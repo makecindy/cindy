@@ -185,6 +185,49 @@ describe('model price override sparse persistence', () => {
     ).toBe(false);
   });
 
+  it('projects the 1h cache-write price with cache-write edits and keeps it out of conflicts', () => {
+    const target = { providerId: 'anthropic', agent: 'claude-code' as const, modelId: 'claude-opus-5-5' };
+    const reference = providerReferencePriceQuote(
+      'anthropic', 'claude-opus-5-5', BUNDLED_CATALOG.modelRegistry,
+      { agent: 'claude-code', at: '2026-11-05' },
+    )!;
+    expect(reference.cacheCreate1hPerMtok).toBe(8);
+    expect(__testing.mergedQuote(target, reference, { inputPerMtok: 3 })?.cacheCreate1hPerMtok).toBe(8);
+    expect(__testing.mergedQuote(target, reference, { cacheCreatePerMtok: 10 })?.cacheCreate1hPerMtok).toBe(16);
+    expect(__testing.mergedQuote(target, reference, { cacheCreatePerMtok: null })?.cacheCreate1hPerMtok)
+      .toBeUndefined();
+
+    const savedBeforeThisField = __testing.comparable({
+      ...reference,
+      inputTokenPriceBands: reference.inputTokenPriceBands?.map((band) => {
+        const { cacheCreate1hPerMtok, ...rest } = band;
+        void cacheCreate1hPerMtok;
+        return rest;
+      }),
+    });
+    expect(__testing.sameComparable(savedBeforeThisField, __testing.comparable(reference))).toBe(true);
+  });
+
+  it('keeps the long-context multiplier on the 1h cache-write price of a band', () => {
+    const merged = __testing.mergedQuote(
+      { providerId: 'custom', agent: 'claude-code', modelId: 'model' },
+      {
+        providerId: 'custom', modelId: 'model', currency: 'USD', source: 'provider-reference',
+        approximate: true, inputPerMtok: 5, outputPerMtok: 25,
+        cacheCreatePerMtok: 6.25, cacheCreate1hPerMtok: 10,
+        inputTokenPriceBands: [{
+          minInputTokens: 200_000, inputPerMtok: 10, outputPerMtok: 50,
+          cacheCreatePerMtok: 12.5, cacheCreate1hPerMtok: 20,
+        }],
+      },
+      { cacheCreatePerMtok: 10 },
+    );
+    expect(merged?.cacheCreate1hPerMtok).toBe(16);
+    expect(merged?.inputTokenPriceBands?.[0]).toMatchObject({
+      cacheCreatePerMtok: 20, cacheCreate1hPerMtok: 32,
+    });
+  });
+
   it('preserves remote long-context multipliers when applying a sparse local override', () => {
     const inputTokenPriceBands = [
       {
@@ -358,8 +401,6 @@ describe('model price override sparse persistence', () => {
       { inputPerMtok: 4 },
       savedBase,
     );
-    // 未覆盖的基础价跟随远端;分段价保留保存基底的相对倍率(输入 2×、输出 2×),
-    // 锚回远端新基础价后再按覆盖投影:输入档 2×4=8,输出档 2×9=18。
     expect(merged).toMatchObject({
       source: 'user-override',
       currency: 'USD',
@@ -466,11 +507,11 @@ describe('model price override sparse persistence', () => {
     });
   });
 
-  it('only accepts currencies that can project into the active ledger', () => {
-    expect(__testing.currencyCanProjectToLedger('USD', 'USD')).toBe(true);
-    expect(__testing.currencyCanProjectToLedger('USD', 'CNY')).toBe(true);
-    expect(__testing.currencyCanProjectToLedger('CNY', 'CNY')).toBe(true);
-    expect(__testing.currencyCanProjectToLedger('CNY', 'USD')).toBe(false);
+  it('preserves a provider CNY quote when applying model price overrides', () => {
+    const quote: ModelPriceQuote = { providerId: 'vendor', modelId: 'model', currency: 'CNY',
+      source: 'provider-reference', approximate: true, inputPerMtok: 1, outputPerMtok: 3 };
+    const result = applyModelPriceOverrides({ vendor: { model: quote } }, null, { entries: {} });
+    expect(result.vendor.model.currency).toBe('CNY');
   });
 
   it('drops malformed records instead of accepting poisoned local state', () => {
@@ -519,8 +560,6 @@ describe('model price override sparse persistence', () => {
   });
 });
 
-// PR #8489 review: historical usage valuation re-merges sparse overrides against the tariff
-// effective on that day; the baked current-date catalog cannot be reused for old rows.
 it('merges sparse overrides against the reference tariff effective on the requested day', () => {
   const registry = BUNDLED_CATALOG.modelRegistry!;
   const route = registry.models.find((model) => model.id === 'openai/gpt-5.6-luna')!.routes[0];
@@ -538,7 +577,7 @@ it('merges sparse overrides against the reference tariff effective on the reques
         effectiveFrom: '2026-06-01', effectiveUntil: '2026-08-01', source },
     ];
     const quote = (at: string) =>
-      applyModelPriceOverrides({}, registry, 'USD', { at, entries }).openai?.['gpt-5.6-luna\u0000codex'];
+      applyModelPriceOverrides({}, registry, { at, entries }).openai?.['gpt-5.6-luna\u0000codex'];
     expect(quote('2026-03-01')).toMatchObject({ inputPerMtok: 111, outputPerMtok: 50 });
     expect(quote('2026-07-01')).toMatchObject({ inputPerMtok: 222, outputPerMtok: 50 });
   } finally {

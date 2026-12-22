@@ -1,15 +1,9 @@
-/** Convert task Markdown images through the common Host importer, then collect
- * managed paths for the existing IM uploader. Unavailable images keep a caption
- * and an explicit delivery notice, never a machine-local URL.
- */
-
+import { imText } from './imText';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { resolveSafe as resolveCindyMediaUrl } from '../../cindy-media/blobStore';
+import { readImRuntimePorts } from './runtimePorts.js';
 import { sniffMediaMime } from '../../cindy-media/sniffMediaMime';
-import { resolveSafe as resolveXdtImageUrl } from '../../imageCacheStore';
-import { materializeTaskImageText } from '../../cindy-media/taskImageDelivery';
 import {
   localTaskImagePath,
   taskImageReferences,
@@ -33,9 +27,8 @@ const defaultDeps: LocalMarkdownImageDeps = {
   realpath: (value) => fs.realpath(value),
   stat: (value) => fs.stat(value),
   readFile: (value) => fs.readFile(value),
-  materialize: materializeTaskImageText,
-  resolveMediaUrl: (url) =>
-    url.startsWith('cindy-media://') ? resolveCindyMediaUrl(url) : resolveXdtImageUrl(url),
+  materialize: (sessionId, text) => readImRuntimePorts().materializeTaskImageText(sessionId, text),
+  resolveMediaUrl: (url) => ({ absPath: readImRuntimePorts().resolveImageUrl(url) }),
 };
 
 function isManagedImageTarget(value: string): boolean {
@@ -48,9 +41,7 @@ function pathKey(value: string): string {
 }
 
 export interface MaterializedLocalMarkdownImages {
-  /** 已成功物化的媒体仓绝对路径，供 IM 渠道上传。 */
   absPaths: string[];
-  /** 成功物化的图片语法替换为 alt，避免把本机路径发到聊天。 */
   text: string;
 }
 
@@ -61,7 +52,6 @@ export async function materializeLocalMarkdownImages(
     sessionId: string;
     maxImages?: number;
     maxImageBytes?: number;
-    /** 已由 tool_result side-channel 收集的图片；参与总数限制与去重。 */
     existingAbsPaths?: string[];
   },
   deps: LocalMarkdownImageDeps = defaultDeps,
@@ -74,19 +64,10 @@ export async function materializeLocalMarkdownImages(
   const maxImageBytes = params.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES;
   const materializedByRealPath = new Map<string, string>();
   for (const existingPath of params.existingAbsPaths ?? []) {
-    // 键必须与下面的查询同口径(pathKey(sourceReal),即 realpath 之后)。按原样入表
-    // 会让含符号链接的入参查不中,同一张受管图片被判成新图重复追加。
-    //
-    // 入参不保证已规范化:它们来自 turnRunner 的 handleToolResultFullEvent,经
-    // blobStore / imageCacheStore 的 resolveSafe 用 path.join / path.resolve 拼出
-    // `<userData>/cindy-media/blobs/…` 与 `<userData>/cc-agent/images/…`,两处都不做
-    // realpath。所以只要 userData 路径链上有软链或 junction(home 被重定位、Windows
-    // AppData 重定向、macOS home 挂在别的卷),生产上就会命中。
     let existingKey = existingPath;
     try {
       existingKey = await deps.realpath(existingPath);
     } catch {
-      // 文件已被回收:退回原样路径,至少让它继续占一个 maxImages 名额。
     }
     materializedByRealPath.set(pathKey(existingKey), existingPath);
   }
@@ -102,7 +83,6 @@ export async function materializeLocalMarkdownImages(
     if (!managed && !local) continue;
     replacements.set(rawTarget, rawTarget);
     failedUrls.add(rawTarget);
-    // An unresolved local path failed the common import. Never read it here.
     if (local) continue;
 
     try {
@@ -126,20 +106,18 @@ export async function materializeLocalMarkdownImages(
       absPaths.push(sourceReal);
       failedUrls.delete(rawTarget);
     } catch {
-      // 单张失败不阻止同一回复中的其它图片。
     }
   }
 
   const body = rewriteTaskImageReferences(sourceText, replacements, 'alt');
-  const notice = failedUrls.size > 0 ? `有 ${failedUrls.size} 张图片未能作为附件发送。` : '';
+  const notice = failedUrls.size > 0 ? imagesNotSentNotice(failedUrls.size) : '';
   return { absPaths, text: notice ? `${body.trimEnd()}\n\n${notice}` : body };
 }
 
-/**
- * Card channels (Feishu, Telegram, Discord) upload managed image references in
- * place. Rewrite local image paths to managed references through the same Host
- * importer; an unavailable image keeps only its caption plus a delivery notice.
- */
+function imagesNotSentNotice(count: number): string {
+  return imText('imBot.text.shared.images.notSent', { count });
+}
+
 export async function materializeLocalMarkdownImageRefs(
   params: { text: string; sessionId: string },
   deps: Pick<LocalMarkdownImageDeps, 'materialize'> = defaultDeps,
@@ -149,7 +127,6 @@ export async function materializeLocalMarkdownImageRefs(
   const titled: TaskImageReferenceLike[] = [];
   for (const ref of taskImageReferences(sourceText)) {
     if (localTaskImagePath(ref.url)) failed.set(ref.url, ref.url);
-    // Card uploaders take the whole destination, so a quoted title would be read as part of the URL.
     else if (ref.title && !ref.identifier && isManagedImageTarget(ref.url)) titled.push(ref);
   }
   let source = sourceText;
@@ -158,5 +135,5 @@ export async function materializeLocalMarkdownImageRefs(
   }
   if (failed.size === 0) return source;
   const body = rewriteTaskImageReferences(source, failed, 'alt');
-  return `${body.trimEnd()}\n\n有 ${failed.size} 张图片未能作为附件发送。`;
+  return `${body.trimEnd()}\n\n${imagesNotSentNotice(failed.size)}`;
 }

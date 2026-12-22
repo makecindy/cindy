@@ -1,10 +1,3 @@
-/**
- * Map the shared auxiliary-model chain onto BYOK voice-refiner transports.
- *
- * Claude Messages / Haiku catalog pins have no voice-refiner transport and are
- * skipped. An empty result means "do not refine".
- */
-
 import { isModelSelectableForNewRoute } from '@cindy/model-providers';
 
 import { parseAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
@@ -21,11 +14,6 @@ import {
   type VoiceInputRefinerProviderKind,
 } from '../../shared/voiceInputRefinerProfiles.js';
 
-/**
- * Catalog pins are persisted across catalog refreshes, so membership must be
- * checked again before a voice route is admitted. This keeps voice refinement
- * fail-closed when a model is retired, disabled, or loses paid availability.
- */
 function isActiveCatalogVoiceRoute(route: CatalogModelPinRoute): boolean {
   const provider = getActiveCatalog().providers.find((entry) => entry.id === route.providerId);
   const routing = provider?.routing[route.agentKind];
@@ -42,14 +30,10 @@ function isActiveCatalogVoiceRoute(route: CatalogModelPinRoute): boolean {
   );
 }
 
-/**
- * Re-check a retained catalog refiner profile against the live catalog. Voice
- * refinement can be dispatched long after the profile was first resolved.
- * Static utility profiles remain valid without a catalog lookup.
- */
 export function isActiveCatalogVoiceRefinerProfile(
   profile: Pick<VoiceInputRefinerProfile, 'id'>,
 ): boolean {
+  if (profile.id.startsWith('remote-cat:')) return false;
   if (!profile.id.startsWith(CATALOG_MODEL_PIN_PREFIX)) return true;
   const route = decodeCatalogModelPin(profile.id);
   return Boolean(route && isActiveCatalogVoiceRoute(route));

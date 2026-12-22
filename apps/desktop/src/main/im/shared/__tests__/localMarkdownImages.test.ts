@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setMainLocale } from '../../../i18n.desktop';
 import { materializeLocalMarkdownImageRefs, materializeLocalMarkdownImages } from '../localMarkdownImages';
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -23,6 +24,10 @@ function makeDeps(mediaAbsPath: string) {
 afterEach(async () => {
   for (const root of tempRoots.splice(0)) await fs.rm(root, { recursive: true, force: true });
 });
+
+
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
 
 describe('materializeLocalMarkdownImages', () => {
   it('uses the common importer before collecting and deduplicating managed images', async () => {
@@ -135,7 +140,6 @@ describe('materializeLocalMarkdownImages', () => {
 
 describe('materializeLocalMarkdownImageRefs', () => {
   it('keeps imported images in place for card channels and captions the rest', async () => {
-    // Feishu / Telegram / Discord cards previously dropped local image paths entirely.
     const materialize = vi.fn(async () => '前文\n![预览](cindy-media://blobs/a.png)\n![失败](/tmp/gone.png)\n后文');
     expect(
       await materializeLocalMarkdownImageRefs(

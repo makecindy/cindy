@@ -75,7 +75,6 @@ describe('applySetupPlan', () => {
     const plan = buildSetupPlan(
       planInputs({
         snapshot: source,
-        // The user saw permissions for another host than the package will request.
         catalog: new Map([['plg_gmail', { pluginId: 'plg_gmail', releaseId: 'r', version: '1.0.0', consent: installFacts('gmail', 'old') }]]),
       }),
     );
@@ -139,8 +138,6 @@ describe('applySetupPlan', () => {
   });
 
   it('keeps a value another process changed after the preview, deciding inside the write lock', async () => {
-    // Review repro (PR #6473): the preview saw no local value, then another store instance
-    // on the same file wrote limit 9; applying must keep it instead of writing the source's 3.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-apply-'));
     try {
       const file = path.join(dir, 'settings.json');
@@ -263,5 +260,78 @@ describe('applySetupPlan', () => {
     expect(result.checklist).toEqual([
       { id: 'plugin-setup:_root__gmail', kind: 'plugin-setup', label: 'gmail', ref: '_root__gmail', details: ['Gmail account'] },
     ]);
+  });
+
+  it('requests transfer confirmation before installing plugins, writes plugin secrets after install, and preserves builtin OAuth sign-in hints', async () => {
+    const order: string[] = [];
+    const source = snapshot({
+      transfer: 2,
+      plugins: [plugin({ ghostId: 'gmail', hasUserSecrets: true })],
+      hints: {
+        builtinKeys: [],
+        builtinOAuthProviders: [{ id: 'anthropic', name: 'Claude' }],
+        imChannels: [],
+        sshHostCount: 0,
+      },
+    });
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: source,
+        catalog: new Map([
+          ['plg_gmail', { pluginId: 'plg_gmail', releaseId: 'r', version: '1.0.0', consent: installFacts('gmail') }],
+        ]),
+      }),
+    );
+    const { deps } = harness({
+      installPlugin: vi.fn(async () => {
+        order.push('install-plugin');
+        return { instanceKey: '_root__gmail', enabled: true, approval: 'a' };
+      }),
+      transfer: {
+        transfer: vi.fn(async ({ onCode }) => {
+          order.push('transfer-confirm');
+          onCode('123456');
+          return {
+            secrets: {
+              providers: [],
+              mcpServers: [],
+              builtinKeys: [],
+              plugins: [{ ghostId: 'gmail', namespace: null, secrets: { API_KEY: 'secret' } }],
+            },
+            ssh: null,
+          };
+        }),
+        createProvider: vi.fn(),
+        createMcpServer: vi.fn(),
+        hasBuiltinKey: () => false,
+        storeBuiltinKey: vi.fn(),
+        pluginInstanceKey: () => '_root__gmail',
+        storePluginSecrets: vi.fn(() => {
+          order.push('store-plugin-secrets');
+          return 1;
+        }),
+        generateSshKey: vi.fn(),
+        addSshHost: vi.fn(),
+      },
+    });
+    const events: Array<{ key: string; confirmCode?: string; confirmDeadlineAt?: number }> = [];
+    const result = await applySetupPlan(
+      {
+        plan,
+        snapshot: source,
+        keys: new Set(['plugin:_root:gmail', 'secrets']),
+        approvedPluginKeys: new Set(['plugin:_root:gmail']),
+        emit: (p) => events.push({ key: p.key, confirmCode: p.confirmCode, confirmDeadlineAt: p.confirmDeadlineAt }),
+      },
+      deps,
+    );
+    expect(order).toEqual(['transfer-confirm', 'install-plugin', 'store-plugin-secrets']);
+    expect(events.some((e) => e.confirmCode === '123456' && typeof e.confirmDeadlineAt === 'number')).toBe(true);
+    expect(result.checklist).toContainEqual({
+      id: 'provider-sign-in:anthropic',
+      kind: 'provider-sign-in',
+      label: 'Claude',
+      ref: 'anthropic',
+    });
   });
 });

@@ -40,10 +40,17 @@ describe('companion profile finite resource primitives', () => {
     expect(result).toEqual([{ id: 'task-a', title: 'Report', childSessionId: 'child-a', files: ['report.pdf'] }]);
     expect(companionArtifactRows({ ok: true, delegations: [{ id: 'old' }] }, 'bot-a')).toEqual([]);
   });
-  it('reads only through the generic get channel and negotiates form support', async () => {
+  it('advertises form and keep-project deletion support through the generic get channel', async () => {
     const invoke = vi.fn(async () => raw());
     await loadCompanionProfile(invoke as never, 'host-a', ref, 'en');
-    expect(invoke).toHaveBeenCalledWith('host-a', 'maker:remote-resources:get', [{ client: { protocolVersion: 1, primitives: ['status', 'session-link', 'markdown', 'form', 'action', 'list', 'search'], locale: 'en' }, ref }]);
+    expect(invoke).toHaveBeenCalledWith('host-a', 'maker:remote-resources:get', [{
+      client: {
+        protocolVersion: 1,
+        primitives: ['status', 'session-link', 'markdown', 'form', 'action', 'list', 'search', 'companion-delete-keep-project'],
+        locale: 'en',
+      },
+      ref,
+    }]);
   });
   it('sends a search query only when one is typed', async () => {
     const invoke = vi.fn(async () => raw());
@@ -92,4 +99,46 @@ it('negotiates explicit model acceptance only from the models form capability', 
     Object.assign(input.blocks[0].data, { acceptsModelSelection: value });
     expect(parseCompanionProfileData(input, ref).panels[0].acceptsModelSelection).not.toBe(true);
   }
+});
+
+describe('host model groups', () => {
+  it('reads valid groups with their enabled source count and first enabled source', () => {
+    const input = raw() as any;
+    input.blocks[0].id = 'models';
+    input.blocks[0].data.modelGroups = { routes: [
+      { id: 'night', name: ' Night ', strategy: 'order', effort: 'high', candidates: [
+        { agentKind: 'cc', providerId: 'sub', model: 'off-one', off: true },
+        { agentKind: 'pi', providerId: 'xd', model: 'glm' },
+        { agentKind: 'codex', providerId: 'openai', model: 'sol', agentDeviceId: 'mac-2' },
+      ] },
+      { id: 'bad', name: '  ', strategy: 'order', candidates: [] },
+    ] };
+    expect(parseCompanionProfileData(input, ref).panels[0].modelGroups).toEqual([{ id: 'night', name: 'Night', strategy: 'order', sources: 2,
+      effort: 'high', routeEffort: 'high', fallback: { harness: 'pi', model: 'glm', providerId: 'xd' } }]);
+    expect(parseCompanionProfileData(raw(), ref).panels[0]).not.toHaveProperty('modelGroups');
+  });
+
+  it('picks the first enabled built-in candidate as fallback when the leading candidate is acp', () => {
+    const input = raw() as any;
+    input.blocks[0].id = 'models';
+    input.blocks[0].data.modelGroups = {
+      routes: [{
+        id: 'mixed',
+        name: 'Mixed',
+        strategy: 'order',
+        candidates: [
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' },
+        ],
+      }],
+    };
+    expect(parseCompanionProfileData(input, ref).panels[0].modelGroups).toEqual([{
+      id: 'mixed',
+      name: 'Mixed',
+      strategy: 'order',
+      sources: 2,
+      mixedEffort: true,
+      fallback: { harness: 'codex', model: 'gpt-6', providerId: 'openai' },
+    }]);
+  });
 });

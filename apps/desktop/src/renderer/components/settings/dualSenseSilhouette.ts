@@ -1,8 +1,3 @@
-/**
- * DualSense line-art from the colleague SVG (viewBox 0 0 1050 660).
- * Stroke/fill theming happens in PlayStationGamepadLayout — geometry only.
- */
-
 export interface EllipseGeom { cx: number; cy: number; rx: number; ry: number }
 export interface CircleGeom { cx: number; cy: number; r: number }
 export interface RectGeom {
@@ -23,7 +18,6 @@ export const STICK_LEFT_INNER: EllipseGeom = { cx: 354.5629, cy: 512.497, rx: 39
 
 export const STICK_LEFT_HIGHLIGHT = "M317.8315,464.0003c0-12.0985,16.059-25.7548,36.4264-25.7548,20.3674,0,37.0364,12.4633,37.0364,25.85";
 
-/** Socket behind the cap: colleague art only drew the top crescent; this is that arc completed into a circle. */
 export const STICK_LEFT_SOCKET: EllipseGeom = { cx: 354.5629, cy: 477.31, rx: 39.07, ry: 39.07 };
 
 export const STICK_LEFT_RING: EllipseGeom = { cx: 354.5629, cy: 494.8464, rx: 69.0797, ry: 66.5806 };

@@ -1,11 +1,3 @@
-/**
- * 把电脑加入供应商组(docs/product-rules/provider-groups.md §3、设计稿场景 3)：
- *
- * - 「已经能用的」：这台电脑已经能用的同一个供应商——你的其他电脑(已开「允许被远程调用」)和
- *   别人分享给你的，与模型列表里的远程供应商同一个来源，勾选即可加入，不需要再申请；
- * - 「分享链接」：在组所在电脑走现有申请流程；远程管理时引导去那台电脑申请，避免在查看端领用。
- */
-import { Check } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -31,7 +23,9 @@ import {
   type ProviderGroupConfig,
   type ProviderGroupMember,
 } from '../../../shared/providerGroup';
+import { DEFAULT_ROUTE_STRATEGY } from '../../../shared/routeStrategy';
 import { groupProviderGroupItems } from './providerGroupPresentation';
+import { Checkbox } from '@/components/ui/checkbox';
 
 type Tab = 'available' | 'link';
 
@@ -47,7 +41,6 @@ export function ProviderGroupAddDialog({
   providerName: string;
   config: ProviderGroupConfig | null;
   deviceId?: string;
-  /** 保存成功返回 true；失败时调用方已提示，弹窗保持打开。 */
   onSave: (config: ProviderGroupConfig, success: string) => Promise<boolean>;
   onClose: () => void;
 }) {
@@ -90,9 +83,8 @@ export function ProviderGroupAddDialog({
       weight: PROVIDER_GROUP_DEFAULT_WEIGHT,
       paused: false,
     }));
-    // 第一次建组：本机默认在组里(可以在组里关掉)。
     const base: ProviderGroupConfig = config ?? {
-      strategy: 'least',
+      strategy: DEFAULT_ROUTE_STRATEGY,
       autoSwitch: true,
       members: [{
         key: PROVIDER_GROUP_LOCAL_MEMBER_KEY,
@@ -105,7 +97,6 @@ export function ProviderGroupAddDialog({
         paused: false,
       }],
     };
-    // 每个都是组里原来没有的电脑才说「N 台电脑」；同一台的几个账号、或已在组里那台电脑的另一个账号，按账号说。
     const present = new Set(base.members.map(providerGroupPhysicalDeviceKey));
     const devices = new Set(added.map(providerGroupPhysicalDeviceKey));
     const newComputers = devices.size === added.length && [...devices].every((key) => !present.has(key));
@@ -143,10 +134,9 @@ export function ProviderGroupAddDialog({
         {tab === 'available' ? (
           <>
             <p className="mt-3 text-13 leading-[1.5] text-[var(--confirm-desc)]">
-              {/* 标题已经写了供应商与供应商组，这里只说来源与「不用再申请」。 */}
               {t('providerGroup.add.availableDescription')}
             </p>
-            <div className="mt-3 overflow-hidden rounded-xl border border-[var(--border-default)]">
+            <div className="mt-3 overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-default)]">
               {candidates === null && !failed ? (
                 <div className="flex items-center justify-center gap-2 px-4 py-7 text-13 text-[var(--text-secondary)]">
                   <Spinner size={14} aria-hidden />
@@ -161,7 +151,6 @@ export function ProviderGroupAddDialog({
               ) : (
                 groupProviderGroupItems(candidates ?? []).map((device, index) => {
                   const first = device.items[0];
-                  // 分享来的电脑只用分享者的昵称称呼，不用电脑名(provider-sharing.md §6)。
                   const computer = first.kind === 'share' ? providerShareComputerName(t, first.ownerName) : first.label;
                   const source = first.kind === 'device'
                     ? t('providerGroup.member.sourceDevice')
@@ -174,7 +163,6 @@ export function ProviderGroupAddDialog({
                       else next.add(key);
                       return next;
                     });
-                  // 只有一个账号的电脑不分两层：一行写电脑，账号写在来源后面。
                   if (device.items.length === 1) {
                     return (
                       <CandidateRow
@@ -191,7 +179,6 @@ export function ProviderGroupAddDialog({
                   }
                   return (
                     <div key={device.key} data-testid="provider-group-candidate-device" className={cn(divider)}>
-                      {/* 电脑这一层只是标题，勾选的仍是下面每个账号(组里各占一个位置)。 */}
                       <div className="flex items-center gap-3 px-4 py-2.5">
                         <span aria-hidden="true" className="w-5 shrink-0" />
                         <span className="flex min-w-0 flex-col">
@@ -219,6 +206,9 @@ export function ProviderGroupAddDialog({
               )}
             </div>
             <ProviderShareDialogFooter>
+              <Button variant="secondary" size="md" disabled={saving} onClick={onClose}>
+                {t('providerGroup.add.cancel')}
+              </Button>
               <Button
                 variant="cta"
                 size="md"
@@ -227,9 +217,6 @@ export function ProviderGroupAddDialog({
                 onClick={() => void submit()}
               >
                 {t('providerGroup.add.confirm')}
-              </Button>
-              <Button variant="secondary" size="md" disabled={saving} onClick={onClose}>
-                {t('providerGroup.add.cancel')}
               </Button>
             </ProviderShareDialogFooter>
           </>
@@ -241,11 +228,11 @@ export function ProviderGroupAddDialog({
                 : t('providerGroup.add.linkDescription', { provider: providerName })}
             </p>
             <ProviderShareDialogFooter>
-              <Button variant="cta" size="md" disabled={Boolean(deviceId)} onClick={() => setPasteOpen(true)}>
-                {t('providerGroup.add.pasteLink')}
-              </Button>
               <Button variant="secondary" size="md" onClick={onClose}>
                 {t('providerGroup.add.cancel')}
+              </Button>
+              <Button variant="cta" size="md" disabled={Boolean(deviceId)} onClick={() => setPasteOpen(true)}>
+                {t('providerGroup.add.pasteLink')}
               </Button>
             </ProviderShareDialogFooter>
           </>
@@ -263,10 +250,6 @@ export function ProviderGroupAddDialog({
   );
 }
 
-/**
- * 可以加入的一个账号。`nested` 时收在电脑标题下面：空出勾选框那一列，分隔线从账号起；
- * 否则就是只有一个账号的电脑那一整行。
- */
 function CandidateRow({
   candidate,
   nested = false,
@@ -291,17 +274,8 @@ function CandidateRow({
   const lines = [...detail, member ? t('providerGroup.add.alreadyMember') : null].filter(Boolean);
   const content = (
     <>
-      <span
-        aria-hidden="true"
-        className={cn(
-          // 与消息分享选择框同一套圆形勾选(pill 档)。
-          'flex h-5 w-5 shrink-0 items-center justify-center rounded-full',
-          checked
-            ? 'bg-[var(--accent-cta-bg-pure)] text-[var(--accent-pure-cta-fg)]'
-            : 'border border-[var(--border-default)]',
-        )}
-      >
-        {checked && <Check size={12} strokeWidth={2.5} />}
+      <span className="flex size-5 shrink-0 items-center justify-center">
+        <Checkbox checked={checked} disabled={member || disabled} onChange={onToggle} />
       </span>
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-13 text-[var(--text-primary)]">{title}</span>
@@ -312,17 +286,11 @@ function CandidateRow({
     </>
   );
   return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checked}
-      disabled={member || disabled}
+    <label
       data-testid="provider-group-candidate"
-      onClick={onToggle}
       className={cn(
         'flex w-full text-left transition-colors',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
-        member ? 'cursor-default opacity-60' : 'hover:bg-sidebar-item-hover',
+        member ? 'cursor-default opacity-60' : 'cursor-pointer hover:bg-sidebar-item-hover',
         nested ? 'pl-4' : 'items-center gap-3 px-4 py-2.5',
         className,
       )}
@@ -335,6 +303,6 @@ function CandidateRow({
           </span>
         </>
       ) : content}
-    </button>
+    </label>
   );
 }

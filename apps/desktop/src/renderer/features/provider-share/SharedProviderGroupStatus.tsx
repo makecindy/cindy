@@ -1,4 +1,3 @@
-/** 分享给我的供应商组：只读匿名状态。仅在详情可见时刷新，失败后不把旧状态当作仍可用。 */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -12,14 +11,27 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import {
+  canProbeModelCatalogTransport,
+  invokeModelCatalog,
+  isModelCatalogNotConnectedError,
+  isModelCatalogOfflineError,
+  isModelCatalogTargetDisconnected,
+  MODEL_CATALOG_TARGET_OFFLINE,
+  modelCatalogTransportDeviceId,
+  modelCatalogTransportErrorMessage,
+  probeModelCatalogTransportReady,
+  requiresPrimaryDeviceLink,
+} from '@/lib/invokeModelCatalog';
 
 const REFRESH_MS = 15_000;
 const COPY = 'providerShare.received.groupStatus';
 const isVisible = () => document.visibilityState !== 'hidden';
 
 export function SharedProviderGroupStatus({
-  deviceId, providerId, initialSize,
-}: { deviceId: string; providerId: string; initialSize: number }) {
+  deviceId, providerId, initialSize, compact = false,
+}: { deviceId: string; providerId: string; initialSize: number; compact?: boolean }) {
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<{ size: number | null; states: ProviderShareGroupState[] | null }>({
     size: initialSize, states: null,
@@ -31,60 +43,142 @@ export function SharedProviderGroupStatus({
   useEffect(() => {
     let cancelled = false;
     let pending = false;
+    let queuedReload = false;
+    let queuedTransportRecovery = false;
+    let needsTransportRecovery = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const owner = getDataOwnerGeneration();
+    const transportDeviceId = modelCatalogTransportDeviceId(deviceId);
+    const primaryTransport = requiresPrimaryDeviceLink(deviceId);
     const current = () => !cancelled && isDataOwnerIdCurrent(owner);
+    const requestReload = (transportRecoveryOnly = false) => {
+      if (!current() || !isVisible()) return;
+      if (pending) {
+        if (transportRecoveryOnly) queuedTransportRecovery = true;
+        else queuedReload = true;
+        return;
+      }
+      void reload();
+    };
     const reload = async () => {
       if (!current() || pending || !isVisible()) return;
       clearTimeout(timer);
+      queuedReload = false;
+      queuedTransportRecovery = false;
       const generation = getDataOwnerGeneration();
       const canApply = () => current() && isDataOwnerGenerationCurrent(generation);
       pending = true;
       setLoading(true);
       try {
-        const raw = await window.electronAPI.deviceLink.invoke(deviceId, 'maker:provider:list', [
+        const dl = window.electronAPI?.deviceLink;
+        if (!dl) throw new Error('device-link IPC not available');
+        if (isModelCatalogTargetDisconnected(deviceId)) {
+          needsTransportRecovery = true;
+          throw new Error(MODEL_CATALOG_TARGET_OFFLINE);
+        }
+        if (canProbeModelCatalogTransport(dl, deviceId)) {
+          const status = await probeModelCatalogTransportReady(dl, deviceId);
+          if (!canApply()) return;
+          if (status !== 'ready') {
+            needsTransportRecovery = true;
+            throw new Error(modelCatalogTransportErrorMessage(status));
+          }
+        }
+        const raw = await invokeModelCatalog(dl, deviceId, 'maker:provider:list', [
           { [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true },
         ]) as { providers?: Array<{ id?: string }> };
         if (!canApply()) return;
         const provider = Array.isArray(raw?.providers) ? raw.providers.find((entry) => entry?.id === providerId) : null;
         if (!provider) throw new Error('Shared provider missing');
         const states = readProviderShareGroupStatus(provider);
+        needsTransportRecovery = false;
         setSnapshot({ size: readProviderShareGroupSize(provider),
           states: readProviderMetadataContinuity(raw)?.stale ? states?.map(() => 'unknown') ?? null : states });
         setFailed(false);
-      } catch {
+      } catch (error) {
+        if (isModelCatalogNotConnectedError(error) || isModelCatalogOfflineError(error)) {
+          needsTransportRecovery = true;
+        }
         if (!canApply()) return;
         setSnapshot((previous) => ({ ...previous, states: null }));
         setFailed(true);
       } finally {
         pending = false;
         if (current()) {
-          setLoading(false);
-          if (isVisible()) timer = setTimeout(() => void reload(), REFRESH_MS);
+          if (isVisible() && (queuedReload || (queuedTransportRecovery && needsTransportRecovery))) {
+            void reload();
+          } else {
+            setLoading(false);
+            if (!compact && isVisible() && (!primaryTransport || !needsTransportRecovery)) {
+              timer = setTimeout(() => void reload(), REFRESH_MS);
+            }
+          }
         }
       }
     };
     const onVisibility = () => {
       clearTimeout(timer);
-      if (isVisible()) void reload();
+      if (isVisible()) requestReload(false);
     };
+    const dl = window.electronAPI?.deviceLink;
+    const offStatus = primaryTransport
+      ? dl?.onStatusChanged?.(({ status, directDataDeviceIds }) => {
+          if (status === 'online' || directDataDeviceIds?.includes(transportDeviceId)) {
+            if (needsTransportRecovery || pending) requestReload(true);
+          }
+        })
+      : undefined;
+    const offReopened = primaryTransport
+      ? dl?.onPeerLinkReopened?.((event) => {
+          if (event.deviceId === transportDeviceId && (needsTransportRecovery || pending)) {
+            requestReload(true);
+          }
+        })
+      : undefined;
+    const offControl = primaryTransport
+      ? dl?.onControlTargetChanged?.((event) => {
+          if (event.deviceId === transportDeviceId && event.enabled && (needsTransportRecovery || pending)) {
+            requestReload(true);
+          }
+        })
+      : undefined;
+    let wasDisconnected = isModelCatalogTargetDisconnected(deviceId);
+    const offDisconnected = primaryTransport
+      ? remoteProjectsStore.subscribe(() => {
+          const disconnected = isModelCatalogTargetDisconnected(deviceId);
+          if (disconnected === wasDisconnected) return;
+          wasDisconnected = disconnected;
+          if (!disconnected && (needsTransportRecovery || pending)) requestReload(true);
+        })
+      : undefined;
     void reload();
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      offStatus?.();
+      offReopened?.();
+      offControl?.();
+      offDisconnected?.();
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [deviceId, providerId, refresh]);
+  }, [deviceId, providerId, refresh, compact]);
 
   if (snapshot.size === null && !failed) return null;
   const states = snapshot.states;
-  const ready = states?.filter((state) => state === 'available' || state === 'busy').length ?? 0;
-  const unknown = !states || states.includes('unknown');
+  const ready = states?.filter((state) => state === 'available' || (!compact && state === 'busy')).length ?? 0;
+  const unknown = !states || states.includes('unknown') || (compact && states.includes('busy'));
   const summary = failed ? t(`${COPY}.failed`)
     : !states ? t(`${COPY}.${loading ? 'loading' : 'unsupported'}`)
       : ready > 0 ? t(`${COPY}.summary`, { ready, total: states.length })
         : unknown ? t(`${COPY}.unconfirmed`) : t(`${COPY}.noneReady`);
+  if (compact) {
+    return (
+      <p role="status" title={t(`${COPY}.note`)} className="w-0 min-w-full px-3 py-1.5 text-12 text-[var(--text-secondary)]">
+        {summary}
+      </p>
+    );
+  }
   return (
     <section data-testid="shared-provider-group-status" className="shrink-0 border-t border-[var(--settings-theme-card-border)] px-5 py-3">
       <div className="mb-2 flex items-center justify-between gap-3">

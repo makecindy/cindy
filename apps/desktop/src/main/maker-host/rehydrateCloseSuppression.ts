@@ -1,18 +1,21 @@
-import type { Logger } from '@cindy/maker-core';
+import type { Logger, MakerSessionCloseFacts } from '@cindy/maker-core';
 
 import { desktopMakerLogger } from './logger-adapter.js';
 
 type Timer = ReturnType<typeof setTimeout>;
+
+export function shouldSkipOnCloseSideEffects(
+  close: MakerSessionCloseFacts,
+  suppressedAtEntry: boolean,
+): boolean {
+  return close.transient || close.reason === 'runtime-refresh' || suppressedAtEntry;
+}
 
 export function createRehydrateCloseSuppression(
   log: Pick<Logger, 'debug' | 'warn'>,
   timeoutMs = 30_000,
 ) {
   const suppressed = new Map<string, Timer>();
-  // app 退出期一刀切抑制:shutdown 触发的批量 onClose 是 fire-and-forget 的,
-  // worktree stash/删除会和进程退出竞争,可能删到一半留下半拆状态。退出期跳过
-  // 全部重副作用,worktree 原样留在磁盘,下次启动 recoverPool 对账。不可逆——
-  // 进程马上就没了,没有"解除抑制"的场景。
   let shutdownSuppressed = false;
 
   function release(sessionId: string, timer?: Timer): void {
@@ -41,7 +44,12 @@ export function createRehydrateCloseSuppression(
   async function runOnCloseSideEffects(
     sessionId: string,
     fn: () => Promise<void>,
+    opts?: { skip?: boolean },
   ): Promise<void> {
+    if (opts?.skip === true) {
+      log.debug('skip onClose side-effects: transient close', { sessionId });
+      return;
+    }
     if (shutdownSuppressed) {
       log.debug('skip onClose side-effects during shutdown', { sessionId });
       return;

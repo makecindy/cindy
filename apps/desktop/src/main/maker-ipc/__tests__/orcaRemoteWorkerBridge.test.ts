@@ -7,13 +7,10 @@ import {
 } from '@cindy/orca-workflow';
 import type { OrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { createOrcaRemoteWorkerBridge } from '../orcaRemoteWorkerBridge.js';
+import type { OrcaRemoteWorkerBridgeDeps } from '../orcaRemoteWorkerBridge.js';
 import type { OrcaWorkerRecord } from '../../localDb/orcaTeamStore.js';
 
-// Value: production MCP handlers → execution-device route → attested Lead handler. The live
-// 2026-10-21 probe failed for a valid remote session with no local orcaRole. Existing tests
-// covered local links only. Minimal input: one remote Worker, one queued report. Unit tier;
-// no sockets, Electron app or real account is needed. Also protects device/team/child isolation.
-function setup() {
+function setup(deliverReport?: OrcaRemoteWorkerBridgeDeps['deliverReport']) {
   let owner = 1;
   let activeTeam: string | null = 'team-1';
   const remoteLead: OrcaRemoteLead = {
@@ -60,6 +57,9 @@ function setup() {
   const captureSettlement = vi.fn((_proxy: string, _inputs: readonly string[]) => settled);
   const activeInputIds = ['input-a'];
   const getActiveInputClientIds = vi.fn(() => activeInputIds);
+  const visibleInputIds = new Set(['input-a']);
+  const resolveReportSenderMessageClientId = vi.fn(async (_sessionId: string, ids: readonly string[]) =>
+    ids.find(id => visibleInputIds.has(id)));
   const getAcceptedInputProvenance = vi.fn<() => { originKind?: string } | null>(() => ({ originKind: 'orca' }));
   const provider = createOrcaWorkerBridgeMcpProvider({
     getMaker: () => ({ getSession: () => leadSession }) as unknown as Maker,
@@ -86,7 +86,14 @@ function setup() {
     readSession: vi.fn(),
     listWorkers: async () => [worker],
     remoteInvoke: vi.fn(),
-    invokeTool: (ctx, tool, args) => provider.invokeTool(ctx, tool, args, { manageWorkerStatus: false }),
+    invokeTool: (ctx, tool, args, reportClientId, onReportRejected, senderMessageClientId) =>
+      provider.invokeTool(ctx, tool, args, {
+        manageWorkerStatus: false,
+        reportClientId,
+        ...(senderMessageClientId ? { senderMessageClientId } : {}),
+        onReportRejected,
+      }),
+    ...(deliverReport ? { deliverReport } : {}),
     captureReportSettlement: captureSettlement,
   });
   const remoteInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]) => ({
@@ -100,6 +107,7 @@ function setup() {
     remoteInvoke,
     getActiveInputClientIds,
     getAcceptedInputProvenance,
+    resolveReportSenderMessageClientId,
     listWorkers: vi.fn(),
     activeTeamId: vi.fn(),
     invokeTool: vi.fn(),
@@ -136,6 +144,7 @@ function setup() {
     settled,
     captureSettlement,
     activeInputIds,
+    visibleInputIds,
     getActiveInputClientIds,
     getAcceptedInputProvenance,
     remoteInvoke,
@@ -152,10 +161,34 @@ function setup() {
 const json = (result: { content: Array<{ text: string }> }) => JSON.parse(result.content[0].text);
 
 describe('cross-device Worker bridge', () => {
-  // PR #6659 discussion_r4336139384: a persisted remote link does not authorize
-  // execution-device user turns. Existing tests checked root Agent identity only.
-  // Unit: real MCP/bridge handlers must reject before dispatch or settlement, even
-  // when cumulative reply IDs still include the Lead's input after human steering.
+  it('passes the host report identity through the manual remote bridge', async () => {
+    const deliver = vi.fn<NonNullable<OrcaRemoteWorkerBridgeDeps['deliverReport']>>(
+      async (_session, _ids, send) => send('host-report-id', () => {}),
+    );
+    const s = setup(deliver);
+    const result = await s.executionProvider.invokeTool(s.ctx, 'send_to_lead', {
+      ...s.request.args, reportClientId: 'model-controlled-id',
+    });
+    expect(result.isError).toBe(false);
+    expect(deliver).toHaveBeenCalledWith('proxy-1', ['input-a'], expect.any(Function));
+    expect(s.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      reportClientId: 'host-report-id',
+      senderMessageClientId: 'input-a',
+    }));
+    expect(s.captureSettlement).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('settles both retry inputs but only anchors a visible execution row (%s)', async (visibleRetry) => {
+    const s = setup();
+    s.activeInputIds.splice(0, 1, 'visible-retry', 'rewound-original');
+    if (visibleRetry) s.visibleInputIds.add('visible-retry');
+
+    const result = await s.executionProvider.invokeTool(s.ctx, 'send_to_lead', s.request.args);
+
+    expect(result.isError).toBe(false);
+    expect(s.dispatch.mock.calls[0][0].senderMessageClientId).toBe(visibleRetry ? 'visible-retry' : undefined);
+    expect(s.captureSettlement).toHaveBeenCalledWith('proxy-1', ['visible-retry', 'rewound-original']);
+  });
   it.each([
     { name: 'direct user turn', origin: {}, ids: ['user-1'] },
     { name: 'accepted human steering', origin: { originKind: 'desktop' }, ids: ['input-a', 'user-1'] },
@@ -194,9 +227,16 @@ describe('cross-device Worker bridge', () => {
     expect(s.captureSettlement).toHaveBeenCalledWith('proxy-1', ['input-a']);
   });
 
-  // Review regression: A reports while B is pending. Runtime keeps B, so shared MCP
-  // must leave the Worker running. The old local-status side effect bypassed that decision.
-  // Unit tier, real production tool/bridge handlers, one successful queued Lead delivery.
+  it('tells a Worker on another computer that queued-report tools are not available there', async () => {
+    const s = setup();
+    const result = await s.executionProvider.invokeTool(s.ctx, 'cancel_queued_report', {
+      worker_id: 'worker-1', queued_message_id: 'report-1',
+    });
+    expect(result.isError).toBe(true);
+    expect(json(result)).toMatchObject({ code: 'REMOTE_WORKER_NOT_SUPPORTED' });
+    expect(s.remoteInvoke).not.toHaveBeenCalled();
+  });
+
   it('leaves Worker status to input-specific remote settlement when B is still pending', async () => {
     const s = setup();
     s.settled.mockImplementationOnce(async () => {});
@@ -216,10 +256,14 @@ describe('cross-device Worker bridge', () => {
     async (tool) => {
       const s = setup();
       s.getAcceptedInputProvenance.mockReturnValue({});
-      const result = await s.executionProvider.invokeTool(s.ctx, tool, { worker_id: 'worker-1' });
+      const result = await s.executionProvider.invokeTool(s.ctx, tool, {
+        worker_id: 'worker-1',
+        ...(tool === 'read_lead_history' ? { order: 'desc', limit: 8 } : {}),
+      });
       expect(json(result)).toMatchObject({ worker_id: 'worker-1', lead_session_id: 'lead-1' });
-      if (tool === 'read_lead_history')
-        expect(json(result).messages[0].content).toBe('Lead context');
+      if (tool === 'read_lead_history') {
+        expect(json(result)).toMatchObject({ order: 'desc', messages: [{ content: 'Lead context' }] });
+      }
       expect(s.dispatch).not.toHaveBeenCalled();
       expect(s.settled).not.toHaveBeenCalled();
     },

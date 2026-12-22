@@ -1,12 +1,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { withXcodeProject } = require("@expo/config-plugins");
+const { AndroidConfig, withStringsXml, withXcodeProject } = require("@expo/config-plugins");
 const { patchIncomingShareFormats } = require("./with-incoming-share-formats");
 const { patchShareFeedback } = require("./with-incoming-share-feedback");
 
-// expo-sharing 57 copies files to AppGroup/<basename>, overwriting same-name
-// files even within one share. Keep each input in its own directory, retaining
-// the basename for display. Do not modify the installed dependency/template.
 function patchShareExtension(source) {
   const replace = (from, to, count) => {
     if (source.split(from).length - 1 !== count) {
@@ -32,13 +29,13 @@ function patchShareExtension(source) {
     1,
   );
   replace(
-    "      try data.write(to: destinationURL)",
-    "      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)\n      try data.write(to: destinationURL)",
+    "      try data.write(to: destinationURL)\n    } catch {\n      return nil\n    }",
+    "      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)\n      try data.write(to: destinationURL)\n    } catch {\n      try? FileManager.default.removeItem(at: directory)\n      return nil\n    }",
     1,
   );
   replace(
     "      userDefaults.set(encoded, forKey: SHARE_INTO_DEFAULTS_KEY)\n      userDefaults.synchronize()",
-    '      do {\n        try IncomingShareSlot.write(encoded, group: appGroupId)\n        return true\n      } catch {\n        print("Error: incoming share could not be saved")\n        return false\n      }',
+    '      do {\n        savedSnapshot = try IncomingShareSlot.write(encoded, group: appGroupId)\n        return true\n      } catch {\n        NSLog("[CindyShare] snapshot write failed (%ld)", (error as NSError).code)\n        return false\n      }',
     1,
   );
   replace(
@@ -75,9 +72,20 @@ function patchShareExtension(source) {
   );
 }
 
-module.exports = (config) =>
-  withXcodeProject(config, (mod) => {
-    // Xcode mods run after expo-sharing's dangerous mod writes the fresh template.
+function resolveShareScheme(config) {
+  const raw = Array.isArray(config.scheme) ? config.scheme[0] : config.scheme;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : "cindy";
+}
+
+function withIncomingShareFiles(config) {
+  config = withStringsXml(config, (mod) => {
+    mod.modResults = AndroidConfig.Strings.setStringItem(
+      [{ $: { name: "cindy_incoming_share_scheme", translatable: "false" }, _: resolveShareScheme(config) }],
+      mod.modResults,
+    );
+    return mod;
+  });
+  return withXcodeProject(config, (mod) => {
     const file = path.join(
       mod.modRequest.platformProjectRoot,
       "expo-sharing-extension",
@@ -88,9 +96,9 @@ module.exports = (config) =>
     const folder = path.dirname(file);
     const infoPath = path.join(folder, 'Info.plist');
     const info = plist.parse(fs.readFileSync(infoPath, 'utf8'));
+    const displayName = config.name || 'Cindy';
+    info.CFBundleDisplayName = displayName;
     const attributes = info.NSExtension.NSExtensionAttributes;
-    // Match exportable representations, including mixed shares and custom data.
-    // No TRUEPREDICATE: unsupported provider-only objects do not advertise Cindy.
     attributes.NSExtensionActivationRule = 'SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $attachment, ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.data" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.text" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.directory" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.apple.property-list").@count == $item.attachments.@count).@count == extensionItems.@count';
     attributes.NSExtensionJavaScriptPreprocessingFile = 'incoming-share-webpage';
     fs.writeFileSync(infoPath, plist.build(info));
@@ -100,10 +108,17 @@ module.exports = (config) =>
     const targets = project.pbxNativeTargetSection();
     const target = Object.keys(targets).find(key => !key.endsWith('_comment') && String(targets[key].name).replaceAll('"', '') === 'expo-sharing-extension');
     if (!target) throw new Error('expo-sharing extension target missing');
+    const configLists = project.hash.project.objects.XCConfigurationList;
+    const buildConfigs = project.hash.project.objects.XCBuildConfiguration;
+    const configList = configLists?.[targets[target].buildConfigurationList];
+    for (const ref of configList?.buildConfigurations ?? []) {
+      const cfg = buildConfigs?.[ref.value];
+      if (cfg?.buildSettings) {
+        cfg.buildSettings.INFOPLIST_KEY_CFBundleDisplayName = JSON.stringify(displayName);
+      }
+    }
     const resourcePath = 'expo-sharing-extension/' + jsName;
     const added = project.addResourceFile(resourcePath, { target });
-    // Expo-created phases can lack the comments xcode's target lookup needs.
-    // Resolve by ISA instead, including an existing reference on repeated prebuilds.
     const references = project.pbxFileReferenceSection();
     const reference = added?.fileRef ?? Object.keys(references).find(key =>
       !key.endsWith('_comment') && String(references[key].path).replaceAll('"', '') === resourcePath);
@@ -119,4 +134,8 @@ module.exports = (config) =>
     phase.files.push({ value: build, comment: jsName + ' in Resources' });
     return mod;
   });
+}
+
+module.exports = withIncomingShareFiles;
 module.exports.patchShareExtension = patchShareExtension;
+module.exports.resolveShareScheme = resolveShareScheme;

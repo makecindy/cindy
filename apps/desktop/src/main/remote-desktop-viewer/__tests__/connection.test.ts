@@ -11,7 +11,7 @@ import { DEFAULT_VIEWER_PREFERENCES } from '../../../shared/remoteDesktopViewer'
 function fixture() {
   let owner = 'account-a:1';
   const request = vi.fn(
-    async (_target: string, request: RemoteDesktopRequest, check: () => void): Promise<unknown> => {
+    async (_target: string, request: RemoteDesktopRequest, check: () => void, _cancelWait?: AbortSignal): Promise<unknown> => {
       check();
       return request.op === 'start'
         ? { lease: 'lease-a', controlling: false, display: { id: 'screen' } }
@@ -78,6 +78,21 @@ describe('standalone remote viewer authority', () => {
     };
     return { connection, request, enables, control, stop, clipboard };
   }
+  it('blocks renderer-supplied file protocol requests even when the peer advertises transfers', async () => {
+    const { connection, request } = fixture();
+    const generation = connection.generation;
+    request.mockResolvedValueOnce({ desktopFiles: true });
+    await connection.request(generation, { op: 'capabilities' });
+    await connection.request(generation, { op: 'start', displayId: '1' });
+    const begin = { op: 'desktopFiles', action: 'begin', lease: 'lease-a',
+      entries: [{ path: 'file', size: 1 }] } as const;
+    expect(await connection.request(generation, { ...begin, entries: [...begin.entries] }))
+      .toEqual({ ok: false, code: 'DESKTOP_UNAVAILABLE' });
+    expect(request.mock.calls.some(([, req]) => req.op === 'desktopFiles')).toBe(false);
+    await expect(connection.files(generation, 'paste')).rejects.toThrow();
+    expect(await connection.files(generation, 'cancel')).toBe(false);
+  });
+
   it('keeps the computer sync on across focus changes: one last pass on blur, an immediate one on focus', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     let focused = true;
@@ -87,21 +102,17 @@ describe('standalone remote viewer authority', () => {
       const generation = await control();
       await connection.safety(generation);
       expect(tick).toHaveBeenCalledOnce();
-      // Leaving admits a last pass without cancelling a queued shortcut pull.
       focused = false;
       await connection.focusChanged();
       expect(tick).toHaveBeenCalledTimes(2);
       expect(stop).not.toHaveBeenCalled();
-      // A copy chord's delayed pull lands after that pass but inside the 1 s grace.
       await connection.syncClipboard(generation);
       expect(tick).toHaveBeenCalledTimes(3);
-      // Past the grace, unfocused polls neither read the clipboard nor switch the computer's sync off.
       vi.setSystemTime(Date.now() + 1000);
       await connection.safety(generation);
       await connection.syncClipboard(generation);
       expect(tick).toHaveBeenCalledTimes(3);
       expect(enables()).toEqual([true]);
-      // Back in front: sync at once instead of at the next poll, with no re-enable churn.
       focused = true;
       await connection.focusChanged();
       expect(tick).toHaveBeenCalledTimes(4);
@@ -136,7 +147,6 @@ describe('standalone remote viewer authority', () => {
       await Promise.resolve();
       expect(synced).toBe(false);
       expect(tick).toHaveBeenCalledOnce();
-      // The failure arms the backoff; the shortcut still gets its own pass right away.
       finish(new Error('DESKTOP_UNAVAILABLE'));
       await Promise.all([pending, sync]);
       expect(tick).toHaveBeenCalledTimes(2);
@@ -173,13 +183,11 @@ describe('standalone remote viewer authority', () => {
         const pass = startFocused ? connection.safety(generation) : connection.focusChanged();
         await vi.waitFor(() => expect(captured).toHaveLength(1));
         expect(captured[0].clipboardCurrent()).toBe(true);
-        // Neither a new blur nor grace expiry revokes an admitted pass.
         focused = false;
         vi.setSystemTime(Date.now() + 1000);
         expect(captured[0].clipboardCurrent()).toBe(true);
         finish();
         await pass;
-        // But no new pass may read the clipboard after the deadline.
         await connection.safety(generation);
         expect(captured).toHaveLength(2);
         expect(captured[1].clipboardCurrent()).toBe(false);
@@ -210,7 +218,6 @@ describe('standalone remote viewer authority', () => {
       const generation = await control();
       const first = connection.safety(generation);
       await vi.waitFor(() => expect(finishFirst).toBeTypeOf('function'));
-      // Both wakeups wait on the same in-flight pass; focus registered first.
       const focus = connection.focusChanged();
       let synced = false;
       const sync = connection.syncClipboard(generation).then(() => {
@@ -221,7 +228,6 @@ describe('standalone remote viewer authority', () => {
       await vi.waitFor(() => expect(finishSecond).toBeTypeOf('function'));
       await Promise.resolve();
       await Promise.resolve();
-      // The paste shares the fresh pass instead of settling on a stale snapshot.
       expect(tick).toHaveBeenCalledTimes(2);
       expect(synced).toBe(false);
       finishSecond();
@@ -267,12 +273,11 @@ describe('standalone remote viewer authority', () => {
         return originalRequest(target, message, check);
       });
       const generation = await control();
-      await connection.safety(generation); // Establish both baselines using the real sync engine.
+      await connection.safety(generation);
       blockVersion = true;
       focused = false;
       const blur = connection.focusChanged();
       await vi.waitFor(() => expect(finishBlur).toBeTypeOf('function'));
-      // The delayed copy waits on the blur pass, which read the old remote version.
       const sync = connection.syncClipboard(generation);
       await Promise.resolve();
       remoteVersion = '2';
@@ -287,8 +292,6 @@ describe('standalone remote viewer authority', () => {
       finishBlur({ version: '1' });
       await vi.waitFor(() => expect(secondCurrent).toBeTypeOf('function'));
       try {
-        // Blur cleanup has run by now. Only the start deadline applies, not a
-        // second cancellation generation; crossing that deadline is harmless.
         expect(secondCurrent()).toBe(true);
         vi.setSystemTime(Date.now() + 1000);
         expect(secondCurrent()).toBe(true);
@@ -414,6 +417,52 @@ describe('standalone remote viewer authority', () => {
       op: 'offer',
       settings: { fps: 60, quality: 'hd', audio: false, bitrate: 20_000_000 },
     });
+  });
+  it('retires only the old offer on a media restart, then all outstanding reads on close', async () => {
+    const { connection, request } = fixture();
+    const generation = connection.generation;
+    await connection.request(generation, { op: 'start', displayId: 'screen' });
+    const lease = 'lease-a';
+    const pending: AbortSignal[] = [];
+    request.mockImplementation(async (_device, message, check, signal) => {
+      check();
+      if (message.op === 'stop') {
+        expect(signal).toBeUndefined();
+        return {};
+      }
+      if (!signal) throw new Error('NO_SIGNAL');
+      pending.push(signal);
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    connection.beginMedia(generation, '1');
+    const offer = connection.request(generation, { op: 'offer', lease, sdp: 'offer' }, '1');
+    const frame = connection.request(generation, { op: 'frame', lease });
+    const heartbeat = connection.request(generation, { op: 'heartbeat', lease });
+    connection.beginMedia(generation, '2');
+    expect(pending.map((s) => s.aborted)).toEqual([true, false, false]);
+    expect(await offer).toEqual({ ok: false, code: 'DESKTOP_VIDEO_STOPPED' });
+    const next = connection.request(generation, { op: 'offer', lease, sdp: 'new' }, '2');
+    connection.deactivate();
+    expect(pending.map((s) => s.aborted)).toEqual([true, true, true, true]);
+    expect(await Promise.all([frame, heartbeat, next])).toEqual(
+      Array(3).fill({ ok: false, code: 'DESKTOP_STOPPED' }),
+    );
+    expect(request.mock.calls.at(-1)?.[1]).toEqual({ op: 'stop', lease });
+  });
+  it('ignores a late reply even when the underlying transport cannot cancel the old wait', async () => {
+    const { connection, request } = fixture();
+    const generation = connection.generation;
+    await connection.request(generation, { op: 'start', displayId: 'screen' });
+    connection.beginMedia(generation, '1');
+    let finish!: (result: unknown) => void;
+    request.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const offer = connection.request(generation, { op: 'offer', lease: 'lease-a', sdp: 'offer' }, '1');
+    connection.beginMedia(generation, '2');
+    finish({ sdp: 'late' });
+    expect(await offer).toEqual({ ok: false, code: 'DESKTOP_VIDEO_STOPPED' });
+    expect(connection.peer(generation)).toBe('computer-a');
   });
   it('invalidates queued signaling after a newer media attempt without closing the lease', async () => {
     const f = fixture();
@@ -576,6 +625,7 @@ it.each([true, false])(
         hostMute: false,
         clipboardSync: false,
         lockOnExit: true,
+        connectionRoute: 'auto',
       }),
       credentials: { dispose, run: vi.fn() },
     });
@@ -786,7 +836,6 @@ describe('remembered viewer resolution', () => {
   it('binds the device in Main and only accepts monitors the target reported', async () => {
     const { connection, saveResolution } = memoryFixture();
     const generation = connection.generation;
-    // Before capabilities nothing is known about the target's monitors.
     await expect(connection.resolution(generation, 'screen')).rejects.toThrow('INVALID_REQUEST');
     await connection.request(generation, { op: 'capabilities' });
     const fit = { kind: 'fit', width: 1920, height: 960 };
@@ -796,12 +845,16 @@ describe('remembered viewer resolution', () => {
     await expect(connection.resolution(generation, 'other', fit)).rejects.toThrow(
       'INVALID_REQUEST',
     );
+    const fixed = { kind: 'fixed', width: 1920, height: 1080 };
+    await connection.resolution(generation, 'screen', fixed);
+    await expect(connection.resolution(generation, 'screen')).resolves.toEqual(fixed);
     await connection.resolution(generation, 'screen', null);
     await expect(connection.resolution(generation, 'screen')).resolves.toBeNull();
   });
 
   it.each([
     { kind: 'fit', width: 4000, height: 2000 },
+    { kind: 'fixed', width: 1200, height: 2561 },
     { kind: 'mode', modeId: '', width: 1920, height: 1080 },
     { kind: 'mode', modeId: 'hd', width: 1.5, height: 1080 },
     { kind: 'other', width: 1920, height: 1080 },
@@ -825,13 +878,20 @@ describe('remembered viewer resolution', () => {
 });
 
 describe('requests carried by the viewer window’s media data channel', () => {
-  function channelFixture(channelRequests = true) {
+  function channelFixture(
+    channelRequests = true,
+    signalingContinuity = false,
+    multiDisplay = false,
+  ) {
     const relay = vi.fn(
       async (_target: string, message: RemoteDesktopRequest, check: () => void) => {
         check();
-        if (message.op === 'capabilities') return { channelRequests, clipboardText: true };
+        if (message.op === 'capabilities')
+          return { channelRequests, signalingContinuity, multiDisplay, clipboardText: true };
         if (message.op === 'start') return { lease: 'lease', controlling: false };
         if (message.op === 'control') return { controlling: message.enabled };
+        if (message.op === 'switchDisplay')
+          return { lease: 'lease', controlling: false, display: { id: message.displayId } };
         return { ok: true };
       },
     );
@@ -874,7 +934,7 @@ describe('requests carried by the viewer window’s media data channel', () => {
   it('keeps Main’s control state and clipboard gate when control rides the channel', async () => {
     const f = channelFixture();
     await f.start();
-    expect(f.carried).toEqual([]); // No lease yet: capabilities and start use the relay.
+    expect(f.carried).toEqual([]);
     const control = f.connection.request(f.generation, {
       op: 'control',
       lease: 'lease',
@@ -885,7 +945,6 @@ describe('requests carried by the viewer window’s media data channel', () => {
     f.reply(0, { kind: 'result', value: { controlling: true } });
     await expect(control).resolves.toEqual({ ok: true, result: { controlling: true } });
     expect(relayed(f.relay, 'control')).toBe(0);
-    // Main recorded the control result, so the native clipboard is usable.
     await expect(f.connection.clipboard(f.generation, 'paste')).resolves.toEqual({
       ok: true,
       result: null,
@@ -914,6 +973,17 @@ describe('requests carried by the viewer window’s media data channel', () => {
     expect(relayed(f.relay, 'displayModes')).toBe(2);
   });
 
+  it('carries heartbeats only after the host advertises signaling continuity', async () => {
+    const f = channelFixture(true, true);
+    await f.start();
+    const heartbeat = f.connection.request(f.generation, { op: 'heartbeat', lease: 'lease' });
+    await vi.waitFor(() => expect(f.carried).toHaveLength(1));
+    expect(f.carried[0].request).toMatchObject({ op: 'heartbeat', lease: 'lease' });
+    f.reply(0, { kind: 'result', value: { controlling: false } });
+    await expect(heartbeat).resolves.toMatchObject({ ok: true });
+    expect(relayed(f.relay, 'heartbeat')).toBe(0);
+  });
+
   it('never routes requests outside the channel list or to a host without support', async () => {
     const f = channelFixture();
     await f.start();
@@ -939,6 +1009,36 @@ describe('requests carried by the viewer window’s media data channel', () => {
     await expect(pending).resolves.toMatchObject({ ok: false });
     expect(relayed(f.relay, 'displayModes')).toBe(0);
     expect(() => f.reply(0, { kind: 'result', value: [] })).toThrow();
+  });
+
+  it('falls back to signaling relay when channel switchDisplay returns INVALID_REQUEST or DESKTOP_CHANNEL_UNSUPPORTED', async () => {
+    const f = channelFixture(true, false, true);
+    await f.start();
+    const invalid = f.connection.request(f.generation, {
+      op: 'switchDisplay',
+      lease: 'lease',
+      displayId: 'second',
+    });
+    await vi.waitFor(() => expect(f.carried).toHaveLength(1));
+    f.reply(0, { kind: 'error', code: 'INVALID_REQUEST' });
+    await expect(invalid).resolves.toEqual({
+      ok: true,
+      result: { lease: 'lease', controlling: false, display: { id: 'second' } },
+    });
+    expect(relayed(f.relay, 'switchDisplay')).toBe(1);
+
+    const unsupported = f.connection.request(f.generation, {
+      op: 'switchDisplay',
+      lease: 'lease',
+      displayId: 'third',
+    });
+    await vi.waitFor(() => expect(f.carried).toHaveLength(2));
+    f.reply(1, { kind: 'error', code: 'DESKTOP_CHANNEL_UNSUPPORTED' });
+    await expect(unsupported).resolves.toEqual({
+      ok: true,
+      result: { lease: 'lease', controlling: false, display: { id: 'third' } },
+    });
+    expect(relayed(f.relay, 'switchDisplay')).toBe(2);
   });
 
   it('rejects malformed replies from the window', async () => {
@@ -991,7 +1091,6 @@ describe('control granted with the lease (autoControl)', () => {
       control: true,
     });
     await expect(connection.clipboard(generation, 'paste')).resolves.toMatchObject({ ok: true });
-    // A start without the flag stays view only until control is confirmed.
     await connection.request(generation, { op: 'stop', lease: 'lease' });
     await connection.request(generation, { op: 'start', displayId: 's' });
     await expect(connection.clipboard(generation, 'paste')).resolves.toEqual({
@@ -1029,7 +1128,6 @@ describe('代输入 window view', () => {
     const { generation } = connection.snapshot();
     const caps = await connection.request(generation, { op: 'capabilities' });
     expect(caps.ok).toBe(true);
-    // The page cannot drop the window view or swap it for another request.
     for (const start of [
       { op: 'start', displayId: '1' },
       { op: 'start', displayId: '1', handoff: 'req2' },
@@ -1046,14 +1144,73 @@ describe('代输入 window view', () => {
       expect.objectContaining({ op: 'start', handoff: 'req1' }),
       expect.any(Function),
     );
-    // Safety ticks use the window-view capabilities: no clipboard sync, masks or lock.
     const safety = await connection.safety(generation);
     expect(safety.privacyActive).toBe(false);
     expect(request.mock.calls.map(([, message]) => message.op)).not.toContain('clipboardSync');
   });
 });
 
-// Unit: negotiate the host-enforced policy before sending it, and persist live edits.
+describe('device screen view', () => {
+  it('starts only the device screen it was opened for and never acts on the computer', async () => {
+    const request = vi.fn(async (_target: string, message: RemoteDesktopRequest) => {
+      if (message.op === 'capabilities')
+        return {
+          version: 1,
+          enabled: true,
+          canControl: false,
+          platform: 'darwin',
+          displays: [{ id: '1', name: 'Display', width: 800, height: 600 }],
+          liveScreens: true,
+          clipboardSync: true,
+          privacyScreen: true,
+          lockOnExit: true,
+          idleLock: true,
+        };
+      return { lease: 'lease-s', controlling: true, display: { id: 'live-screen:sim' } };
+    });
+    const credentials = { run: vi.fn(async () => ({})), dispose: vi.fn() };
+    const connection = new RemoteViewerConnection({
+      owner: () => 'account-a:1',
+      request,
+      readClipboard: () => '',
+      writeClipboard: () => {},
+      credentials: credentials as never,
+    });
+    const screen = { plugin: 'cindy-simulator', id: 'sim', pluginIdentity: 'cindy-simulator' };
+    connection.bind({ deviceId: 'computer-a', name: 'Computer', screen });
+    connection.setActive(true);
+    const { generation } = connection.snapshot();
+    expect((await connection.request(generation, { op: 'capabilities' })).ok).toBe(true);
+    for (const start of [
+      { op: 'start', displayId: '1' },
+      { op: 'start', displayId: 'live-screen', screen: { ...screen, id: 'other' } },
+      { op: 'start', displayId: 'live-screen', screen: { ...screen, pluginIdentity: undefined } },
+      { op: 'start', displayId: 'live-screen', screen: { ...screen, pluginIdentity: '_ns__acme__cindy-simulator' } },
+    ])
+      expect(await connection.request(generation, start)).toEqual({
+        ok: false,
+        code: 'DESKTOP_UNAVAILABLE',
+      });
+    const start = { op: 'start', displayId: 'live-screen', screen };
+    expect((await connection.request(generation, start)).ok).toBe(true);
+    expect(request).toHaveBeenLastCalledWith('computer-a', start, expect.any(Function));
+    await connection.safety(generation);
+    expect(request.mock.calls.map(([, message]) => message.op)).not.toContain('clipboardSync');
+    await expect(connection.credential(generation, 'unlock', undefined)).rejects.toThrow(
+      'CREDENTIAL_UNAVAILABLE',
+    );
+    expect(credentials.run).not.toHaveBeenCalled();
+    connection.close(generation);
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenLastCalledWith(
+        'computer-a',
+        { op: 'stop', lease: 'lease-s' },
+        expect.any(Function),
+      ),
+    );
+  });
+});
+
 it.each([true, false])('negotiates idle protection only for capable hosts: %s', async (supported) => {
   let preferences = { ...DEFAULT_VIEWER_PREFERENCES };
   const request = vi.fn(async (_target, message, check): Promise<unknown> => {
@@ -1075,5 +1232,36 @@ it.each([true, false])('negotiates idle protection only for capable hosts: %s', 
   expect(request.mock.calls.at(-1)?.[1].idleTimeoutMinutes).toBe(supported ? 5 : undefined);
   await connection.preferences(generation, { idleTimeoutMinutes: 1 });
   expect(request.mock.calls.at(-1)?.[1].idleTimeoutMinutes).toBe(supported ? 1 : undefined);
+  connection.deactivate();
+});
+
+it('preserves active safety state when switching connectionRoute', async () => {
+  let preferences = { ...DEFAULT_VIEWER_PREFERENCES, privacyScreen: true };
+  const request = vi.fn(async (_target, message, check): Promise<unknown> => {
+    check();
+    if (message.op === 'capabilities') return { privacyScreen: true };
+    if (message.op === 'start') return { lease: 'lease', controlling: true };
+    if (message.op === 'privacyScreen') return { enabled: true };
+    return { controlling: true };
+  });
+  const connection = new RemoteViewerConnection({
+    owner: () => 'owner',
+    request,
+    readClipboard: () => '',
+    writeClipboard: () => {},
+    preferences: () => preferences,
+    savePreferences: async (_device, patch) => (preferences = { ...preferences, ...patch }),
+  });
+  connection.bind({ deviceId: 'host', name: 'Computer' });
+  connection.setActive(true);
+  const generation = connection.generation;
+  await connection.request(generation, { op: 'capabilities' });
+  await connection.request(generation, { op: 'start', displayId: '1', control: true });
+  expect(await connection.safety(generation)).toMatchObject({ privacyActive: true });
+  expect(request.mock.calls.filter(([, m]) => m.op === 'privacyScreen')).toHaveLength(1);
+
+  await connection.preferences(generation, { connectionRoute: 'direct' });
+  expect(await connection.safety(generation)).toMatchObject({ privacyActive: true });
+  expect(request.mock.calls.filter(([, m]) => m.op === 'privacyScreen')).toHaveLength(1);
   connection.deactivate();
 });

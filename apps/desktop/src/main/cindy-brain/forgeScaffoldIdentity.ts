@@ -6,11 +6,6 @@ export interface ForgeScaffoldParentIdentity {
   ino: bigint;
 }
 
-/**
- * Forge scaffold can only promise a stable parent when both sides expose a
- * real filesystem identity. Zero-valued identities are "unknown", not a
- * wildcard: accepting them would reduce the worker check to a same-path test.
- */
 export function sameForgeScaffoldParentIdentity(
   stats: fs.BigIntStats,
   expected: ForgeScaffoldParentIdentity,

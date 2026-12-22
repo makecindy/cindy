@@ -1,29 +1,27 @@
-/**
- * plugin-task —— 右侧栏里跟对话的插件任务页页签(taskView)。
- *
- * 与全局页签 plugin-view 相反:页签存在各任务自己的页签桶里(本地数据库,随任务
- * 持久化),切换任务时随任务切换。一个任务里每个插件实例至多一个任务页页签,由
- * 插件逻辑页经 `cindy.taskView()` 打开或聚焦(lib/openPluginTaskTab.ts)。
- *
- * 页面与 mainView / panel 同一条 webview 路(ghostPanelBody.tsx):插件专属分区、
- * 零桥、主机注入主题;页签头由 Cindy 绘制,没有地址栏。页面经查询参数
- * `session=<id>` 得知自己所在的任务。
- */
+import { lazy } from 'react';
+import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
 
 import { Puzzle } from 'lucide-react';
+import { getApprovedGhostHostUi } from '../../../../../shared/ghost';
 import type { TFunction } from 'i18next';
 
-import { GhostPanelError, GhostWebviewBody } from '@/cindy-brain/ghostPanelBody';
-import { useGhostRuntimeState } from '@/cindy-brain/runtimeStates';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import type { InstalledGhost } from '../../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../../shared/pluginIdentity';
 import { registerTabKind } from '../../registry';
-import type { TabKindBodyProps, TabKindPlugin } from '../../types';
+import type { TabKindPlugin } from '../../types';
 
-/** 任务页页签状态:承载哪个已装插件实例。 */
+const PluginTaskTabBody = lazy(() =>
+  import('./PluginTaskTabBody').then((module) => ({ default: module.PluginTaskTabBody })),
+);
+
 export interface PluginTaskTabState {
   instanceId: string;
+  resourceViewId?: string;
+  resourceWorkingDir?: string;
+  resourceInput?: Record<string, unknown>;
+  targetSessionId?: string;
+  targetDeviceId?: string | null;
 }
 
 function useInstalledGhostByInstance(instanceId: string): InstalledGhost | undefined {
@@ -33,41 +31,21 @@ function useInstalledGhostByInstance(instanceId: string): InstalledGhost | undef
 function PluginTaskTabPillTitle({ state, t }: { state: PluginTaskTabState; t: TFunction }) {
   const ghost = useInstalledGhostByInstance(state.instanceId);
   return (
-    <>
+    <span title={ghost ? pluginSourceTooltip(ghost.manifest.name, ghost.installationSource, t, state.resourceViewId ? getApprovedGhostHostUi(ghost)?.views?.find(view => view.id === state.resourceViewId)?.title : undefined) : undefined}>
       {ghost
-        ? (ghost.manifest.taskView?.title ?? ghost.manifest.name)
+        ? (state.resourceViewId ? getApprovedGhostHostUi(ghost)?.views?.find(view => view.id === state.resourceViewId)?.title ?? ghost.manifest.name : ghost.manifest.taskView?.title ?? ghost.manifest.name)
         : t('rightSidebar.tabs.kinds.pluginTask')}
-    </>
+    </span>
   );
 }
 
 function PluginTaskTabPillIcon({ state }: { state: PluginTaskTabState }) {
   const ghost = useInstalledGhostByInstance(state.instanceId);
   if (ghost?.iconDataUrl) {
+    // design: intrinsic-geometry — 13px 插件品牌图的内容裁剪（图标自身的圆角，不是控件边框），与 plugin-view 页签一致
     return <img src={ghost.iconDataUrl} alt="" width={13} height={13} className="rounded-[3px]" />;
   }
   return <Puzzle size={13} />;
-}
-
-function PluginTaskBody({ state, ctx }: TabKindBodyProps<PluginTaskTabState>) {
-  const ghost = useInstalledGhostByInstance(state.instanceId);
-  const runtimeState = useGhostRuntimeState(state.instanceId);
-  // 归属未知时只保留页签和选中位,不为可能属于远端的任务加载本机插件页。
-  if (ctx.remoteHostId || ctx.deviceLinkDeviceId !== null) return null;
-  // 停用 / 卸载的瞬间可用性投影已把页签隐藏,这里只兜住收起前的一两帧。
-  if (!ghost || ghost.enabled === false || !ghost.manifest.taskView) return null;
-  if (runtimeState === 'crashed' || runtimeState === 'fused') {
-    return <GhostPanelError ghost={ghost} state={runtimeState} />;
-  }
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <GhostWebviewBody
-        ghost={ghost}
-        html={ghost.manifest.taskView.html}
-        query={`session=${encodeURIComponent(ctx.sessionId)}`}
-      />
-    </div>
-  );
 }
 
 const plugin: TabKindPlugin<PluginTaskTabState> = {
@@ -82,9 +60,16 @@ const plugin: TabKindPlugin<PluginTaskTabState> = {
   },
   TabPillTitle: PluginTaskTabPillTitle,
   TabPillIcon: PluginTaskTabPillIcon,
-  TabBody: PluginTaskBody,
+  TabBody: PluginTaskTabBody,
   defaultState: () => ({ instanceId: '' }),
   hydrateState: (raw) => ({
+    ...(typeof (raw as PluginTaskTabState | null)?.resourceWorkingDir === 'string' ? { resourceWorkingDir: (raw as PluginTaskTabState).resourceWorkingDir } : {}),
+    ...((raw as PluginTaskTabState | null)?.resourceInput && typeof (raw as PluginTaskTabState).resourceInput === 'object' && !Array.isArray((raw as PluginTaskTabState).resourceInput) ? { resourceInput: (raw as PluginTaskTabState).resourceInput } : {}),
+    ...(typeof (raw as PluginTaskTabState | null)?.resourceViewId === 'string' ? { resourceViewId: (raw as PluginTaskTabState).resourceViewId } : {}),
+    ...(typeof (raw as PluginTaskTabState | null)?.targetSessionId === 'string' ? { targetSessionId: (raw as PluginTaskTabState).targetSessionId } : {}),
+    ...((raw as PluginTaskTabState | null)?.targetDeviceId === null ||
+      typeof (raw as PluginTaskTabState | null)?.targetDeviceId === 'string'
+      ? { targetDeviceId: (raw as PluginTaskTabState).targetDeviceId } : {}),
     instanceId:
       raw &&
       typeof raw === 'object' &&

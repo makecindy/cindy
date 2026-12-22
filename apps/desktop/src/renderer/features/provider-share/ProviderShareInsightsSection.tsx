@@ -1,4 +1,6 @@
 import { ChevronRight } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { Collapse } from '@/components/ui/collapse';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
 import { CreditPoolRowView } from '@/features/billing/CreditPoolRowView';
@@ -19,14 +21,27 @@ import type {
 } from '../../../shared/providerShareInsights';
 import { quotaWindowLabel } from '@/components/status/usageCardModel';
 import { ProviderUsageSection } from './ProviderUsageSection';
+import { formatShareTokens } from './providerShareFormat';
 import { useShareTimeFormat } from './useShareTimeFormat';
+import { useProviderShareSource } from './providerShareSource';
 
-/** 可见页面每五秒复核权限；不持久化数据，身份变化、失败与隐藏都丢弃旧结果。 */
-export function ProviderShareInsightsSection({ share }: { share: ProviderShareReceived }) {
+type InsightsVariant = 'page' | 'groupMember';
+
+export function ProviderShareInsightsSection({
+  share,
+  variant = 'page',
+  onOpenUsage,
+}: {
+  share: ProviderShareReceived;
+  variant?: InsightsVariant;
+  onOpenUsage?: () => void;
+}) {
   useOptionalAuthUser();
   const owner = getDataOwnerGeneration();
   return (
     <InsightsView
+      variant={variant}
+      onOpenUsage={onOpenUsage}
       key={JSON.stringify([
         owner,
         share.shareId,
@@ -39,7 +54,15 @@ export function ProviderShareInsightsSection({ share }: { share: ProviderShareRe
   );
 }
 
-function InsightsView({ share }: { share: ProviderShareReceived }) {
+function InsightsView({
+  share,
+  variant,
+  onOpenUsage,
+}: {
+  share: ProviderShareReceived;
+  variant: InsightsVariant;
+  onOpenUsage?: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const owner = getDataOwnerGeneration();
   const identity = JSON.stringify([
@@ -60,6 +83,9 @@ function InsightsView({ share }: { share: ProviderShareReceived }) {
   const valid = useRef(available);
   const expandedRef = useRef(false);
   const generation = useRef(0);
+  const source = useProviderShareSource();
+  const command = useRef(source?.command ?? window.electronAPI.providerShare.command);
+  command.current = source?.command ?? window.electronAPI.providerShare.command;
   useEffect(() => {
     let alive = true;
     let reading = false;
@@ -81,7 +107,7 @@ function InsightsView({ share }: { share: ProviderShareReceived }) {
       reading = true;
       const current = ++generation.current;
       try {
-        const view = await window.electronAPI.providerShare.command({
+        const view = await command.current({
           action: 'insights',
           shareId: share.shareId,
           includeUsage: expanded && expandedRef.current,
@@ -141,7 +167,7 @@ function InsightsView({ share }: { share: ProviderShareReceived }) {
     document.addEventListener('visibilitychange', visibility);
     const timer = window.setInterval(() => {
       void load();
-    }, 5_000);
+    }, 15_000);
     return () => {
       alive = false;
       generation.current++;
@@ -162,11 +188,60 @@ function InsightsView({ share }: { share: ProviderShareReceived }) {
     new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(
       value,
     );
+  if (variant === 'groupMember') {
+    const note = (text: string) => (
+      <p role="status" className="px-4 pb-3 text-12 leading-[1.5] text-[var(--text-tertiary)]">{text}</p>
+    );
+    const quota = view?.status.quota === 'ready' ? view.quota : null;
+    if (!error && !view) return null;
+    return (
+      <div data-testid="provider-share-member-quota" className="-mt-1">
+        {error || !view
+          ? note(t(`providerShare.insights.${error ?? 'unavailable'}`))
+          : !quota
+              ? note(t(`providerShare.insights.${view.capabilities.quota ? 'unavailable' : 'notShared'}`))
+              : quota.accounts.length === 0
+                ? note(t('providerShare.insights.noOwnAccounts'))
+                : quota.accounts.map((account, index) => (
+                    <QuotaAccount
+                      key={index}
+                      bare
+                      account={account}
+                      title={quota.group ? t('providerShare.insights.account', { number: index + 1 }) : null}
+                      stamp={stamp}
+                    />
+                  ))}
+        {view?.capabilities.usage && onOpenUsage && (
+          <div className="px-4 pb-3">
+            <Button variant="secondary" tone="quiet" size="xs" onClick={onOpenUsage}>
+              {t('providerShare.insights.usageTitle')}
+              <ChevronRight aria-hidden className="size-3.5" />
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
     <section
       className="shrink-0 border-t border-[var(--border-default)] px-5 py-4"
       data-testid="provider-share-insights"
     >
+      {view?.memberTokenLimit?.enabled && view.memberTokenLimit.limitTokens !== null && <div className="mb-5 space-y-1.5">
+        <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('providerShare.memberTokenLimit.yourLimit')}</h3>
+        <div className="text-12 tabular-nums text-[var(--text-secondary)]">
+          {view.memberTokenLimit.usedTokens === null
+            ? t('providerShare.memberTokenLimit.progressUnavailable', { limit: formatShareTokens(view.memberTokenLimit.limitTokens) })
+            : t('providerShare.memberTokenLimit.progress', {
+                used: formatShareTokens(view.memberTokenLimit.usedTokens),
+                limit: formatShareTokens(view.memberTokenLimit.limitTokens),
+              })}
+        </div>
+        {view.memberTokenLimit.blocked && <div className="text-12 text-[var(--text-secondary)]">{t('providerShare.memberTokenLimit.paused')}</div>}
+        <p className="text-12 text-[var(--text-tertiary)]">
+          {t('providerShare.memberTokenLimit.window', { start: view.memberTokenLimit.windowStart, end: view.memberTokenLimit.windowEnd })}
+        </p>
+      </div>}
       {view?.memberBudget?.enabled && <div className="mb-5 space-y-3">
         <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('providerShare.memberBudget.yourBudget')}</h3>
         {view.memberBudget.rules.map(rule => <div key={rule.id} className="space-y-1">
@@ -238,7 +313,6 @@ function InsightsView({ share }: { share: ProviderShareReceived }) {
                 expandedRef.current = next;
                 if (next) setUsageFailed(false);
                 setExpanded(next);
-                // 收起即丢弃明细；保留额度，切换查询范围不闪空整个卡片。
                 if (!next)
                   setResult((previous) =>
                     previous?.view
@@ -346,11 +420,14 @@ function QuotaAccount({
   account,
   title,
   stamp,
+  bare = false,
 }: {
   account: ProviderShareQuotaAccount;
   title: string | null;
   stamp(value: number): string;
+  bare?: boolean;
 }) {
+  const px = bare ? 'px-4' : 'px-5';
   const { t, i18n } = useTranslation();
   const money = (value: number, currency: string) =>
     formatBillingAmount(String(value), currency, i18n.resolvedLanguage ?? i18n.language);
@@ -383,12 +460,12 @@ function QuotaAccount({
     );
   };
   return (
-    <div className="overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]">
+    <div className={cn(!bare && 'overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]')}>
       {title && (
-        <h4 className="px-5 pt-3 text-13 font-medium text-[var(--text-primary)]">{title}</h4>
+        <h4 className={cn(px, 'pt-3 text-13 font-medium text-[var(--text-primary)]')}>{title}</h4>
       )}
       {account.state !== 'ready' ? (
-        <p className="px-5 py-3 text-12 text-[var(--text-secondary)]">
+        <p className={cn(px, 'py-3 text-12 text-[var(--text-secondary)]')}>
           {t(`providerShare.insights.${account.state}`)}
         </p>
       ) : (
@@ -397,7 +474,7 @@ function QuotaAccount({
             <>
               {balance.pools.length > 0 ? (
                 <>
-                  <p className="px-5 pt-3 text-20 font-medium leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--text-primary)]">
+                  <p className={cn(px, 'pt-3 text-20 font-medium leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--text-primary)]')}>
                     {money(balance.remaining, balance.currency)}
                   </p>
                   {balance.pools.map((pool) =>
@@ -408,7 +485,7 @@ function QuotaAccount({
                 balanceRow(t('billing.balance.title'), balance.remaining, balance.total)
               )}
               {balance.resetsAt !== null && (
-                <p className="px-5 pb-2 text-12 text-[var(--text-secondary)]">
+                <p className={cn(px, 'pb-2 text-12 text-[var(--text-secondary)]')}>
                   {t('providerShare.insights.resets', { time: stamp(balance.resetsAt) })}
                 </p>
               )}
@@ -438,7 +515,7 @@ function QuotaAccount({
         </>
       )}
       {account.updatedAt !== null && (
-        <p className="px-5 pb-3 text-11 leading-[1.5] text-[var(--text-tertiary)]">
+        <p className={cn(px, 'pb-3 text-11 leading-[1.5] text-[var(--text-tertiary)]')}>
           {t('providerShare.insights.updated', { time: stamp(account.updatedAt) })}
         </p>
       )}

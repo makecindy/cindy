@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
+import {
+  readDocumentPreview,
+  useDocumentPreviewTransfer,
+  type DocumentPreviewData,
+} from "./documentPreviewTransfer";
 import { File } from "expo-file-system";
 import {
   ChevronLeft,
   ChevronRight,
-  Maximize,
-  Minus,
-  Plus,
   Search,
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -20,56 +22,67 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
-import { PreviewGlass, PreviewIconButton } from "./PreviewChrome";
+import { PreviewGlassGroup, PreviewIconButton, PreviewToolLabel } from "./PreviewChrome";
+import { MARKDOWN_FILE_PAGER_SCRIPT, parseMarkdownPageSwipe } from "./markdownFilePager";
+import { PreviewNavigationContext } from "./PreviewNavigation";
 import { preparePdfPreviewSource } from "./pdfPreviewSource";
 import { buildPdfWebViewHtml } from "./pdfWebViewHtml";
+import {
+  getCachedPdfRuntime,
+  loadPdfRuntime,
+  type MobilePdfRuntime,
+} from "./webviewRuntimeAssets";
 
-/** PDF.js on both native WebViews: real selectable pages, bounded raster memory, offline fonts. */
 export function PdfDocumentPreview({ uri }: { uri: string }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const web = useRef<WebView>(null);
-  const [base64, setBase64] = useState<string | null>(null);
+  const [previewData, setPreviewData] = useState<DocumentPreviewData | null>(null);
+  const [pdfRuntime, setPdfRuntime] = useState<MobilePdfRuntime | null>(() =>
+    getCachedPdfRuntime(),
+  );
   const [failure, setFailure] = useState(false);
   const [oversize, setOversize] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [status, setStatus] = useState({ page: 1, pages: 0, zoom: 1 });
-  const [passwordNeeded, setPasswordNeeded] = useState(false);
-  const [password, setPassword] = useState("");
-  const [query, setQuery] = useState("");
-  const [find, setFind] = useState(false);
-  const [matches, setMatches] = useState<number | null>(null);
   useEffect(() => {
     let cancelled = false;
     const abort = new AbortController();
     let release: (() => void) | undefined;
-    setBase64(null);
+    setPreviewData(null);
     setFailure(false);
     setOversize(false);
-    setPassword("");
-    setPasswordNeeded(false);
-    setStatus({ page: 1, pages: 0, zoom: 1 });
-    setMatches(null);
-    setQuery("");
-    void preparePdfPreviewSource(uri, abort.signal)
-      .then(async (source) => {
+    const releaseRetained = () => {
+      const fn = release;
+      release = undefined;
+      fn?.();
+    };
+    const sourcePromise = preparePdfPreviewSource(uri, abort.signal).then(
+      (source) => {
+        if (cancelled || abort.signal.aborted) {
+          source.release();
+          throw new Error("ABORTED");
+        }
         release = source.release;
+        return source;
+      },
+    );
+    void Promise.all([sourcePromise, loadPdfRuntime()])
+      .then(async ([source, runtime]) => {
         if (cancelled) {
-          release();
+          releaseRetained();
           return;
         }
-        const file = new File(source.uri);
-        if (file.size > 30 * 1024 * 1024) {
-          setOversize(true);
-          return;
+        const data = await readDocumentPreview(new File(source.uri), Platform.OS, 30 * 1024 * 1024);
+        if (!cancelled) {
+          setPdfRuntime(runtime);
+          setPreviewData(data);
         }
-        const bytes = await file.base64();
-        if (!cancelled) setBase64(bytes);
       })
       .catch((error) => {
+        abort.abort();
+        releaseRetained();
         if (!cancelled) {
-          if (error instanceof Error && error.message === "PDF_TOO_LARGE")
+          if (error instanceof Error && (error.message === "PDF_TOO_LARGE" || error.message === "PREVIEW_TOO_LARGE"))
             setOversize(true);
           else setFailure(true);
         }
@@ -77,35 +90,12 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     return () => {
       cancelled = true;
       abort.abort();
-      release?.();
+      releaseRetained();
     };
   }, [uri, retry]);
-  const html = useMemo(
-    () => (base64 ? buildPdfWebViewHtml(base64, colors) : null),
-    [base64, colors.surface, colors.textPrimary],
-  );
-  const command = (value: Record<string, unknown>) =>
-    web.current?.injectJavaScript(
-      `window.__cindyPdfCommand?.(${JSON.stringify(value).replace(/</g, "\\u003c")});true;`,
-    );
-  const onMessage = (event: WebViewMessageEvent) => {
-    try {
-      const data = JSON.parse(event.nativeEvent.data);
-      if (
-        data.type === "status" &&
-        Number.isFinite(data.pages) &&
-        Number.isFinite(data.page) &&
-        Number.isFinite(data.zoom)
-      )
-        setStatus({ page: data.page, pages: data.pages, zoom: data.zoom });
-      else if (data.type === "error") setFailure(true);
-      else if (data.type === "password") setPasswordNeeded(true);
-      else if (data.type === "search" && Number.isFinite(data.matches))
-        setMatches(data.matches);
-    } catch {
-      /* Unrecognized renderer messages cannot invoke host actions. */
-    }
-  };
+  const webViewKey = Platform.OS === "android"
+    ? JSON.stringify([uri, retry, colors.surface, colors.textPrimary])
+    : `${uri}:${retry}`;
   return (
     <View style={styles.root} testID="preview.pdf">
       {failure || oversize ? (
@@ -123,23 +113,15 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
             </Pressable>
           ) : null}
         </View>
-      ) : html ? (
-        <WebView
-          key={`${uri}:${retry}`}
-          ref={web}
-          source={{ html }}
-          originWhitelist={["about:*"]}
-          onShouldStartLoadWithRequest={(request) =>
-            request.url === "about:blank"
-          }
-          onMessage={onMessage}
-          onError={() => setFailure(true)}
-          onContentProcessDidTerminate={() => setFailure(true)}
-          allowFileAccess={false}
-          allowUniversalAccessFromFileURLs={false}
-          javaScriptCanOpenWindowsAutomatically={false}
-          setSupportMultipleWindows={false}
-          style={styles.root}
+      ) : previewData && pdfRuntime ? (
+        <PdfRenderer
+          key={webViewKey}
+          previewData={previewData}
+          pdfRuntime={pdfRuntime}
+          onFailure={() => {
+            setFailure(true);
+            setPreviewData(null);
+          }}
         />
       ) : (
         <View style={styles.center}>
@@ -147,6 +129,84 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           <Text style={styles.text}>{t("files.preview.fetchingPdf")}</Text>
         </View>
       )}
+    </View>
+  );
+}
+
+function PdfRenderer({ previewData, pdfRuntime, onFailure }: {
+  previewData: DocumentPreviewData;
+  pdfRuntime: MobilePdfRuntime;
+  onFailure(): void;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const navigation = useContext(PreviewNavigationContext);
+  const web = useRef<WebView>(null);
+  const [status, setStatus] = useState({ page: 1, pages: 0, zoom: 1 });
+  const [passwordNeeded, setPasswordNeeded] = useState(false);
+  const [password, setPassword] = useState("");
+  const [query, setQuery] = useState("");
+  const [find, setFind] = useState(false);
+  const [matches, setMatches] = useState<number | null>(null);
+  const html = useMemo(
+    () => buildPdfWebViewHtml(previewData, colors, pdfRuntime),
+    [previewData, pdfRuntime, colors.surface, colors.textPrimary],
+  );
+  const renderer = useDocumentPreviewTransfer(previewData, html, web);
+  const fail = () => {
+    if (renderer.finish()) onFailure();
+  };
+  const command = (value: Record<string, unknown>) =>
+    web.current?.injectJavaScript(
+      `window.__cindyPdfCommand?.(${JSON.stringify(value).replace(/</g, "\\u003c")});true;`,
+    );
+  const onMessage = (event: WebViewMessageEvent) => {
+    if (!renderer.isCurrent() || renderer.handleChunk(event.nativeEvent.data, fail)) return;
+    const direction = parseMarkdownPageSwipe(event.nativeEvent.data);
+    if (direction) {
+      if (navigation && status.zoom <= 1 && !passwordNeeded) {
+        const next = navigation.index + (direction === "next" ? 1 : -1);
+        if (next >= 0 && next < navigation.count) navigation.select(next);
+      }
+      return;
+    }
+    try {
+      const data = JSON.parse(event.nativeEvent.data);
+      if (
+        data.type === "status" &&
+        Number.isFinite(data.pages) &&
+        Number.isFinite(data.page) &&
+        Number.isFinite(data.zoom)
+      )
+        setStatus({ page: data.page, pages: data.pages, zoom: data.zoom });
+      else if (data.type === "error") fail();
+      else if (data.type === "password") setPasswordNeeded(true);
+      else if (data.type === "search" && Number.isFinite(data.matches))
+        setMatches(data.matches);
+    } catch {
+    }
+  };
+  return (
+    <>
+      <WebView
+        injectedJavaScript={MARKDOWN_FILE_PAGER_SCRIPT}
+        ref={web}
+        source={{ html }}
+        originWhitelist={["about:*"]}
+        onShouldStartLoadWithRequest={(request) =>
+          request.url === "about:blank"
+        }
+        onMessage={onMessage}
+        onError={fail}
+        onRenderProcessGone={fail}
+        onContentProcessDidTerminate={fail}
+        allowFileAccess={false}
+        allowUniversalAccessFromFileURLs={false}
+        javaScriptCanOpenWindowsAutomatically={false}
+        setSupportMultipleWindows={false}
+        style={styles.root}
+      />
       {passwordNeeded ? (
         <View style={styles.prompt}>
           <Text style={styles.text}>
@@ -190,6 +250,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           />
           <PreviewIconButton
             icon={Search}
+            systemImage="magnifyingglass"
             label={t("message.attachmentPreview.find")}
             onPress={() => command({ type: "find", value: query })}
           />
@@ -200,56 +261,38 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           ) : null}
         </View>
       ) : null}
-      {status.pages > 0 && !failure ? (
+      {status.pages > 0 ? (
         <View style={styles.toolRow}>
           {status.pages > 1 ? (
-          <PreviewGlass>
+          <PreviewGlassGroup>
             <PreviewIconButton
               icon={ChevronLeft}
+              systemImage="chevron.left"
               label={t("message.attachmentPreview.previousPage")}
               disabled={status.page <= 1}
               onPress={() => command({ type: "page", value: status.page - 1 })}
             />
-            <Text style={styles.meta}>
-              {status.page} / {status.pages}
-            </Text>
+            <PreviewToolLabel text={`${status.page} / ${status.pages}`} />
             <PreviewIconButton
               icon={ChevronRight}
+              systemImage="chevron.right"
               label={t("message.attachmentPreview.nextPage")}
               disabled={status.page >= status.pages}
               onPress={() => command({ type: "page", value: status.page + 1 })}
             />
-          </PreviewGlass>
+          </PreviewGlassGroup>
           ) : null}
-          <PreviewGlass>
-            <PreviewIconButton
-              icon={Minus}
-              label={t("message.attachmentPreview.zoomOut")}
-              onPress={() =>
-                command({ type: "zoom", value: status.zoom / 1.25 })
-              }
-            />
-            <PreviewIconButton
-              icon={Maximize}
-              label={t("message.attachmentPreview.fit")}
-              onPress={() => command({ type: "zoom", value: 1 })}
-            />
-            <PreviewIconButton
-              icon={Plus}
-              label={t("message.attachmentPreview.zoomIn")}
-              onPress={() =>
-                command({ type: "zoom", value: status.zoom * 1.25 })
-              }
-            />
+          <PreviewGlassGroup>
             <PreviewIconButton
               icon={Search}
+              systemImage="magnifyingglass"
               label={t("message.attachmentPreview.find")}
               onPress={() => setFind((value) => !value)}
             />
-          </PreviewGlass>
+          </PreviewGlassGroup>
         </View>
       ) : null}
-    </View>
+    </>
   );
 }
 
@@ -273,7 +316,6 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
     },
-    // 页码与缩放 / 查找两枚胶囊并排,窄屏自动换行。
     toolRow: {
       flexDirection: "row",
       flexWrap: "wrap",

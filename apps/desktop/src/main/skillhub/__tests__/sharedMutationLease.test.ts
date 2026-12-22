@@ -1,3 +1,4 @@
+import { configureAppDataDir } from '../../userDataPath';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -6,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-lease-'));
+configureAppDataDir(root);
 vi.mock('electron', () => ({ app: { getPath: (name: string) => {
   if (name !== 'appData') throw new Error('lease must not depend on profile-specific userData');
   return root;
@@ -62,8 +64,6 @@ describe('shared Skill mutation lease', () => {
     const key = createHash('sha256').update('startup-projection').digest('hex');
     const lockPath = path.join(root, 'Cindy', 'shared-skill-mutation-locks', `${key}.lock`);
     const ownerRecord = fs.readFileSync(lockPath, 'utf8');
-    // Real filesystem exclusion, controlled deadline: Windows CI I/O can exceed
-    // 500 ms even when the owner's release is scheduled after only 50 ms.
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const originalOpen = fsp.open;
@@ -112,6 +112,28 @@ describe('shared Skill mutation lease', () => {
     } finally { fs.unlinkSync(file); }
   });
 
+  it('checks admission before writing the receipt and retains its barrier without rechecking afterward', async () => {
+    const names = ['journal-before-barrier'];
+    const token = randomUUID();
+    let writable = true;
+    const lease = (await acquireSharedSkillMutationLease(names, undefined, { beforeAttempt() {
+      if (!writable) throw new Error('Admission revoked');
+    } }))!;
+    const writeReceipt = vi.fn(() => { writable = false; });
+    try {
+      writable = false;
+      expect(() => lease.retainUntilComplete(token, writeReceipt)).toThrow('Admission revoked');
+      expect(writeReceipt).not.toHaveBeenCalled();
+      writable = true;
+      lease.retainUntilComplete(token, writeReceipt);
+      expect(writeReceipt).toHaveBeenCalledOnce();
+    } finally { await lease(); }
+    expect(await acquireSharedSkillMutationLease(names)).toBeNull();
+    const recover = (await acquireSharedSkillMutationLease(names, token))!;
+    try { recover.complete(token); }
+    finally { await recover(); }
+  });
+
   it('retains a durable barrier after release and allows only its full receipt to resume', async () => {
     const token = randomUUID();
     const names = ['durable-source', 'durable-alias'];
@@ -119,6 +141,7 @@ describe('shared Skill mutation lease', () => {
     lease!.retainUntilComplete(token);
     await lease!();
     vi.resetModules();
+    (await import('../../userDataPath')).configureAppDataDir(root);
     const restarted = (await import('../sharedMutationLease')).acquireSharedSkillMutationLease;
     expect(await restarted(['durable-alias'])).toBeNull();
     expect(await restarted(names, randomUUID())).toBeNull();
@@ -127,7 +150,6 @@ describe('shared Skill mutation lease', () => {
     expect(resumed).not.toBeNull();
     try {
       resumed!.complete(token);
-      // Releasing the barrier never releases an executing process's lease early.
       expect(await restarted(['durable-source'])).toBeNull();
     } finally { await resumed!(); }
     const next = await restarted(['durable-alias']);
@@ -139,7 +161,6 @@ describe('shared Skill mutation lease', () => {
     const first = await acquireSharedSkillMutationLease(['source', 'Alias']);
     expect(first).not.toBeNull();
     try {
-      // This layer has no in-process holder map: exclusion is the filesystem protocol.
       expect(await acquireSharedSkillMutationLease(['ALIAS'])).toBeNull();
       const other = await acquireSharedSkillMutationLease(['unrelated']);
       expect(other).not.toBeNull();
@@ -147,7 +168,7 @@ describe('shared Skill mutation lease', () => {
     } finally { await first!(); }
     const next = await acquireSharedSkillMutationLease(['alias', 'ALIAS']);
     expect(next).not.toBeNull();
-    await first!(); // Late release must not remove the successor's file.
+    await first!();
     try { expect(await acquireSharedSkillMutationLease(['alias'])).toBeNull(); }
     finally { await next!(); }
   });

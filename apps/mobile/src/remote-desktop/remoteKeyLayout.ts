@@ -2,21 +2,14 @@ import { KEY_CAPS, KEY_FN } from "./remoteKeyInput";
 
 export type KeyCell = {
   id: string;
-  /** Host key code; absent on function-row actions. */
   code?: string;
   weight: number;
-  /** Second legend on keys that type a symbol with Shift. */
   shifted?: string;
   legend?: string;
-  /** Arrow up and down share one cell, each half its height. */
   half?: "top" | "bottom";
-  /** Function-row controls sit directly on the deck, without a keycap. */
   bare?: boolean;
-  /** Empty width before this key, in key units, separating groups. */
   groupGap?: number;
-  /** Empty width after this key, in key units. */
   trailingGap?: number;
-  /** Non-typing keys use the quieter key treatment. */
   control?: boolean;
 };
 export type KeyRect = KeyCell & {
@@ -25,11 +18,10 @@ export type KeyRect = KeyCell & {
   width: number;
   height: number;
 };
-/** The top row's fixed height and the width its bar neighbours reserve. */
 export type KeyStrip = { height?: number; left?: number; right?: number };
 export type HostPlatform = string | undefined;
 
-const GAP = 5;
+const DEFAULT_KEY_GAP = 5;
 const FUNCTION_ROW_HEIGHT = 0.74;
 
 const letters = (keys: string) =>
@@ -68,10 +60,6 @@ const control = (code: string, weight: number): KeyCell => ({
   control: true,
 });
 
-/**
- * Vintage machines had only the typing keys, with printed words instead of icons.
- * Everything else stays one tap away through the toolbar's keyboard.
- */
 export function classicKeyboardRows(platform: HostPlatform): KeyCell[][] {
   const mac = platform === "darwin";
   const key = (code: string, legend: string, weight = 1): KeyCell => ({
@@ -82,15 +70,11 @@ export function classicKeyboardRows(platform: HostPlatform): KeyCell[][] {
   });
   const meta = mac ? "⌘" : platform === "win32" ? "Win" : "Super";
   return [
-    [
-      key("Escape", "Esc", 1.25),
-      ...[..."1234567890"].map((digit) => key(`Digit${digit}`, digit)),
-      key("Backspace", "⌫", 1.75),
-    ],
+    [key("Escape", "Esc", 1.25), ...digitRow(), key("Backspace", "⌫", 1.75)],
     [
       key("Tab", "Tab", 1.5),
       ...letters("QWERTYUIOP"),
-      key("Backslash", "\\", 1.5),
+      { ...symbol("Backslash", "\\", "|"), weight: 1.5 },
     ],
     [
       key(KEY_CAPS, "Caps", 1.75),
@@ -100,10 +84,10 @@ export function classicKeyboardRows(platform: HostPlatform): KeyCell[][] {
     [
       key("ShiftLeft", "Shift", 2),
       ...letters("ZXCVBNM"),
-      key("Comma", ","),
-      key("Period", "."),
+      symbol("Comma", ",", "<"),
+      symbol("Period", ".", ">"),
       key("ArrowUp", "↑"),
-      key("Slash", "/"),
+      symbol("Slash", "/", "?"),
     ],
     [
       key("ControlLeft", "Ctrl", 1.25),
@@ -117,7 +101,6 @@ export function classicKeyboardRows(platform: HostPlatform): KeyCell[][] {
   ];
 }
 
-/** Phone width cannot fit a laptop's 15 columns, so symbols move to a second page. */
 export const KEY_PAGE = "page";
 function compactRows(
   platform: HostPlatform,
@@ -253,22 +236,19 @@ export const FN_CELL: KeyCell = {
   groupGap: 0.6,
 };
 
-/**
- * One geometry for drawing and hit-testing: Android reports a later finger
- * against the view under the first one, so a key cannot find its own touches.
- */
 export function keyRects(
   rows: KeyCell[][],
   width: number,
   height: number,
   strip: KeyStrip | false = {},
+  gap = DEFAULT_KEY_GAP,
 ): KeyRect[] {
   const fixedStrip = strip && strip.height !== undefined ? strip.height : null;
   const typingRows = strip ? rows.length - 1 : rows.length;
   const units =
     typingRows + (strip && fixedStrip === null ? FUNCTION_ROW_HEIGHT : 0);
   const rowHeight =
-    Math.max(0, height - GAP * (rows.length - 1) - (fixedStrip ?? 0)) /
+    Math.max(0, height - gap * (rows.length - 1) - (fixedStrip ?? 0)) /
     Math.max(1, units);
   const rects: KeyRect[] = [];
   let y = 0;
@@ -285,36 +265,34 @@ export function keyRects(
         sum + cell.weight + (cell.groupGap ?? 0) + (cell.trailingGap ?? 0),
       0,
     );
-    // A wide key spans the gaps it covers, keeping columns aligned across rows.
-    const unit = Math.max(0, width - left - right - GAP * (total - 1)) / total;
-    const span = (weight: number) => weight * unit + (weight - 1) * GAP;
-    const skip = (weight: number) => weight * (unit + GAP);
+    const unit = Math.max(0, width - left - right - gap * (total - 1)) / total;
+    const span = (weight: number) => weight * unit + (weight - 1) * gap;
+    const skip = (weight: number) => weight * (unit + gap);
     let x = left;
     for (const cell of slots) {
       x += skip(cell.groupGap ?? 0);
       const cellWidth = span(cell.weight);
       if (cell.half === "top") {
         const lower = row.find((other) => other.half === "bottom")!;
-        const half = (currentHeight - GAP / 2) / 2;
+        const half = (currentHeight - gap / 2) / 2;
         rects.push({ ...cell, x, y, width: cellWidth, height: half });
         rects.push({
           ...lower,
           x,
-          y: y + half + GAP / 2,
+          y: y + half + gap / 2,
           width: cellWidth,
           height: half,
         });
       } else {
         rects.push({ ...cell, x, y, width: cellWidth, height: currentHeight });
       }
-      x += cellWidth + skip(cell.trailingGap ?? 0) + GAP;
+      x += cellWidth + skip(cell.trailingGap ?? 0) + gap;
     }
-    y += currentHeight + GAP;
+    y += currentHeight + gap;
   });
   return rects;
 }
 
-/** The nearest key wins, so the gaps between keys never swallow a press. */
 export function keyAt(rects: KeyRect[], x: number, y: number) {
   let best: KeyRect | null = null;
   let bestDistance = Infinity;

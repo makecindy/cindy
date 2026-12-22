@@ -27,6 +27,10 @@ export const ORIGINAL_DEV_ENV_KEYS = [
   'XDT_DEV_SAFE_STORAGE_BASIC',
   'CINDY_AUTH_REGION',
 ];
+export const ORIGINAL_DEV_ENVIRONMENT_OVERRIDES = {
+  XDT_DISABLE_GLOBAL_SHORTCUTS: true,
+} as const;
+export const DEV_ENVIRONMENT_OVERRIDES_CAPABILITY = 'dev-environment-overrides';
 export interface VersionProfile {
   userData: string;
   appName: string;
@@ -50,13 +54,14 @@ export interface OriginalVersion {
     node: string;
     mode: 'local' | 'remote';
     environment: Record<string, string>;
+    capabilities?: Record<string, boolean>;
+    environmentOverrides?: Record<string, string>;
   };
 }
 export interface PersonalVersion {
   protocol: 1;
   id: string;
   profile: VersionProfile;
-  /** User-facing Cindy Make label. Older snapshots may not have this field. */
   version?: string;
   title: string;
   commit: string;
@@ -129,12 +134,18 @@ export function readOriginalVersion(profile: string): OriginalVersion | null {
       !value.development.environment ||
       Object.entries(value.development.environment).some(
         ([key, entry]) => !ORIGINAL_DEV_ENV_KEYS.includes(key) || typeof entry !== 'string',
-      ))
+      ) ||
+      (value.development.environmentOverrides !== undefined &&
+        (!value.development.environmentOverrides ||
+          Object.entries(value.development.environmentOverrides).some(
+            ([key, entry]) =>
+              !Object.prototype.hasOwnProperty.call(ORIGINAL_DEV_ENVIRONMENT_OVERRIDES, key) ||
+              typeof entry !== 'string',
+          ))))
   )
     throw versionError('unavailable');
   return value;
 }
-/** Publication facts outlive retired application files and still protect build rollback. */
 export function readPersonalVersionRecord(profile: string, id: string): PersonalVersion {
   const directory = versionDirectory(profile, id);
   assertVersionDirectory(profile, directory);
@@ -182,7 +193,6 @@ export function readPersonalVersion(profile: string, id: string): PersonalVersio
   }
   return item;
 }
-/** A published snapshot is durable even if history registration was interrupted. */
 export function hasPublishedPersonalVersionCommit(profile: string, commit: string): boolean {
   const root = path.join(versionsRoot(profile), 'versions');
   if (!fs.existsSync(root)) return false;
@@ -196,7 +206,6 @@ export function hasPublishedPersonalVersionCommit(profile: string, commit: strin
     }
   });
 }
-/** Commits a generated personal version was published from; one of them vouches for its content. */
 export function publishedPersonalVersionCommits(profile: string): string[] {
   const root = path.join(versionsRoot(profile), 'versions');
   if (!fs.existsSync(root)) return [];
@@ -220,7 +229,6 @@ export async function fileDigest(file: string): Promise<string> {
   for await (const data of originalFs.createReadStream(file)) hash.update(data);
   return hash.digest('hex');
 }
-/** Same digest as fileDigest without touching the event loop; only for the pre-ready startup path. */
 export function fileDigestSync(file: string): string {
   const hash = createHash('sha256');
   const fd = originalFs.openSync(file, 'r');
@@ -280,16 +288,10 @@ export function publishPersonalVersion(
   const staged = readVersionJson<PersonalVersion>(path.join(directory, 'staged.json'));
   if (!staged || staged.id !== id) throw versionError('unavailable');
   writeVersionJson(path.join(directory, 'version.json'), staged);
-  // The slot changes only after the complete application has been saved. UUIDs are
-  // private immutable generations, not additional user-selectable personal versions.
-  // This is the commit point: on failure the pending ledger is still untouched;
-  // after success no bookkeeping error may make build cleanup remove this version.
   writeSelection(path.join(versionsRoot(profile), 'personal.json'), { id });
   try {
     settlePendingBuilds(makeSourceRoot(profile));
   } catch {
-    // A stale/unknown ledger is conservative. The saved version independently
-    // proves its generated commit; rolling it back could instead lose that proof.
     log.warn('Personal version published; pending-build ledger could not be settled');
   }
   try {
@@ -306,11 +308,18 @@ function personalVersionVerification(profile: string, id: string, original: Orig
   )
     throw versionError('incompatible');
   const resources = path.join(root, item.resources);
+  const protocol = readVersionJson<{
+    version: number;
+    capabilities?: unknown;
+  }>(path.join(resources, 'cindy-version-protocol.json'));
+  if (protocol?.version !== CINDY_VERSION_PROTOCOL) throw versionError('unavailable');
   if (
-    readVersionJson<{ version: number }>(path.join(resources, 'cindy-version-protocol.json'))
-      ?.version !== CINDY_VERSION_PROTOCOL
+    hasCapability(protocol.capabilities, DEV_ENVIRONMENT_OVERRIDES_CAPABILITY) &&
+    original.development &&
+    !supportsDevEnvironmentOverrideOrigin(original)
   )
-    throw versionError('unavailable');
+    throw versionError('incompatible');
+  if (!supportsDevEnvironmentOverrides(resources, original)) throw versionError('incompatible');
   return {
     executable: path.join(root, item.executable),
     application: path.join(resources, 'app.asar'),
@@ -336,11 +345,6 @@ export async function verifyPersonalVersion(
     await fileDigest(verification.application),
   );
 }
-/**
- * Startup self-check of a launched personal version. It runs before bootstrap-electron is
- * loaded, and that module must still see Electron as not ready, so the digests are computed
- * without yielding to the event loop.
- */
 export function verifyPersonalVersionSync(
   profile: string,
   id: string,
@@ -385,7 +389,36 @@ export function listPersonalVersions(
   return id ? [describePersonalVersion(profile, id, original)] : [];
 }
 
-/** Old registries have no slot yet; adopt their newest runnable generation on read. */
+function hasCapability(value: unknown, capability: string): boolean {
+  if (Array.isArray(value)) return value.includes(capability);
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    Object.entries(value).some(([key, entry]) => key === capability && entry === true)
+  );
+}
+
+export function supportsDevEnvironmentOverrideOrigin(original: OriginalVersion): boolean {
+  return hasCapability(
+    original.development?.capabilities,
+    DEV_ENVIRONMENT_OVERRIDES_CAPABILITY,
+  );
+}
+
+export function supportsDevEnvironmentOverrides(
+  resources: string,
+  original: OriginalVersion,
+): boolean {
+  const requiresCapability = Object.values(original.development?.environmentOverrides ?? {}).some(
+    (value) => value === '1',
+  );
+  if (!requiresCapability) return true;
+  const protocol = readVersionJson<{ capabilities?: unknown }>(
+    path.join(resources, 'cindy-version-protocol.json'),
+  );
+  return hasCapability(protocol?.capabilities, DEV_ENVIRONMENT_OVERRIDES_CAPABILITY);
+}
+
 export function personalVersionId(profile: string): string | undefined {
   const slot = readVersionJson<{ id: string | null }>(
     path.join(versionsRoot(profile), 'personal.json'),
@@ -425,6 +458,7 @@ export function describePersonalVersion(
   } catch {}
   try {
     const item = readPersonalVersion(profile, id);
+    const resources = path.join(versionDirectory(profile, id), item.resources);
     return {
       id,
       kind: 'personal',
@@ -432,14 +466,16 @@ export function describePersonalVersion(
       builtAt: item.builtAt,
       available: true,
       compatible:
-        item.migrationHash === fingerprint && item.profile.region === original?.profile.region,
+        item.migrationHash === fingerprint &&
+        item.profile.region === original?.profile.region &&
+        !!original &&
+        supportsDevEnvironmentOverrides(resources, original),
     };
   } catch {
     return { id, kind: 'personal', available: false, compatible: false };
   }
 }
 
-/** Copy the complete signed bundle unchanged; macOS framework symlinks stay inside it. */
 export async function retainPersonalVersion(input: {
   profile: VersionProfile;
   sourceDirectory: string;
@@ -449,7 +485,6 @@ export async function retainPersonalVersion(input: {
   tree?: string;
 }): Promise<string | undefined> {
   const sourceResources = runnableBundlePaths(input.sourceDirectory, input.appName).resources;
-  // Old source revisions still export installers, but cannot offer an unsupported profile handoff.
   if (
     readVersionJson<{ version: number }>(path.join(sourceResources, 'cindy-version-protocol.json'))
       ?.version !== 1

@@ -1,12 +1,3 @@
-/**
- * New-computer setup: read a non-secret configuration snapshot from another computer on the
- * same account and rebuild it here (docs/product-rules/new-device-setup-migration.md).
- *
- * Main owns the snapshot transport, the plan and everything that installs or writes host
- * state (plugins, skills, settings files). The renderer applies what it already owns or
- * already edits through existing settings APIs (interface preferences, providers, MCP,
- * built-in tool switches, remote access switches). Secrets never appear in these types.
- */
 import type {
   SetupSnapshotMcpServer,
   SetupSnapshotPluginSource,
@@ -22,17 +13,14 @@ export const SETUP_MIGRATION_IPC = {
   APPLY: 'setup-migration:apply',
   STATE: 'setup-migration:state',
   DISMISS: 'setup-migration:dismiss',
+  FIRST_RUN_GUIDE: 'setup-migration:first-run-guide',
+  RELOAD_RESUME: 'setup-migration:reload-resume',
   PROGRESS: 'setup-migration:progress',
-  /** Renderer → Main: this window can answer interface-preference reads for another computer. */
   HOST_READY: 'setup-migration:host-ready',
   HOST_REQUEST: 'setup-migration:host-request',
   HOST_REPLY: 'setup-migration:host-reply',
 } as const;
 
-/**
- * Interface preferences that live in renderer localStorage and mean the same on any computer.
- * Window positions, sidebars, device pickers, microphone ids and model memories are excluded.
- */
 export const SETUP_MIGRATION_RENDERER_PREF_KEYS: readonly string[] = [
   'theme',
   'theme.familyId',
@@ -43,21 +31,35 @@ export const SETUP_MIGRATION_RENDERER_PREF_KEYS: readonly string[] = [
   'notifications.feishuEnabled',
   'notifications.wecomGroupEnabled',
   'notifications.agentIslandEnabled',
+  'notifications.agentIslandLiveActivity',
   'notifications.agentIslandSubtleReminders',
   'notifications.agentIslandSoundSettings',
   'notifications.agentIslandMascotSkin',
   'chat.streamFadePreference',
+  'chat.runningIndicatorStyle',
+  'chat.runningIndicatorOrbColor',
+  'chat.runningIndicatorSparkleColor',
+  'chat.runningIndicatorMatrixColor',
   'chat.messageNavRail.enabled',
   'chat.sendShortcutPreference',
+  'chat.followUpBehavior',
   'chat.linkOpenPreference',
   'chat.webLinkOpenPreference',
-  // The window-behavior settings file only caches this for macOS window creation; the
-  // switch and the Windows click handling read this key, so both must move together.
+  'bots.chat.showReplyTarget',
+  'fileBrowser.showIgnoredDirs',
+  'home.usageDashboard.enabled',
+  'worktree.modelNaming.enabled',
+  'sidebar.cardMode',
+  'sidebar.mainListMode',
+  'sidebar.collapse.dialogueLimit',
+  'sidebar.collapse.projectLimit',
+  'sidebar.collapse.projectSessionLimit',
+  'chip.metrics.selected',
+  'cindy.richAnswer.viewState.v1',
   'input.swallowActivationClick',
 ];
 export const SETUP_MIGRATION_RENDERER_PREF_PREFIXES: readonly string[] = [
   'experimental.',
-  // Per-account personal prompt (`userPrompt.value.<owner>`); only the signed-in account's moves.
   'userPrompt.value.',
 ];
 
@@ -91,14 +93,9 @@ export interface SetupMigrationSource {
   platform: string;
   online: boolean;
   lastSeenAt: string | null;
-  /** Absent when the computer can be read now. */
   unavailable?: SetupMigrationSourceUnavailableReason;
 }
 
-/**
- * `ready` = will be copied; `present` = already the same here; `kept` = this computer already
- * has its own value, which is kept; `unavailable` = cannot be copied right now (see reason).
- */
 export type SetupMigrationItemState = 'ready' | 'present' | 'kept' | 'unavailable';
 
 export type SetupMigrationUnavailableReason =
@@ -110,7 +107,6 @@ export type SetupMigrationUnavailableReason =
   | 'invalid';
 
 interface ItemBase {
-  /** Stable selection key inside one plan. */
   key: string;
   state: SetupMigrationItemState;
   reason?: SetupMigrationUnavailableReason;
@@ -125,7 +121,6 @@ export interface SetupMigrationPluginItem extends ItemBase {
   source: SetupSnapshotPluginSource;
   marketName: string | null;
   enabledOnSource: boolean;
-  /** Permissions this computer will ask for, computed by Main from the market release. */
   consent: GhostInstallConsentFacts | null;
 }
 
@@ -134,10 +129,10 @@ export interface SetupMigrationSkillItem extends ItemBase {
   version: string | null;
   catalogScope: 'market' | 'team' | null;
   enabledOnSource: boolean;
+  localTransfer?: true;
 }
 
 export interface SetupMigrationSettingsItem extends ItemBase {
-  /** Settings group id; the renderer owns its label. */
   id: string;
   changeCount: number;
   keptCount: number;
@@ -166,15 +161,12 @@ export interface SetupMigrationRendererPrefsItem extends ItemBase {
   values: Record<string, string>;
 }
 
-/** One key the other computer may copy after a person there allows it; names only, never values. */
 export interface SetupMigrationSecretRef {
   kind: 'provider' | 'mcp' | 'builtin' | 'plugin';
-  /** Provider / MCP id, built-in key id or plugin item key. */
   ref: string;
   name: string;
 }
 
-/** Copy the keys of the chosen connections, plugins and built-in tools (key `secrets`). */
 export interface SetupMigrationSecretsItem extends ItemBase {
   items: SetupMigrationSecretRef[];
 }
@@ -187,7 +179,6 @@ export interface SetupMigrationSshHostItem extends ItemBase {
   user: string;
 }
 
-/** Display names of built-in keys; ids come from the other computer. */
 export const BUILTIN_SECRET_NAMES: Readonly<Record<string, string>> = {
   brave: 'Brave Search',
   tavily: 'Tavily',
@@ -197,7 +188,6 @@ export const BUILTIN_SECRET_NAMES: Readonly<Record<string, string>> = {
   'openai-images': 'OpenAI Images',
 };
 
-/** Selection key of the keys step. */
 export const SETUP_MIGRATION_SECRETS_KEY = 'secrets';
 
 export type SetupMigrationChecklistKind =
@@ -209,27 +199,26 @@ export type SetupMigrationChecklistKind =
   | 'provider-connection'
   | 'provider-sign-in'
   | 'local-model'
+  | 'local-mcp'
   | 'mcp-token'
   | 'builtin-key'
   | 'im-channel'
   | 'computer-use'
+  | 'android-automation'
   | 'remote-desktop'
   | 'ssh'
   | 'ssh-host';
 
-/** One thing that must be done once on this computer; never contains secret material. */
 export interface SetupMigrationChecklistItem {
   id: string;
   kind: SetupMigrationChecklistKind;
-  /** Object name shown to the user (plugin, provider, channel…); may be empty. */
   label: string;
-  /** Host identity used to open the right settings page (ghost instance, provider id…). */
   ref?: string;
-  /** Extra labels, e.g. which plugin accounts are missing. */
   details?: string[];
   done?: boolean;
-  /** This run copied the known non-URL MCP credentials; not inferred from an old token. */
   mcpCredentialsCopied?: true;
+  providerConnectionCopied?: true;
+  sshAddedUnverified?: true;
 }
 
 export interface SetupMigrationPlan {
@@ -244,21 +233,15 @@ export interface SetupMigrationPlan {
   mcpServers: SetupMigrationMcpItem[];
   builtinTools: SetupMigrationBuiltinToolItem[];
   access: SetupMigrationAccessItem[];
-  /** Null when the other computer predates the keys step or has nothing to copy. */
   secrets: SetupMigrationSecretsItem | null;
-  /** Servers for the SSH step; empty when the other computer predates it. */
   sshHosts: SetupMigrationSshHostItem[];
-  /** Known before applying: credentials, logins and permissions this computer will need. */
   checklist: SetupMigrationChecklistItem[];
-  /** Sections the other computer could not read this time. */
   unavailable: SetupSnapshotSection[];
 }
 
 export interface SetupMigrationApplyRequest {
   planId: string;
-  /** Plan keys the user left selected. */
   keys: string[];
-  /** Plugin keys whose permissions the user confirmed in the batch confirmation. */
   approvedPluginKeys: string[];
 }
 
@@ -267,14 +250,12 @@ export type SetupMigrationOutcome = 'done' | 'skipped' | 'failed';
 export interface SetupMigrationResult {
   key: string;
   outcome: SetupMigrationOutcome;
-  /** Stable error code for display; never a raw error message. */
   code?: string;
 }
 
 export interface SetupMigrationApplyResponse {
   results: SetupMigrationResult[];
   checklist: SetupMigrationChecklistItem[];
-  /** Renderer-owned keys Main already applied with copied keys; the window skips them. */
   handledKeys: string[];
 }
 
@@ -284,8 +265,8 @@ export interface SetupMigrationProgress {
   phase: 'running' | SetupMigrationOutcome;
   completed: number;
   total: number;
-  /** While the other computer is asked: the code shown there, so the person can compare. */
   confirmCode?: string;
+  confirmDeadlineAt?: number;
 }
 
 export interface SetupMigrationState {
@@ -294,21 +275,54 @@ export interface SetupMigrationState {
     finishedAt: number;
     checklist: SetupMigrationChecklistItem[];
   } | null;
-  /** A computer worth suggesting on this new computer; null when no suggestion applies. */
-  suggestion: { deviceId: string; name: string } | null;
+  pendingMigrationOffer?: boolean;
+}
+
+export interface SetupMigrationPreviewSummary {
+  deviceId: string;
+  name: string;
+  platform: string;
+  plugins: number;
+  skills: number;
+  providers: number;
+  mcpServers: number;
+  sshHosts: number;
+  settings: number;
+}
+
+export interface SetupMigrationFirstRunGuideOptions {
+  recheck?: boolean;
+  pendingOnly?: boolean;
+}
+
+export interface SetupMigrationFirstRunGuide {
+  show: boolean;
+  migration: boolean;
+  legacyMigrated: boolean;
+  hasOtherDesktops?: boolean;
+  recommendedSource?: SetupMigrationPreviewSummary | null;
+  otherDesktops?: SetupMigrationSource[];
 }
 
 export type SetupMigrationDismissRequest =
-  | { kind: 'suggestion' }
   | { kind: 'checklist-item'; id: string }
-  | { kind: 'checklist' };
+  | { kind: 'checklist' }
+  | { kind: 'pending-offer' };
+
+export type SetupMigrationReloadResume =
+  | { action: 'guide'; manual: boolean; migration: boolean; legacyMigrated: boolean; hasOtherDesktops: boolean }
+  | { action: 'open-item'; itemId: string }
+  | { action: 'walkthrough'; itemIds: string[] }
+  | { action: 'checklist-banner' };
 
 export interface SetupMigrationApi {
   sources(): Promise<SetupMigrationSource[]>;
-  preview(deviceId: string): Promise<SetupMigrationPlan>;
+  preview(deviceId: string, options?: { forceRefresh?: boolean }): Promise<SetupMigrationPlan>;
   apply(request: SetupMigrationApplyRequest): Promise<SetupMigrationApplyResponse>;
   state(): Promise<SetupMigrationState>;
   dismiss(request: SetupMigrationDismissRequest): Promise<SetupMigrationState>;
+  firstRunGuide(options?: SetupMigrationFirstRunGuideOptions): Promise<SetupMigrationFirstRunGuide>;
+  reloadResume(generation: number, resume?: SetupMigrationReloadResume): Promise<SetupMigrationReloadResume | null>;
   onProgress(listener: (progress: SetupMigrationProgress) => void): () => void;
   host: {
     ready(): void;

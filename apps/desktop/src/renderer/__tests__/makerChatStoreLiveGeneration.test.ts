@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { makerChatStore } from '@/lib/makerChatStore';
+import { EMPTY_SESSION_STATE, handleStreamEvent, makerChatStore } from '@/lib/makerChatStore';
+import { sessionAlertEventId } from '@/hooks/useSessionRunningStatus';
 
 function applyStatus(
   sessionId: string,
@@ -39,6 +40,43 @@ function applyStatus(
 }
 
 describe('makerChatStore live generation at turn start', () => {
+  it('shows the matching original image name only for a live Claude omission', () => {
+    const message = 'Image "bad.png" was omitted because its data is invalid. Send a replacement image if needed. Your text was retained.';
+    const state = { ...EMPTY_SESSION_STATE, messages: [{
+      clientId: 'request', role: 'user' as const, content: 'inspect', isStreaming: false, createdAt: '2026-12-16T00:00:00Z',
+      images: ['good', 'bad'].map(name => ({ url: 'cindy-media://blobs/' + name + '.png', originalName: name + ' original.png', mimeType: 'image/png' })),
+    }] };
+    const event = { sessionId: 'image', type: 'error', source: 'claude-code', data: { message, isTerminal: false } } as const;
+    expect(handleStreamEvent(state, event)).toMatchObject({
+      error: null, errorReason: 'claude-image-omitted', isStreaming: true,
+      recoverableError: message.replace('bad.png', 'bad original.png'),
+    });
+    expect(handleStreamEvent(state, { ...event, data: { message, isTerminal: true } }).error).toBe(message);
+    expect(handleStreamEvent(state, { ...event, data: { message: 'retrying', isTerminal: false } }).errorReason).toBeNull();
+  });
+
+  it.each([false, true])('ignores a retired host notice while running=%s without swallowing a terminal error', (running) => {
+    const sessionId = `retired-notice-${running}`;
+    try {
+      applyStatus(sessionId, { isRunning: running });
+      const before = makerChatStore.getSnapshot(sessionId);
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', source: 'vision-bridge' as never,
+        data: { message: 'legacy notice', isTerminal: false },
+      });
+      expect(makerChatStore.getSnapshot(sessionId)).toBe(before);
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', source: 'vision-bridge' as never,
+        data: { message: 'real terminal failure', isTerminal: true },
+      });
+      expect(makerChatStore.getSnapshot(sessionId)).toMatchObject({
+        error: 'real terminal failure', agentStatus: { isRunning: false },
+      });
+    } finally {
+      makerChatStore.purgeSession(sessionId);
+    }
+  });
+
   it('keeps live fields when the first running status already carries them', () => {
     const sessionId = `live-gen-keep-${Math.random().toString(36).slice(2, 8)}`;
     try {
@@ -94,13 +132,88 @@ describe('makerChatStore live generation at turn start', () => {
       expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toEqual(tokenSpeed);
       applyStatus(sessionId, { isRunning: true, tokenSpeed: { rate: 'fast' } });
       expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toEqual(tokenSpeed);
-      // The host withdrew the speed (suspended mid-generation): the stale reading goes too.
       applyStatus(sessionId, { isRunning: true, generationReliable: false });
       expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toBeUndefined();
       applyStatus(sessionId, { isRunning: false, status: 'Done' });
       applyStatus(sessionId, { isRunning: true, status: 'Working' });
       expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toBeUndefined();
     } finally {
+      makerChatStore.purgeSession(sessionId);
+    }
+  });
+});
+
+describe('makerChatStore turn clock used by alert ids', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('gives consecutive turns different clocks and keeps one clock inside a turn', () => {
+    const sessionId = `turn-clock-${Math.random().toString(36).slice(2, 8)}`;
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-01T00:00:00.000Z'));
+      applyStatus(sessionId, { isRunning: true, status: 'Working' });
+      applyStatus(sessionId, { isRunning: true, status: 'Still working' });
+      const first = makerChatStore.getSnapshot(sessionId).agentStatus.lastStartedAt;
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', data: { message: 'first boom', isTerminal: true },
+      });
+      const afterFirstFailure = makerChatStore.getSnapshot(sessionId).agentStatus.lastStartedAt;
+
+      vi.setSystemTime(new Date('2026-11-01T00:05:00.000Z'));
+      applyStatus(sessionId, { isRunning: true, status: 'Working' });
+      const second = makerChatStore.getSnapshot(sessionId).agentStatus.lastStartedAt;
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', data: { message: 'second boom', isTerminal: true },
+      });
+      const afterSecondFailure = makerChatStore.getSnapshot(sessionId).agentStatus.lastStartedAt;
+
+      expect(first).toBe(afterFirstFailure);
+      expect(second).toBe(afterSecondFailure);
+      expect(second).not.toBe(first);
+      expect(sessionAlertEventId('error', afterFirstFailure)).not.toBe(
+        sessionAlertEventId('error', afterSecondFailure),
+      );
+    } finally {
+      makerChatStore.purgeSession(sessionId);
+    }
+  });
+
+  it('alerts a new failure after the previous turn was already alerted, even without a running frame', () => {
+    const sessionId = `turn-clock-retry-${Math.random().toString(36).slice(2, 8)}`;
+    vi.useFakeTimers();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000);
+      applyStatus(sessionId, { isRunning: true, status: 'Working' });
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', data: { message: 'first boom', isTerminal: true },
+      });
+      const alreadyAlerted = sessionAlertEventId(
+        'error',
+        makerChatStore.getSnapshot(sessionId).agentStatus.lastStartedAt,
+      );
+      expect(alreadyAlerted).toBe('turn:1000:error');
+
+      now.mockReturnValue(1_000);
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', data: { message: 'still trying', isTerminal: false },
+      });
+      const midAttempt = makerChatStore.getSnapshot(sessionId).agentStatus;
+      expect(midAttempt.isRunning).toBe(true);
+      expect(midAttempt.startedAt).toBe(1_001);
+
+      now.mockReturnValue(1_400);
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', data: { message: 'second boom', isTerminal: true },
+      });
+      const stopped = makerChatStore.getSnapshot(sessionId).agentStatus;
+      expect(stopped.startedAt).toBeNull();
+      expect(stopped.lastStartedAt).toBe(1_001);
+      expect(sessionAlertEventId('error', stopped.lastStartedAt)).not.toBe(alreadyAlerted);
+    } finally {
+      now.mockRestore();
       makerChatStore.purgeSession(sessionId);
     }
   });

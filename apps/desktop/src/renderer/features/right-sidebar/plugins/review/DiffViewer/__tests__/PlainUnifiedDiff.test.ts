@@ -34,11 +34,22 @@ import {
   computeInlineDiffRanges,
   computeInlineDiffRangesUncached,
   INLINE_DIFF_MAX_PAIR_COUNT,
+  INLINE_DIFF_MAX_TOTAL_CHARS,
+  INLINE_DIFF_MIN_COMMON_RATIO,
   mergeInlineDiffRanges,
   renderInlineDiffHtml,
   shouldSkipInlineDiffCollection,
 } from '../inlineDiff';
 import { isPreviewableImageDiff } from '../ImageDiffPreview';
+
+function withInlineDiffClock<T>(run: () => T): T {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(0);
+  try {
+    return run();
+  } finally {
+    now.mockRestore();
+  }
+}
 
 function hunk(index: number, oldStart: number, oldLines: number): Hunk {
   return {
@@ -758,10 +769,58 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
     const oldText = 'const color = "red";';
     const newText = 'const color = "blue";';
 
-    const result = computeInlineDiffRanges(oldText, newText);
+    const result = withInlineDiffClock(() => computeInlineDiffRanges(oldText, newText));
 
     expect(result?.deleteRanges).toEqual([{ start: oldText.indexOf('red'), end: oldText.indexOf('red') + 3 }]);
     expect(result?.addRanges).toEqual([{ start: newText.indexOf('blue'), end: newText.indexOf('blue') + 4 }]);
+  });
+
+  it.each([20, 21])('applies the real word-diff budget at %i ms elapsed', (elapsed) => {
+    const oldText = 'const budget = "red";';
+    const newText = 'const budget = "blue";';
+    const now = vi.spyOn(Date, 'now').mockReturnValue(elapsed).mockReturnValueOnce(0);
+    try {
+      const result = computeInlineDiffRangesUncached(oldText, newText, {
+        maxLineLength: HIGHLIGHT_MAX_LINE_LENGTH,
+        minCommonRatio: INLINE_DIFF_MIN_COMMON_RATIO,
+      });
+
+      expect(result).toEqual(elapsed === 20 ? {
+        deleteRanges: [{ start: oldText.indexOf('red'), end: oldText.indexOf('red') + 3 }],
+        addRanges: [{ start: newText.indexOf('blue'), end: newText.indexOf('blue') + 4 }],
+      } : null);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('caches a budget fallback without preventing other or uncached word diffs', () => {
+    const oldText = 'const cachedBudget = "red";';
+    const newText = 'const cachedBudget = "blue";';
+    const now = vi.spyOn(Date, 'now').mockReturnValue(21).mockReturnValueOnce(0);
+    try {
+      expect(computeInlineDiffRanges(oldText, newText)).toBeNull();
+
+      now.mockReset().mockReturnValue(0);
+      expect(computeInlineDiffRanges(oldText, newText)).toBeNull();
+      expect(now).not.toHaveBeenCalled();
+
+      expect(computeInlineDiffRangesUncached(oldText, newText, {
+        maxLineLength: HIGHLIGHT_MAX_LINE_LENGTH,
+        minCommonRatio: INLINE_DIFF_MIN_COMMON_RATIO,
+      })).toEqual({
+        deleteRanges: [{ start: oldText.indexOf('red'), end: oldText.indexOf('red') + 3 }],
+        addRanges: [{ start: newText.indexOf('blue'), end: newText.indexOf('blue') + 4 }],
+      });
+      const otherOld = 'const otherBudget = "red";';
+      const otherNew = 'const otherBudget = "blue";';
+      expect(computeInlineDiffRanges(otherOld, otherNew)).toEqual({
+        deleteRanges: [{ start: otherOld.indexOf('red'), end: otherOld.indexOf('red') + 3 }],
+        addRanges: [{ start: otherNew.indexOf('blue'), end: otherNew.indexOf('blue') + 4 }],
+      });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('merges adjacent ranges and drops invalid ranges', () => {
@@ -777,10 +836,10 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
 
   it('skips oversized and low-similarity lines', () => {
     expect(computeInlineDiffRanges('a'.repeat(HIGHLIGHT_MAX_LINE_LENGTH + 1), 'a'.repeat(HIGHLIGHT_MAX_LINE_LENGTH + 1))).toBeNull();
-    expect(computeInlineDiffRangesUncached('abc', 'xyz', {
+    expect(withInlineDiffClock(() => computeInlineDiffRangesUncached('abc', 'xyz', {
       maxLineLength: HIGHLIGHT_MAX_LINE_LENGTH,
       minCommonRatio: 0.3,
-    })).toBeNull();
+    }))).toBeNull();
   });
 
   it('collects inline ranges only for paired changed lines and leaves surplus rows unhighlighted', () => {
@@ -796,7 +855,7 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
       selectableLines: [0, 1, 2, 4],
     };
 
-    const ranges = collectInlineDiffRanges([sourceHunk]);
+    const ranges = withInlineDiffClock(() => collectInlineDiffRanges([sourceHunk]));
 
     expect(ranges.has(highlightLineKey(0, 0))).toBe(true);
     expect(ranges.has(highlightLineKey(0, 2))).toBe(true);
@@ -822,6 +881,68 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
 
     expect(shouldSkipInlineDiffCollection([sourceHunk])).toBe(true);
     expect(collectInlineDiffRanges([sourceHunk]).size).toBe(0);
+  });
+
+  it('stops pairing the long hunk as soon as the pair budget is exceeded', () => {
+    const prefix = Array.from({ length: INLINE_DIFF_MAX_PAIR_COUNT + 1 }, (_, i) => [
+      line(i * 2, 'delete', 'const buffered = "old";', i + 1, null),
+      line(i * 2 + 1, 'add', 'const buffered = "new";', null, i + 1),
+    ]).flat();
+    const tail = line(prefix.length, 'add', 'const expensiveTail = 1;', null, prefix.length);
+    const readTailType = vi.fn(() => 'add' as const);
+    Object.defineProperty(tail, 'type', { get: readTailType });
+    const change = {
+      ...hunk(0, 1, prefix.length + 1),
+      lines: [...prefix, tail],
+    };
+
+    expect(shouldSkipInlineDiffCollection([change])).toBe(true);
+    expect(collectInlineDiffRanges([change]).size).toBe(0);
+    expect(readTailType).not.toHaveBeenCalled();
+  });
+
+  it('keeps paired order inside one run and never pairs across context or hunk boundaries', () => {
+    const a = {
+      ...hunk(2, 1, 6),
+      lines: [
+        line(0, 'add', 'const first = "new";', null, 1),
+        line(1, 'delete', 'const first = "old";', 1, null),
+        line(2, 'add', 'const second = "new";', null, 2),
+        line(3, 'delete', 'const second = "old";', 2, null),
+        line(4, 'add', 'const unpaired = "new";', null, 3),
+        line(5, 'context', 'same', 3, 4),
+        line(6, 'delete', 'const unpaired = "old";', 4, null),
+      ],
+    };
+    const b = {
+      ...hunk(3, 20, 1),
+      lines: [line(0, 'add', 'const unpaired = "new";', null, 20)],
+    };
+
+    const ranges = withInlineDiffClock(() => collectInlineDiffRanges([a, b]));
+    expect([...ranges.keys()]).toEqual(['2:1', '2:0', '2:3', '2:2']);
+  });
+
+  it('keeps the inclusive total character budget and discards the whole plan above it', () => {
+    const content = 'x'.repeat(INLINE_DIFF_MAX_TOTAL_CHARS / 2);
+    const first = {
+      ...hunk(0, 1, 2),
+      lines: [
+        line(0, 'delete', content, 1, null),
+        line(1, 'add', content, null, 1),
+      ],
+    };
+    const second = {
+      ...hunk(1, 10, 2),
+      lines: [
+        line(0, 'delete', 'const extraBudgetPair = "old";', 10, null),
+        line(1, 'add', 'const extraBudgetPair = "new";', null, 10),
+      ],
+    };
+
+    expect(shouldSkipInlineDiffCollection([first])).toBe(false);
+    expect(shouldSkipInlineDiffCollection([first, second])).toBe(true);
+    expect(collectInlineDiffRanges([first, second]).size).toBe(0);
   });
 
   it('renders inline emphasis across nested Shiki span boundaries without losing syntax spans', () => {
@@ -884,20 +1005,15 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
       error: null,
     };
 
-    const { container, rerender } = render(createElement(PlainUnifiedDiff, { diff, viewMode: 'unified' }));
+    const { container, rerender } = withInlineDiffClock(() => render(createElement(PlainUnifiedDiff, { diff, viewMode: 'unified' })));
     expect(container.querySelector('[data-review-inline-diff="delete"]')?.textContent).toBe('old');
     expect(container.querySelector('[data-review-inline-diff="add"]')?.textContent).toBe('new');
 
-    rerender(createElement(PlainUnifiedDiff, { diff, viewMode: 'split' }));
+    withInlineDiffClock(() => rerender(createElement(PlainUnifiedDiff, { diff, viewMode: 'split' })));
     expect(container.querySelector('[data-review-inline-diff="delete"]')?.textContent).toBe('old');
     expect(container.querySelector('[data-review-inline-diff="add"]')?.textContent).toBe('new');
   });
 
-  // Unit regression: an unchanged review refresh must preserve highlighted DOM
-  // and text selection. Replacing these nodes flooded Windows accessibility
-  // notifications; existing coverage only checked the resulting text/markup.
-  // Code semantics also retain a parent in the AX tree for newly highlighted
-  // tokens instead of promoting every token to the row (native SHOW-event flood).
   it.each(['unified', 'split'] as const)('preserves highlighted nodes and selection on unchanged %s refresh', (viewMode) => {
     const diff = fileDiff({
       hunks: [{
@@ -908,7 +1024,7 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
         ],
       }],
     });
-    const { container, rerender } = render(createElement(PlainUnifiedDiff, { diff, viewMode }));
+    const { container, rerender } = withInlineDiffClock(() => render(createElement(PlainUnifiedDiff, { diff, viewMode })));
     expect(within(container).getAllByRole('code').map((code) => code.textContent)).toEqual([
       'const label = "old";',
       'const label = "new";',
@@ -920,14 +1036,13 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
     selection.removeAllRanges();
     selection.addRange(range);
 
-    // A refreshed response has new object identities but identical content.
     const refreshed = structuredClone(diff);
-    rerender(createElement(PlainUnifiedDiff, { diff: refreshed, viewMode, wordWrap: true }));
+    withInlineDiffClock(() => rerender(createElement(PlainUnifiedDiff, { diff: refreshed, viewMode, wordWrap: true })));
     expect(container.querySelector('[data-review-inline-diff="add"]')).toBe(highlighted);
     expect(selection.toString()).toBe('new');
 
     refreshed.hunks[0].lines[1] = line(1, 'add', 'const label = "updated";', null, 1);
-    rerender(createElement(PlainUnifiedDiff, { diff: structuredClone(refreshed), viewMode, wordWrap: true }));
+    withInlineDiffClock(() => rerender(createElement(PlainUnifiedDiff, { diff: structuredClone(refreshed), viewMode, wordWrap: true })));
     expect(container.textContent).toContain('const label = "updated";');
     expect(container.textContent).not.toContain('const label = "new";');
     selection.removeAllRanges();

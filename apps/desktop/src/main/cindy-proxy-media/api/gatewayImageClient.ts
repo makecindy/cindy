@@ -12,6 +12,7 @@ import {
   mediaRequestParamsForLog,
   mediaRequestUrlForLog,
 } from '../../cindy-media/mediaRequestLog.js';
+import { parseDataUrl } from '../../cindy-media/dataUrl.js';
 
 export class GatewayImageError extends Error {
   constructor(
@@ -26,34 +27,15 @@ export class GatewayImageError extends Error {
 
 export interface CreateGatewayImageClientOptions {
   getApiKey(): CindyProxyMediaMaybePromise<string | null>;
-  /** Host-owned connection headers; used by standalone custom Images connections. */
   getRequestHeaders?(): CindyProxyMediaMaybePromise<Record<string, string>>;
   proxy: CindyProxyMediaProxyConfig;
   fetchImplementation?: typeof fetch;
   logger?: LiziMcpLogger;
-  /**
-   * 派发前钩子(host 注入停用轴判定):payload 与凭证就绪、请求发出紧前调用,
-   * 抛错即取消本次付费提交(PR #744 review 第二十一轮)。缺席 = 不查。
-   */
   beforeDispatch?(model: string): void;
-  /**
-   * 错误话术里的来源品牌名(2026-07 图像多来源:同一 OpenAI-images 兼容客户端被
-   * xd 网关之外的来源复用,报错必须说清是哪家失败)。缺省 'XD Gateway'。
-   */
   brandLabel?: string;
-  /**
-   * 该来源是否支持改图端点。false 时 editImage 直接人话明拒(不发请求)——
-   * 不支持的来源静默把 edit 发到 generate 端点或吞参数都是错误路由。缺省 true。
-   */
   supportsEdit?: boolean;
-  /**
-   * 该来源是否接受 size / quality 参数。false 时带这两个参数的请求明拒,
-   * 不静默剥掉——静默降级会让调用方以为画幅/档位生效了。缺省 true。
-   */
   allowSizeQuality?: boolean;
-  /** 未配置凭证时的人话报错(各来源引导不同:xd 是登录飞书,BYO key 是去设置填 key)。 */
   missingKeyMessage?: string;
-  /** Bound the complete JSON body before buffering/parsing (including error responses). */
   maxResponseBytes?: number;
 }
 
@@ -134,7 +116,6 @@ async function parseResponse(
   return body;
 }
 
-/** Custom endpoints cannot grow the main-process buffer without a byte budget. */
 async function readResponseText(res: Response, model: string, brandLabel: string, maxBytes?: number): Promise<string> {
   if (maxBytes === undefined) return res.text();
   const tooLarge = () => new GatewayImageError(requestErrorMessage({
@@ -244,9 +225,16 @@ export function createGatewayImageClient(opts: CreateGatewayImageClientOptions):
     return { Authorization: `Bearer ${await requireApiKey()}` };
   }
 
-  function assertSizeQualityAllowed(params: { size?: string; quality?: string }): void {
+  function assertSizeQualityAllowed(params: {
+    size?: string;
+    quality?: string;
+    nativeParameters?: Record<string, unknown>;
+  }): void {
     if (allowSizeQuality) return;
-    if (params.size !== undefined || params.quality !== undefined) {
+    if (
+      params.size !== undefined || params.quality !== undefined ||
+      params.nativeParameters?.size !== undefined || params.nativeParameters?.quality !== undefined
+    ) {
       throw new GatewayImageError(
         `${brandLabel} 图像通道不支持画幅/档位参数(size/quality),请去掉后重试`,
         400,
@@ -261,16 +249,14 @@ export function createGatewayImageClient(opts: CreateGatewayImageClientOptions):
     assertSizeQualityAllowed(params);
     const headers = await requestHeaders();
     const body: Record<string, unknown> = {
+      n: params.n ?? 1,
+      ...(allowSizeQuality ? { size: params.size ?? 'auto' } : {}),
+      ...(params.quality ? { quality: params.quality } : {}),
+      ...params.nativeParameters,
       model: params.model,
       prompt: params.prompt,
-      n: params.n ?? 1,
-      // 不接受 size 的来源连缺省 'auto' 也不发(assert 只能挡显式参数)。
-      ...(allowSizeQuality ? { size: params.size ?? 'auto' } : {}),
     };
-    if (params.quality) body.quality = params.quality;
 
-    // 停用轴派发前重查(PR #744 review 第二十一轮):凭证获取是 await,期间该
-    // (供应商, 模型) 可能被用户停用 —— payload 就绪、请求发出的紧前再验一次。
     beforeDispatch?.(params.model);
     const res = await loggedFetch(
       generateUrl,
@@ -302,13 +288,29 @@ export function createGatewayImageClient(opts: CreateGatewayImageClientOptions):
       throw new GatewayImageError('image_edit requires at least 1 image', 400);
     }
 
+    const body: Record<string, unknown> = {
+      n: params.n ?? 1,
+      ...(allowSizeQuality ? { size: params.size ?? 'auto' } : {}),
+      ...(params.quality ? { quality: params.quality } : {}),
+      ...params.nativeParameters,
+      model: params.model,
+      prompt: params.prompt,
+    };
     const form = new FormData();
-    form.append('model', params.model);
-    form.append('prompt', params.prompt);
-    form.append('n', String(params.n ?? 1));
-    // 同 generateImage:不接受 size 的来源连缺省 'auto' 也不发。
-    if (allowSizeQuality) form.append('size', params.size ?? 'auto');
-    if (params.quality) form.append('quality', params.quality);
+    for (const [key, value] of Object.entries(body)) {
+      if (value === undefined) continue;
+      const media = key !== 'model' && key !== 'prompt' && typeof value === 'string'
+        ? parseDataUrl(value) : null;
+      if (media?.base64) {
+        form.append(
+          key,
+          new Blob([Buffer.from(media.payload, 'base64')], { type: media.mimeType }),
+          `input.${media.mimeType.split('/')[1]}`,
+        );
+      } else {
+        form.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+      }
+    }
 
     const imageParams: Array<{ filename: string; mimeType: string; bytes: number }> = [];
     for (const p of params.imagePaths) {
@@ -319,7 +321,6 @@ export function createGatewayImageClient(opts: CreateGatewayImageClientOptions):
       imageParams.push({ filename, mimeType, bytes: buf.byteLength });
     }
 
-    // 同上:凭证获取 + 逐张 fs.readFile 都是 await,提交紧前重查。
     beforeDispatch?.(params.model);
     const res = await loggedFetch(
       editUrl,
@@ -330,14 +331,7 @@ export function createGatewayImageClient(opts: CreateGatewayImageClientOptions):
         signal,
       },
       params.model,
-      {
-        model: params.model,
-        prompt: params.prompt,
-        n: params.n ?? 1,
-        ...(allowSizeQuality ? { size: params.size ?? 'auto' } : {}),
-        ...(params.quality ? { quality: params.quality } : {}),
-        images: imageParams,
-      },
+      { ...body, images: imageParams },
     );
     return parseResponse(res, params.model, brandLabel, opts.maxResponseBytes);
   }
@@ -358,5 +352,12 @@ function joinProxyUrl(baseUrl: string, endpointPath: string): string {
   if (!trimmed) {
     throw new Error('art: proxy endpoint path is required');
   }
-  return `${baseUrl}/${trimmed.replace(/^\/+/, '')}`;
+  const path = trimmed.replace(/^\/+/, '');
+  if (path.startsWith('v1/')) {
+    const base = URL.parse(baseUrl);
+    if (base?.pathname.endsWith('/v1') && !base.search && !base.hash) {
+      return `${baseUrl}/${path.slice('v1/'.length)}`;
+    }
+  }
+  return `${baseUrl}/${path}`;
 }

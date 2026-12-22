@@ -1,8 +1,4 @@
 /** @vitest-environment jsdom */
-// Test value: recipient navigation must require login, wait for an install click,
-// preserve cancellation and discard stale account reads. Public detail tests use
-// market releases, not this fixed manual package. Unit tier: real view, fake IPC.
-// Minimal inputs: one snapshot, a rejected consent and a delayed old-owner read.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -71,9 +67,6 @@ const target = { deviceId: 'target-computer', name: 'Office Computer' };
 const control = (online = true): CatalogDeviceControl => ({ selected: target, onSelect: vi.fn(),
   directory: { candidates: [], target: undefined, relayOnline: online, online } });
 
-// A signed-in recipient with only this computer must install without a redundant
-// device choice. Existing tests use no control or a selected remote target;
-// neither covers the real catalog control with selected=null (unit, fake IPC).
 it.each([false, true])('installs on this computer without requiring a device choice (alternative=%s)', async alternative => {
   const selection: CatalogDeviceControl = { selected: null, onSelect: vi.fn(), directory: {
     candidates: alternative ? [{ ...target, platform: 'darwin', appVersion: '0.0.0', lastSeenAt: null,
@@ -102,7 +95,8 @@ function remoteHost(supported = true, replacing = false) {
       ...(replacing ? { purpose: 'share-replace', target: { namespace: null, sourceChanged: false, otherCopies: 0 } } : {}),
       facts: replacing ? { kind: 'update', name: snapshot.name, version: snapshot.version, previousVersion: snapshot.version,
         added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false }
-        : { kind: 'install', name: snapshot.name, version: snapshot.version, permissions: [] },
+        : { kind: 'install', name: snapshot.name, version: snapshot.version,
+          permissions: [{ key: 'code', kind: 'code', labelKey: 'code' }] },
     } } };
     if (request.actionId === 'management:answer') outcome = request.input.confirmed ? 'succeeded' : 'cancelled';
     return { effects: [], result: { operationId, phase: outcome } };
@@ -123,10 +117,15 @@ it('installs on the chosen device with its consent receipt and never invokes loc
   expect(io.invoke.mock.calls.find(([, , [r]]) => r.actionId === 'management:begin')?.[2][0].input)
     .toMatchObject({ kind: 'install-share', expectedSnapshot: snapshot });
   expect(io.confirm).toHaveBeenCalledOnce();
+  render(<>{io.confirm.mock.calls[0][0].content}</>);
+  const sourceNotice = screen.getByText('settings.ghosts.installConsent.localFileSourceNotice');
+  const permissions = screen.getByText('settings.ghosts.detail.permissionsTitle');
+  expect(permissions.closest('details')?.open).toBe(false);
+  fireEvent.click(permissions);
+  const grants = screen.getByText('settings.ghosts.installConsent.grantsTitle');
+  expect(sourceNotice.compareDocumentPosition(grants) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-// A remote replacement with unchanged permissions must show state inheritance
-// and send the explicit choice to the selected Host, including cancellation.
 it.each([false, true])('confirms replacement on the selected computer (allow=%s)', async allow => {
   remoteHost(true, true); io.confirm.mockResolvedValue(allow);
   const installed = vi.fn(); render(view(installed, control()));
@@ -150,9 +149,6 @@ it.each([false, true])('confirms replacement on the selected computer (allow=%s)
   expect(io.install).not.toHaveBeenCalled();
 });
 
-// The fixed snapshot may carry a valid 512 KiB icon, while device-link actions
-// allow only 64 KiB. Exercise the real request parser at the fake IPC boundary;
-// the earlier remote test only used icon=null and could not expose the failure.
 it('installs a share with a large icon within the existing remote request limit', async () => {
   const shown = parseLocalPluginShareSnapshot({ ...snapshot,
     name: '本地插件'.repeat(64), description: '说明'.repeat(5000), author: '作'.repeat(256),
@@ -193,9 +189,6 @@ it.each([false, true])('keeps an offline or unsupported device selected without 
   expect(io.install).not.toHaveBeenCalled();
 });
 
-// A known rejection happens before the target stores a receipt. The old test
-// only covered a lost response after send; querying that nonexistent operation
-// must not leave installation and device selection permanently busy (unit).
 it.each(['INVALID_PARAMS', 'NOT_FOUND', 'PRECONDITION_FAILED', 'UNSUPPORTED_CAPABILITY', 'PERMISSION_DENIED'] as const)(
   'allows a new explicit install after the target rejects begin with %s', async code => {
     remoteHost();

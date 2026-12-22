@@ -32,11 +32,6 @@ function contextKey(context: DraftDirectoryRecoveryContext): string {
   return JSON.stringify(context);
 }
 
-/**
- * Restore picker evidence for the unchanged draft, never create or send a task.
- * Every await rechecks the owner/directory domain; stale native dialogs cannot
- * update a different draft. Main remains responsible for all permission checks.
- */
 export class DraftDirectoryRecovery {
   private state: DraftDirectoryRecoveryState | null = null;
   private epoch = 0;
@@ -101,8 +96,6 @@ export class DraftDirectoryRecovery {
           this.publish({ ...request, phase: 'cancelled', index });
           return;
         }
-        // Do not broaden this to grouping/realpath/case-insensitive equality.
-        // The actual selected path must be the original requested grant path.
         if (normalizeWorkingDirForStorage(result.path) !== normalizeWorkingDirForStorage(directory)) {
           this.publish({ ...request, phase: 'mismatch', index });
           return;

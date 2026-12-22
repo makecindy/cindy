@@ -13,6 +13,10 @@ import {
   soleLoginMethod,
   ssoOrgDiscoveryToMethods,
   serializeAuthSessionRecord,
+  decodeQrLoginUrl,
+  encodeQrLoginUrl,
+  resolveQrLoginBaseUrl,
+  SIGNUP_CONFIRMATION_CAPABILITY,
   type AuthFetch,
   type AuthFetchResponse,
 } from "../index.js";
@@ -20,6 +24,8 @@ import {
 function response(status: number, data: unknown): AuthFetchResponse {
   return { ok: status >= 200 && status < 300, status, json: async () => data };
 }
+
+const fakeSecret = (...parts: string[]) => parts.join("-");
 
 function client(fetch: AuthFetch = vi.fn(async () => response(200, {}))) {
   return new CindyAuthClient({
@@ -81,7 +87,36 @@ describe("CindyAuthClient", () => {
     expect(onRequestError).not.toHaveBeenCalled();
   });
 
-  // Native SyntaxError.message includes body excerpts even when no response object is logged.
+  it.each([
+    {
+      label: "keeps TOKEN_EXPIRED instead of treating the Token prefix as a credential",
+      code: "TOKEN_EXPIRED",
+      expected: "TOKEN_EXPIRED",
+    },
+    {
+      label: "keeps INVALID_OTP",
+      code: "INVALID_OTP",
+      expected: "INVALID_OTP",
+    },
+    {
+      label: "drops an sk- shaped error code",
+      code: fakeSecret("sk", "proj", "not-an-error-code"),
+      expected: "AUTH_REQUEST_FAILED",
+    },
+    {
+      label: "drops a phone-shaped error code",
+      code: "13800138000",
+      expected: "AUTH_REQUEST_FAILED",
+    },
+  ])("server error code filter: $label", async ({ code, expected }) => {
+    const fetch: AuthFetch = async () =>
+      response(401, { error: { code, message: "unused" } });
+    await expect(client(fetch).refresh("unused-token")).rejects.toMatchObject({
+      code: expected,
+      statusCode: 401,
+    });
+  });
+
   it.each([200, 400])("logs only the JSON error type for a malformed %s response", async (status) => {
     const onRequestError = vi.fn();
     const instance = new CindyAuthClient({
@@ -158,6 +193,126 @@ describe("CindyAuthClient", () => {
     }
   });
 
+  type RateLimitDiagnosticRow = {
+    label: string;
+    body: unknown;
+    headers: Record<string, string | undefined>;
+    serverCode: string | undefined;
+    requestId: string | undefined;
+    hasRetryAt: boolean;
+  };
+
+  it.each<RateLimitDiagnosticRow>([
+    {
+      label: "keeps a daily-quota code beside the category",
+      body: { error: { code: "SMS_DAILY_LIMIT", message: "daily limit" } },
+      headers: { "x-request-id": "req-9356", "retry-after": "3600" },
+      serverCode: "SMS_DAILY_LIMIT",
+      requestId: "req-9356",
+      hasRetryAt: true,
+    },
+    {
+      label: "records a short retry window without inventing a server code",
+      body: { error: { code: "RETRY_TOO_SOON", message: "retry later" } },
+      headers: { "x-litellm-call-id": "call-60", "retry-after": "60" },
+      serverCode: "RETRY_TOO_SOON",
+      requestId: "call-60",
+      hasRetryAt: true,
+    },
+    {
+      label: "marks a 429 with no wait and no correlation id as absent",
+      body: { message: "slow down" },
+      headers: {},
+      serverCode: undefined,
+      requestId: undefined,
+      hasRetryAt: false,
+    },
+    {
+      label: "drops a request id that could carry a credential or phone number",
+      body: { error: { code: "not a code", message: "unused" } },
+      headers: { "x-request-id": "+8615100000000" },
+      serverCode: undefined,
+      requestId: undefined,
+      hasRetryAt: false,
+    },
+    {
+      label: "drops a digit-only phone number that the charset whitelist would keep",
+      body: { error: { code: "RATE_LIMITED", message: "slow down" } },
+      headers: { "x-request-id": "13800138000" },
+      serverCode: "RATE_LIMITED",
+      requestId: undefined,
+      hasRetryAt: false,
+    },
+    {
+      label: "drops a spaced-looking digit phone and an sk- key the charset whitelist accepts",
+      body: { error: { code: "RATE_LIMITED", message: "slow down" } },
+      headers: {
+        "x-request-id": "138-0013-8000",
+        "x-litellm-call-id": fakeSecret("sk", "proj", "not-a-request-id"),
+      },
+      serverCode: "RATE_LIMITED",
+      requestId: undefined,
+      hasRetryAt: false,
+    },
+    {
+      label: "drops a pk- key and a Bearer token written without a space",
+      body: { error: { code: "RATE_LIMITED", message: "slow down" } },
+      headers: {
+        "x-request-id": fakeSecret("pk", "live", "not-a-request-id"),
+        "x-litellm-call-id": "Bearer" + fakeSecret("sk", "not-a-request-id"),
+      },
+      serverCode: "RATE_LIMITED",
+      requestId: undefined,
+      hasRetryAt: false,
+    },
+  ])("preserves 429 diagnostics: $label", async (row) => {
+    const now = Date.parse("2026-10-07T06:00:00Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const fetch: AuthFetch = async () => ({
+        ...response(429, row.body),
+        headers: { get: (name) => row.headers[name.toLowerCase()] ?? null },
+      });
+      await expect(
+        client(fetch).requestCode("phone", "13800138000"),
+      ).rejects.toMatchObject({
+        code: "RATE_LIMITED",
+        statusCode: 429,
+        serverCode: row.serverCode,
+        requestId: row.requestId,
+        retryAt: row.hasRetryAt ? expect.any(Number) : undefined,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([
+    {
+      label: "keeps a safe request id when the sent body is empty",
+      header: "req-empty-body",
+      requestId: "req-empty-body",
+    },
+    {
+      label: "drops a phone-shaped request id when the sent body is empty",
+      header: "13800138000",
+      requestId: undefined,
+    },
+  ])("request-code contract failure: $label", async (row) => {
+    const fetch: AuthFetch = async () => ({
+      ...response(200, {}),
+      headers: { get: (name) => (name.toLowerCase() === "x-request-id" ? row.header : null) },
+    });
+    await expect(
+      client(fetch).requestCode("phone", "13800138000"),
+    ).rejects.toMatchObject({
+      code: "INVALID_RESPONSE",
+      statusCode: 200,
+      requestId: row.requestId,
+      message: "Authentication server response did not match the client contract",
+    });
+  });
+
   it("propagates SMS request-code rate limits instead of reporting a successful send", async () => {
     const fetch = vi.fn<AuthFetch>(async () =>
       response(429, {
@@ -169,6 +324,7 @@ describe("CindyAuthClient", () => {
     ).rejects.toMatchObject({
       code: "RATE_LIMITED",
       statusCode: 429,
+      serverCode: "RATE_LIMITED",
     });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0]?.[0]).toBe(
@@ -228,8 +384,6 @@ describe("CindyAuthClient", () => {
     await expect(client(fetch).getProviders()).resolves.toMatchObject({
       captcha: { provider: "turnstile", requiredFor: ["email_request_code"] },
     });
-    // 客户端预认短信发码动作；服务端以后仅需下发该值即可启用，无需客户端发版。
-    // 其他 append-only 未知动作仍忽略，不让整份 providers 解析失败。
     const extendedFetch = vi.fn(async () =>
       response(200, {
         region: "cn",
@@ -259,7 +413,6 @@ describe("CindyAuthClient", () => {
     expect(captchaRequiredActionForVerificationKind("phone")).toBe(
       "phone_request_code",
     );
-    // 旧 server 缺字段 → undefined(可选字段,不整份拒绝)
     const legacyFetch = vi.fn(async () =>
       response(200, {
         region: "cn",
@@ -315,6 +468,110 @@ describe("CindyAuthClient", () => {
       locale: "zh-CN",
       captchaToken: "captcha-token-1",
     });
+  });
+
+  it("declares signup confirmation only when the host opts in (legacy request shape unchanged)", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetch: AuthFetch = vi.fn(async (_url, init) => {
+      bodies.push(JSON.parse(init?.body ?? "{}"));
+      return response(200, { status: "binding_required", bindType: "phone", bindTicket: "b" });
+    });
+    const legacy = client(fetch);
+    const opted = new CindyAuthClient({
+      baseUrl: "https://auth.example.com", region: "global", deviceId: "device-1", clientType: "mobile",
+      fetch, capabilities: [SIGNUP_CONFIRMATION_CAPABILITY],
+    });
+    await legacy.verifyCode("email", "a@example.com", "123456");
+    await opted.verifyCode("email", "a@example.com", "123456");
+    await opted.exchangeNativeSocial("google", { idToken: "id" });
+    expect(bodies[0]).not.toHaveProperty("capabilities");
+    expect(bodies[1]?.capabilities).toEqual([SIGNUP_CONFIRMATION_CAPABILITY]);
+    expect(bodies[2]?.capabilities).toEqual([SIGNUP_CONFIRMATION_CAPABILITY]);
+
+    const authorize = (instance: CindyAuthClient, kind: "social" | "sso") => new URL(instance.buildAuthorizeUrl({
+      kind, providerOrConnectionId: "google", redirectUri: "http://127.0.0.1/cb", codeChallenge: "c", state: "s",
+    }));
+    expect(authorize(opted, "social").searchParams.get("capabilities")).toBe(SIGNUP_CONFIRMATION_CAPABILITY);
+    expect(authorize(opted, "sso").searchParams.has("capabilities")).toBe(false);
+    expect(authorize(legacy, "social").searchParams.has("capabilities")).toBe(false);
+  });
+
+  it("projects signup_required into a confirmation step and confirms with the ticket", async () => {
+    const requests: Array<{ url: string; body: unknown }> = [];
+    const results = [
+      { status: "signup_required", signupTicket: "signup-1", channel: "email", targetMasked: "a***@example.com" },
+      { status: "binding_required", bindType: "phone", bindTicket: "bind-2" },
+    ];
+    const fetch: AuthFetch = vi.fn(async (url, init) => {
+      requests.push({ url, body: JSON.parse(init?.body ?? "{}") });
+      return response(200, results.shift());
+    });
+    const outcome = await client(fetch).verifyCode("email", "a@example.com", "123456");
+    expect(reduceAuthFlow(null, { type: "outcome", outcome })).toEqual({
+      step: "signup-confirmation", channel: "email", targetMasked: "a***@example.com",
+    });
+    await expect(client(fetch).signup("signup-1")).resolves.toMatchObject({ status: "binding_required" });
+    expect(requests[1]).toEqual({
+      url: "https://auth.example.com/api/auth/signup",
+      body: { signupTicket: "signup-1", deviceId: "device-1" },
+    });
+  });
+
+  it("parses handoff poll results, including the nested login outcome", async () => {
+    const results = [
+      { status: "denied" },
+      {
+        status: "approved",
+        outcome: {
+          status: "ok", accessToken: "access", refreshToken: "refresh",
+          membership: { id: "m1", kind: "personal", role: "owner", displayName: "Cindy", email: null, orgId: null, orgName: null },
+        },
+      },
+      { status: "approved", outcome: { status: "mystery" } },
+    ];
+    const fetch: AuthFetch = vi.fn(async () => response(200, results.shift()));
+    await expect(client(fetch).pollQrHandoff("h1", "secret")).resolves.toEqual({ status: "denied" });
+    await expect(client(fetch).pollQrHandoff("h1", "secret")).resolves.toMatchObject({
+      status: "approved", outcome: { status: "ok" },
+    });
+    await expect(client(fetch).pollQrHandoff("h1", "secret")).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+
+  it("round-trips QR login links and rejects foreign or tampered codes", () => {
+    const id = "A".repeat(22);
+    const scanToken = "b".repeat(32);
+    expect(resolveQrLoginBaseUrl("https://cindy.com.cn")).toBe("https://cindy.cn/app/login");
+    expect(resolveQrLoginBaseUrl("https://www.cindy.com.cn/")).toBe("https://cindy.cn/app/login");
+    expect(resolveQrLoginBaseUrl("https://www.cindy.app")).toBe("https://cindy.app/app/login");
+    expect(resolveQrLoginBaseUrl("http://localhost:3000")).toBe("http://localhost:3000/app/login");
+
+    const link = encodeQrLoginUrl(resolveQrLoginBaseUrl("https://cindy.com.cn"), {
+      kind: "handoff", region: "cn", id, scanToken,
+      deviceName: "林的 MacBook Pro", platform: "darwin",
+    });
+    expect(link.startsWith("https://cindy.cn/app/login?cindy_login=")).toBe(true);
+    expect(decodeQrLoginUrl(link)).toEqual({
+      kind: "handoff", region: "cn", id, scanToken,
+      deviceName: "林的 MacBook Pro", platform: "darwin",
+    });
+    expect(decodeQrLoginUrl(encodeQrLoginUrl("https://cindy.app/download/", {
+      kind: "handoff", region: "global", id, scanToken,
+    }))).toEqual({ kind: "handoff", region: "global", id, scanToken });
+
+    const encodedParam = new URL(link).searchParams.get("cindy_login")!;
+    for (const scheme of ["cindy", "cindycn", "cindydev"]) {
+      expect(decodeQrLoginUrl(`${scheme}://qr-login?cindy_login=${encodedParam}`)).toEqual({
+        kind: "handoff", region: "cn", id, scanToken,
+        deviceName: "林的 MacBook Pro", platform: "darwin",
+      });
+    }
+
+    const tampered = new URL(link);
+    tampered.searchParams.set("cindy_login", "eyJ2IjoxLCJrIjoicyIsInIiOiJtYXJzIn0");
+    expect(decodeQrLoginUrl(tampered.toString())).toBeNull();
+    expect(decodeQrLoginUrl("https://cindy.app/download/")).toBeNull();
+    expect(decodeQrLoginUrl(`javascript://qr-login?cindy_login=${encodedParam}`)).toBeNull();
+    expect(decodeQrLoginUrl("WIFI:S:home;T:WPA;P:secret;;")).toBeNull();
   });
 
   it("parses all auth-server outcome states", async () => {
@@ -463,6 +720,69 @@ describe("CindyAuthClient", () => {
     expect(fetch.mock.calls[3]?.[1]?.headers).not.toHaveProperty(
       "Authorization",
     );
+  });
+
+  it("sends contact-change steps with the account token and parses legacy contact lists", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response(200, {
+          social: [],
+          contacts: [
+            { id: "cp-1", type: "phone", value: "+8613****55", verifiedAt: "2026-11-01T00:00:00.000Z", changeable: true },
+            { type: "email", value: "a***@example.com", verifiedAt: "2026-11-01T00:00:00.000Z" },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(response(202, { status: "sent", channel: "sms", maskedTarget: "+8613****55" }))
+      .mockResolvedValueOnce(
+        response(200, { changeTicket: "ticket-1", type: "phone", expiresAt: "2026-11-01T00:10:00.000Z" }),
+      )
+      .mockResolvedValueOnce(response(202, { status: "sent" }))
+      .mockResolvedValueOnce(
+        response(200, {
+          status: "ok",
+          contact: { id: "cp-1", type: "phone", value: "+8613****66", verifiedAt: "2026-11-01T00:05:00.000Z" },
+        }),
+      );
+    const auth = client(fetch);
+
+    const contacts = await auth.getAccountContacts("account-token");
+    expect(contacts[1]).toEqual({
+      type: "email",
+      value: "a***@example.com",
+      verifiedAt: "2026-11-01T00:00:00.000Z",
+    });
+    await auth.requestCurrentContactChangeCode("account-token", "cp-1");
+    const ticket = await auth.verifyCurrentContactChange("account-token", "cp-1", "123456");
+    const target = { type: "phone" as const, phone: "13700006666" };
+    await auth.requestNewContactChangeCode("account-token", ticket.changeTicket, target);
+    await expect(
+      auth.confirmContactChange("account-token", ticket.changeTicket, target, "654321"),
+    ).resolves.toMatchObject({ id: "cp-1", value: "+8613****66" });
+
+    const calls = fetch.mock.calls as Array<[string, { headers: Record<string, string>; body?: string }]>;
+    expect(calls.map(([url]) => url.replace("https://auth.example.com", ""))).toEqual([
+      "/api/me/identities",
+      "/api/me/contact/change/current/request-code",
+      "/api/me/contact/change/current/verify",
+      "/api/me/contact/change/request-code",
+      "/api/me/contact/change/confirm",
+    ]);
+    for (const [, init] of calls) {
+      expect(init.headers).toMatchObject({ Authorization: "Bearer account-token" });
+    }
+    expect(JSON.parse(calls[1]![1].body!)).toEqual({ contactId: "cp-1", locale: "zh-CN" });
+    expect(JSON.parse(calls[3]![1].body!)).toEqual({
+      changeTicket: "ticket-1",
+      phone: "13700006666",
+      locale: "zh-CN",
+    });
+    expect(JSON.parse(calls[4]![1].body!)).toEqual({
+      changeTicket: "ticket-1",
+      phone: "13700006666",
+      code: "654321",
+    });
   });
 
   it("uses account tokens only for account control and exchanges a resource token", async () => {
@@ -733,6 +1053,81 @@ describe("discoverSsoOrgRealm", () => {
       throw new AuthApiError("NETWORK_ERROR", 0, "offline");
     }),
   });
+  const apiClient = (region: "cn" | "global", fetch: AuthFetch) =>
+    new CindyAuthClient({
+      baseUrl: `https://${region}.example.invalid`,
+      region,
+      deviceId: "test-device",
+      clientType: "desktop",
+      fetch,
+    });
+
+  it.each(["cn", "global"] as const)(
+    "uses the valid %s discovery despite a non-JSON HTTP 418 only when opted in",
+    async (region) => {
+      const makeClient = (target: "cn" | "global") => apiClient(target, async () =>
+        target === region
+          ? response(200, discovery(target))
+          : new Response("<html>blocked</html>", { status: 418 }),
+      );
+      const clients = { cn: makeClient("cn"), global: makeClient("global") };
+      await expect(discoverSsoOrgRealm("corp", clients)).rejects.toMatchObject({
+        code: "ORG_REALM_UNAVAILABLE",
+      });
+      await expect(discoverSsoOrgRealm("corp", clients, {
+        allowPartialSuccess: true,
+      })).resolves.toEqual({
+        region,
+        discovery: discovery(region),
+        unconfirmedRegion: region === "cn" ? "global" : "cn",
+      });
+    },
+  );
+
+  it.each(["cn", "global"] as const)(
+    "waits for the peer timeout before selecting the valid %s discovery",
+    async (region) => {
+      vi.useFakeTimers();
+      try {
+        const makeClient = (target: "cn" | "global") => apiClient(target, async (_url, init) => {
+          if (target === region) return response(200, discovery(target));
+          return new Promise<AuthFetchResponse>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(
+              new DOMException("timed out", "AbortError"),
+            ), { once: true });
+          });
+        });
+        const settled = vi.fn();
+        const result = discoverSsoOrgRealm("corp", {
+          cn: makeClient("cn"), global: makeClient("global"),
+        }, { allowPartialSuccess: true });
+        const failed = vi.fn();
+        const outcome = result.then(settled, failed);
+        await vi.advanceTimersByTimeAsync(14_999);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await outcome;
+        expect(failed).not.toHaveBeenCalled();
+        expect(settled).toHaveBeenCalledExactlyOnceWith({
+          region,
+          discovery: discovery(region),
+          unconfirmedRegion: region === "cn" ? "global" : "cn",
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ["empty connections", { ...discovery("cn"), connections: [] }, "ORG_SSO_NOT_FOUND"],
+    ["wrong region", discovery("global"), "ORG_REALM_UNAVAILABLE"],
+    ["invalid connection", { ...discovery("cn"), connections: [{ connectionId: "" }] }, "ORG_REALM_UNAVAILABLE"],
+  ] as const)("does not treat %s as a valid hit", async (_label, data, code) => {
+    await expect(discoverSsoOrgRealm("corp", {
+      cn: apiClient("cn", async () => response(200, data)), global: notFound(),
+    }, { allowPartialSuccess: true })).rejects.toMatchObject({ code });
+  });
 
   it.each([
     ["cn", found("cn"), notFound()],
@@ -742,22 +1137,22 @@ describe("discoverSsoOrgRealm", () => {
     async (region, cn, global) => {
       await expect(
         discoverSsoOrgRealm("corp", { cn, global }),
-      ).resolves.toMatchObject({
+      ).resolves.toEqual({
         region,
-        discovery: { region },
+        discovery: discovery(region),
       });
     },
   );
 
-  it("rejects an identifier present in both regions as ambiguous", async () => {
+  it.each([false, true])("rejects dual hits as ambiguous (allowPartialSuccess=%s)", async (allowPartialSuccess) => {
     await expect(
-      discoverSsoOrgRealm("corp", { cn: found("cn"), global: found("global") }),
+      discoverSsoOrgRealm("corp", { cn: found("cn"), global: found("global") }, { allowPartialSuccess }),
     ).rejects.toMatchObject({ code: "ORG_REALM_AMBIGUOUS" });
   });
 
-  it("preserves not-found only when both regions explicitly report it", async () => {
+  it.each([false, true])("preserves dual not-found (allowPartialSuccess=%s)", async (allowPartialSuccess) => {
     await expect(
-      discoverSsoOrgRealm("corp", { cn: notFound(), global: notFound() }),
+      discoverSsoOrgRealm("corp", { cn: notFound(), global: notFound() }, { allowPartialSuccess }),
     ).rejects.toMatchObject({ code: "ORG_SSO_NOT_FOUND" });
   });
 
@@ -765,6 +1160,29 @@ describe("discoverSsoOrgRealm", () => {
     await expect(
       discoverSsoOrgRealm("corp", { cn: found("cn"), global: unavailable() }),
     ).rejects.toMatchObject({ code: "ORG_REALM_UNAVAILABLE" });
+  });
+
+  it.each([
+    [found("cn"), unavailable(), "cn"],
+    [unavailable(), found("global"), "global"],
+  ] as const)("accepts a single valid hit with an unavailable peer when opted in", async (cn, global, region) => {
+    await expect(discoverSsoOrgRealm("corp", { cn, global }, {
+      allowPartialSuccess: true,
+    })).resolves.toEqual({
+      region,
+      discovery: discovery(region),
+      unconfirmedRegion: region === "cn" ? "global" : "cn",
+    });
+  });
+
+  it.each([
+    [notFound(), unavailable()],
+    [unavailable(), notFound()],
+    [unavailable(), unavailable()],
+  ])("preserves unavailable when no region has a valid hit", async (cn, global) => {
+    await expect(discoverSsoOrgRealm("corp", { cn, global }, {
+      allowPartialSuccess: true,
+    })).rejects.toMatchObject({ code: "ORG_REALM_UNAVAILABLE" });
   });
 });
 
@@ -814,9 +1232,9 @@ describe("auth session realm record", () => {
 });
 
 describe("reduceAuthFlow", () => {
-  it("keeps a cross-region discovery pending until the user confirms", () => {
+  it.each(["cn", "global"] as const)("keeps a %s enterprise pending until confirmation, or returns to the build region on cancellation", (targetRegion) => {
     const providers = {
-      region: "global" as const,
+      region: targetRegion === "cn" ? ("global" as const) : ("cn" as const),
       attribution: "email" as const,
       email: true,
       phone: false,
@@ -825,22 +1243,22 @@ describe("reduceAuthFlow", () => {
     const methods = [
       {
         type: "sso" as const,
-        connectionId: "cn-sso",
+        connectionId: `${targetRegion}-sso`,
         protocol: "oidc" as const,
-        orgName: "CN Corp",
+        orgName: `${targetRegion} Corp`,
         connectionName: "Enterprise SSO",
         ssoRequired: false,
       },
     ];
     const confirmation = reduceAuthFlow(null, {
       type: "realm-switch-required",
-      targetRegion: "cn",
+      targetRegion,
       providers,
       methods,
     });
     expect(confirmation).toEqual({
       step: "realm-confirmation",
-      targetRegion: "cn",
+      targetRegion,
       providers,
       methods,
     });
@@ -859,6 +1277,10 @@ describe("reduceAuthFlow", () => {
       email: "",
       methods,
     });
+    expect(reduceAuthFlow(confirmation, {
+      type: "providers-loaded",
+      providers: confirmation.providers,
+    })).toEqual({ step: "identifier", providers });
   });
 
   it("projects secret-bearing outcomes into public states", () => {
@@ -904,4 +1326,38 @@ describe("reduceAuthFlow", () => {
     });
     expect(JSON.stringify(state)).not.toContain("secret-sso-ticket");
   });
+});
+
+describe("Passport recovery Retry-After", () => {
+  it.each([false, true])(
+    "preserves 503 cooldown (invalid JSON=%s)",
+    async (invalidJson) => {
+      const now = Date.now();
+      const c = client(async () => ({
+        ok: false,
+        status: 503,
+        headers: {
+          get: (name: string) =>
+            name.toLowerCase() === "retry-after" ? "600" : null,
+        },
+        json: async () => {
+          if (invalidJson) throw new Error("not JSON");
+          return { error: { code: "BUSY" } };
+        },
+      }));
+      for (const request of [
+        () => c.refreshAccount("test-passport"),
+        () => c.exchangeAccountMembership("test-access", "original"),
+      ]) {
+        const error = await request().catch((e: unknown) => e);
+        expect(error).toMatchObject({
+          statusCode: 503,
+          retryAt: expect.any(Number),
+        });
+        expect((error as AuthApiError).retryAt).toBeGreaterThanOrEqual(
+          now + 600_000,
+        );
+      }
+    },
+  );
 });

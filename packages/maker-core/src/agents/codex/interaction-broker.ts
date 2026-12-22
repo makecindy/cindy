@@ -6,7 +6,7 @@ export interface CodexInteractionBrokerKey {
 }
 
 export interface CodexInteractionBrokerMeta extends CodexInteractionBrokerKey {
-  kind: 'request_user_input' | 'dynamic_tool';
+  kind: 'request_user_input' | 'dynamic_tool' | 'mcp_elicitation';
   threadId?: string;
   turnId?: string | null;
   itemId?: string | null;
@@ -22,13 +22,6 @@ function brokerKey(key: CodexInteractionBrokerKey): string {
   return `${key.connectionId}:${String(key.requestId)}`;
 }
 
-/**
- * Tracks Codex server requests that are waiting for user/UI input.
- *
- * The stable key is connectionId + server JSON-RPC request id. Thread/turn/item
- * ids are kept as metadata and cancellation indexes because Codex may auto-clear
- * requests during turn interrupt/complete or across minor protocol versions.
- */
 export class CodexInteractionBroker<T> {
   private readonly pending = new Map<string, PendingInteraction<T>>();
 

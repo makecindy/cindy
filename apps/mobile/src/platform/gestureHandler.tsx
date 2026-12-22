@@ -12,16 +12,16 @@ import type {
   GestureHandlerRootView as GestureHandlerRootViewApi,
 } from 'react-native-gesture-handler';
 import type {
+  FullSwipeExitMode,
   SwipeableMethods,
   SwipeableProps,
-} from 'react-native-gesture-handler/ReanimatedSwipeable';
-import type { SwipeableProps as ClassicSwipeableProps } from 'react-native-gesture-handler/Swipeable';
+} from './ReanimatedSwipeable';
+import type { SwipeableProps as ClassicSwipeableProps } from './ClassicSwipeable';
 
 type GestureHandlerModule = typeof import('react-native-gesture-handler');
-type ReanimatedSwipeableModule =
-  typeof import('react-native-gesture-handler/ReanimatedSwipeable');
+type ReanimatedSwipeableModule = typeof import('./ReanimatedSwipeable');
 type ClassicSwipeableModule =
-  typeof import('react-native-gesture-handler/Swipeable');
+  typeof import('./ClassicSwipeable');
 
 const isStoreClient =
   Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
@@ -44,7 +44,7 @@ function loadReanimatedSwipeable(): ReanimatedSwipeableModule | null {
   if (isStoreClient) return null;
   if (reanimatedSwipeableModule === undefined) {
     reanimatedSwipeableModule = require(
-      'react-native-gesture-handler/ReanimatedSwipeable',
+      './ReanimatedSwipeable',
     ) as ReanimatedSwipeableModule;
   }
   return reanimatedSwipeableModule;
@@ -54,7 +54,7 @@ function loadClassicSwipeable(): ClassicSwipeableModule | null {
   if (isStoreClient) return null;
   if (classicSwipeableModule === undefined) {
     classicSwipeableModule = require(
-      'react-native-gesture-handler/Swipeable',
+      './ClassicSwipeable',
     ) as ClassicSwipeableModule;
   }
   return classicSwipeableModule;
@@ -97,7 +97,7 @@ const NoopReanimatedSwipeable = forwardRef<SwipeableMethods, SwipeableProps>(
   ({ children, containerStyle, testID }, ref) => {
     useImperativeHandle(ref, () => noopSwipeableMethods, []);
     return (
-      <View style={containerStyle} testID={testID}>
+      <View style={containerStyle as ViewProps["style"]} testID={testID}>
         {children}
       </View>
     );
@@ -116,7 +116,7 @@ const NoopClassicSwipeable = forwardRef<ClassicSwipeableMethods, ClassicSwipeabl
   ({ children, containerStyle, testID }, ref) => {
     useImperativeHandle(ref, () => noopSwipeableMethods, []);
     return (
-      <View style={containerStyle} testID={testID}>
+      <View style={containerStyle as ViewProps["style"]} testID={testID}>
         {children}
       </View>
     );
@@ -149,7 +149,7 @@ export const SwipeDirection = loadReanimatedSwipeable()?.SwipeDirection ?? {
   RIGHT: 'right',
 };
 
-export type { SwipeableMethods, SwipeableProps };
+export type { FullSwipeExitMode, SwipeableMethods, SwipeableProps };
 export type GestureHandlerRootViewProps = ComponentProps<
   typeof GestureHandlerRootView
 >;

@@ -1,37 +1,13 @@
 import { windowBehaviorSettings } from './WindowBehaviorSection.settings-search';
-/**
- * WindowBehaviorSection — 「应用行为」section:本机相关的应用级开关。
- *
- * 应用设置:
- *  - 登录电脑后自动启动:Windows / macOS 的系统登录启动项,默认不注册。
- *  - 菜单栏余量:macOS 14+ 的原生菜单栏项,默认开启。
- *  1. 「保持电脑唤醒」(keepAwake):main 用 powerSaveBlocker 防系统休眠、放行锁屏,
- *     让后台 agent / 定时任务持续运行。跨平台生效(mac/win/linux),故常驻显示。
- *  2. 「关闭主窗口时」:Windows 选择退出或收起到托盘,Linux 选择退出或最小化。
- *  3. 「后台窗口首次左键点击仅激活不透传」(swallowActivationClick,PR #446):仅
- *     macOS + Windows 有实际效果,Linux 上两条底层路径均 no-op,故该行在 Linux 隐藏。
- *
- * 各项放在同一张卡片里、以分割线隔开,与「协同」「Agent 资源占用」同一套设置行样式
- * (settingsRowClasses)。平台不支持的行不渲染,分割线只出现在可见行之间。
- */
 
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
 
-import { Switch } from '@/components/ui/switch';
-import { cn } from '@/lib/utils';
-import {
-  SETTINGS_CARD_CLASS,
-  SETTINGS_ROW_CLASS,
-  SETTINGS_ROW_DIVIDER_CLASS,
-  SETTINGS_ROW_HINT_CLASS,
-  SETTINGS_ROW_LABEL_CLASS,
-  SETTINGS_SECTION_TITLE_CLASS,
-} from './settingsRowClasses';
+import { SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useSwallowActivationClickSettings } from '@/hooks/useSwallowActivationClickSettings';
-import { useKeepAwakeSetting } from '@/hooks/useKeepAwakeSetting';
+import { BehaviorRow } from './BehaviorRow';
 import { useLoginItemSetting } from '@/hooks/useLoginItemSetting';
 import { useMenubarSetting } from '@/hooks/useMenubarSetting';
 import {
@@ -43,64 +19,15 @@ import {
 
 type DesktopCloseBehavior = LinuxCloseBehavior | WindowsCloseBehavior;
 
-/** 一行开关:左侧标签 + 说明(+ 可选补充说明行),右侧开关。 */
-function BehaviorRow({
-  id,
-  'data-setting-id': settingId,
-  label,
-  hint,
-  note,
-  checked,
-  onCheckedChange,
-  ariaLabel,
-  disabled,
-}: {
-  id?: string;
-  'data-setting-id': string;
-  label: string;
-  hint: string;
-  note?: ReactNode;
-  checked: boolean;
-  onCheckedChange: (next: boolean) => void;
-  ariaLabel: string;
-  disabled?: boolean;
-}) {
-  return (
-    <div id={id} className={SETTINGS_ROW_CLASS}>
-      <div className="flex min-w-0 flex-col gap-1">
-        <p className={SETTINGS_ROW_LABEL_CLASS} style={{ letterSpacing: '0.12px' }}>
-          {label}
-        </p>
-        <p className={cn('whitespace-pre-line', SETTINGS_ROW_HINT_CLASS)}>
-          {hint}
-        </p>
-        {note}
-      </div>
-
-      <Switch data-setting-id={settingId}
-        checked={checked}
-        onCheckedChange={onCheckedChange}
-        aria-label={ariaLabel}
-        disabled={disabled}
-      />
-    </div>
-  );
-}
-
 export function WindowBehaviorSection() {
   const { enabled, setEnabled } = useSwallowActivationClickSettings();
-  const { keepAwake, setKeepAwake } = useKeepAwakeSetting();
   const loginItem = useLoginItemSetting();
   const menubar = useMenubarSetting();
   const { t } = useTranslation();
-  // macOS 上 acceptFirstMouse 是 Cocoa 级参数、只在 BrowserWindow 构造时读一次,
-  // 用户切完开关下次启动才生效——单独渲染一行"需要重启应用"避免和主 hint 混在
-  // 同一段落里被忽略。Windows 上是 renderer JS 即时生效,不加提示。
   const isMac = window.electronAPI?.platform === 'darwin';
-  // swallowActivationClick 仅 mac/win 有效,Linux 上隐藏该行;keepAwake 跨平台常驻。
-  const showsSwallowActivationClick = isMac || window.electronAPI?.platform === 'win32';
   const isWindows = window.electronAPI?.platform === 'win32';
   const isLinux = window.electronAPI?.platform === 'linux';
+  const showsSwallowActivationClick = isMac || isWindows || isLinux;
   const [closeBehavior, setCloseBehaviorState] = useState<DesktopCloseBehavior | null>(null);
 
   useEffect(() => {
@@ -114,7 +41,6 @@ export function WindowBehaviorSection() {
         if (active) setCloseBehaviorState(behavior);
       })
       .catch(() => {
-        // Keep the unselected first-close state if main is unavailable.
       });
     return () => {
       active = false;
@@ -139,22 +65,7 @@ export function WindowBehaviorSection() {
     ? ['minimize', 'quit']
     : ['tray', 'quit'];
 
-  const rows: { key: string; node: ReactNode }[] = [
-    {
-      key: 'keep-awake',
-      node: (
-        <BehaviorRow
-          id={windowBehaviorSettings.devicesKeepAwake.targetId}
-          data-setting-id={windowBehaviorSettings.devicesKeepAwake.id}
-          label={t(windowBehaviorSettings.devicesKeepAwake.titleKey)}
-          hint={t(windowBehaviorSettings.devicesKeepAwake.descriptionKey)}
-          checked={keepAwake}
-          onCheckedChange={(v) => void setKeepAwake(v)}
-          ariaLabel={t(windowBehaviorSettings.devicesKeepAwake.titleKey)}
-        />
-      ),
-    },
-  ];
+  const rows: { key: string; node: ReactNode }[] = [];
 
   if (loginItem.supported) {
     rows.push({
@@ -178,7 +89,9 @@ export function WindowBehaviorSection() {
                 <p role="alert">{t(`settings.windowBehavior.loginItem.${loginItem.error}`)}</p>
               ) : loginItem.state?.requiresApproval ? (
                 <p>{t('settings.windowBehavior.loginItem.requiresApproval')}</p>
-              ) : loginItem.busy ? (
+              ) : loginItem.state?.unavailableReason === 'installation' ? (
+                <p>{t('settings.windowBehavior.loginItem.installation')}</p>
+              ) : loginItem.busy && !loginItem.state ? (
                 <p>{t('settings.windowBehavior.loginItem.loading')}</p>
               ) : null}
             </div>
@@ -189,18 +102,19 @@ export function WindowBehaviorSection() {
   }
 
   if (menubar.available) {
+    const setting = windowBehaviorSettings[isWindows ? 'trayCardLabel' : isLinux ? 'linuxTrayCardLabel' : 'menubarLabel'];
     rows.push({
       key: 'menubar',
       node: (
         <BehaviorRow
-          id={windowBehaviorSettings.menubarLabel.targetId}
-          data-setting-id={windowBehaviorSettings.menubarLabel.id}
-          label={t(windowBehaviorSettings.menubarLabel.titleKey)}
-          hint={t(windowBehaviorSettings.menubarLabel.descriptionKey)}
+          id={setting.targetId}
+          data-setting-id={setting.id}
+          label={t(setting.titleKey)}
+          hint={t(setting.descriptionKey)}
           checked={menubar.state?.enabled === true}
           disabled={menubar.busy}
           onCheckedChange={(enabled) => void menubar.setEnabled(enabled)}
-          ariaLabel={t(windowBehaviorSettings.menubarLabel.titleKey)}
+          ariaLabel={t(setting.titleKey)}
         />
       ),
     });
@@ -210,29 +124,26 @@ export function WindowBehaviorSection() {
     rows.push({
       key: 'close-behavior',
       node: (
-        <div className="cindy-segmented-row px-4 py-4">
-          <div className="flex min-w-0 flex-col gap-1">
-            <p id={windowBehaviorSettings.closeBehaviorLabel.targetId}
-              className={SETTINGS_ROW_LABEL_CLASS}
-              style={{ letterSpacing: '0.12px' }}
-            >
+        <SettingsRow
+          className="cindy-segmented-row"
+          title={
+            <span id={windowBehaviorSettings.closeBehaviorLabel.targetId}>
               {t(windowBehaviorSettings.closeBehaviorLabel.titleKey)}
-            </p>
-            <p className={SETTINGS_ROW_HINT_CLASS}>
-              {t(windowBehaviorSettings.closeBehaviorLabel.descriptionKey)}
-            </p>
-          </div>
-
-          <SegmentedControl data-setting-id={windowBehaviorSettings.closeBehaviorLabel.id}
-            aria-label={t('settings.windowBehavior.closeBehavior.aria')}
-            value={closeBehavior}
-            onValueChange={setCloseBehavior}
-            options={closeBehaviorOptions.map((behavior) => ({
-              value: behavior,
-              label: t(`settings.windowBehavior.closeBehavior.${behavior}`),
-            }))}
-          />
-        </div>
+            </span>
+          }
+          hint={t(windowBehaviorSettings.closeBehaviorLabel.descriptionKey)}
+          trailing={
+            <SegmentedControl data-setting-id={windowBehaviorSettings.closeBehaviorLabel.id}
+              aria-label={t('settings.windowBehavior.closeBehavior.aria')}
+              value={closeBehavior}
+              onValueChange={setCloseBehavior}
+              options={closeBehaviorOptions.map((behavior) => ({
+                value: behavior,
+                label: t(`settings.windowBehavior.closeBehavior.${behavior}`),
+              }))}
+            />
+          }
+        />
       ),
     });
   }
@@ -248,7 +159,7 @@ export function WindowBehaviorSection() {
           hint={t(windowBehaviorSettings.swallowActivationClickLabel.descriptionKey)}
           note={
             isMac ? (
-              <p className={SETTINGS_ROW_HINT_CLASS}>
+              <p className={SETTINGS_HINT}>
                 {t('settings.windowBehavior.macRestartNote')}
               </p>
             ) : undefined
@@ -262,19 +173,12 @@ export function WindowBehaviorSection() {
   }
 
   return (
-    <div className="flex flex-col gap-[14px]">
-      <h2 className={SETTINGS_SECTION_TITLE_CLASS}>
-        {t('settings.windowBehavior.title')}
-      </h2>
-
-      <div className={SETTINGS_CARD_CLASS}>
-        {rows.map((row, index) => (
-          <Fragment key={row.key}>
-            {index > 0 ? <div className={SETTINGS_ROW_DIVIDER_CLASS} /> : null}
-            {row.node}
-          </Fragment>
+    <SettingsSection title={t('settings.windowBehavior.title')}>
+      <SettingsCard>
+        {rows.map((row) => (
+          <Fragment key={row.key}>{row.node}</Fragment>
         ))}
-      </div>
-    </div>
+      </SettingsCard>
+    </SettingsSection>
   );
 }

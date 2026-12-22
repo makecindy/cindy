@@ -10,6 +10,7 @@ import {
   codexManagedSkillLinkName,
   prepareCodexGlobalSkillsLinks,
 } from '../maker-host/codex-global-skills';
+import { removeManagedLink } from '../maker-host/managed-dir-links';
 
 let tmpDirs: string[] = [];
 
@@ -114,6 +115,30 @@ describe('prepareCodexGlobalSkillsLinks', () => {
     await expect(fs.stat(path.join(homeDir, '.claude'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('explains how to recover from EISDIR during Skill link creation and accepts a later retry', async () => {
+    const homeDir = await makeTmpDir();
+    const codexHome = path.join(homeDir, 'history');
+    const root = path.join(homeDir, 'shared-system-skills');
+    await writeSkill(root, 'example');
+    const options = {
+      homeDir,
+      managedRoots: [root],
+      managedSkills: [{ path: path.join(root, 'example', 'SKILL.md'), claudeCommandName: 'example' }],
+    };
+    const link = vi.spyOn(fs, 'symlink').mockRejectedValueOnce(
+      Object.assign(new Error('private source path'), { code: 'EISDIR', syscall: 'symlink' }),
+    );
+    const attempt = prepareCodexGlobalSkillsLinks(codexHome, options);
+    await expect(attempt).rejects.toThrow(/cindy-example.*EISDIR.*CODEX_HOME.*skills.*NTFS.*retry/i);
+    await expect(attempt).rejects.not.toThrow('private source path');
+    expect(link).toHaveBeenCalledTimes(1);
+    const retry = await prepareCodexGlobalSkillsLinks(codexHome, options);
+    expect(retry.sources.find(source => source.name === 'cindy-example')?.status).toBe('linked');
+    const next = await prepareCodexGlobalSkillsLinks(codexHome, options);
+    expect(next.sources.find(source => source.name === 'cindy-example')?.status).toBe('kept');
+    expect(link).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['directory-conflict', 'create-error', 'replace-error', 'missing', 'cycle'] as const)(
     'rejects an incomplete managed projection (%s) instead of reporting a successful refresh',
     async (failure) => {
@@ -135,10 +160,10 @@ describe('prepareCodexGlobalSkillsLinks', () => {
           link,
           process.platform === 'win32' ? 'junction' : 'dir',
         );
-        const rm = fs.rm;
-        vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
-          if (target === link) throw Object.assign(new Error('locked entry'), { code: 'EPERM' });
-          return rm(target, options);
+        const unlink = fs.unlink;
+        vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
+          if (target === link) throw Object.assign(new Error('locked entry'), { code: 'EACCES' });
+          return unlink(target);
         });
       } else if (failure === 'create-error') {
         vi.spyOn(fs, 'symlink').mockRejectedValue(
@@ -185,6 +210,61 @@ describe('prepareCodexGlobalSkillsLinks', () => {
     expect(path.basename(paths.sharedAgentsSkillsLink)).toBe(CODEX_SHARED_AGENTS_SKILLS_LINK_NAME);
     expect(await sameRealPath(paths.legacyCodexSkillsLink, legacySkills)).toBe(true);
     expect(await sameRealPath(paths.sharedAgentsSkillsLink, agentsSkills)).toBe(true);
+  });
+
+  it('removes a managed junction without deleting its real skill directory', async () => {
+    const root = await makeTmpDir();
+    const source = path.join(root, 'home', '.agents', 'skills');
+    const link = path.join(root, 'codex', 'skills', 'xdt-agents');
+    await writeSkill(source, 'keep');
+    await fs.writeFile(path.join(source, '.git'), 'gitdir: separate-worktree');
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink(source, link, process.platform === 'win32' ? 'junction' : 'dir');
+    const rm = fs.rm;
+    vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (target === link && options?.recursive) {
+        throw Object.assign(new Error('unsafe recursive junction removal'), { code: 'EPERM' });
+      }
+      return rm(target, options);
+    });
+    if (process.platform === 'win32') {
+      const unlink = fs.unlink;
+      vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
+        if (target === link) throw Object.assign(new Error('junction unlink denied'), { code: 'EPERM' });
+        return unlink(target);
+      });
+    }
+
+    expect(await removeManagedLink(link)).toBe(true);
+    await expect(fs.lstat(link)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(source, 'keep', 'SKILL.md'), 'utf8')).toContain('body');
+    expect(await fs.readFile(path.join(source, '.git'), 'utf8')).toBe('gitdir: separate-worktree');
+  });
+
+  it('retires legacy aggregate junctions without deleting their skill sources', async () => {
+    const root = await makeTmpDir();
+    const homeDir = path.join(root, 'home');
+    const codexHome = path.join(root, 'codex');
+    const source = path.join(homeDir, '.agents', 'skills');
+    const legacyAggregate = path.join(codexHome, 'global_skills');
+    await writeSkill(source, 'keep');
+    await fs.writeFile(path.join(source, '.git'), 'gitdir: separate-worktree');
+    await fs.mkdir(legacyAggregate, { recursive: true });
+    const legacyLink = path.join(legacyAggregate, 'agents');
+    await fs.symlink(source, legacyLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const rm = fs.rm;
+    vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (target === legacyLink && options?.recursive) {
+        throw Object.assign(new Error('unsafe recursive junction removal'), { code: 'EPERM' });
+      }
+      return rm(target, options);
+    });
+
+    await prepareCodexGlobalSkillsLinks(codexHome, { homeDir });
+
+    await expect(fs.lstat(legacyAggregate)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(source, 'keep', 'SKILL.md'), 'utf8')).toContain('body');
+    expect(await fs.readFile(path.join(source, '.git'), 'utf8')).toBe('gitdir: separate-worktree');
   });
 
   it('skips missing source roots without failing the scan-entry setup', async () => {
@@ -270,4 +350,166 @@ describe('prepareCodexGlobalSkillsLinks', () => {
     );
     expect(await sameRealPath(paths.legacyCodexSkillsLink, legacySkills)).toBe(true);
   });
+
+  it.each([
+    ['CindyGlobal', 'CindyGlobal-dev2-personal'],
+    ['Cindy', 'CindyGlobal'],
+    ['CindyDev', 'Cindy-dev2'],
+  ] as const)(
+    'replaces active and retires obsolete managed links created by sibling profile %s when switching to %s',
+    async (siblingProfile, currentProfile) => {
+      const root = await makeTmpDir();
+      const homeDir = path.join(root, 'home');
+      const appDataDir = path.join(root, 'app-data');
+      const codexHome = path.join(homeDir, '.codex');
+      const sharedBuiltInRoot = path.join(appDataDir, 'Cindy', 'shared-system-skills');
+      const siblingDir = path.join(appDataDir, siblingProfile);
+      const currentDir = path.join(appDataDir, currentProfile);
+      const siblingPrSnapshot = path.join(
+        siblingDir,
+        'owners',
+        'abae59844621cadf5062',
+        'ghost-install-state',
+        'skill-snapshots',
+        '_ns',
+        '_root',
+        'cindy-github',
+        'rev-a',
+      );
+      const siblingOnlySnapshot = path.join(
+        siblingDir,
+        'owners',
+        'abae59844621cadf5062',
+        'ghost-install-state',
+        'skill-snapshots',
+        '_ns',
+        '_root',
+        'sibling-only',
+        'rev-a',
+      );
+      const currentPrSnapshot = path.join(
+        currentDir,
+        'owners',
+        'abae59844621cadf5062',
+        'ghost-install-state',
+        'skill-snapshots',
+        '_ns',
+        '_root',
+        'cindy-github',
+        'rev-b',
+      );
+      await writeSkill(path.join(siblingPrSnapshot, 'skills'), 'pr');
+      await writeSkill(path.join(siblingOnlySnapshot, 'skills'), 'extra');
+      await writeSkill(path.join(currentPrSnapshot, 'skills'), 'pr');
+
+      const prCommand = 'cindy-plugin-_root__cindy-github:pr';
+      const extraCommand = 'cindy-plugin-_root__sibling-only:extra';
+      const prLink = path.join(codexHome, 'skills', codexManagedSkillLinkName(prCommand));
+      const extraLink = path.join(codexHome, 'skills', codexManagedSkillLinkName(extraCommand));
+
+      await prepareCodexGlobalSkillsLinks(codexHome, {
+        homeDir,
+        appDataDir,
+        managedRoots: [siblingDir, sharedBuiltInRoot],
+        managedSkills: [
+          { path: path.join(siblingPrSnapshot, 'skills', 'pr', 'SKILL.md'), claudeCommandName: prCommand },
+          { path: path.join(siblingOnlySnapshot, 'skills', 'extra', 'SKILL.md'), claudeCommandName: extraCommand },
+        ],
+      });
+      expect(await sameRealPath(prLink, path.join(siblingPrSnapshot, 'skills', 'pr'))).toBe(true);
+      expect(await sameRealPath(extraLink, path.join(siblingOnlySnapshot, 'skills', 'extra'))).toBe(true);
+
+      await prepareCodexGlobalSkillsLinks(codexHome, {
+        homeDir,
+        appDataDir,
+        managedRoots: [currentDir, sharedBuiltInRoot],
+        managedSkills: [
+          { path: path.join(currentPrSnapshot, 'skills', 'pr', 'SKILL.md'), claudeCommandName: prCommand },
+        ],
+      });
+      expect(await sameRealPath(prLink, path.join(currentPrSnapshot, 'skills', 'pr'))).toBe(true);
+      await expect(fs.lstat(extraLink)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readFile(path.join(siblingPrSnapshot, 'skills', 'pr', 'SKILL.md'), 'utf8')).toContain('name: pr');
+      expect(await fs.readFile(path.join(siblingOnlySnapshot, 'skills', 'extra', 'SKILL.md'), 'utf8')).toContain('name: extra');
+
+      await removeManagedLink(prLink);
+      await fs.symlink(
+        path.join(siblingPrSnapshot, 'skills', 'pr'),
+        prLink,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      await fs.rm(siblingDir, { recursive: true, force: true });
+
+      await prepareCodexGlobalSkillsLinks(codexHome, {
+        homeDir,
+        appDataDir,
+        managedRoots: [currentDir, sharedBuiltInRoot],
+        managedSkills: [
+          { path: path.join(currentPrSnapshot, 'skills', 'pr', 'SKILL.md'), claudeCommandName: prCommand },
+        ],
+      });
+      expect(await sameRealPath(prLink, path.join(currentPrSnapshot, 'skills', 'pr'))).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      label: 'non-Cindy app directory under appDataDir',
+      targetParts: ['OtherApp', 'owners', 'owner-a', 'ghost-install-state', 'skill-snapshots', 'p', 'rev', 'skills', 'pr'],
+      relativeAppDataDir: false,
+    },
+    {
+      label: 'dialogue workspace inside sibling Cindy profile',
+      targetParts: ['CindyGlobal', 'dialogues', 'chat-1', 'ghost-install-state', 'skill-snapshots', 'p', 'rev', 'skills', 'pr'],
+      relativeAppDataDir: false,
+    },
+    {
+      label: 'non-skill directory under sibling Cindy profile owner',
+      targetParts: ['CindyGlobal', 'owners', 'owner-a', 'dialogues', 'pr'],
+      relativeAppDataDir: false,
+    },
+    {
+      label: 'non-absolute appDataDir option',
+      targetParts: ['CindyGlobal', 'owners', 'owner-a', 'ghost-install-state', 'skill-snapshots', 'p', 'rev', 'skills', 'pr'],
+      relativeAppDataDir: true,
+    },
+  ])(
+    'preserves foreign symlink and rejects replacement for $label',
+    async ({ targetParts, relativeAppDataDir }) => {
+      const root = await makeTmpDir();
+      const homeDir = path.join(root, 'home');
+      const appDataDir = path.join(root, 'app-data');
+      const codexHome = path.join(homeDir, '.codex');
+      const currentDir = path.join(appDataDir, 'CindyGlobal-dev2-personal');
+      const currentSnapshot = path.join(
+        currentDir,
+        'owners',
+        'owner-a',
+        'ghost-install-state',
+        'skill-snapshots',
+        'p',
+        'rev',
+      );
+      const foreignTarget = path.join(appDataDir, ...targetParts);
+      await writeSkill(path.join(currentSnapshot, 'skills'), 'pr');
+      await fs.mkdir(foreignTarget, { recursive: true });
+      await fs.mkdir(path.join(codexHome, 'skills'), { recursive: true });
+
+      const command = 'cindy-plugin-_root__cindy-github:pr';
+      const link = path.join(codexHome, 'skills', codexManagedSkillLinkName(command));
+      await fs.symlink(foreignTarget, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+      await expect(
+        prepareCodexGlobalSkillsLinks(codexHome, {
+          homeDir,
+          appDataDir: relativeAppDataDir ? 'relative-app-data' : appDataDir,
+          managedRoots: [currentDir],
+          managedSkills: [
+            { path: path.join(currentSnapshot, 'skills', 'pr', 'SKILL.md'), claudeCommandName: command },
+          ],
+        }),
+      ).rejects.toThrow('foreign skill link is preserved');
+      expect(await sameRealPath(link, foreignTarget)).toBe(true);
+    },
+  );
 });

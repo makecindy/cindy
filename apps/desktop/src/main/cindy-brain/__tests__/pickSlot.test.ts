@@ -1,5 +1,3 @@
-/** pickSlot.test — 目录选择槽(pick)的假 deps 单测。 */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../../shared/ghost';
@@ -81,6 +79,33 @@ describe('pickSlot · 资格审与载荷校验', () => {
 });
 
 describe('pickSlot · 授权 = 用户亲选', () => {
+  it('files 选择由整体安装批准覆盖，未声明、停用或取消不签发引用', async () => {
+    const ghost = pickGhost({ node: false });
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.manifest.agent = { hostTools: ['files'] };
+    const issueDirectory = vi.fn(async () => 'directory-fixture');
+    const { slot, deps } = makeSlot({ getGhost: () => ghost, issueDirectory });
+    expect(await slot.handleRequest('pick-ghost', { mode: 'directory', access: 'files' })).toEqual({
+      ok: true, name: 'projects', directoryRef: 'directory-fixture',
+    });
+    expect(deps.showDirectoryDialog).toHaveBeenCalledWith(expect.objectContaining({ fileAccess: true }));
+    ghost.manifest.agent.hostTools = [];
+    expect(await slot.handleRequest('pick-ghost', { mode: 'directory', access: 'files' })).toMatchObject({
+      ok: false, errorCode: 'PERMISSION_DENIED',
+    });
+    expect(issueDirectory).toHaveBeenCalledTimes(1);
+    ghost.manifest.agent.hostTools = ['files'];
+    ghost.enabled = false;
+    expect(await slot.handleRequest('pick-ghost', { mode: 'directory', access: 'files' })).toMatchObject({
+      ok: false, errorCode: 'PERMISSION_DENIED',
+    });
+    expect(issueDirectory).toHaveBeenCalledTimes(1);
+    ghost.enabled = true;
+    const cancelled = makeSlot({ getGhost: () => ghost, issueDirectory, showDirectoryDialog: async () => null });
+    expect(await cancelled.slot.handleRequest('pick-ghost', { mode: 'directory', access: 'files' })).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(issueDirectory).toHaveBeenCalledTimes(1);
+  });
+
   it('用户选中:node 槽插件拿到 path;deposit:true 再拿票据', async () => {
     const { slot, deps } = makeSlot();
     const result = await slot.handleRequest('pick-ghost', {
@@ -243,12 +268,7 @@ describe('pickSlot · 骚扰钳制', () => {
   });
 });
 
-// B2: real pick entry must retain directory consent/owner rules for file selection.
-// tier: unit; minimum failure input is a selected file followed by a changed install target.
 describe('file selection', () => {
-  // PR #7924: a valid directory can leave no generated-file budget. Unit through
-  // the real pick request entry; earlier tests only selected short media paths.
-  // Reject before native UI or import rather than reporting INTERNAL after selection.
   it('rejects an exhausted Library path budget before opening the file selector', async () => {
     const ghost = pickGhost({ node: false }); ghost.manifest.library = true;
     const showFileDialog = vi.fn(async () => ['/selected/file.txt']);
@@ -280,9 +300,6 @@ describe('file selection', () => {
     expect(importFiles).not.toHaveBeenCalled();
   });
 
-  // #4423417275, unit: real pick entry must report committed Library refs even
-  // when a later deposit cannot be issued. Existing coverage only issued tickets
-  // successfully; minimum input is an imported file above the ticket size limit.
   it('retains every imported file when ticket issuance fails midway through the batch', async () => {
     const ghost = pickGhost({ node: false }); ghost.manifest.library = true;
     const imported = [
@@ -309,9 +326,6 @@ describe('file selection', () => {
   });
 });
 
-// Regression: native pick had no call hold or cancellation binding. Tier: unit.
-// Real dispatcher + slot; minimal input is one open panel past 330s, or a late
-// selection after caller cancellation. Only native UI and import/deposit sinks are fakes.
 describe('call-bound pick lifetime', () => {
   it.each(['directory', 'file'] as const)('holds %s selection past 330s and releases after delivery', async mode => {
     vi.useFakeTimers();

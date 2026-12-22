@@ -1,18 +1,16 @@
-import { useMemo, useRef, useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
+import { useWebViewLifetime } from "@/session/useWebViewLifetime";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
 import { spacing, textStyles, useTheme } from "@/theme";
-import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
-import { Minus, Plus, Scan } from "lucide-react-native";
+import { MermaidDiagramWebView } from "./mermaidWebView";
 import {
-  MermaidDiagramWebView,
-  type MermaidDiagramWebViewHandle,
-} from "./mermaidWebView";
-import { MOBILE_DRAWIO_JS } from "./documentPreviewAssets.generated";
+  getCachedDrawioRuntime,
+  loadDrawioRuntime,
+} from "./webviewRuntimeAssets";
 
-/** The same offline draw.io distribution as desktop; document data never becomes script. */
 export function DiagramDocumentPreview({
   source,
   name,
@@ -22,12 +20,38 @@ export function DiagramDocumentPreview({
 }) {
   const { colors, mode } = useTheme();
   const { t } = useTranslation();
-  const diagram = useRef<MermaidDiagramWebViewHandle>(null);
   const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const drawio = /\.(drawio(?:\.svg)?|dio)$/i.test(name);
+  const [loadedDrawio, setLoadedDrawio] = useState<string | null>(() => (drawio ? getCachedDrawioRuntime() : null));
+  const cachedDrawio = drawio && loadedDrawio === null ? getCachedDrawioRuntime() : null;
+  const drawioJs = loadedDrawio ?? cachedDrawio;
+  useEffect(() => {
+    setFailed(false);
+  }, [name, source]);
+  useEffect(() => {
+    if (!drawio || loadedDrawio !== null) return;
+    if (cachedDrawio !== null) {
+      setLoadedDrawio(cachedDrawio);
+      return;
+    }
+    let cancelled = false;
+    void loadDrawioRuntime()
+      .then((runtimeJs) => {
+        if (!cancelled) {
+          setFailed(false);
+          setLoadedDrawio(runtimeJs);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [drawio, loadedDrawio, cachedDrawio, name, source, retry]);
   const html = useMemo(() => {
-    // Mermaid never uses this document or its large bundled draw.io script.
-    if (!drawio) return "";
+    if (!drawio || drawioJs === null) return "";
     const options = JSON.stringify({
       xml: source,
       nav: true,
@@ -36,36 +60,22 @@ export function DiagramDocumentPreview({
       "dark-mode": mode === "dark" ? "1" : "0",
       "check-visible-state": false,
     }).replace(/</g, "\\u003c");
-    return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;font-src data:"><style>html,body{margin:0;min-height:100%;background:${colors.surface}}#diagram{width:100%;min-height:100vh}</style><script>var mxLoadResources=false;var mxLoadStylesheets=false;</script><script>${MOBILE_DRAWIO_JS.replace(/<\/script/gi, "<\\/script")}</script></head><body><div id="diagram" class="mxgraph"></div><script>try{const el=document.getElementById('diagram');el.setAttribute('data-mxgraph',JSON.stringify(${options}));GraphViewer.createViewerForElement(el);}catch{window.ReactNativeWebView.postMessage('error');}</script></body></html>`;
-  }, [drawio, source, colors.surface, mode]);
+    return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;font-src data:"><style>html,body{margin:0;min-height:100%;background:${colors.surface}}#diagram{width:100%;min-height:100vh}</style><script>var mxLoadResources=false;var mxLoadStylesheets=false;</script><script>${drawioJs.replace(/<\/script/gi, "<\\/script")}</script></head><body><div id="diagram" class="mxgraph"></div><script>try{const el=document.getElementById('diagram');el.setAttribute('data-mxgraph',JSON.stringify(${options}));GraphViewer.createViewerForElement(el);}catch{window.ReactNativeWebView.postMessage('error');}</script></body></html>`;
+  }, [drawio, drawioJs, source, colors.surface, mode]);
+  const renderer = useWebViewLifetime(html, retry);
+  const fail = () => {
+    if (renderer.finish()) setFailed(true);
+  };
   if (!drawio)
     return (
       <View style={styles.fill}>
         <MermaidDiagramWebView
-          ref={diagram}
           source={source}
           fill
           bare
           zoomable
           deferSource
         />
-        <PreviewToolbar>
-          <PreviewIconButton
-            icon={Minus}
-            label={t("message.attachmentPreview.zoomOut")}
-            onPress={() => diagram.current?.zoom(0.8)}
-          />
-          <PreviewIconButton
-            icon={Scan}
-            label={t("message.attachmentPreview.fit")}
-            onPress={() => diagram.current?.zoom("fit")}
-          />
-          <PreviewIconButton
-            icon={Plus}
-            label={t("message.attachmentPreview.zoomIn")}
-            onPress={() => diagram.current?.zoom(1.25)}
-          />
-        </PreviewToolbar>
       </View>
     );
   if (failed)
@@ -75,13 +85,22 @@ export function DiagramDocumentPreview({
           {t("files.preview.readFailed")}
         </Text>
         <Pressable
-          onPress={() => setFailed(false)}
+          onPress={() => {
+            setFailed(false);
+            setRetry((value) => value + 1);
+          }}
           style={{ minHeight: 48, justifyContent: "center" }}
         >
           <Text style={[textStyles.body, { color: colors.textPrimary }]}>
             {t("message.attachmentPreview.retry")}
           </Text>
         </Pressable>
+      </View>
+    );
+  if (!html)
+    return (
+      <View style={[styles.center, { backgroundColor: colors.surface }]}>
+        <ActivityIndicator color={colors.textSecondary} />
       </View>
     );
   return (
@@ -91,9 +110,10 @@ export function DiagramDocumentPreview({
       originWhitelist={["about:*"]}
       onShouldStartLoadWithRequest={(request) => request.url === "about:blank"}
       onMessage={(event) => {
-        if (event.nativeEvent.data === "error") setFailed(true);
+        if (event.nativeEvent.data === "error") fail();
       }}
-      onError={() => setFailed(true)}
+      onError={fail}
+      onRenderProcessGone={fail}
       allowFileAccess={false}
       allowUniversalAccessFromFileURLs={false}
       javaScriptCanOpenWindowsAutomatically={false}
@@ -103,4 +123,7 @@ export function DiagramDocumentPreview({
   );
 }
 
-const styles = StyleSheet.create({ fill: { flex: 1 } });
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  center: { flex: 1, alignItems: "center", justifyContent: "center" },
+});

@@ -41,6 +41,48 @@ describe('get_chat_history remote errors', () => {
 });
 
 describe('get_chat_history cursor pagination', () => {
+  const historyWithText = (text: string) => ({
+    listWorkdirs: vi.fn(), listSessions: vi.fn(), searchChatHistory: vi.fn(),
+    getMessages: vi.fn(async () => ({ ok: true as const, page: {
+      items: [{ id: 'm1', sessionId: 'task', sessionWorkingDir: null, sessionAgentKind: 'cc', sessionTitle: 'Task',
+        role: 'user', content: { text }, toolUseId: null,
+        agentMeta: null, createdAt: 1000, rewindAt: null }], nextCursor: null, hasMore: false,
+    } })),
+  }) satisfies XdtHelperHistoryDeps;
+
+  it.each([
+    ['cindy-media', 'see cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+    ['xdt-image', 'see xdt-image://task/cache-entry.png'],
+  ])('adds one image viewing hint for a %s image address', async (_scheme, text) => {
+    const registry = new XdtHelperToolRegistry();
+    registerGetChatHistoryTool(registry, { history: historyWithText(text) });
+    const result = parseText(await registry.call('get_chat_history', { session_ids: ['task'] })) as Record<string, unknown>;
+    expect(result.image_view_hint).toContain('resolve_local_path');
+    expect(result.image_view_hint).toContain('重发');
+  });
+
+  it.each([
+    ['cindy-media', 'see cindy-media://blobs/' + 'd'.repeat(64) + '.pdf'],
+    ['xdt-image', 'see xdt-image://feishu-media-files/doc-token.pdf'],
+  ])('does not add an image viewing hint for a %s PDF attachment', async (_scheme, text) => {
+    const registry = new XdtHelperToolRegistry();
+    registerGetChatHistoryTool(registry, { history: historyWithText(text) });
+    const result = parseText(await registry.call('get_chat_history', { session_ids: ['task'] }));
+    expect(result).not.toHaveProperty('image_view_hint');
+  });
+
+  it.each([undefined, 'native-anchor'])('preserves optional message clientId %s for history operations', async clientId => {
+    const row = { id: 'storage-row', clientId, sessionId: 'task', sessionWorkingDir: null, sessionAgentKind: 'cc', sessionTitle: 'Task',
+      role: 'user', content: 'question', toolUseId: null, agentMeta: null, createdAt: 1000, rewindAt: null };
+    const history = { listWorkdirs: vi.fn(), listSessions: vi.fn(), searchChatHistory: vi.fn(),
+      getMessages: vi.fn(async () => ({ ok: true as const, page: { items: [row], nextCursor: null, hasMore: false } })) };
+    const registry = new XdtHelperToolRegistry();
+    registerGetChatHistoryTool(registry, { history });
+    const result = parseText(await registry.call('get_chat_history', { session_ids: ['task'] })) as { messages: Array<{ id: string; clientId?: string }> };
+    expect(result.messages[0]).toMatchObject({ id: 'storage-row', ...(clientId ? { clientId } : {}) });
+    if (!clientId) expect(result.messages[0]).not.toHaveProperty('clientId');
+  });
+
   it('carries rowid through the public nextCursor round-trip', async () => {
     const getMessages = vi
       .fn()
@@ -221,7 +263,6 @@ describe('get_chat_history role defaults', () => {
   });
 
   it('unwraps XML-style {item:[...]} folded session_ids and roles arrays', async () => {
-    // glm 兼容层把数组参数序列化成 <item> 重复标签(同 #6369/images 病),不得报 INVALID_ARGS。
     const getMessages = vi.fn(async () => ({
       ok: true as const,
       page: { items: [], nextCursor: null, hasMore: false },
@@ -244,5 +285,59 @@ describe('get_chat_history role defaults', () => {
       roles: ['ask_user'],
       rolesDefaulted: false,
     }));
+  });
+
+  it('forwards caller scope context and surfaces cloud_incomplete and cloud_failed metadata', async () => {
+    const getMessages = vi.fn(async () => ({
+      ok: true as const,
+      page: {
+        items: [{
+          id: 'cloud:m1',
+          sessionId: 'bot-main',
+          sessionWorkingDir: '/bot',
+          sessionAgentKind: 'pi',
+          sessionTitle: 'Cindy',
+          role: 'assistant',
+          content: 'from cloud',
+          toolUseId: null,
+          agentMeta: { cloudHistory: true, cloudMessageId: 'm1' },
+          createdAt: 2_000,
+          rewindAt: null,
+        }],
+        nextCursor: null,
+        hasMore: false,
+      },
+      cloudIncomplete: true,
+      cloudFailed: [{ teammateId: 'bot_a', teammateName: 'Cindy', code: 'TIMEOUT' }],
+    }));
+    const history = {
+      resolveSessionScope: vi.fn(async () => ({ ok: true as const, sessionIds: ['bot-main'] })),
+      listWorkdirs: vi.fn(),
+      listSessions: vi.fn(),
+      getMessages,
+      searchChatHistory: vi.fn(),
+    } satisfies XdtHelperHistoryDeps;
+    const registry = new XdtHelperToolRegistry();
+    registerGetChatHistoryTool(registry, {
+      history,
+      getSessionContext: () => ({ agentKind: 'pi', workingDir: '/bot', sessionId: 'bot-main', memoryScopeKey: 'bot:bot_a' }),
+    });
+
+    const result = parseText(await registry.call('get_chat_history', {
+      session_ids: ['bot-main'],
+      from: '1970-01-01T00:00:01.000Z',
+    }));
+    expect(getMessages).toHaveBeenCalledWith(expect.objectContaining({
+      sessionIds: ['bot-main'],
+      callerSessionId: 'bot-main',
+      callerMemoryScopeKey: 'bot:bot_a',
+      requestedSessionIds: ['bot-main'],
+      scopeUnrestricted: false,
+    }));
+    expect(result.cloud_incomplete).toBe(true);
+    expect(result.cloud_failed).toEqual([{ teammateId: 'bot_a', teammateName: 'Cindy', code: 'TIMEOUT' }]);
+    expect(result.messages).toEqual([
+      expect.objectContaining({ id: 'cloud:m1', sessionId: 'bot-main', role: 'assistant', content: 'from cloud' }),
+    ]);
   });
 });

@@ -1,4 +1,4 @@
-export { AuthApiError, CindyAuthClient, retryAfterDeadline } from "./client.js";
+export { AuthApiError, CindyAuthClient, authRequestId, retryAfterDeadline } from "./client.js";
 export {
   accountVaultKey,
   isStoredAccountMetadata,
@@ -25,6 +25,14 @@ export {
   serializeAuthSessionRecord,
 } from "./sessionRealm.js";
 export { isValidEmail } from "./email.js";
+export {
+  decodeQrLoginUrl,
+  encodeQrLoginUrl,
+  QR_LOGIN_PATH,
+  QR_LOGIN_QUERY_PARAM,
+  resolveQrLoginBaseUrl,
+} from "./qrLoginPayload.js";
+export type { QrLoginPayload } from "./qrLoginPayload.js";
 export type {
   AccountMetadataVault,
   StoredAccountMetadata,
@@ -60,8 +68,16 @@ export {
   recognizeLoginMethods,
   meResponseSchema,
   membershipSchema,
+  orgSplashConfigSchema,
+  orgSplashFitModeSchema,
+  orgSplashMobileSlotSchema,
+  orgSplashPlatformSlotSchema,
+  orgSplashStatusBarStyleSchema,
   providerConfigSchema,
+  qrHandoffStateSchema,
+  qrLoginPollSchema,
   reduceAuthFlow,
+  SIGNUP_CONFIRMATION_CAPABILITY,
   socialProviderSchema,
   ssoOrgConnectionSchema,
   ssoOrgDiscoverySchema,
@@ -71,10 +87,14 @@ export {
   tokenPairSchema,
 } from "./types.js";
 export type {
+  AccountContact,
   AccountDeletionAvailability,
   AccountDeletionChallenge,
   AccountDeletionStatus,
   AccountMembership,
+  ContactChangeCodeSent,
+  ContactChangeTarget,
+  ContactChangeTicket,
   AccountTokenPair,
   AuthClientType,
   AuthFlowAction,
@@ -89,7 +109,17 @@ export type {
   DesktopAuthorizationPoll,
   LoginMethod,
   LoginOutcome,
+  OrgSplashConfig,
+  OrgSplashFitMode,
+  OrgSplashMobileSlot,
+  OrgSplashPlatformSlot,
+  OrgSplashStatusBarStyle,
   ProviderConfig,
+  QrHandoffState,
+  QrLoginHandoffCreated,
+  QrLoginPoll,
+  QrRequesterInfo,
+  SignupRequiredOutcome,
   SocialProvider,
   SsoLoginMethod,
   SsoOrgConnection,

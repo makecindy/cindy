@@ -1,7 +1,5 @@
-// Unit: native bytes become managed refs, never raw base64 in message history.
-// Existing generated-media tests do not cover native tool blocks or owner invalidation.
 import { describe, expect, it, vi } from 'vitest';
-import { materializeToolProcessMedia } from '../toolProcessMedia';
+import { materializeToolProcessMedia, setToolProcessMediaRemoteReader } from '../toolProcessMedia';
 import { ingestMedia } from '../ingest';
 import type { LedgerDb } from '../ledger';
 import fs from 'node:fs/promises';
@@ -12,6 +10,7 @@ vi.mock('../ingest', () => ({
   ingestMedia: vi.fn(async () => ({ url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' })),
 }));
 const db = {} as LedgerDb;
+setToolProcessMediaRemoteReader(materializeSshRemoteMedia);
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=',
   'base64',
@@ -26,6 +25,21 @@ describe('native tool media materialization', () => {
       expect.objectContaining({ buffer: png, mimeType: 'image/png', refs: [] }),
       db,
     );
+  });
+  it('reports only media stored from bytes the tool handed over, not addresses it only names', async () => {
+    const stored: string[] = [];
+    const remember = (url: string) => stored.push(url);
+    const image = { kind: 'image' as const, data: png.toString('base64'), mimeType: 'image/png' };
+    const dataUrl = { kind: 'image' as const, url: 'data:image/png;base64,' + png.toString('base64') };
+    const named = { kind: 'image' as const, url: 'cindy-media://blobs/' + 'b'.repeat(64) + '.png' };
+    const web = { kind: 'image' as const, url: 'https://example.com/a.png' };
+    await materializeToolProcessMedia([named, web], db, () => {}, undefined, remember);
+    expect(stored).toEqual([]);
+    await materializeToolProcessMedia([image, dataUrl, named], db, () => {}, undefined, remember);
+    expect(stored).toEqual([
+      'cindy-media://blobs/' + 'a'.repeat(64) + '.png',
+      'cindy-media://blobs/' + 'a'.repeat(64) + '.png',
+    ]);
   });
   it('rejects false media types without importing them', async () => {
     vi.mocked(ingestMedia).mockClear();

@@ -11,8 +11,8 @@ import { PaneViewportProvider } from "@/platform/AdaptiveWindowContext";
 import { useTheme } from "@/theme";
 import { NativeSheetContext } from "./NativeSheetContext";
 import type { NativeBottomSheetProps } from "./NativeBottomSheet";
+import { useNativeSheetPresentation } from "./nativeModalPresentation";
 
-/** Used for single-level sheets; nested Back/draft-veto sheets keep their existing modal contract. */
 export function NativeBottomSheet({
   visible,
   onClose,
@@ -25,6 +25,12 @@ export function NativeBottomSheet({
   const height = window.height * 0.85;
   const sheet = useRef<ModalBottomSheetRef>(null);
   const [mounted, setMounted] = useState(visible);
+  const presentation = useNativeSheetPresentation({
+    kind: "sheet-modal",
+    name: "native.bottomSheet",
+    visible: mounted,
+    awaitDismiss: false,
+  });
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const onClosedRef = useRef(onClosed);
@@ -77,13 +83,11 @@ export function NativeBottomSheet({
         contentColor={colors.textPrimary}
         scrimColor={colors.overlay}
         onDismissRequest={() => {
-          // The native sheet has already started its dismiss animation. Keep
-          // the host mounted until the controlled visible=false path awaits
-          // hide(), then let onClosed run after the animation completes.
+          presentation.markCloseRequested();
           onClose();
         }}
       >
-        <RNHostView matchContents>
+        <RNHostView matchContents={{ vertical: true }}>
           <GestureHandlerRootView style={{ maxHeight: height }}>
             <PaneViewportProvider value={{ width, height }}>
               <NativeSheetContext.Provider value={context}>

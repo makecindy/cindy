@@ -13,7 +13,6 @@ export interface KimiCodingUsageSnapshot {
   fetchedAt: number;
 }
 
-/** Exact product scope, not brand/name matching. Never send a proxy's credential to Kimi. */
 export function kimiCodingUsageEndpoint(upstream: string): string | null {
   try {
     const url = new URL(upstream);
@@ -43,9 +42,6 @@ export function isKimiCodingProvider(
   );
 }
 
-/** Official kimi-code packages/oauth/src/managed-usage.ts (0c63065fbd73).
- * Ratios are 0..1, not token totals. Missing windows are not unlimited or zero use.
- */
 export function parseKimiCodingUsage(value: unknown, fetchedAt: number): KimiCodingUsageSnapshot {
   const object = (v: unknown): v is Record<string, unknown> =>
     !!v && typeof v === 'object' && !Array.isArray(v);
@@ -97,8 +93,6 @@ export function parseKimiUsageRequest(
   };
 }
 
-/** The remote catalog strips execution routes. The host may advertise just the
- * supported runtime names; this display hint never authorizes a host-side read. */
 export function isKimiCodingProviderView(
   provider: ProviderView | undefined | null,
   agent?: AgentKind,

@@ -12,16 +12,14 @@ export {
 } from './AttachmentCollectionContext';
 import { ImageLightbox } from './ImageLightbox';
 import { VideoLightbox } from './VideoLightbox';
-import { createPortal } from 'react-dom';
-import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewScrim } from './PreviewChrome';
-import { Spinner } from '@/components/ui/spinner';
+import { LoadingPreview } from './PreviewChrome';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 const TextLightbox = lazy(() =>
   import('./TextLightbox').then((module) => ({ default: module.TextLightbox })),
 );
 import { ChatSessionFileProvider, useChatSessionFile } from './ChatSessionFileContext';
 import { ImageGalleryContext } from './ImageGalleryContext';
 
-/** Snapshot the opening collection and file origin. Live messages cannot retarget an open viewer. */
 export function AttachmentCollectionPreview({
   items: openingItems,
   source,
@@ -37,6 +35,7 @@ export function AttachmentCollectionPreview({
   initialLine?: number;
   triggerRef?: React.RefObject<HTMLElement | null>;
 }) {
+  useLightboxLayerPresence();
   const [items] = useState(() => [...openingItems]);
   const [start] = useState(() =>
     Math.max(
@@ -91,19 +90,7 @@ export function AttachmentCollectionPreview({
           <ActivePreviewCollection.Provider value={{ items, index, select, beforeLeave, restoreFocus }}>
             <Suspense
               key={item.id}
-              fallback={createPortal(
-                <>
-                  <PreviewScrim onClose={close} />
-                  <div
-                    className={`z-[9999] flex items-center justify-center ${PREVIEW_PANEL_CLASS}`}
-                    style={PREVIEW_PANEL_STYLE}
-                  >
-                    <PreviewHeader name={item.name} onClose={close} />
-                    <Spinner />
-                  </div>
-                </>,
-                document.body,
-              )}
+              fallback={<LoadingPreview name={item.name} onClose={close} />}
             >
               {index === start && initial ? (
                 initial
@@ -112,6 +99,7 @@ export function AttachmentCollectionPreview({
                   src={item.source}
                   filename={item.name}
                   {...item.image}
+                  trackPresence={false}
                   onClose={close}
                 />
               ) : item.media && (item.kind === 'video' || item.kind === 'audio') ? (
@@ -119,6 +107,7 @@ export function AttachmentCollectionPreview({
                   src={item.source}
                   filename={item.name}
                   kind={item.kind}
+                  trackPresence={false}
                   onClose={close}
                 />
               ) : (
@@ -126,6 +115,7 @@ export function AttachmentCollectionPreview({
                   filePath={item.source}
                   fileName={item.name}
                   initialLine={index === start ? initialLine : undefined}
+                  trackPresence={false}
                   onClose={close}
                 />
               )}

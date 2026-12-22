@@ -10,12 +10,18 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.TextView
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.common.annotations.UnstableReactNativeAPI
+import com.facebook.react.fabric.FabricUIManager
+import com.facebook.react.uimanager.PixelUtil
+import com.facebook.react.uimanager.UIManagerHelper
+import com.facebook.react.uimanager.common.UIManagerType
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.lang.ref.WeakReference
 
-/** Adds actions to the existing TextView selection menu; leaves native layout and handles intact. */
+@OptIn(UnstableReactNativeAPI::class)
 class CindySelectionMenuModule : Module() {
   private data class Binding(
     val view: WeakReference<TextView>,
@@ -28,10 +34,24 @@ class CindySelectionMenuModule : Module() {
     Name("CindySelectionMenu")
     Events("onAction")
 
+    Function("registerListIndent") {
+      val context = appContext.reactContext as? ReactContext ?: return@Function false
+      val manager = UIManagerHelper.getUIManager(context, UIManagerType.FABRIC) as? FabricUIManager
+        ?: return@Function false
+      manager.textEffectRegistry.register("cindy-list-indent") { props ->
+        val head = props?.getDouble("indent") ?: 0.0
+        val first = props?.getDouble("firstLineIndent") ?: 0.0
+        ListIndentSpan(
+          PixelUtil.toPixelFromDIP(if (first.isFinite()) first.coerceAtLeast(0.0) else 0.0).toInt(),
+          PixelUtil.toPixelFromDIP(if (head.isFinite()) head.coerceAtLeast(0.0) else 0.0).toInt(),
+        )
+      }
+      true
+    }
+
     AsyncFunction("attach") { tag: Int, registration: String, quoteLabel: String, sideChatLabel: String ->
       val view = appContext.findView<View>(tag) as? TextView ?: return@AsyncFunction
       detach(registration)
-      // Recycling/re-rendering can attach again before an earlier JS cleanup arrives.
       bindings.filterValues { it.view.get() === view }.keys.toList().forEach { detach(it) }
       val previous = view.customSelectionActionModeCallback
       val quoteId = View.generateViewId()
@@ -64,7 +84,6 @@ class CindySelectionMenuModule : Module() {
             sideChatId -> "side-chat"
             else -> return previous?.onActionItemClicked(mode, item) ?: false
           }
-          // Resolve at tap time: handles may have moved since the menu first appeared.
           val text = view.text
           val start = minOf(view.selectionStart, view.selectionEnd)
           val end = maxOf(view.selectionStart, view.selectionEnd)

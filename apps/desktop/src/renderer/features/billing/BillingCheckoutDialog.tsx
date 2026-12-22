@@ -9,7 +9,9 @@ import cindyIconUrl from '@/../../resources/icon.png?url';
 import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 import { billingApi } from './api';
-import type { BillingCheckoutState } from './useBillingCheckout';
+import { formatGiftCardAmount, giftCardCheckoutLine } from './giftCardPurchase';
+import { BILLING_CURRENCY } from './money';
+import { isGiftCardCheckout, type BillingCheckoutState } from './useBillingCheckout';
 
 interface BillingCheckoutDialogProps {
   state: BillingCheckoutState;
@@ -22,13 +24,23 @@ function actionOf(state: BillingCheckoutState) {
   return state.order?.paymentAction ?? state.subscription?.paymentAction ?? null;
 }
 
+function giftCardLine(state: BillingCheckoutState): { unitAmount: string; quantity: number } | null {
+  if (!isGiftCardCheckout(state)) return null;
+  const intent = state.intent?.kind === 'GIFT_CARD'
+    ? { unitAmount: state.intent.unitAmount, quantity: state.intent.request.quantity }
+    : null;
+  return giftCardCheckoutLine(intent, state.order ?? null);
+}
+
 export function BillingCheckoutDialog({
   state,
   onClose,
   onRefresh,
   onRetry,
 }: BillingCheckoutDialogProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const giftCard = giftCardLine(state);
   const action = actionOf(state);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
@@ -105,9 +117,6 @@ export function BillingCheckoutDialog({
     void billingApi.openPaymentRedirect(redirectUrl);
   }, [redirectKey, redirectUrl, state.open, state.phase]);
 
-  // 过期判定以服务端为权威：服务端只下发仍有效的动作，动作过期后轮询响应里
-  // 会把它置空。因此“曾经有动作、现在没有了”才代表过期，本地时钟偏移不会
-  // 误藏仍可支付的二维码，也不会闪现已过期动作。倒计时仅作展示。
   const hadActionRef = useRef(false);
   useEffect(() => {
     if (action) hadActionRef.current = true;
@@ -117,7 +126,8 @@ export function BillingCheckoutDialog({
     state.phase === 'AWAITING_PAYMENT' && action === null && hadActionRef.current;
 
   const canRetry =
-    (state.error && state.intent !== null && state.order === null && state.subscription === null) ||
+    (state.error && state.failure === null && state.intent !== null && state.order === null &&
+      state.subscription === null) ||
     (state.kind === 'TOPUP' &&
       (state.order?.status === 'FAILED' || state.order?.status === 'EXPIRED'));
 
@@ -127,11 +137,11 @@ export function BillingCheckoutDialog({
       onOpenChange={(open) => !open && state.phase !== 'CREATING' && onClose()}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[10000]" />
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           onPointerDownOutside={(event) => event.preventDefault()}
           className={cn(
-            'modal-panel fixed left-1/2 top-1/2 z-[10001] flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[620px] flex-col',
+            'modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[620px] flex-col',
             '-translate-x-1/2 -translate-y-1/2 overflow-hidden',
             'text-[var(--text-primary)] focus:outline-none',
           )}
@@ -141,9 +151,14 @@ export function BillingCheckoutDialog({
             <div>
               <Dialog.Title className="text-lg font-medium">{title}</Dialog.Title>
               <p className="mt-1 text-12 leading-5 text-[var(--text-secondary)]">
-                {state.kind === 'TOPUP'
-                  ? t('billing.checkout.topupSubtitle')
-                  : t('billing.checkout.subscriptionSubtitle')}
+                {giftCard
+                  ? t('billing.giftCardPurchase.checkoutSubtitle', {
+                      amount: formatGiftCardAmount(giftCard.unitAmount, BILLING_CURRENCY, locale),
+                      count: giftCard.quantity,
+                    })
+                  : state.kind === 'TOPUP'
+                    ? t('billing.checkout.topupSubtitle')
+                    : t('billing.checkout.subscriptionSubtitle')}
               </p>
             </div>
             {state.phase !== 'CREATING' && (
@@ -203,7 +218,7 @@ export function BillingCheckoutDialog({
                             aria-hidden="true"
                             className="pointer-events-none absolute grid size-10 place-items-center rounded-lg bg-white p-1"
                           >
-                            <img src={cindyIconUrl} className="size-8 rounded-md" alt="" />
+                            <img src={cindyIconUrl} className="size-8" alt="" />
                           </span>
                         </>
                       ) : (
@@ -269,7 +284,11 @@ export function BillingCheckoutDialog({
                     <CircleAlert size={23} />
                   </div>
                   <p className="mt-4 max-w-[320px] text-sm text-[var(--text-secondary)]">
-                    {state.error
+                    {state.failure === 'GIFT_CARD_LIMIT_REACHED'
+                      ? t('billing.giftCardPurchase.errors.limitReached')
+                      : state.failure === 'GIFT_CARD_AMOUNT_TOO_LARGE'
+                        ? t('billing.giftCardPurchase.errors.amountTooLarge')
+                        : state.error
                       ? t('billing.checkout.requestFailed')
                       : state.phase === 'EXPIRED'
                         ? t('billing.checkout.expiredBody')
@@ -293,6 +312,14 @@ export function BillingCheckoutDialog({
                   {t('billing.actions.refresh')}
                 </Button>
               )}
+              {isTerminalPhase(state.phase) && (
+                <Button variant="secondary" size="lg"
+                  type="button"
+                  onClick={onClose}
+                >
+                  {t('billing.actions.close')}
+                </Button>
+              )}
               {(state.phase === 'FAILED' || state.phase === 'EXPIRED') && canRetry && (
                 <Button variant="cta" size="lg"
                   type="button"
@@ -300,14 +327,6 @@ export function BillingCheckoutDialog({
                 >
                   <RotateCcw size={14} />
                   {t('billing.actions.retry')}
-                </Button>
-              )}
-              {isTerminalPhase(state.phase) && (
-                <Button variant="secondary" size="lg"
-                  type="button"
-                  onClick={onClose}
-                >
-                  {t('billing.actions.close')}
                 </Button>
               )}
             </div>

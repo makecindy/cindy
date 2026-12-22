@@ -25,8 +25,6 @@ describe('sidebar collapse reset wiring', () => {
   it('resets project session showAll on project collapse and on Projects section collapse', () => {
     expect(projectNodeSource).toContain('parentSectionCollapsed: boolean');
     expect(projectNodeSource).toContain('sectionCollapsed={isCollapsed || parentSectionCollapsed}');
-    // 2026-08-13 定稿:主列表段级收起随「标题 = 范围下拉」取消,parent 恒为 false
-    //(prop 保留:置顶段等其它宿主仍在用)。
     expect(projectsSectionSource).toContain('parentSectionCollapsed={false}');
   });
 
@@ -35,15 +33,12 @@ describe('sidebar collapse reset wiring', () => {
   });
 
   it('Projects section project-list showAll no longer tracks a section collapse (removed)', () => {
-    // 段级收起已取消(2026-08-13 定稿),showAll 不再有段收起复位来源。
     expect(projectsSectionSource).toContain('useCollapsibleShowAll(false)');
   });
 
   it('keeps the reset delay constant in sync with the CSS animation duration', () => {
-    // Tailwind 任意值类名无法引用常量,两处 200 只能靠这条断言互锁:
-    // 谁改了动画时长却没同步另一处,这里立刻红。
     expect(sectionCollapseSource).toContain('SECTION_COLLAPSE_DURATION_MS = 200');
-    expect(sectionCollapseSource).toContain('duration-[200ms]');
-    expect(sectionCollapseSource).not.toMatch(/duration-\[(?!200ms)\d+m?s\]/);
+    expect(sectionCollapseSource).toContain('duration-[var(--motion-base,200ms)]');
+    expect(sectionCollapseSource).not.toMatch(/duration-\[(?:var\(--motion-base,)?(?!200ms)\d+m?s\)?\]/);
   });
 });

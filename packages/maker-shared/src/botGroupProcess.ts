@@ -1,16 +1,46 @@
 import { buildMessageToolResultPairing, parseMessageToolUse } from './messageNormalize';
+import { isSyntheticTriggerContent } from './syntheticTrigger';
 import { segmentTeammateWork, type ProjectableWorkChild, type WorkActivityMessageLike } from './workActivityProjection';
 
-/** Only a locator is posted to the group. Notes and tool data stay on the execution host. */
+export interface BotGroupStartedTaskRef {
+  taskId: string;
+  deviceId?: string | null;
+}
+
 export interface BotGroupProcessRef {
   groupId: string;
   executionId: string;
   sessionId: string;
   clientId: string;
-  /** Execution host, independent of the companion's current home. */
   deviceId?: string;
   durationMs?: number;
+  startedTasks?: BotGroupStartedTaskRef[];
 }
+
+const STARTED_TASK_ID_RE = /^[\w-]{1,128}$/;
+const STARTED_TASK_DEVICE_RE = /^[\w.:-]{1,128}$/;
+const STARTED_TASKS_MAX = 20;
+
+function parseStartedTasks(value: unknown): BotGroupStartedTaskRef[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const tasks: BotGroupStartedTaskRef[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.taskId !== 'string' || !STARTED_TASK_ID_RE.test(entry.taskId) || seen.has(entry.taskId)) continue;
+    if (entry.deviceId !== undefined && entry.deviceId !== null
+      && (typeof entry.deviceId !== 'string' || !STARTED_TASK_DEVICE_RE.test(entry.deviceId))) continue;
+    seen.add(entry.taskId);
+    tasks.push({
+      taskId: entry.taskId,
+      ...(typeof entry.deviceId === 'string' ? { deviceId: entry.deviceId } : entry.deviceId === null ? { deviceId: null } : {}),
+    });
+    if (tasks.length >= STARTED_TASKS_MAX) break;
+  }
+  return tasks.length ? tasks : undefined;
+}
+
 export function botGroupProcessCard(ref: BotGroupProcessRef) {
   return { type: 'card', namespace: 'cindy.work-record', schemaRevision: 1, fallback: '', data: { ...ref } };
 }
@@ -26,12 +56,14 @@ export function parseBotGroupProcessRef(value: unknown): BotGroupProcessRef | nu
   const data = value as Record<string, unknown>;
   if (!['groupId', 'executionId', 'sessionId', 'clientId'].every(key => typeof data[key] === 'string'
     && (data[key] as string).length > 0 && (data[key] as string).length <= 500)) return null;
+  const startedTasks = parseStartedTasks(data.startedTasks);
   return { groupId: data.groupId as string, executionId: data.executionId as string,
     sessionId: data.sessionId as string, clientId: data.clientId as string,
     ...(typeof data.deviceId === 'string' && data.deviceId.length > 0 && data.deviceId.length <= 500
       ? { deviceId: data.deviceId } : {}),
     ...(typeof data.durationMs === 'number' && Number.isFinite(data.durationMs) && data.durationMs >= 0
-      ? { durationMs: data.durationMs } : {}) };
+      ? { durationMs: data.durationMs } : {}),
+    ...(startedTasks ? { startedTasks } : {}) };
 }
 export interface BotGroupProcessMessage {
   clientId: string;
@@ -39,44 +71,52 @@ export interface BotGroupProcessMessage {
   content: unknown;
   createdAt?: string;
   toolUseId?: string | null;
-  agentMeta?: { assistantPhase?: unknown; botPrivateReply?: unknown; failedSamplingAttempt?: unknown;
+  agentMeta?: { assistantPhase?: unknown; botPrivateReply?: unknown; botGroupLane?: unknown; replyToClientId?: unknown; failedSamplingAttempt?: unknown;
     turnCompleted?: unknown; isSyntheticTrigger?: unknown } | null;
 }
+export function isBotGroupProcessMessageVisible(row: BotGroupProcessMessage): boolean {
+  const meta = row.agentMeta;
+  return !meta?.failedSamplingAttempt && (!meta?.botPrivateReply || meta.botGroupLane === true
+    || typeof meta.replyToClientId === 'string' && meta.replyToClientId.startsWith('bot-group:'));
+}
 export interface BotGroupProcessNote { id: string; text: string }
-/** Walk existing bounded history windows, stopping at this exact turn's end. No task-wide fallback. */
 export async function readBotGroupProcessMessages(
   ref: BotGroupProcessRef,
   read: (clientId: string) => Promise<readonly BotGroupProcessMessage[]>,
   cancelled: () => boolean,
+  onBoundary?: () => void,
 ): Promise<BotGroupProcessMessage[]> {
   const messages: BotGroupProcessMessage[] = [];
   const seen = new Set<string>();
   let cursor = ref.clientId;
+  let completed = false;
   for (;;) {
     const page = await read(cursor);
     if (cancelled()) return [];
     const anchor = page.findIndex(row => row.clientId === cursor);
-    if (anchor < 0) return messages;
+    if (anchor < 0) throw new Error('Group process history anchor unavailable');
     if (!messages.length) messages.push(page[anchor]!);
     const tail = page.slice(anchor + 1).filter(row => !seen.has(row.clientId));
     if (!tail.length) return messages;
     for (const row of tail) {
       seen.add(row.clientId);
       const meta = row.agentMeta;
-      if (row.role === 'user' && meta?.isSyntheticTrigger !== true) return messages;
-      if (!meta?.botPrivateReply && !meta?.failedSamplingAttempt) {
-        // Preserve timing but never copy reasoning/final-answer text into process prose.
+      if (completed && row.role !== 'thinking' && row.role !== 'tool_result'
+        || row.role === 'user' && meta?.isSyntheticTrigger !== true && !isSyntheticTriggerContent(row.content)) {
+        onBoundary?.();
+        return messages;
+      }
+      if (isBotGroupProcessMessageVisible(row)) {
         messages.push(row.role === 'thinking' || row.role === 'assistant'
           && (meta?.assistantPhase === 'final_answer' || meta?.turnCompleted === true && meta?.assistantPhase !== 'commentary')
           ? { ...row, content: '' } : row);
       }
-      if (meta?.turnCompleted === true && !meta.failedSamplingAttempt) return messages;
+      if (meta?.turnCompleted === true && !meta.failedSamplingAttempt) completed = true;
     }
     cursor = tail[tail.length - 1]!.clientId;
   }
 }
 
-/** Public notes only compatibility accessor; the richer projection stays owner-local. */
 export async function readBotGroupProcessNotes(
   ref: BotGroupProcessRef, read: (clientId: string) => Promise<readonly BotGroupProcessMessage[]>, cancelled: () => boolean,
 ): Promise<BotGroupProcessNote[]> {
@@ -87,19 +127,23 @@ export async function readBotGroupProcessNotes(
 
 export type BotGroupProcessChild = ProjectableWorkChild & { text?: string };
 export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage[], running: boolean) {
-  const visible = messages.filter(row => !row.agentMeta?.botPrivateReply && !row.agentMeta?.failedSamplingAttempt);
+  const visible = messages.filter(isBotGroupProcessMessageVisible);
   const pairing = buildMessageToolResultPairing(visible);
   const items: BotGroupProcessChild[] = [];
-  // Pi and legacy providers do not label commentary. Subsequent work proves that
-  // their earlier text is a stage note; an unsealed active tail remains visible.
-  const lastWork = visible.findLastIndex(row => ['assistant', 'thinking', 'tool_use', 'tool_result'].includes(row.role));
+  let lastWork = -1;
+  for (let index = visible.length - 1; index >= 0; index--) {
+    if (['assistant', 'thinking', 'tool_use', 'tool_result'].includes(visible[index]!.role)) {
+      lastWork = index;
+      break;
+    }
+  }
   for (const [index, row] of visible.entries()) {
     const key = row.clientId;
     if (row.role === 'thinking') items.push({ kind: 'thinking', key, message: { clientId: key, content: '' } });
     else if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
       const result = pairing.resultContentFor(row, tool);
-      const message: WorkActivityMessageLike = { clientId: key, content: '', toolName: tool.toolName, toolInput: tool.input };
+      const message: WorkActivityMessageLike = { clientId: key, content: '', toolName: tool.mcpToolName ?? tool.toolName, toolInput: tool.input, acp: tool.acp };
       items.push({ kind: 'tools', key, toolCalls: [message],
         resultMap: result === undefined ? new Map() : new Map([[key, result]]),
         settledIds: pairing.hasResultFor(row, tool) ? new Set([key]) : new Set() });

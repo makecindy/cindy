@@ -13,6 +13,7 @@ import {
   nextDateBuildNumber,
   replaceBuildNumberInAppJson,
   resolveIosSigningEnv,
+  archiveIosSymbols,
 } from '../../scripts/lib/ios-local.mjs';
 
 const resp = (status, { json, ok } = {}) => ({
@@ -144,6 +145,35 @@ describe('buildExportOptionsPlist', () => {
   });
 });
 
+describe('archiveIosSymbols(发版留存崩溃符号)', () => {
+  const fsWith = (entries) => ({ existsSync: () => entries !== null, readdirSync: () => entries ?? [] });
+  it('archive 带 dSYM → 打包到 .ipa 同目录同名的 .dSYMs.zip 并返回其路径', () => {
+    const calls = [];
+    const out = archiveIosSymbols({
+      archivePath: '/tmp/build/app.xcarchive',
+      ipaPath: '/tmp/build/export/Cindy.ipa',
+      zip: (from, to) => calls.push([from, to]),
+      fs: fsWith(['Cindy.app.dSYM', 'hermesvm.framework.dSYM']),
+    });
+    expect(out).toBe('/tmp/build/export/Cindy.dSYMs.zip');
+    expect(calls).toEqual([['/tmp/build/app.xcarchive/dSYMs', '/tmp/build/export/Cindy.dSYMs.zip']]);
+  });
+  it.each([
+    ['没有 dSYMs 目录', null],
+    ['目录里没有 .dSYM', ['Info.plist']],
+  ])('%s → 返回 null 且不打包(由调用方告警)', (_name, entries) => {
+    const calls = [];
+    const out = archiveIosSymbols({
+      archivePath: '/tmp/build/app.xcarchive',
+      ipaPath: '/tmp/build/export/Cindy.ipa',
+      zip: (from, to) => calls.push([from, to]),
+      fs: fsWith(entries),
+    });
+    expect(out).toBeNull();
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('buildReleaseRecord', () => {
   it('组装记录,可选字段按需带上', () => {
     const r = buildReleaseRecord({
@@ -230,7 +260,7 @@ describe('fetchBaselineBuildNumber (fail-closed)', () => {
 });
 
 describe('nextDateBuildNumber(冷更自动 bump)', () => {
-  const JUL6 = new Date(2026, 6, 6); // 2026-07-06(本地时区)
+  const JUL6 = new Date(2026, 6, 6);
 
   it('无 current/previous → 今天的 YYYYMMDD01', () => {
     expect(nextDateBuildNumber(null, null, JUL6)).toBe('2026070601');

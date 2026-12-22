@@ -1,0 +1,58 @@
+import type { LiziMcpSessionContext } from '../types.js';
+import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
+import { errorPayload, okPayload } from './_payload.js';
+
+export interface HostDeviceEntry {
+  deviceId: string;
+  deviceName: string;
+  local: boolean;
+  online: boolean;
+  available: boolean;
+  unavailableReason?: 'REMOTE_DEVICE_OFFLINE' | 'REMOTE_DISABLED';
+}
+
+export interface HostDevicesResult {
+  devices: HostDeviceEntry[];
+  crossDeviceAvailable: boolean;
+  stale?: boolean;
+  partial?: boolean;
+}
+
+export interface HostServicesToolCallbacks {
+  list(context: LiziMcpSessionContext): Record<string, unknown> | Promise<Record<string, unknown>>;
+  listDevices?(context: LiziMcpSessionContext): HostDevicesResult | Promise<HostDevicesResult>;
+}
+
+export function registerHostServiceTools(registry: XdtHelperToolRegistry, callbacks: HostServicesToolCallbacks,
+  current: () => LiziMcpSessionContext): void {
+  registry.register({ name: 'host_services', category: 'discovery',
+    description: '只读发现执行宿主实际提供的服务（本机）。返回工具组、server、示例入口及 available；缺失或已关闭的服务明确标记不可用。插件调用还显示本插件的 manifest 声明，不读取其他插件数据、凭证或宿主路径，也不安装、启停或撤权。available 只表示服务已接入且开关允许，不保证外部连接在线或系统权限已授予。',
+    inputShape: {},
+    handler: async () => {
+      try { return okPayload(await callbacks.list(current())); }
+      catch { return errorPayload('CAPABILITY_NOT_AVAILABLE', '当前执行环境无法提供此宿主服务目录。'); }
+    },
+  });
+  const listDevices = callbacks.listDevices;
+  if (listDevices) {
+    registry.register({ name: 'host_devices', category: 'discovery',
+      description: '只读发现当前账号下的 Cindy 电脑列表（含本机 local 与同账号其他电脑的精确 deviceId、名称、online、available 及不可用原因）。available 与 unavailableReason 仅表示普通远程控制跨机宿主调用是否可用，不代表后续远程插件共享状态；stale=true 表示目录来自过期缓存，partial=true 表示目录不完整（可能遗漏部分电脑）。返回的 deviceId 可直接传给各已获准宿主工具的 device 参数；不含手机、SSH 主机、跨账号或共享任务访客，不开启远程控制也不读取其他电脑数据。插件需声明 agent.hostTools:["discovery"]。',
+      inputShape: {},
+      handler: async () => {
+        const context = current();
+        if (context.remoteHostId || (!context.sessionId && context.hostCaller?.kind !== 'plugin')) {
+          return errorPayload('CAPABILITY_NOT_AVAILABLE', '此设备发现接口仅支持执行电脑上的本机任务或已获准插件。');
+        }
+        try {
+          const result = await listDevices(context);
+          return okPayload({ ...result });
+        } catch (error) {
+          if (error instanceof Error && error.message === 'PERMISSION_DENIED') {
+            return errorPayload('PERMISSION_DENIED', '当前调用无权读取同账号设备列表。');
+          }
+          return errorPayload('DEVICE_DISCOVERY_FAILED', '无法取得同账号设备列表，请稍后重试。');
+        }
+      },
+    });
+  }
+}

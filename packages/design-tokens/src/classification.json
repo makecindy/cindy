@@ -1,12 +1,12 @@
 {
   "source": "apps/desktop/src/renderer/themes/colors.ts",
   "generatedBy": "packages/design-tokens/src/classify.ts",
-  "snapshotCount": 570,
+  "snapshotCount": 634,
   "categories": {
-    "literal": 283,
+    "literal": 339,
     "alias": 249,
     "hsl-triplet": 6,
-    "runtime-derived-or-protected": 32
+    "runtime-derived-or-protected": 40
   },
   "entries": [
     {
@@ -944,14 +944,18 @@
     },
     {
       "id": "confirm-btn-primary-hover",
-      "category": "alias",
-      "destination": "semantic-or-component-candidate",
-      "lightKind": "alias",
-      "darkKind": "alias",
-      "aliasOf": {
-        "light": "accent-hover",
-        "dark": "accent-hover"
-      },
+      "category": "runtime-derived-or-protected",
+      "destination": "register-only",
+      "lightKind": "mixed",
+      "darkKind": "mixed",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "confirm-btn-primary-pressed",
+      "category": "runtime-derived-or-protected",
+      "destination": "register-only",
+      "lightKind": "mixed",
+      "darkKind": "mixed",
       "modeledAsSemantic": false
     },
     {
@@ -1140,6 +1144,18 @@
       "destination": "reference-candidate",
       "lightKind": "transparent",
       "darkKind": "transparent",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "update-btn-pressed",
+      "category": "alias",
+      "destination": "semantic-or-component-candidate",
+      "lightKind": "alias",
+      "darkKind": "alias",
+      "aliasOf": {
+        "light": "update-btn-hover",
+        "dark": "update-btn-hover"
+      },
       "modeledAsSemantic": false
     },
     {
@@ -1732,10 +1748,14 @@
     },
     {
       "id": "chat-input-placeholder-subtle",
-      "category": "runtime-derived-or-protected",
-      "destination": "register-only",
-      "lightKind": "color-mix",
-      "darkKind": "color-mix",
+      "category": "alias",
+      "destination": "semantic-or-component-candidate",
+      "lightKind": "alias",
+      "darkKind": "alias",
+      "aliasOf": {
+        "light": "chat-input-placeholder",
+        "dark": "chat-input-placeholder"
+      },
       "modeledAsSemantic": false
     },
     {
@@ -1947,6 +1967,30 @@
       "modeledAsSemantic": false
     },
     {
+      "id": "bot-group-mention-self-bg",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "bot-group-mention-self-fg",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "bot-group-mention-all-fg",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
       "id": "chat-input-chip-bg",
       "category": "alias",
       "destination": "semantic-or-component-candidate",
@@ -2148,26 +2192,18 @@
     },
     {
       "id": "send-btn-hover-bg",
-      "category": "alias",
-      "destination": "semantic-or-component-candidate",
-      "lightKind": "alias",
-      "darkKind": "alias",
-      "aliasOf": {
-        "light": "send-btn-bg",
-        "dark": "send-btn-bg"
-      },
+      "category": "runtime-derived-or-protected",
+      "destination": "register-only",
+      "lightKind": "mixed",
+      "darkKind": "mixed",
       "modeledAsSemantic": false
     },
     {
       "id": "send-btn-pressed-bg",
-      "category": "alias",
-      "destination": "semantic-or-component-candidate",
-      "lightKind": "alias",
-      "darkKind": "alias",
-      "aliasOf": {
-        "light": "send-btn-bg",
-        "dark": "send-btn-bg"
-      },
+      "category": "runtime-derived-or-protected",
+      "destination": "register-only",
+      "lightKind": "mixed",
+      "darkKind": "mixed",
       "modeledAsSemantic": false
     },
     {
@@ -2204,6 +2240,22 @@
       "destination": "reference-candidate",
       "lightKind": "hex",
       "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "perm-allow-btn-hover",
+      "category": "runtime-derived-or-protected",
+      "destination": "register-only",
+      "lightKind": "mixed",
+      "darkKind": "mixed",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "perm-allow-btn-pressed",
+      "category": "runtime-derived-or-protected",
+      "destination": "register-only",
+      "lightKind": "mixed",
+      "darkKind": "mixed",
       "modeledAsSemantic": false
     },
     {
@@ -2697,8 +2749,8 @@
       "lightKind": "alias",
       "darkKind": "alias",
       "aliasOf": {
-        "light": "text-tertiary",
-        "dark": "text-tertiary"
+        "light": "text-placeholder",
+        "dark": "text-placeholder"
       },
       "modeledAsSemantic": false
     },
@@ -3105,6 +3157,18 @@
       "aliasOf": {
         "light": "error-flat",
         "dark": "error-flat"
+      },
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "quota-bar-spare",
+      "category": "alias",
+      "destination": "semantic-or-component-candidate",
+      "lightKind": "alias",
+      "darkKind": "alias",
+      "aliasOf": {
+        "light": "usage-model-1",
+        "dark": "usage-model-1"
       },
       "modeledAsSemantic": false
     },
@@ -5414,21 +5478,33 @@
     },
     {
       "id": "button-cta-hover",
-      "category": "alias",
-      "destination": "semantic-or-component-candidate",
-      "lightKind": "alias",
-      "darkKind": "alias",
-      "aliasOf": {
-        "light": "accent-hover",
-        "dark": "accent-hover"
-      },
+      "category": "runtime-derived-or-protected",
+      "destination": "register-only",
+      "lightKind": "mixed",
+      "darkKind": "mixed",
       "modeledAsSemantic": false
     },
     {
       "id": "button-cta-pressed",
       "category": "runtime-derived-or-protected",
       "destination": "register-only",
-      "lightKind": "color-mix",
+      "lightKind": "mixed",
+      "darkKind": "mixed",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "button-danger-solid-hover",
+      "category": "runtime-derived-or-protected",
+      "destination": "register-only",
+      "lightKind": "mixed",
+      "darkKind": "color-mix",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "button-danger-solid-pressed",
+      "category": "runtime-derived-or-protected",
+      "destination": "register-only",
+      "lightKind": "mixed",
       "darkKind": "color-mix",
       "modeledAsSemantic": false
     },
@@ -5441,6 +5517,18 @@
       "aliasOf": {
         "light": "text-secondary-mid",
         "dark": "text-secondary-mid"
+      },
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "search-input-bg",
+      "category": "alias",
+      "destination": "semantic-or-component-candidate",
+      "lightKind": "alias",
+      "darkKind": "alias",
+      "aliasOf": {
+        "light": "surface-elevated",
+        "dark": "surface-elevated"
       },
       "modeledAsSemantic": false
     },
@@ -5553,6 +5641,326 @@
       "modeledAsSemantic": false
     },
     {
+      "id": "project-icon-soft-peach",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-apricot",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-butter",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-lime",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-mint",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-aqua",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-sky",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-periwinkle",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-lilac",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-orchid",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-sakura",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-soft-rosy",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-sunset-0",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-sunset-1",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-glow-0",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-glow-1",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-glow-2",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-grape-0",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-grape-1",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-ocean-0",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-ocean-1",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-forest-0",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-forest-1",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-lime-0",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-lime-1",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-rainbow-0",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-rainbow-1",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-rainbow-2",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-rainbow-3",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-holo-0",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-holo-1",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-holo-2",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-holo-3",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-polar-0",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-polar-1",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-polar-2",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-polar-3",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-tropic-0",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-tropic-1",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "project-icon-gradient-tropic-2",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
       "id": "task-tag-red",
       "category": "literal",
       "destination": "reference-candidate",
@@ -5650,6 +6058,110 @@
     },
     {
       "id": "task-tag-white-check",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "plugin-identity-official-text",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "plugin-identity-official-bg",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "rgb",
+      "darkKind": "rgb",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "plugin-identity-community-text",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "plugin-identity-community-bg",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "rgb",
+      "darkKind": "rgb",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "plugin-identity-team-text",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "plugin-identity-team-bg",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "rgb",
+      "darkKind": "rgb",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "plugin-identity-custom-text",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "plugin-identity-custom-bg",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "rgb",
+      "darkKind": "rgb",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "remote-agent-net-accent",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "companion-black-cat-body",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "companion-black-cat-collar",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "companion-black-cat-eyes",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "companion-black-cat-outline",
       "category": "literal",
       "destination": "reference-candidate",
       "lightKind": "hex",

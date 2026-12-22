@@ -1,11 +1,16 @@
+import i18next from 'i18next';
+
 import type { FeishuBotStatus } from '@/hooks/useFeishuBot';
 
-/** Saved credentials are binding state; transient transport status must not reopen the form. */
+function isTransportText(error: string, key: string): boolean {
+  const text = i18next.t(key);
+  return Boolean(error) && text !== key && error.trim() === text.trim();
+}
+
 export function shouldShowSavedCredentialsCard(hasSavedCredentials: boolean): boolean {
   return hasSavedCredentials;
 }
 
-/** Maps the live transport state to an actionable explanation inside the bound card. */
 export function savedCredentialsNoteKey(status: FeishuBotStatus, error?: string | null): string {
   switch (status) {
     case 'connected':
@@ -17,13 +22,20 @@ export function savedCredentialsNoteKey(status: FeishuBotStatus, error?: string 
     case 'conflict':
       return 'settings.feishuBot.saved.conflictNote';
     case 'error':
-      if (/auth_failed|code: 514|App ID.*App Secret.*不正确/i.test(error ?? '')) {
+      if (
+        isTransportText(error ?? '', 'imBot.text.transport.feishu.connection.authFailed') ||
+        isTransportText(error ?? '', 'imBot.text.transport.feishu.connection.authFailedDetail') ||
+        /auth_failed|code: 514|App ID.*App Secret.*不正确/i.test(error ?? '')
+      ) {
         return 'settings.feishuBot.saved.credentialsErrorNote';
       }
       if (/timed?\s*out|ETIMEDOUT/i.test(error ?? '')) {
         return 'settings.feishuBot.saved.timeoutErrorNote';
       }
-      if (/unable to connect|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|网络/i.test(error ?? '')) {
+      if (
+        isTransportText(error ?? '', 'imBot.text.transport.feishu.connection.unreachable') ||
+        /unable to connect|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|网络/i.test(error ?? '')
+      ) {
         return 'settings.feishuBot.saved.networkErrorNote';
       }
       return 'settings.feishuBot.saved.errorNote';

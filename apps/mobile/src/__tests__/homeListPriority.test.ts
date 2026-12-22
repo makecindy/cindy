@@ -52,7 +52,6 @@ describe('homeListPriority hold', () => {
     advanceViewedPriorityHold(state, undefined, ctx, 1_700_000_000_000);
     expect(state.heldPriorityRanks.has('done-1')).toBe(false);
     expect(state.recentlyViewedAtMs.get('done-1')).toBe(1_700_000_000_000);
-    // 离开后 attention 已清,自然档掉到 rest;离开时刻把它顶到其余档最前。
     const afterRead = {
       ...ctx,
       recentlyViewedAtMs: state.recentlyViewedAtMs,
@@ -165,17 +164,29 @@ describe('collectHomePriorityContext', () => {
 
   it('ranks an unread + running task as running for its current turn', () => {
     const hold = createViewedPriorityHoldState();
-    // 定时任务同时「完成未读」(scheduleInfo.unreadCount>0) 又「下一轮运行中」。
     const ctx = collectHomePriorityContext(
       [item('both', { unread: 1, running: true })],
       new Set(['both']),
       hold,
     );
 
-    // 独立收集:该任务同时进 unread 与 running 集合。
     expect(ctx.unreadSessionIds.has('both')).toBe(true);
     expect(ctx.runningSessionIds.has('both')).toBe(true);
-    // 当前轮 running 压过上一轮 done 未读;纯完成未读仍在纯 running 前面。
     expect(naturalPriorityRankForId('both', ctx)).toBe(LIVE_TASK_PRIORITY.running);
+  });
+});
+
+describe('collectHomePriorityContext · automation groups', () => {
+  it('lifts a member run that is unread or waiting onto the group representative', () => {
+    const run = (id: string, extra: Partial<RemoteSessionListItem> = {}) => ({
+      session: { id }, pendingInteractionCount: 0, ...extra,
+    }) as unknown as RemoteSessionListItem;
+    const oldUnread = run('old', { liveActivity: { attention: true, phase: 'completed' } as never });
+    const latestRead = run('latest');
+    const group = { ...latestRead, automationGroup: { items: [latestRead, oldUnread] } } as unknown as RemoteSessionListItem;
+    const ctx = collectHomePriorityContext([group], new Set(), createViewedPriorityHoldState());
+    expect(ctx.unreadSessionIds.has('latest')).toBe(true);
+    const waitingGroup = { ...latestRead, automationGroup: { items: [latestRead, run('w', { pendingInteractionCount: 1 })] } } as unknown as RemoteSessionListItem;
+    expect(collectHomePriorityContext([waitingGroup], new Set(), createViewedPriorityHoldState()).waitingSessionIds.has('latest')).toBe(true);
   });
 });

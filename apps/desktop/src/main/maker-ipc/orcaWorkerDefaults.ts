@@ -1,5 +1,7 @@
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, EngineKind } from '@cindy/maker-core';
+import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
+import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import type {
   OrcaLeadSessionSnapshot,
   OrcaWorkerCreateParams,
@@ -9,12 +11,11 @@ import type {
 } from './orcaWorkerCreationService';
 
 export type OrcaWorkerCreateRequest = Omit<OrcaWorkerCreateParams, 'agent'> & {
-  agent?: AgentKind;
-  /** Host-only: MCP creation opts in; manual UI and enableTeam retain their own choices. */
+  agent?: EngineKind;
   useCreationPrefs?: boolean;
 };
 export interface WorkerDefaultsResolution {
-  source: 'memory' | 'original-policy' | 'explicit';
+  source: 'memory' | 'original-policy' | 'explicit' | 'remote-default';
   fallbackReason?: string;
 }
 
@@ -33,7 +34,6 @@ const invalid = (message: string): Resolution => ({
   message,
 });
 
-/** Resolve a whole submitted route before any reservation, worktree or Agent side effect. */
 export async function resolveWorkerCreationDefaults(
   input: OrcaWorkerCreateRequest,
   lead: OrcaLeadSessionSnapshot,
@@ -41,7 +41,19 @@ export async function resolveWorkerCreationDefaults(
     OrcaWorkerCreationDeps,
     'getCreationSelection' | 'getProviderRoutingContext' | 'getAvailableModels' | 'isSelfDeviceId'
   >,
+  remoteDefault?: OrcaRemoteWorkerDefault,
 ): Promise<Resolution> {
+  if (remoteDefault && input.useCreationPrefs && input.executionDeviceId && !lead.remoteHostId
+    && !input.botId && !input.modelGroup && !input.agentDeviceId && !input.providerId
+    && (!input.agent || input.agent === remoteDefault.agent)
+    && (!input.model || input.model === remoteDefault.model)
+    && (!input.model || !input.agent || (input.effort === undefined && remoteDefault.effort))) {
+    return {
+      ok: true,
+      params: { ...input, ...remoteDefault, effort: input.effort ?? remoteDefault.effort },
+      defaults: { source: 'remote-default' },
+    };
+  }
   const original: WorkerDefaultsResolution = {
     source: input.agent !== undefined && input.model !== undefined ? 'explicit' : 'original-policy',
   };
@@ -73,7 +85,6 @@ export async function resolveWorkerCreationDefaults(
     }
     return read;
   };
-  // Changed models use the original Lead location; a valid saved model already proves its Agent.
   const infer = async (device: string | null): Promise<AgentKind[]> => {
     const matches: AgentKind[] = [];
     for (const agent of agents) {
@@ -134,17 +145,20 @@ export async function resolveWorkerCreationDefaults(
           fallbackReason = 'the saved Fast mode is no longer available';
       }
     } catch (error) {
-      // Never return remote exception text (it can contain endpoint or credential details).
       const message = error instanceof Error ? error.message : '';
       fallbackReason = message.includes('REMOTE_AGENT_SHARE_PAUSED')
         ? 'the shared provider is paused'
         : message.includes('REMOTE_AGENT_SHARE_REMOVED')
           ? 'the shared provider was removed'
+          : message.includes('REMOTE_AGENT_SHARE_LEGACY_DISABLED')
+            ? 'encrypted-only connections block this older shared provider'
           : rememberedLocation?.startsWith('share:')
             ? 'the shared provider is unavailable'
-            : rememberedLocation
-              ? 'the Agent computer is offline or unreachable'
-              : 'the provider catalog is unavailable';
+            : !rememberedLocation
+              ? 'the provider catalog is unavailable'
+              : revokedWorkerModelAccess(error)
+                ? 'the model computer revoked access from the task computer'
+                : 'the Agent computer is offline or unreachable';
     }
     if (fallbackReason) {
       fallbackReason = `Saved route (${describeSelection(remembered)}) is unavailable: ${fallbackReason}.`;
@@ -160,7 +174,6 @@ export async function resolveWorkerCreationDefaults(
           ? rememberedLocation
           : location(input.agentDeviceId === undefined ? lead.agentDeviceId : input.agentDeviceId);
       const candidates = await infer(device);
-      // A rejected saved route must not contribute even its Agent as a tie-breaker.
       agent =
         candidates.length === 1
           ? candidates[0]
@@ -213,7 +226,6 @@ export async function resolveWorkerCreationDefaults(
 }
 
 function describeSelection(selection: WorkerCreationSelection): string {
-  // Human-readable harness/model plus generic location: no device/share IDs or connection secrets.
   const device =
     selection.agentDeviceId === null
       ? 'this computer'

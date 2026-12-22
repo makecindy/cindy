@@ -1,16 +1,3 @@
-/**
- * claudeTranscriptRelocation.test.ts — 会话移动转录迁移编排。
- * ------------------------------------------------------------------------------------
- * 验证 relocateClaudeTranscriptsForSessionMove 的编排顺序与三源 id 并集:
- *   1. sessions.sdk_session_id(DB 最近持久化);
- *   2. messages.agent_meta 的 DISTINCT sdkSessionId(rewind fork 历史链);
- *   3. 活跃会话内存 id(fork 后未随消息落库的最新 id——2026-07 事故来源);
- * 以及关键顺序约束(PR #472 Codex / Greptile review):DB 旧 id 必须在被
- * UPDATE 覆盖前读走(否则漏迁其转录)、内存 id 先持久化回 DB(handle 关闭后
- * lazy-create resume 只认 DB 值)、活跃 handle 必须在复制前关闭(杜绝旧 cwd
- * 进程继续追加旧目录 jsonl 的分叉);'<pending>' 占位 id 不持久化不入集合但
- * 仍关 handle;空集 no-op、maker-core 抛错被吞并(移动主流程不受影响)。
- */
 import os from 'node:os';
 import path from 'node:path';
 
@@ -23,6 +10,10 @@ const h = vi.hoisted(() => ({
   query: vi.fn(),
   exec: vi.fn(),
   warn: vi.fn(),
+  boundDir: vi.fn<(_sdkSessionId: string) => string | undefined>(),
+}));
+vi.mock('../../subscription-accounts/store.js', () => ({
+  readBoundClaudeConfigDir: h.boundDir,
 }));
 
 vi.mock('@cindy/maker-core', () => ({
@@ -46,6 +37,7 @@ const META_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.boundDir.mockReset();
   setLiveCcSessionBridge(null);
   h.relocate.mockResolvedValue({
     copied: ['x'],
@@ -84,21 +76,58 @@ describe('relocateClaudeTranscriptsForSessionMove', () => {
     expect(closeSession).not.toHaveBeenCalled();
     expect(h.relocate).not.toHaveBeenCalled();
   });
-  it('unions DB sdk_session_id, message agent_meta ids and the live in-memory id', async () => {
+
+  it('retains the old resume ID when a queued plugin move is revoked', async () => {
+    const queued = Promise.withResolvers<void>();
+    const dispatch = Promise.withResolvers<void>();
+    const closeSession = vi.fn(async () => {});
+    let enabled = true;
+    let sdkSessionId = DB_ID;
+    const assertCurrent = () => { if (!enabled) throw new Error('Plugin disabled'); };
+    h.queryOne.mockImplementationOnce(async () => ({ sdkSessionId }));
+    h.exec.mockImplementation(async (_sql, [id], preSend) => {
+      queued.resolve();
+      await dispatch.promise;
+      preSend?.();
+      sdkSessionId = id;
+      return { changes: 1 };
+    });
+    setLiveCcSessionBridge({ resolveSdkSessionId: () => LIVE_ID, closeSession });
+    const client = { queryOne: h.queryOne, exec: h.exec } as unknown as DbClient;
+    const result = relocateClaudeTranscriptsForSessionMove('s1', '/old/dir', '/new/dir', {
+      client, assertCurrent, preSend: assertCurrent,
+    });
+    await queued.promise;
+    enabled = false;
+    dispatch.resolve();
+    expect(await result).toEqual({ persistedSdkSessionId: null });
+    expect(sdkSessionId).toBe(DB_ID);
+    expect(closeSession).not.toHaveBeenCalled();
+    expect(h.relocate).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('unions DB sdk_session_id, message agent_meta ids and the live in-memory id (secondary=%s)', async (secondary) => {
     h.queryOne.mockResolvedValue({ sdkSessionId: DB_ID });
     h.query.mockResolvedValue([{ sid: META_ID }, { sid: DB_ID }, { sid: null }]);
     setLiveCcSessionBridge({
       resolveSdkSessionId: (sessionId) => (sessionId === 's1' ? LIVE_ID : null),
       closeSession: vi.fn(async () => undefined),
     });
+    const secondDir = path.join(os.tmpdir(), 'fixture-secondary-claude-profile');
+    if (secondary) h.boundDir.mockImplementation((id) => id === LIVE_ID ? secondDir : undefined);
 
     await relocateClaudeTranscriptsForSessionMove('s1', '/old/dir', '/new/dir');
 
-    expect(h.relocate).toHaveBeenCalledTimes(1);
-    const args = h.relocate.mock.calls[0][0];
-    expect([...args.sdkSessionIds].sort()).toEqual([LIVE_ID, DB_ID, META_ID].sort());
-    expect(args.oldWorkingDir).toBe('/old/dir');
-    expect(args.newWorkingDir).toBe('/new/dir');
+    expect(h.relocate).toHaveBeenCalledTimes(secondary ? 2 : 1);
+    const calls = h.relocate.mock.calls.map(([args]) => args);
+    expect(calls.flatMap((args) => args.sdkSessionIds).sort()).toEqual([LIVE_ID, DB_ID, META_ID].sort());
+    for (const args of calls) {
+      expect(args.oldWorkingDir).toBe('/old/dir');
+      expect(args.newWorkingDir).toBe('/new/dir');
+      if (secondary && args.sdkSessionIds.includes(LIVE_ID)) {
+        expect(args.sdkSessionIds).toEqual([LIVE_ID]);
+        expect(args.projectsRoot).toBe(path.join(secondDir, 'projects'));
+      }
+    }
   });
 
   it('reads the old DB id BEFORE overwriting it, then closes the handle BEFORE copying', async () => {
@@ -123,18 +152,14 @@ describe('relocateClaudeTranscriptsForSessionMove', () => {
 
     const out = await relocateClaudeTranscriptsForSessionMove('s1', '/old/dir', '/new/dir');
 
-    // 顺序硬约束:读走 DB 旧 id(被覆盖前)→ 持久化内存 id → 关闭 handle
-    // (flush + 停止旧 cwd 写入)→ 复制。
     expect(order).toEqual(['read-db-id', 'persist-live-id', 'close', 'relocate']);
     expect(closeSession).toHaveBeenCalledWith('s1');
     expect(h.exec).toHaveBeenCalledWith(expect.stringContaining('UPDATE sessions SET sdk_session_id'), [
       LIVE_ID,
       's1',
     ]);
-    // 被覆盖前读走的 DB 旧 id 必须仍在迁移集合里(Greptile P1)。
     const args = h.relocate.mock.calls[0][0];
     expect([...args.sdkSessionIds].sort()).toEqual([LIVE_ID, DB_ID].sort());
-    // 持久化的 id 要上报给 handler 并入返回行 / 广播 patch(Codex review)。
     expect(out).toEqual({ persistedSdkSessionId: LIVE_ID });
   });
 
@@ -149,8 +174,6 @@ describe('relocateClaudeTranscriptsForSessionMove', () => {
 
       await relocateClaudeTranscriptsForSessionMove('s1', '/old/dir', '/new/dir');
 
-      // dev 与正式版一样不再给 CLI 设 CLAUDE_CONFIG_DIR,迁移必须写进 CLI 实际读取的
-      // 默认目录;旧版隔离目录 <userData>/claude-home 只作只读兜底。
       const args = h.relocate.mock.calls[0][0];
       expect(args.projectsRoot).toBe(path.join(os.homedir(), '.claude', 'projects'));
     } finally {
@@ -181,7 +204,6 @@ describe('relocateClaudeTranscriptsForSessionMove', () => {
 
     await relocateClaudeTranscriptsForSessionMove('s1', '/old/dir', '/new/dir');
 
-    // 占位符绝不能写进 DB,也不参与迁移;handle 连的是旧 cwd,仍要关。
     expect(h.exec).not.toHaveBeenCalled();
     expect(closeSession).toHaveBeenCalledWith('s1');
     const args = h.relocate.mock.calls[0][0];
@@ -197,7 +219,6 @@ describe('relocateClaudeTranscriptsForSessionMove', () => {
     await relocateClaudeTranscriptsForSessionMove('s1', '/old/dir', '/new/dir');
 
     expect(closeSession).toHaveBeenCalledWith('s1');
-    // 无内存 id 时不写 DB。
     expect(h.exec).not.toHaveBeenCalled();
   });
 
@@ -212,8 +233,6 @@ describe('relocateClaudeTranscriptsForSessionMove', () => {
 
   it('proceeds with DB/live ids when the agent_meta query fails (malformed rows)', async () => {
     h.queryOne.mockResolvedValue({ sdkSessionId: DB_ID });
-    // 历史消息带坏 JSON 的 agent_meta 时 json_extract 会抛 malformed JSON;
-    // meta 只是补充来源,不能拖垮核心迁移(Codex review)。
     h.query.mockRejectedValue(new Error('malformed JSON'));
 
     await relocateClaudeTranscriptsForSessionMove('s1', '/old/dir', '/new/dir');
@@ -225,8 +244,6 @@ describe('relocateClaudeTranscriptsForSessionMove', () => {
 
   it('drops non-string sdkSessionId values from agent_meta rows', async () => {
     h.queryOne.mockResolvedValue({ sdkSessionId: DB_ID });
-    // 合法 JSON 但 sdkSessionId 是数字 / 对象(导入或部分损坏数据):truthiness
-    // 过滤会放行,下游 id.trim() 抛错拖垮迁移(Codex review)。
     h.query.mockResolvedValue([{ sid: 42 as unknown as string }, { sid: META_ID }]);
 
     await relocateClaudeTranscriptsForSessionMove('s1', '/old/dir', '/new/dir');
@@ -251,7 +268,6 @@ describe('relocateClaudeTranscriptsForSessionMove', () => {
     h.query.mockResolvedValue([]);
     h.relocate.mockRejectedValue(new Error('disk full'));
 
-    // 复制失败前 liveId 未持久化(无 bridge)→ 如实返回 null;不抛错。
     await expect(
       relocateClaudeTranscriptsForSessionMove('s1', '/old/dir', '/new/dir'),
     ).resolves.toEqual({ persistedSdkSessionId: null });

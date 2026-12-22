@@ -21,7 +21,7 @@ import {
   type GhostSetupInteractionResponseTarget,
   type GhostSetupInteractionSnapshot,
 } from '../ghostSetupInteractionBridge';
-import { classifyGhostVisibility } from '../ghostVisibility';
+import { classifyGhostVisibility } from '../ghostVisibility.desktop';
 
 function required(revision = 0): GhostSetupAssessment {
   return {
@@ -926,8 +926,6 @@ describe('GhostSetupCoordinator', () => {
     await waiting;
   });
 
-  // #7581:取消文案曾在 Coordinator 里写死中文，英文界面下用户看到中文。文案由宿主按界面
-  // 语言注入(register.ts 的 t('newChat.pluginSetup.cancelled'))，卡片取消必须用注入的文案。
   it('cancel settles the waiting call without executing an action', async () => {
     const h = harness(required(), { cancelledMessage: () => 'localized cancel' });
     const waiting = h.coordinator.ensureReady({

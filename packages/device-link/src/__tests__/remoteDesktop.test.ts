@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isDesktopInput,
+  runningLiveScreens,
   parseRemoteDesktopRequest,
   REMOTE_DESKTOP_CHANNEL,
   isDesktopPermission,
@@ -11,6 +12,26 @@ import {
   isLiveScreenOnlyInput,
 } from "../remoteDesktop";
 import { REMOTE_INVOKE_ALLOWLIST, PUSH_FORWARD_ALLOWLIST } from "../allowlist";
+import { mergeAgentNetDeviceRow, normalizeAgentNetReportedName } from "../deviceNameMerge";
+import type { DeviceView } from "../protocol";
+
+it("validates physical display switches and keeps window moves out of raw input", () => {
+  const request = { op: "switchDisplay", lease: "lease", displayId: "2", serial: 42 };
+  expect(parseRemoteDesktopRequest(request)).toEqual(request);
+  expect(isRemoteDesktopChannelRequest(parseRemoteDesktopRequest(request))).toBe(true);
+  for (const serial of [-1, 0.5, "42", Number.MAX_SAFE_INTEGER + 1])
+    expect(() => parseRemoteDesktopRequest({ ...request, serial })).toThrow("INVALID_REQUEST");
+  expect(() => parseRemoteDesktopRequest({ ...request, displayId: "" })).toThrow("INVALID_REQUEST");
+  expect(isDesktopInput({ kind: "moveWindowHere", displayId: "2" })).toBe(false);
+  expect(parseRemoteDesktopRequest({ op: "moveWindowHere", lease: "lease", displayId: "2" }))
+    .toEqual({ op: "moveWindowHere", lease: "lease" });
+});
+
+it('normalizes Agent-Net hello names to the relay metadata contract', () => {
+  expect(normalizeAgentNetReportedName('x'.repeat(100))).toHaveLength(64);
+  expect(normalizeAgentNetReportedName(' \u0000\u001f ')).toBe('Cindy Host');
+  expect(normalizeAgentNetReportedName('👩‍💻'.repeat(40))).toBe('👩‍💻'.repeat(12));
+});
 describe("remote desktop wire boundary", () => {
   it.each([
     { op: "start", displayId: "1" },
@@ -156,7 +177,6 @@ describe("remote desktop wire boundary", () => {
       expect(
         offer({ fps: 30, quality: "ultra", bitrate: 20_000_000, audio: false }),
       ).toMatchObject({ settings: { quality: "hd" } });
-      // Saver only lowers the bitrate; the viewer's frame rate is sent as chosen.
       expect(
         remoteDesktopVideoSettingsWire({ fps: 60, quality: "saver", audio: false }),
       ).toEqual({ fps: 60, quality: "saver", audio: false, bitrate: 2_000_000 });
@@ -181,6 +201,7 @@ describe("remote desktop channel requests", () => {
   it("allows only small lease-scoped control operations", () => {
     const allowed = [
       { op: "control", lease: "l", enabled: true },
+      { op: "heartbeat", lease: "l", lockOnExit: true },
       { op: "presentation", lease: "l", enabled: false },
       { op: "hostMute", lease: "l", enabled: true },
       { op: "privacyScreen", lease: "l", enabled: true },
@@ -194,7 +215,6 @@ describe("remote desktop channel requests", () => {
     for (const request of [
       { op: "capabilities" },
       { op: "start", displayId: "1" },
-      { op: "heartbeat", lease: "l" },
       { op: "offer", lease: "l", sdp: "x" },
       { op: "frame", lease: "l" },
       { op: "stop", lease: "l" },
@@ -289,9 +309,40 @@ describe("remote desktop viewerHidden", () => {
       "INVALID_LEASE",
     );
   });
+
+  it("parses optional offer.iceRoute and rejects invalid route overrides", () => {
+    for (const iceRoute of ["all", "direct", "relay"] as const) {
+      expect(
+        parseRemoteDesktopRequest({
+          op: "offer",
+          lease: "l",
+          sdp: "v=0",
+          attemptId: "a1",
+          iceRegion: "sg-accel",
+          iceRoute,
+        }),
+      ).toEqual({
+        op: "offer",
+        lease: "l",
+        sdp: "v=0",
+        attemptId: "a1",
+        iceRegion: "sg-accel",
+        iceRoute,
+      });
+    }
+    for (const iceRoute of ["auto", "turn", "", 1, null]) {
+      expect(() =>
+        parseRemoteDesktopRequest({
+          op: "offer",
+          lease: "l",
+          sdp: "v=0",
+          iceRoute,
+        }),
+      ).toThrow("INVALID_REQUEST");
+    }
+  });
 });
 
-// Unit: wire compatibility keeps legacy senders unchanged and rejects invalid safety durations.
 it.each([{ op: "start", displayId: "1" }, { op: "heartbeat", lease: "a" }])(
   "validates the optional idle duration on $op", (request) => {
     expect(parseRemoteDesktopRequest(request)).toEqual(request);
@@ -350,4 +401,115 @@ describe("remote desktop live screens", () => {
     expect(isLiveScreenOnlyInput(touch as never)).toBe(true);
     expect(isLiveScreenOnlyInput({ kind: "text", text: "a" })).toBe(false);
   });
+});
+
+it("validates attested logical identity separately from physical screen routing", () => {
+  const screen = {
+    plugin: "helper",
+    pluginName: "Helper",
+    id: "phone",
+    name: "Phone",
+    platform: "ios",
+    state: "running",
+    taskIds: [],
+  };
+  expect(
+    runningLiveScreens({
+      screens: [{ ...screen, pluginIdentity: "_ns__acme__helper" }],
+    }),
+  ).toHaveLength(1);
+  for (const pluginIdentity of [null, 1, {}, "bad/source"])
+    expect(
+      runningLiveScreens({ screens: [{ ...screen, pluginIdentity }] }),
+    ).toEqual([]);
+  expect(runningLiveScreens({ screens: [screen] })).toHaveLength(1);
+});
+
+it("preserves the expected source constraint on a device start", () => {
+  const screen = {
+    plugin: "helper",
+    id: "phone",
+    pluginIdentity: "_ns__acme__helper",
+  };
+  expect(
+    parseRemoteDesktopRequest({
+      op: "start",
+      displayId: "live-screen",
+      screen,
+    }),
+  ).toMatchObject({ screen });
+  expect(() =>
+    parseRemoteDesktopRequest({
+      op: "start",
+      displayId: "live-screen",
+      screen: { ...screen, pluginIdentity: 1 },
+    }),
+  ).toThrow("INVALID_REQUEST");
+});
+
+it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking offline V1 false", () => {
+  const base = (over: Partial<DeviceView>): DeviceView => ({
+    deviceId: "peer-1",
+    name: "Peer",
+    selfName: "Peer",
+    platform: "win32",
+    appVersion: "0.1.150",
+    lastSeenAt: null,
+    online: true,
+    busy: false,
+    remoteControlEnabled: true,
+    isSelf: false,
+    ...over,
+  });
+
+  const onlineV2Only = mergeAgentNetDeviceRow(
+    base({ online: false, remoteControlEnabled: false, remoteDesktopEnabled: false }),
+    base({ online: true }),
+  ).device;
+  expect(onlineV2Only.online).toBe(true);
+  expect(onlineV2Only).not.toHaveProperty("remoteDesktopEnabled");
+
+  expect(
+    mergeAgentNetDeviceRow(
+      base({ online: true, remoteDesktopEnabled: false }),
+      base({ online: true }),
+    ).device.remoteDesktopEnabled,
+  ).toBe(false);
+
+  expect(
+    mergeAgentNetDeviceRow(
+      base({ online: true, remoteDesktopEnabled: false }),
+      base({ online: true, remoteDesktopEnabled: true }),
+    ).device.remoteDesktopEnabled,
+  ).toBe(true);
+});
+
+it("parses optional multiDisplay on start and rejects invalid or conflicting combinations", () => {
+  expect(
+    parseRemoteDesktopRequest({ op: "start", displayId: "2", multiDisplay: true }),
+  ).toEqual({ op: "start", displayId: "2", multiDisplay: true });
+  expect(
+    parseRemoteDesktopRequest({ op: "start", displayId: "2", multiDisplay: false }),
+  ).toEqual({ op: "start", displayId: "2" });
+  for (const multiDisplay of ["yes", 1, null, {}]) {
+    expect(() =>
+      parseRemoteDesktopRequest({ op: "start", displayId: "2", multiDisplay }),
+    ).toThrow("INVALID_REQUEST");
+  }
+  expect(() =>
+    parseRemoteDesktopRequest({
+      op: "start",
+      displayId: "1",
+      handoff: "req1",
+      multiDisplay: true,
+    }),
+  ).toThrow("INVALID_REQUEST");
+  expect(() =>
+    parseRemoteDesktopRequest({
+      op: "start",
+      displayId: "live-screen",
+      screen: { plugin: "sim", id: "1" },
+      multiDisplay: true,
+    }),
+  ).toThrow("INVALID_REQUEST");
 });

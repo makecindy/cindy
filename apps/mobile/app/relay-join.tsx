@@ -1,12 +1,3 @@
-/**
- * 加入自建中转(docs/self-hosted-relay-plan.md §5.1):手机用系统相机扫电脑上的加入二维码,
- * 深链经 +native-intent 把链接留在内存(加入码不进路由状态),这里不带参数打开。
- *
- * 流程:探测中转(relay/info)→ 用户点「加入」→ 生成本机签名密钥,提交加入申请(上报与官方登录相同的
- * 设备 ID、当前账号、签名公钥和用链接里的配对秘密做的证明)→ 显示 4 位配对码,等主人在中转所在的电脑上
- * 核对并同意 → 用链接里的主人公钥核对证书(不是主人签发的就不加入,§16)→ 凭证与签名种子存进安全存储、
- * 切换到这个中转。凭证和种子只交给 saveSelfHostedRelay,不进状态、日志或界面。
- */
 import Constants from 'expo-constants';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, View } from 'react-native';
@@ -17,22 +8,34 @@ import { CircleAlert, CircleCheck, Server } from 'lucide-react-native';
 import {
   acceptRelayDeviceCert,
   createRelayJoinIdentity,
+  createRelaySigningKey,
   fetchRelayInfo,
+  isRelayLinkForOtherAccount,
   RelayJoinError,
   submitRelayPairRequest,
   waitForRelayApproval,
+  type RelayAccountOffer,
   type RelayInfo,
   type RelayJoinErrorCode,
   type RelayJoinLink,
+  type RelaySigningKey,
 } from '@cindy/device-link';
 
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { useChatClient } from '@/chat/useChatServer';
+import {
+  RelayAccountJoinError,
+  requestRelayAccountInvite,
+  type RelayAccountJoinErrorCode,
+} from '@/device-link/relayAccountDirectory';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { APP_BINARY_VERSION } from '@/config/env';
 import { buildMobileDeviceName } from '@/device-link/mobileDeviceIdentity';
 import { mobileRelayAuthCrypto } from '@/device-link/relayAuthCrypto';
+import { joinMobileAgentNetNetwork, prepareMobileAgentNetPairing } from '@/device-link/agentNetPairing';
+import { ensureMobileAgentNetIdentity } from '@/device-link/agentNetIdentity';
 import { clearRelayJoinIntent, usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { createRelayJoinFetch, saveSelfHostedRelay, useSelfHostedRelay } from '@/device-link/selfHostedRelay';
 import {
@@ -44,20 +47,20 @@ import { monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
 
-/** 探测与提交是小请求;等待同意是长轮询(中转最多挂 20 秒),每轮留出余量。 */
 const REQUEST_TIMEOUT_MS = 12_000;
 const APPROVAL_POLL_TIMEOUT_MS = 35_000;
 
-type JoinErrorCode = RelayJoinErrorCode | 'SAVE_FAILED';
+type JoinErrorCode = RelayJoinErrorCode | RelayAccountJoinErrorCode | 'SAVE_FAILED';
 
 type Phase =
   | { kind: 'idle' }
+  | { kind: 'requesting' }
   | { kind: 'probing' }
   | { kind: 'ready'; info: RelayInfo }
   | { kind: 'submitting'; info: RelayInfo }
   | { kind: 'waiting'; info: RelayInfo; verifyCode: string }
   | { kind: 'joined'; info: RelayInfo }
-  | { kind: 'failed'; info: RelayInfo | null; code: JoinErrorCode; retry: 'probe' | 'join' | null };
+  | { kind: 'failed'; info: RelayInfo | null; code: JoinErrorCode; retry: 'request' | 'probe' | 'join' | null };
 
 const ERROR_MESSAGE_KEYS: Record<JoinErrorCode, string> = {
   UNREACHABLE: 'relay.errors.unreachable',
@@ -72,17 +75,18 @@ const ERROR_MESSAGE_KEYS: Record<JoinErrorCode, string> = {
   CANCELLED: 'relay.join.cancelled',
   FAILED: 'relay.errors.failed',
   SAVE_FAILED: 'relay.errors.saveFailed',
+  OWNER_UNAVAILABLE: 'relay.errors.ownerUnavailable',
+  RELAY_UNAVAILABLE: 'relay.errors.relayUnavailable',
+  ACCOUNT_DIRECTORY_UNAVAILABLE: 'relay.errors.accountDirectoryUnavailable',
 };
 
-/** 加入码还没交给中转时,这些失败可以原样重试;交出去之后中转已作废它,只能在电脑上重新生成。 */
 const RETRYABLE_BEFORE_SUBMIT: ReadonlySet<JoinErrorCode> = new Set(['UNREACHABLE', 'RATE_LIMITED', 'FAILED']);
 
 function joinErrorCode(error: unknown): JoinErrorCode {
-  return error instanceof RelayJoinError ? error.code : 'FAILED';
+  return error instanceof RelayJoinError || error instanceof RelayAccountJoinError ? error.code : 'FAILED';
 }
 
 function errorMessageKey(code: JoinErrorCode, link: RelayJoinLink | null): string {
-  // 手机正式包只能用受信任的 https 连接中转(§1):明文地址连不上时直接说清原因。
   if (code === 'UNREACHABLE' && link?.baseUrl.startsWith('http:')) return 'relay.errors.insecureUnreachable';
   return ERROR_MESSAGE_KEYS[code];
 }
@@ -95,11 +99,14 @@ export default function RelayJoinScreen() {
   const auth = useAuth();
   const currentRelay = useSelfHostedRelay();
   const intent = usePendingRelayJoinIntent();
-  // 页面自己留一份链接:加入码一交给中转就清掉内存里的待处理链接,但等待同意还要用地址。
+  const chat = useChatClient();
   const [link, setLink] = useState<RelayJoinLink | null>(() => intent?.link ?? null);
+  const [account, setAccount] = useState<RelayAccountOffer | null>(() => intent?.account ?? null);
+  const presetKeyRef = useRef<RelaySigningKey | null>(null);
   const intentIdRef = useRef(intent?.id ?? 0);
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const abortRef = useRef<AbortController | null>(null);
+  const mobileDeviceName = buildMobileDeviceName({ constantsDeviceName: Constants.deviceName, platform: Platform.OS });
 
   const restartFlow = useCallback((): AbortController => {
     abortRef.current?.abort();
@@ -110,14 +117,44 @@ export default function RelayJoinScreen() {
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // 页面开着时又扫了一个新链接:放弃当前流程,换成新链接。
   useEffect(() => {
     if (!intent || intent.id === intentIdRef.current) return;
     intentIdRef.current = intent.id;
     abortRef.current?.abort();
     setLink(intent.link);
+    setAccount(intent.account ?? null);
+    presetKeyRef.current = null;
     setPhase({ kind: 'idle' });
   }, [intent]);
+
+  const requestInvite = useCallback(async (offer: RelayAccountOffer) => {
+    const deviceId = auth.deviceId;
+    if (!deviceId) {
+      setPhase({ kind: 'failed', info: null, code: 'FAILED', retry: 'request' });
+      return;
+    }
+    const controller = restartFlow();
+    setPhase({ kind: 'requesting' });
+    try {
+      await fetchRelayInfo(createRelayJoinFetch(8_000), offer.baseUrl, controller.signal).catch((error: unknown) => {
+        if (controller.signal.aborted) throw error;
+        const code = joinErrorCode(error);
+        throw code === 'UNREACHABLE' && offer.kind === 'host' ? new RelayAccountJoinError('OWNER_UNAVAILABLE') : error;
+      });
+      if (controller.signal.aborted) return;
+      const key = createRelaySigningKey(mobileRelayAuthCrypto);
+      const next = await requestRelayAccountInvite({
+        request: chat.request, offer, deviceId, deviceName: mobileDeviceName,
+        platform: Platform.OS === 'android' ? 'android' : 'ios', publicKey: key.publicKey, signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      presetKeyRef.current = key;
+      setLink(next);
+      setPhase({ kind: 'idle' });
+    } catch (error) {
+      if (!controller.signal.aborted) setPhase({ kind: 'failed', info: null, code: joinErrorCode(error), retry: 'request' });
+    }
+  }, [auth.deviceId, chat.request, mobileDeviceName, restartFlow]);
 
   const probe = useCallback(async (target: RelayJoinLink) => {
     const controller = restartFlow();
@@ -133,9 +170,12 @@ export default function RelayJoinScreen() {
   }, [restartFlow]);
 
   const signedIn = auth.isAuthenticated;
+  const forOtherAccount = Boolean(link && !account && auth.user?.id && isRelayLinkForOtherAccount(mobileRelayAuthCrypto, link, auth.user.id));
   useEffect(() => {
-    if (link && signedIn && phase.kind === 'idle') void probe(link);
-  }, [link, phase.kind, probe, signedIn]);
+    if (!signedIn || phase.kind !== 'idle' || forOtherAccount) return;
+    if (link) void probe(link);
+    else if (account) void requestInvite(account);
+  }, [account, forOtherAccount, link, phase.kind, probe, requestInvite, signedIn]);
 
   const join = useCallback(async (info: RelayInfo) => {
     if (!link) return;
@@ -150,8 +190,35 @@ export default function RelayJoinScreen() {
     setPhase({ kind: 'submitting', info });
     let codeSubmitted = false;
     try {
-      // 本机签名密钥:公钥连同用链接里配对秘密做的证明一起提交,中转换不掉它。
-      const identity = createRelayJoinIdentity(mobileRelayAuthCrypto, link, info.relayId, deviceId);
+      if (!link.code) {
+        const seed = presetKeyRef.current?.seed ?? createRelaySigningKey(mobileRelayAuthCrypto).seed;
+        const name = account?.name ?? info.name;
+        const membership = await joinMobileAgentNetNetwork({
+          owner, link, deviceId, seed, name: mobileDeviceName, signal: controller.signal,
+          onWaiting: (verifyCode) => {
+            codeSubmitted = true;
+            clearRelayJoinIntent();
+            if (!controller.signal.aborted) setPhase({ kind: 'waiting', info, verifyCode });
+          },
+        });
+        try {
+          await saveSelfHostedRelay({
+            owner, relayId: link.relayId!, name, baseUrl: link.baseUrl, deviceId, ownerPublicKey: link.ownerPublicKey,
+            credential: '', seed, agentNet: membership, shared: { ownerName: account?.sharedBy ?? null },
+          });
+        } catch {
+          if (!controller.signal.aborted) setPhase({ kind: 'failed', info, code: 'SAVE_FAILED', retry: null });
+          return;
+        }
+        if (!controller.signal.aborted) setPhase({ kind: 'joined', info: { ...info, name } });
+        return;
+      }
+      const identity = createRelayJoinIdentity(mobileRelayAuthCrypto, link, info.relayId, deviceId, presetKeyRef.current ?? undefined);
+      const agentNet = await prepareMobileAgentNetPairing({
+        owner, link, relayId: info.relayId, deviceId, seed: identity.seed, signingKey: identity.publicKey,
+        name: buildMobileDeviceName({ constantsDeviceName: Constants.deviceName, platform: Platform.OS }),
+        signal: controller.signal,
+      });
       const request = await submitRelayPairRequest(
         createRelayJoinFetch(REQUEST_TIMEOUT_MS),
         link,
@@ -166,7 +233,6 @@ export default function RelayJoinScreen() {
         },
         controller.signal,
       );
-      // 中转已作废这个加入码:内存里不再留它。
       codeSubmitted = true;
       clearRelayJoinIntent();
       if (controller.signal.aborted) return;
@@ -177,14 +243,12 @@ export default function RelayJoinScreen() {
         request,
         { signal: controller.signal },
       );
-      // 证书必须出自链接里的主人、发给本机这把公钥;否则中转可能被人替换,不加入(抛 OWNER_MISMATCH)。
       acceptRelayDeviceCert(mobileRelayAuthCrypto, link, {
         relayId: info.relayId,
         deviceId,
         publicKey: identity.publicKey,
         cert: approved.cert,
       });
-      // 凭证只返回一次:拿到就保存,哪怕页面刚好被关掉。
       try {
         await saveSelfHostedRelay({
           owner,
@@ -195,10 +259,16 @@ export default function RelayJoinScreen() {
           ownerPublicKey: link.ownerPublicKey,
           credential: approved.credential,
           seed: identity.seed,
+          ...(agentNet ? { agentNet } : {}),
         });
       } catch {
         if (!controller.signal.aborted) setPhase({ kind: 'failed', info, code: 'SAVE_FAILED', retry: null });
         return;
+      }
+      if (agentNet) {
+        void ensureMobileAgentNetIdentity({ deviceId,
+          deviceName: buildMobileDeviceName({ constantsDeviceName: Constants.deviceName, platform: Platform.OS }),
+          getAccessToken: auth.getAccessToken }).catch(() => undefined);
       }
       if (!controller.signal.aborted) setPhase({ kind: 'joined', info });
     } catch (error) {
@@ -211,7 +281,14 @@ export default function RelayJoinScreen() {
         retry: !codeSubmitted && RETRYABLE_BEFORE_SUBMIT.has(code) ? 'join' : null,
       });
     }
-  }, [auth.deviceId, auth.user?.id, link, restartFlow]);
+  }, [account, auth.deviceId, auth.user?.id, link, mobileDeviceName, restartFlow]);
+
+  useEffect(() => {
+    if (!account || phase.kind !== 'ready') return;
+    const target = account.kind === 'shared' ? link?.relayId : phase.info.relayId;
+    if (target !== account.relayId) setPhase({ kind: 'failed', info: phase.info, code: 'RELAY_UNAVAILABLE', retry: null });
+    else void join(phase.info);
+  }, [account, join, link?.relayId, phase]);
 
   const cancelWaiting = useCallback(() => {
     if (phase.kind !== 'waiting') return;
@@ -225,17 +302,25 @@ export default function RelayJoinScreen() {
   }, [router]);
 
   const retry = useCallback(() => {
-    if (phase.kind !== 'failed' || !link) return;
-    if (phase.retry === 'probe') void probe(link);
+    if (phase.kind !== 'failed') return;
+    if (phase.retry === 'request' && account) {
+      setLink(null);
+      presetKeyRef.current = null;
+      void requestInvite(account);
+    } else if (!link) {
+      return;
+    } else if (phase.retry === 'probe') void probe(link);
     else if (phase.retry === 'join' && phase.info) void join(phase.info);
-  }, [join, link, phase, probe]);
+  }, [account, join, link, phase, probe, requestInvite]);
 
   const switchNote = currentRelay && link && currentRelay.baseUrl !== link.baseUrl
     ? t('relay.join.switchNote', { current: currentRelay.name })
     : null;
 
+  const device = account?.ownerDeviceName ?? '';
+  const otherAccountLink = forOtherAccount;
   let content: ReactNode;
-  if (!link) {
+  if (!link && !account) {
     content = (
       <Notice
         icon={<CircleAlert size={iconSize.xl} color={colors.textSecondary} />}
@@ -251,7 +336,46 @@ export default function RelayJoinScreen() {
         action={{ label: t('relay.join.signIn'), onPress: () => router.replace('/login'), testID: 'relayJoin.signIn', primary: true }}
       />
     );
-  } else if (phase.kind === 'idle' || phase.kind === 'probing') {
+  } else if (otherAccountLink) {
+    content = (
+      <Notice
+        icon={<Server size={iconSize.xl} color={colors.textSecondary} />}
+        message={t('relay.join.openOnComputer')}
+        action={{ label: t('relay.join.done'), onPress: leave, testID: 'relayJoin.done' }}
+      />
+    );
+  } else if (account && phase.kind !== 'failed' && phase.kind !== 'joined') {
+    content = (
+      <>
+        <AccountRelayIdentity offer={account} />
+        <View style={styles.waitingRow} testID="relayJoin.accountWaiting">
+          <ActivityIndicator color={colors.textSecondary} size="small" />
+          <Text accessibilityLiveRegion="polite" style={styles.note}>
+            {t(phase.kind === 'requesting' || phase.kind === 'idle' ? 'relay.join.accountRequesting' : 'relay.join.accountWaiting', { device })}
+          </Text>
+        </View>
+        {switchNote ? <Text style={styles.note}>{switchNote}</Text> : null}
+        <View style={styles.actions}>
+          <MainWindowActionButton action={{ label: t('relay.join.cancel'), onPress: leave, testID: 'relayJoin.cancel' }} />
+        </View>
+      </>
+    );
+  } else if (phase.kind === 'failed') {
+    content = (
+      <>
+        {phase.info && link ? <RelayIdentity info={phase.info} baseUrl={link.baseUrl} /> : account ? <AccountRelayIdentity offer={account} /> : null}
+        <Notice
+          icon={phase.info || account ? null : <CircleAlert size={iconSize.xl} color={colors.textSecondary} />}
+          message={t(errorMessageKey(phase.code, link), { device })}
+          action={phase.retry
+            ? { label: t('relay.join.retry'), onPress: retry, testID: 'relayJoin.retry', primary: true }
+            : { label: t('relay.join.done'), onPress: leave, testID: 'relayJoin.done' }}
+        />
+      </>
+    );
+  } else if (!link) {
+    content = null;
+  } else if (phase.kind === 'idle' || phase.kind === 'probing' || phase.kind === 'requesting') {
     content = (
       <View style={styles.loading} testID="relayJoin.checking">
         <ActivityIndicator color={colors.textSecondary} />
@@ -304,7 +428,7 @@ export default function RelayJoinScreen() {
         </View>
       </>
     );
-  } else if (phase.kind === 'joined') {
+  } else {
     content = (
       <Notice
         icon={<CircleCheck size={iconSize.xl} color={colors.textSecondary} />}
@@ -312,19 +436,6 @@ export default function RelayJoinScreen() {
         message={t('relay.join.joinedBody', { name: phase.info.name })}
         action={{ label: t('relay.join.done'), onPress: () => router.replace('/'), testID: 'relayJoin.done', primary: true }}
       />
-    );
-  } else {
-    content = (
-      <>
-        {phase.info ? <RelayIdentity info={phase.info} baseUrl={link.baseUrl} /> : null}
-        <Notice
-          icon={phase.info ? null : <CircleAlert size={iconSize.xl} color={colors.textSecondary} />}
-          message={t(errorMessageKey(phase.code, link))}
-          action={phase.retry
-            ? { label: t('relay.join.retry'), onPress: retry, testID: 'relayJoin.retry', primary: true }
-            : { label: t('relay.join.done'), onPress: leave, testID: 'relayJoin.done' }}
-        />
-      </>
     );
   }
 
@@ -343,7 +454,6 @@ export default function RelayJoinScreen() {
   );
 }
 
-/** 中转名称与地址:名称来自 relay/info,地址来自加入链接,让用户在点加入前看清连的是谁。 */
 function RelayIdentity({ info, baseUrl }: { info: RelayInfo; baseUrl: string }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -354,6 +464,22 @@ function RelayIdentity({ info, baseUrl }: { info: RelayInfo; baseUrl: string }) 
       </View>
       <Text accessibilityRole="header" style={styles.heading}>{info.name}</Text>
       <Text selectable style={styles.note} testID="relayJoin.address">{baseUrl}</Text>
+    </View>
+  );
+}
+
+function AccountRelayIdentity({ offer }: { offer: RelayAccountOffer }) {
+  const { colors } = useTheme();
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View style={styles.identity}>
+      <View style={styles.icon}>
+        <Server size={iconSize.xl} color={colors.textSecondary} />
+      </View>
+      <Text accessibilityRole="header" style={styles.heading}>{offer.name}</Text>
+      <Text selectable style={styles.note} testID="relayJoin.address">{offer.baseUrl}</Text>
+      <Text style={styles.note}>{t('relay.settings.accountManagedOn', { device: offer.ownerDeviceName })}</Text>
     </View>
   );
 }
@@ -404,28 +530,24 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     marginBottom: spacing.xs,
     width: 48,
   },
-  // 页面大标题:20/25 600 textPrimary。
   heading: {
     color: colors.textPrimary,
     fontSize: typeScale.title,
     fontWeight: fontWeight.semibold,
     lineHeight: lineHeight.title,
   },
-  // 次级正文:15/20 400 textSecondary。
   body: {
     color: colors.textSecondary,
     fontSize: typeScale.bodySmall,
     fontWeight: fontWeight.regular,
     lineHeight: lineHeight.bodySmall,
   },
-  // 说明 / 提示:13/18 400 textSecondary。
   note: {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
     fontWeight: fontWeight.regular,
     lineHeight: lineHeight.caption,
   },
-  // 分组小标签:13/18 600 textTertiary。
   sectionLabel: {
     color: colors.textTertiary,
     fontSize: typeScale.footnote,
@@ -442,7 +564,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
   },
-  // 配对码是要和电脑逐位核对的大数字:30/36 600 textPrimary,等宽字体对齐每一位。
   pairingCode: {
     color: colors.textPrimary,
     fontFamily: monoFont,

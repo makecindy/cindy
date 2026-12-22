@@ -1,4 +1,3 @@
-/** Cindy provider policies, consolidated from codex-proxy-host. Route selection stays in the host. */
 import { isPlainObject } from "../object";
 
 export const DEEPSEEK_V4_MODELS = new Set([
@@ -7,6 +6,12 @@ export const DEEPSEEK_V4_MODELS = new Set([
 ]);
 
 export const DEEPSEEK_V4_SUPPORTED_CUSTOM_TOOL_NAMES = new Set(['apply_patch']);
+
+const DEEPSEEK_MODEL_ID_PATTERN = /(?:^|\/)deepseek(?:[-_./]|$)/i;
+
+export function isDeepSeekModelId(model: string): boolean {
+  return DEEPSEEK_MODEL_ID_PATTERN.test(model);
+}
 
 export function deepSeekToolChoiceReferencesRemovedCustomTool(
   toolChoice: unknown,
@@ -23,7 +28,7 @@ export function deepSeekToolChoiceReferencesRemovedCustomTool(
 
 export function sanitizeDeepSeekV4CustomTools(body: unknown): Record<string, unknown> | null {
   if (!isPlainObject(body)) return null;
-  if (!DEEPSEEK_V4_MODELS.has(typeof body.model === 'string' ? body.model : '')) return null;
+  if (typeof body.model !== 'string' || !isDeepSeekModelId(body.model)) return null;
   if (!Array.isArray(body.tools)) return null;
 
   let changed = false;

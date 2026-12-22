@@ -3,6 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { resolvePreferredSystemLocale, resolveSystemLocale } from '../locale';
 
 describe('desktop locale resolution', () => {
+  it('keeps malformed multiline codesets invalid', () => {
+    for (const separator of ['\n', '\r', '\u2028', '\u2029']) {
+      expect(resolvePreferredSystemLocale([`ja_JP.UTF-8${separator}invalid`, 'de-DE'])).toBe('de');
+    }
+  });
+
   it('routes simplified and traditional Chinese tags separately', () => {
     for (const tag of ['zh', 'zh-CN', 'zh-Hans', 'zh-Hans-HK', 'zh-SG']) {
       expect(resolveSystemLocale(tag), tag).toBe('zh-CN');
@@ -25,7 +31,13 @@ describe('desktop locale resolution', () => {
     expect(resolvePreferredSystemLocale(['it-IT'])).toBe('en');
   });
 
-  // #8142: each catalog must be reachable from real OS regional language tags.
+  it('drops the POSIX codeset and modifier after the first dot', () => {
+    expect(resolveSystemLocale('pt_BR.UTF-8')).toBe('pt-BR');
+    expect(resolveSystemLocale('zh_TW.Big5@stroke')).toBe('zh-TW');
+    expect(resolveSystemLocale(`ja.${'.'.repeat(50_000)}`)).toBe('ja');
+    expect(resolveSystemLocale('.UTF-8')).toBe('en');
+  });
+
   it.each([
     ['es-MX', 'es'], ['es-419', 'es'], ['fr-CA', 'fr'], ['de-AT', 'de'],
     ['pt-PT', 'pt-PT'], ['pt-BR', 'pt-BR'], ['PT_br', 'pt-BR'],

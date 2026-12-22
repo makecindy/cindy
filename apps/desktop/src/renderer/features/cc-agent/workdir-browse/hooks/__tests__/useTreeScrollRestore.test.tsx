@@ -1,15 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useTreeScrollRestore — 文件树滚动位置的保存与恢复。
- *
- * 覆盖三条需求路径：
- *   1. onScroll 持续记录锚点（顶部行 + 行内偏移）；
- *   2. scope（视口 + store key）变化 / 锚点行稍后才出现时恢复；
- *   3. 容器重新可见（隐藏 tab / 隐藏视图切回）时恢复，且隐藏态的 scrollTop
- *      复位不会覆盖已有锚点。
- */
-
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -39,8 +29,6 @@ function makeRows(names: string[]): TreeRow[] {
 
 const rows5 = makeRows(['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts']);
 
-// jsdom 无布局：clientHeight 接替身变量（见 treeViewportStub），并装一个可手动
-// 触发的 ResizeObserver，模拟「隐藏 → 重新可见」。
 class FakeResizeObserver {
   static instances: FakeResizeObserver[] = [];
   readonly callback: ResizeObserverCallback;
@@ -58,7 +46,6 @@ class FakeResizeObserver {
 
 const originalResizeObserver = globalThis.ResizeObserver;
 
-// jsdom 无布局：不装视口替身的话 clientHeight 恒为 0，恢复分支会被当成「不可见」。
 beforeAll(installTreeViewportStub);
 
 beforeEach(() => {
@@ -99,7 +86,6 @@ describe('useTreeScrollRestore', () => {
     const { container } = render(<Harness scope={scope} treeKey="/repo" rows={rows5} />);
     const el = viewportOf(container);
 
-    // 顶部留白 8 + 2 行 + 行内 4px。
     el.scrollTop = 8 + 2 * 29 + 4;
     fireEvent.scroll(el);
 
@@ -192,16 +178,13 @@ describe('useTreeScrollRestore', () => {
     );
     const el = viewportOf(container);
 
-    // 用户滚动到 c.ts 在顶部：这次滚动同时被记成「最近位置」。
     el.scrollTop = 8 + 2 * 29;
     fireEvent.scroll(el);
 
-    // 切到还没有锚点的放行态 store，且新树在 c.ts 上方插入两行（被忽略的目录）。
     rerender(
       <Harness scope={scopeB} treeKey="/repo" rows={makeRows(['x.ts', 'y.ts', 'a.ts', 'b.ts', 'c.ts', 'd.ts'])} />,
     );
 
-    // 继承锚点：c.ts 仍对齐视口顶部，而不是保留旧像素落到 x.ts / y.ts 那一批。
     expect(loadTreeScrollAnchor(scopeB)).toEqual({ rowKey: 'c.ts', offset: 0 });
     expect(el.scrollTop).toBe(8 + 4 * 29);
   });
@@ -214,13 +197,10 @@ describe('useTreeScrollRestore', () => {
     );
     const el = viewportOf(container);
 
-    // 用户在项目 A 滚到 e.ts 顶部。
     el.scrollTop = 8 + 4 * 29;
     fireEvent.scroll(el);
     expect(loadTreeScrollAnchor(scopeA)).toEqual({ rowKey: 'e.ts', offset: 0 });
 
-    // 切到项目 B（treeKey 变化）：B 没有历史记录 —— 不得继承 A 的位置，
-    // 也不能停在 A 残留的 DOM scrollTop 上，应回到顶部。
     rerender(<Harness scope={scopeB} treeKey="/repo-b" rows={rows5} />);
     expect(loadTreeScrollAnchor(scopeB)).toBeNull();
     expect(el.scrollTop).toBe(0);
@@ -252,18 +232,15 @@ describe('useTreeScrollRestore', () => {
     const el = viewportOf(container);
     expect(el.scrollTop).toBe(8 + 2 * 29);
 
-    // 用户接管（点击行），随后上方行增删但滚动位置没变、锚点没更新。
     fireEvent.pointerDown(el);
     rerender(
       <Harness scope={scope} treeKey="/repo" rows={makeRows(['x.ts', 'y.ts', 'a.ts', 'b.ts', 'c.ts', 'd.ts'])} />,
     );
     expect(el.scrollTop).toBe(8 + 2 * 29);
 
-    // 普通 resize（尺寸未变，例如拖动侧栏）：不能按过期锚点回拉。
     FakeResizeObserver.instances[0].trigger();
     expect(el.scrollTop).toBe(8 + 2 * 29);
 
-    // 真正重新可见（0 → 非 0）：display:none 期间 scrollTop 可能被复位，要恢复。
     setTestViewportSize(0);
     FakeResizeObserver.instances[0].trigger();
     setTestViewportSize(600);
@@ -281,16 +258,12 @@ describe('useTreeScrollRestore', () => {
     const el = viewportOf(container);
     expect(el.scrollTop).toBe(8 + 2 * 29);
 
-    // 上方插入两行：锚点行仍在顶部（换 store 后数据分批到达的缩影）。
     rerender(<Harness scope={scope} treeKey="/repo" rows={makeRows(['x.ts', 'y.ts', 'a.ts', 'b.ts', 'c.ts'])} />);
     expect(el.scrollTop).toBe(8 + 4 * 29);
   });
 
   it('程序性恢复写入被钳位后触发的 scroll 事件不结束 pending', () => {
     const scope = makeTreeScrollScope('tab-1', '/repo');
-    // 锚点在最后一行，视口比内容还高：首次恢复会被钳到 maxScroll，
-    // 此时顶部并不是锚点行 —— 浏览器随之派发的 scroll 事件必须靠
-    // programmaticScrollRef 识别，否则会被误当成用户接管。
     saveTreeScrollAnchor(scope, { rowKey: 'f.ts', offset: 0 });
     setTestViewportSize(100);
 
@@ -299,16 +272,13 @@ describe('useTreeScrollRestore', () => {
     );
     const el = viewportOf(container);
     Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 190 });
-    // 重新触发一次恢复：目标 8+5*29=153 > maxScroll(90) → 写入 90。
     rerender(
       <Harness scope={scope} treeKey="/repo" rows={makeRows(['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts'])} />,
     );
     expect(el.scrollTop).toBe(90);
 
-    // 浏览器会为这次程序性写入派发 scroll（jsdom 不自动派发，手动模拟）。
     fireEvent.scroll(el);
 
-    // 树变高后目标重新可达：pending 若被误清，视图不会回到锚点行。
     Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 300 });
     rerender(
       <Harness
@@ -330,8 +300,6 @@ describe('useTreeScrollRestore', () => {
     const el = viewportOf(container);
     expect(el.scrollTop).toBe(8 + 2 * 29 + 10);
 
-    // Chrome 在行插入/删除时会自行调 scrollTop，但顶部仍是 c.ts（锚点行）——
-    // 这不是用户接管。
     el.scrollTop = 8 + 2 * 29 + 2;
     fireEvent.scroll(el);
 
@@ -349,11 +317,9 @@ describe('useTreeScrollRestore', () => {
     const el = viewportOf(container);
     expect(el.scrollTop).toBe(8 + 2 * 29);
 
-    // 用户点了一下行（展开 / 选中都是 pointerdown）：即使还没滚动，也交还控制权。
     fireEvent.pointerDown(el);
 
     rerender(<Harness scope={scope} treeKey="/repo" rows={makeRows(['x.ts', 'y.ts', 'a.ts', 'b.ts', 'c.ts'])} />);
-    // 保持用户当前的像素位置，不被拉回锚点行（c.ts 已位移到 index 4）。
     expect(el.scrollTop).toBe(8 + 2 * 29);
   });
 
@@ -365,7 +331,6 @@ describe('useTreeScrollRestore', () => {
     const el = viewportOf(container);
     expect(el.scrollTop).toBe(8 + 4 * 29);
 
-    // 用户滚回顶部：锚点被覆盖，之后的 rows 更新不应把视图拉回旧位置。
     el.scrollTop = 0;
     fireEvent.scroll(el);
     rerender(<Harness scope={scope} treeKey="/repo" rows={makeRows(['a.ts', 'b.ts'])} />);

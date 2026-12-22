@@ -1,9 +1,3 @@
-/**
- * The renderer-owned part of a setup plan. Each item goes through the same API its settings
- * page already uses, so validation, queues and refreshes stay with those features:
- * providers and MCP without credentials, built-in tool switches, this computer's access
- * switches and interface preferences. One failure never stops the rest.
- */
 import type { CustomProviderConfig } from '@cindy/model-providers';
 
 import type { CustomMcpConfig } from '../../../shared/customMcp';
@@ -15,14 +9,13 @@ import type {
 import { extractIpcError } from '@/utils/ipcError';
 
 export interface RendererApplyApi {
-  /** Still the account that previewed this plan; once false, nothing more is written. */
   isCurrent(): boolean;
   createProvider(config: CustomProviderConfig): Promise<{ ok: boolean }>;
   createMcpServer(config: CustomMcpConfig): Promise<unknown>;
   setBuiltinTool(id: string, enabled: boolean): Promise<unknown>;
   setRemoteControl(enabled: boolean): Promise<unknown>;
   setKeepAwake(enabled: boolean): Promise<unknown>;
-  applyPrefs(values: Record<string, string>): number;
+  applyPrefs(values: Record<string, string>): number | Promise<number>;
 }
 
 export function rendererApplyCount(plan: SetupMigrationPlan, keys: ReadonlySet<string>): number {
@@ -75,7 +68,6 @@ export async function applyRendererItems(
     if (item.state !== 'ready') continue;
     await run(item.key, async () => {
       const outcome = await api.createProvider(item.provider.config as unknown as CustomProviderConfig);
-      // Create answers with a confirmation request only when Codex is busy; leave it to Settings.
       return outcome.ok ? 'done' : 'skipped';
     });
   }
@@ -105,7 +97,7 @@ export async function applyRendererItems(
   if (plan.rendererPrefs?.state === 'ready') {
     const values = plan.rendererPrefs.values;
     await run(plan.rendererPrefs.key, async () => {
-      const changed = api.applyPrefs(values);
+      const changed = await api.applyPrefs(values);
       prefsChanged = changed > 0;
       return changed > 0 ? 'done' : 'skipped';
     });

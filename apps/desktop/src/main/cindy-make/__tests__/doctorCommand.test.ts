@@ -63,8 +63,6 @@ describe('/cindy-make-doctor command', () => {
     const pending = command.execute({ senderWebContentsId: 1, doctorRunId: 'first' });
     await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
     const attached = command.execute({ senderWebContentsId: 2, doctorRunId: 'second' });
-    // A source-only run is global and may coexist with tool provisioning: it is
-    // not rejected as busy but runs to its own outcome (unavailable here, so failed).
     await expect(
       command.execute({
         senderWebContentsId: 2,
@@ -84,6 +82,7 @@ describe('/cindy-make-doctor command', () => {
       name: 'cindy-make-doctor',
       kind: 'desktop',
       description: 'Check local tools',
+      meta: 'Cindy',
     });
     const result = await registry.execute('cindy-make-doctor', {
       senderWebContentsId: 1,
@@ -772,9 +771,9 @@ describe('Make source preparation action', () => {
           : command === 'git'
             ? 'git version 2.45.0'
             : command === 'node'
-              ? 'v22.12.0'
+              ? 'v22.13.0'
               : command === 'pnpm'
-                ? '10.7.0'
+                ? '11.25.0'
                 : 'Python 3.9.0';
       return { status: 'ok', stdout, path: `C:\\tools\\${command}.exe` };
     },

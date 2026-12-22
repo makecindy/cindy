@@ -8,6 +8,9 @@ import {
 } from '@/components/settings/myDevicesModel';
 
 describe('canBeControlledPlatform（手机不展示「我控制它」）', () => {
+  it.each([undefined, 'cindy', 'cindy-friend', 'other-app'])('app=%s preserves legacy Cindy and hides computer controls for other Apps', app => {
+    expect(canBeControlledPlatform('darwin', app)).toBe(app === undefined || app === 'cindy');
+  });
   it('桌面平台可被控制', () => {
     expect(canBeControlledPlatform('darwin')).toBe(true);
     expect(canBeControlledPlatform('win32')).toBe(true);
@@ -70,5 +73,7 @@ describe('resolveActiveConnectionIssue（本机卡片的原因行）', () => {
     expect(resolveActiveConnectionIssue('connecting', authFailed)).toBe(authFailed);
     expect(resolveActiveConnectionIssue('online', authFailed)).toBeNull();
     expect(resolveActiveConnectionIssue('online', unstable)).toBe(unstable);
+    const relayDown = { kind: 'agent-net-relay-down' as const };
+    expect(resolveActiveConnectionIssue('online', relayDown)).toBe(relayDown);
   });
 });

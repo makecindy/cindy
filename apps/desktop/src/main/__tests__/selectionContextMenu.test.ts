@@ -1,11 +1,29 @@
-import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import {
+  Menu,
+  shell,
+  BrowserWindow,
+  type ContextMenuParams,
+  type WebContents,
+} from 'electron';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildEditableContextMenuTemplate,
   buildSelectionContextMenuTemplate,
   buildSelectionSearchUrl,
   frameSelectionSupportsAddToChat,
+  installGhostContextMenu,
+  installSelectionContextMenu,
 } from '../selection-context-menu';
+import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../../shared/selectionContextMenu';
+
+vi.mock('electron', () => ({
+  app: { getPreferredSystemLanguages: () => ['en-US'] },
+  BrowserWindow: { fromWebContents: vi.fn() },
+  Menu: { buildFromTemplate: vi.fn() },
+  shell: { openExternal: vi.fn(async () => undefined) },
+}));
 
 const params = {
   canAddToChat: true,
@@ -134,6 +152,192 @@ function editableParams(
 }
 
 const editableActions = () => ({ lookUp: vi.fn(), searchWeb: vi.fn() });
+
+describe('plugin guest context menu', () => {
+  afterEach(() => vi.clearAllMocks());
+
+  function setup() {
+    const host = { isDestroyed: vi.fn(() => false), paste: vi.fn(), copy: vi.fn() };
+    const win = { isDestroyed: () => false } as BrowserWindow;
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(win);
+    const popup = vi.fn();
+    const build = vi.fn((_template: Parameters<typeof Menu.buildFromTemplate>[0]) => ({ popup } as unknown as Menu));
+    vi.mocked(Menu.buildFromTemplate).mockImplementation(build);
+    const frame = { isDestroyed: vi.fn(() => false), detached: false };
+    const guest = Object.assign(new EventEmitter(), {
+      hostWebContents: host, isDestroyed: vi.fn(() => false), isFocused: vi.fn(() => true),
+      focusedFrame: frame, copy: vi.fn(), paste: vi.fn(), selectAll: vi.fn(),
+      pasteAndMatchStyle: vi.fn(), cut: vi.fn(), undo: vi.fn(), redo: vi.fn(),
+    });
+    const current = vi.fn(() => true);
+    installGhostContextMenu(host as unknown as WebContents, guest as unknown as WebContents, 'helper', current);
+    const emit = (params: Partial<ContextMenuParams>) => guest.emit('context-menu', {}, {
+      isEditable: false, frame, ...editableParams(), ...params,
+    });
+    const items = () => build.mock.lastCall![0];
+    const click = (label: string) => (items().find(item => item.label === label)!.click as () => void)();
+    return { host, win, frame, guest, current, emit, items, click, popup };
+  }
+
+  it('copies a selection only in its originating guest without host actions', () => {
+    const first = setup();
+    first.emit({ selectionText: 'selected' });
+    expect(first.popup).toHaveBeenCalledExactlyOnceWith({ window: first.win });
+    expect(first.items().map(item => item.label)).toEqual(['Copy', 'Select All']);
+    expect(first.items().every(item => !item.role)).toBe(true);
+    const second = setup();
+    second.emit({ isEditable: true });
+    first.click('Copy');
+    first.click('Select All');
+    expect(first.guest.copy).toHaveBeenCalledOnce();
+    expect(first.guest.selectAll).toHaveBeenCalledOnce();
+    expect(first.host.copy).not.toHaveBeenCalled();
+    expect(second.guest.copy).not.toHaveBeenCalled();
+  });
+
+  it('pastes without a selection and honors the editor flags', () => {
+    const menu = setup();
+    menu.emit({ isEditable: true, ...editableParams({ canCut: false, canCopy: false, canEditRichly: false }) });
+    expect(menu.items().map(item => item.label ?? item.type)).toEqual([
+      'Undo', 'Redo', 'separator', 'Cut', 'Copy', 'Paste', 'separator', 'Select All',
+    ]);
+    expect(menu.items().filter(item => item.enabled === false).map(item => item.label)).toEqual(['Cut', 'Copy']);
+    menu.click('Paste');
+    expect(menu.guest.paste).toHaveBeenCalledOnce();
+    expect(menu.host.paste).not.toHaveBeenCalled();
+    menu.emit({ isEditable: true, ...editableParams({ canPaste: false }, 'text') });
+    expect(menu.items().filter(item => item.enabled === false).map(item => item.label)).toEqual([
+      'Paste', 'Paste as Plain Text',
+    ]);
+    menu.click('Paste as Plain Text');
+    expect(menu.guest.pasteAndMatchStyle).not.toHaveBeenCalled();
+    expect(menu.items().at(-1)?.label).toBe('Select All');
+  });
+
+  it('leaves blank areas and plugin media to the renderer even with selected link text', () => {
+    const menu = setup();
+    menu.emit({});
+    menu.emit({ selectionText: 'link', linkURL: 'cindy-ghost://helper/preview/file.png' });
+    menu.emit({ isEditable: true, srcURL: 'cindy-ghost://helper/media/file.mp4' });
+    expect(menu.popup).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'host', 'guest', 'frame', 'focus', 'replaced'] as const)(
+    'ignores stale actions and further requests after losing the %s', reason => {
+      const menu = setup();
+      menu.emit({ isEditable: true });
+      if (reason === 'owner') menu.current.mockReturnValue(false);
+      if (reason === 'host') menu.host.isDestroyed.mockReturnValue(true);
+      if (reason === 'guest') menu.guest.isDestroyed.mockReturnValue(true);
+      if (reason === 'frame') menu.frame.detached = true;
+      if (reason === 'focus') menu.guest.isFocused.mockReturnValue(false);
+      if (reason === 'replaced') menu.guest.focusedFrame = { ...menu.frame };
+      menu.click('Paste');
+      menu.emit({ isEditable: true });
+      expect(menu.guest.paste).not.toHaveBeenCalled();
+      expect(menu.popup).toHaveBeenCalledOnce();
+    },
+  );
+});
+
+describe('installed context menu', () => {
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', platformDescriptor);
+    vi.clearAllMocks();
+  });
+
+  function install(platform: NodeJS.Platform) {
+    Object.defineProperty(process, 'platform', { value: platform });
+    const popup = vi.fn();
+    vi.mocked(Menu.buildFromTemplate).mockReturnValue({ popup } as unknown as Menu);
+    const webContents = Object.assign(new EventEmitter(), { showDefinitionForSelection: vi.fn() });
+    const win = { webContents, isDestroyed: () => false } as unknown as BrowserWindow;
+    installSelectionContextMenu(win);
+    const frame = {
+      isDestroyed: () => false,
+      executeJavaScript: vi.fn(async () => true),
+      send: vi.fn(),
+    };
+    return {
+      popup,
+      win,
+      webContents,
+      frame,
+      emit(overrides: Partial<ContextMenuParams>) {
+        webContents.emit('context-menu', {}, {
+          editFlags: RICH_EDIT_FLAGS,
+          frame,
+          isEditable: false,
+          selectionText: '',
+          x: 40,
+          y: 25,
+          ...overrides,
+        });
+      },
+      template: () => vi.mocked(Menu.buildFromTemplate).mock.calls[0]![0],
+    };
+  }
+
+  it.each(['darwin', 'win32', 'linux'] as const)('opens the selected-message menu on %s', async (platform) => {
+    const menu = install(platform);
+    menu.emit({ selectionText: ' selected words ' });
+
+    await vi.waitFor(() => {
+      expect(menu.popup).toHaveBeenCalledWith({ window: menu.win, x: 40, y: 25 });
+    }, { interval: 1 });
+    const template = menu.template();
+    expect(template[0]).toMatchObject({ role: 'copy', enabled: true });
+    const click = (item: (typeof template)[number]) => (item.click as () => void)();
+    click(template.find((item) => item.label === 'Add to chat')!);
+    expect(menu.frame.send).toHaveBeenCalledWith(SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL);
+    expect(shell.openExternal).not.toHaveBeenCalled();
+    click(template.at(-1)!);
+    if (platform === 'darwin') {
+      expect(menu.webContents.showDefinitionForSelection).toHaveBeenCalledOnce();
+      expect(shell.openExternal).not.toHaveBeenCalled();
+    } else {
+      expect(shell.openExternal).toHaveBeenCalledWith('https://www.bing.com/search?q=selected%20words');
+      expect(menu.webContents.showDefinitionForSelection).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['darwin', 'win32', 'linux'] as const)('opens an empty plain input menu with Paste on %s', (platform) => {
+    const menu = install(platform);
+    menu.emit({
+      isEditable: true,
+      editFlags: { ...RICH_EDIT_FLAGS, canEditRichly: false, canCopy: false, canCut: false },
+    });
+
+    expect(menu.popup).toHaveBeenCalledWith({ window: menu.win, x: 40, y: 25 });
+    expect(menu.template()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'paste', enabled: true }),
+      expect.objectContaining({ role: 'copy', enabled: false }),
+      expect.objectContaining({ role: 'cut', enabled: false }),
+    ]));
+    expect(menu.template().some((item) => item.role === 'pasteAndMatchStyle')).toBe(false);
+    expect(menu.frame.executeJavaScript).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('honors rich editor paste availability on Linux: %s', (canPaste) => {
+    const menu = install('linux');
+    menu.emit({ isEditable: true, editFlags: { ...RICH_EDIT_FLAGS, canPaste } });
+
+    expect(menu.popup).toHaveBeenCalledOnce();
+    expect(menu.template()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'paste', enabled: canPaste }),
+      expect.objectContaining({ role: 'pasteAndMatchStyle', enabled: canPaste }),
+    ]));
+  });
+
+  it('keeps unselected read-only areas silent on Linux', () => {
+    const menu = install('linux');
+    menu.emit({ selectionText: '  ' });
+    expect(Menu.buildFromTemplate).not.toHaveBeenCalled();
+    expect(menu.popup).not.toHaveBeenCalled();
+  });
+});
 
 describe('editable context menu shape', () => {
   it('offers the standard edit commands in the user locale', () => {

@@ -29,6 +29,23 @@ function channel(
 }
 
 describe('Codex standalone Images API', () => {
+  it('forwards native options for generation and editing over the subscription JSON protocol', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => response());
+    const nativeParameters = { background: 'transparent', output_format: 'png', future_option: { enabled: false, strength: 0 } };
+    const c = channel(fetch);
+    await c.generateImage({ ...params, nativeParameters });
+    const readFile = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from(image, 'base64'));
+    try {
+      await c.editImage({ ...params, imagePaths: ['/test/reference.png'], nativeParameters });
+    } finally {
+      readFile.mockRestore();
+    }
+    for (const [, init] of fetch.mock.calls) {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'gpt-image-2', prompt: params.prompt, ...nativeParameters });
+    }
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body)).images).toEqual([{ image_url: 'data:image/png;base64,' + image }]);
+  });
+
   it('generates with the image model, without a Responses host or hosted tool', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => response());
     const result = await channel(fetch).generateImage({
@@ -52,7 +69,6 @@ describe('Codex standalone Images API', () => {
     });
     expect(init?.headers).not.toHaveProperty('OpenAI-Beta');
     expect(result.data).toEqual([{ b64_json: image }]);
-    // Preserve the returned bytes; requested size is not authoritative output metadata.
     expect(result).not.toHaveProperty('size');
     expect(fetch).toHaveBeenCalledTimes(1);
   });

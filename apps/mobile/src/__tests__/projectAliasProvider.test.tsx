@@ -1,13 +1,24 @@
 // @vitest-environment jsdom
-// Unit regression: use the real DeviceLinkProvider, registry and mirror so metadata stays current across owner release/background.
-// Generic mirror tests cannot detect Provider wiring errors. Minimal failure: home owns sessions while another
-// page releases session:task, or the last owner leaves/returns before the first alias response.
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Envelope, InvokePayload, InvokeResultPayload, LinkAcceptPayload } from '@cindy/device-link';
+import {
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  type Envelope,
+  type InvokePayload,
+  type InvokeResultPayload,
+  type LinkAcceptPayload,
+} from '@cindy/device-link';
 import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
-import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
+import { DeviceLinkProvider, routeFrame, useDeviceLink, type DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
+import {
+  __testing as prStoreTesting,
+  homeSessionPrCacheKey,
+  readHomeSessionPr,
+  refreshHomeSessionPr,
+  subscribeHomeSessionPrInvalidation,
+} from '@/session/homeSessionPrStore';
 import { remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 
@@ -38,15 +49,16 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}),
   getAllKeys: vi.fn(async () => []), multiRemove: vi.fn(async () => {}),
 } }));
-// Native WebView lifecycle has separate coverage; this suite exercises Provider subscriptions.
 vi.mock('@/device-link/DirectLinkTransport', () => ({ DirectLinkTransport: () => null }));
+vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: null }));
+vi.mock('@/notifications/nativeNotifications', () => ({ default: {} }));
+vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: async () => undefined }));
 vi.mock('expo-updates', () => ({ updateId: null, runtimeVersion: null, isEmbeddedLaunch: true }));
 vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array(size) }));
 vi.mock('@/device-link/rnWebSocket', () => ({ createRnWebSocket: vi.fn() }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: vi.fn() }));
 vi.mock('@/debug/visualMock', () => ({ prepareVisualMockDeviceLinkContext: vi.fn() }));
 
-// Keep the actual Provider, registry, ACK table and alias mirror. Only the wire is fake.
 const transport = vi.hoisted(() => {
   class Client {
     invoke = vi.fn<(_device: string, request: InvokePayload) => Promise<InvokeResultPayload>>();
@@ -57,9 +69,11 @@ const transport = vi.hoisted(() => {
     connectNow = vi.fn();
     notifyNetworkChanged = vi.fn();
     getStatus = () => 'online';
+    hasOnlineConnection = () => true;
     connectionFor() { return this; }
     hasServerCapability = () => false;
     isOutboundExplicitlyClosed = () => false;
+    needsLinkRecovery = () => false;
     hasPendingRequestsTo = () => false;
     onStatusChange = () => () => {};
     onPresenceChanged = () => () => {};
@@ -73,6 +87,7 @@ const transport = vi.hoisted(() => {
     onReliableFrameBeforeLink = () => () => {};
     onSeparateCrossAccountStatus = () => () => {};
     onSeparateCrossAccountIssue = () => () => {};
+    onScopedConnectionStatus = () => () => {};
     crossAccountConnection() { return this; }
     connectAllNow(...args: unknown[]) { (this.connectNow as (...input: unknown[]) => void)(...args); }
   }
@@ -127,7 +142,6 @@ afterEach(async () => {
 });
 
 describe('project aliases follow the Provider sessions subscription lifetime', () => {
-  // The real React mirror subscription must update a mounted presentation without any session mutation.
   it('updates a mounted project heading on host rename and removal notifications', async () => {
     await act(async () => context.subscribe('home', 'host', ['sessions']));
     expect(container.textContent).toBe('app');
@@ -183,4 +197,157 @@ describe('project aliases follow the Provider sessions subscription lifetime', (
     expect(currentAlias()).toBe('回到前台后的项目名');
     expect(transport.clients[0].stop).not.toHaveBeenCalled();
   });
+});
+
+it('does not reread settled aliases when 20 conversation owners reuse an acknowledged sessions stream', async () => {
+  await act(async () => context.subscribe('home', 'host', ['sessions']));
+  await act(async () => aliasReads[0]('Current project'));
+  for (let n = 0; n < 20; n++) {
+    await act(async () => context.subscribe(`chat-${n}`, 'host', ['sessions', `session:task-${n}`]));
+    await act(async () => context.unsubscribe(`chat-${n}`, 'host', ['sessions', `session:task-${n}`]));
+  }
+  expect(aliasReads).toHaveLength(1);
+  expect(currentAlias()).toBe('Current project');
+});
+
+it('reuses settled aliases across consecutive sessions:list invokes until host notifies a change', async () => {
+  await act(async () => context.subscribe('home', 'host', ['sessions']));
+  expect(aliasReads).toHaveLength(1);
+  await act(async () => aliasReads[0]('Cached alias'));
+  await act(async () => {
+    await context.invoke('host', 'local-db:sessions:list', [200, 'active', { includePinned: true, fresh: true }]);
+    await context.invoke('host', 'local-db:sessions:list', [200, 'archived', { includePinned: true, fresh: true }]);
+  });
+  expect(aliasReads).toHaveLength(1);
+  await act(async () => transport.clients[0].frame({
+    kind: 'push', src: 'host', dst: 'controller',
+    payload: {
+      channel: PROJECT_ALIASES_CHANGED_CHANNEL, payload: {},
+      ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 1 },
+    },
+  } as Envelope));
+  expect(aliasReads).toHaveLength(2);
+  await act(async () => aliasReads[1]('Updated alias'));
+  expect(currentAlias()).toBe('Updated alias');
+});
+
+it('routes same-account PR status and refs pushes and rejects scoped or mismatched-owner pushes', async () => {
+  prStoreTesting.reset();
+  try {
+    const scope = String(auth.accountGeneration);
+    const baseKey = homeSessionPrCacheKey(scope, 'host', 'sess-1');
+    const stripKey = `${baseKey}:strip`;
+    const openStatus = {
+      ok: true as const,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      status: 'open' as const,
+      title: 'Fix sync',
+      htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+      branch: 'fix/sync',
+      unresolvedCount: 1,
+      observedAt: 1000,
+    };
+    const mergedStatus = { ...openStatus, status: 'merged' as const, unresolvedCount: 0, observedAt: 2000 };
+
+    refreshHomeSessionPr(
+      stripKey,
+      () => Promise.resolve({
+        ref: {
+          id: 'pr-136',
+          sessionId: 'sess-1',
+          owner: 'makecindy',
+          repo: 'cindy',
+          prNumber: 136,
+          url: openStatus.htmlUrl,
+          firstSeenAt: 1,
+          lastSeenAt: 1,
+        },
+        status: openStatus,
+        additional: [],
+      }),
+      { now: 0, refreshKey: 'v1', reuseTaskStatuses: false },
+    );
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+
+    const invalidated = vi.fn();
+    const unsub = subscribeHomeSessionPrInvalidation(stripKey, invalidated);
+
+    routeFrame(
+      {
+        kind: 'push',
+        src: 'host',
+        dst: 'controller',
+        payload: {
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: mergedStatus,
+          ownerStamp: { dataOwnerId: 'other-account', ownerGeneration: 1 },
+        },
+      } as Envelope,
+      { accountGeneration: auth.accountGeneration, currentDataOwnerId: 'test-account' },
+    );
+    routeFrame(
+      {
+        kind: 'push',
+        src: 'st:shared:member:peer',
+        dst: 'controller',
+        payload: {
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: mergedStatus,
+          ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 1 },
+        },
+      } as Envelope,
+      { accountGeneration: auth.accountGeneration, currentDataOwnerId: 'test-account' },
+    );
+    routeFrame(
+      {
+        kind: 'push',
+        src: 'host',
+        dst: 'controller',
+        payload: { channel: PR_STATUS_CHANGED_CHANNEL, payload: mergedStatus },
+      } as Envelope,
+      { accountGeneration: auth.accountGeneration, currentDataOwnerId: 'test-account' },
+    );
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(openStatus);
+
+    await act(async () => transport.clients[0].frame({
+      kind: 'push',
+      src: 'host',
+      dst: 'controller',
+      payload: {
+        channel: PR_STATUS_CHANGED_CHANNEL,
+        payload: mergedStatus,
+        ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 2 },
+      },
+    } as Envelope));
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(mergedStatus);
+
+    await act(async () => transport.clients[0].frame({
+      kind: 'push',
+      src: 'host',
+      dst: 'controller',
+      payload: {
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 'sess-1' },
+        ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 1 },
+      },
+    } as Envelope));
+    expect(invalidated).toHaveBeenCalledTimes(0);
+
+    await act(async () => transport.clients[0].frame({
+      kind: 'push',
+      src: 'host',
+      dst: 'controller',
+      payload: {
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 'sess-1' },
+        ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 2 },
+      },
+    } as Envelope));
+    expect(invalidated).toHaveBeenCalledTimes(1);
+    unsub();
+  } finally {
+    prStoreTesting.reset();
+  }
 });

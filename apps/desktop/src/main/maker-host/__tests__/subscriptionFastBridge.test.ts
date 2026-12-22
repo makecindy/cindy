@@ -1,11 +1,3 @@
-/**
- * Production entry: Claude routing -> real Responses handler -> captured fetch.
- * Regression: disabling Fast while bridge authentication awaits must affect this
- * still-unsent request. Earlier exit tests did not enter the async bridge.
- * Unit tier: synthetic auth, in-memory response, no sockets or user credentials.
- * Load the real speed clamp directly; unrelated Agent bootstraps in the core
- * barrel are outside this routing/handler regression. Review finding R1.
- */
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,7 +6,7 @@ const state = vi.hoisted(() => ({
   afterAuth: () => {},
   bodies: [] as Record<string, unknown>[],
 }));
-vi.mock('../outbound-fetch.js', () => ({ outboundFetch: vi.fn() }));
+vi.mock('../outbound-fetch.desktop.js', () => ({ outboundFetch: vi.fn() }));
 vi.mock('@cindy/maker-core', async () => {
   const { standardSpeedRequest } = await import(
     '../../../../../../packages/maker-core/src/agents/shared/fast-mode-policy.js'

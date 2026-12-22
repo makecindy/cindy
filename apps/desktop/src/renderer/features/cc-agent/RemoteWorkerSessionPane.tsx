@@ -1,22 +1,17 @@
-/**
- * 协同面板里在另一台电脑(运行设备)上运行的 Worker。
- *
- * 本机只有一条不跑 Agent 的代理任务；这里登记运行设备上真实任务的归属、读一次任务行，
- * 然后用普通的远程任务视图展示与收发。直接在这里发的消息按插话处理，不回报给 Lead。
- * 设备连不上时只提示，不判失败；恢复后自动重新读取。
- */
 import { Folder, Monitor, WifiOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
+import type { ConversationSearchJump } from '../../../shared/conversationSearchJump';
 
 import { CCAgentSessionView } from './CCAgentSessionView';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
@@ -27,6 +22,8 @@ export interface RemoteWorkerSessionPaneProps {
   device: WorkerExecutionDevice;
   viewVisible: boolean;
   chatRealtime: boolean;
+  searchJumpProp?: ConversationSearchJump | null;
+  onSearchJumpConsumed?: () => void;
 }
 
 type LoadState = 'loading' | 'ready' | 'failed';
@@ -36,16 +33,22 @@ export function RemoteWorkerSessionPane({
   device,
   viewVisible,
   chatRealtime,
+  searchJumpProp,
+  onSearchJumpConsumed,
 }: RemoteWorkerSessionPaneProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<LoadState>('loading');
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
+  const localDeviceId = useOptionalAuthDeviceId();
   const { deviceId, remoteSessionId, reachable } = device;
+  const runsHere = localDeviceId !== null && deviceId === localDeviceId;
+  const showUnreachable = localDeviceId !== null && !runsHere && reachable === false;
   const sessionKey = `${deviceId}:${remoteSessionId}`;
   const name = workerDeviceName(t, device);
 
   useEffect(() => {
+    if (localDeviceId === null || runsHere) return;
     let disposed = false;
     const owner = getDataOwnerGeneration();
     setState('loading');
@@ -53,7 +56,6 @@ export function RemoteWorkerSessionPane({
       const existingOrigin = remoteProjectsStore.getSessionDeviceId(remoteSessionId);
       if (existingOrigin && existingOrigin !== deviceId)
         throw new Error('Conflicting session owner');
-      // 归属必须先于任何读写登记，任务视图才会把请求发到运行设备。
       remoteProjectsStore.pinSessionOrigin(deviceId, remoteSessionId);
       const cached = remoteProjectsStore
         .getDeviceSessions(deviceId)
@@ -87,8 +89,7 @@ export function RemoteWorkerSessionPane({
     return () => {
       disposed = true;
     };
-    // name 只用于镜像分片缺名时的兜底，不触发重读。
-  }, [deviceId, remoteSessionId, reachable, retry, sessionKey]);
+  }, [deviceId, remoteSessionId, reachable, retry, sessionKey, localDeviceId, runsHere]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -106,13 +107,13 @@ export function RemoteWorkerSessionPane({
             <code className="truncate font-mono">{device.workingDir}</code>
           </span>
         ) : null}
-        {reachable === false ? (
+        {showUnreachable ? (
           <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[var(--warning-fg)]">
             <WifiOff size={12} aria-hidden />
             {t('orca.rolePill.deviceUnreachable')}
           </span>
         ) : null}
-        {state === 'failed' && reachable !== false ? (
+        {!runsHere && state === 'failed' && reachable !== false ? (
           <Button
             variant="secondary"
             tone="quiet"
@@ -125,7 +126,7 @@ export function RemoteWorkerSessionPane({
         ) : null}
       </div>
       <div className="min-h-0 flex-1">
-        {loadedKey === sessionKey ? (
+        {runsHere || loadedKey === sessionKey ? (
           <CCAgentSessionView
             key={`${deviceId}:${remoteSessionId}`}
             sessionIdProp={remoteSessionId}
@@ -133,7 +134,9 @@ export function RemoteWorkerSessionPane({
             compactToolbar
             viewVisible={viewVisible}
             chatRealtime={chatRealtime}
-            readOnly={reachable === false || state !== 'ready'}
+            searchJumpProp={searchJumpProp}
+            onSearchJumpConsumed={onSearchJumpConsumed}
+            readOnly={!runsHere && (reachable === false || state !== 'ready')}
             navigationMode="sidebar-embedded"
             sidebarTargetSessionId={leadSessionId}
           />

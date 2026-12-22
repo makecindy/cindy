@@ -3,24 +3,30 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BillingPaymentOrder,
   BillingSubscription,
+  CreateBillingGiftCardOrderRequest,
   CreateBillingSubscriptionRequest,
   CreateBillingTopupRequest,
 } from '../../../shared/billing';
+import { extractIpcError } from '@/utils/ipcError';
+import { registerTapdbChargeAliasForCheckout } from '@/analytics/tapdbClient';
 import { billingApi } from './api';
 import { clearLegacyBillingIntentStorage, newBillingIdempotencyKey } from './checkoutIntent';
 
 export type BillingCheckoutPhase =
   'IDLE' | 'CREATING' | 'AWAITING_PAYMENT' | 'COMPLETED' | 'FAILED' | 'EXPIRED' | 'CANCELED';
 
-/**
- * In-memory only. A checkout session belongs to the open dialog: closing it
- * discards the intent, and the next selection generates a fresh idempotency
- * key. The server verifies and replaces any stale payment action on create.
- */
 export type BillingCheckoutIntent =
   | { kind: 'TOPUP'; idempotencyKey: string; request: CreateBillingTopupRequest }
+  | {
+      kind: 'GIFT_CARD';
+      idempotencyKey: string;
+      request: CreateBillingGiftCardOrderRequest;
+      unitAmount: string;
+    }
   | { kind: 'SUBSCRIPTION'; idempotencyKey: string; request: CreateBillingSubscriptionRequest }
   | { kind: 'TOPUP_RETRY'; idempotencyKey: string; orderId: string };
+
+export type BillingCheckoutFailure = 'GIFT_CARD_LIMIT_REACHED' | 'GIFT_CARD_AMOUNT_TOO_LARGE';
 
 export type BillingCheckoutState = {
   open: boolean;
@@ -30,6 +36,7 @@ export type BillingCheckoutState = {
   order: BillingPaymentOrder | null;
   subscription: BillingSubscription | null;
   error: boolean;
+  failure: BillingCheckoutFailure | null;
 };
 
 const INITIAL_STATE: BillingCheckoutState = {
@@ -40,7 +47,19 @@ const INITIAL_STATE: BillingCheckoutState = {
   order: null,
   subscription: null,
   error: false,
+  failure: null,
 };
+
+export function isGiftCardCheckout(state: BillingCheckoutState): boolean {
+  return state.order?.productKind === 'GIFT_CARD' || state.intent?.kind === 'GIFT_CARD';
+}
+
+function failureOf(error: unknown): BillingCheckoutFailure | null {
+  const code = extractIpcError(error)?.code;
+  if (code === 'GIFT_CARD_PURCHASE_LIMIT_REACHED') return 'GIFT_CARD_LIMIT_REACHED';
+  if (code === 'GIFT_CARD_ORDER_AMOUNT_TOO_LARGE') return 'GIFT_CARD_AMOUNT_TOO_LARGE';
+  return null;
+}
 
 function phaseForOrder(order: BillingPaymentOrder): BillingCheckoutPhase {
   if (order.status === 'FAILED') return 'FAILED';
@@ -62,10 +81,7 @@ export function useBillingCheckout(accountId: string | null) {
   const [state, setState] = useState<BillingCheckoutState>(INITIAL_STATE);
   const stateRef = useRef(state);
   const mountedRef = useRef(true);
-  // 会话代次：close/切换账号使当前会话失效，迟到的异步响应不得重开已结束的会话。
   const sessionRef = useRef(0);
-  // 请求锁按会话持有：记录在途请求所属代次。旧会话的在途请求不阻断新会话发起，
-  // 且其结束时不会误释放新会话已持有的锁。
   const inFlightRef = useRef<number | null>(null);
   stateRef.current = state;
 
@@ -80,6 +96,7 @@ export function useBillingCheckout(accountId: string | null) {
         order,
         subscription: null,
         error: false,
+        failure: null,
       });
     },
     [],
@@ -96,14 +113,16 @@ export function useBillingCheckout(accountId: string | null) {
         order: null,
         subscription,
         error: false,
+        failure: null,
       });
     },
     [],
   );
 
-  const failCurrentOperation = useCallback((session: number) => {
+  const failCurrentOperation = useCallback((session: number, error?: unknown) => {
     if (!mountedRef.current || session !== sessionRef.current) return;
-    setState((current) => ({ ...current, phase: 'FAILED', error: true }));
+    const failure = failureOf(error);
+    setState((current) => ({ ...current, phase: 'FAILED', error: true, failure }));
   }, []);
 
   const flagError = useCallback((session: number) => {
@@ -120,6 +139,13 @@ export function useBillingCheckout(accountId: string | null) {
       if (inFlightRef.current === session) inFlightRef.current = null;
     }
   }, []);
+
+  const withCheckoutRequest = useCallback((session: number, request: () => Promise<void>) => {
+    return withRequestLock(session, () => {
+      void registerTapdbChargeAliasForCheckout();
+      return request();
+    });
+  }, [withRequestLock]);
 
   const startTopup = useCallback(
     async (request: CreateBillingTopupRequest) => {
@@ -138,8 +164,9 @@ export function useBillingCheckout(accountId: string | null) {
         order: null,
         subscription: null,
         error: false,
+        failure: null,
       });
-      await withRequestLock(session, async () => {
+      await withCheckoutRequest(session, async () => {
         try {
           applyOrder(await billingApi.createTopup(request, intent.idempotencyKey), intent, session);
         } catch {
@@ -147,7 +174,42 @@ export function useBillingCheckout(accountId: string | null) {
         }
       });
     },
-    [accountId, applyOrder, failCurrentOperation, withRequestLock],
+    [accountId, applyOrder, failCurrentOperation, withCheckoutRequest],
+  );
+
+  const startGiftCard = useCallback(
+    async (request: CreateBillingGiftCardOrderRequest, unitAmount: string) => {
+      if (!accountId || inFlightRef.current === sessionRef.current) return;
+      const session = ++sessionRef.current;
+      const intent: BillingCheckoutIntent = {
+        kind: 'GIFT_CARD',
+        idempotencyKey: newBillingIdempotencyKey('gift-card'),
+        request,
+        unitAmount,
+      };
+      setState({
+        open: true,
+        kind: 'TOPUP',
+        phase: 'CREATING',
+        intent,
+        order: null,
+        subscription: null,
+        error: false,
+        failure: null,
+      });
+      await withCheckoutRequest(session, async () => {
+        try {
+          applyOrder(
+            await billingApi.createGiftCardOrder(request, intent.idempotencyKey),
+            intent,
+            session,
+          );
+        } catch (error) {
+          failCurrentOperation(session, error);
+        }
+      });
+    },
+    [accountId, applyOrder, failCurrentOperation, withCheckoutRequest],
   );
 
   const startSubscription = useCallback(
@@ -167,8 +229,9 @@ export function useBillingCheckout(accountId: string | null) {
         order: null,
         subscription: null,
         error: false,
+        failure: null,
       });
-      await withRequestLock(session, async () => {
+      await withCheckoutRequest(session, async () => {
         try {
           applySubscription(
             await billingApi.createSubscription(request, intent.idempotencyKey),
@@ -180,7 +243,7 @@ export function useBillingCheckout(accountId: string | null) {
         }
       });
     },
-    [accountId, applySubscription, failCurrentOperation, withRequestLock],
+    [accountId, applySubscription, failCurrentOperation, withCheckoutRequest],
   );
 
   const refreshActive = useCallback(async (expectedSession = sessionRef.current) => {
@@ -226,13 +289,11 @@ export function useBillingCheckout(accountId: string | null) {
       });
       return;
     }
-    // Create request failed before any business object existed: replay the
-    // same in-memory intent (same idempotency key) once more.
     if (current.intent?.kind === 'TOPUP' && !current.order) {
       const intent = current.intent;
       const session = sessionRef.current;
-      setState((value) => ({ ...value, phase: 'CREATING', error: false }));
-      await withRequestLock(session, async () => {
+      setState((value) => ({ ...value, phase: 'CREATING', error: false, failure: null }));
+      await withCheckoutRequest(session, async () => {
         try {
           applyOrder(
             await billingApi.createTopup(intent.request, intent.idempotencyKey),
@@ -245,11 +306,28 @@ export function useBillingCheckout(accountId: string | null) {
       });
       return;
     }
+    if (current.intent?.kind === 'GIFT_CARD' && !current.order) {
+      const intent = current.intent;
+      const session = sessionRef.current;
+      setState((value) => ({ ...value, phase: 'CREATING', error: false, failure: null }));
+      await withCheckoutRequest(session, async () => {
+        try {
+          applyOrder(
+            await billingApi.createGiftCardOrder(intent.request, intent.idempotencyKey),
+            intent,
+            session,
+          );
+        } catch (error) {
+          failCurrentOperation(session, error);
+        }
+      });
+      return;
+    }
     if (current.intent?.kind === 'SUBSCRIPTION' && !current.subscription) {
       const intent = current.intent;
       const session = sessionRef.current;
-      setState((value) => ({ ...value, phase: 'CREATING', error: false }));
-      await withRequestLock(session, async () => {
+      setState((value) => ({ ...value, phase: 'CREATING', error: false, failure: null }));
+      await withCheckoutRequest(session, async () => {
         try {
           applySubscription(
             await billingApi.createSubscription(intent.request, intent.idempotencyKey),
@@ -261,7 +339,7 @@ export function useBillingCheckout(accountId: string | null) {
         }
       });
     }
-  }, [applyOrder, applySubscription, failCurrentOperation, withRequestLock]);
+  }, [applyOrder, applySubscription, failCurrentOperation, withCheckoutRequest]);
 
   async function startTopupRetryWithIntent(
     intent: Extract<BillingCheckoutIntent, { kind: 'TOPUP_RETRY' }>,
@@ -277,8 +355,9 @@ export function useBillingCheckout(accountId: string | null) {
       order: previousOrder,
       subscription: null,
       error: false,
+      failure: null,
     });
-    await withRequestLock(session, async () => {
+    await withCheckoutRequest(session, async () => {
       try {
         applyOrder(
           await billingApi.retryTopup(intent.orderId, intent.idempotencyKey),
@@ -304,9 +383,6 @@ export function useBillingCheckout(accountId: string | null) {
     });
   }, [applyOrder, flagError, withRequestLock]);
 
-  // Closing the dialog ends the checkout session entirely: the generation bump
-  // invalidates in-flight responses so they cannot reopen the dialog, and the
-  // next selection starts over with a new idempotency key.
   const close = useCallback(() => {
     sessionRef.current += 1;
     inFlightRef.current = null;
@@ -348,6 +424,7 @@ export function useBillingCheckout(accountId: string | null) {
   return {
     state,
     startTopup,
+    startGiftCard,
     startSubscription,
     refreshActive,
     retry,

@@ -278,6 +278,9 @@ describe("real plugin information", () => {
     );
     expect(empty.tools).toEqual([]);
     expect(empty.permissions).toEqual([]);
+    expect(pluginDetailModel(row(), withFacts({ readme: true }), true, false, false).readme).toBe(true);
+    for (const data of [{}, { readme: "yes" }])
+      expect(pluginDetailModel(row(), withFacts(data), true, false, false).readme).toBe(false);
     for (const data of [
       {},
       {

@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { get } from 'node:http';
 import { runInNewContext } from 'node:vm';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { statEntry } from '@cindy/file-browser-core';
 import { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from '@cindy/maker-shared/file-preview';
 import {
@@ -46,9 +47,30 @@ async function fixture() {
   };
 }
 describe('directory HTML preview', () => {
-  // Unit/loopback integration: a cached HTML response must arrive before remote
-  // validation; only different bytes from that check permit the page to reload.
-  // The existing fixture has no stale-cache/update handshake coverage.
+  it('discards shared snapshots after each response and ignores a stale cache reader', async () => {
+    const { args, source } = await fixture();
+    const cached = vi.fn(async () => args.absPath);
+    const materialize = vi.fn(source.materialize);
+    const preview = await createHtmlPreview({
+      ...args, origin: { kind: 'device', deviceId: sharedTaskHostPeer('share', 'host') },
+    }, { ...source, cached, materialize });
+    cleanups.push(preview.close);
+    const entry = await fetch(preview.url, { redirect: 'manual' });
+    const cookie = entry.headers.get('set-cookie')!.split(';')[0];
+    const url = new URL('/index.html', preview.url);
+    for (const method of ['GET', 'HEAD']) {
+      const response = await fetch(url, { method, headers: { cookie } });
+      expect(response.status).toBe(200);
+      if (method === 'GET') expect(await response.text()).toContain('/dist/app.js');
+    }
+    expect(cached).not.toHaveBeenCalled();
+    expect(materialize).toHaveBeenCalledTimes(2);
+    for (const [, destination] of materialize.mock.calls) {
+      await vi.waitFor(async () =>
+        expect(fs.stat(path.dirname(destination))).rejects.toMatchObject({ code: 'ENOENT' }));
+    }
+  });
+
   it.each(['changed', 'unchanged', 'offline'] as const)('checks cached HTML once without blocking its first response (%s)', async (outcome) => {
     const { dir, source, args } = await fixture();
     const oldHtml = '\uFEFF<!doctype html><h1>old</h1>';
@@ -76,7 +98,6 @@ describe('directory HTML preview', () => {
     const origin = new URL(preview.url).origin;
     const first = await (await fetch(origin + '/index.html', { headers })).text();
     expect(first).toContain(oldHtml.slice(1));
-    // fetch.text strips the leading BOM; no second BOM may be inserted in the body.
     expect(first).not.toContain('\uFEFF');
     const updatePath = /fetch\("([^"\n]+\/updated)"/.exec(first)?.[1];
     expect(updatePath).toBeTruthy();
@@ -100,7 +121,6 @@ describe('directory HTML preview', () => {
     onLoad();
     finish();
     await observed;
-    // Drain the response.json/reload promise chain without a wall-clock delay.
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(checkFetch).toHaveBeenCalledOnce();
     expect(reload).toHaveBeenCalledTimes(outcome === 'changed' ? 1 : 0);
@@ -123,8 +143,6 @@ describe('directory HTML preview', () => {
     await expect(copyPreviewFile(source, path.join(dir, 'short.html'), size - 1)).rejects.toThrow(
       'PREVIEW_CHANGED',
     );
-    // Windows junctions need no file-symlink privilege. Both are rejected by
-    // lstat before opening the target; POSIX keeps the file-symlink coverage.
     const link = path.join(dir, 'link.html');
     await fs.symlink(
       process.platform === 'win32' ? path.join(dir, 'dist') : source,
@@ -241,7 +259,7 @@ describe('directory HTML preview', () => {
     expect((await load('/other.txt')).status).toBe(404);
     expect(read).not.toHaveBeenCalled();
   });
-  it('keeps Windows remote roots separate from the controller OS and confines SSH', () => {
+  it('keeps Windows remote roots separate from the controller OS and supports POSIX SSH outside workdir', () => {
     expect(
       previewLocation({
         origin: { kind: 'device', deviceId: 'device' },
@@ -249,13 +267,20 @@ describe('directory HTML preview', () => {
         absPath: 'C:\\repo\\out\\index.html',
       }),
     ).toEqual({ root: 'C:\\repo\\out', entry: 'index.html' });
-    expect(() =>
+    expect(
       previewLocation({
         origin: { kind: 'ssh', remoteHostId: 'ssh' },
         workdir: '/repo',
         absPath: '/outside/index.html',
       }),
-    ).toThrow('OUTSIDE_WORKDIR');
+    ).toEqual({ root: '/outside', entry: 'index.html' });
+    expect(() =>
+      previewLocation({
+        origin: { kind: 'ssh', remoteHostId: 'ssh' },
+        workdir: '/repo',
+        absPath: 'C:\\outside\\index.html',
+      }),
+    ).toThrow('BAD_ARGS');
   });
 });
 

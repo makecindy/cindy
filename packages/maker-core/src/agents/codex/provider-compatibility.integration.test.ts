@@ -1,13 +1,8 @@
-/**
- * Native regression for the 0.166 modelProviderMismatch input/resume guard.
- * Runs the production CodexAgent against a private home and a loopback Responses
- * server; no accounts or external model calls. Existing fake-host tests cannot
- * detect a process default disagreeing with thread/start. Integration tier.
- */
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { CodexAgent } from './index.js';
 import type { AgentSessionHandle } from '../base-agent.js';
@@ -15,23 +10,25 @@ import type { AgentEvent } from '../../types/events.js';
 import type { Logger } from '../../interfaces/logger.js';
 
 const binaryPath = process.env.CINDY_CODEX_TEST_BINARY;
-const logger: Logger = {
-  trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
-};
-
 it.skipIf(!binaryPath)('keeps Cindy AI, subscription and custom routes usable across native resume and provider changes', async () => {
+  let nativeInitializations = 0;
+  const logger: Logger = {
+    trace() {}, debug() {},
+    info(message) { if (message === 'initialized') nativeInitializations++; },
+    warn() {}, error() {}, fatal() {}, child: () => logger,
+  };
   const root = await mkdtemp(path.join(tmpdir(), 'cindy-provider-native-'));
   const home = path.join(root, 'codex');
   const work = path.join(root, 'work');
   await Promise.all([mkdir(home), mkdir(work)]);
   const requests: Array<{ provider: string; body: string }> = [];
   let exerciseCompaction = false;
+  let serverCompactionPreference: boolean | null = null;
   let seedReported = false;
   let failedCompactions = 0;
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
-    // Both native compaction protocols: legacy endpoint and Responses v2 trigger.
     if (req.url?.endsWith('/responses/compact') || body.includes('"type":"compaction_trigger"')) {
       failedCompactions++;
       res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
@@ -62,6 +59,7 @@ it.skipIf(!binaryPath)('keeps Cindy AI, subscription and custom routes usable ac
   const locations = new Map<string, string>();
   const agent = new CodexAgent({
     binaryPath: binaryPath!, logger, runtimeConfig: {}, isolateCodexAccountSessions: true,
+    getCodexServerCompactionPreference: () => serverCompactionPreference,
     resolveModelContextLimit: () => exerciseCompaction ? 4096 : null,
     recordCodexThreadLocation: async (id, _home, rollout) => { if (rollout) locations.set(id, rollout); },
     prepareCodexResumeSession: async (id) => locations.get(id),
@@ -125,6 +123,15 @@ it.skipIf(!binaryPath)('keeps Cindy AI, subscription and custom routes usable ac
     };
   };
   try {
+    serverCompactionPreference = false;
+    for (const [provider, model] of [['openai', 'gpt-6.1-sol'], ['xd', 'codex/gpt-6.1-sol']]) {
+      const before = nativeInitializations;
+      const cold = await open(`summary-cold-${provider}`, provider, model);
+      await cold.send(`LOCAL_COLD_START_${provider}`, 'cindy_summary');
+      expect(nativeInitializations - before).toBe(1);
+      await cold.close();
+    }
+    serverCompactionPreference = null;
     const cindy = await open('cindy', 'xd', 'codex/gpt-6.1-sol');
     const subscription = await open('subscription', 'openai', 'gpt-6.1-sol');
     const [original] = await Promise.all([
@@ -148,9 +155,36 @@ it.skipIf(!binaryPath)('keeps Cindy AI, subscription and custom routes usable ac
       const next = await open('cindy', provider, model, previousId);
       const nextId = await next.send(`SWITCH_TO_${nativeProvider}`, nativeProvider, 'HISTORY_CINDY_SENTINEL');
       await next.close();
+      if (provider === 'custom-probe') {
+        const parentPath = locations.get(nextId)!;
+        const parentHistory = await readFile(parentPath, 'utf8');
+        const { newSdkSessionId } = await agent.forkSdkSession({ sourceSdkSessionId: nextId,
+          providerId: provider, model, workingDir: work, upToMessageId: undefined });
+        const childHistory = await readFile(locations.get(newSdkSessionId)!, 'utf8');
+        expect(JSON.parse(childHistory.split('\n', 1)[0]).payload).toMatchObject({
+          id: newSdkSessionId, forked_from_id: nextId, model_provider: nativeProvider,
+        });
+        const database = new DatabaseSync(path.join(home, 'state_5.sqlite'), { readOnly: true });
+        try {
+          expect(database.prepare('SELECT model_provider FROM threads WHERE id = ?').get(newSdkSessionId))
+            .toMatchObject({ model_provider: nativeProvider });
+        } finally { database.close(); }
+        const child = await open('side-chat', provider, model, newSdkSessionId);
+        expect(await child.send('SIDE_CHAT_FIRST_TURN', nativeProvider, 'HISTORY_CINDY_SENTINEL')).toBe(newSdkSessionId);
+        await child.close();
+        expect(await readFile(parentPath, 'utf8')).toBe(parentHistory);
+      }
       if (nextId !== previousId) expect(await readFile(sourcePath, 'utf8')).toBe(source);
       previousId = nextId;
     }
+    for (const enabled of [false, true]) {
+      serverCompactionPreference = enabled;
+      const next = await open('cindy', 'xd', 'codex/gpt-6.1-sol', previousId);
+      previousId = await next.send(`SERVER_COMPACTION_${enabled}`,
+        enabled ? 'cindy_codex' : 'cindy_summary', 'HISTORY_CINDY_SENTINEL');
+      await next.close();
+    }
+    serverCompactionPreference = null;
     exerciseCompaction = true;
     const compacting = await open('compacting', 'xd', 'codex/gpt-6.1-sol');
     await compacting.send('COMPACTION_SEED', 'cindy_codex');
@@ -164,6 +198,6 @@ it.skipIf(!binaryPath)('keeps Cindy AI, subscription and custom routes usable ac
     for (const handle of handles) await handle.close();
     await agent.dispose();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 }, 60_000);

@@ -1,10 +1,3 @@
-/**
- * rewindDraftAttachments.test.ts
- * ---------------------------------------------------------------------------
- * Regression for issue #55: after rewinding a user message, the composer must
- * restore the message's pasted images and file attachments, not just text.
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -109,7 +102,6 @@ describe('buildRewindDraftAttachments', () => {
     });
     expect(attachments[0].annotated).toBeUndefined();
     expect(attachments[0].annotationSourceUrl).toBeUndefined();
-    // 深拷贝:草稿里的笔迹不与历史消息共享可变对象。
     expect(attachments[0].annotationStrokes?.[0]).not.toBe(strokes[0]);
     expect(attachments[0].annotationStrokes?.[0].points[0]).not.toBe(strokes[0].points[0]);
   });
@@ -149,9 +141,6 @@ describe('rewind draft attachment wiring', () => {
     resolve(__dirname, '..', 'hooks', 'useAttachments.ts'),
     'utf8',
   );
-  // archive / delete 执行序列已从 CCAgentSidebarUpper 抽到共享 hook
-  // useSessionLifecycleActions（sidebar 与 SessionContentHeader 共用），
-  // "删除清理 image cache / 归档保留"的源码断言跟随逻辑落点指向 hook 文件。
   const lifecycleSrc = readFileSync(
     resolve(__dirname, '..', 'features', 'cc-agent', 'hooks', 'useSessionLifecycleActions.ts'),
     'utf8',
@@ -161,7 +150,6 @@ describe('rewind draft attachment wiring', () => {
     expect(userMessageSrc).toMatch(
       /buildRewindDraftAttachments\(\{\s*images:\s*draftImages,\s*files\s*\}\)/,
     );
-    // 原图探测在确认框打开时发起,提交时同步取结果写草稿——不存在迟到的二次写入。
     expect(userMessageSrc).toMatch(/startRewindSourceProbe\(images\)[\s\S]{0,80}setRewindOpen\(true\)/);
     expect(userMessageSrc).toMatch(/probe\.imagesForDraft\(\)/);
     expect(userMessageSrc).not.toMatch(/dropMissingAnnotationSources\([^)]*\)\.then/);
@@ -270,7 +258,6 @@ describe('dropMissingAnnotationSources', () => {
       url: 'cindy-media://blobs/burned.png',
       mimeType: 'image/png',
       originalName: 'shot-annotated.png',
-      // 烧录图本身带红线:保留标注身份。
       baseAnnotated: true,
     });
     const [attachment] = buildRewindDraftAttachments({ images: [images[1]] });
@@ -309,12 +296,10 @@ describe('startRewindSourceProbe (rewind draft timing)', () => {
     const probe = vi.fn(() => new Promise<boolean>((resolve) => { settle = resolve; }));
     const handle = startRewindSourceProbe([annotated], probe);
 
-    // 提交时探测尚未完成:同步返回原列表,草稿照旧一次写完。
     expect(handle.imagesForDraft()).toEqual([annotated]);
 
     settle(false);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    // 探测完成后(例如确认框还开着时)再提交:丢失的原图退回烧录图。
     expect(handle.imagesForDraft()).toEqual([
       {
         url: 'cindy-media://blobs/burned.png',

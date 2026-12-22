@@ -38,8 +38,6 @@ beforeEach(() => {
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => act(() => root.unmount()));
-// 回归:远控时模型面板每次打开都重新挂载，收藏从空列表开始、等读回来才出现。
-// 重新挂载先显示上次读到的收藏，后台读到新的再替换。
 it('a freshly mounted panel shows the last favorites while the fresh read is in flight', async () => {
   await act(async () => root.render(createElement(Probe, {})));
   act(() => root.unmount());
@@ -105,6 +103,20 @@ it('remote favorite add/update/remove use remote operations, never browser stora
   expect(invoke).toHaveBeenCalledWith('a', 'maker:model-favorites:apply', [{ kind: 'add', item }]);
   expect(local).not.toHaveBeenCalled();
   local.mockRestore();
+});
+it('keeps ultrafast when a remote favorite is saved or edited', async () => {
+  await act(async () => root.render(createElement(Probe, {})));
+  await act(async () => view.store.update(item.uid, { fast: 'ultrafast' }));
+  expect(invoke).toHaveBeenCalledWith('a', 'maker:model-favorites:apply', [
+    { kind: 'update', expected: item, item: { ...item, fast: 'ultrafast' } },
+  ]);
+  const ultra = { ...item, fast: 'ultrafast' as const };
+  invoke.mockResolvedValue([ultra]);
+  await act(async () => push({ deviceId: 'a', channel: 'maker:model-favorites:changed' }));
+  await act(async () => view.store.update(ultra.uid, { effort: 'low' }));
+  expect(invoke).toHaveBeenCalledWith('a', 'maker:model-favorites:apply', [
+    { kind: 'update', expected: ultra, item: { ...ultra, effort: 'low', fast: 'ultrafast' } },
+  ]);
 });
 it('refreshes only matching remote invalidations and ignores late reads from another device', async () => {
   let resolve!: (v: unknown) => void;

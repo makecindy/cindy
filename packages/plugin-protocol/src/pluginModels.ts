@@ -1,17 +1,17 @@
-/**
- * Models a plugin adds to the model picker.
- *
- * The manifest declares the capability (`models.types`); the list itself is published at runtime,
- * because what a plugin offers usually depends on what the user configured inside it. Hosts store
- * the latest valid list and read that, so opening the picker never waits on a plugin.
- */
-
-/** Target types this Host can run. Others stay in the declaration but publish nothing. */
 export const GHOST_MODEL_TARGET_TYPES = ['route'] as const;
 export type GhostModelTargetType = (typeof GHOST_MODEL_TARGET_TYPES)[number];
 
 export interface GhostModelsNeeds {
   types: string[];
+}
+
+export interface GhostModelRoute {
+  agentKind: 'cc' | 'codex' | 'pi';
+  model: string;
+  providerId: string;
+  agentDeviceId?: string;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
 }
 
 export interface GhostPublishedModelText {
@@ -23,9 +23,7 @@ export interface GhostPublishedModel {
   id: string;
   name: string;
   description?: string;
-  /** Text by locale, so a language change needs no plugin call. */
   locales?: Record<string, GhostPublishedModelText>;
-  /** route: on a new task the plugin answers with a real model through `will-start-task`. */
   target: { type: GhostModelTargetType };
 }
 
@@ -41,6 +39,23 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const isText = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+
+export function parseGhostModelRoute(value: unknown): GhostModelRoute | undefined {
+  if (!isRecord(value)) return undefined;
+  const text = (raw: unknown) => isText(raw, 256) ? raw.trim() : undefined;
+  const agentKind = value.agentKind === 'cc' || value.agentKind === 'codex' || value.agentKind === 'pi'
+    ? value.agentKind : undefined;
+  const model = text(value.model);
+  const providerId = text(value.providerId);
+  if (!agentKind || !model || !providerId) return undefined;
+  const agentDeviceId = text(value.agentDeviceId);
+  if (value.agentDeviceId !== undefined && (!agentDeviceId || agentDeviceId.length > 128)) return undefined;
+  if (value.fastMode !== undefined && typeof value.fastMode !== 'boolean' && value.fastMode !== 'ultrafast') return undefined;
+  const effort = text(value.effort);
+  return { agentKind, model, providerId,
+    ...(agentDeviceId ? { agentDeviceId } : {}), ...(effort ? { effort } : {}),
+    ...(value.fastMode !== undefined ? { fastMode: value.fastMode } : {}) };
+}
 
 export function parseGhostModelsNeeds(raw: unknown): GhostModelsNeeds | null {
   if (!isRecord(raw) || !Array.isArray(raw.types) || raw.types.length === 0) return null;
@@ -63,10 +78,6 @@ export type GhostPublishedModelsParse =
   | { ok: true; models: GhostPublishedModel[]; skipped: string[] }
   | { ok: false; reason: string };
 
-/**
- * A malformed list is rejected whole. A well-formed model this Host or manifest cannot run is only
- * skipped, so a plugin built for a newer Host still gets the models that do work here.
- */
 export function parseGhostPublishedModels(raw: unknown, declaredTypes: readonly string[]): GhostPublishedModelsParse {
   if (!isRecord(raw) || !Array.isArray(raw.models)) return { ok: false, reason: 'Expected { "models": [...] }' };
   if (raw.models.length > GHOST_PUBLISHED_MODELS_MAX) {
@@ -117,7 +128,6 @@ export function parseGhostPublishedModels(raw: unknown, declaredTypes: readonly 
   return { ok: true, models, skipped };
 }
 
-/** Text for a locale: exact match, then the same language, then the published default. */
 export function ghostPublishedModelText(
   model: GhostPublishedModel,
   locale: string,

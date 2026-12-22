@@ -4,8 +4,11 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import type { JSONContent } from '@tiptap/core';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
 import type { InstalledGhost } from '../../../shared/ghost';
-import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
-import { filterGhostsForWorkdir } from '@/cindy-brain/ghostWorkdirFilter';
+import {
+  installedGhostLogicalIdentity,
+  installedGhostStoragePart,
+} from '../../../shared/pluginIdentity';
+import { getWorkdirDisabledGhostIds, useWorkdirDisabledGhostIds } from '@/cindy-brain/ghostWorkdirFilter';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import {
   getDraft as getComposerDraft,
@@ -15,6 +18,7 @@ import {
 } from '@/lib/composerDraftStore';
 import type { PluginSkillSetupPaletteEntry } from '@/lib/slashCommands';
 import { toast } from '@/lib/toast';
+import { usePluginInPlace } from '@/features/plugin/lib/pluginInPlace';
 import { readPluginRecommendationSnapshot } from './pluginHomeSuggestions';
 import {
   getPendingPluginSuggestion,
@@ -23,12 +27,6 @@ import {
   type PluginSuggestionRequest,
 } from './pendingPluginSuggestion';
 
-/**
- * Plugin Skills the `/` palette offers before their plugin is usable. Hardcoded like
- * the Gmail home-suggestion fallback: the palette cannot query the market offline,
- * and only first-party Skills that used to ship built-in belong here (`/pr` moved
- * from Cindy's bundle into the cindy-github plugin, which is not installed by default).
- */
 export type PluginSkillSetupState = 'install' | 'enable';
 
 export const PLUGIN_SKILL_SETUPS: readonly {
@@ -51,12 +49,12 @@ const SETUP_META_KEYS: Record<PluginSkillSetupState, string> = {
   enable: 'commandPalette.pluginSkillSetup.enable',
 };
 
-/** What each Skill's plugin still needs here; omitted when it is already usable. */
 export function pluginSkillSetupStates(
   installed: InstalledGhost[],
   workingDir: string | null,
+  disabled: ReadonlySet<string> = installed.length ? getWorkdirDisabledGhostIds(workingDir) : new Set(),
 ): ((typeof PLUGIN_SKILL_SETUPS)[number] & { state: PluginSkillSetupState })[] {
-  const usable = filterGhostsForWorkdir(installed, workingDir).filter((g) => g.enabled);
+  const usable = installed.filter((g) => g.enabled && !disabled.has(installedGhostStoragePart(g)));
   return PLUGIN_SKILL_SETUPS.flatMap((setup) => {
     const ghost = installed.find((g) => installedGhostStoragePart(g) === setup.ghostId);
     if (ghost && usable.includes(ghost)) return [];
@@ -64,23 +62,6 @@ export function pluginSkillSetupStates(
   });
 }
 
-/**
- * Where to make `pluginId` usable: its installed page, or its single market listing.
- * null = no single trusted source (do not silently choose between publishers).
- */
-export async function pluginSetupRoute(
-  ghost: InstalledGhost | undefined,
-  pluginId: string,
-): Promise<string | null> {
-  if (ghost) return `/plugins?ghost=${encodeURIComponent(installedGhostStoragePart(ghost))}`;
-  const market = await window.electronAPI.pluginMarket.snapshot();
-  const matches = market.items.filter(
-    (item) => item.ghostId === pluginId && item.installState !== 'conflict',
-  );
-  return matches.length === 1 ? `/plugins?market=${encodeURIComponent(matches[0].pluginId)}` : null;
-}
-
-/** Put `/<skill> ` at the start of a composer doc, keeping what the user had written. */
 export function prependSlashSkill(
   doc: JSONContent | null | undefined,
   skillName: string,
@@ -102,7 +83,6 @@ export function prependSlashSkill(
   return { ...doc, content: [{ type: 'paragraph', content: [{ type: 'text', text: token }] }, ...blocks] };
 }
 
-/** Non-silent write: a mounted ChatInput re-reads the draft, otherwise it restores on mount. */
 export function fillSlashSkillIntoDraft(draftKey: string, skillName: string): void {
   const existing = getComposerDraft(draftKey);
   saveComposerDraft(draftKey, {
@@ -112,20 +92,12 @@ export function fillSlashSkillIntoDraft(draftKey: string, skillName: string): vo
   });
 }
 
-/**
- * `/` palette setup rows for one composer, plus the return leg: after install or
- * enable, GhostPluginPage navigates back to `returnTo` with the nonce, and the
- * composer whose owner/target matches fills `/<skill> ` without sending.
- * Callers pass enabled=false where the Gmail flow is excluded (SSH, device link).
- */
 export function usePluginSkillSetup(params: {
   enabled: boolean;
   ownerId: string | null;
   workingDir: string | null;
-  /** Identity of this composer's execution target; the resume must match it. */
   targetKey: string;
   draftKey: string;
-  /** Refuse to fill while the composer is sending or otherwise locked. */
   canFill?: () => boolean;
 }): { entries: readonly PluginSkillSetupPaletteEntry[]; onSelect: (skillName: string) => void } | undefined {
   const { enabled, ownerId, workingDir, targetKey, draftKey, canFill } = params;
@@ -134,10 +106,11 @@ export function usePluginSkillSetup(params: {
   const location = useLocation();
   const installed = useInstalledGhosts(enabled);
   const active = enabled && !!ownerId;
+  const disabled = useWorkdirDisabledGhostIds(workingDir, installed, active);
   const entries = useMemo(
     () =>
-      active
-        ? pluginSkillSetupStates(installed, workingDir).map(
+      active && disabled !== null
+        ? pluginSkillSetupStates(installed, workingDir, disabled).map(
             ({ skillName, descriptionKeys, state }) => ({
               skillName,
               description: t(descriptionKeys[state]),
@@ -146,7 +119,7 @@ export function usePluginSkillSetup(params: {
             }),
           )
         : [],
-    [active, installed, t, workingDir],
+    [active, disabled, installed, t, workingDir],
   );
 
   const mounted = useRef(true);
@@ -159,6 +132,7 @@ export function usePluginSkillSetup(params: {
   const current = useRef({ ownerId, targetKey });
   current.current = { ownerId, targetKey };
   const flight = useRef(false);
+  const { run: runPluginInPlace } = usePluginInPlace();
   const returnTo = `${location.pathname}${location.search}`;
 
   const onSelect = useCallback(
@@ -176,14 +150,7 @@ export function usePluginSkillSetup(params: {
         const ghosts = window.electronAPI.ghosts.listSync().ghosts;
         const ghost = ghosts.find((g) => installedGhostStoragePart(g) === setup.ghostId);
         if (pluginSkillSetupStates(ghosts, workingDir).every((x) => x.skillName !== skillName)) {
-          // Became usable after the palette rendered: behave like picking the real Skill.
           if (canFill?.() !== false) fillSlashSkillIntoDraft(draftKey, skillName);
-          return;
-        }
-        const route = await pluginSetupRoute(ghost, setup.ghostId);
-        if (!stillCurrent()) return;
-        if (!route) {
-          toast.info(t('newChat.pluginSuggestions.unavailable'));
           return;
         }
         const request: PluginSuggestionRequest = {
@@ -202,15 +169,31 @@ export function usePluginSkillSetup(params: {
           returnTo,
           skillName,
         };
-        const nonce = startPendingPluginSuggestion(request);
-        navigate(`${route}&recommendation=${encodeURIComponent(nonce)}`);
+        await runPluginInPlace(
+          {
+            ghostId: setup.ghostId,
+            installSource: 'composer_skill_setup',
+            ...(ghost ? { namespace: installedGhostLogicalIdentity(ghost).namespace } : {}),
+            workingDir,
+          },
+          {
+            isCurrent: stillCurrent,
+            onReady: () => {
+              if (canFill?.() !== false) fillSlashSkillIntoDraft(draftKey, skillName);
+            },
+            onPage: (route) => {
+              const nonce = startPendingPluginSuggestion(request);
+              navigate(`${route}${route.includes('?') ? '&' : '?'}recommendation=${encodeURIComponent(nonce)}`);
+            },
+          },
+        );
       } catch {
         if (mounted.current) toast.error(t('newChat.pluginSuggestions.unavailable'));
       } finally {
         flight.current = false;
       }
     },
-    [active, canFill, draftKey, navigate, ownerId, returnTo, t, targetKey, workingDir],
+    [active, canFill, draftKey, navigate, ownerId, runPluginInPlace, returnTo, t, targetKey, workingDir],
   );
 
   useEffect(() => {
@@ -218,8 +201,6 @@ export function usePluginSkillSetup(params: {
       ?.pluginSuggestionNonce;
     if (typeof nonce !== 'string') return;
     const pending = getPendingPluginSuggestion();
-    // Only the composer that asked resumes. Home suggestions and other mounted
-    // views of the same route (rails, split panes) leave the request alone.
     if (!pending?.skillName || pending.nonce !== nonce || pending.targetKey !== targetKey) return;
     const request = takePendingPluginSuggestion(nonce, ownerId, targetKey);
     if (!request?.skillName || !active || canFill?.() === false) return;

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
@@ -10,14 +10,13 @@ import { RemoteBotSettings } from '../RemoteBotSettings';
 import { parseRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
-// Unit: remote navigation stays guarded during upload/crop, then JPEG conversion.
-// Existing gallery coverage cannot exercise the new confirmation boundary.
 vi.mock('@/components/settings/avatarCropImage', () => ({
   loadAvatarSource: async () => ({ bitmap: { close() {} }, size: { width: 800, height: 400 } }),
   exportAvatarCrop: async () => ({ blob: new Blob(['cropped'], { type: 'image/png' }) }),
 }));
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
+  deleteWallpaper: vi.fn(),
   confirm: vi.fn(async () => true),
   model: null as any,
   portrait: null as any,
@@ -132,6 +131,7 @@ beforeEach(() => {
   );
   Object.assign(window, {
     electronAPI: {
+      companionWallpapers: { deleteEntry: h.deleteWallpaper },
       deviceLink: {
         invoke: h.invoke,
         onRemotePush: (cb: any) => {
@@ -143,6 +143,25 @@ beforeEach(() => {
       },
     },
   });
+});
+
+it('clears the viewing computer’s wallpaper after a legacy teammate deletion', async () => {
+  const remote = {
+    ...resource(),
+    actions: [{ id: 'delete-grant', label: 'Delete teammate' }],
+    blocks: [{
+      id: 'delete', title: 'Delete teammate', primitive: 'form', fallbackMarkdown: '',
+      data: { actionId: 'delete-grant', values: {} },
+    }],
+  };
+  h.invoke.mockImplementation(async (_device: string, channel: string) =>
+    channel === REMOTE_RESOURCE_GET_CHANNEL ? remote : { effects: [] },
+  );
+  const onDeleted = vi.fn();
+  render(<RemoteBotSettings bot={bot} beforeCloseRef={close} onDeleted={onDeleted} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete teammate' }));
+  await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
+  expect(h.deleteWallpaper).toHaveBeenCalledWith('remote:host:bot');
 });
 afterEach(() => {
   cleanup();
@@ -156,17 +175,18 @@ async function open() {
   await waitFor(() => expect(screen.getAllByText('Choose account').length).toBeGreaterThan(0));
   return view;
 }
-it('saves an independent task route to the owning host without changing the primary', async () => {
+it('hides an older host\'s retired task model fields and never sends them back', async () => {
   const remote = resource();
   remote.actions[0].fields.push({ id: 'taskModel', label: 'Task model', kind: 'multiline' }, { id: 'taskFollowsPrimary', label: 'Inherit primary', kind: 'toggle' });
   Object.assign(remote.blocks[0].data.values, { taskModel: JSON.stringify(chain), taskFollowsPrimary: true });
   h.invoke.mockImplementation(async (_: string, channel: string) => channel === REMOTE_RESOURCE_GET_CHANNEL ? remote : { effects: [] });
   await open();
-  expect(h.model.deviceId).toBe('host');
-  fireEvent.click(within(screen.getByTestId('bot-task-model-controls')).getByText('Choose account'));
+  expect(screen.queryByText('Task model')).toBeNull();
+  expect(screen.queryByText('Inherit primary')).toBeNull();
+  fireEvent.click(screen.getByText('Choose account'));
   fireEvent.click(screen.getByText('bots.save'));
   await waitFor(() => expect(h.invoke).toHaveBeenCalledWith('host', REMOTE_RESOURCE_INVOKE_CHANNEL, [expect.objectContaining({
-    input: { taskFollowsPrimary: false, taskModel: JSON.stringify([{ harness: 'codex', model: 'gpt-6', providerId: 'openai:remote-account', effort: 'high', fastMode: true }]) },
+    input: { modelChain: JSON.stringify([{ harness: 'codex', model: 'gpt-6', providerId: 'openai:remote-account', effort: 'high', fastMode: true }]) },
   })]));
 });
 it('saves the complete model route on the selected host using a renewed opaque action', async () => {
@@ -329,7 +349,6 @@ it(
       expect((screen.getByText('bots.memory.useLatest') as HTMLButtonElement).disabled).toBe(false),
     );
     expect(h.model.disabled).toBe(true);
-    // Even a callback from portaled picker content cannot create an unsavable draft.
     act(() => h.model.onChange(nextChain));
     expect(h.model.value).toEqual(savedChain);
     expect((screen.getByText('bots.save') as HTMLButtonElement).disabled).toBe(true);
@@ -379,6 +398,78 @@ it(
     ).toHaveLength(2);
   },
 );
+
+it('refreshes the open plan panel by buddy and coalesces sustained scheduler changes', async () => {
+  const response = (status: string) => ({
+    ...resource(),
+    blocks: [...resource().blocks, {
+      id: 'project-automations', title: 'Project automations', primitive: 'markdown',
+      fallbackMarkdown: String.raw`Fixture \[plan\] · ${status}`,
+      data: { plainText: `Fixture [plan] · ${status}` },
+    }],
+  });
+  let host = response('Active');
+  let onRead: () => unknown = () => host;
+  h.invoke.mockImplementation(async () => onRead());
+  const view = render(<RemoteBotSettings bot={bot} beforeCloseRef={close} onDeleted={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Project automations' }));
+  expect(await screen.findByText('Fixture [plan] · Active')).toBeTruthy();
+  await waitFor(() => expect(h.invoke).toHaveBeenCalledTimes(2));
+  h.invoke.mockClear();
+
+  const changed = (projectTeammateIds?: string[] | null, deviceId = bot.deviceId) => h.push({
+    deviceId, channel: 'maker:schedule:event',
+    payload: { type: 'changed', scheduleId: 'plan', projectTeammateIds },
+  });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  vi.useFakeTimers();
+  try {
+    changed(['other-bot']);
+    changed([bot.id], 'other-host');
+    changed();
+    h.push({ deviceId: bot.deviceId, channel: 'maker:schedule:event',
+      payload: { type: 'completed', scheduleId: 'plan', runId: 'run', sessionId: 'task' } });
+    await advance(600);
+    expect(h.invoke).not.toHaveBeenCalled();
+
+    let release!: (value: ReturnType<typeof response>) => void;
+    onRead = () => new Promise(resolve => { release = resolve; });
+    for (let i = 0; i < 4; i++) {
+      changed([bot.id]);
+      await advance(100);
+    }
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 20; i++) {
+      changed([bot.id]);
+      await advance(100);
+    }
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    onRead = () => host;
+    host = response('Expired');
+    await act(async () => { release(response('Paused')); });
+    expect(screen.getByText('Fixture [plan] · Paused')).toBeTruthy();
+    await advance(399);
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Fixture [plan] · Expired')).toBeTruthy();
+    expect(h.invoke.mock.calls.every(([, channel]) => channel === REMOTE_RESOURCE_GET_CHANNEL)).toBe(true);
+
+    onRead = () => Promise.reject(new Error('offline briefly'));
+    changed([bot.id]);
+    await advance(2_000);
+    expect(h.invoke).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('Fixture [plan] · Expired')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    changed([bot.id]);
+    view.unmount();
+    await advance(1_000);
+    expect(h.invoke).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 function push(id = 'bot', collectionId = 'teammates', deviceId = 'host') {
   h.push({
@@ -512,7 +603,6 @@ it('blocks returning and closing immediately while a selected portrait is decodi
   let canClose: unknown;
   await act(async () => {
     h.portrait.onChange('data:image/png;base64,cG5n');
-    // Call before React commits state so the synchronous guard is exercised too.
     canClose = await close.current?.();
   });
   expect(canClose).toBe(false);
@@ -665,7 +755,6 @@ it.each(['gallery', 'file'])(
       expect(h.portrait.disabled).toBe(true);
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.crop.done' })));
     }
-    // Confirmed crop / gallery bytes now enter the existing JPEG conversion.
     expect(decodes).toHaveLength(1);
     expect(await close.current?.()).toBe(false);
     expect(h.portrait.disabled).toBe(true);

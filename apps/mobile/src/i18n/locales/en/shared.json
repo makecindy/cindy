@@ -1,6 +1,8 @@
 {
   "back": "Back",
-  "syncing": "Syncing",
+  "syncing": "Syncing…",
   "selectOption": "Select {{label}}",
-  "closePanel": "Close panel"
+  "closePanel": "Close panel",
+  "cancel": "Cancel",
+  "clear": "Clear"
 }

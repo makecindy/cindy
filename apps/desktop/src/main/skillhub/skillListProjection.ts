@@ -9,8 +9,8 @@ import type { StoredInstall } from './registry/types';
 import type { ProjectInput, ScanResult, Skill, SkillFileEntry, SkillScope, SkillKind, SourceReport } from './scanner';
 import { inspectLocalSkillTarget, isPluginManagedSkillPath } from './localSkillTarget';
 import { isIgnoredSkillPackagePath } from './packageIgnore';
+import { workingDirComparisonKey } from '../../shared/workingDir';
 
-/** Read-only list projection. Runs only in the bounded discovery process. */
 export interface SkillListProjectionInput {
   projects: ProjectInput[];
   listed: ListCustomizationsResult;
@@ -105,12 +105,15 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
   const { projects, listed, managedSkillRoots, builtInSkills, registryEntries, disabledPaths, userDataDir, appDataDir } = input;
   const projectByWorkingDir = new Map<string, ProjectInput>();
   const projectsByCanonicalWorkingDir = new Map<string, ProjectInput[]>();
+  const projectPathKey = (value: string) => workingDirComparisonKey(path.normalize(value))!;
   const workingDirs: string[] = [];
   for (const p of projects) {
     if (p.projectRoot && path.isAbsolute(p.projectRoot)) {
+      const lexicalRoot = projectPathKey(p.projectRoot);
+      if (projectByWorkingDir.has(lexicalRoot)) continue;
       workingDirs.push(p.projectRoot);
-      projectByWorkingDir.set(path.normalize(p.projectRoot), p);
-      const canonicalRoot = realPathOrNormalized(p.projectRoot);
+      projectByWorkingDir.set(lexicalRoot, p);
+      const canonicalRoot = projectPathKey(realPathOrNormalized(p.projectRoot));
       const aliases = projectsByCanonicalWorkingDir.get(canonicalRoot) ?? [];
       aliases.push(p);
       projectsByCanonicalWorkingDir.set(canonicalRoot, aliases);
@@ -118,9 +121,9 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
   }
   const projectForWorkingDir = (workingDir?: string): ProjectInput | undefined => {
     if (!workingDir) return undefined;
-    const lexicalMatch = projectByWorkingDir.get(path.normalize(workingDir));
+    const lexicalMatch = projectByWorkingDir.get(projectPathKey(workingDir));
     if (lexicalMatch) return lexicalMatch;
-    const canonicalMatches = projectsByCanonicalWorkingDir.get(realPathOrNormalized(workingDir));
+    const canonicalMatches = projectsByCanonicalWorkingDir.get(projectPathKey(realPathOrNormalized(workingDir)));
     return canonicalMatches?.length === 1 ? canonicalMatches[0] : undefined;
   };
 
@@ -157,9 +160,6 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
     }
   }
 
-  // ── 过滤 + 跨引擎去重 ──────────────────────────────────────────────────────
-  // ~/.agents/skills/ 是 agent-agnostic 的共享路径（canonical），实体文件在此。
-  // 当同一逻辑 skill 被多个来源发现时，优先保留公共路径作为显示路径。
   const HIDDEN_SCOPES = new Set(['system', 'admin']);
   const isBackupPath = (p: string) => /\.bak\.\d+$/.test(path.basename(p));
   const isGenericPath = (p: string) => /\/\.agents\/skills\//.test(p.replace(/\\/g, '/'));
@@ -184,17 +184,11 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
   }
   const deduped = Array.from(seenItems.values());
 
-  // ── AgentCustomization → SkillhubSkill ──────────────────────────────────────
   const candidates = deduped.map(({ winner: c, all, realPath }) => {
     const engine = c.engine as Skill['engine'];
     const project = projectForWorkingDir(c.workingDir);
     const projectHash = project?.hash;
-    // skill 类型的 identity 始终是目录名（= market slug），不依赖 frontmatter name。
-    // Codex RPC 可能从 frontmatter 取 name 导致与目录名不一致，统一用 basename(realPath)。
     const canonicalName = c.kind === 'skill' ? path.basename(realPath) : c.name;
-    // Codex RPC may return 'repo' scope for user-level skills when homedir is
-    // used as fallback cwd. If the workingDir doesn't map to a tracked project,
-    // treat the skill as global — it's effectively user-level.
     const rawScope = normalizeScope(engine, c.scope);
     const scope: SkillScope = (rawScope === 'project' && !projectHash) ? 'global' : rawScope;
     const urlKey = scope === 'global'
@@ -221,9 +215,6 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
   }) => {
     const builtIn = builtInRealPaths.has(realPath);
     const hasIdentityCollision = (identityCounts.get(`${engine}:${urlKey}`) ?? 0) > 1;
-    // Pi entries are new to this SkillHub projection. Give them a path-derived
-    // identity even when currently unique, so adding/removing a same-name source
-    // never changes the surviving Pi entry's React/storage identity.
     const sourceKey = engine === 'pi' || hasIdentityCollision
       ? createHash('sha256').update(realPath).digest('hex')
       : undefined;
@@ -263,7 +254,7 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
         : [],
       frontmatter: c.frontmatter,
       parseError: c.parseError,
-      registryEntry: null,            // 下面 join 阶段填
+      registryEntry: null,
       ...(c.kind === 'skill' ? (() => {
         const discoveryPaths = [...new Set(all.map((item) => item.absolutePath))];
         const target = inspectLocalSkillTarget(realPath, discoveryPaths, managedSkillRoots);
@@ -278,7 +269,6 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
     return skill;
   });
 
-  // ── join registry ──────────────────────────────────────────────────────────
   const registryByPath = new Map<string, (typeof registryEntries)[number]>();
   for (const r of registryEntries) {
     const installPathKey = path.normalize(r.installPath);
@@ -287,7 +277,6 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
       const realInstallPathKey = path.normalize(fs.realpathSync(r.installPath));
       registryByPath.set(realInstallPathKey, r);
     } catch {
-      // Missing paths retain their lexical registry key; listing never mutates them.
     }
   }
   for (const s of skills) {
@@ -299,14 +288,11 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
       resolved = s.absolutePath;
     }
     const normPath = path.normalize(resolved);
-    // path 是物理唯一标识；允许 registry skillName 和 scanner directory name 不一致
-    // （历史数据或 frontmatter name 与目录名不同步时会出现）
     const registered = registryByPath.get(normPath);
     s.registryEntry = registered?.entry ?? null;
     s.registrySkillName = registered?.skillName;
   }
 
-  // ── sources[] 兼容 (renderer 只存不读) ─────────────────────────────────────
   const sources: SourceReport[] = listed.errors.map((e) => ({
     kind: 'skill',
     scope: 'global',

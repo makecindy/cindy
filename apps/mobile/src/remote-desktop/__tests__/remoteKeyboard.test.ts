@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { retroDeckLayout } from "../retroDeckLayout";
-import { KEY_CAPS, KEY_FN, RemoteKeyInput } from "../remoteKeyInput";
+import { KEY_CAPS, KEY_FN, remoteClipboardIntent, RemoteKeyInput } from "../remoteKeyInput";
 import {
   classicKeyboardRows,
   keyAt,
@@ -10,6 +10,25 @@ import {
 
 const down = (code: string) => ({ kind: "key", code, down: true });
 const up = (code: string) => ({ kind: "key", code, down: false });
+
+describe("virtual keyboard clipboard shortcuts", () => {
+  it.each([
+    ["win32", "ControlLeft", "KeyV", "paste"],
+    ["win32", "ControlRight ShiftLeft", "KeyC", "copy"],
+    ["win32", "ShiftRight", "Insert", "paste"],
+    ["win32", "ControlRight", "Insert", "copy"],
+    ["darwin", "MetaLeft", "KeyX", "copy"],
+    ["darwin", "ShiftLeft", "Insert", null],
+    ["win32", "", "Insert", null],
+    ["win32", "ControlLeft ShiftLeft", "Insert", null],
+    ["win32", "MetaLeft ShiftLeft", "Insert", null],
+    ["win32", "ControlLeft AltRight", "Insert", null],
+    ["win32", "ControlLeft MetaRight", "KeyV", null],
+    ["win32", "MetaLeft", "KeyV", null],
+  ] as const)("%s %s + %s", (platform, modifiers, key, intent) => {
+    expect(remoteClipboardIntent(platform, new Set(modifiers.split(" ")), key)).toBe(intent);
+  });
+});
 
 describe("RemoteKeyInput", () => {
   it("keeps overlapping fingers independent while typing fast", () => {
@@ -87,7 +106,6 @@ describe("RemoteKeyInput", () => {
     input.press("m", "ShiftLeft");
     input.release("m");
     expect(input.press(1, "KeyA")).toEqual([down("ShiftLeft"), down("KeyA")]);
-    // B arrives while A is still down: Shift is no longer wanted.
     expect(input.press(2, "KeyB")).toEqual([up("ShiftLeft"), down("KeyB")]);
     expect(input.release(1)).toEqual([up("KeyA")]);
     expect(input.release(2)).toEqual([up("KeyB")]);
@@ -106,7 +124,6 @@ describe("RemoteKeyInput", () => {
     input.press(1, "Tab");
     input.release(1);
     expect(input.resync()).toEqual([down("MetaLeft")]);
-    // Tab again still reaches the host with Command held.
     expect(input.press(2, "Tab")).toEqual([down("Tab")]);
   });
 
@@ -125,7 +142,6 @@ describe("RemoteKeyInput", () => {
     input.press(1, "KeyA");
     expect(input.suspend()).toEqual([up("KeyA"), up("ShiftLeft")]);
     expect(input.resync()).toEqual([down("ShiftLeft")]);
-    // Lifting the finger later must not send a stray key-up for a key the host already let go of.
     expect(input.release(1)).toEqual([]);
   });
 
@@ -162,16 +178,32 @@ describe("classic keyboard", () => {
 
 describe("retro deck", () => {
   const safe = { top: 6, bottom: 20, left: 0, right: 0 };
+  it("fits the four classic trackpads to the keys and the space above the toolbar", () => {
+    const duo = { width: 669, height: 476 };
+    const insets = { top: 20, bottom: 34, left: 0, right: 0 };
+    for (const skin of ["classic", "compact", "edge", "macii"] as const) {
+      const deck = retroDeckLayout(duo, skin, insets, 44);
+      expect(deck.controlImage.width).toBeGreaterThan(deck.well.width / 4);
+      expect(deck.controlImage.height).toBeGreaterThan(56);
+
+      const tight = retroDeckLayout(duo, skin, insets, 124);
+      expect(tight.controlImage.width).toBeLessThan(deck.controlImage.width);
+      expect(tight.controlImage.height).toBeLessThan(tight.control.height);
+      expect(tight.controlImage.width / tight.controlImage.height).toBeLessThanOrEqual(2);
+    }
+  });
   it("keeps keys near square and reserves the palm above the toolbar", () => {
-    const { well, control } = retroDeckLayout(
+    const { well, control, wellPadding, keyGap } = retroDeckLayout(
       { width: 760, height: 490 },
       "macii",
       safe,
       60,
     );
-    const keyWidth = (well.width - 12 - 12 * 5) / 13;
-    const keyHeight = (well.height - 12 - 4 * 5) / 5;
-    expect(keyHeight / keyWidth).toBeCloseTo(1, 1);
+    const keys = keyRects(classicKeyboardRows("darwin"), well.width - 2 * wellPadding,
+      well.height - 2 * wellPadding, false, keyGap);
+    const homeKey = keys.find((key) => key.id === "KeyF")!;
+    expect(homeKey.height).toBeCloseTo(homeKey.width, 3);
+    expect(keyAt(keys, homeKey.x + homeKey.width, homeKey.y + homeKey.height / 2)?.id).toBe("KeyF");
     expect(control.y).toBeCloseTo(well.y + well.height, 3);
     expect(control.y + control.height).toBe(490 - 20 - 60);
     expect(control.height).toBeGreaterThanOrEqual(52);

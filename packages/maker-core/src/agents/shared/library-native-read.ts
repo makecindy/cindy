@@ -1,7 +1,6 @@
 import path from 'node:path';
 import type { UserMessage } from '../../types/common.js';
 
-/** Host-only metadata: cannot be supplied through Renderer/device-link JSON. */
 export const LIBRARY_READ_ROOT = Symbol('library-read-root');
 
 export function parseLibraryAssetRef(ref: string): string | null {
@@ -9,7 +8,6 @@ export function parseLibraryAssetRef(ref: string): string | null {
   return match && match[2] === match[3].slice(0, 2) ? match[1] : null;
 }
 
-/** Syntax only; the native harness still enforces its current directory grants. */
 export function resolveLibraryAssetPath(root: string, ref: string): string | null {
   const rel = parseLibraryAssetRef(ref);
   return path.isAbsolute(root) && rel ? path.join(root, ...rel.split('/')) : null;
@@ -38,7 +36,6 @@ export function libraryNativeReadContext(
   ].join('\n');
 }
 
-/** Wire-only task context; does not change stored user content or grant permissions. */
 export function withLibraryNativeReadContext(
   content: UserMessage['content'],
   root: string | null | undefined,

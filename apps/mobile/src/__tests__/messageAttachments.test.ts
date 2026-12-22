@@ -32,6 +32,24 @@ describe('partitionMessageAttachments', () => {
     expect(svgAttachmentForDisplay(text)).toBe(text);
   });
 
+  it('keeps an SVG on a UNC share outside the workdir as a file attachment', () => {
+    const unc: NormalizedAttachment = { kind: 'file', name: 'x.svg', path: '\\\\nas\\share\\x.svg', previewable: false };
+    expect(svgAttachmentForDisplay(unc, 'C:\\proj')).toBe(unc);
+    const inShare = { ...unc, path: '\\\\nas\\share\\proj\\x.svg' };
+    expect(svgAttachmentForDisplay(inShare, '\\\\nas\\share\\proj')).toMatchObject({ kind: 'image' });
+  });
+
+  it.each([
+    ['file:////nas/share/x.svg', 'C:\\proj', 'file'],
+    ['//nas\\share/x.svg', 'C:/proj', 'file'],
+    ['//NAS/share/proj/x.svg', '\\\\nas\\share\\proj', 'image'],
+    ['//nas/share/proj/../secret.svg', '//nas/share/proj', 'file'],
+    ['//repo/x.svg', '/repo', 'image'],
+  ])('keeps SVG %s in %s as %s', (path, workdir, kind) => {
+    const attachment: NormalizedAttachment = { kind: 'file', name: 'x.svg', path, previewable: false };
+    expect(svgAttachmentForDisplay(attachment, workdir).kind).toBe(kind);
+  });
+
   it('separates images from files while preserving order within each presentation group', () => {
     const attachments: NormalizedAttachment[] = [
       { kind: 'file', name: 'brief.pdf', path: '/repo/brief.pdf', previewable: false },

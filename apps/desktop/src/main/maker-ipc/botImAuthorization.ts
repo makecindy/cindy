@@ -1,16 +1,4 @@
-/**
- * Host connection `im-<channel>`: the owner connects a messaging platform bot to
- * the teammate from an authorization card, the same as the teammate's
- * "Messaging platforms" settings page.
- *
- * The card reuses the v1 single-field inline form: one step per credential,
- * typed on the trusted Desktop only. Values stay in this adapter's memory until
- * every field is present, are passed once to the existing addBotImConnection,
- * and are then dropped. They never reach the model, the card snapshot, the
- * continuation message, logs or remote devices. The teammate is the one linked
- * to the card's session by the Host; the model never names it.
- */
-import { t } from '../i18n.js';
+import { t } from '../i18n.desktop.js';
 import { addBotImConnection, parseBotImConnectionAddInput } from '../im/shared/botImConnectionRuntime.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import type { BotImChannel, BotImFeishuService } from '../../shared/botImConnection.js';
@@ -22,18 +10,23 @@ import type {
 import type { BotAuthorizationAdapter } from './botAuthorizationService.js';
 
 interface ImField {
-  /** Key of parseBotImConnectionAddInput's payload. */
   key: string;
-  /** Settings page copy under `bots.channels.add.`, without its Label / Placeholder suffix. */
   copy: string;
   hint?: string;
   maxLength: number;
-  /** Mirrors parseBotImConnectionAddInput so a bad value fails on its own step; that parser stays authoritative. */
   valid?: (value: string) => boolean;
 }
 
 const OWNER_ID = (value: string) => /^\d{1,20}$/.test(value);
 const FIELDS: Record<BotImChannel, ImField[]> = {
+  imessage: [
+    { key: 'serverUrl', copy: 'imessage.serverUrl', maxLength: 2048 },
+    { key: 'password', copy: 'imessage.password', maxLength: 4096 },
+    { key: 'ownerAddress', copy: 'imessage.ownerAddress', maxLength: 320 },
+    { key: 'chatGuids', copy: 'imessage.chatGuids', maxLength: 52000 },
+    { key: 'listenHost', copy: 'imessage.listenHost', maxLength: 64 },
+    { key: 'listenPort', copy: 'imessage.listenPort', maxLength: 5, valid: v => /^\d{4,5}$/.test(v) && +v >= 1024 && +v <= 65535 },
+  ],
   telegram: [
     { key: 'token', copy: 'telegram.token', maxLength: 256, valid: (v) => /^\d{6,20}:[A-Za-z0-9_-]{20,}$/.test(v) },
     { key: 'ownerUserId', copy: 'telegram.owner', hint: 'telegram.ownerHint', maxLength: 20, valid: OWNER_ID },
@@ -57,16 +50,13 @@ const FIELDS: Record<BotImChannel, ImField[]> = {
 };
 const FEISHU_SERVICES: BotImFeishuService[] = ['feishu', 'lark'];
 
-/** Field copy is the settings page's own strings, so both entry points read the same. */
 const settingsCopy = (key: string, botName: string) =>
   t(`bots.channels.add.${key}`).replaceAll('{{name}}', botName);
 
 export function createBotImAuthorizationAdapter(options: {
   channel: BotImChannel;
   bot: { id: string; name: string };
-  /** Re-validates the owner, the teammate link and its active status. */
   assertSession(): Promise<void>;
-  /** The teammate currently linked to the session; must stay the card's teammate. */
   currentBotId(): Promise<string | null>;
 }): BotAuthorizationAdapter {
   const { channel, bot } = options;
@@ -123,7 +113,6 @@ export function createBotImAuthorizationAdapter(options: {
         })),
       };
     },
-    // Completion is reported by execute(); no external writer to watch.
     subscribe: () => () => {},
     async execute(action, _sender, value, _onAuthorizationUrl, assertCurrent) {
       await options.assertSession();
@@ -141,27 +130,27 @@ export function createBotImAuthorizationAdapter(options: {
         revision += 1;
         return { ok: true };
       }
-      // The card keeps its current state while connecting, so the failure lands on this step.
       const payload: Record<string, unknown> = {
         ...Object.fromEntries(collected), botId: bot.id, channel, service: target.service ?? service,
       };
       try {
         let input;
         try {
-          input = parseBotImConnectionAddInput(payload);
+          input = parseBotImConnectionAddInput(channel === 'imessage' ? {
+            ...payload, groupAliases: [bot.name], chatGuids: String(payload.chatGuids).split(/[,\n]/).map(v => v.trim()).filter(Boolean),
+            listenPort: Number(payload.listenPort),
+          } : payload);
         } catch {
           return { ok: false, errorCode: 'INLINE_INVALID' };
         }
         await options.assertSession();
-        if ((await options.currentBotId()) !== bot.id) throw new Error('Authorization teammate changed');
+        if ((await options.currentBotId()) !== bot.id) throw new Error('Authorization buddy changed');
         assertCurrent?.();
         try {
           await addBotImConnection(input);
         } catch (error) {
-          // Only a stable code reaches the card; the platform's reason text stays out of it.
           if (!isIpcError(error)) return { ok: false, errorCode: 'SAVE_FAILED' };
           if (error.code === 'INVALID_PARAMS') return { ok: false, errorCode: 'INLINE_INVALID' };
-          // Bot already connected elsewhere, or the platform rejected the credentials.
           if (error.code === 'PRECONDITION_FAILED' && !error.message.includes('BOT_INACTIVE'))
             return { ok: false, errorCode: 'AUTH_FAILED' };
           return { ok: false, errorCode: 'ACTION_FAILED' };
@@ -169,7 +158,6 @@ export function createBotImAuthorizationAdapter(options: {
         connected = true;
         return { ok: true };
       } finally {
-        // Used once. After a failure every field is asked again, so a wrong earlier value can be fixed.
         values.clear();
         revision += 1;
       }

@@ -1,17 +1,24 @@
 import { useMemo } from 'react';
 import type { Session } from '@/lib/ccAgent.types';
-import { useBackgroundActivitySessionIds } from '@/lib/sessionBackgroundActivityStore';
+import {
+  useBackgroundActivitySessionIds,
+  useBackgroundCommandWorkSessionIds,
+} from '@/lib/sessionBackgroundActivityStore';
 import { useStartingSessionIds } from '@/lib/sessionStartingStore';
 import { useCindyMakeRunningSessionIds } from '@/lib/cindyMakeState';
 import { useOrcaLeadWorkerMap } from './useOrcaLeadWorkerMap';
 
-/** 列表、折叠栏和系统角标共享显示口径；后台/启动中不扩大操作拦截范围。 */
 export function useSessionDisplayRunningState(
   sessions: readonly Session[],
   runningSessionIds: ReadonlySet<string>,
 ) {
   const orcaLeadWorkerMap = useOrcaLeadWorkerMap(sessions);
-  const backgroundActivitySessionIds = useBackgroundActivitySessionIds();
+  const backgroundModelActivitySessionIds = useBackgroundActivitySessionIds();
+  const backgroundCommandWorkSessionIds = useBackgroundCommandWorkSessionIds();
+  const backgroundActivitySessionIds = useMemo(() => {
+    if (backgroundCommandWorkSessionIds.size === 0) return backgroundModelActivitySessionIds;
+    return new Set([...backgroundModelActivitySessionIds, ...backgroundCommandWorkSessionIds]);
+  }, [backgroundModelActivitySessionIds, backgroundCommandWorkSessionIds]);
   const startingSessionIds = useStartingSessionIds(runningSessionIds);
   const cindyMakeRunningSessionIds = useCindyMakeRunningSessionIds();
   const effectiveRunningSessionIds = useMemo(() => {

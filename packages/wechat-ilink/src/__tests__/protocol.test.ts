@@ -286,12 +286,6 @@ describe("iLink HTTP boundary", () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：IlinkApiClient.getUpdates 的长轮询超时必须作为
-  //   retryable TIMEOUT 交给 WechatIM，触发已有重连循环，而不是伪造成功空轮询。
-  // - Bug／规则依据：#8763；TCP 假活时旧实现吞掉 TIMEOUT，轮询游标和连接状态会静默停摆。
-  // - 现有覆盖缺口：已有测试只覆盖正常空响应与主动取消，没有覆盖请求级长轮询超时。
-  // - 最小失败输入：getUpdates 请求在 longPollTimeoutMs 到期时仍未返回；tier：unit。
   it("propagates long-poll timeouts so the host can reconnect", async () => {
     vi.useFakeTimers();
     try {
@@ -370,6 +364,87 @@ describe("iLink HTTP boundary", () => {
         bot_agent: "Cindy/1.1.21",
       },
     });
+  });
+
+  it("preserves the numeric iLink ret on send rejection without exposing response details", async () => {
+    const api = new IlinkApiClient({
+      baseUrl: "https://ilinkai.weixin.qq.com",
+      token: "fake-token",
+      botAgent: "Cindy/1.0.0",
+      fetch: async () =>
+        new Response(JSON.stringify({ ret: 1205, detail: "private server detail" })),
+    });
+    await expect(
+      api.sendText(
+        {
+          peerId: "peer",
+          text: "hello",
+          contextToken: "context",
+          clientId: "rejected-text",
+        },
+        signal(),
+      ),
+    ).rejects.toMatchObject({ code: "SEND_REJECTED", ret: 1205, retryable: true });
+    await expect(
+      api.sendText(
+        {
+          peerId: "peer",
+          text: "hello",
+          contextToken: "context",
+          clientId: "rejected-text-2",
+        },
+        signal(),
+      ),
+    ).rejects.not.toThrow(/private server detail/);
+  });
+
+  it("streams files above 5 MiB and refuses changed data before reporting upload success", async () => {
+    const bytes = Buffer.alloc(5 * 1024 * 1024 + 1, 17);
+    let metadata: Record<string, string | number> = {};
+    let changeAfterHash = false;
+    let tooLarge = false;
+    const transport = new TencentIlinkTransport({
+      baseUrl: "https://ilinkai.weixin.qq.com",
+      token: "synthetic",
+      botAgent: "Cindy/test",
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/ilink/bot/getuploadurl")) {
+          metadata = JSON.parse(String(init?.body));
+          if (changeAfterHash) bytes[0]++;
+          return Response.json({ ret: 0, upload_param: "synthetic" });
+        }
+        if (tooLarge) return new Response(null, { status: 413 });
+        expect(init?.body).toBeInstanceOf(ReadableStream);
+        const request = new Request(input, init);
+        const encrypted = Buffer.from(await request.arrayBuffer());
+        expect(request.headers.get("content-length")).toBe(String(encrypted.length));
+        expect(metadata).toMatchObject({
+          rawsize: bytes.length,
+          rawfilemd5: createHash("md5").update(bytes).digest("hex"),
+          filesize: encrypted.length,
+        });
+        const key = Buffer.from(String(metadata.aeskey), "hex");
+        expect(bytes.equals(decryptAes128Ecb(encrypted, key))).toBe(true);
+        return new Response(null, { headers: { "x-encrypted-param": "uploaded" } });
+      },
+    });
+    const source = {
+      byteLength: bytes.length,
+      async *chunks() {
+        for (let i = 0; i < bytes.length; i += 65535) {
+          yield bytes.subarray(i, i + 65535);
+        }
+      },
+    };
+    const upload = () => transport.uploadMedia(
+      { peerId: "peer", bytes: source, fileName: "large.bin", kind: "file" },
+      signal(),
+    );
+    expect((await upload()).ref.byteLength).toBe(bytes.length);
+    changeAfterHash = true;
+    await expect(upload()).rejects.toThrow("Upload changed");
+    tooLarge = true;
+    await expect(upload()).rejects.toMatchObject({ code: "WECHAT_FILE_TOO_LARGE", retryable: false });
   });
 
   it("uploads encrypted media and sends the returned CDN reference", async () => {
@@ -462,6 +537,17 @@ describe("iLink HTTP boundary", () => {
         ],
       },
     });
+
+    const video = await transport.uploadMedia(
+      { peerId: "peer", bytes, fileName: "clip.mp4", kind: "video", durationMs: 51750 },
+      signal(),
+    );
+    await transport.sendMedia(
+      { peerId: "peer", contextToken: "context", clientId: "video-id", uploaded: video },
+      signal(),
+    );
+    expect(JSON.parse(String(calls.at(-1)?.init?.body)).msg.item_list[0].video_item)
+      .toMatchObject({ play_length: 51750, video_size: video.ref.encryptedByteLength });
   });
 
   it("maps stale credentials and malformed message lists to stable errors", async () => {

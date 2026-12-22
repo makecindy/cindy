@@ -6,10 +6,6 @@ export const DEFAULT_ANDROID_AVD = 'cindy-api36';
 const DEFAULT_BOOT_TIMEOUT_MS = 180_000;
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 
-/**
- * 提取 Windows Android 模拟器参数，避免把本地工具参数透传给 Expo。
- * Windows 默认启动模拟器；其它平台保持既有的 Metro-only 行为。
- */
 export function extractAndroidSimulatorArgs(argv, platform = process.platform) {
   let avd = DEFAULT_ANDROID_AVD;
   let avdSpecified = false;
@@ -43,7 +39,6 @@ export function extractAndroidSimulatorArgs(argv, platform = process.platform) {
   return { avd, startEmulator, passthrough };
 }
 
-/** 从 Android SDK 环境变量或 Windows 标准安装目录解析 adb / emulator。 */
 export function resolveAndroidSdkTools({
   env = process.env,
   platform = process.platform,
@@ -101,6 +96,66 @@ export function parseEmulatorAvdName(output) {
     .find((line) => line && line !== 'OK') ?? null;
 }
 
+export function runAndroidProbe(adb, args, execFile = execFileSync) {
+  try {
+    const output = execFile(adb, args, {
+      encoding: 'utf8', windowsHide: true, timeout: 15_000,
+      stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024,
+    });
+    if (/^(?:Error:|cmd: Can't find service)/m.test(output)) throw new Error('adb service unavailable');
+    return String(output).trim();
+  } catch (error) {
+    throw Object.assign(new Error('Android adb 检查失败；请检查目标模拟器与 adb 连接。'), {
+      code: error.code === 'ETIMEDOUT' ? 'ANDROID_PROBE_TIMEOUT' : 'ANDROID_PROBE_FAILED',
+    });
+  }
+}
+
+export function inspectAndroidSimulator({ adb, serial, run = runAndroidProbe }) {
+  const booted = parseAdbEmulatorSerials(run(adb, ['devices']));
+  const candidates = serial ? booted.filter((device) => device === serial) : booted;
+  const selected = candidates.length === 1 ? candidates[0] : null;
+  const ready = selected && run(adb, ['-s', selected, 'shell', 'getprop', 'sys.boot_completed']) === '1';
+  return {
+    deviceSet: { name: 'android', path: null }, booted,
+    targetBooted: ready ? [selected] : [], serial: selected,
+    avd: ready ? parseEmulatorAvdName(run(adb, ['-s', selected, 'emu', 'avd', 'name'])) : null,
+  };
+}
+
+export function inspectAndroidInstalledApp({ adb, serial, packageName, run = runAndroidProbe }) {
+  if (!/^[A-Za-z][\w]*(?:\.[\w]+)+$/.test(packageName)) throw new Error('Android package name 无效');
+  const target = ['-s', serial, 'shell'];
+  const packages = run(adb, [...target, 'pm', 'list', 'packages', packageName]);
+  const packageLines = packages.split(/\r?\n/).filter(Boolean);
+  if (packageLines.some((line) => !/^package:[\w.]+$/.test(line))) {
+    throw new Error('无法读取 Android 已安装包列表。');
+  }
+  if (!packageLines.includes(`package:${packageName}`)) return null;
+  const paths = run(adb, [...target, 'pm', 'path', packageName]);
+  const apk = paths.split(/\r?\n/).find((line) => /^package:\/.*\/base\.apk$/.test(line))?.slice(8);
+  if (!apk) throw new Error('无法读取 Android base.apk 路径，不能判断原生兼容性。');
+  const dump = run(adb, [...target, 'dumpsys', 'package', packageName]);
+  const version = dump.match(/\bversionName=(\S+)/)?.[1];
+  const buildNumber = dump.match(/\bversionCode=(\d+)/)?.[1];
+  if (!version || !buildNumber) throw new Error('无法读取 Android 已安装版本。');
+  return { apk, version, buildNumber, debuggable: /\b(?:pkgFlags|flags)=\[[^\]]*\bDEBUGGABLE\b/.test(dump) };
+}
+
+export function readAndroidInstalledFingerprint({ adb, serial, apk, run = runAndroidProbe }) {
+  const quotedApk = `'${apk.replaceAll("'", "'\\''")}'`;
+  const unzip = ['-s', serial, 'shell', 'unzip'];
+  try {
+    return run(adb, [...unzip, '-p', quotedApk, 'assets/fingerprint']);
+  } catch (error) {
+    if (error?.code !== 'ANDROID_PROBE_FAILED') throw error;
+    const entries = run(adb, [...unzip, '-l', quotedApk]).split(/\r?\n/)
+      .map((line) => line.match(/^\s*\d+\s+\S+\s+\S+\s+(.+)$/)?.[1].trim()).filter(Boolean);
+    if (entries.length > 0 && !entries.includes('assets/fingerprint')) return '';
+    throw error;
+  }
+}
+
 function runText(execFile, command, args) {
   try {
     return execFile(command, args, {
@@ -135,10 +190,6 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * 确保目标 AVD 已完成启动，并为当前 Metro 端口建立 adb reverse。
- * 模拟器进程与 Metro 解耦，关闭 Metro 不会连带关闭开发者正在使用的 AVD。
- */
 export async function ensureWindowsAndroidEmulator({
   avd = DEFAULT_ANDROID_AVD,
   port,

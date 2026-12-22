@@ -1,6 +1,21 @@
 import type { Server } from 'node:http';
+import { generate } from 'selfsigned';
+import { Agent, fetch as undiciFetch } from 'undici';
 
 const LOOPBACK_LISTEN_MAX_ATTEMPTS = 32;
+
+let testConnections = new Agent();
+
+export const fetchOverTestConnections = (
+  input: Parameters<typeof undiciFetch>[0],
+  init?: Parameters<typeof undiciFetch>[1],
+): ReturnType<typeof undiciFetch> => undiciFetch(input, { ...init, dispatcher: testConnections });
+
+export async function closeTestConnections(): Promise<void> {
+  const closing = testConnections;
+  testConnections = new Agent();
+  await closing.destroy();
+}
 
 function isRetryableListenError(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('code' in error)) return false;
@@ -40,11 +55,6 @@ function listenOnce(server: Server): Promise<number> {
   });
 }
 
-/**
- * Starts a test-only HTTP server while tolerating Windows excluded-port races.
- * Windows can occasionally assign an unavailable excluded port for listen(0),
- * surfacing EACCES even though another ephemeral port is available.
- */
 export async function listenOnAvailableLoopbackPort(server: Server): Promise<number> {
   let lastRetryableError: Error | null = null;
 
@@ -61,4 +71,16 @@ export async function listenOnAvailableLoopbackPort(server: Server): Promise<num
     `test loopback server failed to bind after ${LOOPBACK_LISTEN_MAX_ATTEMPTS} attempts` +
       (lastRetryableError === null ? '' : `; last error ${lastRetryableError.message}`),
   );
+}
+
+export async function createLoopbackCertificate(hostnames: readonly string[]): Promise<{ key: string; cert: string }> {
+  const pems = await generate([{ name: 'commonName', value: hostnames[0] }], {
+    keySize: 2048,
+    algorithm: 'sha256',
+    extensions: [
+      { name: 'basicConstraints', cA: true },
+      { name: 'subjectAltName', altNames: hostnames.map(value => ({ type: 2, value })) },
+    ],
+  });
+  return { key: pems.private, cert: pems.cert };
 }

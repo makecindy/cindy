@@ -1,0 +1,17 @@
+export const CLOUD_CLIENT_CHANNELS = {
+  instanceAccess: 'cloud-settings-client:instance-access',
+  instanceList: 'cloud-settings-client:instance-list',
+  instanceCapacity: 'cloud-settings-client:instance-capacity',
+  instanceClaim: 'cloud-settings-client:instance-claim',
+  instanceRead: 'cloud-settings-client:instance-read',
+  instancePower: 'cloud-settings-client:instance-power',
+  instanceUpgrade: 'cloud-settings-client:instance-upgrade',
+  instancePolicy: 'cloud-settings-client:instance-policy',
+  open: 'cloud-settings-client:open',
+  read: 'cloud-settings-client:read',
+  save: 'cloud-settings-client:save',
+  receipt: 'cloud-settings-client:receipt',
+  manage: 'cloud-settings-client:manage',
+  cancelAuthorizations: 'cloud-settings-client:cancel-authorizations',
+  close: 'cloud-settings-client:close',
+} as const;

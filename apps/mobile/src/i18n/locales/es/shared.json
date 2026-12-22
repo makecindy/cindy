@@ -1,6 +1,8 @@
 {
   "back": "Atrás",
   "syncing": "Sincronizando",
-  "selectOption": "Seleccione {{label}}",
-  "closePanel": "Cerrar panel"
+  "selectOption": "Seleccionar {{label}}",
+  "closePanel": "Cerrar panel",
+  "cancel": "Cancelar",
+  "clear": "Limpiar"
 }

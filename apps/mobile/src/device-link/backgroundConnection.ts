@@ -1,10 +1,12 @@
+export const BACKGROUND_STOP_GRACE_MS = 2_500;
 export const BACKGROUND_TRANSITION_TIMEOUT_MS = 4_000;
 
 export interface BackgroundConnectionDiagnostic {
   phase: "background" | "release-settled" | "grace-fired" | "stop" | "active";
   generation: number;
   elapsedMs: number;
-  reason?: "grace" | "suspended";
+  reason?: "grace" | "suspended" | "hold-released";
+  held?: boolean;
   releases?: number;
   transitions?: number;
   failed?: number;
@@ -16,14 +18,14 @@ interface BackgroundConnectionOptions {
   releaseTopics(): Promise<void>[];
   pendingTransitions?(): Promise<void>[];
   stop(): void;
-  connect(): void;
+  connect(reason: "active" | "hold"): void;
+  isHeld?(): boolean;
   graceMs: number;
   releaseWaitMs: number;
   suspendMs: number;
   report?(event: BackgroundConnectionDiagnostic): void;
 }
 
-/** Owns the background grace period, including the async unsubscribe tail after its timer fires. */
 export function createBackgroundConnection(
   options: BackgroundConnectionOptions,
 ) {
@@ -35,7 +37,6 @@ export function createBackgroundConnection(
     phase: BackgroundConnectionDiagnostic["phase"],
     extra: Partial<BackgroundConnectionDiagnostic> = {},
   ) => {
-    // Diagnostics must never prevent stop/connect or create an unhandled async tail.
     try {
       options.report?.({
         phase,
@@ -45,7 +46,6 @@ export function createBackgroundConnection(
         ...extra,
       });
     } catch {
-      /* best-effort diagnostic */
     }
   };
   const clearTimers = () => {
@@ -73,8 +73,6 @@ export function createBackgroundConnection(
         if (!options.isBackground() || generation !== captured) return;
         const transitions = options.pendingTransitions?.() ?? [];
         report("grace-fired", { transitions: transitions.length });
-        // A media handoff must finish host authorization before signaling stops.
-        // This does not retain subscriptions or extend the media/lease deadline.
         const topicReleases = options.releaseTopics();
         const releases = Promise.allSettled([...topicReleases, ...transitions]);
         const remainingTransitionMs = transitions.length
@@ -92,7 +90,9 @@ export function createBackgroundConnection(
         void Promise.race([releases, boundedWait]).then((result) => {
           if (generation !== captured) return;
           clearTimers();
-          if (options.isBackground()) {
+          if (options.isBackground() && options.isHeld?.()) {
+            report("grace-fired", { held: true });
+          } else if (options.isBackground()) {
             report("stop", {
               reason: "grace",
               releaseOutcome: Array.isArray(result) ? "settled" : "timed-out",
@@ -117,9 +117,7 @@ export function createBackgroundConnection(
       backgroundAt = null;
       generation += 1;
       clearTimers();
-      // A timer reference cannot tell whether the socket was actually stopped:
-      // JS can be suspended while the final unsubscribe is still awaiting ACK.
-      if (elapsed > options.suspendMs) {
+      if (elapsed > options.suspendMs && !options.isHeld?.()) {
         report("stop", {
           reason: "suspended",
           elapsedMs: elapsed,
@@ -127,7 +125,16 @@ export function createBackgroundConnection(
         });
         options.stop();
       }
-      options.connect();
+      options.connect("active");
+    },
+    held() {
+      if (options.isBackground()) options.connect("hold");
+    },
+    unheld() {
+      if (stopTimer !== null || releaseTimer !== null) return;
+      if (!options.isBackground() || options.isHeld?.()) return;
+      report("stop", { reason: "hold-released" });
+      options.stop();
     },
     dispose() {
       generation += 1;

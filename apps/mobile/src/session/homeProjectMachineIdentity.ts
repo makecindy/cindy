@@ -1,22 +1,30 @@
 import { deviceDisplayName } from '@/device-link/deviceName';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
+import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import type { MobileHomePresentation } from './mobileHome';
 
 export interface HomeProjectMachineIdentity {
+  deviceId: string;
   displayLabel: string;
   disconnected: boolean;
   hideLabel: boolean;
 }
 
-type HomeProjectConnection = Pick<DeviceLinkContextValue, 'status' | 'getPresenceAvailability'> & {
-  unresponsiveDevices: ReadonlySet<string>;
+type HomeProjectConnection = Pick<DeviceLinkContextValue, 'getPresenceAvailability' | 'status'> & {
+  network: LocalNetworkStatus;
   revokedDevices: ReadonlySet<string>;
 };
 
-/** Mirrors Desktop remoteProjectIdentity: only visible, distinct devices disambiguate names. */
+export function isHomeDeviceDisconnected(deviceId: string, connection: HomeProjectConnection): boolean {
+  return connection.revokedDevices.has(deviceId)
+    || (connection.network !== 'unavailable' && connection.status === 'online'
+      && connection.getPresenceAvailability(deviceId) === false);
+}
+
 export function buildHomeProjectMachineIdentities(
   home: Pick<MobileHomePresentation, 'projects' | 'deviceFilters' | 'selectedDeviceId'>,
   connection: HomeProjectConnection,
+  groupedByDevice = false,
 ): ReadonlyMap<string, HomeProjectMachineIdentity> {
   const filters = new Map(home.deviceFilters.map((device) => [device.deviceId, device]));
   const deviceName = (project: MobileHomePresentation['projects'][number]) =>
@@ -28,15 +36,10 @@ export function buildHomeProjectMachineIdentities(
     if (!project.deviceId) continue;
     const name = deviceName(project);
     identities.set(project.key, {
+      deviceId: project.deviceId,
       displayLabel: deviceDisplayName(project.deviceId, name, devices),
-      // A remounted list paints cached projects before its device roster arrives.
-      // Missing/stale roster rows and failed list reads are not connection evidence.
-      disconnected: connection.status !== 'online'
-        || connection.getPresenceAvailability(project.deviceId) === false
-        || connection.unresponsiveDevices.has(project.deviceId)
-        || connection.revokedDevices.has(project.deviceId),
-      // As on Desktop, an explicit device heading makes the inline label redundant.
-      hideLabel: home.selectedDeviceId === project.deviceId,
+      disconnected: isHomeDeviceDisconnected(project.deviceId, connection),
+      hideLabel: groupedByDevice || home.selectedDeviceId === project.deviceId,
     });
   }
   return identities;

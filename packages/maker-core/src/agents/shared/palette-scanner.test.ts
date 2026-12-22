@@ -4,7 +4,36 @@ import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { scanClaudeSlashCommands, scanWorkspaceFileResources } from './palette-scanner.js';
+import { captureProjectRoot } from './project-root-identity.js';
+import { scanClaudeSlashCommands, scanProjectAtResources, scanWorkspaceFileResources } from './palette-scanner.js';
+
+describe('scanProjectAtResources', () => {
+  it('caps project agent descriptions at 500 characters for frontmatter and fallback', async ({ onTestFinished }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-project-agents-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const agentsDir = path.join(root, '.claude', 'agents');
+    await mkdir(agentsDir, { recursive: true });
+    const description = 'a'.repeat(480) + ' first-marker ' + 'b'.repeat(300) + ' tail-marker';
+    const fallbackDescription = 'c'.repeat(500) + ' fallback-tail-marker';
+    const newline = String.fromCharCode(10);
+    await writeFile(path.join(agentsDir, 'frontmatter.md'), '---' + newline + 'description: ' + description + newline + '---' + newline + newline + '# Frontmatter agent' + newline, 'utf8');
+    await writeFile(path.join(agentsDir, 'fallback.md'), fallbackDescription + newline, 'utf8');
+    const identity = await captureProjectRoot(root);
+    const check = () => {};
+
+    const result = await scanProjectAtResources(identity, true, 20, undefined, check);
+    const frontmatterAgent = result.items.find((item) => item.relPath === '.claude/agents/frontmatter.md');
+    const fallbackAgent = result.items.find((item) => item.relPath === '.claude/agents/fallback.md');
+    expect(frontmatterAgent?.description).toHaveLength(500);
+    expect(frontmatterAgent?.description).toContain('first-marker');
+    expect(frontmatterAgent?.description).not.toContain('tail-marker');
+    expect(fallbackAgent?.description).toHaveLength(500);
+    expect(fallbackAgent?.description).not.toContain('fallback-tail-marker');
+
+    const tailQuery = await scanProjectAtResources(identity, true, 20, 'fallback-tail-marker', check);
+    expect(tailQuery.items.some((item) => item.relPath === '.claude/agents/fallback.md')).toBe(false);
+  });
+});
 
 describe('scanWorkspaceFileResources', () => {
   it('finds deep queried documents after the unfiltered cap would truncate', async () => {
@@ -38,6 +67,7 @@ describe('scanClaudeSlashCommands', () => {
 
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
     try {
       await mkdir(commandsDir, { recursive: true });
       await mkdir(skillDir, { recursive: true });
@@ -65,6 +95,7 @@ describe('scanClaudeSlashCommands', () => {
       ]));
     } finally {
       vi.unstubAllEnvs();
+      homedir.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -78,6 +109,7 @@ describe('scanClaudeSlashCommands', () => {
 
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
     try {
       for (const skillDir of [nested, tooDeep]) {
         await mkdir(skillDir, { recursive: true });
@@ -94,6 +126,7 @@ describe('scanClaudeSlashCommands', () => {
       expect(commands.map((command) => command.name)).not.toContain('too-deep');
     } finally {
       vi.unstubAllEnvs();
+      homedir.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -107,6 +140,7 @@ describe('scanClaudeSlashCommands', () => {
 
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
     try {
       await mkdir(targetSkill, { recursive: true });
       await mkdir(path.dirname(linkedSkill), { recursive: true });
@@ -128,6 +162,7 @@ describe('scanClaudeSlashCommands', () => {
       }));
     } finally {
       vi.unstubAllEnvs();
+      homedir.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -140,6 +175,7 @@ describe('scanClaudeSlashCommands', () => {
 
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
     try {
       await mkdir(workingDir, { recursive: true });
       await mkdir(path.join(skillsDir, 'folded'), { recursive: true });
@@ -167,6 +203,42 @@ describe('scanClaudeSlashCommands', () => {
       }));
     } finally {
       vi.unstubAllEnvs();
+      homedir.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reflects SKILL.md edits, additions, and deletions immediately across repeated Claude scans', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-palette-'));
+    const home = path.join(root, 'home');
+    const workingDir = path.join(root, 'work');
+    const skillsDir = path.join(workingDir, '.claude', 'skills');
+
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
+    try {
+      await mkdir(path.join(skillsDir, 'alpha'), { recursive: true });
+      const alphaMd = path.join(skillsDir, 'alpha', 'SKILL.md');
+      await writeFile(alphaMd, '---\ndescription: v1 description\n---\n\nbody\n', 'utf8');
+
+      const first = await scanClaudeSlashCommands(workingDir);
+      expect(first).toContainEqual(expect.objectContaining({ name: 'alpha', description: 'v1 description' }));
+
+      await writeFile(alphaMd, '---\ndescription: v2 updated description\n---\n\nbody\n', 'utf8');
+      await mkdir(path.join(skillsDir, 'beta'), { recursive: true });
+      await writeFile(path.join(skillsDir, 'beta', 'SKILL.md'), '---\ndescription: beta desc\n---\n\nbody\n', 'utf8');
+
+      const second = await scanClaudeSlashCommands(workingDir);
+      expect(second).toContainEqual(expect.objectContaining({ name: 'alpha', description: 'v2 updated description' }));
+      expect(second).toContainEqual(expect.objectContaining({ name: 'beta', description: 'beta desc' }));
+
+      await rm(path.join(skillsDir, 'alpha'), { recursive: true, force: true });
+      const third = await scanClaudeSlashCommands(workingDir);
+      expect(third.map((item) => item.name)).toEqual(['beta']);
+    } finally {
+      vi.unstubAllEnvs();
+      homedir.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });

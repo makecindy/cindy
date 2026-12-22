@@ -7,9 +7,6 @@ import {
   shouldBumpSendFollowCancelOnScroll, shouldUnpinOnScrollbarDrag, shouldUnpinOnUpIntent,
 } from '../components/chat/autoFollowIntent';
 
-// Execute the actual scroll coordinator, including the order of follow-state
-// updates and window changes. Geometry-only scrolls occur when Ctrl+F / Ctrl+A
-// replace estimated placeholders with full text at an already-followed tail.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -33,6 +30,7 @@ function fixture(following: boolean, delta: number, distance = 0, coversEnd = tr
   const isNearBottomRef = { current: following };
   const bindings = {
     scrollRef: { current: { scrollTop: 10_000, scrollHeight: 10_600 + distance, clientHeight: 600 } },
+    contentRef: { current: null },
     prevScrollTopRef: { current: 10_000 - delta },
     isNearBottomRef, setIsNearBottom: vi.fn(), setUnreadKeys, NO_UNREAD_KEYS,
     restoringRef: { current: false }, scrollbarDragStartTopRef: { current: null },

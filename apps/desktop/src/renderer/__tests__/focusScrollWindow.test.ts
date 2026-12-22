@@ -19,6 +19,7 @@ const code = ts.transpileModule(`return (${callback.getText(source)});`, {
 function fixture(windowAtTop: boolean) {
   const bindings = {
     scrollRef: { current: { scrollTop: 0, scrollHeight: 10000, clientHeight: 600 } },
+    contentRef: { current: null },
     scrollbarDragStartTopRef: { current: null }, restoringRef: { current: false },
     prevScrollTopRef: { current: 0 }, programmaticScrollRef: { current: true },
     focusJumpRef: { current: {} as object | null }, chipJumpGenerationRef: { current: null },
@@ -37,7 +38,6 @@ it.each([false, true])('does not load older history when a search lands on the t
   expect(f.expandWindow).not.toHaveBeenCalled();
   expect(f.onLoadMore).not.toHaveBeenCalled();
   expect(f.prevScrollHeightRef.current).toBe(0);
-  // Once focus navigation releases ownership, the existing history path resumes.
   f.focusJumpRef.current = null;
   f.scroll();
   expect(windowAtTop ? f.onLoadMore : f.expandWindow).toHaveBeenCalledOnce();

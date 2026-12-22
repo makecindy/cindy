@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "botImConnection:archive-lane",
+  "row": "| `botImConnection:archive-lane` | invoke | contract | — | 0 | `im/shared/botImConnectionRuntime.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

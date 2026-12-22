@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CindyMakeTestCard } from '../CindyMakeTestCard';
@@ -40,10 +41,34 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR);
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe('completion card in the input area', () => {
+  it('suspends polling for a hidden native window and resumes without replaying missed ticks', async () => {
+    vi.useFakeTimers();
+    expect(document.visibilityState).toBe('visible');
+    const read = vi.fn().mockResolvedValue({ items: [] });
+    vi.stubGlobal('electronAPI', { cindyMakeTest: h.api, getCindyMakeHistory: read });
+    const panel = view();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(read).toHaveBeenCalled();
+    read.mockClear();
+    await act(async () => document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, 'true'));
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(read).not.toHaveBeenCalled();
+    fireEvent(window, new Event('focus'));
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(read).toHaveBeenCalledTimes(2);
+    panel.unmount();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
   it.each(['conflict', 'resolving', 'failed'] as const)(
     'blocks generation while source update is %s and unlocks after resolution',
     async (status) => {
@@ -651,7 +676,6 @@ describe('completion card in the input area', () => {
       />,
     );
     const switchPersonal = await screen.findByRole('button', { name: 'cindyMake.versions.switchPersonal' });
-    // The label is visible before the asynchronous version list enables it.
     expect((switchPersonal as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(switchPersonal);
     expect(switchVersion).not.toHaveBeenCalled();

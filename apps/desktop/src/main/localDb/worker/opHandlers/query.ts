@@ -1,5 +1,7 @@
 import type Database from 'better-sqlite3';
 
+import { prepareCachedStatement } from '../statementCache.js';
+
 export interface SqlArgs {
   sql: string;
   params: unknown[];
@@ -18,10 +20,10 @@ export function normalizeSqlArgs(args: unknown): SqlArgs {
 
 export function query(db: Database.Database, args: unknown): unknown[] {
   const { sql, params } = normalizeSqlArgs(args);
-  return db.prepare(sql).all(...params);
+  return prepareCachedStatement(db, sql).all(...params);
 }
 
 export function queryOne(db: Database.Database, args: unknown): unknown | undefined {
   const { sql, params } = normalizeSqlArgs(args);
-  return db.prepare(sql).get(...params);
+  return prepareCachedStatement(db, sql).get(...params);
 }

@@ -1,8 +1,8 @@
-/** Pi RPC → translator → Session → stream persistence → real in-memory SQLite. */
 import { PassThrough } from 'node:stream';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
 
 import { messages, sessions } from '../../schema';
 import { tx } from '../../worker/opHandlers/tx';
@@ -17,7 +17,8 @@ import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent }
 import { piSuccessfulReplyFrames, piReplyText, piReplyThinking } from '../../../../test/fixtures/piSuccessfulReply';
 import { persistSessionStreamEvent } from '../../../maker-ipc/sessionEventStream';
 import type { PreparedSessionEvent } from '../../../maker-ipc/sessionEventPreparation';
-import { clearSessionPersistState, drainPersistQueue, flushAssistantBlock, noteSessionAgentKind } from '../../../messagePersistBroadcaster';
+import { clearSessionPersistState, drainPersistQueue, flushAssistantBlock, noteSessionAgentKind } from '../../../messagePersistBroadcaster.desktop';
+import { markAppContentWindow } from '../../../windowFocusClassifier';
 
 const h = vi.hoisted(() => ({
   sqlite: null as Database.Database | null,
@@ -33,7 +34,11 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
-  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.broadcast } }] },
+  BrowserWindow: { getAllWindows: () => {
+    const window = { isDestroyed: () => false, webContents: { send: h.broadcast } } as unknown as BrowserWindow;
+    markAppContentWindow(window);
+    return [window];
+  } },
 }));
 vi.mock('../../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
@@ -95,6 +100,9 @@ function setupDb(): void {
       rewind_at INTEGER
     );
     CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id);
+    CREATE TABLE bot_session_links (
+      bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER
+    );
   `);
   sqlite.prepare("INSERT INTO sessions (id, cleared_at, status) VALUES ('s1', NULL, 'active')").run();
   const db = drizzle(sqlite, {
@@ -149,7 +157,6 @@ function createReplay() {
       event, eventAgentMeta: event.agentMeta ?? null,
     } as PreparedSessionEvent);
     if (result.persistId) persistIds.push(result.persistId);
-    // The existing terminal consumer uses this same helper at done/error.
     if (event.type === 'done') flushAssistantBlock(session.id);
   });
   return {
@@ -215,7 +222,6 @@ describe('Pi successful reply delivery (#3696)', () => {
     await replay.feed(first.generation);
     const secondText = '第二条独立回复，不应覆盖上一条正文。';
     const second = piSuccessfulReplyFrames({ text: secondText });
-    // Queued follow-up: no tool boundary or product settlement between replies.
     await replay.feed([first.settlement[0], ...second.generation.slice(1)]);
     await replay.feed(second.settlement);
     expect(rows().filter((row) => row.role === 'assistant').map((row) => row.content))
@@ -224,7 +230,7 @@ describe('Pi successful reply delivery (#3696)', () => {
 
   it('does not duplicate an authoritative final snapshot or lose it when the consumer closes', async () => {
     const fixture = piSuccessfulReplyFrames();
-    await replay.feed(fixture.generation, 1); // UTF-8 characters split across stdout chunks.
+    await replay.feed(fixture.generation, 1);
     await replay.feed(fixture.generation.slice(-1));
     await replay.session.close();
     clearSessionPersistState('s1');

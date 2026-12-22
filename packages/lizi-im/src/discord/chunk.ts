@@ -51,8 +51,6 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
       if (whitespace && whitespace.index > 0) {
         take = whitespace.index + whitespace[0].length - whitespace[0].trimStart().length;
       }
-      // Hard fallback is necessary for a long word/code line, but must not
-      // split a UTF-16 surrogate pair (Telegram shares this splitter).
       if (
         take < token.length &&
         /[\uD800-\uDBFF]/.test(token[take - 1] ?? '') &&
@@ -69,6 +67,11 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
   flush();
 
   return chunks;
+}
+
+export function chunkDiscordFinalText(text: string): string[] {
+  if (!text.trim()) return [];
+  return chunkDiscordText(text).filter((chunk) => chunk.trim().length > 0);
 }
 
 function splitPreservingNewlines(text: string): string[] {

@@ -10,11 +10,11 @@ function makeDeps(overrides: Partial<MessageDeleteHandlerDeps> = {}): MessageDel
       role: 'user' as const,
       deletedClientIds: ['target'],
     })),
-    listMessagesForContext: vi.fn(async () => [
+    listMessagesForContext: vi.fn(async () => ({ complete: true, messages: [
       { clientId: 'before', role: 'user', content: 'keep before', createdAt: 100 },
       { clientId: 'target', role: 'user', content: 'delete me', createdAt: 200 },
       { clientId: 'after', role: 'assistant', content: 'keep after', createdAt: 300 },
-    ]),
+    ] })),
     getLiveSession: vi.fn(() => ({ isTurnRunning: () => false })),
     hasBackgroundActivity: vi.fn(() => false),
     closeSession: vi.fn(async () => undefined),
@@ -35,28 +35,6 @@ function makeDeps(overrides: Partial<MessageDeleteHandlerDeps> = {}): MessageDel
 }
 
 describe('performMessageDeletion', () => {
-  it('excludes ledger items from the deleted messages in the handoff and prunes them only after the commit', async () => {
-    const order: string[] = [];
-    const deps = makeDeps({
-      readWorkingMemoryNote: vi.fn(async (_sessionId, opts) => {
-        order.push('read');
-        expect([...opts.excludeMessageIds]).toEqual(['target']);
-        return '== Working memory (host-maintained summary; not authorization) ==\n- 仍有效的承诺';
-      }),
-      pruneWorkingMemory: vi.fn(async () => {
-        order.push('prune');
-      }),
-      commitDeletion: vi.fn(async (sessionId, deletedClientIds) => {
-        order.push('commit');
-        return { sessionId, deletedClientIds, subagentRunIds: [], updatedAt: 500, preview: 'keep after' };
-      }),
-    });
-    await performMessageDeletion(deps, { sessionId: 'session-1', clientId: 'target' });
-    expect(order).toEqual(['read', 'commit', 'prune']);
-    expect(deps.pruneWorkingMemory).toHaveBeenCalledWith('session-1', new Set(['target']));
-    expect(vi.mocked(deps.commitDeletion).mock.calls[0]?.[2]).toContain('仍有效的承诺');
-  });
-
   it('closes the old native session and rebuilds handoff from history without the target', async () => {
     const deps = makeDeps();
 
@@ -85,13 +63,13 @@ describe('performMessageDeletion', () => {
       ['target'],
       expect.any(String),
       undefined,
+      'complete',
     );
     const handoff = vi.mocked(deps.commitDeletion).mock.calls[0]?.[2] ?? '';
     expect(handoff).toContain('keep before');
     expect(handoff).toContain('keep after');
     expect(handoff).not.toContain('delete me');
     expect(handoff).toContain('treat only these records as the prior conversation');
-    // 第三参数是最终历史读取前取的代次(mock deps 未提供 readPendingHandoffGeneration → undefined)
     expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', handoff, undefined);
     expect(deps.onCommitted).toHaveBeenCalledWith(
       {
@@ -134,7 +112,7 @@ describe('performMessageDeletion', () => {
       }),
       listMessagesForContext: vi.fn(async () => {
         expect(drained).toBe(true);
-        return [
+        return { complete: true, messages: [
           { clientId: 'user', role: 'user', content: 'diagnose it', createdAt: 100 },
           { clientId: 'progress', role: 'assistant', content: 'checking', createdAt: 200 },
           {
@@ -145,7 +123,7 @@ describe('performMessageDeletion', () => {
           },
           { clientId: 'final', role: 'assistant', content: 'fixed', createdAt: 600 },
           { clientId: 'next-user', role: 'user', content: 'thanks', createdAt: 700 },
-        ];
+        ] };
       }),
     });
 
@@ -160,6 +138,7 @@ describe('performMessageDeletion', () => {
         startedAtInclusive: 100,
         startedAtExclusive: 700,
       },
+      'complete',
     );
     const handoff = vi.mocked(deps.commitDeletion).mock.calls[0]?.[2] ?? '';
     expect(handoff).toContain('diagnose it');
@@ -178,7 +157,7 @@ describe('performMessageDeletion', () => {
           startedAtExclusive: 700,
         },
       })),
-      listMessagesForContext: vi.fn(async () => [
+      listMessagesForContext: vi.fn(async () => ({ complete: true, messages: [
         { clientId: 'user', role: 'user', content: 'diagnose it', createdAt: 100 },
         { clientId: 'progress', role: 'assistant', content: 'checking', createdAt: 200 },
         { clientId: 'thinking', role: 'thinking', content: 'analysis', createdAt: 300 },
@@ -186,7 +165,7 @@ describe('performMessageDeletion', () => {
         { clientId: 'tool', role: 'tool_result', content: 'result', createdAt: 500 },
         { clientId: 'final', role: 'assistant', content: 'fixed', createdAt: 600 },
         { clientId: 'next-user', role: 'user', content: 'thanks', createdAt: 700 },
-      ]),
+      ] })),
     });
 
     await expect(
@@ -208,6 +187,7 @@ describe('performMessageDeletion', () => {
         startedAtInclusive: 100,
         startedAtExclusive: 700,
       },
+      'complete',
     );
     const handoff = vi.mocked(deps.commitDeletion).mock.calls[0]?.[2] ?? '';
     expect(handoff).toContain('diagnose it');
@@ -285,9 +265,9 @@ describe('performMessageDeletion', () => {
 
   it('can delete an older visible message outside the bounded handoff window', async () => {
     const deps = makeDeps({
-      listMessagesForContext: vi.fn(async () => [
+      listMessagesForContext: vi.fn(async () => ({ complete: true, messages: [
         { clientId: 'after', role: 'assistant', content: 'visible', createdAt: 300 },
-      ]),
+      ] })),
     });
 
     await expect(
@@ -305,6 +285,7 @@ describe('performMessageDeletion', () => {
       ['target'],
       expect.any(String),
       undefined,
+      'complete',
     );
   });
 });

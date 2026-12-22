@@ -14,12 +14,19 @@ const VALID_MANIFEST = {
   authDesktopCallbackUrl: 'https://auth.example.com/api/auth/desktop/callback',
   chatApiBaseUrl: 'https://chat.example.com',
   deviceLinkApiBaseUrl: 'https://device-link.example.com',
+  agentNetApiBaseUrl: 'https://agent-net.example.com',
+  cloudInstanceApiBaseUrl: 'https://cloud-instance.example.com',
   oauthBrokerApiBaseUrl: 'https://oauth.example.com',
   ossApiBaseUrl: 'https://oss.example.com',
   heartbeatUrl: 'https://heartbeat.example.com',
   telegramHookWsUrl: 'wss://telegram-hook.example.com',
   xHookWsUrl: 'wss://x-hook.example.com',
+  feishuHookWsUrl: 'wss://feishu-hook.example.com',
+  discordHookWsUrl: 'wss://telegram-hook.example.com/discord',
+  wecomHookWsUrl: 'wss://feishu-hook.example.com/wecom',
+  dingtalkHookWsUrl: 'wss://feishu-hook.example.com/dingtalk',
   slackHookWsUrl: 'wss://slack-hook.example.com',
+  webhookApiBaseUrl: 'https://webhook.example.com',
   websiteUrl: 'https://www.example.com',
   modelAccessApiBaseUrl: 'https://model-access.example.com',
   voiceApiBaseUrl: 'https://voice.example.com',
@@ -72,6 +79,62 @@ describe('parseClientEndpointManifest(字段可按 region 缺省)', () => {
     expect(
       parseClientEndpointManifest(JSON.stringify({ ...VALID_MANIFEST, ...patch }), options),
     ).toEqual({ ok: false, reason });
+  });
+
+  it('旧云清单不含快照接收端时保持可启动，不推导其它业务地址', () => {
+    const { cloudInstanceApiBaseUrl: _unused, ...legacy } = VALID_MANIFEST;
+    expect(parseClientEndpointManifest(JSON.stringify(legacy))).toMatchObject({
+      ok: true, endpoints: { cloudInstanceApiBaseUrl: '' },
+    });
+  });
+
+  it.each([
+    ['http://cloud.example.invalid', 'invalid-protocol'],
+    ['https://user:pass@cloud.example.invalid', 'credentials-in-url'],
+    ['file:///tmp/cloud', 'invalid-protocol'],
+    ['https://cloud.example.invalid/?query=value', 'invalid-field'],
+    ['https://cloud.example.invalid/#fragment', 'invalid-field'],
+    ['https://cloud.example.invalid/?', 'invalid-field'],
+    ['https://cloud.example.invalid/#', 'invalid-field'],
+  ])('快照接收端拒绝不安全地址 %s', (value, reason) => {
+    expect(parseClientEndpointManifest(JSON.stringify({
+      ...VALID_MANIFEST, cloudInstanceApiBaseUrl: value,
+    }))).toEqual({ ok: false, reason: `${reason}:cloudInstanceApiBaseUrl` });
+  });
+
+  it('不含企业微信组织机器人地址的旧清单照常解析，入口地址为空', () => {
+    const { wecomHookWsUrl: _unused, ...legacy } = VALID_MANIFEST;
+    expect(parseClientEndpointManifest(JSON.stringify(legacy))).toMatchObject({
+      ok: true, endpoints: { wecomHookWsUrl: '', feishuHookWsUrl: 'wss://feishu-hook.example.com' },
+    });
+  });
+
+  it.each([
+    ['https://feishu-hook.example.com/wecom', 'invalid-protocol'],
+    ['ws://feishu-hook.example.com/wecom', 'invalid-protocol'],
+    ['wss://user:pass@feishu-hook.example.com/wecom', 'credentials-in-url'],
+  ])('企业微信组织机器人地址只接受 wss：%s', (value, reason) => {
+    expect(parseClientEndpointManifest(JSON.stringify({
+      ...VALID_MANIFEST, wecomHookWsUrl: value,
+    }))).toEqual({ ok: false, reason: `${reason}:wecomHookWsUrl` });
+  });
+
+  it('不含钉钉地址的旧清单照常解析，入口地址为空', () => {
+    const legacy: Partial<typeof VALID_MANIFEST> = { ...VALID_MANIFEST };
+    delete legacy.dingtalkHookWsUrl;
+    expect(parseClientEndpointManifest(JSON.stringify(legacy))).toMatchObject({
+      ok: true, endpoints: { dingtalkHookWsUrl: '', wecomHookWsUrl: 'wss://feishu-hook.example.com/wecom' },
+    });
+  });
+
+  it.each([
+    ['https://feishu-hook.example.com/dingtalk', 'invalid-protocol'],
+    ['ws://feishu-hook.example.com/dingtalk', 'invalid-protocol'],
+    ['wss://user:pass@feishu-hook.example.com/dingtalk', 'credentials-in-url'],
+  ])('钉钉地址只接受 wss：%s', (value, reason) => {
+    expect(parseClientEndpointManifest(JSON.stringify({
+      ...VALID_MANIFEST, dingtalkHookWsUrl: value,
+    }))).toEqual({ ok: false, reason: `${reason}:dingtalkHookWsUrl` });
   });
 
   it('忽略旧跨区字段，区域路由不依赖远端清单', () => {
@@ -252,6 +315,12 @@ describe('allowHttp 宽松模式(仅 dev 本地文件路径)', () => {
         { allowHttp: true },
       ),
     ).toEqual({ ok: false, reason: 'credentials-in-url:authApiBaseUrl' });
+  });
+
+  it('快照接收端不接受 allowHttp 的开发例外', () => {
+    expect(parseClientEndpointManifest(JSON.stringify({
+      ...VALID_MANIFEST, cloudInstanceApiBaseUrl: 'http://localhost:12345',
+    }), { allowHttp: true })).toEqual({ ok: false, reason: 'invalid-protocol:cloudInstanceApiBaseUrl' });
   });
 
   it('allowHttp:true 仍拒绝非 http/https 协议(如 file:)', () => {

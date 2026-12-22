@@ -7,13 +7,9 @@ import {
 } from './auxiliaryModelChain.js';
 import { decodeCatalogModelPin } from './catalogModelPin.js';
 import { isUtilityModelProviderKind } from './utilityModelProfiles.js';
+import type { AuxiliaryDisplayError } from './auxiliaryModelHealth.js';
 
-/** Main-owned ordered model chain for short, host-generated auxiliary text. */
 export interface AuxiliaryModelSettings {
-  /**
-   * Ordered custom models. Empty = follow the current version's automatic chain.
-   * At most three unique refs (catalog pins or lightweight profile keys).
-   */
   models: string[];
 }
 
@@ -25,7 +21,6 @@ export const AUXILIARY_MODEL_SETTINGS_DEFAULTS: AuxiliaryModelSettings = {
 
 export const AUXILIARY_MODEL_PIN_MAX_LENGTH = 768;
 
-/** Credential-free model metadata safe to expose to the trusted app renderer. */
 export interface AuxiliaryModelOption {
   id: string;
   label: string;
@@ -34,17 +29,17 @@ export interface AuxiliaryModelOption {
   agentKind: 'codex' | 'claude-code' | 'pi';
   modelId: string;
   modelName: string;
-  /** Auxiliary default; direct HTTP models do not inherit harness compatibility defaults. */
   defaultEnabled?: boolean;
   icon?: string;
   budget: boolean;
   subscription: boolean;
   routing?: Provider['routing'];
-  /** Agent used by this exact auxiliary route. */
   agentSuffix: string;
-  /** False only for a persisted selection that is no longer currently usable. */
   available: boolean;
+  route?: { kind: 'route' | 'merged'; name: string; members: number };
 }
+
+export const OWN_ROUTES_PROVIDER_ID = 'sroute:mine';
 
 export interface AuxiliaryModelSettingsState extends AuxiliaryModelSettings {
   isCustomized: boolean;
@@ -52,6 +47,12 @@ export interface AuxiliaryModelSettingsState extends AuxiliaryModelSettings {
   defaults: AuxiliaryModelSettings;
   options: AuxiliaryModelOption[];
 }
+
+export type AuxiliaryModelSettingsTestResult =
+  | { ok: true; tested: string[] }
+  | ({ ok: false; model: string } & AuxiliaryDisplayError);
+
+export type AuxiliaryModelSaveResult = AuxiliaryModelSettingsState | Extract<AuxiliaryModelSettingsTestResult, { ok: false }>;
 
 function containsControlCharacter(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
@@ -61,7 +62,6 @@ function containsControlCharacter(value: string): boolean {
   return false;
 }
 
-/** Disk normalization: invalid values are dropped; empty list restores automatic. */
 export function normalizeAuxiliaryModelRef(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -88,10 +88,6 @@ export function normalizeAuxiliaryModelList(value: unknown): string[] {
   return models;
 }
 
-/**
- * Accept a persisted or IPC value as a canonical auxiliary ref.
- * Catalog pins must already be trimmed; profile keys must be exact ids.
- */
 export function isValidAuxiliaryModelRefInput(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   return normalizeAuxiliaryModelRef(value) === value;
@@ -108,7 +104,6 @@ export function isValidAuxiliaryModelListInput(value: unknown): value is string[
   return true;
 }
 
-/** True when the user has an explicit 1–3 model override. */
 export function isCustomAuxiliaryModelList(models: readonly string[]): boolean {
   return models.length > 0;
 }

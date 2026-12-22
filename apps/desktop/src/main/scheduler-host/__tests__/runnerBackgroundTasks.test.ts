@@ -60,7 +60,7 @@ vi.mock('../runners/_shared', () => ({
   backfillSessionMeta: mocks.backfillSessionMeta,
 }));
 
-import { MakerScheduleRunner } from '../runner';
+import { MakerScheduleRunner } from '../runner.desktop';
 
 type SessionSendOptions = Parameters<Session['send']>[1];
 type SendImpl = (
@@ -77,6 +77,7 @@ interface FakeSessionHarness {
     continuationId: number,
     state: 'awaiting' | 'active' | 'cancelled',
     emit?: boolean,
+    reason?: string,
   ): void;
 }
 
@@ -88,7 +89,9 @@ function createSessionHarness(sendImpl: SendImpl): FakeSessionHarness {
   const continuationListeners: Array<(
     continuationId: number,
     state: 'awaiting' | 'active' | 'cancelled',
+    reason?: string,
   ) => void> = [];
+  const continuationReasons = new Map<number, string>();
   const continuationStates = new Map<
     number,
     'awaiting' | 'active' | 'cancelled'
@@ -107,10 +110,12 @@ function createSessionHarness(sendImpl: SendImpl): FakeSessionHarness {
     },
     beginTurnContinuationWait: (continuationId?: number) =>
       continuationId === undefined ? null : continuationStates.get(continuationId) ?? null,
+    getTurnContinuationCancellationReason: (id: number) => continuationReasons.get(id),
     onTurnContinuationChange(
       listener: (
         continuationId: number,
         state: 'awaiting' | 'active' | 'cancelled',
+        reason?: string,
       ) => void,
     ) {
       continuationListeners.push(listener);
@@ -141,11 +146,12 @@ function createSessionHarness(sendImpl: SendImpl): FakeSessionHarness {
     emitStatus(status) {
       for (const listener of [...statusListeners]) listener(status);
     },
-    setContinuationState(continuationId, state, emit = false) {
+    setContinuationState(continuationId, state, emit = false, reason) {
       continuationStates.set(continuationId, state);
+      if (reason !== undefined) continuationReasons.set(continuationId, reason);
       if (!emit) return;
       for (const listener of [...continuationListeners]) {
-        listener(continuationId, state);
+        listener(continuationId, state, reason);
       }
     },
   };
@@ -164,7 +170,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     recurring: true,
     manual: false,
     agentKind: 'claude-code',
-    // 留空模型要靠默认解析(本 harness 未接),这里显式给模型。
     model: 'claude-opus-5-5',
     workspaceKind: 'project',
     workingDir: '/repo/project',
@@ -197,6 +202,7 @@ function createRunnerHarness(session: Session, overrides: Partial<ConstructorPar
     getSessionMeta: vi.fn(async () => null),
     isSessionAlive: vi.fn(() => false),
     closeSession: vi.fn(async () => undefined),
+    recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   } as unknown as Maker;
   const runner = new MakerScheduleRunner({
     maker,
@@ -231,7 +237,6 @@ function taskUpdate(
   };
 }
 
-/** 只 flush microtask 队列,不依赖真实时间(fake/real timers 通用)。 */
 async function flushMicrotasks(rounds = 20): Promise<void> {
   for (let i = 0; i < rounds; i++) await Promise.resolve();
 }
@@ -363,7 +368,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     expect(h.session.send).not.toHaveBeenCalled();
     expect(mocks.createMessage).not.toHaveBeenCalled();
     expect(notifier.notify).not.toHaveBeenCalled();
-    // The same routine can run after the new permissions have settled; no failed run is emitted.
     Object.assign(h.session, { stablePermissionModeState: { mode: 'ask', generation: 1 } });
     vi.mocked(maker.getSession).mockReturnValue(undefined);
     mocks.getSessionFsSnapshot.mockResolvedValue({ permissionMode: 'ask', planModeEnabled: true });
@@ -407,8 +411,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
   );
 
 
-  // Teammate routines no longer read chat history for their review intent, so only the
-  // user schedule has a history read to stop during.
   it.each(['user', 'bot'].flatMap(source => ['cancelled', 'stop-during-history', 'rollback-failed', 'uncertain']
     .filter(path => source === 'user' || path !== 'stop-during-history')
     .map(path => ({ source: source as 'user' | 'bot', path }))))(
@@ -463,8 +465,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     },
   );
 
-  // A teammate routine is reviewed against its own instruction, never against the owner's
-  // unrelated chat in the teammate's main task (teammate-authority.md); trigger data stays out.
   it.each(['user', 'bot'] as const)('refreshes owner authorization for direct %s dispatch', async (source) => {
     const vendor = vi.fn();
     const h = createSessionHarness(async (_message, opts) => {
@@ -521,7 +521,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     });
     await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
 
-    // 主 turn:派出后台 subagent 后以"等待中"文本结束
     h.emit(taskUpdate('bg-task-1', 'running'));
     h.setContinuationState(1, 'awaiting');
     h.emit(textFinal('waiting for subagents'));
@@ -530,7 +529,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     expect(resolved).toBe(false);
     expect(notifier.notify).not.toHaveBeenCalled();
 
-    // subagent 完成 → SDK 自动续 turn,产出真正的最终 summary
     h.emit(taskUpdate('bg-task-1', 'completed'));
     h.setContinuationState(1, 'active');
     h.emit(textFinal('final summary'));
@@ -648,7 +646,51 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
 
     h.setContinuationState(3, 'cancelled', true);
     await expect(firePromise).rejects.toThrow('Scheduled turn continuation was cancelled');
-    expect(notifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: 'Scheduled turn continuation was cancelled' });
+    expect(notifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: 'Scheduled turn continuation was cancelled (reason: unknown, continuationId: 3)' });
+  });
+
+  it.each(['live', 'snapshot', 'without-logger'] as const)('retains safe cancellation diagnostics through %s', async (path) => {
+    vi.useFakeTimers();
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier, logger } = createRunnerHarness(h.session);
+    if (path === 'without-logger') delete logger.warn;
+    const fire = runner.fire(baseSchedule(), createFireContext());
+    const rejected = expect(fire).rejects.toThrow(
+      'Scheduled turn continuation was cancelled (reason: wake_contract_unfulfilled, continuationId: 47)',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    h.setContinuationState(47, path === 'snapshot' ? 'cancelled' : 'awaiting', false, 'wake_contract_unfulfilled');
+    h.emit({ type: 'done', data: {}, turnContinuationId: 47 });
+    if (path !== 'snapshot') {
+      h.setContinuationState(48, 'cancelled', true, 'user_stop');
+      expect(notifier.notify).not.toHaveBeenCalled();
+      expect(() => h.setContinuationState(47, 'cancelled', true, 'wake_contract_unfulfilled')).not.toThrow();
+    }
+    await rejected;
+    expect(notifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg:
+      'Scheduled turn continuation was cancelled (reason: wake_contract_unfulfilled, continuationId: 47)' });
+    if (path !== 'without-logger') expect(logger.warn).toHaveBeenCalledWith('[runner] turn continuation cancelled', {
+      sessionId: h.session.id, continuationId: 47, reason: 'wake_contract_unfulfilled',
+    });
+  });
+
+  it.each(['live', 'snapshot'] as const)('does not copy untrusted cancellation text through %s', async (path) => {
+    vi.useFakeTimers();
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier, logger } = createRunnerHarness(h.session);
+    const fire = runner.fire(baseSchedule(), createFireContext());
+    const rejected = expect(fire).rejects.toThrow('reason: unknown, continuationId: 47');
+    await vi.advanceTimersByTimeAsync(0);
+    const privateText = 'prompt\nAuthorization: Bearer synthetic-secret';
+    h.setContinuationState(47, path === 'live' ? 'awaiting' : 'cancelled', false, privateText);
+    h.emit({ type: 'done', data: {}, turnContinuationId: 47 });
+    if (path === 'live') h.setContinuationState(47, 'cancelled', true, privateText);
+    await rejected;
+    expect(notifiedRun(notifier).errorMsg).not.toContain(privateText);
+    expect(JSON.stringify(logger.warn ? vi.mocked(logger.warn).mock.calls : [])).not.toContain(privateText);
+    expect(logger.warn).toHaveBeenCalledWith('[runner] turn continuation cancelled', {
+      sessionId: h.session.id, continuationId: 47, reason: 'unknown',
+    });
   });
 
   it('host 消费父 done 前 continuation 已 active，仍等待第二个 done', async () => {
@@ -670,5 +712,46 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     h.emit({ type: 'done', data: {} });
     await firePromise;
     expect(notifiedRun(notifier).resultText).toBe('自动续 turn 的最终结果');
+  });
+
+  it.each([
+    [
+      'upstream-overload reason',
+      { message: 'Selected model is at capacity. Please try a different model.', reason: 'upstream-overload' },
+      '[UPSTREAM_OVERLOADED] Selected model is at capacity. Please try a different model.',
+    ],
+    [
+      'HTTP 529 status without text',
+      { message: '', errorStatus: 529 },
+      '[UPSTREAM_OVERLOADED] HTTP 529 overloaded_error',
+    ],
+    [
+      'acp-overloaded reason',
+      { message: 'Upstream busy', reason: 'acp-overloaded' },
+      '[UPSTREAM_OVERLOADED] Upstream busy',
+    ],
+    [
+      'codex serverOverloaded tag',
+      { message: 'Service unavailable', codexErrorInfo: 'serverOverloaded' },
+      '[UPSTREAM_OVERLOADED] Service unavailable',
+    ],
+  ])('persists structured [UPSTREAM_OVERLOADED] for %s instead of IM localized copy', async (_label, data, expected) => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session);
+    const fire = runner.fire(baseSchedule(), createFireContext());
+    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
+    h.emit({ type: 'error', data });
+    await expect(fire).rejects.toThrow(expected);
+    expect(notifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: expected });
+  });
+
+  it('does not misclassify non-overload errors containing bare 529 as [UPSTREAM_OVERLOADED]', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session);
+    const fire = runner.fire(baseSchedule(), createFireContext());
+    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
+    h.emit({ type: 'error', data: 'PR #529 failed' });
+    await expect(fire).rejects.toThrow('PR #529 failed');
+    expect(notifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: 'PR #529 failed' });
   });
 });

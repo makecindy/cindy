@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPeerTransferCooldown } from "../peerTransferCooldown.js";
-import { canUsePeerInvoke } from "../peerInvoke.js";
+import { canUsePeerInvoke, canServePeerInvoke } from "../peerInvoke.js";
+import { FILE_PEER_CHANNEL } from '../filePeer.js';
 import { REMOTE_DESKTOP_CHANNEL } from "../remoteDesktop.js";
 import {
   uploadPeerAttachment,
@@ -11,6 +12,13 @@ import {
 } from "../peerAttachment.js";
 
 describe("peer acceleration policy", () => {
+  it('serves range ticket opens on the file connection without authorizing control-channel replay', () => {
+    const request = [{ action: 'open', range: { start: 0, end: 3, version: 'a'.repeat(64) } }];
+    expect(canServePeerInvoke(FILE_PEER_CHANNEL, request)).toBe(true);
+    expect(canUsePeerInvoke(FILE_PEER_CHANNEL, request)).toBe(false);
+    expect(canServePeerInvoke(FILE_PEER_CHANNEL, [{ action: 'offer' }])).toBe(false);
+    expect(canServePeerInvoke(FILE_PEER_CHANNEL, [{ action: 'open' }])).toBe(false);
+  });
   it("backs off only the failing device, caps delay and recovers after success", () => {
     let time = 0;
     const cd = createPeerTransferCooldown(() => time);
@@ -85,7 +93,6 @@ describe("peer acceleration policy", () => {
       "write",
       "finish",
     ]);
-    // 只有 finish(接收端整读重算摘要)按体积放宽等待,其余请求用默认超时。
     expect(invoke.mock.calls.map(([, timeoutMs]) => timeoutMs)).toEqual([
       undefined,
       undefined,
@@ -94,7 +101,6 @@ describe("peer acceleration policy", () => {
     expect(peerAttachmentFinishTimeoutMs(1)).toBe(16_000);
     expect(peerAttachmentFinishTimeoutMs(10 * 1024 ** 3)).toBe(15_000 + 512_000);
     expect(parsePeerAttachmentRef("cindy-peer-attach://bad")).toBeNull();
-    // 直连附件不设固定体积上限(只受接收端磁盘约束),但仍要求安全整数。
     const large = { ...metadata, size: 64 * 1024 ** 3, ticket };
     expect(parsePeerAttachmentRef(buildPeerAttachmentRef(large))).toEqual(large);
     expect(() =>
@@ -165,7 +171,6 @@ describe("peer acceleration policy", () => {
         expect(last.body).toBeUndefined();
         expect(last.timeoutMs).toBeUndefined();
       }
-      // Progress only advances over acknowledged blocks, in order.
       expect(progress.mock.calls.map(([bytes]) => bytes)).toEqual([
         ...[1, 2, 3, 4, 5].map((i) => i * 1024 * 1024),
         size,
@@ -181,7 +186,6 @@ describe("peer acceleration policy", () => {
       await expect(
         uploadPeerAttachment(
           { size: 4 * 1024 * 1024, sha256: "a".repeat(64) },
-          // A macrotask per read lets the failed block settle before the next one is sent.
           async () => {
             await new Promise((resolve) => setTimeout(resolve, 0));
             return "YQ==";
@@ -190,7 +194,6 @@ describe("peer acceleration policy", () => {
             ops.push(String(request.op));
             if (request.op === "begin")
               return { ticket: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" };
-            // A later block fails before the first is acknowledged.
             if (request.op === "write" && request.offset !== 0)
               throw new Error(`lost ${request.offset}`);
             if (request.op === "write")
@@ -203,7 +206,6 @@ describe("peer acceleration policy", () => {
         ),
       ).rejects.toThrow(`lost ${1024 * 1024}`);
       await new Promise((resolve) => setTimeout(resolve, 20));
-      // Nothing more is sent once a block is known to have failed.
       expect(ops).toEqual(["begin", "write", "write", "cancel"]);
       expect(progress.mock.calls).toEqual([[1024 * 1024]]);
       expect(unhandled).not.toHaveBeenCalled();

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { deviceLinkProjectKey, projectKeyForDeepLink, projectIdentityKey } from '../../shared/projectKeys';
 
 import {
   buildProjectDeepLink,
@@ -11,15 +12,26 @@ import {
 } from '../lib/deepLink';
 
 describe('buildProjectDeepLink(严格编码,review P2)', () => {
+  it('keeps same-path projects on different hosts distinct after copying and pasting', () => {
+    const dir = "/repos/Cindy (test)";
+    const local = projectIdentityKey('local', dir, null);
+    const studio = deviceLinkProjectKey('studio', dir);
+    const ssh = projectIdentityKey('remote', dir, 'host:22');
+    for (const key of [studio, ssh]) {
+      const href = buildProjectDeepLink(key);
+      expect(href.match(new RegExp(PROJECT_DEEP_LINK_RE_SOURCE))?.[0]).toBe(href);
+      const target = parseProjectDeepLinkHref(href)!.workingDir;
+      expect(projectKeyForDeepLink(target, 'laptop')).toBe(key);
+      expect(projectKeyForDeepLink(target, 'studio')).toBe(key === studio ? local : ssh);
+    }
+  });
+
   it('escapes !\'()* so generated links never contain bare matcher delimiters', () => {
     const workingDir = "/Users/alice/Projects/my(app)'s dir!*";
     const href = buildProjectDeepLink(workingDir);
-    // 生成一律主 scheme;切片按主 scheme 前缀长度(双 scheme 后长度不同)。
     expect(href.startsWith('cindy://project/')).toBe(true);
     expect(/[!'()]/.test(href.slice('cindy://project/'.length))).toBe(false);
-    // 解析端零改动:decodeURIComponent 原生可解严格编码,roundtrip 不变形。
     expect(parseProjectDeepLinkHref(href)).toEqual({ workingDir });
-    // 文本匹配白名单能吃下整条生成的链接(不在括号处截断)。
     const match = href.match(new RegExp(PROJECT_DEEP_LINK_RE_SOURCE));
     expect(match?.[0]).toBe(href);
   });
@@ -81,7 +93,6 @@ describe('parseSessionDeepLinkHref', () => {
   });
 });
 
-// 远程会话深链冻结归属设备(`?device=`):生成/解析对称,旧格式回退 null。
 describe('session deep link device parameter', () => {
   it('freezes deviceId into the link and roundtrips through the parser', () => {
     const href = buildSessionDeepLink('abc-123', { deviceId: 'dev-mac~1' });
@@ -128,8 +139,6 @@ describe('session deep link device parameter', () => {
   });
 });
 
-// 双 scheme 收敛:生成一律 cindy://,解析 cindy + 历史 xdt-maker 都认
-// (上面的 xdt-maker:// 用例即历史 scheme 回归)。
 describe('dual scheme (cindy primary + legacy xdt-maker)', () => {
   it('builders emit the primary cindy:// scheme', () => {
     expect(buildSessionDeepLink('abc-123')).toBe('cindy://session/abc-123');

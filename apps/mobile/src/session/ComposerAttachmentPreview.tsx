@@ -1,79 +1,71 @@
-import {
-  ImageLightbox,
-  type ImageLightboxAnnotationConfig,
-} from "./ImageLightbox";
-import { PreviewCollectionContext } from "./PreviewChrome";
-import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
-import { isPayloadDirectPreviewableUrl } from "./messagePayload";
+import { attachmentPreviewKind } from "@cindy/maker-shared/attachment-preview";
+import { ImageLightbox, type ImageLightboxAnnotationConfig } from "./ImageLightbox";
+import { RemoteAttachmentGallery, RemoteAttachmentPreview, type GalleryAttachment } from "./RemoteAttachmentPreview";
+import { toRemoteAttachmentUrl } from "./messagePayload";
 import type { MobileMessageGalleryImage } from "./messageGallery";
-import type { ResolveRemoteMediaFn } from "./remoteMedia";
+import { isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from "./remoteMedia";
 import type { RemoteSerializedAttachment } from "./types";
 
-/** One explicit draft collection; annotation continues to use the original image and strokes. */
 export function ComposerAttachmentPreview({
   attachments,
   images,
+  temporary = [],
   selectedId,
   annotation,
   resolveRemoteMedia,
-  onSelect,
+  resolveServerMedia,
   onClose,
 }: {
   attachments: readonly RemoteSerializedAttachment[];
-  images: readonly MobileMessageGalleryImage[];
+  images: readonly (MobileMessageGalleryImage & { attachmentId?: string })[];
+  temporary?: readonly MobileMessageGalleryImage[];
   selectedId: string | null;
-  annotation: ImageLightboxAnnotationConfig;
-  resolveRemoteMedia: ResolveRemoteMediaFn;
-  onSelect(id: string): void;
+  annotation?: ImageLightboxAnnotationConfig;
+  resolveRemoteMedia?: ResolveRemoteMediaFn;
+  resolveServerMedia?: import("@/chat/chatServerClient").ResolveChatServerMedia;
   onClose(): void;
 }) {
-  const index = attachments.findIndex((item) => item.id === selectedId);
-  const attachment = attachments[index];
-  if (!attachment) return null;
-  const image = images.find((item) => item.key === attachment.id);
-  return (
-    <PreviewCollectionContext.Provider
-      value={{
-        index,
-        names: attachments.map((item) => item.name),
-        onSelect: (next) => {
-          const item = attachments[next];
-          if (item) onSelect(item.id);
-        },
-      }}
-    >
-      {image ? (
-        <ImageLightbox
-          key={attachment.id}
-          annotation={annotation}
-          images={[image]}
-          initialUrl={image.url}
-          onClose={onClose}
-        />
-      ) : (
-        <RemoteAttachmentPreview
-          key={attachment.id}
-          name={attachment.name}
-          onClose={onClose}
-          resolve={async (signal) => {
-            const source = attachment.url || attachment.path;
-            if (!source) throw new Error("MEDIA_SOURCE_MISSING");
-            const direct: boolean = isPayloadDirectPreviewableUrl(source);
-            if (direct)
-              return { url: source, mimeType: attachment.mimeType };
-            return resolveRemoteMedia(
-              {
-                kind: "file",
-                url: source.startsWith("/")
-                  ? `xdt-file://open?path=${encodeURIComponent(source)}`
-                  : source,
-                previewable: false,
-              },
-              { front: true, signal },
-            );
-          }}
-        />
-      )}
-    </PreviewCollectionContext.Provider>
-  );
+  if (!selectedId) return null;
+  const initial = images.find(item => item.key === selectedId) ?? temporary.find(item => item.key === selectedId);
+  if (!initial && !attachments.some(item => item.id === selectedId)) return null;
+  if (initial && images.length === attachments.length) {
+    return <ImageLightbox images={temporary.length ? [...images, ...temporary] : images} initialImageKey={initial.key} initialUrl={initial.url}
+      annotation={annotation} onClose={onClose} />;
+  }
+  const localImages = new Map(images.map(image => [image.attachmentId ?? image.key, image]));
+  const items = attachments.map((attachment): GalleryAttachment => {
+    const { id, name, mimeType } = attachment;
+    const kind = attachment.category === "image" ? "image" : attachmentPreviewKind(name, mimeType);
+    const mediaKind = kind === "audio" || kind === "video" || kind === "image" ? kind : undefined;
+    const source = attachment.url || attachment.path;
+
+    return {
+      id, name, mimeType, mediaKind, image: localImages.get(id),
+      resolve: async (signal, forceRefresh, videoCompat) => {
+        if (resolveServerMedia) {
+          const item = await resolveServerMedia(id, signal);
+          const url = new URL(item.url ?? "");
+          if (item.id !== id || url.protocol !== "https:" || url.username || url.password)
+            throw new Error("ATTACHMENT_PREVIEW_URL_INVALID");
+          return { url: url.href, mimeType: item.mimeType, size: item.size };
+        }
+        if (!source) throw new Error("MEDIA_SOURCE_MISSING");
+        if (isDirectPreviewableMediaUrl(source)) return { url: source, mimeType };
+        if (!resolveRemoteMedia) throw new Error("MEDIA_SOURCE_MISSING");
+        return resolveRemoteMedia(
+          { kind: mediaKind ?? "file", url: toRemoteAttachmentUrl(source), previewable: false,
+            ...(videoCompat ? { videoCompat } : {}) },
+          { front: true, signal, ...(forceRefresh ? { forceRefresh: true } : {}) },
+        );
+      },
+    };
+  });
+  for (const image of temporary) {
+    items.push({ id: image.key, name: image.title, image, resolve: async () => ({ url: image.url }) });
+  }
+  const only = items.length === 1 ? items[0] : null;
+  if (only && only.mediaKind !== "image" && only.mediaKind !== "video")
+    return <><RemoteAttachmentPreview key={only.id} name={only.name} mediaKind={only.mediaKind}
+      resolve={only.resolve} onClose={onClose} /></>;
+  return <RemoteAttachmentGallery items={items} selectedId={selectedId} annotation={annotation} onClose={onClose} />;
 }

@@ -42,6 +42,16 @@ function setup() {
   };
 }
 describe('remote history query handler', () => {
+  it('serves the same account directory schema on the source computer', async () => {
+    const s = setup();
+    const listTeammates = vi.fn(async () => ({ ok: true as const, page: {
+      items: [{ id: 'paused' }], nextCursor: null, hasMore: false,
+    } }));
+    const execute = createHistoryQueryHandler({ listSessions: s.listSessions, searchChatHistory: s.searchChatHistory, listTeammates });
+    expect(await execute({ tool: 'list_teammates', args: {} })).toMatchObject({ ok: true, teammates: [{ id: 'paused' }] });
+    await expect(execute({ tool: 'list_teammates', args: { device: 'all' } })).rejects.toThrow('cannot forward');
+    expect(listTeammates).toHaveBeenCalledOnce();
+  });
   it('preserves listing filters and source cursor with the same MCP schema', async () => {
     const s = setup();
     const first = await s.execute({
@@ -144,6 +154,22 @@ describe('remote history query handler', () => {
       ),
     ).rejects.toThrow('authorized device link');
   });
+  it('returns the full validation schema to each history query controller', async () => {
+    registerHistoryQueryIpc();
+    const handler = handlers.get(DL_HISTORY_QUERY_CHANNEL)!;
+    for (const controllerDeviceId of ['synthetic-a', 'synthetic-b']) {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId, channel: DL_HISTORY_QUERY_CHANNEL },
+        () => handler({}, { tool: 'list_sessions', args: { limit: 1001 } }),
+      );
+      expect(result).toMatchObject({
+        ok: false, errorCode: 'INVALID_ARGS', data: {
+          schema: { type: 'object', properties: { limit: { maximum: 1000 }, cursor: expect.anything() } },
+        },
+      });
+    }
+    expect(listSessionsForHistory).not.toHaveBeenCalled();
+  });
   it('forces source-side visibility on both readers without accepting an override from the wire', async () => {
     vi.mocked(listSessionsForHistory).mockResolvedValue({
       items: [],
@@ -181,5 +207,48 @@ describe('remote history query handler', () => {
     expect(searchChatHistoryHybrid).toHaveBeenCalledWith(
       expect.objectContaining({ remoteVisibleOnly: true }),
     );
+  });
+  it('supports list_tasks on the source host and blocks forwarding or missing callback', async () => {
+    const s = setup();
+    await expect(s.execute({ tool: 'list_tasks', args: {} })).rejects.toThrow('Unsupported history query');
+    const listTasks = vi.fn(async () => ({
+      ok: true as const,
+      result: {
+        view: 'inbox' as const,
+        totalMatching: 1,
+        counts: { inbox: 1, working: 0, needsAttention: 1, snoozed: 0 },
+        tasks: [
+          {
+            id: 't1',
+            title: 'Pending task',
+            kind: 'task' as const,
+            section: 'inbox' as const,
+            phase: 'waiting_interaction',
+            attention: true,
+          },
+        ],
+      },
+    }));
+    const execute = createHistoryQueryHandler({
+      listSessions: s.listSessions,
+      searchChatHistory: s.searchChatHistory,
+      listTasks,
+    });
+    expect(
+      await execute({ tool: 'list_tasks', args: { view: 'inbox', teammate_id: 'bot-1', query: 'pr', limit: 10 } }),
+    ).toMatchObject({
+      ok: true,
+      view: 'inbox',
+      totalMatching: 1,
+      tasks: [{ id: 't1', section: 'inbox' }],
+    });
+    expect(listTasks).toHaveBeenCalledWith({
+      sessionIds: null,
+      view: 'inbox',
+      teammateId: 'bot-1',
+      query: 'pr',
+      limit: 10,
+    });
+    await expect(execute({ tool: 'list_tasks', args: { device: 'all' } })).rejects.toThrow('cannot forward');
   });
 });

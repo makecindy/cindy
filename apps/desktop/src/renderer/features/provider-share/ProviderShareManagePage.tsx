@@ -3,28 +3,19 @@ import { ProviderShareVisibilitySection } from './ProviderShareVisibilitySection
 import { SubscriptionFastSetting } from './SubscriptionFastSetting';
 import { RemoteModelAccessSection, RemoteModelAccessDialog } from './RemoteModelAccessSection';
 import { RemoteAgentLimitsSection } from './RemoteAgentLimitsSection';
-/**
- * 「{供应商} · 远程与分享」页(供应商分享 §7.2；供应商组 §10)。从设置 → 模型供应商「允许被远程调用」一行的
- * 「远程与分享」入口进入，可返回。本机或同账号组所在电脑共用这一页，设置、分享与用量始终读取管理对象所在电脑。
- *
- * 打开期间每次 OWNED_CHANGED 都重读(main 因此保持快速拉取，申请能尽快出现)；
- * 关闭、恢复、删除、同意、拒绝都立即生效，结果以 toast 说明。用量读管理对象所在电脑的按天明细，
- * 时间段、人与电脑由「用量」块自己筛选；打开、分享变化时与每分钟各读一次。
- *
- * 分享的人不再单列「已分享的人」：状态与关闭、删除并进「用量」块里这个人的那一行(2026-10-16 用户要求)。
- * 同日用户反馈页面底部的「生成分享链接」太难找：它放到标题右侧，待处理紧跟标题，不再单设「分享」块；
- * 分享前要知道的(Agent 在哪运行、用量算谁的)由申请弹窗的同意说明在审批时讲清。
- */
 import { ArrowLeft } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { Button } from '@/components/ui/button';
+import { SETTINGS_PAGE_TITLE_CLASS, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
+import { usePluginEngines, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import { useProviders } from '@/hooks/useProviders';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { ProviderGroupSection } from '@/features/provider-group/ProviderGroupSection';
@@ -45,8 +36,17 @@ import type {
 } from '../../../shared/providerShare';
 import { ProviderShareLinkDialog } from './ProviderShareLinkDialog';
 import { ProviderShareMemberNoteDialog } from './ProviderShareMemberNoteDialog';
+import { ProviderShareMemberTokenLimitDialog } from './ProviderShareMemberTokenLimitDialog';
 import { providerShareMemberName } from '../../../shared/providerShareMemberNote';
-import { pendingResharesFromOwned, sharesClaudeLoginEmail, type ProviderShareGate, type ProviderSharePendingRequest } from './providerShareFormat';
+import {
+  formatShareExpiry,
+  pendingResharesFromOwned,
+  shareLinkRemainingMs,
+  sharesClaudeLoginEmail,
+  unusedLinksFromOwned,
+  type ProviderShareGate,
+  type ProviderSharePendingRequest,
+} from './providerShareFormat';
 import { ProviderUsageSection, type ProviderUsageStatus } from './ProviderUsageSection';
 import { presentProviderShareApproval, publishProviderShareOwnerState, removeProviderSharePendingRequest } from './providerShareStore';
 import { ShareAvatar } from './ShareAvatar';
@@ -59,6 +59,7 @@ export function ProviderShareManagePage({
   providerId,
   providerName,
   providerIcon,
+  backLabel,
   gate,
   deviceId,
   deviceName,
@@ -69,6 +70,7 @@ export function ProviderShareManagePage({
   providerId: string;
   providerName: string;
   providerIcon: ReactNode;
+  backLabel?: string;
   gate: ProviderShareGate;
   deviceId?: string;
   deviceName?: string;
@@ -80,15 +82,25 @@ export function ProviderShareManagePage({
   const { confirm } = useConfirmDialog();
   const time = useShareTimeFormat();
   const devices = useDeviceLinkDeviceList();
+  const isPluginEngine = pluginEngineKeyFromProviderId(providerId) !== null;
   const { providers } = useProviders();
-  const remoteCatalog = useDeviceProviders(deviceId);
+  const remoteCatalog = useDeviceProviders(isPluginEngine ? undefined : deviceId);
+  const localPluginEngines = usePluginEngines(isPluginEngine && !deviceId);
+  const remotePluginEngines = useRemotePluginEngines(isPluginEngine && deviceId ? deviceId : undefined, 'once');
   const selfDeviceName = deviceId ? deviceName ?? devices?.find((device) => device.deviceId === deviceId)?.name ?? null
     : devices?.find((device) => device.isSelf)?.name ?? null;
   const [remoteGroup, setRemoteGroup] = useState<ProviderGroupConfig | null>(initialGroup ?? null);
-  const [state, setState] = useState<ProviderShareOwnerState | null>(null);
+  const [rosterRead, setRosterRead] = useState<{
+    state: ProviderShareOwnerState; owner: ReturnType<typeof getDataOwnerGeneration>; deviceId?: string;
+  } | null>(null);
+  const state = rosterRead?.state ?? null;
   const [noteMemberId, setNoteMemberId] = useState<string | null>(null);
   const [modelMemberId, setModelMemberId] = useState<string | null>(null);
+  const [tokenLimitMemberId, setTokenLimitMemberId] = useState<string | null>(null);
+  const [ownerLimitOpen, setOwnerLimitOpen] = useState(false);
   const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const tokenLimitTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const ownerLimitTriggerRef = useRef<HTMLButtonElement | null>(null);
   const noteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadErrorKey, setLoadErrorKey] = useState<string | null>(null);
@@ -99,6 +111,7 @@ export function ProviderShareManagePage({
   const [approvalRequestId, setApprovalRequestId] = useState<string | null>(null);
   const approvalTriggerRef = useRef<HTMLElement | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const [now, setNow] = useState(() => Date.now());
   const loadSeq = useRef(0);
   const remoteLoading = useRef(false);
   const historySeq = useRef(0);
@@ -109,14 +122,13 @@ export function ProviderShareManagePage({
     remoteLoading.current = true;
     const seq = ++loadSeq.current;
     const owner = getDataOwnerGeneration();
-    // 成员的用量由「用量」块从按天明细里取；这里按所有时间读，只在那台电脑是旧版本时当作合计用。
     const owned = await providerShareManagementCommand({ action: 'owned', range: 'all' }, deviceId)
       .then((value) => ({ ok: true as const, value }), (reason: unknown) => ({ ok: false as const, reason }));
     if (seq !== loadSeq.current) return;
     remoteLoading.current = false;
     if (!isDataOwnerGenerationCurrent(owner)) return;
     if (owned.ok) {
-      setState(owned.value);
+      setRosterRead({ state: owned.value, owner, deviceId });
       setLoadFailed(false);
       setLoadErrorKey(null);
       publishProviderShareOwnerState(owned.value, deviceId ? { hostDeviceId: deviceId } : undefined);
@@ -126,10 +138,6 @@ export function ProviderShareManagePage({
     }
   }, [deviceId]);
 
-  /**
-   * 用量的按天明细(你自己、转来的与分享的人)。读不到时保留上次读到的；那台电脑是旧版本、不认识这个命令时
-   * 退回所有时间的合计(你自己读 own-usage，分享的人用 owned 里的成员用量)。
-   */
   const loadHistory = useCallback(async () => {
     if (historyLoading.current) return;
     historyLoading.current = true;
@@ -173,7 +181,6 @@ export function ProviderShareManagePage({
     });
     return () => {
       off();
-      // 作废在途的读取；它们回来后不再写状态，也不再挡住下一次读取。
       loadSeq.current += 1;
       historySeq.current += 1;
       remoteLoading.current = false;
@@ -181,7 +188,6 @@ export function ProviderShareManagePage({
     };
   }, [load, loadHistory]);
 
-  // 远程管理时 5 秒读一次分享(申请尽快出现)；用量每分钟读一次，本机与远程相同。
   useEffect(() => {
     if (!deviceId) return;
     const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 5_000);
@@ -193,8 +199,7 @@ export function ProviderShareManagePage({
     return () => window.clearInterval(timer);
   }, [loadHistory]);
 
-  // 同一个供应商在这台电脑上只应有一条分享；稳妥起见合并同供应商的全部记录。
-  const { members, requests, reshares } = useMemo(() => {
+  const { members, requests, reshares, unusedLinks, linksSupported } = useMemo(() => {
     const shares = state?.ready ? state.shares.filter((share) => share.providerId === providerId) : [];
     const pending: ProviderSharePendingRequest[] = [];
     for (const share of shares) {
@@ -207,13 +212,22 @@ export function ProviderShareManagePage({
       }
     }
     pending.sort((a, b) => Date.parse(a.request.createdAt) - Date.parse(b.request.createdAt));
+    const links = unusedLinksFromOwned(shares, now);
     return {
       members: shares.flatMap((share) => share.members),
       requests: pending,
-      // 转分享请求(provider-sharing.md §4.3)：成员想经自己的供应商组把这里分享的供应商转给别人用。
       reshares: pendingResharesFromOwned(shares),
+      unusedLinks: links.links,
+      linksSupported: links.supported,
     };
-  }, [deviceId, providerId, state]);
+  }, [deviceId, now, providerId, state]);
+
+  useEffect(() => {
+    if (unusedLinks.length === 0) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [unusedLinks.length]);
 
   const approvalItem = requests.find((item) => item.request.requestId === approvalRequestId);
   const closeApproval = useCallback(() => {
@@ -246,7 +260,6 @@ export function ProviderShareManagePage({
       withBusy(item.request.requestId, async () => {
         try {
           await providerShareManagementCommand({ action, requestId: item.request.requestId }, deviceId);
-          // 远程管理时，本机生成链接带来的申请也在待审批里(由本机弹窗)，一并移除。
           removeProviderSharePendingRequest(item.request.requestId);
           toast.success(
             action === 'approve'
@@ -284,7 +297,20 @@ export function ProviderShareManagePage({
     [load, deviceId, t, withBusy],
   );
 
-  /** 转分享：同意、拒绝，或撤回已同意的；记录与运行中的任务都由供应商所在电脑处理。 */
+  const revokeLink = useCallback(
+    (linkId: string) =>
+      withBusy(linkId, async () => {
+        try {
+          await providerShareManagementCommand({ action: 'revoke-link', linkId }, deviceId);
+          toast.success(t('providerShare.toast.linkRevoked'));
+        } catch (error) {
+          toast.error(t(providerManagementErrorKey(error, Boolean(deviceId))));
+        }
+        void load();
+      }),
+    [deviceId, load, t, withBusy],
+  );
+
   const decideReshare = useCallback(
     (reshare: ProviderShareReshareView, owner: string, decision: 'approve' | 'reject') =>
       withBusy(reshare.id, async () => {
@@ -308,7 +334,6 @@ export function ProviderShareManagePage({
   const removeMember = useCallback(
     async (member: ProviderShareMemberView) => {
       const ok = await confirm({
-        presentation: 'standard',
         title: t('providerShare.manage.removeConfirm.title', { name: providerShareMemberName(member) }),
         description: t('providerShare.manage.removeConfirm.description', {
           name: providerShareMemberName(member),
@@ -324,11 +349,18 @@ export function ProviderShareManagePage({
 
   const ready = state?.ready === true;
   const canCreateLink = gate === 'on' && ready && !loadFailed;
-  const providerForApproval = (deviceId ? remoteCatalog.providers : providers).find((provider) => provider.id === providerId);
-  const sharesClaudeEmail = sharesClaudeLoginEmail(providerForApproval);
-  // 审批只用当前目录中的目标供应商分类；进入管理页时的旧投影不能证明它仍然存在。
-  const providerClassificationReady = providerForApproval !== undefined
-    && (!deviceId || (!remoteCatalog.loading && remoteCatalog.error === null));
+  const remoteInvocationEnabled = gate === 'on'
+    || (gate !== 'remote-off' && (deviceId ? remoteCatalog.providers : providers).some((provider) => provider.remoteInvocationEnabled === true));
+  const providerForApproval = isPluginEngine
+    ? undefined
+    : (deviceId ? remoteCatalog.providers : providers).find((provider) => provider.id === providerId);
+  const sharesClaudeEmail = !isPluginEngine && sharesClaudeLoginEmail(providerForApproval);
+  const providerClassificationReady = isPluginEngine
+    ? (deviceId
+        ? remotePluginEngines.engines !== null && remotePluginEngines.engines.some((engine) => engine.providerId === providerId)
+        : localPluginEngines.some((engine) => engine.providerId === providerId))
+    : providerForApproval !== undefined
+      && (!deviceId || (!remoteCatalog.loading && remoteCatalog.error === null));
   const memberActions = useMemo<ProviderShareMemberActions>(() => ({
     busy: (id) => loadFailed || busy.has(id),
     canApproveReshare: providerClassificationReady,
@@ -336,29 +368,31 @@ export function ProviderShareManagePage({
     onRemove: (member) => void removeMember(member),
     onEditNote: (member, trigger) => { noteTriggerRef.current = trigger; setNoteMemberId(member.memberId); },
     onModelAccess: (member, trigger) => { modelTriggerRef.current = trigger; setModelMemberId(member.memberId); },
+    onTokenLimit: (member, trigger) => { tokenLimitTriggerRef.current = trigger; setTokenLimitMemberId(member.memberId); },
     onReshare: (member, reshare, decision) => void decideReshare(reshare, providerShareMemberName(member), decision),
   }), [busy, decideReshare, loadFailed, providerClassificationReady, removeMember, setMember]);
+  const ownerActions = useMemo(() => ({
+    disabled: loadFailed || busy.has('owner-token-limit'),
+    onOpen: (trigger: HTMLButtonElement | null) => { ownerLimitTriggerRef.current = trigger; setOwnerLimitOpen(true); },
+  }), [busy, loadFailed]);
   const noteMember = members.find((member) => member.memberId === noteMemberId);
   const modelMember = members.find((member) => member.memberId === modelMemberId);
+  const tokenLimitMember = members.find((member) => member.memberId === tokenLimitMemberId);
 
   return (
-    // 这一页自己滚动(设置页外层在「模型供应商」分区不滚)。始终预留滚动条槽位：展开组内电脑的配额、
-    // 加载出已分享的人等让内容超过一屏时，滚动条出现不再把整页挤窄 12px(2026-10-11 用户反馈宽度跳变)。
-    // 槽位用 -mr-3 挪进外层右侧留白，内容宽度与「模型供应商」卡片保持一致。
     <div
-      className="-mr-3 flex h-full min-h-0 flex-col overflow-y-auto pb-8 [scrollbar-gutter:stable]"
+      className="scrollbar-hide flex h-full min-h-0 flex-col overflow-y-auto overflow-x-hidden pb-8"
       data-testid="provider-share-manage"
     >
       <button
         type="button"
         onClick={onBack}
-        className="mb-4 inline-flex h-8 shrink-0 items-center gap-2 self-start rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        className="mb-4 inline-flex h-8 shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [&_svg]:shrink-0"
       >
         <ArrowLeft size={16} aria-hidden />
-        {t('settings.providers.title')}
+        {backLabel ?? t('settings.providers.title')}
       </button>
 
-      {/* 标题已经说明这页是什么；这台电脑的名字由组里本机那一行承载，不在这里重复一遍。 */}
       <div className="flex shrink-0 flex-wrap items-center gap-3">
         <div
           aria-hidden="true"
@@ -366,9 +400,25 @@ export function ProviderShareManagePage({
         >
           {providerIcon}
         </div>
-        <h2 className="min-w-0 flex-1 text-16 font-medium leading-[1.3] text-[var(--settings-section-title)]">
+        <h2 className={`min-w-0 flex-1 ${SETTINGS_PAGE_TITLE_CLASS}`}>
           {t('providerGroup.page.title', { provider: providerName })}
         </h2>
+        {!deviceId && rosterRead && !rosterRead.deviceId && members.length > 0 && (
+          <Button variant="secondary" size="md" disabled={!ready || loadFailed || busy.has('export-roster')}
+            onClick={() => void withBusy('export-roster', async () => {
+              const { owner } = rosterRead;
+              if (!isDataOwnerGenerationCurrent(owner)) return;
+              try {
+                await window.electronAPI.providerShare.exportRoster(providerId, {
+                  dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation,
+                });
+              } catch {
+                if (isDataOwnerGenerationCurrent(owner)) toast.error(t('providerShare.manage.exportRosterFailed'));
+              }
+            })}>
+            {t('providerShare.manage.exportRoster')}
+          </Button>
+        )}
         <Button variant="cta" size="md" disabled={!canCreateLink} onClick={() => setLinkOpen(true)}>
           {t('providerShare.manage.createLink')}
         </Button>
@@ -396,11 +446,14 @@ export function ProviderShareManagePage({
       )}
 
       {(requests.length > 0 || reshares.length > 0) && (
-        <section className="mt-6 shrink-0" aria-labelledby="provider-share-pending-title">
-          <h3 id="provider-share-pending-title" className="mb-2 text-13 font-medium text-[var(--settings-section-title)]">
-            {t('providerShare.manage.pending.title')}
-          </h3>
-          <div className="overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]">
+        <SettingsSection
+          className="mt-6 shrink-0"
+          aria-labelledby="provider-share-pending-title"
+          headingLevel={3}
+          titleId="provider-share-pending-title"
+          title={t('providerShare.manage.pending.title')}
+        >
+          <SettingsCard>
             {requests.map((item, index) => (
               <div
                 key={item.request.requestId}
@@ -504,22 +557,77 @@ export function ProviderShareManagePage({
                 </div>
               </div>
             ))}
-          </div>
-        </section>
+          </SettingsCard>
+        </SettingsSection>
       )}
 
-      {providerForApproval?.subscriptionFastPolicy && <SubscriptionFastSetting provider={providerForApproval} deviceId={deviceId} />}
-      <RemoteModelAccessSection key={`models:${deviceId ?? 'local'}:${providerId}`} providerId={providerId} deviceId={deviceId} />
+      {unusedLinks.length > 0 && (
+        <SettingsSection
+          className="mt-6 shrink-0"
+          aria-labelledby="provider-share-unused-links-title"
+          headingLevel={3}
+          titleId="provider-share-unused-links-title"
+          title={t('providerShare.manage.unusedLinks.title')}
+        >
+          <SettingsCard>
+            {unusedLinks.map((item, index) => (
+              <div
+                key={item.linkId}
+                data-testid="provider-share-unused-link-row"
+                className={cn(
+                  'flex flex-wrap items-center justify-between gap-3 px-4 py-3',
+                  index > 0 && 'border-t border-[var(--settings-theme-card-border)]',
+                )}
+              >
+                <div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
+                  <span className="text-13 font-medium text-[var(--text-primary)]">
+                    {t('providerShare.manage.unusedLinks.createdAt', { time: time.relative(Date.parse(item.createdAt)) })}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5 text-12 text-[var(--text-secondary)] [font-variant-numeric:tabular-nums]">
+                    <span>{t('providerShare.link.oneTime')}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatShareExpiry(shareLinkRemainingMs(item.expiresAt, now), t)}</span>
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  compact
+                  disabled={loadFailed || busy.has(item.linkId)}
+                  onClick={() => void revokeLink(item.linkId)}
+                >
+                  {t('providerShare.manage.unusedLinks.revoke')}
+                </Button>
+              </div>
+            ))}
+          </SettingsCard>
+        </SettingsSection>
+      )}
 
-      <ProviderGroupSection
-        providerId={providerId} providerName={providerName} deviceId={deviceId} deviceName={deviceName}
-        fastPolicySupported={Boolean(providerForApproval?.subscriptionFastPolicy)}
-        initialConfig={initialGroup} remoteProvider={remoteProvider} onConfigChange={setRemoteGroup}
-      />
+      {!isPluginEngine && deviceId && providerForApproval?.subscriptionFastPolicy && (
+        <div className="mt-6 shrink-0">
+          <SubscriptionFastSetting provider={providerForApproval} deviceId={deviceId} />
+        </div>
+      )}
+      <RemoteModelAccessSection key={`models:${deviceId ?? 'local'}:${providerId}`} providerId={providerId} deviceId={deviceId}
+        {...(providerForApproval?.subscriptionPoolAlias ? { poolName: (deviceId ? remoteCatalog.providers : providers)
+          .find(entry => entry.id === (providerForApproval.subscriptionPoolTarget ?? 'openai'))?.name ?? 'OpenAI' } : {})} />
+
+      {!isPluginEngine && (
+        <ProviderGroupSection
+          providerId={providerId} providerName={providerName} deviceId={deviceId} deviceName={deviceName}
+          fastPolicySupported={Boolean(providerForApproval?.subscriptionFastPolicy)}
+          initialConfig={initialGroup} remoteProvider={remoteProvider} onConfigChange={setRemoteGroup}
+        />
+      )}
 
       <ProviderShareVisibilitySection key={`${deviceId ?? 'local'}:${providerId}`} providerId={providerId} deviceId={deviceId} />
 
-      <RemoteAgentLimitsSection key={deviceId ?? 'local'} deviceId={deviceId} />
+      <RemoteAgentLimitsSection
+        key={deviceId ?? 'local'}
+        deviceId={deviceId}
+        remoteInvocationEnabled={remoteInvocationEnabled}
+      />
 
       <ProviderUsageSection
         providerId={providerId}
@@ -528,6 +636,7 @@ export function ProviderShareManagePage({
         legacyOwn={legacyOwn}
         members={members}
         memberActions={memberActions}
+        ownerActions={ownerActions}
         selfDeviceName={selfDeviceName}
         ownerDeviceId={deviceId}
         groupConfig={deviceId ? remoteGroup : undefined}
@@ -539,6 +648,12 @@ export function ProviderShareManagePage({
           deviceId={deviceId}
           providerId={providerId}
           providerLabel={providerName}
+          unusedLinks={linksSupported ? unusedLinks : undefined}
+          onLinksChanged={() => {
+            loadSeq.current += 1;
+            remoteLoading.current = false;
+            void load();
+          }}
           onClose={() => setLinkOpen(false)}
         />
       )}
@@ -551,7 +666,6 @@ export function ProviderShareManagePage({
           onClose={() => setNoteMemberId(null)}
           onSaved={() => {
             setNoteMemberId(null);
-            // 保存前发出的轮询不能把旧备注写回来；作废旧读取后再取已落盘的备注。
             loadSeq.current += 1;
             remoteLoading.current = false;
             void load();
@@ -562,6 +676,27 @@ export function ProviderShareManagePage({
         providerId={providerId} deviceId={deviceId} memberId={modelMember.memberId}
         memberName={providerShareMemberName(modelMember)} returnFocusTo={modelTriggerRef.current}
         onClose={() => setModelMemberId(null)} />}
+      {ownerLimitOpen && <ProviderShareMemberTokenLimitDialog
+        key={`${deviceId ?? 'local'}:${providerId}:owner-limit`}
+        providerId={providerId} deviceId={deviceId} owner memberName={t('providerShare.insights.you')}
+        returnFocusTo={ownerLimitTriggerRef.current}
+        onClose={() => setOwnerLimitOpen(false)}
+        onSaved={() => {
+          setOwnerLimitOpen(false);
+          loadSeq.current += 1;
+          remoteLoading.current = false;
+          void load();
+        }} />}
+      {tokenLimitMember && <ProviderShareMemberTokenLimitDialog key={`${deviceId ?? 'local'}:${tokenLimitMember.memberId}`}
+        providerId={providerId} deviceId={deviceId} memberId={tokenLimitMember.memberId}
+        memberName={providerShareMemberName(tokenLimitMember)} returnFocusTo={tokenLimitTriggerRef.current}
+        onClose={() => setTokenLimitMemberId(null)}
+        onSaved={() => {
+          setTokenLimitMemberId(null);
+          loadSeq.current += 1;
+          remoteLoading.current = false;
+          void load();
+        }} />}
     </div>
   );
 }
