@@ -42,6 +42,7 @@ import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
 import { createHostGithubService, type GithubHostDeps } from './github.js';
 import { createHostPullRequestReader } from './github-pr-read.js';
+import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 
 const ownerA = { dataOwnerId: 'fixture-a', ownerGeneration: 1 };
 const ownerB = { dataOwnerId: 'fixture-b', ownerGeneration: 2 };
@@ -302,27 +303,21 @@ test('setup preserves legacy and SSO options and refuses login after an awaited 
   assert.equal(loginCount, 0);
 });
 
-test('setup completion resets cached pull request account selection', deadline, async t => {
-  const artifact = ghArtifact(process.platform, process.arch);
-  assert.ok(artifact);
-  const host = await fixture(t, {
-    async prepareProfile(profile) {
-      const record = toolInstallRecordPath(path.join(profile, 'managed-tools'), artifact);
-      const generation = '00000000-0000-0000-0000-000000000002';
-      const binary = path.join(path.dirname(record), generation, ...artifact.executable.split('/'));
-      await fs.mkdir(path.dirname(binary), { recursive: true });
-      await fs.writeFile(binary, '#!/bin/sh\nexit 0\n');
-      await fs.chmod(binary, 0o755);
-      await fs.writeFile(record, JSON.stringify({ sha256: artifact.sha256, generation }));
-    },
-  });
+test('setup completion reports connected after finishing authentication', deadline, async t => {
   const connected = Promise.withResolvers<void>();
-  const invalidate = t.mock.method(host.github.pulls, 'invalidateStatuses', () => connected.resolve());
+  const setup = new GithubSetup({
+    resolveBinary: async () => 'fixture-gh',
+    available: async () => true,
+    authenticated: async () => true,
+    install: async () => assert.fail('unexpected install'),
+    login: async () => assert.fail('unexpected login'),
+    connected() { connected.resolve(); },
+  });
+  const host = await fixture(t, { github: { setup } });
   assert.deepEqual(await host.invoke(channel('setup:start')), {
     status: 200, ok: true, result: { phase: 'checking' },
   });
   await connected.promise;
-  assert.equal(invalidate.mock.callCount(), 1);
   assert.deepEqual(await host.invoke(channel('setup:status')), {
     status: 200, ok: true, result: { phase: 'connected' },
   });
@@ -1483,6 +1478,30 @@ test('held MR reads preserve the plugin registry and reject a retired connection
   assert.deepEqual(tokens.slice(-2), ['fixture-replaced', 'fixture-replaced']);
   beforeReply = async () => { await fs.writeFile(path.join(ghost.dir, '.disabled'), ''); };
   assert.equal((await read()).status, 409);
+});
+
+test('setup invalidation fences an in-flight pull request read before issuing requests', async () => {
+  const token = Promise.withResolvers<{ ok: true; token: string }>();
+  let fetches = 0;
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    listGhLogins: async () => ({ activeLogin: 'a', logins: ['a', 'b'], complete: true }),
+    readGhTokenForLogin: async () => 'token-b',
+    capture: () => ({
+      key: 'fixture-scope', held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: () => token.promise,
+      fetchGithub: async () => { fetches += 1; return Response.json({ data: {} }); },
+      fetchGitlab: () => async () => Response.json({}),
+    }),
+  });
+  const pending = reader.statuses({ owner: ownerA, signal: new AbortController().signal }, [
+    { owner: 'makecindy', repo: 'cindy', prNumber: 1 },
+  ], {});
+  reader.invalidateStatuses();
+  token.resolve({ ok: true, token: 'token-a' });
+  await assert.rejects(pending, HostIpcOwnerScopeChangedError);
+  assert.equal(fetches, 0);
 });
 
 test('GitLab reads fall back to glab when the optional plugin credential source throws', async t => {

@@ -56,6 +56,7 @@ type Request = {
   gitlabPluginDigests: ReadonlyMap<string, string>;
   cacheKey: string;
   refresh: boolean;
+  credentialGeneration: number;
 };
 
 export function parsePullRequestQueries(value: unknown): PrStatusQuery[] {
@@ -88,9 +89,11 @@ export function createHostPullRequestReader(deps: {
   statusChanged?(owner: Context['owner'], status: PrStatusResult): void;
 }) {
   const requests = new AsyncLocalStorage<Request>();
+  let credentialGeneration = 0;
   function active() {
     const request = requests.getStore();
     if (!request) throw new Error('GITHUB_READ_SCOPE_REQUIRED');
+    if (request.credentialGeneration !== credentialGeneration) throw new HostIpcOwnerScopeChangedError();
     request.scope.check();
     return request;
   }
@@ -117,6 +120,7 @@ export function createHostPullRequestReader(deps: {
   const transport = new GithubReadTransport((url, init) => active().scope.fetchGithub(url, init));
   const transportScope = (token: string) => digest([active().scope.key, token]);
   async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>, allowCredentialRefresh = true) {
+    const credentialGenerationAtStart = credentialGeneration;
     const scope = deps.capture(ctx, github);
     const gitlabChecks = new Map<string, () => boolean>();
     const gitlabPluginDigests = new Map<string, string>();
@@ -161,14 +165,17 @@ export function createHostPullRequestReader(deps: {
     ]);
     ctx.signal.throwIfAborted();
     scope.checkGithub();
+    if (credentialGenerationAtStart !== credentialGeneration) throw new HostIpcOwnerScopeChangedError();
     const cacheKey = digest([scope.key, scope.held, scope.holdGeneration, token.ok ? token.token : token.reason,
       gitlab.map(([host, read]) => [host, read.ok ? read.token : read.reason])]);
     const result = await requests.run(
-      { owner: ctx.owner, scope, github: token, gitlab: new Map(gitlab), gitlabChecks, gitlabPluginDigests, cacheKey, refresh },
+      { owner: ctx.owner, scope, github: token, gitlab: new Map(gitlab), gitlabChecks, gitlabPluginDigests, cacheKey, refresh,
+        credentialGeneration: credentialGenerationAtStart },
       work,
     );
     ctx.signal.throwIfAborted();
     scope.checkGithub();
+    if (credentialGenerationAtStart !== credentialGeneration) throw new HostIpcOwnerScopeChangedError();
     if ([...gitlabChecks.values()].some(isCurrent => !isCurrent())) throw new HostIpcOwnerScopeChangedError();
     return result;
   }
@@ -206,7 +213,7 @@ export function createHostPullRequestReader(deps: {
     if (!service) {
       const broadcaster = createPrStatusBroadcastGate((status) => {
         const req = requests.getStore();
-        if (!req || req.scope.held || req.scope.isHeld?.() === true) return;
+        if (!req || req.credentialGeneration !== credentialGeneration || req.scope.held || req.scope.isHeld?.() === true) return;
         deps.statusChanged?.(req.owner, status);
       });
       service = new PrStatusService({
@@ -238,7 +245,7 @@ export function createHostPullRequestReader(deps: {
         onInvalidated: () => broadcaster.reset(),
         onObserved: (query, result) => {
           const req = requests.getStore();
-          if (!req || req.scope.held || req.scope.isHeld?.() === true) return;
+          if (!req || req.credentialGeneration !== credentialGeneration || req.scope.held || req.scope.isHeld?.() === true) return;
           try {
             req.scope.checkGithub();
             if ([...req.gitlabChecks.values()].some(isCurrent => !isCurrent())) return;
@@ -314,6 +321,7 @@ export function createHostPullRequestReader(deps: {
 
   return {
     invalidateStatuses() {
+      credentialGeneration += 1;
       for (const service of statusServices.values()) service.invalidate();
       statusServices.clear();
       repoAccounts.reset();
