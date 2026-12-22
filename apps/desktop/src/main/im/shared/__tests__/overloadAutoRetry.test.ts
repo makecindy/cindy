@@ -238,9 +238,12 @@ describe('overloadAutoRetry decision matrix', () => {
     });
 
     it('keeps a network failure recoverable and an ordinary invalid request terminal', () => {
-      const network = { reason: 'acp-request-failed', message: 'Network error: upstream unreachable (ECONNREFUSED)' };
+      const unreachable = { reason: 'acp-request-failed', message: 'Network error: upstream unreachable (ECONNREFUSED)' };
+      const transient = { reason: 'acp-request-failed', message: 'Network error: upstream connection reset (ECONNRESET)' };
       const invalid = { ...fields, message: 'invalid argument' };
-      expect(decideChannelFallbackRecovery({ ...recovery, errorData: network, modelGroupAutoSwitch: true }))
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: unreachable, modelGroupAutoSwitch: true }))
+        .toMatchObject({ action: 'switch-model-group', accountUnavailable: true, cause: 'unavailable' });
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: transient, modelGroupAutoSwitch: true }))
         .toMatchObject({ action: 'retry-same-source' });
       expect(isChannelFallbackCandidateError(invalid)).toBe(false);
     });
@@ -617,7 +620,16 @@ describe('createChannelModelGroupOverloadFallback', () => {
     })).toEqual({ action: 'stop' });
   });
 
-  it('requires an available replacement account to recover a confirmed Codex request budget failure', () => {
+  it('stops gateway budget exhaustion even with model and account failover enabled', () => {
+    const errorData = { errorStatus: 429, sdkError: 'rate_limit', message: '{"error":{"type":"budget_exceeded","code":"429"}}' };
+    expect(isPreDispatchAccountSwitchError(errorData)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false,
+      canSwitchAccount: true, modelGroupAutoSwitch: true, botFallback: true,
+    })).toEqual({ action: 'stop' });
+  });
+
+  it('requires an available replacement account to recover a legacy request budget signal', () => {
     const errorData = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
     const input = { errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true };
     expect(isPreDispatchAccountSwitchError(errorData)).toBe(true);

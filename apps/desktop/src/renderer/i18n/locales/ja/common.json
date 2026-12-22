@@ -1421,6 +1421,7 @@
     "fit": "ウィンドウに合わせる",
     "display": "ディスプレイ",
     "displayNumber": "ディスプレイ {{number}}",
+    "displayNamed": "ディスプレイ {{number}} ({{name}})",
     "followWindow": "アクティブなウインドウに追従",
     "moveWindowHere": "アクティブなウインドウをこの画面に移動",
     "windowOnDisplay": "ウインドウは {{display}} にあります · 切り替える",
@@ -1527,7 +1528,25 @@
       "fixedHint": "適用後、ウィンドウのサイズを変えると表示倍率だけが変わります。切断すると元の解像度に戻ります。",
       "applyResolution": "解像度を適用",
       "windowResolutionHint": "ウィンドウのサイズに合わせて接続先の解像度と縦横比を変更します。切断すると元の解像度に戻ります。",
-      "resolutionHint": "解像度の変更はリモートの実際のモニターに反映されます。"
+      "resolutionHint": "解像度の変更はリモートの実際のモニターに反映されます。",
+      "displayWindowOpen": "開いています",
+      "openInNewWindow": "新しいウィンドウ",
+      "openAllDisplays": "すべてのディスプレイを開く",
+      "openDisplayFailed": "ディスプレイウィンドウを開けませんでした",
+      "audioInOtherWindow": "音声はこのコンピュータの別のウィンドウで再生されています",
+      "detachDisplayWindow": "{{display}} を別ウィンドウに分離",
+      "mergeAllDisplays": "すべてこのウィンドウに統合",
+      "mergeIntoWindow": "統合",
+      "dragToDetachHint": "離すと {{display}} を新しいウィンドウで開きます",
+      "confirmDisconnectAllHint": "分離されたすべてのディスプレイウィンドウを閉じてリモートデスクトップ接続を終了します。コンピュータ上のアプリは引き続き動作します。",
+      "returnToMainWindow": "メインウィンドウに戻す",
+      "detachToNewWindow": "別ウィンドウに分離",
+      "dropToMergeSlot": "ドロップして統合",
+      "dragToMergeHint": "離すと {{display}} を対象ウィンドウに統合します",
+      "dragChildToMergeHint": "{{display}} を他のタブバーにドラッグして統合",
+      "switchInputSource": "リモートの入力ソースを切り替え",
+      "localIme": "ローカルの入力メソッドを使用",
+      "localImeHint": "既定ではリモートのコンピュータの入力メソッドを使用します。リモートに対応する入力メソッドがない場合にオンにしてください。"
     },
     "settingUnsupported": "このパソコンはまだこの設定に対応していません",
     "privacyScreen": "接続中にプライバシースクリーンを表示",
@@ -3588,6 +3607,9 @@
         "confirmCleanupNoSize": "クリーンアップ",
         "cleanupProtectionUnavailable": "使用中のファイルを確認できないため、クリーンアップできません。後でもう一度お試しください。",
         "cleanupInterrupted": "使用中のファイルを確認できないため、クリーンアップを停止しました。{{size}} を解放し、{{skipped}} 件をスキップしました。後でもう一度お試しください。",
+        "cleanupTmpDone": "一時ファイルを {{removed}} 件削除しました。",
+        "cleanupTmpIncomplete": "一時ファイルを {{removed}} 件削除しました。{{skipped}} 件は削除できませんでした。後でもう一度お試しください。",
+        "cleanupPartial": "{{size}} を解放しました。{{skipped}} 件は削除できませんでした。後でもう一度お試しください。",
         "cleanupDoneToast": "{{size}} を解放しました",
         "cleanupFailed": "クリーンアップに失敗",
         "cleanupResult": "クリーンアップ完了、{{size}} を解放しました。{{skipped}} 件は状態が変わったため安全にスキップされました",
@@ -5535,6 +5557,8 @@
         "codexResetCredits": "上限リセット券 {{count}} 枚"
       },
       "localAccount": {
+        "usePi": "ローカルの Pi ログインを使用",
+        "piUnavailable": "ローカルの Pi ログインを利用できなくなりました。Google でログインしてください。",
         "useClaude": "Claude Code でログイン",
         "unavailable": "内蔵の Claude Code の準備ができていません。しばらくしてから再試行してください。"
       },
@@ -7970,7 +7994,7 @@
             "requireMention": "グループでは @ メンションが必要",
             "requireMentionHint": "オンにすると、グループでは Cindy を @ メンションしたメッセージにのみ返信します。スレッド内のメッセージや Cindy への直接返信も対象です。個別チャットには影響しません。",
             "alwaysUseThread": "常にスレッドで返信",
-            "alwaysUseThreadHint": "オンにすると毎回スレッドで返信します。オフの場合は、新しいスレッドを作らずにメッセージの送信場所で返信します。",
+            "alwaysUseThreadHint": "オンにすると毎回スレッドで返信します。オフの場合は、既定でメッセージの送信場所で返信し、スレッド返信を強制しません。",
             "overrides": "グループごとにスレッド返信を設定",
             "overrideCount_other": "{{count}} 件のグループを設定済み",
             "default": "既定",
@@ -9036,6 +9060,19 @@
           "hint": "オンにすると、ほかのメンバーがボットを @ しても回答し、このグループのプロジェクトとモデルを使います。メンバーの質問は最大でも「自動レビュー」で実行され、操作には引き続きあなたの確認が必要です。あなた自身の質問はこのグループの権限に従います。",
           "guard": "あなたがグループで発言していない間にメンバーが {{limit}} 回続けて質問すると一時停止し、あなたがグループでボットを @ するか「再開」を押すまで止まります。コマンドはあなただけが使えます。",
           "paused": "メンバーへの回答を一時停止中：あなたが不在の間に {{limit}} 回続けて質問がありました。",
+          "guardUnlimited": "無制限：あなたが不在の間もメンバーに回答し続け、モデルのクォータを消費し続けます。コマンドはあなただけが使えます。",
+          "limit": {
+            "label": "不在中に続けて回答する回数",
+            "times": "{{limit}} 回",
+            "default": "{{limit}} 回（デフォルト）",
+            "unlimited": "無制限"
+          },
+          "unlimitedConfirm": {
+            "title": "「{{name}}」のメンバーの質問回数を無制限にしますか？",
+            "description": "あなたが不在の間もボットは一時停止せずにメンバーへ回答し続け、モデルのクォータを消費し続けます。",
+            "confirm": "無制限にする",
+            "cancel": "キャンセル"
+          },
           "resume": "再開",
           "chip": "メンバーも質問可",
           "pausedChip": "メンバー一時停止",
@@ -12225,7 +12262,39 @@
     "title": "ローカルデータを開けませんでした",
     "description": "再試行するか、ログイン方法に戻ってモードを選び直してください。",
     "retry": "再試行",
-    "backToLogin": "ログイン方法に戻る"
+    "backToLogin": "ログイン方法に戻る",
+    "guestAdoption": {
+      "title": "未ログイン時の内容を引き継ぎますか？",
+      "description": "このアカウントにコピーします。未ログイン時の内容はそのまま残ります。",
+      "items": {
+        "tasks": "タスク",
+        "projects": "プロジェクト",
+        "schedules": "スケジュールタスク",
+        "memory": "メモリ",
+        "partners": "仲間",
+        "customProviders": "カスタムプロバイダー",
+        "nativeSubscriptions": "Claude / Codex サブスク"
+      },
+      "transferNote": "このアカウントに移動",
+      "hint": "プラグイン、MCP 接続、仲間のグループチャット、仲間同士のチャットは引き継がれません · 「今はしない」を選ぶと今後は確認しません",
+      "accept": "引き継ぐ",
+      "decline": "今はしない",
+      "adoptingTitle": "引き継いでいます…",
+      "resumingTitle": "引き継ぎを再開しています…",
+      "adoptingDescription": "内容が多いと数分かかります。途中で終了しても失われず、次回起動時に続行します。",
+      "progressLabel": "引き継ぎの進行状況",
+      "phase": {
+        "copying": "データをコピー中",
+        "pruning": "選択した内容を整理中",
+        "files": "プロジェクトとメモリをコピー中",
+        "finishing": "仕上げ中"
+      },
+      "failedTitle": "引き継ぎを完了できませんでした",
+      "failedDescription": "未ログイン時の内容は変更されていません。再試行できます。",
+      "skip": "引き継がない",
+      "retry": "再試行",
+      "done": "未ログイン時の内容を引き継ぎました"
+    }
   },
   "login": {
     "networkResponseHint": "ログインサービスから想定外の応答が返されました。ネットワークの中継機器やプロキシがリクエストを遮断している可能性があります。ネットワークとプロキシの設定を確認してください。",
@@ -13897,6 +13966,13 @@
       "runningTaskTitle": "実行中のタスクを停止してアカウントを切り替えますか？",
       "runningTaskDescription": "現在実行中のタスクがあります。アカウントを切り替えると先に停止され、未完了の処理は続行されません。",
       "runningTaskConfirm": "停止して切り替え",
+      "scheduleTitle": "アカウントを切り替えますか？",
+      "scheduleDescription_one": "現在のアカウントのスケジュールタスク {{count}} 件が一時停止し、戻ると再開します。",
+      "scheduleDescription_other": "現在のアカウントのスケジュールタスク {{count}} 件が一時停止し、戻ると再開します。",
+      "scheduleConfirm": "切り替え",
+      "scheduleContinue": "続行",
+      "runningTaskWithSchedulesDescription_one": "現在実行中のタスクがあります。切り替えると停止され、スケジュールタスク {{count}} 件は戻るまで一時停止します。",
+      "runningTaskWithSchedulesDescription_other": "現在実行中のタスクがあります。切り替えると停止され、スケジュールタスク {{count}} 件は戻るまで一時停止します。",
       "startFailed": "ログイン画面を開けませんでした。しばらくしてからお試しください",
       "addAccount": "別のアカウントでログイン",
       "back": "戻る",
@@ -15534,6 +15610,7 @@
       "generate": "仲間を生成",
       "modelRequired": "上で利用可能なモデルを選択して続けてください。",
       "remoteDefaultModelRequired": "{{device}} で仲間の既定モデルを利用可能なものに設定し、もう一度お試しください。",
+      "remoteModelSyncRequired": "「{{device}}」のモデル設定がまだ同期されていません。デスクトップアプリを接続し、同期後にもう一度お試しください。",
       "remoteCreateUnconfirmed": "{{device}} での作成を確認できません。もう一度試すと同じ仲間を開けます。",
       "modelFollowsDefault": "仲間の既定モデルに従います。",
       "modelForThisBot": "この選択はこの仲間にのみ適用されます。",
@@ -19379,6 +19456,7 @@
       "piManagerUnavailable": "リモート Pi マネージャーが準備できていません。しばらくして再試行してください。失敗が続く場合は「設定 → リモートマシン」で Pi を再インストールしてください。",
       "piBundledNodeMissing": "リモートホストに実行環境（Node.js）がありません。「設定 → リモートマシン」でホストを展開し、まず Claude Code または Codex の「インストール」をクリックしてください（Node.js もインストールされます）。その後 Pi タスクを開始してください。",
       "remoteCompactEncryptedContent": "履歴内の暗号化された内容をモデルが読み取れず、コンテキストの圧縮に失敗しました。自動継続は完了していません。再試行して復旧を試せます。",
+      "inputItemLimit": "リクエストの入力項目が多すぎます。新しいタスクを作成し、続行に必要な情報だけを引き継いでください。",
       "contextOverflow": "今回のリクエストはモデルのコンテキスト上限を超えています。新しいタスクを作成し、目的と続行に必要な情報を入力してください。入力や添付ファイルが大きい場合は、分割して送信してください。",
       "attachmentAccessDeniedTitle": "Cindy が元の添付ファイルを読み取れないため、メッセージは送信されていません。",
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
@@ -19530,6 +19608,7 @@
       "revealImage": "画像のフォルダを開く",
       "revealImageSidebar": "ファイルブラウザで表示",
       "openInBrowser": "ブラウザで開く",
+      "openWithPlugin": "{{name}} で開く",
       "openWithApp": "デフォルトのアプリで開く",
       "openWithAppFailed": "開けませんでした",
       "saveAs": "名前を付けて保存…",
@@ -24691,6 +24770,8 @@
     "confirm": {
       "logoutTitle": "ログアウト",
       "logoutDescription": "現在のアカウントからログアウトしますか？",
+      "logoutScheduleDescription_one": "スケジュールタスク {{count}} 件が一時停止し、再ログインすると再開します。",
+      "logoutScheduleDescription_other": "スケジュールタスク {{count}} 件が一時停止し、再ログインすると再開します。",
       "logoutConfirm": "ログアウト",
       "cancel": "キャンセル",
       "sessionExpiredTitle": "ログインの有効期限が切れました",
@@ -29085,7 +29166,8 @@
       "markDone": "処理済みにする",
       "markOpen": "未処理に戻す",
       "openTask": "タスクを開く",
-      "recalled": "このメッセージは送信者が取り消しました。"
+      "recalled": "このメッセージは送信者が取り消しました。",
+      "handleHere": "このコンピューターで処理"
     },
     "note": {
       "person": "Cindy に任せると、{{name}} さんのタスクで処理します。",
@@ -29110,7 +29192,7 @@
       "minutes": "{{n}} 分",
       "cap": "1 人あたりの自動処理上限",
       "capValue": "1 時間に {{n}} 回",
-      "hint": "処理するのはこのパソコンだけで、変更は手動でのみ行えます。受信後の動作は相手ごとに設定できます。"
+      "hint": "返信はメッセージを送信したコンピューターとタスクに自動で返ります。"
     },
     "mode": {
       "person": "相手ごとに 1 つのタスク",
@@ -29156,6 +29238,7 @@
       "request": "リクエストを送信",
       "requested": "リクエスト済み。相手の承認待ち",
       "already": "すでにメッセージを送り合えます",
+      "incoming": "相手から申請が届いています。メッセージで承認してください",
       "self": "これはあなた自身の名刺コードです",
       "notFound": "この名刺コードは見つかりません",
       "hint": "このコードを相手に送ってください。相手がリクエストしたら、メッセージで承認します。"

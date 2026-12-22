@@ -52,3 +52,12 @@
 - 日志后台只接收白名单投影，上传不得读取详细 Debug 文件。发送给电脑任务属于用户主动导出，不是日志后台的另一条通道。
 - `request_phone_diagnostic_logs` 只在本机当前任务请求：目标限声明 `phone-diagnostics-v1`、发来当前消息且正在查看该任务的同账号手机；共享任务访客、受限控制端、远程任务与插件不支持。工具立即返回，不等待上传；只有用户每次在手机卡片上点「上传」才发送，拒绝、掉线或旧版本不发送。
 - 只打包用户所选时间段内 `cindy-debug/` 中已落盘且经 `mobileDebugRecord.ts` 脱敏的完整记录，不读其他文件。压缩包作为普通附件发回该任务，优先直连，否则用普通附件云中转，不进日志后台；到达后供该任务的 Agent 和模型读取。缓存压缩包发送结束即删，冷启动清理残留。改变触发条件、接收方、读取范围或传输路线须经维护者确认。
+
+### 排查 iOS 长按语音浮层提前消失
+
+在手机诊断附件的 `voice` 记录里，按 `holdId` 串起同一次长按。先看 `hold-to-talk started` 的 `nativeDiagnostics`。新原生包已接入监听时是 `active`，未监听是 `inactive`，旧包可能显示 `unsupported` 或缺少字段。没有这条开始记录时也可以单独查 `hold-to-talk native interruption`，它不依赖输入框的回调。
+
+- `source` 区分触摸被取消（`touchCancelled`）、手势取消或失败（`gestureCancelled`、`gestureFailed`）、视图离窗或换窗（`windowDetached`、`windowChanged`）、离窗时抬手（`releaseWhileDetached`）、应用进入后台（`appBackground`）和系统音频中断（`audioInterruption`，有时带 `audioReason`）。
+- `touchElapsedMs` 从触摸开始算，`nativeElapsedMs` 从原生浮层启动算。浮层动作的 `elapsedMs` 从 JS 处理开始事件算。原生中断时的 `targetInWindow` 与 JS 观察到的 `targetDetached` 可能不同。
+- `overlay action` 中的 `interrupted` 最后可能得到 `cancelled`，与主动选择 `cancel` 分开统计。只有旧记录时无法反推原生中断来源。
+- 长按控件被移除后，模块仍按完整会话编号传递收尾动作，日志只保留短编号。若看到 `windowDetached` 和 `targetDetached=true`，检查已启动的采集是否有 `stop requested` 和最终结果。若只有 `start failed` 且阶段为 `microphone`，另查前一次结束提示音和本次音频会话激活，避免混作手势中断。

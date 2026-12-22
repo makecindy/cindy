@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildAgentNetSharingInvitation } from '@cindy/agent-net';
+import { generateIdentity } from '@cindy/agent-net-relay';
+import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildProviderShareLink, type ProviderShareReceived } from '@cindy/device-link';
 import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
+import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import type { ProviderShareGuestSession } from '../../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import { createIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
+import { createHostAgentNetShareRoutes, type HostAgentNetShareRoutesInput } from './agentNetShareRoutesCore.js';
 import type { HostReceivedShareAccess } from './providerShareAccessCore.js';
 import {
   createProviderShareGuestLocal,
@@ -135,7 +141,7 @@ test('the guest request actions are assembled but no production module loads the
     }
   };
   walk(src);
-  assert.deepEqual(importers, []);
+  assert.deepEqual(importers, [path.join('assembly', 'provider-share-command.ts')]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
 });
 
@@ -331,4 +337,199 @@ test('polling a pending request survives a new hold generation and settles once 
   f.activate(false);
   assert.deepEqual(f.log.filter(entry => entry.startsWith('GET ') || entry.startsWith('settled') || entry.startsWith('refresh')),
     ['GET /api/device-link/provider-shares/requests/request-1', 'refresh:approved', 'settled:approved']);
+});
+
+const vaultCodec = {
+  encrypt: (plain: string) => Buffer.from(plain).toString('base64'),
+  decrypt: (cipher: string) => Buffer.from(cipher, 'base64').toString(),
+};
+const relayRoot = generateIdentity('network'), relayHost = generateIdentity('desktop');
+const relayRoute: AgentNetSharingRoute = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.fixture.invalid',
+  networkId: 'public:test', rootPublicKey: relayRoot.signingKey, hostDeviceId: relayHost.deviceId, region: 'global' };
+
+function agentNetFixture(options: { allowLegacy?: boolean; member?: HostAgentNetShareRoutesInput['network']['member'] } = {}) {
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-share-guest-')));
+  const network: HostAgentNetShareRoutesInput['network'] = {
+    service: () => null, allowLegacy: () => options.allowLegacy ?? true, encryptedActive: () => true,
+    member: options.member ?? (() => null),
+    serverRoot: 'https://cindy.fixture.invalid', app: 'cindy', realm: 'global', displayName: () => 'Guest',
+    fetch: async () => { throw new Error('the relay is stubbed in this fixture'); },
+    identityCard: async () => { throw new Error('the relay is stubbed in this fixture'); },
+    createWebSocket: () => { throw new Error('not connected'); },
+  };
+  const open = (check: () => void = () => {}) =>
+    createHostAgentNetShareRoutes({ profile, owner: 'owner', device: 'device-a', codec: vaultCodec, network, check });
+  const relayed: string[] = [];
+  const replies: Record<string, unknown> = {
+    'POST /api/device-link/provider-shares/preview': {
+      shareId: 'share-1', providerId: 'openai', providerLabel: 'P', deviceName: 'Desk', state: 'unused',
+      owner: { displayName: 'O', avatarUrl: null, region: 'global' }, expiresAt: '2030-01-01T00:00:00.000Z',
+    },
+    'POST /api/device-link/provider-shares/requests': { requestId: 'request-9', status: 'pending', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z' },
+    'GET /api/device-link/provider-shares/requests/request-9': {
+      requestId: 'request-9', status: 'approved', shareId: 'share-1', memberId: 'member-9', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z',
+    },
+    'POST /api/device-link/provider-shares/requests/request-9/withdraw': {},
+    'POST /api/device-link/provider-shares/received/member-9/leave': {},
+  };
+  const relay = { served: (_path: string) => {}, prepare: async () => {}, failure: undefined as unknown };
+  let vaultLive = true;
+  const port = {
+    allowLegacy: () => network.allowLegacy(),
+    routes: (check: () => void) => {
+      const routes = open(() => { if (!vaultLive) throw createIpcError('PRECONDITION_FAILED', 'held'); check(); });
+      return {
+        ...routes,
+        async request(route: AgentNetSharingRoute, requestPath: string, init: { method: string }, beforeSend?: () => void) {
+          check();
+          await relay.prepare();
+          beforeSend?.();
+          relayed.push(`relay ${init.method} ${requestPath} ${route.resourceId}`);
+          relay.served(requestPath);
+          if (relay.failure) throw relay.failure;
+          return replies[`${init.method} ${requestPath}`];
+        },
+      };
+    },
+  };
+  return {
+    port, relayed, replies, relay, open,
+    link: (route: AgentNetSharingRoute) => open().linkFor(route, invitation),
+    holdVault: () => { vaultLive = false; },
+    stored: () => open().route('provider-share', 'share-1'),
+    cleanup: () => fs.rmSync(profile, { recursive: true, force: true }),
+  };
+}
+
+test('an encrypted v2 link is previewed, requested, withdrawn and left over its relay, never the server', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const f = fixture({ agentNet: () => a.port });
+  const v2 = a.link(relayRoute);
+  const preview = await f.prepare({ action: 'preview', link: v2 });
+  assert.ok('result' in preview);
+  assert.equal((preview.result as { shareId: string }).shareId, 'share-1');
+  assert.deepEqual(a.stored()?.aliases, { invitations: [createHash('sha256').update(invitation).digest('hex')] });
+  assert.equal(a.stored()?.guest, true);
+  const sent = await commit(await f.prepare({ action: 'send-request', link: v2 }));
+  assert.equal((sent as { requestId: string }).requestId, 'request-9');
+  assert.deepEqual(a.stored()?.aliases?.requests, ['request-9']);
+  const status = await f.prepare({ action: 'get-request', requestId: 'request-9' });
+  assert.ok('result' in status);
+  assert.equal(a.stored()?.memberId, 'member-9');
+  assert.deepEqual(a.stored()?.aliases?.members, ['member-9']);
+  await commit(await f.prepare({ action: 'withdraw', requestId: 'request-9' }));
+  assert.equal(f.log.some(entry => entry.startsWith('POST ') || entry.startsWith('GET ')), false, f.log.join('\n'));
+  assert.deepEqual(f.log.filter(entry => entry.startsWith('card:')), [`card:sha(${invitation.length})`]);
+  assert.deepEqual(a.relayed, [
+    'relay POST /api/device-link/provider-shares/preview share-1',
+    'relay POST /api/device-link/provider-shares/preview share-1',
+    'relay POST /api/device-link/provider-shares/preview share-1',
+    'relay POST /api/device-link/provider-shares/requests share-1',
+    'relay GET /api/device-link/provider-shares/requests/request-9 share-1',
+    'relay POST /api/device-link/provider-shares/requests/request-9/withdraw share-1',
+  ]);
+});
+
+test('leaving an encrypted membership goes over its relay and retires the guest route', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  a.replies['POST /api/device-link/provider-shares/received/member-1/leave'] = {};
+  a.open().remember({ ...relayRoute, guest: true, memberId: 'member-1', seed: 'A'.repeat(43), aliases: { members: ['member-1'] } });
+  const forgotten: string[] = [];
+  const f = fixture({ agentNet: () => ({ ...a.port, forgetMember: (memberId: string, route: AgentNetSharingRoute | null) => {
+    forgotten.push(`${memberId} ${route?.resourceId}`);
+  } }) });
+  await commit(await f.prepare({ action: 'leave', memberId: 'member-1' }));
+  assert.deepEqual(a.relayed, ['relay POST /api/device-link/provider-shares/received/member-1/leave share-1']);
+  assert.equal(a.stored()?.retired, true);
+  assert.deepEqual(forgotten, ['member-1 share-1'], 'the received list forgets the member so a list in flight cannot bring it back');
+  assert.deepEqual(f.log, ['forget:share-1', 'drop:member-1', 'refresh:left']);
+});
+
+test('a v3 link uses the private identity card and fetches no server card', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const f = fixture({ agentNet: () => a.port });
+  await commit(await f.prepare({ action: 'send-request', link: a.link({ ...relayRoute, v: 3, networkId: 'private:other' }) }));
+  assert.deepEqual(f.log.filter(entry => entry.startsWith('card:')), []);
+  assert.equal(a.stored()?.v, 3);
+  assert.deepEqual(a.stored()?.aliases?.requests, ['request-9']);
+});
+
+test('encrypted-only sharing accepts encrypted links and refuses server links before any request', async t => {
+  const a = agentNetFixture({ allowLegacy: false });
+  t.after(a.cleanup);
+  const f = fixture({ agentNet: () => a.port });
+  f.encrypt();
+  await assert.rejects(f.prepare({ action: 'preview', link }), code('DEVICE_LINK_NOT_CONNECTED'));
+  await assert.rejects(commit(await f.prepare({ action: 'withdraw', requestId: 'request-legacy' })), code('DEVICE_LINK_NOT_CONNECTED'));
+  assert.equal(f.log.some(entry => entry.startsWith('POST ') || entry.startsWith('GET ')), false);
+  await commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) }));
+  assert.equal(a.relayed.length, 3);
+});
+
+test('an encrypted link to our own relay or answering for another share writes nothing', async t => {
+  const own = agentNetFixture({ member: () => ({ rootPublicKey: relayRoute.rootPublicKey, base: relayRoute.server,
+    certificate: { networkId: 'private:mine' } } as unknown as AgentNetClient) });
+  t.after(own.cleanup);
+  const mine = fixture({ agentNet: () => own.port });
+  await assert.rejects(mine.prepare({ action: 'preview', link: own.link({ ...relayRoute, v: 3, networkId: 'private:mine' }) }), code('PROVIDER_SHARE_SELF'));
+  assert.deepEqual(own.relayed, []);
+
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  a.replies['POST /api/device-link/provider-shares/preview'] = { ...a.replies['POST /api/device-link/provider-shares/preview'] as object, shareId: 'share-2' };
+  const f = fixture({ agentNet: () => a.port });
+  await assert.rejects(f.prepare({ action: 'preview', link: a.link(relayRoute) }), /AGENT_NET_SHARING_ROUTE_CONFLICT/);
+  await assert.rejects(commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) })), /AGENT_NET_SHARING_ROUTE_CONFLICT/);
+  assert.equal(a.stored(), null);
+  assert.equal(a.relayed.some(entry => entry.includes('/requests')), false);
+});
+
+test('the caller guard stops an encrypted request before dispatch, but not the vault write after the relay accepted it', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const f = fixture({ agentNet: () => a.port });
+  await assert.rejects(commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) }),
+    () => { throw createIpcError('PRECONDITION_FAILED', 'held'); }), code('PRECONDITION_FAILED'));
+  assert.deepEqual(a.relayed, []);
+  let accepted = false;
+  a.relay.served = requestPath => { if (requestPath.endsWith('/requests')) accepted = true; };
+  const sent = await commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) }),
+    () => { if (accepted) throw createIpcError('PRECONDITION_FAILED', 'list changed'); });
+  assert.equal((sent as { requestId: string }).requestId, 'request-9');
+  assert.deepEqual(a.stored()?.aliases?.requests, ['request-9']);
+});
+
+test('a guard change between relay requests stops the next one', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const f = fixture({ agentNet: () => a.port });
+  let previews = 0;
+  a.relay.served = requestPath => { if (requestPath.endsWith('/preview')) previews++; };
+  await assert.rejects(commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) }),
+    () => { if (previews >= 2) throw createIpcError('PRECONDITION_FAILED', 'held'); }), code('PRECONDITION_FAILED'));
+  assert.equal(previews, 2);
+  assert.equal(a.relayed.some(entry => entry.includes('/requests')), false);
+});
+
+test('a vault the writer no longer holds refuses before the relay request', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const f = fixture({ agentNet: () => a.port });
+  a.holdVault();
+  await assert.rejects(commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) })), code('PRECONDITION_FAILED'));
+  assert.deepEqual(a.relayed, []);
+});
+
+test('a caller change while the relay client prepares the request still stops it before it is sent', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const f = fixture({ agentNet: () => a.port });
+  let preparing = false;
+  a.relay.prepare = async () => { preparing = true; await Promise.resolve(); };
+  await assert.rejects(commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) }),
+    () => { if (preparing) throw createIpcError('PRECONDITION_FAILED', 'document retired'); }), code('PRECONDITION_FAILED'));
+  assert.deepEqual(a.relayed, []);
 });

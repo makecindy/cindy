@@ -12,6 +12,11 @@ function fakeRuntime(tag: string) {
       state: () => 'confirmed' as const,
       onChanged(listener: () => void) { state.received.add(listener); return () => { state.received.delete(listener); }; },
       requests: { tag },
+      snapshot: (recovery?: unknown) => ({ tag, recovery: recovery ?? null }),
+      reads: {
+        changeSequence: () => tag.length,
+        resolveWhenReady: async (agentDeviceId: string) => `${tag}:${agentDeviceId}`,
+      },
     },
     shareDirectory: {
       captureShareGuestAccess(shareId: string) {
@@ -119,4 +124,21 @@ test('guest request access is pinned to the scope it was read from', () => {
   swap(fakeRuntime('b').runtime);
   assert.throws(() => view.requests(), expired);
   assert.deepEqual(access.receivedShares()!.requests(), { tag: 'b' });
+});
+
+test('guest snapshots and read helpers stay pinned to the scope they were read from', async () => {
+  const { access, swap } = harness();
+  swap(fakeRuntime('a').runtime);
+  const view = access.receivedShares()!;
+  const recovery = { ownerStamp: { dataOwnerId: 'u', ownerGeneration: 1 }, regions: [] };
+  assert.deepEqual(view.snapshot(recovery), { tag: 'a', recovery });
+  const reads = view.reads();
+  assert.equal(reads.changeSequence(), 1);
+  assert.equal(await reads.resolveWhenReady('provider-share:x', { retryDirectory: true }), 'a:provider-share:x');
+  swap(fakeRuntime('bb').runtime);
+  assert.throws(() => view.snapshot(), expired);
+  assert.throws(() => view.reads(), expired);
+  assert.throws(() => reads.changeSequence(), expired, 'a helper taken earlier does not follow the new scope');
+  assert.throws(() => reads.resolveWhenReady('provider-share:x', { retryDirectory: true }), expired);
+  assert.equal(access.receivedShares()!.reads().changeSequence(), 2);
 });
