@@ -343,6 +343,7 @@ export function useNewSessionDefaultSelection({
           return;
         }
         pendingEntry.settled = true;
+        if (confirmed && draft.permissionMode === 'plan') prePlanPermissionModeRef.current = nextPermissionMode;
         setDraft((current) => withStartingPermission({
           ...current,
           ...(pendingEntry.step === 'full'

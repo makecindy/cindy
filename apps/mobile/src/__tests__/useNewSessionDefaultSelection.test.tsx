@@ -435,6 +435,22 @@ describe('starting permission', () => {
     expect(await open(state, 'auto')).toBe('bypassPermissions');
   });
 
+  it.each([
+    { saved: { 'claude-code': 'bypassPermissions', codex: 'auto' }, expected: 'auto' },
+    { saved: { 'claude-code': 'auto', codex: 'bypassPermissions' }, expected: 'bypassPermissions' },
+    { saved: { 'claude-code': 'bypassPermissions' }, expected: 'auto' },
+  ].flatMap((state) => [null, hostDraftDefaults].flatMap((defaults) => ['auto', 'plan'].map((mode) => ({ ...state, defaults, mode })))),
+  )('uses the restored agent\'s own permission when there is no shared one: %j', async ({ saved, expected, defaults, mode }) => {
+    const { lastPermissionMode: _shared, ...rest } = preferences;
+    const props = { hostDraftDefaults: defaults, permissionMode: mode, preferredDefaultDevice: { deviceId: 'pc-a' }, settleRuntime: vi.fn() };
+    await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+    await act(async () => {
+      root.render(createElement(Probe, { ...props, newSessionPreferences: { ...rest, agentKind: 'codex', permissionModeByAgent: saved } }));
+    });
+    expect(container.querySelector('span')!.dataset).toMatchObject({ agent: 'codex', permission: mode === 'plan' ? 'plan' : expected });
+    if (mode === 'plan') expect(container.dataset.returnTo).toBe(expected);
+  });
+
   it('stops waiting when no preferences could be read', async () => {
     const props = { hostDraftDefaults, settleRuntime: vi.fn(), touchedRuntime: true };
     await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
