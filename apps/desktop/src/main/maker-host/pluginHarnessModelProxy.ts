@@ -732,25 +732,21 @@ function miniMaxRegistryProxyLimits(
   const { agent, protocol, baseUrl, requestPath, upstreamModelId } = target;
   const runtime = config.runtimes[agent];
   if (runtime?.catalogPresetId !== 'minimax-cn' || config.auth?.method !== 'oauth'
+      || (protocol !== 'anthropic-messages' && protocol !== 'openai-responses')
       || !miniMaxPlanModelMetadata(upstreamModelId, config.auth.oauth, { baseUrl, wireProtocol: protocol, requestPath })) {
     return {};
   }
+  const model = runtime.models.find(entry => entry.id === upstreamModelId);
+  if (!model) return {};
+  const route = {
+    baseUrl, wireProtocol: protocol,
+    requestPath: requestPath ?? (protocol === 'anthropic-messages' ? '/v1/messages' : '/responses'),
+  };
   const { presets, modelRegistry } = getBaseOfficialCatalog();
-  const projected = buildUserProvider({ ...config, runtimes: { [agent]: runtime } }, {
-    presets, modelRegistry, publishedPresets: getPublishedProviderPresets(),
-  });
-  const projectedTarget = resolveCustomRuntimeTarget(projected, agent, upstreamModelId);
-  if (!projectedTarget || projectedTarget.protocol !== protocol
-      || protocol === 'google-generative-ai') {
-    return {};
-  }
-  const incomingPath = allowedInferencePath(protocol);
-  const endpoint = resolveUpstreamEndpointUrl({ protocol, upstreamBaseUrl: baseUrl, requestPath }, incomingPath);
-  const projectedEndpoint = resolveUpstreamEndpointUrl({
-    protocol, upstreamBaseUrl: projectedTarget.baseUrl, requestPath: projectedTarget.requestPath,
-  }, incomingPath);
-  if (endpoint !== projectedEndpoint) return {};
-  return hostModelProxyLimits(projected.models[agent]?.find(model => model.id === upstreamModelId));
+  const projected = buildUserProvider({
+    ...config, runtimes: { [agent]: { ...runtime, models: [{ ...model, route }] } },
+  }, { presets, modelRegistry, publishedPresets: getPublishedProviderPresets() });
+  return hostModelProxyLimits(projected.models[agent]?.find(entry => entry.id === upstreamModelId));
 }
 
 export async function resolveHostModelProxyRoute(

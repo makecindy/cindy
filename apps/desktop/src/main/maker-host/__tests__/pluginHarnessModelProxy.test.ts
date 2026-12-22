@@ -61,6 +61,25 @@ describe('pluginHarnessModelProxy', () => {
       await expect(resolve()).resolves.toMatchObject({
         protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
       });
+      const responsesPreferred = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile => {
+            if (profile.id === 'minimax-cn-anthropic-messages') return { ...profile, defaultFor: [] };
+            if (profile.id === 'minimax-cn-openai-responses') return {
+              ...profile, defaultFor: ['claude-code' as const],
+              defaults: { ...profile.defaults, maxOutputTokens: 65_536 },
+            };
+            return profile;
+          }),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(responsesPreferred), { authorityCatalog: responsesPreferred });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', upstreamBaseUrl: 'https://api.minimaxi.com/anthropic',
+        maxOutputTokens: 131_072,
+      });
       const explicitDefaultPath = {
         ...registryOnly,
         modelRegistry: {
