@@ -439,7 +439,7 @@ export interface DeviceLinkContextValue {
   getPresenceAvailability(deviceId: string): boolean | null;
   getPresenceSnapshots?(): readonly PresenceSnapshot[];
   getDevicePresenceEpoch?(deviceId: string): number;
-  readDeviceList(options?: { fresh?: boolean }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
+  readDeviceList(options?: { fresh?: boolean; waitForRefresh?: true }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
     accountDirectory?: true;
     displayBudget?: { remainingMs: number } }>;
   openLink(deviceId: string): Promise<LinkAcceptPayload>;
@@ -773,6 +773,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const rosterConsumerRef = useRef<(() => (devices: DeviceView[]) => void) | null>(null);
   const rosterRequestRef = useRef<{ client: PeerLinks | null; epoch: number; route: number;
     promise: ReturnType<DeviceLinkContextValue['readDeviceList']> } | null>(null);
+  const rosterRefreshScopeRef = useRef<{ epoch: number; presenceEpoch: number } | null>(null);
   const rosterRequestGenerationRef = useRef(0);
   const rosterGenerationRef = useRef(0);
   const rosterDeniedRef = useRef(false);
@@ -949,11 +950,16 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     if (!options.fresh && pending?.client === client && pending.epoch === epoch && pending.route === route) return pending.promise;
     const generation = ++rosterRequestGenerationRef.current;
     const presenceEpochAtStart = presenceAvailabilityEpochsRef.current.next;
+    const previous = rosterRefreshScopeRef.current;
+    const joinPending = options.waitForRefresh === true && !options.fresh
+      && previous?.epoch === epoch && previous.presenceEpoch === presenceEpochAtStart;
+    rosterRefreshScopeRef.current = { epoch, presenceEpoch: presenceEpochAtStart };
     const apply = rosterConsumerRef.current?.();
     const owner = auth.accountGeneration;
     const authOwner = getMobileAuthOwner();
     const rosterGeneration = rosterGenerationRef.current;
-    const promise = rosterContinuity.read({ key: JSON.stringify([owner, DEVICE_LINK_API_BASE_URL, route, rosterGeneration]), joinPending: false,
+    const promise = rosterContinuity.read({ key: JSON.stringify([owner, DEVICE_LINK_API_BASE_URL, route, rosterGeneration]),
+      joinPending, waitForRefresh: options.waitForRefresh,
       current: () => clientRef.current === client && accountGenerationRef.current === owner
         && getSelfHostedRelayRouteGeneration() === route && rosterGenerationRef.current === rosterGeneration,
       signalingAvailable: () => true,

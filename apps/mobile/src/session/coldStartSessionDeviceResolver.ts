@@ -26,21 +26,32 @@ type Discovery = Pick<DeviceLinkContextValue, 'readDeviceList' | 'getPresenceAva
   isStale(): boolean;
 };
 
-async function readSessionDirectory({ signal, isStale, readDeviceList }: Discovery) {
+async function* readSessionDirectories({ signal, isStale, readDeviceList }: Discovery) {
   const retryDelays = [500, 1_000];
+  let waitForRefresh = false;
   for (let attempt = 0; ; attempt++) {
     if (signal.aborted || isStale()) throw new Error('Session lookup cancelled');
+    const delay = retryDelays[attempt];
+    let roster: Awaited<ReturnType<Discovery['readDeviceList']>> | undefined;
     try {
-      return await waitForRemoteSync(signal, readDeviceList);
+      roster = await waitForRemoteSync(signal, () => waitForRefresh
+        ? readDeviceList({ waitForRefresh: true }) : readDeviceList());
     } catch (error) {
-      const delay = retryDelays[attempt];
-      if (delay === undefined || signal.aborted || isStale() || !isRetryableDeviceDirectoryError(error)) throw error;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await waitForRemoteSync(signal, () => new Promise<void>(resolve => { timer = setTimeout(resolve, delay); }));
-      } finally {
-        clearTimeout(timer);
+      if (signal.aborted || isStale() || !isRetryableDeviceDirectoryError(error) || delay === undefined) throw error;
+    }
+    if (roster) {
+      yield roster;
+      if (!roster.stale || delay === undefined) return;
+      if (!waitForRefresh) {
+        waitForRefresh = true;
+        continue;
       }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await waitForRemoteSync(signal, () => new Promise<void>(resolve => { timer = setTimeout(resolve, delay); }));
+    } finally {
+      clearTimeout(timer);
     }
   }
 }
@@ -96,9 +107,30 @@ export async function resolveColdStartSessionDevice(request: Discovery): Promise
     failed = result.status === 'failed';
   }
 
-  const roster = await readSessionDirectory(request);
-  if (cancelled()) return { status: 'waiting' };
-  let waiting = cachedUnavailable || !!roster.stale || !!roster.partial;
+  for await (const roster of readSessionDirectories(request)) {
+    if (cancelled()) return { status: 'waiting' };
+    const result = await probeDirectory(request, roster, tried, unavailable);
+    if (cancelled()) return { status: 'waiting' };
+    if (result.status === 'found') return result;
+    if (result.status === 'failed') failed = true;
+    if (!roster.stale) {
+      if (cachedUnavailable || result.status === 'waiting') return { status: 'waiting' };
+      return { status: failed ? 'failed' : 'missing' };
+    }
+  }
+  return { status: 'waiting' };
+}
+
+async function probeDirectory(
+  request: Discovery,
+  roster: Awaited<ReturnType<Discovery['readDeviceList']>>,
+  tried: Set<string>,
+  unavailable: (id: string) => boolean,
+): Promise<Resolution> {
+  const { signal, isStale } = request;
+  const cancelled = () => signal.aborted || isStale();
+  let waiting = !roster.stale && !!roster.partial;
+  let failed = false;
   const candidates: Candidate[] = [];
   for (const { device, canOpen, state } of toDeviceListItems(roster.devices, Date.now(), revokedDevicesStore.getSnapshot())) {
     const id = device.deviceId;
@@ -120,6 +152,7 @@ export async function resolveColdStartSessionDevice(request: Discovery): Promise
       const candidate = candidates[next++];
       if (revokedDevicesStore.has(candidate.deviceId)) continue;
       if (unavailable(candidate.deviceId)) {
+        tried.delete(candidate.deviceId);
         waiting = true;
         continue;
       }
@@ -137,6 +170,7 @@ export async function resolveColdStartSessionDevice(request: Discovery): Promise
     const matches = await Promise.all(Array.from({ length: count }, worker));
     const match = matches.find(result => result !== undefined);
     if (match) return match;
+    if (roster.stale && failed) return { status: 'failed' };
     return { status: waiting ? 'waiting' : failed ? 'failed' : 'missing' };
   } finally {
     signal.removeEventListener('abort', stop);
