@@ -3765,6 +3765,7 @@ function ExpandedView({
               <SearchResultsBody
                 poolCapped={search.poolCapped}
                 trimmed={search.trimmed}
+                highlightQuery={search.requestQuery}
                 status={search.status}
                 results={search.results}
                 onSelect={search.handleSelect}
