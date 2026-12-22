@@ -155,6 +155,26 @@ export function shouldUseHostMcpReceipt(
   return !preservesHostPresentationTokens(engineText, receipt.fullText);
 }
 
+export function resolveHostMcpReceipt(
+  engineText: string,
+  receipt: McpToolResultReceipt,
+  status: 'done' | 'failed' | 'interrupted',
+): { useText: boolean; recoveredFailure: boolean } {
+  const useText = shouldUseHostMcpReceipt(engineText, receipt, status);
+  const recoveredFailure = status === 'done' && receipt.isError &&
+    (useText || sameMcpResultText(engineText, receipt.fullText));
+  return { useText, recoveredFailure };
+}
+
+function sameMcpResultText(engineText: string, hostText: string): boolean {
+  if (engineText === hostText) return true;
+  const engine = parsePresentationJsonEnvelope(engineText);
+  const host = engine && parsePresentationJsonEnvelope(hostText);
+  if (!engine || !host) return false;
+  const canonical = canonicalizeJson(engine.outer);
+  return canonical !== '' && canonical === canonicalizeJson(host.outer);
+}
+
 export function shouldAttachHostMcpProcessMedia(
   existingMediaCount: number,
   receipt: McpToolResultReceipt,
@@ -562,15 +582,14 @@ export function createAcpMcpResultBackfiller(opts: {
           }
         } else if (entry.toolPhase === 'end') {
           const receipt = take(key, entry.isError === true || Boolean(entry.content));
-          if (
-            receipt &&
-            typeof entry.content === 'string' &&
-            shouldUseHostMcpReceipt(entry.content, receipt, entry.isError === true ? 'failed' : 'done')
-          ) {
+          if (!receipt || typeof entry.content !== 'string') return entry;
+          const status = entry.isError === true ? 'failed' : 'done';
+          const { useText, recoveredFailure } = resolveHostMcpReceipt(entry.content, receipt, status);
+          if (useText || recoveredFailure) {
             return {
               ...entry,
-              content: clipMcpToolResultText(receipt.fullText, maxTextChars),
-              isError: entry.isError === true || receipt.isError,
+              ...(useText ? { content: clipMcpToolResultText(receipt.fullText, maxTextChars) } : {}),
+              isError: status === 'failed' || recoveredFailure,
             };
           }
         }
@@ -599,13 +618,10 @@ export function createAcpMcpResultBackfiller(opts: {
         return safeEvent;
       }
       const status = data.isError === true ? 'failed' : 'done';
-      const useText = shouldUseHostMcpReceipt(data.fullText, receipt, status);
+      const { useText, recoveredFailure } = resolveHostMcpReceipt(data.fullText, receipt, status);
       const attachMedia = shouldAttachHostMcpProcessMedia(portableMedia.length, receipt, status);
-      if (!useText && !attachMedia) {
-        return safeEvent;
-      }
-      const nextIsError = useText ? (data.isError === true || receipt.isError) : data.isError === true;
-      if (useText && receipt.isError && data.isError !== true) {
+      if (!useText && !attachMedia && !recoveredFailure) return safeEvent;
+      if (recoveredFailure) {
         if (failedByBackfill.size >= MAX_TRACKED_REMOTE_TOOLS) {
           const oldest = failedByBackfill.values().next().value;
           if (oldest !== undefined) failedByBackfill.delete(oldest);
@@ -616,12 +632,8 @@ export function createAcpMcpResultBackfiller(opts: {
         ...event,
         data: {
           ...safeData,
-          ...(useText
-            ? {
-                fullText: clipMcpToolResultText(receipt.fullText, maxTextChars),
-                isError: nextIsError,
-              }
-            : {}),
+          ...(useText ? { fullText: clipMcpToolResultText(receipt.fullText, maxTextChars) } : {}),
+          ...(useText || recoveredFailure ? { isError: status === 'failed' || recoveredFailure } : {}),
           ...(attachMedia ? { processMedia: receipt.processMedia } : {}),
         },
       };

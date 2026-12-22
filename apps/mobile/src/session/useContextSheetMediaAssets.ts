@@ -103,7 +103,7 @@ export function useContextSheetMediaAssets(input: {
       setStatus('ready');
     } catch {
       if (seq !== loadSeqRef.current) return;
-      setStatus('unavailable');
+      setStatus((current) => (current === 'ready' && assetsCache.has(input.kind) ? current : 'unavailable'));
     }
   }, [first, input.kind]);
 

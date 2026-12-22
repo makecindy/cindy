@@ -26,6 +26,7 @@ export interface HostPluginTaskExecutionPorts {
     onSilentStopSettled?(id: string, settled: (sessionId: string, reason: string) => void): () => void;
   };
   sessionCreated(id: string): void;
+  sessionPatched?(id: string, patch: Record<string, unknown>): void;
 }
 
 function unsupported(): never {
