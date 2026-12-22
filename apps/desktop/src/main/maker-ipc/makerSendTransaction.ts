@@ -129,7 +129,7 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
-import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
+import { resolveSharedTaskGuestTurnPermissionPolicy } from '../policy/executionPolicyBridgeCore.js';
 import {
   canAttachSharedGuestMemoryPolicy,
   withBlockedSharedGuestMemory,
@@ -2475,7 +2475,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const guestDispatch = withSharedGuestTurn(sess, dispatch);
             if (canAttachSharedGuestMemoryPolicy(sess)) {
               return withConfirmedSharedGuestMemory(sess, guestDispatch)({
-                turnPermissionPolicy: createSharedTaskGuestMemoryTurnPolicy(),
+                turnPermissionPolicy: resolveSharedTaskGuestTurnPermissionPolicy(),
               });
             }
             return withBlockedSharedGuestMemory(sess, guestDispatch);

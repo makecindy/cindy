@@ -166,6 +166,8 @@
   "videoRelay": "服务器视频中转",
   "screenshotRelay": "服务器截图中转",
   "packetLoss": "丢包 {{value}}",
+  "networkRoundTrip": "网络往返 {{ms}} ms",
+  "frameFetchTime": "取帧耗时 {{ms}} 毫秒",
   "roundTrip": "延迟 {{ms}} ms",
   "frameTime": "画面准备 {{ms}} ms",
   "rotate": "旋转屏幕",

@@ -617,6 +617,7 @@
     "worktreeBranchSyncFailed": "No se pudo confirmar la rama de origen guardada. Vuelve a seleccionarla.",
     "worktreeSettingsSyncFailed": "No se pudo guardar el worktree predeterminado. Puedes usar esta selección de todos modos.",
     "worktreeBranchesRetry": "No se pudieron cargar ramas. Toca para volver a intentarlo",
+    "worktreeBranchesEmpty": "No hay ramas disponibles. Toca para actualizar",
     "worktreeDetecting": "Detectando entorno…",
     "worktreeRecovering": "Reconectando y reintentando automáticamente…",
     "worktreeGitMissing": "git no detectado: instálalo primero",

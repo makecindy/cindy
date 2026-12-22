@@ -21,6 +21,7 @@ vi.mock('@/platform/appForegroundState', () => ({
 
 const h = vi.hoisted(() => ({
   push: vi.fn(),
+  routerPush: vi.fn(),
   alert: vi.fn(),
   invoke: vi.fn(),
   openLink: vi.fn(),
@@ -148,7 +149,7 @@ vi.mock('react-native-safe-area-context', async () => {
 
 vi.mock('expo-router', () => ({
   useIsFocused: () => h.focused,
-  useRouter: () => ({ back: vi.fn(), replace: vi.fn(), push: h.push }),
+  useRouter: () => ({ back: vi.fn(), replace: vi.fn(), push: h.routerPush }),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -512,6 +513,7 @@ describe('AutomationsScreen', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     h.push.mockReset();
+    h.routerPush.mockReset();
     h.alert.mockReset();
     h.invoke.mockReset();
     h.openLink.mockReset().mockResolvedValue({});
@@ -1559,6 +1561,24 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
     expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).toBeNull();
+  });
+
+  it('sends the empty-state Connect computer action through the guarded push and never through the raw router', async () => {
+    h.devices = [];
+    h.invoke.mockImplementation(async () => []);
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    const connect = container.querySelector('[data-testid="automations.empty.connectComputer"]');
+    expect(connect, 'the no-computer empty state offers Connect computer').not.toBeNull();
+    await act(async () => {
+      (connect as HTMLButtonElement).click();
+      (connect as HTMLButtonElement).click();
+    });
+    await flush();
+    expect.soft(h.routerPush).not.toHaveBeenCalled();
+    expect.soft(h.push).toHaveBeenCalledTimes(2);
+    expect(h.push).toHaveBeenNthCalledWith(1, '/devices/manage');
+    expect(h.push).toHaveBeenNthCalledWith(2, '/devices/manage');
   });
 
   it('disables autocorrect and auto-capitalisation on the automation search field', async () => {

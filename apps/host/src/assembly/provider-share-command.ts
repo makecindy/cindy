@@ -35,7 +35,7 @@ export const HOST_PROVIDER_SHARE_COMMAND_NOTES = {
   guestRead: '来宾只读端口（#23191 的 createHostGuestShareReads）读同一份 access.receivedShares，writable、assertCurrent 都取统一写权；invokeShare 由调用方注入，没有时只读动作照常，需要调用对方的 insights 由共享 Core 自己报不可用。',
   availabilityWrites: '可用性发布和用量导入也走统一写权：读分享时记下当时的代次，每个请求发出前重新捕获授权并核对仍是同一代次；代次一换就重启同步，结束旧代次的循环。已经发出的单个请求无法撤回，只保证之后的请求不再用旧代次的分享。',
   catalogGuest: '目录（providerGuestCatalog，#23128）目前仍自建一份按文档启停的已收分享；第 7 单接入时改为读这里的 access.receivedShares，需和 D8 一起改，在那之前两份并存。',
-  groupPorts: 'group 给 D4 的分组运行时：receivedShares、shareDirectory 每次调用都钉住当时的代次（代次换了抛 PRECONDITION_FAILED「Provider share scope changed」，state() 返回 unavailable）；shareChanged 在分组配置变化后让可用性重新分类。转分享 kick、notifyShareCatalogChanged 和执行授权仍归 6b/6c（D5），第 7 单原样传入。',
+  groupPorts: 'group 给 D4 的分组运行时：receivedShares、shareDirectory 每次调用都钉住当时的代次（代次换了抛 PRECONDITION_FAILED「Provider share scope changed」，state() 返回 unavailable）；shareChanged 在分组配置变化后让可用性重新分类。分组侧转分享执行者（清理、移出失效成员、记录共享主机，含 kick）由 assembly/provider-group-reshare.ts 提供，第 7 单接入；notifyShareCatalogChanged 和执行授权仍归 6b/6c（D5），第 7 单原样传入。',
 } as const;
 
 type AuthorityInputs = Pick<ShareWriteAuthoritySources, 'lease' | 'leaseProfile'>;

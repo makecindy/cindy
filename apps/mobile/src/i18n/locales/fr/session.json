@@ -617,6 +617,7 @@
     "worktreeBranchSyncFailed": "Impossible de confirmer la branche source enregistrée : refaites la sélection de branche",
     "worktreeSettingsSyncFailed": "Impossible d'enregistrer le worktree par défaut. Vous pouvez tout de même utiliser cette sélection.",
     "worktreeBranchesRetry": "Impossible de charger les branches. Touchez pour réessayer",
+    "worktreeBranchesEmpty": "Aucune branche disponible. Touchez pour actualiser",
     "worktreeDetecting": "Détection de l'environnement…",
     "worktreeRecovering": "Reconnexion et nouvelle tentative automatique…",
     "worktreeGitMissing": "git non détecté : installez-le d'abord",

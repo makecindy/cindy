@@ -229,6 +229,81 @@ it.each([
   expect(screen.getByText(zhCN.ipcError[code])).toBeTruthy();
 });
 
+const reselectModelCopy: Record<(typeof SUPPORTED_LOCALES)[number], string> = {
+  en: 'select the model again', 'zh-CN': '再重新选择该模型', 'zh-TW': '再重新選擇該模型',
+  ja: 'モデルを選び直してください', ko: '모델을 다시 선택하세요', es: 'vuelve a seleccionar el modelo',
+  fr: 'Sélectionnez ensuite à nouveau le modèle', de: 'Wähle das Modell dann erneut',
+  'pt-PT': 'selecione novamente o modelo', 'pt-BR': 'selecione o modelo novamente', id: 'pilih kembali modelnya',
+  'zh-Hant-x-lzh': '再擇該模型', 'zh-Hans-x-lzh': '再择该模型',
+};
+it.each(SUPPORTED_LOCALES)('asks to select the model again after setting its window in %s', locale => {
+  const catalog = locales[locale];
+  const custom = catalog.newChat.chatInput.modelWindowUnknown.custom;
+  expect(catalog.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN).toContain(reselectModelCopy[locale]);
+  expect(custom).toContain(reselectModelCopy[locale]);
+  expect(custom).not.toMatch(/重试|重試|再试|再試|再試行|다시 시도|retry|versuche es|intentarlo|réessayez|tente novamente|coba lagi/i);
+});
+
+const connectionComputerCopy: Record<(typeof SUPPORTED_LOCALES)[number], string> = {
+  en: 'on the computer where its connection is configured',
+  'zh-CN': '在配置该连接的电脑上',
+  'zh-TW': '在設定該連線的電腦上',
+  'zh-Hans-x-lzh': '于设此连接之机',
+  'zh-Hant-x-lzh': '於設此連接之機',
+  ja: 'この接続を設定したコンピューターで',
+  ko: '이 연결을 설정한 컴퓨터에서',
+  de: 'auf dem Computer, auf dem die Verbindung eingerichtet ist',
+  es: 'en la computadora donde está configurada la conexión',
+  fr: "sur l'ordinateur où la connexion est configurée",
+  'pt-BR': 'no computador onde a conexão está configurada',
+  'pt-PT': 'no computador onde a ligação está configurada',
+  id: 'di komputer tempat koneksinya dikonfigurasi',
+};
+it.each(SUPPORTED_LOCALES)('names the computer that holds the connection, not the one running the task, in %s', locale => {
+  const catalog = locales[locale];
+  for (const copy of [catalog.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN, catalog.newChat.chatInput.modelWindowUnknown.custom]) {
+    expect(copy.toLowerCase()).toContain(connectionComputerCopy[locale].toLowerCase());
+    expect(copy).not.toContain('SSH');
+  }
+});
+
+it.each(SUPPORTED_LOCALES)('names the exact setting for an unverified custom model window in %s', async locale => {
+  const catalog = locales[locale];
+  const i18n = createInstance();
+  await i18n.init({ lng: locale, resources: { [locale]: { translation: catalog } }, interpolation: { escapeValue: false } });
+  const { advanced } = catalog.settings.providers.models;
+  const detail = 'Pi final context window could not be verified (target-window-unverified: target model fixture-route/fixture-model has no verified context window)';
+  const wrapped = `Error invoking remote method 'maker:set-model': Error: [MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] ${detail}`;
+  const surfaces = (error: string) => [
+    <ErrorBanner error={error} agentKind="pi" inputNotDispatched onRetry={vi.fn()} onReselectFailedModel={vi.fn()} />,
+    <ErrorMessageCard message={error} />,
+  ];
+  for (const error of [`[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] ${detail}`, wrapped]) {
+    for (const surface of surfaces(error)) {
+      const { container, unmount } = render(<I18nextProvider i18n={i18n}>{surface}</I18nextProvider>);
+      for (const label of [catalog.settings.title, catalog.settings.tabs.providers, advanced.open, advanced.contextLimit]) {
+        expect(container.textContent).toContain(label);
+      }
+      expect(container.innerHTML).not.toContain('fixture-');
+      unmount();
+    }
+  }
+  for (const error of [
+    `[PRECONDITION_FAILED] ${detail}`,
+    `[INTERNAL] MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN ${detail}`,
+    `The service mentioned [MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] ${detail}`,
+    '[MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN] missing',
+  ]) {
+    for (const surface of surfaces(error)) {
+      const { container, unmount } = render(<I18nextProvider i18n={i18n}>{surface}</I18nextProvider>);
+      expect(container.textContent).not.toContain(catalog.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN);
+      unmount();
+    }
+  }
+  const custom = i18n.t('newChat.chatInput.modelWindowUnknown.custom', { model: 'Fixture Model', provider: 'Fixture Provider' });
+  for (const label of ['Fixture Model', 'Fixture Provider', advanced.open, advanced.contextLimit]) expect(custom).toContain(label);
+});
+
 it.each([
   [undefined, zhCN.chat.errorBanner.upstreamServerError],
   ['openai', zhCN.chat.errorBanner.upstreamServerErrorWithProvider.replace('{{provider}}', 'OpenAI')],
