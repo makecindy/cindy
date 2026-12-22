@@ -7,6 +7,7 @@ const mediaLibrary = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   exeForMetadata: vi.fn(),
   getPermissionsAsync: vi.fn(),
+  requestPermissionsAsync: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -31,6 +32,7 @@ vi.mock('expo-media-library/legacy', () => ({
     return { remove: () => mediaLibrary.listeners.delete(listener) };
   },
   getPermissionsAsync: mediaLibrary.getPermissionsAsync,
+  requestPermissionsAsync: mediaLibrary.requestPermissionsAsync,
 }));
 vi.mock('expo-image-manipulator', () => ({
   ImageManipulator: { manipulate: vi.fn() },
@@ -60,6 +62,7 @@ beforeEach(() => {
   platform.os = 'ios';
   mediaLibrary.exeForMetadata.mockReset();
   mediaLibrary.getPermissionsAsync.mockReset();
+  mediaLibrary.requestPermissionsAsync.mockReset();
   mediaLibrary.getPermissionsAsync.mockResolvedValue({ granted: true, accessPrivileges: 'all' });
 });
 
@@ -223,6 +226,20 @@ describe('useContextSheetMediaAssets', () => {
       await oldPrefetch;
     });
     expect(result.current.assets).toEqual([]);
+  });
+
+  it('系统授权弹窗期间的未授权预取，不会擦掉弹窗确认后读到的照片', async () => {
+    mediaLibrary.getPermissionsAsync.mockResolvedValue({ granted: false, canAskAgain: true });
+    let answerPrompt!: (permission: { granted: boolean; accessPrivileges: string }) => void;
+    mediaLibrary.requestPermissionsAsync.mockReturnValueOnce(new Promise((resolve) => { answerPrompt = resolve; }));
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
+    await act(async () => {});
+
+    await act(() => prefetchContextSheetMediaAssets('recent'));
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    await act(async () => { answerPrompt({ granted: true, accessPrivileges: 'all' }); });
+    expect(result.current.status).toBe('ready');
+    expect(result.current.assets).toEqual(library);
   });
 
   it('读取失败后，同一条照片条之后被别处刷新成功时恢复显示', async () => {

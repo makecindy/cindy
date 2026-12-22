@@ -143,11 +143,12 @@ export function useContextSheetMediaAssets(input: {
       return;
     }
     try {
-      const readSeq = ++lastReadSeq;
+      let readSeq = ++lastReadSeq;
       const { permission: current, permissionMs } = await readPhotoPermission();
       let permission = current;
       if (!permission.granted && permission.canAskAgain && requestIfNeeded) {
         permission = await MediaLibrary.requestPermissionsAsync(false, ['photo']);
+        readSeq = ++lastReadSeq;
       }
       if (seq !== loadSeqRef.current) return;
       setLibraryReadable(permission.granted);
