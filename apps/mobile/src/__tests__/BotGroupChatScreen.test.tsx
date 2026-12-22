@@ -1125,6 +1125,105 @@ describe('group timeline', () => {
     }
   });
 
+  it.each([
+    { width: 280, hinge: false, scrolls: true },
+    { width: 860, hinge: true, scrolls: true },
+    { width: 560, hinge: false, scrolls: false },
+  ])('leaves room for more reactions in the Android chat pane ($width, hinge=$hinge)', async ({ width, hinge, scrolls }) => {
+    const originalWindow = h.window;
+    onTestFinished(() => { h.window = originalWindow; });
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const geometry = { width, height: 840, insets: { top: 24, bottom: 20, left: 0, right: 0 },
+      regularWidth: width >= 600, regularHeight: true, barEdge: 'none' as const, regions: hinge
+        ? [{ x: 516, y: 0, width: 24, height: 840, kind: 'division' as const }] : [], reservedRegionsSupported: hinge };
+    const graph = sessionPaneLayout(geometry);
+    if (hinge) expect(graph.detail.width).toBe(320);
+    h.platform.OS = 'android';
+    h.window = { ...h.window, width, height: geometry.height };
+    h.insets = geometry.insets;
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    h.chat.state = { kind: 'ready', group: group({ serverBacked: true, openPlan: null, messages: [
+      message(messageId, 1, { authorKind: 'user', content: 'Synthetic group message' }),
+    ] }) };
+    await act(async () => root.render(
+      <GeometryContext.Provider value={geometry}>
+        <PaneViewportProvider value={{ ...graph.detail, height: geometry.height }}>
+          <BotGroupChatScreen deviceId="" deviceName="" groupId="g1" />
+        </PaneViewportProvider>
+      </GeometryContext.Provider>,
+    ));
+    await openTopicMenu(messageId);
+    const shell = byId('botGroup.messageMenu.quickReactions')!;
+    expect(shell).not.toBeNull();
+    const more = byId('botGroup.messageMenu.react.more')!;
+    expect(shell.contains(more)).toBe(true);
+    expect(shell.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]')).toHaveLength(7);
+    const scrollId = 'botGroup.messageMenu.quickReactionsScroll';
+    const scroll = byId(scrollId);
+    if (scrolls) {
+      expect(scroll).not.toBeNull();
+      expect(h.scrolls[scrollId].horizontal).toBe(true);
+      expect(h.scrolls[scrollId].keyboardShouldPersistTaps).toBe('handled');
+      expect(scroll!.contains(more)).toBe(false);
+      expect(scroll!.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]')).toHaveLength(6);
+    } else {
+      expect(scroll).toBeNull();
+    }
+    await click('botGroup.messageMenu.react.more');
+    expect(byId('botGroup.messageMenu')).toBeNull();
+    expect(byId('botGroup.reactions.pickerGrid')).not.toBeNull();
+  });
+
+  it('keeps a single open group reaction menu usable while Android unfolds and refolds', async () => {
+    const originalWindow = h.window;
+    onTestFinished(() => { h.window = originalWindow; });
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    h.platform.OS = 'android';
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    h.chat.state = { kind: 'ready', group: group({ serverBacked: true, openPlan: null, messages: [
+      message(messageId, 1, { authorKind: 'user', content: 'Synthetic group reply' }),
+    ] }) };
+    const atWidth = async (width: number) => {
+      const geometry = { width, height: 840, insets: { top: 24, bottom: 20, left: 0, right: 0 },
+        regularWidth: width >= 600, regularHeight: true, barEdge: 'none' as const, regions: [], reservedRegionsSupported: false };
+      const layout = sessionPaneLayout(geometry);
+      h.window = { ...h.window, width, height: geometry.height };
+      h.insets = geometry.insets;
+      await act(async () => root.render(
+        <GeometryContext.Provider value={geometry}>
+          <PaneViewportProvider value={{ ...layout.detail, height: geometry.height }}>
+            <BotGroupChatScreen deviceId="" deviceName="" groupId="g1" />
+          </PaneViewportProvider>
+        </GeometryContext.Provider>,
+      ));
+    };
+
+    await atWidth(280);
+    await openTopicMenu(messageId);
+    const tray = byId('botGroup.messageMenu.quickReactions')!;
+    const entries = () => Array.from(tray.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]'))
+      .map(button => button.getAttribute('data-testid'));
+    const first = entries();
+    const scrollId = 'botGroup.messageMenu.quickReactionsScroll';
+    expect(first).toHaveLength(7);
+    expect(byId(scrollId)).not.toBeNull();
+    await atWidth(820);
+    expect(byId('botGroup.messageMenu.quickReactions')).toBe(tray);
+    expect(entries()).toEqual(first);
+    expect(byId(scrollId)).toBeNull();
+    await atWidth(280);
+    expect(byId('botGroup.messageMenu.quickReactions')).toBe(tray);
+    expect(entries()).toEqual(first);
+    expect(entries().at(-1)).toBe('botGroup.messageMenu.react.more');
+    expect(byId(scrollId)).not.toBeNull();
+    await click('botGroup.messageMenu.react.more');
+    expect(byId('botGroup.messageMenu')).toBeNull();
+    expect(byId('botGroup.reactions.pickerGrid')).not.toBeNull();
+    expect(h.chat.react).not.toHaveBeenCalled();
+  });
+
   it('keeps the last long-press action reachable below quick reactions in landscape', async () => {
     const originalWindow = h.window;
     const messageId = '11111111-1111-4111-8111-111111111111';
