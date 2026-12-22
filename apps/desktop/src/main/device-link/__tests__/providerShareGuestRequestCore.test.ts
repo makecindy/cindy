@@ -406,6 +406,122 @@ describe('remote status of a repeated same-ID request', () => {
     await expect(h.read()).resolves.toBe('approved');
   });
 
+  async function overlap(h: ReturnType<typeof remoteHarness>, second: () => Promise<unknown>, last: ProviderShareRequestState,
+    first = reply('pending')) {
+    const firstReply = Promise.withResolvers<ProviderShareRequestState>();
+    const secondReply = Promise.withResolvers<ProviderShareRequestState>();
+    const calls = h.sendRequest.mock.calls.length;
+    h.sendRequest.mockReturnValueOnce(firstReply.promise).mockReturnValueOnce(secondReply.promise);
+    const accepting = h.accept('phone');
+    const following = second();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.sendRequest).toHaveBeenCalledTimes(calls + 2);
+    firstReply.resolve(first);
+    secondReply.resolve(last);
+    return Promise.all([accepting, following]);
+  }
+
+  it.each(['approved', 'rejected', 'expired', 'withdrawn'] as const)(
+    'keeps %s for the first phone when a second phone receives it as the first accept returns', async status => {
+      vi.useFakeTimers();
+      const h = remoteHarness();
+      await expect(overlap(h, () => h.accept('second-phone'), reply(status))).resolves.toMatchObject([
+        { status: 'pending', requestId: 'request-1' }, { status },
+      ]);
+      await expect(h.read()).resolves.toBe(status);
+      await expect(h.read('second-phone')).resolves.toBe('unknown');
+      await expect(h.read('stranger')).resolves.toBe('unknown');
+      await vi.advanceTimersByTimeAsync(40);
+      await expect(h.read()).resolves.toBe(status);
+      expect(h.settled).toEqual([]);
+      expect(h.getRequest).not.toHaveBeenCalled();
+      expect(h.log.filter(entry => entry === 'refresh:approved')).toHaveLength(status === 'approved' ? 1 : 0);
+    },
+  );
+
+  it.each(['same region', 'cross region'] as const)(
+    'keeps an approval that the desktop receives as the first phone accept returns (%s)', async scope => {
+      vi.useFakeTimers();
+      const refresh = vi.fn(async () => {});
+      const h = remoteHarness({
+        refreshReceived: refresh,
+        ...(scope === 'cross region' ? {
+          resolveLink: async () => ({ invitation: link, region: 'cn' as const }),
+          crossRegion: {
+            ...harness().sources.crossRegion, refresh,
+            sendRequest: async () => ({ state: await h.sendRequest(), requestToken: 'fixture' }),
+          },
+        } : {}),
+      });
+      await overlap(h, () => h.requests.send(link), reply('approved'));
+      await expect(h.read()).resolves.toBe('approved');
+      expect(h.settled).toEqual([]);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(h.session.pending.size).toBe(0);
+    },
+  );
+
+  it('tells an already waiting desktop once when two phone accepts overlap', async () => {
+    vi.useFakeTimers();
+    const h = remoteHarness();
+    await h.requests.send(link);
+    await overlap(h, () => h.accept('second-phone'), reply('approved'));
+    await vi.advanceTimersByTimeAsync(40);
+    await expect(h.read()).resolves.toBe('approved');
+    expect(h.settled).toMatchObject([{ requestId: 'request-1', status: 'approved' }]);
+    expect(h.getRequest).not.toHaveBeenCalled();
+  });
+
+  it('polls a pending reply that arrives after the approval and reports the result once', async () => {
+    vi.useFakeTimers();
+    const h = remoteHarness();
+    const first = Promise.withResolvers<ProviderShareRequestState>();
+    h.sendRequest.mockReturnValueOnce(first.promise).mockResolvedValueOnce(reply('approved'));
+    const accepting = h.accept('phone');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(h.accept('second-phone')).resolves.toEqual({ status: 'approved' });
+    first.resolve(reply('pending'));
+    await expect(accepting).resolves.toMatchObject({ status: 'pending' });
+    await expect(h.read()).resolves.toBe('pending');
+    h.getRequest.mockResolvedValueOnce(reply('approved'));
+    await vi.advanceTimersByTimeAsync(40);
+    await expect(h.read()).resolves.toBe('approved');
+    expect(h.getRequest).toHaveBeenCalledTimes(1);
+    expect(h.settled).toHaveLength(1);
+  });
+
+  it('keeps an overlapping approval inside the account that requested it', async () => {
+    vi.useFakeTimers();
+    const h = remoteHarness();
+    const previous = h.session;
+    let session = previous;
+    let previousCurrent = true;
+    previous.current = () => previousCurrent;
+    h.sources.session = () => session;
+    await overlap(h, () => h.accept('second-phone'), reply('approved'));
+    previousCurrent = false;
+    session = { ...previous, pending: new Map(), current: () => true };
+    await expect(h.read()).resolves.toBe('unknown');
+    await h.accept('phone');
+    await expect(h.read()).resolves.toBe('pending');
+    session = previous;
+    await expect(h.read()).resolves.toBe('unknown');
+    previousCurrent = true;
+    await expect(h.read()).resolves.toBe('approved');
+  });
+
+  it('retires an overlapping approval at the original request deadline', async () => {
+    vi.useFakeTimers();
+    const h = remoteHarness();
+    const until = (lifetime: number) => new Date(Date.now() + lifetime).toISOString();
+    await overlap(h, () => h.accept('second-phone'), { ...reply('approved'), expiresAt: until(600_000) },
+      { ...reply('pending'), expiresAt: until(1_000) });
+    await vi.advanceTimersByTimeAsync(60_999);
+    await expect(h.read()).resolves.toBe('approved');
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(h.read()).resolves.toBe('unknown');
+  });
+
   it.each(['same account resumes', 'new account'] as const)(
     'keeps the approval with its own account when the boundary changes during refresh (%s)', async outcome => {
       vi.useFakeTimers();
