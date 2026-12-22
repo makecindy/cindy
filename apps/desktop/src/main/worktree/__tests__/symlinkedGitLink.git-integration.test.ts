@@ -47,6 +47,7 @@ import {
   setWorktreeAutoCleanupPolicy,
   type IdleCleanupDeps,
 } from '../idleWorktreeCleanup';
+import { WorktreeProbeQueue } from '../worktreeProbeQueue';
 import * as worktreeStore from '../worktreeStore';
 
 type PolicyStore = NonNullable<Parameters<typeof _setWorktreeAutoCleanupPolicyStoreForTest>[0]>;
@@ -90,7 +91,7 @@ function fixture(link: 'own' | 'symlink', protection: Protection = 'none', ahead
   fs.mkdirSync(metadata, { recursive: true });
   fs.writeFileSync(path.join(metadata, 'HEAD'), 'ref: refs/heads/cindy/target\n');
   fs.writeFileSync(path.join(metadata, 'commondir'), '../..\n');
-  fs.writeFileSync(path.join(metadata, 'gitdir'), path.join(target, '.git') + '\n');
+  fs.writeFileSync(path.join(metadata, 'gitdir'), path.join(target, '.git').split(path.sep).join('/') + '\n');
   if (link === 'own') {
     fs.writeFileSync(path.join(target, '.git'), `gitdir: ${metadata}\n`);
     git('-C', target, 'read-tree', 'HEAD');
@@ -98,6 +99,7 @@ function fixture(link: 'own' | 'symlink', protection: Protection = 'none', ahead
   if (protection === 'locked') fs.writeFileSync(path.join(metadata, 'locked'), '');
   const deps: IdleCleanupDeps = {
     probeScope: root,
+    probeQueue: new WorktreeProbeQueue(() => false),
     readActiveSessionPaths: async () => protection === 'active' || protection === 'running'
       ? [{ path: target, running: protection === 'running' }] : [],
     listFailedRecyclePaths: async () => [],
@@ -331,7 +333,7 @@ describe('diagnostics when a managed .git cannot be checked', () => {
       const checkout = path.join(repo, '.cindy-worktrees', name);
       fs.mkdirSync(checkout);
       fs.cpSync(path.join(repo, '.git', 'worktrees', 'target'), metadata, { recursive: true });
-      fs.writeFileSync(path.join(metadata, 'gitdir'), path.join(checkout, '.git') + '\n');
+      fs.writeFileSync(path.join(metadata, 'gitdir'), path.join(checkout, '.git').split(path.sep).join('/') + '\n');
       fs.writeFileSync(path.join(checkout, '.git'), `gitdir: ${metadata}\n`);
     }
     const links = new Set(names.map(name => path.join(path.dirname(target), name, '.git')));

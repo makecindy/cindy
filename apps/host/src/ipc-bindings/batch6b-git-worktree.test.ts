@@ -1053,7 +1053,7 @@ for (const protection of ['none', 'locked', 'keep'] as const) {
     git('branch', 'cindy/symlinked', 'main');
     fs.writeFileSync(path.join(metadata, 'HEAD'), 'ref: refs/heads/cindy/symlinked\n');
     fs.writeFileSync(path.join(metadata, 'commondir'), '../..\n');
-    fs.writeFileSync(path.join(metadata, 'gitdir'), path.join(target, '.git') + '\n');
+    fs.writeFileSync(path.join(metadata, 'gitdir'), path.join(target, '.git').split(path.sep).join('/') + '\n');
     fs.symlinkSync(path.join(repo, '.git'), path.join(target, '.git'), 'junction');
     if (protection === 'locked') fs.writeFileSync(path.join(metadata, 'locked'), '');
     if (protection === 'keep') fs.writeFileSync(path.join(target, '.worktree-keep'), '');
