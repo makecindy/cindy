@@ -165,6 +165,14 @@ function guestDataBelongsTo(deps: GuestAdoptionCoreDeps, ownerId: string): boole
   return claim.status === 'unclaimed' || (claim.status === 'claimed' && claim.ownerId === ownerId);
 }
 
+function ownsGuestData(deps: GuestAdoptionCoreDeps, ownerId: string): boolean {
+  try {
+    return guestDataBelongsTo(deps, ownerId);
+  } catch {
+    return false;
+  }
+}
+
 function targetHasContent(deps: GuestAdoptionCoreDeps, ownerId: string): boolean {
   const targetDb = deps.ownerDbPath(ownerId);
   if (deps.fileExists(targetDb)) {
@@ -360,6 +368,11 @@ export async function resolveGuestAdoption(
     await applyAdoption(deps, ownerId, record.selection, true, listener);
     return { kind: 'adopted' };
   }
+  if (decision?.accept === false) {
+    writeRecord(deps, ownerId, 'declined');
+    if (ownsGuestData(deps, ownerId)) deps.keepNativeSubscriptionsWithGuest(ownerId);
+    return { kind: 'declined' };
+  }
   let offer: GuestAdoptionOffer | null;
   try {
     offer = inspectGuestAdoptionOffer(deps, ownerId);
@@ -369,11 +382,6 @@ export async function resolveGuestAdoption(
   }
   if (!offer) return { kind: 'not-applicable' };
   if (!decision) return { kind: 'decision-required', offer };
-  if (!decision.accept) {
-    writeRecord(deps, ownerId, 'declined');
-    deps.keepNativeSubscriptionsWithGuest(ownerId);
-    return { kind: 'declined' };
-  }
   const selection = normalizeSelection(decision.selection, offer.counts);
   writeRecord(deps, ownerId, 'adopting', selection);
   await applyAdoption(deps, ownerId, selection, false, listener);

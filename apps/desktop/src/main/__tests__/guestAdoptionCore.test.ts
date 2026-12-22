@@ -410,4 +410,29 @@ describe('resolveGuestAdoption', () => {
     });
     await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toEqual({ kind: 'not-applicable' });
   });
+
+  it('lets the person opt out even when the guest content can no longer be read', async () => {
+    const unreadable = harness({
+      readDbSummary: () => {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      },
+    });
+    await expect(resolveGuestAdoption(unreadable.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'declined',
+    });
+    expect(parseGuestAdoptionRecord(unreadable.records.get(OWNER) ?? null)).toMatchObject({ status: 'declined' });
+    expect(unreadable.deps.keepNativeSubscriptionsWithGuest).toHaveBeenCalledWith(OWNER);
+    expect(unreadable.deps.adoptDatabase).not.toHaveBeenCalled();
+    await expect(resolveGuestAdoption(unreadable.deps, OWNER, undefined)).resolves.toEqual({ kind: 'declined' });
+
+    const unclear = harness({
+      readGuestDataOwner: () => {
+        throw new Error('owner marker unreadable');
+      },
+    });
+    await expect(resolveGuestAdoption(unclear.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'declined',
+    });
+    expect(unclear.deps.keepNativeSubscriptionsWithGuest).not.toHaveBeenCalled();
+  });
 });
