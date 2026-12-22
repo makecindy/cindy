@@ -44,6 +44,7 @@ interface SurfaceRecord {
   requestedBounds: RsbNativePopupBounds;
   requestedVisible: boolean;
   boundsRevision: number;
+  closing: { notifyClosed: boolean; detached: boolean } | null;
   openerPinRelease: (() => void) | null;
   popupPinRelease: (() => void) | null;
   claimTimer: ReturnType<typeof setTimeout> | null;
@@ -123,7 +124,7 @@ function usesPopupUpdates(): boolean {
 
 function applyPopupUpdate(record: SurfaceRecord): { visible: boolean } | null {
   try {
-    if (!record.requestedVisible || record.crash !== null) {
+    if (record.closing || !record.requestedVisible || record.crash !== null) {
       record.view.setVisible(false);
       return { visible: false };
     }
@@ -163,18 +164,20 @@ function applyVisibility(record: SurfaceRecord): void {
   }
 }
 
-function detachView(record: SurfaceRecord): void {
+function detachView(record: SurfaceRecord): boolean {
   try {
     if (!record.ownerWindow.isDestroyed()) {
       record.ownerWindow.contentView.removeChildView(record.view);
     }
+    return true;
   } catch {
+    return false;
   }
 }
 
 function cleanupSurface(record: SurfaceRecord, notifyClosed: boolean): void {
   if (surfaces.get(record.surfaceId) !== record) return;
-  if (notifyClosed) {
+  if (record.closing?.notifyClosed ?? notifyClosed) {
     sendEvent(record, { surfaceId: record.surfaceId, type: 'closed' });
   }
   surfaces.delete(record.surfaceId);
@@ -183,12 +186,33 @@ function cleanupSurface(record: SurfaceRecord, notifyClosed: boolean): void {
   record.claimTimer = null;
   record.detachOwnerObservers?.();
   record.detachOwnerObservers = null;
-  detachView(record);
+  if (!record.closing?.detached) detachView(record);
   record.openerPinRelease?.();
   record.popupPinRelease?.();
   record.openerPinRelease = null;
   record.popupPinRelease = null;
   if (record.tabId) registry?.release(record.tabId, record.webContents.id);
+}
+
+function closeSurface(record: SurfaceRecord, notifyClosed: boolean): boolean {
+  if (!usesPopupUpdates()) {
+    cleanupSurface(record, notifyClosed);
+    if (!record.webContents.isDestroyed()) record.webContents.close();
+    return true;
+  }
+
+  const closing = record.closing ??= { notifyClosed, detached: false };
+  record.requestedVisible = false;
+  applyPopupUpdate(record);
+  closing.detached ||= detachView(record);
+  try {
+    if (!record.webContents.isDestroyed()) record.webContents.close();
+  } catch (err) {
+    log.warn('failed to close native popup', { surfaceId: record.surfaceId, err });
+  }
+  if (!closing.detached && !record.webContents.isDestroyed()) return false;
+  cleanupSurface(record, notifyClosed);
+  return true;
 }
 
 function installSurfaceObservers(record: SurfaceRecord): void {
@@ -250,6 +274,7 @@ export function createRsbNativePopupSurface(
     requestedBounds: { x: 0, y: 0, width: 1, height: 1 },
     requestedVisible: false,
     boundsRevision: 0,
+    closing: null,
     openerPinRelease: null,
     popupPinRelease: null,
     claimTimer: null,
@@ -263,8 +288,7 @@ export function createRsbNativePopupSurface(
   installSurfaceObservers(record);
   const handleOwnerDestroyed = () => {
     if (surfaces.get(surfaceId) !== record) return;
-    cleanupSurface(record, false);
-    if (!popupContents.isDestroyed()) popupContents.close();
+    closeSurface(record, false);
   };
   const handleOwnerNavigation = (
     _event: Electron.Event,
@@ -273,8 +297,7 @@ export function createRsbNativePopupSurface(
     isMainFrame: boolean,
   ) => {
     if (!isMainFrame || isSameDocument || surfaces.get(surfaceId) !== record) return;
-    cleanupSurface(record, true);
-    if (!popupContents.isDestroyed()) popupContents.close();
+    closeSurface(record, true);
   };
   record.detachOwnerObservers = subscribeWebContentsEvents(hostContents,
     ['destroyed', handleOwnerDestroyed, 'once'],
@@ -283,8 +306,7 @@ export function createRsbNativePopupSurface(
   record.claimTimer = setTimeout(() => {
     if (surfaces.get(surfaceId) !== record || record.tabId) return;
     log.warn('disposing unclaimed native popup surface', { surfaceId });
-    cleanupSurface(record, false);
-    if (!popupContents.isDestroyed()) popupContents.close();
+    closeSurface(record, false);
   }, RSB_NATIVE_POPUP_CLAIM_TIMEOUT_MS);
   record.claimTimer.unref?.();
   return surfaceId;
@@ -325,7 +347,7 @@ function claimSurface(
   tabId: string,
 ): RsbNativePopupClaimResult {
   const record = surfaces.get(surfaceId);
-  if (!record || record.webContents.isDestroyed()) return { alive: false };
+  if (!record || record.closing || record.webContents.isDestroyed()) return { alive: false };
   if (record.ownerWebContents && record.ownerWebContents.id !== event.sender.id) {
     throwIpcError('PERMISSION_DENIED', 'native popup surface belongs to another window');
   }
@@ -447,6 +469,9 @@ export function registerRsbNativePopupSurfaceIpc(tabRegistry: TabRegistry): void
       if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision <= record.boundsRevision) {
         throwIpcError('INVALID_PARAMS', 'native popup bounds revision is stale');
       }
+      if (record.closing && raw.visible) {
+        throwIpcError('NOT_FOUND', 'native popup is closing');
+      }
       record.boundsRevision = revision;
       record.requestedBounds = bounds;
       record.requestedVisible = raw.visible;
@@ -473,6 +498,7 @@ export function registerRsbNativePopupSurfaceIpc(tabRegistry: TabRegistry): void
     assertTrustedAppRendererEvent(event);
     const raw = requireObject(input, 'native popup command');
     const record = assertSurfaceOwner(event, parseSurfaceId(raw));
+    if (record.closing) throwIpcError('NOT_FOUND', 'native popup is closing');
     const command = requireEnum(
       raw.command,
       ['navigate', 'reload', 'go-back', 'go-forward', 'stop'] as const,
@@ -489,8 +515,7 @@ export function registerRsbNativePopupSurfaceIpc(tabRegistry: TabRegistry): void
     const raw = requireObject(input, 'native popup close');
     const record = findSurfaceOwner(event, parseSurfaceId(raw));
     if (!record) return { ok: true };
-    cleanupSurface(record, false);
-    if (!record.webContents.isDestroyed()) record.webContents.close();
+    if (!closeSurface(record, false)) throwIpcError('INTERNAL', 'native popup close was not confirmed');
     return { ok: true };
   });
 }
