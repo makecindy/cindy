@@ -1387,3 +1387,51 @@ it('releases held input when a controlling lease departs while another lease sta
     query.mockRestore();
   }
 });
+
+it('cancels a waiting lease start when stopped without disturbing the in-flight sibling start', async () => {
+  const c = childProcess();
+  let releaseBinary!: (value: string) => void;
+  let binaryCalls = 0;
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+    return c.typed;
+  });
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'darwin',
+    resolveBinary: () => {
+      binaryCalls += 1;
+      if (binaryCalls === 1) {
+        return new Promise<string>((resolve) => {
+          releaseBinary = resolve;
+        });
+      }
+      return Promise.resolve('/test/input');
+    },
+    spawn,
+  });
+  try {
+    const start1 = host.start('1', undefined, 'lease-1');
+    await flush();
+    const start2 = host.start('2', undefined, 'lease-2');
+    await flush();
+
+    host.stop('lease-2', '2');
+    releaseBinary('/test/input');
+
+    await expect(start1).resolves.toBeUndefined();
+    await expect(start2).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    host.stop('lease-1', '1');
+    expect(c.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
+  } finally {
+    host.stop();
+    c.exit();
+    query.mockRestore();
+  }
+});

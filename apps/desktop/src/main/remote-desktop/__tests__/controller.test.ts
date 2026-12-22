@@ -3842,4 +3842,109 @@ describe('multi-display concurrent leases', () => {
     await expect(queued).rejects.toThrow('DESKTOP_DISABLED');
     expect(h.controller.state).toBeNull();
   });
+
+  it('rejects resume after a non-covered user stop following a covered exit and bounds coveredExits', async () => {
+    const h = multiHarness(twoDisplays);
+    let coverUp = true;
+    h.deps.lockScreen = vi.fn(async () => {});
+    h.deps.coverLockFailure = vi.fn(async () => {});
+    h.deps.protectOnExit = vi.fn(async () => 'covered' as const);
+    h.deps.exitCoverUp = () => coverUp;
+    h.deps.hostIdle = () => ({ awayAfterMs: 60_000, keepWhileWorking: false });
+
+    const round1 = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '1',
+      lockOnExit: true,
+    })) as RemoteDesktopLease;
+    await h.controller.request('viewer', { op: 'control', lease: round1.lease, enabled: true });
+    await h.controller.stop('viewer', true, 'heartbeat-expired');
+
+    const round2 = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '1',
+      resume: true,
+      lockOnExit: true,
+    })) as RemoteDesktopLease;
+    expect(round2.lease).not.toBe(round1.lease);
+
+    h.controller.stopByUser();
+    expect(coverUp).toBe(true);
+    await expect(
+      h.controller.request('viewer', { op: 'start', displayId: '1', resume: true }),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+
+    const internal = h.controller as unknown as {
+      userStopped: Map<string, Set<string>>;
+      coveredExits: Map<string, Set<string>>;
+      markUserStopped(peer: string, lease: string): void;
+      markCoveredExit(peer: string, lease: string): void;
+    };
+    for (let i = 0; i < 80; i += 1) {
+      const id = `covered-lease-${i}`;
+      internal.markUserStopped('viewer', id);
+      internal.markCoveredExit('viewer', id);
+    }
+    expect(internal.userStopped.get('viewer')?.size).toBe(32);
+    expect(internal.coveredExits.get('viewer')?.size).toBe(32);
+
+    internal.markUserStopped('viewer', 'uncovered-latest');
+    await expect(
+      h.controller.request('viewer', { op: 'start', displayId: '1', resume: true }),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+    coverUp = false;
+  });
+
+  it('rejects non-queued or cross-peer starts in the microtask gap between queued multi-display starts', async () => {
+    const h = multiHarness(twoDisplays);
+    let releaseFirstCap!: () => void;
+    let holdFirstCap = true;
+    const baseCaps = h.deps.capabilities;
+    h.deps.capabilities = vi.fn(async () => {
+      if (holdFirstCap) {
+        holdFirstCap = false;
+        await new Promise<void>((resolve) => {
+          releaseFirstCap = resolve;
+        });
+      }
+      return baseCaps();
+    });
+
+    const first = h.controller.request('viewer', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+    }) as Promise<RemoteDesktopLease>;
+    await Promise.resolve();
+    const queued = h.controller.request('viewer', {
+      op: 'start',
+      displayId: '2',
+      multiDisplay: true,
+      control: true,
+    }) as Promise<RemoteDesktopLease>;
+
+    let gapNonQueued!: Promise<unknown>;
+    let gapCrossPeer!: Promise<unknown>;
+    const observedGap = first.then(() => {
+      gapNonQueued = h.controller.request('viewer', {
+        op: 'start',
+        displayId: '1',
+      });
+      gapCrossPeer = h.controller.request('other-viewer', {
+        op: 'start',
+        displayId: '1',
+        multiDisplay: true,
+      });
+    });
+
+    releaseFirstCap();
+    const lease1 = await first;
+    await observedGap;
+    await expect(gapNonQueued).rejects.toThrow('DESKTOP_BUSY');
+    await expect(gapCrossPeer).rejects.toThrow('DESKTOP_BUSY');
+    const lease2 = await queued;
+    expect(h.controller.hasLease(lease1.lease)).toBe(true);
+    expect(h.controller.hasLease(lease2.lease)).toBe(true);
+  });
 });

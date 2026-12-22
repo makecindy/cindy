@@ -722,4 +722,83 @@ rl.on('line', (line) => {
       await bridge.release();
     }
   });
+
+  it('cancels an in-flight fast-path start when stopped without respawning or disturbing sibling leases', async () => {
+    const helperBin = path.join(tmpRoot, 'mock-fastpath-cancel-input.fixture.cjs');
+    const pidLog = path.join(tmpRoot, 'fastpath-cancel-pids.txt');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+if (process.argv[2] === '--check') {
+  process.stdout.write('ready\\n');
+  process.exit(0);
+}
+fs.appendFileSync(${JSON.stringify(pidLog)}, String(process.pid) + '\\n');
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', () => {
+  process.stdout.write('ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const displays = [
+      { id: '1', name: 'Left', x: 0, y: 0, width: 1920, height: 1080 },
+      { id: '2', name: 'Right', x: 1920, y: 0, width: 2560, height: 1440 },
+    ];
+    let gateDisplay2: Promise<void> | null = null;
+    let releaseDisplay2: (() => void) | null = null;
+    let enteredDisplay2: (() => void) | null = null;
+    const bridge = new NativeInputBridge({
+      platform: 'darwin',
+      binaryPath: helperBin,
+      resolveDisplay: async (id) => {
+        if (id === '2' && gateDisplay2) {
+          enteredDisplay2?.();
+          await gateDisplay2;
+        }
+        return displays.find((d) => d.id === id) ?? null;
+      },
+    });
+    try {
+      const onFail1 = vi.fn();
+      await bridge.start('1', onFail1, 'lease-1');
+      expect((await fs.readFile(pidLog, 'utf8')).trim().split('\n')).toHaveLength(1);
+
+      let reached2 = new Promise<void>((resolve) => {
+        enteredDisplay2 = resolve;
+      });
+      gateDisplay2 = new Promise<void>((resolve) => {
+        releaseDisplay2 = resolve;
+      });
+      const lease2Start = bridge.start('2', vi.fn(), 'lease-2');
+      await reached2;
+      bridge.stop('lease-2', '2');
+      releaseDisplay2!();
+      await expect(lease2Start).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(true);
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '2')).resolves.toBe(false);
+      expect(onFail1).not.toHaveBeenCalled();
+      expect((await fs.readFile(pidLog, 'utf8')).trim().split('\n')).toHaveLength(1);
+
+      reached2 = new Promise<void>((resolve) => {
+        enteredDisplay2 = resolve;
+      });
+      gateDisplay2 = new Promise<void>((resolve) => {
+        releaseDisplay2 = resolve;
+      });
+      const lease3Start = bridge.start('2', vi.fn(), 'lease-3');
+      await reached2;
+      bridge.stop('lease-3', '2');
+      bridge.stop('lease-1', '1');
+      releaseDisplay2!();
+      await expect(lease3Start).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '2')).resolves.toBe(false);
+      expect((await fs.readFile(pidLog, 'utf8')).trim().split('\n')).toHaveLength(1);
+    } finally {
+      await bridge.release();
+    }
+  });
 });

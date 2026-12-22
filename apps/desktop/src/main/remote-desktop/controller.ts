@@ -333,12 +333,37 @@ export class RemoteDesktopController {
       stopped = new Set();
       this.userStopped.set(peer, stopped);
     }
+    const covered = this.coveredExits.get(peer);
+    if (covered) {
+      covered.delete(lease);
+      if (covered.size === 0) this.coveredExits.delete(peer);
+    }
     stopped.delete(lease);
     stopped.add(lease);
     while (stopped.size > MAX_STOPPED_LEASES_PER_PEER) {
       const oldest = stopped.values().next().value;
       if (oldest === undefined) break;
       stopped.delete(oldest);
+      const covers = this.coveredExits.get(peer);
+      if (covers) {
+        covers.delete(oldest);
+        if (covers.size === 0) this.coveredExits.delete(peer);
+      }
+    }
+  }
+  private markCoveredExit(peer: string, lease: string): void {
+    if (!this.isUserStoppedLease(peer, lease)) return;
+    let covers = this.coveredExits.get(peer);
+    if (!covers) {
+      covers = new Set();
+      this.coveredExits.set(peer, covers);
+    }
+    covers.delete(lease);
+    covers.add(lease);
+    while (covers.size > MAX_STOPPED_LEASES_PER_PEER) {
+      const oldest = covers.values().next().value;
+      if (oldest === undefined) break;
+      covers.delete(oldest);
     }
   }
   private isUserStoppedLease(peer: string, lease: string): boolean {
@@ -864,12 +889,7 @@ export class RemoteDesktopController {
             RESUMABLE_AFTER_COVER.has(reason) &&
             allActive.some((item) => this.isUserStoppedLease(item.peer, item.lease))
           ) {
-            let covers = this.coveredExits.get(active.peer);
-            if (!covers) {
-              covers = new Set();
-              this.coveredExits.set(active.peer, covers);
-            }
-            for (const item of allActive) covers.add(item.lease);
+            for (const item of allActive) this.markCoveredExit(item.peer, item.lease);
           }
         });
       this.stopping = pending;
@@ -925,11 +945,12 @@ export class RemoteDesktopController {
   private resumeOverCover(peer: string): boolean {
     const stopped = this.userStopped.get(peer);
     const covered = this.coveredExits.get(peer);
-    if (!stopped || !covered || this.deps.exitCoverUp?.() !== true) return false;
+    if (!stopped || stopped.size === 0 || !covered || this.deps.exitCoverUp?.() !== true)
+      return false;
     for (const lease of stopped) {
-      if (covered.has(lease)) return true;
+      if (!covered.has(lease)) return false;
     }
-    return false;
+    return true;
   }
   private lockOrCover(): DesktopControllerDeps['lockScreen'] {
     const { lockScreen, coverLockFailure } = this.deps;
@@ -1604,23 +1625,30 @@ export class RemoteDesktopController {
       if (source === 'media' && (request.privacyScreenOnStart || this.privacyActive))
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       const queuedGeneration = this.startGeneration;
-      const runStart = async () => {
-        if (queuedGeneration !== this.startGeneration) throw new Error('DESKTOP_DISABLED');
-        const lease = request.screen
-          ? await this.startScreen(peer, request)
-          : await this.start(peer, request);
-        if (request.privacyScreenOnStart) {
-          const active = this.require(peer, lease.lease);
-          if (!active.controlling || !active.privacyActive) {
-            await this.stop(peer, false, 'privacy-failed');
-            throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      const runStart = async (queued: boolean) => {
+        try {
+          if (queuedGeneration !== this.startGeneration) throw new Error('DESKTOP_DISABLED');
+          const lease = request.screen
+            ? await this.startScreen(peer, request, queued)
+            : await this.start(peer, request, queued);
+          if (request.privacyScreenOnStart) {
+            const active = this.require(peer, lease.lease);
+            if (!active.controlling || !active.privacyActive) {
+              await this.stop(peer, false, 'privacy-failed');
+              throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+            }
+            return lease;
           }
-          return lease;
+          const started = this.leases.get(lease.lease);
+          return request.control && started
+            ? this.withControl(peer, started, lease, source)
+            : lease;
+        } finally {
+          if (queued) {
+            this.startQueuePending--;
+            if (this.startQueuePending === 0) this.startQueuePeer = null;
+          }
         }
-        const started = this.leases.get(lease.lease);
-        return request.control && started
-          ? this.withControl(peer, started, lease, source)
-          : lease;
       };
       const allowQueue =
         request.multiDisplay === true &&
@@ -1629,13 +1657,13 @@ export class RemoteDesktopController {
         request.screen === undefined;
       if (this.startQueuePending > 0) {
         if (!allowQueue || this.startQueuePeer !== peer) {
-          return runStart();
+          return runStart(false);
         }
         this.startQueuePending++;
-        const queued = this.startQueue.then(runStart, runStart).finally(() => {
-          this.startQueuePending--;
-          if (this.startQueuePending === 0) this.startQueuePeer = null;
-        });
+        const queued = this.startQueue.then(
+          () => runStart(true),
+          () => runStart(true),
+        );
         this.startQueue = queued.then(
           () => {},
           () => {},
@@ -1644,10 +1672,7 @@ export class RemoteDesktopController {
       }
       this.startQueuePeer = peer;
       this.startQueuePending = 1;
-      const pending = runStart().finally(() => {
-        this.startQueuePending--;
-        if (this.startQueuePending === 0) this.startQueuePeer = null;
-      });
+      const pending = runStart(true);
       this.startQueue = pending.then(
         () => {},
         () => {},
@@ -1797,6 +1822,7 @@ export class RemoteDesktopController {
   private async start(
     peer: string,
     request: Extract<ReturnType<typeof parseRemoteDesktopRequest>, { op: 'start' }>,
+    queued = false,
   ): Promise<RemoteDesktopLease> {
     const authenticationSession = this.authenticationSession(peer);
     if (request.resume && this.hasUserStopped(peer) && !this.resumeOverCover(peer))
@@ -1842,6 +1868,7 @@ export class RemoteDesktopController {
     if (
       this.locking ||
       this.starting ||
+      (!queued && this.startQueuePending > 0) ||
       this.displayChanging ||
       (this.leases.size > 0 && !request.takeover && !resumesActive && !coexisting)
     )
@@ -2052,6 +2079,7 @@ export class RemoteDesktopController {
   private async startScreen(
     peer: string,
     request: Extract<ReturnType<typeof parseRemoteDesktopRequest>, { op: 'start' }>,
+    queued = false,
   ): Promise<RemoteDesktopLease> {
     const target = request.screen!;
     const authenticationSession = this.authenticationSession(peer);
@@ -2066,6 +2094,7 @@ export class RemoteDesktopController {
     if (
       this.locking ||
       this.starting ||
+      (!queued && this.startQueuePending > 0) ||
       this.displayChanging ||
       (this.leases.size > 0 && !request.takeover && !resumesActive)
     )

@@ -808,4 +808,40 @@ describe('multi-display standby routing', () => {
       .map(([, req]) => (req as { lease: string }).lease);
     expect(stoppedLeases).toEqual([second.lease]);
   });
+
+  it('rejects non-queued or cross-peer starts in the queue handoff gap without failing queued multi-display starts', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const entered = h.holdNextDaemonStart();
+    const first = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    ) as Promise<{ lease: string }>;
+    await entered;
+    const queued = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    ) as Promise<{ lease: string }>;
+
+    let gapNonQueued!: Promise<unknown>;
+    let gapCrossPeer!: Promise<unknown>;
+    const observedGap = first.then(() => {
+      gapNonQueued = h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
+      gapCrossPeer = h.route(
+        'viewer-b',
+        { op: 'start', displayId: '1', multiDisplay: true },
+        'relay',
+      );
+    });
+
+    h.releaseDaemonStart();
+    const firstLease = await first;
+    await observedGap;
+    await expect(gapNonQueued).rejects.toThrow('DESKTOP_BUSY');
+    await expect(gapCrossPeer).rejects.toThrow('DESKTOP_BUSY');
+    const secondLease = await queued;
+    expect(firstLease.lease).toBe('daemon-lease-1');
+    expect(secondLease.lease).toBe('daemon-lease-2');
+  });
 });

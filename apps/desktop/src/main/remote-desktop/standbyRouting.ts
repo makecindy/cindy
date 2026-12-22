@@ -130,24 +130,26 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     allowQueue: boolean,
     task: () => Promise<T>,
   ): Promise<T> {
+    if (startQueuePending > 0 && (!allowQueue || startQueuePeer !== peer)) {
+      throw new Error('DESKTOP_BUSY');
+    }
     const run = async (): Promise<T> => {
-      if (startInFlight) throw new Error('DESKTOP_BUSY');
-      startInFlight = true;
       try {
-        return await task();
+        if (startInFlight) throw new Error('DESKTOP_BUSY');
+        startInFlight = true;
+        try {
+          return await task();
+        } finally {
+          startInFlight = false;
+        }
       } finally {
-        startInFlight = false;
+        startQueuePending -= 1;
+        if (startQueuePending === 0) startQueuePeer = null;
       }
     };
     if (startQueuePending > 0) {
-      if (!allowQueue || startQueuePeer !== peer) {
-        return run();
-      }
       startQueuePending += 1;
-      const queued = startQueue.then(run, run).finally(() => {
-        startQueuePending -= 1;
-        if (startQueuePending === 0) startQueuePeer = null;
-      });
+      const queued = startQueue.then(run, run);
       startQueue = queued.then(
         () => {},
         () => {},
@@ -156,10 +158,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     }
     startQueuePeer = peer;
     startQueuePending = 1;
-    const pending = run().finally(() => {
-      startQueuePending -= 1;
-      if (startQueuePending === 0) startQueuePeer = null;
-    });
+    const pending = run();
     startQueue = pending.then(
       () => {},
       () => {},
