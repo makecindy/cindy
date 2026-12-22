@@ -1571,7 +1571,11 @@ export class DesktopViewerController {
       if (epoch !== this.epoch || this.disposed || !this.state.controlling) return false;
     }
     if (!switched) {
-      this.keys(['ControlLeft', 'Space']);
+      this.keys(
+        this.state.caps?.platform === 'win32'
+          ? ['MetaLeft', 'Space']
+          : ['ControlLeft', 'Space'],
+      );
       switched = true;
     }
     this.runtime.receive({ type: 'focusInput' });

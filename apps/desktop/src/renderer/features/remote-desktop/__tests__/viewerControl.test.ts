@@ -2187,7 +2187,7 @@ it('waits for the newest paste gate before starting copy sync when another paste
   expect(clipboardSync).toHaveBeenLastCalledWith(1, 'copy');
 });
 
-it('uses native switchInputSource when supported, falls back to Ctrl+Space otherwise, and restores focus', async () => {
+it('uses native switchInputSource when supported, falls back by host platform otherwise, and restores focus', async () => {
   const { switchInputSource } = await fixture(undefined, false, {
     caps: { switchInputSource: true, extendedKeys: true },
   });
@@ -2204,7 +2204,7 @@ it('uses native switchInputSource when supported, falls back to Ctrl+Space other
 
   controller.dispose();
   const fallback = await fixture(undefined, false, {
-    caps: { switchInputSource: false },
+    caps: { switchInputSource: false, platform: 'darwin' },
   });
   present();
   await vi.advanceTimersByTimeAsync(0);
@@ -2218,6 +2218,26 @@ it('uses native switchInputSource when supported, falls back to Ctrl+Space other
       { kind: 'key', code: 'Space', down: true },
       { kind: 'key', code: 'Space', down: false },
       { kind: 'key', code: 'ControlLeft', down: false },
+    ],
+  });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'focusInput' });
+
+  controller.dispose();
+  const winFallback = await fixture(undefined, false, {
+    caps: { switchInputSource: false, platform: 'win32' },
+  });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.receive.mockClear();
+  await expect(controller.switchInputSource()).resolves.toBe(true);
+  expect(winFallback.switchInputSource).not.toHaveBeenCalled();
+  expect(runtime.receive).toHaveBeenCalledWith({
+    type: 'events',
+    events: [
+      { kind: 'key', code: 'MetaLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'MetaLeft', down: false },
     ],
   });
   expect(runtime.receive).toHaveBeenCalledWith({ type: 'focusInput' });
