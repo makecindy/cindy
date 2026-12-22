@@ -146,7 +146,8 @@ import { YearRecapGift } from './YearRecapGift';
 import { HomeZeroModelAction } from './HomeZeroModelAction';
 import { HomeEmptyImportCard, dismissHomeEmptyImport } from '@/components/onboarding/HomeEmptyImportCard';
 import { resolveDeviceLinkSubmission } from './deviceLinkCreateArgs';
-import { ensureActiveRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
+import { consumePendingRemoteCollab } from './remoteCollabHandoff';
+import { createRemoteSessionSubscription, ensureActiveRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import {
   buildTaskCreationPreview, commitRemoteSessionHandoff, createRemoteSessionForPreview, previewRemoteCreation,
   rememberRemoteCreationRetry, remoteCreationRetryId, updateRemoteCreationAttachments,
@@ -237,6 +238,7 @@ import {
   rememberRecoverableHandoff,
   setPending,
   setPendingGoal,
+  type PendingGoalPayload,
 } from '@/state/pendingFirstMessage';
 import {
   clearDraftAndNotify as clearComposerDraftAndNotify,
@@ -8706,14 +8708,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         dataOwnerAtGoal.dataOwnerId === dataOwnerId &&
         isDataOwnerGenerationCurrent(dataOwnerAtGoal);
       const submittingPage = activeDraftPage.current;
-      const stillOnSubmittingPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
-      let submittedTeamWorkspace: string | undefined;
+      const isCurrentPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
+      let rememberSubmittedPermission: (() => void) | undefined;
       const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
+        rememberSubmittedPermission?.();
         clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-        if (stillOnSubmittingPage() || submittedTeamWorkspace !== undefined) {
-          setAlternateModel(null);
-          resetDraftWorkspaceAfterSend();
-        }
+        setAlternateModel(null);
+        resetDraftWorkspaceAfterSend();
       });
       const shouldRememberPermission =
         !isDeviceLinkDraft && submission.draft?.permissionModeOverride !== undefined;
@@ -8741,19 +8742,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         ) {
           throw new Error(t('ccAgent.draft.deviceStillLoading'));
         }
-        const isCurrentPage = stillOnSubmittingPage;
         const isCurrentSubmission = () => isCurrentPage() && isCurrentDataOwner();
         const readSourceDraftSnapshot = () => {
           flushDraft(NEW_MAKER_DRAFT_KEY);
           return JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft()]);
         };
         const submittedDraftSnapshot = readSourceDraftSnapshot();
+        let navigatedToTeamGoal = false;
         const consumeSubmittedDraft = (rememberPermission: () => void) => {
           if (!isCurrentDataOwner() || readSourceDraftSnapshot() !== submittedDraftSnapshot) return;
-          if (isCurrentPage()) rememberPermission();
-          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-          setAlternateModel(null);
-          resetDraftWorkspaceAfterSend();
+          if (isCurrentPage() || navigatedToTeamGoal) rememberSubmittedPermission = rememberPermission;
+          submission.clearIfUnchanged();
         };
         let resolvedDisplayedBranch: string | null | undefined;
         let resolvedBranchPreferenceError = false;
@@ -9251,14 +9250,53 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               createArgs.providerId ?? null,
             );
           }
-          setPendingGoal(remoteSessionId, {
+          const remoteGoal: Omit<PendingGoalPayload, 'createdAt'> = {
             objective,
             limits,
             ...(remoteCollabTarget ? {
               remoteCollab: { deviceId, pendingLeadInput: objective, ...remoteCollabTarget },
             } : {}),
-          });
+          };
           rememberRecoverableHandoff(remoteSessionId, 'goal', objective);
+          if (isCurrentPage()) {
+            setPendingGoal(remoteSessionId, remoteGoal);
+          } else {
+            const subscription = createRemoteSessionSubscription(deviceId, remoteSessionId);
+            try {
+              await subscription.subscribe({ reuse: true });
+              if (!isCurrentDataOwner()) return;
+              const { remoteCollab } = remoteGoal;
+              let deferredAssignment: DeferredUiAssignment | undefined;
+              if (remoteCollab?.team) {
+                await startNewTaskTeam(remoteSessionId, remoteCollab.team, objective, {
+                  deviceId, goalInputBeforeMs: Date.now(),
+                });
+              } else if (remoteCollab) {
+                const result = await consumePendingRemoteCollab(remoteCollab, {
+                  leadSessionId: remoteSessionId,
+                  logTag: 'draft goal',
+                  onFailed: (error) => { throw error; },
+                });
+                deferredAssignment = result.deferredUiAssignment;
+              }
+              if (!isCurrentDataOwner()) return;
+              const acceptLeadInput = remoteCollab?.team
+                ? orcaTeamEnableRuns.captureLeadInputAcceptance(remoteSessionId) : undefined;
+              await deliverRecoverableHandoff(remoteSessionId, async () => {
+                await invokeRemote('maker:goal:set', [{ sessionId: remoteSessionId, objective, limits }]);
+                return true;
+              });
+              if (!isCurrentDataOwner()) return;
+              acceptLeadInput?.();
+              if (deferredAssignment) {
+                void dispatchDeferredUiAssignment(remoteSessionId, deferredAssignment).catch((error) => {
+                  log.error('[draft goal] deferred Worker assignment failed', error);
+                });
+              }
+            } finally {
+              subscription.release();
+            }
+          }
           const titleAgentKind = isRoutedPluginEngine
             ? capabilityAgentKind
             : persistedAgentKind === 'cc' ? 'claude-code' : persistedAgentKind;
@@ -9477,7 +9515,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (!isCurrentDataOwner()) return;
             releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
             rememberRecoverableHandoff(newSession.id, 'goal', objective);
-            if (isCurrentPage()) navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
+            if (isCurrentPage()) {
+              navigatedToTeamGoal = true;
+              navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
+            }
             const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now(), leadTitle: newSession.title });
             if (!isCurrentDataOwner()) return;
             if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
