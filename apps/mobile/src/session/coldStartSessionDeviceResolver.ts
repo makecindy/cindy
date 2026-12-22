@@ -1,6 +1,6 @@
 import { toDeviceListItems } from '@cindy/maker-shared/device-list';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
-import { waitForRemoteSync } from '@/device-link/remoteSyncTask';
+import { retryRemoteSyncRead, waitForRemoteSync } from '@/device-link/remoteSyncTask';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { findCachedHomeSession } from './mobileHomeListCache';
@@ -40,7 +40,7 @@ async function probeDevice(
   signal.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(abort, SESSION_DEVICE_PROBE_TIMEOUT_MS);
   try {
-    const session = await waitForRemoteSync(controller.signal, async () => {
+    const session = await retryRemoteSyncRead({ signal: controller.signal, isStale }, async () => {
       assertCurrent();
       await openLink(deviceId);
       assertCurrent();

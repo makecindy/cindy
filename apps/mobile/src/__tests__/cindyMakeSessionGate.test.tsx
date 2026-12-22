@@ -1044,6 +1044,28 @@ describe('mobile Cindy Make links', () => {
     expect(state.sessions).toHaveLength(1);
   });
 
+  it('retries a transient session read within the original device probe', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValue({ devices: [makeDesktopDevice('mac')] });
+    state.invoke.mockRejectedValueOnce(new Error('[BACKPRESSURE]')).mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS - 1));
+    expect(state.invoke).toHaveBeenCalledTimes(2);
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('resumes discovery when a device recovers without a presence or roster change', async () => {
+    unresponsiveDevicesStore.markUnresponsive('mac');
+    state.readDeviceList.mockResolvedValue({ devices: [makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(state.openLink).not.toHaveBeenCalled();
+    await act(async () => unresponsiveDevicesStore.clearUnresponsive('mac'));
+    expect(state.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+    expect(container.textContent).toBe('Composer');
+  });
+
   it('skips unavailable devices and ignores a reply after access is revoked during a probe', async () => {
     const pending = deferred<{ id: string; source: string }>();
     revokedDevicesStore.markRevoked('old');

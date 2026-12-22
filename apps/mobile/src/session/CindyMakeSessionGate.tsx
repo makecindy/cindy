@@ -9,6 +9,7 @@ import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getRemoteResource } from '@/device-link/remoteResources';
 import { retryRemoteSyncRead } from '@/device-link/remoteSyncTask';
+import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
@@ -84,7 +85,8 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   const creationBlocked = localCreation;
   const [attempt, setAttempt] = useState(0);
   const [discoveryRetry, setDiscoveryRetry] = useState(0);
-  const discoverySignal = deviceId ? '' : `${availabilityVersion ?? 0}:${rosterVersion ?? 0}`;
+  const unresponsiveDevices = useUnresponsiveDevices();
+  const discoverySignal = deviceId ? '' : JSON.stringify([availabilityVersion ?? 0, rosterVersion ?? 0, ...unresponsiveDevices]);
   const scope = JSON.stringify([sessionId, deviceId, accountGeneration]);
   const key = JSON.stringify([scope, connectionEpoch, relayStatus, presence, focused, foreground, attempt, discoveryRetry]);
   const budgetKey = deviceId ? key : JSON.stringify([scope, attempt]);
