@@ -1490,7 +1490,6 @@ test('runs an authorized group handoff and retries task card updates after the l
     .map(warning => warning.fields.code);
   assert.deepEqual(cardWarnings(), ['REQUEST_TIMEOUT']);
   await f.advance(1_000);
-  // The availability heartbeat reads the profile generation once per 30s; budget that read too.
   f.loss('profile-generation', 3);
   for (let attempt = 0; attempt < 2; attempt++) {
     await f.advance(15_000);

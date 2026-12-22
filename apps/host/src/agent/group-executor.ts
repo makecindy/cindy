@@ -404,10 +404,6 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     },
   };
   const stopListening = ports.feed.watchExecutor(ports.selfId, listener);
-  // The chat service treats a fresh availability probe from the bound device as
-  // the assistant executor's online presence. Without a periodic probe a quiet
-  // Host drops out of presence after the lease expires and @Cindy is rejected
-  // as offline. Keep the same heartbeat the desktop work polling sends.
   heartbeat = setInterval(() => {
     try {
       if (!current() || reconciling || needsReconcile) return;
