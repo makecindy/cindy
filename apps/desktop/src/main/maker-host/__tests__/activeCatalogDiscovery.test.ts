@@ -178,9 +178,52 @@ describe('active-catalog discovered augment', () => {
       expect(planModel('claude-code')).toMatchObject({
         contextWindow: 262_144, contextWindowMax: 262_144,
       });
+      const runtime = runtimes['claude-code']!;
+      const registry = BUNDLED_CATALOG.modelRegistry!;
+      const explicitPathCatalog = parseCatalog({
+        ...BUNDLED_CATALOG,
+        presets: [],
+        modelRegistry: {
+          ...registry,
+          updatedAt: new Date(Date.parse(registry.updatedAt) + 1).toISOString(),
+          interfaceProfiles: registry.interfaceProfiles!.map(profile => profile.id === 'minimax-cn-anthropic-messages'
+            ? { ...profile, defaults: { ...profile.defaults, maxOutputTokens: 131_072, supportsImageInput: false } }
+            : profile),
+        },
+      });
+      setActiveCatalog(mergeWithBundled(explicitPathCatalog), { authorityCatalog: explicitPathCatalog });
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        ...runtimes,
+        'claude-code': { ...runtime, requestPath: '/v1/messages' },
+      } }]);
+      expect(planModel('claude-code')).toMatchObject({
+        maxOutput: 131_072, supportsImageInput: false,
+      });
+      expect(getActiveCatalog().providers.find(provider => provider.id === config.id)?.routing['claude-code'])
+        .toMatchObject({ requestPath: '/v1/messages' });
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        ...runtimes,
+        'claude-code': { ...runtime, requestPath: '/v1/custom-messages' },
+      } }]);
+      expect(planModel('claude-code')?.maxOutput).not.toBe(131_072);
+      expect(getActiveCatalog().providers.find(provider => provider.id === config.id)?.routing['claude-code'])
+        .toMatchObject({ requestPath: '/v1/custom-messages' });
+      const explicitModelRoute = {
+        baseUrl: 'https://api.minimaxi.com/anthropic',
+        wireProtocol: 'anthropic-messages',
+        requestPath: '/v1/messages',
+      } as const;
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        ...runtimes,
+        'claude-code': { ...runtime, requestPath: undefined, models: runtime.models.map(model =>
+          model.id === 'MiniMax-M2.7' ? { ...model, route: explicitModelRoute } : model) },
+      } }]);
+      expect(planModel('claude-code')).toMatchObject({
+        maxOutput: 131_072, supportsImageInput: false, userModelConfig: { route: explicitModelRoute },
+      });
+      setCustomProviderConfigs([config]);
       setActiveCatalog(BUNDLED_CATALOG);
       assertOffline();
-      const runtime = runtimes['claude-code']!;
       setCustomProviderConfigs([{ ...config, runtimes: {
         ...runtimes,
         'claude-code': { ...runtime, models: runtime.models.map(model =>

@@ -2,7 +2,7 @@ import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDef
 import { isImplicitEmbeddingModel } from './classification.js';
 import { miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
-import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
+import { alignModelApiRoute, availableModelInterfaces, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
 import { nativeModelAgents } from './modelProtocol.js';
 import { isMimoTokenPlanProvider } from './mimoPresentation.js';
@@ -244,6 +244,7 @@ function toCatalogModel(
   metadataProviderId = providerId,
   generationDefaults?: ModelMetadata,
   liveMetadata?: ModelMetadata,
+  interfaceDefaults?: ModelMetadata,
 ): CatalogModel {
   const discoveredMetadata = liveMetadata
     ? mergeModelMetadata(m.discoveredMetadata, liveMetadata) : m.discoveredMetadata;
@@ -292,7 +293,7 @@ function toCatalogModel(
   const user = runtimeUserModelMetadata(m);
   const resolved =
     (modelRegistry?.schemaVersion ?? 0) >= 4 ||
-    m.discoveredMetadata || liveMetadata || m.selectedInterface ||
+    m.discoveredMetadata || liveMetadata || m.selectedInterface || interfaceDefaults ||
     providerDefaults || (generationDefaults && Object.keys(generationDefaults).length > 0)
       ? resolveModelMetadata(
           modelRegistry ?? undefined,
@@ -304,7 +305,7 @@ function toCatalogModel(
           providerDefaults,
           undefined,
           generationDefaults,
-          m.selectedInterface?.defaults,
+          interfaceDefaults,
         )
       : pickModelMetadata(user);
   const effortsDeclared =
@@ -658,7 +659,15 @@ export function buildUserProvider(
           break;
         }
       }
-      const interfaceDefaults = m.selectedInterface?.defaults;
+      const interfaceDefaults = planMetadata && (rt.requestPath || storedModel.route?.requestPath) && rt.catalogPresetId === 'minimax-cn'
+        ? availableModelInterfaces(interfaceRegistry, rt.catalogPresetId, m.id, planRoute.baseUrl, agent)
+          .find(candidate => candidate.wireModelId === m.id &&
+            (!storedModel.interfaceId || storedModel.interfaceId === 'auto' ||
+              candidate.profileId === storedModel.interfaceId) &&
+            withoutTrailingSlashes(candidate.route.baseUrl) === withoutTrailingSlashes(planRoute.baseUrl) &&
+            candidate.route.wireProtocol === planRoute.wireProtocol &&
+            miniMaxPlanModelMetadata(m.id, oauth, candidate.route))?.defaults
+        : m.selectedInterface?.defaults;
       const publishedContextMax = interfaceDefaults?.contextWindowMax ?? publishedPlanDefaults?.contextWindowMax;
       const planFallback = planMetadata?.contextWindow !== undefined &&
         publishedPlanDefaults?.contextWindow === undefined &&
@@ -699,6 +708,7 @@ export function buildUserProvider(
         nativeCodex ? 'openai' : undefined,
         generationDefaults,
         liveMetadata,
+        interfaceDefaults,
       );
       const currentDeclaration = resolveDeclaration(registry);
       const declaration = currentDeclaration !== undefined ? currentDeclaration
