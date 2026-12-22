@@ -1,27 +1,46 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { cleanup, render } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteVoiceCallRecord, RemoteVoiceCallTurn } from '@cindy/device-link';
 import { MobileVoiceCallTranscriptSheet } from '../MobileVoiceCallTranscriptSheet';
 import type { MobileVoiceCallSnapshot } from '../MobileVoiceCallController';
 import { mobileVoiceCallStore as store } from '../mobileVoiceCallStore';
 
-const probes = vi.hoisted(() => ({ textRenders: new Map<string, number>() }));
+type TranscriptScrollEvent = {nativeEvent: {contentOffset: {y:number}; contentSize: {height:number}; layoutMeasurement: {height:number}; velocity?: {y:number}}};
+type TranscriptScroller = {
+  onTouchStart?: () => void;
+  onTouchCancel?: () => void;
+  onScroll?: (event: TranscriptScrollEvent) => void;
+  onScrollBeginDrag?: (event: TranscriptScrollEvent) => void;
+  onScrollEndDrag?: (event: TranscriptScrollEvent) => void;
+  onMomentumScrollBegin?: (event: TranscriptScrollEvent) => void;
+  onMomentumScrollEnd?: (event: TranscriptScrollEvent) => void;
+};
+const probes = vi.hoisted(() => ({
+  textRenders: new Map<string, number>(),
+  platform: "ios",
+  scroll: null as TranscriptScroller | null,
+  moves: vi.fn(),
+}));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 vi.mock('react-native', async () => {
-  const { createElement } = await import('react');
+  const { createElement, useImperativeHandle } = await import('react');
   type Props = { children?: ReactNode; visible?: boolean };
   type PressableProps = Props & { accessibilityLabel?: string; onPress?: () => void };
   return {
-    Platform: { OS: 'ios', select: (options: { ios: unknown }) => options.ios },
+    Platform: { get OS() { return probes.platform; }, select: (options: { ios: unknown; android?: unknown }) => probes.platform === 'android' ? options.android : options.ios },
     StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
     Modal: ({ children, visible }: Props) =>
       visible ? createElement('main', null, children) : null,
     View: ({ children }: Props) => createElement('div', null, children),
-    ScrollView: ({ children }: Props) => createElement('section', null, children),
+    ScrollView: ({ children, ref, ...handlers }: Props & TranscriptScroller & {ref?: React.Ref<unknown>}) => {
+      useImperativeHandle(ref, () => ({scrollToEnd: probes.moves}), []);
+      probes.scroll = handlers;
+      return createElement('section', null, children);
+    },
     Pressable: ({ children, accessibilityLabel, onPress }: PressableProps) =>
       createElement('button', { 'aria-label': accessibilityLabel, onClick: onPress }, children),
   };
@@ -145,6 +164,7 @@ function renderDeltas(bodyTexts: string[], initial: Map<string, number>): number
 
 beforeEach(() => {
   probes.textRenders.clear();
+  probes.platform = "ios";
   store.reset();
 });
 
@@ -201,4 +221,226 @@ it('renders attached handoffs and leftover handoffs with their labels', () => {
   expect(view.getByText('Orphan utterance')).toBeTruthy();
   expect(view.getByText('message.voiceCall.handoff.failed')).toBeTruthy();
   expect(view.queryByText('message.voiceCall.sendFailed')).toBeNull();
+});
+
+describe("independent Android transcript viewport", () => {
+  const event = (y: number, height = 1620, velocity?: number): TranscriptScrollEvent => ({
+    nativeEvent: { contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 620 }, ...(velocity == null ? {} : { velocity: { y: velocity } }) },
+  });
+  const drain = () => act(() => vi.advanceTimersByTime(45));
+  const scroll = (name: keyof TranscriptScroller, y: number, height?: number, velocity?: number) =>
+    act(() => probes.scroll?.[name]?.(event(y, height, velocity)));
+  const delta = (callRecord: RemoteVoiceCallRecord, transcript: string) =>
+    act(() => store.setTargetAndSnapshot(callTarget, makeSnapshot({ callRecord, transcript })));
+  beforeEach(() => {
+    vi.useFakeTimers();
+    probes.platform = "android";
+    probes.moves.mockClear();
+    probes.scroll = null;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("does not pull a reader back to live text after a real drag into earlier lines", () => {
+    const { callRecord, view } = renderSheetWithTurns(30);
+    drain();
+    expect(probes.moves).toHaveBeenCalledOnce();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScroll", 620);
+    scroll("onScrollEndDrag", 600, 1620, 0);
+    scroll("onMomentumScrollBegin", 600);
+    scroll("onMomentumScrollEnd", 600);
+    delta(callRecord, "New mock transcription");
+    expect(view.getByText("New mock transcription")).toBeTruthy();
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+  });
+
+  it("does not pull the viewport when a last-sample fling ends far from the live edge", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScroll", 997);
+    scroll("onScrollEndDrag", 996, 1620, -3);
+    scroll("onMomentumScrollBegin", 994);
+    scroll("onMomentumScrollEnd", 610);
+    delta(callRecord, "Mock fling during text update");
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+  });
+
+  it("does not let an already scheduled update take over a drag that has not produced a measurement yet", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    delta(callRecord, "Synthesized update already scheduled");
+    scroll("onScrollBeginDrag", 1000);
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+    scroll("onTouchCancel", 1000);
+    delta(callRecord, "Live after gesture cancellation");
+    drain();
+    expect(probes.moves).toHaveBeenCalledOnce();
+  });
+
+  it("resumes when the reader explicitly returns, not on a no-gesture reflow near the edge", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScroll", 620);
+    scroll("onScrollEndDrag", 620);
+    scroll("onMomentumScrollEnd", 620);
+    scroll("onScroll", 998);
+    scroll("onMomentumScrollBegin", 998);
+    scroll("onMomentumScrollEnd", 998);
+    delta(callRecord, "Do not steal scroll on relayout");
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+    scroll("onScrollBeginDrag", 620);
+    scroll("onScroll", 999);
+    scroll("onScrollEndDrag", 1000);
+    scroll("onMomentumScrollBegin", 1000);
+    scroll("onMomentumScrollEnd", 1000);
+    delta(callRecord, "Follow after manual return");
+    drain();
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+  });
+
+  it("continues tracking the last native inertia sample even with no reported fling velocity", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 995, 1620, 0);
+    scroll("onMomentumScrollEnd", 620);
+    delta(callRecord, "Later after zero-velocity end-drag");
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+  });
+
+  it("lets a new touch interrupt the old native fling without leaving the transcript permanently paused", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 995);
+    scroll("onMomentumScrollBegin", 995);
+    delta(callRecord, "Wait during old fling");
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+    scroll("onTouchStart", 999);
+    delta(callRecord, "A new touch interrupted the old fling");
+    drain();
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+  });
+
+  it("starts at the latest transcript when the visible sheet switches to a different task", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 440);
+    scroll("onMomentumScrollEnd", 440);
+    const oldEnd = probes.scroll?.onMomentumScrollEnd;
+    act(() => store.setTargetAndSnapshot({ ...callTarget, sessionId: "another-synthetic-task" },
+      makeSnapshot({ callRecord, transcript: "New task draft" })));
+    act(() => oldEnd?.(event(440)));
+    drain();
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+  });
+
+  it("resets to latest after the user reopens the Android transcript", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 540);
+    scroll("onMomentumScrollEnd", 540);
+    delta(callRecord, "Ended before hiding");
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+    act(() => store.closeTranscript());
+    act(() => store.openTranscript());
+    drain();
+    expect(probes.moves).toHaveBeenCalledOnce();
+  });
+
+  it("follows one deferred visual update only on the same gesture's native terminal sample at the live edge", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 1000);
+    scroll("onMomentumScrollBegin", 1000);
+    delta(callRecord, "One last update during the user gesture");
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+    scroll("onMomentumScrollEnd", 1000, 1644);
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+    scroll("onMomentumScrollEnd", 1000, 1644);
+    drain();
+    expect(probes.moves).toHaveBeenCalledOnce();
+  });
+
+  it("does not replay a superseded deferred update before the newest revision's timer", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 1000);
+    scroll("onMomentumScrollBegin", 1000);
+    delta(callRecord, "Previous mock update");
+    drain();
+    delta(callRecord, "Newest mock update");
+    scroll("onMomentumScrollEnd", 1000, 1644);
+    expect(probes.moves).not.toHaveBeenCalled();
+    drain();
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+  });
+
+  it("keeps history through a null snapshot and same call id but follows a newly confirmed call on that task", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 360);
+    scroll("onMomentumScrollEnd", 360);
+    const setSnapshot = (next: Partial<MobileVoiceCallSnapshot>) =>
+      act(() => store.setTargetAndSnapshot(callTarget, makeSnapshot({ callRecord, ...next })));
+    setSnapshot({ phase: "connecting", callId: null, callRecord: null, transcript: "" });
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+    setSnapshot({ phase: "listening", callId: "call-1", transcript: "Same synthetic call reconnects" });
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+    setSnapshot({ phase: "listening", callId: "call-2", transcript: "Other synthetic call" });
+    drain();
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+  });
+
+  it("does not use the Android view-held scroll gates on the existing iOS path", () => {
+    probes.platform = "ios";
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 510);
+    scroll("onMomentumScrollEnd", 500);
+    delta(callRecord, "iOS keeps existing behavior");
+    drain();
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+  });
+
+  it("follows current live transcription by default and when no reading gesture occurred", () => {
+    const { callRecord, view } = renderSheetWithTurns(30);
+    drain();
+    expect(probes.moves).toHaveBeenCalledOnce();
+    probes.moves.mockClear();
+    delta(callRecord, "Default follows");
+    drain();
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+    expect(view.getByText("Default follows")).toBeTruthy();
+  });
 });
