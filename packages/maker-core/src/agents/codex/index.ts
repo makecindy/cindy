@@ -9929,7 +9929,10 @@ assertRouteCurrent();
       const classifier = this.deps.getMcpToolApprovalPolicy;
       if (!classifier) return 'prompt' as const;
       try {
-        const policy = classifier(context);
+        const policy = classifier({
+          ...context,
+          ...(context.sessionId ? {} : opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        });
         if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
           return policy;
         }
