@@ -4,6 +4,8 @@
     "current": "Sedang dilihat",
     "loadEarlier": "Muat pertanyaan sebelumnya",
     "loading": "Memuat…",
+    "loadFailed": "Pertanyaan sebelumnya gagal dimuat. Coba lagi.",
+    "indexUnavailable": "Tidak semua pertanyaan dapat dimuat. Hanya pertanyaan dari riwayat yang sudah dimuat yang ditampilkan.",
     "count_one": "{{count}} pertanyaan",
     "count_other": "{{count}} pertanyaan",
     "countMore": "{{count}}+ pertanyaan",

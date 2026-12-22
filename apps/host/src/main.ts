@@ -6,6 +6,8 @@ import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
+import { assembleHostStop, finishHostStop } from './assembly/host-stop.ts';
+import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline, readCloudGuest} from '@cindy/auth-client/linux-cloud';
@@ -4456,7 +4458,7 @@ const serverDeps = {
     : runtime.unavailable === HOST_PROFILE_IN_USE_BY_DESKTOP
       ? { reason: runtime.unavailable, message: profileInUseAtStartMessage() }
       : { reason: runtime.unavailable }),
-  requestStop: () => stop(),
+  claimStop: (intent: HostStopIntent) => hostStop.claimStop(intent),
   subagentRuns: subagentReads,
   token: apiToken,
   shimPath: layout.shimPath,
@@ -6785,11 +6787,11 @@ const stopMemoryLog = startMemoryLog({
   intervalMs: 10 * 60_000,
 });
 let shuttingDown = false;
-let upgradeRequested = false;
-const stop = () => {
+const runStop = (owner: HostStopOwner) => {
   if (shuttingDown) return;
-  const upgradeBridge = upgradeRequested && !authClosed && account.authenticated && remoteIdentityReady &&
-    !isAppSessionBoundaryPending() ? remoteDaemonBridge : null;
+  const upgradeBridge = remoteEdgeHandoffAllowed(owner, { authClosed, authenticated: account.authenticated,
+    identityReady: remoteIdentityReady, boundaryPending: isAppSessionBoundaryPending(),
+    ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
   cloudGuestCommands?.stop();
   maintenanceLifecycle.onBoundary();
@@ -6799,10 +6801,10 @@ const stop = () => {
   hostAssemblyContext.accountRestoredNotice.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
-  void finishHostShutdown(ownerBoundary, server, {
+  const shutdown = () => finishHostShutdown(ownerBoundary, server, {
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
-      if (upgradeBridge && remoteDaemonBridge === upgradeBridge &&
+      if (upgradeBridge && remoteDaemonBridge === upgradeBridge && cutoverSignal?.aborted !== true &&
           edgeRetirement.handoff(upgradeBridge, layout.version, daemonOwner, activeOwner)) {
         remoteDaemonBridge = null;
       } else if ((await retireRemoteDaemon('user'))?.status === 'failed') {
@@ -6832,13 +6834,14 @@ const stop = () => {
       runtimeLease?.release();
     },
     releaseService: cutoverSignal ? () => {} : releaseService,
-  }).then(() => profileOccupancy.finishCleanShutdown(removeEndpoint)).catch((error) => {
-    console.error('cindy-host shutdown failed:', error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  }).finally(() => profileOccupancy.closeAfterShutdown(releaseService));
+  });
+  void finishHostStop(owner, {
+    shutdown,
+    finishClean: () => profileOccupancy.finishCleanShutdown(removeEndpoint),
+    closeAfter: () => profileOccupancy.closeAfterShutdown(releaseService),
+    ownershipLost: () => cutoverSignal?.aborted === true,
+  }, { error: message => console.error(message), fail: () => { process.exitCode = 1; } });
 };
-cutoverSignal?.addEventListener('abort', stop, { once: true });
-if (cutoverSignal?.aborted) stop();
-process.once('SIGINT', stop);
-process.once('SIGTERM', () => { upgradeRequested = true; stop(); });
+const hostStop = assembleHostStop(runStop, process, cutoverSignal);
+const stop = hostStop.stop;
 }

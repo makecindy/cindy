@@ -2609,6 +2609,71 @@ describe('Chat Server result delivery and refresh', () => {
     expect(shown.group.members.find(m => m.actorId === ownerCindy)?.name).toBe('Cindy');
   });
 
+  it.each([
+    { scenario: 'unique short name', label: 'Luna', resolves: true },
+    { scenario: 'duplicate short name', label: 'Luna', duplicate: true },
+    { scenario: 'duplicate short name across mixed display names', label: 'Luna', duplicate: true, duplicateDisplayName: 'Luna' },
+    { scenario: 'explicit display name beside a member with no display name', label: 'Moon', displayName: 'Moon', duplicate: true, resolves: true },
+    { scenario: 'no matching member', label: 'Unknown' },
+    { scenario: 'human full name takes priority', label: 'Luna', humanNamesake: 'joined' },
+    { scenario: 'human full name beats display name', label: 'Luna', humanNamesake: 'joined', displayName: 'Luna' },
+    { scenario: 'human full name beats nickname', label: 'Luna', humanNamesake: 'joined', nickname: 'Luna' },
+    { scenario: 'human org name beats fallback short name', orgNamesake: true, label: 'Ann · Studio' },
+    { scenario: 'human org name beats explicit short name', orgNamesake: true, label: 'Ann · Studio', displayName: 'Ann · Studio' },
+    { scenario: 'qualified bot with fallback short name', orgNamesake: true, label: 'Ann · Studio (Chris)', resolves: true },
+    { scenario: 'qualified bot with explicit short name', orgNamesake: true, label: 'Ann · Studio (Chris)', displayName: 'Ann · Studio', resolves: true },
+    { scenario: 'human bare name still beats explicit short name', orgNamesake: true, label: 'Ann', displayName: 'Ann' },
+    { scenario: 'speaker cannot wake itself', label: 'Bot' },
+    { scenario: 'bot full name with a human namesake', label: 'Luna (Alice)', humanNamesake: 'joined', resolves: true },
+    { scenario: 'departed human does not shadow the short name', label: 'Luna', humanNamesake: 'left', resolves: true },
+    { scenario: 'full name with duplicate short names', label: 'Luna (Alice)', duplicate: true, resolves: true },
+    { scenario: 'same owner', label: 'Luna', sameOwner: true, resolves: true },
+    { scenario: 'own companion legacy full name beats another member nickname', label: 'Luna (Owner)', sameOwner: true, legacyNickname: true, resolves: true },
+    { scenario: 'departed namesake', label: 'Luna', duplicate: true, departed: true, resolves: true },
+    { scenario: 'departed target', label: 'Luna (Alice)', left: true },
+    { scenario: 'capability disabled', label: 'Luna', disabled: true },
+  ])('settles an ordinary group reply with snapshot names: $scenario', async ({
+    label, resolves, duplicate, sameOwner, departed, left, disabled, humanNamesake, displayName, nickname, duplicateDisplayName, legacyNickname, orgNamesake,
+  }) => {
+    const ownerId = '30000000-0000-4000-8000-000000000002';
+    const peerId = '20000000-0000-4000-8000-000000000002';
+    const owner = { id: selfId, kind: 'human', name: 'Owner', state: 'joined', role: 'owner' };
+    const speaker = { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member',
+      ownerActorId: selfId, nickname: null, guestAccess: 'chat', accessRevision: 1 };
+    const ownerName = orgNamesake ? 'Chris' : 'Alice';
+    const members = [
+      owner,
+      { ...owner, id: ownerId, name: ownerName, role: 'member' },
+      speaker,
+      { ...speaker, id: peerId, name: orgNamesake ? 'Ann · Studio' : 'Luna', displayName, nickname, ownerActorId: sameOwner ? selfId : ownerId, state: left ? 'left' : 'joined' },
+      ...(orgNamesake ? [{ ...owner, id: '30000000-0000-4000-8000-000000000005', name: 'Ann', orgName: 'Studio', showOrgName: true, role: 'member' }] : []),
+      ...(humanNamesake ? [{ ...owner, id: '30000000-0000-4000-8000-000000000003', name: 'Luna', role: 'member', state: humanNamesake }] : []),
+      ...(legacyNickname ? [{ ...owner, id: '30000000-0000-4000-8000-000000000004', name: 'Reviewer', nickname: 'Luna (Owner)', role: 'member' }] : []),
+      ...(duplicate ? [{ ...speaker, id: '20000000-0000-4000-8000-000000000003', name: 'Luna', displayName: duplicateDisplayName,
+        state: departed ? 'left' : 'joined' }] : []),
+    ];
+    const source = { id: execution.source_message_id, seq: '1', authorId: ownerId, author: { kind: 'human', name: ownerName },
+      origin: 'user', content: [{ type: 'text', text: 'Please review' }], deleted: false, threadRootId: null,
+      createdAt: '2026-10-03T00:00:00Z' };
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') return { body: { actor: { id: selfId },
+        capabilities: { independentReplies: 1, groupSingleSpeaker: 1, ...(disabled ? {} : { groupTeammateMentions: 1 }) } } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [source], cursor: '1' } };
+      if (route.endsWith(`/messages/${source.id}`)) return { body: source };
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, requester_id: ownerId };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      return response(route);
+    });
+    await start();
+    expect(await service.settleLaneTurn({ ...terminal, resultText: `@${label} please take over.` })).toBe(true);
+    expect(deliveries()).toHaveLength(1);
+    if (resolves) expect(deliveries()[0][2].mentions).toEqual([peerId]);
+    else expect(deliveries()[0][2]).not.toHaveProperty('mentions');
+  });
+
   it('posts a reply without its mentions when the server refuses the field', async () => {
     deps.log = { warn: vi.fn() };
     const luna = '20000000-0000-4000-8000-000000000002';

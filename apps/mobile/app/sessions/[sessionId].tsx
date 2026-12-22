@@ -13722,6 +13722,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 detachedReading ? questionReading.position.read() : messageReadingPosition(deviceId, sessionId).read(), detachedReading),
               hasOlder: navIndex.active ? navIndex.hasMore : canLoadEarlierHistory,
               loadingEarlier: navIndex.active ? navIndex.loadingOlder : isLoadingEarlierHistory,
+              loadError: navIndex.error,
               onLoadEarlier: () => void (navIndex.active ? navIndex.loadOlder() : loadEarlierMessages()),
               hasMoreCount: navIndex.active && navIndex.hasMore,
               onJump: clientId => {

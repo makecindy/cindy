@@ -4,6 +4,8 @@
     "current": "览此",
     "loadEarlier": "载前问",
     "loading": "载入中…",
+    "loadFailed": "未能载取前问，请重试。",
+    "indexUnavailable": "未能尽载诸问，今但示已载之问。",
     "count_one": "{{count}} 则",
     "count_other": "{{count}} 则",
     "countMore": "{{count}}+ 则",

@@ -4492,6 +4492,11 @@
         "unsupported": "Die automatische Installation ist auf dieser Plattform nicht verfügbar. Verwende eine manuell konfigurierte llama.cpp-Verbindung.",
         "failed": "Der Vorgang konnte nicht abgeschlossen werden. Prüfe deine Netzwerkverbindung und den verfügbaren Speicherplatz und versuche es erneut.",
         "invalid": "Gib ein Repository im Format owner/model-GGUF ein und wähle eine GGUF-Datei aus.",
+        "downloadError": {
+          "incomplete": "Im Modell-Repository fehlen Teile dieses Modells. Wähle eine andere Version oder ein anderes Modell.",
+          "checksum": "Die heruntergeladene Modelldatei hat die Prüfung nicht bestanden. Versuche es erneut oder wähle eine andere Version, wenn der Fehler bestehen bleibt.",
+          "unavailable": "Die Dateiinformationen dieses Modells konnten nicht abgerufen werden. Versuche es später erneut oder wähle ein anderes Modell."
+        },
         "progress": {
           "install": "llama.cpp wird installiert…",
           "download": "Modell wird heruntergeladen…",
@@ -6526,6 +6531,7 @@
       "saveFailed": "Einstellungen für Hilfsmodelle konnten nicht gespeichert werden",
       "testFailed": "Verbindungstest für {{model}} fehlgeschlagen",
       "save": "Hilfsmodelle speichern",
+      "retestAndSave": "Erneut testen und speichern",
       "saving": "Speichern und testen…",
       "saveSuccess": "Verbindungstest bestanden, Hilfsmodelle aktiviert",
       "retrySave": "Verbindungstest fehlgeschlagen. Verbindung korrigieren und erneut speichern.",
@@ -6548,6 +6554,7 @@
       "healthRecent": "{{model}} hat zuletzt eine Erfolgsrate von {{rate}} % · Status: {{status}}.",
       "lastError": "Letzter Fehler",
       "healthPaused": "pausiert",
+      "healthPausedRetry": "Wird vorerst übersprungen. Etwa 1 Minute nach der Pause versucht die nächste Hilfsanfrage, die dieses Modell erreicht, es einmal erneut.",
       "healthMonitoring": "wird überwacht",
       "healthWarning": "{{model}} ist kürzlich {{count}}-mal fehlgeschlagen ({{reason}}).",
       "healthIsolated": "{{model}} wurde vorübergehend pausiert ({{reason}}). {{switched}}",
@@ -22352,6 +22359,11 @@
       "noResults": "Keine passenden Aufgaben",
       "jumpFailed": "Die Aufgabe wurde geöffnet, aber die passende Nachricht konnte nicht angesprungen werden",
       "moreHits": "{{count}} weitere ähnliche",
+      "dateFrom": "Startdatum",
+      "dateTo": "Enddatum",
+      "clearDates": "Datum löschen",
+      "dateRangeInvalid": "Das Startdatum darf nicht nach dem Enddatum liegen.",
+      "dateIncomplete": "Gib ein vollständiges, gültiges Datum ein.",
       "kind": {
         "title": "Titel",
         "content": "Inhalt",
