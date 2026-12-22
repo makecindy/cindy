@@ -1664,13 +1664,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
   });
 
   it.each(['ended', 'completed', 'failed', 'cancelled', 'expired', 'reported', 'changed link', 'new turn',
-    'cold abort', 'clear error', 'rejected read retry', 'invalid', 'unresolved-request', 'lead takeover', 'lead rollback', 'new input same marker', 'failed then restarted', 'reported then restarted', 'manual stop then restarted', 'completion interrupted', 'failure interrupted', 'lead enqueues during completion'] as const)(
+    'cold abort', 'clear error', 'rejected read retry', 'invalid', 'unresolved-request', 'lead takeover', 'lead rollback', 'new input same marker', 'failed then restarted', 'reported then restarted', 'manual stop then restarted', 'completion interrupted', 'failure interrupted', 'lead enqueues during completion', 'lead enqueues during failure'] as const)(
     'restores only the owning Worker assignment and settles remote read outcome %s', async mode => {
       const sessionId = 'worker-on-restart';
       const now = Date.now();
-      const leadEnqueuesDuringCompletion = mode === 'lead enqueues during completion';
-      const terminalOutcome = mode === 'completion interrupted' || leadEnqueuesDuringCompletion
-        ? 'completed' : mode === 'failure interrupted' ? 'failed' : mode;
+      const leadEnqueuesDuringSettlement = mode === 'lead enqueues during completion' || mode === 'lead enqueues during failure';
+      const terminalOutcome = mode === 'completion interrupted' || mode === 'lead enqueues during completion'
+        ? 'completed' : mode === 'failure interrupted' || mode === 'lead enqueues during failure' ? 'failed' : mode;
       const interrupt = mode === 'completion interrupted' || mode === 'failure interrupted';
       const holdTerminal = ['completed', 'failed', 'cancelled', 'unresolved-request'].includes(terminalOutcome);
       const settlementStarted = Promise.withResolvers<void>();
@@ -1916,7 +1916,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           });
           expect(status).toBe('running');
           expect(sendAutoBridgeToLead).not.toHaveBeenCalled();
-          if (leadEnqueuesDuringCompletion) {
+          if (leadEnqueuesDuringSettlement) {
             const firstDrain = Promise.withResolvers<void>();
             onDrainStarted = firstDrain.resolve;
             await expect(team.sendToWorker({ callerLeadSessionId: link.leadSessionId,
@@ -1975,14 +1975,21 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         }
         return;
       }
-      if (leadEnqueuesDuringCompletion) {
+      if (leadEnqueuesDuringSettlement) {
         await vi.waitFor(() => expect(submitted).toHaveBeenCalledExactlyOnceWith(sessionId,
           expect.objectContaining({ content: 'New assignment during settlement' }), undefined));
         expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
         expect(coordinator.hasNetworkRecoveryCandidate(sessionId)).toBe(false);
         expect(continueAfterNetworkRecovery).not.toHaveBeenCalled();
         expect(sendAutoBridgeToLead).toHaveBeenCalledOnce();
-        expect(fileStore.readAll()).toEqual([]);
+        if (terminalOutcome === 'failed') {
+          expect(store.clearRemoteWorkerFailurePending).toHaveBeenCalledOnce();
+          const [stoppedWait] = fileStore.readAll();
+          expect(stoppedWait).toMatchObject({ remoteRead: { readOutcome: 'failed' } });
+          expect(stoppedWait.remoteWorkerFailurePending).toBeUndefined();
+        } else {
+          expect(fileStore.readAll()).toEqual([]);
+        }
         return;
       }
       if (mode === 'completed') expect(fileStore.readAll()).toEqual([]);
@@ -2274,12 +2281,16 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
         autoResumeStoppedAt: expect.any(Number), error, remoteRead: expect.objectContaining({ cursor: 0, readOutcome: 'unresolved-request' }),
       }), expect.any(Function));
-      expect(discardRemoteReadRecovery).toHaveBeenCalledExactlyOnceWith(sessionId, token, error);
+      expect(discardRemoteReadRecovery).toHaveBeenCalledExactlyOnceWith(sessionId, token, error, { resumeQueue: false });
       expect(settleInterruptedRemoteSchedule).toHaveBeenCalledExactlyOnceWith(record, error);
       expect(take).not.toHaveBeenCalled();
     } else {
       expect(take).toHaveBeenCalledTimes(outcome === 'revoked' ? 0 : 1);
-      expect(discardRemoteReadRecovery).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
+      if (outcome === 'completed') {
+        expect(discardRemoteReadRecovery).toHaveBeenCalledExactlyOnceWith(sessionId, token, true, { resumeQueue: false });
+      } else {
+        expect(discardRemoteReadRecovery).not.toHaveBeenCalled();
+      }
       expect(settleInterruptedRemoteSchedule).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
     }
     expect(continueAfterNetworkRecovery).toHaveBeenCalledTimes(outcome === 'ended' ? 1 : 0);

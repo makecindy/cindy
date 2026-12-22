@@ -4214,13 +4214,14 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
           return 'capacity-wait';
         }
         if (!isCurrent()) return 'superseded';
-        if (saved.record.remoteWorker && await finishRemoteWorkerTerminal(sessionId, { token, diagnostic: error })) {
+        const settled = Boolean(saved.record.remoteWorker) && await finishRemoteWorkerTerminal(sessionId, { token, diagnostic: error }) === true;
+        if (settled) {
           await networkRecoveryStore.clearRemoteWorkerFailurePending(sessionId, saved.record.id, isCurrent).catch(() => undefined);
         }
         if (!isCurrent()) return 'superseded';
         savedNetworkRecoveryWaits.delete(sessionId);
         releaseInterruptedRemoteRead(saved.record);
-        coordinator.discardRemoteReadRecovery(sessionId, token, error);
+        coordinator.discardRemoteReadRecovery(sessionId, token, error, { resumeQueue: settled });
         return 'superseded';
       }
       if (outcome === 'completed') {
@@ -4243,7 +4244,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
           if (settled && !taken) log.warn('Could not remove completed remote Worker recovery checkpoint');
           savedNetworkRecoveryWaits.delete(sessionId);
           releaseInterruptedRemoteRead(saved.record);
-          coordinator.discardRemoteReadRecovery(sessionId, token, true, { resumeQueue: settled === true });
+          coordinator.discardRemoteReadRecovery(sessionId, token, true, { resumeQueue: Boolean(saved.record.remoteWorker) && settled === true });
         }
         return 'superseded';
       }
