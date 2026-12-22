@@ -465,6 +465,18 @@ export class AcpUpdateTranslator {
     return events;
   }
 
+  pruneSettledTools(): void {
+    for (const [toolCallId, tool] of this.tools) {
+      if (!tool.settled) continue;
+      this.tools.delete(toolCallId);
+      this.rememberSettledToolCall(toolCallId);
+    }
+  }
+
+  isKnownToolCall(toolCallId: string): boolean {
+    return this.tools.has(toolCallId) || this.recentSettledToolCalls.has(toolCallId);
+  }
+
   private upsertTool(fields: AcpToolCallFields, events: AgentEvent[]): ToolState {
     if (!this.tools.has(fields.toolCallId) && this.recentSettledToolCalls.has(fields.toolCallId)) {
       return { ...fields, settled: true };

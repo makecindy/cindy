@@ -1534,6 +1534,88 @@ describe('openAcpSession handshake', () => {
     await ended;
   });
 
+  it('refreshes terminal summary/result on late child text and prunes settled child tool payloads on completion', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events, ended } = await open(agent);
+      const childUuid = 'cccccccc-dddd-4eee-8fff-111111111111';
+
+      session.send({ type: 'user', content: 'run post-turn tool and late text' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_spawn_late_text',
+        title: 'invoke_subagent',
+        rawInput: { TypeName: 'research', Role: 'Late Writer', Prompt: 'Inspect and report' },
+        status: 'completed',
+      });
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: `${childUuid}:call_large_1`,
+        title: 'read_file',
+        kind: 'read',
+        status: 'in_progress',
+      });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: `${childUuid}:call_large_1`,
+        status: 'completed',
+        rawOutput: 'x'.repeat(50_000),
+      });
+
+      const taskUpdates = () =>
+        events
+          .filter((event) => event.type === 'agent_task_update')
+          .map((event) => event.data as AcpRecord)
+          .filter((u) => u.title === 'Late Writer');
+      await vi.waitFor(() => expect(taskUpdates().at(-1)?.status).toBe('completed'));
+      const taskId = String(taskUpdates().at(-1)!.taskId);
+
+      const childTranslator = (session as unknown as {
+        subagents: { get: (id: string) => { translator: AcpUpdateTranslator } | undefined };
+      }).subagents.get(childUuid)?.translator;
+      expect(childTranslator).toBeDefined();
+      expect(childTranslator!.getToolCall(`${childUuid}:call_large_1`)).toBeUndefined();
+      expect(childTranslator!.isKnownToolCall(`${childUuid}:call_large_1`)).toBe(true);
+
+      const updateCountBeforeDup = taskUpdates().length;
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: `${childUuid}:call_large_1`,
+        status: 'in_progress',
+      });
+      expect(taskUpdates()).toHaveLength(updateCountBeforeDup);
+      expect(taskUpdates().at(-1)?.status).toBe('completed');
+
+      agent.update(
+        {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Final verified answer after tool completion.' },
+        },
+        childUuid,
+      );
+      await vi.advanceTimersByTimeAsync(400);
+
+      await vi.waitFor(() => {
+        expect(taskUpdates().at(-1)?.summary).toBe('Final verified answer after tool completion.');
+      });
+      const taskResults = events
+        .filter((event) => event.type === 'tool_result_full' && (event.data as AcpRecord).toolUseId === taskId)
+        .map((event) => event.data as AcpRecord);
+      expect(taskResults.at(-1)?.fullText).toBe('Final verified answer after tool completion.');
+
+      await session.close();
+      await ended;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('settles nested child invoke_subagent permissions, surfaces ID-less zero-tool answers, and kills pre-tool children', async () => {
     let now = 1_000;
     const agent = createFakeAgent();

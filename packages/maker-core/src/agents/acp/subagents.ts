@@ -22,6 +22,7 @@ interface Child {
   description?: string;
   model?: string;
   summary?: string;
+  explicitSummary?: boolean;
   totalTokens?: number;
   reportedToolUses?: number;
   observedToolUses: number;
@@ -235,7 +236,7 @@ export class AcpSubagents {
         direct.wireBridged
         && !direct.confirmedRunning
         && typeof toolCallId === 'string'
-        && !direct.translator.getToolCall(toolCallId)
+        && !direct.translator.isKnownToolCall(toolCallId)
       ) {
         this.announce(root, direct.parent, {
           sessionUpdate: 'subagent_update',
@@ -352,7 +353,7 @@ export class AcpSubagents {
     if (entries.length) this.update(child, child.status === 'running' ? 'progress' : 'terminal', entries);
   }
 
-  private flush(child: Child) {
+  private flush(child: Child, refreshTerminal = true) {
     clearTimeout(child.timer);
     child.timer = undefined;
     const entries: Entry[] = [];
@@ -361,6 +362,29 @@ export class AcpSubagents {
       if (message) entries.push({ ...message, childId: child.id });
     }
     child.dirty.clear();
+    if (
+      refreshTerminal
+      && child.status !== 'running'
+      && !child.explicitSummary
+      && child.lastSubagentMessage
+    ) {
+      const nextSummary = clipText(child.lastSubagentMessage, MAX_SUMMARY_CHARS);
+      if (nextSummary && nextSummary !== child.summary) {
+        child.summary = nextSummary;
+        this.update(child, 'terminal', entries.length ? entries : undefined);
+        this.emit([
+          {
+            type: 'tool_result_full',
+            data: {
+              toolUseId: child.taskId,
+              fullText: child.summary,
+              isError: child.status === 'failed',
+            },
+          },
+        ]);
+        return;
+      }
+    }
     this.write(child, entries);
   }
 
@@ -369,7 +393,10 @@ export class AcpSubagents {
     const rawModel = asNonEmptyString(update.model) ?? asNonEmptyString(cindyMeta.model);
     if (rawModel && rawModel.toLowerCase() !== 'inherit') child.model = rawModel;
     const rawSummary = asNonEmptyString(update.summary) ?? asNonEmptyString(cindyMeta.summary);
-    if (rawSummary) child.summary = clipText(rawSummary, MAX_SUMMARY_CHARS);
+    if (rawSummary) {
+      child.summary = clipText(rawSummary, MAX_SUMMARY_CHARS);
+      child.explicitSummary = true;
+    }
     const usage = Object.keys(asRecord(update.usage)).length > 0
       ? asRecord(update.usage)
       : asRecord(cindyMeta.usage);
@@ -417,6 +444,7 @@ export class AcpSubagents {
     const state = asRecord(update.state);
     if (!replay && wasTerminal && (state.state === 'running' || state.state === 'requires_action')) {
       child.summary = undefined;
+      child.explicitSummary = undefined;
       child.lastSubagentMessage = undefined;
       child.startedAt = Date.now();
       child.reportedDurationMs = undefined;
@@ -446,13 +474,14 @@ export class AcpSubagents {
       else child.reportedActivity = 'unknown';
     }
     if (state.state === 'idle') {
-      this.flush(child);
+      this.flush(child, false);
       child.segment = undefined;
       child.status =
         state.stopReason === 'error' ? 'failed' : state.stopReason === 'cancelled' ? 'stopped' : 'completed';
       if (!child.summary && child.lastSubagentMessage) {
         child.summary = clipText(child.lastSubagentMessage, MAX_SUMMARY_CHARS);
       }
+      child.translator.pruneSettledTools();
     } else if (state.state === 'running' || state.state === 'requires_action') {
       child.status = 'running';
     }
@@ -706,7 +735,7 @@ export class AcpSubagents {
       if (!child) {
         child = this.ensureWireChild(root, childId, replay);
       } else if (child.wireBridged && !child.confirmedRunning && !replay) {
-        const isExistingTool = Boolean(toolCallId && child.translator.getToolCall(toolCallId));
+        const isExistingTool = Boolean(toolCallId && child.translator.isKnownToolCall(toolCallId));
         const isTerminalStatus = status === 'completed' || status === 'failed';
         if (!isExistingTool && !isTerminalStatus) {
           this.announce(root, child.parent, {
@@ -814,10 +843,14 @@ export class AcpSubagents {
       if (child.translator.isRejectedToolUpdate(update)) return true;
       this.flush(child);
       child.segment = undefined;
-      this.tools(root, child, child.translator.handleUpdate(update));
+      const translated = child.translator.handleUpdate(update);
+      const toolCallId =
+        kind === 'tool_call' || kind === 'tool_call_update'
+          ? asNonEmptyString(update.toolCallId)
+          : undefined;
+      const tracked = toolCallId ? child.translator.getToolCall(toolCallId) : undefined;
+      this.tools(root, child, translated);
       if (kind === 'tool_call' || kind === 'tool_call_update') {
-        const toolCallId = asNonEmptyString(update.toolCallId);
-        const tracked = toolCallId ? child.translator.getToolCall(toolCallId) : undefined;
         const observedUpdate = tracked
           ? {
               ...update,
@@ -955,9 +988,13 @@ export class AcpSubagents {
       if (child.wireBridged && child.wireMetadataUncorrelated) {
         uncorrelatedWireChildren.push(child);
       }
-      if (!child.wireBridged || !child.confirmedRunning) continue;
+      if (!child.wireBridged || !child.confirmedRunning) {
+        child.translator.pruneSettledTools();
+        continue;
+      }
       if (stopReason === 'end_turn' && child.translator.openToolCount() > 0) {
         child.finishPendingAfterTurn = true;
+        child.translator.pruneSettledTools();
         continue;
       }
       child.finishPendingAfterTurn = false;
