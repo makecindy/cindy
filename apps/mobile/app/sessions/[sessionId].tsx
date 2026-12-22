@@ -2648,6 +2648,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     companionChat,
     companionReadable ? companionResource.display.lastReadAt : undefined,
     companionReadable ? peekRemoteResourceReadAt(auth.user?.id ?? '', deviceId, companionResource.ref.id) : undefined,
+    companionEntry.ready,
   );
   const permanentReadFailureRef = useRef<{ owner: ReturnType<typeof getMobileAuthOwner>; key: string; epoch: number } | null>(null);
   const sessionResourceCards = useSessionResourceCards(

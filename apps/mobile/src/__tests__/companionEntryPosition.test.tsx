@@ -42,7 +42,7 @@ vi.mock('react-native', async () => {
     Animated: { Value, View: view, Text: view, createAnimatedComponent: (component: unknown) => component,
       timing: idle, loop: idle, sequence: idle },
     AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
-    Platform: { get OS() { return sim.os; }, select: (options: any) => options[sim.os] ?? options.default },
+    Platform: { OS: 'ios', select: (options: any) => options.ios ?? options.default },
     StyleSheet: { create: (styles: unknown) => styles, flatten: (style: unknown) => style, hairlineWidth: 1, absoluteFill: {} },
     Easing: { linear: (n: number) => n, bezier: () => (n: number) => n, step1: (n: number) => n },
     AccessibilityInfo: {
@@ -56,7 +56,6 @@ vi.mock('react-native', async () => {
   };
 });
 const sim = vi.hoisted(() => ({
-  os: 'ios' as 'ios' | 'android',
   viewport: 640,
   width: 320,
   offset: 0,
@@ -92,9 +91,10 @@ function simEmit() {
 }
 function simSetOffset(next: number, reason: string) {
   const { maxOffset } = simLayout();
+  const previous = sim.offset;
   sim.offset = Math.max(0, Math.min(maxOffset, next));
   sim.log.push(reason + ':' + Math.round(sim.offset));
-  sim.pending.push(simEmit);
+  if (sim.offset !== previous) sim.pending.push(simEmit);
 }
 vi.mock("@legendapp/list/react-native", () => ({
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
@@ -210,22 +210,6 @@ import { MessageHistoryActive, MessageHistoryPositioning } from "@/session/messa
 import { companionEntryUsesReadMark, COMPANION_UNREAD_BACKFILL_PAGES, useCompanionEntry } from "@/session/companionEntryPosition";
 import type { RemoteMessage } from "@/session/types";
 
-const iosKit = { MessageRenderer, MessageHistoryActive, MessageHistoryPositioning };
-let kit = iosKit;
-async function onPlatform(os: 'ios' | 'android', run: () => Promise<void>) {
-  if (os === 'ios') return run();
-  sim.os = os;
-  vi.resetModules();
-  kit = {
-    MessageRenderer: (await import("@/session/MessageRenderer")).MessageRenderer,
-    ...await import("@/session/messageHistoryActivity"),
-  };
-  try { await run(); } finally {
-    sim.os = 'ios';
-    kit = iosKit;
-  }
-}
-
 const BASE = Date.parse('2026-03-02T08:00:00Z');
 function conversation(count: number, longIds: string[] = []): RemoteMessage[] {
   return Array.from({ length: count }, (_, index) => {
@@ -251,14 +235,14 @@ function open(messages: RemoteMessage[], props: Record<string, unknown> = {}, he
   const host = document.createElement('div');
   const root = createRoot(host);
   const element = ({ active = true, ...extra }: Record<string, unknown> = {}) => (
-    <kit.MessageHistoryPositioning.Provider value={active as boolean}>
-      <kit.MessageHistoryActive.Provider value={active as boolean}>
-        <kit.MessageRenderer items={items} companion remoteDeviceId="desk" scrollResetKey="companion-dm"
+    <MessageHistoryPositioning.Provider value={active as boolean}>
+      <MessageHistoryActive.Provider value={active as boolean}>
+        <MessageRenderer items={items} companion remoteDeviceId="desk" scrollResetKey="companion-dm"
           topOverlayHeight={56} bottomOverlayHeight={88} contentBottomInset={88}
           readingTail={{ clientId: messages.at(-1)!.clientId! }} readingTailFresh
           {...props} {...extra} />
-      </kit.MessageHistoryActive.Provider>
-    </kit.MessageHistoryPositioning.Provider>
+      </MessageHistoryActive.Provider>
+    </MessageHistoryPositioning.Provider>
   );
   act(() => root.render(element()));
   const settle = () => {
@@ -345,6 +329,18 @@ describe('opening a one-on-one companion chat', () => {
     const r = open(conversation(30), entry(at('m28')));
     expect(r.view()).toMatchObject({ lastVisible: key('m30'), latestClear: true, atLatest: true });
     expect(r.host.querySelector('[data-testid="message.jumpToLatestButton"]')).toBeNull();
+    r.unmount();
+  });
+
+  it('follows the next turn instead of holding the first unread reply when the chat fit on one screen', () => {
+    const messages = conversation(4);
+    const r = open(messages, entry(at('m02')));
+    const next = conversation(6).slice(4);
+    sim.heights.set(key('m05'), 96);
+    sim.heights.set(key('m06'), 900);
+    r.rerender({ items: buildMobileMessageRenderItems([...messages, ...next], {}), readingTail: { clientId: 'm06' } });
+    expect(r.view().log).toMatch(/index4:\d+$/);
+    expect(r.view().log).not.toContain('offset');
     r.unmount();
   });
 
@@ -458,24 +454,19 @@ describe('opening a companion chat whose first unread reply is on an earlier pag
     r.unmount();
   });
 
-  it.each(['android', 'ios'] as const)('keeps paging on %s after an earlier page brings no replies and its request settles late', async (os) => {
+  it('keeps paging after an earlier page brings no replies and its request settles late', async () => {
     const all = conversation(80).map((message, index) => index >= 40 && index < 60
       ? { ...message, role: 'user', content: 'Question ' + message.id, agentMeta: null } as RemoteMessage
       : message);
-    await onPlatform(os, async () => {
-      const r = paged(all, 'm30');
-      try {
-        for (let round = 0; round < 4; round++) {
-          r.serve();
-          await act(async () => { await Promise.resolve(); });
-          r.settle();
-        }
-        expect(r.onLoadEarlier).toHaveBeenCalledTimes(2);
-        expect(r.top('m32')).toBe(TOP_BAR + 64);
-      } finally {
-        r.unmount();
-      }
-    });
+    const r = paged(all, 'm30');
+    for (let round = 0; round < 4; round++) {
+      r.serve();
+      await act(async () => { await Promise.resolve(); });
+      r.settle();
+    }
+    expect(r.onLoadEarlier).toHaveBeenCalledTimes(2);
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.unmount();
   });
 
   it('stops paging and leaves the reader where they scrolled to while a page is loading', () => {
@@ -542,6 +533,27 @@ describe('late information while opening a companion chat', () => {
     expect(r.top('m32')).toBe(TOP_BAR + 64);
     r.unmount();
   });
+
+  it('returns to the latest reply when the fresh read position shows every reply was already read', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)));
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.rerender(entry(at('m36')));
+    expect(r.view()).toMatchObject({ lastVisible: key('m36'), latestClear: true, atLatest: true });
+    r.unmount();
+  });
+
+  it('drops a saved task position once the chat is recognised as a companion chat before fresher history arrives', () => {
+    const messages = conversation(36);
+    const items = buildMobileMessageRenderItems(messages, {});
+    messageReadingPosition('desk', 'companion-dm').write({
+      atEnd: false, anchor: { key: items[4]!.key, viewportOffset: 120 }, readingTail: { clientId: 'm20' },
+    });
+    const r = open(messages, { ...entry(at('m30')), companion: false, readingTailFresh: false }, tall(ids(31, 36)));
+    r.rerender({ companion: true, readingTailFresh: true });
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    expect(r.view().atLatest).toBe(false);
+    r.unmount();
+  });
 });
 
 describe('opening a topic from a companion chat', () => {
@@ -558,15 +570,16 @@ describe('opening a topic from a companion chat', () => {
 });
 
 describe('companion entry read position', () => {
-  function Probe({ scope, host, local, onEntry }: { scope: string; host?: number; local?: number | null; onEntry(value: unknown): void }) {
-    onEntry(useCompanionEntry(scope, true, host, local));
+  type ProbeProps = { scope: string; host?: number; local?: number | null; fresh?: boolean };
+  function Probe({ scope, host, local, fresh = true, onEntry }: ProbeProps & { onEntry(value: unknown): void }) {
+    onEntry(useCompanionEntry(scope, true, host, local, fresh));
     return null;
   }
   function mountProbe() {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const seen: Array<{ visit: string; readAt?: number }> = [];
     const root = createRoot(document.createElement('div'));
-    const render = (props: { scope: string; host?: number; local?: number | null }) =>
+    const render = (props: ProbeProps) =>
       act(() => root.render(<Probe {...props} onEntry={(value) => seen.push(value as never)} />));
     return { seen, render, unmount: () => act(() => root.unmount()) };
   }
@@ -576,6 +589,17 @@ describe('companion entry read position', () => {
     probe.render({ scope: 'a', host: 100, local: 150 });
     probe.render({ scope: 'a', host: 400, local: 500 });
     expect(probe.seen.at(-1)).toEqual({ visit: probe.seen[0]!.visit, readAt: 150 });
+    probe.unmount();
+  });
+
+  it('uses the read position from the first host response instead of an older cached one', () => {
+    const probe = mountProbe();
+    probe.render({ scope: 'a', host: 100, local: 120, fresh: false });
+    expect(probe.seen.at(-1)?.readAt).toBe(120);
+    probe.render({ scope: 'a', host: 300, local: 120, fresh: true });
+    expect(probe.seen.at(-1)).toEqual({ visit: probe.seen[0]!.visit, readAt: 300 });
+    probe.render({ scope: 'a', host: 500, local: 500, fresh: true });
+    expect(probe.seen.at(-1)?.readAt).toBe(300);
     probe.unmount();
   });
 

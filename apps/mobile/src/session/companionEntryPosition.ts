@@ -65,21 +65,26 @@ export function useCompanionEntry(
   enabled: boolean,
   hostReadAt: number | null | undefined,
   localReadAt: number | null | undefined,
+  readMarkSettled: boolean,
 ): CompanionEntry | undefined {
   const host = knownReadAt(hostReadAt);
   const local = knownReadAt(localReadAt);
   const readAt = host === undefined ? local : local === undefined ? host : Math.max(host, local);
-  const visitRef = useRef<{ scope: string; entry: CompanionEntry } | null>(null);
+  const visitRef = useRef<{ scope: string; settled: boolean; entry: CompanionEntry } | null>(null);
   if (!enabled) return undefined;
   const current = visitRef.current;
   if (!current || current.scope !== visitScope) {
     companionEntryVisits += 1;
     visitRef.current = {
       scope: visitScope,
+      settled: readMarkSettled,
       entry: { visit: `${visitScope}:${companionEntryVisits}`, ...(readAt !== undefined ? { readAt } : {}) },
     };
-  } else if (current.entry.readAt === undefined && readAt !== undefined) {
-    visitRef.current = { scope: visitScope, entry: { visit: current.entry.visit, readAt } };
+    return visitRef.current.entry;
   }
-  return visitRef.current!.entry;
+  if ((!current.settled || current.entry.readAt === undefined) && readAt !== undefined && readAt !== current.entry.readAt) {
+    current.entry = { visit: current.entry.visit, readAt };
+  }
+  if (readMarkSettled) current.settled = true;
+  return current.entry;
 }
