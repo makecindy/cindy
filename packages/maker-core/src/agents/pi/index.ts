@@ -3073,11 +3073,11 @@ export class PiAgent extends BaseAgent {
     );
     const explicitlyRequestedGateway = isExplicitPiGatewayProviderId(opts.providerId);
     if (
-      !remote && !hosted && !reviewMode && !opts.resumeSessionId &&
+      !remote && !hosted && !reviewMode &&
       !explicitlyRequestedGateway && !nativeResolveFailed &&
       initialProvider === PI_PROVIDER_ID && !gatewayApiByModel.has(opts.model) &&
       authProviderId === 'openai' &&
-      await opts.isNewMakerTask?.()
+      (gatewayApiByModel.size === 0 || (!opts.resumeSessionId && await opts.isNewMakerTask?.()))
     ) {
       throw new Error(`Model '${opts.model}' is unavailable in the current Pi catalog. Choose a different model for this task.`);
     }
@@ -3891,7 +3891,7 @@ export class PiAgent extends BaseAgent {
         '--model',
         initialWireModel,
         ...(hardReadOnly ? ['--tools', readOnlyToolNames.join(',')]
-          : opts.restoreWorktreeTools ? ['--tools', '+bash,+edit,+write'] : []),
+          : opts.restoreWorktreeTools ? ['--tools', '+bash,+edit,+write,+read,+grep,+find,+ls'] : []),
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? ['--no-skills', '--no-context-files', '--no-prompt-templates'] : []),
         ...(isolatedBotProfile(opts.botRuntimeProfile) ? ['--no-context-files'] : []),
         ...(botSkillSelection.disableImplicitSkills ? ['--no-skills'] : []),

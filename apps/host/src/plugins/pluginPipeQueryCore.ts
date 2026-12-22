@@ -117,6 +117,7 @@ export interface HostPluginPipeTasksPorts {
     request: Extract<PluginTaskRequest, { kind: 'create' }>,
     check: () => void,
   ): Promise<PluginTaskView>;
+  canAutoTitle?(): boolean;
   list(
     pluginId: string,
     after: string | undefined,
@@ -665,8 +666,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           invocationContext: false,
           messageContext: false,
           messageRelay: false,
-          autoTitle: false,
-          createPermissionMode: false,
+          autoTitle: canCreate && canDispatch && Boolean(ports.tasks.canAutoTitle?.()),
+          createPermissionMode: canCreate,
           teamWorkerPermissions: false,
           teamArchivedWorkers: false,
           fullAccessWriteRequest: false,

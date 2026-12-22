@@ -3452,6 +3452,7 @@ test('ordinary queued input settles a lost Host terminal without a steer or anot
     ? { kind: 'done', generation } : { kind: 'none' };
   session.running = false;
   for (let i = 0; i < 20; i++) { t.mock.timers.tick(250); await settle(); }
+  await settleUntil(() => session.sent.length >= 2, 'the queued input reached the engine');
   assert.deepEqual(session.sent, ['first', 'second']);
   assert.deepEqual(h.queue.projection(id).pendingQueue, []);
   assert.equal(session.aborted, 0);

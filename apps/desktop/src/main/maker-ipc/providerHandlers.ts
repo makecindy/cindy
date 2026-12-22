@@ -39,9 +39,10 @@ import {
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
 import { canWriteReasoningOverride, isReasoningOverride, type ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import type { LocalCliDetection } from '../../shared/localCliDetect.js';
-import type {
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  MODEL_DISCOVERY_CONTEXT_CHANGED,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '../../shared/customProviderUpdate.js';
 import { notifyManagedOllamaRemoved } from '../local-model-runtime/ipc.js';
 import { stopManagedLlamaCppService } from '../local-model-runtime/llamaCppService.js';
@@ -1813,7 +1814,7 @@ export function registerProviderHandlers(
       parsed.probeGlmFlash = () => current() ? probeGlmFlash(headers, current, batch) : Promise.resolve('unknown');
     }
     let result = await deps.fetchModels(parsed);
-    if (!current()) return { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    if (!current()) return { ok: false, code: 'UNKNOWN', detail: MODEL_DISCOVERY_CONTEXT_CHANGED };
     const knownGateway = id && (deps.getModelCatalog().providers ?? []).some(provider =>
       provider.id === runtimeCustomProviderId(id) && Object.values(provider.models).some(models =>
         models?.some(model => model.opaqueModelId || model.discoveredSource)));
@@ -1823,7 +1824,7 @@ export function registerProviderHandlers(
         result.models.map(model => ({ ...model, opaqueModelId: true as const })), parsed.agent,
         modelSourceRequestSignature(request.url, request.init), true) };
     }
-    if (!current() || (id && providerConfigMutationCounts.has(id))) return { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    if (!current() || (id && providerConfigMutationCounts.has(id))) return { ok: false, code: 'UNKNOWN', detail: MODEL_DISCOVERY_CONTEXT_CHANGED };
     if (id && !result.ok) {
       log.warn('saved provider model refresh failed', {
         agent: parsed.agent,

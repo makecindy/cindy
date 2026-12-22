@@ -166,6 +166,8 @@
   "videoRelay": "伺服器影片中繼",
   "screenshotRelay": "伺服器截圖中繼",
   "packetLoss": "封包遺失 {{value}}",
+  "networkRoundTrip": "網路往返 {{ms}} ms",
+  "frameFetchTime": "取得畫面耗時 {{ms}} 毫秒",
   "roundTrip": "延遲 {{ms}} ms",
   "frameTime": "畫面準備 {{ms}} ms",
   "rotate": "旋轉螢幕",

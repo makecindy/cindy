@@ -5,7 +5,7 @@ import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
 import { projectGhostRoster } from './roster-changed.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
-import { PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
+import { PluginLifecycleInvalidated, PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { holdError, holdRefusal, releaseFailure, type ProfileHold } from '../agent/profile-hold.js';
 import { createRequire } from 'node:module';
@@ -648,7 +648,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const signal = delivery.signal;
     noteInteractiveActivity(id);
     hostToolsInFlight.set(id, (hostToolsInFlight.get(id) ?? 0) + 1);
-    return retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)).finally(() => {
+    return retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)).catch(error => {
+      if (!(error instanceof PluginLifecycleInvalidated)) throw error;
+      return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode: 'PERMISSION_DENIED' }) }] };
+    }).finally(() => {
       noteInteractiveActivity(id);
       const left = (hostToolsInFlight.get(id) ?? 1) - 1;
       if (left > 0) hostToolsInFlight.set(id, left);
@@ -836,7 +839,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     getSession: sessionId => options.getSession(sessionId),
     setSessionHidden: input => setSessionHidden(input),
-    sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
+    sendToPlugin: (id, payload) => {
+      try {
+        return sandbox.acceptGatewayDelivery(id, payload);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'PLUGIN_PAGE_UNAVAILABLE') return false;
+        throw error;
+      }
+    },
     interactions: () => options.pipeInteractions,
     confirmCompanionAllow: (id, prompt, isCurrent) => {
       if (!options.pluginWindowPrompts?.confirmCompanionAllow) throw Object.assign(new Error('HOST_NOT_READY'), { code: 'HOST_NOT_READY' });
