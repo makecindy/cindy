@@ -55,6 +55,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
 import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
+import { readControlStopIntent } from './agent/hostStopCore.ts';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -679,17 +680,17 @@ export function createHostServer(input) {
       if (request.method === 'POST' && url.pathname === '/control/stop') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
         const body = await readJson(request);
-        if (!deps.instanceId || body.instanceId !== deps.instanceId || typeof deps.requestStop !== 'function') {
+        if (!deps.instanceId || body.instanceId !== deps.instanceId || typeof deps.claimStop !== 'function') {
           send(response, 409, { error: 'host_instance_changed' }); return;
         }
-        const reason = body?.reason === 'upgrade' || body?.reason === 'uninstall' || body?.reason === 'user'
-          ? body.reason
-          : undefined;
-        const stopOptions = {
-          upgrade: body?.upgrade === true || reason === 'upgrade',
-          ...(reason ? { reason } : {}),
-        };
-        response.once('finish', () => deps.requestStop(stopOptions));
+        const intent = readControlStopIntent(body);
+        if (!intent.ok) { send(response, 400, { error: intent.error }); return; }
+        if (response.destroyed || response.closed) return;
+        const claim = deps.claimStop(intent.intent);
+        if (claim.status === 'conflict') { send(response, 409, { error: 'stop_intent_conflict' }); return; }
+        if (claim.status === 'stopping') { send(response, 503, { error: 'host_stopping' }, { connection: 'close' }); return; }
+        response.once('finish', claim.start);
+        response.once('close', claim.withdraw);
         send(response, 202, { stopping: true });
         return;
       }
@@ -1323,15 +1324,15 @@ export function createHostServer(input) {
   });
   server.once('close', () => { for (const socket of platformSockets.clients) socket.terminate(); platformSockets.close(); });
   const waitForRequests = () => {
-    if (!activeRequests) return;
+    if (!activeRequests) return true;
     return new Promise(resolve => {
-      const finish = () => {
+      const finish = drained => {
         clearTimeout(timer);
         finishRequestDrain = undefined;
-        resolve();
+        resolve(drained);
       };
-      const timer = setTimeout(finish, SHUTDOWN_REQUEST_GRACE_MS);
-      finishRequestDrain = finish;
+      const timer = setTimeout(() => finish(activeRequests === 0), SHUTDOWN_REQUEST_GRACE_MS);
+      finishRequestDrain = () => finish(true);
     });
   };
   const stopServer = async (nativeHandoff) => {
@@ -1340,12 +1341,14 @@ export function createHostServer(input) {
     deps.migrationProgress?.finish();
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();
+    let drained = false;
     try {
       if (nativeHandoff) await nativeHandoff;
     } finally {
       server.close();
-      await Promise.all([cancelPendingAuth(), waitForRequests()]);
+      [, drained] = await Promise.all([cancelPendingAuth(), waitForRequests()]);
     }
+    return Object.freeze({ drained });
   };
   const stopAccepting = nativeHandoff => stopFlight ??= stopServer(nativeHandoff);
   const freezeOwnerRequests = () => {

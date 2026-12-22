@@ -279,6 +279,7 @@ export function AutomationFormSheet({
   );
 
   const [snap, setSnap] = useState<ContextSheetSnap>('full');
+  const [surfaceEpoch, setSurfaceEpoch] = useState(0);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [draft, setDraft] = useState(() => createInitialAutomationFormState(initialSchedule).draft);
   const [cadence, setCadence] = useState(() => createInitialAutomationFormState(initialSchedule).cadence);
@@ -471,10 +472,10 @@ export function AutomationFormSheet({
   const submitDisabled = saving || !selectedDeviceId;
 
   const requestClose = () => {
-    if (saving) return;
+    if (saving) return false;
     if (!isAutomationFormDirty(initialFormRef.current, draft, cadence, cadenceTouched)) {
       onClose();
-      return;
+      return false;
     }
     Alert.alert(
       t('automations.form.unsavedTitle'),
@@ -484,6 +485,11 @@ export function AutomationFormSheet({
         { text: t('automations.form.discard'), style: 'destructive', onPress: onClose },
       ],
     );
+    return true;
+  };
+
+  const requestSwipeClose = () => {
+    if (requestClose()) setSurfaceEpoch((value) => value + 1);
   };
 
   return (
@@ -492,11 +498,12 @@ export function AutomationFormSheet({
       keyboardAvoiding
       visible={visible && !modelPickerOpen}
       onRequestClose={requestClose}
-      onBackdropPress={saving ? () => undefined : onClose}
+      onBackdropPress={requestClose}
     >
       <SheetSurface
+        key={surfaceEpoch}
         title={t(mode === 'edit' ? 'automations.form.editTitle' : 'automations.form.createTitle')}
-        onClose={saving ? () => undefined : onClose}
+        onClose={requestSwipeClose}
         heights={heights}
         snap={snap}
         onSnapChange={setSnap}
@@ -510,7 +517,7 @@ export function AutomationFormSheet({
             disabled={saving}
             hitSlop={spacing.xs}
             onPress={() => {
-              if (!saving) onClose();
+              requestClose();
             }}
             style={({ pressed }) => [
               styles.headerCircleButton,

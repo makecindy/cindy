@@ -75,6 +75,7 @@ export function useContextSheetMediaAssets(input: {
   const cached = assetsCache.get(input.kind);
   const [status, setStatus] = useState<ContextSheetMediaStatus>(cached ? 'ready' : 'idle');
   const [assets, setAssets] = useState<ContextSheetMediaAsset[]>(cached ?? []);
+  const [libraryReadable, setLibraryReadable] = useState(false);
   const loadSeqRef = useRef(0);
   const first = input.first ?? DEFAULT_FIRST[input.kind];
 
@@ -90,6 +91,7 @@ export function useContextSheetMediaAssets(input: {
         permission = await MediaLibrary.requestPermissionsAsync(false, ['photo']);
       }
       if (seq !== loadSeqRef.current) return;
+      setLibraryReadable(permission.granted);
       if (!permission.granted) {
         setStatus('denied');
         return;
@@ -111,6 +113,30 @@ export function useContextSheetMediaAssets(input: {
     if (!input.enabled) return;
     void load(true);
   }, [input.enabled, load]);
+
+  useEffect(() => {
+    if (!input.enabled || !libraryReadable) return;
+    let active = true;
+    let refreshing = false;
+    let changedWhileRefreshing = false;
+    const refresh = async () => {
+      if (refreshing) {
+        changedWhileRefreshing = true;
+        return;
+      }
+      refreshing = true;
+      do {
+        changedWhileRefreshing = false;
+        await load(false);
+      } while (active && changedWhileRefreshing);
+      refreshing = false;
+    };
+    const subscription = MediaLibrary.addListener(() => void refresh());
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, [input.enabled, libraryReadable, load]);
 
   const requestPermission = useCallback(() => {
     void (async () => {
