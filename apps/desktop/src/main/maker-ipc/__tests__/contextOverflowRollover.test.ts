@@ -434,6 +434,43 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])('defers delegated ACP media recovery without executor liveness: retry=%s', async retry => {
+    const deps = makeDeps([msg('user', 'FIRST_REQUEST', 'first'), msg('error', acpMediaError, 'err')], 'acp');
+    const row = await deps.getSessionRow();
+    for (const device of ['persisted', 'runtime'] as const) {
+      const runtime = {
+        agentDeviceId: device === 'runtime' ? 'peer' : null,
+        isTurnRunning: () => false,
+        hasLiveBackgroundWork: vi.fn(async () => false),
+      };
+      const rollover = createContextOverflowRollover({
+        ...deps,
+        getSessionRow: async () => ({ ...row, agentDeviceId: device === 'persisted' ? 'peer' : null }),
+        getRuntimeSession: () => runtime,
+      });
+      expect(await rollover.prepareUnhealthySession('s', retry ? undefined : 'next', retry)).toBe(false);
+      expect(runtime.hasLiveBackgroundWork).not.toHaveBeenCalled();
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+      expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    }
+  });
+
+  it('blocks delegated ACP media recovery when shared memory must be scrubbed', async () => {
+    const deps = makeDeps([msg('user', 'FIRST_REQUEST', 'first'), msg('error', acpMediaError, 'err')], 'acp');
+    const row = await deps.getSessionRow();
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      getSessionRow: async () => ({ ...row, agentDeviceId: 'peer' }),
+      getRuntimeSession: () => undefined,
+      needsSharedAccountIndexRebuild: () => true,
+    });
+    await expect(rollover.prepareUnhealthySession('s', 'next')).rejects.toThrow(SharedMemoryScrubBlockedError);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
   it('does not close a replacement ACP runtime after probing media recovery', async () => {
     const deps = makeDeps([msg('user', 'FIRST_REQUEST', 'first'), msg('error', acpMediaError, 'err')], 'acp');
     const replacement = { isTurnRunning: () => false };

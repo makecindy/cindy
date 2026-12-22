@@ -514,6 +514,7 @@ export interface ContextOverflowRolloverDeps {
     getUsageSnapshot?(): { contextTokens: number; contextWindow: number; needsRollover?: boolean };
   } | null | undefined;
   getRuntimeSession?(sessionId: string): {
+    agentDeviceId?: string | null;
     isTurnRunning(): boolean;
     hasLiveBackgroundWork?(): Promise<boolean>;
     listBackgroundTasks?(): ReadonlyArray<unknown>;
@@ -1247,6 +1248,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           (error.rowid ?? 0) <= (rebuilt.rowid ?? 0)))) {
         invalidMedia = false;
       }
+    }
+    if (pluginEngine && invalidMedia && (sessionRow.agentDeviceId || pluginRuntime?.agentDeviceId)) {
+      if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
+      return false;
     }
     const liveUsage = live?.getUsageSnapshot?.();
     const hasLiveTokens =
