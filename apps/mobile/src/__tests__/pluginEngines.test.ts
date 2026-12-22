@@ -1295,6 +1295,64 @@ it('queues a trailing read when a join lands on an in-flight controlled read tha
   }
 });
 
+it('retries an unforced joined cold-start catalogue read after its backoff expires', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-join-unforced-backoff');
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const invoke = vi.fn()
+      .mockImplementationOnce(async () => {
+        throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      })
+      .mockImplementationOnce(async () => offered) as unknown as RemoteInvoke;
+    const options = { isActive: () => true };
+
+    const first = loadControlledPluginEngines('host-join-unforced', 'studio', invoke, options);
+    const joined = loadControlledPluginEngines('host-join-unforced', 'studio', invoke, options);
+    await Promise.all([first, joined]);
+    await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0] - MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hasSettledControlledPluginEngineCatalogue('host-join-unforced', 'studio')).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
+it('keeps retry eligibility when a pending source epoch is evicted by unrelated invalidations', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-epoch-protected');
+  const release = retainActiveControlledPluginEngineReader('host-epoch');
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seed = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('host-epoch', 'studio-epoch', seed, { force: true });
+    invalidateControlledPluginEnginesCache('host-epoch', 'studio-epoch');
+    let rejectFirst!: (error: Error) => void;
+    const invoke = vi.fn((deviceId: string) => {
+      if (deviceId === 'host-epoch' && !rejectFirst) {
+        return new Promise((_resolve, reject) => { rejectFirst = reject; });
+      }
+      return Promise.resolve(offered);
+    }) as unknown as RemoteInvoke;
+    const pending = loadControlledPluginEngines('host-epoch', 'studio-epoch', invoke, { force: true });
+    for (let index = 0; index < 260; index += 1) {
+      invalidateControlledPluginEnginesCache(`other-${index}`, 'studio-other');
+    }
+    rejectFirst(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+    await pending;
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(invoke.mock.calls.filter(([deviceId]) => deviceId === 'host-epoch')).toHaveLength(2);
+    expect(hasSettledControlledPluginEngineCatalogue('host-epoch', 'studio-epoch')).toBe(true);
+  } finally {
+    release();
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
 it('preserves a forced join for the trailing read after the first unforced read fails', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-join-forced');

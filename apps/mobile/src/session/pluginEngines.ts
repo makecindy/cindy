@@ -1151,12 +1151,14 @@ function isControlledLocationsCacheStale(controlledDeviceId: string): boolean {
     > (controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0);
 }
 
-function bumpEpochMap(map: Map<string, number>, key: string): void {
+function bumpEpochMap(map: Map<string, number>, key: string, keep?: (key: string) => boolean): void {
   const next = (map.get(key) ?? 0) + 1;
   map.delete(key);
   map.set(key, next);
   while (map.size > MAX_CONTROLLED_BACKOFF_ENTRIES) {
-    map.delete(map.keys().next().value!);
+    const victim = [...map.keys()].find(candidate => !keep?.(candidate));
+    if (victim === undefined) break;
+    map.delete(victim);
   }
 }
 
@@ -1716,7 +1718,7 @@ export function loadControlledPluginEngines(
           && controlledSourceBackoffEpochOf(controlledDeviceId, agentDeviceId, key) === startBackoffEpoch
         ) {
           recordTransientFailureBackoff(controlledFailureBackoff, key, Date.now());
-          if (answersInvalidation) {
+          if (answersInvalidation || controlledRereadAfterInFlight.has(key)) {
             const retryAfter = controlledFailureBackoff.get(key)?.retryAfter ?? 0;
             scheduleControlledRetryAfterBackoff(
               `catalog:${key}`,
@@ -1726,7 +1728,8 @@ export function loadControlledPluginEngines(
                 if (!isMobileAuthOwnerCurrent(owner)) return;
                 const checkActive = options?.isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
                 if (!checkActive()) return;
-                if (!isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)) return;
+                if (!isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
+                  && hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)) return;
                 await loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
               },
             );
@@ -2149,7 +2152,7 @@ export function invalidatePluginEnginesCache(deviceId: string, options?: { defer
         controlledLastReadAt.delete(key);
         controlledFailureBackoff.delete(key);
         clearControlledRetry(`catalog:${key}`);
-        bumpEpochMap(controlledSourceBackoffEpoch, key);
+        bumpEpochMap(controlledSourceBackoffEpoch, key, candidate => controlledInFlight.has(candidate));
         pendingHosts.add(pair[0]);
         if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
       }
@@ -2195,7 +2198,7 @@ export function invalidateControlledPluginEnginesCache(
     controlledLastReadAt.delete(key);
     controlledFailureBackoff.delete(key);
     clearControlledRetry(`catalog:${key}`);
-    bumpEpochMap(controlledSourceBackoffEpoch, key);
+    bumpEpochMap(controlledSourceBackoffEpoch, key, candidate => controlledInFlight.has(candidate));
     if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
     const knownLocations = controlledLocationsCache.get(controlledDeviceId);
     if (!knownLocations || !knownLocations.some((loc) => loc.agentDeviceId === sourceDeviceId)) {
@@ -2242,7 +2245,7 @@ export function invalidateControlledPluginEnginesCache(
         controlledLastReadAt.delete(key);
         controlledFailureBackoff.delete(key);
         clearControlledRetry(`catalog:${key}`);
-        bumpEpochMap(controlledSourceBackoffEpoch, key);
+        bumpEpochMap(controlledSourceBackoffEpoch, key, candidate => controlledInFlight.has(candidate));
         if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
       }
     } catch {
