@@ -1038,6 +1038,31 @@ describe('Provider device roster reads', () => {
     }
   });
 
+  it('lets discovery await the directory refresh after a stale fallback without starting another request', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      auth.apiFetch.mockResolvedValueOnce({ devices: [] });
+      await act(async () => { await context.readDeviceList({ fresh: true }); });
+      let finish!: (value: { devices: DeviceView[] }) => void;
+      auth.apiFetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const initial = context.readDeviceList({ fresh: true });
+      const calls = auth.apiFetch.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect((await initial).stale).toBe(true);
+      const refresh = context.readDeviceList({ waitForRefresh: true });
+      expect(auth.apiFetch).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(3_000);
+      const mac: DeviceView = { deviceId: 'mac', name: 'Mac', platform: 'darwin', appVersion: 'test',
+        online: true, remoteControlEnabled: true, busy: false, lastSeenAt: new Date().toISOString(), isSelf: false };
+      await act(async () => {
+        finish({ devices: [mac] });
+        expect((await refresh).devices).toEqual([mac]);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('retires the mounted roster after a late 403 and never returns the old concurrent fallback', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     try {

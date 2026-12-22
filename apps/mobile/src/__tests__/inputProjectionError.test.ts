@@ -6,6 +6,7 @@ import {
   isModelImageInputUnsupportedProjectionError,
   isPiImageInputUnsupportedProjectionError,
 } from '@/session/inputProjectionError';
+import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 
 describe('isPiImageInputUnsupportedProjectionError', () => {
   it('recognizes the Desktop projection marker without depending on host locale', () => {
@@ -37,5 +38,85 @@ describe('isPiImageInputUnsupportedProjectionError', () => {
       ),
     ).toBe('message.queue.codexResumeNotReady');
     expect(inputProjectionErrorI18nKey('provider unavailable')).toBeNull();
+  });
+});
+
+describe('target model window refusal', () => {
+  const refusal = 'target context window could not be verified; runtime selection was not changed';
+
+  it.each([
+    refusal,
+    `[PRECONDITION_FAILED] ${refusal}`,
+    `PRECONDITION_FAILED: ${refusal}`,
+    `[PRECONDITION_FAILED] ${refusal} (catalog-stale: executor window missing)`,
+    `${refusal}. Select another model.`,
+    '[PRECONDITION_FAILED] target context window could not be verified (synthetic-reason: host-7f3a); runtime selection was not changed',
+  ])('maps the protected switch refusal to its own locale key: %s', (error) => {
+    expect(inputProjectionErrorI18nKey(error)).toBe('message.queue.targetModelWindowUnverified');
+  });
+
+  it.each([
+    '[PRECONDITION_FAILED] Pi final context window on the execution computer could not be verified; runtime selection was not changed',
+    '[PRECONDITION_FAILED] target context window or current usage could not be verified (target-window-unverified: missing); runtime selection was not changed',
+    '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] target context window or current usage could not be verified; runtime selection was not changed',
+    '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] target context window could not be verified; runtime selection was not changed',
+    '[PRECONDITION_FAILED] remote model-window confirmation is unsupported; runtime selection was not changed',
+    '[PRECONDITION_FAILED] Collaboration is off',
+    'Synthetic upstream said: target context window could not be verified; runtime selection was not changed',
+    `${refusal}d`,
+  ])('leaves other refusals on their existing path: %s', (error) => {
+    expect(inputProjectionErrorI18nKey(error)).toBeNull();
+  });
+
+  const stale = 'The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.';
+  const unverified = 'The target context window could not be verified in the remote catalog. Select the previous model or one with a known context window.';
+  const unchecked = 'The remote catalog could not be checked. Select the previous model or one with a known context window.';
+
+  describe.each([['stale catalog', stale], ['unverified window', unverified], ['unchecked catalog', unchecked]])('%s', (_label, reason) => {
+    it.each([
+      `[PRECONDITION_FAILED] Cannot switch from claude-opus-5-5 to claude-opus-5-6. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch to gpt-5.5. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from [redacted] to [redacted]. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from vendor/model_1:free to Vendor.X/model-2. ${reason}`,
+      `PRECONDITION_FAILED: Cannot switch from old to new. ${reason}`,
+      `Cannot switch from old to new. ${reason}\n`,
+    ])('recognizes the named-model refusal: %s', (error) => {
+      expect(inputProjectionErrorI18nKey(error)).toBe('message.queue.targetModelWindowUnverified');
+    });
+
+    it.each([
+      `[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] Cannot switch from old to new. ${reason}`,
+      `[PRECONDITION_FAILED] [PERMISSION_DENIED] Cannot switch from old to new. ${reason}`,
+      `Synthetic upstream said: Cannot switch from old to new. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from old to new. ${reason} Sign in again.`,
+      `[PRECONDITION_FAILED] Cannot switch from old to two words. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from old. ${reason}`,
+      `[PRECONDITION_FAILED] ${reason}`,
+    ])('leaves a similar failure on its existing path: %s', (error) => {
+      expect(inputProjectionErrorI18nKey(error)).toBeNull();
+    });
+  });
+
+  it.each([
+    '[PRECONDITION_FAILED] Cannot switch from old to new.',
+    '[PRECONDITION_FAILED] Cannot switch from old to new. The agent is still working.',
+    '[PRECONDITION_FAILED] Cannot switch from old to new. The remote model catalog is stale. Select the previous model or one with a known context window.',
+    '[PRECONDITION_FAILED] Cannot switch from old to new. The remote catalog could not be checked.',
+    'Cannot switch provider route while the session is busy: synthetic-session',
+    'CREDENTIAL_SWITCH_BUSY: Cannot switch Codex credential mode (oauth-bearer -> gateway-key) while local Codex session(s) are busy: synthetic-session',
+    '[PRECONDITION_FAILED] model window switch could not be verified; runtime selection was not changed',
+  ])('does not treat another blocked switch as an unverified window: %s', (error) => {
+    expect(inputProjectionErrorI18nKey(error)).toBeNull();
+  });
+
+  it('resolves to its own guidance in every supported language without the wire text', () => {
+    const english = i18n.getFixedT('en')('message.queue.targetModelWindowUnverified');
+    expect(SUPPORTED_LOCALES.length).toBeGreaterThan(1);
+    for (const locale of SUPPORTED_LOCALES) {
+      const text = i18n.getFixedT(locale)('message.queue.targetModelWindowUnverified');
+      expect(text, locale).not.toBe('message.queue.targetModelWindowUnverified');
+      expect(text, locale).not.toMatch(/PRECONDITION_FAILED|runtime selection|could not be verified/);
+      if (locale !== 'en') expect(text, locale).not.toBe(english);
+    }
   });
 });

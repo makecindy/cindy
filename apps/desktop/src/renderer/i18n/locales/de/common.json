@@ -411,7 +411,10 @@
       "MIGRATION_EXTERNAL_LINK": "Das Projekt enthält Links außerhalb dieses Verzeichnisses oder nicht unterstützte Linkketten. Die Quelldateien bleiben unverändert.",
       "MIGRATION_REQUIRES_REPOSITORY_ROOT": "Bei Git-Projekten muss das Aufgabenverzeichnis das Stammverzeichnis des Repositorys sein.",
       "MIGRATION_SUBMODULE_UNSUPPORTED": "Projekte mit Git-Submodulen lassen sich noch nicht verschieben.",
-      "MIGRATION_NO_SPACE": "Nicht genügend Speicherplatz auf dem Zielcomputer.",
+      "MIGRATION_NO_SPACE": "Auf dem Zielcomputer ist zu wenig Speicherplatz. Gib dort Speicherplatz frei und versuche es erneut.",
+      "MIGRATION_PEER_REJECTED": "Der andere Computer hat die Aufgabe abgelehnt. Prüfe dort die Berechtigungen für die Fernsteuerung und versuche es erneut.",
+      "MIGRATION_RELAY_BLOCKED": "Die Einstellungen des selbst gehosteten Relays blockieren Aufgabenanhänge. Prüfe die Einstellungen und nutze eine Verbindung, die Anhänge unterstützt.",
+      "MIGRATION_OUTCOME_UNKNOWN": "Der Empfang ist noch unbestätigt. Prüfe vor dem nächsten Versuch, ob die Aufgabe auf dem anderen Computer vorhanden ist.",
       "MIGRATION_TARGET_MODEL_UNAVAILABLE": "Auf dem Zielcomputer ist kein Modell für die Engine dieser Aufgabe verfügbar. Verbinde dort zuerst einen Anbieter.",
       "MIGRATION_UNSUPPORTED": "Aktualisiere Cindy auf beiden Computern, um Aufgaben zwischen ihnen zu verschieben.",
       "MIGRATION_TASK_QUEUED": "Diese Aufgabe hat Nachrichten in der Warteschlange. Verarbeite oder entferne sie, bevor du sie verschiebst.",
@@ -1555,7 +1558,10 @@
       "detachToNewWindow": "In neuem Fenster lösen",
       "dropToMergeSlot": "Zum Zusammenführen loslassen",
       "dragToMergeHint": "Loslassen, um {{display}} ins Zielfenster zu holen",
-      "dragChildToMergeHint": "{{display}} auf eine andere Tab-Leiste ziehen zum Zusammenführen"
+      "dragChildToMergeHint": "{{display}} auf eine andere Tab-Leiste ziehen zum Zusammenführen",
+      "switchInputSource": "Entfernte Eingabemethode wechseln",
+      "localIme": "Lokale Eingabemethode verwenden",
+      "localImeHint": "Standardmäßig wird die Eingabemethode des entfernten Computers verwendet. Aktiviere diese Option, wenn dort keine passende Eingabemethode installiert ist."
     },
     "settingUnsupported": "Dieser Computer unterstützt diese Einstellung noch nicht",
     "privacyScreen": "Sichtschutz während der Verbindung",
@@ -4486,6 +4492,11 @@
         "unsupported": "Die automatische Installation ist auf dieser Plattform nicht verfügbar. Verwende eine manuell konfigurierte llama.cpp-Verbindung.",
         "failed": "Der Vorgang konnte nicht abgeschlossen werden. Prüfe deine Netzwerkverbindung und den verfügbaren Speicherplatz und versuche es erneut.",
         "invalid": "Gib ein Repository im Format owner/model-GGUF ein und wähle eine GGUF-Datei aus.",
+        "downloadError": {
+          "incomplete": "Im Modell-Repository fehlen Teile dieses Modells. Wähle eine andere Version oder ein anderes Modell.",
+          "checksum": "Die heruntergeladene Modelldatei hat die Prüfung nicht bestanden. Versuche es erneut oder wähle eine andere Version, wenn der Fehler bestehen bleibt.",
+          "unavailable": "Die Dateiinformationen dieses Modells konnten nicht abgerufen werden. Versuche es später erneut oder wähle ein anderes Modell."
+        },
         "progress": {
           "install": "llama.cpp wird installiert…",
           "download": "Modell wird heruntergeladen…",
@@ -6520,6 +6531,7 @@
       "saveFailed": "Einstellungen für Hilfsmodelle konnten nicht gespeichert werden",
       "testFailed": "Verbindungstest für {{model}} fehlgeschlagen",
       "save": "Hilfsmodelle speichern",
+      "retestAndSave": "Erneut testen und speichern",
       "saving": "Speichern und testen…",
       "saveSuccess": "Verbindungstest bestanden, Hilfsmodelle aktiviert",
       "retrySave": "Verbindungstest fehlgeschlagen. Verbindung korrigieren und erneut speichern.",
@@ -6542,6 +6554,7 @@
       "healthRecent": "{{model}} hat zuletzt eine Erfolgsrate von {{rate}} % · Status: {{status}}.",
       "lastError": "Letzter Fehler",
       "healthPaused": "pausiert",
+      "healthPausedRetry": "Wird vorerst übersprungen. Etwa 1 Minute nach der Pause versucht die nächste Hilfsanfrage, die dieses Modell erreicht, es einmal erneut.",
       "healthMonitoring": "wird überwacht",
       "healthWarning": "{{model}} ist kürzlich {{count}}-mal fehlgeschlagen ({{reason}}).",
       "healthIsolated": "{{model}} wurde vorübergehend pausiert ({{reason}}). {{switched}}",
@@ -9120,6 +9133,19 @@
           "hint": "Wenn aktiv, bekommen auch andere Mitglieder, die den Bot erwähnen, eine Antwort – mit Projekt und Modell dieser Gruppe. Ihre Fragen laufen höchstens mit Auto-Prüfung, Aktionen brauchen also weiter deine Bestätigung; deine eigenen Fragen nutzen die Berechtigungen der Gruppe.",
           "guard": "Wenn du in der Gruppe nichts schreibst, werden Mitglieder nach {{limit}} Fragen in Folge pausiert, bis du den Bot dort erwähnst oder auf Fortsetzen klickst. Befehle gelten nur für dich.",
           "paused": "Für Mitglieder pausiert: Sie haben {{limit}}-mal hintereinander gefragt, während du nicht da warst.",
+          "guardUnlimited": "Unbegrenzt: Mitglieder erhalten auch in deiner Abwesenheit weiter Antworten, was laufend dein Modellkontingent verbraucht. Befehle gelten nur für dich.",
+          "limit": {
+            "label": "Fragen in Folge, während du weg bist",
+            "times": "{{limit}} Fragen",
+            "default": "{{limit}} Fragen (Standard)",
+            "unlimited": "Unbegrenzt"
+          },
+          "unlimitedConfirm": {
+            "title": "Fragenlimit für Mitglieder in {{name}} aufheben?",
+            "description": "Der Bot antwortet Mitgliedern auch in deiner Abwesenheit ohne Pause weiter und verbraucht dabei laufend dein Modellkontingent.",
+            "confirm": "Limit aufheben",
+            "cancel": "Abbrechen"
+          },
           "resume": "Fortsetzen",
           "chip": "Mitglieder dürfen fragen",
           "pausedChip": "Mitglieder pausiert",
@@ -20420,6 +20446,7 @@
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Diese Plugin-Engine kann die Tools des Computers, auf dem die Aufgabe liegt, nicht nutzen und kann die Aufgabe daher noch nicht von einem anderen Computer aus ausführen. Wähle eine andere Engine oder ein anderes Modell.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Diese Plugin-Engine kann nur Aufgaben auf diesem Computer ausführen. Andere Computer können sie noch nicht nutzen.",
       "REMOTE_AGENT_RESUME_REJECTED": "Der Computer, auf dem das Modell läuft, kann diese Aufgabe nicht fortsetzen. Erstelle über die Aufgabenliste eine neue Aufgabe und kopiere die benötigten Inhalte dorthin. Die ursprüngliche Aufgabe und die Nachrichten in der Warteschlange bleiben erhalten.",
+      "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Das 30-Tage-Nutzungslimit dieses Anbieters blockiert Remote-Anfragen. Prüfe die Nutzung unter „Remote & Freigabe“. Erhöhe oder deaktiviere das Limit und sende die Nachricht erneut.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Dieses Modell hat das vom Eigentümer festgelegte Limit für die Modellfreigabe erreicht. Wähle ein anderes verfügbares Modell, um fortzufahren.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Dieser Computer gibt dir keinen Zugriff auf diesen Anbieter oder das gewählte Modell. Ist es dein eigener Computer, aktiviere dort beim Anbieter „Remote-Nutzung erlauben“. Wurde er mit dir geteilt, bitte den Eigentümer, den Zugriff unter „Remote & Freigabe“ anzupassen. Oder wähle ein anderes Modell.",
       "REMOTE_AGENT_FORK_FAILED": "Der Computer, auf dem der Agent läuft, konnte von hier aus keine neue Aufgabe starten. Versuch es erneut oder wähle eine andere Nachricht.",
@@ -22332,6 +22359,11 @@
       "noResults": "Keine passenden Aufgaben",
       "jumpFailed": "Die Aufgabe wurde geöffnet, aber die passende Nachricht konnte nicht angesprungen werden",
       "moreHits": "{{count}} weitere ähnliche",
+      "dateFrom": "Startdatum",
+      "dateTo": "Enddatum",
+      "clearDates": "Datum löschen",
+      "dateRangeInvalid": "Das Startdatum darf nicht nach dem Enddatum liegen.",
+      "dateIncomplete": "Gib ein vollständiges, gültiges Datum ein.",
       "kind": {
         "title": "Titel",
         "content": "Inhalt",

@@ -13,6 +13,10 @@ export default {
   cases: {
     default: { about: 'Dialog for a running task: one computer can take it, the others say why not, bindings listed' },
     idle: { about: 'Dialog for an idle task: no wait/stop choice', data: { running: false } },
+    'relay-blocked': { about: 'Self-hosted relay prevents attachment upload', data: { running: false, refusal: 'MIGRATION_RELAY_BLOCKED' } },
+    'narrow-relay': { about: 'Attachment refusal above the actions at 320px', data: { running: false, refusal: 'MIGRATION_RELAY_BLOCKED' }, viewport: { width: 320, height: 720 } },
+    'peer-refused': { about: 'The destination declined the task', data: { running: false, refusal: 'MIGRATION_PEER_REJECTED' } },
+    'no-space': { about: 'The destination needs more space', data: { running: false, refusal: 'MIGRATION_NO_SPACE' } },
     changes: { about: 'Dialog for a Git project: only the code changes go, into the same repository there', data: { running: false, changesOnly: true }, viewport: { width: 760, height: 1000 } },
     banners: { about: 'Waiting, moving with progress, moved with paused bindings, failed with size detail, and both dividers', data: { view: 'banners' } },
     narrow: { about: 'Banners and dividers at 320px', data: { view: 'banners' }, viewport: { width: 320, height: 900 } },
@@ -40,6 +44,11 @@ export default {
       return;
     }
     await page.locator('[data-task-move-banner="failed"], [role="radio"][aria-checked="true"]').first().waitFor();
+    if (view === 'refusal') {
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('button', { name: /Studio/ }).click();
+      await dialog.getByRole('alert').waitFor();
+    }
   },
   async check(page, ui) {
     if (ui.data.view === 'menu') {
@@ -88,6 +97,18 @@ export default {
     await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Group report' }), { exact: true }).waitFor();
     const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: 'Studio' }) });
     assert.equal(await start.isEnabled(), true);
+    if (ui.data.refusal) {
+      const alert = dialog.getByRole('alert');
+      assert.equal(await alert.innerText(), await ui.t('taskMigration.errors.' + ui.data.refusal));
+      const visible = await alert.evaluate(element => new Promise(resolve => {
+        const observer = new IntersectionObserver(([entry]) => {
+          observer.disconnect();
+          resolve(entry.intersectionRatio);
+        });
+        observer.observe(element);
+      }));
+      assert.ok(visible > 0.99, 'Show the refusal without scrolling');
+    }
     if (ui.data.changesOnly) {
       await dialog.getByText(await ui.t('taskMigration.sameRepository'), { exact: true }).waitFor();
       await dialog.getByText(await ui.t('taskMigration.sameRepositoryHint'), { exact: true }).waitFor();

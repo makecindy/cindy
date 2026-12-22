@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -84,6 +84,17 @@ export function AppBadgeAttentionSync() {
     allTaskAttentionStatuses: Map<string, AppAttentionStatus>;
     visibleTaskAttentionStatuses: Map<string, AppAttentionStatus>;
   } | null>(null);
+  const lastSentBadge = useRef<typeof previousBadge.current>(null);
+  const resendOnFocus = useRef(false);
+  const [resendRevision, setResendRevision] = useState(0);
+  useEffect(() => {
+    const onFocus = () => {
+      if (!resendOnFocus.current) return;
+      setResendRevision(revision => revision + 1);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
   const { sessions, isLoading, error } = useCCSessions({ includeArchived: 'active' });
   const history = useCCSessions({ includeArchived: 'archived' });
   const remoteSessions = useSyncExternalStore(remoteProjectsStore.subscribe, remoteProjectsStore.getMergedRemoteSessions);
@@ -217,7 +228,9 @@ export function AppBadgeAttentionSync() {
       visibleTaskAttentionStatuses,
     };
     previousBadge.current = next;
-    if (previous?.count === badgeCount && previous.sessionIds === catalogSessionIds && !windowsHasNewAttention) return;
+    if (!resendOnFocus.current && previous?.count === badgeCount && previous.sessionIds === catalogSessionIds && !windowsHasNewAttention) return;
+    lastSentBadge.current = next;
+    resendOnFocus.current = false;
     void window.electronAPI
       .notificationSetAppAttentionCount({
         count: badgeCount,
@@ -227,9 +240,12 @@ export function AppBadgeAttentionSync() {
         ...(windowsHasNewAttention !== undefined ? { windowsHasNewAttention } : {}),
       })
       .catch((err: unknown) => {
-        if (previousBadge.current === next) previousBadge.current = previous;
+        if (lastSentBadge.current === next) {
+          previousBadge.current = previous;
+          resendOnFocus.current = true;
+        }
         log.warn('failed to update app attention count', err);
       });
-  }, [count, unreadLocalBots, groups, unreadAttentionGroups, usesTaskbarAttention, isLoading, error, catalogSessionIds, owner, allTaskAttentionStatuses, visibleTaskAttentionStatuses]);
+  }, [count, unreadLocalBots, groups, unreadAttentionGroups, usesTaskbarAttention, isLoading, error, catalogSessionIds, owner, allTaskAttentionStatuses, visibleTaskAttentionStatuses, resendRevision]);
   return null;
 }

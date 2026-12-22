@@ -179,7 +179,10 @@ export class SidebarTabWindowsController {
 
   private addTabToSlot(slot: WindowSlot, request: SidebarTabWindowOpenRequest): void {
     if (!slot.assignment) return;
-    if (slot.assignment.sessionId === null && request.sessionId !== null) {
+    if (
+      request.sessionId !== null &&
+      (slot.assignment.sessionId === null || request.context.subagentsAvailable)
+    ) {
       slot.assignment = {
         ...slot.assignment,
         sessionId: request.sessionId,

@@ -64,6 +64,7 @@ async function assertBeforeWrite(beforeWrite?: () => Promise<void> | void): Prom
 export interface GroupMessageWriteGuard {
   prepare?: () => Promise<void> | void;
   check?: () => void;
+  acceptResponse?: () => boolean;
 }
 
 export interface ChatServerAgentToolsPorts {

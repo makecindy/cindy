@@ -416,7 +416,10 @@
       "MIGRATION_EXTERNAL_LINK": "O projeto contém ligações para fora deste diretório ou cadeias de ligações não suportadas. Os ficheiros de origem não foram alterados.",
       "MIGRATION_REQUIRES_REPOSITORY_ROOT": "Nos projetos Git, o diretório da tarefa tem de ser a raiz do repositório.",
       "MIGRATION_SUBMODULE_UNSUPPORTED": "Os projetos com submódulos Git ainda não podem ser movidos.",
-      "MIGRATION_NO_SPACE": "Espaço insuficiente no computador de destino.",
+      "MIGRATION_NO_SPACE": "Não há espaço suficiente no computador de destino. Liberte espaço nesse computador e tente novamente.",
+      "MIGRATION_PEER_REJECTED": "O outro computador recusou a tarefa. Verifique as permissões de controlo remoto nesse computador e tente novamente.",
+      "MIGRATION_RELAY_BLOCKED": "As definições do relay autoalojado bloqueiam os anexos da tarefa. Verifique as definições e use uma ligação que aceite anexos.",
+      "MIGRATION_OUTCOME_UNKNOWN": "A entrega ainda não foi confirmada. Procure a tarefa no outro computador antes de tentar novamente.",
       "MIGRATION_TARGET_MODEL_UNAVAILABLE": "O destino não tem nenhum modelo disponível para o motor desta tarefa. Ligue primeiro um fornecedor nesse computador.",
       "MIGRATION_UNSUPPORTED": "Atualize o Cindy em ambos os computadores para mover tarefas entre eles.",
       "MIGRATION_TASK_QUEUED": "Esta tarefa tem mensagens em fila. Conclua-as ou remova-as antes de a mover.",
@@ -1573,7 +1576,10 @@
       "detachToNewWindow": "Separar numa nova janela",
       "dropToMergeSlot": "Largue para unir aqui",
       "dragToMergeHint": "Largue para unir {{display}} na janela de destino",
-      "dragChildToMergeHint": "Arraste {{display}} para outra barra de separadores para unir"
+      "dragChildToMergeHint": "Arraste {{display}} para outra barra de separadores para unir",
+      "switchInputSource": "Mudar método de entrada remoto",
+      "localIme": "Usar método de entrada local",
+      "localImeHint": "Por predefinição, usa o método de entrada do computador remoto. Ative esta opção quando o computador remoto não tiver um método de entrada adequado."
     },
     "settingUnsupported": "Este computador ainda não suporta esta definição",
     "privacyScreen": "Ecrã de privacidade durante a ligação",
@@ -4556,6 +4562,11 @@
         "unsupported": "A instalação automática não está disponível nesta plataforma. Utilize uma ligação llama.cpp configurada manualmente.",
         "failed": "Não foi possível concluir a operação. Verifique a rede e o espaço disponível em disco e tente novamente.",
         "invalid": "Introduza um repositório no formato owner/model-GGUF e selecione um ficheiro GGUF.",
+        "downloadError": {
+          "incomplete": "Faltam partes deste modelo no repositório. Escolha outra versão ou outro modelo.",
+          "checksum": "O ficheiro do modelo transferido não passou na verificação. Tente novamente ou escolha outra versão se continuar a falhar.",
+          "unavailable": "Não foi possível obter as informações dos ficheiros deste modelo. Tente novamente mais tarde ou escolha outro modelo."
+        },
         "progress": {
           "install": "A instalar llama.cpp…",
           "download": "A descarregar modelo…",
@@ -6599,6 +6610,7 @@
       "saveFailed": "Falha ao guardar as definições dos modelos auxiliares",
       "testFailed": "O teste de ligação falhou para {{model}}",
       "save": "Guardar modelos auxiliares",
+      "retestAndSave": "Testar novamente e guardar",
       "saving": "A guardar e testar…",
       "saveSuccess": "Teste de ligação concluído, modelos auxiliares ativados",
       "retrySave": "O teste de ligação falhou. Corrija a ligação e tente guardar novamente.",
@@ -6621,6 +6633,7 @@
       "healthRecent": "{{model}} teve uma taxa de sucesso recente de {{rate}}% · estado: {{status}}.",
       "lastError": "Último erro",
       "healthPaused": "em pausa",
+      "healthPausedRetry": "Ignorado por agora. Cerca de 1 minuto após a pausa, o próximo pedido auxiliar que chegar a este modelo volta a tentá-lo uma vez.",
       "healthMonitoring": "sob monitorização",
       "healthWarning": "{{model}} falhou {{count}} vezes recentemente ({{reason}}).",
       "healthIsolated": "{{model}} foi colocado em pausa temporariamente ({{reason}}). {{switched}}",
@@ -9214,6 +9227,19 @@
           "hint": "Ativado, os outros membros que mencionarem o bot também recebem resposta, com o projeto e o modelo deste grupo. As perguntas deles correm no máximo com revisão automática, por isso as ações continuam a precisar da sua aprovação; as suas perguntas usam as permissões do grupo.",
           "guard": "Se não escrever no grupo, os membros ficam em pausa após {{limit}} perguntas seguidas até mencionar o bot lá ou clicar em Retomar. Os comandos só funcionam para si.",
           "paused": "Em pausa para membros: perguntaram {{limit}} vezes seguidas enquanto não estava.",
+          "guardUnlimited": "Sem limite: os membros continuam a receber respostas na sua ausência, o que consome continuamente a sua quota do modelo. Os comandos só funcionam para si.",
+          "limit": {
+            "label": "Perguntas seguidas na sua ausência",
+            "times": "{{limit}} perguntas",
+            "default": "{{limit}} perguntas (predefinição)",
+            "unlimited": "Sem limite"
+          },
+          "unlimitedConfirm": {
+            "title": "Remover o limite de perguntas dos membros em {{name}}?",
+            "description": "O bot continuará a responder aos membros na sua ausência, sem pausar, e consumirá continuamente a sua quota do modelo.",
+            "confirm": "Remover limite",
+            "cancel": "Cancelar"
+          },
           "resume": "Retomar",
           "chip": "Membros podem perguntar",
           "pausedChip": "Membros em pausa",
@@ -20627,6 +20653,7 @@
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Este motor de plug-in não consegue usar as ferramentas do computador onde a tarefa está, pelo que ainda não pode executá-la a partir de outro computador. Escolha outro motor ou modelo.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Este motor de plug-in só pode executar tarefas deste computador. Outros computadores ainda não podem utilizá-lo.",
       "REMOTE_AGENT_RESUME_REJECTED": "O computador que executa o modelo não consegue retomar esta tarefa. Cria uma nova tarefa a partir da lista de tarefas e copia o conteúdo necessário para continuar. A tarefa original e as mensagens em fila são mantidas.",
+      "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "O limite de utilização de 30 dias deste fornecedor suspendeu os pedidos remotos. Consulte a utilização em Acesso remoto e partilha, aumente ou desative o limite e volte a enviar a mensagem.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Este modelo atingiu o limite de partilha definido pelo proprietário. Escolha outro modelo disponível para continuar.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Esse computador não lhe abriu este fornecedor ou o modelo selecionado. Se for o seu próprio computador, ative “Permitir utilização remota” neste fornecedor nesse computador. Se alguém o partilhou consigo, peça ao proprietário para ajustar o acesso em Acesso remoto e partilha. Também pode escolher outro modelo.",
       "REMOTE_AGENT_FORK_FAILED": "O computador que executa o Agent não conseguiu iniciar uma nova tarefa a partir daqui. Tenta novamente ou tenta uma mensagem diferente.",
@@ -22593,6 +22620,11 @@
       "noResults": "Nenhuma tarefa correspondente",
       "jumpFailed": "A tarefa foi aberta, mas não foi possível ir para a mensagem correspondente",
       "moreHits": "Mais {{count}} relacionados",
+      "dateFrom": "Data de início",
+      "dateTo": "Data de fim",
+      "clearDates": "Limpar datas",
+      "dateRangeInvalid": "A data de início não pode ser posterior à data de fim.",
+      "dateIncomplete": "Introduza uma data completa e válida.",
       "kind": {
         "title": "Título",
         "content": "Conteúdo",

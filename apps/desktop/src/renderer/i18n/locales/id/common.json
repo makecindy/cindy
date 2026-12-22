@@ -411,7 +411,10 @@
       "MIGRATION_EXTERNAL_LINK": "Proyek berisi tautan ke luar direktori atau rantai tautan yang belum didukung; berkas sumber tidak diubah.",
       "MIGRATION_REQUIRES_REPOSITORY_ROOT": "Untuk proyek Git, direktori tugas harus berupa akar repositori.",
       "MIGRATION_SUBMODULE_UNSUPPORTED": "Proyek dengan submodul Git belum bisa dipindahkan.",
-      "MIGRATION_NO_SPACE": "Ruang tersedia di komputer tujuan tidak cukup.",
+      "MIGRATION_NO_SPACE": "Ruang di komputer tujuan tidak cukup. Kosongkan ruang di sana lalu coba lagi.",
+      "MIGRATION_PEER_REJECTED": "Komputer lain menolak tugas. Periksa izin kendali jarak jauh di komputer tersebut lalu coba lagi.",
+      "MIGRATION_RELAY_BLOCKED": "Pengaturan relai yang dihosting sendiri memblokir lampiran tugas. Periksa pengaturan dan gunakan koneksi yang mendukung lampiran.",
+      "MIGRATION_OUTCOME_UNKNOWN": "Pengiriman belum dikonfirmasi. Periksa apakah tugas sudah ada di komputer lain sebelum mencoba lagi.",
       "MIGRATION_TARGET_MODEL_UNAVAILABLE": "Komputer tujuan tidak punya model untuk engine tugas ini. Hubungkan penyedia di sana dulu.",
       "MIGRATION_UNSUPPORTED": "Perbarui Cindy di kedua komputer untuk memindahkan tugas di antara keduanya.",
       "MIGRATION_TASK_QUEUED": "Tugas ini punya pesan dalam antrean. Selesaikan atau hapus pesan itu dulu sebelum memindahkan.",
@@ -1555,7 +1558,10 @@
       "detachToNewWindow": "Pisahkan ke jendela baru",
       "dropToMergeSlot": "Lepaskan untuk gabung di sini",
       "dragToMergeHint": "Lepaskan untuk menggabungkan {{display}} ke jendela tujuan",
-      "dragChildToMergeHint": "Seret {{display}} ke bilah tab lain untuk menggabungkan"
+      "dragChildToMergeHint": "Seret {{display}} ke bilah tab lain untuk menggabungkan",
+      "switchInputSource": "Ganti metode input jarak jauh",
+      "localIme": "Gunakan metode input lokal",
+      "localImeHint": "Secara default menggunakan metode input komputer jarak jauh. Aktifkan jika komputer jarak jauh tidak memiliki metode input yang sesuai."
     },
     "settingUnsupported": "Komputer ini belum mendukung pengaturan ini",
     "privacyScreen": "Penutup layar saat terhubung",
@@ -4472,6 +4478,11 @@
         "unsupported": "Pemasangan otomatis tidak tersedia di platform ini. Gunakan koneksi llama.cpp yang dikonfigurasi secara manual.",
         "failed": "Operasi tidak selesai. Periksa jaringan dan ruang disk yang tersedia, lalu coba lagi.",
         "invalid": "Masukkan repositori dengan format owner/model-GGUF dan pilih berkas GGUF.",
+        "downloadError": {
+          "incomplete": "Beberapa bagian model ini tidak tersedia di repositori. Pilih versi atau model lain.",
+          "checksum": "Berkas model yang diunduh gagal diverifikasi. Coba lagi, atau pilih versi lain jika tetap gagal.",
+          "unavailable": "Informasi berkas model ini tidak dapat diperoleh. Coba lagi nanti, atau pilih model lain."
+        },
         "progress": {
           "install": "Sedang memasang llama.cpp…",
           "download": "Sedang mengunduh model…",
@@ -6505,6 +6516,7 @@
       "saveFailed": "Gagal menyimpan pengaturan model pendukung",
       "testFailed": "Uji koneksi gagal untuk {{model}}",
       "save": "Simpan model bantu",
+      "retestAndSave": "Uji ulang dan simpan",
       "saving": "Menyimpan dan menguji…",
       "saveSuccess": "Uji koneksi lulus, model bantu diaktifkan",
       "retrySave": "Uji koneksi gagal. Perbaiki koneksi lalu coba simpan lagi.",
@@ -6527,6 +6539,7 @@
       "healthRecent": "Tingkat keberhasilan terakhir {{model}} {{rate}}% · {{status}}.",
       "lastError": "Galat terakhir",
       "healthPaused": "dijeda",
+      "healthPausedRetry": "Dilewati untuk sementara. Sekitar 1 menit setelah dijeda, permintaan bantu berikutnya yang sampai ke model ini akan mencobanya sekali lagi.",
       "healthMonitoring": "dipantau",
       "healthWarning": "{{model}} gagal {{count}} kali belakangan ini ({{reason}}).",
       "healthIsolated": "{{model}} dijeda sementara ({{reason}}). {{switched}}",
@@ -9104,6 +9117,19 @@
           "hint": "Saat aktif, anggota lain yang @menyebut bot juga mendapat jawaban memakai proyek dan model grup ini. Pertanyaan mereka berjalan paling tinggi di Tinjauan otomatis, jadi tindakan tetap butuh persetujuanmu; pertanyaanmu sendiri memakai izin grup ini.",
           "guard": "Jika kamu tidak berbicara di grup, anggota dijeda setelah {{limit}} pertanyaan berturut-turut sampai kamu @menyebut bot di sana atau menekan Lanjutkan. Perintah hanya berlaku untukmu.",
           "paused": "Dijeda untuk anggota: mereka bertanya {{limit}} kali berturut-turut saat kamu tidak ada.",
+          "guardUnlimited": "Tanpa batas: anggota tetap mendapat jawaban saat kamu tidak ada, sehingga kuota modelmu terus terpakai. Perintah hanya berlaku untukmu.",
+          "limit": {
+            "label": "Pertanyaan berturut-turut saat kamu tidak ada",
+            "times": "{{limit}} pertanyaan",
+            "default": "{{limit}} pertanyaan (default)",
+            "unlimited": "Tanpa batas"
+          },
+          "unlimitedConfirm": {
+            "title": "Hapus batas pertanyaan anggota di {{name}}?",
+            "description": "Bot akan terus menjawab anggota saat kamu tidak ada tanpa jeda, sehingga kuota modelmu terus terpakai.",
+            "confirm": "Hapus batas",
+            "cancel": "Batal"
+          },
           "resume": "Lanjutkan",
           "chip": "Anggota boleh bertanya",
           "pausedChip": "Anggota dijeda",
@@ -20435,6 +20461,7 @@
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Mesin plugin ini tidak dapat memakai alat di komputer tempat tugas berada, jadi belum bisa menjalankan tugas ini dari komputer lain. Pilih mesin atau model lain.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Mesin plugin ini hanya dapat menjalankan tugas di komputer ini. Komputer lain belum bisa memakainya.",
       "REMOTE_AGENT_RESUME_REJECTED": "Komputer yang menjalankan model tidak bisa melanjutkan tugas ini. Buat tugas baru dari daftar tugas dan salin isi yang perlu dilanjutkan. Tugas asli dan pesan yang mengantre tetap disimpan.",
+      "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Permintaan jarak jauh dijeda oleh batas penggunaan 30 hari penyedia ini. Periksa penggunaan di Remote & Sharing, naikkan atau nonaktifkan batasnya, lalu kirim ulang pesan.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Model ini sudah mencapai batas porsi model yang ditetapkan pemiliknya. Pilih model lain yang tersedia untuk melanjutkan.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Komputer itu belum membuka penyedia atau model yang dipilih untukmu. Jika itu komputermu sendiri, aktifkan “Izinkan komputer lain memakai model komputer ini” di pengaturan Koneksi Jarak Jauh-nya; jika orang lain membagikannya, minta mereka menyesuaikan akses di Remote & Sharing. Atau pilih model lain.",
       "REMOTE_AGENT_FORK_FAILED": "Komputer yang menjalankan Agent tidak dapat memulai tugas baru dari sini. Coba lagi, atau coba dengan pesan lain.",
@@ -22291,6 +22318,11 @@
       "noResults": "Tidak ada tugas yang cocok",
       "jumpFailed": "Tugas sudah dibuka, tetapi tidak dapat melompat ke pesan yang cocok",
       "moreHits": "Masih ada {{count}} kecocokan lain",
+      "dateFrom": "Tanggal mulai",
+      "dateTo": "Tanggal akhir",
+      "clearDates": "Hapus tanggal",
+      "dateRangeInvalid": "Tanggal mulai tidak boleh setelah tanggal akhir.",
+      "dateIncomplete": "Masukkan tanggal yang lengkap dan valid.",
       "kind": {
         "title": "Judul",
         "content": "Isi",
