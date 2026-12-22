@@ -1,7 +1,46 @@
 diff --git a/dist/index.js b/dist/index.js
+index 106b2ec450a248cd5bd7c36c038215145438eade..3b469b72ff7ad8cc33940b65d0a39d4e47c7250d 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -675,7 +675,11 @@
+@@ -631,10 +631,12 @@ var WebSocketShard = class extends import_async_event_emitter.AsyncEventEmitter
+     this.strategy = strategy;
+     this.id = id;
+   }
++  #pendingConnects = new Set();
+   async connect() {
+     const controller = new AbortController();
+     let promise;
+     if (!this.initialConnectResolved) {
++      this.#pendingConnects.add(controller);
+       promise = Promise.race([
+         (0, import_node_events2.once)(this, "ready" /* Ready */, { signal: controller.signal }),
+         (0, import_node_events2.once)(this, "resumed" /* Resumed */, { signal: controller.signal })
+@@ -643,14 +645,17 @@ var WebSocketShard = class extends import_async_event_emitter.AsyncEventEmitter
+     void this.internalConnect();
+     try {
+       await promise;
+-    } catch ({ error }) {
+-      throw error;
++    } catch (failure) {
++      // Shard errors carry an error property; an aborted once() rejects directly.
++      throw failure?.error ?? failure;
+     } finally {
++      this.#pendingConnects.delete(controller);
+       controller.abort();
+     }
+     this.initialConnectResolved = true;
+   }
+-  async internalConnect() {
++  #recoveryEpoch = 0;
++  async internalConnect(recoveryEpoch = this.#recoveryEpoch) {
+     if (this.#status !== 0 /* Idle */) {
+       throw new Error("Tried to connect a shard that wasn't idle");
+     }
+@@ -672,11 +677,16 @@ var WebSocketShard = class extends import_async_event_emitter.AsyncEventEmitter
+       }
+     }
+     const session = await this.strategy.retrieveSessionInfo(this.id);
++    if (recoveryEpoch !== this.#recoveryEpoch) return;
      const url = `${session?.resumeURL ?? this.strategy.options.gatewayInformation.url}?${params.toString()}`;
      this.debug([`Connecting to ${url}`]);
 -    const connection = new WebSocketConstructor(url, [], {
@@ -16,10 +55,72 @@ diff --git a/dist/index.js b/dist/index.js
 +      : new WebSocketConstructor(url, [], socketOptions);
      connection.binaryType = "arraybuffer";
      connection.onmessage = (event) => {
+       void this.onMessage(event.data, event.data instanceof ArrayBuffer);
+@@ -703,6 +713,12 @@ var WebSocketShard = class extends import_async_event_emitter.AsyncEventEmitter
+     }
+   }
+   async destroy(options = {}) {
++    // An idle shard may still have a recovery sleeping below.
++    if (options.recover === void 0) {
++      this.#recoveryEpoch++;
++      for (const controller of this.#pendingConnects) controller.abort();
++    }
++    const recoveryEpoch = this.#recoveryEpoch;
+     if (this.#status === 0 /* Idle */) {
+       this.debug(["Tried to destroy a shard that was idle"]);
+       return;
+@@ -759,7 +775,7 @@ var WebSocketShard = class extends import_async_event_emitter.AsyncEventEmitter
+     this.#status = 0 /* Idle */;
+     if (options.recover !== void 0) {
+       await (0, import_promises2.setTimeout)(500);
+-      return this.internalConnect();
++      if (recoveryEpoch === this.#recoveryEpoch) return this.internalConnect(recoveryEpoch);
+     }
+   }
+   async waitForEvent(event, timeoutDuration) {
 diff --git a/dist/index.mjs b/dist/index.mjs
+index 0ebc06d477ac54303c7542261cc5bcc9a9537519..abba168c71ded4c3d7547209f8f8b4be1cff6fd2 100644
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
-@@ -636,7 +636,11 @@
+@@ -592,10 +592,12 @@ var WebSocketShard = class extends AsyncEventEmitter {
+     this.strategy = strategy;
+     this.id = id;
+   }
++  #pendingConnects = new Set();
+   async connect() {
+     const controller = new AbortController();
+     let promise;
+     if (!this.initialConnectResolved) {
++      this.#pendingConnects.add(controller);
+       promise = Promise.race([
+         once2(this, "ready" /* Ready */, { signal: controller.signal }),
+         once2(this, "resumed" /* Resumed */, { signal: controller.signal })
+@@ -604,14 +606,17 @@ var WebSocketShard = class extends AsyncEventEmitter {
+     void this.internalConnect();
+     try {
+       await promise;
+-    } catch ({ error }) {
+-      throw error;
++    } catch (failure) {
++      // Shard errors carry an error property; an aborted once() rejects directly.
++      throw failure?.error ?? failure;
+     } finally {
++      this.#pendingConnects.delete(controller);
+       controller.abort();
+     }
+     this.initialConnectResolved = true;
+   }
+-  async internalConnect() {
++  #recoveryEpoch = 0;
++  async internalConnect(recoveryEpoch = this.#recoveryEpoch) {
+     if (this.#status !== 0 /* Idle */) {
+       throw new Error("Tried to connect a shard that wasn't idle");
+     }
+@@ -633,11 +638,16 @@ var WebSocketShard = class extends AsyncEventEmitter {
+       }
+     }
+     const session = await this.strategy.retrieveSessionInfo(this.id);
++    if (recoveryEpoch !== this.#recoveryEpoch) return;
      const url = `${session?.resumeURL ?? this.strategy.options.gatewayInformation.url}?${params.toString()}`;
      this.debug([`Connecting to ${url}`]);
 -    const connection = new WebSocketConstructor(url, [], {
@@ -34,6 +135,29 @@ diff --git a/dist/index.mjs b/dist/index.mjs
 +      : new WebSocketConstructor(url, [], socketOptions);
      connection.binaryType = "arraybuffer";
      connection.onmessage = (event) => {
+       void this.onMessage(event.data, event.data instanceof ArrayBuffer);
+@@ -664,6 +674,12 @@ var WebSocketShard = class extends AsyncEventEmitter {
+     }
+   }
+   async destroy(options = {}) {
++    // An idle shard may still have a recovery sleeping below.
++    if (options.recover === void 0) {
++      this.#recoveryEpoch++;
++      for (const controller of this.#pendingConnects) controller.abort();
++    }
++    const recoveryEpoch = this.#recoveryEpoch;
+     if (this.#status === 0 /* Idle */) {
+       this.debug(["Tried to destroy a shard that was idle"]);
+       return;
+@@ -720,7 +736,7 @@ var WebSocketShard = class extends AsyncEventEmitter {
+     this.#status = 0 /* Idle */;
+     if (options.recover !== void 0) {
+       await sleep2(500);
+-      return this.internalConnect();
++      if (recoveryEpoch === this.#recoveryEpoch) return this.internalConnect(recoveryEpoch);
+     }
+   }
+   async waitForEvent(event, timeoutDuration) {
 diff --git a/dist/index.d.ts b/dist/index.d.ts
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts

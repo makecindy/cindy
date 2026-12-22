@@ -22,7 +22,6 @@ type Progress = Parameters<
   Parameters<Window['electronAPI']['fileBrowser']['onTransferProgress']>[0]
 >[0];
 const origin = { kind: 'device' as const, deviceId: 'remote-computer' };
-// Remote POSIX paths are protocol values, independent of the test host OS.
 const workdir = '/remote/project';
 const absPath = `${workdir}/file.zip`;
 const listeners = new Set<(e: Progress) => void>();
@@ -167,7 +166,6 @@ describe('remote file transfer toasts', () => {
     expect(sample({ received: 2048, total: 4096 }).speed).toBe('2.0 KB/s');
     vi.advanceTimersByTime(100);
     sample({ received: 3072, total: 4096 });
-    // Lower than the latest event but higher than the speed sample's 2048 bytes.
     expect(sample({ received: 2500, total: 4096 }).speed).toBe('—');
     expect(sample({ received: 5000, total: 4096 }).percent).toBe(100);
     expect(sample({ received: 10, total: 0 }).percent).toBeUndefined();
@@ -289,7 +287,6 @@ describe('remote file transfer toasts', () => {
     expect(await Promise.all(pending)).toEqual([success.cachePath, null, success.cachePath, success.cachePath]);
     expect(getFileTransferToasts()).toEqual([]);
     expect(listeners.size).toBe(0);
-    // An old button reference cannot cancel a completed or later request.
     shown[0].action!.onClick();
     expect(chatCancel).toHaveBeenCalledTimes(1);
   });

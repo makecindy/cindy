@@ -8,14 +8,29 @@ import {
   SelectionQuoteContext,
   sliceRenderedSelection,
 } from '@/session/selectionQuote';
+import { MessageHistoryActive } from '@/session/messageHistoryActivity';
+import { LegendListRowContext } from '@/session/listRowState';
+import {
+  MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible,
+} from '@/session/messageListVisibility';
+import { MarkdownViewportRowContext, useMarkdownViewportRow } from '@/session/useMarkdownBlockViewport';
 import { SelectionMenuText } from '@/session/SelectionMenuText';
 
 const bridge = vi.hoisted(() => ({
-  attach: vi.fn(async () => {}),
-  detach: vi.fn(async () => {}),
+  attach: vi.fn(async (_tag: number, _registration: string) => {}),
+  detach: vi.fn(async (_registration: string) => {}),
   listeners: new Set<(event: { registration: string; action: string; text: string }) => void>(),
 }));
-vi.mock('react-native', () => ({ Platform: { OS: 'android' }, findNodeHandle: () => 42 }));
+const list = vi.hoisted(() => ({
+  report: (_row: { key: string; size: number; sizeVisible: number; scrollSize: number }) => {},
+}));
+vi.mock('@legendapp/list/react-native', () => ({
+  useViewabilityAmount: (callback: typeof list.report) => { list.report = callback; },
+}));
+vi.mock('react-native', () => ({
+  Platform: { OS: 'android' },
+  findNodeHandle: (node: HTMLElement) => node.textContent === 'last' ? 43 : 42,
+}));
 vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => ({
     attach: bridge.attach,
@@ -27,8 +42,8 @@ vi.mock('expo-modules-core', () => ({
   }),
 }));
 vi.mock('@/components/AppText', () => ({
-  Text: ({ onLayout, children }: { onLayout: (event: unknown) => void; children: string }) =>
-    createElement('span', { onClick: () => onLayout({ nativeEvent: { target: 42 } }) }, children),
+  Text: ({ ref, onLayout, children }: { ref: React.Ref<HTMLSpanElement>; onLayout: (event: unknown) => void; children: string }) =>
+    createElement('span', { ref, onClick: () => onLayout({ nativeEvent: { target: 42 } }) }, children),
 }));
 
 describe('sliceRenderedSelection', () => {
@@ -82,9 +97,6 @@ describe('handleSelectionQuoteMenuAction', () => {
     expect(commitQuote).not.toHaveBeenCalled();
   });
 
-  // User requirement: the native selection action opens a separate draft, not
-  // a full-message quote in the main task. Existing tests only covered quote.
-  // Minimal failure: side-chat action + a UTF-16 selection across rendered lines. Tier: unit.
   it('opens a side chat with only the selected rendered text and preserves the main draft', () => {
     const mainDraft = ['keep this draft'];
     const sideDraft: string[] = [];
@@ -109,12 +121,11 @@ describe('handleSelectionQuoteMenuAction', () => {
   });
 });
 
-// Native event routing/lifecycle has no previous coverage. A removed TextView's
-// event must never create a side chat in another task (unit; native UI is tested on emulator).
 describe('SelectionMenuText', () => {
   const roots: ReturnType<typeof createRoot>[] = [];
   afterEach(() => {
     act(() => roots.splice(0).forEach(root => root.unmount()));
+    vi.useRealTimers();
     document.body.replaceChildren();
     bridge.attach.mockClear();
     bridge.detach.mockClear();
@@ -154,11 +165,6 @@ describe('SelectionMenuText', () => {
     expect(bridge.attach).not.toHaveBeenCalled();
   });
 
-  // Production entry: SelectionMenuText must offer quote/side-chat once selection
-  // becomes available. Reported Android bug: completed assistant text kept only
-  // the system menu. Existing cases mount already-selectable text with a context.
-  // Minimal failure: first layout while streaming/read-only, then enable actions
-  // without another layout. Tier: unit (real component, mocked native bridge).
   it.each(['streaming', 'read-only'] as const)(
     'enables quote and side-chat after %s ends without another layout',
     (initialState) => {
@@ -168,7 +174,6 @@ describe('SelectionMenuText', () => {
       const root = mount(initialState === 'read-only' ? null : ctx, initialState !== 'streaming');
       expect(bridge.attach).not.toHaveBeenCalled();
 
-      // Same text and geometry: React Native need not emit onLayout again.
       act(() => root.render(createElement(SelectionQuoteContext.Provider, { value: ctx },
         createElement(SelectionMenuText, { selectable: true }, 'rendered message'))));
 
@@ -185,8 +190,6 @@ describe('SelectionMenuText', () => {
   );
 
   it('keeps an open menu usable when a same-task render replaces the side-chat callback', () => {
-    // The native ActionMode retains the registration from menu creation. Replacing
-    // it on ordinary renders makes the eventual tap silently disappear.
     const commitQuote = vi.fn();
     const oldDraft: string[] = [];
     const newDraft: string[] = [];
@@ -198,5 +201,118 @@ describe('SelectionMenuText', () => {
     bridge.listeners.forEach(listener => listener({ registration, action: 'side-chat', text: 'selected words' }));
     expect(oldDraft).toEqual([]);
     expect(newDraft).toEqual(['selected words']);
+  });
+
+  it('keeps selection actions on visible text below the row threshold across scroll, resize and reuse', () => {
+    vi.useFakeTimers();
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    roots.push(root);
+    const visibility = new MessageListVisibility(() => ({ top: 0, bottom: 800 }));
+    const commitQuote = vi.fn();
+    function Row({ rowKey, selectable }: { rowKey: string; selectable: boolean }) {
+      const viewable = useMessageListItemVisible(rowKey);
+      const viewportRow = useMarkdownViewportRow(rowKey, 5);
+      return createElement(MessageListItemViewableContext.Provider, { value: viewable },
+        createElement(MarkdownViewportRowContext.Provider, { value: viewportRow },
+          createElement(SelectionMenuText, { selectable }, 'first'),
+          createElement(SelectionMenuText, { selectable }, 'last')));
+    }
+    const render = (rowKey: string, selectable = true, active = true) => act(() => root.render(
+      createElement(MessageListVisibilityContext.Provider, { value: visibility },
+        createElement(LegendListRowContext.Provider, { value: true },
+          createElement(MessageHistoryActive.Provider, { value: active },
+            createElement(SelectionQuoteContext.Provider, { value: { commitQuote } }, createElement(Row, { rowKey, selectable }))))),
+    ));
+    const report = (size: number, sizeVisible: number, key = 'reply') => act(() => {
+      visibility.update([{ key, isViewable: sizeVisible * 100 >= size * 5 }]);
+      list.report({ key, size, sizeVisible, scrollSize: 800 });
+    });
+    const quote = (registration: string) => bridge.listeners.forEach(listener =>
+      listener({ registration, action: 'quote', text: 'words' }));
+    const attached = () => bridge.attach.mock.calls.filter(([, id]) =>
+      !bridge.detach.mock.calls.some(([detached]) => detached === id));
+    render('reply', false);
+    const [first, last] = container.querySelectorAll('span');
+    let offset = 0;
+    first.getBoundingClientRect = () => new DOMRect(0, 20 - offset, 300, 40);
+    last.getBoundingClientRect = () => new DOMRect(0, 23940 - offset, 300, 40);
+    act(() => { first.click(); last.click(); });
+    expect(bridge.attach).not.toHaveBeenCalled();
+    report(24000, 800);
+    expect(bridge.attach).not.toHaveBeenCalled();
+    render('reply');
+    expect(bridge.attach.mock.calls.map(([tag]) => tag)).toEqual([42]);
+    const registration = bridge.attach.mock.calls[0][1];
+    quote(registration);
+    quote(registration);
+    expect(commitQuote.mock.calls).toEqual([['words'], ['words']]);
+    offset = 23200;
+    act(() => { visibility.viewportChanged(); vi.advanceTimersByTime(80); });
+    expect(bridge.detach).toHaveBeenCalledWith(registration);
+    expect(bridge.attach.mock.calls.map(([tag]) => tag)).toEqual([42, 43]);
+    quote(registration);
+    expect(commitQuote).toHaveBeenCalledTimes(2);
+    render('reply', true, false);
+    expect(bridge.listeners.size).toBe(0);
+    render('reply');
+    expect(bridge.attach.mock.calls.at(-1)?.[0]).toBe(43);
+    expect(bridge.listeners.size).toBe(1);
+    report(24000, 0);
+    expect(bridge.listeners.size).toBe(0);
+    offset = -600;
+    report(4000, 200);
+    expect(attached().map(([tag]) => tag)).toEqual([42, 43]);
+    report(4000, 199);
+    expect(bridge.listeners.size).toBe(1);
+    expect(attached().map(([tag]) => tag)).toEqual([42]);
+    quote(attached()[0][1]);
+    expect(commitQuote).toHaveBeenCalledTimes(3);
+    report(4000, 200);
+    expect(attached().map(([tag]) => tag)).toEqual([42, 43]);
+    report(24000, 800);
+    render('other');
+    report(24000, 800);
+    expect(bridge.listeners.size).toBe(0);
+  });
+
+  it('shares one native listener across multiple blocks and detaches when hidden or offscreen', () => {
+    const commitQuote = vi.fn();
+    const ctx = { commitQuote };
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const renderBlocks = (historyActive: boolean, viewable: boolean) => act(() => root.render(
+      createElement(MessageHistoryActive.Provider, { value: historyActive },
+        createElement(MessageListItemViewableContext.Provider, { value: viewable },
+          createElement(SelectionQuoteContext.Provider, { value: ctx },
+            createElement('div', null,
+              createElement(SelectionMenuText, { selectable: true }, 'first'),
+              createElement(SelectionMenuText, { selectable: true }, 'second'),
+            )))),
+    ));
+    renderBlocks(true, true);
+    act(() => container.querySelectorAll('span').forEach(span => span.click()));
+    expect(bridge.attach).toHaveBeenCalledTimes(2);
+    expect(bridge.listeners.size).toBe(1);
+    const [firstReg, secondReg] = bridge.attach.mock.calls.map(call => (call as unknown as [number, string])[1]);
+    bridge.listeners.forEach(listener => listener({ registration: secondReg, action: 'quote', text: 'second text' }));
+    expect(commitQuote).toHaveBeenCalledExactlyOnceWith('second text');
+
+    renderBlocks(false, true);
+    expect(bridge.detach).toHaveBeenCalledWith(firstReg);
+    expect(bridge.detach).toHaveBeenCalledWith(secondReg);
+    expect(bridge.listeners.size).toBe(0);
+
+    renderBlocks(true, false);
+    expect(bridge.attach).toHaveBeenCalledTimes(2);
+    expect(bridge.listeners.size).toBe(0);
+
+    renderBlocks(true, true);
+    expect(bridge.attach).toHaveBeenCalledTimes(4);
+    expect(bridge.listeners.size).toBe(1);
   });
 });

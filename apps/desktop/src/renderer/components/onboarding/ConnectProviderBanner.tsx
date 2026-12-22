@@ -1,19 +1,13 @@
-/**
- * ConnectProviderBanner — 零可用模型时已有会话顶部的「连接供应商」引导条。
- *
- * 与首屏 ConnectProviderCard 共享同一判定与 dismiss key(useProviderOnboarding):
- * 任一处 dismiss,两处一起消失。骨架对齐 UpgradeBanner(自判 visible、不可见渲染
- * null、挂载处零开销),但这是引导不是告警——用中性 token,不用 amber。
- */
-
 import { Unplug, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { CSSProperties } from 'react';
 
 import { cn } from '@/lib/utils';
+import { usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
+import { isPluginEngineSelectable, isPureHostRoutedPluginEngine } from '../../../shared/pluginEngines';
 
 export function ConnectProviderBanner({
   className,
@@ -28,8 +22,14 @@ export function ConnectProviderBanner({
   const navigate = useNavigate();
   const signInToCindy = useSignInToCindy();
   const onboarding = useProviderOnboarding({ remote });
+  const pluginEngines = usePluginEngines(onboarding.visible);
+  const pluginEnginesSettled = usePluginEnginesSettled(onboarding.visible);
 
-  if (!onboarding.visible) return null;
+  if (!onboarding.visible || !pluginEnginesSettled) return null;
+  if (pluginEngines.some((engine) =>
+    isPluginEngineSelectable(engine) && !isPureHostRoutedPluginEngine(engine)
+      && (engine.models.length > 0 || engine.defaultModelAllowed !== false),
+  )) return null;
 
   const cloudMode = onboarding.authMode === 'cloud';
 

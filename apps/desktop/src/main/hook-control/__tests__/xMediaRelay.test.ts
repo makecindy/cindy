@@ -1,8 +1,3 @@
-/**
- * 生产入口 createXMediaRelay：视频分段发送、等确认、失败时收口，用户要么得到 media id，要么得到明确的失败。
- * 依据：内联受 48 MiB 单帧限制，X 视频改走 x.media.* 分块转传。缺口：新增模块。
- * 最小失败输入：跨段边界的文件、中途失败的分段。tier：unit，真实 temp 文件，send 注入。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +20,6 @@ async function video(bytes: Buffer) {
   return file;
 }
 
-/** 按帧类型自动回执的假 server；fail 决定哪一步失败。 */
 function setup(fail?: (message: HookMessage) => boolean) {
   const relay = createXMediaRelay();
   const sent: HookMessage[] = [];
@@ -50,8 +44,6 @@ const upload = (relay: ReturnType<typeof createXMediaRelay>, send: (m: HookMessa
   relay.upload({ connectionId: 'conn-1', requestId: 'req-1', absPath, mimeType: 'video/mp4', send });
 
 describe('X media relay', () => {
-  // 明确停止必须同时结束 Agent 已完成后的媒体传输；旧实现只中止 Agent，仍会把视频传完。
-  // 最小输入：停止发生在读盘前、等 init 回执或两段之间。复用真实 upload 入口与 fake server。
   it.each(['before upload', 'waiting for a result', 'between steps'])('stops uploading when cancelled %s', async (when) => {
     const controller = new AbortController();
     const { relay, sent, send } = setup();

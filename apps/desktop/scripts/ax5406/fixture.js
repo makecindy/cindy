@@ -1,4 +1,3 @@
-/* Deterministic DOM/layout workload, not an artificial crash injection. */
 (() => {
   const params = new URLSearchParams(location.search);
   let random = Number(params.get('seed')) >>> 0;
@@ -39,12 +38,10 @@
         scenario === 'visibility' ? 2 : scenario === 'inline' ? 3 : next() % 6;
       switch (variant) {
         case 0:
-          // Stream append, followed by a Markdown-style text -> inline-node replacement.
           p.firstChild.textContent = text.repeat(1 + next() % 12);
           if (params.get('rewrite') !== 'off' && next() % 4 === 0) p.innerHTML = `<span>${text}</span><em>${text}</em><code>${next()}</code>`;
           break;
         case 1:
-          // Virtual-list row replacement and removal of inline LayoutObjects.
           if (next() % 2) { root.replaceWith(article(index)); stats.replacements++; }
           else { p.replaceChildren(document.createTextNode(text), document.createElement('br'), document.createTextNode(text)); }
           break;
@@ -73,7 +70,6 @@
       viewport.scrollTop = (next() % 101) / 100 * viewport.scrollHeight;
       stats.scrolls++;
     }
-    // Deliberately interleave layout reads with mutations; no Chromium internals/forced crash.
     if (stats.frames % 2 === 0) {
       items.children[next() % items.children.length].getBoundingClientRect();
       stats.layoutReads++;

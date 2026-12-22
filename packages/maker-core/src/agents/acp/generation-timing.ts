@@ -1,21 +1,3 @@
-/**
- * Live and post-turn token speed measurement for ACP plugin engines.
- *
- * Uses the same `CalibratedTokenSpeedMeter` and `attachLiveGeneration` contract as
- * Claude Code, Codex and Pi:
- * - Visible (`agent_message_chunk`) and thinking (`agent_thought_chunk`) deltas drive
- *   live sliding-window rates and provisional counts.
- * - Tool calls, permission approvals, elicitation forms and account verification pause
- *   the generation clock so non-model waits are excluded.
- * - Optional per-request usage (`usage_update._meta.cindy.requestUsage`) settles
- *   individual model calls mid-turn (including silent tool-call requests).
- * - Otherwise `PromptResponse.usage` settles at turn end when every step in the turn
- *   can be paired with generation time; mixed unstreamed-tool turns without per-request
- *   usage keep accurate streamed readings and fail closed on whole-turn `durationMs`.
- *
- * Display only: never feeds billing, cache or context accounting.
- */
-
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import type { UsageSnapshot } from '../../types/events.js';
 import {
@@ -34,12 +16,8 @@ import type {
 
 const ACP_GENERATION_HEARTBEAT_MS = 5_000;
 const ACP_GENERATION_SUSPEND_GAP_MS = 30_000;
+const ACP_SAME_STEP_TOOL_CONTINUATION_GAP_MS = 500;
 
-/**
- * Models whose `agent_thought_chunk` stream is a compressed summary rather than
- * verbatim reasoning tokens. Matches Pi's heuristic plus Gemini models, whose
- * ACP thought chunks arrive as multi-second summary bursts.
- */
 export function isAcpSummarizedThinkingModel(model?: string): boolean {
   if (!model) return false;
   return /claude/i.test(model)
@@ -70,6 +48,7 @@ export class AcpGenerationTiming {
   private reliable = true;
   private turnStartedAt = 0;
   private requestStartedAt = 0;
+  private unsettledActiveWallMs = 0;
   private pauseStartedAt: number | null = null;
   private reportedOutputTokens = 0;
   private settledRequestOutput = 0;
@@ -78,8 +57,14 @@ export class AcpGenerationTiming {
   private allSettledRequestsReportedThought = true;
   private stepStreamed = false;
   private stepSettledByRequestUsage = false;
+  private stepPairedByContinuation = false;
   private currentStepUnstreamed = false;
-  private sawUnpairedStep = false;
+  private unpairedSteps = 0;
+  private observedSteps = 0;
+  private lastToolBoundaryAt: number | null = null;
+  private lastToolStepPaired = false;
+  private interactionContinuedToolBatch = false;
+  private lastUnpairedStep: { wallEnd: number; requestWallMs: number } | null = null;
   private publishedSpeed = false;
   private hadLiveRate = false;
 
@@ -97,12 +82,10 @@ export class AcpGenerationTiming {
     this.meter = createAcpSpeedMeter(model);
   }
 
-  /** Reconfigures the meter when the session switches models. */
   setModel(model: string): void {
     if (model === this.model) return;
     this.model = model;
     if (!this.active) {
-      // Drop learned token ratios from the previous model so the new model calibrates cleanly.
       this.meter = createAcpSpeedMeter(model);
       return;
     }
@@ -116,7 +99,6 @@ export class AcpGenerationTiming {
     }
   }
 
-  /** Resets per-turn timing state while keeping learned model calibration scales. */
   beginTurn(now = this.now()): void {
     this.stopHeartbeat();
     this.meter.reset();
@@ -124,6 +106,7 @@ export class AcpGenerationTiming {
     this.reliable = true;
     this.turnStartedAt = now;
     this.requestStartedAt = now;
+    this.unsettledActiveWallMs = 0;
     this.pauseStartedAt = null;
     this.reportedOutputTokens = 0;
     this.settledRequestOutput = 0;
@@ -132,8 +115,14 @@ export class AcpGenerationTiming {
     this.allSettledRequestsReportedThought = true;
     this.stepStreamed = false;
     this.stepSettledByRequestUsage = false;
+    this.stepPairedByContinuation = false;
     this.currentStepUnstreamed = false;
-    this.sawUnpairedStep = false;
+    this.unpairedSteps = 0;
+    this.observedSteps = 0;
+    this.lastToolBoundaryAt = null;
+    this.lastToolStepPaired = false;
+    this.interactionContinuedToolBatch = false;
+    this.lastUnpairedStep = null;
     this.publishedSpeed = false;
     this.hadLiveRate = false;
     this.pendingToolIds.clear();
@@ -142,26 +131,23 @@ export class AcpGenerationTiming {
     this.startHeartbeat(now);
   }
 
-  /**
-   * Feeds a streamed `agent_message_chunk` or `agent_thought_chunk` delta.
-   * Returns true when a live `status` refresh carrying a non-empty speed snapshot is due.
-   */
   observeChunk(kind: 'visible' | 'thinking', text: string, now = this.now()): boolean {
     if (!this.active || !text) return false;
     this.sampleClock(now);
     if (!this.reliable) return false;
-    // Waiting on an interactive permission/elicitation card cannot be model streaming.
     if (this.pendingInteractionIds.size > 0) return false;
-    // Some ACP agents leave background/async tools open while the model starts its next step.
-    // Streaming text/thinking proves the model is actively generating again.
     if (this.pendingToolIds.size > 0) {
       for (const toolId of this.pendingToolIds) this.settledToolIds.add(toolId);
       this.pendingToolIds.clear();
-      this.closeToolPauseBoundary(now);
+      this.closeToolPauseBoundary(now, false);
     }
     this.ensureHeartbeat(now);
+    this.lastToolBoundaryAt = null;
+    this.lastToolStepPaired = false;
+    this.lastUnpairedStep = null;
     this.stepStreamed = true;
     this.stepSettledByRequestUsage = false;
+    this.stepPairedByContinuation = false;
     this.currentStepUnstreamed = false;
     const due = this.meter.recordDelta(text, now, kind);
     const firstLive = !this.hadLiveRate && this.meter.hasLiveRate;
@@ -173,11 +159,6 @@ export class AcpGenerationTiming {
     return true;
   }
 
-  /**
-   * Pauses generation while a tool executes and re-arms request timing once all open
-   * tools and interactive prompts finish. Returns true when a status refresh should
-   * reflect the transition to `streaming: false`.
-   */
   observeToolCall(toolCallId: string, status: AcpToolCallStatus | undefined, now = this.now()): boolean {
     if (!this.active || !toolCallId) return false;
     this.sampleClock(now);
@@ -185,16 +166,31 @@ export class AcpGenerationTiming {
     if (terminal) {
       const wasPending = this.pendingToolIds.delete(toolCallId);
       this.settledToolIds.add(toolCallId);
-      if (wasPending && this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0) {
-        this.closeToolPauseBoundary(now);
+      if (wasPending && !this.isPaused()) {
+        this.closeToolPauseBoundary(now, true);
         this.startHeartbeat(now);
       }
       return false;
     }
     if (this.pendingToolIds.has(toolCallId) || this.settledToolIds.has(toolCallId)) return false;
-    if (this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0) {
+    if (!this.isPaused()) {
+      const continuation = this.isWithinSameStepToolGap(now);
+      if (!continuation) {
+        this.lastUnpairedStep = null;
+        if (!this.stepSettledByRequestUsage) {
+          this.unsettledActiveWallMs += Math.max(0, now - this.requestStartedAt);
+        }
+      }
+      this.lastToolBoundaryAt = null;
       if (!this.stepStreamed && !this.stepSettledByRequestUsage) {
-        this.currentStepUnstreamed = true;
+        if (continuation) {
+          this.stepPairedByContinuation = true;
+        } else {
+          this.lastToolStepPaired = false;
+          this.currentStepUnstreamed = true;
+        }
+      } else {
+        this.lastToolStepPaired = false;
       }
       this.meter.pause(now);
       this.pauseStartedAt = now;
@@ -206,51 +202,59 @@ export class AcpGenerationTiming {
     return false;
   }
 
-  /** Pauses generation during a permission approval, elicitation form, or verification wait. */
   pauseInteraction(id: string, now = this.now()): boolean {
     if (!this.active || !id || this.pendingInteractionIds.has(id)) return false;
     this.sampleClock(now);
-    const wasIdle = this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0;
+    const wasIdle = !this.isPaused();
     this.pendingInteractionIds.add(id);
     if (!wasIdle) return false;
+    this.interactionContinuedToolBatch = this.isWithinSameStepToolGap(now);
+    if (!this.interactionContinuedToolBatch) {
+      this.unsettledActiveWallMs += Math.max(0, now - this.requestStartedAt);
+    }
     this.meter.pause(now);
     this.pauseStartedAt = now;
     this.stopHeartbeat();
     return this.publishedSpeed && this.reliable;
   }
 
-  /** Resumes the model request clock after an interactive wait resolves. */
   resumeInteraction(id: string, now = this.now()): void {
     if (!this.active || !this.pendingInteractionIds.delete(id)) return;
-    if (this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0) {
+    if (!this.isPaused()) {
       this.pauseStartedAt = null;
       this.requestStartedAt = now;
+      if (this.interactionContinuedToolBatch) {
+        this.lastToolBoundaryAt = now;
+        this.interactionContinuedToolBatch = false;
+      }
       this.startHeartbeat(now);
     }
   }
 
-  /**
-   * Pauses generation at an accepted same-turn steer boundary so wait time before the
-   * steered reply starts streaming is excluded.
-   */
   noteSteerInjected(now = this.now()): void {
     if (!this.active) return;
     this.sampleClock(now);
     this.meter.pause(now);
+    this.lastToolBoundaryAt = null;
+    this.lastToolStepPaired = false;
     this.requestStartedAt = now;
   }
 
-  /**
-   * Settles one completed LLM request reported via `usage_update._meta.cindy.requestUsage`.
-   * Returns true when a live `status` refresh should publish the settled reading.
-   */
   observeRequestUsage(requestUsage: AcpCindyRequestUsage, now = this.now()): boolean {
     if (!this.active) return false;
     this.sampleClock(now);
     if (!this.reliable) return false;
+    const settlingLastUnpaired = !this.stepStreamed
+      && !this.stepSettledByRequestUsage
+      && this.lastUnpairedStep !== null
+      && (!this.isPaused() || this.stepPairedByContinuation);
     const nextTotal = this.settledRequestOutput + requestUsage.outputTokens;
-    const wallEnd = this.pauseStartedAt ?? now;
-    const requestWallMs = Math.max(0, wallEnd - this.requestStartedAt);
+    const wallEnd = settlingLastUnpaired
+      ? this.lastUnpairedStep!.wallEnd
+      : (this.pauseStartedAt ?? now);
+    const requestWallMs = settlingLastUnpaired
+      ? this.lastUnpairedStep!.requestWallMs
+      : this.unsettledActiveWallMs + (this.isPaused() ? 0 : Math.max(0, wallEnd - this.requestStartedAt));
     const server = requestUsage.durationMs !== undefined
       ? { tokens: requestUsage.outputTokens, ms: requestUsage.durationMs }
       : undefined;
@@ -263,11 +267,30 @@ export class AcpGenerationTiming {
     } else {
       this.allSettledRequestsReportedThought = false;
     }
-    this.stepSettledByRequestUsage = true;
-    this.currentStepUnstreamed = false;
-    this.stepStreamed = false;
-    if (this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0) {
-      this.requestStartedAt = now;
+    if (settlingLastUnpaired) {
+      this.unsettledActiveWallMs = Math.max(0, this.unsettledActiveWallMs - this.lastUnpairedStep!.requestWallMs);
+      this.unpairedSteps = Math.max(0, this.unpairedSteps - 1);
+      this.lastUnpairedStep = null;
+      this.lastToolStepPaired = true;
+      if (this.isPaused()) {
+        this.stepSettledByRequestUsage = true;
+        this.currentStepUnstreamed = false;
+      }
+    } else {
+      if (this.stepSettledByRequestUsage && this.unpairedSteps > 0) {
+        this.unpairedSteps -= 1;
+      }
+      this.unsettledActiveWallMs = 0;
+      this.lastUnpairedStep = null;
+      this.lastToolBoundaryAt = null;
+      this.lastToolStepPaired = false;
+      this.stepSettledByRequestUsage = true;
+      this.stepPairedByContinuation = false;
+      this.currentStepUnstreamed = false;
+      this.stepStreamed = false;
+      if (!this.isPaused()) {
+        this.requestStartedAt = now;
+      }
     }
     const snapshot = this.meter.snapshot(now);
     if (!snapshot) return false;
@@ -275,10 +298,6 @@ export class AcpGenerationTiming {
     return true;
   }
 
-  /**
-   * Settles an intermediate `session/prompt` response inside the same turn (e.g. before
-   * account verification recovery runs a continuation prompt).
-   */
   observeIntermediatePromptUsage(
     usage: AcpTurnUsage | undefined,
     thoughtTokens: number | undefined,
@@ -289,28 +308,31 @@ export class AcpGenerationTiming {
     if (!this.reliable) return;
     const remaining = usage.outputTokens - this.settledRequestOutput;
     if (remaining <= 0) return;
-    if (this.sawUnpairedStep || (this.currentStepUnstreamed && !this.stepSettledByRequestUsage)) {
-      this.sawUnpairedStep = true;
+    if (this.hasUnpairedSteps()) {
+      this.unpairedSteps = Math.max(1, this.unpairedSteps);
       this.meter.pause(now);
       return;
     }
     const stepThought = this.resolveFinalThoughtTokens(thoughtTokens);
-    const requestWallMs = Math.max(0, now - this.requestStartedAt);
+    const requestWallMs = this.unsettledActiveWallMs
+      + (this.isPaused() ? 0 : Math.max(0, now - this.requestStartedAt));
     this.meter.settle(usage.outputTokens, now, stepThought, requestWallMs);
+    this.unsettledActiveWallMs = 0;
+    this.lastUnpairedStep = null;
     this.settledRequestOutput = usage.outputTokens;
     this.settledRequestCount += 1;
     this.reportedOutputTokens = usage.outputTokens;
     if (stepThought !== undefined) this.settledRequestThoughtTokens += stepThought;
     else this.allSettledRequestsReportedThought = false;
     this.stepSettledByRequestUsage = true;
+    this.stepPairedByContinuation = false;
     this.currentStepUnstreamed = false;
     this.stepStreamed = false;
+    if (!this.isPaused()) {
+      this.requestStartedAt = now;
+    }
   }
 
-  /**
-   * Finalizes the turn and returns timing metadata for `acp/prompt_end` plus whether
-   * a final settled `status` snapshot should be pushed before `done`.
-   */
   finishTurn(
     usage: AcpTurnUsage | undefined,
     thoughtTokens: number | undefined,
@@ -320,7 +342,7 @@ export class AcpGenerationTiming {
     this.sampleClock(now);
     this.stopHeartbeat();
     const turnDurationMs = wasActive ? Math.max(0, now - this.turnStartedAt) : 0;
-    const hadUnpaired = this.sawUnpairedStep || (this.currentStepUnstreamed && !this.stepSettledByRequestUsage);
+    const hadUnpaired = this.hasUnpairedSteps();
 
     if (!wasActive || !this.reliable) {
       this.meter.invalidate();
@@ -332,25 +354,31 @@ export class AcpGenerationTiming {
     }
 
     const finalOutput = usage?.outputTokens;
-    if (finalOutput !== undefined) {
-      if (finalOutput > this.settledRequestOutput) {
-        if (!hadUnpaired) {
-          const stepThought = this.resolveFinalThoughtTokens(thoughtTokens);
-          const requestWallMs = Math.max(0, now - this.requestStartedAt);
-          this.meter.settle(finalOutput, now, stepThought, requestWallMs);
-          this.settledRequestOutput = finalOutput;
-          this.reportedOutputTokens = finalOutput;
-          this.meter.stop(finalOutput, now);
-        } else {
-          // Mixed unstreamed tool calls without per-request usage: keep streamed readings
-          // rather than inflating speed by dividing all turn output by partial stream time.
-          this.meter.stop(undefined, now);
-        }
-      } else {
-        this.meter.stop(finalOutput, now);
-      }
-    } else {
-      this.meter.stop(undefined, now);
+    let settledFinalStep = false;
+    if (finalOutput !== undefined && finalOutput > this.settledRequestOutput && !hadUnpaired) {
+      const stepThought = this.resolveFinalThoughtTokens(thoughtTokens);
+      const requestWallMs = this.unsettledActiveWallMs
+        + (this.isPaused() ? 0 : Math.max(0, now - this.requestStartedAt));
+      this.meter.settle(finalOutput, now, stepThought, requestWallMs);
+      this.unsettledActiveWallMs = 0;
+      this.settledRequestOutput = finalOutput;
+      this.reportedOutputTokens = finalOutput;
+      settledFinalStep = true;
+    } else if (this.settledRequestCount > 0 && this.stepStreamed) {
+      this.meter.finishUnreportedRequest(now);
+    }
+    this.meter.stop(hadUnpaired ? undefined : finalOutput, now);
+    const coveredByPerRequestThought = thoughtTokens !== undefined && (
+      (settledFinalStep && (this.settledRequestCount === 0 || this.allSettledRequestsReportedThought))
+      || (!hadUnpaired && this.settledRequestCount > 0 && this.allSettledRequestsReportedThought
+        && finalOutput !== undefined && finalOutput <= this.settledRequestOutput)
+    );
+    if (thoughtTokens !== undefined && finalOutput !== undefined && finalOutput > 0 && !coveredByPerRequestThought) {
+      const fallbackRequests = Math.max(
+        1,
+        this.observedSteps + (this.stepStreamed || this.currentStepUnstreamed ? 1 : 0),
+      );
+      this.meter.setTurnThinkingSummary(thoughtTokens, finalOutput, fallbackRequests);
     }
 
     const finalSnapshot = this.meter.snapshot(now);
@@ -378,7 +406,6 @@ export class AcpGenerationTiming {
     return { timing, publishFinalStatus };
   }
 
-  /** Builds a `status` payload attaching live generation timing and `tokenSpeed`. */
   statusData(usage: UsageSnapshot, now = this.now()): UsageSnapshot {
     const tokenSpeed: TokenSpeedSnapshot | undefined = this.reliable ? this.meter.snapshot(now) : undefined;
     const elapsedMs = tokenSpeed?.elapsedMs ?? 0;
@@ -386,25 +413,63 @@ export class AcpGenerationTiming {
       ...(tokenSpeed ? { tokenSpeed } : {}),
       outputTokens: this.reportedOutputTokens,
       durationMs: elapsedMs,
-      openStartedAt: this.active && this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0
+      openStartedAt: this.active && !this.isPaused()
         ? this.requestStartedAt
         : null,
       reliable: this.reliable,
     });
   }
 
-  /** Releases heartbeat timers when the session closes. */
   dispose(): void {
     this.stopHeartbeat();
     this.active = false;
   }
 
-  private closeToolPauseBoundary(now: number): void {
-    if (this.currentStepUnstreamed && !this.stepSettledByRequestUsage) {
-      this.sawUnpairedStep = true;
+  private isPaused(): boolean {
+    return this.pendingToolIds.size > 0 || this.pendingInteractionIds.size > 0;
+  }
+
+  private currentStepIsUnpaired(): boolean {
+    return this.currentStepUnstreamed
+      && !this.stepSettledByRequestUsage
+      && !this.stepPairedByContinuation;
+  }
+
+  private hasUnpairedSteps(): boolean {
+    return this.unpairedSteps > 0 || this.currentStepIsUnpaired();
+  }
+
+  private isWithinSameStepToolGap(now: number): boolean {
+    return !this.stepStreamed
+      && !this.stepSettledByRequestUsage
+      && this.lastToolBoundaryAt !== null
+      && now >= this.lastToolBoundaryAt
+      && now - this.lastToolBoundaryAt < ACP_SAME_STEP_TOOL_CONTINUATION_GAP_MS;
+  }
+
+  private closeToolPauseBoundary(now: number, allowContinuation: boolean): void {
+    const wasUnpaired = this.currentStepIsUnpaired();
+    if (!this.stepPairedByContinuation) {
+      this.observedSteps += 1;
     }
+    if (wasUnpaired) {
+      this.unpairedSteps += 1;
+      this.lastUnpairedStep = {
+        wallEnd: this.pauseStartedAt ?? now,
+        requestWallMs: this.unsettledActiveWallMs,
+      };
+    } else if (!this.stepPairedByContinuation || this.stepSettledByRequestUsage) {
+      this.lastUnpairedStep = null;
+    }
+    const stepPaired = this.stepPairedByContinuation
+      ? (this.lastToolStepPaired || this.stepSettledByRequestUsage)
+      : !wasUnpaired;
+    this.lastToolStepPaired = allowContinuation && stepPaired;
+    this.lastToolBoundaryAt = allowContinuation ? now : null;
+    this.interactionContinuedToolBatch = false;
     this.stepStreamed = false;
     this.stepSettledByRequestUsage = false;
+    this.stepPairedByContinuation = false;
     this.currentStepUnstreamed = false;
     this.pauseStartedAt = null;
     this.requestStartedAt = now;

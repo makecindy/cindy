@@ -1,22 +1,16 @@
 // @vitest-environment jsdom
 
-/**
- * ErrorBanner — LiteLLM / Responses 流中断展示不变量：
- *   1. 命中 in-stream 空壳 → 人话文案，不显示 OpenAI 协议外壳。
- *   2. 有 retryText 时 Retry 仍在（不自动续跑，但用户可点重试）。
- *   3. 「查看原始错误」展开的是未改写的 `error` 原文。
- */
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 
-const { useCodexRuntimeRouteMock } = vi.hoisted(() => ({
+const { useCodexRuntimeRouteMock, tMock } = vi.hoisted(() => ({
   useCodexRuntimeRouteMock: vi.fn(),
+  tMock: vi.fn((key: string) => key),
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { exists: (key: string) => key.startsWith('chat.remoteError.MCP_APPROVAL_AUTO_BLOCKED'), language: 'en' } }),
+  useTranslation: () => ({ t: tMock, i18n: { exists: (key: string) => key.startsWith('chat.remoteError.MCP_APPROVAL_AUTO_BLOCKED'), language: 'en' } }),
   initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 
@@ -40,6 +34,7 @@ import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError
 
 const STREAM_RAW =
   'OpenAI API error (500): {"message":"litellm.APIError: Response API in-stream error","type":null,"param":null,"code":"500"}';
+const CLAUDE_STREAM_RAW = 'API Error: Server error mid-response. The response above may be incomplete.';
 
 beforeEach(() => {
   useCodexRuntimeRouteMock.mockReturnValue({ authInjection: 'env-key' });
@@ -50,8 +45,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// #7356 follow-up, component: live and persisted errors show the same cause,
-// while arbitrary diagnostics remain collapsed. No approval/retry is performed.
 describe('MCP fixed cause guidance', () => {
   it.each([
     ['User instructions changed; retry against the current request.', 'INSTRUCTIONS_CHANGED'],
@@ -78,7 +71,55 @@ describe('MCP fixed cause guidance', () => {
   });
 });
 
+describe('Pi extension disk diagnostics', () => {
+  it.each(['502.00 MiB', '503.60 MiB', '504.99 GiB', '529.00 GiB'])('keeps %s out of the failure summary', (size) => {
+    const error = 'LAZY_CREATE_FAILED: pi process exited (code=1, signal=null)\nPi startup stderr:\n'
+      + 'Failed to load extension: EDQUOT: unknown error, write\n'
+      + `- free space on that volume: ${size}\n- write probe: ok`;
+    const onRetry = vi.fn();
+    for (const surface of ['live', 'history']) {
+      const view = render(surface === 'live'
+        ? <ErrorBanner error={error} agentKind="pi" inputNotDispatched retryText="hello" onRetry={onRetry} />
+        : <ErrorMessageCard message={error} onRetry={onRetry} />);
+      expect(screen.getByText(surface === 'live' ? 'chat.errorBanner.messageNotSent' : 'chat.errorBanner.replyFailed')).toBeTruthy();
+      fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+      expect(screen.getByText(/free space on that volume/).textContent).toContain(size);
+      expect(onRetry).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
+});
+
 describe('ErrorBanner — LiteLLM 流中断', () => {
+  it('Claude Code 终态断流错误显示供应商提示与重试，遗留错误卡显示不可重试文案并保留原文', () => {
+    const onRetry = vi.fn();
+    const view = render(
+      <ErrorBanner
+        error={CLAUDE_STREAM_RAW}
+        retryText="retry-token"
+        onRetry={onRetry}
+        agentKind="cc"
+        providerId="anthropic"
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.streamInterruptedWithProvider')).toBeTruthy();
+    expect(tMock).toHaveBeenCalledWith('chat.errorBanner.streamInterruptedWithProvider', { provider: 'Anthropic' });
+    fireEvent.click(screen.getByTitle('chat.errorBanner.retryTitle'));
+    expect(onRetry).toHaveBeenCalledWith('retry-token');
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(CLAUDE_STREAM_RAW)).toBeTruthy();
+    view.unmount();
+
+    render(<ErrorMessageCard message={CLAUDE_STREAM_RAW} providerId="anthropic" />);
+
+    expect(screen.getByText('chat.errorBanner.streamInterruptedNoRetryWithProvider')).toBeTruthy();
+    expect(tMock).toHaveBeenCalledWith('chat.errorBanner.streamInterruptedNoRetryWithProvider', { provider: 'Anthropic' });
+    expect(screen.queryByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(CLAUDE_STREAM_RAW)).toBeTruthy();
+  });
+
   it('有 retryText 时用人话、保留 Retry、展开仍是未改写原文', () => {
     const onRetry = vi.fn();
 
@@ -153,15 +194,45 @@ describe('ErrorBanner — LiteLLM 流中断', () => {
     expect(screen.queryByText('chat.errorBanner.streamInterruptedNoRetry')).toBeNull();
   });
 
-  it('renders the status-bearing Codex terminal error as a network failure', () => {
+  it('Codex 流内终态失败展示 streamInterrupted 与重试，并保留原始错误详情', () => {
+    const inStreamFailed = 'The request failed during streaming.';
+    const onRetry = vi.fn();
+
+    const view = render(
+      createElement(ErrorBanner, {
+        error: inStreamFailed,
+        retryText: 'retry-token',
+        onRetry,
+        agentKind: 'codex',
+      }),
+    );
+
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.queryByText(inStreamFailed)).toBeNull();
+    expect(screen.getByTestId('notice-explain-trigger')).toBeTruthy();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(inStreamFailed)).toBeTruthy();
+    view.unmount();
+
+    const card = render(createElement(ErrorMessageCard, { message: inStreamFailed, onRetry }));
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeTruthy();
+    card.unmount();
+  });
+
+  it.each([
+    'stream disconnected before completion: stream closed before response.completed',
+    'The request failed during streaming.',
+  ])('renders the status-bearing Codex terminal error as a network failure: %s', rawMessage => {
     const { message, errorStatus, reason } = classifyCodexError({
-      message: 'stream disconnected before completion: stream closed before response.completed',
+      message: rawMessage,
       codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } },
     });
     expect(errorStatus).toBe(502);
     expect(reason).toBeUndefined();
+    expect(message).toBe(`${rawMessage} (HTTP 502)`);
     render(createElement(ErrorBanner, {
-      error: `${message} (HTTP ${errorStatus})`,
+      error: message,
       retryText: 'retry-token',
       onRetry: vi.fn(),
       agentKind: 'codex',

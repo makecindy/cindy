@@ -18,6 +18,10 @@ import {
   canReuseVoiceInputCustomAsrCredential,
   resolveVoiceInputCustomAsrWebsocketUrl,
 } from '../../../shared/voiceInputCustomAsr.js';
+import {
+  formatVoiceInputAsrPerMinuteUsd,
+  getVoiceInputAsrProfiles,
+} from '../../../shared/voiceInputAsrProfiles.js';
 
 describe('VoiceInputModelSelection', () => {
   describe('serviceMode', () => {
@@ -99,8 +103,6 @@ describe('VoiceInputModelSelection', () => {
         'litellm-qwen3-asr-flash-realtime',
       ],
       asrProviderChainSource: 'default',
-      // BYOK refiner fallback is explicit opt-in: no configured chain means
-      // the selected primary runs alone.
       refinerProviderChain: ['litellm-qwen3.6-plus'],
       refinerProviderChainSource: 'default',
     });
@@ -206,8 +208,6 @@ describe('VoiceInputModelSelection', () => {
       'litellm-qwen3-asr-flash-realtime',
       'litellm-gpt-realtime-whisper',
     ]);
-    // BYOK refiner fallback is explicit opt-in (product decision 2026-07-23):
-    // without a configured chain there is no built-in default tail.
     expect(result.values.refinerProviderChain).toEqual(['codex-gpt-5.4-mini']);
   });
 
@@ -231,6 +231,28 @@ describe('VoiceInputModelSelection', () => {
     expect(voiceInputAsrChainForServiceMode(explicitByok)).toEqual([
       'custom-realtime-asr',
       'litellm-qwen3-asr-flash-realtime',
+    ]);
+  });
+
+  it('keeps Cindy default on the product chain after a BYOK model was picked', () => {
+    const switchedBack = resolveVoiceInputModelSelectionValues({
+      serviceMode: 'cindy',
+      asrProvider: 'litellm-qwen3-asr-flash-realtime',
+    }).values;
+    expect(switchedBack.asrProvider).toBe('litellm-qwen3-asr-flash-realtime');
+    expect(voiceInputAsrChainForServiceMode(switchedBack)).toEqual([
+      'litellm-volcengine-sauc-asr',
+      'litellm-qwen3-asr-flash-realtime',
+      'litellm-gpt-realtime-whisper',
+    ]);
+
+    const explicitManaged = resolveVoiceInputModelSelectionValues({
+      serviceMode: 'cindy',
+      asrProvider: 'litellm-gpt-realtime-whisper',
+      asrProviderChain: ['litellm-gpt-realtime-whisper'],
+    }).values;
+    expect(voiceInputAsrChainForServiceMode(explicitManaged)).toEqual([
+      'litellm-gpt-realtime-whisper',
     ]);
   });
 
@@ -412,5 +434,16 @@ describe('VoiceInputModelSelection', () => {
         fallback: 'codex-gpt-5.4-mini',
       },
     ]);
+  });
+
+  it('provides transparent display metadata, source classification, and per-minute estimates for ASR profiles', () => {
+    for (const profile of getVoiceInputAsrProfiles()) {
+      expect(profile.displayName.trim().length).toBeGreaterThan(0);
+      expect(['cindy', 'byok', 'local']).toContain(profile.source);
+    }
+    expect(formatVoiceInputAsrPerMinuteUsd({ unit: 'audio-second', usd: 0.00009 })).toBe('$0.005');
+    expect(formatVoiceInputAsrPerMinuteUsd({ unit: 'audio-minute', usd: 0.017 })).toBe('$0.017');
+    expect(formatVoiceInputAsrPerMinuteUsd({ unit: 'audio-minute', usd: 0.12 })).toBe('$0.12');
+    expect(formatVoiceInputAsrPerMinuteUsd(undefined)).toBeNull();
   });
 });

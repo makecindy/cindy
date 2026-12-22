@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { inspectDump } from './inspect-dump.mjs';
 
-// A synthetic metadata-only dump. No process memory or user data in fixtures.
 function fixture({ code = 0x80000003, rva = 0xA332D17, age = 1, guidWord = 0xD4DDA3CA } = {}) {
   const b = Buffer.alloc(512);
   b.write('MDMP'); b.writeUInt32LE(2, 8); b.writeUInt32LE(32, 12);

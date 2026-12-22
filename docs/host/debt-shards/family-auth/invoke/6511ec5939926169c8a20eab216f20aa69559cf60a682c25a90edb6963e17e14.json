@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "auth:account-deletion:request-challenge",
+  "row": "| `auth:account-deletion:request-challenge` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

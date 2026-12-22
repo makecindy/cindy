@@ -1,12 +1,3 @@
-/**
- * 端点清单阻断框的多语文案与内容组装。
- *
- * 覆盖两件事:
- *  1. 文案完整性——各语言的 key 集合一致、无空值,且**单语言输出**(这个框原先
- *     把中英两段拼在同一个 detail 里,用户看到一屏混排,是本次要修的现象);
- *  2. 组装规则——离线按钮只在「网络层失败 + 有可用缓存」时出现,choices 与 buttons
- *     一一对应(宿主按 index 取语义,错位就会把"退出"当成"重试")。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -17,9 +8,8 @@ import {
   type EndpointManifestDialogLocale,
 } from '../endpointManifestDialogCopy';
 
-const LOCALES: EndpointManifestDialogLocale[] = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', "es", "fr", "de", "pt-PT", "pt-BR"];
+const LOCALES = Object.keys(ENDPOINT_MANIFEST_DIALOG_COPY) as EndpointManifestDialogLocale[];
 
-/** CJK 与拉丁字母混排检测用:排除产品名、已裁决术语与占位符后仍有英文单词即视为混排。 */
 function stripAllowedLatin(text: string): string {
   return text.replace(/\{\{\w+\}\}/g, ' ').replace(/Cindy|Proxy/g, ' ');
 }
@@ -50,6 +40,22 @@ describe('端点清单弹框文案', () => {
         const leftover = stripAllowedLatin(value);
         expect(/[A-Za-z]{3,}/.test(leftover), `${locale}.${key} 夹带英文:${value}`).toBe(false);
       }
+    }
+  });
+
+  it('恢复正式版与离线启动同时可选时，默认操作仍为重试，取消仍为退出', () => {
+    for (const locale of LOCALES) {
+      const content = buildEndpointManifestDialogContent({
+        locale,
+        kind: 'network',
+        reason: 'fetch-failed',
+        offlineSavedAt: '2026/7/29 06:22',
+        recoveryAvailable: true,
+      });
+      expect(content.choices).toEqual(['retry', 'copy-diagnostics', 'offline', 'recover-stable', 'exit']);
+      expect(content.buttons[3]).toBe(ENDPOINT_MANIFEST_DIALOG_COPY[locale].recoverStableButton);
+      expect(content.choices[content.defaultId]).toBe('retry');
+      expect(content.choices[content.cancelId]).toBe('exit');
     }
   });
 

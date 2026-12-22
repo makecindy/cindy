@@ -90,10 +90,8 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-local-test-') as temp:
         window(0, 0, 400, 600, RED)
         window(400, 0, 400, 600, GREEN)
         if WM:
-            # A managed window: xfwm4 reparents it into a decorated frame.
             holder = notice = window(300, 250, 200, 100, WHITE, unmanaged=False)
         else:
-            # Without a window manager, stand in for its frame by hand.
             holder = window(290, 240, 220, 120, WHITE)
             notice = window(10, 10, 200, 100, WHITE, parent=holder)
         settle()
@@ -105,7 +103,7 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-local-test-') as temp:
         result = subprocess.run([binary, '--x11-local-check'], capture_output=True, timeout=3)
         assert result.returncode == 0 and result.stdout == b'ready\n', result
         for args in (['exclude:'], ['exclude:0'], ['exclude:1,'], ['exclude:a'], ['exclude:-1'],
-                     ['exclude:1,2,3,4,5'], ['exclude:4294967296'], ['exclude:+1'],
+                     ['exclude:' + ','.join(map(str, range(1, 18)))], ['exclude:4294967296'], ['exclude:+1'],
                      ['exclude: 1'], ['1']):
             bad = subprocess.run([binary, 'cursor-overlay', '1', '65', 'x11:0,0,800,600', *args],
                                  input=b'f', capture_output=True, timeout=3)
@@ -136,7 +134,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-local-test-') as temp:
         control.stdin.close(); assert control.wait(timeout=3) == 0
 
         local = helper(f'exclude:{notice}')
-        # Notice (and its frame) gone, both halves beneath it intact, the window above kept.
         expect(frame(local), [((320, 270), RED), ((350, 330), RED), ((480, 330), GREEN),
                               ((480, 260), GREEN), ((480, 244), GREEN), ((500, 300), BLUE),
                               ((200, 300), RED)])

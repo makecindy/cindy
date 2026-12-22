@@ -1,17 +1,8 @@
-/**
- * agentActionVerbKeys
- * ---------------------------------------------------------------------------
- * 工具动作人话动词的 i18n key 表。与桌面 `apps/desktop/src/shared/agentActionVerbKeys.ts`
- * 同名,供 mobile createMobileToolRowWording 解析 chat.agentActionRow.*。
- * 5 语言齐全性由 i18nCatalogParity.test.ts 兜底。
- */
-
 import type { CollabToolAction, CommandIntentAction } from '@cindy/maker-shared';
 import type { ToolRowVerbKey } from '@cindy/maker-shared/message-presentation';
 
 export type KnownCollabToolAction = Exclude<CollabToolAction, 'other'>;
 
-/** Codex multi-agent collaboration row labels (no explicit count). */
 export const COLLAB_ROW_VERB_KEY: Record<KnownCollabToolAction, string> = {
   wait: 'chat.agentActionRow.collab.wait',
   sendInput: 'chat.agentActionRow.collab.sendInput',
@@ -20,7 +11,6 @@ export const COLLAB_ROW_VERB_KEY: Record<KnownCollabToolAction, string> = {
   spawn: 'chat.agentActionRow.collab.spawn',
 };
 
-/** Codex multi-agent collaboration row labels with pluralized Subagent count. */
 export const COLLAB_ROW_COUNT_VERB_KEY: Record<KnownCollabToolAction, string> = {
   wait: 'chat.agentActionRow.collab.waitCount',
   sendInput: 'chat.agentActionRow.collab.sendInputCount',
@@ -29,10 +19,6 @@ export const COLLAB_ROW_COUNT_VERB_KEY: Record<KnownCollabToolAction, string> = 
   spawn: 'chat.agentActionRow.collab.spawnCount',
 };
 
-/**
- * command intent(代码解析的命令意图,issue #450 codex 人话)→ 行级动词 key。
- * read / search / fetch 复用既有动词档,其余是本表新增 key。
- */
 export const INTENT_ROW_VERB_KEY: Record<CommandIntentAction, string> = {
   read: 'chat.agentActionRow.verb.read',
   list: 'chat.agentActionRow.verb.listed',
@@ -129,13 +115,6 @@ export const INTENT_ROW_VERB_KEY: Record<CommandIntentAction, string> = {
   ghApiCall: 'chat.agentActionRow.verb.ghApiCall',
 };
 
-/**
- * 共享包 ToolRowWording 的 verb 槽 → i18n key(供 main 灵动岛构建本地化措辞)。
- * zh-CN 文案与 maker-shared 的 TOOL_ROW_VERB_ZH 默认表逐字一致。
- *
- * updateTodos 走 chat.agentActionRow.verb.updateTodos(桌面岛绑 agentIsland.native.updatingTasks,
- * 手机没有灵动岛 namespace,单独补这一档与 DEFAULT_TOOL_ROW_WORDING 对齐)。
- */
 export const TOOL_ROW_VERB_I18N_KEY: Record<ToolRowVerbKey, string> = {
   read: 'chat.agentActionRow.verb.read',
   edit: 'chat.agentActionRow.verb.edited',
@@ -148,14 +127,10 @@ export const TOOL_ROW_VERB_I18N_KEY: Record<ToolRowVerbKey, string> = {
   search: 'chat.agentActionRow.verb.searched',
   fetch: 'chat.agentActionRow.verb.fetched',
   use: 'chat.agentActionRow.verb.used',
+  wait: 'chat.agentActionRow.verb.waited',
   updateTodos: 'chat.agentActionRow.verb.updateTodos',
 };
 
 export const UPDATED_VERB_I18N_KEY = 'chat.agentActionRow.verb.updated';
 export const FILE_CHANGE_FILES_I18N_KEY = 'chat.agentActionRow.fileChange.files';
-/**
- * fileChange 多文件短语走**整句** key,不拼「动词 + 文件数」:日文语序是
- * 「N ファイルを更新」、韩文是「파일 N개 업데이트」,拼接出来的
- * 「更新 N ファイル」/「업데이트 파일 N개」都不成句。i18next 复数后缀由 count 选择。
- */
 export const FILE_CHANGE_UPDATED_FILES_I18N_KEY = 'chat.agentActionRow.fileChange.updatedFiles';

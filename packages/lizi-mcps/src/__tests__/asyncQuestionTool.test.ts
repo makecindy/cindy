@@ -4,11 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { createXdtHelperMcpServer, type XdtHelperMcpDeps } from '../lizi_xdtHelperMcpServer.js';
 import type { LiziMcpSessionContext } from '../types.js';
 
-// Regression: optional questions must be independently discoverable from login handoff.
-// Exercise real MCP listing/calls (unit); a choose-only host previously listed ask_owner.
-// Entry: tools/list and tools/call preserve root-only provenance, no call_tool alias,
-// and request-time identity. Handoff coverage lives in lizi_xdtHelperMcpServer.test.ts.
-
 const parse = (result: unknown) => JSON.parse((result as { content: Array<{ text: string }> }).content[0].text);
 
 async function connect(deps: XdtHelperMcpDeps, factoryKind: 'claude-code' | 'codex' | 'pi', getContext: () => LiziMcpSessionContext | undefined) {
@@ -55,7 +50,6 @@ describe.each(['claude-code', 'pi'] as const)('%s independent async question', (
         expect(parse(await call({ questions })).errorCode).toBe('ROOT_REQUIRED');
         expect(ask).toHaveBeenCalledTimes(2);
       }
-      // Tool arguments cannot supply the missing host provenance.
       expect((await call({ questions, mcpCallerKind: 'root', mcpCallerAttested: true })).isError).toBe(true);
       context = { ...context!, mcpCallerKind: 'root', mcpCallerAttested: true };
       expect(parse(await call({ questions: [...questions, ...questions] })).status).toBe('pending');
@@ -69,24 +63,25 @@ describe.each(['claude-code', 'pi'] as const)('%s independent async question', (
   });
 });
 
-// The HTTP helper factory can serve different harnesses; its captured kind is
-// not the authority for a tools/list or tools/call request.
 it.each(['codex', 'claude-code'] as const)('keeps one choice entry per harness with a %s factory', async (factoryKind) => {
   let context: LiziMcpSessionContext = {
     agentKind: 'claude-code', workingDir: '/repo', sessionId: 'task', sessionInstanceId: 'instance',
     mcpCallerKind: 'root', mcpCallerAttested: true,
   };
   const ask = vi.fn(() => ({ request_id: 'question', questions: [{ request_id: 'question', question: 'Which scope?' }], pending_count: 1 }));
-  const { client, close } = await connect({ askUserQuestionAsync: ask }, factoryKind, () => context);
+  const { client, close } = await connect({ askUserQuestionAsync: ask, manageUserQuestions: () => ({ questions: [] }) }, factoryKind, () => context);
   try {
     const claudePrefix = await client.listTools();
     for (const agentKind of ['codex', 'pi', 'unknown', 'claude-code', 'codex']) {
       context = { ...context, agentKind };
       const supported = agentKind === 'claude-code' || agentKind === 'pi';
-      // With only choices wired, a harness that owns its own questions has nothing here.
-      expect((await client.listTools()).tools.some((t) => t.name === 'ask_user_question_async')).toBe(supported);
+      const { tools } = await client.listTools();
+      const asyncQuestion = tools.find((t) => t.name === 'ask_user_question_async');
+      expect(asyncQuestion !== undefined).toBe(supported);
+      expect(asyncQuestion?._meta?.['anthropic/alwaysLoad']).toBe(agentKind === 'claude-code' ? true : undefined);
+      expect(tools.filter((t) => t._meta?.['anthropic/alwaysLoad'] === true).map((t) => t.name))
+        .toEqual(agentKind === 'claude-code' ? ['ask_user_question_async'] : []);
       ask.mockClear();
-      // A cached tool name must not open a second card through direct invocation.
       const result = await client.callTool({ name: 'ask_user_question_async', arguments: { questions } });
       expect(result.isError === true).toBe(!supported);
       expect(ask).toHaveBeenCalledTimes(supported ? 1 : 0);
@@ -97,9 +92,6 @@ it.each(['codex', 'claude-code'] as const)('keeps one choice entry per harness w
     expect(await client.listTools()).toEqual(claudePrefix);
   } finally { await close(); }
 });
-// Regression: all native harnesses must find one root-scoped management entry;
-// generic aliases and child identities may not withdraw the parent's questions.
-// Entry: actual MCP server list/call; tier: unit.
 it.each(['codex', 'claude-code', 'pi'] as const)('%s discovers and calls scoped question management', async (agentKind) => {
   let context: LiziMcpSessionContext = { agentKind, workingDir: '/repo', sessionId: 'task',
     sessionInstanceId: 'instance', mcpCallerKind: 'root', mcpCallerAttested: true };

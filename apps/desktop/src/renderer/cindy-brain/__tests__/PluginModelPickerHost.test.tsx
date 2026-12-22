@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/** Test value: mounts the real Host and shared confirmation dialog. Existing picker tests do not
- * cover the plugin IPC round trip. Minimal inputs: choose/confirm, cancel, rejected source,
- * Host dismissal and a remote view. Protects plugin-security §3 and DESIGN §4; tier: unit.
- * Standalone wall time: 2.18s (2026-10-28). */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -114,7 +110,6 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
         </>
       ) : null}
       <button onClick={() => props.onDismiss?.()}>Dismiss popover</button>
-      {/* A model row under a merged provider route; the selector dismisses only after success. */}
       <button
         onClick={async () => {
           const picked = await props.modelGroups?.onPickMerged?.({ type: 'route', id: 'src:opus' }, { effort: 'max' });
@@ -171,9 +166,29 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); guest.remove(); vi.unstubAllGlobals(); });
 
+async function openPicker(next: PluginModelPickerPresentation): Promise<void> {
+  await act(async () => {
+    push(next);
+    await import("../PluginModelPickerViews");
+  });
+}
+
+it("registers model picker request and dismiss listeners synchronously on mount before lazy views load", async () => {
+  render(<PluginModelPickerHost />);
+  expect(push).toBeTypeOf("function");
+  expect(dismiss).toBeTypeOf("function");
+  act(() => {
+    push({ ...request, requestId: "early-dismissed" });
+    dismiss({ requestId: "early-dismissed" });
+  });
+  expect(screen.queryByText("为插件「示例插件」选择模型")).toBeNull();
+  act(() => push(request));
+  expect(await screen.findByText("为插件「示例插件」选择模型", {}, { timeout: 5000 })).toBeTruthy();
+});
+
 it('keeps the full configuration as a draft until the user confirms, then returns it to Host', async () => {
   render(<PluginModelPickerHost />);
-  act(() => push(request));
+  await openPicker(request);
   expect(screen.getByText('为插件「示例插件」选择模型')).toBeTruthy();
   fireEvent.click(screen.getByText('Choose model'));
   expect(resolve).not.toHaveBeenCalled();
@@ -191,20 +206,19 @@ it('keeps the full configuration as a draft until the user confirms, then return
 
 it('returns cancellation without a model and removes the dialog on Host dismissal', async () => {
   render(<PluginModelPickerHost />);
-  act(() => push(request));
+  await openPicker(request);
   fireEvent.click(screen.getByRole('button', { name: zh.commonUi.confirmDialog.cancel }));
   await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null));
   act(() => dismiss({ requestId: 'request' }));
   await waitFor(() => expect(screen.queryByText('为插件「示例插件」选择模型')).toBeNull());
-  // A late remote poll must not reopen a picker the Host has already settled.
-  act(() => push(request));
+  await openPicker(request);
   expect(screen.queryByText('为插件「示例插件」选择模型')).toBeNull();
 });
 
 it('keeps the choice editable and reports an unavailable source after Host rejects it', async () => {
   resolve.mockResolvedValue({ handled: true, accepted: false });
   render(<PluginModelPickerHost />);
-  act(() => push(request));
+  await openPicker(request);
   fireEvent.click(screen.getByText('Choose model'));
   fireEvent.click(screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }));
   await screen.findByText(zh.settings.ghosts.modelPicker.unavailable);
@@ -213,7 +227,7 @@ it('keeps the choice editable and reports an unavailable source after Host rejec
 
 it('returns remote selections through the original view without calling local plugin IPC', async () => {
   render(<PluginModelPickerHost />);
-  act(() => push({ ...request, deviceId: 'other-computer', remoteViewId: 'remote-view' }));
+  await openPicker({ ...request, deviceId: 'other-computer', remoteViewId: 'remote-view' });
   fireEvent.click(screen.getByText('Choose model'));
   fireEvent.click(screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }));
   await waitFor(() =>
@@ -228,7 +242,7 @@ it('returns remote selections through the original view without calling local pl
 
 it('keeps the active picker when another execution computer asks for a selection', async () => {
   render(<PluginModelPickerHost />);
-  act(() => push(request));
+  await openPicker(request);
   act(() =>
     push({
       ...request,
@@ -244,12 +258,10 @@ it('keeps the active picker when another execution computer asks for a selection
   expect(screen.queryByText('Other plugin')).toBeNull();
 });
 
-// Bug: plugin picker dropped the remote source even when the unified picker selected it.
-// Existing local-only case cannot distinguish a local provider with the same ID. Tier: unit.
 it('returns the selected share location with the confirmed model', async () => {
   selectedLocation = 'share:fixture';
   render(<PluginModelPickerHost />);
-  act(() => push({ ...request, allowRemote: true }));
+  await openPicker({ ...request, allowRemote: true });
   fireEvent.click(screen.getByText('Choose model'));
   fireEvent.click(screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }));
   await waitFor(() => expect(resolve).toHaveBeenCalledWith('request', expect.objectContaining({
@@ -257,15 +269,12 @@ it('returns the selected share location with the confirmed model', async () => {
   })));
 });
 
-// Test value: page-local button requests must reuse the Host popover and return a route
-// immediately without a second confirmation. Minimal input: one guest and anchor; an absent
-// guest must cancel. Dialog tests do not cover this branch. User request: panel parity; tier: unit.
 it('opens the shared selector at the plugin button and returns the full choice without a dialog', async () => {
   selectedLocation = 'share:fixture';
   render(<PluginModelPickerHost />);
-  act(() => push({ ...request, allowRemote: true, pageAnchor: {
+  await openPicker({ ...request, allowRemote: true, pageAnchor: {
     guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 },
-  } }));
+  } });
   expect(screen.queryByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration })).toBeNull();
   fireEvent.click(screen.getByText('Choose model'));
   await waitFor(() => expect(resolve).toHaveBeenCalledWith('request', {
@@ -277,7 +286,7 @@ it('opens the shared selector at the plugin button and returns the full choice w
 it('retains the popover when the Host rejects the selected route', async () => {
   resolve.mockResolvedValue({ handled: true, accepted: false });
   render(<PluginModelPickerHost />);
-  act(() => push({ ...request, pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } } }));
+  await openPicker({ ...request, pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } } });
   fireEvent.click(screen.getByText('Choose model'));
   await screen.findByText(zh.settings.ghosts.modelPicker.unavailable);
   expect(screen.getByText('Choose model')).toBeTruthy();
@@ -285,17 +294,14 @@ it('retains the popover when the Host rejects the selected route', async () => {
   await waitFor(() => expect(resolve).toHaveBeenLastCalledWith('request', null));
 });
 
-// Greptile #8964: Escape was swallowed by the selection lock during remote validation.
-// Existing rejection coverage only presses Escape after validation completes. Minimal input:
-// one unresolved route response followed by Escape; late responses must stay ignored. Tier: unit.
 it('cancels during remote validation and ignores the superseded response', async () => {
   let finishValidation!: (value: { handled: boolean; accepted: boolean }) => void;
   resolve.mockImplementationOnce(() => new Promise((done) => { finishValidation = done; }));
   selectedLocation = 'share:fixture';
   render(<PluginModelPickerHost />);
-  act(() => push({ ...request, allowRemote: true, pageAnchor: {
+  await openPicker({ ...request, allowRemote: true, pageAnchor: {
     guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 },
-  } }));
+  } });
   fireEvent.click(screen.getByText('Choose model'));
   expect(resolve).toHaveBeenCalledWith('request', expect.objectContaining({ agentDeviceId: 'share:fixture' }));
   await act(async () => { fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }); });
@@ -306,7 +312,7 @@ it('cancels during remote validation and ignores the superseded response', async
 
 it('cancels when the originating plugin page is gone instead of opening on a different page', async () => {
   render(<PluginModelPickerHost />);
-  act(() => push({ ...request, pageAnchor: { guestId: 99, rect: { x: 20, y: 30, width: 160, height: 32 } } }));
+  await openPicker({ ...request, pageAnchor: { guestId: 99, rect: { x: 20, y: 30, width: 160, height: 32 } } });
   await waitFor(() => expect(resolve).toHaveBeenCalledWith('request', null));
   expect(screen.queryByText('Choose model')).toBeNull();
 });
@@ -314,7 +320,7 @@ it('cancels when the originating plugin page is gone instead of opening on a dif
 it('returns a confirmed plugin engine (acp) selection with effort and run location', async () => {
   selectedLocation = 'mac-mini';
   render(<PluginModelPickerHost />);
-  act(() => push({
+  await openPicker({
     ...request,
     allowRemote: true,
     initial: {
@@ -327,7 +333,7 @@ it('returns a confirmed plugin engine (acp) selection with effort and run locati
     pageAnchor: {
       guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 },
     },
-  }));
+  });
   fireEvent.click(screen.getByText('Choose plugin engine'));
   await waitFor(() => expect(resolve).toHaveBeenCalledWith('request', {
     agentDeviceId: 'mac-mini',
@@ -341,7 +347,7 @@ it('returns a confirmed plugin engine (acp) selection with effort and run locati
 
 it('keeps ACP effort adjustments in popover draft until dismiss and cancels on Escape', async () => {
   render(<PluginModelPickerHost />);
-  act(() => push({
+  await openPicker({
     ...request,
     initial: {
       agentKind: 'acp',
@@ -353,7 +359,7 @@ it('keeps ACP effort adjustments in popover draft until dismiss and cancels on E
     pageAnchor: {
       guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 },
     },
-  }));
+  });
   fireEvent.click(screen.getByText('Adjust plugin engine effort'));
   expect(resolve).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Dismiss popover'));
@@ -366,18 +372,16 @@ it('keeps ACP effort adjustments in popover draft until dismiss and cancels on E
   }));
 });
 
-// Bug(2026-12-01): ModelGroupsPickerSection called onPicked->close->answer(null) synchronously
-// before resolveModelGroup completed, cancelling the popover picker instead of submitting the group.
 it('waits for model group resolution in popover instead of cancelling on synchronous dismiss', async () => {
   let finishResolve!: (value: ModelGroupResolveResult) => void;
   modelGroupMocks.resolveModelGroup.mockImplementationOnce(
     () => new Promise((done) => { finishResolve = done; }),
   );
   render(<PluginModelPickerHost />);
-  act(() => push({
+  await openPicker({
     ...request,
     pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } },
-  }));
+  });
 
   fireEvent.click(screen.getByText('PR跟进'));
   expect(resolve).not.toHaveBeenCalled();
@@ -427,11 +431,11 @@ it.each(['popover', 'dialog'])('uses the latest model group across categories in
     trace: [],
   };
   render(<PluginModelPickerHost />);
-  act(() => push({
+  await openPicker({
     ...request,
     initial: { agentKind: 'codex', providerId: 'openai-a', model: 'old-model', effort: '', fastMode: false },
     ...(surface === 'popover' ? { pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } } } : {}),
-  }));
+  });
 
   fireEvent.click(screen.getByText('PR跟进'));
   fireEvent.click(screen.getByText('Model groups'));
@@ -461,11 +465,11 @@ it.each(['popover', 'dialog'])('uses the latest model group across categories in
 
 it('renders optional clearOption in popover and resolves an explicit clear reply', async () => {
   render(<PluginModelPickerHost />);
-  act(() => push({
+  await openPicker({
     ...request,
     pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } },
     clearOption: { label: '跟随当前任务', selected: false },
-  }));
+  });
 
   fireEvent.click(screen.getByRole('button', { name: '跟随当前任务' }));
   await waitFor(() =>
@@ -491,10 +495,10 @@ it('resolves merged provider selection in popover with modelGroup, effort, and f
     trace: [],
   });
   render(<PluginModelPickerHost />);
-  act(() => push({
+  await openPicker({
     ...request,
     pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } },
-  }));
+  });
 
   fireEvent.click(screen.getByText('Pick merged route'));
   await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
@@ -511,11 +515,6 @@ it('resolves merged provider selection in popover with modelGroup, effort, and f
     { agentDeviceId: null },
   );
 });
-// Bug 2026-12-01 (WeChat plugin): smart routes could not be chosen from a plugin's picker. A smart
-// route row dismissed the popover before its source was picked, cancelling the choice; a merged
-// provider row answered its representative model before the route was attached, dropping it.
-// Existing tests only choose concrete models. Minimal inputs: one routed resolution per row kind,
-// then an unroutable one. Tier: unit.
 const routed = (route: Extract<ModelGroupResolveResult, { outcome: 'routed' }>['route']): ModelGroupResolveResult => ({
   outcome: 'routed', groupName: 'Fast', route, modelName: 'm', sourceName: 's', why: 'order', quota: null, trace: [],
 });
@@ -525,7 +524,7 @@ it('returns a smart route chosen in the popover with its picked source instead o
   let finishRoute!: (value: ModelGroupResolveResult) => void;
   resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
   render(<PluginModelPickerHost />);
-  act(() => push(popover));
+  await openPicker(popover);
   fireEvent.click(screen.getByText('PR跟进'));
   expect(resolve).not.toHaveBeenCalled();
   await act(async () => {
@@ -541,7 +540,7 @@ it('returns a smart route chosen in the popover with its picked source instead o
 it('lets a merged provider route pick the source with the row effort and keeps the route', async () => {
   resolveGroup.mockResolvedValueOnce(routed({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'max', agentDeviceId: 'share:team' }));
   render(<PluginModelPickerHost />);
-  act(() => push(popover));
+  await openPicker(popover);
   fireEvent.click(screen.getByText('Choose merged route model'));
   await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
     agentDeviceId: 'share:team', providerId: 'anthropic', model: 'claude-opus-5-5',
@@ -553,11 +552,10 @@ it('lets a merged provider route pick the source with the row effort and keeps t
 it('keeps the popover open and reports it when a smart route has no usable source', async () => {
   resolveGroup.mockResolvedValueOnce({ outcome: 'unavailable', groupName: 'Fast', trace: [] });
   render(<PluginModelPickerHost />);
-  act(() => push({ ...popover, allowRemote: false }));
+  await openPicker({ ...popover, allowRemote: false });
   fireEvent.click(screen.getByText('PR跟进'));
   await screen.findByText(zh.settings.ghosts.modelPicker.unavailable);
   expect(resolve).not.toHaveBeenCalled();
-  // A plugin that cannot run remotely only gets local sources from the route.
   expect(resolveGroup).toHaveBeenCalledWith({ type: 'route', id: 'pr-follow' }, undefined, { agentDeviceId: null });
   fireEvent.click(screen.getByText('Dismiss popover'));
   await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null));
@@ -566,7 +564,7 @@ it('keeps the popover open and reports it when a smart route has no usable sourc
 it('keeps a merged provider route on the dialog draft until the user confirms', async () => {
   resolveGroup.mockResolvedValueOnce(routed({ agentKind: 'codex', providerId: 'openai', model: 'gpt-6', effort: 'high' }));
   render(<PluginModelPickerHost />);
-  act(() => push({ ...request, allowRemote: true }));
+  await openPicker({ ...request, allowRemote: true });
   fireEvent.click(screen.getByText('Choose merged route model'));
   await waitFor(() => expect(resolveGroup).toHaveBeenCalled());
   expect(resolve).not.toHaveBeenCalled();
@@ -576,18 +574,15 @@ it('keeps a merged provider route on the dialog draft until the user confirms', 
   }));
 });
 
-// Greptile review on #14392 (P1): while the dialog waited for a merged provider route to pick its
-// source, confirmation still sent the previous draft, and a late pick replaced a model chosen in
-// the meantime. Minimal input: one unresolved route pick, a concrete choice, then the late pick.
 it('waits for a route pick before confirming and ignores a pick overtaken by a newer choice', async () => {
   let finishRoute!: (value: ModelGroupResolveResult) => void;
   resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
   render(<PluginModelPickerHost />);
-  act(() => push({
+  await openPicker({
     ...request,
     allowRemote: true,
     initial: { agentKind: 'codex', providerId: 'old-provider', model: 'old-model', effort: 'low', fastMode: false },
-  }));
+  });
   const confirm = () => screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }) as HTMLButtonElement;
   fireEvent.click(screen.getByText('Choose merged route model'));
   await waitFor(() => expect(confirm().disabled).toBe(true));
@@ -605,10 +600,9 @@ it('waits for a route pick before confirming and ignores a pick overtaken by a n
 it('does not answer with a popover route pick overtaken by a newer choice', async () => {
   let finishRoute!: (value: ModelGroupResolveResult) => void;
   resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
-  // The newer concrete choice is rejected, so the popover stays open when the old pick returns.
   resolve.mockResolvedValue({ handled: true, accepted: false });
   render(<PluginModelPickerHost />);
-  act(() => push(popover));
+  await openPicker(popover);
   fireEvent.click(screen.getByText('PR跟进'));
   fireEvent.click(screen.getByText('Choose model'));
   await waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));

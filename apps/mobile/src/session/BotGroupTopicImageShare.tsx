@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, useWindowDimensions } from 'react-native';
+import { Image, useWindowDimensions } from 'react-native';
+import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { useTranslation } from 'react-i18next';
 import type { BotGroupAttachment, BotGroupMemberView, BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
@@ -82,7 +83,6 @@ function resolveGroupShareAuthor(
   };
 }
 
-/** Exports selected messages through the system image share sheet. */
 export function BotGroupTopicImageShare({ messages, allIds, members = [], identityFor, resolveMedia, selectionScope, onBusyChange }: {
   messages: BotGroupMessageView[]; allIds: string[];
   members?: readonly BotGroupMemberView[];
@@ -97,7 +97,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
   const selectionActive = useShareSelectionActive(selectionScope);
   const svg = useRef<ConversationShareSvgHandle>(null);
   const job = useRef<{ controller: AbortController; owner: ReturnType<typeof getMobileAuthOwner>; handedOff: boolean } | null>(null);
-  const signature = JSON.stringify(messages);
+  const signature = messages.map((message) => message.id).join('\0');
   const currentSignature = useRef(signature); currentSignature.current = signature;
   const stop = () => { job.current?.controller.abort(); job.current = null; };
   useEffect(() => stop, [selectionScope]);
@@ -126,7 +126,6 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
         if (message.deleted || source && source.status !== 'available') continue;
         const attachments = [];
         for (const attachment of source?.attachments ?? message.attachments ?? []) {
-          // Reauthorize each media ID at the user's export action; never export a saved signed URL.
           const media = resolveMedia ? await resolveMedia(attachment.id, active.controller.signal) : attachment;
           if (!valid()) return;
           const image = media.mimeType.startsWith('image/');
@@ -173,7 +172,6 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
               return valid() ? { ...size, uri: `data:${mime};base64,${data}` } : null;
             }, active.controller.signal);
           } catch {
-            // Avatar fetch failures degrade gracefully to the circular initial/emoji fallback.
             return null;
           }
         }
@@ -181,7 +179,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
       }, { allShareableIds: allIds }, valid);
       if (valid()) setPrepared(result);
     } catch {
-      if (valid()) { stop(); setBusy(false); Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
+      if (valid()) { stop(); setBusy(false); presentNativeInformationalAlert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
     }
   };
   useEffect(() => {
@@ -201,7 +199,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
         active.handedOff = true;
         restoreSelection = shareSelectionStore.exitForShare();
         await sharing.shareAsync(uri, { mimeType: 'image/png' }); shared = true;
-      } catch { if (valid() && (!restoreSelection || restoreSelection())) Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
+      } catch { if (valid() && (!restoreSelection || restoreSelection())) presentNativeInformationalAlert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
       finally { if (!shared && uri) await deleteConversationSharePngTemp(uri); if (valid()) { stop(); setBusy(false); setPrepared(null); } }
     })();
   }, [prepared]);

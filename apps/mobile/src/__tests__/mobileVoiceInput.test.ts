@@ -3,7 +3,6 @@ import { apiFetchRaw } from '@/api/client';
 import { DEFAULT_MOBILE_VOICE_LITELLM_BASE_URL, DEVICE_LINK_API_BASE_URL } from '@/config/env';
 import { i18n } from '@/i18n';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -381,12 +380,10 @@ describe('mobileVoiceInput', () => {
 
     expect(previews).toEqual(['我想', '我想看一下 LiteLLM。']);
     expect(result).toEqual({ text: '我想看一下 LiteLLM。' });
-    // 托管单请求:目标 URL 来自 voice-server refine 票据,不再拼接直连网关地址。
     const [url, init] = fetchCloud.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://voice.example.com/api/voice/sessions/session-1/refine?provider=auto');
     const body = JSON.parse(init.body as string);
     expect(body.model).toBe('auto');
-    // warmup 与真实润色必须共用同一把 prompt_cache_key。
     expect(body.prompt_cache_key).toBe(makeMobileRefinerPromptCacheKey({
       model: 'auto',
       schemaName: 'dictation_refinement',
@@ -442,8 +439,6 @@ describe('mobileVoiceInput', () => {
   });
 
   it('keeps the first target URL when the auth retry resolves a newer session', async () => {
-    // An ASR reconnect replaced the managed session between the two attempts;
-    // the retry must still go to the session the request was counted against.
     const fetchCloud = vi.fn()
       .mockResolvedValueOnce({ ok: false, status: 401, statusText: 'Unauthorized', text: async () => '' } as Response)
       .mockResolvedValueOnce({
@@ -515,8 +510,6 @@ describe('mobileVoiceInput', () => {
     expect(result).toEqual({ text: 'mock refined voice draft' });
   });
 
-  // Real gateways send one or two characters per event wrapped in ~180 chars of
-  // JSON; a 1,000-character refinement streams over 100,000 bytes.
   const longRefinement = '长'.repeat(1_000);
   const longRefinementSse = ['{"text":"', ...longRefinement, '"}']
     .map((content) => `data: ${JSON.stringify({
@@ -613,8 +606,6 @@ describe('mobileVoiceInput', () => {
       system: 'Return JSON.',
       user: { dictationText: 'raw' },
       schemaName: 'dictation_refinement',
-    // 冒号来自 cloudVoiceHttpErrorMessage() 的代码拼接（半角），不在 locale 里，
-    // 因此不随 zh-CN 全角标点规则变化。
     })).rejects.toThrow('语音润色失败: HTTP 500 Server Error · managed refiner unavailable');
   });
 });

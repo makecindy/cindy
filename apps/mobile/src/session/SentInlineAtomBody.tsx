@@ -9,6 +9,7 @@ import {
 import { slashCommandDisplayLabel } from "@cindy/maker-shared/composer-palette";
 import { FileText } from "lucide-react-native";
 import { Text } from "@/components/AppText";
+import { useReadingMultiplier } from "@/theme/ReadingScaleContext";
 import { InlineQuoteChip } from "@/session/InlineQuoteChip";
 import { InlineReferenceChip } from "@/session/InlineReferenceChip";
 import {
@@ -26,14 +27,6 @@ import {
   type ThemeColors,
 } from "@/theme";
 
-/**
- * Shared rendering shell for the structured atoms embedded in a sent message.
- *
- * The completed-message renderer supplies a Markdown text renderer, while the
- * optimistic pending bubble supplies a lightweight plain-text renderer. Keeping
- * the atom/chip decisions here means the first optimistic frame and the
- * authoritative message use the same quote, pasted-text, and slash shapes.
- */
 export function SentInlineAtomBody({
   interactiveAtoms = true,
   maxVisibleLines,
@@ -57,11 +50,12 @@ export function SentInlineAtomBody({
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const readingMultiplier = useReadingMultiplier();
   const clampStyle: StyleProp<ViewStyle> = maxVisibleLines === undefined
     ? undefined
     : {
         maxHeight:
-          maxVisibleLines * lineHeight.bodyLarge
+          maxVisibleLines * lineHeight.bodyLarge * readingMultiplier
           + Math.max(0, maxVisibleLines - 1) * spacing.xs,
         overflow: "hidden",
       };

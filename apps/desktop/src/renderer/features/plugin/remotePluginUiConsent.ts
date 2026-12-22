@@ -50,11 +50,9 @@ function createEntry(deviceId: string) {
       if (actions.includes('management:ui-consent')) {
         next = parseConsent(await invokePluginManagement(deviceId, 'ui-consent'));
       } else if (actions.includes('management:snapshot')) {
-        // Older Hosts retain their existing consent flow, but share one bounded read.
         const legacy = parsePluginManagementSnapshot(await invokePluginManagement(deviceId, 'snapshot'));
         next = projectPluginUiConsent(legacy.ghosts, legacy.uiCapabilityApproval === true);
       } else {
-        // A Host can finish registering its resource providers after the first read.
         actions = undefined;
         next = { version: 1 };
       }
@@ -63,8 +61,6 @@ function createEntry(deviceId: string) {
       for (const listener of listeners) listener(next);
     } catch {
       refreshQueued = dirty;
-      // Retain the last good prompt, but let the next subscription/notification retry.
-      // Do not turn a failed read into an automatic 250ms retry loop.
       dirty = true;
       failed = true;
     }
@@ -94,13 +90,10 @@ function createEntry(deviceId: string) {
     if (timer) { clearTimeout(timer); timer = undefined; }
     if (relayOnline && targetOnline) schedule();
   };
-  // These listeners outlive the last composer during the cache retention window.
   const unlistenStatus = window.electronAPI.deviceLink.onStatusChanged(state => {
     const online = state.status === 'online';
     if (relayOnline === online) return;
     relayOnline = online;
-    // Presence is incremental and is not replayed on relay reconnect. An old
-    // target-offline observation must not block discovery in the new connection.
     targetOnline = true;
     connectionChanged();
   });
@@ -109,8 +102,6 @@ function createEntry(deviceId: string) {
     targetOnline = state.online;
     connectionChanged();
   });
-  // A single peer can reset while relay and presence remain online. Its missed
-  // plugin pushes are not replayed; use the same snapshot and in-flight fence.
   const peerChanged = (event: { deviceId: string }) => {
     if (event.deviceId === deviceId) connectionChanged();
   };
@@ -128,8 +119,6 @@ function createEntry(deviceId: string) {
     release(listener: Listener) {
       listeners.delete(listener);
       if (disposed || listeners.size || releaseTimer) return;
-      // Route switches briefly unmount every composer. Keep the small projection and
-      // invalidation listener, but do not fetch while no composer is using it.
       if (timer) { clearTimeout(timer); timer = undefined; dirty = true; }
       releaseTimer = setTimeout(() => invalidateRemotePluginUiConsent(deviceId), 30_000);
     },
@@ -147,7 +136,6 @@ function createEntry(deviceId: string) {
   };
 }
 
-/** One subscription/read per controlled computer and renderer owner, shared by all composers. */
 export function subscribeRemotePluginUiConsent(deviceId: string, listener: Listener): () => void {
   let entry = entries.get(deviceId);
   if (entry && !isDataOwnerGenerationCurrent(entry.owner)) {
@@ -160,7 +148,6 @@ export function subscribeRemotePluginUiConsent(deviceId: string, listener: Liste
   return () => entry.release(listener);
 }
 
-/** Disconnects must not carry cached consent discovery into a new connection. */
 export function invalidateRemotePluginUiConsent(deviceId: string): void {
   entries.get(deviceId)?.dispose();
   entries.delete(deviceId);

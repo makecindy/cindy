@@ -1,3 +1,4 @@
+import { pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
 import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMessageCard';
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { ErrorTailErrorBanner } from '../../../src/renderer/components/chat/InterruptedTurnBanner';
@@ -10,7 +11,13 @@ const error = '402: {"message":"OpenAIException - Insufficient Balance","type":"
 void mountPage({
   render: ctx => (
     <div className="p-4">
-      {ctx.case.startsWith('shared-resume')
+      {ctx.case === 'plugin-cooling'
+        ? <ErrorBanner error={'LAZY_CREATE_FAILED: ' + pluginPoolUnavailableMessage('cooling', 1900000000000)}
+            agentKind="acp" inputNotDispatched onRetry={() => {}} retryText="original input" />
+        : ctx.case === 'member-token-limit'
+        ? <ErrorBanner error="[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner."
+            agentKind="pi" agentDeviceId="share:fixture" retryText="original input" onRetry={() => {}} onChooseComputer={chooseComputer} />
+        : ctx.case.startsWith('shared-resume')
         ? ctx.case === 'shared-resume-tail'
           ? <ErrorTailErrorBanner errorText={resumeError} agentKind="codex" agentDeviceId="share:fixture"
               onContinue={() => {}} onDismiss={() => {}} onChooseComputer={chooseComputer} />

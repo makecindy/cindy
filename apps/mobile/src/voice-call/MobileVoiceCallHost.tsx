@@ -1,10 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Animated,
+  AppState,
+  Keyboard,
+  PanResponder,
+  Platform,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { native as carPlayNative } from '@/carplay/native';
+import { useScreenReaderEnabled } from '@/hooks/useScreenReaderEnabled';
 import {
   subscribeRemoteVoiceCallEvent,
   subscribeRemoteVoiceCallHostDisconnected,
@@ -28,7 +38,7 @@ import {
   MobileVoiceCallController,
   type MobileVoiceCallSnapshot,
 } from './MobileVoiceCallController';
-import { MobileVoiceCallBar } from './MobileVoiceCallBar';
+import { MobileVoiceCallBar, MobileVoiceCallPill } from './MobileVoiceCallBar';
 import { MobileVoiceCallTranscriptSheet } from './MobileVoiceCallTranscriptSheet';
 import { MobileVoiceSettingsSheet } from './MobileVoiceSettingsSheet';
 import {
@@ -36,6 +46,21 @@ import {
   useMobileVoiceCallState,
   type ActiveMobileVoiceCallTarget,
 } from './mobileVoiceCallStore';
+
+import {
+  clampFloatingY,
+  DOCK_SNAP_THRESHOLD,
+  resolveCollapsedPillSnapX,
+  shouldSnapFloatingBarToDock,
+  TOP_DOCK_HEADER_OFFSET,
+} from './mobileVoiceFloatingGeometry';
+
+const TAP_SLOP = 6;
+const DEFAULT_FLOATING_BAR_HEIGHT = 64;
+const DEFAULT_PILL_WIDTH = 128;
+const PILL_HEIGHT = 40;
+
+type FloatingOverlayMode = 'docked' | 'floating' | 'collapsed';
 
 async function requestMobileVoiceCallMicPermission(
   isCurrent: () => boolean,
@@ -65,22 +90,56 @@ async function requestMobileVoiceCallMicPermission(
   });
 }
 
-/**
- * Root-level host for companion realtime voice calls.
- *
- * Lives above the navigation stack so an ongoing voice call survives screen
- * switches while showing a compact floating pill outside its owning session,
- * and tears down cleanly on sign-out, account switch, or app backgrounding.
- */
 export function MobileVoiceCallHost() {
   const auth = useAuth();
   const deviceLink = useDeviceLink();
   const router = useRouter();
   const { i18n } = useTranslation();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const callState = useMobileVoiceCallState();
   const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
   const [settingsMounted, setSettingsMounted] = useState(false);
+  const [floatingMode, setFloatingMode] = useState<FloatingOverlayMode>('docked');
+  const [barHeight, setBarHeight] = useState(DEFAULT_FLOATING_BAR_HEIGHT);
+  const [pillWidth, setPillWidth] = useState(DEFAULT_PILL_WIDTH);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+
+  const dockTop = insets.top + TOP_DOCK_HEADER_OFFSET;
+  const maxBarY = Math.max(
+    dockTop,
+    windowHeight - keyboardHeight - Math.max(insets.bottom, spacing.md) - barHeight - spacing.sm,
+  );
+  const maxPillY = Math.max(
+    dockTop,
+    windowHeight - keyboardHeight - Math.max(insets.bottom, spacing.md) - PILL_HEIGHT - spacing.sm,
+  );
+
+  const floatingModeRef = useRef<FloatingOverlayMode>(floatingMode);
+  floatingModeRef.current = floatingMode;
+  const dockTopRef = useRef(dockTop);
+  dockTopRef.current = dockTop;
+  const maxBarYRef = useRef(maxBarY);
+  maxBarYRef.current = maxBarY;
+  const maxPillYRef = useRef(maxPillY);
+  maxPillYRef.current = maxPillY;
+  const windowWidthRef = useRef(windowWidth);
+  windowWidthRef.current = windowWidth;
+  const pillWidthRef = useRef(pillWidth);
+  pillWidthRef.current = pillWidth;
+
+  const barYRef = useRef(dockTop);
+  const barDragStartYRef = useRef(dockTop);
+  const barYAnim = useRef(new Animated.Value(dockTop)).current;
+
+  const pillEdgeRef = useRef<'left' | 'right'>('right');
+  const pillPosRef = useRef({
+    x: Math.max(spacing.md, windowWidth - DEFAULT_PILL_WIDTH - spacing.md),
+    y: dockTop,
+  });
+  const pillDragStartRef = useRef({ ...pillPosRef.current });
+  const pillAnim = useRef(new Animated.ValueXY(pillPosRef.current)).current;
+  const pendingGlobalVoiceDeviceIdRef = useRef<string | null>(null);
 
   const controllerRef = useRef<MobileVoiceCallController | null>(null);
   const carPlayRetentionControllerRef = useRef<MobileVoiceCallController | null>(null);
@@ -94,6 +153,9 @@ export function MobileVoiceCallHost() {
   holdBackgroundRef.current = deviceLink.holdBackgroundConnection;
   const localeRef = useRef(i18n.language);
   localeRef.current = i18n.language;
+  const screenReaderEnabled = useScreenReaderEnabled();
+  const screenReaderEnabledRef = useRef(screenReaderEnabled);
+  screenReaderEnabledRef.current = screenReaderEnabled;
 
   const takeBackgroundHold = useCallback(() => {
     const release = backgroundHoldRef.current;
@@ -210,6 +272,7 @@ export function MobileVoiceCallHost() {
           });
         },
         createSpeakerGate: (onFiltered) => createMobileSpeakerGate(onFiltered),
+        shouldPlayOpeningGreeting: () => isCarPlay || isWatch || !screenReaderEnabledRef.current,
         shouldEmitLevel: () => isWatchAudio || AppState.currentState === 'active',
         isQuestionPending: () =>
           mobileVoiceCallStore.isQuestionPending(target.deviceId, target.sessionId),
@@ -229,9 +292,6 @@ export function MobileVoiceCallHost() {
         void controller.start();
         return;
       }
-      // Wait briefly for any prior call's remote `end` & native audio `stop` to settle
-      // (e.g. mid-call CarPlay buddy switch on the same host computer) so Desktop Main
-      // does not reject the new call with `busy`, bounded so an unreachable old host never stalls.
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
       void Promise.race([
         waitPreviousEnd,
@@ -258,6 +318,9 @@ export function MobileVoiceCallHost() {
       },
       interrupt: () => {
         void controllerRef.current?.interrupt();
+      },
+      finishUtterance: () => {
+        void controllerRef.current?.finishUtterance();
       },
       end: () => {
         const controller = controllerRef.current;
@@ -300,7 +363,6 @@ export function MobileVoiceCallHost() {
     };
   }, [disposeController, startCall, takeBackgroundHold, trackEnd]);
 
-  // Tear down immediately on sign-out or account switch.
   const accountKey =
     auth.isAuthenticated && auth.user?.id
       ? `${auth.user.id}:${auth.accountGeneration}`
@@ -327,9 +389,6 @@ export function MobileVoiceCallHost() {
     }
   }, [accountKey, disposeController]);
 
-  // Pause & release hardware mic/speaker when app moves to the background.
-  // Calls remain active across phone screen lock whenever initiated from CarPlay
-  // or Apple Watch, or while CarPlay is actively connected.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
       setAppActive(next === 'active');
@@ -345,8 +404,6 @@ export function MobileVoiceCallHost() {
     return () => sub.remove();
   }, []);
 
-  // Dynamically opt phone-originated calls into background retention when CarPlay
-  // connects mid-call, and release retention cleanly when CarPlay disconnects.
   useEffect(() => {
     const controller = controllerRef.current;
     const target = activeTargetRef.current;
@@ -372,23 +429,54 @@ export function MobileVoiceCallHost() {
     }
   }, [callState.carPlayConnected, callState.snapshot.phase, takeBackgroundHold]);
 
+  const navigateToGlobalVoiceSettings = useCallback(
+    (deviceId: string) => {
+      router.push({
+        pathname: '/settings/voice',
+        params: { deviceId },
+      });
+    },
+    [router],
+  );
+
   useEffect(() => {
     if (!callState.target) {
       setSettingsMounted(false);
+      pendingGlobalVoiceDeviceIdRef.current = null;
       return;
     }
     if (callState.settingsOpen) {
+      if (!callState.target.botId) {
+        const targetDeviceId = callState.target.deviceId;
+        mobileVoiceCallStore.closeSettings();
+        navigateToGlobalVoiceSettings(targetDeviceId);
+        return;
+      }
       setSettingsMounted(true);
     }
-  }, [callState.target, callState.settingsOpen]);
+  }, [callState.target, callState.settingsOpen, navigateToGlobalVoiceSettings]);
 
-  // Notify controller if the host device permanently disconnects or revokes access.
   useEffect(() => {
     return subscribeRemoteVoiceCallHostDisconnected((deviceId) => {
       if (activeTargetRef.current?.deviceId === deviceId) {
         controllerRef.current?.handleHostDisconnected();
       }
     });
+  }, []);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (event) => {
+      setKeyboardHeight(event.endCoordinates?.height ?? 0);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
   }, []);
 
   const showFloating =
@@ -404,6 +492,223 @@ export function MobileVoiceCallHost() {
       callState.inlineOwner.deviceId === callState.target.deviceId &&
       callState.inlineOwner.sessionId === callState.target.sessionId
     );
+
+  const activeCallKey = callState.target
+    ? `${callState.target.deviceId}:${callState.target.sessionId}`
+    : null;
+  useEffect(() => {
+    setFloatingMode('docked');
+    barYRef.current = dockTopRef.current;
+    barYAnim.setValue(dockTopRef.current);
+  }, [activeCallKey, barYAnim]);
+
+  const requiresAttentionBanner =
+    callState.snapshot.phase === 'error' ||
+    callState.snapshot.phase === 'paused' ||
+    Boolean(callState.snapshot.reconnecting) ||
+    Boolean(callState.snapshot.exitCountdown);
+  useEffect(() => {
+    if (requiresAttentionBanner && floatingMode === 'collapsed') {
+      setFloatingMode('docked');
+      barYRef.current = dockTopRef.current;
+      Animated.spring(barYAnim, {
+        toValue: dockTopRef.current,
+        useNativeDriver: true,
+        damping: 22,
+        stiffness: 240,
+      }).start();
+    }
+  }, [requiresAttentionBanner, floatingMode, barYAnim]);
+
+  useEffect(() => {
+    if (floatingMode === 'docked') {
+      barYRef.current = dockTop;
+      barYAnim.setValue(dockTop);
+    } else if (floatingMode === 'floating') {
+      const clampedY = clampFloatingY(barYRef.current, dockTop, maxBarY);
+      if (clampedY !== barYRef.current) {
+        barYRef.current = clampedY;
+        Animated.spring(barYAnim, {
+          toValue: clampedY,
+          useNativeDriver: true,
+          damping: 22,
+          stiffness: 240,
+        }).start();
+      }
+    } else if (floatingMode === 'collapsed') {
+      const nextX =
+        pillEdgeRef.current === 'left'
+          ? spacing.md
+          : Math.max(spacing.md, windowWidth - pillWidth - spacing.md);
+      const nextY = clampFloatingY(pillPosRef.current.y, dockTop, maxPillY);
+      pillPosRef.current = { x: nextX, y: nextY };
+      pillAnim.setValue({ x: nextX, y: nextY });
+    }
+  }, [barYAnim, dockTop, floatingMode, maxBarY, maxPillY, pillAnim, pillWidth, windowWidth]);
+
+  useEffect(() => {
+    const inset = showFloating && floatingMode === 'docked' ? barHeight + spacing.sm : 0;
+    mobileVoiceCallStore.setFloatingDockTopInset(inset);
+    return () => {
+      mobileVoiceCallStore.setFloatingDockTopInset(0);
+    };
+  }, [showFloating, floatingMode, barHeight]);
+
+  const barPanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_, gesture) =>
+          Math.abs(gesture.dy) > TAP_SLOP && Math.abs(gesture.dy) >= Math.abs(gesture.dx),
+        onPanResponderGrant: () => {
+          barDragStartYRef.current = barYRef.current;
+        },
+        onPanResponderMove: (_, gesture) => {
+          const nextY = clampFloatingY(
+            barDragStartYRef.current + gesture.dy,
+            dockTopRef.current,
+            maxBarYRef.current,
+          );
+          barYRef.current = nextY;
+          barYAnim.setValue(nextY);
+          if (
+            floatingModeRef.current === 'docked' &&
+            nextY > dockTopRef.current + DOCK_SNAP_THRESHOLD
+          ) {
+            setFloatingMode('floating');
+          }
+        },
+        onPanResponderRelease: (_, gesture) => {
+          const currentY = clampFloatingY(
+            barDragStartYRef.current + gesture.dy,
+            dockTopRef.current,
+            maxBarYRef.current,
+          );
+          if (shouldSnapFloatingBarToDock(currentY, dockTopRef.current, gesture.vy)) {
+            barYRef.current = dockTopRef.current;
+            setFloatingMode('docked');
+            Animated.spring(barYAnim, {
+              toValue: dockTopRef.current,
+              useNativeDriver: true,
+              damping: 22,
+              stiffness: 240,
+            }).start();
+          } else {
+            barYRef.current = currentY;
+            setFloatingMode('floating');
+            Animated.spring(barYAnim, {
+              toValue: currentY,
+              useNativeDriver: true,
+              damping: 22,
+              stiffness: 240,
+            }).start();
+          }
+        },
+        onPanResponderTerminate: () => {
+          const currentY = clampFloatingY(barYRef.current, dockTopRef.current, maxBarYRef.current);
+          const snapDock = shouldSnapFloatingBarToDock(currentY, dockTopRef.current, 0);
+          const targetY = snapDock ? dockTopRef.current : currentY;
+          barYRef.current = targetY;
+          setFloatingMode(snapDock ? 'docked' : 'floating');
+          Animated.spring(barYAnim, {
+            toValue: targetY,
+            useNativeDriver: true,
+            damping: 22,
+            stiffness: 240,
+          }).start();
+        },
+      }),
+    [barYAnim],
+  );
+
+  const pillPanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_, gesture) =>
+          Math.hypot(gesture.dx, gesture.dy) > TAP_SLOP,
+        onPanResponderGrant: () => {
+          pillDragStartRef.current = { ...pillPosRef.current };
+        },
+        onPanResponderMove: (_, gesture) => {
+          const maxX = Math.max(spacing.sm, windowWidthRef.current - pillWidthRef.current - spacing.sm);
+          const nextX = Math.max(spacing.sm, Math.min(maxX, pillDragStartRef.current.x + gesture.dx));
+          const nextY = clampFloatingY(
+            pillDragStartRef.current.y + gesture.dy,
+            dockTopRef.current,
+            maxPillYRef.current,
+          );
+          pillPosRef.current = { x: nextX, y: nextY };
+          pillAnim.setValue({ x: nextX, y: nextY });
+        },
+        onPanResponderRelease: (_, gesture) => {
+          const rawX = pillDragStartRef.current.x + gesture.dx;
+          const clampedY = clampFloatingY(
+            pillDragStartRef.current.y + gesture.dy,
+            dockTopRef.current,
+            maxPillYRef.current,
+          );
+          const snapped = resolveCollapsedPillSnapX(
+            rawX,
+            pillWidthRef.current,
+            windowWidthRef.current,
+            spacing.md,
+            gesture.vx,
+          );
+          pillEdgeRef.current = snapped.edge;
+          pillPosRef.current = { x: snapped.x, y: clampedY };
+          Animated.spring(pillAnim, {
+            toValue: { x: snapped.x, y: clampedY },
+            useNativeDriver: true,
+            damping: 22,
+            stiffness: 240,
+          }).start();
+        },
+        onPanResponderTerminate: () => {
+          const snapped = resolveCollapsedPillSnapX(
+            pillPosRef.current.x,
+            pillWidthRef.current,
+            windowWidthRef.current,
+            spacing.md,
+            0,
+          );
+          const clampedY = clampFloatingY(
+            pillPosRef.current.y,
+            dockTopRef.current,
+            maxPillYRef.current,
+          );
+          pillEdgeRef.current = snapped.edge;
+          pillPosRef.current = { x: snapped.x, y: clampedY };
+          Animated.spring(pillAnim, {
+            toValue: { x: snapped.x, y: clampedY },
+            useNativeDriver: true,
+            damping: 22,
+            stiffness: 240,
+          }).start();
+        },
+      }),
+    [pillAnim],
+  );
+
+  const handleCollapseBar = useCallback(() => {
+    const targetX =
+      pillEdgeRef.current === 'left'
+        ? spacing.md
+        : Math.max(spacing.md, windowWidthRef.current - pillWidthRef.current - spacing.md);
+    const targetY = clampFloatingY(barYRef.current, dockTopRef.current, maxPillYRef.current);
+    pillPosRef.current = { x: targetX, y: targetY };
+    pillAnim.setValue({ x: targetX, y: targetY });
+    setFloatingMode('collapsed');
+  }, [pillAnim]);
+
+  const handleExpandPill = useCallback(() => {
+    const targetY = clampFloatingY(pillPosRef.current.y, dockTopRef.current, maxBarYRef.current);
+    const snapDock = shouldSnapFloatingBarToDock(targetY, dockTopRef.current, 0);
+    const finalY = snapDock ? dockTopRef.current : targetY;
+    barYRef.current = finalY;
+    barYAnim.setValue(finalY);
+    setFloatingMode(snapDock ? 'docked' : 'floating');
+  }, [barYAnim]);
 
   const openActiveSession = useCallback(() => {
     const target = callState.target;
@@ -422,18 +727,74 @@ export function MobileVoiceCallHost() {
     ? deviceLink.getPresenceAvailability(callState.target.deviceId) !== false
     : false;
 
+  const handleOpenGlobalSettingsFromSheet = useCallback(() => {
+    const deviceId = callState.target?.deviceId;
+    if (!deviceId) return;
+    if (Platform.OS === 'ios') {
+      pendingGlobalVoiceDeviceIdRef.current = deviceId;
+      mobileVoiceCallStore.closeSettings();
+    } else {
+      mobileVoiceCallStore.closeSettings();
+      navigateToGlobalVoiceSettings(deviceId);
+    }
+  }, [callState.target?.deviceId, navigateToGlobalVoiceSettings]);
+
+  const handleSettingsSheetClosed = useCallback(() => {
+    setSettingsMounted(false);
+    const pendingDeviceId = pendingGlobalVoiceDeviceIdRef.current;
+    pendingGlobalVoiceDeviceIdRef.current = null;
+    if (pendingDeviceId) {
+      navigateToGlobalVoiceSettings(pendingDeviceId);
+    }
+  }, [navigateToGlobalVoiceSettings]);
+
   return (
     <>
       {showFloating ? (
-        <View
-          pointerEvents="box-none"
-          style={[styles.floatingHost, { bottom: insets.bottom + spacing.lg }]}
-        >
-          <MobileVoiceCallBar mode="floating" onOpenSession={openActiveSession} />
-        </View>
+        floatingMode === 'collapsed' ? (
+          <Animated.View
+            onLayout={(event) => {
+              const measured = Math.ceil(event.nativeEvent.layout.width);
+              if (measured > 0 && measured !== pillWidth) {
+                setPillWidth(measured);
+              }
+            }}
+            pointerEvents="box-none"
+            style={[
+              styles.collapsedPillHost,
+              { transform: pillAnim.getTranslateTransform() },
+            ]}
+          >
+            <MobileVoiceCallPill
+              onExpand={handleExpandPill}
+              panHandlers={pillPanResponder.panHandlers}
+            />
+          </Animated.View>
+        ) : (
+          <Animated.View
+            onLayout={(event) => {
+              const measured = Math.ceil(event.nativeEvent.layout.height);
+              if (measured > 0 && measured !== barHeight) {
+                setBarHeight(measured);
+              }
+            }}
+            pointerEvents="box-none"
+            style={[
+              styles.floatingHost,
+              { transform: [{ translateY: barYAnim }] },
+            ]}
+          >
+            <MobileVoiceCallBar
+              mode="floating"
+              onOpenSession={openActiveSession}
+              onCollapse={handleCollapseBar}
+              dragPanHandlers={barPanResponder.panHandlers}
+            />
+          </Animated.View>
+        )
       ) : null}
       <MobileVoiceCallTranscriptSheet />
-      {callState.target && (callState.settingsOpen || settingsMounted) ? (
+      {callState.target?.botId && (callState.settingsOpen || settingsMounted) ? (
         <MobileVoiceSettingsSheet
           visible={callState.settingsOpen}
           deviceId={callState.target.deviceId}
@@ -442,7 +803,8 @@ export function MobileVoiceCallHost() {
           botName={callState.target.botName}
           online={settingsHostOnline}
           onClose={() => mobileVoiceCallStore.closeSettings()}
-          onClosed={() => setSettingsMounted(false)}
+          onClosed={handleSettingsSheetClosed}
+          onOpenGlobalVoiceSettings={handleOpenGlobalSettingsFromSheet}
         />
       ) : null}
     </>
@@ -453,8 +815,16 @@ const styles = StyleSheet.create({
   floatingHost: {
     alignItems: 'center',
     left: 0,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.md,
     position: 'absolute',
     right: 0,
+    top: 0,
+    zIndex: 50,
+  },
+  collapsedPillHost: {
+    left: 0,
+    position: 'absolute',
+    top: 0,
+    zIndex: 50,
   },
 });

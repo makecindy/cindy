@@ -7,12 +7,13 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Select } from '@/components/ui/select';
-import { Slider } from '@/components/ui/slider';
+import { VoiceSpeedSlider } from './VoiceSpeedSlider';
 import { Switch } from '@/components/ui/switch';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore, EMPTY_LIGHT_STATE } from '@/lib/makerChatStore';
@@ -33,9 +34,9 @@ import { VoicePreviewController } from './VoicePreviewController';
 import { SpeechVoicePicker } from './SpeechVoicePicker';
 import { resolveVoiceConfiguration } from './voiceConfiguration';
 import { useBotSettingsTarget } from '../useBotSettingsTarget';
+import { CompanionVoiceOverrideSettings } from './CompanionVoiceOverrideSettings';
 import { RealtimeVoiceSettings } from './RealtimeVoiceSettings';
 
-/** Stands in for the preview service when samples cannot be played from this window. */
 const PREVIEW_UNAVAILABLE = {
   preview: () => Promise.reject(new Error('preview_unavailable')),
   readPreview: () => Promise.reject(new Error('preview_unavailable')),
@@ -46,11 +47,10 @@ type Props = {
   botId: string;
   sessionId?: string;
   beforeLeaveRef?: { current: (() => Promise<boolean>) | null };
-  /** Opens this computer's provider settings; absent for a teammate on another computer. */
   onOpenProviders?(): void;
+  onOpenGlobalVoiceSettings?(): void;
 };
 
-/** Per-companion settings. Opening this page never starts ASR or submits a message. */
 export function CompanionVoiceSettings(props: Props) {
   const { t } = useTranslation();
   const target = useBotSettingsTarget();
@@ -71,7 +71,7 @@ export function CompanionVoiceSettings(props: Props) {
     session.pendingRenameSessionsConfirm ||
     session.pendingGhostGrantConfirm ||
     session.pendingRemoteDesktopConfirmation ||
-    session.queuePaused,
+    isQueueEffectivelyPaused(session),
   );
   const preview = useMemo(
     () =>
@@ -86,6 +86,25 @@ export function CompanionVoiceSettings(props: Props) {
   const realtimeLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const callOpen = useVoiceCallSummary().open;
   const previewBlocked = blocked || callOpen;
+  const supportsGlobalOverrides = Boolean(
+    target.kind === 'local' &&
+      window.electronAPI?.voiceConversation?.globalPreference &&
+      window.electronAPI?.voiceConversation?.setCompanionOverride &&
+      window.electronAPI?.voiceConversation?.effectiveConfig,
+  );
+  if (supportsGlobalOverrides) {
+    return (
+      <CompanionVoiceOverrideSettings
+        key={props.botId}
+        botId={props.botId}
+        disabled={blocked}
+        preview={preview}
+        previewDisabled={previewBlocked || !target.voice.previewApi}
+        beforeLeaveRef={props.beforeLeaveRef}
+        onOpenGlobalVoiceSettings={props.onOpenGlobalVoiceSettings}
+      />
+    );
+  }
   const speechControls = (readAloudOnly: boolean, hidden: boolean) => (
     <SpeechSettings {...props} realtimeLeaveRef={realtimeLeaveRef} blocked={blocked} preview={preview} previewBlocked={previewBlocked} readAloudOnly={readAloudOnly} hidden={hidden} />
   );
@@ -116,8 +135,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
   const [catalogError, setCatalogError] = useState(false);
   const [preference, setPreference] = useState<VoiceConversationSelection | null>(null);
   const [voice, setVoice] = useState<string>();
-  // Only an explicit model switch may fill an empty voice from its catalog.
-  // Opening, refreshing or resetting settings must not save inferred defaults.
   const [autoSelectVoice, setAutoSelectVoice] = useState(false);
   const [speed, setSpeed] = useState<number>();
   const [speedNotice, setSpeedNotice] = useState<number>();
@@ -141,11 +158,7 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
     speed: effectiveSpeed,
   } = resolveVoiceConfiguration(models, preference, voice, speed);
   const selectedSpeed = effectiveSpeed ?? 1;
-  const speedLabel = (value: number) =>
-    t('bots.voiceMode.speedValue', { speed: value.toFixed(2).replace(/0$/, '') });
   const validModel = !!selectedModel;
-  // Keep the saved current value readable, without offering other hidden routes
-  // or silently choosing one when there is no saved preference.
   const pickerModels = models.filter((model) => model.pickerVisible !== false || model === selectedModel);
   const refreshVersion = useRef(0);
   const preferenceVersion = useRef(0);
@@ -154,7 +167,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
     setLoading(true);
     setCatalogError(false);
     try {
-      // A Gateway refresh failure must not hide usable local BYOK connections.
       if (fetchCatalog) await voiceApi.refreshCatalog?.().catch(() => undefined);
       const next = await voiceApi.models();
       if (version === refreshVersion.current) setModels(next);
@@ -202,7 +214,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
       void preview.stop();
     };
   }, [preview, loadPreference, refresh]);
-  // A running call holds the voice lease. Its settings stay editable for the next call.
   const previewBlocked = props.previewBlocked || props.hidden;
   useEffect(() => {
     if (props.previewBlocked || props.hidden) void preview.stop();
@@ -250,7 +261,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
       const pending = operation
         .then((result) => {
           if (version !== preferenceVersion.current) return false;
-          // A playback-only change must not erase an unfinished model/voice draft.
           if (next !== undefined) {
             setPreference(result.selection);
             setVoice(undefined);
@@ -288,8 +298,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
       if (version !== preferenceVersion.current) return true;
       const speechWrite = speechWriteAtLeave ?? pendingSave.current;
       if (speechWrite && !(await speechWrite)) return false;
-      // Flush a valid manual ID before the drawer/page unmounts. Incomplete
-      // choices stay a local draft and never overwrite the last usable route.
       if (ready && dirty.current && selection && protocol) return persist(selection);
       return true;
     };
@@ -311,7 +319,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
       providerId: model.providerId,
       agent: model.agent,
       modelId: model.id,
-      // Voice compatibility is model-specific, even within the same connection/protocol.
       voice: model.defaultVoice ?? '',
     });
     void preview.stop();
@@ -327,8 +334,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
       void persist(next);
   };
 
-  // Keep unavailable controls out of the empty state, including while its first
-  // catalog request is pending. This only changes presentation, not saved preferences.
   if (pickerModels.length === 0) {
     return (
       <div className="space-y-4">
@@ -512,61 +517,38 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
             if (save && next && validModel && protocol) void persist(next);
           }}
         >
-          {protocol ? (
+          {protocol && speedRange && (
+            <div className="space-y-2">
+              <VoiceSpeedSlider
+                range={speedRange}
+                value={selectedSpeed}
+                disabled={!ready || saving}
+                showScale
+                onChange={(value) => {
+                  void preview.stop();
+                  dirty.current = true;
+                  setSpeed(value);
+                  setSpeedNotice(undefined);
+                }}
+                onCommit={(value) => {
+                  if (selection) void persist({ ...selection, speed: value });
+                }}
+              />
+              {speedAdjusted || speedNotice !== undefined ? (
+                <p role="status" className="text-12 text-[var(--text-secondary)]">
+                  {t('bots.voiceMode.speedAdjusted', { speed: speedNotice ?? selectedSpeed })}
+                </p>
+              ) : null}
+            </div>
+          )}
+          {protocol && !speedRange && (
             <FormField label={t('bots.voiceMode.speed')}>
-              {(control) =>
-                speedRange ? (
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2">
-                      <Slider
-                        id={control.id}
-                        aria-describedby={control['aria-describedby']}
-                        aria-label={t('bots.voiceMode.speed')}
-                        aria-valuetext={speedLabel(selectedSpeed)}
-                        min={speedRange.min}
-                        max={speedRange.max}
-                        step={0.05}
-                        value={[selectedSpeed]}
-                        disabled={!ready || saving}
-                        onValueChange={([value]) => {
-                          void preview.stop();
-                          dirty.current = true;
-                          setSpeed(value);
-                          setSpeedNotice(undefined);
-                        }}
-                        onValueCommit={([value]) => {
-                          if (selection) void persist({ ...selection, speed: value });
-                        }}
-                      />
-                      <span className="w-12 shrink-0 text-right text-13 tabular-nums text-[var(--text-primary)]">
-                        {speedLabel(selectedSpeed)}
-                      </span>
-                      <div
-                        aria-hidden="true"
-                        className="col-start-1 flex justify-between text-12 tabular-nums text-[var(--text-tertiary)]"
-                      >
-                        <span>{speedLabel(speedRange.min)}</span>
-                        <span>{speedLabel(speedRange.max)}</span>
-                      </div>
-                    </div>
-                    {speedAdjusted || speedNotice !== undefined ? (
-                      <p role="status" className="text-12 text-[var(--text-secondary)]">
-                        {t('bots.voiceMode.speedAdjusted', { speed: speedNotice ?? selectedSpeed })}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : (
-                  <p className="text-12 text-[var(--text-secondary)]">
-                    {t('bots.voiceMode.speedUnavailable')}
-                  </p>
-                )
-              }
+              {() => <p className="text-12 text-[var(--text-secondary)]">{t('bots.voiceMode.speedUnavailable')}</p>}
             </FormField>
-          ) : null}
+          )}
         </SpeechVoicePicker>
       ) : null}
       {!voiceApi.previewApi ? (
-        // Samples play through the speakers of the computer the page runs on.
         <p className="text-12 text-[var(--text-secondary)]">
           {t('bots.remoteSettings.finishOnHost', { device: target.deviceName })}
         </p>

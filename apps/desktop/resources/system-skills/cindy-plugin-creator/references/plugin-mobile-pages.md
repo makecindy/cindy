@@ -29,5 +29,34 @@
 - 页面需自行完成触屏布局、Light/Dark 与草稿保存，不依赖桌面 localStorage 同步、Node、
   悬停或 Electron 桥。当前页面供片要求自包含的脚本/样式资源；模块动态加载须实际验收，
   不能只添加 mobile 字段就宣称已经完成移动适配。
-- 打开普通任务使用 `cindy://sessions/<sessionId>` 链接，由手机 Host 确认并导航；
+- 移动端页面打开普通任务使用 `cindy://sessions/<sessionId>` 链接（由手机 Host 确认并导航；桌面聊天卡片与交互视图则使用单数 `cindy://session/<sessionId>`）；
   此链接不赋予插件读取或控制该任务的权限。新建/继续/查询任务遵循 tasks 原有归属、版本与回执契约。
+
+### 插件页内逐级返回
+
+在 Android 窄屏上，从插件列表打开页面后，系统返回键和宿主顶部的返回箭头共用同一套逻辑。
+仅调用 `history.pushState()` 或更改 URL 的 hash，宿主无法知道页面内还有上一级。
+
+以「列表 → 详情」为例，假设页面已有 `renderList()` 和 `renderDetail()`。
+点列表项时调用 `showDetail()`，详情页自己的返回按钮也调用 `showList()`。
+
+```js
+const mobile = window.cindyMobile;
+
+function showList() {
+  renderList();
+  mobile?.setNavigation(false);
+}
+
+function showDetail() {
+  renderDetail();
+  mobile?.setNavigation(true);
+}
+
+const unsubscribe = mobile?.onBack(showList);
+showList();
+```
+
+进入详情后，第一次返回会触发 `onBack` 回调，页面显示列表并上报 `false`。再按一次才退出插件页。
+如果有多层页面，每次只退一层，并在每次切换后用 `setNavigation` 上报是否还能在页内返回。
+组件卸载时调用 `unsubscribe?.()` 取消监听，避免重新挂载后一次返回触发多个回调。

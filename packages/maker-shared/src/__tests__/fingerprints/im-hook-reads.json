@@ -1,0 +1,9 @@
+{
+  "botImConnection:get-imessage-config": "28975c03c5080016",
+  "maker:group-bot-settings:list": "018e10ebb4976ca9",
+  "maker:hook-control:telegram-behavior-get": "4c98b5fa7a4f7aac",
+  "maker:hook-control:workspace-provider-source-get": "5edd6558daa04714",
+  "telegramBot:get-behavior": "32e4373b4655fa89",
+  "telegramBot:get-persona": "07cfc99dae188952",
+  "telegramBot:list-groups": "030e9a4977181b82"
+}

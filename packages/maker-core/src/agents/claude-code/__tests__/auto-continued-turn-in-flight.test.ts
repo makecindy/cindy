@@ -1,18 +1,3 @@
-/**
- * 自动续跑 turn 的 in-flight 补登记回归测试。
- *
- * 背景(2026-07-14 实踩,会话 0686cfa0):agent 在 turn 内派出后台 subagent
- * (Agent tool run_in_background)时,主 turn 先收 done(turnInFlight 清 false),
- * subagent 完成后 SDK 经 task_notification **自动续跑新 turn,不经过 handle.send**,
- * turnInFlight 停留在 false → isTurnRunning() 误报空闲 → session.send 的
- * SESSION_RUNNING 守卫失守,scheduler 心跳把 prompt 直接注入了运行中的 turn。
- *
- * 覆盖:
- *  - 无 send 的 assistant 消息(自动续跑证据)→ isTurnRunning 翻 true
- *  - 续跑 turn 的 result → isTurnRunning 回 false(既有清理路径不回归)
- *  - watchdog/tool-loop interrupt 后的残留 assistant 消息 → **不**触发补登记
- *    (否则 beginNewTurn 的 generation++ 会吞掉 interrupted result 的终态)
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -77,7 +62,6 @@ function createDeps(): AgentDeps {
   };
 }
 
-/** 可控 SDK 消息流(与 forward-loop-crash-teardown.test.ts 同款 harness)。 */
 function createControlledStream() {
   const items: unknown[] = [];
   let waiter: { resolve: (r: IteratorResult<unknown>) => void; reject: (e: unknown) => void } | null = null;
@@ -168,8 +152,8 @@ async function startSessionWithStream(
     if (prompt) {
       void (async () => {
         try {
-          for await (const _ of prompt) { /* discard — 只对齐 pending 语义 */ }
-        } catch { /* end / abort 都算正常收尾 */ }
+          for await (const _ of prompt) { }
+        } catch { }
       })();
     }
     return fakeQuery;
@@ -237,7 +221,6 @@ function assistantText(text: string): Record<string, unknown> {
   };
 }
 
-/** 等待条件成立(事件经 AsyncQueue 异步 fan-out,不能同步断言)。 */
 async function waitFor(cond: () => boolean, label: string): Promise<void> {
   const deadline = Date.now() + 2000;
   while (!cond()) {
@@ -258,9 +241,6 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent auto-continued turn in-flight tracking', () => {
-  // Regression: SDK -> Session must deliver a zero-output wake failure to the
-  // host, with its quota deadline. Existing tests only observed the raw handle
-  // or woke the Session with text first. Unit tier; no network/model requests.
   it('delivers a quota failure and reset deadline when an automatic turn produces no text', async () => {
     const { session, stream, events } = await startSessionWithStream(true);
     const resetAtSec = Math.floor(Date.now() / 1000) + 3600;
@@ -290,21 +270,15 @@ describe('ClaudeCodeAgent auto-continued turn in-flight tracking', () => {
   it('marks the turn in-flight when assistant activity arrives without a send, and clears on result', async () => {
     const { handle, stream, events } = await startSessionWithStream();
 
-    // 常规 turn:send → in-flight → result → idle(基线不回归)。
     await handle.send({ type: 'user', content: 'kick off background work' });
     expect(handle.isTurnRunning?.()).toBe(true);
     stream.emit(successResult());
     await waitFor(() => events.some((e) => e.type === 'done'), 'first turn done');
     expect(handle.isTurnRunning?.()).toBe(false);
 
-    // 自动续跑:SDK 直接推 assistant 消息,没有任何 send。
     stream.emit(assistantText('background task finished, continuing'));
     await waitFor(() => handle.isTurnRunning?.() === true, 'auto-continued turn marked in-flight');
 
-    // in-flight 期间 send 必须被 Session 层的 SESSION_RUNNING 守卫看见 —— 这里只
-    // 验证 handle 层事实(isTurnRunning=true);Session 守卫读的就是它。
-
-    // 续跑 turn 结束 → 既有清理路径把 in-flight 清回 false。
     stream.emit(successResult());
     await waitFor(() => handle.isTurnRunning?.() === false, 'auto-continued turn cleared on result');
 
@@ -313,9 +287,6 @@ describe('ClaudeCodeAgent auto-continued turn in-flight tracking', () => {
   });
 
   it('does not re-arm in-flight for residual assistant messages after a watchdog interrupt', async () => {
-    // upstream-idle watchdog 是唯一"先清 turnInFlight、再置 interruptRequested、
-    // interrupt 后仍可能 drain 出残留 assistant 消息"的路径 —— 补登记若不排除
-    // interruptRequested,beginNewTurn 的 generation++ 会吞掉 interrupted result。
     const originalIdleTimeout = process.env.XDT_CC_SSE_IDLE_TIMEOUT_MS;
     process.env.XDT_CC_SSE_IDLE_TIMEOUT_MS = '80';
     try {
@@ -324,16 +295,13 @@ describe('ClaudeCodeAgent auto-continued turn in-flight tracking', () => {
       await handle.send({ type: 'user', content: 'long turn' });
       expect(handle.isTurnRunning?.()).toBe(true);
 
-      // 上游静默 80ms → watchdog 触发:turnInFlight=false + interruptRequested=true。
       await waitFor(() => fakeQuery.interrupt.mock.calls.length > 0, 'watchdog interrupt fires');
       expect(handle.isTurnRunning?.()).toBe(false);
 
-      // SDK 残留的 assistant 消息随后 drain 出来 —— 不得触发补登记。
       stream.emit(assistantText('late residual output'));
       await new Promise((r) => setTimeout(r, 100));
       expect(handle.isTurnRunning?.()).toBe(false);
 
-      // interrupted result 正常被消费(终态不被 generation++ 吞掉)。
       stream.emit({
         type: 'result',
         is_error: true,
@@ -356,10 +324,6 @@ describe('ClaudeCodeAgent auto-continued turn in-flight tracking', () => {
     }
   });
 
-  // Regression: Claude Code CLI on `--resume` can emit a zero-turn empty startup result
-  // before processing the incoming user message (both before handle.send and immediately
-  // after handle.send). Suppressing it prevents spurious done events from prematurely
-  // closing an idle/awaiting-hooks reservation or an active resumed turn.
   it('suppresses an unsolicited empty zero-turn startup result before handle.send on a resumed session', async () => {
     const { session, handle, stream, events } = await startSessionWithStream(true, {
       resumeSessionId: 'sdk-resumed-pre',
@@ -418,7 +382,6 @@ describe('ClaudeCodeAgent auto-continued turn in-flight tracking', () => {
       await handle.send({ type: 'user', content: 'run scheduled review' });
       expect(handle.isTurnRunning?.()).toBe(true);
 
-      // Spurious startup flush arrives after send, before any real model activity.
       stream.emit({ type: 'system', subtype: 'init', session_id: 'sdk-resumed-post' });
       stream.emit(emptyZeroTurnStartupResult('sdk-resumed-post'));
       await waitFor(() => stream.isIdle(), 'resumed startup flush consumed');
@@ -426,7 +389,6 @@ describe('ClaudeCodeAgent auto-continued turn in-flight tracking', () => {
       expect(handle.isTurnRunning?.()).toBe(true);
       expect(events.some((e) => e.type === 'done')).toBe(false);
 
-      // Real turn starts right afterwards and completes normally.
       stream.emit({ type: 'system', subtype: 'init', session_id: 'sdk-resumed-post' });
       stream.emit(assistantText('review complete'));
       stream.emit(successResult());

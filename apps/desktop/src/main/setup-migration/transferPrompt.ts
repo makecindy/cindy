@@ -1,12 +1,9 @@
-/**
- * The question the other computer asks before copying keys or authorizing an SSH key for a new
- * computer (docs/product-rules/new-device-setup-migration.md). Native dialog on that computer's own
- * screen: it cannot be answered remotely through this request, and closes itself (as a refusal)
- * when nobody answers in time.
- */
-import { dialog, type BrowserWindow } from 'electron';
+import { Notification, dialog, type BrowserWindow } from 'electron';
 
 import { t } from '../i18n.desktop.js';
+import { showLocalDesktopNotification } from '../localDesktopNotification.js';
+import { confirmInWindow, isMainConfirmationHostWindow } from '../mainConfirmation.js';
+import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 import type { SetupTransferPrompt } from './transfer.js';
 
 const MAX_LINES = 12;
@@ -55,13 +52,39 @@ export async function confirmSetupTransfer(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const window = parent && !parent.isDestroyed() ? parent : null;
-    if (window) {
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
+    if (window && !isMainConfirmationHostWindow(window)) {
+      return false;
     }
-    const options = {
-      type: 'warning' as const,
+    const wasFocused = Boolean(window && !window.isMinimized() && window.isFocused());
+    try {
+      if (!wasFocused && !isLocalPrivacyScreenActive() && Notification.isSupported()) {
+        const notice = new Notification({
+          title: t('setupMigration.transfer.prompt.title'),
+          body: `${message} (${prompt.code})`,
+        });
+        showLocalDesktopNotification(notice);
+      }
+    } catch {
+    }
+    if (window) {
+      const approved = await confirmInWindow(
+        window,
+        {
+          title: t('setupMigration.transfer.prompt.title'),
+          message,
+          detail,
+          confirmText: t('setupMigration.transfer.prompt.allow'),
+          cancelText: t('setupMigration.transfer.prompt.deny'),
+          confirmVariant: 'destructive',
+          bringToFront: true,
+          timeoutMs,
+        },
+        controller.signal,
+      );
+      return !controller.signal.aborted && approved;
+    }
+    const result = await dialog.showMessageBox({
+      type: 'warning',
       title: t('setupMigration.transfer.prompt.title'),
       message,
       detail,
@@ -70,8 +93,7 @@ export async function confirmSetupTransfer(
       cancelId: 0,
       noLink: true,
       signal: controller.signal,
-    };
-    const result = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+    });
     return !controller.signal.aborted && result.response === 1;
   } catch {
     return false;

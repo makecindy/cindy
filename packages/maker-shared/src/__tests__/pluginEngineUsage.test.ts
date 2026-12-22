@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：Desktop 与 Mobile 模型选择器共用的 `buildPluginEngineUsagePresentation`、
- *   `compactPluginUsageGroupLabel`、`pluginEngineUsageClockKey`；验证 AntiGravity 的 Gemini 与其他模型
- *   （Claude & GPT）配额分组独立呈现、同组内按最紧未过期窗口选主条（含 0% 耗尽与 100% 满额平局规则）、
- *   单组过期后剩余组保留分组标签、以及单组/纯余额引擎向后兼容。
- * - 规则依据：用户需求（AntiGravity 模型选择器支持余额进度条，且 Gemini 与其他模型分开显示）与
- *   `quota-level` 统一阈值（<=30% warn，<=10% crit）。
- * - 覆盖缺口：此前客户端把全部窗口混成一个最低百分比，没有按组拆分的共享逻辑与测试。
- * - 最小失败输入与 tier：unit（node）；输入含 `"Gemini Models · weekly/5h"` 与 `"Claude and GPT models · weekly/5h"`
- *   两组的快照，若合并为 1 组或平局选错重置时间则失败。
- */
 import { describe, expect, it } from 'vitest';
 import {
   buildPluginEngineUsagePresentation,
@@ -56,7 +44,6 @@ describe('pluginEngineUsage', () => {
   });
 
   it('keeps multi-group identity when one group expires and breaks ties accurately', () => {
-    // Gemini's only window has expired; Claude/GPT ties at 0% (later reset is the real blocker)
     const expiredAndExhausted = buildPluginEngineUsagePresentation({
       updatedAt: now,
       windows: [
@@ -76,7 +63,6 @@ describe('pluginEngineUsage', () => {
       primary: { label: 'Claude and GPT models · weekly' },
     });
 
-    // When both windows are 100%, prefer the one with a known reset timestamp
     const fullTie = buildPluginEngineUsagePresentation({
       updatedAt: now,
       windows: [
@@ -126,7 +112,6 @@ describe('pluginEngineUsage', () => {
     expect(compactPluginUsageGroupLabel(input)).toBe(expected);
   });
 
-  // Regression (CodeQL alerts #550/#551): linear-time compaction must not backtrack on repeated whitespace.
   it('compacts labels with long whitespace runs in linear time', () => {
     expect(compactPluginUsageGroupLabel(`Gemini${'\t'.repeat(20_000)}!`)).toBe('Gemini !');
     expect(compactPluginUsageGroupLabel(`Claude${'\t'.repeat(20_000)}and${'\t'.repeat(20_000)}GPT`)).toBe('Claude & GPT');
@@ -167,8 +152,6 @@ describe('pluginEngineUsage', () => {
     expect(matchPluginEngineQuotaGroup(presentation, { id: 'unknown-model', name: 'Custom Model' })).toBeNull();
   });
 
-  // 回归（PR #13257 review）：无论单组还是多组，声明了 `models` 的窗口只能匹配列出的模型，
-  // 不能通过单组回退或名称启发式泄露到其他模型行。
   it('enforces explicit window.models scope across single-group, multi-group, and mixed-scope pools', () => {
     const singleScoped = buildPluginEngineUsagePresentation({
       updatedAt: now,
@@ -191,8 +174,6 @@ describe('pluginEngineUsage', () => {
     expect(matchPluginEngineQuotaGroup(multiScoped, { id: 'gemini-flash', name: 'Gemini Flash' })).toBeNull();
     expect(matchPluginEngineQuotaGroup(multiScoped, { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' })?.remainingPercent).toBe(80);
 
-    // Same group mixes a model-specific cap (15%) with a group-wide weekly cap (75%):
-    // gemini-pro sees 15%, gemini-flash sees only the unscoped 75% window.
     const mixedInGroup = buildPluginEngineUsagePresentation({
       updatedAt: now,
       windows: [
@@ -207,7 +188,6 @@ describe('pluginEngineUsage', () => {
     expect(flashMatch?.remainingPercent).toBe(75);
     expect(flashMatch?.windows).toHaveLength(1);
 
-    // Explicit model-scoped pool alongside an unscoped default pool: other models fall back to default.
     const scopedPlusDefault = buildPluginEngineUsagePresentation({
       updatedAt: now,
       windows: [
@@ -218,7 +198,6 @@ describe('pluginEngineUsage', () => {
     expect(matchPluginEngineQuotaGroup(scopedPlusDefault, { id: 'gemini-pro' })?.remainingPercent).toBe(12);
     expect(matchPluginEngineQuotaGroup(scopedPlusDefault, { id: 'claude-sonnet-5-5' })?.remainingPercent).toBe(68);
 
-    // Overlapping explicit model sets: pick the tightest window that includes the model.
     const overlappingScoped = buildPluginEngineUsagePresentation({
       updatedAt: now,
       windows: [

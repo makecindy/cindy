@@ -5,7 +5,6 @@ import {
   Cpu,
   HardDrive,
   MemoryStick,
-  RefreshCw,
 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
@@ -35,63 +34,28 @@ import {
 import type { MachineStatusEntry } from './machineStatusStore';
 import type { PeerUpdateEntry } from './peerAppUpdateStore';
 
-const REFRESH_HIT_SLOP = { top: 10, bottom: 10, left: 10, right: 10 };
-
-/**
- * Bento-style live telemetry dashboard for an online controllable desktop computer.
- * Integrates hardware identity (CPU model, total RAM, total disk) directly with live load
- * so the device detail page never duplicates CPU/Memory specs in a second static table.
- */
 export function DeviceLiveStatusSection({
   cpuModel,
   entry,
   refreshing,
-  onRefresh,
+  onRetry,
   showHeader = true,
 }: {
   cpuModel?: string | null;
   entry: MachineStatusEntry | undefined;
   refreshing: boolean;
-  onRefresh(): void;
-  /** iOS 原生分组列表自己画分组标题与刷新按钮时传 false。 */
+  onRetry?(): void;
   showHeader?: boolean;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
-  const canRefresh = entry?.kind !== 'update-required';
-
   const header = showHeader ? (
     <View style={styles.sectionHeader}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>
         {t('devices.management.liveStatus.sectionTitle')}
       </Text>
-      {canRefresh ? (
-        <Pressable
-          accessibilityLabel={t('devices.management.liveStatus.refreshA11y')}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: refreshing }}
-          disabled={refreshing}
-          hitSlop={REFRESH_HIT_SLOP}
-          onPress={onRefresh}
-          style={({ pressed }) => [styles.refreshPill, pressed && mobileInteractionStyles.pressed]}
-          testID="deviceInformation.liveStatus.refresh"
-        >
-          {refreshing ? (
-            <ActivityIndicator color={colors.textSecondary} size="small" />
-          ) : (
-            <RefreshCw
-              color={colors.textSecondary}
-              size={iconSize.xs}
-              strokeWidth={iconStroke.regular}
-            />
-          )}
-          <Text style={styles.refreshLabel}>
-            {t('devices.management.liveStatus.refreshShort')}
-          </Text>
-        </Pressable>
-      ) : null}
     </View>
   ) : null;
 
@@ -128,13 +92,18 @@ export function DeviceLiveStatusSection({
         {header}
         <View style={styles.unavailableCard} testID="deviceInformation.liveStatus.unavailable">
           <Text style={[styles.stateMessage, styles.flexOne]}>
-            {t('devices.management.liveStatus.unavailable')}
+            {refreshing ? t('devices.management.liveStatus.loading') : t('devices.management.liveStatus.unavailable')}
           </Text>
-          <MainWindowOptionButton
-            label={t('devices.management.retry')}
-            onPress={onRefresh}
-            testID="deviceInformation.liveStatus.retry"
-          />
+          {onRetry ? (
+            <MainWindowOptionButton
+              accessibilityLabel={t('devices.management.liveStatus.refreshA11y')}
+              accessibilityState={{ busy: refreshing }}
+              disabled={refreshing}
+              label={t('devices.management.retry')}
+              onPress={onRetry}
+              testID="deviceInformation.liveStatus.retry"
+            />
+          ) : null}
         </View>
       </View>
     );
@@ -166,7 +135,6 @@ export function DeviceLiveStatusSection({
     <View style={styles.section} testID="deviceInformation.liveStatus.section">
       {header}
       <View style={styles.bentoGrid} testID="deviceInformation.liveStatus.metrics">
-        {/* Top Full-Width CPU Instrument Card */}
         <View style={styles.cpuCard} testID="deviceInformation.liveStatus.cpu">
           <View style={styles.cpuHeader}>
             <View style={styles.cpuIdentity}>
@@ -218,7 +186,6 @@ export function DeviceLiveStatusSection({
           </View>
         </View>
 
-        {/* Bottom 2-Column Side-by-Side Memory & Disk Cards */}
         <View style={styles.bentoRow}>
           <View style={styles.halfCard} testID="deviceInformation.liveStatus.memory">
             <View style={styles.eyebrowRow}>
@@ -315,11 +282,6 @@ export function DeviceLiveStatusSection({
   );
 }
 
-/**
- * High-signal remote update banner: renders ONLY when an update is actually available
- * or in progress (downloading / relaunching). Up-to-date status lives quietly inside the
- * unified Cindy Version row below so there is zero version duplication or visual noise.
- */
 export function DevicePeerUpdateBanner({
   entry,
   feedbackMessage,
@@ -435,10 +397,6 @@ export function DevicePeerUpdateBanner({
   );
 }
 
-/**
- * Unified Cindy version row inside System & Version: merges static appVersion with
- * live up-to-date / checking / retry state so version is shown in one single place.
- */
 export function DeviceAppVersionRow({
   appVersion,
   entry,
@@ -449,14 +407,14 @@ export function DeviceAppVersionRow({
   appVersion: string;
   entry: PeerUpdateEntry | undefined;
   eligible: boolean;
-  onCheckAgain(): void;
+  onCheckAgain?(): void;
   onRequestUpdate(): void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
-  const canTapRecheck = eligible && (entry?.kind === 'up-to-date' || entry?.kind === 'unavailable');
+  const canTapRecheck = eligible && !!onCheckAgain && (entry?.kind === 'up-to-date' || entry?.kind === 'unavailable');
   const canTapUpdate = eligible && entry?.kind === 'available';
 
   const statusContent = !eligible || !entry || entry.kind === 'unsupported' ? (
@@ -502,7 +460,7 @@ export function DeviceAppVersionRow({
   ) : (
     <View style={styles.versionStatusRight} testID="deviceInformation.peerUpdate.unavailable">
       <Text numberOfLines={1} style={styles.specValue}>
-        {`${appVersion} · ${t('devices.management.retry')}`}
+        {canTapRecheck ? `${appVersion} · ${t('devices.management.retry')}` : appVersion}
       </Text>
     </View>
   );
@@ -549,21 +507,6 @@ const makeStyles = (colors: ThemeColors) =>
       color: colors.textTertiary,
       fontSize: typeScale.footnote,
       fontWeight: fontWeight.semibold,
-      lineHeight: lineHeight.caption,
-    },
-    refreshPill: {
-      alignItems: 'center',
-      backgroundColor: colors.surfaceChip,
-      borderRadius: radius.pill,
-      flexDirection: 'row',
-      gap: spacing.xs,
-      paddingHorizontal: spacing.sm,
-      paddingVertical: spacing.xs,
-    },
-    refreshLabel: {
-      color: colors.textSecondary,
-      fontSize: typeScale.caption,
-      fontWeight: fontWeight.medium,
       lineHeight: lineHeight.caption,
     },
     stateCard: {

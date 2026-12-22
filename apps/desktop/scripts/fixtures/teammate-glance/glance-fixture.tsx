@@ -2,9 +2,6 @@ import { AppFrame, forbid, mountPage, subscription } from '../../ui-page/harness
 import { useLocation } from 'react-router-dom';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
 
-// Roster, device list and delegation hooks are replaced at build time (ui-page.mjs `stubs`); the
-// header, 近况 popover, menus, toast, theme and translations are the production implementations.
-
 function RouteProbe() {
   const location = useLocation();
   return <output hidden data-ui-page-control data-testid="header-route">{location.search}</output>;

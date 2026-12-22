@@ -70,7 +70,6 @@ export function CindyMakeSection() {
   const [sourceRunPending, setSourceRunPending] = useState(false);
   const personalRemote = useCindyMakePersonalRemote();
   const [storageOffered, setStorageOffered] = useState(false);
-  // Saving needs a prepared personal source; prepare it first, then save once it is ready.
   const [saveAfterPrepare, setSaveAfterPrepare] = useState(false);
   const saveAfterPrepareStarted = useRef(false);
   const remoteState = personalRemote.state;
@@ -91,7 +90,6 @@ export function CindyMakeSection() {
   const syncState = makeState.personalSync;
   const [syncPending, setSyncPending] = useState(false);
   const [abandoning, setAbandoning] = useState(false);
-  // Giving up the conflict Sync waits for keeps both personal versions as they were.
   const abandonSync = async () => {
     if (abandoning) return;
     const owner = getDataOwnerGeneration();
@@ -113,7 +111,6 @@ export function CindyMakeSection() {
     }
   };
   const [accepting, setAccepting] = useState(false);
-  // Using a result that lost changes is the user's decision; both originals stay backed up.
   const acceptSync = async () => {
     if (accepting) return;
     const owner = getDataOwnerGeneration();
@@ -137,7 +134,6 @@ export function CindyMakeSection() {
     }
   };
   const [keeping, setKeeping] = useState<'github' | 'local'>();
-  // Keeping one side replaces the other; both stay backed up, so it asks once.
   const keepSide = async (side: 'github' | 'local') => {
     if (keeping) return;
     const owner = getDataOwnerGeneration();
@@ -178,8 +174,6 @@ export function CindyMakeSection() {
   const personalVersion = versionsState?.versions.find((version) => version.kind === 'personal');
   const sameCommit = (a?: string, b?: string) =>
     !!a && !!b && (a.startsWith(b) || b.startsWith(a));
-  // The source moved since the last generation (a Sync, a retrieved change, an undo), or a
-  // computer that never generated has personal changes to use.
   const needsGenerate =
     sourceStatus?.status === 'ready' &&
     !!sourceStatus.commit &&
@@ -189,7 +183,6 @@ export function CindyMakeSection() {
       ? !!personalVersion.commit && !sameCommit(personalVersion.commit, sourceStatus.commit)
       : !!sourceStatus.baseCommit && !sameCommit(sourceStatus.commit, sourceStatus.baseCommit));
   const syncSubmitting = useRef(false);
-  // One Sync for every personal version; conflicts open their task without another prompt.
   const startSync = async () => {
     if (syncSubmitting.current || syncState?.running || buildRunningRef.current) return;
     const owner = getDataOwnerGeneration();
@@ -233,8 +226,6 @@ export function CindyMakeSection() {
     const controller = new AbortController();
     startMakeDoctor(
       (sourceReport) => {
-        // Progress arrives through the global broadcast. This callback only
-        // catches a start that never reached Main (e.g. the IPC itself failed).
         if (sourceReport.status === 'running' || sourceReport.source) return;
         setSourceRunPending(false);
         toast.error(t('cindyMakeDoctor.failed'));
@@ -308,10 +299,8 @@ export function CindyMakeSection() {
             : 'settings.cindyMake.description',
         )}
       />
-      {/* 页面标题以下的内容间距 16px（gap-4）；原 18px 按 2026-11-22 写死值裁决收到刻度。 */}
       <div className="flex flex-col gap-4">
         {createOpen && <CindyMakeCreateDialog onOpenChange={setCreateOpen} />}
-        {/* 胶囊式标签就是分段控件（DESIGN.md §4 Tabs）；键盘和 tab 语义由 SegmentedControl 提供。 */}
         <SegmentedControl
           data-settings-search-action="Switch between the Cindy Make versions and environment pages"
           role="tablist"
@@ -327,7 +316,6 @@ export function CindyMakeSection() {
           }))}
         />
 
-        {/* Keep both panels mounted so tab navigation preserves checks and local UI state. */}
         <div
           role="tabpanel"
           id={tabId + '-environment-panel'}
@@ -351,8 +339,6 @@ export function CindyMakeSection() {
                     <Switch
                       checked={forceManagedTools}
                       onCheckedChange={(checked) => {
-                        // Toggling the developer switch is a diagnostic recheck. Never
-                        // let it restart an in-progress preparation run implicitly.
                         setRunMode('check');
                         setTrackedPreparationId(undefined);
                         setForceManagedTools(checked);
@@ -548,7 +534,6 @@ function CindyMakeSourceStatusCard({
   onResume,
 }: {
   status?: MakeSourceStatus;
-  /** This computer's changes included in the personal version, from the history. */
   changes?: number;
   preparing?: boolean;
   onPrepare?: () => void;
@@ -559,7 +544,6 @@ function CindyMakeSourceStatusCard({
   buildRunning?: boolean;
   updating?: boolean;
   sync?: CindyMakeSyncState;
-  /** A Sync request is pending or running. */
   syncing?: boolean;
   onSync?: () => void;
   onAbandon?: () => void;
@@ -575,10 +559,7 @@ function CindyMakeSourceStatusCard({
 }) {
   const { t } = useTranslation();
   const displayStatus = preparing ? 'preparing' : status?.status;
-  // A click is pending before Main publishes the new run. Never reuse the last
-  // run's phase, counters or error in that window.
   const activeStatus = preparing && status?.status === 'preparing' ? status : undefined;
-  // A retained source operation is shown and handled by Sync's line below the summary.
   const pendingMerge =
     !!merge && merge.status !== 'merged' && merge.status !== 'cancelled' && !!merge.hasWorkspace;
   const statusClass = updating
@@ -697,11 +678,6 @@ function CindyMakeSourceStatusCard({
                     )}
                     {onClear && status && !preparing && status.status !== 'missing' && (
                       <Tip text={t('settings.cindyMake.source.reset')}>
-                        {/* Clearing deletes the managed checkout, its worktrees and unpackaged
-                            changes (main/cindy-make/sourcePreparation.ts clearOnly), so it is
-                            destructive (DESIGN.md §4 Destructive actions, C-07).
-                            The shared danger tone has no outline; keep the secondary outline
-                            here so it pairs with the folder button beside it. */}
                         <Button
                           data-settings-search-action="Deletes the managed Cindy Make source checkout after confirmation"
                           variant="secondary"

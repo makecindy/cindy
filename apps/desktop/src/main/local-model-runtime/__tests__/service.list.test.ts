@@ -15,9 +15,10 @@ import {
 } from '../managedOllamaProvider.js';
 import { createLocalModelService } from '../service.js';
 
-// Real service and projection logic, with only persistence and Ollama I/O replaced.
 describe('Ollama list refresh convergence', () => {
   let provider: CustomProviderConfig;
+  let thinking: unknown;
+  let showFailed: boolean;
   let toolsSupported: boolean;
   let tagsFail: boolean;
   let offline: boolean;
@@ -44,7 +45,8 @@ describe('Ollama list refresh convergence', () => {
           return new Response(JSON.stringify({ models: [{ name: model, size: 1024 }] }));
         }
         if (String(url).endsWith('/api/show')) {
-          return new Response(JSON.stringify({ capabilities: toolsSupported ? ['tools'] : [] }));
+          if (showFailed) throw new Error('show unavailable');
+          return new Response(JSON.stringify({ thinking, capabilities: toolsSupported ? ['tools'] : [] }));
         }
         return new Response(JSON.stringify({ version: '0.32.14' }));
       },
@@ -58,12 +60,12 @@ describe('Ollama list refresh convergence', () => {
     vi.clearAllMocks();
     provider = buildEmptyManagedOllamaProvider();
     toolsSupported = true;
+    thinking = undefined;
+    showFailed = false;
     tagsFail = false;
     offline = false;
     vi.mocked(getCustomProvider).mockImplementation(async () => provider);
     vi.mocked(updateCustomProvider).mockImplementation(async (_id, next) => {
-      // Persistence reconstructs objects in its own key order. Compare values,
-      // not the insertion order of JSON keys (including nested model metadata).
       const reorder = (value: unknown): unknown => {
         if (Array.isArray(value)) return value.map(reorder);
         if (value && typeof value === 'object') {
@@ -78,6 +80,21 @@ describe('Ollama list refresh convergence', () => {
       provider = reorder(next) as CustomProviderConfig;
       return provider;
     });
+  });
+
+  it('keeps declared reasoning through a temporary show failure and accepts an explicit removal', async () => {
+    const service = makeService();
+    thinking = { values: ['low', 'high'], default: 'high' };
+    await service.list();
+    expect(provider.runtimes.codex?.models[0]).toMatchObject({ reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'high' });
+    showFailed = true;
+    expect((await service.list()).catalogDirty).toBe(false);
+    expect(provider.runtimes.pi?.models[0]?.reasoningEfforts).toEqual(['low', 'high']);
+    showFailed = false;
+    thinking = { values: [false] };
+    await service.list();
+    expect(provider.runtimes.pi?.models[0]?.discoveredMetadata?.supportsReasoning).toBe(false);
+    expect(provider.runtimes.codex?.models[0]?.reasoningEfforts).toBeUndefined();
   });
 
   it('settles after one import instead of broadcasting changes forever', async () => {

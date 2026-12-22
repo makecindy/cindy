@@ -3,7 +3,7 @@ import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { normalizeAgentInputClearBoundaryMs, type AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerEngineKind, isDbEngineKind, isMakerEngineKind } from '../../shared/agentKindConversion.js';
 import type { SharedTaskCallerAccess } from './sharedTaskTools.js';
 import { parseSharedTaskTarget } from './sharedTaskTarget.js';
 import { classifyRemoteHistoryError, parseEncodedIpcError } from './remoteChatHistory.js';
@@ -12,7 +12,6 @@ type Delivery = NonNullable<XdtHelperMcpDeps['sendToSharedTask']>;
 const object = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
-/** Guest composer path: the target Host stamps author, runtime, directory and permissions. */
 export function createSharedTaskDelivery(deps: SharedTaskCallerAccess & {
   assertActionCurrent(): Promise<void>;
   invoke(peer: string, channel: string, args: unknown[], options: { preSend: () => void }): Promise<InvokeResultPayload>;
@@ -67,7 +66,8 @@ export function createSharedTaskDelivery(deps: SharedTaskCallerAccess & {
         return fail('NOT_FOUND', '该共享任务当前不可访问。');
       }
       if (session.status === 'archived') return fail('ARCHIVED', '该共享任务已归档，消息未发送。');
-      if (!['cc', 'claude-code', 'codex', 'pi'].includes(String(session.agentKind))) {
+      const agentKind = isDbEngineKind(session.agentKind) ? dbToMakerEngineKind(session.agentKind) : session.agentKind;
+      if (!isMakerEngineKind(agentKind)) {
         return fail('UNSUPPORTED_CAPABILITY', '该共享任务的执行引擎不支持此发送入口。');
       }
       const projection = () => invoke('maker:input:get-projection', [sessionId, { deliveryClientIds: [deliveryId] }]);
@@ -89,12 +89,10 @@ export function createSharedTaskDelivery(deps: SharedTaskCallerAccess & {
       if (known) return known;
       if (previousId) return fail('DELIVERY_UNKNOWN', '尚无法确认原消息的投递状态。保留此 ID 继续对账，不要换新 ID 或重发。', deliveryId);
       if (before !== 'unknown') return fail('UNSUPPORTED_CAPABILITY', '对方版本未提供可靠消息回执，消息未发送。');
-      // Placeholder fields only satisfy the existing composer shape; the Host
-      // replaces them from its own task before any queue mutation.
       const item: AgentInputQueuedMessage = {
         clientId: deliveryId, durableDelivery: true, text: message, persistedContent: message,
         model: '', effort: '', permissionMode: 'ask', workingDir: '',
-        createOpts: { agentKind: dbToMakerAgentKind(String(session.agentKind)), workingDir: '', model: '' },
+        createOpts: { agentKind, workingDir: '', model: '' },
         chatMessage: { clientId: deliveryId, role: 'user', content: message },
       };
       await group?.refresh();
@@ -114,17 +112,13 @@ export function createSharedTaskDelivery(deps: SharedTaskCallerAccess & {
           error instanceof Error ? error.message : '共享任务连接不可用。');
         return fail(classified.errorCode, classified.message, previousId);
       }
-      // One read can recover a lost ack. Never replay the write, including when
-      // revocation at the result gate makes an already accepted request uncertain.
       try {
         const confirmed = await reconcile?.();
         if (confirmed) return confirmed;
-        // A completed target refusal plus a current durable receipt showing no
-        // retained input is a definite rejection. A lost/denied read stays unknown.
         if (observedState === 'unknown' && targetRejection === 'PERMISSION_DENIED') {
           return fail('PERMISSION_DENIED', '当前账号没有向该共享任务发消息的权限，目标未保留此输入。');
         }
-      } catch { /* keep unknown */ }
+      } catch { }
     }
     return fail('DELIVERY_UNKNOWN', '未取得可信投递回执，消息可能已送达。请用相同目标与 delivery_id 对账；不要重发。', deliveryId);
   };

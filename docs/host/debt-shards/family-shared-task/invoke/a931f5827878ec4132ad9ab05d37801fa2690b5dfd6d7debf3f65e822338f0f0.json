@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "shared-task:account",
+  "row": "| `shared-task:account` | invoke | contract | — | 0 | `device-link/sharedTaskIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

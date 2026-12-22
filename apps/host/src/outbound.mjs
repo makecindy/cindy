@@ -1,8 +1,5 @@
 import { createOutboundTransport } from '../../desktop/src/main/maker-host/outbound-fetch.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
-/** Headless network adapter: the desktop's outbound proxy resolver (proxy environment variables
- * first, then the platform system proxy session from outbound-proxy.ts), with
- * the same HTTP CONNECT / SOCKS implementation used by desktop. */
 import { isLoopbackHostname, parseOutboundProxyUrl,
   Socks5HttpAgent, Socks5HttpsAgent, TunnelingHttpsAgent } from '@cindy/anthropic-compat-proxy';
 import { resolveHostOutboundProxy } from './outbound-proxy.ts';
@@ -20,6 +17,4 @@ export async function createHostWebSocketAgent(url) {
   return new TunnelingHttpsAgent(proxy);
 }
 
-// Plugin, model and auth traffic share the same DNS pinning, redirect and proxy
-// machinery as Desktop. Headless only changes how proxy settings are obtained.
 export const hostOutbound = createOutboundTransport(resolveHostOutboundProxy, createLogger('host-outbound'));

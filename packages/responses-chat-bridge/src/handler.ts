@@ -45,12 +45,6 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-/**
- * 写一条 OpenAI Responses SSE 事件。协议要求 **`event: <type>` 行 + `data:` 行**,且 data 里带
- * 全响应连续递增的 `sequence_number` —— codex app-server 按 `event:` 行分发事件类型,缺了会
- * 静默丢弃整条流(界面无输出、agent 事件流为空)。sequenceNumber 由 handler 统一维护注入,
- * 保持 translator 纯净。
- */
 function writeSse(res: ServerResponse, event: unknown, sequenceNumber: number): void {
   if (!isPlainObject(event) || typeof event.type !== 'string') return;
   const payload = { ...event, sequence_number: sequenceNumber };
@@ -151,7 +145,6 @@ async function readResponseText(upstream: Response): Promise<string> {
     try {
       await reader.cancel();
     } catch {
-      // Ignore cancellation failures after a body read error.
     }
     return '';
   } finally {
@@ -164,7 +157,6 @@ export interface ResponsesChatHandlerOptions {
   fetchImpl?: typeof fetch;
 }
 
-/** Create an in-process Responses-to-Chat handler for one resolved provider runtime. */
 export function createResponsesChatHandler(
   provider: ChatBridgeProviderConfig,
   opts: ResponsesChatHandlerOptions = {},
@@ -249,11 +241,6 @@ export function createResponsesChatHandler(
       let upstream: Response;
       let upstreamErrorText: string | undefined;
       try {
-        // 出站头 = 供应商凭证/自定义头(缺 UA 时补 bridge 标识)+ 稳定会话头 + 协议头。
-        // 会话头按每个对话从入站 thread-id 映射,优先于供应商静态配置里同名的固定值
-        // (整机共用一个 ID 达不到上游「每个对话稳定」的要求,见 #4073);其余入站头不出网。
-        // 覆盖按头名大小写不敏感进行,否则 `X-OpenCode-Session` 与 `x-opencode-session`
-        // 会被 fetch 合并成一个非法复合值。
         const sessionHeaders = resolveConversationSessionHeaders(requestHeaders);
         const send = (): Promise<Response> => fetchImpl(upstreamUrl, {
           method: 'POST',
@@ -268,9 +255,6 @@ export function createResponsesChatHandler(
         upstream = await send();
         if (!upstream.ok) {
           upstreamErrorText = await readErrorText(upstream);
-          // 上游只允许 system 出现在开头:Qwen 拒 instructions + developer (#3583),
-          // Google 兼容层拒中段 system(Claude Code 的 mid-conversation-system 会带进来)。
-          // 只重试一次、只限本次请求内;显式策略与原生 developer 语义仍然优先。
           const systemOrderRejection = classifySystemOrderError(upstream.status, upstreamErrorText);
           if (
             provider.capabilities?.systemMessagePolicy === undefined
@@ -409,7 +393,6 @@ export function createResponsesChatHandler(
       const decoder = new TextDecoder();
       let buffer = '';
       let streamFailed = false;
-      // 全响应连续递增的 SSE sequence_number（Responses 协议要求）。
       let seq = 0;
       let terminalEvent: Record<string, unknown> | undefined;
       const emit = (output: unknown): void => {
@@ -429,9 +412,6 @@ export function createResponsesChatHandler(
         }
         writeSse(res, output, seq++);
       };
-      // 返回 true = 该帧是流内终态 provider error(已发出 response.failed):
-      // 上游可能在错误事件后保持连接不关,继续等 EOF 会让请求、上游连接与
-      // 相关会话资源一直挂着 —— 调用侧应立即停读并取消上游 reader(#2839)。
       const parseDataPayload = (payload: string): boolean => {
         if (!payload) return false;
         if (payload === '[DONE]') {
@@ -484,15 +464,10 @@ export function createResponsesChatHandler(
           }
         }
         if (upstreamErrored) {
-          // 终态错误之后:当前 chunk 剩余帧不再解析,取消上游 reader 释放
-          // 连接。不 await:注入的 fetchImpl 可能给出取消长期 pending 的流,
-          // 挂起的取消不能阻塞下游收口。
           try {
             reader.cancel().catch(() => {
-              // 取消失败不影响下游收口。
             });
           } catch {
-            // 同步抛出的取消失败同样不影响下游收口。
           }
         } else {
           buffer += decoder.decode();

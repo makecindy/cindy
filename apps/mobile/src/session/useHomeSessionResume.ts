@@ -24,8 +24,6 @@ export function useHomeSessionResume() {
     const stopDisk = subscribeColdStart(check);
     const stopSources = subscribeResumeSources(check);
     const foreground = AppState.addEventListener('change', state => { if (state === 'active') check(); });
-    // Expo synthesizes a root URL for icon launches. React Native returns the
-    // actual native intent, distinguishing a user link to "/" from that fallback.
     initialURL ??= Linking.getInitialURL();
     void initialURL.then(url => resolveResumeSource('link', !!url), () => resolveResumeSource('link', true));
     check();

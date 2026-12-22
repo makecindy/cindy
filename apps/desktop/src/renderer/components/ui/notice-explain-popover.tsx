@@ -12,11 +12,6 @@ export interface NoticeExplainContent {
   actions: readonly string[];
 }
 
-/**
- * 统一的「了解原因」浮层入口：
- * - `inline`: 气泡下方轻提示行内嵌（如模型改派、半截失败回复提示）；
- * - `action`: 错误卡片操作区按钮（与「错误详情」并排，不抢主操作）。
- */
 export function NoticeExplainPopover({
   content,
   variant = 'inline',

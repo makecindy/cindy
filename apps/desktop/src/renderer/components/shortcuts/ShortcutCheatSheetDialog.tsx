@@ -8,13 +8,15 @@ import {
   APP_SHORTCUT_DEFINITIONS,
   APP_SHORTCUT_GROUPS,
   SWITCH_SESSION_SHORTCUT_IDS,
-  formatAppShortcutCombo,
   isAppShortcutAvailableOnPlatform,
+  matchesAppShortcutSearch,
+  type AppShortcutCombo,
   type AppShortcutGroup,
   type AppShortcutId,
 } from '../../../shared/appShortcuts';
 import {
   getAppShortcutCombos,
+  getAppShortcutLinuxX11,
   getAppShortcutOverrides,
   getAppShortcutPlatform,
   subscribeAppShortcuts,
@@ -23,6 +25,7 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
 import { SearchInput } from '@/components/ui/search-input';
+import { ShortcutCombo } from '@/components/ui/shortcut-combo';
 
 export interface ShortcutCheatSheetDialogProps {
   open: boolean;
@@ -39,6 +42,7 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const platform = getAppShortcutPlatform();
+  const linuxX11 = getAppShortcutLinuxX11();
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -56,49 +60,44 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
     const terms = normalized ? normalized.split(/\s+/).filter(Boolean) : [];
     const byGroup = new Map<
       AppShortcutGroup,
-      Array<{ id: string; label: string; display: string; unset: boolean }>
+      Array<{
+        id: string;
+        label: string;
+        combos: AppShortcutCombo[];
+        separator?: '/' | '–';
+      }>
     >();
     for (const group of APP_SHORTCUT_GROUPS) byGroup.set(group, []);
 
     let addedSwitchSummary = false;
     for (const def of APP_SHORTCUT_DEFINITIONS) {
-      if (!isAppShortcutAvailableOnPlatform(def.id, platform)) continue;
+      if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
       if (SWITCH_SESSION_SET.has(def.id)) {
         if (!addedSwitchSummary && terms.length === 0) {
           addedSwitchSummary = true;
           const firstCombo = getAppShortcutCombos('switch-session-1')[0];
           const lastCombo = getAppShortcutCombos('switch-session-9')[0];
-          const rangeDisplay =
-            firstCombo && lastCombo
-              ? `${formatAppShortcutCombo(firstCombo, platform)} – ${formatAppShortcutCombo(lastCombo, platform)}`
-              : '';
           byGroup.get('navigation')?.push({
             id: 'switch-session-range',
             label: t('settings.shortcuts.quickSwitchRange.label'),
-            display: rangeDisplay,
-            unset: !rangeDisplay,
+            combos: firstCombo && lastCombo ? [firstCombo, lastCombo] : [],
+            separator: '–',
           });
           continue;
         }
         if (terms.length === 0) continue;
       }
       const combos = getAppShortcutCombos(def.id);
-      const display = combos.map((c) => formatAppShortcutCombo(c, platform)).join(' / ');
       const label = t(def.labelKey, { defaultValue: def.id });
       const description = t(def.descriptionKey, { defaultValue: '' });
       if (terms.length > 0) {
-        const haystack = `${label} ${description} ${def.id} ${display}`.toLowerCase();
-        if (!terms.every((term) => haystack.includes(term))) continue;
+        if (!matchesAppShortcutSearch(query, `${label} ${description} ${def.id}`, combos, platform)) {
+          continue;
+        }
       } else if (combos.length === 0) {
-        // Default-unset items stay visible when searching, keeping the overview scannable.
         continue;
       }
-      byGroup.get(def.group)?.push({
-        id: def.id,
-        label,
-        display,
-        unset: combos.length === 0,
-      });
+      byGroup.get(def.group)?.push({ id: def.id, label, combos });
     }
 
     return APP_SHORTCUT_GROUPS.map((group) => ({
@@ -106,9 +105,8 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
       title: t(`settings.shortcuts.groups.${group}`),
       items: byGroup.get(group) ?? [],
     })).filter((section) => section.items.length > 0);
-    // overridesJson ensures recalculation on live binding changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overridesJson, platform, query, t]);
+  }, [linuxX11, overridesJson, platform, query, t]);
 
   return (
     <Dialog.Root
@@ -219,12 +217,18 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
                           <span className="min-w-0 truncate text-[var(--text-primary)]">
                             {item.label}
                           </span>
-                          {item.unset ? (
+                          {item.combos.length === 0 ? (
                             <span className="shrink-0 text-12 text-[var(--text-tertiary)]">
                               {t('settings.shortcuts.none')}
                             </span>
                           ) : (
-                            <Kbd className="shrink-0">{item.display}</Kbd>
+                            <ShortcutCombo
+                              combos={item.combos}
+                              platform={platform}
+                              size="sm"
+                              separator={item.separator}
+                              className="shrink-0"
+                            />
                           )}
                         </div>
                       ))}

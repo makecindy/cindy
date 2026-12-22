@@ -1,11 +1,3 @@
-/**
- * Shim: openclaw/plugin-sdk/agent-harness-runtime.
- *
- * Gateway/node-routing tool helpers used only by the dropped CLI/node-host
- * surface (via the `sdk-setup-tools` bridge re-export). Never called on the
- * in-process dispatcher path. Stubs throw if mistakenly reached; types are
- * minimal placeholders.
- */
 export type AnyAgentTool = Record<string, unknown>;
 export type NodeListNode = { id: string; [key: string]: unknown };
 

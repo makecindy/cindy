@@ -1,4 +1,3 @@
-/** Electron presentation and caller validation around the common Subagent service. */
 import { app, BrowserWindow, ipcMain } from 'electron';
 import {
   SUBAGENT_RUNS_CHANGED_CHANNEL,
@@ -37,8 +36,6 @@ export function broadcastSubagentRunsChanged(
   if (ownerScope && !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
   const ownerStamp = hasCapturedScope ? ownerScope.ownerStamp : getActiveDataOwnerPushStamp();
-  // Controllers of this task receive the same change over device-link (session topic),
-  // so their Subagent tab discovery can stop polling the list every few seconds.
   if (hasCapturedScope) tapWindowBroadcast(SUBAGENT_RUNS_CHANGED_CHANNEL, payload, ownerStamp);
   else tapWindowBroadcast(SUBAGENT_RUNS_CHANGED_CHANNEL, payload);
   for (const window of BrowserWindow.getAllWindows()) {
@@ -46,7 +43,6 @@ export function broadcastSubagentRunsChanged(
       try {
         window.webContents.send(SUBAGENT_RUNS_CHANGED_CHANNEL, payload, ownerStamp);
       } catch {
-        // One closing renderer must not prevent invalidation of the others.
       }
     }
   }

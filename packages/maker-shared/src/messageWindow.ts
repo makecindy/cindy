@@ -17,7 +17,6 @@ export interface MessageScrollMetrics {
 export const DEFAULT_NEAR_BOTTOM_THRESHOLD = 96;
 export const DEFAULT_LOAD_EARLIER_THRESHOLD = 96;
 
-/** Start reading older history two viewports ahead of the loaded boundary. */
 export function historyPrefetchThreshold(viewportHeight: number): number {
   if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return DEFAULT_LOAD_EARLIER_THRESHOLD;
   return Math.max(DEFAULT_LOAD_EARLIER_THRESHOLD, Math.ceil(viewportHeight * 2));
@@ -160,7 +159,6 @@ export function evaluateMessageWindowUpdate(args: {
     autoFollowTarget: shouldAutoFollow ? 'content-end' : 'none',
     preserveVisibleAnchor: false,
     shouldAutoFollow,
-    // 列表被替换成空时没有可跳转的新消息,不能亮红点。
     showNewMessageIndicator: shouldShowNewMessageIndicator({
       previousLastKey,
       nextLastKey,

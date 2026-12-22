@@ -1,21 +1,3 @@
-/**
- * endpoint-local-file.mjs — local 模式端点清单(config/endpoint.local.json)生成器。
- *
- * 背景:dev 默认读仓内 Global 正本 config/endpoint.global.json(远程生产/测试值);
- * 「连本地 server」的 local 模式改由本文件生成的 endpoint.local.json 承载——
- * auth / device-link / oss / model-access / voice / github / skillhub / plugin 指向 localhost
- * 八件套(oss / model-access / voice / github / skillhub / plugin 必须跟 auth 同侧:都用
- * AUTH_ISSUER 验签,本地 auth 签发的 token 过不了生产侧验签);官方飞书 hook 同理指向
- * 本地 feishu-hook-server(ws://localhost:8794),它也按本地 auth 验桌面 token,
- * 其余字段(oauth broker / heartbeat / slack hook / website / 网关 / 更新链
- * CDN)照抄所选 region 正本(本地不起这些服务,沿用远程值,消费方各自的
- * "连不上就跳过"分支继续生效)。
- * 主进程经 XDT_ENDPOINT_MANIFEST_FILE 指到该文件(clientEndpointsService
- * 的 file 模式,allowHttp 放行 localhost http)。
- *
- * 文件 gitignored、**每次调用整文件重写**(幂等;手改会在下次 restart:local
- * 时丢失——需要长期自定义时改用 XDT_ENDPOINT_MANIFEST_FILE 指向自己的文件)。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 

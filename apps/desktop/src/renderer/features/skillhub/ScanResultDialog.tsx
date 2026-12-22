@@ -1,9 +1,5 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
-/**
- * ScanResultDialog — hub 安全扫描完成后弹出的独立结果弹窗。
- * 通过时简洁提示;未通过时展示原因 + 具体 issues。
- */
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -56,7 +52,6 @@ function visibleScanIssues(gate: ScanGate, t: TFunction): ScanIssue[] {
     if (!code) return issue;
     const message = publishErrorDetail(code, resolveI18nField(issue.message));
     if (message) return { ...issue, message };
-    // Service/auth diagnostics must not escape through either rendering or copy.
     return { severity: issue.severity, code: issue.code, message: t(`skillhub.publishError.${code}.message`) };
   });
 }
@@ -254,7 +249,6 @@ export function ScanResultDialog({ open, onClose, result }: ScanResultDialogProp
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           aria-describedby={undefined}
         >
-          {/* Header */}
           <div className="flex flex-col items-center gap-2 px-6 pt-7 pb-3">
             {passed ? (
               <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--diff-add-bg)]">
@@ -281,7 +275,6 @@ export function ScanResultDialog({ open, onClose, result }: ScanResultDialogProp
             </p>
           </div>
 
-          {/* Review feedback stays scrollable, including long manual reasons with no failed scan gates. */}
           {(rejectionReason || failedGates.length > 0) && (
             <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-2">
               {rejectionReason && (
@@ -291,7 +284,6 @@ export function ScanResultDialog({ open, onClose, result }: ScanResultDialogProp
                   description={<p className="whitespace-pre-wrap break-words">{rejectionReason}</p>}
                 />
               )}
-              {/* Failed gates with details */}
               {failedGates.length > 0 && (
                 <div className="flex flex-col gap-2">
                   {failedGates.map((gate) => (
@@ -342,7 +334,6 @@ export function ScanResultDialog({ open, onClose, result }: ScanResultDialogProp
             </div>
           )}
 
-          {/* Footer */}
           <div className="flex flex-wrap items-center justify-center gap-2 p-5">
             {!passed && !pendingManualReview && (
               <Button

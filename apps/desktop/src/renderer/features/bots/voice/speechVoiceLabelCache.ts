@@ -3,9 +3,6 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 
-// Derived display metadata only: never a preference, catalog, or permission to
-// execute a voice. Keep a bounded set of selected labels in the existing renderer
-// storage, partitioned by owner; routing and the full voice ID must still match.
 type Entry = [botId: string, routeKey: string, voice: string, label: string];
 const MAX_ENTRIES = 64;
 const FIELD_LIMITS = [256, 2048, 128, 512];
@@ -64,7 +61,6 @@ export function rememberSpeechVoiceLabel(
   const key = storageKey(owner);
   if (!key || (label !== undefined && !isEntry([botId, routeKey, voice, label]))) return;
   try {
-    // Re-read before writing so another window's display entries are retained.
     const entries = readEntries(key);
     const matches = (entry: Entry) =>
       entry[0] === botId && entry[1] === routeKey && entry[2] === voice;
@@ -73,6 +69,5 @@ export function rememberSpeechVoiceLabel(
     if (label !== undefined) next.push([botId, routeKey, voice, label]);
     window.localStorage.setItem(key, JSON.stringify(next.slice(-MAX_ENTRIES)));
   } catch {
-    // An unavailable display cache must never prevent configuration or playback.
   }
 }

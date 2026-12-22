@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { ImportJobView } from '../../../../shared/sessionImport';
+import { SessionImportSection } from '../SessionImportSection';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
+vi.mock('../SessionShareImportWizard', () => ({ SessionShareImportWizard: () => null }));
+
+afterEach(() => {
+  cleanup();
+  window.localStorage.removeItem('cindy.sessionImport.dismissedJob');
+  vi.unstubAllGlobals();
+});
+
+function job(requestId: string, status: ImportJobView['status']): ImportJobView {
+  return {
+    requestId, status, startedAt: 1, finishedAt: status === 'running' ? null : 2,
+    items: [{
+      key: 'gemini:example', title: requestId, source: 'gemini', step: null, messagesWritten: 0,
+      status: status === 'done' ? 'failed' : status, mode: null, harness: null, issue: null, sessionId: null,
+    }],
+  };
+}
+
+async function showSection(status: () => Promise<ImportJobView | null>) {
+  let progress!: (view: ImportJobView) => void;
+  const off = vi.fn();
+  const start = vi.fn(async () => {
+    progress(job('retry', 'cancelled'));
+    progress(job('other', 'done'));
+    return job('retry', 'running');
+  });
+  vi.stubGlobal('electronAPI', { localDb: { sessionImport: {
+    status, start, scan: async () => ({ candidates: [], sources: [], sourceErrors: [],
+      hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 } }),
+    onProgress(cb: typeof progress) { progress = cb; return off; },
+  } } });
+  const view = render(<MemoryRouter><SessionImportSection /></MemoryRouter>);
+  await act(async () => {});
+  return { progress, start, off, view };
+}
+
+it('keeps the matching early terminal event on retry and ignores late running and unrelated jobs', async () => {
+  const { progress, start, off, view } = await showSection(async () => job('first', 'running'));
+  expect(screen.getByRole('progressbar')).toBeTruthy();
+  act(() => progress(job('first', 'done')));
+  await act(async () => { fireEvent.click(screen.getByText('settings.sessionImport.result.retry')); });
+  expect(start).toHaveBeenCalledWith(['gemini:example']);
+  act(() => {
+    progress(job('first', 'done'));
+    progress(job('retry', 'running'));
+  });
+  expect(screen.getByText('settings.sessionImport.result.stoppedTitle')).toBeTruthy();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByText('settings.sessionImport.result.done')); });
+  act(() => progress(job('retry', 'running')));
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  view.unmount();
+  expect(off).toHaveBeenCalledOnce();
+});
+
+it('keeps the result when progress overtakes the running status snapshot on re-entry', async () => {
+  const snapshot = Promise.withResolvers<ImportJobView>();
+  const { progress } = await showSection(() => snapshot.promise);
+  act(() => progress(job('first', 'done')));
+  await act(async () => snapshot.resolve(job('first', 'running')));
+  expect(screen.getByText('settings.sessionImport.result.retry')).toBeTruthy();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+});

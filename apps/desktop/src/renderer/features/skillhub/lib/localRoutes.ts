@@ -29,7 +29,6 @@ interface LocalSkillRouteParams {
   name?: string;
 }
 
-/** Resolve a palette's SKILL.md path after the SkillHub scanner has loaded. */
 export function buildLocalSkillPathRoute(path: string, context: { scope?: string; workingDir?: string | null } = {}): string {
   const search = new URLSearchParams({ path });
   const scope = context.scope === 'user' ? 'global' : context.scope === 'repo' ? 'project' : context.scope;
@@ -46,7 +45,6 @@ function skillDirectoryPath(path: string): string {
   return windows ? normalized.toLowerCase() : normalized;
 }
 
-/** New local links use the shared detail route while retaining source identity. */
 export function buildLocalSkillRoute(entry: LocalSkillRouteEntry): string {
   const search = new URLSearchParams({ view: 'local', kind: entry.kind, scope: entry.scope, name: entry.name, engine: entry.engine });
   if (entry.scope === 'project' && entry.projectHash) search.set('project', entry.projectHash);
@@ -54,7 +52,6 @@ export function buildLocalSkillRoute(entry: LocalSkillRouteEntry): string {
   return `/skillhub/detail?${search.toString()}`;
 }
 
-/** Resolves both source-aware links and legacy links that predate source keys. */
 export function findLocalSkillRouteEntry<T extends LocalSkillRouteEntry>(
   skills: readonly T[],
   params: LocalSkillRouteParams,
@@ -76,8 +73,6 @@ export function findLocalSkillRouteEntry<T extends LocalSkillRouteEntry>(
       const nearest = Math.max(0, ...matches.map((skill) => skillDirectoryPath(skill.projectRoot!).length));
       matches = matches.filter((skill) => skillDirectoryPath(skill.projectRoot!).length === nearest);
     }
-    // Older path-only URLs may still identify a unique lexical discovery entry.
-    // Never pick an arbitrary copy merely because they share a physical source.
     if (matches.length > 1) {
       const lexical = matches.filter((skill) => [skill.discoveredPath, ...(skill.discoveryPaths ?? [])]
         .some((path) => path && skillDirectoryPath(path) === target));
@@ -100,14 +95,9 @@ export function findLocalSkillRouteEntry<T extends LocalSkillRouteEntry>(
   if (source) {
     const exact = matches.find((skill) => skill.sourceKey === source);
     if (exact) return exact;
-    // A source-aware URL may outlive the collision that created it. Once only
-    // one physical source remains, that survivor is unambiguous even if older
-    // scanners omitted its no-longer-required sourceKey.
     return matches.length === 1 ? matches[0] : null;
   }
 
-  // Old URLs cannot identify a physical source. Keep their fallback stable even
-  // if an agent changes discovery order between scans.
   return (
     matches.toSorted(
       (left, right) =>

@@ -1,9 +1,3 @@
-/**
- * 个人飞书 / Lark 机器人所在的群：向飞书接口「获取用户或机器人所在的群列表」读取，给设置页
- * 「群聊」总表用。同一机器人 30 秒内复用上一次结果、并发打开共用一次请求，不轮询、不重试。
- * 读不到（缺权限或网络）时抛错，由调用方退回本机记录。
- */
-
 import type { FeishuIM } from '@cindy/im';
 
 import { safeImAvatarUrl } from '../../../shared/imChatSettings.js';
@@ -46,7 +40,6 @@ async function fetchBotGroups(im: GroupListPorts): Promise<ImChatEntry[]> {
   return groups;
 }
 
-/** `refresh` = 用户点了「刷新」：不复用 30 秒内的结果，但仍与正在进行的读取合并。 */
 export async function feishuBotGroups(im: GroupListPorts, botAppId: string, refresh = false): Promise<ImChatEntry[]> {
   if (!refresh && cache && cache.botAppId === botAppId && Date.now() - cache.at < GROUP_LIST_CACHE_MS) {
     return cache.groups;
@@ -64,7 +57,6 @@ export async function feishuBotGroups(im: GroupListPorts, botAppId: string, refr
   }
 }
 
-/** 头像沿用上一次从飞书读到的名单（保存不重新拉名单）。 */
 export function cachedFeishuGroupAvatar(botAppId: string, chatId: string): string | null {
   return cache?.botAppId === botAppId ? cache.groups.find((group) => group.chatId === chatId)?.avatarUrl ?? null : null;
 }

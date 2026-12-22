@@ -10,8 +10,6 @@ import { RemoteBotSettings } from '../RemoteBotSettings';
 import { parseRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
-// Unit: remote navigation stays guarded during upload/crop, then JPEG conversion.
-// Existing gallery coverage cannot exercise the new confirmation boundary.
 vi.mock('@/components/settings/avatarCropImage', () => ({
   loadAvatarSource: async () => ({ bitmap: { close() {} }, size: { width: 800, height: 400 } }),
   exportAvatarCrop: async () => ({ blob: new Blob(['cropped'], { type: 'image/png' }) }),
@@ -147,8 +145,6 @@ beforeEach(() => {
   });
 });
 
-// Unit regression for legacy resource actions: an acknowledged deletion must
-// clear the current computer's wallpaper even though the host uses its own key.
 it('clears the viewing computer’s wallpaper after a legacy teammate deletion', async () => {
   const remote = {
     ...resource(),
@@ -179,8 +175,6 @@ async function open() {
   await waitFor(() => expect(screen.getAllByText('Choose account').length).toBeGreaterThan(0));
   return view;
 }
-// 2026-11-09: the teammate task model setting is retired. An older host still lists its fields:
-// they are not shown, and a primary model save leaves the host's task choice untouched.
 it('hides an older host\'s retired task model fields and never sends them back', async () => {
   const remote = resource();
   remote.actions[0].fields.push({ id: 'taskModel', label: 'Task model', kind: 'multiline' }, { id: 'taskFollowsPrimary', label: 'Inherit primary', kind: 'toggle' });
@@ -355,7 +349,6 @@ it(
       expect((screen.getByText('bots.memory.useLatest') as HTMLButtonElement).disabled).toBe(false),
     );
     expect(h.model.disabled).toBe(true);
-    // Even a callback from portaled picker content cannot create an unsavable draft.
     act(() => h.model.onChange(nextChain));
     expect(h.model.value).toEqual(savedChain);
     expect((screen.getByText('bots.save') as HTMLButtonElement).disabled).toBe(true);
@@ -406,8 +399,6 @@ it(
   },
 );
 
-// #14006 P2 (unit): real settings drawer + Device Link push. Roster pushes
-// already reloaded this page, but scheduler changes could leave its rows stale.
 it('refreshes the open plan panel by buddy and coalesces sustained scheduler changes', async () => {
   const response = (status: string) => ({
     ...resource(),
@@ -612,7 +603,6 @@ it('blocks returning and closing immediately while a selected portrait is decodi
   let canClose: unknown;
   await act(async () => {
     h.portrait.onChange('data:image/png;base64,cG5n');
-    // Call before React commits state so the synchronous guard is exercised too.
     canClose = await close.current?.();
   });
   expect(canClose).toBe(false);
@@ -765,7 +755,6 @@ it.each(['gallery', 'file'])(
       expect(h.portrait.disabled).toBe(true);
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.crop.done' })));
     }
-    // Confirmed crop / gallery bytes now enter the existing JPEG conversion.
     expect(decodes).toHaveLength(1);
     expect(await close.current?.()).toBe(false);
     expect(h.portrait.disabled).toBe(true);

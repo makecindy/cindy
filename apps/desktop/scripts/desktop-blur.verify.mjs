@@ -1,9 +1,3 @@
-/** macOS runtime verification of the production addon and backdrop dispatcher.
- * Owns an isolated Electron profile and fixture windows. If screen recording is
- * already granted, crops only the fixture from a desktop frame in memory: a
- * single-window capture substitutes a flat color for native backdrop blur.
- * Does not prompt for permissions or open a user's Cindy profile.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +14,12 @@ if (!process.versions.electron) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-desktop-blur-'));
   const output = path.resolve(process.argv[2] || path.join(desktop, '../../artifacts/desktop-blur-runtime'));
   try {
+    const awayCheck = path.join(temp, 'away-mask-test');
+    execFileSync('xcrun', [
+      'clang++', '-std=c++17', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'CoreGraphics',
+      path.join(desktop, 'native/desktop-blur/away-mask.test.mm'), '-o', awayCheck,
+    ], { stdio: 'inherit' });
+    execFileSync(awayCheck, [], { stdio: 'inherit', timeout: 15_000 });
     buildDesktopBlur(path.join(temp, 'blur.node'));
     require('esbuild').buildSync({
       entryPoints: [path.join(desktop, 'src/main/macosDesktopBlur.ts')],
@@ -54,7 +54,6 @@ if (!process.versions.electron) {
     windows.push(back);
     await back.loadURL('data:text/html,' + encodeURIComponent('<style>html{background:repeating-linear-gradient(90deg,#000 0px,#000 16px,#fff 16px,#fff 32px)}</style>'));
     back.showInactive();
-    // Match the production window: AppKit owns the rounded titlebar/frame mask.
     const front = new BrowserWindow({ ...bounds, titleBarStyle: 'hidden', transparent: true,
       backgroundColor: '#00000000', show: false, parent: back, alwaysOnTop: true,
       webPreferences: preferences });
@@ -106,10 +105,8 @@ if (!process.versions.electron) {
         contrast.push(Math.sqrt(values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / values.length));
       }
     }
-    // Removing the canvas override clears a previous radius on the same native window.
     applyMacWindowBackdrop(front, { vibrancy: null, backgroundColor: '#ffffff' }, () => native);
     assert.equal(trace.at(-1).radius, 0);
-    // The sidebar has a material even when the shared background is clear.
     const sidebarConfig = { vibrancy: null, backgroundColor: '#00000000', desktopBlurRadius: 0, sidebarMaterial: 'light' };
     applyMacWindowBackdrop(front, sidebarConfig, () => native);
     for (const width of [260, 78, 0, 300]) setMacSidebarWidth(front, width, () => native);

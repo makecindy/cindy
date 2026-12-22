@@ -1,17 +1,3 @@
-/**
- * gpuRenderingPolicy.test.ts
- * ---------------------------------------------------------------------------
- * Regression (P0-4.5): macOS Electron 42 GPU corruption mitigation — disables
- * SkiaGraphite by default on macOS (preserving existing --disable-features),
- * supports opt-in/env override, tracks repeated GPU crashes in a sliding window,
- * persists crash-loop software-rendering fallback (auto-reset on app upgrade),
- * and degrades vibrancy/transparent window settings cleanly in fallback mode.
- *
- * Production entry: `configureGpuRenderingPolicy`, `createGpuCrashTracker`,
- * `recordGpuCrashLoopFallback`, `resolveVibrancyConfig`, `readGpuFallbackFromArgv`.
- * Tier: unit.
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -126,8 +112,6 @@ describe('gpuRenderingPolicy', () => {
     expect(disableHaEnv).toHaveBeenCalledTimes(1);
     expect(isHardwareAccelerationDisabled()).toBe(true);
 
-    // Persisted crash-loop fallback applies on the same version, respects env=0 override,
-    // and auto-resets on a newer appVersion.
     expect(
       recordGpuCrashLoopFallback({ userDataDir: dir, appVersion: '1.0.0', crashCount: 3 }),
     ).toBe(true);
@@ -211,11 +195,9 @@ describe('gpuRenderingPolicy', () => {
     const tracker = createGpuCrashTracker({ threshold: 3, windowMs: 60_000 });
     expect(tracker.record(1_000)).toEqual({ crashCount: 1, thresholdReached: false });
     expect(tracker.record(10_000)).toEqual({ crashCount: 2, thresholdReached: false });
-    // After > 60s from the first crash, the first timestamp expires.
     expect(tracker.record(65_000)).toEqual({ crashCount: 2, thresholdReached: false });
     expect(tracker.record(69_000)).toEqual({ crashCount: 3, thresholdReached: true });
     expect(tracker.isTripped()).toBe(true);
-    // Subsequent crashes do not re-trigger thresholdReached.
     expect(tracker.record(69_500)).toEqual({ crashCount: 4, thresholdReached: false });
   });
 
@@ -235,5 +217,104 @@ describe('gpuRenderingPolicy', () => {
     });
     expect(readGpuFallbackFromArgv(['--foo', createGpuFallbackArgument()])).toBe(true);
     expect(readGpuFallbackFromArgv(['--foo'])).toBe(false);
+  });
+
+  it.each(['EBUSY', 'EACCES', 'EPERM'] as const)(
+    'retries transient %s rename lock when persisting initial crash-loop fallback on Windows',
+    (code) => {
+      const originalPlatform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      const dir = mkTempDir();
+      const target = path.join(dir, GPU_RENDERING_POLICY_FILE);
+      const realRename = fs.renameSync;
+      let failuresRemaining = 2;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(((from: string, to: string) => {
+        if (String(to) === target && failuresRemaining > 0) {
+          failuresRemaining -= 1;
+          throw Object.assign(new Error(code), { code });
+        }
+        return realRename(from as never, to as never);
+      }) as typeof fs.renameSync);
+      try {
+        expect(
+          recordGpuCrashLoopFallback({ userDataDir: dir, appVersion: '3.0.0', crashCount: 3 }),
+        ).toBe(true);
+        expect(failuresRemaining).toBe(0);
+        expect(readPersistedGpuRenderingPolicy(dir)).toMatchObject({
+          disableHardwareAcceleration: true,
+          reason: 'gpu-crash-loop',
+          appVersion: '3.0.0',
+          crashCount: 3,
+        });
+        expect(fs.readdirSync(dir)).toEqual([GPU_RENDERING_POLICY_FILE]);
+      } finally {
+        renameSpy.mockRestore();
+        Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+      }
+    },
+  );
+
+  it.each(['EBUSY', 'EPERM', 'EEXIST'] as const)(
+    'retries or swaps atomically on %s when overwriting an existing crash-loop policy',
+    (code) => {
+      const dir = mkTempDir();
+      expect(
+        recordGpuCrashLoopFallback({ userDataDir: dir, appVersion: '3.0.0', crashCount: 3 }),
+      ).toBe(true);
+      const target = path.join(dir, GPU_RENDERING_POLICY_FILE);
+      const realRename = fs.renameSync;
+      let shouldFailFirst = true;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(((from: string, to: string) => {
+        if (String(from).endsWith('.tmp') && String(to) === target && shouldFailFirst) {
+          shouldFailFirst = false;
+          throw Object.assign(new Error(code), { code });
+        }
+        return realRename(from as never, to as never);
+      }) as typeof fs.renameSync);
+      try {
+        expect(
+          recordGpuCrashLoopFallback({ userDataDir: dir, appVersion: '3.1.0', crashCount: 5 }),
+        ).toBe(true);
+        expect(readPersistedGpuRenderingPolicy(dir)).toMatchObject({
+          disableHardwareAcceleration: true,
+          reason: 'gpu-crash-loop',
+          appVersion: '3.1.0',
+          crashCount: 5,
+        });
+        expect(fs.readdirSync(dir)).toEqual([GPU_RENDERING_POLICY_FILE]);
+      } finally {
+        renameSpy.mockRestore();
+      }
+    },
+  );
+
+  it('recovers persisted policy from .bak when main file is missing and cleans temp on hard failure', () => {
+    const dir = mkTempDir();
+    expect(
+      recordGpuCrashLoopFallback({ userDataDir: dir, appVersion: '3.2.0', crashCount: 3 }),
+    ).toBe(true);
+    const target = path.join(dir, GPU_RENDERING_POLICY_FILE);
+    fs.renameSync(target, `${target}.bak`);
+    expect(readPersistedGpuRenderingPolicy(dir)).toMatchObject({
+      disableHardwareAcceleration: true,
+      reason: 'gpu-crash-loop',
+      appVersion: '3.2.0',
+      crashCount: 3,
+    });
+    expect(fs.existsSync(target)).toBe(true);
+    expect(fs.existsSync(`${target}.bak`)).toBe(false);
+
+    const failDir = mkTempDir();
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    });
+    try {
+      expect(
+        recordGpuCrashLoopFallback({ userDataDir: failDir, appVersion: '3.2.0', crashCount: 3 }),
+      ).toBe(false);
+      expect(fs.readdirSync(failDir)).toEqual([]);
+    } finally {
+      renameSpy.mockRestore();
+    }
   });
 });

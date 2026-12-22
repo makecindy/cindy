@@ -35,10 +35,8 @@ describe('findLoopbackRefusedConnection (#4100)', () => {
       cause: errno('ECONNREFUSED', '127.0.0.1', 7890),
     });
     expect(findLoopbackRefusedConnection(wrapped)).toEqual({ address: '127.0.0.1', port: 7890 });
-    // 二级包装 + AggregateError 混合也能找到
     const nested = new Error('outer', { cause: new AggregateError([errno('ECONNREFUSED', '::1', 1080)], 'agg') });
     expect(findLoopbackRefusedConnection(nested)).toEqual({ address: '::1', port: 1080 });
-    // 没带 cause 的纯文本包装:不猜,保持通用文案
     expect(findLoopbackRefusedConnection(new Error('outbound proxy unreachable: connect ECONNREFUSED 127.0.0.1:7890'))).toBeNull();
   });
 

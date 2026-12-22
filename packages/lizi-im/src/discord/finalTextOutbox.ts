@@ -1,4 +1,3 @@
-/** Text-only terminal delivery ledger. Unknown POST outcomes are held, never blindly retried. */
 import { createHash } from 'node:crypto';
 import { ConnectionRetry } from '../connectionRetry.js';
 import { chunkDiscordFinalText } from './chunk.js';
@@ -9,21 +8,16 @@ export interface DiscordFinalTextStorage {
   read(): string | null;
   write(contents: string): void;
   assertCurrent(): void;
-  /** Non-secret configuration generation; changing authorization cancels old results. */
   authorizationStamp(lane: string): string;
-  /** Non-secret credential prefix, used only to preserve a confirmed configuration rollback. */
   credentialStamp?(): string;
 }
 interface Segment { text: string; state: 'pending' | 'sending' | 'sent' | 'uncertain' }
-// Old pending entries can contain blank chunks. Leave their indices intact
-// because the index contributes to the nonce of every nonblank POST.
 function isSettledSegment(segment: Segment): boolean {
   return segment.state === 'sent' || (segment.state === 'pending' && !segment.text.trim());
 }
 interface Entry {
   key: string; identity: string; lane: string; createdAt: number; authorization: string;
   state: 'pending' | 'delivered' | 'uncertain' | 'cancelled' | 'expired'; segments: Segment[];
-  /** Shorter-lived delivery receipts; capacity-bounded completed-input tombstones do not expire with delivery. */
   receipts?: string[];
   deliveredAt?: number;
   progressMessageId?: string;
@@ -64,7 +58,6 @@ export class DiscordFinalTextOutbox {
         delete e.progressMessageId;
       }
       if (e.deliveredAt && this.now() - e.deliveredAt > 60 * 60 * 1000) delete e.receipts;
-      // Crash between POST and receipt persistence: delivery cannot be inferred from a short-lived nonce.
       for (const [index, segment] of e.segments.entries()) if (segment.state === 'sending' && !this.activeSegments.has(`${store.key}:${e.key}:${index}`)) { e.state = 'uncertain'; segment.state = 'uncertain'; }
     }
     const ledger: Ledger = { version: 1, entries };
@@ -117,7 +110,6 @@ export class DiscordFinalTextOutbox {
     this.mutate(store, ledger => {
       if (ledger.entries.some(e => e.key === key)) return;
       const segments: Segment[] = chunkDiscordFinalText(text).map(text => ({ text, state: 'pending' }));
-      // Reclaim the oldest tombstone first; live pending/uncertain output is never evicted for new work.
       if (ledger.entries.length >= MAX_ENTRIES) {
         const oldest = ledger.entries.filter(e => !e.segments.length).sort((a, b) => a.createdAt - b.createdAt)[0];
         if (oldest) ledger.entries.splice(ledger.entries.indexOf(oldest), 1);
@@ -145,7 +137,7 @@ export class DiscordFinalTextOutbox {
   private async flush(): Promise<void> {
     const store = this.deps.storage();
     if (!store) return;
-    this.mutate(store, () => undefined); // TTL cleanup and crash-to-uncertain transition.
+    this.mutate(store, () => undefined);
     if (!this.deps.ready()) return;
     for (;;) {
       if (this.stopped || !this.deps.ready()) return;
@@ -224,7 +216,6 @@ export class DiscordFinalTextOutbox {
           messageId = await target.send(entry.segments[index].text, hash(`${entry.key}:${index}`).slice(0, 25));
           valid(); target.assertCurrent();
         } catch (error) {
-          // Any exception after the POST starts may have a side effect, including a lost receipt.
           const failure = error as { status?: number; retry_after?: number };
           this.mutate(store, ledger => {
             const current = ledger.entries.find(e => e.key === entry.key)!;

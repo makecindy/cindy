@@ -11,10 +11,9 @@ import { buildClaudeEnv, applyClaudeContextWindow } from '../env-builder.js';
 import { createAsyncQueue } from '../../shared/async-queue.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../..');
-const binary = path.join(root, 'apps/claude-code-bin', `${process.platform}-${process.arch}`,
+const binary = process.env.CINDY_TEST_CLAUDE_BINARY || path.join(root, 'apps/claude-code-bin', `${process.platform}-${process.arch}`,
   process.platform === 'win32' ? 'claude.exe' : 'claude');
 
-/** Query.close() requests termination; Windows retains cwd until the process closes. */
 function trackedClaudeProcess() {
   const closed: Promise<void>[] = [];
   return {
@@ -23,7 +22,6 @@ function trackedClaudeProcess() {
         cwd: options.cwd, env: options.env, signal: options.signal,
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       });
-      // Drain stderr just as the SDK's default launcher does.
       child.stderr.resume();
       closed.push(new Promise<void>((resolve) => child.once('close', () => resolve())));
       return child;
@@ -151,7 +149,7 @@ describe.skipIf(!existsSync(binary))('Claude native context policy (isolated hom
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address() as { port: number };
     try {
-      for (const window of [1_000, 80_000, 500_000, 140_000, 1_000_000]) {
+      for (const window of [1_000, 80_000, 400_000, 500_000, 140_000, 1_000_000]) {
         const model = 'claude-opus-4-6[1m]';
         const env = await buildClaudeEnv({
           getState: async () => ({ authenticated: true }),
@@ -173,9 +171,6 @@ describe.skipIf(!existsSync(binary))('Claude native context policy (isolated hom
         } });
         try {
           const usage = await q.getContextUsage();
-          // /context's rawMaxTokens is the working window, not model capacity.
-          // This CLI does not include PCT_OVERRIDE in its displayed threshold;
-          // small-budget enforcement is covered separately by the native turn test.
           expect(usage.rawMaxTokens).toBe(Math.max(100_000, window));
           expect(usage.maxTokens).toBe(Math.max(100_000, window));
           expect(usage.isAutoCompactEnabled).toBe(true);

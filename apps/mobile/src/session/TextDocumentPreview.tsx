@@ -16,13 +16,16 @@ import { monoFont, spacing, textStyles, useTheme } from "@/theme";
 import { writeClipboardText } from "@/session/messageActions";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
 
-/** Bounded, virtualized source reader. Finding and wrapping never modify the original. */
+const MAX_LINE_CHARACTERS = 4_096;
+
 export function TextDocumentPreview({
   text,
+  lines: linesProp,
   initialLine,
   testID,
 }: {
   text: string;
+  lines?: readonly string[];
   testID?: string;
   initialLine?: number | null;
 }) {
@@ -40,7 +43,10 @@ export function TextDocumentPreview({
   const initialPosition = useRef<{ text: string; line?: number | null } | null>(
     null,
   );
-  const { lines, truncated } = useMemo(() => splitTextPreviewLines(text), [text]);
+  const { lines, truncated } = useMemo<{ lines: readonly string[]; truncated: boolean }>(
+    () => (linesProp ? clipLongPreviewLines(linesProp) : splitTextPreviewLines(text)),
+    [linesProp, text],
+  );
   const hits = useMemo(
     () =>
       query
@@ -116,7 +122,6 @@ export function TextDocumentPreview({
     />
   );
   return (
-    // 底色跟随宿主页面:预览顶栏是透明的浮动按钮,自带底色会在顶栏下方露出一道接缝。
     <View style={{ flex: 1 }}>
       <PreviewToolbar>
         <PreviewIconButton
@@ -203,7 +208,9 @@ export function TextDocumentPreview({
       ) : null}
       {truncated ? (
         <Text style={[textStyles.caption, { padding: spacing.sm, color: colors.textSecondary }]}>
-          {t("groupChat.server.attachmentPreviewTruncated")}
+          {linesProp
+            ? t("files.preview.truncatedLongLines", { limit: MAX_LINE_CHARACTERS })
+            : t("groupChat.server.attachmentPreviewTruncated")}
         </Text>
       ) : null}
       {wrap ? (
@@ -217,7 +224,14 @@ export function TextDocumentPreview({
   );
 }
 
-// Keep the previous JSON rendering budget for every source reader. Copy uses the original text.
+function clipLongPreviewLines(source: readonly string[]): { lines: readonly string[]; truncated: boolean } {
+  if (!source.some((line) => line.length > MAX_LINE_CHARACTERS)) return { lines: source, truncated: false };
+  return {
+    lines: source.map((line) => (line.length > MAX_LINE_CHARACTERS ? line.slice(0, MAX_LINE_CHARACTERS) : line)),
+    truncated: true,
+  };
+}
+
 function splitTextPreviewLines(text: string): { lines: string[]; truncated: boolean } {
   const lines: string[] = [];
   let start = 0;
@@ -226,7 +240,7 @@ function splitTextPreviewLines(text: string): { lines: string[]; truncated: bool
     const end = text.indexOf('\n', start);
     const lineEnd = end < 0 ? text.length : end > start && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
     const line = text.slice(start, lineEnd);
-    const visible = line.slice(0, Math.min(4_096, 100_000 - characters));
+    const visible = line.slice(0, Math.min(MAX_LINE_CHARACTERS, 100_000 - characters));
     lines.push(visible);
     characters += visible.length;
     start = end < 0 ? text.length : end + 1;

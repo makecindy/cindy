@@ -8,7 +8,6 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
-  // 回显 key + 参数,便于断言 count/name 是否被传入。
   useTranslation: () => ({
     t: (key: string, params?: Record<string, unknown>) =>
       params ? `${key}:${JSON.stringify(params)}` : key,
@@ -52,7 +51,6 @@ describe('MarketplaceDiscoveryNotice', () => {
     expect(
       screen.getByText('settings.ghosts.market.sources.unreadableEntries:{"count":1}'),
     ).toBeTruthy();
-    // 可用数 > 0:不出 submodule 空目录提示。
     expect(screen.queryByText(/emptyWithEntries/)).toBeNull();
   });
 
@@ -77,7 +75,6 @@ describe('MarketplaceDiscoveryNotice', () => {
   });
 
   it('does not blame submodules for an unreadable-only zero result', () => {
-    // 0 可用但只有 unreadable:是瞬时读取问题,submodule 提示会误导,只提示刷新重试。
     render(
       <MarketplaceDiscoveryNotice
         summary={{ ...base, pluginCount: 0, skippedCount: 0, unreadableCount: 2 }}

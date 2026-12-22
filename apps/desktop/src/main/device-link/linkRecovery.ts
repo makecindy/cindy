@@ -1,6 +1,52 @@
-import { DeviceLinkError, parseFsWatchTopic } from '@cindy/device-link';
+import {
+  DeviceLinkError,
+  isOrcaMemberWrite,
+  ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  parseFsWatchTopic,
+  workerCatalogShareId,
+  type InvokeResultPayload,
+} from '@cindy/device-link';
 
-/** Recover before admitting a new request; never replay an already sent operation. */
+export const MEMBER_LINK_NOT_OPEN_MESSAGE = 'Member request was not admitted: reopen the control link';
+const MEMBER_LINK_RECOVERY_COOLDOWN_MS = 3_000;
+
+export interface AcceptedRemoteHandshake {
+  memberRecoveryAttempted?: true;
+  memberRecoveryRetryAfter?: number;
+}
+
+export function isMemberLinkInvoke(channel: string, args: unknown[] | undefined): boolean {
+  return isOrcaMemberWrite(channel) || channel === 'maker:worker:project-context'
+    || (channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL && !!workerCatalogShareId(args?.[0]));
+}
+
+export async function recoverMemberInboundLink(
+  result: InvokeResultPayload,
+  handshake: AcceptedRemoteHandshake | undefined,
+  assertCurrent: () => void,
+  reopen: () => Promise<unknown>,
+  now: () => number = () => performance.now(),
+): Promise<InvokeResultPayload> {
+  if (result.ok || result.error.code !== 'LINK_NOT_OPEN' || result.error.message !== MEMBER_LINK_NOT_OPEN_MESSAGE
+    || !handshake || handshake.memberRecoveryAttempted
+    || (handshake.memberRecoveryRetryAfter !== undefined && now() < handshake.memberRecoveryRetryAfter)) return result;
+  assertCurrent();
+  handshake.memberRecoveryAttempted = true;
+  try {
+    await reopen();
+  } catch (error) {
+    if (error instanceof DeviceLinkError && (
+      (error.code === 'BACKPRESSURE' && error.inFlight !== true)
+      || error.code === 'NOT_CONNECTED' || error.code === 'DEVICE_OFFLINE' || error.code === 'INVOKE_TIMEOUT'
+    )) {
+      handshake.memberRecoveryRetryAfter = now() + MEMBER_LINK_RECOVERY_COOLDOWN_MS;
+      delete handshake.memberRecoveryAttempted;
+    }
+    throw error;
+  }
+  return result;
+}
+
 export async function ensureInvokeLinkReady(
   needsRecovery: () => boolean,
   reopen: () => Promise<unknown>,
@@ -12,7 +58,6 @@ export async function ensureInvokeLinkReady(
   assertCurrent();
 }
 
-/** 打开具体远程会话或文件树监听时必须先建立 streaming link；轻量 sessions 列表订阅不依赖。 */
 export function requiresSessionLink(topics: readonly string[]): boolean {
   return topics.some((topic) => (
     (topic.startsWith('session:') && topic.length > 'session:'.length)
@@ -20,11 +65,6 @@ export function requiresSessionLink(topics: readonly string[]): boolean {
   ));
 }
 
-/**
- * LINK_NOT_OPEN 由 DeviceLinkClient 在真正发帧前抛出；PEER_RESET 只用于已经
- * 明确标记为幂等读的请求。两者都先重开链路再重试一次，已经发出的写请求或其它
- * 错误绝不重试，避免 enqueue / send 等写操作重复执行。
- */
 export async function invokeWithClosedLinkRecovery<T>(
   invoke: () => Promise<T>,
   reopen: () => Promise<unknown>,
@@ -51,7 +91,6 @@ export async function invokeWithClosedLinkRecovery<T>(
     try {
       onRetryGuardFailure?.();
     } catch {
-      // 清理是 best-effort；保留撤权守卫错误作为调用方可见结果。
     }
     throw err;
   }
