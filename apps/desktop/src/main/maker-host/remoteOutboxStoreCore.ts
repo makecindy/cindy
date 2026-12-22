@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
+import { createWindowsOutboxHandle, windowsOutboxFailure } from '../utils/windowsOutboxHandle.js';
 import path from 'node:path';
 import { isValidComposerDraftBlobUrl } from '@cindy/device-link';
 import {
@@ -466,6 +467,7 @@ function loadWindowsOutboxApi() {
   const adopt = ffi.proto('int uv_open_osfhandle(intptr_t)');
   return {
     open: kernel.func('intptr_t CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, intptr_t)'),
+    lastError: kernel.func<number>('uint32_t GetLastError()'),
     info: kernel.func('int GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)'),
     type: kernel.func('uint32_t GetFileType(intptr_t)'),
     close: kernel.func('int CloseHandle(intptr_t)'),
@@ -476,18 +478,18 @@ let windowsApi: ReturnType<typeof loadWindowsOutboxApi> | undefined;
 
 function openWindowsOutbox(file: string, createExclusive: boolean) {
   const api = windowsApi ??= loadWindowsOutboxApi();
-  const genericRead = 0x80000000, genericWrite = 0x40000000, readAttributes = 0x80;
-  const createNew = 1, openExisting = 3, shareReadWriteDelete = 7;
-  const openReparsePoint = 0x00200000, fileAttributeTagInfo = 9, fileTypeDisk = 1;
-  const directoryOrReparse = 0x410;
-  const handle = api.open(path.toNamespacedPath(file), createExclusive ? genericWrite | readAttributes : genericRead,
-    shareReadWriteDelete, null, createExclusive ? createNew : openExisting, openReparsePoint, 0);
-  if (BigInt(handle) === -1n) changed();
+  const fileAttributeTagInfo = 9, fileTypeDisk = 1, directoryOrReparse = 0x410;
+  const handle = createWindowsOutboxHandle(api, file, createExclusive);
   let adopted = false;
   try {
     const info = Buffer.alloc(8);
-    if (api.type(handle) !== fileTypeDisk || !api.info(handle, fileAttributeTagInfo, info, info.length) ||
-        (info.readUInt32LE() & directoryOrReparse)) changed();
+    const type = api.type(handle);
+    if (!type) windowsOutboxFailure('GetFileType', api.lastError());
+    if (type !== fileTypeDisk) changed();
+    if (!api.info(handle, fileAttributeTagInfo, info, info.length)) {
+      windowsOutboxFailure('GetFileInformationByHandleEx', api.lastError());
+    }
+    if (info.readUInt32LE() & directoryOrReparse) changed();
     const fd = api.adopt(handle);
     if (fd < 0) throw new Error('Cannot allocate Windows outbox descriptor');
     adopted = true;
