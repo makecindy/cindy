@@ -130,6 +130,7 @@ import {
   collectMobileOrcaLeadFollowingKeys,
   groupHomeTeammateTasks,
   mobileSessionIdentityKey,
+  useStableTeammateTaskGrouping,
 } from './teammateWorkspaceTasks';
 import { HomeRosterProvider } from './HomeRosterContext';
 import { createDisclosureListCell, DisclosureGroupView, DisclosureItem, ListDisclosureScope, useDisclosurePrepare, useListDisclosureTransition } from './listDisclosureTransition';
@@ -3166,7 +3167,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [deviceModels]);
-  const teammateTaskGrouping = useMemo(
+  const teammateTaskGroupingRaw = useMemo(
     () => {
       void homeStatusVersion;
       return groupHomeTeammateTasks({
@@ -3207,6 +3208,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       inboxNow,
     ],
   );
+  const teammateTaskGrouping = useStableTeammateTaskGrouping(teammateTaskGroupingRaw);
   const groupAssistantSessionKeys = useStableValue(teammateTaskGrouping.groupAssistantSessionKeys,
     (before, after) => before.size === after.size && [...before].every(key => after.has(key)));
   const isHomeGroupAssistant = useCallback((session: RemoteSession) =>

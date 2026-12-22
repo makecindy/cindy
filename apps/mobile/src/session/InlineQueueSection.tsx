@@ -15,6 +15,7 @@ import {
   Pressable,
   StyleSheet,
   View,
+  type PressableProps,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -240,6 +241,7 @@ export function InlineQueueSection({
         busy={busy}
         disabled={controlsDisabled || hasBlockingQueueLock}
         disabledReason={readOnlyReason ?? (hasBlockingQueueLock ? t('message.queuePresentation.row.interactionLocked') : null)}
+        hitSlop={autoContinue ? undefined : { top: 7, bottom: 7 }}
         onPress={onResume}
         style={autoContinue ? styles.queueAction : styles.resumePill}
         testID="queue.inline.resumeButton"
@@ -354,6 +356,7 @@ function QueueTouchButton({
   children,
   disabled = false,
   disabledReason,
+  hitSlop,
   onPress,
   style,
   testID,
@@ -363,6 +366,7 @@ function QueueTouchButton({
   children: ReactNode;
   disabled?: boolean;
   disabledReason?: string | null;
+  hitSlop?: PressableProps['hitSlop'];
   onPress?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -376,6 +380,7 @@ function QueueTouchButton({
       accessibilityRole="button"
       accessibilityState={{ busy: busy || undefined, disabled: interactionDisabled }}
       disabled={interactionDisabled}
+      hitSlop={hitSlop}
       onPress={interactionDisabled ? undefined : onPress}
       style={({ pressed }) => [
         style,

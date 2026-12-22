@@ -150,11 +150,18 @@ let persistentConfigFailure: {
   until: number;
 } | null = null;
 
+const AGENT_NET_NOTIFICATION_DIAGNOSTIC_CODE_RE =
+  /(?:^|\s)(AGENT_NET_NOTIFICATION_(?:CONFIG_INVALID:[A-Z0-9_]{1,32}|KEYCHAIN_FAILED:(?:ADD|UPDATE|UPDATE_RETRY):-?\d{1,10}|STORE_FAILED))(?=$|\s)/;
+
 function extractAllowedPushFailureCode(error: unknown): string | undefined {
   if (!error || typeof error !== 'object') return undefined;
   const rawCode = 'code' in error ? (error as { code?: unknown }).code : undefined;
   if (typeof rawCode === 'string' && PUSH_FAILURE_CODES.has(rawCode)) return rawCode;
-  if (error instanceof Error && PUSH_FAILURE_CODES.has(error.message)) return error.message;
+  if (error instanceof Error) {
+    if (PUSH_FAILURE_CODES.has(error.message)) return error.message;
+    const diagnostic = AGENT_NET_NOTIFICATION_DIAGNOSTIC_CODE_RE.exec(error.message)?.[1];
+    if (diagnostic) return diagnostic;
+  }
   return undefined;
 }
 

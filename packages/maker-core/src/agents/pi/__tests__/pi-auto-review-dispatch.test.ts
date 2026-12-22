@@ -216,7 +216,7 @@ import {
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
 } from '../../shared/auto-review-decision.js';
-import type { InteractionDecision, InteractionRequest } from '../../../types/events.js';
+import type { AskUserQuestionItem, InteractionDecision, InteractionRequest } from '../../../types/events.js';
 
 type PiTestSessionHandle = AgentSessionHandle & {
   setModel: NonNullable<AgentSessionHandle['setModel']>;
@@ -1876,17 +1876,13 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       workingDir: cwd,
       model: 'm',
     });
+    const dialogs = new Map<string, AskUserQuestionItem>();
     handle.setInteractionResolver(async (request) => {
       if (request.kind !== 'ask_user_question') {
         throw new Error(`unexpected interaction ${request.kind}`);
       }
       const question = request.questions[0]?.question ?? '';
-      if (question.includes('Confirm')) {
-        expect(request.questions[0]?.options).toEqual([
-          { label: '確認' },
-          { label: 'キャンセル' },
-        ]);
-      }
+      dialogs.set(request.requestId, request.questions[0]);
       const answer = question.includes('Pick')
         ? 'Beta'
         : question.includes('Confirm')
@@ -1918,6 +1914,10 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(await waitForResponse('confirm-1')).toMatchObject({
         confirmed: true,
       });
+      expect(dialogs.get('confirm-1')).toMatchObject({
+        options: [{ label: '確認' }, { label: 'キャンセル' }],
+        answerConstraints: { required: false, choices: ['確認', 'キャンセル'] },
+      });
 
       captured.onEvent!({
         type: 'extension_ui_request',
@@ -1940,6 +1940,68 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(await waitForResponse('editor-1')).toMatchObject({
         value: 'updated\ntext',
       });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([
+    ['selected label', 'Blue (Recommended)'],
+    ['custom text resembling a combined answer', '["Blue (Recommended)","note"]'],
+    ['dismissal', undefined],
+  ] as const)('requests a single optional value for extension select and responds once on %s', async (_, answer) => {
+    const handle = await start();
+    const id = 'extension-select';
+    const title = 'Pick a color';
+    const options = ['Red', 'Blue (Recommended)'];
+    const answers: Record<string, string> = {};
+    if (answer !== undefined) answers[title] = answer;
+    const resolve = vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'ask_user_question', answers }));
+    handle.setInteractionResolver(resolve);
+    try {
+      captured.onEvent!({ type: 'extension_ui_request', id, method: 'select', title, options });
+      await waitForResponse(id);
+      expect(resolve).toHaveBeenCalledExactlyOnceWith({
+        kind: 'ask_user_question',
+        requestId: id,
+        questions: [{
+          question: title,
+          header: title,
+          options: options.map(label => ({ label })),
+          answerConstraints: { required: false },
+        }],
+      });
+      expect(captured.sent.filter(message => message.id === id)).toEqual([{
+        type: 'extension_ui_response', id, ...(answer === undefined ? { cancelled: true } : { value: answer }),
+      }]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('only confirms an explicit, final Pi dialog choice', async () => {
+    const handle = await start();
+    const decisions: Record<string, Omit<Extract<InteractionDecision, { kind: 'ask_user_question' }>, 'kind'>> = {
+      cancel: { answers: { Proceed: '✕' } },
+      missing: { answers: {} },
+      empty: { answers: { Proceed: '' } },
+      note: { answers: { Proceed: '✓ later' } },
+      combined: { answers: { Proceed: JSON.stringify(['✓', 'note']) } },
+      conflicting: { answers: { Proceed: JSON.stringify(['✕', '✓']) } },
+      dismissed: { answers: { Proceed: '✓' }, dismissed: true },
+      skipped: { answers: { Proceed: '✓' }, skippedKeys: ['Proceed'] },
+      draft: { answers: { Proceed: '✓' }, inProgress: true },
+      confirm: { answers: { Proceed: '✓' } },
+    };
+    handle.setInteractionResolver(async (request) => {
+      if (request.kind !== 'ask_user_question') throw new Error(`unexpected interaction ${request.kind}`);
+      return { kind: 'ask_user_question', ...decisions[request.requestId] };
+    });
+    try {
+      for (const id of Object.keys(decisions)) {
+        captured.onEvent!({ type: 'extension_ui_request', id, method: 'confirm', title: 'Proceed' });
+        expect(await waitForResponse(id)).toEqual({ type: 'extension_ui_response', id, confirmed: id === 'confirm' });
+      }
     } finally {
       await handle.close();
     }

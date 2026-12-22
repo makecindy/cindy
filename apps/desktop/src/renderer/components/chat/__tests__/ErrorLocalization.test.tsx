@@ -62,6 +62,51 @@ it('shows how to unblock a reserved workspace in the live and saved error and ke
   expect(screen.getByText(zhCN.logic.errors.worktreeReservationConflict)).toBeTruthy();
 });
 
+it.each([
+  'API Error: 400 Invalid input: maximum of 32 items allowed in input.',
+  JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }),
+])('explains an input item limit across live and saved errors without offering an empty retry (%#)', async message => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const hint = zhCN.chat.errorBanner.inputItemLimit;
+  const retry = vi.fn();
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} agentKind="pi" onRetry={vi.fn()} onContinueAfterError={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner errorText={message} onContinue={vi.fn()} onDismiss={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}><ErrorMessageCard message={message} /></I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} errorReason="invalid_request" retryText="draft" onRetry={retry} />
+  </I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('draft');
+});
+
+it.each([
+  'API Error: 400 Invalid request',
+  'Invalid input: maximum of 12 items allowed in tools.',
+  'Invalid input: maximum of 8 items allowed in input.images.',
+  JSON.stringify({ error: { message: 'Invalid request' }, debug: 'Invalid input: maximum of 91 items allowed in input.' }),
+])('keeps other invalid requests distinct from an input item limit (%s)', async message => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const resume = vi.fn();
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner errorText={message} onContinue={resume} onDismiss={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.queryByText(zhCN.chat.errorBanner.inputItemLimit)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(resume).toHaveBeenCalledOnce();
+});
+
 it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });

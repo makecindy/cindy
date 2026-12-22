@@ -16,7 +16,7 @@ import { formatDuration } from '@cindy/maker-shared/message-render';
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import { collectPluginInvocations, type PluginInvocation } from './pluginInvocations';
 import type { MobileBotStartedTask } from './companionStartedTasks';
-import { extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
+import { extractTurnFiles, extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { placeBotTaskCardsAfterIntroduction, readBotCollaborationMeta, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { readBotDirectMessageMeta, type BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
 import type { MobileSystemCardData, RemoteMessage, RemoteMessageRole } from '@/session/types';
@@ -252,8 +252,19 @@ interface ToolUsePayload extends MessageNormalizeToolUse {
   diff?: NormalizedToolDiff;
 }
 
+interface SettledToolResultProjection {
+  secondaryBody: string | undefined;
+  toolName: string;
+  identityName: string;
+  media: NormalizedToolMedia[];
+  files: PayloadToolFile[];
+  cardIds: string[];
+  turnEndCardIds: string[];
+}
+
 const toolResultPreviewByContent = new WeakMap<object, { language: string; preview: string }>();
 const toolUsePayloadByMessage = new WeakMap<RemoteMessage, ToolUsePayload>();
+const toolResultProjectionByMessage = new WeakMap<RemoteMessage, SettledToolResultProjection>();
 
 export function normalizeRemoteMessages(
   messages: readonly RemoteMessage[],
@@ -393,6 +404,7 @@ export function normalizeRemoteMessages(
         continue;
       }
       const secondaryBody = toolResultContentFor(message, tool, toolResultPairing);
+      const projection = projectToolResult(message, tool, secondaryBody, identity.mcpToolName ?? identity.toolName);
       result.push({
         key: messageNormalizeKey(message),
         source: message,
@@ -402,10 +414,10 @@ export function normalizeRemoteMessages(
         body: interactionTool ? contentToPreview(tool.input) : tool.summary,
         secondaryBody,
         ...(orcaDispatchEvidence && { orcaDispatchEvidence }),
-        media: toolStepMedia(tool.toolName, secondaryBody),
-        files: extractPayloadToolResultFiles(secondaryBody ?? ''),
-        cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),
-        turnEndCardIds: extractPayloadTurnEndCardIds(secondaryBody ?? ''),
+        media: projection.media,
+        files: projection.files,
+        cardIds: projection.cardIds,
+        turnEndCardIds: projection.turnEndCardIds,
         diff: tool.diff,
         align: 'agent',
         createdAt: message.createdAt,
@@ -824,6 +836,28 @@ function toolResultContentFor(
   pairing: MessageToolResultPairing<RemoteMessage>,
 ): string | undefined {
   return pairing.resultContentFor(message, tool);
+}
+
+function projectToolResult(
+  message: RemoteMessage,
+  tool: ToolUsePayload,
+  secondaryBody: string | undefined,
+  identityName: string,
+): SettledToolResultProjection {
+  const cached = toolResultProjectionByMessage.get(message);
+  if (cached && cached.secondaryBody === secondaryBody && cached.toolName === tool.toolName && cached.identityName === identityName) return cached;
+  const turnFiles = extractTurnFiles(identityName, secondaryBody ?? '');
+  const projection: SettledToolResultProjection = {
+    secondaryBody,
+    toolName: tool.toolName,
+    identityName,
+    media: toolStepMedia(tool.toolName, secondaryBody),
+    files: [...turnFiles, ...extractPayloadToolResultFiles(secondaryBody ?? '').filter(file => !turnFiles.some(item => item.url === file.url))],
+    cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),
+    turnEndCardIds: extractPayloadTurnEndCardIds(secondaryBody ?? ''),
+  };
+  toolResultProjectionByMessage.set(message, projection);
+  return projection;
 }
 
 function parseToolUse(message: RemoteMessage): ToolUsePayload {

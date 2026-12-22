@@ -138,6 +138,7 @@ export interface RunModelGroupBeforeSendPorts {
   releaseForeignProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string }): Promise<void> | void;
   writeSwitchNote?(sessionId: string, note: ModelGroupRouteNote, clientId: string): Promise<void>;
   describeCause?(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string;
+  onSwitchCandidateFailed?(target: ModelGroupTurnDecisionSwitch['target'], error: unknown): void;
   commitRoutePick(decisionId: string): void;
   runAsOwner?<T>(work: () => Promise<T>): Promise<T>;
 }
@@ -681,6 +682,7 @@ export async function runModelGroupBeforeSend(
           if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
           throw error;
         }
+        ports.onSwitchCandidateFailed?.(currentDecision.target, error);
         log.warn('model group pre-send switch candidate failed; trying next candidate', {
           sessionId,
           cause: currentDecision.cause,
