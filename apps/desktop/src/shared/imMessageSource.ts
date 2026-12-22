@@ -22,6 +22,7 @@ export interface ImMessageSource {
   origin?: ImMessageOrigin;
   wecomDirectReply?: { botContextId: string; companionId: string; userId: string };
   telegramDirectReply?: { botContextId: string; companionId: string; userId: string };
+  feishuDirectReply?: { botContextId: string; companionId: string; userId: string; bindingTag?: string };
   feishuReply?: { botContextId: string; ownerId: string; scopeKey: string; parentMessageId?: string };
 }
 

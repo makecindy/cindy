@@ -99,7 +99,7 @@ import {
 } from '../remote-agent/sendDiagnostics.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { mergeManualQueueContent } from './manualQueueMergeCore.js';
-import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt, QUEUE_BATCH_MAX_ITEMS, QUEUE_BATCH_MAX_CHARS, combineQueuedTurnMessages, queuedTurnBatchSource, sameQueueBatchDispatchOptions, queueBatchTextLength, queuedBatchDeliveryUncertain } from './queuedTurnBatch.js';
+import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt, QUEUE_BATCH_MAX_ITEMS, QUEUE_BATCH_MAX_CHARS, combineQueuedTurnMessages, queuedTurnBatchSource, sameReplySource, sameQueueBatchDispatchOptions, queueBatchTextLength, queuedBatchDeliveryUncertain } from './queuedTurnBatch.js';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
@@ -6569,7 +6569,7 @@ export class AgentInputCoordinator {
     const followerStart = state.pendingQueue.indexOf(head) + 1;
     if (replay) {
       for (const [index, item] of state.pendingQueue.slice(followerStart, followerStart + replay.followers.length).entries()) {
-        if (item !== replay.followers[index] || this.blocksCombinedQueueDispatch(item) || isDeferred?.(item)
+        if (!sameReplySource(head.autoReviewUserText, item.autoReviewUserText) || item !== replay.followers[index] || this.blocksCombinedQueueDispatch(item) || isDeferred?.(item)
           || this.isQueueItemEditLocked(state, item.clientId)
           || this.isPendingSessionInputExpired(item)) break;
         if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
@@ -7046,8 +7046,9 @@ export class AgentInputCoordinator {
       }
       head = items[0]!;
       const screenedSource = replay?.source ?? queuedTurnBatchSource(head);
-      const boundary = replay ? -1 : items.findIndex((item, index) => index > 0 &&
-        (!screenedSource || queuedTurnBatchSource(item) !== screenedSource || !sameQueueBatchDispatchOptions(head, item)));
+      const boundary = items.findIndex((item, index) => index > 0 && (replay
+        ? !sameReplySource(head.autoReviewUserText, item.autoReviewUserText)
+        : !screenedSource || queuedTurnBatchSource(item) !== screenedSource || !sameQueueBatchDispatchOptions(head, item)));
       if (boundary > 0) {
         this.restoreBatchRows(state, items.splice(boundary), active.queueOrderAtPickup);
         active.replyInputClientIds = items.map(item => item.clientId);

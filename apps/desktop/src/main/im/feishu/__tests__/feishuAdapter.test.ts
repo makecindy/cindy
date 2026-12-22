@@ -146,6 +146,40 @@ describe('feishu ImChannelAdapter characterization', () => {
   scopeMocks.root = path.join(os.tmpdir(), 'xdt-feishu-adapter-test');
   scopeMocks.join = path.join;
 
+  it('pins a verified owner before first card setup and rejects a later binding of the same owner', () => {
+    let binding: string | null = null;
+    let n = 0;
+    const cardBindingGeneration = (create = false) => {
+      if (create && !binding) binding = 'generation-' + ++n;
+      return binding;
+    };
+    const bound = buildFeishuAdapter(Object.assign({}, fakeIm, { cardBindingGeneration }), CONFIG);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_guest')()).toBe(false);
+    expect(n).toBe(0);
+    const first = bound.captureOwnerReply!('cli_abc', 'ou_owner');
+    expect(n).toBe(1);
+    expect(first.bindingTag).toMatch(/^[a-f0-9]{64}$/);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_owner', first.bindingTag)()).toBe(true);
+    cardBindingGeneration(true);
+    expect(first()).toBe(true);
+    binding = null;
+    expect(first()).toBe(false);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_owner', first.bindingTag)()).toBe(false);
+    expect(n).toBe(1);
+    const next = bound.captureOwnerReply!('cli_abc', 'ou_owner');
+    expect(next()).toBe(true);
+    expect(next.bindingTag).not.toEqual(first.bindingTag);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_owner', first.bindingTag)()).toBe(false);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_owner', null)()).toBe(false);
+    expect(first()).toBe(false);
+    expect(n).toBe(2);
+  });
+
+  it('does not authorize a missing owner generation', () => {
+    const bound = buildFeishuAdapter(Object.assign({}, fakeIm, { cardBindingGeneration: () => null }), CONFIG);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_owner')()).toBe(false);
+  });
+
   it('restores only the bound companion group or topic on the connected bot', () => {
     const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
     expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBe('g/oc_group');

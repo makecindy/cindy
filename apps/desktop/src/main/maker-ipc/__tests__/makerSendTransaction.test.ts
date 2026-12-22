@@ -1144,6 +1144,19 @@ it.each(['before preparation', 'after preparation'] as const)('keeps a host wake
 });
 
 describe('launcher pre-provider persistence', () => {
+  it.each([['A', 'B'], ['A', ''], ['', 'A']])('rejects mixed reply origins %s and %s before dispatch', async (a, b) => {
+    const { deps, session } = createDeps();
+    const row = (id: string, clientId: string) => ({ clientId: id, content: id,
+      [FORWARDED_REQUEST_RECEIPT]: { kind: 'agent-request' as const,
+        ...(clientId ? { request: { sessionId: 'session-1', clientId, plainBody: true as const } } : {}) },
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'mixed', undefined, {
+      persistUserMessage: row('first', a), [QUEUED_TURN_BATCH]: [row('second', b)],
+    })).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(session.send).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+  });
+
   it.each(['accepted', 'second-write-failed'] as const)('persists all queued rows before the single provider send: %s', async phase => {
     const { deps, session } = createDeps();
     const receipts: string[] = [];

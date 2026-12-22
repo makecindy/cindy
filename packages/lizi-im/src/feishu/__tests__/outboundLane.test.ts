@@ -203,7 +203,9 @@ describe('feishu outbound lane routing', () => {
     outbound.pushReplyAnchor(lane, 'om_first');
     outbound.pushReplyAnchor(lane, 'om_second');
     const handle = await start(lane);
-    larkMocks.patch.mockRejectedValueOnce(new Error('card no longer editable'));
+    larkMocks.patch.mockRejectedValueOnce(Object.assign(new Error('card no longer editable'), {
+      response: { status: 400, data: { code: 230002 } },
+    }));
     await handle.finalize('answer');
     if (thread) {
       expect(larkMocks.reply.mock.calls[1][0].path).toEqual({ message_id: 'om_first' });
@@ -215,6 +217,35 @@ describe('feishu outbound lane routing', () => {
       }));
     }
     expect(larkMocks.request).not.toHaveBeenCalled();
+    const next = await start(lane);
+    expect(larkMocks.reply.mock.calls.at(-1)?.[0].path).toEqual({ message_id: 'om_second' });
+    next.close();
+  });
+
+  it.each([{ status: 503, code: 230002 }, { status: 400, code: '230002' }, { status: 400, code: 0 }])(
+    'treats ambiguous errors as unknown ($status, $code)', async ({ status, code }) => {
+      const handle = await start('ou_owner');
+      larkMocks.patch.mockRejectedValueOnce(Object.assign(new Error('ambiguous'), { response: { status, data: { code } } }))
+        .mockResolvedValueOnce({ code: 0 });
+      expect(await handle.finalizeDelivered!('answer')).toBe(true);
+      expect(larkMocks.patch).toHaveBeenCalledTimes(2);
+      for (const n of [1, 2]) {
+        expect(larkMocks.patch).toHaveBeenNthCalledWith(n, expect.objectContaining({ path: { message_id: handle.messageId } }));
+      }
+      expect(larkMocks.create).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([400, 503])('does not resend after an unknown update followed by HTTP %s', async status => {
+    const lane = 'g/oc_chat';
+    outbound.pushReplyAnchor(lane, 'om_first');
+    outbound.pushReplyAnchor(lane, 'om_second');
+    const handle = await start(lane);
+    larkMocks.patch.mockRejectedValueOnce(new Error('response lost'))
+      .mockRejectedValueOnce(Object.assign(new Error('rejected'), { response: { status, data: { code: 230002 } } }));
+    expect(await handle.finalizeDelivered!('body-marker')).toBe(false);
+    expect(larkMocks.patch).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify([larkMocks.create.mock.calls, larkMocks.reply.mock.calls])).not.toContain('body-marker');
     const next = await start(lane);
     expect(larkMocks.reply.mock.calls.at(-1)?.[0].path).toEqual({ message_id: 'om_second' });
     next.close();

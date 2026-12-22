@@ -403,6 +403,22 @@ describe('downloadAttachments: 账号换代与群历史', () => {
     };
   }
 
+  it('stops the remaining batch and discards a staged file when the private binding changes', async () => {
+    let current = true;
+    const discard = vi.fn(async () => {});
+    const files = { stage: vi.fn<IMHostFileStaging['stage']>(async () => {
+      current = false;
+      return { absPath: '/staged/file', discard };
+    }) };
+    wireHost({ files });
+    const { client, get } = makeClient(Buffer.from('pdf'), 'application/pdf');
+    const result = await downloadAttachments(client, 'om_1', [pdfRef, pdfRef], { isCurrent: () => current });
+    expect(get).toHaveBeenCalledOnce();
+    expect(files.stage).toHaveBeenCalledOnce();
+    expect(discard).toHaveBeenCalledOnce();
+    expect(result.attachments).toEqual([]);
+  });
+
   it('下载期间换账号: 不写入 host, 标为下载失败', async () => {
     const files = makeFiles();
     const { scope, switchAccount } = switchableScope();

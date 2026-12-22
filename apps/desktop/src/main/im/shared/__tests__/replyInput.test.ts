@@ -16,6 +16,9 @@ vi.mock('../../../localDb/client/current', () => ({
   } }) }) } }),
 }));
 import { activateImAccountBoundary, deactivateImAccountBoundary, ImAccountScopeClosedError } from '../../accountBoundary';
+import { captureAgentRequest, ownerChannelInputEvidence } from '../../../maker-ipc/forwardedRequest';
+import { channelReplyRequestFor } from '../../../maker-ipc/channelTurnSignal';
+import { createImUserMessagePersistence } from '../../messagePersistenceCore';
 import { readChannelReplyInput, verifiedReplyInput } from '../replyInput';
 
 beforeEach(() => {
@@ -58,6 +61,32 @@ describe('verified reply input', () => {
 });
 
 describe('readChannelReplyInput', () => {
+  it('keeps the Feishu input through delegation and a return receipt despite a newer desktop input', async () => {
+    const source = { im: 'feishu', feishuDirectReply: { botContextId: 'cli_a', companionId: 'buddy', userId: 'ou_owner', bindingTag: 'private-tag' } };
+    const persist = createImUserMessagePersistence({
+      createMessage: async (_, row) => { mocks.input = { agentMeta: JSON.stringify(row.agentMeta) }; },
+      patchMessageAgentMeta: vi.fn(), broadcastMessageAgentMetaUpdate: vi.fn(),
+      enqueueDurableWrite: async (_session, _label, write) => write({}),
+    });
+    const saved = await persist({ sessionId: 'canonical', text: 'delegate', source, autoReviewOwnerTurn: true });
+    expect(saved).not.toBeNull();
+    const lane = { requesterIsOwner: true, inputClientId: saved!.clientId };
+    const evidence = await ownerChannelInputEvidence(lane, async id => id === saved!.clientId ? 'delegate' : null);
+    const latest = vi.fn(async () => []);
+    const outbound = await captureAgentRequest('canonical', 'do work', evidence, latest, true, true, 'worker');
+    const returned = await captureAgentRequest('worker', 'done', { clientId: 'worker-turn',
+      delegatedRequest: outbound.autoReviewUserText.request }, latest, true, false, 'canonical');
+    expect(JSON.stringify([outbound, returned])).not.toContain('private-tag');
+    const request = channelReplyRequestFor(returned.autoReviewUserText);
+    expect(request).toEqual({ sessionId: 'canonical', clientId: saved!.clientId });
+    expect(latest).not.toHaveBeenCalled();
+    expect(await readChannelReplyInput(request!.sessionId, request!.clientId)).toEqual(source);
+    expect(mocks.where).toHaveBeenCalledWith(expect.arrayContaining([['inputSession', 'canonical'], ['inputClient', saved!.clientId],
+      ['inputRole', 'user'], ['rewindAt', null]]));
+    const local = await captureAgentRequest('canonical', 'local', { clientId: 'desktop', authoredText: 'local' }, latest, true, true, 'worker');
+    expect(channelReplyRequestFor(local.autoReviewUserText)?.clientId).toBe('desktop');
+  });
+
   it('returns stored telegram, wecom, feishu, and lark sources and ignores unsupported channels', async () => {
     const telegramSource = {
       im: 'telegram',

@@ -10683,6 +10683,27 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(batch.get('c')).toEqual({ accepted: 1, rollback: 0, commit: 1 });
   });
 
+  it.each([['A', 'B'], ['B', 'A'], ['A', ''], ['', 'A'], ['A', 'A']])('isolates queued reply origins %s and %s', async (first, second) => {
+    const h = createHarness();
+    const sid = 'canonical';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    for (const [i, clientId] of [first, second].entries()) {
+      h.coordinator.enqueue(sid, makeItem('row-' + i, 'body-' + i, {
+        origin: { kind: 'session', senderSessionId: 'worker', displayText: 'body-' + i, dispatchReceipt: { status: 'done' } },
+        autoReviewUserText: { kind: 'agent-request', ...(clientId ? { request: { sessionId: sid, clientId, plainBody: true } } : {}) },
+      }));
+    }
+    finishTurn(h, sid);
+    await flush();
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(first === second ? ['row-0', 'row-1'] : ['row-0']);
+    if (first !== second) {
+      finishTurn(h, sid);
+      await flush();
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['row-1']);
+    }
+  });
+
   it('replays a dispatched batch in one send after a zero-output failure without duplicating history', async () => {
     const h = createHarness();
     const sid = 'batch-zero-output-retry';

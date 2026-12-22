@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isFeishuMessageId } from './codec.js';
-import { getHost, getLog, getScope } from './moduleScope.js';
+import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import type { BotCredentials, FeishuService } from './internal-types.js';
 
 const KEY_APP_ID = 'feishu_bot_app_id';
@@ -89,7 +89,15 @@ type TopicRoots = {
   roots: Record<string, string | { replyTo: string } | { unavailable: true } | null>;
 };
 
+const bindingSlot = Symbol('feishu.ownerBinding');
+const bindingState = () => scopeSlot(bindingSlot, () => ({ revision: 0 }));
+
+export function ownerBindingRevision(): number {
+  return bindingState().revision;
+}
+
 function clearCardBinding(): void {
+  bindingState().revision++;
   getHost().secrets.remove(K(KEY_CARD_BINDING));
 }
 

@@ -125,6 +125,39 @@ afterEach(() => {
   defaultHttpInstance.defaults.adapter = originalAdapter;
 });
 
+it('checks each direct reply again after SDK authentication without blocking the current owner', async () => {
+  const im = createRestTestIM(true);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const recipients: string[] = [];
+  let owner = 'ou_old';
+  defaultHttpInstance.defaults.adapter = async config => {
+    const token = config.url?.endsWith('/tenant_access_token/internal');
+    if (token) {
+      entered.resolve();
+      await resume.promise;
+    } else {
+      recipients.push(JSON.parse(config.data).receive_id);
+    }
+    const data = token ? { code: 0, tenant_access_token: crypto.randomUUID(), expire: 7200 }
+      : { code: 0, data: { message_id: 'om_card' } };
+    return { config, data, status: 200, statusText: 'OK', headers: {} };
+  };
+  await runInScope(im.scope, async () => {
+    bindClient(credentials);
+    const open = (id: string) => im.startStreamingText(id, 'working', { verifyDirectReply: async () => id === owner });
+    const stale = open(owner);
+    await entered.promise;
+    expect(recipients).toEqual([]);
+    owner = 'ou_current';
+    const current = open(owner);
+    resume.resolve();
+    await expect(stale).rejects.toThrow();
+    (await current).close();
+    expect(recipients).toEqual(['ou_current']);
+  });
+});
+
 it('keeps the four permission subjects from a refused group membership check', async () => {
   const im = createRestTestIM(true);
   const subjects = ['im:chat:readonly', 'im:chat', 'im:chat.group_info:readonly', 'im:chat.members:read'];

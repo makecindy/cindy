@@ -17,7 +17,7 @@ import { isIMessageSteeringEnabled } from '../../imessage/steering';
 import { findImQuestionReply } from '../questionPresentation';
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { awaitBotPermissionDispatch, withBotPermissionChangeForBot } from '../../../maker-ipc/botPermissionDispatch';
-import { readChannelToolScope, type IMessageToolScope } from '../channelToolScope';
+import { readFeishuReplyFileScope, readChannelToolScope, type IMessageToolScope } from '../channelToolScope';
 import type { ChannelIM } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
@@ -653,6 +653,111 @@ describe('turnRunner: connection handed to a companion bot', () => {
     h.emit({ type: 'done', data: {} } as AgentEvent);
     await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledOnce());
     expect(commitFinal).toHaveBeenCalledWith(expect.objectContaining({ userId: OWNER, text: 'answer', terminal: 'done' }));
+  });
+
+  it.each(['feishu', 'lark'])('persists %s direct reply only for canonical owner messages', async im => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu', messageSourceIm: () => im,
+      captureOwnerReply: () => Object.assign(() => true, { bindingTag: 'inbound-generation' }) }, fakeRepo, fakeCards,
+      { companion: companion as unknown as ImCompanionRouteDeps });
+    const args = { botContextId: BOT_CONTEXT, userId: OWNER, text: 'delegate', requesterIsOwner: true };
+    const early = await runner.persistInboundUserMessageEarly!(args);
+    expect(early).toEqual({ sessionId: 'mimi-main', clientId: 'client-1', feishuBindingTag: 'inbound-generation' });
+    const source = expect.objectContaining({ im, feishuDirectReply: {
+      botContextId: BOT_CONTEXT, companionId: 'bot-mimi', userId: OWNER, bindingTag: 'inbound-generation',
+    } });
+    expect.soft(mocks.persistUserMessage.mock.lastCall?.[0].source).toEqual(source);
+    await runner.runAgentTurn({ ...args, attachments: [], userMessageId: 'om_delegate', prePersistedUserMessage: early! });
+    expect(mocks.persistUserMessage.mock.lastCall?.[0]).toMatchObject({ existingClientId: 'client-1', source });
+  });
+
+  it.each(['feishu', 'lark'])('does not refresh an early %s authorization when acceptance follows a rebind', async im => {
+    let binding = 'before';
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu', messageSourceIm: () => im,
+      captureOwnerReply: (_bot, _user, expected) => {
+        const captured = expected === undefined ? binding : expected;
+        return Object.assign(() => captured === binding, { bindingTag: captured ?? undefined });
+      },
+    }, fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
+    const args = { botContextId: BOT_CONTEXT, userId: OWNER, text: 'delegate', requesterIsOwner: true };
+    const early = await runner.persistInboundUserMessageEarly!(args);
+    expect(early).toBeTruthy();
+    binding = 'after';
+    for (const previous of [early!, { sessionId: 'mimi-main', clientId: 'legacy' }]) {
+      await runner.runAgentTurn({ ...args, attachments: [], userMessageId: 'old', prePersistedUserMessage: previous });
+    }
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.lastCall?.[0].source.feishuDirectReply.bindingTag).toBe('before');
+    await runner.runAgentTurn({ ...args, attachments: [], userMessageId: 'new' });
+    expect(mocks.persistUserMessage.mock.lastCall?.[0].source.feishuDirectReply.bindingTag).toBe('after');
+  });
+
+  it('preserves guest lane persistence without obtaining owner reply authorization', async () => {
+    const captureOwnerReply = vi.fn(() => () => false);
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu', captureOwnerReply,
+      companionLane: userId => ({ kind: 'guest-dm', userId }),
+    }, fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
+    const saved = await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT, userId: 'ou_guest', text: 'guest', requesterIsOwner: true,
+    });
+    expect(saved).toBeTruthy();
+    expect(captureOwnerReply).not.toHaveBeenCalled();
+    expect(mocks.persistUserMessage.mock.lastCall?.[0].source).not.toHaveProperty('feishuDirectReply');
+  });
+
+  it.each(['guest', 'group', 'unknown'])('omits Feishu direct reply for %s', async kind => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards,
+      { companion: companion as unknown as ImCompanionRouteDeps });
+    await runner.persistInboundUserMessageEarly!({ botContextId: BOT_CONTEXT, userId: kind === 'group' ? 'g/oc_group' : OWNER,
+      text: 'request', requesterIsOwner: kind === 'unknown' ? undefined : kind === 'group' });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.lastCall?.[0].source).not.toHaveProperty('feishuDirectReply');
+  });
+
+  it.each(['cold', 'warm'])('sends one final Feishu direct reply without tool access on a %s session', async mode => {
+    try {
+      runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu',
+        im: { ...fakeAdapter.im, getStatus: () => ({ kind: 'connected' as const, appId: BOT_CONTEXT }) },
+        replyFileTransport: () => ({ getBotAppId: () => BOT_CONTEXT, getOwnerOpenId: () => OWNER, sendReplyFile: vi.fn() }),
+      }, fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
+      const h = makeSessionHarness('mimi-main');
+      Object.assign(h.session, { instanceId: 'feishu-' + mode });
+      harnesses.set(h.session.id, h);
+      const stream = streamingHandleStub();
+      mocks.im.startStreamingText.mockResolvedValue(stream);
+      const finish = (text: string) => {
+        h.emit({ type: 'text', data: { text, isFinal: true } } as AgentEvent);
+        h.emit({ type: 'done', data: {} } as AgentEvent);
+      };
+      if (mode === 'warm') {
+        await runTurn(OWNER, 'delegate');
+        finish('accepted');
+        await vi.waitFor(() => expect(stream.finalize).toHaveBeenCalledOnce());
+        stream.finalize.mockClear();
+        mocks.im.startStreamingText.mockClear();
+      }
+      const request = { sessionId: h.session.id, clientId: 'client-1' };
+      const check = vi.fn(async () => true);
+      const route = { attached: false, replyInputBound: true, replyRequest: request, finalRouteCurrent: check };
+      runner.attachSessionOutput(h.session, OWNER, route, 'other-task');
+      const ctx = { sessionId: h.session.id, sessionInstanceId: h.session.instanceId };
+      expect.soft(readFeishuReplyFileScope(ctx)).toBeNull();
+      expect(readChannelToolScope(ctx)).toBeNull();
+      finish('worker result');
+      h.emit({ type: 'done', data: {} } as AgentEvent);
+      runner.noteChannelTurnSource(h.session, 'local-only');
+      finish('private desktop text');
+      await vi.waitFor(() => expect(stream.finalize).toHaveBeenCalledExactlyOnceWith('worker result'));
+      expect(mocks.im.startStreamingText).toHaveBeenCalledExactlyOnceWith(OWNER, undefined, {
+        threadTs: undefined, activeOnly: true, verifyDirectReply: expect.any(Function),
+      });
+      check.mockResolvedValue(false);
+      runner.attachSessionOutput(h.session, OWNER, route, 'other-task');
+      finish('revoked');
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(3));
+      expect(stream.finalize).toHaveBeenCalledTimes(1);
+    } finally {
+      await runner.disposeOneSession('mimi-main');
+    }
   });
 
   it('stamps telegramDirectReply only on canonical owner-dm turns (including early persist) and delivers bound callbacks', async () => {

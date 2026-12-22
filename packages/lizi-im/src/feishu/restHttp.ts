@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Cache, Client } from '@larksuiteoapi/node-sdk';
 
 export type FeishuHttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
@@ -6,6 +7,12 @@ export interface FeishuRequestGuard {
   assertCurrent(): void;
 }
 type HttpInstance = FeishuHttpInstance;
+
+const replyAuthorization = new AsyncLocalStorage<() => Promise<void>>();
+
+export function withFeishuReplyAuthorization<T>(check: (() => Promise<void>) | undefined, send: () => T): T {
+  return check ? replyAuthorization.run(check, send) : send();
+}
 
 const platformFailure = 'Feishu platform request failed';
 const transportCodes = new Set([
@@ -204,6 +211,8 @@ export function createFeishuTenantRest(
     }
 
     try {
+      const authorize = replyAuthorization.getStore();
+      if (authorize && method !== 'GET') await authorize();
       const response = await http().request(opts);
       if (isFeishuTenantTokenRejection(response)) return onRejection(() => response);
       return response;

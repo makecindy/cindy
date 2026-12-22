@@ -5,7 +5,7 @@ import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
 import { byokModelRelayErrorReason } from '@cindy/maker-shared/error-redaction';
 import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
-import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
+import { sameReplySource, QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import {
   CodexAccountReadDeferred, codexAccountReadRetryAttempt, codexAccountReadRetryIdentities,
@@ -141,7 +141,7 @@ import {
 } from '../im/shared/channelSessionLanes.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
-import { channelReplyRequestFor, scheduledChannelReplyRequest, HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
+import { ChannelReplyUnavailableError, channelReplyRequestFor, scheduledChannelReplyRequest, HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
@@ -2168,6 +2168,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           const parsed = readPersistUserMessageOption({ persistUserMessage: row });
           return parsed ? [parsed] : [];
         });
+      if (additionalPersistRows.length !== (requestedSendOpts[QUEUED_TURN_BATCH]?.length ?? 0) ||
+          additionalPersistRows.some(row => !sameReplySource(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT], row[FORWARDED_REQUEST_RECEIPT]))) {
+        throw new ChannelReplyUnavailableError();
+      }
       const persistedBatchRows = new Set<string>();
       const headBatchClientId = persistUserMessage?.clientId;
       const directDesktopContext = readDesktopQueueSendContext(persistUserMessage, so);

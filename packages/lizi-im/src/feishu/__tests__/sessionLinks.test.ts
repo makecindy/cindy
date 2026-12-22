@@ -35,7 +35,7 @@ describe('Feishu session links', () => {
           { tag: 'markdown', content: link, text_size: 'notation' },
         ] }),
         { tag: 'markdown', content: link },
-      ] } }));
+      ] } }), 'confirmed');
     } finally {
       vi.useRealTimers();
     }

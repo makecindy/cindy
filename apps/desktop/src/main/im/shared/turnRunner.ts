@@ -224,7 +224,7 @@ import {
   type ImSessionRow,
 } from './sessionRepo';
 import type { ImCardBuilders } from './cardBuilders';
-import type { ImChannelAdapter } from './types';
+import type { ImChannelAdapter, OwnerReplyGuard } from './types';
 import {
   companionLaneRouteKey,
   type ImCompanionRouteDeps,
@@ -276,6 +276,7 @@ interface TurnState {
   streamingHandle: StreamingTextHandle | null;
   streamingHandlePromise: Promise<StreamingTextHandle | null> | null;
   streamingStartFailed: boolean;
+  directReply?: { current: () => Promise<boolean>; unconfirmed: () => Promise<void> };
   streamingOutputInvalidated: boolean;
   sentStructuredPlan: boolean;
   outboundTurnToken: string | null;
@@ -326,6 +327,7 @@ interface QueuedSend {
   contextSnapshot?: ImContextSnapshot;
   wecomDirectReply?: ImMessageSource['wecomDirectReply'];
   telegramDirectReply?: ImMessageSource['telegramDirectReply'];
+  feishuDirectReply?: ImMessageSource['feishuDirectReply'];
   messageOrigin?: ImMessageOrigin;
   autoReviewReferences?: AutoReviewUserReferences;
   turn: TurnState;
@@ -455,7 +457,14 @@ type DefaultRouteTargetResolution =
   | { target: RouteTarget; missingAuth?: never }
   | { target: null; missingAuth: ImAuthRouteStatus & { agentKind: EngineKind; model: string } };
 
+interface EarlyImInput {
+  sessionId: string;
+  clientId: string;
+  feishuBindingTag?: string;
+}
+
 export interface ImRunAgentTurnArgs {
+  ownerReply?: OwnerReplyGuard;
   beforeProviderStart?: () => Promise<void>;
   isInputCurrent?: () => boolean;
   sourceDescription?: string;
@@ -486,7 +495,7 @@ export interface ImRunAgentTurnArgs {
   groupHistoryAccess?: GroupHistoryAccessScope;
   channelToolScope?: ChannelToolScope;
   ackReactionIdPromise?: Promise<string | null> | null;
-  prePersistedUserMessage?: { sessionId: string; clientId: string };
+  prePersistedUserMessage?: EarlyImInput;
   onEarlyReject?(reason: string, text: string): Promise<boolean> | boolean;
 }
 
@@ -521,6 +530,7 @@ export interface ImTurnRunner {
   noteChannelTurnSource(session: MakerSession, source: ChannelTurnSource | undefined, request?: ChannelReplyRequest): boolean;
   runAgentTurn(args: ImRunAgentTurnArgs): Promise<void>;
   persistInboundUserMessageEarly?: (args: {
+    ownerReply?: OwnerReplyGuard;
     botContextId: string;
     userId: string;
     scopeKey?: string;
@@ -529,7 +539,7 @@ export interface ImTurnRunner {
     protectedContent?: boolean;
     requesterIsOwner?: boolean;
     messageOrigin?: ImMessageOrigin;
-  }) => Promise<{ sessionId: string; clientId: string } | null>;
+  }) => Promise<EarlyImInput | null>;
   dispatchAgentTurn(
     args: ImRunAgentTurnArgs & {
       queueMode: 'external';
@@ -1003,6 +1013,16 @@ export function createTurnRunner(
       (isImChatSettingsChannel(channel) && imChatIdOfLane(channel, args.userId) !== null);
   }
 
+  function ownerReplyFor(args: Pick<ImRunAgentTurnArgs, 'requesterIsOwner' | 'notificationSessionId' |
+    'scopeKey' | 'userId' | 'botContextId' | 'ownerReply' | 'prePersistedUserMessage'>): OwnerReplyGuard | undefined {
+    if (channel !== 'feishu' || args.requesterIsOwner !== true || args.notificationSessionId ||
+        args.scopeKey?.startsWith('feishu-topic:') || decodeFeishuLaneUserId(args.userId)) return;
+    if (args.ownerReply) return args.ownerReply;
+    const early = args.prePersistedUserMessage;
+    if (!early?.feishuBindingTag && adapter.companionLane?.(args.userId, args.scopeKey)?.kind !== 'owner-dm') return;
+    return adapter.captureOwnerReply?.(args.botContextId, args.userId, early ? early.feishuBindingTag ?? null : undefined);
+  }
+
   async function dispatchAgentTurnInternal(
     args: ImRunAgentTurnArgs & {
       recordTopicError?: RecordTopicError;
@@ -1013,6 +1033,12 @@ export function createTurnRunner(
     const checkNew = runtime.captureNewInput?.();
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
     const account = captureImAccountGeneration();
+    const ownerCurrent = ownerReplyFor(args);
+    if (ownerCurrent && (!ownerCurrent() || (args.prePersistedUserMessage &&
+        (!ownerCurrent.bindingTag || ownerCurrent.bindingTag !== args.prePersistedUserMessage.feishuBindingTag)))) {
+      await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
+      return { kind: 'rejected', reason: 'aborted' };
+    }
     const guestCapped = isPersonalGuest(args);
     if (guestCapped && !args.turnPermissionPolicy) {
       log.warn(`dropped group member turn without a permission policy channel=${channel}`);
@@ -1090,7 +1116,7 @@ export function createTurnRunner(
     }
     const preWireTurn = { sessionId: id, userId, scopeKey, attached: target.attached, cancelled: false };
     const isCurrent = () => !preWireTurn.cancelled && account !== null && isImAccountGenerationCurrent(account)
-      && args.isInputCurrent?.() !== false;
+      && ownerCurrent?.() !== false && args.isInputCurrent?.() !== false;
     const rejectCancelled = async (): Promise<ImTurnDispatch> => {
       await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
       return { kind: 'rejected', reason: 'aborted' };
@@ -1242,6 +1268,13 @@ export function createTurnRunner(
       }
       return await dispatchPreparedAgentTurn(args, cold ? { ...target, authChecked: false } : target, {
         checkNew,
+        bindingTag: ownerCurrent?.bindingTag,
+        directReply: ownerCurrent ? {
+          current: async () => account !== null && isImAccountGenerationCurrent(account) && ownerCurrent(),
+          unconfirmed: async () => {
+            if (account !== null && isImAccountGenerationCurrent(account)) await adapter.reportDeliveryFailure?.(id);
+          },
+        } : undefined,
         row: refreshed,
         sourceSwitchNotice: preWireSourceSwitchNotice,
         release: releaseOnce,
@@ -1259,6 +1292,8 @@ export function createTurnRunner(
     args: Parameters<typeof dispatchAgentTurnInternal>[0],
     target: RouteTarget,
     preWire: {
+      bindingTag?: string;
+      directReply?: TurnState['directReply'];
       checkNew?: () => void;
       row?: ImSessionRow;
       sourceSwitchNotice?: string | null;
@@ -1468,6 +1503,7 @@ export function createTurnRunner(
       streamingHandle: null,
       streamingHandlePromise: null,
       streamingStartFailed: false,
+      directReply: preWire.directReply,
       sentStructuredPlan: false,
       outboundTurnToken: null,
       streamingOutputInvalidated: false,
@@ -1674,7 +1710,7 @@ export function createTurnRunner(
     const item: QueuedSend = {
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
-      ...directReplySourceFor(target, botContextId, userId, args.requesterIsOwner),
+      ...directReplySourceFor(target, botContextId, userId, args.requesterIsOwner, preWire.bindingTag),
       ...(args.messageOrigin ? { messageOrigin: args.messageOrigin } : {}),
       ...(autoReviewReferences ? { autoReviewReferences } : {}),
       turn,
@@ -1818,10 +1854,14 @@ export function createTurnRunner(
     botContextId: string,
     userId: string,
     requesterIsOwner: boolean | undefined,
-  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply'> {
+    bindingTag: string | undefined,
+  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply' | 'feishuDirectReply'> {
     if (target.botOwned?.lane !== 'canonical' || requesterIsOwner !== true) return {};
     if (channel === 'wecom') {
       return { wecomDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
+    }
+    if (channel === 'feishu' && bindingTag) {
+      return { feishuDirectReply: { botContextId, companionId: target.botOwned.botId, userId, bindingTag } };
     }
     if (channel === 'telegram') {
       return { telegramDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
@@ -1845,6 +1885,7 @@ export function createTurnRunner(
             item.contextSnapshot,
             item.messageOrigin,
           ), ...(item.wecomDirectReply ? { wecomDirectReply: item.wecomDirectReply } : {}),
+          ...(item.feishuDirectReply ? { feishuDirectReply: item.feishuDirectReply } : {}),
           ...(item.telegramDirectReply ? { telegramDirectReply: item.telegramDirectReply } : {}),
           ...(item.channelToolScope?.channel === 'feishu' && item.channelToolScope.requesterIsOwner
             && item.turn.scopeKey?.startsWith('feishu-topic:') && item.channelToolScope.im.getOwnerOpenId()
@@ -3000,6 +3041,7 @@ export function createTurnRunner(
         state.makerSession.remoteHostId) return;
     const session = state.makerSession;
     if (adapter.replyFileTransport) {
+      if (channel === 'feishu' && state.replyInputBound && state.finalRouteCurrent) return;
       const transport = adapter.replyFileTransport();
       const botId = transport.getBotAppId();
       const owner = transport.getOwnerOpenId();
@@ -3241,7 +3283,9 @@ export function createTurnRunner(
       if (output.kind === 'rich-card') {
         for (const absPath of turn.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
       }
-      if (options && (options.process || options.plan)) await handle.finalize(finalView, options);
+      if (turn.directReply && handle.finalizeDelivered) {
+        if (!await handle.finalizeDelivered(finalView, options)) await turn.directReply.unconfirmed();
+      } else if (options && (options.process || options.plan)) await handle.finalize(finalView, options);
       else await handle.finalize(finalView);
     } catch (err) {
       if (output.kind === 'chunked-text') {
@@ -3813,10 +3857,7 @@ export function createTurnRunner(
     final = turn.done,
     options?: { includePlan?: boolean },
   ): string {
-    const rawBody = turn.outputCardPrefix
-      ? turn.outputCardPrefix + turn.presenter.wholeText()
-      : turn.presenter.wholeText();
-    const body = composeOutboundBody(rawBody, final);
+    const body = composeOutboundBody(turn.outputCardPrefix + turn.presenter.wholeText(), final);
     if (turn.done) return body;
     return turn.presenter.composeRunning(body, options);
   }
@@ -3839,16 +3880,16 @@ export function createTurnRunner(
     if (!handle) return;
     if (usesStructuredPlanPanel(turn)) {
       const plan = turn.presenter.planSnapshot();
-      if (plan) {
-        turn.sentStructuredPlan = true;
-        handle.replace(composeStreamingView(turn, false, { includePlan: false }), { plan });
-        return;
+      const updatePlan = !!plan || turn.sentStructuredPlan;
+      turn.sentStructuredPlan = !!plan;
+      const progressBody = composeOutboundBody(turn.outputCardPrefix + turn.presenter.wholeText(), turn.done);
+      const text = turn.done ? progressBody : turn.presenter.composeRunning(progressBody, { includePlan: !updatePlan });
+      if (updatePlan || text !== progressBody) {
+        handle.replace(text, { progressBody, ...(updatePlan ? { plan } : {}) });
+      } else {
+        handle.replace(text);
       }
-      if (turn.sentStructuredPlan) {
-        turn.sentStructuredPlan = false;
-        handle.replace(composeStreamingView(turn, false, { includePlan: false }), { plan: null });
-        return;
-      }
+      return;
     }
     handle.replace(composeStreamingView(turn));
   }
@@ -4012,6 +4053,9 @@ export function createTurnRunner(
       const handle = await richIm.startStreamingText(userId, undefined, {
         threadTs: scopeKey,
         ...(t.finalRouteCurrent ? { activeOnly: true } : {}),
+        ...(channel === 'feishu' && t.finalRouteCurrent ? { verifyDirectReply: async () =>
+          await t.finalRouteCurrent!() && sessionStates.get(makerSession.id) === state && state.makerSession === makerSession &&
+          state.userId === userId && state.scopeKey === scopeKey && !state.disposalIntent } : {}),
         ...(t.origin?.kind === 'scheduler' && isFeishuGroupTopic(userId) ? {
           readTopicBindingCreatedAt: async () => {
             const appId = adapter.replyFileTransport?.().getBotAppId();
@@ -4276,12 +4320,20 @@ export function createTurnRunner(
       if (t.finalRouteCurrent && (!await t.finalRouteCurrent() || sessionStates.get(state.makerSession.id) !== state)) return;
       const handle = await ensureTranspondHandle(state, t);
       if (sessionStates.get(state.makerSession.id) !== state) return;
+      if (channel === 'feishu' && t.finalRouteCurrent && (!await t.finalRouteCurrent() || sessionStates.get(state.makerSession.id) !== state)) {
+        handle.close();
+        return;
+      }
       if (t.held) for (const absPath of t.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
       const transpondProcess =
         !errMsg && !aborted && channel === 'feishu' && t.activity.plan.length > 0
           ? buildActivityRecord(t.activity, Date.now())
           : null;
-      if (transpondProcess) await handle.finalize(body, { process: transpondProcess });
+      if (channel === 'feishu' && handle.finalizeDelivered) {
+        const delivered = await handle.finalizeDelivered(body, transpondProcess ? { process: transpondProcess }
+          : structuredTranspondPlan ? { plan: structuredTranspondPlan } : undefined);
+        if (!delivered) throw new Error('FEISHU_DELIVERY_UNCONFIRMED');
+      } else if (transpondProcess) await handle.finalize(body, { process: transpondProcess });
       else if (structuredTranspondPlan) await handle.finalize(body, { plan: structuredTranspondPlan });
       else await handle.finalize(body);
     } catch (err) {
@@ -4935,15 +4987,17 @@ export function createTurnRunner(
               ? patchedCardHandle(turn.outputCardMessageId)
               : await output.im.startStreamingText(turn.userId, undefined, {
                   threadTs: turn.scopeKey,
+                  ...(turn.directReply ? { verifyDirectReply: turn.directReply.current } : {}),
                   ...(turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : {}),
                 });
         turn.streamingHandle = handle;
         return handle;
       } catch (err) {
         turn.streamingStartFailed = true;
-        turn.streamingOutputInvalidated =
+        turn.streamingOutputInvalidated = !!turn.directReply ||
           typeof err === 'object' && err !== null &&
           'code' in err && err.code === 'IM_OUTPUT_INVALIDATED';
+        await turn.directReply?.unconfirmed().catch(() => log.warn('channel delivery notice failed'));
         log.warn(
           `[${channel}/turn] initial streaming output start failed (phase=initial_stream_start): ${
             err instanceof Error ? err.message : String(err)
@@ -5605,7 +5659,7 @@ export function createTurnRunner(
       } catch {
       }
     }
-    if (!turn.streamingHandle && turn.mediaAbsPaths.length > 0) {
+    if (!turn.streamingHandle && (turn.mediaAbsPaths.length > 0 || (turn.directReply && hasVisibleTurnStreamContent(turn)))) {
       await ensureStreamingHandle(turn);
     }
     const abortedPlan = aborted ? turn.presenter.planSnapshot() : null;
@@ -5741,6 +5795,7 @@ export function createTurnRunner(
       } catch {
       }
     }
+    if (turn?.directReply && !turn.streamingHandle) await ensureStreamingHandle(turn);
     const msg = actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
       errData,
       isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData) ? {
@@ -6267,6 +6322,7 @@ export function createTurnRunner(
   }
 
   async function persistInboundUserMessageEarly(args: {
+    ownerReply?: OwnerReplyGuard;
     botContextId: string;
     userId: string;
     scopeKey?: string;
@@ -6275,10 +6331,11 @@ export function createTurnRunner(
     protectedContent?: boolean;
     requesterIsOwner?: boolean;
     messageOrigin?: ImMessageOrigin;
-  }): Promise<{ sessionId: string; clientId: string } | null> {
+  }): Promise<EarlyImInput | null> {
     if (args.protectedContent === true) return null;
     if (isPersonalGuest(args)) return null;
     if (args.text.length === 0 && (args.attachments?.length ?? 0) === 0) return null;
+    const ownerReply = ownerReplyFor(args);
     let target: RouteTarget | null;
     try {
       target = await resolveExistingRouteTarget(args.botContextId, args.userId, args.scopeKey);
@@ -6293,6 +6350,7 @@ export function createTurnRunner(
     const state = sessionStates.get(sessionId);
     if (state && (state.queue.length > 0 || state.sendQueue.length > 0)) return null;
     if (args.attachments) await adoptStagedInboundFiles(sessionId, args.attachments);
+    if (ownerReply && !ownerReply()) return null;
     const persisted = await persistUserMessage({
       sessionId,
       text: args.text,
@@ -6303,14 +6361,15 @@ export function createTurnRunner(
           {},
           args.messageOrigin,
         ),
-        ...directReplySourceFor(target, args.botContextId, args.userId, args.requesterIsOwner),
+        ...directReplySourceFor(target, args.botContextId, args.userId, args.requesterIsOwner, ownerReply?.bindingTag),
       },
       ...(args.requesterIsOwner === true ? { autoReviewOwnerTurn: true } : {}),
       ...(args.attachments ? { attachments: args.attachments } : {}),
     });
     if (!persisted) return null;
     log.info(`pre-persisted user message for session=${sessionId.slice(-8)}`);
-    return { sessionId, clientId: persisted.clientId };
+    return { sessionId, clientId: persisted.clientId,
+      ...(ownerReply?.bindingTag ? { feishuBindingTag: ownerReply.bindingTag } : {}) };
   }
 
   async function settleAbortedOverloadRetryTurn(

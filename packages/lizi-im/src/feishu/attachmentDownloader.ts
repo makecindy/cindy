@@ -21,6 +21,7 @@ export interface DownloadResult {
 
 export interface DownloadOptions {
   history?: boolean;
+  isCurrent?: () => boolean;
 }
 
 class StaleAccountError extends Error {
@@ -40,15 +41,17 @@ export async function downloadAttachments(
   const unsupported: UnsupportedEntry[] = [];
   const scope = getHost().accountScope;
   const accountToken = scope?.capture();
+  const current = () => (!scope || scope.isCurrent(accountToken)) && options.isCurrent?.() !== false;
   const ctx: DownloadContext = {
     history: options.history === true,
     assertAccountCurrent: () => {
-      if (scope && !scope.isCurrent(accountToken)) throw new StaleAccountError();
+      if (!current()) throw new StaleAccountError();
     },
     discards: [],
   };
 
   for (const ref of refs) {
+    if (!current()) break;
     try {
       const one = await downloadOne(client, ref.messageId ?? messageId, ref, ctx);
       if ('attachment' in one) attachments.push(one.attachment);
@@ -64,7 +67,7 @@ export async function downloadAttachments(
     }
   }
 
-  if (scope && !scope.isCurrent(accountToken)) {
+  if (!current()) {
     await Promise.all(ctx.discards.map((discard) => discard().catch(() => undefined)));
     return {
       attachments: [],
@@ -131,6 +134,7 @@ async function downloadOne(
       }
     } catch {
     }
+    ctx.assertAccountCurrent();
     const { buffer, mimeType } = await fetchMessageResource(client, messageId, ref.imageKey, 'image');
     const oversize = oversizeEntry(label, buffer.byteLength);
     if (oversize) return { unsupported: oversize };

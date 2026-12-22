@@ -223,6 +223,7 @@ export interface StreamingProcessRecord {
 }
 
 export interface StreamingReplaceOptions {
+  progressBody?: string;
   plan?: StreamingPlanSnapshot | null;
 }
 
@@ -236,6 +237,7 @@ export interface StreamingTextHandle {
   append(delta: string): void;
   replace(fullText: string, options?: StreamingReplaceOptions): void;
   finalize(finalText: string, options?: StreamingFinalizeOptions): Promise<void>;
+  finalizeDelivered?(finalText: string, options?: StreamingFinalizeOptions): Promise<boolean>;
   close(): void;
   addExtraImageAbsPath?(absPath: string): void;
 }

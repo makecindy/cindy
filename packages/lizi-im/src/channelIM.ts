@@ -81,6 +81,7 @@ export interface RichChannelIM extends TextChannelIM {
       threadTs?: string;
       turn?: OutboundTurnToken;
       activeOnly?: boolean;
+      verifyDirectReply?: () => Promise<boolean>;
       verifyGroupTopic?: () => void;
       readTopicBindingCreatedAt?: () => Promise<number | undefined>;
     },
