@@ -1268,7 +1268,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     } else await openReceiptLink(peer);
     check();
     const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-      { preSend: check, background: true, noResultCache, cancelBeforeWrite });
+      { preSend: check, background: true, noResultCache, cancelBeforeWrite, beforeDispatch });
     if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
     return result;
   }

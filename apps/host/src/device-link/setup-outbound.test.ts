@@ -162,3 +162,23 @@ test('setup does not bypass a queued device link for an available session', asyn
   assert.equal(fixture.host.maintenanceActivity().count, 0);
   assert.equal(fixture.connected(), false);
 });
+
+test('plugin management marks dispatch only at the transport boundary even if the reply is lost', async context => {
+  const { host, client } = receiver(context);
+  const events: string[] = [];
+  const guards = { preSend() {}, beforeDispatch() { events.push('dispatch'); } };
+  const transport = context.mock.method(client, 'invoke', async (...args: Parameters<DeviceLinkClient['invoke']>) => {
+    events.push('transport');
+    args[3]?.preSend?.();
+    args[3]?.beforeDispatch?.();
+    throw new Error('reply lost');
+  });
+  await assert.rejects(host.invokePluginManagement('peer', [], {
+    ...guards, preSend() { throw new Error('revoked'); },
+  }), /revoked/);
+  assert.equal(transport.mock.callCount(), 0);
+  assert.deepEqual(events, []);
+  await assert.rejects(host.invokePluginManagement('peer', [], guards), /reply lost/);
+  assert.deepEqual(events, ['transport', 'dispatch']);
+  assert.equal(host.maintenanceActivity().count, 0);
+});
