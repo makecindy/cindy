@@ -2,10 +2,14 @@
 import { act, createElement, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveHref } from 'expo-router/build/link/href';
 import { observeDirectoryBudgetExpiry } from '@/device-link/devices';
 import { buildMobileHomePresentation, excludeOrcaWorkerSessions, mobileHomeSessionItems, selectVisibleDeviceSessions } from '@/session/mobileHome';
-import { automationScopeItems, homeSearchScope, homeViewAllFilter, homeViewAllParams, useFilteredHomeQuestions, useHomeViewAllFilter } from '@/session/homeSearchScope';
-import { buildRemoteSessionSections } from '@/session/sessionList';
+import {
+  automationScopeItems, homeAutomationRouteParams, homeSearchScope, homeViewAllFilter, homeViewAllParams,
+  nestedAutomationRouteParams, useFilteredHomeQuestions, useHomeViewAllFilter,
+} from '@/session/homeSearchScope';
+import { buildRemoteSessionSections, type RemoteAutomationSessionGroup } from '@/session/sessionList';
 import type { RemoteSession } from '@/session/types';
 import { useOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { applyHomeContentFilters, createOrcaLeadHomeVisibilityPredicate } from '@/session/homeContentFilters';
@@ -244,6 +248,120 @@ describe('Home View all destinations', () => {
     expect(group(homeViewAllParams(true, 'active', 'codex', '3d'), firstSix)).toEqual(['3', '4', '5', '6']);
     vi.advanceTimersByTime(2 * 86_400_000);
     expect(group(route, firstSix)).toEqual([]);
+  });
+
+  describe('automation groups', () => {
+    const pc = { deviceId: 'pc', name: 'PC' };
+    type RouteParams = Partial<ReturnType<typeof homeAutomationRouteParams>> & Parameters<typeof useHomeViewAllFilter>[0];
+    const job = (id: string, workingDir = '/repo/app', agentKind: 'cc' | 'codex' = 'codex'): RemoteSession =>
+      ({ ...scopedSession(id), source: 'scheduler', workingDir, agentKind });
+    const jobs = (workingDir?: string) => six().map(({ id }) => job(id, workingDir));
+
+    function listed(sessions: readonly RemoteSession[], grouped: boolean) {
+      const scheduleIndex = new Map(sessions.map(({ id }) => [id, {
+        scheduleId: 'job', scheduleName: 'Job', unreadRunIds: [], unreadCount: 0, running: false, latestRunAt: 0,
+      }]));
+      return buildRemoteSessionSections(sessions, Date.now(), { statusFilter: 'all', groupAutomations: grouped, scheduleIndex })
+        .flatMap(section => section.data);
+    }
+    function groupOf(sessions: readonly RemoteSession[]): RemoteAutomationSessionGroup {
+      const [item] = listed(sessions, true);
+      return item!.automationGroup!;
+    }
+    function homeGroup(sessions: readonly RemoteSession[], selected: readonly string[]) {
+      const projects = listConversationSearchProjects(sessions);
+      const selection = selected.length
+        ? projects.filter(project => selected.includes(project.workingDir)).map(project => project.key) : 'all' as const;
+      const visible = sessions.filter(createHomeSearchSessionFilter([{ deviceId: 'pc', deviceName: 'PC', reachable: true }],
+        {}, Date.now(), { projects: selection, projectOptions: projects }));
+      return { group: groupOf(visible), scope: { allProjects: true, selection, projects } };
+    }
+    function throughRouter(params: RouteParams): RouteParams {
+      const url = new URL(resolveHref({ pathname: '/devices/[deviceId]', params: { ...params } }), 'http://app');
+      return Object.fromEntries([...url.searchParams].map(([key, value]) => {
+        try { return [key, decodeURIComponent(value)]; } catch { return [key, value]; }
+      }));
+    }
+    async function opened(sessions: readonly RemoteSession[], sent: RouteParams) {
+      const params = throughRouter(sent);
+      let visible: readonly RemoteSession[] = [];
+      function Device() {
+        const filter = useHomeViewAllFilter(params, 0);
+        visible = selectVisibleDeviceSessions(filter ? sessions.filter(filter) : sessions, 'pc', null);
+        return null;
+      }
+      await act(async () => root.render(<Device />));
+      return automationScopeItems(listed(visible, false), JSON.parse(params.automationSessionIds!),
+        params.automationGroupKey!, params.automationWorkingDir ?? null).map(item => item.session.id).sort();
+    }
+    const unfiltered = homeViewAllParams(true, 'active', 'all', 'all');
+
+    it('keeps the selected projects when the automation folder opens every run', async () => {
+      const sessions = [...jobs(), job('7', '/repo/web'), job('8', '/repo/docs')];
+      const one = homeGroup(sessions, ['/repo/app']);
+      expect(one.group.sessionCount).toBe(6);
+      expect(await opened(sessions, homeAutomationRouteParams(one.group, pc, unfiltered, one.scope)))
+        .toEqual(['1', '2', '3', '4', '5', '6']);
+      const two = homeGroup(sessions, ['/repo/app', '/repo/web']);
+      const route = homeAutomationRouteParams(two.group, pc, unfiltered, two.scope);
+      expect(await opened(sessions, route)).toEqual(['1', '2', '3', '4', '5', '6', '7']);
+      expect(await opened([...sessions, job('9', '/repo/web')], route)).toHaveLength(8);
+    });
+
+    it('restores every run after the project selection or all filters are cleared', async () => {
+      const sessions = [...jobs(), job('7', '/repo/web')];
+      const { group, scope } = homeGroup(sessions, []);
+      const base = {
+        deviceId: 'pc', name: 'PC', automationGroupKey: 'schedule:job', automationName: group.title,
+        automationSessionIds: JSON.stringify(group.sessionIds),
+      };
+      expect(homeAutomationRouteParams(group, pc, unfiltered, scope)).toEqual({ ...base, ...unfiltered });
+      expect(homeAutomationRouteParams(group, pc, {}, scope)).toEqual(base);
+      const selected = homeGroup(sessions, ['/repo/app']);
+      expect(homeAutomationRouteParams(selected.group, pc, unfiltered, { ...selected.scope, allProjects: false })).toEqual({
+        ...base, ...unfiltered, automationWorkingDir: '/repo/app',
+        automationSessionIds: JSON.stringify(selected.group.sessionIds),
+      });
+      expect(await opened(sessions, homeAutomationRouteParams(group, pc, unfiltered, scope))).toHaveLength(7);
+      expect(await opened(sessions, homeAutomationRouteParams(group, pc, {}, scope))).toHaveLength(7);
+    });
+
+    it.each(['/repo/my app', '/项目/应用', 'C:\\Work\\My App', '/repo/a,b', '/repo/100%25 [x] "q" & #1'])(
+      'round-trips the selected directory %s through the route', async (directory) => {
+        const sessions = [...jobs(directory), job('7', '/repo/web')];
+        const { group, scope } = homeGroup(sessions, [directory]);
+        const route = homeAutomationRouteParams(group, pc, unfiltered, scope);
+        expect(JSON.parse(throughRouter(route).viewAllProjects!)).toEqual([directory]);
+        expect(await opened(sessions, route)).toEqual(['1', '2', '3', '4', '5', '6']);
+      },
+    );
+
+    it.each(['', '[]', '[" "]', 'null', '{}', '[1]', '["/repo/app"'])(
+      'shows no runs for the unusable project scope %j', async (viewAllProjects) => {
+        const sessions = jobs();
+        const { group, scope } = homeGroup(sessions, []);
+        const route = homeAutomationRouteParams(group, pc, unfiltered, scope);
+        expect(await opened(sessions, { ...route, viewAllProjects })).toEqual([]);
+      },
+    );
+
+    it('keeps the Home filters when a filtered project opens one of its automation groups', async () => {
+      const sessions = [...jobs(), job('7', '/repo/app', 'cc')];
+      const project = { workingDir: '/repo/app', ...homeViewAllParams(true, 'active', 'codex', 'all') };
+      const group = groupOf(sessions.filter(homeViewAllFilter('active', 'codex', 'all')!));
+      expect(group.sessionCount).toBe(6);
+      const route = nestedAutomationRouteParams(group, pc, project);
+      expect(route.automationWorkingDir).toBe('/repo/app');
+      expect(await opened(sessions, route)).toEqual(['1', '2', '3', '4', '5', '6']);
+      const all = groupOf(sessions);
+      const plain = {
+        deviceId: 'pc', name: 'PC', automationGroupKey: 'schedule:job', automationName: all.title,
+        automationWorkingDir: '/repo/app', automationSessionIds: JSON.stringify(all.sessionIds),
+      };
+      expect(nestedAutomationRouteParams(all, pc, {})).toEqual(plain);
+      expect(nestedAutomationRouteParams(all, pc, { ...project, search: '1' })).toEqual(plain);
+      expect(await opened(sessions, plain)).toHaveLength(7);
+    });
   });
 });
 

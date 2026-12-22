@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import * as jsxRuntime from 'react/jsx-runtime';
-import { act, Children, createContext, forwardRef, Fragment, isValidElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { act, Children, createContext, forwardRef, Fragment, isValidElement, useCallback, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
@@ -14,6 +14,7 @@ import {
 } from '@/session/dragOrHoldOptions';
 import { buildHomeProjectChildOffsets, resolveHomeProjectChildAnchor, resolveHomeProjectChildWindow, shouldWindowHomeProjectChildren } from '@/session/homeProjectChildWindow';
 import type { HomeActiveSelection } from '@/session/HomeActiveSelectionContext';
+import { homeAutomationRouteParams, homeViewAllParams } from '@/session/homeSearchScope';
 
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8'),
   ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -23,6 +24,45 @@ const automationPreviewSource = homeFunctions(['resolveHomeAutomationPreview']).
 const compiled = ts.transpileModule([automationPreviewSource, ...homeFunctions(['AutomationGroupChildren']).map(node => node.getText(source))].join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
+
+it('keeps the automation callback across list updates and opens the latest selected projects', async () => {
+  const home = source.getFullText().replace(/\r\n/g, '\n');
+  const body = home.slice(home.indexOf('  const viewAllParams = useMemo('), home.indexOf('  const togglePinned = useCallback('));
+  const guardedPush = vi.fn();
+  const fixed = {
+    useCallback, useMemo, useRef, homeAutomationRouteParams, homeViewAllParams, guardedPush, t: (key: string) => key,
+    setError: vi.fn(), remoteSessionStore: {}, deviceDisplayName: () => 'PC', filterWithoutQuery: true, listStatus: 'active',
+  };
+  const names = [...Object.keys(fixed), 'indexedSearch', 'searchProjects'];
+  const useOpenGroup = new Function(...names, ts.transpileModule(`${body}\nreturn openAutomationGroup;`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText);
+  const project = (key: string, workingDir: string) => ({ key, workingDir, deviceId: 'pc', deviceName: 'PC', title: key, count: 1 });
+  let open: (group: object, options?: { allProjects?: boolean }) => void = () => {};
+  function Home({ projects, selected }: { projects: ReturnType<typeof project>[]; selected: string[] }) {
+    const search = { agentFilter: 'all', lastActivityFilter: 'all', physicalProjectSelection: selected };
+    open = useOpenGroup(...Object.values(fixed), search, projects);
+    return null;
+  }
+  const group = {
+    baseKey: 'schedule:job', title: 'Job', sessionIds: ['1'], items: [{ session: { id: '1', deviceLinkDeviceId: 'pc', workingDir: '/app' } }],
+  };
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Home projects={[project('app', '/app')]} selected={['app', 'web']} />));
+    const first = open;
+    first(group, { allProjects: true });
+    await act(async () => root.render(<Home projects={[project('app', '/app'), project('web', '/web')]} selected={['app', 'web']} />));
+    expect(open).toBe(first);
+    first(group, { allProjects: true });
+    await act(async () => root.render(<Home projects={[project('app', '/app'), project('web', '/web')]} selected={['web']} />));
+    expect(open).toBe(first);
+    first(group, { allProjects: true });
+    expect(guardedPush.mock.calls.map(([route]) => route.params.viewAllProjects)).toEqual(['["/app"]', '["/app","/web"]', '["/web"]']);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 type RecordedPanConfig = {
   activateAfterLongPress?: number;

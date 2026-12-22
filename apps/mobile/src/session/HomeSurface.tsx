@@ -283,7 +283,7 @@ import {
   useRemoteScheduleMirrorInvalidations,
 } from '@/scheduler/remoteScheduleEvents';
 import { ConversationSearchFilterSheet } from '@/session/ConversationSearchFilterSheet';
-import { homeSearchScope, homeViewAllParams, useFilteredHomeQuestions } from '@/session/homeSearchScope';
+import { homeAutomationRouteParams, homeSearchScope, homeViewAllParams, useFilteredHomeQuestions } from '@/session/homeSearchScope';
 import {
   homeSearchProjectsReady,
   conversationSearchAllowsLocalWrites,
@@ -4327,6 +4327,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const viewAllParams = useMemo(() => homeViewAllParams(
     filterWithoutQuery, listStatus, indexedSearch.agentFilter, indexedSearch.lastActivityFilter,
   ), [filterWithoutQuery, listStatus, indexedSearch.agentFilter, indexedSearch.lastActivityFilter]);
+  const projectScopeRef = useRef({ selection: indexedSearch.physicalProjectSelection, projects: searchProjects });
+  projectScopeRef.current = { selection: indexedSearch.physicalProjectSelection, projects: searchProjects };
   const openAutomationGroup = useCallback((group: RemoteAutomationSessionGroup, options?: { allProjects?: boolean }) => {
     const session = group.items[0]?.session as RemoteSession | undefined;
     if (!session) return;
@@ -4335,18 +4337,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       setError(t('devices.list.error.taskDeviceNotFound'));
       return;
     }
-    const workingDir = options?.allProjects ? undefined : session.workingDir?.trim();
     guardedPush({
       pathname: '/devices/[deviceId]',
-      params: {
-        deviceId,
-        name: deviceDisplayName(deviceId, session.deviceLinkDeviceName),
-        ...viewAllParams,
-        automationGroupKey: group.baseKey,
-        automationName: group.title,
-        ...(workingDir ? { automationWorkingDir: workingDir } : {}),
-        automationSessionIds: JSON.stringify(group.sessionIds),
-      },
+      params: homeAutomationRouteParams(group, {
+        deviceId, name: deviceDisplayName(deviceId, session.deviceLinkDeviceName),
+      }, viewAllParams, { allProjects: options?.allProjects, ...projectScopeRef.current }),
     });
   }, [guardedPush, t, viewAllParams]);
 

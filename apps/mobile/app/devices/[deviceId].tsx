@@ -65,7 +65,7 @@ import {
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
 import { selectVisibleDeviceSessions, sessionMatchesProjectDir } from '@/session/mobileHome';
-import { automationScopeItems, useHomeViewAllFilter } from '@/session/homeSearchScope';
+import { automationScopeItems, nestedAutomationRouteParams, parseRouteStringList, useHomeViewAllFilter } from '@/session/homeSearchScope';
 import { HomeListViewportContext, HomeSessionRow, useHomeFilterClock } from '@/session/HomeSurface';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 import { createDisclosureListCell, ListDisclosureScope, useListDisclosureTransition } from '@/session/listDisclosureTransition';
@@ -170,8 +170,10 @@ function DeviceDetailScreenContent() {
     viewAllStatus?: string;
     viewAllAgent?: string;
     viewAllActivity?: string;
+    viewAllProjects?: string;
     search?: string;
   }>();
+  const { search, viewAllStatus, viewAllAgent, viewAllActivity } = params;
   const deviceId = readRouteString(params.deviceId) ?? '';
   const deviceName = deviceDisplayName(deviceId, readRouteString(params.name) ?? readRouteString(params.deviceName));
   const projectWorkingDir = readRouteString(params.workingDir);
@@ -180,7 +182,7 @@ function DeviceDetailScreenContent() {
   const automationScopeName = readRouteString(params.automationName);
   const automationScopeDir = readRouteString(params.automationWorkingDir);
   const automationScopeSessionIds = useMemo(
-    () => parseSessionIdsParam(readRouteString(params.automationSessionIds)),
+    () => parseRouteStringList(readRouteString(params.automationSessionIds)),
     [params.automationSessionIds],
   );
   const router = useRouter();
@@ -541,20 +543,13 @@ function DeviceDetailScreenContent() {
   }, [runDisclosure]);
 
   const openAutomationGroup = useCallback((group: RemoteAutomationSessionGroup) => {
-    const primaryWorkingDir = (group.items.find((item) => item.session.id === group.primarySessionId) ?? group.items[0])
-      ?.session.workingDir?.trim();
     guardedPush({
       pathname: '/devices/[deviceId]',
-      params: {
-        deviceId,
-        name: deviceName,
-        automationGroupKey: group.baseKey,
-        automationName: group.title,
-        ...(primaryWorkingDir ? { automationWorkingDir: primaryWorkingDir } : {}),
-        automationSessionIds: JSON.stringify(group.sessionIds),
-      },
+      params: nestedAutomationRouteParams(group, { deviceId, name: deviceName }, {
+        search, viewAllStatus, viewAllAgent, viewAllActivity,
+      }),
     });
-  }, [deviceId, deviceName, guardedPush]);
+  }, [deviceId, deviceName, guardedPush, search, viewAllStatus, viewAllAgent, viewAllActivity]);
 
   const actionOverlays = (
     <>
@@ -917,16 +912,6 @@ function remoteListStatusFilter(filter: RemoteSessionStatusFilter): RemoteListSt
   if (filter === 'archived') return 'archived';
   if (filter === 'all' || filter === 'waiting' || filter === 'automation') return 'all';
   return 'active';
-}
-
-function parseSessionIdsParam(value: string | null): string[] {
-  if (!value) return [];
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
-  } catch {
-    return [];
-  }
 }
 
 function parseRouteStatusFilter(value: string | null): RemoteSessionStatusFilter {

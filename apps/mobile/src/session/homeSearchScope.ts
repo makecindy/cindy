@@ -5,9 +5,13 @@ import {
   type ConversationSearchLastActivityFilter,
   type ConversationSearchStatusFilter,
 } from '@cindy/maker-shared/conversation-search';
-import { automationGroupKey, type RemoteSessionListItem } from '@cindy/maker-shared/session-list';
+import { automationGroupKey, type RemoteAutomationSessionGroup, type RemoteSessionListItem } from '@cindy/maker-shared/session-list';
 import { useOrcaQuestionRows } from './orcaQuestionRows';
-import { cachedHomeSearchOrigins, createHomeSearchSessionFilter, type ConversationSearchDeviceOrigin, homeSearchDeviceIdentity, type ConversationSearchDeviceModel } from './conversationSearch';
+import {
+  cachedHomeSearchOrigins, createHomeSearchSessionFilter, homeSearchDeviceIdentity, selectedProjectDirectories,
+  type ConversationSearchDeviceModel, type ConversationSearchDeviceOrigin,
+  type ConversationSearchProjectOption, type ConversationSearchProjectSelection,
+} from './conversationSearch';
 import type { HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { excludeOrcaWorkerSessions, sessionMatchesProjectDir } from './mobileHome';
 import type { RemoteSession } from './types';
@@ -78,16 +82,88 @@ export function homeViewAllParams(
   return enabled ? { viewAllStatus: status, viewAllAgent: agent, viewAllActivity: activity } : {};
 }
 
+interface ViewAllParams {
+  viewAllStatus?: string;
+  viewAllAgent?: string;
+  viewAllActivity?: string;
+  viewAllProjects?: string;
+}
+
+interface AutomationDestination {
+  deviceId: string;
+  name: string;
+}
+
+function automationRouteParams(
+  group: RemoteAutomationSessionGroup,
+  destination: AutomationDestination,
+  workingDir: string | undefined,
+  viewAll: ViewAllParams,
+) {
+  return {
+    ...destination,
+    ...viewAll,
+    automationGroupKey: group.baseKey,
+    automationName: group.title,
+    ...(workingDir ? { automationWorkingDir: workingDir } : {}),
+    automationSessionIds: JSON.stringify(group.sessionIds),
+  };
+}
+
+export function homeAutomationRouteParams(
+  group: RemoteAutomationSessionGroup,
+  destination: AutomationDestination,
+  viewAll: ViewAllParams,
+  scope: {
+    allProjects?: boolean;
+    selection: ConversationSearchProjectSelection;
+    projects: readonly ConversationSearchProjectOption[];
+  },
+) {
+  const { allProjects, selection, projects } = scope;
+  if (!allProjects) return automationRouteParams(group, destination, group.items[0]?.session.workingDir?.trim(), viewAll);
+  if (!viewAll.viewAllStatus || selection === 'all') return automationRouteParams(group, destination, undefined, viewAll);
+  const selected = selectedProjectDirectories(selection, projects, 'home');
+  const directories = new Set(group.items.flatMap(({ session }) => selected.get(session.deviceLinkDeviceId ?? '') ?? []));
+  return automationRouteParams(group, destination, undefined, {
+    ...viewAll, viewAllProjects: JSON.stringify([...directories]).replace(/%/g, '\\u0025'),
+  });
+}
+
+export function nestedAutomationRouteParams(
+  group: RemoteAutomationSessionGroup,
+  destination: AutomationDestination,
+  current: ViewAllParams & { search?: string },
+) {
+  const primary = group.items.find((item) => item.session.id === group.primarySessionId) ?? group.items[0];
+  const { search, viewAllStatus, viewAllAgent, viewAllActivity } = current;
+  return automationRouteParams(group, destination, primary?.session.workingDir?.trim(),
+    viewAllStatus && search !== '1' ? { viewAllStatus, viewAllAgent, viewAllActivity } : {});
+}
+
+export function parseRouteStringList(value: string | null): string[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 export function homeViewAllFilter(
   status?: string | null,
   agent?: string | null,
   activity?: string | null,
   now = Date.now(),
+  projects?: string,
 ) {
   if (status !== 'active' && status !== 'archived' && status !== 'all') return undefined;
   if (agent !== 'cc' && agent !== 'codex' && agent !== 'pi' && agent !== 'acp' && agent !== 'all') return undefined;
   if (activity !== '1d' && activity !== '3d' && activity !== '7d' && activity !== '30d' && activity !== 'all') return undefined;
-  return createConversationSearchSessionFilter({ status, agentKind: agent, lastActivity: activity }, now);
+  const workingDirs = projects === undefined ? undefined : parseRouteStringList(projects).filter((dir) => dir.trim());
+  if (workingDirs?.length === 0) return () => false;
+  return createConversationSearchSessionFilter({ status, agentKind: agent, lastActivity: activity, workingDirs }, now);
 }
 
 export function useHomeViewAllFilter(params: {
@@ -97,12 +173,14 @@ export function useHomeViewAllFilter(params: {
   viewAllStatus?: string;
   viewAllAgent?: string;
   viewAllActivity?: string;
+  viewAllProjects?: string;
 }, tick: number) {
   const status = (params.workingDir || params.automationGroupKey) && params.search !== '1'
     ? params.viewAllStatus : undefined;
   const { viewAllAgent, viewAllActivity } = params;
-  return useMemo(() => homeViewAllFilter(status, viewAllAgent, viewAllActivity, tick || Date.now()),
-    [status, viewAllAgent, viewAllActivity, tick]);
+  const projects = params.automationGroupKey ? params.viewAllProjects : undefined;
+  return useMemo(() => homeViewAllFilter(status, viewAllAgent, viewAllActivity, tick || Date.now(), projects),
+    [status, viewAllAgent, viewAllActivity, tick, projects]);
 }
 
 export function automationScopeItems(

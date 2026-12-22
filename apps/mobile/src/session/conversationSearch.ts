@@ -587,7 +587,7 @@ export function conversationSearchWorkingDirs(input: {
   return null;
 }
 
-function selectedProjectDirectories(
+export function selectedProjectDirectories(
   selection: string[],
   projects: readonly ConversationSearchProjectOption[],
   target: 'indexed' | 'home',
