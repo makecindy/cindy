@@ -188,7 +188,33 @@ export function createHostGoalRuntime(deps: {
     return current;
   }
 
+  function moveScope(check: () => void) {
+    if (!deps.admission && !deps.assertStandaloneWrite) throwIpcError('PRECONDITION_FAILED', 'Session writer admission is required');
+    check();
+    const scope = scopeFor(deps.ownerStamp());
+    scope.assertWrite();
+    return scope;
+  }
+  async function moveStep<T>(check: () => void, work: (scope: ReturnType<typeof moveScope>) => Promise<T>) {
+    const scope = moveScope(check);
+    const result = await work(scope);
+    scope.assertWrite();
+    check();
+    return result;
+  }
+
   return {
+    taskMoveBindings: {
+      get: (id: string, check: () => void) => moveStep(check, scope => scope.controller.getStatus(id)),
+      importMoved: (state: Parameters<GoalController['importMovedGoal']>[0], check: () => void) =>
+        moveStep(check, scope => scope.controller.importMovedGoal(state)),
+      settle: (id: string, decide: Parameters<GoalController['settleMovedGoal']>[1], reason: string, check: () => void) =>
+        moveStep(check, scope => scope.controller.settleMovedGoal(id, state => { check(); scope.assertWrite(); return decide(state); }, reason)),
+      resume: (id: string, check: () => void) => moveStep(check, async scope => {
+        assertTaskAcceptsInput(id);
+        await scope.controller.resumeGoal(id, { auto: true });
+      }),
+    },
     controls(ingress: HostIpcOwnerStamp) {
       if (!deps.admission && !deps.assertStandaloneWrite) throwIpcError('PRECONDITION_FAILED', 'Session writer admission is required');
       const scope = scopeFor(ingress);

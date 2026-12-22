@@ -1148,6 +1148,7 @@
     "artifacts": "成果",
     "direct": "夥伴往來",
     "settings": "模型與權限",
+    "confirmToggleOff": "關閉",
     "search": "搜尋訊息",
     "models": "模型候選鏈",
     "permissions": "操作權限",
