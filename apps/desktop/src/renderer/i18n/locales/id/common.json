@@ -1555,7 +1555,10 @@
       "detachToNewWindow": "Pisahkan ke jendela baru",
       "dropToMergeSlot": "Lepaskan untuk gabung di sini",
       "dragToMergeHint": "Lepaskan untuk menggabungkan {{display}} ke jendela tujuan",
-      "dragChildToMergeHint": "Seret {{display}} ke bilah tab lain untuk menggabungkan"
+      "dragChildToMergeHint": "Seret {{display}} ke bilah tab lain untuk menggabungkan",
+      "switchInputSource": "Ganti metode input jarak jauh",
+      "localIme": "Gunakan metode input lokal",
+      "localImeHint": "Secara default menggunakan metode input komputer jarak jauh. Aktifkan jika komputer jarak jauh tidak memiliki metode input yang sesuai."
     },
     "settingUnsupported": "Komputer ini belum mendukung pengaturan ini",
     "privacyScreen": "Penutup layar saat terhubung",
@@ -9104,6 +9107,19 @@
           "hint": "Saat aktif, anggota lain yang @menyebut bot juga mendapat jawaban memakai proyek dan model grup ini. Pertanyaan mereka berjalan paling tinggi di Tinjauan otomatis, jadi tindakan tetap butuh persetujuanmu; pertanyaanmu sendiri memakai izin grup ini.",
           "guard": "Jika kamu tidak berbicara di grup, anggota dijeda setelah {{limit}} pertanyaan berturut-turut sampai kamu @menyebut bot di sana atau menekan Lanjutkan. Perintah hanya berlaku untukmu.",
           "paused": "Dijeda untuk anggota: mereka bertanya {{limit}} kali berturut-turut saat kamu tidak ada.",
+          "guardUnlimited": "Tanpa batas: anggota tetap mendapat jawaban saat kamu tidak ada, sehingga kuota modelmu terus terpakai. Perintah hanya berlaku untukmu.",
+          "limit": {
+            "label": "Pertanyaan berturut-turut saat kamu tidak ada",
+            "times": "{{limit}} pertanyaan",
+            "default": "{{limit}} pertanyaan (default)",
+            "unlimited": "Tanpa batas"
+          },
+          "unlimitedConfirm": {
+            "title": "Hapus batas pertanyaan anggota di {{name}}?",
+            "description": "Bot akan terus menjawab anggota saat kamu tidak ada tanpa jeda, sehingga kuota modelmu terus terpakai.",
+            "confirm": "Hapus batas",
+            "cancel": "Batal"
+          },
           "resume": "Lanjutkan",
           "chip": "Anggota boleh bertanya",
           "pausedChip": "Anggota dijeda",
@@ -12293,7 +12309,39 @@
     "title": "Data lokal belum bisa dibuka",
     "description": "Coba lagi, atau kembali ke pilihan masuk lalu pilih mode pemakaian lagi.",
     "retry": "Coba lagi",
-    "backToLogin": "Kembali ke pilihan masuk"
+    "backToLogin": "Kembali ke pilihan masuk",
+    "guestAdoption": {
+      "title": "Bawa konten dari saat belum masuk?",
+      "description": "Salinannya dibuat di akun ini. Tidak ada yang dihapus dari status belum masuk.",
+      "items": {
+        "tasks": "Tugas",
+        "projects": "Proyek",
+        "schedules": "Tugas terjadwal",
+        "memory": "Memori",
+        "partners": "Rekan",
+        "customProviders": "Penyedia kustom",
+        "nativeSubscriptions": "Langganan Claude / Codex"
+      },
+      "transferNote": "Pindah ke akun ini",
+      "hint": "Plugin, koneksi MCP, obrolan grup rekan, dan obrolan antar-rekan tidak ikut dibawa · Pilih “Nanti” dan kami tidak akan bertanya lagi",
+      "accept": "Bawa",
+      "decline": "Nanti",
+      "adoptingTitle": "Membawa konten…",
+      "resumingTitle": "Melanjutkan…",
+      "adoptingDescription": "Bisa makan beberapa menit. Jika keluar, tidak ada yang hilang; akan dilanjutkan saat dibuka lagi.",
+      "progressLabel": "Progres",
+      "phase": {
+        "copying": "Menyalin data",
+        "pruning": "Menyiapkan pilihan",
+        "files": "Menyalin proyek dan memori",
+        "finishing": "Menyelesaikan"
+      },
+      "failedTitle": "Gagal menyelesaikan",
+      "failedDescription": "Konten saat belum masuk tidak berubah. Anda bisa mencoba lagi.",
+      "skip": "Jangan bawa",
+      "retry": "Coba lagi",
+      "done": "Konten dari saat belum masuk sudah dibawa"
+    }
   },
   "login": {
     "networkResponseHint": "Layanan login memberi respons tak terduga. Permintaan mungkin dicegat jaringan perantara atau Proxy. Periksa pengaturan jaringan dan Proxy.",
@@ -13969,6 +14017,13 @@
       "runningTaskTitle": "Hentikan tugas dan ganti akun?",
       "runningTaskDescription": "Ada tugas yang sedang berjalan. Mengganti akun akan menghentikannya lebih dulu, dan pekerjaan yang belum selesai tidak akan dilanjutkan.",
       "runningTaskConfirm": "Hentikan Tugas dan Ganti",
+      "scheduleTitle": "Ganti akun?",
+      "scheduleDescription_one": "{{count}} tugas terjadwal di akun ini akan dijeda dan berlanjut saat Anda kembali.",
+      "scheduleDescription_other": "{{count}} tugas terjadwal di akun ini akan dijeda dan berlanjut saat Anda kembali.",
+      "scheduleConfirm": "Ganti",
+      "scheduleContinue": "Lanjutkan",
+      "runningTaskWithSchedulesDescription_one": "Ada tugas yang sedang berjalan. Mengganti akun akan menghentikannya, dan {{count}} tugas terjadwal dijeda sampai Anda kembali.",
+      "runningTaskWithSchedulesDescription_other": "Ada tugas yang sedang berjalan. Mengganti akun akan menghentikannya, dan {{count}} tugas terjadwal dijeda sampai Anda kembali.",
       "startFailed": "Tidak bisa membuka halaman masuk. Coba lagi nanti",
       "addAccount": "Masuk ke akun lain",
       "back": "Kembali",
@@ -24815,6 +24870,8 @@
     "confirm": {
       "logoutTitle": "Keluar",
       "logoutDescription": "Keluar dari akun saat ini?",
+      "logoutScheduleDescription_one": "{{count}} tugas terjadwal akan dijeda dan berlanjut saat Anda masuk lagi.",
+      "logoutScheduleDescription_other": "{{count}} tugas terjadwal akan dijeda dan berlanjut saat Anda masuk lagi.",
       "logoutConfirm": "Keluar",
       "cancel": "Batal",
       "sessionExpiredTitle": "Login sudah kedaluwarsa",
