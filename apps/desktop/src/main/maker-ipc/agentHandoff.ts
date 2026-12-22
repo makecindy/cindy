@@ -1107,7 +1107,7 @@ const REPLAY_GAP_BYTES = utf8Bytes(REPLAY_GAP) + 1;
 const REPLAY_ATTACHMENT_OMITTED = '\n[Attachment references omitted]';
 
 interface ReplayEntry {
-  recovery?: 'edit' | 'check' | 'plan' | 'command' | 'background';
+  recovery?: 'edit' | 'check' | 'plan' | 'command' | 'background' | 'read';
   command?: string;
   role: string;
   record?: ReplayRecord;
@@ -1272,6 +1272,7 @@ function recoveryOperation(value: unknown): Pick<ReplayEntry, 'recovery' | 'comm
   const kind = typeof content.acpKind === 'string' ? content.acpKind.trim().toLowerCase() : '';
   if (tool === 'bashoutput' || tool === 'taskoutput') return { recovery: 'background' };
   if (tool === 'update_plan' && Array.isArray(input.plan)) return { recovery: 'plan' };
+  if (kind ? kind === 'read' : tool === 'read') return { recovery: 'read' };
   if (kind ? ['edit', 'move', 'delete'].includes(kind) : FILE_EDIT_TOOL_NAMES_LOWER.has(tool)) return { recovery: 'edit' };
   if (kind ? kind !== 'execute' : !COMMAND_TOOL_NAMES_LOWER.has(tool)) return;
   if (input.run_in_background === true || input.background === true) return { recovery: 'background' };
@@ -1280,7 +1281,7 @@ function recoveryOperation(value: unknown): Pick<ReplayEntry, 'recovery' | 'comm
   return { recovery: isRecoveryCheck(command) ? 'check' : 'command', command };
 }
 
-function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
+function overflowRecoveryIndexes(entries: ReplayEntry[], baseline: readonly (SelectedLine | undefined)[]): number[] {
   const first = entries.findLastIndex(entry => isUserReplayRole(entry.role)) + 1;
   const plan = entries.findLastIndex((entry, i) => i >= first && entry.recovery === 'plan');
   type Pair = { call: number; result: number };
@@ -1315,7 +1316,7 @@ function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
     if (call < 0) continue;
     const id = entries[call]!.record!.toolId;
     const pair = id && pairs.get(id);
-    if (!pair || pair.result < 0) return priority;
+    if (!pair || pair.result < 0) return [];
     evidence.add(pair);
   }
   const lastFinished = new Map<'edit' | 'check' | 'nonfailedEdit', Pair>();
@@ -1348,6 +1349,15 @@ function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
     }
   }
   for (const { call, result } of evidence) priority.push(call, result);
+  if (!priority.length) return [];
+  for (const [i, entry] of entries.entries()) {
+    if (!baseline[i] || isUserReplayRole(entry.role) || entry.role === 'assistant') continue;
+    const id = entry.record?.toolId;
+    const pair = id && pairs.get(id);
+    if (pair && (pair.call === i || pair.result === i) && pair.result >= first &&
+        entries[pair.call]!.recovery === 'read' && !isFailedOutcome(entries[pair.result]!.record?.outcome)) continue;
+    priority.push(i);
+  }
   return priority;
 }
 
@@ -1673,20 +1683,9 @@ function condenseReplay(
     selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority, prioritizeSources);
   const baseline = select(entries, []);
   const agentSwitch = opts.reason === 'agent-switch';
-  const anchors = isOverflowRecovery(opts) ? overflowRecoveryIndexes(entries) : [];
+  const anchors = isOverflowRecovery(opts) ? overflowRecoveryIndexes(entries, baseline.selected) : [];
   if (!agentSwitch && !anchors.length) return baseline.lines;
-  const preserve = new Set([...latestHandoffIndexes(entries), ...anchors]);
-  if (anchors.length) {
-    const ids = new Set<string>();
-    for (const entry of entries) {
-      if (entry.recovery && entry.record?.toolId) ids.add(entry.record.toolId);
-    }
-    for (const [i, entry] of entries.entries()) {
-      if (!baseline.selected[i]) continue;
-      if (entry.recovery || (entry.record?.toolId && ids.has(entry.record.toolId))) preserve.add(i);
-    }
-  }
-  const priority = [...preserve];
+  const priority = [...new Set([...latestHandoffIndexes(entries), ...anchors])];
   const { revised, repeats } = agentSwitch ? abbreviateScheduledRepeats(entries)
     : { revised: entries, repeats: new Map<number, number>() };
   if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;

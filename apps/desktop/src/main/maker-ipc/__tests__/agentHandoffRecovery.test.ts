@@ -254,6 +254,33 @@ describe('context overflow recovery', () => {
     expect(replay(result.handoff)).toContain('DIAG-runnext-END');
   });
 
+  it.each([
+    ['Agent', 24, 34], ['Task', 21, 55], ['mcp__example__verify', 24, 34],
+  ] as const)('preserves the visible parent result of %s without replaying child records', (name, count, length) => {
+    const [delegate, result] = tool('delegate', name, { prompt: 'Verify cart' },
+      { isError: false, fullText: 'Tests failed: Negative inventory rejected' });
+    const rows: HandoffSourceMessage[] = [
+      { role: 'user', content: 'Fix quantity, verify, then document it. Do not publish.', createdAt: 0 },
+      ...tool('check', 'Bash', { command: 'pnpm --filter desktop exec vitest run src/checkout/cart.test.ts src/checkout/inventory.test.ts' },
+        { exitCode: 0, fullText: '3 passed. Exit code 0. Verified checkout, cart totals and discounts.' }),
+      ...tool('before', 'Read', { file_path: 'a' }, 'ok'),
+      delegate!,
+      ...tool('child', 'Bash', { command: 'pnpm test limits' }, 'Private child stderr')
+        .map(row => ({ ...row, agentMeta: { parentToolUseId: 'delegate' } })),
+      result!,
+      ...Array.from({ length: count }, (_, i) =>
+        tool('r' + i, 'Read', { file_path: 'docs/' + i + '.md' }, 'g'.repeat(length))).flat(),
+      { role: 'assistant', content: 'Next I will update cart.md.', createdAt: 0 },
+    ];
+    const recovered = buildHandoff(rows.map((row, createdAt) => ({ ...row, createdAt })), {
+      ...options, fromLabel: 'Claude Code', toLabel: 'Claude Code', fromAgentKind: 'claude-code', toAgentKind: 'claude-code',
+    });
+    expect(recovered.handoffCoverage).toBe('condensed');
+    const history = replay(recovered.handoff);
+    expect(history).toContain('Negative inventory rejected');
+    expect(history).not.toContain('Private child stderr');
+  });
+
   it('skips ambiguous or unpaired failures without losing the last matching result', () => {
     const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
     const other = tool('reused', 'Bash', { command: './ci/ambiguous' }, { exitCode: 1, fullText: 'Unrelated failure' });
