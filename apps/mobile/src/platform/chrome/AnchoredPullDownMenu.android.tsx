@@ -14,7 +14,7 @@ import {
   width,
   testID as nativeTestID,
 } from "@expo/ui/jetpack-compose/modifiers";
-import { Fragment, isValidElement, useEffect, useState, type ComponentProps } from "react";
+import { Fragment, isValidElement, useEffect, useLayoutEffect, useState, type ComponentProps } from "react";
 import {
   Pressable,
   StyleSheet,
@@ -170,6 +170,12 @@ export function AnchoredPullDownMenu({
     ? (children.props as AccessibilityProps)
     : {};
   const submenu = resolvePullDownSubmenu(actions, path);
+  useLayoutEffect(() => {
+    if (!path.length || submenu) return;
+    const parent = path.slice(0, -1);
+    while (parent.length && !resolvePullDownSubmenu(actions, parent)) parent.pop();
+    setPath(parent);
+  }, [actions, path, submenu]);
   const sections = buildPullDownMenuSections(submenu?.subactions ?? actions);
   const show = () => {
     if (disabled) return;
