@@ -504,4 +504,129 @@ describe('remote status of a repeated same-ID request', () => {
     current = true;
     await expect(h.read()).resolves.toBe('withdrawn');
   });
+
+  it.each(['approved', 'rejected', 'expired'] as const)(
+    'tells the waiting desktop once when a phone receives %s for the same request', async status => {
+      vi.useFakeTimers();
+      const notified = vi.fn();
+      const h = remoteHarness();
+      h.session.settled = notified;
+      await h.requests.send(link);
+      h.sendRequest.mockResolvedValue(reply(status));
+      await expect(h.accept('phone')).resolves.toEqual({ status });
+      expect(notified).toHaveBeenCalledExactlyOnceWith(reply(status), { shareId: share.shareId });
+      expect(h.session.pending.size).toBe(0);
+      expect(h.log.filter(entry => entry === 'refresh:approved')).toHaveLength(status === 'approved' ? 1 : 0);
+
+      await h.accept('phone');
+      await h.accept('second-phone');
+      await vi.advanceTimersByTimeAsync(40);
+      expect(notified).toHaveBeenCalledTimes(1);
+      expect(h.getRequest).not.toHaveBeenCalled();
+      await expect(h.read()).resolves.toBe('unknown');
+    },
+  );
+
+  it('keeps the desktop waiting through a repeated pending phone request', async () => {
+    vi.useFakeTimers();
+    const h = remoteHarness();
+    await h.requests.send(link);
+    await h.accept('phone');
+    h.sendRequest.mockResolvedValueOnce(reply('approved'));
+    await h.accept('second-phone');
+    expect(h.settled).toEqual([reply('approved')]);
+    await expect(h.read()).resolves.toBe('approved');
+    await expect(h.read('second-phone')).resolves.toBe('unknown');
+  });
+
+  it('keeps the original link preview when the phone could not load one', async () => {
+    vi.useFakeTimers();
+    const preview = vi.fn(async () => ({ shareId: share.shareId }) as never);
+    const h = remoteHarness();
+    h.sources.api.preview = preview;
+    const notified = vi.fn();
+    h.session.settled = notified;
+    await h.requests.send(link);
+    preview.mockRejectedValue(new Error('preview unavailable'));
+    await h.accept('phone');
+    h.sendRequest.mockResolvedValueOnce(reply('approved'));
+    await h.accept('phone');
+    expect(notified).toHaveBeenCalledExactlyOnceWith(reply('approved'), { shareId: share.shareId });
+  });
+
+  it('delivers a cross-region approval to the waiting desktop even when the list refresh fails', async () => {
+    vi.useFakeTimers();
+    const sendRequest = vi.fn(async () => ({ state: reply('approved'), requestToken: 'fixture' }))
+      .mockResolvedValueOnce({ state: reply('pending'), requestToken: 'fixture' });
+    const h = remoteHarness({
+      resolveLink: async () => ({ invitation: link, region: 'cn' }),
+      crossRegion: { ...harness().sources.crossRegion, sendRequest },
+    });
+    await h.requests.send(link);
+    await expect(h.accept('phone')).resolves.toEqual({ status: 'approved' });
+    expect(h.settled).toEqual([reply('approved')]);
+  });
+
+  it.each(['same account resumes', 'new account'] as const)(
+    'holds the desktop notification when the account is suspended during the phone refresh (%s)', async outcome => {
+      vi.useFakeTimers();
+      const refresh = Promise.withResolvers<void>();
+      const refreshReceived = vi.fn(() => refresh.promise);
+      const h = remoteHarness({ refreshReceived });
+      let current = true;
+      let active = true;
+      h.session.current = () => current;
+      h.session.active = () => active;
+      await h.requests.send(link);
+      const result = reply('approved');
+      h.sendRequest.mockResolvedValueOnce(result);
+      const accepted = expect(h.accept('phone')).rejects.toMatchObject({ code: 'SHARE_UNAVAILABLE' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refreshReceived).toHaveBeenCalledExactlyOnceWith('approved');
+      current = false;
+      refresh.resolve();
+      await accepted;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(h.settled).toEqual([]);
+
+      if (outcome === 'new account') active = false;
+      else current = true;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(h.settled).toEqual(outcome === 'new account' ? [] : [result]);
+      expect(h.getRequest).not.toHaveBeenCalled();
+      expect(refreshReceived).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['requested again', 'withdrawn', 'approved for another phone', 'approved in the desktop dialog'] as const)(
+    'does not repeat or revive the desktop result when the request is %s during the phone refresh', async change => {
+      vi.useFakeTimers();
+      const refresh = Promise.withResolvers<void>();
+      const refreshReceived = vi.fn(async () => {}).mockReturnValueOnce(refresh.promise);
+      const h = remoteHarness({ refreshReceived });
+      await h.requests.send(link);
+      const old = { ...reply('approved'), memberId: 'member-old' };
+      const latest = { ...reply('approved'), memberId: 'member-new' };
+      h.sendRequest.mockResolvedValueOnce(old);
+      const accepted = h.accept('phone');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refreshReceived).toHaveBeenCalledTimes(1);
+
+      if (change === 'requested again') await h.requests.send(link);
+      else if (change === 'withdrawn') await h.requests.withdraw('request-1');
+      else {
+        h.sendRequest.mockResolvedValueOnce(latest);
+        if (change === 'approved for another phone') await h.accept('second-phone');
+        else await expect(h.requests.send(link)).resolves.toEqual(latest);
+      }
+      refresh.resolve();
+      await accepted;
+      expect(h.settled).toEqual(change === 'approved for another phone' ? [latest] : []);
+
+      h.getRequest.mockResolvedValue(latest);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(h.settled).toEqual(change === 'requested again' || change === 'approved for another phone' ? [latest] : []);
+      expect(h.session.pending.size).toBe(0);
+    },
+  );
 });
