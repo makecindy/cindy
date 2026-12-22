@@ -1,5 +1,6 @@
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { isPiPlan } from './plan.js';
+import { installCompletionCheck } from './completion-check.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
@@ -5189,6 +5190,11 @@ export default async function cindyBridge(piApi: any) {
   }
   const runtimeModelRouting = installRuntimeModelControl(pi);
   installTextOnlyTurnPolicy(pi, runtimeModelRouting.prepare);
+  if (process.env.CINDY_PI_TURN_TOOL_POLICY && process.env.CINDY_PI_SESSION_ID && !guestToolGate && !CINDY_HOSTED &&
+      !taskSystemPromptFile && !process.env[SUBAGENT_RUN_DIR_ENV] && process.env.CINDY_PI_REVIEW_ONLY !== '1') {
+    (${installCompletionCheck.toString()})(pi, () => !toolsDisabledForTurn() && !modelRequestControlActive &&
+      pi.getActiveTools?.().includes('bash') && !currentPermissionState().reviewOnly, randomUUID);
+  }
   const runtimeRequestModel = runtimeModelRouting.requestModel;
   // Pi action APIs are unavailable while loading extensions. Reuse the launch
   // file snapshot for bash configuration and the legacy inspection fallback.
