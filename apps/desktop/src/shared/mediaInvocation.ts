@@ -81,6 +81,7 @@ export interface MediaSyncResponseGuide {
   mode: 'sync';
   media: MediaResultExtractor[];
   errorPath?: MediaErrorRule;
+  usageTokensPath?: string[];
 }
 
 export interface MediaAsyncPollGuide {
@@ -97,6 +98,7 @@ export interface MediaAsyncPollGuide {
   timeoutMs: number;
   maxResponseBytes: number;
   media: MediaResultExtractor[];
+  usageTokensPath?: string[];
 }
 
 export interface MediaAsyncResponseGuide {
@@ -199,7 +201,7 @@ const REQUEST_FIELDS = [
 ] as const;
 const POLL_FIELDS = [
   'method', 'path', 'contentPath', 'headers', 'bodyTaskIdPath', 'statusPath', 'successValues',
-  'failureValues', 'errorPath', 'recommendedIntervalMs', 'timeoutMs', 'maxResponseBytes', 'media',
+  'failureValues', 'errorPath', 'recommendedIntervalMs', 'timeoutMs', 'maxResponseBytes', 'media', 'usageTokensPath',
 ] as const;
 const EXTRACTOR_FIELDS = ['path', 'encoding', 'kind', 'mediaType', 'allowedUrlHosts', 'filters'] as const;
 const FILTER_FIELDS = ['at', 'field', 'equals', 'startsWith'] as const;
@@ -540,6 +542,16 @@ function httpRequest(value: unknown, path: string, ctx: ParseContext): MediaHttp
   };
 }
 
+function usageTokensPath(value: unknown, path: string, ctx: ParseContext): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (ctx.strict) return objectPath(value, path, false);
+  try {
+    return objectPath(value, path, false);
+  } catch {
+    return undefined;
+  }
+}
+
 function asyncPoll(value: unknown, path: string, ctx: ParseContext): MediaAsyncPollGuide {
   const poll = requireObject(value, path);
   checkFields(poll, POLL_FIELDS, path, ctx);
@@ -568,6 +580,7 @@ function asyncPoll(value: unknown, path: string, ctx: ParseContext): MediaAsyncP
   const timeoutMs = positiveInteger(poll.timeoutMs, `${path}.timeoutMs`, 1, 600_000);
   const maxResponseBytes = positiveInteger(poll.maxResponseBytes, `${path}.maxResponseBytes`, 1, 268_435_456);
   const media = resultExtractors(poll.media, `${path}.media`, ctx);
+  const usage = usageTokensPath(poll.usageTokensPath, `${path}.usageTokensPath`, ctx);
   return {
     method: poll.method,
     path: pollPath,
@@ -582,16 +595,18 @@ function asyncPoll(value: unknown, path: string, ctx: ParseContext): MediaAsyncP
     timeoutMs,
     maxResponseBytes,
     media,
+    ...(usage ? { usageTokensPath: usage } : {}),
   };
 }
 
 function responseGuide(value: unknown, path: string, ctx: ParseContext): MediaSyncResponseGuide | MediaAsyncResponseGuide {
   const response = requireObject(value, path);
   if (response.mode === 'sync') {
-    checkFields(response, ['mode', 'media', 'errorPath'], path, ctx);
+    checkFields(response, ['mode', 'media', 'errorPath', 'usageTokensPath'], path, ctx);
     const media = resultExtractors(response.media, `${path}.media`, ctx);
     const rule = response.errorPath === undefined ? undefined : errorRule(response.errorPath, `${path}.errorPath`, ctx);
-    return { mode: 'sync', media, ...(rule ? { errorPath: rule } : {}) };
+    const usage = usageTokensPath(response.usageTokensPath, `${path}.usageTokensPath`, ctx);
+    return { mode: 'sync', media, ...(rule ? { errorPath: rule } : {}), ...(usage ? { usageTokensPath: usage } : {}) };
   }
   if (response.mode === 'async') {
     checkFields(response, ['mode', 'taskIdPath', 'poll', 'errorPath'], path, ctx);

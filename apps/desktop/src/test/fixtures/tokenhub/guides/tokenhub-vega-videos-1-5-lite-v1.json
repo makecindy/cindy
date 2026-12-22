@@ -1,40 +1,61 @@
 {
   "schemaVersion": 1,
   "guideId": "tokenhub-vega-videos-1-5-lite-v1",
-  "revision": "2026-12-22.2+tokenhub-vega-videos-v1@2026-12-22.4",
+  "revision": "2026-12-22.2+tokenhub-vega-videos-v1@2026-12-23.1",
   "operations": [
     {
       "capability": "video.generate",
-      "requires": ["strictInput"],
+      "requires": [
+        "strictInput"
+      ],
       "strictInput": true,
       "request": {
         "method": "POST",
         "path": "/v1/wand/vega-videos/tasks",
         "bodyEncoding": "json",
-        "bodyModelPath": ["model"],
+        "bodyModelPath": [
+          "model"
+        ],
         "timeoutMs": 60000,
         "maxRequestBytes": 33554432,
         "maxResponseBytes": 1048576
       },
       "response": {
         "mode": "async",
-        "taskIdPath": ["id"],
+        "taskIdPath": [
+          "id"
+        ],
         "poll": {
           "method": "GET",
           "path": "/v1/wand/vega-videos/tasks/{taskId}",
-          "statusPath": ["status"],
-          "successValues": ["succeeded"],
-          "failureValues": ["failed"],
+          "statusPath": [
+            "status"
+          ],
+          "successValues": [
+            "succeeded"
+          ],
+          "failureValues": [
+            "failed"
+          ],
           "recommendedIntervalMs": 10000,
           "timeoutMs": 30000,
           "maxResponseBytes": 1048576,
           "media": [
             {
-              "path": ["content", "video_url"],
+              "path": [
+                "content",
+                "video_url"
+              ],
               "encoding": "url",
               "kind": "video",
-              "allowedUrlHosts": ["wandagentworker-1326893053.cos.ap-guangzhou.myqcloud.com"]
+              "allowedUrlHosts": [
+                "wandagentworker-1326893053.cos.ap-guangzhou.myqcloud.com"
+              ]
             }
+          ],
+          "usageTokensPath": [
+            "tokenhub_usage",
+            "total_tokens"
           ]
         }
       },
@@ -51,7 +72,11 @@
       },
       "inputSchema": {
         "type": "object",
-        "required": ["content", "resolution", "duration"],
+        "required": [
+          "content",
+          "resolution",
+          "duration"
+        ],
         "properties": {
           "content": {
             "type": "array",
@@ -59,7 +84,10 @@
             "maxItems": 1,
             "items": {
               "type": "object",
-              "required": ["type", "text"],
+              "required": [
+                "type",
+                "text"
+              ],
               "properties": {
                 "type": {
                   "const": "text"
@@ -75,7 +103,13 @@
           },
           "resolution": {
             "type": "string",
-            "enum": ["480P", "720P", "1080P", "2K", "4K"]
+            "enum": [
+              "480P",
+              "720P",
+              "1080P",
+              "2K",
+              "4K"
+            ]
           },
           "duration": {
             "type": "integer",
@@ -84,7 +118,14 @@
           },
           "ratio": {
             "type": "string",
-            "enum": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+            "enum": [
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ]
           }
         },
         "additionalProperties": false
@@ -93,36 +134,57 @@
     },
     {
       "capability": "video.image_to_video",
-      "requires": ["strictInput"],
+      "requires": [
+        "strictInput"
+      ],
       "strictInput": true,
       "request": {
         "method": "POST",
         "path": "/v1/wand/vega-videos/tasks",
         "bodyEncoding": "json",
-        "bodyModelPath": ["model"],
+        "bodyModelPath": [
+          "model"
+        ],
         "timeoutMs": 60000,
         "maxRequestBytes": 33554432,
         "maxResponseBytes": 1048576
       },
       "response": {
         "mode": "async",
-        "taskIdPath": ["id"],
+        "taskIdPath": [
+          "id"
+        ],
         "poll": {
           "method": "GET",
           "path": "/v1/wand/vega-videos/tasks/{taskId}",
-          "statusPath": ["status"],
-          "successValues": ["succeeded"],
-          "failureValues": ["failed"],
+          "statusPath": [
+            "status"
+          ],
+          "successValues": [
+            "succeeded"
+          ],
+          "failureValues": [
+            "failed"
+          ],
           "recommendedIntervalMs": 10000,
           "timeoutMs": 30000,
           "maxResponseBytes": 1048576,
           "media": [
             {
-              "path": ["content", "video_url"],
+              "path": [
+                "content",
+                "video_url"
+              ],
               "encoding": "url",
               "kind": "video",
-              "allowedUrlHosts": ["wandagentworker-1326893053.cos.ap-guangzhou.myqcloud.com"]
+              "allowedUrlHosts": [
+                "wandagentworker-1326893053.cos.ap-guangzhou.myqcloud.com"
+              ]
             }
+          ],
+          "usageTokensPath": [
+            "tokenhub_usage",
+            "total_tokens"
           ]
         }
       },
@@ -146,7 +208,11 @@
       },
       "inputSchema": {
         "type": "object",
-        "required": ["content", "resolution", "duration"],
+        "required": [
+          "content",
+          "resolution",
+          "duration"
+        ],
         "properties": {
           "content": {
             "type": "array",
@@ -155,7 +221,10 @@
                 "items": [
                   {
                     "type": "object",
-                    "required": ["type", "text"],
+                    "required": [
+                      "type",
+                      "text"
+                    ],
                     "properties": {
                       "type": {
                         "const": "text"
@@ -170,14 +239,20 @@
                   },
                   {
                     "type": "object",
-                    "required": ["type", "image_url", "role"],
+                    "required": [
+                      "type",
+                      "image_url",
+                      "role"
+                    ],
                     "properties": {
                       "type": {
                         "const": "image_url"
                       },
                       "image_url": {
                         "type": "object",
-                        "required": ["url"],
+                        "required": [
+                          "url"
+                        ],
                         "properties": {
                           "url": {
                             "type": "string",
@@ -201,7 +276,10 @@
                 "items": [
                   {
                     "type": "object",
-                    "required": ["type", "text"],
+                    "required": [
+                      "type",
+                      "text"
+                    ],
                     "properties": {
                       "type": {
                         "const": "text"
@@ -216,14 +294,20 @@
                   },
                   {
                     "type": "object",
-                    "required": ["type", "image_url", "role"],
+                    "required": [
+                      "type",
+                      "image_url",
+                      "role"
+                    ],
                     "properties": {
                       "type": {
                         "const": "image_url"
                       },
                       "image_url": {
                         "type": "object",
-                        "required": ["url"],
+                        "required": [
+                          "url"
+                        ],
                         "properties": {
                           "url": {
                             "type": "string",
@@ -240,14 +324,20 @@
                   },
                   {
                     "type": "object",
-                    "required": ["type", "image_url", "role"],
+                    "required": [
+                      "type",
+                      "image_url",
+                      "role"
+                    ],
                     "properties": {
                       "type": {
                         "const": "image_url"
                       },
                       "image_url": {
                         "type": "object",
-                        "required": ["url"],
+                        "required": [
+                          "url"
+                        ],
                         "properties": {
                           "url": {
                             "type": "string",
@@ -271,7 +361,10 @@
                 "items": [
                   {
                     "type": "object",
-                    "required": ["type", "text"],
+                    "required": [
+                      "type",
+                      "text"
+                    ],
                     "properties": {
                       "type": {
                         "const": "text"
@@ -287,14 +380,20 @@
                 ],
                 "additionalItems": {
                   "type": "object",
-                  "required": ["type", "image_url", "role"],
+                  "required": [
+                    "type",
+                    "image_url",
+                    "role"
+                  ],
                   "properties": {
                     "type": {
                       "const": "image_url"
                     },
                     "image_url": {
                       "type": "object",
-                      "required": ["url"],
+                      "required": [
+                        "url"
+                      ],
                       "properties": {
                         "url": {
                           "type": "string",
@@ -316,7 +415,13 @@
           },
           "resolution": {
             "type": "string",
-            "enum": ["480P", "720P", "1080P", "2K", "4K"]
+            "enum": [
+              "480P",
+              "720P",
+              "1080P",
+              "2K",
+              "4K"
+            ]
           },
           "duration": {
             "type": "integer",
@@ -325,7 +430,15 @@
           },
           "ratio": {
             "type": "string",
-            "enum": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "adaptive"]
+            "enum": [
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16",
+              "adaptive"
+            ]
           }
         },
         "additionalProperties": false

@@ -2,7 +2,7 @@ import { GatewayConnectionError, type resolveGatewayConnectionWith } from '../mo
 import fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isProviderVideoApi, type AgentKind, type MediaCapability } from '@cindy/model-providers';
+import { isByokProviderId, isProviderVideoApi, type AgentKind, type MediaCapability } from '@cindy/model-providers';
 import type { CindyMediaToolRequest } from 'cindy-tools';
 import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import type {
@@ -24,6 +24,7 @@ import { createLogger } from '../logger.js';
 import type { ServerApiError } from '../serverApiClient.js';
 import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
+import { mediaUsageTokens, type ByokMediaValueInput } from '../usage/byokMediaValueCore.js';
 import type { createOutboundTransport } from '../maker-host/outbound-fetch.js';
 import type { GatewayMediaBillingInput, GatewayMediaBillingRecorder, GatewayVideoBillingTarget } from '../usage/gatewayMediaBillingCore.js';
 import { readGatewayVideoBilling, type GatewayVideoBillingProjection } from '../usage/gatewayVideoSettlementHeader.js';
@@ -99,6 +100,7 @@ export interface MediaInvocationRuntime {
   downloadMediaResult(input: Parameters<typeof downloadMediaResultWith>[1]): ReturnType<typeof downloadMediaResultWith>;
   videoTaskContent: Pick<typeof videoTaskContent, 'fetchVideoTaskContent' | 'isVideoTaskContentRef' | 'videoTaskContentUrl'> | null;
   prepareGatewayMediaBilling(input: GatewayMediaBillingInput): Promise<GatewayMediaBillingRecorder>;
+  recordByokMediaValue?(input: ByokMediaValueInput): Promise<void>;
 }
 
 let installedRuntime: MediaInvocationRuntime | null = null;
@@ -1247,11 +1249,34 @@ function completedInvocationResult(invocation: StoredMediaInvocation): Record<st
   };
 }
 
+async function recordMediaValue(
+  invocation: StoredMediaInvocation,
+  response: unknown,
+  scope: MediaAuthScope,
+  db: DbClient,
+  sessionId: string | undefined,
+): Promise<void> {
+  const record = runtime().recordByokMediaValue;
+  const { binding } = invocation.guide;
+  if (!record || !sessionId || !isByokProviderId(binding.providerId) ||
+      (binding.executor !== 'provider-http' && binding.executor !== 'gateway')) return;
+  const guide = invocation.guide.response;
+  const tokens = mediaUsageTokens(response, guide.mode === 'sync' ? guide.usageTokensPath : guide.poll.usageTokensPath);
+  if (!tokens) return;
+  try {
+    await record({ db, sessionId, providerId: binding.providerId, modelId: invocation.modelId, tokens,
+      ...(scope.downloadContext?.assertProfileWritable ? { preSend: () => scope.downloadContext?.assertProfileWritable?.() } : {}) });
+  } catch (error) {
+    log.warn('media value not recorded', { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 async function persistCompletedInvocation(
   invocation: StoredMediaInvocation,
   media: Record<string, unknown>,
   scope: MediaAuthScope,
   db: DbClient,
+  onCompleted?: () => Promise<void>,
 ): Promise<Record<string, unknown>> {
   const responseJson = JSON.stringify(media);
   const persisted = await transitionMediaInvocation(
@@ -1267,6 +1292,8 @@ async function persistCompletedInvocation(
   );
   assertAuthScope(scope, invocation.owner);
   if (persisted) {
+    await onCompleted?.();
+    assertAuthScope(scope, invocation.owner);
     return completedInvocationResult({
       ...invocation,
       state: 'complete',
@@ -1482,6 +1509,7 @@ async function materializeSyncInvocation(
   scope: MediaAuthScope,
   db: DbClient,
   connection?: MediaConnection,
+  sessionId?: string,
 ): Promise<Record<string, unknown>> {
   const responseGuide = invocation.guide.response;
   if (responseGuide.mode !== 'sync') {
@@ -1497,7 +1525,8 @@ async function materializeSyncInvocation(
       ? connection?.baseUrl : undefined;
     const media = await materializeResults(response, extractors, scope, db, binding, imageBaseUrl);
     assertAuthScope(scope, invocation.owner);
-    return persistCompletedInvocation(invocation, media, scope, db);
+    return persistCompletedInvocation(invocation, media, scope, db,
+      () => recordMediaValue(invocation, response, scope, db, sessionId));
   } catch (error) {
     assertAuthScope(scope, invocation.owner);
     if (error instanceof MediaInvocationError || error instanceof MediaDownloadError) {
@@ -1863,7 +1892,7 @@ async function submitInvocation(
       scope.assertSourceCurrent = connection.assertCurrent;
       assertAuthScope(scope, invocation.owner);
     }
-    return materializeSyncInvocation(invocation, persistedResponse(invocation), scope, db, connection);
+    return materializeSyncInvocation(invocation, persistedResponse(invocation), scope, db, connection, sessionId);
   }
   if (invocation.state !== 'prepared') {
     return failure(
@@ -2029,6 +2058,7 @@ async function submitInvocation(
           scope,
           db,
           connection,
+          sessionId,
         );
       }
       const providerReceipt = usesProviderReceipt(invocation)
@@ -2168,6 +2198,7 @@ async function materializeAsyncInvocation(
   response: unknown,
   scope: MediaAuthScope,
   db: DbClient,
+  sessionId?: string,
 ): Promise<Record<string, unknown>> {
   const responseGuide = invocation.guide.response;
   if (responseGuide.mode !== 'async') {
@@ -2177,7 +2208,8 @@ async function materializeAsyncInvocation(
     if (isClientVideoInvocation(invocation)) (await resolveInvocationConnection(invocation)).assertCurrent?.();
     const media = await materializeResults(response, responseGuide.poll.media, scope, db, invocation.guide.binding);
     assertAuthScope(scope, invocation.owner);
-    return persistCompletedInvocation(invocation, media, scope, db);
+    return persistCompletedInvocation(invocation, media, scope, db,
+      () => recordMediaValue(invocation, response, scope, db, sessionId));
   } catch (error) {
     assertAuthScope(scope, invocation.owner);
     if (error instanceof MediaInvocationError || error instanceof MediaDownloadError) {
@@ -2202,6 +2234,7 @@ async function pollInvocation(
   refreshExpiredUrl = false,
   observeResponse?: (response: unknown) => void,
   settlementObserver?: VideoSettlementObserver,
+  sessionId?: string,
 ): Promise<Record<string, unknown>> {
   const scope = currentAuthScope(context);
   assertAuthScope(scope, invocation.owner);
@@ -2271,7 +2304,7 @@ async function pollInvocation(
       ledgerFence(scope, invocation.owner),
     );
     assertAuthScope(scope, invocation.owner);
-    const restored = await materializeAsyncInvocation(invocation, persistedResponse(invocation), scope, db);
+    const restored = await materializeAsyncInvocation(invocation, persistedResponse(invocation), scope, db, sessionId);
     if (restored.errorCode !== 'MEDIA_DOWNLOAD_URL_EXPIRED') return restored;
     refreshExpiredUrl = true;
   }
@@ -2319,7 +2352,7 @@ async function pollInvocation(
     const status = upstreamStatus(valuesAtPath(response, guide.statusPath)[0]);
     if (guide.successValues.includes(status)) {
       if (hasSavedResult) {
-        return materializeAsyncInvocation(invocation, response, scope, db);
+        return materializeAsyncInvocation(invocation, response, scope, db, sessionId);
       }
       const responseJson = settlementRef || usesProviderReceipt(invocation)
         ? serializeMediaInvocationReceipt({ settlementRef, submission: receipt.submission, result: response }) : JSON.stringify(response);
@@ -2347,6 +2380,7 @@ async function pollInvocation(
             persistedResponse(current),
             scope,
             db,
+            sessionId,
           );
         }
         return failure('POLL_UNAVAILABLE', '上游结果已生成，但本地未能保存结果', true);
@@ -2356,9 +2390,10 @@ async function pollInvocation(
         response,
         scope,
         db,
+        sessionId,
       );
       if (downloaded.errorCode === 'MEDIA_DOWNLOAD_URL_EXPIRED' && !refreshExpiredUrl) {
-        return pollInvocation({ ...invocation, responseJson }, context, true, observeResponse, settlementObserver);
+        return pollInvocation({ ...invocation, responseJson }, context, true, observeResponse, settlementObserver, sessionId);
       }
       return downloaded;
     }
@@ -2568,7 +2603,7 @@ export async function callCindyMedia(
     try {
       return await (request.action === 'request'
         ? submitInvocation(invocation, request.body, context, sessionId, observeResponse, settlementObserver)
-        : pollInvocation(invocation, context, false, observeResponse, settlementObserver));
+        : pollInvocation(invocation, context, false, observeResponse, settlementObserver, sessionId));
     } finally {
       activeInvocations.delete(operationKey);
     }
