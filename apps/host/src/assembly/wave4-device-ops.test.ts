@@ -2821,6 +2821,60 @@ test('setup preview recognizes an installed catalog Skill behind the user\'s own
   }
 });
 
+test('setup preview checks all copies of a Skill from the same catalog', async t => {
+  for (const catalogScope of ['market', 'team'] as const) {
+    await t.test(catalogScope, async t => {
+      const f = await hostExecution(t, 'host', { market: true });
+      const entry = { version: '1.0.0', authorId: '', folderHash: 'fixture', catalogScope, installedAt: 1, updatedAt: 1 };
+      const first = path.join(f.skillsRoot, 'notes');
+      const second = path.join(f.skillsRoot, 'notes-b');
+      await f.userSkill('notes', 'First');
+      await registryService.addInstall('notes', first, entry);
+      t.after(() => registryService.removeInstall('notes', first));
+      await setCindySkillEnabled(first, false);
+      t.after(() => setCindySkillEnabled(first, true));
+      const source = (enabled: boolean) => {
+        f.session.value = snapshot({ skills: [{ ...marketNotes, catalogScope, enabled }] });
+      };
+      source(true);
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+      await f.userSkill('notes-b', 'Second');
+      t.after(() => fs.rm(second, { recursive: true, force: true }));
+      await registryService.addInstall('notes', second, entry);
+      t.after(() => registryService.removeInstall('notes', second));
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present']]);
+      assert.deepEqual([isCindySkillEnabled(first), isCindySkillEnabled(second)], [false, true]);
+      source(false);
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+      await setCindySkillEnabled(second, false);
+      t.after(() => setCindySkillEnabled(second, true));
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present']]);
+      await setCindySkillEnabled(first, true);
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+      source(true);
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present']]);
+      assert.deepEqual([isCindySkillEnabled(first), isCindySkillEnabled(second)], [true, false]);
+
+      await setCindySkillEnabled(first, false);
+      await setCindySkillEnabled(second, true);
+      const values = { workerSoftLimit: 3, workerHardLimit: 6 };
+      f.session.value = snapshot({ skills: [{ ...marketNotes, catalogScope, enabled: false }],
+        settings: [{ id: 'collaboration', values }], transfer: 2 });
+      const plan = await f.a.plan();
+      assert.deepEqual(states(plan), [['skill:notes', 'ready']]);
+      const keys = ['skill:notes', 'settings:collaboration'];
+      const result = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+      assert.deepEqual(result.results, [
+        { key: 'skill:notes', outcome: 'failed', code: 'FAILED' },
+        { key: 'settings:collaboration', outcome: 'done' },
+      ]);
+      assert.deepEqual(await read(path.join(f.profile, 'collaboration-settings.json')), values);
+      assert.deepEqual([isCindySkillEnabled(first), isCindySkillEnabled(second)], [false, true]);
+      assert.deepEqual([f.effects.downloads, f.effects.desktopInstalls], [0, 0]);
+    });
+  }
+});
+
 test('setup preview matches a catalog Skill installed under another folder name and ignores a project-only copy', async t => {
   const f = await hostExecution(t, 'host', { market: true });
   const projectCopy = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-project-'));

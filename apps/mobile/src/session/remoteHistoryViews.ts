@@ -259,8 +259,12 @@ export function mountRemoteHistoryView(
   };
 }
 
-export function resetRemoteHistoryViews(deviceId: string | undefined, sessionId: string): void {
-  clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
+export function resetRemoteHistoryViews(
+  deviceId: string | undefined,
+  sessionId: string,
+  options?: { keepReadingPosition: boolean },
+): void {
+  if (!options?.keepReadingPosition) clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
   for (const entry of views.values()) {
     if (entry.sessionId === sessionId && (deviceId === undefined || entry.deviceId === deviceId)) entry.view.reset();
   }
