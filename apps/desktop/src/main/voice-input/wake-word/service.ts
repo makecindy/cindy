@@ -249,22 +249,26 @@ export class WakeWordService {
 
   private async refresh(generation: number): Promise<void> {
     if (generation !== this.generation) return;
-    this.invalidateDetections();
-    this.revokeWakeResume();
     const supported = this.isSupported();
     if (this.status.supported !== supported) this.updateStatus({ supported });
     if (this.settings.wakeWordEnabled !== true) {
+      this.invalidateDetections();
+      this.revokeWakeResume();
       this.stopDisabled();
       this.finishAccountResume(generation);
       return;
     }
     if (!supported) {
+      this.invalidateDetections();
+      this.revokeWakeResume();
       this.fail('unsupported');
       this.finishAccountResume(generation);
       return;
     }
     const spec = resolveWakeWordModelSpec();
     if (!spec) {
+      this.invalidateDetections();
+      this.revokeWakeResume();
       this.fail('model_missing', wakeWordModelDir());
       this.finishAccountResume(generation);
       return;
@@ -272,6 +276,8 @@ export class WakeWordService {
     const sources = await this.readTargets();
     if (generation !== this.generation) return;
     if (sources === null) {
+      this.invalidateDetections();
+      this.revokeWakeResume();
       this.engine.stop('db_not_ready');
       this.targets.clear();
       this.updateStatus({
@@ -294,6 +300,8 @@ export class WakeWordService {
       this.lexicon,
     );
     if (keywords.lines.length === 0) {
+      this.invalidateDetections();
+      this.revokeWakeResume();
       this.targets.clear();
       this.fail('no_hotwords', keywords.unresolved.join(','), {
         phraseCount: 0,
@@ -310,6 +318,10 @@ export class WakeWordService {
       if (match) this.targets.set(label, match.target);
     }
     const threshold = WAKE_WORD_THRESHOLDS[this.settings.wakeWordSensitivity ?? 'balanced'];
+    if (!this.engine.signatureOf(spec, this.keywordsPath, threshold)) {
+      this.invalidateDetections();
+      this.revokeWakeResume();
+    }
     try {
       await this.engine.start(spec, this.keywordsPath, threshold);
     } catch (error) {

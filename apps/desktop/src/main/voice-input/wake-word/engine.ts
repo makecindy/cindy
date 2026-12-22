@@ -30,8 +30,8 @@ export class WakeWordEngine {
   ) {}
 
   async start(spec: WakeWordModelSpec, keywordsPath: string, threshold: number): Promise<void> {
-    const keywordsStamp = fs.statSync(keywordsPath).mtimeMs;
-    const signature = `${spec.encoder}|${keywordsPath}|${keywordsStamp}|${threshold}`;
+    const keywordsText = fs.readFileSync(keywordsPath, 'utf8');
+    const signature = `${spec.encoder}|${keywordsPath}|${keywordsText}|${threshold}`;
     if (this.worker && this.signature === signature) return;
     this.stop('restart');
     const worker = this.fork();
@@ -43,6 +43,13 @@ export class WakeWordEngine {
       throw error;
     }
     if (this.worker !== worker) throw new Error('wake word engine stopped before initialization');
+  }
+
+  signatureOf(spec: WakeWordModelSpec, keywordsPath: string, threshold: number): string | null {
+    if (!this.worker) return null;
+    const keywordsText = fs.readFileSync(keywordsPath, 'utf8');
+    const signature = `${spec.encoder}|${keywordsPath}|${keywordsText}|${threshold}`;
+    return this.signature === signature ? signature : null;
   }
 
   feed(pcm: ArrayBuffer): void {

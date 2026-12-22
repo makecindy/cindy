@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   keywordSources: [] as Array<Array<{ botId: string; phrase: string }>>,
   engineStops: [] as string[],
   engineResets: 0,
+  engineSignature: 'sig' as string | null,
   sent: [] as Array<{ channel: string; payload: unknown }>,
   unresolved: [] as string[],
   ensure: null as
@@ -105,6 +106,9 @@ vi.mock('../engine.js', () => ({
       if (m.engineStartError) return Promise.reject(m.engineStartError);
       return Promise.resolve();
     }
+    signatureOf() {
+      return m.engineSignature;
+    }
     stop(reason?: string) {
       m.engineStops.push(reason ?? 'stop');
     }
@@ -183,6 +187,7 @@ describe('WakeWordService', () => {
     m.keywordSources.length = 0;
     m.engineStops.length = 0;
     m.engineResets = 0;
+    m.engineSignature = 'sig';
     m.sent.length = 0;
     m.unresolved.length = 0;
     m.ensure = null;
@@ -747,6 +752,31 @@ describe('WakeWordService', () => {
 
     service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: false });
     expect(service.isWakeResumeAuthorized(reactivated)).toBe(false);
+  });
+
+  it('keeps wake authorization across a refresh that does not change the hotwords', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    const epoch = service.getStatus().epoch;
+
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.isWakeResumeAuthorized(epoch)).toBe(true);
+
+    const resets = m.engineResets;
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus().epoch).toBe(epoch);
+    expect(m.engineResets).toBe(resets);
+    expect(service.isWakeResumeAuthorized(epoch)).toBe(true);
+
+    m.engineSignature = null;
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus().epoch).toBeGreaterThan(epoch);
+    expect(service.isWakeResumeAuthorized(epoch)).toBe(false);
   });
 
   it('revokes authorization when an external pause is added and only exempts a lone call pause', async () => {
