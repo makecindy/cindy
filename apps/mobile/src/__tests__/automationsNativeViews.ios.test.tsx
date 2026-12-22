@@ -17,6 +17,7 @@ import { MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
 
 const h = vi.hoisted(() => ({
   props: new Map<string, any>(),
+  bottomSheetPresented: [] as boolean[],
   stackOptions: null as any,
   toolbarButtons: [] as any[],
   searchBarCommands: {
@@ -166,6 +167,7 @@ vi.mock('@expo/ui/swift-ui', async () => {
     Host: capture('Host'),
     BottomSheet: (p: any) => {
       h.props.set('bottomSheet', p);
+      h.bottomSheetPresented.push(p.isPresented);
       return p.isPresented ? createElement('div', { 'data-native': 'BottomSheet' }, p.children) : null;
     },
     Button: (p: any) => {
@@ -285,6 +287,7 @@ describe('iOS native automations views', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     h.props.clear();
+    h.bottomSheetPresented.length = 0;
     h.stackOptions = null;
     h.toolbarButtons = [];
     vi.clearAllMocks();
@@ -617,7 +620,6 @@ describe('iOS native automations views', () => {
         />,
       );
     });
-
     const footnote = container.querySelector('[data-testid="automations.detail.runsCapped"]');
     const loadMore = container.querySelector('[data-testid="automations.detail.loadMoreRuns"]');
     const lastRun = container.querySelector(`[data-testid="automations.run.run-${count}"]`);
@@ -629,5 +631,98 @@ describe('iOS native automations views', () => {
     if (footnote) {
       expect(lastRun!.compareDocumentPosition(footnote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
+  });
+
+  it('reports onClosed once the native sheet finished dismissing a form that was closed', async () => {
+    const onClosed = vi.fn();
+    const targets = [
+      { deviceId: 'mac-1', deviceName: 'MacBook', online: true },
+      { deviceId: 'pc-2', deviceName: 'Office PC', online: true },
+    ];
+    const form = (visible: boolean) => (
+      <AutomationFormSheet
+        visible={visible}
+        mode="create"
+        initialDeviceId="mac-1"
+        targets={targets}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+        onClose={vi.fn()}
+        onClosed={onClosed}
+      />
+    );
+
+    await act(async () => {
+      root.render(form(true));
+    });
+    expect(h.props.get('bottomSheet').isPresented).toBe(true);
+    h.props.get('bottomSheet').onDismiss();
+    expect(onClosed).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.render(form(false));
+    });
+    expect(h.props.get('bottomSheet').isPresented).toBe(false);
+    h.props.get('bottomSheet').onDismiss();
+    expect(onClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a newly mounted form sheet hidden on its first render so the native sheet can animate in', async () => {
+    const form = (visible: boolean) => (
+      <AutomationFormSheet
+        visible={visible}
+        mode="create"
+        initialDeviceId="mac-1"
+        targets={[
+          { deviceId: 'mac-1', deviceName: 'MacBook', online: true },
+          { deviceId: 'pc-2', deviceName: 'Office PC', online: true },
+        ]}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+        onClose={vi.fn()}
+      />
+    );
+
+    await act(async () => {
+      root.render(form(false));
+    });
+    expect(h.bottomSheetPresented).toEqual([false]);
+    expect(container.querySelector('[data-native="BottomSheet"]')).toBeNull();
+    expect(h.props.has('automations.formSheet')).toBe(false);
+
+    await act(async () => {
+      root.render(form(true));
+    });
+    expect(h.bottomSheetPresented.slice(0, 2)).toEqual([false, true]);
+    expect(h.bottomSheetPresented.slice(1).every((presented) => presented)).toBe(true);
+    expect(container.querySelector('[data-native="BottomSheet"]')).not.toBeNull();
+    expect(h.props.has('automations.form.name')).toBe(true);
+  });
+
+  it('does not report onClosed while the form sheet only steps aside for the model picker', async () => {
+    const onClose = vi.fn();
+    const onClosed = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <AutomationFormSheet
+          visible
+          mode="create"
+          initialDeviceId="mac-1"
+          targets={[
+            { deviceId: 'mac-1', deviceName: 'MacBook', online: true },
+            { deviceId: 'pc-2', deviceName: 'Office PC', online: true },
+          ]}
+          onSubmit={vi.fn().mockResolvedValue(undefined)}
+          onClose={onClose}
+          onClosed={onClosed}
+        />,
+      );
+    });
+    await act(async () => {
+      h.props.get('automations.form.model').onPress();
+    });
+    expect(h.props.get('bottomSheet').isPresented).toBe(false);
+    h.props.get('bottomSheet').onDismiss();
+    expect(onClosed).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

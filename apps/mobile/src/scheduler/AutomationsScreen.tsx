@@ -125,6 +125,8 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const [formState, setFormState] = useState<{
     mode: 'create' | 'edit';
     item?: HostedAutomationItem;
+    closing?: boolean;
+    presented?: boolean;
   } | null>(null);
 
   const pendingEditRef = useRef<HostedAutomationItem | null>(null);
@@ -559,6 +561,18 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
     setFormState({ mode: 'create' });
   }, []);
 
+  const handleFormClose = useCallback(() => {
+    setFormState((current) => (current && !current.closing ? { ...current, closing: true } : current));
+  }, []);
+
+  const handleFormClosed = useCallback(() => {
+    setFormState(null);
+  }, []);
+
+  useEffect(() => {
+    setFormState((current) => (current && !current.closing && !current.presented ? { ...current, presented: true } : current));
+  }, [formState]);
+
   const handleOpenConnectComputer = useCallback(() => {
     router.push('/devices/manage');
   }, [router]);
@@ -720,15 +734,18 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
         />
       ) : null}
 
-      <AutomationFormSheet
-        visible={formState !== null}
-        mode={formState?.mode ?? 'create'}
-        initialSchedule={formState?.item?.schedule ?? null}
-        initialDeviceId={formState?.item?.deviceId ?? (deviceFilter || onlineTargets[0]?.deviceId)}
-        targets={data.targets}
-        onSubmit={handleFormSubmit}
-        onClose={() => setFormState(null)}
-      />
+      {formState !== null ? (
+        <AutomationFormSheet
+          visible={!formState.closing && formState.presented === true}
+          mode={formState.mode}
+          initialSchedule={formState.item?.schedule ?? null}
+          initialDeviceId={formState.item?.deviceId ?? (deviceFilter || onlineTargets[0]?.deviceId)}
+          targets={data.targets}
+          onSubmit={handleFormSubmit}
+          onClose={handleFormClose}
+          onClosed={handleFormClosed}
+        />
+      ) : null}
 
       {!usesNativeAutomationsSearchBar ? (
         <SheetModal

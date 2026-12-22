@@ -108,6 +108,7 @@ export function AutomationFormSheet({
   targets,
   onSubmit,
   onClose,
+  onClosed,
 }: AutomationFormSheetProps) {
   const { t } = useTranslation();
   const { colors, mode: colorScheme } = useTheme();
@@ -322,7 +323,10 @@ export function AutomationFormSheet({
     >
       <BottomSheet
         isPresented={sheetPresented}
-        onDismiss={presentation.markDismissed}
+        onDismiss={() => {
+          presentation.markDismissed();
+          if (!visible) onClosed?.();
+        }}
         onIsPresentedChange={(presented) => {
           if (!presented && visible && !saving && modelPickerStage === 'closed') {
             presentation.markCloseRequested();
