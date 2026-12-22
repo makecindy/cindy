@@ -1537,6 +1537,19 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       mentions: [],
     });
 
+    const mailed = await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: assistantTarget.ok ? assistantTarget.actorId : "",
+      text: "汇总已发送至 alice@example.com",
+      operationId: "sched-run-mail",
+    });
+    expect(mailed).toMatchObject({ messageId: expect.any(String) });
+    expect(h.requests.filter(r => r.method === "POST" && r.route.endsWith("/messages")).at(-1)?.body).toMatchObject({
+      operationId: "sched-run-mail",
+      mentions: [SELF_ID],
+    });
+
     const scheduledAssistant = await h.service.postScheduledGroupMessage({
       groupId: ROOM_ALPHA,
       threadRootId: MSG_MAIN_USER,

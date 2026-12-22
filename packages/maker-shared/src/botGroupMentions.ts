@@ -33,6 +33,15 @@ function isMentionStart(text: string, at: number): boolean {
   return at === 0 || !WORD_BEFORE_AT.test(text[at - 1] ?? '');
 }
 
+export function hasBotGroupMentionToken(text: string): boolean {
+  let at = text.indexOf("@");
+  while (at >= 0) {
+    if (isMentionStart(text, at)) return true;
+    at = text.indexOf("@", at + 1);
+  }
+  return false;
+}
+
 function endsAtBoundary(label: string, next: string | undefined): boolean {
   if (next === undefined) return true;
   const last = label[label.length - 1] ?? '';

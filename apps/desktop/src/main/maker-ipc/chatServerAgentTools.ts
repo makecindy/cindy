@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
-import { botGroupMentionAudience, resolveBotGroupMentions, scheduledGroupDeliveryMarker } from '@cindy/maker-shared/botGroupMentions';
+import { botGroupMentionAudience, hasBotGroupMentionToken, resolveBotGroupMentions, scheduledGroupDeliveryMarker } from '@cindy/maker-shared/botGroupMentions';
 import {
   botGroupThreadShareOperationId,
   buildBotGroupQuoteCard,
@@ -767,7 +767,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       const threadRootId = input.threadRootId ? chatId.parse(input.threadRootId) : undefined;
       const named = resolveMentionIdsFromText(s, text, input.actorId, ['human', 'bot']);
       const { recipients, mentionAudience } = resolveHumanWriteMentions(s, named, false);
-      const mentions = named.length || !text.includes("@") ? recipients : [];
+      const mentions = named.length || !hasBotGroupMentionToken(text) ? recipients : [];
       const assertCompanion = companionWriteGuard(s, input.botId, input.actorId, reason => new Error(reason));
       const posted = await ports.postMessage<{ id: string; seq?: string }>(
         roomId,
