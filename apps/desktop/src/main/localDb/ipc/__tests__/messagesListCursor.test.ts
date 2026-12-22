@@ -4905,6 +4905,45 @@ describe('attachment-only replay receipt', () => {
     if (maxUtf8Bytes === 20_000) expect(handoff).toContain('image latest.png · cindy-media://blobs/latest.png');
   });
 
+  const tightReplay = (input: { size: number; images?: unknown[]; files?: unknown[]; reply?: string; text?: string; reason: 'context-overflow' | 'agent-switch' }) => {
+    const instructions = Array.from({ length: 5 }, (_, index) => 'Instruction ' + index + ': ' + String(index).repeat(input.size) + ' End ' + index + '.');
+    const text = input.text ?? newest;
+    const rows = instructions.flatMap((content, index) => [
+      { role: 'user', clientId: 'u' + index, content, createdAt: index * 2 + 1, agentMeta: { delivery: 'turn', autoReviewUserText: content } },
+      { role: 'assistant', content: input.reply ?? 'Done.', createdAt: index * 2 + 2 },
+    ]);
+    const latest = { role: 'user', clientId: 'latest', content: { text, images: input.images ?? [], files: input.files ?? [] },
+      createdAt: 20, agentMeta: { delivery: 'turn', autoReviewUserText: text } };
+    const handoff = buildHandoffText([...rows, latest], { fromLabel: 'Pi', toLabel: 'Codex', reason: input.reason, sqlTruncated: true });
+    return { handoff, instructions };
+  };
+
+  it.each((['context-overflow', 'agent-switch'] as const).flatMap(reason => [
+    { reason, kind: 'an image', attachment: { images: image.images } },
+    { reason, kind: 'a file', attachment: { files: file.files } },
+  ]))('keeps every instruction that fits when $kind does not fit during $reason', ({ reason, attachment }) => {
+    let withoutAttachment = 0;
+    let withAttachment = 0;
+    for (let size = 2_600; size <= 3_000; size++) {
+      const { handoff: plain, instructions } = tightReplay({ size, reason });
+      if (![...instructions, newest].every(text => plain.includes(text))) continue;
+      const { handoff } = tightReplay({ size, reason, ...attachment });
+      expect([...instructions, newest].filter(text => !handoff.includes(text)).length, 'size ' + size).toBe(0);
+      expect(handoff.length).toBeLessThanOrEqual(16_000);
+      if (handoff.includes('[Attachment references: ')) withAttachment++;
+      else withoutAttachment++;
+    }
+    expect(withAttachment).toBeGreaterThan(0);
+    expect(withoutAttachment).toBeGreaterThan(0);
+  });
+
+  it('still shortens assistant replies to keep the newest image when the instructions fit', () => {
+    const { handoff, instructions } = tightReplay({ size: 2_600, reason: 'context-overflow', images: image.images, reply: 'Finished. ' + 'r'.repeat(250) });
+    for (const text of [...instructions, newest]) expect(handoff).toContain(text);
+    expect(handoff).toContain('image latest.png · cindy-media://blobs/latest.png');
+    expect(handoff.length).toBeLessThanOrEqual(16_000);
+  });
+
   it.each([
     { label: 'no attachment', content: { text: '\n\n', images: [], files: [] }, receipt: '\n\n' },
     { label: 'an unusable attachment', content: { text: '\n\n', images: [{ url: '' }], files: [] }, receipt: '\n\n' },

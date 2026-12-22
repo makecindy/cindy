@@ -1752,7 +1752,11 @@ function selectReplay(
     const position = markerPositions.get(index);
     return position !== undefined && lines[position]!.endsWith(entries[index]!.record!.marker!);
   };
-  return { lines, selected, retainedMarker };
+  const keepsLatestRequest = retainedMarker(attachmentIndex) && (attachmentOnly || users.every(index => {
+    const record = entries[index]!.record!;
+    return record.budgetClass === 'background' || selected[index]?.line.startsWith(replayLine(record, record.text, false));
+  }));
+  return { lines, selected, retainedMarker, keepsLatestRequest };
 }
 
 function condenseReplay(
@@ -1763,35 +1767,35 @@ function condenseReplay(
   byteRoom: number,
   agentSwitch: boolean,
   prioritizeSources: boolean,
-): string[] {
+): Pick<ReturnType<typeof selectReplay>, 'lines' | 'keepsLatestRequest'> {
   const select = (source: ReplayEntry[], priority: number[]) =>
     selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority, prioritizeSources);
   const baseline = select(entries, []);
-  if (!agentSwitch) return baseline.lines;
+  if (!agentSwitch) return baseline;
   const priority = latestHandoffIndexes(entries);
   const { revised, repeats } = abbreviateScheduledRepeats(entries);
-  if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
+  if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline;
   const candidate = select(revised, priority);
   for (const i of priority) {
     const line = candidate.selected[i]?.line;
-    if (line === undefined) return baseline.lines;
+    if (line === undefined) return baseline;
     if (line.length < (baseline.selected[i]?.line.length ?? 0) && line !== replayLine(entries[i]!.record!)) {
-      return baseline.lines;
+      return baseline;
     }
   }
   for (const [i, entry] of entries.entries()) {
     if (!isUserReplayRole(entry.role)) continue;
-    if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline.lines;
+    if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline;
     const original = repeats.get(i);
     if (original !== undefined) {
       if (!candidate.selected[i] || candidate.selected[original]?.line !== replayLine(entries[original]!.record!)) {
-        return baseline.lines;
+        return baseline;
       }
     } else if ((candidate.selected[i]?.line.length ?? 0) < (baseline.selected[i]?.line.length ?? 0)) {
-      return baseline.lines;
+      return baseline;
     }
   }
-  return candidate.lines;
+  return candidate;
 }
 
 export function buildHandoff(
@@ -1973,6 +1977,7 @@ function buildHandoffJointBudget(
     utf8Bytes(text) <= byteLimit;
 
   const sqlTruncated = opts.sqlTruncated === true;
+  let completeWords: string | undefined;
   if (entries.every(entry => entry.record !== undefined)) {
     const completeLines = entries.map(({ record }) => replayLine(record!));
     const completeText = render(completeLines, sqlTruncated);
@@ -2002,6 +2007,8 @@ function buildHandoffJointBudget(
             handoffCoverage: !sqlTruncated && markersAllFit ? 'complete' : 'condensed',
           };
         }
+        const words = render(lines, sqlTruncated);
+        completeWords = fitsAll(words) ? words : base;
       }
     }
   }
@@ -2013,8 +2020,11 @@ function buildHandoffJointBudget(
   const condensed = charRoom > 0 && unitRoom > 0 && byteRoom > 0
     ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, opts.reason === 'agent-switch',
       opts.companion === true && opts.mode === 'full')
-    : [];
-  const text = render(condensed, true);
+    : undefined;
+  if (completeWords !== undefined && !condensed?.keepsLatestRequest) {
+    return { handoff: completeWords, handoffCoverage: 'condensed' };
+  }
+  const text = render(condensed?.lines ?? [], true);
   if (fitsAll(text)) {
     return { handoff: text, handoffCoverage: 'condensed' };
   }
