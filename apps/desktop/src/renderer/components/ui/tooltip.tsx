@@ -1,3 +1,4 @@
+import { useNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 import * as React from 'react';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 
@@ -103,11 +104,12 @@ const TooltipContent = React.forwardRef<
     variant?: 'sans' | 'mono';
   }
 >(({ className, side = 'top', sideOffset = 6, variant = 'sans', ...props }, ref) => {
+  const occluderRef = useNativeSurfaceOccluder('local', ref);
   const baseClass = variant === 'mono' ? MONO_TOOLTIP_CONTENT_CLASS : BASE_TOOLTIP_CONTENT_CLASS;
   return (
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Content
-        ref={ref}
+        ref={occluderRef}
         side={side}
         sideOffset={sideOffset}
         className={className ? cn(baseClass, className) : baseClass}

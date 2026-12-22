@@ -1,3 +1,4 @@
+import { useNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { useTranslation } from 'react-i18next';
@@ -103,6 +104,7 @@ export function ConfirmDialog({
   const { t } = useTranslation();
   const open = useHeldWhileBlockingPrompt(requestedOpen);
   const bodyId = useId();
+  const overlayRef = useNativeSurfaceOccluder<HTMLDivElement>('modal');
   const resolvedCancelText = cancelText ?? t('commonUi.confirmDialog.cancel');
   const [dontShowAgain, setDontShowAgain] = useState(checkboxDefaultChecked);
   const checkboxResetKey =
@@ -154,6 +156,7 @@ export function ConfirmDialog({
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay
+          ref={overlayRef}
           data-confirm-dialog-overlay=""
           className={cn(
             'modal-scrim fixed inset-0 z-modal',

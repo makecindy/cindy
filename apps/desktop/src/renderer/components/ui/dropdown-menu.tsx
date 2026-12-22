@@ -1,3 +1,4 @@
+import { useNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu';
@@ -275,7 +276,7 @@ const DropdownMenuSubContent = React.forwardRef<
 >(({ className, style, hoverHighlight = true, children, ...props }, ref) => (
   <DropdownMenuPrimitive.Portal>
     <DropdownMenuPrimitive.SubContent
-      ref={useMenuPanel(ref, { highlight: hoverHighlight })}
+      ref={useNativeSurfaceOccluder('local', useMenuPanel(ref, { highlight: hoverHighlight }))}
       {...{ [MENU_PANEL_ATTR]: '' }}
       className={cn(
         'relative z-dropdown min-w-[8rem] overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)] origin-[var(--radix-dropdown-menu-content-transform-origin)] data-[state=open]:animate-float-in data-[state=closed]:animate-float-out',
@@ -325,6 +326,7 @@ const DropdownMenuContent = React.forwardRef<
       [menuPanelRef],
     );
 
+    const occluderRef = useNativeSurfaceOccluder('local', mergedRef);
     const callbacksRef = React.useRef({ onPointerDownOutside, onInteractOutside });
     callbacksRef.current = { onPointerDownOutside, onInteractOutside };
 
@@ -380,7 +382,7 @@ const DropdownMenuContent = React.forwardRef<
     return (
       <DropdownMenuPrimitive.Portal container={portalContainer}>
         <DropdownMenuPrimitive.Content
-          ref={mergedRef}
+          ref={occluderRef}
           {...{ [MENU_PANEL_ATTR]: '' }}
           sideOffset={sideOffset}
           onPointerDownOutside={(event) => {

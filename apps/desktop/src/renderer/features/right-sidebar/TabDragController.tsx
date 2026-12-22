@@ -1,3 +1,4 @@
+import { useNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -295,6 +296,8 @@ export function TabDragController({
     };
   }, [enabled]);
 
+  const dropZoneRef = useNativeSurfaceOccluder<HTMLDivElement>('local');
+  const dragLabelRef = useNativeSurfaceOccluder<HTMLDivElement>('local');
   if (!drag) return null;
   const zone = drag.zone ? insetRect(drag.zone.rect) : null;
   if (drag.outside) return null;
@@ -303,6 +306,7 @@ export function TabDragController({
       {zone && (
         <div
           aria-hidden
+          ref={dropZoneRef}
           data-testid="tab-drop-zone"
           className="pointer-events-none fixed z-[9998] rounded-xl border animate-fade-in"
           style={{
@@ -326,6 +330,7 @@ export function TabDragController({
         className="pointer-events-none fixed left-0 top-0 z-fullscreen will-change-transform"
       >
         <div
+          ref={dragLabelRef}
           className="flex h-[30px] max-w-[220px] items-center rounded-lg border px-2.5 text-12 font-medium text-[var(--text-primary)] animate-fade-in"
           style={{
             transform: 'translate(-50%, -140%)',

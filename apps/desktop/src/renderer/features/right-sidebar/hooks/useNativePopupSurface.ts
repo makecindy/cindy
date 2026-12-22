@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 import { createLogger } from '@/lib/logger';
+import { isNativeSurfaceOccluded, refreshNativeSurfaceOcclusion, subscribeNativeSurfaceOcclusion } from '@/lib/nativeSurfaceOcclusion';
+
+import { intersectNativeSurfaceRects, readNativeSurfaceRect, type NativeSurfaceRect } from '../../../../shared/nativeSurfaceGeometry';
 
 import type {
+  RsbNativePopupBoundsUpdate,
   RsbNativePopupCommand,
   RsbNativePopupSnapshot,
 } from '../../../../shared/rsbNativePopup';
@@ -22,12 +26,14 @@ const EMPTY_SNAPSHOT: RsbNativePopupSnapshot = {
 };
 
 function isCoveredByGlobalOverlay(slot: HTMLElement, x: number, y: number): boolean {
+  const document = slot.ownerDocument;
+  const window = document.defaultView!;
   for (const hit of document.elementsFromPoint(x, y)) {
     if (hit.contains(slot) || slot.contains(hit)) return false;
     let element: Element | null = hit;
     while (element && !element.contains(slot)) {
       if (element === document.fullscreenElement) return true;
-      if (getComputedStyle(element).position === 'fixed') {
+      if (window.getComputedStyle(element).position === 'fixed') {
         const rect = element.getBoundingClientRect();
         if (
           rect.left <= 0 && rect.top <= 0 &&
@@ -38,6 +44,183 @@ function isCoveredByGlobalOverlay(slot: HTMLElement, x: number, y: number): bool
     }
   }
   return false;
+}
+
+const HIDDEN_BOUNDS = { x: 0, y: 0, width: 1, height: 1 };
+let popupBoundsRevision = 0;
+
+function visibleSlotRect(slot: HTMLElement, window: Window): NativeSurfaceRect | null {
+  const rect = readNativeSurfaceRect(slot.getBoundingClientRect());
+  const viewport = window.visualViewport;
+  if (!rect) return null;
+  let clipped = intersectNativeSurfaceRects(rect, {
+    x: viewport?.offsetLeft ?? 0,
+    y: viewport?.offsetTop ?? 0,
+    width: viewport?.width ?? window.innerWidth,
+    height: viewport?.height ?? window.innerHeight,
+  });
+  for (let ancestor = slot.parentElement; ancestor && clipped; ancestor = ancestor.parentElement) {
+    const { overflowX, overflowY } = window.getComputedStyle(ancestor);
+    const clipX = /^(auto|scroll|hidden|clip|overlay)$/.test(overflowX);
+    const clipY = /^(auto|scroll|hidden|clip|overlay)$/.test(overflowY);
+    if (!clipX && !clipY) continue;
+    const bounds = ancestor.getBoundingClientRect();
+    const scaleX = ancestor.offsetWidth ? bounds.width / ancestor.offsetWidth : 1;
+    const scaleY = ancestor.offsetHeight ? bounds.height / ancestor.offsetHeight : 1;
+    clipped = intersectNativeSurfaceRects(clipped, {
+      x: clipX ? bounds.left + ancestor.clientLeft * scaleX : clipped.x,
+      y: clipY ? bounds.top + ancestor.clientTop * scaleY : clipped.y,
+      width: clipX ? ancestor.clientWidth * scaleX : clipped.width,
+      height: clipY ? ancestor.clientHeight * scaleY : clipped.height,
+    });
+  }
+  return clipped;
+}
+
+function legacySlotRect(rect: DOMRect, window: Window): NativeSurfaceRect | null {
+  const x = Math.max(0, Math.ceil(rect.left));
+  const y = Math.max(0, Math.ceil(rect.top));
+  const width = Math.min(window.innerWidth, Math.floor(rect.right)) - x;
+  const height = Math.min(window.innerHeight, Math.floor(rect.bottom)) - y;
+  return rect.width > 0 && rect.height > 0 && width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+
+function watchPopupBounds(
+  slot: HTMLDivElement,
+  surfaceId: string,
+  isVisible: () => boolean,
+  geometry: boolean,
+  overlay: boolean,
+  takeFocus: (canFocus: boolean) => boolean,
+) {
+  const document = slot.ownerDocument;
+  const window = document.defaultView!;
+  const viewport = geometry ? window.visualViewport : null;
+  const setBounds = (bounds: NativeSurfaceRect, visible: boolean, focus = false) => {
+    const update: RsbNativePopupBoundsUpdate = { surfaceId, bounds, visible, revision: ++popupBoundsRevision, ...(focus ? { focus } : {}) };
+    return window.electronAPI.rsbNativePopup.setBounds(update);
+  };
+  const readBounds = () => isVisible() && slot.isConnected
+    ? (geometry ? visibleSlotRect(slot, window) : legacySlotRect(slot.getBoundingClientRect(), window))
+    : null;
+
+  let disposed = false;
+  let frame = 0;
+  let mayBeVisible = true;
+  let lastShown: NativeSurfaceRect | undefined;
+  let lastPotentialBounds = readBounds();
+  let lastAppliedBounds: NativeSurfaceRect | null = null;
+  let applying = false;
+  let hiding: Promise<void> | undefined;
+  const hide = (): Promise<void> | undefined => {
+    window.cancelAnimationFrame(frame);
+    takeFocus(false);
+    lastShown = undefined;
+    if (hiding || !mayBeVisible) return hiding;
+    const pending = setBounds(HIDDEN_BOUNDS, false).then(result => {
+      if (result?.ok !== true) throw new Error('Native popup hide was not confirmed');
+      mayBeVisible = false;
+      lastAppliedBounds = null;
+      lastPotentialBounds = null;
+    });
+    hiding = pending;
+    void pending.then(() => {
+      hiding = undefined;
+      if (disposed) unsubscribe?.();
+      else schedule();
+    }, () => {
+      hiding = undefined;
+    });
+    return pending;
+  };
+
+  const isCovered = (bounds: NativeSurfaceRect) =>
+    (overlay && isNativeSurfaceOccluded(document, bounds, surface))
+    || (overlay && document.fullscreenElement && !document.fullscreenElement.contains(slot))
+    || isCoveredByGlobalOverlay(slot, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  const reconcile = (allowShow: boolean) => {
+    if (disposed) return;
+    const bounds = readBounds();
+    if (!bounds || isCovered(bounds)) {
+      takeFocus(false);
+      void hide()?.catch(() => undefined);
+      return;
+    }
+    if (!allowShow || hiding || applying) return;
+    const focus = takeFocus(true);
+    if (!focus && lastShown && lastShown.x === bounds.x && lastShown.y === bounds.y
+      && lastShown.width === bounds.width && lastShown.height === bounds.height) return;
+    lastShown = bounds;
+    lastPotentialBounds = bounds;
+    mayBeVisible = true;
+    applying = true;
+    void setBounds(bounds, true, focus).then(() => {
+      if (mayBeVisible) lastAppliedBounds = bounds;
+      applying = false;
+      if (!disposed) schedule();
+    }, () => {
+      applying = false;
+      if (lastShown === bounds) lastShown = undefined;
+    });
+  };
+  const schedule = () => {
+    window.cancelAnimationFrame(frame);
+    if (disposed) return;
+    frame = window.requestAnimationFrame(() => reconcile(true));
+  };
+  const sync = () => {
+    if (!isVisible() && !mayBeVisible) return;
+    if (overlay) refreshNativeSurfaceOcclusion(document);
+    reconcile(false);
+    schedule();
+  };
+  const surface: Parameters<typeof subscribeNativeSurfaceOcclusion>[1] = {
+    bounds: () => [
+      disposed ? null : readBounds(),
+      lastPotentialBounds,
+      lastAppliedBounds,
+    ],
+    hide,
+    sync: schedule,
+  };
+  const unsubscribe = overlay ? subscribeNativeSurfaceOcclusion(document, surface) : undefined;
+  const resizeObserver = new ResizeObserver(sync);
+  resizeObserver.observe(slot);
+  const intersectionObserver = new IntersectionObserver(sync);
+  intersectionObserver.observe(slot);
+  const overlayObserver = new MutationObserver(sync);
+  overlayObserver.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['class', 'style', 'hidden', 'open', 'data-state'],
+  });
+  document.addEventListener('fullscreenchange', sync);
+  document.addEventListener('transitionend', sync, true);
+  document.addEventListener('animationend', sync, true);
+  window.addEventListener('resize', sync);
+  window.addEventListener('scroll', sync, true);
+  viewport?.addEventListener('resize', sync);
+  viewport?.addEventListener('scroll', sync);
+  sync();
+  const dispose = () => {
+    disposed = true;
+    window.cancelAnimationFrame(frame);
+    const hidden = hide();
+    if (hidden) void hidden.catch(() => undefined);
+    else unsubscribe?.();
+    resizeObserver.disconnect();
+    intersectionObserver.disconnect();
+    overlayObserver.disconnect();
+    document.removeEventListener('fullscreenchange', sync);
+    document.removeEventListener('transitionend', sync, true);
+    document.removeEventListener('animationend', sync, true);
+    window.removeEventListener('resize', sync);
+    window.removeEventListener('scroll', sync, true);
+    viewport?.removeEventListener('resize', sync);
+    viewport?.removeEventListener('scroll', sync);
+  };
+  return { sync, dispose };
 }
 
 export interface UseNativePopupSurfaceResult extends Omit<UseBrowserWebviewResult, 'reuseNavigation'> {
@@ -54,13 +237,24 @@ export function useNativePopupSurface(
 ): UseNativePopupSurfaceResult {
   const [snapshot, setSnapshot] = useState<RsbNativePopupSnapshot>(EMPTY_SNAPSHOT);
   const [closed, setClosed] = useState(false);
+  const [claimFlags, setClaimFlags] = useState<{ surfaceId: string; popupGeometry: boolean; popupOverlay: boolean }>();
+  const geometry = claimFlags?.surfaceId === surfaceId && claimFlags?.popupGeometry === true;
+  const overlay = claimFlags?.surfaceId === surfaceId && claimFlags?.popupOverlay === true;
+  const closedPopup = (geometry || overlay) && closed;
   const consumedFocusRequest = useRef(focusRequest);
+  const enhancedInputs = useRef({ visible, focusRequest });
+  const enhancedSync = useRef<(() => void) | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    enhancedInputs.current = { visible, focusRequest };
+    enhancedSync.current?.();
+  }, [visible, focusRequest]);
 
   useEffect(() => {
     if (!surfaceId || !sessionId) return;
     let cancelled = false;
     const off = window.electronAPI.rsbNativePopup.onEvent((event) => {
-      if (event.surfaceId !== surfaceId) return;
+      if (cancelled || event.surfaceId !== surfaceId) return;
       if (event.type === 'closed') {
         setClosed(true);
       } else {
@@ -75,6 +269,13 @@ export function useNativePopupSurface(
           setClosed(true);
           return;
         }
+        if (result.popupGeometry === true || result.popupOverlay === true) {
+          setClaimFlags({
+            surfaceId,
+            popupGeometry: result.popupGeometry === true,
+            popupOverlay: result.popupOverlay === true,
+          });
+        }
         setSnapshot(result.snapshot);
       })
       .catch((err) => {
@@ -87,7 +288,24 @@ export function useNativePopupSurface(
   }, [sessionId, surfaceId, tabId]);
 
   useEffect(() => {
-    if (!surfaceId) return;
+    if (!surfaceId || (!geometry && !overlay) || closedPopup) return;
+    const slot = slotRef.current;
+    if (!slot) return;
+    const bounds = watchPopupBounds(slot, surfaceId, () => enhancedInputs.current.visible, geometry, overlay, (canFocus) => {
+      const request = enhancedInputs.current.focusRequest;
+      const focus = canFocus && consumedFocusRequest.current !== request;
+      consumedFocusRequest.current = request;
+      return focus;
+    });
+    enhancedSync.current = bounds.sync;
+    return () => {
+      enhancedSync.current = undefined;
+      bounds.dispose();
+    };
+  }, [slotRef, surfaceId, geometry, overlay, closedPopup]);
+
+  useEffect(() => {
+    if (!surfaceId || geometry || overlay) return;
     const slot = slotRef.current;
     let frame = 0;
     let lastUpdate: {
@@ -167,7 +385,7 @@ export function useNativePopupSurface(
         })
         .catch(() => undefined);
     };
-  }, [slotRef, surfaceId, visible, focusRequest]);
+  }, [slotRef, surfaceId, visible, focusRequest, geometry, overlay]);
 
   const command = useCallback(
     (input: RsbNativePopupCommand) => {
