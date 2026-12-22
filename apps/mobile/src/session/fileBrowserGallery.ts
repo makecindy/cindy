@@ -1,3 +1,4 @@
+import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { i18n } from '@/i18n';
 import { buildMediaPayload } from '@/session/messagePayload';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
@@ -68,10 +69,12 @@ export function buildFileBrowserGalleryImages(
 ): MobileMessageGalleryImage[] {
   const images: MobileMessageGalleryImage[] = [];
   for (const item of items) {
-    if (item.kind !== 'file' || item.thumb !== 'image') continue;
+    if (item.kind !== 'file') continue;
+    const kind = item.thumb === 'image' ? 'image' : attachmentPreviewKind(item.name);
+    if (kind !== 'image' && kind !== 'video') continue;
     const url = remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs);
     const payload = buildMediaPayload(
-      { kind: 'image', url, title: item.name, previewable: false },
+      { kind, url, title: item.name, previewable: false },
       item.name,
     );
     if (payload.kind !== 'media') continue;
@@ -83,14 +86,16 @@ export function buildFileBrowserGalleryImages(
 export function createFileBrowserMediaResolver(deps: MobileRemoteMediaResolverDeps): ResolveRemoteMediaFn {
   const cache = new Map<string, MobileResolvedRemoteMedia>();
   return async (media, opts) => {
-    const cached = cache.get(media.url);
+    const key = JSON.stringify([media.url, media.kind, media.videoCompat]);
+    const cached = cache.get(key);
     if (cached && !opts?.forceRefresh && isResolvedRemoteMediaFresh(cached)) return cached;
     if (opts?.cachedOnly) throw new Error(i18n.t('files.gallery.cacheMiss'));
     const resolved = await resolveMobileRemoteMedia(media, deps, {
       ...(opts?.forceRefresh ? { skipCache: true } : {}),
       ...(opts?.signal ? { signal: opts.signal } : {}),
+      ...(media.videoCompat ? { videoCompat: media.videoCompat } : {}),
     });
-    cache.set(media.url, resolved);
+    cache.set(key, resolved);
     return resolved;
   };
 }

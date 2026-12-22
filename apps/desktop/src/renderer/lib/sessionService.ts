@@ -90,7 +90,7 @@ export async function create(body?: {
   title?: string;
   workingDir?: string;
   workspaceKind?: WorkspaceKind;
-  localPluginWorktree?: { name: string; sourceBranch: string; sparseProfile?: string };
+  localPluginWorktree?: { name: string; sourceBranch: string; sourceDir?: string; sparseProfile?: string };
   model?: string;
   effort?: string;
   permissionMode?: string;

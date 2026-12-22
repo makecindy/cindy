@@ -2,7 +2,9 @@
 import { createElement, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
 import { UnifiedModelPickerSheet } from '@/session/UnifiedModelPickerSheet';
+import { mobileWeeklyQuota } from '@/session/mobileModelRowPresentation';
 import {
   commitAgentCapabilities,
   getAgentCapabilitiesGeneration,
@@ -1485,6 +1487,30 @@ it.each([
   expect(quota.label.includes('models.unified.quotaResetSoon')).toBe(soon);
 });
 
+it.each([
+  { state: 'another member can run', secondShortUsed: 40, shortHours: 2, cycleDays: 4, remaining: 90, countdown: / · 4models\.unified\.timeUnit\.day$/ },
+  { state: 'every member is short-window blocked', secondShortUsed: 100, shortHours: 2, cycleDays: 4, remaining: 0, countdown: / · 2models\.unified\.timeUnit\.hour$/ },
+  { state: 'the cycle reset is unknown', secondShortUsed: 40, shortHours: 2, cycleDays: null, remaining: 90, countdown: null },
+  { state: 'the short reset is unknown while blocked', secondShortUsed: 100, shortHours: null, cycleDays: 4, remaining: 0, countdown: null },
+])('pairs account quota and countdown when $state', async ({ secondShortUsed, shortHours, cycleDays, remaining, countdown }) => {
+  const account = (id: string, shortUsed: number, cycleUsed: number, hours: number | null, days: number | null) => {
+    const raw = {
+      fiveHour: { utilization: shortUsed, resetsAt: hours === null ? null : hours * 3600 },
+      sevenDay: { utilization: cycleUsed, resetsAt: days === null ? null : days * 86400 },
+    };
+    return { id, accountIdentity: `${id}@example.test`, source: 'claude', raw,
+      usage: { claude: raw }, ...mobileWeeklyQuota('claude', raw, test.now) };
+  };
+  test.quotas = { account: { accountIdentity: null, source: 'claude', raw: null, members: [
+    account('first', 100, 10, shortHours, cycleDays), account('second', secondShortUsed, 30, 3, 5),
+  ] } };
+  await mount();
+  const member = test.view.groups[0].quota.members[0];
+  expect(member.remaining).toBe(remaining);
+  if (countdown) expect(member.label).toMatch(countdown);
+  else expect(member.label).not.toContain('models.unified.timeUnit.');
+});
+
 it('only counts the spendable remainder of the retained verified login in the picker pie', async () => {
   const soon = { source: 'claude', raw: null, remaining: 80, resetsAt: 3 * 3600 };
   test.quotas = { account: { accountIdentity: null, source: 'claude', raw: null, members: [
@@ -2740,6 +2766,23 @@ it('updates already-cached primary capabilities when refreshed capabilities arri
 
   await renderSheet({ hasFastMode: true });
   expect(test.view.options.fastCapable).toBe(true);
+});
+
+it('keeps the route failure in the picker and resets the source details on retry', async () => {
+  const onSelect = vi.fn(async () => { throw new ModelSwitchFailure('Still using A', 'Account B offline'); });
+  const { onClose } = await mount(vi.fn(), {
+    unified: {
+      scope: 'user-device', agents: ['codex'], loadCapabilities: async () => ({}), onSelect: vi.fn(),
+      modelGroups: { rows: [{ id: 'smart', title: 'Smart', subtitle: '2 sources', selected: false }], onSelect },
+    },
+  });
+  await act(async () => test.view.modelGroups.onSelect('smart'));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('Still using A');
+  await act(async () => test.view.errorDisclosure.onPress());
+  expect(test.view.error).toContain('Account B offline');
+  await act(async () => test.view.modelGroups.onSelect('smart'));
+  expect(test.view.error).toBe('Still using A');
 });
 
 it('shows visible failure feedback and keeps the sheet open when selection callbacks resolve to false', async () => {

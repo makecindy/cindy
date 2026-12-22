@@ -110,11 +110,19 @@ void mountPage({
         start: forbid('voiceInput.start'),
       },
       getFilePath: (file: File) => `/fixture/${file.name}`,
+      localDb: {
+        sessionShare: {
+          classifyPath: async ({ path }: { path: string }) => ({
+            kind: path.endsWith('-dir') ? 'directory' : 'other',
+          }),
+        },
+      },
       cacheImageFromPath: async () => ctx.case === 'group-cache-pending'
         ? new Promise<{ url: string }>(resolve => { imageCacheControl.finish = () => resolve({ url: photoUrl }); })
         : { url: photoUrl },
       maker: { onBotGroupChanged: subscription('groupChanged'), chatServer: {
         reactors: async () => ({ ok: true, reactors: [] }),
+        reactorsPage: async () => ({ ok: true, reactors: [] }),
         readers: async ({ messageId }: { messageId: string }) => ({ ok: true, readers: {
           messageId, listed: true, eligibleCount: 1, readCount: 1,
           readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],

@@ -398,6 +398,55 @@ describe("iLink HTTP boundary", () => {
     ).rejects.not.toThrow(/private server detail/);
   });
 
+  it("streams files above 5 MiB and refuses changed data before reporting upload success", async () => {
+    const bytes = Buffer.alloc(5 * 1024 * 1024 + 1, 17);
+    let metadata: Record<string, string | number> = {};
+    let changeAfterHash = false;
+    let tooLarge = false;
+    const transport = new TencentIlinkTransport({
+      baseUrl: "https://ilinkai.weixin.qq.com",
+      token: "synthetic",
+      botAgent: "Cindy/test",
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/ilink/bot/getuploadurl")) {
+          metadata = JSON.parse(String(init?.body));
+          if (changeAfterHash) bytes[0]++;
+          return Response.json({ ret: 0, upload_param: "synthetic" });
+        }
+        if (tooLarge) return new Response(null, { status: 413 });
+        expect(init?.body).toBeInstanceOf(ReadableStream);
+        const request = new Request(input, init);
+        const encrypted = Buffer.from(await request.arrayBuffer());
+        expect(request.headers.get("content-length")).toBe(String(encrypted.length));
+        expect(metadata).toMatchObject({
+          rawsize: bytes.length,
+          rawfilemd5: createHash("md5").update(bytes).digest("hex"),
+          filesize: encrypted.length,
+        });
+        const key = Buffer.from(String(metadata.aeskey), "hex");
+        expect(bytes.equals(decryptAes128Ecb(encrypted, key))).toBe(true);
+        return new Response(null, { headers: { "x-encrypted-param": "uploaded" } });
+      },
+    });
+    const source = {
+      byteLength: bytes.length,
+      async *chunks() {
+        for (let i = 0; i < bytes.length; i += 65535) {
+          yield bytes.subarray(i, i + 65535);
+        }
+      },
+    };
+    const upload = () => transport.uploadMedia(
+      { peerId: "peer", bytes: source, fileName: "large.bin", kind: "file" },
+      signal(),
+    );
+    expect((await upload()).ref.byteLength).toBe(bytes.length);
+    changeAfterHash = true;
+    await expect(upload()).rejects.toThrow("Upload changed");
+    tooLarge = true;
+    await expect(upload()).rejects.toMatchObject({ code: "WECHAT_FILE_TOO_LARGE", retryable: false });
+  });
+
   it("uploads encrypted media and sends the returned CDN reference", async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const transport = new TencentIlinkTransport({
@@ -488,6 +537,17 @@ describe("iLink HTTP boundary", () => {
         ],
       },
     });
+
+    const video = await transport.uploadMedia(
+      { peerId: "peer", bytes, fileName: "clip.mp4", kind: "video", durationMs: 51750 },
+      signal(),
+    );
+    await transport.sendMedia(
+      { peerId: "peer", contextToken: "context", clientId: "video-id", uploaded: video },
+      signal(),
+    );
+    expect(JSON.parse(String(calls.at(-1)?.init?.body)).msg.item_list[0].video_item)
+      .toMatchObject({ play_length: 51750, video_size: video.ref.encryptedByteLength });
   });
 
   it("maps stale credentials and malformed message lists to stable errors", async () => {

@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import { createCompanionHomeRegistry } from '../../../desktop/src/main/companion-cloud/homes.ts';
-import { createCompanionCloudHostCore } from '../../../desktop/src/main/companion-cloud/hostCore.ts';
+import { createCompanionCloudHostCore, createCompanionValuesReader } from '../../../desktop/src/main/companion-cloud/hostCore.ts';
+import { COMPANION_SESSION_CLEAR_KEY } from '../../../desktop/src/main/companion-cloud/uploader.ts';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../../../desktop/src/main/companion-cloud/actorProfile.ts';
 import { createCompanionCloudState } from '../../../desktop/src/main/companion-cloud/state.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -56,7 +57,14 @@ async function openProfileDatabase(cloudSync) {
     opened.db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(row.id, row.clientId, SESSION, row.role, row.content, row.createdAt);
   };
-  return { closeDatabase, switchCloudSync, breakProfileVersions, addMessage, setAvatar };
+  const setClearedAt = clearedAt => {
+    opened.db.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(clearedAt, SESSION);
+  };
+  const linkCanonicalSession = () => {
+    opened.db.prepare("INSERT OR REPLACE INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES (?, ?, ?, 'canonical', 1)")
+      .run(`${BOT}:${SESSION}`, BOT, SESSION);
+  };
+  return { closeDatabase, switchCloudSync, breakProfileVersions, addMessage, setAvatar, setClearedAt, linkCanonicalSession };
 }
 
 function held() {
@@ -215,7 +223,7 @@ function startRuntime(t, closeDatabase, rows, cloudActor = {},
       if (gate) await gate.gate;
       return [{ id: BOT, status: 'active', canonicalSessionId: SESSION }];
     },
-    changed() {}, accountPreferenceChanged() {}, accountChangesResumed() {},
+    changed() {}, accountPreferenceChanged() {}, peerInboxChanged() {}, accountChangesResumed() {},
     deliverClaimed: customDeliverClaimed ?? (async (_home, botId, message) => {
       if (!directRoomClaim) assert.fail('No work is delivered in this fixture');
       claimedDeliveries.push({ botId, message });
@@ -930,4 +938,39 @@ test('work claim succeeds after concurrent refresh confirms sync stays on and ca
   assert.equal(f.writes.filter(write => write.route === '/executions/claim').length, 1, 'claim succeeds once sync is confirmed on');
   assert.equal(f.claimedDeliveries.length, 1);
   assert.equal(f.runtime.canRun(BOT), true);
+});
+
+test('createCompanionValuesReader emits companion.session-clear.v1 from the canonical session cleared_at column', async t => {
+  const { closeDatabase, setClearedAt, linkCanonicalSession, switchCloudSync } = await openProfileDatabase({ cloudSync: true });
+  t.after(closeDatabase);
+  linkCanonicalSession();
+  const readValues = createCompanionValuesReader({
+    listMcpServers: async () => [],
+    readModelChain: async () => null,
+    projectIo: {
+      projectDir: async () => null,
+      readProjectFile: async () => null,
+      listProjectRules: async () => [],
+    },
+  });
+
+  const before = await readValues(BOT, ACTOR, () => {});
+  assert.equal(before.some(row => row.key === COMPANION_SESSION_CLEAR_KEY), false);
+
+  setClearedAt(1_700_000_999_000);
+  const after = await readValues(BOT, ACTOR, () => {});
+  assert.deepEqual(
+    after.find(row => row.key === COMPANION_SESSION_CLEAR_KEY),
+    { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 1_700_000_999_000 } },
+  );
+
+  switchCloudSync({ cloudSync: false });
+  const off = await readValues(BOT, ACTOR, () => {});
+  assert.equal(off.some(row => row.key === COMPANION_SESSION_CLEAR_KEY), false);
+  switchCloudSync({ cloudSync: true, cloudSyncSince: 1_700_001_000_000 });
+  const resumed = await readValues(BOT, ACTOR, () => {});
+  assert.equal(resumed.some(row => row.key === COMPANION_SESSION_CLEAR_KEY), false);
+  setClearedAt(1_700_001_000_000);
+  const fresh = await readValues(BOT, ACTOR, () => {});
+  assert.deepEqual(fresh.find(row => row.key === COMPANION_SESSION_CLEAR_KEY)?.value, { clearedAtMs: 1_700_001_000_000 });
 });

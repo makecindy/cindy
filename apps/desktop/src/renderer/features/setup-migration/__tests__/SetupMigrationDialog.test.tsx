@@ -8,6 +8,7 @@ import enCommon from '@/i18n/locales/en/common.json';
 import type {
   SetupMigrationApplyRequest,
   SetupMigrationApplyResponse,
+  SetupMigrationChecklistItem,
   SetupMigrationFirstRunGuide,
   SetupMigrationPlan,
   SetupMigrationReloadResume,
@@ -409,6 +410,40 @@ it('opens only from the Settings action and can cancel without reading a source'
   fireEvent.click(screen.getByRole('button', { name: 'setupMigration.cancel' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(setupMigration.preview).not.toHaveBeenCalled();
+});
+
+it('shows this computer\'s live checklist completion after Settings marks another item done', async () => {
+  const { setupMigration } = installApi();
+  const computer = { id: 'computer-use:computer', kind: 'computer-use', label: 'Computer use', ref: 'computer' } as const;
+  const remote = { id: 'remote-desktop', kind: 'remote-desktop', label: 'Remote desktop' } as const;
+  const provider = { id: 'provider-key:or', kind: 'provider-key', label: 'OpenRouter', ref: 'or', done: true } as const;
+  const lastRun = (checklist: SetupMigrationChecklistItem[]) => ({ lastRun: { sourceName: 'Old Mac', finishedAt: 1, checklist } });
+  setupMigration.state
+    .mockResolvedValueOnce(lastRun([{ ...computer, done: true }, remote, provider]))
+    .mockResolvedValue(lastRun([{ ...computer, done: true }, { ...remote, done: true }, provider]));
+  setupMigration.dismiss.mockResolvedValue(lastRun([computer, { ...remote, done: true }, provider]));
+  render(<SetupMigrationSection />);
+  const [markDone, ...others] = await screen.findAllByRole('button', { name: 'setupMigration.checklist.markDone' });
+  expect(others).toHaveLength(0);
+  fireEvent.click(markDone);
+  await waitFor(() => expect(setupMigration.dismiss).toHaveBeenCalledWith({ kind: 'checklist-item', id: remote.id }));
+  await waitFor(() => expect(setupMigration.state).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryAllByRole('button', { name: 'setupMigration.checklist.markDone' })).toHaveLength(0));
+});
+
+it('keeps the checklist hidden after Settings closes it and rereads this computer\'s state', async () => {
+  const { setupMigration } = installApi();
+  const remote = { id: 'remote-desktop', kind: 'remote-desktop', label: 'Remote desktop' } as const;
+  setupMigration.state
+    .mockResolvedValueOnce({ lastRun: { sourceName: 'Old Mac', finishedAt: 1, checklist: [remote] } })
+    .mockResolvedValue({ lastRun: null });
+  setupMigration.dismiss.mockResolvedValue({ lastRun: null });
+  render(<SetupMigrationSection />);
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.settings.closeChecklist' }));
+  await waitFor(() => expect(setupMigration.dismiss).toHaveBeenCalledWith({ kind: 'checklist' }));
+  await waitFor(() => expect(setupMigration.state).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('button', { name: 'setupMigration.settings.closeChecklist' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'setupMigration.checklist.markDone' })).toBeNull();
 });
 
 it('requires explicit selection after recovering from a source-list failure', async () => {

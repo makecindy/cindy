@@ -14,6 +14,7 @@ export function readTaskActionInput(sessionId: string,
     ownerInput,
     automatic: !!input.input && !ownerInput,
     orcaSenderSessionId: input.input?.orcaSenderSessionId,
+    dispatcherSessionId: input.input?.dispatcherSessionId,
     boundary: `${session?.instanceId ?? ''}:${coordinator?.getGeneration(sessionId) ?? -1}`,
     clearBoundaryMs: coordinator?.getClearBoundaryMs(sessionId) ?? null,
     ...(rewindLocked !== undefined && coordinator ? { rewind: {

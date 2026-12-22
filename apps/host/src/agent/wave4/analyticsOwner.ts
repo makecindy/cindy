@@ -1,5 +1,5 @@
 import { LEGAL_TERMS_VERSION } from '../../../../desktop/src/shared/legalTermsVersion.js';
-import type { LocalSettingsSnapshot, createLegalTermsProcess } from '../../../../desktop/src/main/host-window-adapters/localSettingsWindowCore.js';
+import type { AnalyticsSettingsSnapshot, createLegalTermsProcess } from '../../../../desktop/src/main/host-window-adapters/localSettingsWindowCore.js';
 import { createAnalyticsWriterCore, type AnalyticsWriterLease } from './analyticsWriterCore.js';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -26,7 +26,7 @@ export interface AnalyticsOwnerPorts {
   peer(registration: DocumentRegistration): string | null;
   analyticsReporter: AnalyticsReporter & AnalyticsWriterLease & {
     readonly terms: ReturnType<typeof createLegalTermsProcess>;
-    settings(registration: DocumentRegistration): LocalSettingsSnapshot | null;
+    settings(registration: DocumentRegistration): AnalyticsSettingsSnapshot | null;
   };
 }
 

@@ -146,6 +146,35 @@ describe('registryPricingCatalog', () => {
     expect(quote('2026-11-08')).toBeUndefined();
   });
 
+  it('prices Opus 5.6 and Sonnet 5.6 turns from their launch day', () => {
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const opus = (at: string, variant?: 'standard' | 'batch') => providerReferencePriceQuote(
+      'anthropic', 'claude-opus-5-6', registry, { agent: 'claude-code', at, officialOnly: true, variant },
+    );
+    expect(opus('2026-12-21')).toMatchObject({
+      currency: 'USD', inputPerMtok: 4, outputPerMtok: 20,
+      cacheReadPerMtok: 0.2, cacheCreatePerMtok: 5, cacheCreate1hPerMtok: 8,
+    });
+    expect(opus('2026-12-21')?.priority).toBeUndefined();
+    expect(opus('2026-12-21', 'batch')).toMatchObject({
+      currency: 'USD', inputPerMtok: 2, outputPerMtok: 10,
+    });
+    expect(opus('2026-12-20')).toBeUndefined();
+
+    const sonnet = (at: string, variant?: 'standard' | 'batch') => providerReferencePriceQuote(
+      'anthropic', 'claude-sonnet-5-6', registry, { agent: 'claude-code', at, officialOnly: true, variant },
+    );
+    expect(sonnet('2026-12-21')).toMatchObject({
+      currency: 'USD', inputPerMtok: 2, outputPerMtok: 10,
+      cacheReadPerMtok: 0.1, cacheCreatePerMtok: 2.5, cacheCreate1hPerMtok: 4,
+    });
+    expect(sonnet('2026-12-21')?.priority).toBeUndefined();
+    expect(sonnet('2026-12-21', 'batch')).toMatchObject({
+      currency: 'USD', inputPerMtok: 1, outputPerMtok: 5,
+    });
+    expect(sonnet('2026-12-20')).toBeUndefined();
+  });
+
   it.each(['fast', 'priority'] as const)('projects declared %s prices without inventing unavailable tariffs', (variant) => {
     const entry = structuredClone(BUNDLED_CATALOG.modelRegistry!.models.find((model) => model.id === 'openai/gpt-6-astra')!);
     const prices = structuredClone(BUNDLED_CATALOG.modelRegistry!.baseModels!.find(model => model.id === entry.modelRef)!.referencePriceGroups![0].prices);
@@ -335,6 +364,8 @@ describe('vendor prefix resolution for gateway quotes and catalog reference pric
     expect(catalogReferenceModelKey('x-ai-grok/grok-4.7', registry)).toBe('xai/grok-4.7');
     expect(catalogReferenceModelKey('x-ai/grok-4.7', registry)).toBe('xai/grok-4.7');
     expect(catalogReferenceModelKey('anthropic-claude/claude-opus-5-5', registry)).toBe('anthropic/claude-opus-5-5');
+    expect(catalogReferenceModelKey('anthropic-claude/claude-opus-5-6', registry)).toBe('anthropic/claude-opus-5-6');
+    expect(catalogReferenceModelKey('anthropic-claude/claude-sonnet-5-6', registry)).toBe('anthropic/claude-sonnet-5-6');
 
     expect(resolveCatalogModelReferencePrice('openai-codex/gpt-6.2-sol', registry, {
       at, aggregateInputTokens: 100_000,

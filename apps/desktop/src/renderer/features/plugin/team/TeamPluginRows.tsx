@@ -8,7 +8,7 @@ import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import { GhostPluginIcon } from '../GhostPluginIcon';
 import { VersionStatusIcon } from '../PluginPublishVersions';
-import { teamLatestStateKey, teamMarketState, teamPluginIconUrl } from './teamPluginModel';
+import { forgetTeamPluginIconUrl, teamLatestStateKey, teamMarketState, teamPluginIconUrl } from './teamPluginModel';
 
 const copy = 'settings.ghosts.contribution';
 
@@ -62,7 +62,13 @@ export function TeamPluginRows({
               onClick={() => onOpen(plugin.id)}
             >
               <span className="plugin-publish-list-icon flex">
-                <GhostPluginIcon iconDataUrl={teamPluginIconUrl(plugin)} iconId={plugin.id} iconName={plugin.name} />
+                <GhostPluginIcon
+                  iconDataUrl={teamPluginIconUrl(plugin)}
+                  placeholderIconDataUrl={local?.iconDataUrl}
+                  iconId={plugin.id}
+                  iconName={plugin.name}
+                  onIconLoadError={() => forgetTeamPluginIconUrl(plugin)}
+                />
               </span>
               <span className="plugin-publish-list-info grid min-w-0 gap-px">
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-15 font-medium leading-[1.4] text-[var(--text-primary)]">

@@ -1,5 +1,5 @@
 import type { PluginModelPickerOptions, PluginModelPickerResult } from './pluginModelPicker';
-import type { GhostHostCapabilitiesResult, GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
+import type { GhostContextUsageResult, GhostHostCapabilitiesResult, GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
 import { PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
 type HostMessageListener = (payload: unknown) => void;
 export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any>; supportsDownloadConfirm?: true }) {
@@ -211,6 +211,8 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     ports.send({ ...req, type: 'preview-request' }),
   taskView: (req: Record<string, unknown> = {}): Promise<unknown> =>
     ports.send({ ...req, type: 'task-view-request' }),
+  contextUsage: ({ callId }: { callId: string }): Promise<GhostContextUsageResult> =>
+    ports.send({ type: 'context-usage-request', callId }),
   sessionStates: (req: Omit<GhostPipeSessionStateRequest, 'type'>): Promise<GhostPipeSessionStateResult> =>
     ports.send({ ...req, type: 'session-state-request' } satisfies GhostPipeSessionStateRequest),
   workspace: (req: Record<string, unknown>): Promise<unknown> =>

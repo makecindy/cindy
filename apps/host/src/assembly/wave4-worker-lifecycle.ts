@@ -1,6 +1,8 @@
+import type { PrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
+import type { PreRunHookResult } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { GIT_REVIEW_RESULT_FIELDS } from '../ipc-bindings/git-review.js';
-import type { HostIpcBinding } from '../ipc-bindings/index.js';
+import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
 import type { wireWave4WorkerLifecycle } from './wiring/wave4-worker-lifecycle.js';
 
@@ -18,6 +20,27 @@ const discard = {
   'result.operation.failed[]': { path: 'required', error: 'required', stderr: 'optional' },
 } as const;
 const worker = { result: { ok: 'required', workerId: 'optional' } } as const;
+const roleModelFields = {
+  agent: 'required', agentDeviceId: 'required', model: 'required', effort: 'required',
+  fast: 'required', providerId: 'required', modelGroup: 'optional', routeTaskEffort: 'optional',
+} as const;
+const rolePluginEngineFields = {
+  providerId: 'required', model: 'required', effort: 'optional', agentDeviceId: 'required',
+  modelGroup: 'optional', routeTaskEffort: 'optional',
+} as const;
+const roleAgentModelFields = {
+  model: 'required', effort: 'required', fast: 'required', providerId: 'required',
+} as const;
+
+type TestPreRunHookWireResult = Pick<
+  PreRunHookResult,
+  | 'status' | 'decision' | 'exitCode' | 'durationMs'
+  | 'stdout' | 'stderr' | 'stdoutTruncated' | 'stderrTruncated'
+  | 'timedOut' | 'aborted' | 'spawnError' | 'error'
+  | 'checkSucceeded' | 'nextCheckAt'
+> & {
+  prCheckDiagnosis?: PrCheckDiagnosis;
+};
 
 export const wave4WorkerLifecycleAssembly = {
   family: 'wave4-worker-lifecycle',
@@ -26,15 +49,63 @@ export const wave4WorkerLifecycleAssembly = {
     'git-review:discard-all': discard,
     'git-review:discard-file': discard,
     'git-review:discard-hunk': discard,
+    'maker:schedule:test-pre-run-hook': {
+      result: {
+        status: 'required', decision: 'required', exitCode: 'required', durationMs: 'required',
+        stdout: 'required', stderr: 'required', stdoutTruncated: 'required', stderrTruncated: 'required',
+        timedOut: 'required', aborted: 'required', spawnError: 'optional', error: 'optional',
+        checkSucceeded: 'optional', nextCheckAt: 'optional', prCheckDiagnosis: 'optional',
+      } satisfies ResultFields<TestPreRunHookWireResult>,
+      'result.prCheckDiagnosis': {
+        kind: 'required', host: 'optional', device: 'required', failures: 'required', retryAt: 'required',
+      } satisfies ResultFields<PrCheckDiagnosis>,
+    },
     'maker:session:disable-orca': { result: { ok: 'required' } },
+    'maker:worker-permission-preference': {
+      result: {
+        defaultMode: 'required', override: 'required',
+        canSkipFullAccessConfirmation: 'optional', followsLeadPermissionDefault: 'optional',
+      },
+    },
+    'maker:worker-roles:apply': { result: { ok: 'required' } },
+    'maker:worker-roles:get': {
+      result: { roles: 'required', defaults: 'optional' },
+      'result.roles[]': {
+        role: 'required', task: 'optional', permission: 'optional', model: 'optional',
+        pluginEngine: 'optional', modelGroup: 'optional', routeTaskEffort: 'optional',
+      },
+      'result.roles[].model': roleModelFields,
+      'result.roles[].pluginEngine': rolePluginEngineFields,
+      'result.defaults': {
+        agent: 'required', permission: 'required', agents: 'required', model: 'optional',
+        pluginEngine: 'optional', modelGroup: 'optional', routeTaskEffort: 'optional',
+      },
+      'result.defaults.agents': { codex: 'required', 'claude-code': 'required', pi: 'required' },
+      'result.defaults.agents.codex': roleAgentModelFields,
+      'result.defaults.agents.claude-code': roleAgentModelFields,
+      'result.defaults.agents.pi': roleAgentModelFields,
+      'result.defaults.model': roleModelFields,
+      'result.defaults.pluginEngine': rolePluginEngineFields,
+    },
     'maker:worker:acknowledge-done': worker,
     'maker:worker:archive': worker,
+    'maker:worker:create': {
+      result: {
+        ok: 'required', workerId: 'required', workerSessionId: 'required',
+        softLimitExceeded: 'required', dispatched: 'optional', dispatchOutcome: 'optional',
+      },
+    },
     'process-monitor:terminate-agent': { result: { pid: 'required', kind: 'required' } },
   },
   bind(ctx) {
     const capture = ctx.workerLifecycleRequest;
     const operation = (name: string): HostIpcBinding => (args, request) => {
       const run = capture(request).operation('workerLifecycle', name);
+      if (!run) throwIpcError('PRECONDITION_FAILED', 'Worker operation unavailable');
+      return run(args);
+    };
+    const sessionTool = (name: string): HostIpcBinding => (args, request) => {
+      const run = capture(request).operation('sessionTools', name);
       if (!run) throwIpcError('PRECONDITION_FAILED', 'Worker operation unavailable');
       return run(args);
     };
@@ -45,10 +116,15 @@ export const wave4WorkerLifecycleAssembly = {
       'git-review:push': ([input], req) => capture(req).git('git-review:push', input),
       'maker:schedule:generate-pre-run-hook': operation('maker:schedule:generate-pre-run-hook'),
       'maker:schedule:generate-pre-run-hook:v2': operation('maker:schedule:generate-pre-run-hook'),
+      'maker:schedule:test-pre-run-hook': operation('maker:schedule:test-pre-run-hook'),
       'maker:session:disable-orca': operation('maker:session:disable-orca'),
       'maker:set-extra-dirs': operation('maker:set-extra-dirs'),
+      'maker:worker-permission-preference': sessionTool('maker:worker-permission-preference'),
+      'maker:worker-roles:apply': operation('maker:worker-roles:apply'),
+      'maker:worker-roles:get': operation('maker:worker-roles:get'),
       'maker:worker:acknowledge-done': ([input], req) => capture(req).acknowledgeDone(input),
       'maker:worker:archive': ([input], req) => capture(req).archive(input),
+      'maker:worker:create': operation('maker:worker:create'),
       'maker:worker:dispatch-ui-assignment': operation('maker:worker:dispatch-ui-assignment'),
       'process-monitor:terminate-agent': ([input], req) => capture(req).terminate(input),
     };

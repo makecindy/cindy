@@ -168,17 +168,22 @@ describe('assertLegacyGallery', () => {
   });
 });
 
-function signatureFixture({ doubleCutLength = 41, doubleCut = [], pickerMissing = false, corruptSheetInput = false } = {}) {
+function signatureFixture({ doubleCutLength = 42, doubleCut = [], pickerMissing = false, corruptSheetInput = false } = {}) {
   const entries = [];
   const signatures = new Map();
   const sheetSizes = new Map([
     ['gallery-26', { width: 1570, height: 1570 }],
     ['gallery-17', { width: 1254, height: 1254 }],
+    ['animated-v1', { width: 1570, height: 1570 }],
   ]);
   let serial = 0;
-  for (const [source, count] of [['gallery-26', 26], ['gallery-17', 17]]) {
+  for (const [source, indices] of [
+    ['gallery-26', Array.from({ length: 26 }, (_, i) => i)],
+    ['gallery-17', Array.from({ length: 17 }, (_, i) => i)],
+    ['animated-v1', [0, 3]],
+  ]) {
     const sheet = sheetSizes.get(source);
-    for (let legacyIndex = 0; legacyIndex < count; legacyIndex += 1) {
+    for (const legacyIndex of indices) {
       serial += 1;
       const records = [];
       if (!(pickerMissing && source === 'gallery-17' && legacyIndex === 0)) {
@@ -213,21 +218,21 @@ function signatureFixture({ doubleCutLength = 41, doubleCut = [], pickerMissing 
 }
 
 describe('assertLegacySignatures', () => {
-  it('accepts a report that covers every cell of both historical galleries', () => {
+  it('accepts a report that covers every cell of all historical galleries', () => {
     const { entries, report } = signatureFixture();
-    expect(report.doubleCut).toHaveLength(41);
+    expect(report.doubleCut).toHaveLength(42);
     expect(() => assertLegacySignatures(entries, report)).not.toThrow();
   });
 
   it('rejects a report that skips cells of the double cut sweep', () => {
     const { entries, report } = signatureFixture({ doubleCutLength: 2 });
-    expect(() => assertLegacySignatures(entries, report)).toThrow(/逐格二次裁切自检缺失：应覆盖 41 格，实际 2 格/);
+    expect(() => assertLegacySignatures(entries, report)).toThrow(/逐格二次裁切自检缺失：应覆盖 42 格，实际 2 格/);
   });
 
   it('rejects a nested cut signature that reached the writable table', () => {
     const { entries, report } = signatureFixture();
-    entries[0].signatures = [{ signature: report.doubleCut[40], origin: 'picker' }];
-    expect(() => assertLegacySignatures(entries, report)).toThrow(/单元图二次裁切的签名 nested-40 不得进入指纹表/);
+    entries[0].signatures = [{ signature: report.doubleCut[41], origin: 'picker' }];
+    expect(() => assertLegacySignatures(entries, report)).toThrow(/单元图二次裁切的签名 nested-41 不得进入指纹表/);
   });
 
   it('rejects a legacy entry without a picker signature', () => {

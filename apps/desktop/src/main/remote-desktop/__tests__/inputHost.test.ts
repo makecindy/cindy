@@ -191,6 +191,92 @@ describe('native input lifecycle', () => {
     },
   );
 
+  it('keeps the Windows caption captured through the acknowledged final button position', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const connection = { request: vi.fn().mockResolvedValue('ok\n'), close: vi.fn() };
+    vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection);
+    const caption = vi.fn();
+    const host = new DesktopInputHost(vi.fn(), undefined, undefined, undefined, caption);
+    const down = { kind: 'button', button: 0, down: true, x: 0.3, y: 0.4 } as const;
+    const up = { ...down, down: false, x: 0.9, y: 0.8 };
+    try {
+      await host.start('1');
+      await host.input([{ ...down, button: 2 }, { kind: 'move', x: 0.2, y: 0.4 }]);
+      expect(caption).not.toHaveBeenCalled();
+      await host.input([down]);
+      expect(caption).toHaveBeenCalledWith(true);
+      let acknowledge!: (value: string) => void;
+      connection.request.mockImplementationOnce(() => new Promise<string>((resolve) => { acknowledge = resolve; }));
+      const delivered = host.input([up]);
+      await flush();
+      expect(caption).toHaveBeenCalledTimes(1);
+      acknowledge('ok\n');
+      await delivered;
+      expect(caption).toHaveBeenLastCalledWith(false, { x: 89, y: 79 });
+      caption.mockClear();
+      await host.input([down, up]);
+      expect(caption.mock.calls).toEqual([[true], [false, { x: 89, y: 79 }]]);
+    } finally {
+      await host.release();
+    }
+  });
+
+  it('cancels Windows caption capture on release, privacy pause, and failed input', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const connection = { request: vi.fn().mockResolvedValue('ok\n'), close: vi.fn() };
+    vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection).mockResolvedValueOnce(connection);
+    const caption = vi.fn();
+    const failed = vi.fn();
+    const host = new DesktopInputHost(failed, undefined, undefined, undefined, caption);
+    const down = { kind: 'button', button: 0, down: true, x: 0.3, y: 0.4 } as const;
+    try {
+      await host.start('1');
+      await host.input([down]);
+      await host.input([{ kind: 'release' }]);
+      expect(caption.mock.calls).toEqual([[true], [false, undefined]]);
+      caption.mockClear();
+      await host.input([down]);
+      const resume = await host.pauseForPrivacy();
+      await host.input([down]);
+      expect(caption.mock.calls).toEqual([[true], [false, undefined]]);
+      await resume();
+      caption.mockClear();
+      connection.request.mockRejectedValueOnce(new Error('closed'));
+      expect(await host.input([down])).toBe(false);
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(caption.mock.calls).toEqual([[true], [false, undefined]]);
+    } finally {
+      host.stop();
+      await vi.advanceTimersByTimeAsync(6500);
+      await host.release();
+    }
+  });
+
+  it('binds the Windows click to the physical pixels sent to the input service', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const convert = vi.spyOn(screen, 'dipToScreenPoint').mockReturnValue({ x: -72, y: 311 });
+    const connection = { request: vi.fn(async () => 'ok\n'), close: vi.fn() };
+    vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection);
+    const caption = vi.fn();
+    const host = new DesktopInputHost(vi.fn(), undefined, undefined, undefined, caption);
+    const record = vi.spyOn(host.windowsEditable, 'record');
+    const events = [true, false].map((down) => ({
+      kind: 'button' as const, button: 0 as const, down, x: 0.2, y: 0.71,
+    }));
+    try {
+      await host.start('1');
+      expect(await host.input(events)).toBe(true);
+      const mapped = events.map((event) => ({ ...event, x: -72, y: 311 }));
+      expect(record).toHaveBeenCalledExactlyOnceWith('1', events, mapped);
+      expect(connection.request).toHaveBeenCalledExactlyOnceWith(JSON.stringify(mapped));
+      expect(caption.mock.calls).toEqual([[true], [false, { x: -72, y: 311 }]]);
+    } finally {
+      convert.mockRestore();
+      await host.release();
+    }
+  });
+
   it('retains Windows ownership until queued text and native release are acknowledged', async () => {
     vi.useFakeTimers();
     Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -1262,5 +1348,144 @@ it('switches input source through the Windows service connection', async () => {
   } finally {
     host.stop();
     await host.release();
+  }
+});
+
+it('blocks secondary lease start during pauseForPrivacy and restores surviving leases on resume', async () => {
+  const children: ReturnType<typeof childProcess>[] = [];
+  const spawn = vi.fn(() => {
+    const next = childProcess();
+    children.push(next);
+    queueMicrotask(() => next.child.stdout.emit('data', Buffer.from('ready\n')));
+    return next.typed;
+  });
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const failure = vi.fn();
+  const host = new DesktopInputHost(failure, {
+    platform: 'darwin',
+    resolveBinary: async () => '/test/input',
+    spawn,
+  });
+  try {
+    await host.start('1', undefined, 'lease-1');
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    const pausePromise = host.pauseForPrivacy();
+    children[0]!.exit();
+    const resume = await pausePromise;
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    await host.start('2', undefined, 'lease-2');
+    expect(spawn).toHaveBeenCalledTimes(1);
+    host.input([{ kind: 'move', x: 0.5, y: 0.5 }], undefined, '2');
+    expect(children[0]!.child.stdin.write).not.toHaveBeenCalledWith(expect.stringContaining('"move"'), expect.any(Function));
+
+    host.stop('lease-2', '2');
+    await resume();
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(failure).not.toHaveBeenCalled();
+
+    host.input([{ kind: 'move', x: 0.5, y: 0.5 }], undefined, '1');
+    await flush();
+    expect(children[1]!.child.stdin.write).toHaveBeenCalled();
+  } finally {
+    host.stop();
+    for (const c of children) c.exit();
+    query.mockRestore();
+  }
+});
+
+it('releases held input when a controlling lease departs while another lease stays active', async () => {
+  const c = childProcess();
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+    return c.typed;
+  });
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'darwin',
+    resolveBinary: async () => '/test/input',
+    spawn,
+  });
+  try {
+    await host.start('1', undefined, 'lease-1');
+    await host.start('2', undefined, 'lease-2');
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    host.input([{ kind: 'key', code: 'ShiftLeft', down: true }], undefined, '2');
+    await flush();
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+
+    host.stop('lease-2', '2');
+    await flush();
+    expect(c.child.stdin.write.mock.calls.at(-1)?.[0]).toBe('[{"kind":"release"}]\n');
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+
+    const writesBeforeViewOnlyStop = c.child.stdin.write.mock.calls.length;
+    host.stop('view-only-lease', '2');
+    await flush();
+    expect(c.child.stdin.write).toHaveBeenCalledTimes(writesBeforeViewOnlyStop);
+  } finally {
+    host.stop();
+    c.exit();
+    query.mockRestore();
+  }
+});
+
+it('cancels a waiting lease start when stopped without disturbing the in-flight sibling start', async () => {
+  const c = childProcess();
+  let releaseBinary!: (value: string) => void;
+  let binaryCalls = 0;
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+    return c.typed;
+  });
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'darwin',
+    resolveBinary: () => {
+      binaryCalls += 1;
+      if (binaryCalls === 1) {
+        return new Promise<string>((resolve) => {
+          releaseBinary = resolve;
+        });
+      }
+      return Promise.resolve('/test/input');
+    },
+    spawn,
+  });
+  try {
+    const start1 = host.start('1', undefined, 'lease-1');
+    await flush();
+    const start2 = host.start('2', undefined, 'lease-2');
+    await flush();
+
+    host.stop('lease-2', '2');
+    releaseBinary('/test/input');
+
+    await expect(start1).resolves.toBeUndefined();
+    await expect(start2).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    host.stop('lease-1', '1');
+    expect(c.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
+  } finally {
+    host.stop();
+    c.exit();
+    query.mockRestore();
   }
 });

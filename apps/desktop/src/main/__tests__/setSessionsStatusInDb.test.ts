@@ -403,7 +403,7 @@ describe('setSessionsStatusInDb', () => {
     expect(h.tapWindowBroadcast).toHaveBeenCalledTimes(2);
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 's1',
-      patch: { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null },
+      patch: { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null, lastTurnInboxPolicy: null },
     });
     expect(h.webContentsSend).toHaveBeenCalledTimes(2);
     expect(result).toEqual([

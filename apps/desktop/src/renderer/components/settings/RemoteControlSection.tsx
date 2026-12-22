@@ -220,8 +220,12 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
                               devicesOpen={deepLink.devicesOpen}
                               selfSettings={
                                 <div className="flex flex-col gap-2">
-                                  <RemoteDesktopSetting />
-                                  <RemoteTerminalSetting />
+                                  {!window.electronAPI?.unattendedService?.active && (
+                                    <>
+                                      <RemoteDesktopSetting />
+                                      <RemoteTerminalSetting />
+                                    </>
+                                  )}
                                   <RemotePowerControlSetting />
                                   <SshAccessSetting
                                     selfName={selfDevice ? selfDeviceName(selfDevice) : undefined}

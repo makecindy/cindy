@@ -43,10 +43,10 @@ describe('findLatestContextRebuildMeta', () => {
     expect(await findLatestContextRebuildMeta('s1')).toBeNull();
     row({ role: 'context_rebuild', content: marker({ reason: 'old' }), createdAt: 1 });
     row({ role: 'context_rebuild', content: marker({ reason: 'tie-first' }), createdAt: 5 });
-    row({ role: 'context_rebuild', content: marker({ reason: 'tie-second' }), createdAt: 5 });
+    row({ role: 'context_rebuild', content: marker({ reason: 'tie-second' }), createdAt: 5, rewindAt: 5 });
     row({ role: 'context_rebuild', content: marker({ reason: 'other task' }), createdAt: 9, session: 's2' });
     row({ role: 'user', content: marker({ reason: 'not a marker' }), createdAt: 9 });
-    expect(await findLatestContextRebuildMeta('s1')).toEqual({ reason: 'tie-second', sourceUserClientId: null });
+    expect(await findLatestContextRebuildMeta('s1')).toEqual({ reason: 'tie-second', sourceUserClientId: null, createdAt: 5, rowid: 3 });
   });
 
   it('keeps only fields of the expected types', async () => {
@@ -55,11 +55,12 @@ describe('findLatestContextRebuildMeta', () => {
     }), createdAt: 1 });
     expect(await findLatestContextRebuildMeta('s1')).toEqual({
       reason: 'context-overflow', sourceUserClientId: 'u1', sourceAgentKind: 'codex', sourceModel: 'gpt', sourceProviderId: 'p',
+      createdAt: 1, rowid: 1,
     });
     row({ role: 'context_rebuild', content: marker({
       reason: 3, sourceUserClientId: 7, sourceAgentKind: 'gemini', sourceModel: null, sourceProviderId: null,
     }), createdAt: 2 });
-    expect(await findLatestContextRebuildMeta('s1')).toEqual({ reason: undefined, sourceUserClientId: null });
+    expect(await findLatestContextRebuildMeta('s1')).toEqual({ reason: undefined, sourceUserClientId: null, createdAt: 2, rowid: 2 });
   });
 
   it('reads nothing from a marker that is not JSON', async () => {

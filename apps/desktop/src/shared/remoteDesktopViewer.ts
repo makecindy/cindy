@@ -72,6 +72,7 @@ export interface LiveScreenEmbedBridge {
 export interface RemoteViewerTarget {
   deviceId: string;
   name: string;
+  displayId?: string;
   handoff?: string;
   screen?: RemoteViewerScreen;
 }
@@ -98,6 +99,15 @@ export interface RemoteViewerState {
   active: boolean;
   generation: number;
   resume?: boolean;
+  siblingDisplays?: string[];
+  ownedDisplays?: string[];
+  hasSiblingWindows?: boolean;
+  windowRole?: 'primary' | 'child';
+  dropTarget?: boolean;
+  activateDisplayId?: string;
+  activateDisplaySeq?: number;
+  audioOwner?: boolean;
+  preferences?: RemoteViewerPreferences;
 }
 export type RemoteViewerReply = { ok: true; result: unknown } | { ok: false; code: string };
 export interface RemoteViewerPreferences {
@@ -125,6 +135,9 @@ export interface RemoteViewerSafety {
   notice: string | null;
   clipboardNoticeVersion?: number;
   clipboardProgress: number | null;
+  fileProgress?: number;
+  filePaused?: number;
+  filePausedDirect?: true;
 }
 export type RememberedViewerResolution =
   | { kind: 'mode'; modeId: string; width: number; height: number }
@@ -183,6 +196,10 @@ export interface RemoteDesktopViewerApi {
   ): Promise<unknown>;
   ice(generation: number, mediaAttempt: string, direct?: boolean): Promise<DesktopVideoIceConfig>;
   linkDirect?(generation: number): Promise<boolean>;
+  files?(generation: number, action: 'copy' | 'paste' | 'download' | 'cancel' | 'resume' | {
+    files: File[];
+    point: { x: number; y: number };
+  }): Promise<boolean | 'cancelled' | 'paused' | 'downloaded'>;
   clipboard(generation: number, action: 'copy' | 'paste'): Promise<void>;
   close(generation: number): Promise<void>;
   fullscreen(): Promise<void>;
@@ -212,4 +229,15 @@ export interface RemoteDesktopViewerApi {
     action: 'settings' | 'enable' | 'disable' | 'unlock' | 'biometric',
     enabled?: boolean,
   ): Promise<RemoteViewerCredentialState>;
+  openDisplay?(
+    generation: number,
+    displayId: string,
+    position?: { screenX: number; screenY: number },
+  ): Promise<void>;
+  mergeDisplay?(generation: number, displayId: string): Promise<void>;
+  mergeAllDisplays?(generation: number): Promise<void>;
+  dragDisplayHover?(
+    generation: number,
+    position: { screenX: number; screenY: number } | null,
+  ): Promise<boolean>;
 }
