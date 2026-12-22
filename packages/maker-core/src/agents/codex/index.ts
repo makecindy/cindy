@@ -519,6 +519,10 @@ export function codexLocalAuthHostIdentity(key: string, policy?: 'isolated' | 'l
   return policy === 'isolated' ? `${key}:external-auth` : key;
 }
 
+function codexContextProviderId(providerId: string | null | undefined, account?: NativeSubscriptionAccount) {
+  return providerId === 'openai' ? account?.sharedProviderId ?? providerId : providerId;
+}
+
 function localSessionHostIdentity(input: {
   sessionId: string;
   remoteHostId?: string;
@@ -4080,10 +4084,14 @@ assertRouteCurrent();
         reliable: speed !== undefined,
       });
     };
+    const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+    const contextProviderFor = (providerId: string | null | undefined) =>
+      codexContextProviderId(providerId, nativeSubscriptionAccount);
+    const initialContextProvider = contextProviderFor(opts.providerId);
     let activeTurnModel: string | undefined = opts.model;
     let activeTurnWireModel: string | undefined = opts.model;
-    let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(opts.providerId, opts.model) ?? null;
-    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(opts.providerId, opts.model) ?? 90;
+    let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(initialContextProvider, opts.model) ?? null;
+    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(initialContextProvider, opts.model) ?? 90;
     let mutableContextWindowBudget: number | null =
       typeof opts.contextWindowBudget === 'number' && Number.isSafeInteger(opts.contextWindowBudget)
       && opts.contextWindowBudget > 0
@@ -4102,7 +4110,7 @@ assertRouteCurrent();
       const configured = activeTurnContextLimit;
       if (configured && Number.isFinite(configured) && configured > 0) return configured;
       const verified = activeTurnModel
-        ? (this.deps.resolveVerifiedContextWindow?.(activeTurnProviderId, activeTurnModel) ?? null)
+        ? (this.deps.resolveVerifiedContextWindow?.(contextProviderFor(activeTurnProviderId), activeTurnModel) ?? null)
         : null;
       return verified !== null && Number.isFinite(verified) && verified > 0 ? verified : null;
     };
@@ -5240,7 +5248,6 @@ assertRouteCurrent();
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
     const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
-    const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     nativeSubscriptionAccount?.assertCurrent();
     const accountSessionHost = !opts.remoteHostId && (nativeSubscriptionAccount !== undefined || accountProviderId !== undefined || this.deps.isolateCodexAccountSessions === true);
     if (opts.remoteHostId && accountProviderId) throw new Error('This Codex account belongs to the local device');
@@ -5259,9 +5266,10 @@ assertRouteCurrent();
     let credentialMode = requestedCredentialMode
       ?? (localAuthPolicy === 'isolated' ? 'provider-oauth' : undefined);
     const resolveCodexThreadContextWindow = this.deps.resolveCodexThreadContextWindow;
-    let initialCustomContextWindow = !reviewMode
-      ? mutableContextWindowBudget ?? await resolveCodexThreadContextWindow?.(opts.providerId, opts.model) ?? null
-      : null;
+    const resolveInitialContextWindow = async () => reviewMode
+      ? null
+      : mutableContextWindowBudget ?? await resolveCodexThreadContextWindow?.(initialContextProvider, opts.model) ?? null;
+    let initialCustomContextWindow = await resolveInitialContextWindow();
     const customContextCatalogIdentity = (
       providerId: string | null | undefined,
       model: string,
@@ -5274,7 +5282,7 @@ assertRouteCurrent();
         ])
         : null;
     let initialCustomContextCatalogIdentity = customContextCatalogIdentity(
-      opts.providerId,
+      initialContextProvider,
       opts.model,
       initialCustomContextWindow,
     );
@@ -5283,9 +5291,9 @@ assertRouteCurrent();
       newModel: string,
       setOpts?: { providerId?: string | null; contextWindowBudget?: number | null },
     ): Promise<string | null> => {
-      const providerId = setOpts && Object.hasOwn(setOpts, 'providerId')
+      const providerId = contextProviderFor(setOpts && Object.hasOwn(setOpts, 'providerId')
         ? setOpts.providerId
-        : mutableProviderId;
+        : mutableProviderId);
       const nextBudget = setOpts?.contextWindowBudget !== undefined
         ? setOpts.contextWindowBudget
         : mutableContextWindowBudget;
@@ -5399,7 +5407,7 @@ assertRouteCurrent();
                 hostPurpose: 'custom-context' as const,
                 customContextModel: opts.model,
                 customContextWindow: initialCustomContextWindow ?? undefined,
-                customContextProviderId: opts.providerId,
+                customContextProviderId: initialContextProvider,
               }
             : {}),
       });
@@ -5418,9 +5426,8 @@ assertRouteCurrent();
           routeSelection = await this.resolveLocalAuthSelection(opts.providerId, opts.model);
           localAuthPolicy = routeSelection.policy;
           credentialMode = requestedCredentialMode ?? (localAuthPolicy === 'isolated' ? 'provider-oauth' : undefined);
-          initialCustomContextWindow = !reviewMode
-            ? await resolveCodexThreadContextWindow?.(opts.providerId, opts.model) ?? null : null;
-          initialCustomContextCatalogIdentity = customContextCatalogIdentity(opts.providerId, opts.model, initialCustomContextWindow);
+          initialCustomContextWindow = await resolveInitialContextWindow();
+          initialCustomContextCatalogIdentity = customContextCatalogIdentity(initialContextProvider, opts.model, initialCustomContextWindow);
           usesCustomContextHost = initialCustomContextCatalogIdentity !== null;
           currentHostKey = resolveSessionHostKey();
         }
@@ -6724,11 +6731,11 @@ assertRouteCurrent();
     }
 
     const currentCompactionPct = () => this.deps.resolveModelCompactionPct?.(
-      mutableProviderId, mutableCatalogModel ?? mutableModel,
+      contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel,
     ) ?? null;
     const currentContextLimit = (): number | null => {
       if (mutableContextWindowBudget !== null) return mutableContextWindowBudget;
-      const limit = this.deps.resolveModelContextLimit?.(mutableProviderId, mutableCatalogModel ?? mutableModel);
+      const limit = this.deps.resolveModelContextLimit?.(contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel);
       return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? limit : null;
     };
     const effectiveThreadContextWindow = (contextLimit: number | null): number | null => {
@@ -15086,10 +15093,10 @@ assertRouteCurrent();
       await settleRetirements();
       if (!registryCurrent()) continue;
       const selection = await this.resolveLocalAuthSelection(opts.providerId, opts.model);
-      const contextWindow = opts.reviewMode ? null
-        : await this.deps.resolveCodexThreadContextWindow?.(opts.providerId, opts.model);
-      const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
       const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+      const contextWindow = opts.reviewMode ? null
+        : await this.deps.resolveCodexThreadContextWindow?.(codexContextProviderId(opts.providerId, subscriptionAccount), opts.model);
+      const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
       const storage = await this.deps.resolveCodexThreadStorage?.(
         opts.threadId, subscriptionAccount?.historyDir ? { skipLegacyDiscovery: true } : undefined,
       );
