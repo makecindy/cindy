@@ -1379,7 +1379,7 @@ function toClaudeTaskUpdatedPatch(msg: {
   };
 }
 
-function mapTaskUpdatedStatus(status: string | undefined, hasError: boolean): AgentTaskStatus {
+export function mapTaskUpdatedStatus(status: string | undefined, hasError: boolean): AgentTaskStatus {
   switch (status) {
     case 'completed':
       return 'completed';
