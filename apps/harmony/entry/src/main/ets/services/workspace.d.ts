@@ -155,7 +155,7 @@ export class Workspace {
   devices(): Promise<void>;
   openDevice(id: string): Promise<void>;
   loadCompanionCall(key: string, visible: boolean): Promise<void> | undefined;
-  companionAvatar(row: Companion, visible: () => boolean): Promise<string>;
+  companionAvatar(row: Companion, visible: () => boolean, cachedOnly?: boolean): Promise<string>;
   changeHomeDisplay(options: import('./homeList').HomeDisplay):void;
   setCompanionDisplay(key: 'companionsCollapsed' | 'showCollapsedCompanionAvatars', enabled: boolean): void;
   createHomeCompanion(host:string,kind:string,name:string,members:string[],portrait:string,requestId:string):Promise<string>;

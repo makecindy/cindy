@@ -1,6 +1,6 @@
 import { feedbackError } from './interfaceFeedback';
 import { REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES, botGroupResourceRef, resolveRemoteText,
-  hasBotGroupCollection, botGroupMemberLinks, botGroupChatDataFromResource, botGroupMessageSummaryText, readBotGroupTaskCard,
+  hasBotGroupCollection, botGroupMemberLinks, botGroupChatDataFromResource, botGroupMessageSummaryText, readBotGroupTaskCard, readBotGroupQuoteCard,
   createConversationListState, botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName, chatGroupOwnerName, BOT_GROUP_ASSISTANT_AVATAR } from './protocol.generated';
 
 import { messageTimestamp } from './taskModel';
@@ -77,7 +77,8 @@ export function topicReplies(messages, names) {
   const latest = new Map();
   for (const message of messages) {
     if (!message?.threadRootId || message.deleted || message.origin === 'system' || !chatCursor(message.seq)) continue;
-    const text = singleLinePreview(cloudMessageBody(message));
+    const content = Array.isArray(message.content) ? message.content.filter(block => !readBotGroupQuoteCard(block)) : [];
+    const text = singleLinePreview(cloudMessageBody({ ...message, content }));
     if (!text) continue;
     const list = latest.get(message.threadRootId) || [];
     list.push({ seq: BigInt(message.seq), id: message.id, authorId: message.authorId, author: names.get(message.authorId) || message.author?.name || '',

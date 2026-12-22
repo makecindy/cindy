@@ -337,7 +337,7 @@ export struct RoomConversation {
                   ForEach(row.topicReplies, (reply: TopicReply) => {
                     Row({ space: 6 }) {
                       ForEach(this.replyFaces(reply), (m: GroupMember) => {
-                        CompanionAvatar({ row: m, portraitSize: 18 })
+                        CompanionAvatar({ row: m, portraitSize: 18, load: (c: Companion, v: () => boolean) => this.workspace!.companionAvatar(c, v, true) })
                       }, (m: GroupMember) => companionPortraitKey(m))
                       if (reply.author) {
                         Text(reply.author).fontSize(14 * this.messageScale).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))

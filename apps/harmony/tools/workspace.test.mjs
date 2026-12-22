@@ -18,7 +18,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -2565,8 +2565,8 @@ test('route a notification, accept a share and recover one attachment-only messa
   app.startVoice();await app.back();complete('迟到的语音','');assert.equal(app.state.draft,'');
 });
 
-async function roomFixture(tag, request) {
-  globalThis.harmonyPorts = { request };
+async function roomFixture(tag, request, ports) {
+  globalThis.harmonyPorts = { request, ...ports };
   const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + tag);
   const app = new Workspace(() => {}, true);
   const values = new Map();
@@ -2811,6 +2811,49 @@ test('topic group main list shows the latest two snapshot replies per topic with
   topic.head = '9'; mode = 'standard';
   await app.refreshCompanions();
   assert.deepEqual(shown(), [[rootA.id, 4, undefined], [rootC.id, 2, undefined], [rootD.id, 0, undefined]]);
+});
+
+test('topic reply previews skip quote cards and keep the new reply body', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { topicReplies } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#topic-quote');
+  const root = roomUuid(40), author = roomUuid(42), old = 'old words '.repeat(25);
+  const quote = { type: 'card', namespace: 'cindy.quote', schemaRevision: 1, fallback: '> Editor: ' + old,
+    data: { messageId: roomUuid(41), authorName: 'Editor', authorKind: 'bot', excerpt: old, attachmentCount: 0, attachmentName: null } };
+  const replies = [
+    { ...roomMessage(2, author, 1, [quote, { type: 'text', text: 'new reply\nsecond line' }]), threadRootId: root },
+    { ...roomMessage(3, author, 2, [quote]), threadRootId: root },
+  ];
+  assert.ok(quote.fallback.length > 160);
+  assert.deepEqual(topicReplies(replies, new Map([[author, 'Me']])).get(root).map(r => r.author + ':' + r.text), ['Me:new reply second line']);
+});
+
+test('topic reply avatars read only the cached portrait and leave other avatar loads untouched', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=', 'base64');
+  const image = 'data:image/png;base64,' + png.toString('base64');
+  const gate = Promise.withResolvers(), started = Promise.withResolvers();
+  let requests = 0, downloads = 0;
+  const app = await roomFixture('topic-avatar-cache', async () => { requests++; throw new Error('No network expected'); },
+    { downloadAvatarBytes: async () => { downloads++; started.resolve(); await gate.promise; return png; } });
+  const cached = { key: 'cached', host: '', id: roomUuid(50), title: 'Cached', avatar: 'C', cloudImage: 'https://unit.invalid/cached.png' };
+  const missing = { ...cached, key: 'missing', id: roomUuid(51), cloudImage: 'https://unit.invalid/missing.png' };
+  app.show({ cloudProfile: { title: 'Topics', members: [cached, missing] } });
+  await app.cache.write([app.session.id, '', cached.cloudImage, 'companion-avatar'], image);
+  assert.equal(await app.companionAvatar(cached, () => true, true), image);
+  assert.equal(await app.companionAvatar(missing, () => true, true), '');
+  assert.equal(await app.companionAvatar({ ...cached, key: 'unlisted' }, () => true, true), '');
+  assert.equal(await app.companionAvatar(cached, () => false, true), '');
+  assert.deepEqual([requests, downloads], [0, 0]);
+  const normal = app.companionAvatar(missing, () => true);
+  await started.promise;
+  assert.equal(await app.companionAvatar(missing, () => true, true), '');
+  gate.resolve();
+  assert.equal(await normal, image);
+  assert.equal(await app.companionAvatar(missing, () => true, true), image);
+  app.session = { id: 'other-user' };
+  assert.equal(await app.companionAvatar(cached, () => true, true), '');
+  assert.deepEqual([requests, downloads], [0, 1]);
 });
 
 test('direct preview paging yields between home refreshes and restarts when the head changes', async t => {
