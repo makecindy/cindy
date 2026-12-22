@@ -3605,6 +3605,40 @@ test('Harmony chat clicks wait for the signed-in actor, select joined rooms and 
   assert.equal(app.state.cloudCompanion, undefined);
 });
 
+test('Harmony reconciles interrupted registration before rotating a token and never enables another account', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#pending-push');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.token = async () => 'fresh';
+  const calls = [];
+  let pending = true, offline = true;
+  app.native = {
+    restorePush: async owner => owner === 'owner' && pending ? 'pending' : 'disabled',
+    enablePush: async () => calls.push('unexpected registration'),
+    disablePush: async (owner, access) => {
+      calls.push([owner, access]);
+      if (offline) throw Object.assign(new Error(), { feedbackKey: 'push_retry' });
+      pending = false;
+    },
+  };
+  await app.refreshPush();
+  assert.deepEqual(calls, [['owner', 'fresh']]);
+  assert.equal(app.state.pushStatus, 'push_retry');
+  assert.equal(app.state.pushEnabled, false);
+  offline = false;
+  await Promise.all([app.refreshPush(), app.refreshPush('rotated')]);
+  assert.deepEqual(calls, [['owner', 'fresh'], ['owner', 'fresh']]);
+  assert.equal(app.state.pushEnabled, false);
+  assert.equal(app.state.pushStatus, '');
+  pending = true;
+  app.token = async () => { app.session = { id: 'other' }; return 'other-access'; };
+  await app.refreshPush();
+  await app.refreshPush('other-token');
+  assert.equal(calls.length, 2);
+});
+
 test('Harmony push serializes token updates and ignores a late result from an old account', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -3614,7 +3648,7 @@ test('Harmony push serializes token updates and ignores a late result from an ol
   const calls = [];
   let bound = false, release;
   app.native = {
-    restorePush:async () => bound,
+    restorePush:async () => bound ? 'enabled' : 'disabled',
     enablePush:async (ws, owner, prompt, value) => {
       calls.push(value || 'start');
       bound = true;

@@ -3473,15 +3473,23 @@ export class Workspace {
     const run = async () => {
       if (!current()) return;
       try {
-        if (enable && !prompt && !await this.native.restorePush(owner)) return;
-        if (!current()) return;
-        const status = enable ? await this.native.enablePush(this, owner, prompt, rotatedToken) :
-          await this.native.disablePush(owner, this.access);
-        if (current()) this.show({ pushEnabled: enable, pushStatus: status || '', pushDetail: '' });
+        let enabled = enable, access = this.access;
+        if (enable && !prompt) {
+          const registration = await this.native.restorePush(owner);
+          if (!current() || registration === 'disabled') return;
+          if (registration === 'pending') {
+            enabled = false;
+            access = await this.token().catch(() => null);
+            if (!current()) return;
+          }
+        }
+        const status = enabled ? await this.native.enablePush(this, owner, prompt, rotatedToken) :
+          await this.native.disablePush(owner, access);
+        if (current()) this.show({ pushEnabled: enabled, pushStatus: status || '', pushDetail: '' });
       } catch (e) {
         if (!current()) return;
-        const enabled = e.feedbackKey === 'push_retry' || (!['push_permission','push_token'].includes(e.feedbackKey) &&
-          e.code !== 1000900010 && await this.native.restorePush(owner));
+        const enabled = !['push_permission','push_token'].includes(e.feedbackKey) &&
+          e.code !== 1000900010 && await this.native.restorePush(owner) === 'enabled';
         if (!current()) return;
         const status = e.code === 1000900010 ? 'push_signature' :
           e.httpStatus === 400 || e.httpStatus === 503 ? 'push_unconfigured' :

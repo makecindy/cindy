@@ -103,7 +103,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
       b.onLoad({filter:/.*/,namespace:'port'},a=>({contents:modules[a.path]}));
     }}]});
   const store=new Map(), calls=[], rotations=[], events=[];
-  let rotate, permission=false, deleted=0, tokenError=false, failDelete=false;
+  let rotate, permission=false, deleted=0, tokenError=false, failDelete=false, interrupted;
   const tasks = 'https://test.invalid/api/device-link/push-token', chat = 'https://chat.test.invalid/v1/push-token';
   const failures = new Set();
   const preferences = new Map();
@@ -124,6 +124,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
         if (failDelete && url === chat) throw new Error();
         return url === tasks ? {deleted:true} : {registered:false};
       }
+      if (url === chat && !interrupted) interrupted = structuredClone(store.get('cn.push.owner'));
       if (failures.has(url) && url === tasks) throw Object.assign(new Error(), {httpStatus:400});
       return {registered:true,deliveryConfigured:!failures.has(url)};
     }
@@ -138,10 +139,10 @@ test('register, rotate and unbind one device and import only granted share URIs'
     permission = true;
     tokenError = true;
     await assert.rejects(ws.native.enablePush(ws,'owner',true), { code: 1000900010 });
-    assert.equal(await ws.native.restorePush('owner'), false);
+    assert.equal(await ws.native.restorePush('owner'), 'disabled');
     tokenError = false;
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_enabled');
-    assert.equal(await ws.native.restorePush('owner'),true);
+    assert.equal(await ws.native.restorePush('owner'),'enabled');
     await ws.native.savePushPreview(ws.context, false);
     rotate('two');assert.deepEqual(rotations,['two']);await ws.native.enablePush(ws,'owner',false,rotations[0]);
     await ws.native.disablePush('owner','access');
@@ -149,7 +150,19 @@ test('register, rotate and unbind one device and import only granted share URIs'
       url, method:'PUT', body:{token,platform:'harmonyos',provider:'huawei',appVariant:'cn',preview:token==='one'}
     }))).concat([tasks,chat].map(url=>({url,method:'DELETE',body:{token:'two'}}))));
     assert.equal(deleted,1);
-    assert.equal(await ws.native.restorePush('owner'),false);
+    assert.equal(await ws.native.restorePush('owner'),'disabled');
+    store.set('cn.push.owner', interrupted);
+    const restarted = { session: { id: 'owner' } };
+    installInputs(restarted);
+    assert.equal(await restarted.native.restorePush('other'), 'disabled');
+    assert.equal(await restarted.native.restorePush('owner'), 'pending');
+    failDelete = true;
+    await assert.rejects(restarted.native.disablePush('owner','access'), { feedbackKey:'push_retry' });
+    assert.equal(await restarted.native.restorePush('owner'), 'pending');
+    failDelete = false;
+    await restarted.native.disablePush('owner','access');
+    assert.deepEqual(calls.slice(-2), [tasks,chat].map(url=>({url,method:'DELETE',body:{token:'one'}})));
+    assert.equal(await restarted.native.restorePush('owner'), 'disabled');
     failures.add(chat);
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
     failures.clear();
@@ -157,19 +170,19 @@ test('register, rotate and unbind one device and import only granted share URIs'
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_chat_only');
     failDelete = true;
     await assert.rejects(ws.native.disablePush('owner','access'), {feedbackKey:'push_retry'});
-    assert.equal(await ws.native.restorePush('owner'),true);
+    assert.equal(await ws.native.restorePush('owner'),'enabled');
     failDelete = false;
     await ws.native.disablePush('owner','access');
     failures.add(chat);
     await assert.rejects(ws.native.enablePush(ws,'owner',true), {feedbackKey:'push_unconfigured'});
-    assert.equal(await ws.native.restorePush('owner'),false);
+    assert.equal(await ws.native.restorePush('owner'),'disabled');
     failures.clear();
     await ws.native.savePushPreview(ws.context,true);
     await ws.native.enablePush(ws,'owner',true);
     await ws.native.savePushPreview(ws.context,false);
     failures.add(tasks);
     await assert.rejects(ws.native.enablePush(ws,'owner',false), {feedbackKey:'push_unavailable'});
-    assert.equal(await ws.native.restorePush('owner'),false);
+    assert.equal(await ws.native.restorePush('owner'),'disabled');
     assert.deepEqual(calls.slice(-2).map(c=>[c.method,c.url]), [['DELETE',tasks],['DELETE',chat]]);
     const before = calls.length;
     ws.token = async () => { ws.session = {id:'switched'}; return 'access'; };

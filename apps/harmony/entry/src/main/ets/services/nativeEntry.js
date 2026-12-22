@@ -80,7 +80,11 @@ export function installInputs(workspace) {
       try { await prefs.flush(); }
       catch (error) { prefs.putSync('preview', previous); throw error; }
     },
-    async restorePush(owner) { return (await readSession(setting(owner)))?.enabled === true; },
+    async restorePush(owner) {
+      const stored = await readSession(setting(owner));
+      if (stored?.enabled === true) return 'enabled';
+      return stored?.confirmed === false && stored.token ? 'pending' : 'disabled';
+    },
     async enablePush(ws, owner, prompt, rotatedToken) {
       if (prompt) {
         try { await notification.requestEnableNotification(ws.context); }
