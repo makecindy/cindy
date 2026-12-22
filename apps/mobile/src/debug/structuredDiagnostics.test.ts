@@ -88,6 +88,15 @@ function setup(options: {
   nativeBuildVersion?: string | null;
   readStoredCrashes?: () => Promise<StoredCrashDiagnosticsSnapshot>;
   acknowledgeStoredCrashes?: (ids: { nativeIds?: string[]; jsIds?: string[] }) => Promise<void>;
+  readStallRuntimeContext?: () => {
+    heapMiBTotal?: number;
+    heapSizeMiBTotal?: number;
+    externalMiBTotal?: number;
+    gcCount?: number;
+    historyConsumerCount?: number;
+    mountedWebViewCount?: number;
+    storeSubscriberCount?: number;
+  };
 } = {}) {
   const scheduler = manualScheduler();
   const queueStorage = memoryStorage(options.queue ? { [DIAGNOSTIC_QUEUE_STORAGE_KEY]: options.queue } : {});
@@ -124,6 +133,7 @@ function setup(options: {
     readUploadPermission: options.readUploadPermission ?? (async () => permission),
     getLocale: () => 'zh-CN',
     readSnapshotCounters: () => ({ appState: 'active', networkType: 'wifi', status: 'online' }),
+    ...(options.readStallRuntimeContext ? { readStallRuntimeContext: options.readStallRuntimeContext } : {}),
     startStallMonitor,
     ...(options.readStoredCrashes ? { readStoredCrashes: options.readStoredCrashes } : {}),
     ...(options.acknowledgeStoredCrashes ? { acknowledgeStoredCrashes: options.acknowledgeStoredCrashes } : {}),
@@ -594,7 +604,18 @@ describe('manual upload', () => {
   });
 
   it('records severe JS stalls through the stall monitor', async () => {
-    const env = setup({ channel: { isBeta: true } });
+    const env = setup({
+      channel: { isBeta: true },
+      readStallRuntimeContext: () => ({
+        heapMiBTotal: 1572,
+        heapSizeMiBTotal: 1740,
+        externalMiBTotal: 22,
+        gcCount: 64,
+        historyConsumerCount: 3,
+        mountedWebViewCount: 1,
+        storeSubscriberCount: 25,
+      }),
+    });
     await env.diagnostics.start();
     env.diagnostics.setAuthScope('acct-1');
     const report = env.startStallMonitor.mock.calls[0]![0];
@@ -604,7 +625,41 @@ describe('manual upload', () => {
     expect(env.diagnostics.getState().pendingCount).toBe(1);
     await env.diagnostics.sendSnapshot();
     const stall = env.bodies()[0]!.__logs__.find((log) => log.code === 'JS_STALL_SEVERE')!;
-    expect(JSON.parse(stall.msg)).toMatchObject({ route: '/sessions/[sessionId]', meta: { durationMs: 7500, appState: 'active', foregroundElapsedMs: 50 } });
+    expect(JSON.parse(stall.msg)).toMatchObject({
+      route: '/sessions/[sessionId]',
+      meta: {
+        durationMs: 7500,
+        appState: 'active',
+        foregroundElapsedMs: 50,
+        heapMiBTotal: 1572,
+        heapSizeMiBTotal: 1740,
+        externalMiBTotal: 22,
+        gcCount: 64,
+        historyConsumerCount: 3,
+        mountedWebViewCount: 1,
+        storeSubscriberCount: 25,
+      },
+    });
+  });
+
+  it('still records severe JS stalls when the runtime context reader throws', async () => {
+    const env = setup({
+      channel: { isBeta: true },
+      readStallRuntimeContext: () => {
+        throw new Error('runtime probe failed');
+      },
+    });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    const report = env.startStallMonitor.mock.calls[0]![0];
+    report(6_200);
+    expect(env.diagnostics.getState().pendingCount).toBe(1);
+    await env.diagnostics.sendSnapshot();
+    const stall = env.bodies()[0]!.__logs__.find((log) => log.code === 'JS_STALL_SEVERE')!;
+    expect(JSON.parse(stall.msg)).toMatchObject({
+      route: '/sessions/[sessionId]',
+      meta: { durationMs: 6200, appState: 'active' },
+    });
   });
 
   it('acknowledges unreported native and launch JS crashes only after upload confirms delivery, preserving them across consent denial and disable', async () => {

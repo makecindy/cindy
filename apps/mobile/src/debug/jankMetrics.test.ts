@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   invokeMetricLabel,
   recordGunzip,
@@ -14,7 +14,17 @@ import {
   takeJankMetrics,
   takeSyncWorkMetrics,
 } from "./jankMetrics";
-import { readJsHeapSnapshot, readRuntimeHealthMetrics } from "./runtimeHealth";
+import {
+  readJsHeapSnapshot,
+  readMobileRuntimeDiagnostics,
+  readRuntimeHealthMetrics,
+  setHistoryViewDiagnosticsSource,
+  setSessionStoreSubscriberCountSource,
+} from "./runtimeHealth";
+import {
+  registerMobileMessageWebView,
+  resetMobileMessageWebViewMetrics,
+} from "../session/mobileMessageWebViewMetrics";
 import { serializeMobileDebugRecord } from "./mobileDebugRecord";
 
 const store = {
@@ -30,6 +40,9 @@ describe("jank metrics", () => {
   afterEach(() => {
     setJankMetricsEnabled(false);
     setRuntimeHealthSource(null);
+    setHistoryViewDiagnosticsSource(null);
+    setSessionStoreSubscriberCountSource(null);
+    resetMobileMessageWebViewMetrics();
   });
 
   it("keeps the largest relay channels within the actual log writer budget", () => {
@@ -223,5 +236,65 @@ describe("jank metrics", () => {
     setRuntimeHealthSource(() => { throw new Error('sampler boom'); });
     expect(takeSyncWorkMetrics()).not.toHaveProperty('thermalState');
     expect(takeSyncWorkMetrics()).not.toHaveProperty('heap');
+  });
+
+  it("collects bounded runtime pressure diagnostics without re-reading Hermes or failing on broken sources", () => {
+    const historySource = vi.fn(({ includeMessageCount }: { includeMessageCount: boolean }) => ({
+      historyConsumerCount: 3,
+      ...(includeMessageCount ? { historyMessageCount: 280 } : {}),
+    }));
+    setHistoryViewDiagnosticsSource(historySource);
+    setSessionStoreSubscriberCountSource(() => 24);
+    const releaseWebView = registerMobileMessageWebView('mermaid');
+    try {
+      const stall = readMobileRuntimeDiagnostics({
+        includeHistoryMessages: false,
+        includeWebViews: true,
+        runtime: {
+          HermesInternal: {
+            getInstrumentedStats: () => ({
+              js_allocatedBytes: 1500 * 1024 * 1024,
+              js_heapSize: 1700 * 1024 * 1024,
+              js_externalBytes: 18 * 1024 * 1024,
+              js_numGCs: 41,
+            }),
+          },
+        },
+      });
+      expect(historySource).toHaveBeenCalledExactlyOnceWith({ includeMessageCount: false });
+      expect(stall).toEqual({
+        heapMiBTotal: 1500,
+        heapSizeMiBTotal: 1700,
+        externalMiBTotal: 18,
+        gcCount: 41,
+        historyConsumerCount: 3,
+        storeSubscriberCount: 24,
+        mountedWebViewCount: 1,
+      });
+
+      const heapRead = vi.fn();
+      const pressure = readMobileRuntimeDiagnostics({
+        includeHistoryMessages: true,
+        includeWebViews: false,
+        heap: { usedMb: 1200.4, heapMb: 1400.6, externalMb: 9.2, gcCount: 55 },
+        runtime: { HermesInternal: { getInstrumentedStats: heapRead } },
+      });
+      expect(heapRead).not.toHaveBeenCalled();
+      expect(pressure).toEqual({
+        heapMiBTotal: 1200,
+        heapSizeMiBTotal: 1401,
+        externalMiBTotal: 9,
+        gcCount: 55,
+        historyConsumerCount: 3,
+        historyMessageCount: 280,
+        storeSubscriberCount: 24,
+      });
+
+      setHistoryViewDiagnosticsSource(() => { throw new Error('history boom'); });
+      setSessionStoreSubscriberCountSource(() => { throw new Error('store boom'); });
+      expect(readMobileRuntimeDiagnostics({ includeHistoryMessages: true, heap: null })).toEqual({});
+    } finally {
+      releaseWebView();
+    }
   });
 });

@@ -14,7 +14,8 @@ import { cacheSessionMessages, getCachedSessionMessages } from '@/session/mobile
 import { registerBackgroundCacheFlusher, startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
 import type { RemoteMessage } from '@/session/types';
 import { clearRemoteHistoryViews, detachedRemoteHistorySnapshot, findRemoteHistoryView, getRemoteHistoryView,
-  HISTORY_PERSIST_MAX_WAIT_MS, mountRemoteHistoryView, releaseDetachedRemoteHistoryViews } from '@/session/remoteHistoryViews';
+  HISTORY_PERSIST_MAX_WAIT_MS, mountRemoteHistoryView, readRemoteHistoryViewDiagnostics,
+  releaseDetachedRemoteHistoryViews } from '@/session/remoteHistoryViews';
 
 const files = vi.hoisted(() => new Map<string, string>());
 const rawFiles = vi.hoisted(() => new Map<string, string>());
@@ -1021,6 +1022,180 @@ describe('persistent history integration', () => {
       unregisterStalled();
       setMobileDebugSink(undefined);
       vi.useRealTimers();
+    }
+  });
+
+  it('tracks mounted remote history consumers and message counts across items and details without inspecting payloads', async () => {
+    setMobileAuthOwner('history-diag');
+    clearRemoteHistoryViews();
+    let payloadOwnKeys = 0;
+    let payloadGets = 0;
+    const wideRaw: Record<string, string> = {};
+    for (let i = 0; i < 2000; i += 1) wideRaw[`k${i}`] = 'v';
+    const wideProxy = new Proxy(wideRaw, {
+      ownKeys(target) {
+        payloadOwnKeys += 1;
+        return Reflect.ownKeys(target);
+      },
+      get(target, prop, receiver) {
+        payloadGets += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const workSummary: HistoryWorkSummary = {
+      key: 'w1',
+      firstMessageId: 'd1',
+      lastMessageId: 'd2',
+      startedAtMs: 1,
+      endedAtMs: 2,
+      isStreaming: false,
+      messageCount: 2,
+      toolCount: 1,
+      revision: 'r1',
+    };
+    const mainMessage: RemoteMessage = {
+      id: 'm1',
+      clientId: 'm1',
+      sessionId: 's1',
+      role: 'assistant',
+      content: wideProxy,
+      toolUseId: null,
+      agentMeta: null,
+      createdAt: '2026-12-22T00:00:00.000Z',
+    };
+    const detailMessages: RemoteMessage[] = [
+      {
+        id: 'd1',
+        clientId: 'd1',
+        sessionId: 's1',
+        role: 'assistant',
+        content: wideProxy,
+        toolUseId: null,
+        agentMeta: null,
+        createdAt: '2026-12-22T00:00:01.000Z',
+      },
+      {
+        id: 'd2',
+        clientId: 'd2',
+        sessionId: 's1',
+        role: 'assistant',
+        content: 'detail-2',
+        toolUseId: null,
+        agentMeta: null,
+        createdAt: '2026-12-22T00:00:02.000Z',
+      },
+    ];
+    const reader = {
+      readHistoryView: vi.fn(async () => ({
+        version: 1 as const,
+        items: [
+          {
+            type: 'messages' as const,
+            key: 'm1',
+            messages: [mainMessage],
+          },
+          {
+            type: 'work' as const,
+            key: 'w1',
+            summary: workSummary,
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      })),
+      readWorkDetails: vi.fn(async () => ({
+        version: 1 as const,
+        messages: detailMessages,
+        hasMore: false,
+        nextCursor: null,
+      })),
+      setHistoryExpanded: vi.fn(async () => undefined),
+    };
+    const first = getRemoteHistoryView('diag-dev', 's1', reader);
+    const second = getRemoteHistoryView('diag-dev', 's2', reader);
+    const unmountA = mountRemoteHistoryView(first, reader, true);
+    const unmountB = mountRemoteHistoryView(first, reader, true);
+    const unmountC = mountRemoteHistoryView(second, reader, true);
+    try {
+      await Promise.all([first.view.refresh(), second.view.refresh()]);
+      await first.view.loadDetails(workSummary, { allowCollapsed: true });
+
+      payloadOwnKeys = 0;
+      payloadGets = 0;
+      expect(readRemoteHistoryViewDiagnostics(false)).toEqual({ historyConsumerCount: 3 });
+      expect(readRemoteHistoryViewDiagnostics(true)).toEqual({
+        historyConsumerCount: 3,
+        historyMessageCount: 4,
+      });
+      expect(payloadOwnKeys).toBe(0);
+      expect(payloadGets).toBe(0);
+    } finally {
+      unmountA();
+      unmountB();
+      unmountC();
+      releaseDetachedRemoteHistoryViews();
+    }
+    expect(readRemoteHistoryViewDiagnostics(true)).toEqual({
+      historyConsumerCount: 0,
+      historyMessageCount: 0,
+    });
+  });
+
+  it('bounds empty container scans and omits historyMessageCount when the entry budget is exhausted across views', async () => {
+    setMobileAuthOwner('history-diag-bounds');
+    clearRemoteHistoryViews();
+    const emptyItems = Array.from({ length: 500 }, (_, i) => ({
+      type: 'messages' as const,
+      key: `empty-${i}`,
+      messages: [] as RemoteMessage[],
+    }));
+    const filledMessages: RemoteMessage[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `m-${i}`,
+      clientId: `m-${i}`,
+      sessionId: 's-filled',
+      role: 'assistant',
+      content: 'ok',
+      toolUseId: null,
+      agentMeta: null,
+      createdAt: `2026-12-22T00:00:${String(i).padStart(2, '0')}.000Z`,
+    }));
+    const readerEmpty = {
+      readHistoryView: vi.fn(async () => ({
+        version: 1 as const,
+        items: emptyItems,
+        nextCursor: null,
+        hasMore: false,
+      })),
+      readWorkDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+      setHistoryExpanded: vi.fn(async () => undefined),
+    };
+    const readerFilled = {
+      readHistoryView: vi.fn(async () => ({
+        version: 1 as const,
+        items: [{ type: 'messages' as const, key: 'filled', messages: filledMessages }],
+        nextCursor: null,
+        hasMore: false,
+      })),
+      readWorkDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+      setHistoryExpanded: vi.fn(async () => undefined),
+    };
+    const emptyView = getRemoteHistoryView('diag-bounds', 's-empty', readerEmpty);
+    const filledView = getRemoteHistoryView('diag-bounds', 's-filled', readerFilled);
+    const unmountEmpty = mountRemoteHistoryView(emptyView, readerEmpty, true);
+    const unmountFilled = mountRemoteHistoryView(filledView, readerFilled, true);
+    try {
+      await Promise.all([emptyView.view.refresh(), filledView.view.refresh()]);
+
+      expect(readRemoteHistoryViewDiagnostics(true, { entryBudget: 0 })).toEqual({ historyConsumerCount: 2 });
+      expect(readRemoteHistoryViewDiagnostics(true, { entryBudget: 25 })).toEqual({ historyConsumerCount: 2 });
+      expect(readRemoteHistoryViewDiagnostics(true)).toEqual({
+        historyConsumerCount: 2,
+        historyMessageCount: 12,
+      });
+    } finally {
+      unmountEmpty();
+      unmountFilled();
+      releaseDetachedRemoteHistoryViews();
     }
   });
 });

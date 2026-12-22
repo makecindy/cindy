@@ -1,10 +1,19 @@
-import { readJsHeapSnapshot } from '@/debug/runtimeHealth';
+import type { JsHeapSnapshot } from '@/debug/jankMetrics';
+import {
+  readJsHeapSnapshot,
+  readMobileRuntimeDiagnostics,
+  type MobileRuntimeDiagnostics,
+} from '@/debug/runtimeHealth';
 import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
+
+export type HeapSampleInput = number | JsHeapSnapshot | null | undefined;
 
 export function createHistoryPressureMonitor(
   release: () => { messageCacheMiBTotal: number; evictedCount: number },
-  read = () => readJsHeapSnapshot()?.usedMb,
+  read: () => HeapSampleInput = () => readJsHeapSnapshot(),
   now = () => performance.now(),
+  readDiagnostics: (heap: JsHeapSnapshot | null) => MobileRuntimeDiagnostics = (heap) =>
+    readMobileRuntimeDiagnostics({ includeHistoryMessages: true, includeWebViews: false, heap }),
 ) {
   let lastCheck = -Infinity;
   let lastRelease = -Infinity;
@@ -19,16 +28,33 @@ export function createHistoryPressureMonitor(
     const at = now();
     if (at - lastCheck < 30_000) return;
     lastCheck = at;
-    const used = read() ?? 0;
+    const raw = read();
+    const snapshot = raw && typeof raw === 'object' ? raw : null;
+    const used = snapshot ? snapshot.usedMb : (typeof raw === 'number' ? raw : 0);
     const high = Number.isFinite(used) && used >= 1024;
     const pressure = high && (previousHigh || used >= 1536);
     previousHigh = high;
     if (!pressure) return;
     const stats = releaseIfDue(at);
     if (!stats) return;
+    let diagnostics: MobileRuntimeDiagnostics = {};
+    try {
+      diagnostics = readDiagnostics(snapshot);
+    } catch {
+      diagnostics = {};
+    }
     recordMobileHealth({
-      code: 'MOBILE_HEAP_HIGH', heapMiBTotal: Math.round(used), foregroundElapsedMs: at - foregroundAt,
-      messageCacheMiBTotal: stats.messageCacheMiBTotal, evictedCount: stats.evictedCount,
+      code: 'MOBILE_HEAP_HIGH',
+      heapMiBTotal: Math.round(used),
+      heapSizeMiBTotal: diagnostics.heapSizeMiBTotal,
+      externalMiBTotal: diagnostics.externalMiBTotal,
+      gcCount: diagnostics.gcCount,
+      foregroundElapsedMs: at - foregroundAt,
+      messageCacheMiBTotal: stats.messageCacheMiBTotal,
+      evictedCount: stats.evictedCount,
+      historyMessageCount: diagnostics.historyMessageCount,
+      historyConsumerCount: diagnostics.historyConsumerCount,
+      storeSubscriberCount: diagnostics.storeSubscriberCount,
     });
   }
   return {

@@ -12,6 +12,7 @@ import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSess
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
 import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 import { setJankMetricsEnabled, takeJankMetrics } from '@/debug/jankMetrics';
+import { readMobileRuntimeDiagnostics } from '@/debug/runtimeHealth';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 
@@ -8771,4 +8772,23 @@ it('keeps the raw remote Worker and invalidates list membership when the binding
   } finally {
     remoteSessionStore.clear();
   }
+});
+
+it('reports active remoteSessionStore subscribers across global and per-session channels', () => {
+  const baseline = readMobileRuntimeDiagnostics({ heap: null }).storeSubscriberCount ?? 0;
+  const unsubs = [
+    remoteSessionStore.subscribe(() => undefined),
+    remoteSessionStore.subscribeHomeStatus(() => undefined),
+    remoteSessionStore.subscribeSessionCatalog(() => undefined),
+    remoteSessionStore.subscribeSessionMessages('diag-s1', () => undefined),
+    remoteSessionStore.subscribeSessionRunning('diag-s1', () => undefined),
+    remoteSessionStore.subscribeSessionUsage('diag-s1', () => undefined),
+    remoteSessionStore.subscribeSessionMessagePreview('diag-s1', () => undefined),
+  ];
+  try {
+    expect(readMobileRuntimeDiagnostics({ heap: null }).storeSubscriberCount).toBe(baseline + unsubs.length);
+  } finally {
+    for (const off of unsubs) off();
+  }
+  expect(readMobileRuntimeDiagnostics({ heap: null }).storeSubscriberCount).toBe(baseline);
 });

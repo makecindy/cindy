@@ -1,4 +1,4 @@
-import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, isHistoryViewUnavailable, type HistoryViewItem, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
 import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryViewCache, writeHistoryDisk } from './remoteHistoryDiskCache';
@@ -7,6 +7,7 @@ import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTas
 import { clearMessageReadingPositions } from './messageReadingPosition';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { setHistoryViewDiagnosticsSource, type MobileHistoryViewDiagnostics } from '@/debug/runtimeHealth';
 
 const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
 export const HISTORY_PERSIST_MAX_WAIT_MS = 15_000;
@@ -34,7 +35,67 @@ const views = new Map<string, Entry>();
 const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 
 const DETACHED_HISTORY_BUDGET_BYTES = 32 * 1024 * 1024;
+const DIAGNOSTIC_HISTORY_ENTRY_BUDGET = 40_000;
 const snapshotSizes = new WeakMap<HistoryViewSnapshot<RemoteMessage>, number>();
+
+function countDiagnosticHistoryMessages(
+  snapshot: HistoryViewSnapshot<RemoteMessage>,
+  budget: { entries: number },
+): { count: number; complete: boolean } {
+  if (budget.entries <= 0) return { count: 0, complete: false };
+  budget.entries -= 1;
+  let count = 0;
+  const itemFrames: Array<{ items: readonly HistoryViewItem<RemoteMessage>[]; index: number }> = [
+    { items: snapshot.items, index: 0 },
+  ];
+  const seenItems = new Set<object>();
+  while (itemFrames.length > 0) {
+    const frame = itemFrames[itemFrames.length - 1]!;
+    if (frame.index >= frame.items.length) {
+      itemFrames.pop();
+      continue;
+    }
+    if (budget.entries <= 0) return { count, complete: false };
+    budget.entries -= 1;
+    const item = frame.items[frame.index++]!;
+    if (seenItems.has(item)) continue;
+    seenItems.add(item);
+    if (item.type === 'messages') {
+      count += item.messages.length;
+    } else if (item.children && item.children.length > 0) {
+      itemFrames.push({ items: item.children, index: 0 });
+    }
+  }
+  for (const detail of snapshot.details.values()) {
+    if (budget.entries <= 0) return { count, complete: false };
+    budget.entries -= 1;
+    count += detail.messages.length;
+  }
+  return { count, complete: true };
+}
+
+export function readRemoteHistoryViewDiagnostics(
+  includeMessageCount = false,
+  options?: { entryBudget?: number },
+): MobileHistoryViewDiagnostics {
+  let historyConsumerCount = 0;
+  let historyMessageCount = 0;
+  let complete = true;
+  const budget = { entries: options?.entryBudget ?? DIAGNOSTIC_HISTORY_ENTRY_BUDGET };
+  for (const entry of views.values()) {
+    historyConsumerCount += entry.consumers;
+    if (includeMessageCount && complete) {
+      const result = countDiagnosticHistoryMessages(entry.view.getSnapshot(), budget);
+      if (result.complete) historyMessageCount += result.count;
+      else complete = false;
+    }
+  }
+  return includeMessageCount && complete
+    ? { historyConsumerCount, historyMessageCount }
+    : { historyConsumerCount };
+}
+
+setHistoryViewDiagnosticsSource(({ includeMessageCount }) => readRemoteHistoryViewDiagnostics(includeMessageCount));
 
 const evictionListeners = new Set<(key: string) => void>();
 

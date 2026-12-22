@@ -1,4 +1,39 @@
 import type { DeviceThermalState, JsHeapSnapshot, RuntimeHealthMetrics } from "./jankMetrics";
+import { getMountedMobileMessageWebViewCount } from "../session/mobileMessageWebViewMetrics";
+
+export interface MobileHistoryViewDiagnostics {
+  historyConsumerCount: number;
+  historyMessageCount?: number;
+}
+
+export interface MobileRuntimeDiagnostics {
+  heapMiBTotal?: number;
+  heapSizeMiBTotal?: number;
+  externalMiBTotal?: number;
+  gcCount?: number;
+  historyMessageCount?: number;
+  historyConsumerCount?: number;
+  storeSubscriberCount?: number;
+  mountedWebViewCount?: number;
+}
+
+type HistoryViewDiagnosticsSource = (options: { includeMessageCount: boolean }) => MobileHistoryViewDiagnostics;
+type SessionStoreSubscriberCountSource = () => number;
+
+let historyViewDiagnosticsSource: HistoryViewDiagnosticsSource | null = null;
+let sessionStoreSubscriberCountSource: SessionStoreSubscriberCountSource | null = null;
+
+export function setHistoryViewDiagnosticsSource(
+  source: HistoryViewDiagnosticsSource | null,
+): void {
+  historyViewDiagnosticsSource = source;
+}
+
+export function setSessionStoreSubscriberCountSource(
+  source: SessionStoreSubscriberCountSource | null,
+): void {
+  sessionStoreSubscriberCountSource = source;
+}
 
 interface HermesStats {
   js_allocatedBytes?: unknown;
@@ -117,4 +152,53 @@ export function readRuntimeHealthMetrics(
     ...(thermalState ? { thermalState } : {}),
     ...(heap ? { heap } : {}),
   };
+}
+
+export function readMobileRuntimeDiagnostics(
+  options: {
+    includeHistoryMessages?: boolean;
+    includeWebViews?: boolean;
+    heap?: JsHeapSnapshot | null;
+    runtime?: RuntimeHealthGlobals;
+  } = {},
+): MobileRuntimeDiagnostics {
+  const heap = options.heap === undefined
+    ? readJsHeapSnapshot(options.runtime)
+    : options.heap;
+  const output: MobileRuntimeDiagnostics = {};
+  if (heap) {
+    output.heapMiBTotal = Math.round(heap.usedMb);
+    output.heapSizeMiBTotal = Math.round(heap.heapMb);
+    if (heap.externalMb !== undefined) output.externalMiBTotal = Math.round(heap.externalMb);
+    if (heap.gcCount !== undefined) output.gcCount = heap.gcCount;
+  }
+  if (historyViewDiagnosticsSource) {
+    try {
+      const history = historyViewDiagnosticsSource({
+        includeMessageCount: options.includeHistoryMessages === true,
+      });
+      if (history && typeof history.historyConsumerCount === "number") {
+        output.historyConsumerCount = history.historyConsumerCount;
+      }
+      if (
+        options.includeHistoryMessages === true
+        && history
+        && typeof history.historyMessageCount === "number"
+      ) {
+        output.historyMessageCount = history.historyMessageCount;
+      }
+    } catch {
+    }
+  }
+  if (sessionStoreSubscriberCountSource) {
+    try {
+      const count = sessionStoreSubscriberCountSource();
+      if (typeof count === "number") output.storeSubscriberCount = count;
+    } catch {
+    }
+  }
+  if (options.includeWebViews === true) {
+    output.mountedWebViewCount = getMountedMobileMessageWebViewCount();
+  }
+  return output;
 }

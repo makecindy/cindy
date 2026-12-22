@@ -1,6 +1,6 @@
 import { classifySyncErrorCode } from './syncErrorCode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
+import { MAX_META_KEYS, sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import {
   buildJsErrorDiagnostic,
   buildLaunchJsCrashDiagnostic,
@@ -185,12 +185,40 @@ describe('structured diagnostic events', () => {
     }
   });
 
-  it('describes severe JS stalls with whitelisted duration only', () => {
-    expect(sanitized(buildJsStallDiagnostic(6123.7))).toMatchObject({
+  it('describes severe JS stalls with whitelisted duration and bounded runtime breakdown within the enqueue key budget', () => {
+    const basic = sanitized(buildJsStallDiagnostic(6123.7));
+    expect(basic).toMatchObject({
       category: 'runtime-error',
       code: 'JS_STALL_SEVERE',
       meta: { durationMs: 6124, appState: 'active' },
     });
+    const full = sanitizeStructuredDiagnosticEvent(
+      buildJsStallDiagnostic(15398.4, {
+        route: '/sessions/[sessionId]',
+        foregroundElapsedMs: 42000,
+        heapMiBTotal: 1637.4,
+        heapSizeMiBTotal: 1792.2,
+        externalMiBTotal: 48.6,
+        gcCount: 91,
+        historyConsumerCount: 3,
+        mountedWebViewCount: 0,
+        storeSubscriberCount: 27,
+      }),
+      { fallbackTs: 1, maxMetaKeys: MAX_META_KEYS - 1 },
+    );
+    expect(full?.meta).toEqual({
+      durationMs: 15398,
+      foregroundElapsedMs: 42000,
+      appState: 'active',
+      heapMiBTotal: 1637,
+      heapSizeMiBTotal: 1792,
+      externalMiBTotal: 49,
+      gcCount: 91,
+      historyConsumerCount: 3,
+      mountedWebViewCount: 0,
+      storeSubscriberCount: 27,
+    });
+    expect(Object.keys(full?.meta ?? {}).length).toBeLessThanOrEqual(MAX_META_KEYS - 1);
   });
 
   it('never throws into the caller even when the error object misbehaves', () => {
@@ -222,14 +250,76 @@ it('only sends bounded mobile health measurements through the existing structure
   const input = { code: 'JS_STALL_BURST' as const, durationMs: 2060.9, stallCount: 3, foregroundElapsedMs: 9000, identity: 'private' };
   recordMobileHealth(input, 0);
   recordMobileHealth(input, 1);
-  recordMobileHealth({ code: 'MOBILE_HEAP_HIGH', heapMiBTotal: 1750, foregroundElapsedMs: 10000, messageCacheMiBTotal: 17, evictedCount: 3 }, 1);
+  recordMobileHealth({
+    code: 'MOBILE_HEAP_HIGH',
+    heapMiBTotal: 1750,
+    heapSizeMiBTotal: 1856,
+    externalMiBTotal: 64,
+    gcCount: 120,
+    foregroundElapsedMs: 10000,
+    messageCacheMiBTotal: 17,
+    evictedCount: 3,
+    historyMessageCount: 412,
+    historyConsumerCount: 4,
+    storeSubscriberCount: 31,
+  }, 1);
   recordMobileHealth({ code: 'MOBILE_RECOVERY_SLOW', durationMs: 10000 }, 2);
   recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 3);
-  const events = sink.mock.calls.map(([event]) => sanitized(event));
+  const events = sink.mock.calls.map(([event]) => sanitizeStructuredDiagnosticEvent(event, {
+    fallbackTs: 1,
+    maxMetaKeys: MAX_META_KEYS - 1,
+  }));
   expect(events.map(e => e?.code)).toEqual(['JS_STALL_BURST', 'MOBILE_HEAP_HIGH', 'MOBILE_RECOVERY_SLOW', 'MOBILE_LINK_TIMEOUT']);
   expect(events[0]?.meta).toMatchObject({ durationMs: 2061, stallCount: 3, foregroundElapsedMs: 9000 });
-  expect(events[1]?.meta).toMatchObject({ heapMiBTotal: 1750, messageCacheMiBTotal: 17, evictedCount: 3 });
+  expect(events[1]?.meta).toEqual({
+    appState: 'active',
+    foregroundElapsedMs: 10000,
+    heapMiBTotal: 1750,
+    heapSizeMiBTotal: 1856,
+    externalMiBTotal: 64,
+    gcCount: 120,
+    messageCacheMiBTotal: 17,
+    evictedCount: 3,
+    historyMessageCount: 412,
+    historyConsumerCount: 4,
+    storeSubscriberCount: 31,
+  });
+  expect(Object.keys(events[1]?.meta ?? {}).length).toBeLessThanOrEqual(MAX_META_KEYS - 1);
   expect(JSON.stringify(events)).not.toContain('private');
+
+  resetMobileHealthThrottle();
+  sink.mockClear();
+  recordMobileHealth({
+    code: 'JS_STALL_BURST',
+    durationMs: 4365,
+    stallCount: 3,
+    foregroundElapsedMs: 18000,
+    heapMiBTotal: 1572,
+    heapSizeMiBTotal: 1700,
+    externalMiBTotal: 12,
+    gcCount: 88,
+    historyConsumerCount: 3,
+    mountedWebViewCount: 1,
+    storeSubscriberCount: 24,
+  }, 100_000);
+  const burst = sanitizeStructuredDiagnosticEvent(sink.mock.calls[0]?.[0], {
+    fallbackTs: 1,
+    maxMetaKeys: MAX_META_KEYS - 1,
+  });
+  expect(burst?.meta).toEqual({
+    appState: 'active',
+    durationMs: 4365,
+    foregroundElapsedMs: 18000,
+    heapMiBTotal: 1572,
+    heapSizeMiBTotal: 1700,
+    externalMiBTotal: 12,
+    gcCount: 88,
+    stallCount: 3,
+    historyConsumerCount: 3,
+    mountedWebViewCount: 1,
+    storeSubscriberCount: 24,
+  });
+  expect(Object.keys(burst?.meta ?? {}).length).toBeLessThanOrEqual(MAX_META_KEYS - 1);
 });
 
 it('does not suppress the first accepted signal after an unavailable queue or account switch', () => {

@@ -103,6 +103,7 @@ import { clampLiveRowCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE } from '@
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
 import { projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
 import { setRemoteSessionStoreSizeSource } from '@/debug/jankMetrics';
+import { setSessionStoreSubscriberCountSource } from '@/debug/runtimeHealth';
 import {
   projectSessionWithOfflineInboxIntent,
   type OfflineInboxIntent,
@@ -1054,6 +1055,14 @@ setRemoteSessionStoreSizeSource(() => {
     homeStatusSubscriberCount: homeStatusSubs.size,
     previewSubscriberCount: previewSubscribers,
   };
+});
+setSessionStoreSubscriberCountSource(() => {
+  let total = subs.size + homeStatusSubs.size + sessionCatalogSubs.size;
+  for (const listeners of sessionMessageSubs.values()) total += listeners.size;
+  for (const listeners of sessionRunningSubs.values()) total += listeners.size;
+  for (const listeners of sessionUsageSubs.values()) total += listeners.size;
+  for (const listeners of sessionMessagePreviewSubs.values()) total += listeners.size;
+  return total;
 });
 const pendingMessagePreviewSessionIds = new Set<string>();
 const pendingRunningSubSessionIds = new Set<string>();

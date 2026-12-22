@@ -36,6 +36,10 @@ export function registerMobileMessageWebView(kind: MobileMessageWebViewKind): ()
   };
 }
 
+export function getMountedMobileMessageWebViewCount(): number {
+  return mounted.size;
+}
+
 export function getMobileMessageWebViewMetrics(): MobileMessageWebViewMetrics {
   const mountedByKind: Record<MobileMessageWebViewKind, number> = {
     mermaid: 0,

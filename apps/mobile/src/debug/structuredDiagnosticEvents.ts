@@ -368,7 +368,19 @@ export function mobileDiagnosticRoute(route: string): string {
   return MOBILE_ROUTES.has(route) ? route : 'other';
 }
 
-export function buildJsStallDiagnostic(stalledMs: number, context?: { route?: string | null; foregroundElapsedMs?: number }): StructuredDiagnosticEventInput {
+export interface JsStallDiagnosticContext {
+  route?: string | null;
+  foregroundElapsedMs?: number;
+  heapMiBTotal?: number;
+  heapSizeMiBTotal?: number;
+  externalMiBTotal?: number;
+  gcCount?: number;
+  historyConsumerCount?: number;
+  mountedWebViewCount?: number;
+  storeSubscriberCount?: number;
+}
+
+export function buildJsStallDiagnostic(stalledMs: number, context?: JsStallDiagnosticContext): StructuredDiagnosticEventInput {
   return {
     level: 'warn',
     category: 'runtime-error',
@@ -379,12 +391,35 @@ export function buildJsStallDiagnostic(stalledMs: number, context?: { route?: st
       durationMs: boundedCount(stalledMs),
       foregroundElapsedMs: boundedCount(context?.foregroundElapsedMs),
       appState: 'active',
+      heapMiBTotal: boundedCount(context?.heapMiBTotal),
+      heapSizeMiBTotal: boundedCount(context?.heapSizeMiBTotal),
+      externalMiBTotal: boundedCount(context?.externalMiBTotal),
+      gcCount: boundedCount(context?.gcCount),
+      historyConsumerCount: boundedCount(context?.historyConsumerCount),
+      mountedWebViewCount: boundedCount(context?.mountedWebViewCount),
+      storeSubscriberCount: boundedCount(context?.storeSubscriberCount),
     }),
   };
 }
 
-type MobileHealthSignal = RuntimeHealthSignal
-  | { code: 'MOBILE_HEAP_HIGH'; heapMiBTotal: number; foregroundElapsedMs: number; messageCacheMiBTotal: number; evictedCount: number }
+interface RuntimePressureDiagnosticFields {
+  heapMiBTotal?: number;
+  heapSizeMiBTotal?: number;
+  externalMiBTotal?: number;
+  gcCount?: number;
+  historyConsumerCount?: number;
+  storeSubscriberCount?: number;
+}
+
+type MobileHealthSignal = (RuntimeHealthSignal & RuntimePressureDiagnosticFields & { mountedWebViewCount?: number })
+  | ({
+    code: 'MOBILE_HEAP_HIGH';
+    heapMiBTotal: number;
+    foregroundElapsedMs: number;
+    messageCacheMiBTotal: number;
+    evictedCount: number;
+    historyMessageCount?: number;
+  } & Omit<RuntimePressureDiagnosticFields, 'heapMiBTotal'>)
   | { code: 'MOBILE_RECOVERY_SLOW' | 'MOBILE_LINK_TIMEOUT' | 'MOBILE_VIDEO_START_SLOW'; durationMs: number };
 
 const healthThrottle = new Map<string, number>();
@@ -399,6 +434,7 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
   if (last !== undefined && now >= last && now - last < 60_000) return;
   const accepted = emit(() => {
     const sync = code === 'MOBILE_RECOVERY_SLOW' || code === 'MOBILE_LINK_TIMEOUT';
+    const hasPressureContext = code === 'MOBILE_HEAP_HIGH' || code === 'JS_STALL_BURST';
     return {
       level: 'warn',
       category: sync ? 'sync-error' : 'runtime-error',
@@ -409,10 +445,17 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
         appState: 'active',
         durationMs: 'durationMs' in signal ? boundedCount(signal.durationMs) : undefined,
         foregroundElapsedMs: 'foregroundElapsedMs' in signal ? boundedCount(signal.foregroundElapsedMs) : undefined,
-        heapMiBTotal: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.heapMiBTotal) : undefined,
+        heapMiBTotal: hasPressureContext ? boundedCount(signal.heapMiBTotal) : undefined,
+        heapSizeMiBTotal: hasPressureContext ? boundedCount(signal.heapSizeMiBTotal) : undefined,
+        externalMiBTotal: hasPressureContext ? boundedCount(signal.externalMiBTotal) : undefined,
+        gcCount: hasPressureContext ? boundedCount(signal.gcCount) : undefined,
         messageCacheMiBTotal: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.messageCacheMiBTotal) : undefined,
         evictedCount: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.evictedCount) : undefined,
+        historyMessageCount: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.historyMessageCount) : undefined,
         stallCount: code === 'JS_STALL_BURST' ? boundedCount(signal.stallCount) : undefined,
+        historyConsumerCount: hasPressureContext ? boundedCount(signal.historyConsumerCount) : undefined,
+        mountedWebViewCount: code === 'JS_STALL_BURST' ? boundedCount(signal.mountedWebViewCount) : undefined,
+        storeSubscriberCount: hasPressureContext ? boundedCount(signal.storeSubscriberCount) : undefined,
       }),
     };
   });
