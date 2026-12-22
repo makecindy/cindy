@@ -1471,6 +1471,84 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(h.session.model).toBe(model);
   });
 
+  it.each([
+    { recovered: false, liveModel: '', expected: 'plugin-model' },
+    { recovered: true, liveModel: '  ', expected: 'plugin-model' },
+    { recovered: false, liveModel: 'other', expected: 'other' },
+    { recovered: true, liveModel: 'default', expected: 'default' },
+  ])('rechecks the linked engine with $expected during cold start (recovered=$recovered)', async ({ recovered, liveModel, expected }) => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
+    const providerId = 'acp-plugin:test:engine';
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'acp', userSendAt: null, providerId });
+    const queue = createQueueHarness({ busy: true });
+    const admitPluginEngine = vi.fn(({ model }: { model: string }) => ({ model, effort: '' }));
+    const { runner } = createRunnerHarness(h.session, queue.deps, { metaModel: 'plugin-model', admitPluginEngine });
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    Object.assign(h.session, { model: liveModel });
+    const [item] = queue.enqueueCalls;
+    await item.onPreparing?.();
+    await item.onAccepted({ permissionMode: 'ask', planMode: false, recovered });
+    await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+    h.emit({ type: 'done', data: {} });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(admitPluginEngine).toHaveBeenLastCalledWith(expect.objectContaining({ providerId, model: expected }));
+    expect(h.session.setModel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { start: '', stored: 'stored', expected: 'stored' },
+    { start: 'saved', stored: '', expected: 'saved' },
+    { start: 'saved', stored: 'new-choice', expected: 'new-choice' },
+  ])('preserves the linked model when metadata goes blank (stored=$stored)', async ({ start, stored, expected }) => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: start });
+    const providerId = 'acp-plugin:test:engine';
+    const snapshot = { status: 'active', agentKind: 'acp', userSendAt: null, providerId };
+    mocks.getSessionRowSnapshot.mockResolvedValue({ ...snapshot, model: start || stored });
+    const queue = createQueueHarness({ busy: true });
+    const admitPluginEngine = vi.fn(({ model }: { model: string }) => ({ model, effort: '' }));
+    const opts = { metaModel: start, prepareModelPreferences: vi.fn(async () => undefined), admitPluginEngine };
+    const { runner } = createRunnerHarness(h.session, queue.deps, opts);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    opts.metaModel = '';
+    Object.assign(h.session, { model: '' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ ...snapshot, model: stored });
+    await queue.accept();
+    await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+    h.emit({ type: 'done', data: {} });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(admitPluginEngine.mock.calls.map(([route]) => route.model)).toEqual([start || stored, expected]);
+  });
+
+  it.each(['provider', 'device'] as const)('does not use the previous model or default on a recovered empty %s switch', async drift => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'saved' });
+    const providerId = 'acp-plugin:test:engine';
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'acp', userSendAt: null, providerId });
+    const queue = createQueueHarness({ busy: true });
+    const admitPluginEngine = vi.fn(({ model }: { model: string }) => ({ model, effort: '' }));
+    const { runner } = createRunnerHarness(h.session, queue.deps, { metaModel: 'saved', admitPluginEngine });
+    const ctx = createFireContext();
+    const outcome = runner.fire(heartbeatSchedule(), ctx).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const [item] = queue.enqueueCalls;
+    await item.onPreparing?.();
+    Object.assign(h.session, { model: '', agentDeviceId: drift === 'device' ? 'new-device' : null });
+    if (drift === 'provider') mocks.getSessionProvider.mockReturnValue('acp-plugin:other:engine');
+    try {
+      await item.onAccepted({ permissionMode: 'ask', planMode: false, recovered: true });
+    } catch (error) {
+      if (!(error instanceof AcceptedCallbackDispatchCancelled)) throw error;
+    }
+    h.emit({ type: 'done', data: {} });
+    expect(String(await outcome)).toContain('Scheduled model route changed');
+    expect(admitPluginEngine).toHaveBeenCalledOnce();
+    expect(ctx.onTurnActive).not.toHaveBeenCalled();
+  });
+
   it.each(['before queueing', 'while queued'] as const)('fails a linked plugin-engine run whose engine was turned off %s', async (when) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });

@@ -436,6 +436,19 @@ function queuedRouteMismatch(reason: string): QueuedRouteDisabledError {
   return new QueuedRouteDisabledError(`Scheduled model route changed before queued dispatch (${reason})`);
 }
 
+function queuedPluginModel(
+  live: { model?: string | null; agentDeviceId?: string | null },
+  providerId: string | null,
+  baseline: { agentKind?: EngineKind; model?: string; agentDeviceId?: string | null; providerId: string | null },
+): string | undefined {
+  if (live.model?.trim()) return live.model;
+  if (baseline.agentKind !== 'acp' || !providerId || providerId !== baseline.providerId
+    || (live.agentDeviceId ?? null) !== (baseline.agentDeviceId ?? null)) {
+    throw queuedRouteMismatch('plugin engine');
+  }
+  return baseline.model;
+}
+
 function matchingSessionRuntimeOverride(
   sessionId: string,
   agentKind: EngineKind | undefined,
@@ -1983,7 +1996,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             agentDeviceId: activeSelection?.agentDeviceId !== undefined
               ? activeSelection.agentDeviceId
               : (currentRow.agentDeviceId ?? null),
-            model: activeSelection?.model ?? currentMeta?.model,
+            model: activeSelection?.model ?? (currentMeta?.model?.trim()
+              || (isPluginEngineKind(currentRow.agentKind) ? currentRow.model?.trim() : undefined)),
             effort: activeSelection?.effort ?? currentMeta?.effort,
           });
           let route = readRoute();
@@ -3989,7 +4003,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
             : null;
           const refreshedAgentKind = runtimeOverride?.agentKind
             ?? (meta ? meta.agentKind : (rowSnapshot ? dbToMakerEngineKind(rowSnapshot.agentKind) : routingBaseline.agentKind));
-          const refreshedModel = runtimeOverride?.model ?? (meta ? meta.model : (rowSnapshot?.model ?? routingBaseline.model));
           const refreshedAgentDeviceId = rowSnapshot
             ? (runtimeOverride?.agentDeviceId ?? rowSnapshot.agentDeviceId ?? null)
             : routingBaseline.agentDeviceId;
@@ -3997,6 +4010,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
           const refreshedFastMode = runtimeOverride?.fastMode
             ?? ((hasOverride ? schedule.fastMode : undefined) ?? (meta ? meta.fastMode : routingBaseline.fastMode));
           const nextProviderId = runtimeOverride ? runtimeOverride.providerId : refreshedProviderId;
+          const refreshedModel = refreshedAgentKind === 'acp'
+            ? queuedPluginModel({
+              agentDeviceId: refreshedAgentDeviceId,
+              model: runtimeOverride?.model ?? (meta?.model?.trim()
+                || (rowSnapshot?.providerId === nextProviderId && isPluginEngineKind(rowSnapshot?.agentKind) ? rowSnapshot.model : undefined)),
+            }, nextProviderId, routingBaseline)
+            : runtimeOverride?.model ?? (meta ? meta.model : (rowSnapshot?.model ?? routingBaseline.model));
           const syncedResolvedSelection = routingBaseline.resolvedSelection?.modelGroupId
             && refreshedAgentKind
             && refreshedModel
@@ -4100,7 +4120,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 await this.admitBoundPluginEngine({
                   agentDeviceId: live.agentDeviceId ?? null,
                   providerId,
-                  model: live.model ?? routingBaseline.model,
+                  model: queuedPluginModel(live, providerId, routingBaseline),
                   effort: routingBaseline.effort,
                 });
               } catch (error) {
@@ -4693,12 +4713,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const providerId = getSessionProvider(live.id)
         ?? (await this.runtime.getSessionRowSnapshot(live.id))?.providerId ?? baseline.providerId;
       const liveAgentDeviceId = live.agentDeviceId ?? null;
+      const model = queuedPluginModel(live, providerId, baseline);
       if (baseline.resolvedSelection) {
         const expected = baseline.resolvedSelection;
         if (expected.agentKind !== 'acp' || live.agentKind !== 'acp' || live.remoteHostId
           || liveAgentDeviceId !== (expected.agentDeviceId ?? null)
           || providerId !== expected.providerId
-          || (expected.model !== 'default' && expected.model !== (live.model ?? baseline.model))) {
+          || (expected.model !== 'default' && expected.model !== model)) {
           throw new QueuedRouteDisabledError('Scheduled model route changed before queued dispatch');
         }
       } else if (
@@ -4712,7 +4733,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         await this.admitBoundPluginEngine({
           agentDeviceId: liveAgentDeviceId,
           providerId,
-          model: live.model ?? baseline.model,
+          model,
           effort: baseline.effort,
         });
       } catch (error) {
