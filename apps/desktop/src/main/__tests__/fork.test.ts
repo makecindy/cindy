@@ -4063,6 +4063,38 @@ describe('forkSessionAtMessage', () => {
     expect(recovery.handoff).not.toContain('Stored handoff preview');
   });
 
+  it.each(['user', 'message_tombstone'])('excludes refused fragments after a removed %s anchor', async role => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER)');
+      const insert = sqlite.prepare('INSERT INTO messages (rowid, session_id, client_id, role, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?)');
+      insert.run(3, 'src-session', 'removed', role, 1100, role === 'user' ? 1200 : null);
+      insert.run(7, 'other-session', 'removed', 'user', 1500, null);
+      const history = [
+        { role: 'user', content: 'Earlier question', rowid: 1 },
+        { role: 'assistant', content: 'Earlier reply', rowid: 2 },
+        { role: 'assistant', content: 'Refused output', rowid: 4 },
+        { role: 'tool_use', content: JSON.stringify({ toolName: 'Read', input: { path: 'refused-file' } }), rowid: 5 },
+        { role: 'agent_switch', rowid: 6, content: JSON.stringify({
+          fromAgentKind: 'cc', toAgentKind: 'codex', resumed: false, fromSdkSessionId: 'claude-source',
+          refusedTurnClientId: 'removed', handoff: 'Preview', handoffChars: 5000, consumed: true,
+        }) },
+      ].map(row => makeMessageRow({ id: 'id-' + row.rowid, clientId: 'row-' + row.rowid, createdAt: 1100, ...row }));
+      insert.run(10, 'src-session', 'target', 'user', 2000, null);
+      selectQueue.push([makeSourceRow({ agentKind: 'codex', sdkSessionId: 'fresh-codex-thread' })], history,
+        [makeSourceRow({ agentKind: 'codex', sdkSessionId: null, parentSessionId: 'src-session' })]);
+      messageDb = drizzle(sqlite);
+      await forkSessionAtMessage('src-session', 'target');
+      const { handoff } = forkRecoveryContentFromTx();
+      expect(handoff).toContain('Earlier question');
+      expect(handoff).toContain('Earlier reply');
+      expect(handoff).not.toMatch(/refused/i);
+    } finally {
+      messageDb = null;
+      sqlite.close();
+    }
+  });
+
   it.each([false, true])('rebuilds only safe pre-switch messages with literal user data (native=%s)', async native => {
     const sdkSessionId = 'fresh-codex-thread';
     const literal = '{"text":"verbatim","images":[],"files":[]}';

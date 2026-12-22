@@ -3,7 +3,7 @@ import { bindHistoryDirectory, canRecoverLocalAcpRewind, claimSideChat, forkErro
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
 import { randomFillSync } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
-import { eq, and, lt, gt, asc, desc, isNull, or, sql, count, type SQL } from 'drizzle-orm';
+import { eq, and, lt, gt, asc, desc, inArray, isNull, or, sql, count, type SQL } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import { CodexResumePreparationBlockedError, NotSupportedError, isCodexHistoryRecoveryRequired, type Maker } from '@cindy/maker-core';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
@@ -37,7 +37,7 @@ import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { copySessionContextWindowBudget, inheritForkBudget, pruneSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { readBoundClaudeConfigDir } from '../subscription-accounts/store.js';
 import type { Session } from '../../renderer/lib/ccAgent.types';
-import { buildHandoff, handoffPreviewText, isHandoffSafetyRefusal, stripRefusedTurnFragments } from '../maker-ipc/agentHandoff.js';
+import { buildHandoff, handoffPreviewText, isHandoffSafetyRefusal, refusedUserAtSwitch, stripRefusedTurnFragments } from '../maker-ipc/agentHandoff.js';
 import { assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization.js';
 import {
   type ClaudeTranscriptAnchorIndex,
@@ -401,10 +401,30 @@ function forkHandoffContent(row: ForkDeliveryRow): unknown {
   return row.content;
 }
 
+async function recoverForkRefusalPositions(db: DbClient['drizzle'], sessionId: string, rows: ForkTimelineMessage[]) {
+  const missing = new Map<ForkTimelineMessage, string>();
+  const users = new Set<string>();
+  for (const row of rows) {
+    if (row.role === 'user') users.add(row.clientId);
+    const clientId = refusedUserAtSwitch(row);
+    if (clientId && !users.has(clientId)) missing.set(row, clientId);
+  }
+  if (!missing.size) return rows;
+  const starts = await db.select({ clientId: messages.clientId, createdAt: messages.createdAt, rowid: messageRowid })
+    .from(messages).where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'message_tombstone']),
+      inArray(messages.clientId, [...new Set(missing.values())])));
+  const positions = new Map(starts.map(({ clientId, createdAt, rowid }) => [clientId, { createdAt, rowid }]));
+  return rows.map(row => {
+    const clientId = missing.get(row);
+    const refusedTurnStart = clientId && positions.get(clientId);
+    return refusedTurnStart && isBefore(refusedTurnStart, row) ? { ...row, refusedTurnStart } : row;
+  });
+}
+
 function buildForkHandoff(opts: {
   agentKind: ForkEngineKind;
   reason: NonNullable<ForkNativeSource['rebuildReason']>;
-  rows: Array<Pick<ForkTimelineMessage, 'clientId' | 'role' | 'content' | 'createdAt' | 'toolUseId' | 'agentMeta' | 'agentKind'>>;
+  rows: Array<Omit<ForkTimelineMessage, 'id' | 'rowid'> & { rowid?: number; refusedTurnStart?: { createdAt: number; rowid: number } }>;
   targetContextWindow?: number | null;
   sessionId: string;
   includeContextBoundaries?: boolean;
@@ -419,6 +439,8 @@ function buildForkHandoff(opts: {
     role: row.role,
     content: forkHandoffContent(row),
     createdAt: row.createdAt,
+    rowid: row.rowid,
+    refusedTurnStart: row.refusedTurnStart,
     toolUseId: row.toolUseId,
     agentMeta: row.agentMeta,
   })).filter((row) => row.role !== 'error' || isHandoffSafetyRefusal(row));
@@ -1629,13 +1651,15 @@ async function forkSessionAtMessage(
           ...forkSource, agentKind: dbToMakerAgentKind(forkSource.agentKind), remoteHostId: source.remoteHostId,
         })
     : null;
+  const handoffRows = needsHandoff || nativeCodexSwitchIndex !== undefined
+    ? await recoverForkRefusalPositions(db, sourceSessionId, sourceMessages) : sourceMessages;
   const resetHandoff = nativeCodexSwitchIndex !== undefined ? buildForkHandoff({
-    rows: sourceMessages.slice(0, nativeCodexSwitchIndex + 1),
+    rows: handoffRows.slice(0, nativeCodexSwitchIndex + 1),
     agentKind: forkSource.agentKind, reason: 'native-session-recovery',
     sessionId: newSessionId, targetContextWindow,
   }) : undefined;
   const recoveryMarker = needsHandoff ? buildForkRecoveryMarker({
-    source: forkSource, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
+    source: forkSource, rows: handoffRows, newMessageIds, sessionId: newSessionId, now,
     agentKind: forkSource.agentKind,
     chatHistoryOnly: Boolean(selectedTarget) || rebuildSwitchHandoff,
     reason: handoffReason,

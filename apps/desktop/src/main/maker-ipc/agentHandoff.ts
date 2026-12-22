@@ -960,7 +960,7 @@ export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
     || isProviderSafetyRefusalError(text, error?.reason);
 }
 
-function refusedUserAtSwitch(row: HandoffSourceMessage): string | undefined {
+export function refusedUserAtSwitch(row: HandoffSourceMessage): string | undefined {
   if (row.role !== 'agent_switch') return;
   const content = asRecord(parseJsonObjectString(row.content));
   return typeof content?.refusedTurnClientId === 'string' ? content.refusedTurnClientId.trim() || undefined : undefined;
