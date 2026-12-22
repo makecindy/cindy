@@ -58,6 +58,7 @@ export async function prewarmStartupMcp(input: {
   anyClientExcept?: string;
   protocolVersion: string;
   supportedVersions(server: string): readonly string[];
+  probeDiscover?: boolean;
   signal: AbortSignal;
 }): Promise<McpPrewarm> {
   const post = (server: string, message: Record<string, unknown>, sessionId?: string, version?: string) => input.route({
@@ -73,16 +74,19 @@ export async function prewarmStartupMcp(input: {
   }, input.signal);
   const one = async (server: string): Promise<[string, PrewarmedMcpServer] | null> => {
     try {
-      const probe = await post(server, { jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} });
-      const probeReply = probe.status === 200 ? firstMessage(probe.body) : null;
-      const discover: PrewarmedMcpServer['discover'] = probe.status === 200
-        ? (isRecord(probeReply?.error) && typeof probeReply.error.code === 'number'
-          ? { status: 200, rpcError: { code: probeReply.error.code, message: String(probeReply.error.message ?? '') } }
-          : undefined)
-        : probe.status >= 400 && probe.status < 500 && (probe.body?.length ?? 0) <= MAX_DISCOVER_BODY
-          ? { status: probe.status, ...(header(probe.headers, 'content-type') ? { contentType: header(probe.headers, 'content-type') } : {}),
-              ...(probe.body?.length ? { body: probe.body.toString('utf8') } : {}) }
-          : undefined;
+      let discover: PrewarmedMcpServer['discover'];
+      if (input.probeDiscover !== false) {
+        const probe = await post(server, { jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} });
+        const probeReply = probe.status === 200 ? firstMessage(probe.body) : null;
+        discover = probe.status === 200
+          ? (isRecord(probeReply?.error) && typeof probeReply.error.code === 'number'
+            ? { status: 200, rpcError: { code: probeReply.error.code, message: String(probeReply.error.message ?? '') } }
+            : undefined)
+          : probe.status >= 400 && probe.status < 500 && (probe.body?.length ?? 0) <= MAX_DISCOVER_BODY
+            ? { status: probe.status, ...(header(probe.headers, 'content-type') ? { contentType: header(probe.headers, 'content-type') } : {}),
+                ...(probe.body?.length ? { body: probe.body.toString('utf8') } : {}) }
+            : undefined;
+      }
       const init = await post(server, {
         jsonrpc: '2.0', id: 2, method: 'initialize',
         params: { protocolVersion: input.protocolVersion, capabilities: {}, clientInfo: { name: input.clientName, version: '1.0.0' } },
@@ -178,16 +182,35 @@ function reply(request: HttpRequest, message: Record<string, unknown>, sessionId
   return { status: 200, headers, body: Buffer.from(sse ? `event: message\ndata: ${text}\n\n` : text) };
 }
 
+export function isMcpInitializeRequest(request: HttpRequest): boolean {
+  if (request.method.toUpperCase() !== 'POST') return false;
+  if (!/^\/mcp\/([^/?#]+)$/.test(request.path.split('?')[0])) return false;
+  if (header(request.headers, 'mcp-session-id') !== undefined) return false;
+  if (!request.body || request.body.length > 64 * 1024) return false;
+  let message: unknown;
+  try {
+    message = JSON.parse(request.body.toString('utf8'));
+  } catch {
+    return false;
+  }
+  return isRecord(message)
+    && message.jsonrpc === '2.0'
+    && message.method === 'initialize'
+    && (typeof message.id === 'string' || typeof message.id === 'number');
+}
+
 export function createMcpPrewarmReplay(prewarm: McpPrewarm) {
+  const activeServers = new Set<string>();
   return (request: HttpRequest, startup: boolean): HttpResponse | null => {
     const match = /^\/mcp\/([^/?#]+)$/.exec(request.path.split('?')[0]);
-    const entry = match ? prewarm[match[1]] : undefined;
-    if (!entry) return null;
+    const serverName = match?.[1];
+    const entry = serverName ? prewarm[serverName] : undefined;
+    if (!entry || !serverName) return null;
     const session = header(request.headers, 'mcp-session-id');
     const sameSession = entry.sessionId ? session === entry.sessionId : session === undefined;
     const method = request.method.toUpperCase();
     if (method === 'DELETE') return entry.sessionId && session === entry.sessionId ? { status: 200, headers: [] } : null;
-    if (!startup) return null;
+    if (!startup || activeServers.has(serverName)) return null;
     if (method === 'GET') return sameSession ? { status: 405, headers: [['allow', 'POST, DELETE']] } : null;
     if (method !== 'POST' || !request.body || request.body.length > 64 * 1024) return null;
     let message: unknown;
@@ -225,9 +248,13 @@ export function createMcpPrewarmReplay(prewarm: McpPrewarm) {
       return reply(request, { jsonrpc: '2.0', id, result: { ...entry.initialize, protocolVersion } }, entry.sessionId);
     }
     if (message.method === 'tools/list') {
-      if (!sameSession || !entry.tools || params.cursor !== undefined) return null;
+      if (!sameSession || !entry.tools || params.cursor !== undefined) {
+        activeServers.add(serverName);
+        return null;
+      }
       return reply(request, { jsonrpc: '2.0', id, result: entry.tools });
     }
+    activeServers.add(serverName);
     return null;
   };
 }

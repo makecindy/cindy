@@ -4847,6 +4847,231 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
+  it('prewarms hosted codex local-bridge MCP handshakes asynchronously, replays across first-turn refresh, and retires after tool use', async () => {
+    const received: Array<{ method: string; session: string | null; client?: string }> = [];
+    const externalRequests: string[] = [];
+    const fetchMcp: typeof fetch = async (input, init) => {
+      const target = String(input);
+      if (target.startsWith('https://external-mcp.test')) {
+        if (init?.method === 'DELETE') { externalRequests.push('DELETE'); return new Response(null, { status: 200 }); }
+        const message = JSON.parse(Buffer.from(init?.body as Uint8Array).toString('utf8')) as { id?: number; method: string };
+        externalRequests.push(message.method);
+        if (message.method === 'initialize') {
+          return Response.json({ jsonrpc: '2.0', id: message.id, result: {
+            protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'external', version: '1' },
+          } }, { headers: { 'mcp-session-id': 'sess-external' } });
+        }
+        return new Response(null, { status: 202 });
+      }
+      const headers = new Headers(init?.headers);
+      const session = headers.get('mcp-session-id');
+      if (init?.method === 'DELETE') {
+        received.push({ method: 'DELETE', session });
+        return new Response(null, { status: 200 });
+      }
+      const message = JSON.parse(Buffer.from(init?.body as Uint8Array).toString('utf8')) as {
+        id?: number; method: string; params?: { clientInfo?: { name?: string } };
+      };
+      received.push({ method: message.method, session, ...(message.params?.clientInfo ? { client: message.params.clientInfo.name } : {}) });
+      if (message.method === 'initialize') {
+        return Response.json({ jsonrpc: '2.0', id: message.id, result: {
+          protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'cindy', version: '1' },
+        } }, { headers: { 'mcp-session-id': 'sess-codex-cindy' } });
+      }
+      if (session !== 'sess-codex-cindy') return new Response('Expected initialize request', { status: 400 });
+      if (message.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (message.method === 'tools/list') {
+        return Response.json({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] } }, {
+          headers: { 'mcp-session-id': 'sess-codex-cindy' },
+        });
+      }
+      if (message.method === 'tools/call') {
+        return Response.json({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'codex-echoed' }] } }, {
+          headers: { 'mcp-session-id': 'sess-codex-cindy' },
+        });
+      }
+      return new Response('unexpected', { status: 500 });
+    };
+    let tunnelInfo: HostedStartInput['tunnel'] | undefined;
+    const callTunnel = async (server: string, method: string, body?: unknown, session?: string) => {
+      const response = await fetch(`${tunnelInfo!.url}/t/${encodeURIComponent(tunnelInfo!.token)}/mcp/${server}`, {
+        method,
+        headers: {
+          'content-type': 'application/json',
+          accept: 'text/event-stream, application/json',
+          ...(session ? { 'mcp-session-id': session } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      const text = await response.text();
+      return {
+        status: response.status,
+        session: response.headers.get('mcp-session-id') ?? undefined,
+        json: text.startsWith('{') ? JSON.parse(text) as Record<string, any> : undefined,
+      };
+    };
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        tunnelInfo = input.tunnel;
+        const baseHandle = fakeHostedAgent(input);
+        return {
+          ...baseHandle,
+          async send() {
+            const refreshedDelete = await callTunnel('cindy', 'DELETE', undefined, 'sess-codex-cindy');
+            expect(refreshedDelete.status).toBe(200);
+            const refreshedInit = await callTunnel('cindy', 'POST', {
+              jsonrpc: '2.0', id: 10, method: 'initialize',
+              params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-mcp-client', version: '0.153.0' } },
+            });
+            expect(refreshedInit.session).toBe('sess-codex-cindy');
+            const refreshedList = await callTunnel('cindy', 'POST', {
+              jsonrpc: '2.0', id: 11, method: 'tools/list', params: { _meta: { progressToken: 1 } },
+            }, refreshedInit.session);
+            expect(refreshedList.json?.result?.tools).toHaveLength(1);
+            const called = await callTunnel('cindy', 'POST', {
+              jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'echo', arguments: {} },
+            }, refreshedInit.session);
+            expect(called.json?.result?.content?.[0]?.text).toBe('codex-echoed');
+            const liveList = await callTunnel('cindy', 'POST', {
+              jsonrpc: '2.0', id: 13, method: 'tools/list', params: {},
+            }, refreshedInit.session);
+            expect(liveList.json?.result?.tools).toHaveLength(1);
+          },
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('codex', {
+        sessionId: 'codex-mcp-prewarm', workingDir: project, model: 'gpt-5.4', permissionMode: 'default',
+      }, {
+        ...makeDeps(host),
+        prepareMcp: async () => ({
+          servers: mcpTargets({
+            mcpBridge: { token: '', servers: [
+              { name: 'cindy', url: 'http://cindy-mcp.test/mcp' },
+              { name: 'external', url: 'https://external-mcp.test/mcp', remote: {
+                headerEnvVars: {}, startupTimeoutMs: 1_000, requestTimeoutMs: 1_000,
+              } },
+            ] },
+          }),
+          dispose() {},
+        }),
+        fetchMcp,
+      });
+      const init = await callTunnel('cindy', 'POST', {
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-mcp-client', version: '0.153.0' } },
+      });
+      expect(init.status).toBe(200);
+      expect(init.session).toBe('sess-codex-cindy');
+      expect((await callTunnel('cindy', 'POST', { jsonrpc: '2.0', method: 'notifications/initialized' }, init.session)).status).toBe(202);
+      expect((await callTunnel('cindy', 'GET', undefined, init.session)).status).toBe(405);
+      const list = await callTunnel('cindy', 'POST', {
+        jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: { progressToken: 0 } },
+      }, init.session);
+      expect(list.json?.result?.tools).toHaveLength(1);
+
+      const externalInit = await callTunnel('external', 'POST', {
+        jsonrpc: '2.0', id: 3, method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-mcp-client', version: '0.153.0' } },
+      });
+      expect(externalInit.status).toBe(200);
+      expect(externalRequests).toEqual(['initialize']);
+
+      await handle.send({ type: 'user', content: [{ type: 'text', text: 'hello' }] });
+
+      expect(received).toEqual([
+        { method: 'initialize', session: null, client: 'codex-mcp-client' },
+        { method: 'notifications/initialized', session: 'sess-codex-cindy' },
+        { method: 'tools/list', session: 'sess-codex-cindy' },
+        { method: 'tools/call', session: 'sess-codex-cindy' },
+        { method: 'tools/list', session: 'sess-codex-cindy' },
+      ]);
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
+  it('falls back to forwarding codex MCP handshakes when an older task computer replies 404 to mcp-prewarm', async () => {
+    const received: string[] = [];
+    const fetchMcp: typeof fetch = async (_input, init) => {
+      const message = JSON.parse(Buffer.from(init?.body as Uint8Array).toString('utf8')) as { id?: number; method: string };
+      received.push(message.method);
+      if (message.method === 'initialize') {
+        return Response.json({ jsonrpc: '2.0', id: message.id, result: {
+          protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'cindy', version: '1' },
+        } }, { headers: { 'mcp-session-id': 'sess-legacy' } });
+      }
+      return Response.json({ jsonrpc: '2.0', id: message.id, result: { tools: [] } }, {
+        headers: { 'mcp-session-id': 'sess-legacy' },
+      });
+    };
+    let tunnelInfo: HostedStartInput['tunnel'] | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        tunnelInfo = input.tunnel;
+        return fakeHostedAgent(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const baseDeps = makeDeps(host);
+    let prewarmRequestId: string | undefined;
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('codex', {
+        sessionId: 'codex-mcp-prewarm-404', workingDir: project, model: 'gpt-5.4', permissionMode: 'default',
+      }, {
+        ...baseDeps,
+        invoke: async (args) => {
+          const req = args[0] as { op?: string; requestId?: string; payload?: { json?: { type?: string } } };
+          if (req.op === 'reply' && prewarmRequestId && req.requestId === prewarmRequestId) {
+            return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 404, headers: [] } } }]);
+          }
+          const result = await baseDeps.invoke(args) as { runs?: Array<{ data?: string }> } | null;
+          if (req.op === 'poll' && result?.runs) {
+            for (const run of result.runs) {
+              for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+                const row = JSON.parse(line) as { t?: string; requestId?: string; request?: { path?: string } };
+                if (row.t === 'request' && row.request?.path === '/cindy/mcp-prewarm') prewarmRequestId = row.requestId;
+              }
+            }
+          }
+          return result;
+        },
+        prepareMcp: async () => ({
+          servers: mcpTargets({ mcpBridge: { token: '', servers: [{ name: 'cindy', url: 'http://cindy-mcp.test/mcp' }] } }),
+          dispose() {},
+        }),
+        fetchMcp,
+      });
+      const init = await fetch(`${tunnelInfo!.url}/t/${encodeURIComponent(tunnelInfo!.token)}/mcp/cindy`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'initialize',
+          params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-mcp-client', version: '0.153.0' } },
+        }),
+      });
+      expect(init.status).toBe(200);
+      expect(init.headers.get('mcp-session-id')).toBe('sess-legacy');
+      expect(received).toContain('initialize');
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
   it('bounds cindy_exec startup retries to one and allows internal client recovery on the same attempt', async () => {
     const postExec = (url: string, token: string, body: unknown) => fetch(`${url}/mcp/cindy_exec`, {
       method: 'POST',

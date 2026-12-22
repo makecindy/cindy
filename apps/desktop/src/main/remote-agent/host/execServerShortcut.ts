@@ -11,6 +11,7 @@ const MAPPED_TOP_LEVEL = new Set(['home', 'tmp', 'additional']);
 export interface ExecServerShortcutLayout {
   mirrorRoot: string;
   mappedRoot: string;
+  crossPlatformTask?: boolean;
   ancestorAbsence?: ReadonlyArray<{ dir: string; absent: ReadonlySet<string> }>;
   taskAncestorAbsence?: ReadonlyArray<{ dir: string; absent: ReadonlySet<string> }>;
 }
@@ -26,6 +27,12 @@ function reportedAbsent(target: string, ancestors: ExecServerShortcutLayout['anc
   ));
 }
 
+function isUnmappedHostOnlyPath(resolved: string): boolean {
+  return process.platform === 'win32'
+    ? /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(resolved)
+    : !/^\/[A-Za-z]:(?:\/|$)/.test(resolved);
+}
+
 function unreachableOnTaskComputer(target: string, layout: ExecServerShortcutLayout): boolean {
   if (!path.isAbsolute(target)) return false;
   const resolved = path.resolve(target);
@@ -37,6 +44,7 @@ function unreachableOnTaskComputer(target: string, layout: ExecServerShortcutLay
     if (!isWithin(resolved, path.resolve(layout.mappedRoot))) return true;
     return reportedAbsent(resolved, layout.ancestorAbsence);
   }
+  if (layout.crossPlatformTask && isUnmappedHostOnlyPath(resolved)) return true;
   return reportedAbsent(resolved, layout.taskAncestorAbsence);
 }
 
