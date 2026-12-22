@@ -611,3 +611,32 @@ it('does not answer with a popover route pick overtaken by a newer choice', asyn
   });
   expect(resolve).toHaveBeenCalledExactlyOnceWith('request', expect.objectContaining({ model: 'chosen-model' }));
 });
+
+it('anchors native model selection without a webview and cancels on host scroll', async () => {
+  guest.remove();
+  render(<PluginModelPickerHost />);
+  await openPicker({ ...request, pageAnchor: {
+    guestId: 42, rect: { x: 10, y: 12, width: 40, height: 20 }, zoomFactor: 1.2,
+    nativeSlot: { generation: 7, bounds: { x: 80, y: 40, width: 400, height: 240 } },
+  } });
+  const panel = await screen.findByText('Choose model');
+  expect(document.querySelector('[aria-hidden][style*="left: 92px"]')).not.toBeNull();
+  fireEvent.scroll(panel);
+  expect(resolve).not.toHaveBeenCalled();
+  fireEvent.scroll(document);
+  fireEvent.resize(window);
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null));
+});
+
+it('cancels native selection on an outside press even after an unconfirmed draft edit', async () => {
+  guest.remove();
+  render(<PluginModelPickerHost />);
+  await openPicker({ ...request, pageAnchor: {
+    guestId: 42, rect: { x: 10, y: 12, width: 40, height: 20 },
+    nativeSlot: { generation: 7, bounds: { x: 80, y: 40, width: 400, height: 240 } },
+  } });
+  fireEvent.click(await screen.findByText('Adjust plugin engine effort'));
+  expect(resolve).not.toHaveBeenCalled();
+  fireEvent.pointerDown(document.body, { pointerType: 'mouse' });
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null));
+});

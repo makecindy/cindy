@@ -32,6 +32,7 @@ vi.mock('../../appSessionState.js', async importOriginal => ({
 }));
 
 vi.mock('../index.js', () => ({
+  attachGhostPageModelPicker: vi.fn(),
   resolveGhostWebviewAttach: f.local,
   attachGhostPanelGuestWebContents: f.attach,
   getGhostPanelGuestRegistry: f.registry,

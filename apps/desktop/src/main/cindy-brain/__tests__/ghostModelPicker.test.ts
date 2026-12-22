@@ -90,7 +90,8 @@ describe('plugin page picker bridge', () => {
     const h = page();
     const result = h.invoke({ anchor });
     const presentation = h.push.mock.calls[0][1];
-    expect(presentation).toMatchObject({ allowRemote: true, pageAnchor: { guestId: 42, rect: anchor } });
+    expect(presentation).toMatchObject({ allowRemote: true });
+    expect(presentation.pageAnchor).toEqual({ guestId: 42, rect: anchor, zoomFactor: 1 });
     expect(h.target).not.toHaveBeenCalled();
     const selected = { ...route, agentDeviceId: 'share:demo' };
     const reply = { requestId: presentation.requestId, route: selected };

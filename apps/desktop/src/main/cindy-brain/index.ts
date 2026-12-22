@@ -160,7 +160,7 @@ import {
 } from './ghostModelPicker.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { createGhostNewTaskRouter } from './ghostNewTaskRouteCore.js';
-import { installGhostPageModelPicker } from './ghostPageModelPicker.js';
+import { installGhostPageModelPicker, type NativePluginModelPickerSurface } from './ghostPageModelPicker.js';
 import {
   listDecisionPickerLocalModels,
   listDecisionPickerRemoteModels,
@@ -5211,10 +5211,13 @@ export function getGhostFormSlot(): GhostFormSlot {
 }
 
 let modelPickerSingleton: GhostModelPicker | null = null;
-export function attachGhostPageModelPicker(host: WebContents, guest: WebContents, instanceId: string, isCurrent: () => boolean): void {
+export function attachGhostPageModelPicker(
+  host: WebContents, guest: WebContents, instanceId: string, isCurrent: () => boolean,
+  native?: NativePluginModelPickerSurface,
+): void {
   const ownerStamp = getGhostOwnerPushStamp();
   installGhostPageModelPicker({
-    host, guest, instanceId,
+    host, guest, instanceId, native,
     isCurrent: () => {
       const win = !host.isDestroyed() ? BrowserWindow.fromWebContents(host) : null;
       return isCurrent() && isGhostOwnerStampCurrent(ownerStamp) && !!win && isTrustedAppRendererWindow(win);
