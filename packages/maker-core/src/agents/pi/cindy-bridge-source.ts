@@ -39,7 +39,6 @@ export function normalizePiBalanceRejection(message: string): string | undefined
     const error = response.error ?? response;
     if (error.code === 'rate_limit_exceeded' || error.type === 'rate_limit_exceeded' || error.type === 'rate_limit_error') return;
     if (error.type !== 'insufficient_balance_error' && error.code !== 'insufficient_balance_error') return;
-    // Pi recognizes this code before checking the retryable HTTP status.
     error.type = 'insufficient_balance_error';
     error.code = 'insufficient_quota';
     return match[1] + JSON.stringify(response);
