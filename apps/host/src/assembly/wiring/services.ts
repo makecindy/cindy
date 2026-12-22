@@ -40,12 +40,14 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import { resolveHelperSurface } from '../../../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { isClaudeSubscriptionProviderId } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscoveredCodexModels } from '../../../../desktop/src/main/maker-host/active-catalog.js';
+import { prepareStandaloneCodexRediscovery } from '../../agent/wave4/standaloneCodexRediscovery.js';
 import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/maker-host/codexModelMapping.js';
 import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
 import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
 import { taskArrival } from '../../agent/wave4/taskArrivalCore.js';
+import { taskTurns } from '../../agent/wave4/taskWaitingCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSettingsAtomic } from '../../profile-settings.mjs';
@@ -102,6 +104,7 @@ const releasedSshLaunchFence = createReleasedSshLaunchFence(hostPackagedReleaseI
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
 export interface SharedWiringServices extends LivePorts {
+  readonly setupBrowser: import('../../agent/wave4/setupBrowserSettingsCore.js').SetupBrowser | null;
   captureWave4: ReturnType<typeof createWave4RuntimeOwners>['capture'];
   registerWave4OwnerPorts?: ReturnType<typeof createWave4RuntimeOwners>['registerOwnerPorts'];
   registerWave4Window?: ReturnType<typeof createWave4RuntimeOwners>['registerSessionWindow'];
@@ -122,6 +125,7 @@ export interface SharedWiringServices extends LivePorts {
     'captureDocument' | 'sendToDocument'
   > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'canSendToDocument'>> | null;
   readonly requireRegionalHandover?: () => boolean;
+  readonly databaseMaintenanceSupervision?: import('./database-maintenance.js').DatabaseMaintenanceSupervision;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly gatewayMedia?: GatewayMediaServices;
@@ -719,6 +723,7 @@ export function batchOneSources(s: BatchSource, source: {
         broadcastSessionPatched: (sessionId, patch) => s.eventHub.publish({ type: 'session_changed', sessionId, patch }) },
       subscription: id => isClaudeSubscriptionProviderId(id) ? 'anthropic'
         : id === 'openai' || getActiveCatalog().providers.some(p => p.id === id && p.auth.native === 'codex') ? 'openai' : null,
+      prepareCodexRediscovery: (id, admit) => prepareStandaloneCodexRediscovery(source.config, id, admit),
       onClaudeModels: (id, models) => (source.onClaudeModels ?? missing())(id, models),
       async prepareCodexModels(id, models) {
         if (id !== 'openai') missing();
@@ -829,6 +834,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     taskLink: source.taskLink, taskVersion: () => s.layout.version,
     drainTaskHistories() { check(); return queue.drainHistories(); },
     taskArrival: taskArrival(queue, check, readHostDeviceName),
+    taskTurns: taskTurns(queue, () => { check(); return graph?.maker; }),
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },

@@ -57,7 +57,8 @@ vi.mock('../../authManager.js', () => ({
   getActiveAuthRealm: () => 'global',
   getDeviceId: () => 'host-device',
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn() }) }));
+const guestWarning = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: guestWarning, info: vi.fn(), debug: vi.fn() }) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://device-link.cindy.app' }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: (id: string) => state.allowed.has(id),
@@ -66,6 +67,7 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allows: () => true } }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => { state.settingsReads(); return { remoteControlEnabled: state.remoteControl, revokedControllers: state.revokedControllers }; } }));
 vi.mock('../providerShareApi.js', () => ({
+  resolveAgentNetProviderShareLink: () => null,
   providerShareApi: {
     preview: vi.fn(),
     sendRequest: vi.fn(),
@@ -151,6 +153,7 @@ import {
   startProviderShareGuest,
   stopProviderShareGuest,
   previewProviderShare,
+  receiveRemoteProviderShare,
   sendProviderShareRequest,
   getReceivedSharesSnapshot,
   getReceivedShares,
@@ -1335,6 +1338,55 @@ describe('provider share guest routing', () => {
     shareId: 'share-1', memberId: 'm1', providerId: 'anthropic', providerLabel: 'Anthropic', hostDeviceId: 'owner-mac',
     deviceName: "Magi's Mac Mini", owner: { displayName: 'Magi', avatarUrl: null, region: 'global' }, status,
     hostOnline: true, hostCapable: true,
+  });
+
+  it('previews a remote invitation without joining and returns only display fields, then joins on acceptance', async () => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    const link = 'https://device-link.cindy.app/provider-share/join#' + 'B'.repeat(43);
+    const preview = { ...received('active'), state: 'unused' as const, expiresAt: '2027-01-01T00:00:00Z' };
+    vi.mocked(providerShareApi.preview).mockResolvedValueOnce(preview).mockResolvedValueOnce(preview);
+    const send = vi.mocked(providerShareApi.sendRequest).mockClear().mockResolvedValueOnce({
+      status: 'approved', requestId: 'r1', pairingCode: '0000', expiresAt: preview.expiresAt, shareId: 'share-1', memberId: 'm1',
+    });
+    await expect(receiveRemoteProviderShare({ operation: 'preview', link })).resolves.toEqual({
+      status: 'preview', owner: 'Magi', provider: 'Anthropic',
+    });
+    expect(send).not.toHaveBeenCalled();
+    state.received = [received('active')];
+    await expect(receiveRemoteProviderShare({ operation: 'accept', link })).resolves.toEqual({ status: 'approved' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(findReceivedShare('share-1')?.memberId).toBe('m1');
+  });
+
+  it('keeps only the controlled cause code when an invitation fails', async () => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    const link = 'https://device-link.cindy.app/provider-share/join#' + 'F'.repeat(43);
+    vi.mocked(providerShareApi.preview).mockRejectedValueOnce(Object.assign(new Error(link), {
+      code: 'PROVIDER_SHARE_IDENTITY_INVALID',
+    }));
+    guestWarning.mockClear();
+    await expect(receiveRemoteProviderShare({ operation: 'preview', link })).rejects.toMatchObject({
+      code: 'SHARE_UNAVAILABLE', message: expect.not.stringContaining(link),
+    });
+    expect(guestWarning).toHaveBeenCalledWith('remote provider share failed', {
+      operation: 'preview', code: 'PROVIDER_SHARE_IDENTITY_INVALID',
+    });
+    expect(JSON.stringify(guestWarning.mock.calls)).not.toContain(link);
+  });
+
+  it('rejects unrelated commands, malformed links and used invitations without sending requests', async () => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    const send = vi.mocked(providerShareApi.sendRequest).mockClear();
+    const link = 'https://device-link.cindy.app/provider-share/join#' + 'C'.repeat(43);
+    await expect(receiveRemoteProviderShare({ operation: 'leave', link })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(receiveRemoteProviderShare({ operation: 'accept', link: '' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(receiveRemoteProviderShare({ operation: 'preview', link: 'bogus' })).resolves.toEqual({ status: 'invalid' });
+    vi.mocked(providerShareApi.preview).mockResolvedValueOnce({
+      ...received('active'), state: 'used', expiresAt: '2027-01-01T00:00:00Z',
+    });
+    await expect(receiveRemoteProviderShare({ operation: 'preview', link })).resolves.toEqual({ status: 'invalid' });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it.each(['preview', 'send'] as const)('reads the current membership after a same-region %s reports already joined', async (action) => {

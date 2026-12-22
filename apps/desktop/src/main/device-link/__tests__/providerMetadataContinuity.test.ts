@@ -1055,4 +1055,165 @@ describe('controlled routed catalog continuity', () => {
     await expect(pending).resolves.toMatchObject({ ok: true, result: { providers: [] } });
     expect(request).toHaveBeenCalledTimes(2);
   });
+
+  it('does not fence a concurrent sibling read into Metadata scope changed after a non-denial PRECONDITION_FAILED', async () => {
+    const notified = vi.fn();
+    const off = onProviderMetadataDenied(notified);
+    try {
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), catalog);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:get-capabilities', ['codex']), catalog);
+      await pastFreshWindow();
+
+      let resolveSibling!: (value: InvokeResultPayload) => void;
+      const sibling = read(
+        'B',
+        CONTROLLED_MODEL_CATALOG_CHANNEL,
+        routedRead('share:a', 'maker:get-capabilities', ['codex']),
+        () => new Promise<InvokeResultPayload>(resolve => { resolveSibling = resolve; }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      const precondition: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] Model source is unavailable on the task computer' },
+      };
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), async () => precondition))
+        .resolves.toBe(precondition);
+      expect(notified).not.toHaveBeenCalled();
+
+      resolveSibling({ ok: true, result: { availableModels: [{ id: 'fresh' }], providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
+      await expect(sibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'fresh' }] } });
+
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), async () => { throw failure(); }))
+        .rejects.toThrow('NOT_CONNECTED');
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:get-capabilities', ['codex']), async () => { throw failure(); }))
+        .rejects.toThrow('NOT_CONNECTED');
+    } finally {
+      off();
+    }
+  });
+
+  it('keeps sibling reads and cached sibling resources intact on remote MODEL_VISIBILITY_NOT_READY without serving stale cache', async () => {
+    const notified = vi.fn();
+    const off = onProviderMetadataDenied(notified);
+    try {
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), catalog);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:get-capabilities', ['codex']), catalog);
+      await pastFreshWindow();
+
+      let resolveSibling!: (value: InvokeResultPayload) => void;
+      const sibling = read(
+        'B',
+        CONTROLLED_MODEL_CATALOG_CHANNEL,
+        routedRead('share:a', 'maker:get-capabilities', ['codex']),
+        () => new Promise<InvokeResultPayload>(resolve => { resolveSibling = resolve; }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      const notReady: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: '[MODEL_VISIBILITY_NOT_READY] Model source directory is temporarily unavailable' },
+      };
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), async () => notReady))
+        .resolves.toBe(notReady);
+      expect(notified).not.toHaveBeenCalled();
+
+      resolveSibling({ ok: true, result: { availableModels: [{ id: 'live' }], providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
+      await expect(sibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'live' }] } });
+
+      await pastFreshWindow();
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:get-capabilities', ['codex']), async () => { throw failure(); }))
+        .resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'live' }], providerContinuity: { stale: true } } });
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), async () => { throw failure(); }))
+        .rejects.toThrow('NOT_CONNECTED');
+    } finally {
+      off();
+    }
+  });
+
+  it('returns the failure envelope symmetrically to coalesced callers and still fences concurrent siblings on true denial', async () => {
+    const notified = vi.fn();
+    const off = onProviderMetadataDenied(notified);
+    try {
+      let finishCoalesced!: (value: InvokeResultPayload) => void;
+      const coalescedRequest = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finishCoalesced = resolve; }));
+      const first = read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:coalesce', 'maker:provider:list'), coalescedRequest);
+      const follower = read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:coalesce', 'maker:provider:list'), coalescedRequest);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(coalescedRequest).toHaveBeenCalledTimes(1);
+      const refused: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] Model source is unavailable on the task computer' },
+      };
+      finishCoalesced(refused);
+      await expect(first).resolves.toEqual(refused);
+      await expect(follower).resolves.toEqual(refused);
+
+      let resolveLate!: (value: InvokeResultPayload) => void;
+      const late = read(
+        'B',
+        CONTROLLED_MODEL_CATALOG_CHANNEL,
+        routedRead('share:revoked', 'maker:get-capabilities', ['codex']),
+        () => new Promise<InvokeResultPayload>(resolve => { resolveLate = resolve; }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const denied: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: '[REMOTE_AGENT_SHARE_REMOVED] removed' },
+      };
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:revoked', 'maker:provider:list'), async () => denied))
+        .resolves.toBe(denied);
+      expect(notified).toHaveBeenCalledWith(modelCatalogKey('share:revoked', 'B'));
+      resolveLate({ ok: true, result: { availableModels: [{ id: 'stale' }], providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
+      await expect(late).rejects.toThrow('Metadata scope changed');
+    } finally {
+      off();
+    }
+  });
+
+  it('drops stale cache on forwarded snapshot-expired without fencing a live sibling and keeps liveOnly PRECONDITION_FAILED non-fencing', async () => {
+    await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:exp', 'maker:provider:list'), catalog);
+    await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:exp', 'maker:get-capabilities', ['codex']), catalog);
+    await pastFreshWindow();
+
+    let resolveSibling!: (value: InvokeResultPayload) => void;
+    const sibling = read(
+      'B',
+      CONTROLLED_MODEL_CATALOG_CHANNEL,
+      routedRead('share:exp', 'maker:get-capabilities', ['codex']),
+      () => new Promise<InvokeResultPayload>(resolve => { resolveSibling = resolve; }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const forwardedExpired: InvokeResultPayload = {
+      ok: false,
+      error: { code: 'IPC_ERROR', message: '[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired' },
+    };
+    await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:exp', 'maker:provider:list'), async () => forwardedExpired))
+      .resolves.toBe(forwardedExpired);
+
+    resolveSibling({ ok: true, result: { availableModels: [{ id: 'ok' }], providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
+    await expect(sibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'ok' }] } });
+
+    await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:exp', 'maker:get-capabilities', ['codex']), async () => { throw failure(); }))
+      .rejects.toThrow('NOT_CONNECTED');
+
+    for (let i = 0; i < 1024; i++) captureProviderMetadataContinuityScope(`cap-fill-${i}`);
+    let resolveLiveSibling!: (value: InvokeResultPayload) => void;
+    const liveSibling = read(
+      'live-precondition-target',
+      'maker:get-capabilities',
+      ['codex'],
+      () => new Promise<InvokeResultPayload>(resolve => { resolveLiveSibling = resolve; }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const livePrecondition: InvokeResultPayload = {
+      ok: false,
+      error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] Model source is unavailable on the task computer' },
+    };
+    await expect(read('live-precondition-target', 'maker:provider:list', [], async () => livePrecondition))
+      .resolves.toBe(livePrecondition);
+    resolveLiveSibling({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
+    await expect(liveSibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
+  });
 });

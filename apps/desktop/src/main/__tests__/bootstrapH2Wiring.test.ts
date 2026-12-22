@@ -12,6 +12,7 @@ import { createDbClientForHandle } from '../localDb/client/createDbClientForHand
 import { sessions } from '../localDb/schema.js';
 import { createDrizzleProxy } from '../localDb/client/drizzleProxy.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
+import { createAgentHandoffPendingRegistry } from '../maker-ipc/agentHandoff.js';
 import { withLocalProjectContext } from '../mcp-integrations/localProjectContext.js';
 import { isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { createGhostProductionCallbacks } from '../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
@@ -336,7 +337,9 @@ it('wires desktop draft checks, runtime close, and broadcasts for companion nati
   const broadcastBotProfileChanged = vi.fn();
   const emit = vi.fn();
   const scheduleReplyOrigins = { snapshotForRestore: vi.fn(), restoreCanonicalTarget: vi.fn() };
+  const agentHandoffPending = createAgentHandoffPendingRegistry(async () => null);
   const embedded = fixture(false, {
+    agentHandoffPending,
     scheduleReplyOrigins, getSchedulerIfInitialized: () => ({ emit }),
     ensureSchedulerQueueRestored: async (id: string) => id === 'ready',
     hasPendingSchedulerTargetInput: (id: string) => id === 'busy',
@@ -348,6 +351,7 @@ it('wires desktop draft checks, runtime close, and broadcasts for companion nati
   embedded.api.startReadyWorktreeMaintenance();
   const [readPorts] = embedded.startBotCanonicalRotationMaintenance.mock.calls[0];
   const ports = readPorts()!;
+  expect(ports.pendingHandoff).toBe(agentHandoffPending);
   expect(await ports.ensureQueueRestored('ready')).toBe(true);
   expect(ports.hasPendingInput('busy')).toBe(true);
   expect(ports.getScheduleReplyOrigins()).toBe(scheduleReplyOrigins);

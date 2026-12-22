@@ -784,6 +784,20 @@ it('distinguishes shares of the same provider by their sharers', () => {
   expect(view.details['share:dash'].facts).toContainEqual(expect.objectContaining({ label: 'Shared by dash' }));
 });
 
+it('names a share by its private note, keeps the sharer in its facts and hides both in privacy mode', () => {
+  const source = codex('share:one', 18, {
+    family: 'shared', account: null, brand: 'Anthropic', plan: 'Shared',
+    shared: { label: 'Studio plan', ownerName: 'Sample sharer', note: 'Account-wide allowance' },
+  });
+  const view = buildMenubarView(input([source]));
+  expect(view.sources[0].name).toBe('Studio plan');
+  expect(view.details[source.id].title).toBe('Studio plan · Anthropic');
+  expect(view.details[source.id].facts).toContainEqual(expect.objectContaining({ label: 'Shared by Sample sharer' }));
+  const hidden = buildMenubarView(input([source], { settings: { privacy: true } }));
+  expect(hidden.sources[0].name).toBe('Anthropic');
+  expect(JSON.stringify(hidden)).not.toMatch(/Studio plan|Sample sharer/);
+});
+
 it.each(['ready', 'no-windows', 'label-only'])('hides sharer identity across the native view in privacy mode (%s)', kind => {
   const source = codex('share:one', 18, {
     family: 'shared', account: null, brand: 'Anthropic', plan: 'Shared',

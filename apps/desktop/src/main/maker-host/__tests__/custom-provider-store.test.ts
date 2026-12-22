@@ -108,7 +108,7 @@ describe('custom provider updates through the runtime database proxy', () => {
       } },
     });
 
-    const refresh = async (phase: 'initial' | 'timeout' | 'partial' | 'empty', price: number) => {
+    const refresh = async (phase: 'initial' | 'linked' | 'conflict' | 'timeout' | 'partial' | 'empty', price: number) => {
       const ordinary = { data: ids.map(id => row(id, ['text'], price)) };
       const catalog = await collectModelDiscoveryPagesWithStatus(ordinary, catalogUrl, async url => {
         if (url.endsWith('=speech')) {
@@ -117,6 +117,13 @@ describe('custom provider updates through the runtime database proxy', () => {
         }
         if (phase === 'timeout' || url.endsWith('cursor=next')) throw new Error('image timeout');
         if (phase === 'partial') return { data: [row(ids[2], ['image'])], next_cursor: 'next' };
+        if (phase === 'linked' || phase === 'conflict') {
+          const query = new URL(url).searchParams;
+          if (query.get('output_modalities') !== 'image') return ordinary;
+          if (query.has('page')) return { data: [row(ids[0], ['image'])] };
+          const next = phase === 'linked' ? '?page=2' : '?output_modalities=text&page=2';
+          return { data: [row(ids[1], ['image'])], links: { next } };
+        }
         return { data: phase === 'initial' ? ids.slice(0, 2).map(id => row(id, ['image'])) : [] };
       });
       const current = (await getCustomProvider(providerId))!;
@@ -145,6 +152,8 @@ describe('custom provider updates through the runtime database proxy', () => {
 
     const firstImages = [...ids.slice(0, 2)].sort();
     expect(await refresh('initial', 2)).toEqual({ complete: true, imageIds: firstImages });
+    expect(await refresh('linked', 2.25)).toEqual({ complete: true, imageIds: firstImages });
+    expect(await refresh('conflict', 2.5)).toEqual({ complete: false, imageIds: firstImages });
     expect(await refresh('timeout', 3)).toEqual({ complete: false, imageIds: firstImages });
     expect(await refresh('partial', 4)).toEqual({ complete: false, imageIds: [...ids.slice(0, 3)].sort() });
     expect(await refresh('empty', 5)).toEqual({ complete: false, imageIds: [] });

@@ -1287,7 +1287,7 @@ test('group home tasks by computer and apply row actions only to their owning pe
   const staleCache = new Promise(resolve => { releaseCache = resolve; });
   const lists = [];
   app.cache = { read: async key => key[1] === 'b' && key[3] === 'tasks' ? staleCache : saved.get(JSON.stringify(key)),
-    forget: async (owner, host) => saved.delete(JSON.stringify([owner,host,'','tasks'])), write: async (key, value) => saved.set(JSON.stringify(key), value) };
+    forget: async (owner, host) => saved.delete(JSON.stringify([owner,host,'','tasks-v2'])), write: async (key, value) => saved.set(JSON.stringify(key), value) };
   app.client = { openLink: async () => {}, closeLink() {}, async invoke(host, { channel, args }, _, options) {
     options.beforeDispatch();
     const rows = peers.get(host);
@@ -1349,7 +1349,7 @@ test('group home tasks by computer and apply row actions only to their owning pe
   await archive(true);
   await app.changeHomeTask('a', 'same', 'restore');
   await app.changeHomeTask('a', 'same', 'rename', 'Changed');
-  const result = saved.get(JSON.stringify(['owner', 'a', '', 'tasks'])).find(row => row.id === 'same');
+  const result = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])).find(row => row.id === 'same');
   assert.deepEqual([result.title, result.status, result.pinnedAt], ['Changed', 'active', '']);
   assert.deepEqual(peers.get('b')[0], { id: 'same', title: 'b', workingDir: '/work', status: 'active' });
   assert.deepEqual(writes, ['a', 'a', 'a', 'a']);
@@ -1391,7 +1391,7 @@ test('group home tasks by computer and apply row actions only to their owning pe
   releaseList();
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(app.state.homeIndex.every(row => row.host !== 'b'));
-  assert.ok(!saved.has(JSON.stringify(['owner','b','','tasks'])));
+  assert.ok(!saved.has(JSON.stringify(['owner','b','','tasks-v2'])));
   delete globalThis.harmonyPorts;
 });
 
@@ -1438,7 +1438,15 @@ test('home resumes just the affected computer and never opens a peer from presen
             if (frame.dst === 'c' && firstRead) return reply('invoke-result', { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'test timeout' } });
           }
           const result = channel === 'local-db:sessions:list'
-            ? [{ id: 'task', title: titles[frame.dst], status: 'active' }] : [];
+            ? [
+              { id: 'remote-worker', title: 'Worker entity', status: 'active', orcaRole: null,
+                orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead', workerLabel: 'developer' } },
+              { id: 'released-worker', title: 'Worker released', status: 'active', orcaRole: null,
+                orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead', workerLabel: 'developer', releasedAt: 1 } },
+              { id: 'archived-worker', title: 'Worker archived', status: 'archived', orcaRole: null,
+                orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead', workerLabel: 'developer' } },
+              { id: 'task', title: titles[frame.dst], status: 'active' },
+            ] : [];
           reply('invoke-result', { ok: true, result });
         });
       };
@@ -1457,6 +1465,13 @@ test('home resumes just the affected computer and never opens a peer from presen
   t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
   const title = host => app.state.homeIndex?.find(row => row.host === host)?.title;
   await until(() => title('a') === titles.a && app.state.linked);
+  assert.ok(app.home.peers.get('a').rows.has('remote-worker'));
+  assert.ok(!app.state.homeIndex.some(row => row.id.endsWith('-worker')));
+  assert.deepEqual(app.historicalWorkerRows('all', '', 'a'), []);
+  assert.deepEqual(app.historicalWorkerRows('active', 'worker', 'a'), []);
+  assert.deepEqual(app.historicalWorkerRows('all', 'worker', 'a').map(row => row.id).sort(),
+    ['archived-worker', 'released-worker']);
+
   directory.push({ ...directory[0], deviceId: 'b', name: 'B' });
   presence('unlisted');
   presence('b');
@@ -1491,8 +1506,255 @@ test('home resumes just the affected computer and never opens a peer from presen
   receive('push', { channel: 'local-db:sessions:patched', payload: { sessionId: 'task', patch: { title: 'Before sleep' } } }, 'a');
   receive('presence-changed', { deviceId: 'a', platform: 'darwin', online: false, remoteControlEnabled: true });
   await until(() => app.state.devices.find(row => row.id === 'a')?.offline &&
-    saved.get(JSON.stringify(['owner', 'a', '', 'tasks']))?.[0]?.title === 'Before sleep');
+    saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2']))?.[0]?.title === 'Before sleep');
   assert.equal(title('a'), 'Before sleep');
+});
+
+test('keeps pending Harmony remote Workers reachable while their Lead is unavailable', async t => {
+  const directory = [
+    { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
+    { deviceId: 'b', name: 'B', platform: 'darwin', online: false, remoteControlEnabled: true },
+  ];
+  let socket;
+  function receive(kind, payload, src, id) {
+    socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+  }
+  const presence = (deviceId, online) => receive('presence-changed', { deviceId, platform: 'darwin', online, remoteControlEnabled: true });
+  globalThis.harmonyPorts = {
+    directoryUrl: '/devices',
+    relayUrl: 'ws://fixture.invalid',
+    request: async url => (url === '/devices' ? { devices: directory.map(row => ({ ...row })) } : []),
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          if (frame.kind !== 'invoke') return;
+          const { channel } = frame.payload;
+          let result = [];
+          if (channel === 'local-db:sessions:list') {
+            result = frame.dst === 'a'
+              ? [
+                { id: 'remote-worker', title: 'Worker on A', status: 'active', agentKind: 'claude-code', orcaRole: null,
+                  orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead-b', workerLabel: 'developer' } },
+                { id: 'task-a', title: 'Task A', status: 'active' },
+              ]
+              : [
+                { id: 'lead-b', title: 'Lead on B', status: 'active', agentKind: 'codex', orcaRole: 'lead' },
+              ];
+          }
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#orphan-harmony-worker');
+  const app = new Workspace(() => {}, true);
+  const saved = new Map();
+  app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, value) => saved.set(JSON.stringify(key), value), forget: async () => {} };
+  app.session = { id: 'owner' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+  const hasWorker = () => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'remote-worker');
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'));
+  assert.equal(hasWorker(), false);
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'needs-interaction', attention: true } }, 'a');
+  await until(hasWorker);
+  const workerRow = app.state.homeIndex.find(row => row.host === 'a' && row.id === 'remote-worker');
+  assert.equal(workerRow.pendingInteractionCount, 1);
+
+  directory[1].online = true;
+  presence('b', true);
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'b' && row.id === 'lead-b') && !hasWorker());
+
+  app.setHomeScope('a');
+  await until(hasWorker);
+
+  app.setHomeScope('');
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'b' && row.id === 'lead-b') && !hasWorker());
+
+  app.homePreferences = { getSync: (_, fallback) => fallback, putSync() {}, flush: async () => {} };
+  app.changeHomeDisplay({ ...app.state.homeDisplay, engines: ['cc'] });
+  await until(hasWorker);
+  app.changeHomeDisplay({ ...app.state.homeDisplay, engines: [] });
+  await until(() => !hasWorker());
+
+  directory[1].online = false;
+  presence('b', false);
+  await until(() => app.state.devices.find(row => row.id === 'b')?.offline && hasWorker());
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'running', attention: false } }, 'a');
+  await until(() => !hasWorker());
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: true } }, 'a');
+  await until(hasWorker);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: false } }, 'a');
+  await until(() => !hasWorker());
+
+  directory[1].online = true;
+  presence('b', true);
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'b' && row.id === 'lead-b'));
+
+  for (const interactionKind of ['permission', 'plan_review', 'input_handoff']) {
+    receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'needs-interaction', attention: true, interactionKind } }, 'a');
+    await until(hasWorker);
+  }
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'needs-interaction', attention: true, interactionKind: 'ask_user_question' } }, 'a');
+  await until(() => !hasWorker());
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: true } }, 'a');
+  await until(hasWorker);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: false } }, 'a');
+  await until(() => !hasWorker());
+
+  const cachedA = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])) || [];
+  assert.equal(cachedA.some(row => row.id === 'remote-worker'), false);
+});
+
+test('opens historical Harmony Worker search results and hidden Worker notifications without injecting them into the task list', async t => {
+  const directory = [
+    { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
+    { deviceId: 'b', name: 'B', platform: 'darwin', online: true, remoteControlEnabled: true },
+  ];
+  const sessionsA = [
+    { id: 'task-a', title: 'Task A', status: 'active', updatedAt: '2026-12-21T10:04:00.000Z' },
+    { id: 'archived-worker', title: 'Archived Worker', status: 'archived', updatedAt: '2026-12-21T10:03:00.000Z', workingDir: '/work/proj', workspaceKind: 'project', orcaRole: 'worker', orcaLeadSessionId: 'task-a' },
+    { id: 'released-worker', title: 'Released Worker', status: 'active', updatedAt: '2026-12-21T10:02:30.000Z', orcaRole: null,
+      orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead-b', workerLabel: 'worker', releasedAt: 100 } },
+    { id: 'local-worker', title: 'Local Active Worker', status: 'active', updatedAt: '2026-12-21T10:02:00.000Z', orcaRole: 'worker', orcaLeadSessionId: 'task-a' },
+    { id: 'deleted-worker', title: 'Deleted Worker', status: 'deleted', updatedAt: '2026-12-21T10:01:30.000Z', orcaRole: 'worker', orcaLeadSessionId: 'task-a' },
+  ];
+  const sessionsB = [
+    { id: 'lead-b', title: 'Lead B', status: 'active', updatedAt: '2026-12-21T10:05:00.000Z', orcaRole: 'lead' },
+  ];
+  let activeSnapshotA = [];
+  const pendingBySession = new Map();
+  let socket;
+  function receive(kind, payload, src, id) {
+    socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+  }
+  globalThis.harmonyPorts = {
+    directoryUrl: '/devices',
+    relayUrl: 'ws://fixture.invalid',
+    request: async url => (url === '/devices' ? { devices: directory.map(row => ({ ...row })) } : []),
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          if (frame.kind !== 'invoke') return;
+          const { channel, args } = frame.payload;
+          const list = frame.dst === 'a' ? sessionsA : sessionsB;
+          let result = [];
+          if (channel === 'local-db:sessions:list') result = list;
+          else if (channel === 'local-db:sessions:get') result = list.find(row => row.id === args[0]) || null;
+          else if (channel === 'local-db:sessions:patch-meta') {
+            const target = list.find(row => row.id === args[0]);
+            if (target) Object.assign(target, args[1]);
+            result = target || null;
+          }
+          else if (channel === 'local-db:messages:list-paginated') result = { messages: [], hasMore: false };
+          else if (channel === 'maker:get-pending-interactions') result = pendingBySession.get(args[0]) || [];
+          else if (channel === 'maker:resolve-interaction') {
+            for (const [sid, rows] of pendingBySession) {
+              pendingBySession.set(sid, rows.filter(entry => entry.request.requestId !== args[0]));
+            }
+            result = { accepted: true };
+          }
+          else if (channel === 'maker:list-active') result = frame.dst === 'a' ? activeSnapshotA : [];
+          else if (channel === 'maker:subscribe') result = { ok: true };
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#harmony-worker-open');
+  const app = new Workspace(() => {}, true);
+  const saved = new Map();
+  app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, value) => saved.set(JSON.stringify(key), value), forget: async () => {} };
+  app.session = { id: 'owner' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'));
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'b' && row.id === 'lead-b'));
+  app.setHomeStatus('all');
+  await until(() => app.historicalWorkerRows('all', 'worker', 'a').length === 2);
+
+  await app.openDevice('b');
+  await app.openDevice('a');
+  assert.equal(app.state.tasks.some(row => row.id === 'archived-worker' || row.id === 'released-worker'), false);
+
+  await app.openTask('archived-worker');
+  assert.equal(app.state.task, 'archived-worker');
+  assert.equal(app.state.taskItem?.title, 'Archived Worker');
+  assert.equal(app.state.taskItem?.project, '/work/proj');
+  assert.equal(app.state.tasks.some(row => row.id === 'archived-worker'), false);
+  await app.rename('Renamed Archived Worker');
+  assert.equal(app.state.taskItem?.title, 'Renamed Archived Worker');
+  assert.equal(app.state.tasks.some(row => row.id === 'archived-worker'), false);
+  await app.back();
+
+  await app.openTask('released-worker');
+  assert.equal(app.state.task, 'released-worker');
+  assert.equal(app.state.taskItem?.title, 'Released Worker');
+  assert.equal(app.state.tasks.some(row => row.id === 'released-worker'), false);
+  await app.back();
+
+  await assert.rejects(app.openTask('unknown-id'), /请选择当前电脑上的任务/);
+  await assert.rejects(app.openTask('deleted-worker'), /请选择当前电脑上的任务/);
+
+  await app.routeNotification({ owner: 'owner', host: 'a', task: 'local-worker' });
+  assert.equal(app.state.task, 'local-worker');
+  assert.equal(app.state.taskItem?.title, 'Local Active Worker');
+  assert.equal(app.state.tasks.some(row => row.id === 'local-worker'), false);
+  assert.equal((app.state.homeIndex || []).some(row => row.id === 'local-worker'), false);
+  await app.back();
+
+  const peerA = app.home.peers.get('a');
+  const workerId = 'remote-perm-worker';
+  sessionsA.push({
+    id: workerId, title: 'Remote Perm Worker', status: 'active', updatedAt: '2026-12-21T10:06:00.000Z', orcaRole: null,
+    orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead-b', workerLabel: 'reviewer' },
+  });
+  pendingBySession.set(workerId, [{ request: { kind: 'permission', requestId: 'perm-1', toolName: 'Read', input: { file_path: 'fixture.txt' } } }]);
+  await app.home.load('a', true);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: workerId, phase: 'needs-interaction', attention: true, interactionKind: 'permission' } }, 'a');
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === workerId));
+
+  activeSnapshotA = [{ sessionId: workerId, isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true }];
+  app.home.readActivity(peerA, (ch, args) => peerA.call(ch, args), () => {});
+  await until(() => peerA.activityFlight === null);
+  assert.equal(peerA.signals.get(workerId)?.interactionKind, 'permission');
+  assert.equal((app.state.homeIndex || []).some(row => row.host === 'a' && row.id === workerId), true);
+
+  await app.openTask(workerId);
+  assert.equal(app.state.task, workerId);
+  assert.equal(app.state.taskItem?.title, 'Remote Perm Worker');
+  await app.rename('Renamed Visible Perm Worker');
+  assert.equal(app.state.taskItem?.title, 'Renamed Visible Perm Worker');
+  const cachedAfterRename = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])) || [];
+  assert.equal(cachedAfterRename.some(row => row.id === workerId), false);
+  await app.back();
 });
 
 test('recover creation, reconcile pages and decisions, isolate offline drafts and revoke access', async () => {
