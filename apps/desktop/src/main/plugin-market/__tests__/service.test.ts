@@ -9067,6 +9067,72 @@ describe('PluginMarketService install consent', () => {
     expect(h.service.listAutomaticUpdateAttention()).toEqual(offline);
   });
 
+  it.each(['server', 'organization', 'custom'] as const)(
+    'ignores stale %s availability while accepting independently ordered sources', async (source) => {
+      const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+      const changed = vi.fn();
+      h.service.setConsentHoldsChangedListener(changed);
+      try {
+        await h.service.snapshot();
+        const owner = { ...runtime.session };
+        const old = h.service.beginAttentionDiscovery()!;
+        const recent = h.service.beginAttentionDiscovery()!;
+        const availability = (unavailable: boolean) => source === 'server'
+          ? { serverUnavailable: unavailable }
+          : source === 'organization'
+            ? { organizationUnavailable: unavailable }
+            : { unavailableCustomSourceNames: unavailable ? ['example'] : [] };
+        changed.mockClear();
+        h.service.noteAttentionAvailability(owner, { ...availability(true), discoveryGeneration: recent });
+        expect(changed).toHaveBeenCalledOnce();
+        h.service.noteAttentionAvailability(owner, { ...availability(false), discoveryGeneration: old });
+        expect(changed).toHaveBeenCalledOnce();
+        if (source !== 'custom') {
+          expect(h.service.listAutomaticUpdateAttention()[0]?.sourceUnavailable).toBe(true);
+        }
+        const next = h.service.beginAttentionDiscovery()!;
+        h.service.noteAttentionAvailability(owner, { ...availability(false), discoveryGeneration: next });
+        expect(changed).toHaveBeenCalledTimes(2);
+        h.service.noteAttentionAvailability(owner, { ...availability(true), discoveryGeneration: recent });
+        expect(changed).toHaveBeenCalledTimes(2);
+        if (source !== 'custom') {
+          expect(h.service.listAutomaticUpdateAttention()[0]?.sourceUnavailable).toBeUndefined();
+        }
+        h.service.noteAttentionAvailability(owner, {
+          ...(source === 'server' ? { organizationUnavailable: true } : { serverUnavailable: true }),
+          discoveryGeneration: old,
+        });
+        expect(changed).toHaveBeenCalledTimes(3);
+      } finally {
+        h.service.disposeIdleUpgradeGate();
+      }
+    },
+  );
+
+  it('keeps a recovered server available when an older query fails later', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const entered = deferred();
+    const release = deferred();
+    try {
+      await h.service.snapshot();
+      const initial = h.service.listAutomaticUpdateAttention();
+      h.api.catalog.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        throw new Error('older request failed');
+      });
+      const stale = h.service.query({ scope: 'public', counts: false });
+      await entered.promise;
+      await h.service.query({ scope: 'public', counts: false, query: 'test' });
+      release.resolve();
+      await stale;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(initial);
+    } finally {
+      release.resolve();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('prunes server attention holds and notifies when a held plugin disappears from a healthy server catalog', async () => {
     const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     const onConsentHoldsChanged = vi.fn();

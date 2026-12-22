@@ -1159,6 +1159,7 @@ export class PluginMarketService {
   >();
   private consentHoldsChangedListener: (() => void) | null = null;
   private attentionAvailabilityOwnerKey: string | null = null;
+  private attentionAvailabilityGenerations = { custom: 0, server: 0, organization: 0 };
   private unavailableCustomSourceNames = new Set<string>();
   private serverCatalogUnavailable = false;
   private organizationCatalogUnavailable = false;
@@ -1280,6 +1281,7 @@ export class PluginMarketService {
       }
     }
     this.attentionAvailabilityOwnerKey = null;
+    this.attentionAvailabilityGenerations = { custom: 0, server: 0, organization: 0 };
     this.unavailableCustomSourceNames.clear();
     this.serverCatalogUnavailable = false;
     this.organizationCatalogUnavailable = false;
@@ -1901,15 +1903,27 @@ export class PluginMarketService {
     ) return;
     const ownerKey = this.attentionOwnerKey(owner);
     const ownerChanged = this.attentionAvailabilityOwnerKey !== ownerKey;
+    if (ownerChanged) this.attentionAvailabilityGenerations = { custom: 0, server: 0, organization: 0 };
+    const generation = input.discoveryGeneration;
+    const accept = (source: 'custom' | 'server' | 'organization', supplied: boolean): boolean => {
+      if (!supplied) return false;
+      if (generation === undefined) return true;
+      if (generation < this.attentionAvailabilityGenerations[source]) return false;
+      this.attentionAvailabilityGenerations[source] = generation;
+      return true;
+    };
+    const acceptCustom = accept('custom', unavailableCustom !== undefined);
+    const acceptServer = accept('server', input.serverUnavailable !== undefined);
+    const acceptOrganization = accept('organization', input.organizationUnavailable !== undefined);
     const prevCustom = ownerChanged ? new Set<string>() : this.unavailableCustomSourceNames;
     const prevServer = ownerChanged ? false : this.serverCatalogUnavailable;
     const prevOrganization = ownerChanged ? false : this.organizationCatalogUnavailable;
-    const nextOrganization = input.organizationUnavailable ?? prevOrganization;
-    const nextCustom = unavailableCustom !== undefined
-      ? new Set(unavailableCustom)
+    const nextOrganization = acceptOrganization ? input.organizationUnavailable! : prevOrganization;
+    const nextCustom = acceptCustom
+      ? new Set(unavailableCustom!)
       : new Set(prevCustom);
-    const nextServer = input.serverUnavailable !== undefined
-      ? input.serverUnavailable
+    const nextServer = acceptServer
+      ? input.serverUnavailable!
       : prevServer;
     const sameCustom = nextCustom.size === prevCustom.size
       && [...nextCustom].every((name) => prevCustom.has(name));
