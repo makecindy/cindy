@@ -79,6 +79,8 @@ mountPage({
       ) => {
         const id = deviceId ?? 'laptop';
         const gitMove = ctx.data.changesOnly === true;
+        if (command.action === 'start' && ctx.data.refusal)
+          throw new Error('[PRECONDITION_FAILED] ' + ctx.data.refusal);
         if (command.action === 'caps')
           return { supported: true, deviceId: id, ...caps[id], ...(gitMove && id === 'studio' ? { gitMove: true } : {}) };
         if (command.action === 'move-info')
@@ -140,6 +142,7 @@ mountPage({
     ) : (
       <>
         {ctx.data.picked ? <span hidden data-fixture-view="picked" /> : null}
+        {ctx.data.refusal ? <span hidden data-fixture-view="refusal" /> : null}
         <TaskMoveDialog
           session={session('dialog')}
           initialDeviceId={typeof ctx.data.picked === 'string' ? ctx.data.picked : undefined}

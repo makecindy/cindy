@@ -1125,6 +1125,105 @@ describe('group timeline', () => {
     }
   });
 
+  it.each([
+    { width: 280, hinge: false, scrolls: true },
+    { width: 860, hinge: true, scrolls: true },
+    { width: 560, hinge: false, scrolls: false },
+  ])('leaves room for more reactions in the Android chat pane ($width, hinge=$hinge)', async ({ width, hinge, scrolls }) => {
+    const originalWindow = h.window;
+    onTestFinished(() => { h.window = originalWindow; });
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const geometry = { width, height: 840, insets: { top: 24, bottom: 20, left: 0, right: 0 },
+      regularWidth: width >= 600, regularHeight: true, barEdge: 'none' as const, regions: hinge
+        ? [{ x: 516, y: 0, width: 24, height: 840, kind: 'division' as const }] : [], reservedRegionsSupported: hinge };
+    const graph = sessionPaneLayout(geometry);
+    if (hinge) expect(graph.detail.width).toBe(320);
+    h.platform.OS = 'android';
+    h.window = { ...h.window, width, height: geometry.height };
+    h.insets = geometry.insets;
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    h.chat.state = { kind: 'ready', group: group({ serverBacked: true, openPlan: null, messages: [
+      message(messageId, 1, { authorKind: 'user', content: 'Synthetic group message' }),
+    ] }) };
+    await act(async () => root.render(
+      <GeometryContext.Provider value={geometry}>
+        <PaneViewportProvider value={{ ...graph.detail, height: geometry.height }}>
+          <BotGroupChatScreen deviceId="" deviceName="" groupId="g1" />
+        </PaneViewportProvider>
+      </GeometryContext.Provider>,
+    ));
+    await openTopicMenu(messageId);
+    const shell = byId('botGroup.messageMenu.quickReactions')!;
+    expect(shell).not.toBeNull();
+    const more = byId('botGroup.messageMenu.react.more')!;
+    expect(shell.contains(more)).toBe(true);
+    expect(shell.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]')).toHaveLength(7);
+    const scrollId = 'botGroup.messageMenu.quickReactionsScroll';
+    const scroll = byId(scrollId);
+    if (scrolls) {
+      expect(scroll).not.toBeNull();
+      expect(h.scrolls[scrollId].horizontal).toBe(true);
+      expect(h.scrolls[scrollId].keyboardShouldPersistTaps).toBe('handled');
+      expect(scroll!.contains(more)).toBe(false);
+      expect(scroll!.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]')).toHaveLength(6);
+    } else {
+      expect(scroll).toBeNull();
+    }
+    await click('botGroup.messageMenu.react.more');
+    expect(byId('botGroup.messageMenu')).toBeNull();
+    expect(byId('botGroup.reactions.pickerGrid')).not.toBeNull();
+  });
+
+  it('keeps a single open group reaction menu usable while Android unfolds and refolds', async () => {
+    const originalWindow = h.window;
+    onTestFinished(() => { h.window = originalWindow; });
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    h.platform.OS = 'android';
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    h.chat.state = { kind: 'ready', group: group({ serverBacked: true, openPlan: null, messages: [
+      message(messageId, 1, { authorKind: 'user', content: 'Synthetic group reply' }),
+    ] }) };
+    const atWidth = async (width: number) => {
+      const geometry = { width, height: 840, insets: { top: 24, bottom: 20, left: 0, right: 0 },
+        regularWidth: width >= 600, regularHeight: true, barEdge: 'none' as const, regions: [], reservedRegionsSupported: false };
+      const layout = sessionPaneLayout(geometry);
+      h.window = { ...h.window, width, height: geometry.height };
+      h.insets = geometry.insets;
+      await act(async () => root.render(
+        <GeometryContext.Provider value={geometry}>
+          <PaneViewportProvider value={{ ...layout.detail, height: geometry.height }}>
+            <BotGroupChatScreen deviceId="" deviceName="" groupId="g1" />
+          </PaneViewportProvider>
+        </GeometryContext.Provider>,
+      ));
+    };
+
+    await atWidth(280);
+    await openTopicMenu(messageId);
+    const tray = byId('botGroup.messageMenu.quickReactions')!;
+    const entries = () => Array.from(tray.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]'))
+      .map(button => button.getAttribute('data-testid'));
+    const first = entries();
+    const scrollId = 'botGroup.messageMenu.quickReactionsScroll';
+    expect(first).toHaveLength(7);
+    expect(byId(scrollId)).not.toBeNull();
+    await atWidth(820);
+    expect(byId('botGroup.messageMenu.quickReactions')).toBe(tray);
+    expect(entries()).toEqual(first);
+    expect(byId(scrollId)).toBeNull();
+    await atWidth(280);
+    expect(byId('botGroup.messageMenu.quickReactions')).toBe(tray);
+    expect(entries()).toEqual(first);
+    expect(entries().at(-1)).toBe('botGroup.messageMenu.react.more');
+    expect(byId(scrollId)).not.toBeNull();
+    await click('botGroup.messageMenu.react.more');
+    expect(byId('botGroup.messageMenu')).toBeNull();
+    expect(byId('botGroup.reactions.pickerGrid')).not.toBeNull();
+    expect(h.chat.react).not.toHaveBeenCalled();
+  });
+
   it('keeps the last long-press action reachable below quick reactions in landscape', async () => {
     const originalWindow = h.window;
     const messageId = '11111111-1111-4111-8111-111111111111';
@@ -7464,4 +7563,57 @@ describe('Topic Mode interactive UI flows', () => {
     await click('botGroup.mentionsDismiss');
     expect(byId('botGroup.mentionHint')).toBeNull();
   });
+});
+
+it.each(['work', 'talk'] as const)('shows the old day inline on a system-authored historical %s plan', async kind => {
+  vi.useFakeTimers();
+  const yesterday = new Date(2026, 11, 21, 18, 10).getTime();
+  vi.setSystemTime(new Date(2026, 11, 22, 9, 0));
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    const data = group();
+    await render(group({ serverBacked: true, openPlan: null, plans: [
+      { ...data.plans[0]!, kind, status: 'done' },
+    ], messages: [
+      message('joining', 1, { kind: 'notice', authorKind: 'system', noticeCode: 'member-joined',
+        authorName: 'Earlier joined', createdAt: yesterday - 60_000 }),
+      message('old-plan', 2, { kind: 'plan', authorKind: 'system', planId: 'p1',
+        content: 'Saved system plan', createdAt: yesterday }),
+      message('today-message', 3, { authorKind: 'user', isSelf: true, content: 'New day', createdAt: Date.now() - 60_000 }),
+    ] }), 'ready', undefined, '');
+    expect(byId('botGroup.row.old-plan')?.querySelector('[data-testid="botGroup.plan"]')).not.toBeNull();
+    expect(byId('botGroup.row.old-plan')?.textContent).toContain('昨天');
+    expect(byId('botGroup.row.joining')?.textContent).not.toContain('昨天');
+    expect(byId('botGroup.dateDivider')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('starts the busy-day divider at its first system-authored plan, not the later ordinary messages', async () => {
+  vi.useFakeTimers();
+  const today = new Date(2026, 11, 22, 9, 0).getTime();
+  vi.setSystemTime(today + 15 * 60_000);
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    const data = group();
+    await render(group({ serverBacked: true, openPlan: null, plans: [
+      { ...data.plans[0]!, kind: 'work', status: 'done' },
+    ], messages: [
+      message('today-notice', 1, { kind: 'notice', authorKind: 'system', noticeCode: 'member-joined',
+        authorName: 'System', createdAt: today }),
+      message('first-plan', 2, { kind: 'plan', authorKind: 'system', planId: 'p1', createdAt: today + 60_000 }),
+      message('today-msg1', 3, { authorKind: 'user', isSelf: true, content: 'First', createdAt: today + 120_000 }),
+      message('today-msg2', 4, { authorKind: 'user', isSelf: true, content: 'Second', createdAt: today + 180_000 }),
+    ] }), 'ready', undefined, '');
+    const at = (id: string) => byId('botGroup.row.' + id)?.querySelector('[data-testid="botGroup.dateDivider"]');
+    expect(at('first-plan')?.textContent).toBe('今天');
+    expect(at('today-notice')).toBeNull();
+    expect(at('today-msg1')).toBeNull();
+    expect(all('botGroup.dateDivider')).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

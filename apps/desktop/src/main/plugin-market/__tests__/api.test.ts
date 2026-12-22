@@ -124,6 +124,23 @@ it('uses the golden lifecycle endpoint and drops any context outside the event w
   expect(fetcher.mock.calls[0]?.[0]).toBe('/api/plugins/usage/operations');
 });
 
+it('sends only the attributed install fields on the wire contract', async () => {
+  const event = { eventId: '11111111-1111-4111-8111-111111111111', pluginId: PLUGIN_A, releaseId: 'release-1',
+    day: '2026-12-04', kind: 'install', installAttribution: {
+      channel: 'agent_recommendation', behavior: 'new_install', initiator: 'unknown', agentSource: 'agent_proactive',
+    } } as const;
+  const fetcher = vi.fn().mockImplementation(async (path, options) => {
+    expect(path).toBe('/api/plugins/usage/operations');
+    expect(options.bodyFactory()).toEqual({ format: 'usage-operations-v1', events: [event] });
+    return { format: 'usage-operations-v1', accepted: [event.eventId], duplicate: [], rejected: [] };
+  });
+  const api = new PluginMarketApi(fetcher);
+  const context = { token: 'test-token', serverRoot: 'https://market.example', assertCurrent: () => {} };
+  const dirtyEvent = { ...event, installAttribution: { ...event.installAttribution, sessionId: 'synthetic' }, deviceId: 'synthetic' };
+  await api.reportUsageOperations([dirtyEvent], context);
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
 it('probes once per owner and leaves old servers on legacy usage', async () => {
   const { supported, oldServer } = usageFixture.handshake;
   const fetcher = vi.fn().mockResolvedValueOnce(supported.body)
