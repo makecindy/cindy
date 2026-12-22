@@ -1,4 +1,5 @@
 import { toDeviceListItems } from '@cindy/maker-shared/device-list';
+import { isRetryableDeviceDirectoryError } from '@/device-link/deviceDirectoryRetry';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import { retryRemoteSyncRead, waitForRemoteSync } from '@/device-link/remoteSyncTask';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
@@ -24,6 +25,25 @@ type Discovery = Pick<DeviceLinkContextValue, 'readDeviceList' | 'getPresenceAva
   signal: AbortSignal;
   isStale(): boolean;
 };
+
+async function readSessionDirectory({ signal, isStale, readDeviceList }: Discovery) {
+  const retryDelays = [500, 1_000];
+  for (let attempt = 0; ; attempt++) {
+    if (signal.aborted || isStale()) throw new Error('Session lookup cancelled');
+    try {
+      return await waitForRemoteSync(signal, readDeviceList);
+    } catch (error) {
+      const delay = retryDelays[attempt];
+      if (delay === undefined || signal.aborted || isStale() || !isRetryableDeviceDirectoryError(error)) throw error;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await waitForRemoteSync(signal, () => new Promise<void>(resolve => { timer = setTimeout(resolve, delay); }));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+}
 
 async function probeDevice(
   { sessionId, openLink, invoke, isStale }: Discovery,
@@ -60,7 +80,7 @@ async function probeDevice(
 }
 
 export async function resolveColdStartSessionDevice(request: Discovery): Promise<Resolution> {
-  const { sessionId, userId, signal, isStale, getPresenceAvailability, readDeviceList } = request;
+  const { sessionId, userId, signal, isStale, getPresenceAvailability } = request;
   const cancelled = () => signal.aborted || isStale();
   const unavailable = (id: string) => getPresenceAvailability(id) === false || unresponsiveDevicesStore.has(id);
   const tried = new Set<string>();
@@ -76,7 +96,7 @@ export async function resolveColdStartSessionDevice(request: Discovery): Promise
     failed = result.status === 'failed';
   }
 
-  const roster = await waitForRemoteSync(signal, readDeviceList);
+  const roster = await readSessionDirectory(request);
   if (cancelled()) return { status: 'waiting' };
   let waiting = cachedUnavailable || !!roster.stale || !!roster.partial;
   const candidates: Candidate[] = [];

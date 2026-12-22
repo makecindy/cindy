@@ -104,7 +104,6 @@ import {
   type Topic,
   decodeModelSpeedPayload,
   MetadataContinuityReader,
-  isProviderAccessDeniedError,
   normalizeAgentNetReportedName,
   readWolPeerLinkIdentity,
   type WolPeerLinkIdentity,
@@ -245,6 +244,7 @@ import {
   invalidateScheduleIndexForDevice,
   invalidateScheduleIndexesAfterLinkRecovery,
 } from '@/session/scheduleIndex';
+import { isRetryableDeviceDirectoryError } from '@/device-link/deviceDirectoryRetry';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import {
@@ -930,14 +930,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const accountGenerationRef = useRef<number | null>(null);
   const [rosterVersion, setRosterVersion] = useState(0);
   const [providerShareCatalogVersions, setProviderShareCatalogVersions] = useState<Record<string, number>>({});
-  const [rosterContinuity] = useState(() => new MetadataContinuityReader({ retryable(error) {
-    if (isProviderAccessDeniedError(error)) return false;
-    const row = error && typeof error === 'object' ? error as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown } : {};
-    const status = row.statusCode ?? row.status;
-    return status === 0 || status === 429 || (typeof status === 'number' && status >= 500 && status < 600)
-      || row.code === 'NOT_CONNECTED' || row.code === 'NETWORK_ERROR'
-      || (status === undefined && /^(Network request failed|Failed to fetch)$/.test(String(row.message)));
-  }, onDenied: () => {
+  const [rosterContinuity] = useState(() => new MetadataContinuityReader({ retryable: isRetryableDeviceDirectoryError, onDenied: () => {
     rosterGenerationRef.current += 1;
     rosterRequestGenerationRef.current += 1;
     rosterRequestRef.current = null;

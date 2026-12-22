@@ -1044,6 +1044,53 @@ describe('mobile Cindy Make links', () => {
     expect(state.sessions).toHaveLength(1);
   });
 
+  it('retries a transient device directory failure before probing a cold start session', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockRejectedValueOnce({ status: 503 }).mockResolvedValue({ devices: [makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(state.openLink).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledTimes(2);
+    expect(state.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('bounds retries when the device directory stays unavailable', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockRejectedValue({ statusCode: 503 });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledTimes(3);
+    expect(state.openLink).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('session.entry.failed');
+  });
+
+  it('does not retry a denied device directory read even with a transient status', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockRejectedValue({ code: 'ACCESS_REVOKED', statusCode: 503 });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.failed');
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(state.openLink).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending device directory retry at the original lookup deadline', async () => {
+    vi.useFakeTimers();
+    const directory = deferred<{ devices: ReturnType<typeof makeDesktopDevice>[] }>();
+    state.readDeviceList.mockReturnValueOnce(directory.promise);
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS - 1));
+    await act(async () => directory.reject(Object.assign(new Error('Unavailable'), { statusCode: 503 })));
+    expect(container.textContent).toContain('session.entry.loading');
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(container.textContent).toContain('session.entry.timedOut');
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(state.openLink).not.toHaveBeenCalled();
+  });
+
   it('retries a transient session read within the original device probe', async () => {
     vi.useFakeTimers();
     state.readDeviceList.mockResolvedValue({ devices: [makeDesktopDevice('mac')] });
