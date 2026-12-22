@@ -14731,7 +14731,8 @@
         "sending": "Mengirim…",
         "failed": "Tidak terkirim",
         "edit": "Ubah",
-        "editBlocked": "Masih ada isi di kotak input. Kirim atau kosongkan dulu, lalu ubah pesan ini."
+        "editBlocked": "Masih ada isi di kotak input. Kirim atau kosongkan dulu, lalu ubah pesan ini.",
+        "waitingForFailed": "Pesan sebelumnya tidak dapat dikirim. Pesan ini sedang menunggu."
       },
       "quote": {
         "replyingTo": "Mengutip {{name}}",

@@ -14874,7 +14874,8 @@
         "sending": "Envoi…",
         "failed": "Non envoyé",
         "edit": "Modifier",
-        "editBlocked": "Envoyez ou effacez d'abord le contenu de la zone de saisie, puis modifiez ce message."
+        "editBlocked": "Envoyez ou effacez d'abord le contenu de la zone de saisie, puis modifiez ce message.",
+        "waitingForFailed": "Un message précédent n'a pas pu être envoyé. Ce message est en attente."
       },
       "quote": {
         "replyingTo": "Citation de {{name}}",

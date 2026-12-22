@@ -14678,7 +14678,8 @@
         "sending": "傳送中…",
         "failed": "沒有送出",
         "edit": "編輯",
-        "editBlocked": "輸入框裡還有內容，先送出或清空，再編輯這則訊息"
+        "editBlocked": "輸入框裡還有內容，先送出或清空，再編輯這則訊息",
+        "waitingForFailed": "前面的訊息未能送出，這則訊息正在等待。"
       },
       "quote": {
         "replyingTo": "引用 {{name}}",

@@ -14678,7 +14678,8 @@
         "sending": "方遣…",
         "failed": "未遣出",
         "edit": "修",
-        "editBlocked": "輸入框中尚有內容，先遣出或清空，再修此訊"
+        "editBlocked": "輸入框中尚有內容，先遣出或清空，再修此訊",
+        "waitingForFailed": "前訊未能遣出，此訊方俟。"
       },
       "quote": {
         "replyingTo": "引 {{name}}",

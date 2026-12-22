@@ -14874,7 +14874,8 @@
         "sending": "Enviando…",
         "failed": "Não enviado",
         "edit": "Editar",
-        "editBlocked": "Envie ou limpe o conteúdo do campo de entrada antes de editar esta mensagem."
+        "editBlocked": "Envie ou limpe o conteúdo do campo de entrada antes de editar esta mensagem.",
+        "waitingForFailed": "Não foi possível enviar uma mensagem anterior. Esta mensagem está aguardando."
       },
       "quote": {
         "replyingTo": "Citando {{name}}",

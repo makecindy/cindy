@@ -14678,7 +14678,8 @@
         "sending": "发送中…",
         "failed": "没发出去",
         "edit": "编辑",
-        "editBlocked": "输入框里还有内容，先发出或清空，再编辑这条消息"
+        "editBlocked": "输入框里还有内容，先发出或清空，再编辑这条消息",
+        "waitingForFailed": "前面的消息未能发出，这条消息正在等待。"
       },
       "quote": {
         "replyingTo": "引用 {{name}}",

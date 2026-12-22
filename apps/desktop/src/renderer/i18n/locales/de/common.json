@@ -14748,7 +14748,8 @@
         "sending": "Wird gesendet…",
         "failed": "Nicht gesendet",
         "edit": "Bearbeiten",
-        "editBlocked": "Sende oder leere zuerst die Eingabe, bevor du diese Nachricht bearbeitest."
+        "editBlocked": "Sende oder leere zuerst die Eingabe, bevor du diese Nachricht bearbeitest.",
+        "waitingForFailed": "Eine frühere Nachricht konnte nicht gesendet werden. Diese Nachricht wartet."
       },
       "quote": {
         "replyingTo": "Zitat von {{name}}",

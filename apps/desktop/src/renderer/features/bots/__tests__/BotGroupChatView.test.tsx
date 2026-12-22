@@ -21,7 +21,7 @@ import { FeatureSidebarSlotProvider, useFeatureContentHeader } from '../../featu
 import { markBotRead, getBotLastReadAt, botGroupReadKey, resetBotReadStateForTests } from '../botReadState';
 import { botGroupAttachmentScope, botGroupDraftDoc, botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
-import { botGroupSendSignature, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
+import { botGroupSendSignature, discardFailedBotGroupSend, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
@@ -10177,4 +10177,50 @@ describe('sidebar topic reply navigation', () => {
     });
     await waitFor(() => expect(card1().getAttribute('data-thread-active')).toBeNull());
   });
+});
+
+it.each(['standard', 'topic'] as const)('explains a group message held behind a refused one without adding actions (%s)', async chatMode => {
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode, topicPostPermission: 'all' }) });
+  const row = (clientId: string, queueOrdinal: number, patch: Partial<BotGroupOutboxStoredEntry> = {}): BotGroupOutboxStoredEntry => ({
+    input: { groupId: 'g1', clientId, text: clientId, mentions: { all: false, botIds: [] } }, signature: clientId, draft: clientId,
+    tracked: [], files: [], attachments: [], attachmentScope: botGroupAttachmentScope('g1'), createdAt: 1, after: 0, status: 'sending',
+    retryable: true, coordinated: true, entryRevision: 1, queueOrdinal, enqueueOperationId: clientId, ...patch,
+  });
+  const refused = row('refused', 1, { status: 'failed', retryable: false, errorKey: 'bots.groupChat.errors.permissionDenied' });
+  let stored = [refused, row('waiting', 2)];
+  let revision = 1;
+  window.electronAPI.maker.botGroupOutbox = async () => stored;
+  window.electronAPI.maker.botGroupOutboxCommand = async request => {
+    if (request.action === 'remove') { stored = stored.filter(entry => entry.input.clientId !== request.clientId); revision += 1; }
+    return { ok: true, owner: request.owner, instanceId: 'waiting-test', revision, entries: stored, accepted: true };
+  };
+  const input = { groupId: 'g1', clientId: 'waiting', text: 'waiting', mentions: { all: false, botIds: [] } };
+  await enqueueBotGroupSend({ input, signature: 'waiting', draft: 'waiting', tracked: [], files: [],
+    attachmentScope: botGroupAttachmentScope('g1') });
+  renderView();
+  const hint = await screen.findByText('bots.groupChat.outbox.waitingForFailed', {}, { timeout: 2000 });
+  const [failed, waiting] = screen.getAllByTestId('bot-group-outbox');
+  expect(waiting!.contains(hint)).toBe(true);
+  expect(within(waiting!).getByRole('status').contains(hint)).toBe(true);
+  expect(within(waiting!).getByText('bots.groupChat.outbox.sending')).toBeTruthy();
+  expect(waiting!.getAttribute('data-status')).toBe('sending');
+  expect(waiting!.getAttribute('aria-busy')).toBeNull();
+  expect(within(waiting!).queryAllByRole('button')).toHaveLength(0);
+  expect(within(failed!).queryByText('bots.groupChat.outbox.waitingForFailed')).toBeNull();
+  const faded = (element: Element | null) => element?.closest('.opacity-60') ?? null;
+  const body = () => within(screen.getByTestId('bot-group-outbox')).getByTestId(chatMode === 'topic' ? 'bot-group-topic-card' : 'bot-group-self-bubble');
+  const waitingBody = within(waiting!).getByTestId(chatMode === 'topic' ? 'bot-group-topic-card' : 'bot-group-self-bubble');
+  expect(hint.parentElement!.classList.contains('text-[var(--text-secondary-mid)]')).toBe(true);
+  expect(faded(hint)).toBeNull();
+  expect(faded(waitingBody)).not.toBeNull();
+  expect(faded(faded(waitingBody)!.parentElement)).toBeNull();
+  expect(faded(within(failed!).getByTestId(waitingBody.dataset.testid!))).toBeNull();
+  await act(async () => discardFailedBotGroupSend(getBotGroupOutbox('g1')[0]!, mocks.ownerGeneration));
+  await waitFor(() => expect(screen.queryByText('bots.groupChat.outbox.waitingForFailed')).toBeNull());
+  expect(screen.getByTestId('bot-group-outbox').getAttribute('aria-busy')).toBe('true');
+  expect(screen.getByText('bots.groupChat.outbox.sending')).toBeTruthy();
+  expect(faded(body())).not.toBeNull();
+  expect(faded(faded(body())!.parentElement)).toBeNull();
+  expect(faded(screen.getByText('bots.groupChat.outbox.sending'))).toBe(faded(body()));
+  expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
 });
