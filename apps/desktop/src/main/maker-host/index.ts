@@ -176,6 +176,7 @@ import { readModelGroupSessionBinding } from '../model-groups/sessionBindings.js
 import { verifiedPluginGroupMember } from '../provider-group/pluginGroupSessionEligibility.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import { createSubscriptionFastPolicy } from './subscription-fast-policy.js';
+import { isSharedGuestTurnActive } from './sharedGuestTurnRegistry.js';
 import { getProviderGroupGuestSwitch } from '../provider-group/guestSwitch.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChanges.js';
@@ -910,7 +911,9 @@ function createDesktopBotCapabilityService() {
       agentKind: companionToolAgentKind(input.agentKind),
     }),
     markOfficialSkills: markCindyOfficialSkills,
-    isOwnerInput: isActiveInputOwnerAuthored,
+    isOwnerInput: (sessionId: string) =>
+      !isSharedGuestTurnActive(sessionId)
+      && (isActiveInputOwnerAuthored(sessionId) || isActiveInputAccountScoped(sessionId)),
     confirmGroupAccess: (sessionId, input) => confirmTaskAction(sessionId, 'configure_teammate_imessage_group', input),
     iMessageGroup: async (...args) => {
       if (!_iMessageGroup) throw new Error('HOST_NOT_READY');
@@ -1157,7 +1160,9 @@ export function getMaker(): Maker {
           turnRunning: session.isTurnRunning(),
           turnOrigin: session.getCurrentTurnOrigin(),
           route: getActiveInteractionRoute(session),
-          ownerAuthoredInput: () => isActiveInputOwnerAuthored(sessionId),
+          ownerAuthoredInput: () =>
+            !isSharedGuestTurnActive(sessionId)
+            && (isActiveInputOwnerAuthored(sessionId) || isActiveInputAccountScoped(sessionId)),
         }) ? 'owner' : 'not-owner';
       },
       countOtherRunningTasks: (callerSessionId) => (_maker?.listActiveSessions() ?? [])

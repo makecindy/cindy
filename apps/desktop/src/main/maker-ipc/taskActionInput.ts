@@ -8,10 +8,12 @@ export function readTaskActionInput(sessionId: string,
   const accepted = coordinator?.getAcceptedInputProvenance(sessionId) ?? null;
   const input = { input: accepted, executing: !!accepted || (session?.isTurnRunning() ?? false) };
   const ownerInput = coordinator?.isActiveInputOwnerAuthored(sessionId) ?? false;
+  const accountScoped = coordinator?.isActiveInputAccountScoped(sessionId) ?? false;
   return {
     key: JSON.stringify(input),
     permission: resolveGhostFsSessionSnapshot(getSession, sessionId, session?.instanceId),
     ownerInput,
+    accountScoped,
     automatic: !!input.input && !ownerInput,
     orcaSenderSessionId: input.input?.orcaSenderSessionId,
     dispatcherSessionId: input.input?.dispatcherSessionId,

@@ -50,6 +50,7 @@
     "./error-redaction": "./src/errorRedaction.ts",
     "./safety-refusal-ui-state": "./src/safetyRefusalUiState.ts",
     "./diagnostic-events": "./src/diagnosticEvents.ts",
+    "./execution-policy": "./src/executionPolicy.ts",
     "./external-link": "./src/externalLink.ts",
     "./expanded-block-memory": "./src/expandedBlockMemory.ts",
     "./feishu-card-setup": "./src/feishuCardSetup.ts",

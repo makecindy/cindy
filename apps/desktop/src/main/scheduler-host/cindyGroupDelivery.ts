@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Schedule } from '@cindy/maker-scheduler';
+import {
+  evaluateCapabilityPolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 import type { ScheduleGroupDeliveryTarget } from '@cindy/maker-shared/schedule-types';
 import { isBotGroupNoReplyText, parseBotGroupThreadRouteKey, type BotGroupSummary } from '../../shared/botGroupChat.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -293,7 +297,7 @@ export async function resolveActiveCompanionBotIdForSession(sessionId: string | 
 export interface CindyGroupOwnerCaptureDeps {
   getService: GroupServiceGetter;
   readLiveGroupSource?: (sessionId: string) => { groupId: string } | undefined;
-  getInputState?: (sessionId: string) => { ownerInput: boolean; boundary: unknown };
+  getInputState?: (sessionId: string) => { ownerInput: boolean; accountScoped?: boolean; boundary: unknown };
   getSessionInstanceId?: (sessionId: string) => string | undefined;
   isCurrent?: () => boolean;
 }
@@ -322,15 +326,27 @@ export function captureCindyGroupPlanOwner(
     return (plan: Schedule) => authorizeSavedCindyGroupSchedule(plan, actor, deps.getService);
   }
 
+  const isSelfZoneInput = (state: { ownerInput: boolean; accountScoped?: boolean } | undefined) =>
+    Boolean(
+      state &&
+        evaluateCapabilityPolicy(
+          resolveHostExecutionSubject({
+            accountScopeActive: state.ownerInput || state.accountScoped === true,
+            outlet: state.ownerInput ? 'desktop' : 'companion',
+            sessionId,
+          }),
+          'taskActions',
+        ).allowed,
+    );
   const initialInput = deps.getInputState?.(sessionId);
-  if (!initialInput?.ownerInput) return undefined;
-  const initialBoundary = initialInput.boundary;
+  if (!isSelfZoneInput(initialInput)) return undefined;
+  const initialBoundary = initialInput!.boundary;
   const actor: CindyGroupPlanActor = {
     sessionId,
     check: () => {
       if (!isCurrent() || snapshot !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) return false;
       const nowInput = deps.getInputState?.(sessionId);
-      if (!nowInput?.ownerInput || nowInput.boundary !== initialBoundary) return false;
+      if (!isSelfZoneInput(nowInput) || nowInput!.boundary !== initialBoundary) return false;
       if (sessionInstanceId && deps.getSessionInstanceId?.(sessionId) !== sessionInstanceId) return false;
       return true;
     },

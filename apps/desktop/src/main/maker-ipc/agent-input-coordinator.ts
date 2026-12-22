@@ -37,7 +37,8 @@ import {
   type PersistedLocalTaskActionAuth,
   type TaskActionDeliveryGuard,
 } from './taskActionAuthorization.js';
-import { isBotGroupClientId } from '../../shared/botGroupChat.js';
+import { isBotGroupClientId, isBotGroupInTaskClientId } from '../../shared/botGroupChat.js';
+import { readPeerSource } from '@cindy/maker-shared/message-source';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
 import { deriveSafetyRefusalRetryIds } from '../model-groups/switchApplyCore.js';
 import {
@@ -1515,11 +1516,21 @@ export class AgentInputCoordinator {
 
   isActiveInputAccountScoped(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    return !!item
-      && !item.sharedTaskAuthor
+    if (!item) return false;
+    const groupOrigin =
+      (item.origin?.kind === 'session' && Boolean(item.origin.groupRequest))
+      || isBotGroupClientId(item.clientId)
+      || isBotGroupClientId(item.retrySourceClientId)
+      || isBotGroupInTaskClientId(item.clientId)
+      || isBotGroupInTaskClientId(item.retrySourceClientId);
+    return !item.sharedTaskAuthor
       && !item.directSessionRecovery
-      && !item.feishuGuestScope && !item.peerInbox
-      && !item.channelGuestInput;
+      && !item.feishuGuestScope
+      && !item.peerInbox
+      && !item.channelGuestInput
+      && item.sourcePlugin?.relay?.sender?.isOwner !== false
+      && !(item.sourcePlugin?.pluginId && readPeerSource(item.sourcePlugin.pluginId))
+      && !(groupOrigin && !item.autoReviewUserText);
   }
 
   isActiveInputOwnerAuthored(sessionId: string, vendorGeneration?: number): boolean {
