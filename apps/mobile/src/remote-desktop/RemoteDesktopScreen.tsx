@@ -780,6 +780,7 @@ export function RemoteDesktopSession({
       Keyboard.dismiss();
       return;
     }
+    if (waitingForRecoveryFrame.current) return;
     webview.current?.requestFocus();
     send({ type: "keyboard", enabled: true });
   }, [keyboard, fullKeys, focused, canInput, keyboardFocusRequest, send]);
@@ -2766,7 +2767,8 @@ export function RemoteDesktopSession({
         break;
       case "streaming":
       case "framePresented": {
-        const waiting = viewerMedia.waitingForDisplay || waitingForRecoveryFrame.current;
+        const recovering = waitingForRecoveryFrame.current;
+        const waiting = viewerMedia.waitingForDisplay || recovering;
         if (message.type === "streaming") {
           if (!viewerMedia.streaming(message.attemptId)) return;
           if (NativeRemoteDesktopView)
@@ -2787,8 +2789,12 @@ export function RemoteDesktopSession({
         setMissingDisplayTarget(false);
         waitingForRecoveryFrame.current = false;
         setFrameReady(true);
-        if (waiting && canSwitchDisplay())
-          send({ type: "control", enabled: inputAllowed(current.controlling) });
+        if (waiting && canSwitchDisplay()) {
+          const enabled = inputAllowed(current.controlling);
+          send({ type: "control", enabled });
+          if (recovering && enabled && keyboard && !fullKeys)
+            setKeyboardFocusRequest((value) => value + 1);
+        }
         break;
       }
       case "fallback": {

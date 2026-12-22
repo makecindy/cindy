@@ -6245,6 +6245,28 @@ describe("remote desktop controls", () => {
         .at(-1)?.topInset,
     ).toBe(64);
   });
+  it.each(["streaming", "fallback", "dismissed", "fullKeys"])("restores only requested phone keyboard focus after recovery via %s", async (recovery) => {
+    await connect();
+    const media = (type: string, attemptId = "1") => viewerMessage({ type, attemptId, sdp: "offer" });
+    await media("iceConfig");
+    await media("offer");
+    await media("streaming");
+    await media("reconnecting");
+    const start = sent().length;
+    act(() => button("keyboard").click());
+    if (recovery === "dismissed") act(() => button("close").click());
+    if (recovery === "fullKeys") act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    await media("streaming", "stale");
+    if (recovery === "fallback") await media("fallback");
+    const enabled = () => sent().slice(start).filter(message =>
+      message.enabled && (message.type === "control" || message.type === "keyboard"),
+    ).map(message => message.type);
+    expect(enabled()).toEqual([]);
+    if (recovery === "fallback") await viewerMessage({ type: "framePresented" });
+    else await media("streaming");
+    expect(enabled()).toEqual(recovery === "dismissed" || recovery === "fullKeys"
+      ? ["control"] : ["control", "keyboard"]);
+  });
   it.each(["streaming", "fallback"])("ignores late editable clicks until fresh media via %s", async (recovery) => {
     let finish!: (result: { editable: boolean }) => void;
     const delayed = new Promise<{ editable: boolean }>((resolve) => { finish = resolve; });
