@@ -39,15 +39,16 @@ export function SystemNavigationBack({ onPress, label, disabled = false, close =
   const sidebarButton = useMemo(() => sidebarToggleLabel ? <Stack.Toolbar.Button key="sidebar" icon="sidebar.left"
     accessibilityLabel={sidebarToggleLabel} onPress={pressSidebarToggle} /> : null,
   [sidebarToggleLabel, pressSidebarToggle]);
+  const leftItems = useMemo(() => {
+    const items = [!hideBackButton ? backButton : null, sidebarButton].filter(Boolean);
+    if (items.length === 0) return null;
+    return items.length === 1 ? items[0] : items;
+  }, [hideBackButton, backButton, sidebarButton]);
   const newTaskButton = useMemo(() => <Stack.Toolbar.Button icon="square.and.pencil"
     accessibilityLabel={newTaskLabel} onPress={pressNewTask} />, [newTaskLabel, pressNewTask]);
-  const showLeftToolbar = enabled && available && (!hideBackButton || !!sidebarButton);
   return <>
     <Stack.Screen options={screenOptions} />
-    {showLeftToolbar ? <Stack.Toolbar placement="left">
-      {!hideBackButton ? backButton : null}
-      {sidebarButton}
-    </Stack.Toolbar> : null}
+    {enabled && available && leftItems ? <Stack.Toolbar placement="left">{leftItems}</Stack.Toolbar> : null}
     {enabled && available && newTask ? <Stack.Toolbar placement="right">{newTaskButton}</Stack.Toolbar> : null}
   </>;
 }
