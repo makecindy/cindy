@@ -23,6 +23,17 @@ describe('ghost WebView Main partition', () => {
     expect(ownerScopedGhostPartitionForInstalledGhost(replacement, ownerA)).not.toBe(originalPartition);
   });
 
+  it('keeps an approved memory partition stable for the same generation and rotates it on same-account replacement', () => {
+    const approval = Object.freeze({ state: 'approved' as const, revision: 'receipt-a' });
+    const ghost = { manifest: { id: 'notes' }, dir: '/plugins/notes', approval };
+    const owner = { ...ownerA, generation: 1 };
+    const partition = ownerScopedGhostPartitionForInstalledGhost(ghost, owner);
+    expect(partition).toMatch(/^cindy-ghost-owner:cloud:opaque-owner-a:notes:receipt:[a-f0-9]{64}$/);
+    expect(ownerScopedGhostPartitionForInstalledGhost(ghost, { ...owner, generation: 2 })).not.toBe(partition);
+    expect(ownerScopedGhostPartitionForInstalledGhost(ghost, owner)).toBe(partition);
+    expect(ghost.approval).toBe(approval);
+  });
+
   it('同 owner + ghost 稳定，不同 owner + 同 ghost 使用不同 session', () => {
     const partitionA = ownerScopedGhostPartition('same-ghost', ownerA);
     const partitionB = ownerScopedGhostPartition('same-ghost', ownerB);
