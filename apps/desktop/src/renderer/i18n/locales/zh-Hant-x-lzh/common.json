@@ -14192,7 +14192,7 @@
       "personality": "性情與言談之習",
       "workRules": "工作規則",
       "personalityHint": "SOUL.md · 定同伴之性情與言辭，凡用其全身分之對話皆適用。",
-      "workRulesHint": "AGENTS.md · 定行事之規，適用於在同伴專案中執行之任務。",
+      "workRulesHint": "AGENTS.md · 定同伴行事之次第、約定與當慎之事。",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（首尾空白不計）。",
       "sourceExcess": "逾限 {{excess}} 個單元，刪簡後方可存。",
       "sourceTooLong": "此文過長，修之方可存。",

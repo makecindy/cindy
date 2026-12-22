@@ -14192,7 +14192,7 @@
       "personality": "性格と話し方",
       "workRules": "作業ルール",
       "personalityHint": "SOUL.md · 仲間の完全なプロフィールを使う会話で、性格と話し方を設定します。",
-      "workRulesHint": "AGENTS.md · 仲間のプロジェクトで実行するタスクの進め方を定めます。",
+      "workRulesHint": "AGENTS.md · 仲間が作業するときの手順、取り決め、注意点を定めます。",
       "sourceLength": "{{length}} / {{limit}} UTF-16 コード単位（前後の空白を除く）。",
       "sourceExcess": "上限を {{excess}} 単位超えています。保存するには文章を短くしてください。",
       "sourceTooLong": "文章が長すぎるため保存できません。編集して続けてください。",

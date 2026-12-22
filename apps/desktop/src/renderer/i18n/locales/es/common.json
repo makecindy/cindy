@@ -14383,7 +14383,7 @@
       "personality": "Personalidad y conversación",
       "workRules": "Reglas de trabajo",
       "personalityHint": "SOUL.md · Define la personalidad y el tono en las conversaciones que usan el perfil completo del amigo.",
-      "workRulesHint": "AGENTS.md · Orienta las tareas que se ejecutan en el proyecto del amigo.",
+      "workRulesHint": "AGENTS.md · Define los pasos, las convenciones y las precauciones que sigue el amigo al trabajar.",
       "sourceLength": "{{length}} / {{limit}} unidades UTF-16 (sin espacios iniciales ni finales).",
       "sourceExcess": "Supera el límite en {{excess}} unidades. Acorta el texto para guardarlo.",
       "sourceTooLong": "El texto es demasiado largo para guardarlo. Edítalo para continuar.",

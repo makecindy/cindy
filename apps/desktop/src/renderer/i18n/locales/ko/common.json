@@ -14192,7 +14192,7 @@
       "personality": "성격과 대화 방식",
       "workRules": "작업 규칙",
       "personalityHint": "SOUL.md · 동반자의 전체 프로필을 사용하는 대화에서 성격과 말투를 설정합니다.",
-      "workRulesHint": "AGENTS.md · 동반자의 프로젝트에서 실행되는 작업의 진행 방식을 정합니다.",
+      "workRulesHint": "AGENTS.md · 동반자가 작업할 때 따를 절차, 관례, 주의 사항을 정합니다.",
       "sourceLength": "{{length}} / {{limit}} UTF-16 코드 단위(앞뒤 공백 제외).",
       "sourceExcess": "한도를 {{excess}}단위 초과했습니다. 내용을 줄여야 저장할 수 있습니다.",
       "sourceTooLong": "내용이 너무 길어 저장할 수 없습니다. 수정 후 계속하세요.",

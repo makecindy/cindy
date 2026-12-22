@@ -14192,7 +14192,7 @@
       "personality": "個性與說話習慣",
       "workRules": "工作規則",
       "personalityHint": "SOUL.md · 設定夥伴的性格與表達，適用於使用完整夥伴身分的對話。",
-      "workRulesHint": "AGENTS.md · 規定如何做事，適用於在夥伴專案中執行的任務。",
+      "workRulesHint": "AGENTS.md · 規定夥伴做事的步驟、約定和注意事項。",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（不計首尾空白）。",
       "sourceExcess": "超出 {{excess}} 個單元，縮短後才能儲存。",
       "sourceTooLong": "資料過長，修改後才能儲存。",

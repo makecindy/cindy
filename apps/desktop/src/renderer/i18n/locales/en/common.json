@@ -14261,7 +14261,7 @@
       "personality": "Personality & conversation",
       "workRules": "Work rules",
       "personalityHint": "SOUL.md · Sets personality and tone in chats using the buddy’s full identity.",
-      "workRulesHint": "AGENTS.md · Guides sessions that run in this buddy’s project.",
+      "workRulesHint": "AGENTS.md · Sets the steps, conventions, and precautions this buddy follows when working.",
       "sourceLength": "{{length}} / {{limit}} UTF-16 units (surrounding whitespace excluded).",
       "sourceExcess": "{{excess}} units over the limit. Shorten the text before saving.",
       "sourceTooLong": "This text is too long to save. Edit it to continue.",

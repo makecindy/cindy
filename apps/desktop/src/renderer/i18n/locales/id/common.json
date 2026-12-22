@@ -14245,7 +14245,7 @@
       "personality": "Kepribadian & cara bicara",
       "workRules": "Aturan kerja",
       "personalityHint": "SOUL.md · Mengatur kepribadian dan cara bicara dalam percakapan yang menggunakan identitas lengkap rekan.",
-      "workRulesHint": "AGENTS.md · Memandu tugas yang berjalan di proyek rekan ini.",
+      "workRulesHint": "AGENTS.md · Menetapkan langkah, konvensi, dan hal yang perlu diperhatikan rekan saat bekerja.",
       "sourceLength": "{{length}} / {{limit}} unit UTF-16 (tidak termasuk spasi di awal dan akhir).",
       "sourceExcess": "Melebihi {{excess}} unit; persingkat dulu sebelum bisa disimpan.",
       "sourceTooLong": "Profil terlalu panjang; ubah dulu sebelum bisa disimpan.",
