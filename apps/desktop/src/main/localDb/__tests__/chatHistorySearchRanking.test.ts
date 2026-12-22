@@ -157,4 +157,35 @@ describe('history FTS ranking through production search', () => {
     await searchChatHistoryHybrid(defaults);
     expect(plans.some(detail => detail.includes('USE TEMP B-TREE FOR ORDER BY'))).toBe(false);
   });
+
+  it('keeps underscore identifiers intact without returning scattered or space-separated noise', async () => {
+    for (let i = 0; i < 80; i++) {
+      add(`ios-noise-${i}`, 'a', 'user', 5000 + i, 'iOS app build and manifest.json build_ios');
+    }
+    for (let i = 0; i < 160; i++) {
+      add(`ios-space-${i}`, 'a', 'user', 6000 + i, 'ios build manifest');
+    }
+    add('exact-manifest', 'a', 'user', 1000, 'inspect ios_build_manifest output');
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'ios_build_manifest',
+      ftsPoolLimit: 50,
+    });
+    expect(result.hits.map(hit => hit.messageId)).toEqual(['exact-manifest']);
+  });
+
+  it('ranks exact phrase hits ahead of AND and scattered OR noise for multi-word queries', async () => {
+    for (let i = 0; i < 80; i++) {
+      add(`build-noise-${i}`, 'a', 'user', 5000 + i, 'Build Build Build step failed');
+    }
+    add('all-tokens', 'a', 'user', 2000, 'check Directory settings and targets for Build');
+    add('exact-phrase', 'a', 'user', 1000, 'edit Client/Directory.Build.targets now');
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'Directory.Build.targets',
+      ftsPoolLimit: 20,
+    });
+    expect(result.hits[0]?.messageId).toBe('exact-phrase');
+    expect(result.hits[1]?.messageId).toBe('all-tokens');
+  });
 });

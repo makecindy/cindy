@@ -15,7 +15,13 @@ import { getDbClient } from './client/current';
 import { HistoryPageBudget } from './historyPageBudget';
 import { messages as messagesTable, sessions as sessionsTable } from './schema';
 import { messageToCamel } from './mapper';
-import { fuseRRF, buildMessagesFtsMatch, extractMessagesFtsTokens } from './chatHistorySearch.pure';
+import {
+  fuseRRF,
+  buildMessagesFtsMatch,
+  buildMessagesFtsPhrase,
+  extractMessagesFtsTokens,
+  extractSqlLowerLiteralUnderscoreTokens,
+} from './chatHistorySearch.pure';
 import { buildSnippetFromContent, SNIPPET_SOURCE_MAX_CHARS } from './cjkSeg';
 import { resolveStoredWorkingDirCandidates } from './workingDirHistoryFilter';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
@@ -279,10 +285,32 @@ async function runFtsArm(
   readClient: (() => DbClient) | undefined,
 ): Promise<ArmRow[]> {
   const queryTokens = extractMessagesFtsTokens(args.query);
-  const match = buildMessagesFtsMatch(args.query, 'OR');
-  if (!match) return [];
+  const orMatch = buildMessagesFtsMatch(args.query, 'OR');
+  if (!orMatch) return [];
+  const phraseMatch = buildMessagesFtsPhrase(args.query);
+  const andMatch = buildMessagesFtsMatch(args.query, 'AND');
+  const underscoreLiterals = extractSqlLowerLiteralUnderscoreTokens(args.query);
+  const stages: Array<{ match: string; requiredLiterals: readonly string[] }> = [];
+  const pushStage = (match: string | null, requireUnderscore: boolean) => {
+    if (!match) return;
+    const requiredLiterals = requireUnderscore ? underscoreLiterals : [];
+    const key = `${match}\0${requiredLiterals.join('\0')}`;
+    if (stages.some((stage) => `${stage.match}\0${stage.requiredLiterals.join('\0')}` === key)) return;
+    stages.push({ match, requiredLiterals });
+  };
+  pushStage(phraseMatch, underscoreLiterals.length > 0);
+  pushStage(andMatch, underscoreLiterals.length > 0);
+  pushStage(orMatch, underscoreLiterals.length > 0 && queryTokens.length === 1);
   const { clause, params } = buildFilterClause(args, workdirCandidates);
-  const sql = `
+  const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
+  try {
+    const client = (readClient ?? getDbClient)();
+    const collected: ArmRow[] = [];
+    const seen = new Set<string>();
+    for (const stage of stages) {
+      if (collected.length >= limit) break;
+      const literalClause = stage.requiredLiterals.map(() => 'AND instr(lower(m.content), ?) > 0').join('\n       ');
+      const sql = `
     SELECT m.id          AS messageId,
            m.session_id  AS sessionId,
            m.role        AS role,
@@ -294,25 +322,31 @@ async function runFtsArm(
      WHERE messages_fts MATCH ?
        AND messages_fts.rank MATCH 'bm25()'
        AND ${clause}
+       ${literalClause}
      ORDER BY messages_fts.rank
      LIMIT ?`;
-  const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
-  try {
-    const rows = await (readClient ?? getDbClient)().query<{
-      messageId: string;
-      sessionId: string;
-      role: string;
-      createdAt: number;
-      content: string;
-    }>(sql, [SNIPPET_SOURCE_MAX_CHARS, match, ...params, limit]);
-    return rows.map((r) => ({
-      messageId: r.messageId,
-      sessionId: r.sessionId,
-      role: r.role,
-      createdAt: r.createdAt,
-      snippet: buildSnippetFromContent(r.content, queryTokens),
-      distance: null,
-    }));
+      const rows = await client.query<{
+        messageId: string;
+        sessionId: string;
+        role: string;
+        createdAt: number;
+        content: string;
+      }>(sql, [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...stage.requiredLiterals, limit]);
+      for (const r of rows) {
+        if (seen.has(r.messageId)) continue;
+        seen.add(r.messageId);
+        collected.push({
+          messageId: r.messageId,
+          sessionId: r.sessionId,
+          role: r.role,
+          createdAt: r.createdAt,
+          snippet: buildSnippetFromContent(r.content, queryTokens),
+          distance: null,
+        });
+        if (collected.length >= limit) break;
+      }
+    }
+    return collected;
   } catch (e) {
     log.warn(JSON.stringify({ event: 'chatHistorySearch.fts.error', error: String(e) }));
     return [];

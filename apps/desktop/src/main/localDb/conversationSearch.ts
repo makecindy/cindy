@@ -32,7 +32,14 @@ import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion.
 import { botProfiles, botSessionLinks, messages, projectAliases, sessions, sessionTaskTags, taskTags } from './schema.js';
 import { prepareChatHistorySearch } from './chatHistorySearch.js';
 import { normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
-import { buildMessagesFtsMatch, visibleTextMatchesMessagesFtsQuery } from './chatHistorySearch.pure.js';
+import {
+  buildExplicitFallbackMessagesFtsMatch,
+  buildExplicitMessagesFtsMatch,
+  isSingleUnderscoreIdentifier,
+  visibleTextContainsLiteralQuery,
+  visibleTextMatchesAllMessagesFtsTokens,
+  visibleTextMatchesMessagesFtsQuery,
+} from './chatHistorySearch.pure.js';
 import {
   collectContentHitsUntilUniqueSessions,
   fuzzyTitleMatch,
@@ -48,6 +55,8 @@ const CONTENT_MAX_PAGES = 3;
 const CONTENT_POOL_LIMIT = CONTENT_PAGE_LIMIT * CONTENT_MAX_PAGES;
 const EXPLICIT_CONTENT_PAGE_LIMIT = 200;
 const EXPLICIT_CONTENT_MAX_PAGES = 5;
+const EXACT_MATCH_SCORE_BOOST = 200;
+const ALL_TOKENS_SCORE_BOOST = 50;
 const SEARCH_ROLES = ['user', 'assistant', 'ask_user', 'plan_review'] as const;
 const ACTIVE_STATUSES = ['active'] as const;
 const VISIBLE_STATUSES = ['active', 'archived'] as const;
@@ -117,7 +126,10 @@ export async function searchConversations(
   const filters = normalizeFilters(request);
   const sessionSources = hostScope.sessionSources ?? null;
   const sortBy = normalizeSortBy(request.sortBy);
-  const skipVector = request.semanticMode === 'keyword' || parsedQuery.explicit;
+  const skipVector =
+    request.semanticMode === 'keyword' ||
+    parsedQuery.explicit ||
+    isSingleUnderscoreIdentifier(query);
   if (filters.sessionIds && filters.sessionIds.length === 0) {
     return {
       query,
@@ -223,41 +235,56 @@ export async function searchConversations(
   if (parsedQuery.explicit) {
     const hits: Array<{ session: ConversationSearchSessionSummary; hit: ConversationSearchContentHit }> = [];
     const counts = new Map<string, number>();
-    const hasUnindexedAlternative = !parsedQuery.all
-      && parsedQuery.terms.some((term) => buildMessagesFtsMatch(term.text) === null);
-    const match = hasUnindexedAlternative ? null
-      : buildMessagesFtsMatch(literalQuery, parsedQuery.all ? 'AND' : 'OR');
-    let poolCapped = false;
-    for (let page = 0; page < EXPLICIT_CONTENT_MAX_PAGES; page++) {
-      const rows = await readClient().query<{
-        rowid: number; id: string; sessionId: string; clientId: string;
-        role: ConversationSearchContentHit['role']; content: string; agentMeta: string | null; createdAt: number;
-      }>(`SELECT m.rowid, m.id, m.session_id AS sessionId, m.client_id AS clientId,
-          m.role, m.content, m.agent_meta AS agentMeta, m.created_at AS createdAt
-          FROM messages m JOIN sessions s ON s.id = m.session_id
-          WHERE m.session_id IN (SELECT value FROM json_each(?))
-            AND m.rewind_at IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
-            AND m.role IN ('user', 'assistant', 'ask_user', 'plan_review')
-            ${match ? 'AND m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?)' : ''}
-          ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?`, [
-            JSON.stringify(allowedSessionIds), ...(match ? [match] : []),
-            EXPLICIT_CONTENT_PAGE_LIMIT + 1, page * EXPLICIT_CONTENT_PAGE_LIMIT,
-          ]);
-      for (const row of rows.slice(0, EXPLICIT_CONTENT_PAGE_LIMIT)) {
-        const visible = visibleMessageTextForConversationSearch(row.role, row.content, row.agentMeta);
-        if (!matchExplicitConversationSearchText(visible, parsedQuery)) continue;
-        const count = counts.get(row.sessionId) ?? 0;
-        if (count >= 3) continue;
-        counts.set(row.sessionId, count + 1);
-        const preview = normalizeConversationContentPreview(row.role, row.content, literalQuery, 180, row.agentMeta);
-        hits.push({ session: sessionSummaries.get(row.sessionId)!, hit: {
-          messageId: row.id, messageClientId: row.clientId, role: row.role,
-          createdAt: new Date(row.createdAt).toISOString(), snippet: preview.snippet,
-          preview: preview.preview, score: 1, ftsRank: 1, vectorRank: null,
-        } });
+    const seenMessageIds = new Set<string>();
+    const explicitJoin = parsedQuery.all ? 'AND' : 'OR';
+    const phraseMatch = buildExplicitMessagesFtsMatch(parsedQuery.terms, explicitJoin);
+    const fallbackMatch = buildExplicitFallbackMessagesFtsMatch(parsedQuery.terms, explicitJoin);
+    const scanExplicitMatches = async (match: string | null, maxPages: number): Promise<boolean> => {
+      let capped = false;
+      for (let page = 0; page < maxPages; page++) {
+        const rows = await readClient().query<{
+          rowid: number; id: string; sessionId: string; clientId: string;
+          role: ConversationSearchContentHit['role']; content: string; agentMeta: string | null; createdAt: number;
+        }>(`SELECT m.rowid, m.id, m.session_id AS sessionId, m.client_id AS clientId,
+            m.role, m.content, m.agent_meta AS agentMeta, m.created_at AS createdAt
+            FROM messages m JOIN sessions s ON s.id = m.session_id
+            WHERE m.session_id IN (SELECT value FROM json_each(?))
+              AND m.rewind_at IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+              AND m.role IN ('user', 'assistant', 'ask_user', 'plan_review')
+              ${match ? 'AND m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?)' : ''}
+            ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?`, [
+              JSON.stringify(allowedSessionIds), ...(match ? [match] : []),
+              EXPLICIT_CONTENT_PAGE_LIMIT + 1, page * EXPLICIT_CONTENT_PAGE_LIMIT,
+            ]);
+        for (const row of rows.slice(0, EXPLICIT_CONTENT_PAGE_LIMIT)) {
+          if (seenMessageIds.has(row.id)) continue;
+          const visible = visibleMessageTextForConversationSearch(row.role, row.content, row.agentMeta);
+          if (!matchExplicitConversationSearchText(visible, parsedQuery)) continue;
+          seenMessageIds.add(row.id);
+          const count = counts.get(row.sessionId) ?? 0;
+          if (count >= 3) continue;
+          counts.set(row.sessionId, count + 1);
+          const preview = normalizeConversationContentPreview(row.role, row.content, query, 180, row.agentMeta);
+          hits.push({ session: sessionSummaries.get(row.sessionId)!, hit: {
+            messageId: row.id, messageClientId: row.clientId, role: row.role,
+            createdAt: new Date(row.createdAt).toISOString(), snippet: preview.snippet,
+            preview: preview.preview, score: 1, ftsRank: 1, vectorRank: null,
+          } });
+        }
+        if (rows.length <= EXPLICIT_CONTENT_PAGE_LIMIT) break;
+        capped = page === maxPages - 1;
       }
-      if (rows.length <= EXPLICIT_CONTENT_PAGE_LIMIT) break;
-      poolCapped = page === EXPLICIT_CONTENT_MAX_PAGES - 1;
+      return capped;
+    };
+    const phraseCapped = await scanExplicitMatches(phraseMatch, EXPLICIT_CONTENT_MAX_PAGES);
+    let poolCapped = phraseCapped;
+    if (!phraseCapped && fallbackMatch !== phraseMatch) {
+      const hadPhraseHits = hits.length > 0;
+      const fallbackCapped = await scanExplicitMatches(
+        fallbackMatch,
+        hadPhraseHits ? 1 : EXPLICIT_CONTENT_MAX_PAGES,
+      );
+      if (!hadPhraseHits) poolCapped = fallbackCapped;
     }
     const explicitCloudHits = await resolveCloudCompanionContentHits({
       cloudHits: await cloudHitsPromise,
@@ -266,7 +293,7 @@ export async function searchConversations(
       sessionSummaries,
       existingContentHits: hits,
       readClient,
-      query: literalQuery || query,
+      query,
       parsedQuery,
       explicit: true,
     });
@@ -312,6 +339,11 @@ export async function searchConversations(
         ? hit.ftsRank
         : null;
     if (ftsRank === null && hit.vectorRank === null) continue;
+    const scoreBoost = visibleTextContainsLiteralQuery(visibleText, query)
+      ? EXACT_MATCH_SCORE_BOOST
+      : visibleTextMatchesAllMessagesFtsTokens(visibleText, query)
+        ? ALL_TOKENS_SCORE_BOOST
+        : 0;
     contentHits.push({
       session,
       hit: {
@@ -321,7 +353,7 @@ export async function searchConversations(
         createdAt: new Date(hit.createdAt).toISOString(),
         snippet: preview.snippet,
         preview: preview.preview,
-        score: hit.score,
+        score: hit.score + scoreBoost,
         ftsRank,
         vectorRank: hit.vectorRank,
       },

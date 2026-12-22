@@ -36,20 +36,74 @@ const FTS_TOKEN_CAP = 32;
 const FTS_TOKEN_CHAR_CAP = 256;
 const FTS_MATCH_CHAR_CAP = 2_048;
 const FTS_TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*/gu;
+const COMPOUND_FTS_TOKEN_RE =
+  /(?:_+)?[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*(?:_+[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*)*(?:_+)?/gu;
+const TRAILING_PREFIX_CHAR_RE = /[\p{L}\p{N}]$/u;
+const TRAILING_HAN_CHAR_RE = /\p{Script=Han}$/u;
+
+function capSingleTokenChars(token: string): string {
+  const chars = [...token];
+  if (chars.length <= FTS_TOKEN_CHAR_CAP) {
+    return token;
+  }
+  return chars.slice(0, FTS_TOKEN_CHAR_CAP).join('');
+}
+
+function capCompoundTokenChars(token: string): string {
+  const chars = [...token];
+  if (chars.length <= FTS_TOKEN_CHAR_CAP) {
+    return token;
+  }
+  const sliced = chars.slice(0, FTS_TOKEN_CHAR_CAP).join('');
+  if (token.includes('_')) {
+    const lastUnderscore = sliced.lastIndexOf('_');
+    if (lastUnderscore > 0) {
+      const prefix = sliced.slice(0, lastUnderscore).replace(/_+$/u, '');
+      if (prefix.length > 0 && prefix.match(FTS_TOKEN_RE)) {
+        return prefix;
+      }
+    }
+  }
+  return sliced;
+}
+
+function extractRawFtsSubTokens(text: string): string[] {
+  const tokens = text.match(FTS_TOKEN_RE);
+  if (!tokens || tokens.length === 0) return [];
+  return tokens
+    .slice(0, FTS_TOKEN_CAP)
+    .map(capSingleTokenChars)
+    .filter((token) => token.length > 0);
+}
 
 export function extractMessagesFtsTokens(query: string): string[] {
-  const tokens = query.match(FTS_TOKEN_RE);
+  const tokens = query.match(COMPOUND_FTS_TOKEN_RE);
   if (!tokens || tokens.length === 0) return [];
   const capped = tokens
-    .map((token) => {
-      const chars = [...token];
-      if (chars.length <= FTS_TOKEN_CHAR_CAP) {
-        return token;
-      }
-      return chars.slice(0, FTS_TOKEN_CHAR_CAP).join('');
-    })
+    .map(capCompoundTokenChars)
     .filter((token) => token.length > 0);
   return [...new Set(capped)].slice(0, FTS_TOKEN_CAP);
+}
+
+function isSqlLowerSafeLiteral(token: string): boolean {
+  for (const ch of token) {
+    if ((ch.codePointAt(0) ?? 0) <= 0x7f) continue;
+    if (ch.toLowerCase() !== ch.toUpperCase()) return false;
+  }
+  return true;
+}
+
+export function extractSqlLowerLiteralUnderscoreTokens(query: string): string[] {
+  return extractMessagesFtsTokens(query)
+    .filter((token) => token.includes('_') && isSqlLowerSafeLiteral(token))
+    .map((token) => token.toLowerCase());
+}
+
+export function isSingleUnderscoreIdentifier(query: string): boolean {
+  const trimmed = query.trim();
+  if (!trimmed || !trimmed.includes('_') || /\s/.test(trimmed)) return false;
+  const tokens = extractMessagesFtsTokens(trimmed);
+  return tokens.length === 1 && tokens[0] === trimmed;
 }
 
 export function tokenizeVisibleMessagesFtsText(text: string): string[] {
@@ -70,20 +124,75 @@ function indexOfTokenSequence(haystack: readonly string[], needle: readonly stri
   return -1;
 }
 
+function visibleTextMatchesToken(
+  lowerVisibleText: string,
+  haystack: readonly string[],
+  token: string,
+): boolean {
+  if (token.includes('_')) {
+    return lowerVisibleText.includes(token.toLowerCase());
+  }
+  const needle = tokenizeVisibleMessagesFtsText(token);
+  if (needle.length === 0) return false;
+  return indexOfTokenSequence(haystack, needle) >= 0;
+}
+
 export function visibleTextMatchesMessagesFtsQuery(visibleText: string, query: string): boolean {
   if (!visibleText) return false;
+  const tokens = extractMessagesFtsTokens(query);
+  if (tokens.length === 0) return false;
+  const lowerVisibleText = visibleText.toLowerCase();
   const haystack = tokenizeVisibleMessagesFtsText(visibleText);
   if (haystack.length === 0) return false;
-  for (const token of extractMessagesFtsTokens(query)) {
-    const needle = tokenizeVisibleMessagesFtsText(token);
-    if (needle.length === 0) continue;
-    if (indexOfTokenSequence(haystack, needle) >= 0) return true;
+  for (const token of tokens) {
+    if (visibleTextMatchesToken(lowerVisibleText, haystack, token)) return true;
   }
   return false;
 }
 
+export function visibleTextMatchesAllMessagesFtsTokens(visibleText: string, query: string): boolean {
+  if (!visibleText) return false;
+  const tokens = extractMessagesFtsTokens(query);
+  if (tokens.length <= 1) return false;
+  const lowerVisibleText = visibleText.toLowerCase();
+  const haystack = tokenizeVisibleMessagesFtsText(visibleText);
+  if (haystack.length === 0) return false;
+  return tokens.every((token) => visibleTextMatchesToken(lowerVisibleText, haystack, token));
+}
+
+export function visibleTextContainsLiteralQuery(visibleText: string, query: string): boolean {
+  const trimmed = query.trim();
+  if (!trimmed || !visibleText) return false;
+  return visibleText.toLowerCase().includes(trimmed.toLowerCase());
+}
+
 function quoteFtsToken(token: string): string {
   return `"${token.replace(/"/g, '""')}"`;
+}
+
+export function buildMessagesFtsPhrase(
+  text: string,
+  options?: { prefix?: boolean },
+): string | null {
+  const subTokens = extractRawFtsSubTokens(text);
+  if (subTokens.length === 0) return null;
+  const suffix =
+    options?.prefix === true &&
+    TRAILING_PREFIX_CHAR_RE.test(text) &&
+    !TRAILING_HAN_CHAR_RE.test(text) &&
+    (subTokens.length > 1 || [...subTokens[0]!].length >= 2)
+      ? '*'
+      : '';
+  const maxBodyLength = FTS_MATCH_CHAR_CAP - 2 - suffix.length;
+  let body = '';
+  for (const subToken of subTokens) {
+    const part = cjkSeg(subToken) ?? subToken;
+    const next = body ? `${body} ${part}` : part;
+    if (next.length > maxBodyLength) break;
+    body = next;
+  }
+  if (!body) return null;
+  return `${quoteFtsToken(body)}${suffix}`;
 }
 
 export function buildFtsMatch(query: string): string | null {
@@ -98,10 +207,49 @@ export function buildMessagesFtsMatch(
 ): string | null {
   const tokens = extractMessagesFtsTokens(query);
   if (tokens.length === 0) return null;
-  return joinQuotedTokens(
-    tokens.map((token) => quoteFtsToken(cjkSeg(token) ?? token)),
-    join,
-  );
+  const phrases = tokens
+    .map((token) => buildMessagesFtsPhrase(token))
+    .filter((phrase): phrase is string => phrase !== null);
+  return joinQuotedTokens(phrases, join);
+}
+
+export function buildExplicitMessagesFtsMatch(
+  terms: readonly { text: string }[],
+  join: 'AND' | 'OR',
+): string | null {
+  if (terms.length === 0) return null;
+  const phrases: string[] = [];
+  for (const term of terms) {
+    const phrase = buildMessagesFtsPhrase(term.text, { prefix: true });
+    if (phrase === null) {
+      if (join === 'OR') return null;
+      continue;
+    }
+    phrases.push(phrase);
+  }
+  if (phrases.length === 0) return null;
+  return joinQuotedTokens(phrases, join);
+}
+
+export function buildExplicitFallbackMessagesFtsMatch(
+  terms: readonly { text: string }[],
+  join: 'AND' | 'OR',
+): string | null {
+  if (terms.length === 0) return null;
+  const termClauses: string[] = [];
+  for (const term of terms) {
+    const subTokens = [...new Set(extractRawFtsSubTokens(term.text))];
+    if (subTokens.length === 0) {
+      if (join === 'OR') return null;
+      continue;
+    }
+    const quoted = subTokens.map((token) => quoteFtsToken(cjkSeg(token) ?? token));
+    const clause = joinQuotedTokens(quoted, 'OR');
+    if (!clause) continue;
+    termClauses.push(join === 'AND' && quoted.length > 1 ? `(${clause})` : clause);
+  }
+  if (termClauses.length === 0) return null;
+  return joinQuotedTokens(termClauses, join);
 }
 
 function joinQuotedTokens(quoted: readonly string[], join: 'AND' | 'OR'): string | null {

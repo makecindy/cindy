@@ -1,4 +1,5 @@
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
+import { parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
 import type {
   ConversationSearchContentHit,
   ConversationSearchResultItem,
@@ -104,6 +105,11 @@ export function mergeConversationSearchResults({
       if (existing.titleScore !== null) {
         existing.matchKind = 'both';
         existing.rankScore += 50_000 + hit.score * 10;
+      } else {
+        const candidateRankScore = 1_000_000 + hit.score * 10 - i;
+        if (candidateRankScore > existing.rankScore) {
+          existing.rankScore = candidateRankScore;
+        }
       }
       continue;
     }
@@ -192,12 +198,12 @@ export function normalizeConversationContentPreview(
   agentMeta?: string | null,
 ): NormalizedConversationContentPreview {
   const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta);
-  const ranges = keywordRanges(visibleText, query);
-  const snippet = ranges.length > 0 ? visibleSnippet(visibleText, ranges[0], max) : null;
+  const anchor = primaryKeywordRange(visibleText, query);
+  const snippet = anchor ? visibleSnippet(visibleText, anchor, max) : null;
   return {
     preview: textPreview(visibleText, max),
     snippet,
-    keywordMatchedVisibleText: ranges.length > 0,
+    keywordMatchedVisibleText: anchor !== null,
   };
 }
 
@@ -311,51 +317,54 @@ function preferredObjectText(obj: Record<string, unknown>): string {
     .join(' ');
 }
 
-function keywordRanges(text: string, query: string): Array<{ start: number; end: number }> {
-  const tokens = [...new Set(query.match(/[\p{L}\p{N}]+/gu) ?? [])]
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0)
-    .sort((a, b) => b.length - a.length);
-  if (tokens.length === 0 || !text) return [];
+const KEYWORD_TOKEN_RE =
+  /(?:_+)?[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*(?:_+[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*)*(?:_+)?/gu;
 
-  const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function findRangesForTokens(
+  text: string,
+  tokens: readonly string[],
+): Array<{ start: number; end: number }> {
+  if (tokens.length === 0 || !text) return [];
   const ranges: Array<{ start: number; end: number }> = [];
   for (const token of tokens) {
-    const lowerToken = token.toLowerCase();
-    let index = lowerText.indexOf(lowerToken);
-    while (index >= 0) {
-      const endUnit = index + lowerToken.length - 1;
-      if (index >= foldOffsetToOrig16.length || endUnit >= foldOffsetToOrig16.length) break;
-      const next = {
-        start: foldOffsetToOrig16[index]!,
-        end: foldOffsetToOrig16[endUnit]! + codePointLenAt(text, foldOffsetToOrig16[endUnit]!),
-      };
+    const matcher = new RegExp(escapeRegExp(token), 'giu');
+    for (const match of text.matchAll(matcher)) {
+      const start = match.index;
+      if (start === undefined) continue;
+      const end = start + match[0].length;
+      const next = { start, end };
       if (next.end > next.start && !ranges.some((range) => rangesOverlap(range, next))) {
         ranges.push(next);
       }
-      index = lowerText.indexOf(lowerToken, index + lowerToken.length);
     }
   }
   return ranges.sort((a, b) => a.start - b.start);
 }
 
-function codePointLenAt(text: string, pos: number): number {
-  return (text.codePointAt(pos) ?? 0) > 0xffff ? 2 : 1;
-}
-
-function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16: number[] } {
-  const foldOffsetToOrig16: number[] = [];
-  let lowerText = '';
-  let orig16 = 0;
-  for (const ch of text) {
-    const folded = ch.toLowerCase();
-    lowerText += folded;
-    for (let k = 0; k < folded.length; k += 1) {
-      foldOffsetToOrig16.push(orig16);
-    }
-    orig16 += ch.length;
+function primaryKeywordRange(text: string, query: string): { start: number; end: number } | null {
+  if (!text) return null;
+  const parsed = parseConversationSearchQuery(query);
+  if (parsed.explicit) {
+    const explicitTokens = [
+      ...new Set(parsed.terms.map((term) => term.text).filter((termText) => termText.length > 0)),
+    ].sort((a, b) => b.length - a.length);
+    return findRangesForTokens(text, explicitTokens)[0] ?? null;
   }
-  return { lowerText, foldOffsetToOrig16 };
+  const tokens = [...new Set(query.match(KEYWORD_TOKEN_RE) ?? [])]
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0)
+    .sort((a, b) => b.length - a.length);
+  if (tokens.length === 0) return null;
+  const trimmed = query.trim();
+  if (trimmed && !tokens.includes(trimmed)) {
+    const exactHit = findRangesForTokens(text, [trimmed])[0];
+    if (exactHit) return exactHit;
+  }
+  return findRangesForTokens(text, tokens)[0] ?? null;
 }
 
 function visibleSnippet(text: string, range: { start: number; end: number }, max: number): string {

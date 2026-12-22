@@ -354,6 +354,156 @@ describe('explicit task search', () => {
       expect(querySpy).toHaveBeenCalledTimes(5);
     } finally { clearCurrentDbClient(client); db.close(); }
   });
+
+  it('uses FTS phrase pre-filtering for quoted queries without requiring + or match-all', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'target', 100, null);
+      insertSearchSession(db, 'noise', 9000, null);
+      const longPreamble = `iOS build step ${'x'.repeat(240)} manifest.json `;
+      add('old-exact-manifest', 'target', `${longPreamble}updated ios_build_manifest path`, 100);
+      add('old-exact-phrase', 'target', `login check ${'y'.repeat(240)} failed with login error today`, 110);
+      for (let index = 0; index < 1050; index++) {
+        add(`noise-${index}`, 'noise', `iOS build ${index} and manifest.json with login retry`, 1000 + index);
+      }
+
+      const quotedUnderscore = await searchConversations({ query: '"ios_build_manifest"' });
+      expect(quotedUnderscore.poolCapped).toBe(false);
+      expect(quotedUnderscore.results.map((item) => item.session.id)).toEqual(['target']);
+      expect(quotedUnderscore.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-manifest']);
+      expect(quotedUnderscore.results[0]?.contentHit?.snippet).toContain('ios_build_manifest');
+
+      const quotedPrefix = await searchConversations({ query: '"ios_build_man"' });
+      expect(quotedPrefix.poolCapped).toBe(false);
+      expect(quotedPrefix.results.map((item) => item.session.id)).toEqual(['target']);
+      expect(quotedPrefix.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-manifest']);
+
+      const quotedPhrase = await searchConversations({ query: '"login error"' });
+      expect(quotedPhrase.poolCapped).toBe(false);
+      expect(quotedPhrase.results.map((item) => item.session.id)).toEqual(['target']);
+      expect(quotedPhrase.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-phrase']);
+      expect(quotedPhrase.results[0]?.contentHit?.snippet).toContain('login error');
+
+      const curlyQuoted = await searchConversations({ query: '“ios_build_manifest”' });
+      expect(curlyQuoted.poolCapped).toBe(false);
+      expect(curlyQuoted.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-manifest']);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('preserves explicit substring matches for mid-word, Porter stem, combining mark, and structured JSON messages', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      for (const id of ['midword', 'porter', 'combining', 'json-nl', 'json-blocks']) {
+        insertSearchSession(db, id, 100, null);
+      }
+      add('m-midword', 'midword', 'prelogin error and ios_build_manifest', 100);
+      add('m-porter', 'porter', 'foo running fast', 110);
+      add('m-combining', 'combining', 'foo cafe\u0301teria open', 120);
+      add('m-json-nl', 'json-nl', JSON.stringify([{ type: 'text', text: 'login\nerror' }]), 130);
+      add('m-json-blocks', 'json-blocks', JSON.stringify([{ type: 'text', text: 'login' }, { type: 'text', text: 'error' }]), 140);
+
+      const loginError = await searchConversations({ query: '"login error"' });
+      expect(loginError.results.map((item) => item.session.id).sort()).toEqual([
+        'json-blocks',
+        'json-nl',
+        'midword',
+      ]);
+
+      const midUnderscore = await searchConversations({ query: '"os_build_manifest"' });
+      expect(midUnderscore.results.map((item) => item.session.id)).toEqual(['midword']);
+
+      const porterPrefix = await searchConversations({ query: '"foo runn"' });
+      expect(porterPrefix.results.map((item) => item.session.id)).toEqual(['porter']);
+
+      const combiningPrefix = await searchConversations({ query: '"foo cafe\u0301"' });
+      expect(combiningPrefix.results.map((item) => item.session.id)).toEqual(['combining']);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('skips vector noise for single underscore identifiers and promotes exact literal content matches', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    try {
+      insertSearchSession(db, 'scattered', 300, null);
+      insertSearchSession(db, 'exact', 200, null);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run('m-scatter', 'c-scatter', 'scattered', 'assistant', 'iOS app build step', 300, null);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run('m-exact', 'c-exact', 'exact', 'assistant', 'read Directory.Build.targets now', 200, null);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run('m-partial', 'c-partial', 'scattered', 'assistant', 'Build Build Build', 250, null);
+
+      mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+        hits: [],
+        sessions: {},
+        vectorUsed: false,
+        vectorSkipReason: null,
+        nextOffset: null,
+        hasMore: false,
+        poolSize: 0,
+        poolCapped: false,
+      });
+      await searchConversations({ query: 'ios_build_manifest' });
+      expect(mocks.searchChatHistoryHybrid).toHaveBeenLastCalledWith(
+        expect.objectContaining({ query: 'ios_build_manifest', skipVector: true }),
+      );
+
+      mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+        hits: [
+          {
+            messageId: 'm-partial',
+            sessionId: 'scattered',
+            role: 'assistant',
+            createdAt: 250,
+            snippet: 'Build Build Build',
+            score: 0.03,
+            ftsRank: 1,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{ id: 'm-partial', sessionId: 'scattered', role: 'assistant', content: 'Build Build Build', toolUseId: null, agentMeta: null, createdAt: 250, rewindAt: null, isHit: true }],
+          },
+          {
+            messageId: 'm-exact',
+            sessionId: 'exact',
+            role: 'assistant',
+            createdAt: 200,
+            snippet: 'read Directory.Build.targets now',
+            score: 0.01,
+            ftsRank: 2,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{ id: 'm-exact', sessionId: 'exact', role: 'assistant', content: 'read Directory.Build.targets now', toolUseId: null, agentMeta: null, createdAt: 200, rewindAt: null, isHit: true }],
+          },
+        ],
+        sessions: {},
+        vectorUsed: false,
+        vectorSkipReason: null,
+        nextOffset: null,
+        hasMore: false,
+        poolSize: 2,
+        poolCapped: false,
+      });
+      const ranked = await searchConversations({ query: 'Directory.Build.targets', semanticMode: 'keyword' });
+      expect(ranked.results.map((item) => item.session.id)).toEqual(['exact', 'scattered']);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
 });
 
 describe('conversationSearch remote project aliases', () => {
