@@ -701,7 +701,7 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
   }
 
   const unsubscribeMarketRouteRemoval = runtime.onPluginMarketRouteRemoved?.(runtimeId => {
-    if (isOwnerCurrent()) service.clearUninstalledPluginAttention(runtimeId);
+    if (isOwnerCurrent()) service.clearUninstalledPluginAttention(runtimeId, getActiveAppSession());
   });
   const unsubscribeResume = runtime.onResumeAfterDesktop?.(() => {
     void onWriteAuthorityResumed().catch(() => {});
@@ -796,10 +796,10 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
   }
 
   function settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string, releaseId?: string): void {
-    if (closed) return;
+    if (closed || !isOwnerCurrent()) return;
     const completedReleaseId = releaseId ?? Object.values(ledger.read().installations)
       .find(record => record.pluginId === pluginId && record.installed)?.releaseId;
-    service.settleManualMarketInstall(pluginId, deferred, runtimeId, completedReleaseId);
+    service.settleManualMarketInstall(pluginId, deferred, runtimeId, completedReleaseId, getActiveAppSession());
   }
 
   function resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {

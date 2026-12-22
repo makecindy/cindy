@@ -8902,6 +8902,66 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it('preserves another owner consent hold when a previous owner install finishes cleanup', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const ownerA = { ...runtime.session };
+    const installedDirA = runtime.ghosts[0]!.dir;
+    const oldManifest = manifest(item.ghostId, '1.0.0');
+    const cleanupEntered = deferred();
+    const releaseCleanup = deferred();
+    const realRm = fs.promises.rm;
+    let committedA = false;
+    const baseInstall = runtime.install.getMockImplementation()!;
+    runtime.install.mockImplementationOnce(async (archive, options) => {
+      const ghost = await baseInstall(archive, options);
+      committedA = true;
+      return ghost;
+    });
+    const rmSpy = vi.spyOn(fs.promises, 'rm').mockImplementation(async (target, options) => {
+      if (committedA) {
+        committedA = false;
+        cleanupEntered.resolve();
+        await releaseCleanup.promise;
+      }
+      return realRm(target, options);
+    });
+    const pendingInstall = h.service.install(
+      item.id,
+      { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+      TEST_INSTALL_CONTEXT,
+    );
+    try {
+      await cleanupEntered.promise;
+      runtime.session = { ...ownerA, dataOwnerId: 'user-2', generation: ownerA.generation + 1 };
+      h.service.notifyIdleOwnerChanged();
+      runtime.ghosts = [{ manifest: oldManifest, dir: installedDirA, enabled: true }];
+      h.ledger.upsertInstallation({
+        ...recordForTest(item),
+        releaseId: 'release-1',
+        version: '1.0.0',
+        manifestDigest: ghostManifestDigest(oldManifest),
+      });
+      await h.service.snapshot();
+      const ownerBHold = h.service.listAutomaticUpdateAttention();
+      expect(ownerBHold).toEqual([expect.objectContaining({
+        pluginId: item.id,
+        releaseKey: item.currentRelease.id,
+      })]);
+      releaseCleanup.resolve();
+      await pendingInstall;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(ownerBHold);
+      h.service.clearUninstalledPluginAttention(item.ghostId, ownerA);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(ownerBHold);
+      h.service.clearUninstalledPluginAttention(item.ghostId);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      releaseCleanup.resolve();
+      rmSpy.mockRestore();
+      await pendingInstall.catch(() => undefined);
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('reconciles a newer foreground catalog instead of joining an older in-flight snapshot', async () => {
     const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     const releaseDetail = deferred();
