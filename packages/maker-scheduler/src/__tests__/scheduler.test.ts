@@ -4331,9 +4331,13 @@ describe('Scheduler', () => {
 
   it('recurring fire updates lastFiredAt and recomputes nextFireAt', async () => {
     const sch = await h.scheduler.create({ ...baseInput });
+    const starts: SchedulerEvent[] = [];
+    h.scheduler.on('fired', (event) => starts.push(event));
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
     await h.scheduler.tick();
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).not.toHaveProperty('lastFiredAt');
     const after = await h.storage.get(sch.id);
     expect(after?.status).toBe('active');
     expect(after?.lastFiredAt).toBe(Date.UTC(2026, 0, 1, 0, 1, 5));
@@ -4681,6 +4685,8 @@ describe('Scheduler', () => {
     const events: string[] = [];
     let firedRunId: string | undefined;
     let deferredRunId: string | undefined;
+    const deferrals: SchedulerEvent[] = [];
+    local.scheduler.on('deferred', (event) => deferrals.push(event));
     local.scheduler.on('fired', (e) => { firedRunId = e.runId; });
     local.scheduler.on('completed', () => events.push('completed'));
     local.scheduler.on('failed', () => events.push('failed'));
@@ -4698,6 +4704,7 @@ describe('Scheduler', () => {
     expect(events).toContain('deferred');
     expect(deferredRunId).toBe(firedRunId);
     expect(after?.lastFiredAt).toBeUndefined();
+    expect(deferrals).toMatchObject([{ revertedFire: { firedAt: runAt, lastFiredAt: undefined } }]);
   });
 
   it('escalates retry delay and logs warning on sustained consecutive deferrals, then resets after running', async () => {
@@ -4954,6 +4961,30 @@ describe('Scheduler', () => {
       e.scheduleId === sch.id,
     );
     expect(changedAfterCompletedIndex).toBeGreaterThan(completedIndex);
+  });
+
+  it('publishes the persisted start while paused and retains it when a manual run is cancelled', async () => {
+    const started = Promise.withResolvers<void>();
+    const local = makeHarness({
+      runnerImpl: (_schedule, ctx) => new Promise((_, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        started.resolve();
+      }),
+    });
+    const sch = await local.scheduler.create(baseInput);
+    const paused = await local.scheduler.pause(sch.id);
+    const events: SchedulerEvent[] = [];
+    local.scheduler.on('fired', (event) => events.push(event));
+    local.scheduler.on('changed', (event) => events.push(event));
+    const running = local.scheduler.runNow(sch.id);
+    await started.promise;
+    const during = await local.storage.get(sch.id);
+    expect(during).toMatchObject({ status: 'paused', nextFireAt: paused.nextFireAt, lastFiredAt: local.clock.now() });
+    expect(events).toMatchObject([{ type: 'fired', scheduleId: sch.id, lastFiredAt: during?.lastFiredAt }]);
+    await local.scheduler.pause(sch.id);
+    await running;
+    expect((await local.scheduler.listRuns(sch.id))[0].status).toBe('aborted');
+    expect((await local.storage.get(sch.id))?.lastFiredAt).toBe(during?.lastFiredAt);
   });
 
   it('runNow updates lastFiredAt but keeps nextFireAt; emits changed', async () => {
@@ -6179,7 +6210,7 @@ describe('Scheduler', () => {
     expect(runs[0].id).toBe(runId);
     expect(runs[0].readAt).toBe(runs[0].finishedAt);
     expect(events).toEqual([
-      { type: 'fired', scheduleId: sch.id, runId, silent: true },
+      { type: 'fired', scheduleId: sch.id, runId, silent: true, lastFiredAt: runs[0].firedAt },
       { type: 'session-bound', scheduleId: sch.id, runId, sessionId: 'sess-silent' },
       { type: 'silenced', scheduleId: sch.id, runId, sessionId: 'sess-silent' },
       { type: 'completed', scheduleId: sch.id, runId, sessionId: 'sess-silent', silenced: true },

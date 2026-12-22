@@ -1,3 +1,4 @@
+import { stageTaskImages, taskImageMessages, type TaskImageProof } from '../task-migration/taskImageCore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, promises as fsp, lstatSync, unlinkSync, type BigIntStats } from 'node:fs';
 import path from 'node:path';
@@ -212,7 +213,8 @@ export interface CommitShareImportRuntimeScope {
     peerCopy?: {
       dividerId?: string;
       sourceSessionId: string;
-      prepare(messageId: string, provider: string): void;
+      stageImage?: Parameters<typeof stageTaskImages>[4];
+      prepare(messageId: string, provider: string, images?: Omit<TaskImageProof, 'database'>): void;
     };
     externalTranscripts?: ReadonlyMap<string, string>;
   };
@@ -990,8 +992,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
     const peerCopy = runtimeScope.migration?.peerCopy;
     if (peerCopy && (sessionSnapshot.migrationSourceId !== peerCopy.sourceSessionId ||
         manifest.orca || manifest.agentKind !== 'acp' || manifest.exportFidelity !== 'db-only' ||
-        manifest.transcripts.length || manifest.activeSdkSessionId || manifest.sdkSessionIds.length ||
-        manifest.counts.media || mediaMap.some((entry) => entry.zipPath)))
+        manifest.transcripts.length || manifest.activeSdkSessionId || manifest.sdkSessionIds.length))
       throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
 
     const workerPlans: WorkerImportPlan[] = [];
@@ -1316,7 +1317,13 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       const sharedMediaRoot =
         opts.sharedMediaRootOverride ??
         ports.sharedMediaRoot();
-      for (const entry of mediaMap) {
+      const taskImages = peerCopy ? await stageTaskImages(messages, mediaMap, manifest.counts.media,
+        file => guarded(async () => {
+          const entry = zip.file(file);
+          if (!entry) throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
+          return entry.async('nodebuffer');
+        }), peerCopy.stageImage) : [];
+      for (const entry of peerCopy ? [] : mediaMap) {
         if (!entry.zipPath) continue;
         const file = zip.file(entry.zipPath);
         if (!file) continue;
@@ -1718,12 +1725,14 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                 rewindAt: null,
               });
             }
-            peerCopy.prepare(dbMessages[0].id, leadSessionRow.providerId);
+            peerCopy.prepare(dbMessages[0].id, leadSessionRow.providerId, taskImages.length
+              ? { refs: taskImages, messages: taskImageMessages(rawLeadDbMessages, taskImages) } : undefined);
           }
           runtimeScope.migration?.beforeCommit?.();
           const input = {
             session: leadSessionRow,
             messages: dbMessages,
+            ...(taskImages.length && { taskImages }),
             ...(conflictExisting.length > 0 ? { replaceSessions: conflictExisting } : {}),
             ...(orcaTxArgs ? { orca: orcaTxArgs } : {}),
           };

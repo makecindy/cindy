@@ -17,7 +17,7 @@ import {
   type ContextSheetMediaAsset,
 } from '@/session/useContextSheetMediaAssets';
 
-const STRIP_THUMB_SIZE = 80;
+const STRIP_THUMB_SIZE = 96;
 const SELECT_HIT_SIZE = 44;
 const GRID_COLUMNS = 3;
 

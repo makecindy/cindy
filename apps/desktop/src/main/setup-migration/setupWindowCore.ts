@@ -12,6 +12,7 @@ import { errorCode } from './apply.js';
 import type { createSetupApplyFence } from './setupApplyWriterCore.js';
 import type { SetupCheck } from './setupExecutionCore.js';
 import type { SetupMigrationService } from './service.js';
+import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { SetupActionScope } from './setupMigrationActionsCore.js';
 import { createSetupWindowHandoff, SETUP_HOST_EXECUTION_CHANNEL } from './setupWindowHandoffCore.js';
 
@@ -52,8 +53,9 @@ type Routed = {
 };
 
 export function dispatchSetupApply(event: IpcMainInvokeEvent, raw: unknown, emit: (progress: SetupMigrationProgress) => void,
-  local: (continuation?: SetupApplyContinuation) => Promise<SetupMigrationApplyResponse>): Promise<SetupMigrationApplyResponse> {
-  const hosted = routeSetupApply(event, raw, emit);
+  local: (continuation?: SetupApplyContinuation) => Promise<SetupMigrationApplyResponse>,
+  consent?: GhostInstallConsentPrompt): Promise<SetupMigrationApplyResponse> {
+  const hosted = routeSetupApply(event, raw, emit, consent);
   return hosted ? hosted.then(routed => routed ? continueSetupApply(routed, local) : local()) : local();
 }
 
@@ -77,7 +79,7 @@ async function continueSetupApply(routed: Routed,
 }
 
 function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
-  emit: (progress: SetupMigrationProgress) => void): Promise<Routed | null> | null {
+  emit: (progress: SetupMigrationProgress) => void, consent?: GhostInstallConsentPrompt): Promise<Routed | null> | null {
   const native = windowServices;
   const port = hostApply;
   const owner = native?.owner();
@@ -113,6 +115,7 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
         }
       },
       progress: item => emit({ ...item, planId: request.planId }),
+      ...(consent ? { consent } : {}),
     });
     const close = async () => {
       open = false;
@@ -132,11 +135,14 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
       verify();
       const reply = await port.call(document, { ticket, planId: request.planId, deviceId: request.deviceId });
       await close();
-      const response = reply as SetupMigrationApplyResponse;
-      if (!handoff.offer || !handoff.results || !isDeepStrictEqual(response?.results, handoff.results)) {
+      const receipt = reply as SetupMigrationApplyResponse;
+      if (!handoff.offer || !handoff.results || !isDeepStrictEqual(receipt?.results, handoff.results)) {
         throw createIpcError('RESULT_UNKNOWN', 'Migration result could not be confirmed');
       }
       fence.settled(handoff.offer);
+      const response = handoff.skipped.length ? {
+        ...receipt, results: [...receipt.results, ...handoff.skipped.map(key => ({ key, outcome: 'skipped' as const }))],
+      } : receipt;
       const settled = async () => {
         if (!Array.isArray(response.checklist)) return response;
         const checklist = await native.service.refreshChecklist(response.checklist).catch(() => response.checklist);

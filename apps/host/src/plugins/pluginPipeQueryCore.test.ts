@@ -67,7 +67,9 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
-import { ghostInstallApprovalToken, type GhostPipeCompanionsChanged, type InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import {
+  ghostInstallApprovalToken, type GhostPipeCompanionsChanged, type GhostResourceUsageResult, type InstalledGhost,
+} from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { SLOW_FS_MARK } from '../loaders/test-slow-fs.js';
@@ -81,6 +83,10 @@ import {
   type HostPluginPipeQueryPorts,
 } from './pluginPipeQueryCore.js';
 import { createHostPluginRuntime } from './runtime.js';
+import { createHostPluginHostRequests } from './pluginHostRequestCore.js';
+import { attachHostPluginSyncLink } from './pluginDeviceSyncAssembly.js';
+import { DEVICE_SYNC_KEY_FILE_NAME } from '../../../desktop/src/main/device-sync-keys/keyStoreCore.js';
+import { generateDeviceSyncIdentity } from '../../../desktop/src/main/device-sync-keys/crypto.js';
 
 const HOLD_MESSAGE = 'HOST_PROFILE_IN_USE_BY_DESKTOP: query fixture hold';
 const silentLog = {
@@ -205,6 +211,7 @@ async function createQueryRuntimeFixture(
     }>;
     onStatement?: (sql: string) => void;
     runningSessions?: Set<string>;
+    credentials?: Parameters<typeof createHostPluginRuntime>[0]['credentials'];
     isProfileHeld?: () => boolean;
     assertWritable?: () => void;
     maintenance?: { closed: boolean; assertAccepting(): void };
@@ -290,7 +297,7 @@ async function createQueryRuntimeFixture(
     ownerId,
     manager,
     assets: { bridgeSource: '', executablePath: undefined, nodeWorker: '', libraryWorker: '', close: async () => {} },
-    credentials: { read: () => null, write() {}, remove: () => true },
+    credentials: opts.credentials ?? { read: () => null, write() {}, remove: () => true },
     getLoginEmail: () => null,
     modelRouteSources: opts.modelRouteSources ?? (() => ({ localViews: async () => [], localAgents: () => [] })),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
@@ -326,7 +333,7 @@ async function createQueryRuntimeFixture(
   return { cleanup, profile, ownerId, db, dbClient, manager, runtime, installed, pages, sandbox, runningSessions, revealed };
 }
 
-test('host-request routes control-points and org-im-status and fails closed on unsupported host kinds', async t => {
+test('host-request routes control-points, org-im-status and resource-usage and fails closed on unsupported host kinds', async t => {
   const f = await createQueryRuntimeFixture(t);
   t.after(() => setOrgImLaneSource('wecom', null));
   const page = f.pages.get('query-full')!;
@@ -391,10 +398,15 @@ test('host-request routes control-points and org-im-status and fails closed on u
   assert.equal(mediaInvalid.ok, false);
   assert.equal(mediaInvalid.errorCode, 'INVALID_REQUEST');
 
-  await assert.rejects(
+  const [usage, sameSample] = await Promise.all([
     page.send('send', { type: 'host-request', kind: 'resource-usage' }),
-    /UNSUPPORTED_CAPABILITY/,
-  );
+    page.send('send', { type: 'host-request', kind: 'resource-usage' }),
+  ]) as GhostResourceUsageResult[];
+  assert.equal(usage!.ok, true);
+  assert.ok(usage!.machine.memoryTotalBytes! > 0);
+  assert.ok(usage!.machine.cpuLogicalCores! > 0);
+  assert.deepEqual({ plugin: usage!.plugin, gpu: usage!.gpu }, { plugin: { memoryBytes: null, cpuPercent: null }, gpu: { memoryBytes: null } });
+  assert.equal(sameSample!.capturedAt, usage!.capturedAt);
   await assert.rejects(
     page.send('send', { type: 'host-request', kind: 'unknown-host-kind' }),
     /INVALID_PARAMS/,
@@ -898,7 +910,7 @@ test('tasks-request serves own tasks, runs, messages, and single-writer setHidde
     data: { operations: string[]; hiddenTasks: boolean };
   };
   assert.equal(capsA.ok, true);
-  assert.deepEqual(capsA.data.operations, [...HOST_PLUGIN_TASK_OPERATIONS]);
+  assert.deepEqual(capsA.data.operations, [...HOST_PLUGIN_TASK_OPERATIONS, 'models']);
   assert.equal(capsA.data.hiddenTasks, true);
 
   const capsB = await pageB.send('send', { type: 'tasks-request', kind: 'capabilities' }) as {
@@ -978,6 +990,39 @@ test('tasks-request serves own tasks, runs, messages, and single-writer setHidde
   };
   assert.equal(imDenied.ok, false);
   assert.equal(imDenied.error.code, 'PERMISSION_DENIED');
+
+  const imCaps = await pageA.send('send', { type: 'tasks-request', kind: 'capabilities' }) as { data: Record<string, unknown> };
+  assert.deepEqual(
+    ['imProjects', 'imProjectOverrides', 'imProjectRestore', 'companionImLanes'].map(flag => imCaps.data[flag]),
+    [false, false, false, false],
+  );
+  const receiptCount = () => (f.db.prepare('SELECT COUNT(*) AS n FROM plugin_task_requests').get() as { n: number }).n;
+  const receiptsBeforeIm = receiptCount();
+  const projects = 'Shared IM projects are unavailable on this Host';
+  const lanes = 'IM task lanes are unavailable on this Host';
+  const lane = { botId: 'bot-1', routeKey: 'chat-1' };
+  const imRequests: Array<[Record<string, unknown>, string]> = [
+    [{ kind: 'imProjects' }, projects],
+    [{ kind: 'imProjectConfig', imProject: 'chat' }, projects],
+    [{ kind: 'confirmImPermission', imProject: 'chat', permissionMode: 'bypassPermissions', conversation: { label: 'Team', kind: 'group' } }, projects],
+    [{ kind: 'followImProject', taskId: 'ptask-1', expectedRevision: 1, imProject: 'chat' }, projects],
+    [{ kind: 'listBindings' }, lanes],
+    [{ kind: 'setPairingCandidates', candidates: [] }, lanes],
+    [{ kind: 'reportStatus', botId: 'bot-1', status: 'connected' }, lanes],
+    [{ kind: 'ensureLane', ...lane, chatType: 'direct' }, lanes],
+    [{ kind: 'listLanes', botId: 'bot-1' }, lanes],
+    [{ kind: 'archiveLane', ...lane, expectedRevision: 1 }, lanes],
+    [{ kind: 'resetLane', ...lane, expectedRevision: 1 }, lanes],
+    [{ kind: 'setLaneModel', ...lane, expectedRevision: 1, route: 'plugin-default' }, lanes],
+  ];
+  for (const [request, message] of imRequests) {
+    assert.deepEqual(
+      await pageA.send('send', { type: 'tasks-request', ...request }),
+      { ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message, retryable: false } },
+      String(request.kind),
+    );
+  }
+  assert.equal(receiptCount(), receiptsBeforeIm);
 
   const archiveUnsupported = await pageA.send('send', { type: 'tasks-request', kind: 'archive', taskId: 'ptask-1' }) as {
     ok: boolean; error: { code: string };
@@ -1147,6 +1192,7 @@ test('mid-await revocation, owner boundary, pause, and close fail closed across 
     availableGhosts: () => [ghost()],
     readOrgImLane: () => null,
     sendToPlugin: (_id, payload) => { pushed.push(payload); return true; },
+    hostRequests: createHostPluginHostRequests({ media: () => null, machineStatus: () => Promise.reject(new Error('unused')), warn() {} }),
     observe: {
       async projectTasks(_project, assertAuthorized) {
         observeStarted();
@@ -1241,7 +1287,7 @@ test('mid-await revocation, owner boundary, pause, and close fail closed across 
   t.mock.timers.reset();
 
   boundaryPending = true;
-  assert.throws(() => queries.handleHostRequest('p1', { type: 'host-request', kind: 'control-points' }, ctx), /PLUGIN_PAGE_UNAVAILABLE/);
+  assert.throws(() => queries.handleHostRequest('p1', { type: 'host-request', kind: 'control-points' }, ctx, t.signal), /PLUGIN_PAGE_UNAVAILABLE/);
   boundaryPending = false;
   dbCurrent = false;
   const dbCut = await queries.handleTasksRequest('p1', { type: 'tasks-request', kind: 'list' }, ctx);
@@ -2906,3 +2952,72 @@ async function runSignedTask(t: TestContext, requested: string, restart?: Restar
   }
   assertSlowFsObserved(t);
 }
+
+test('device-sync-request serves approved deviceSync plugins through the Host credential codec and resumes after a desktop pause', async t => {
+  const mask = (bytes: Buffer) => Buffer.from(bytes.map(byte => byte ^ 0x5a));
+  const codec = {
+    encrypt: (value: string) => mask(Buffer.from(value, 'utf8')).toString('base64'),
+    decrypt: (value: string) => mask(Buffer.from(value, 'base64')).toString('utf8'),
+  };
+  const manifest = (id: string, deviceSync: boolean) => ({
+    schemaVersion: 3, minCindyVersion: '0.1.97', id, name: id, kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+    tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
+    ...(deviceSync ? { deviceSync: true } : {}),
+  });
+  const f = await createQueryRuntimeFixture(t, {
+    credentials: { read: () => null, write() {}, remove: () => true, ...codec },
+    plugins: [
+      { id: 'sync-full', manifest: manifest('sync-full', true), approve: {} },
+      { id: 'sync-none', manifest: manifest('sync-none', false), approve: {} },
+    ],
+  });
+  const frames: Array<{ peer: string; frame: { kind?: string; publicKey?: string } }> = [];
+  const link = attachHostPluginSyncLink({
+    self: () => 'host', online: () => true, peers: () => ['mac'], peerName: () => 'Studio',
+    eligible: peer => peer === 'mac', revokedByRemote: () => false,
+    send: (peer, frame) => { frames.push({ peer, frame: frame as { kind?: string; publicKey?: string } }); },
+  });
+  t.after(() => link.detach());
+  const page = f.pages.get('sync-full')!;
+  const status = () => page.send('send', { type: 'device-sync-request', op: 'status' }) as Promise<{ online: boolean; peers: unknown[] }>;
+
+  const ready = await status();
+  assert.deepEqual({ online: ready.online, peers: ready.peers }, { online: true, peers: [{ deviceId: 'mac', deviceName: 'Studio' }] });
+  assert.deepEqual(
+    await f.pages.get('sync-none')!.send('send', { type: 'device-sync-request', op: 'status' }),
+    { ok: false, errorCode: 'SYNC_NOT_ALLOWED' },
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'device-sync-request', op: 'selectAutomationHost', revision: 0, useThisDevice: true }),
+    { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' },
+  );
+
+  assert.deepEqual(
+    await page.send('send', { type: 'device-sync-request', op: 'request', peer: 'mac', data: {} }),
+    { ok: false, errorCode: 'SYNC_CONNECTING' },
+  );
+  const keyFile = ownerScopedPath(f.profile, f.ownerId, DEVICE_SYNC_KEY_FILE_NAME);
+  const disk = await fs.readFile(keyFile, 'utf8');
+  const stored = JSON.parse(codec.decrypt(disk)) as { publicKey: string; privateKey: string };
+  assert.ok(!disk.includes(stored.privateKey));
+  assert.deepEqual(frames, [{ peer: 'mac', frame: { version: 1, kind: 'key', publicKey: stored.publicKey } }]);
+
+  const mac = generateDeviceSyncIdentity();
+  link.receive('mac', { version: 1, kind: 'key', publicKey: mac.publicKey });
+  for (let turn = 0; turn < 200_000 && frames.length < 2; turn++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(frames[1], { peer: 'mac', frame: { version: 1, kind: 'key', publicKey: stored.publicKey } });
+  assert.equal((JSON.parse(codec.decrypt(await fs.readFile(keyFile, 'utf8'))) as { peers: Record<string, string> }).peers.mac, mac.publicKey);
+
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  await assert.rejects(page.send('send', { type: 'device-sync-request', op: 'status' }), /HOST_PROFILE_IN_USE_BY_DESKTOP/);
+  const restarted = f.sandbox.waitForPage(4);
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  await restarted;
+  const id = installedGhostStoragePart(f.installed.get('sync-full')!);
+  let replacement: SubstitutePage | undefined;
+  for (const candidate of f.sandbox.pages.slice(2)) {
+    if ((await candidate.send('ping') as { id: string }).id === id) replacement = candidate;
+  }
+  const resumed = await replacement!.send('send', { type: 'device-sync-request', op: 'status' }) as { online: boolean };
+  assert.equal(resumed.online, true, 'resuming the plugin runtime must bring device sync back online');
+});

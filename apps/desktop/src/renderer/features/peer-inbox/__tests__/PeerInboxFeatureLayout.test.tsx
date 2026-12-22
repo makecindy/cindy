@@ -12,9 +12,16 @@ vi.mock('@/components/layout/ContentHeader', () => ({
   useIsContentHeaderHidden: () => contentHeaderHidden,
 }));
 vi.mock('@/features/cc-agent/useRegisterCCAgentSidebar', () => ({ useRegisterCCAgentSidebar: () => undefined }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => [
+    { deviceId: 'local', name: 'Studio', isSelf: true, online: true },
+    { deviceId: 'office', name: 'Office', isSelf: false, online: true },
+  ],
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
+const actMock = vi.fn(async (_action: unknown) => ({ ok: true, data: {} }));
 vi.mock('../usePeerInbox', () => ({
-  usePeerInbox: () => ({ snapshot: currentSnapshot, act: async () => ({ ok: true, data: {} }) }),
+  usePeerInbox: () => ({ snapshot: currentSnapshot, act: actMock }),
   runPeerInboxAction: async () => ({ ok: true, data: [] }),
 }));
 
@@ -65,6 +72,7 @@ afterEach(() => {
   cleanup();
   contentHeaderHidden = false;
   currentSnapshot = baseSnapshot;
+  actMock.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -173,4 +181,33 @@ it('omits the page drag strip when ContentHeader is visible and keeps header con
     expect(boundary).not.toBeNull();
     expect(Boolean(peopleDragStrip.compareDocumentPosition(boundary!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   }
+});
+
+it('offers a local takeover CTA when an open message is routed to another computer', () => {
+  vi.stubGlobal('electronAPI', { getPeerInboxThread: async () => ({ ok: false }) });
+  currentSnapshot = {
+    ...baseSnapshot,
+    messages: [{
+      id: 'remote-reply',
+      seq: '10',
+      threadId: 'remote-reply',
+      fromId: 'sender',
+      toId: 'me',
+      replyToId: 'origin-1',
+      text: 'Reply from peer',
+      createdAt: new Date(3000).toISOString(),
+      recalled: false,
+      state: 'new',
+      routeDeviceId: 'office',
+    }],
+  };
+
+  render(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'peerInbox.detail.handleHere' }));
+  expect(actMock).toHaveBeenCalledWith({ kind: 'handle', messageId: 'remote-reply', here: true });
 });
