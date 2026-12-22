@@ -1671,7 +1671,7 @@
     "PROVIDER_GROUP_CHANGED": "Die Computergruppe wurde an anderer Stelle geändert, daher wurde diese Aktion nicht angewendet. Überprüfe die aktuellen Einstellungen und versuch es erneut.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Modell nicht gewechselt: Cindy kann nicht überprüfen, wie viel Kontext diese Aufgabe nutzt. Behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des aktuellen Modells nicht überprüfen. Prüfe bei einem benutzerdefinierten Modell die Einstellung für das Kontextfenster. Falls sie sich nicht ändern lässt, behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
-    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des Zielmodells nicht überprüfen. Prüfe bei einem benutzerdefinierten Modell die Einstellung für das Kontextfenster. Falls sie sich nicht ändern lässt, wähle ein anderes Modell oder starte eine neue Aufgabe.",
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des Zielmodells nicht überprüfen. Öffne bei einem benutzerdefinierten Modell auf dem Computer, auf dem die Verbindung eingerichtet ist, „Einstellungen → Anbieter“, wähle die Verbindung aus und trage beim Modell unter „Erweiterte Einstellungen“ als „Kontextlimit“ das tatsächliche Kontextfenster ein. Wähle das Modell dann erneut. Falls sich der Wert nicht ändern lässt, wähle ein anderes Modell oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modell nicht gewechselt: Diese Remote-Aufgabe kann ihren Kontext nicht sicher für das kleinere Fenster vorbereiten. Behalte das aktuelle Modell bei oder wähle das Zielmodell in einer neuen Aufgabe.",
     "MODEL_WINDOW_PROTECTION_UNAVAILABLE": "Modell nicht gewechselt: Der Kontextschutz ist vorübergehend nicht verfügbar. Behalte das aktuelle Modell bei oder versuch es in einer neuen Aufgabe erneut.",
     "MODEL_SWITCH_TASK_RUNNING": "Modell nicht gewechselt: Diese Aufgabe läuft noch. Warte, bis die aktuelle Antwort abgeschlossen ist, und versuch es dann erneut.",
@@ -18488,7 +18488,7 @@
       "remoteSwitchFailed": "Einstellung auf entferntem Gerät konnte nicht geändert werden; nicht angewendet",
       "switchFailed": "Einstellung konnte nicht geändert werden; nicht angewendet",
       "modelWindowUnknown": {
-        "custom": "Modell nicht gewechselt: Für das Zielmodell „{{model}}“ fehlen Angaben zum Kontextfenster. Ergänze sie in den Modelleinstellungen von {{provider}} und versuche es erneut.",
+        "custom": "Modell nicht gewechselt: Das Kontextfenster des Zielmodells „{{model}}“ ist nicht bestätigt. Öffne auf dem Computer, auf dem die Verbindung eingerichtet ist, unter {{provider}} beim Modell „Erweiterte Einstellungen“, trage als „Kontextlimit“ das tatsächliche Kontextfenster ein. Wähle das Modell dann erneut.",
         "builtin": "Modell nicht gewechselt: Cindy kann das Kontextfenster für „{{model}}“ nicht überprüfen. Aktualisiere die Modellliste von {{provider}}. Falls das nicht hilft, verbinde den Anbieter erneut.",
         "openSettings": "Einstellungen öffnen"
       },

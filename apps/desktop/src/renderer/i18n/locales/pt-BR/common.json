@@ -1690,7 +1690,7 @@
     "PROVIDER_GROUP_CHANGED": "O grupo de computadores foi alterado em outro lugar, então esta ação não foi aplicada. Revise as configurações mais recentes e tente novamente.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar quanto contexto esta tarefa usa. Mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo atual. Verifique a configuração da janela de um modelo personalizado. Se não for possível alterá-la, mantenha o modelo atual ou inicie uma nova tarefa.",
-    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo de destino. Verifique a configuração da janela de um modelo personalizado. Se não for possível alterá-la, escolha outro modelo ou inicie uma nova tarefa.",
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo de destino. Se for um modelo personalizado, no computador onde a conexão está configurada, acesse “Configurações → Provedores”, selecione a conexão, abra “Configurações avançadas” do modelo e informe a janela real em “Limite de contexto”. Depois, selecione o modelo novamente. Se não for possível alterá-la, escolha outro modelo ou inicie uma nova tarefa.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo não alterado: esta tarefa remota não consegue preparar seu contexto com segurança para a janela menor. Mantenha o modelo atual ou escolha o modelo de destino em uma nova tarefa.",
     "MODEL_WINDOW_PROTECTION_UNAVAILABLE": "Modelo não alterado: a proteção de contexto está temporariamente indisponível. Mantenha o modelo atual ou tente novamente em uma nova tarefa.",
     "MODEL_SWITCH_TASK_RUNNING": "Modelo não alterado: esta tarefa ainda está em execução. Aguarde a conclusão da resposta atual e tente novamente.",
@@ -18656,7 +18656,7 @@
       "remoteSwitchFailed": "Falha ao alterar configuração remota; não aplicada",
       "switchFailed": "Falha ao alterar configuração; não aplicada",
       "modelWindowUnknown": {
-        "custom": "Modelo não alterado: o modelo de destino “{{model}}” não tem informações sobre a janela de contexto. Adicione-as nas configurações de modelos de {{provider}} e tente novamente.",
+        "custom": "Modelo não alterado: a janela de contexto de “{{model}}” não está confirmada. No computador onde a conexão está configurada, acesse {{provider}}, abra “Configurações avançadas” do modelo, informe a janela real em “Limite de contexto” e selecione o modelo novamente.",
         "builtin": "Modelo não alterado: Cindy não consegue verificar a janela de contexto de “{{model}}”. Atualize a lista de modelos de {{provider}}; se ainda falhar, reconecte o provedor.",
         "openSettings": "Abrir configurações"
       },

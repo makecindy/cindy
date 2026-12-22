@@ -1658,7 +1658,7 @@
     "PROVIDER_GROUP_CHANGED": "機組已於他處修改，此番操作未行。請察最新設定而後重為之",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：不能確知今差事已用之上下文。請留今模型，或新開差事後再擇",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未易：不能確知今模型之上下文視窗。請察自訂模型之視窗設定；若不能改，請留今模型或新開差事",
-    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未易：不能確知目標模型之上下文視窗。請察自訂模型之視窗設定；若不能改，請另擇模型或新開差事",
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未易：不能確知目標模型之上下文視窗。若為自訂模型，請於設此連接之機，往「規制 → 模型供方」，擇其連接，於該模型之「進階之設」中，以模型實有之視窗填「上下文上限」，再擇該模型。若不能改，請另擇模型或新開差事",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未易：遠端差事不能為較小之上下文視窗安全整理上下文。請留今模型，或新開差事後擇目標模型",
     "MODEL_WINDOW_PROTECTION_UNAVAILABLE": "模型未易：上下文保護之功暫不可用。請留今模型，或新開差事後再擇",
     "MODEL_SWITCH_TASK_RUNNING": "模型未易：今差事仍方行。請俟此番回覆畢而後再試",
@@ -18398,7 +18398,7 @@
       "remoteSwitchFailed": "遠端之設切換未成，未生效",
       "switchFailed": "設定切換未成，未生效",
       "modelWindowUnknown": {
-        "custom": "模型未切換：目標模型「{{model}}」缺上下文視窗之資訊。請於「{{provider}}」之模型規制中補之，再試。",
+        "custom": "模型未切換：目標模型「{{model}}」之上下文視窗未得確認。請於設此連接之機，入「{{provider}}」啟該模型之「進階之設」，以實有之視窗填「上下文上限」，再擇該模型。",
         "builtin": "模型未切換：不能確認目標模型「{{model}}」之上下文視窗。請重整「{{provider}}」之模型錄；若仍未成，請重接該供方。",
         "openSettings": "往規制"
       },

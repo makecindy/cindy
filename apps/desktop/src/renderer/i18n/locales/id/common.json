@@ -1671,7 +1671,7 @@
     "PROVIDER_GROUP_CHANGED": "Grup penyedia diubah di tempat lain, jadi tindakan ini tidak dijalankan. Tinjau pengaturan terbaru lalu ulangi.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan pemakaian konteks tugas ini. Pertahankan model saat ini, atau buat tugas baru lalu pilih modelnya.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model saat ini. Periksa pengaturan jendela untuk model kustom. Jika tidak bisa diubah, pertahankan model saat ini atau buat tugas baru.",
-    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model tujuan. Periksa pengaturan jendela untuk model kustom. Jika tidak bisa diubah, pilih model lain atau buat tugas baru.",
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model tujuan. Untuk model kustom, di komputer tempat koneksinya dikonfigurasi, buka “Pengaturan → Penyedia model”, pilih koneksinya, buka “Pengaturan lanjutan” model tersebut, lalu isi “Batas konteks” dengan ukuran jendela sebenarnya. Setelah itu, pilih kembali modelnya. Jika tidak bisa diubah, pilih model lain atau buat tugas baru.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Model tidak diganti: tugas jarak jauh ini tidak bisa menyiapkan konteks dengan aman untuk jendela yang lebih kecil. Pertahankan model saat ini, atau pilih model tujuan di tugas baru.",
     "MODEL_WINDOW_PROTECTION_UNAVAILABLE": "Model tidak diganti: perlindungan konteks sementara tidak tersedia. Pertahankan model saat ini atau coba lagi di tugas baru.",
     "MODEL_SWITCH_TASK_RUNNING": "Model tidak diganti: tugas ini masih berjalan. Tunggu balasan ini selesai, lalu coba lagi.",
@@ -18466,7 +18466,7 @@
       "remoteSwitchFailed": "Perubahan pengaturan jarak jauh gagal; tidak diterapkan",
       "switchFailed": "Perubahan pengaturan gagal; tidak diterapkan",
       "modelWindowUnknown": {
-        "custom": "Model tidak dialihkan: model tujuan “{{model}}” tidak punya informasi jendela konteks. Lengkapi di pengaturan model “{{provider}}” lalu coba lagi.",
+        "custom": "Model tidak dialihkan: jendela konteks model tujuan “{{model}}” belum dipastikan. Di komputer tempat koneksinya dikonfigurasi, buka “{{provider}}”, lalu buka “Pengaturan lanjutan” model tersebut, isi “Batas konteks” dengan ukuran jendela sebenarnya, lalu pilih kembali modelnya.",
         "builtin": "Model tidak dialihkan: jendela konteks “{{model}}” tidak bisa dipastikan. Segarkan daftar model “{{provider}}”; jika masih gagal, sambungkan lagi penyedianya.",
         "openSettings": "Buka Pengaturan"
       },

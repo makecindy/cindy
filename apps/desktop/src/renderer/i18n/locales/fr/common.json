@@ -1690,7 +1690,7 @@
     "PROVIDER_GROUP_CHANGED": "Le groupe d'ordinateurs a été modifié ailleurs ; cette action n'a donc pas été appliquée. Consultez les derniers paramètres et réessayez.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Modèle non changé : Cindy ne peut pas vérifier la quantité de contexte utilisée par cette tâche. Conservez le modèle actuel ou démarrez une nouvelle tâche.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modèle non changé : Cindy ne peut pas vérifier la fenêtre de contexte du modèle actuel. Vérifiez le paramètre de fenêtre d'un modèle personnalisé. S'il ne peut pas être modifié, conservez le modèle actuel ou démarrez une nouvelle tâche.",
-    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modèle non changé : Cindy ne peut pas vérifier la fenêtre de contexte du modèle cible. Vérifiez le paramètre de fenêtre d'un modèle personnalisé. S'il ne peut pas être modifié, choisissez un autre modèle ou démarrez une nouvelle tâche.",
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modèle non changé : Cindy ne peut pas vérifier la fenêtre de contexte du modèle cible. Pour un modèle personnalisé, sur l'ordinateur où la connexion est configurée, allez dans « Paramètres → Fournisseurs », sélectionnez sa connexion, ouvrez « Paramètres avancés » pour ce modèle et indiquez sa fenêtre réelle dans « Limite de contexte ». Sélectionnez ensuite à nouveau le modèle. Si ce réglage ne peut pas être modifié, choisissez un autre modèle ou démarrez une nouvelle tâche.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modèle non changé : cette tâche distante ne peut pas préparer son contexte en toute sécurité pour une fenêtre plus petite. Conservez le modèle actuel, ou choisissez le modèle cible dans une nouvelle tâche.",
     "MODEL_WINDOW_PROTECTION_UNAVAILABLE": "Modèle non changé : la protection du contexte est temporairement indisponible. Conservez le modèle actuel ou réessayez dans une nouvelle tâche.",
     "MODEL_SWITCH_TASK_RUNNING": "Modèle non changé : cette tâche est toujours en cours d'exécution. Attendez la fin de la réponse en cours, puis réessayez.",
@@ -18656,7 +18656,7 @@
       "remoteSwitchFailed": "Échec de la modification du paramètre distant ; non appliquée",
       "switchFailed": "Échec de la modification du paramètre ; non appliquée",
       "modelWindowUnknown": {
-        "custom": "Modèle non changé : le modèle cible « {{model}} » n'a pas d'informations de fenêtre de contexte. Ajoutez-les dans les paramètres de modèle de {{provider}}, puis réessayez.",
+        "custom": "Modèle non changé : la fenêtre de contexte de « {{model}} » n'est pas confirmée. Sur l'ordinateur où la connexion est configurée, dans {{provider}}, ouvrez « Paramètres avancés » pour ce modèle, indiquez sa fenêtre réelle dans « Limite de contexte ». Sélectionnez ensuite à nouveau le modèle.",
         "builtin": "Modèle non changé : Cindy ne peut pas vérifier la fenêtre de contexte de « {{model}} ». Actualisez la liste des modèles de {{provider}} ; si l'échec persiste, reconnectez le fournisseur.",
         "openSettings": "Ouvrir les paramètres"
       },
