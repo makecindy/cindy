@@ -589,7 +589,23 @@ describe('task info and retained Home behavior', () => {
       },
     });
     expect(browsable).toEqual(['offline-win', 'online-mac']);
-    expect(resolveMobileProjectOrderScope(null, browsable)).toEqual({ kind: 'viewer' });
+    expect(resolveMobileProjectOrderScope(null, browsable, ['online-mac'])).toEqual({ kind: 'viewer' });
+    const offlineOnlyScope = surfaceValue('projectOrderScope', {
+      useMemo,
+      resolveMobileProjectOrderScope,
+      selectedDeviceId: null,
+      browsableProjectOrderDeviceIds: ['offline-win'],
+      projectOrderDeviceIds: [],
+    });
+    expect(offlineOnlyScope).toEqual({ kind: 'viewer' });
+    const onlineOnlyScope = surfaceValue('projectOrderScope', {
+      useMemo,
+      resolveMobileProjectOrderScope,
+      selectedDeviceId: null,
+      browsableProjectOrderDeviceIds: ['online-mac'],
+      projectOrderDeviceIds: ['online-mac'],
+    });
+    expect(onlineOnlyScope).toEqual({ kind: 'host', deviceId: 'online-mac' });
   });
 
   it('keeps real project candidates available despite nonmatching search and status', () => {

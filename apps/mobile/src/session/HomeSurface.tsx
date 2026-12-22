@@ -3159,8 +3159,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return [...ids].sort();
   }, [home.deviceFilters, home.projects, projectOrderDeviceIds]);
   const projectOrderScope = useMemo(
-    () => resolveMobileProjectOrderScope(selectedDeviceId, browsableProjectOrderDeviceIds),
-    [selectedDeviceId, browsableProjectOrderDeviceIds],
+    () => resolveMobileProjectOrderScope(selectedDeviceId, browsableProjectOrderDeviceIds, projectOrderDeviceIds),
+    [selectedDeviceId, browsableProjectOrderDeviceIds, projectOrderDeviceIds],
   );
   const singleHostDeviceId = projectOrderScope.kind === 'host' ? projectOrderScope.deviceId : null;
   const selectedHostOrder = singleHostDeviceId ? hostProjectOrders.get(singleHostDeviceId) : undefined;
@@ -4036,7 +4036,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setProjectDrag(null);
     if (!session || !moved) return;
     const targetDeviceId = session.deviceId;
-    const baseScope = resolveMobileProjectOrderScope(selectedDeviceId, browsableProjectOrderDeviceIds);
+    const baseScope = resolveMobileProjectOrderScope(selectedDeviceId, browsableProjectOrderDeviceIds, projectOrderDeviceIds);
     const targetSnapshot = targetDeviceId ? hostProjectOrders.get(targetDeviceId) : undefined;
     const scope = targetDeviceId && (baseScope.kind === 'host' || targetSnapshot?.authoritative)
       ? { kind: 'host' as const, deviceId: targetDeviceId }
@@ -4120,7 +4120,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     );
     if (!next) return;
     persistViewer(next);
-  }, [accountGeneration, browsableProjectOrderDeviceIds, home.projects, hostProjectOrders, invoke, manualProjectOrder, selectedDeviceId, visibleProjectKeys, resetDisplayOrder]);
+  }, [accountGeneration, browsableProjectOrderDeviceIds, home.projects, hostProjectOrders, invoke, manualProjectOrder, projectOrderDeviceIds, selectedDeviceId, visibleProjectKeys, resetDisplayOrder]);
 
   const visiblePins = useMemo(
     () => orderedPinnedItems(filteredHome.pinned, pinnedSort, pinnedOrder),

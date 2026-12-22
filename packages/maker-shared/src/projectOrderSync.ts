@@ -297,13 +297,17 @@ export function resolveEffectiveProjectOrderScope(
 
 export function resolveMobileProjectOrderScope(
   selectedDeviceId: string | null | undefined,
-  remoteDeviceIds: readonly string[],
+  browsableDeviceIds: readonly string[],
+  reachableDeviceIds?: readonly string[],
 ): ProjectOrderWriteScope {
   if (selectedDeviceId) {
     return { kind: 'host', deviceId: selectedDeviceId };
   }
-  if (remoteDeviceIds.length === 1) {
-    return { kind: 'host', deviceId: remoteDeviceIds[0]! };
+  if (browsableDeviceIds.length === 1) {
+    const soleDeviceId = browsableDeviceIds[0]!;
+    if (reachableDeviceIds === undefined || reachableDeviceIds.includes(soleDeviceId)) {
+      return { kind: 'host', deviceId: soleDeviceId };
+    }
   }
   return { kind: 'viewer' };
 }

@@ -338,15 +338,18 @@ describe('project order write routing', () => {
     });
   });
 
-  it('resolves mobile all-devices selection to the sole host when only one computer exists', () => {
-    expect(resolveMobileProjectOrderScope(null, ['dev-a'])).toEqual({
+  it('resolves mobile all-devices selection to the sole host only when that computer is reachable', () => {
+    expect(resolveMobileProjectOrderScope(null, ['dev-a'], ['dev-a'])).toEqual({
       kind: 'host',
       deviceId: 'dev-a',
     });
-    expect(resolveMobileProjectOrderScope(null, ['dev-a', 'dev-b'])).toEqual({
+    expect(resolveMobileProjectOrderScope(null, ['dev-a'], [])).toEqual({
       kind: 'viewer',
     });
-    expect(resolveMobileProjectOrderScope('dev-b', ['dev-a', 'dev-b'])).toEqual({
+    expect(resolveMobileProjectOrderScope(null, ['dev-a', 'dev-b'], ['dev-a'])).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveMobileProjectOrderScope('dev-b', ['dev-a', 'dev-b'], [])).toEqual({
       kind: 'host',
       deviceId: 'dev-b',
     });
