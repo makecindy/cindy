@@ -26,8 +26,7 @@ vi.mock('../../device-link/settings-store.desktop.js', () => ({
 }));
 vi.mock('../../i18n.desktop.js', () => ({
   getResolvedMainLocale: () => 'zh-CN',
-  t: (key: string, values?: Record<string, unknown>) =>
-    key === 'providerShare.received.fromOwner' ? `来自 ${values?.name} 的分享` : key,
+  t: (key: string) => key === 'providerShare.received.fromOwner' ? '来自 {{name}} 的分享' : key,
 }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn }),

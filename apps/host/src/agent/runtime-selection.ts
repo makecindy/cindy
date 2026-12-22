@@ -246,7 +246,7 @@ export interface HostRuntimeSelectionDeps {
   modelGroups?: {
     projectBinding(
       sessionId: string,
-      target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null },
+      target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; sdkSessionId?: string | null },
     ): ModelGroupSessionBindingView | null;
     readAutoSwitchMode?(sessionId: string): Promise<'enabled' | 'disabled' | null>;
     readFallbackCandidate: NonNullable<Parameters<typeof createSessionRuntimeFallback<Session>>[0]['readModelGroupFallbackCandidate']>;

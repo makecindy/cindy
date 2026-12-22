@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   maker: { listProviders: vi.fn() },
   link: { connectionEpoch: 1, status: 'online', recoveringDeviceIds: new Set<string>() },
   appState: { current: 'active', listeners: new Set<(state: string) => void>() },
+  focused: true,
 }));
 
 vi.mock('react-native', () => {
@@ -58,7 +59,7 @@ vi.mock('react-native-safe-area-context', () => ({
 }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({}),
-  useIsFocused: () => true,
+  useIsFocused: () => mocks.focused,
   useLocalSearchParams: () => mocks.params,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, params?: Record<string, string>) => {
@@ -192,6 +193,7 @@ beforeEach(() => {
   mocks.params = { deviceId: 'studio', deviceName: 'Mac Studio', providerId: 'anthropic', label: 'Anthropic' };
   mocks.catalog = { providers: [anthropic], ready: true, error: null };
   mocks.appState.current = 'active';
+  mocks.focused = true;
 });
 
 afterEach(() => {
@@ -213,7 +215,7 @@ const preview = { status: 'preview', owner: 'River', provider: 'Anthropic' };
 function openInvitation(devices = [online]) {
   mocks.readDeviceList.mockResolvedValue({ devices });
   receiveProviderShareLinkIntent(incomingShare);
-  render(<ProviderShareLinkScreen />);
+  return render(<ProviderShareLinkScreen />);
 }
 
 it('keeps a cold-start invitation until the saved relay is restored', async () => {
@@ -302,6 +304,101 @@ it.each(['approved', 'rejected', 'expired', 'withdrawn'] as const)(
     expect(mocks.invoke).toHaveBeenCalledTimes(status === 'approved' ? 5 : 4);
   },
 );
+
+it('preserves pending approval progress and pauses status polling while blurred, then resumes on return', async () => {
+  vi.useFakeTimers();
+  mocks.invoke
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({
+      status: 'pending', pairingCode: '4712', requestId: 'legacy-request',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    })
+    .mockResolvedValueOnce({ status: 'approved' })
+    .mockResolvedValueOnce({ ready: true, shares: [] });
+  let page!: ReturnType<typeof render>;
+  await act(async () => { page = openInvitation([online, { ...online, deviceId: 'other' }]); });
+  await act(async () => { fireEvent.click(screen.getByText('Mac Studio (1)')); });
+  await act(async () => { fireEvent.click(screen.getByTestId('providerShare.accept')); });
+  expect(screen.getByText('4712')).toBeDefined();
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(1);
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+
+  mocks.focused = false;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+
+  mocks.focused = true;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  expect(screen.getByText('4712')).toBeDefined();
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(mocks.invoke).toHaveBeenNthCalledWith(3, 'other', PROVIDER_GROUP_REMOTE_CHANNEL,
+    [{ action: 'receive-share', operation: 'status', requestId: 'legacy-request' }],
+    expect.objectContaining({ noResultCache: true }));
+  expect(screen.getByText('providerShare.link.approved')).toBeDefined();
+  expect(mocks.invoke.mock.calls[3]?.slice(0, 2)).toEqual(['other', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL]);
+});
+
+it('keeps an in-flight accept settling to pending while blurred and starts polling only after refocus', async () => {
+  vi.useFakeTimers();
+  const reply = Promise.withResolvers<unknown>();
+  mocks.invoke
+    .mockResolvedValueOnce(preview)
+    .mockReturnValueOnce(reply.promise)
+    .mockResolvedValueOnce({ status: 'approved' })
+    .mockResolvedValueOnce({ ready: true, shares: [] });
+  let page!: ReturnType<typeof render>;
+  await act(async () => { page = openInvitation(); });
+  await act(async () => { fireEvent.click(screen.getByTestId('providerShare.accept')); });
+
+  mocks.focused = false;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  await act(async () => {
+    reply.resolve({
+      status: 'pending', pairingCode: '9081', requestId: 'req-blur',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+
+  mocks.focused = true;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  expect(screen.getByText('9081')).toBeDefined();
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(mocks.invoke).toHaveBeenNthCalledWith(3, 'studio', PROVIDER_GROUP_REMOTE_CHANNEL,
+    [{ action: 'receive-share', operation: 'status', requestId: 'req-blur' }],
+    expect.objectContaining({ noResultCache: true }));
+  expect(screen.getByText('providerShare.link.approved')).toBeDefined();
+});
+
+it('keeps an in-flight status approval result when focus leaves before the reply arrives', async () => {
+  vi.useFakeTimers();
+  const statusReply = Promise.withResolvers<unknown>();
+  mocks.invoke
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({
+      status: 'pending', pairingCode: '3321', requestId: 'req-inflight',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    })
+    .mockReturnValueOnce(statusReply.promise)
+    .mockResolvedValueOnce({ ready: true, shares: [] });
+  let page!: ReturnType<typeof render>;
+  await act(async () => { page = openInvitation(); });
+  await act(async () => { fireEvent.click(screen.getByTestId('providerShare.accept')); });
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(mocks.invoke).toHaveBeenCalledTimes(3);
+
+  mocks.focused = false;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  await act(async () => { statusReply.resolve({ status: 'approved' }); });
+  mocks.focused = true;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  expect(screen.getByText('providerShare.link.approved')).toBeDefined();
+  expect(mocks.invoke).toHaveBeenCalledTimes(4);
+  expect(mocks.invoke.mock.calls[3]?.slice(0, 2)).toEqual(['studio', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL]);
+});
 
 it('stops waiting when the selected computer is revoked during an approval status read', async () => {
   vi.useFakeTimers();
