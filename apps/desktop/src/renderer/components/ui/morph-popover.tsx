@@ -171,7 +171,14 @@ export function MorphPopover({
       const prevW = panel.style.width;
       const prevH = panel.style.height;
       const prevContain = panel.style.contain;
+      const content = contentRef.current;
+      const prevContentTransform = content ? content.style.transform : '';
+      const prevContentTransition = content ? content.style.transition : '';
       panel.style.contain = 'layout style';
+      if (content) {
+        content.style.transition = 'none';
+        content.style.transform = 'none';
+      }
       const scrollOffsets = releaseInnerScrollHeights(panel);
       panel.style.height = 'auto';
       let desiredW: number;
@@ -210,6 +217,11 @@ export function MorphPopover({
       panel.style.width = prevW;
       panel.style.height = prevH;
       panel.style.contain = prevContain || 'size layout style';
+      if (content) {
+        content.style.transform = prevContentTransform;
+        void content.offsetHeight;
+        content.style.transition = prevContentTransition;
+      }
       return { w: targetW, h: targetH, borderY };
     },
     [align, maxContentHeight, panelWidth, panelWidthMode, side, stickyWidth],

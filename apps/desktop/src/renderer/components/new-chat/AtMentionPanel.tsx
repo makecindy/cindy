@@ -147,7 +147,9 @@ export function AtMentionPanel({
   const searchRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     if (!onSearchChange) return;
-    searchRef.current?.focus();
+    const morphPanel = rootRef.current?.closest('[data-morph-side]');
+    if (morphPanel?.getAttribute('data-state') === 'closed') return;
+    searchRef.current?.focus({ preventScroll: true });
   }, [onSearchChange]);
   const referencedDirCount = (referenceDirs?.dirs.length ?? 0) + (writableDirs?.dirs.length ?? 0);
   useLayoutEffect(() => {
