@@ -32,7 +32,7 @@ export interface SessionAutoTitleDeps {
     synthesizedPlaceholder?: string,
   ) => Promise<OverwritableAutoTitleTarget | null>;
   generateTitle: (message: string, agentKind: AgentKind | null, sessionId?: string) => Promise<string | null>;
-  persistTitle: (sessionId: string, title: string, expectedTitle?: string) => Promise<boolean>;
+  persistTitle: (sessionId: string, title: string, expectedTitle?: string, repeatsInput?: boolean) => Promise<boolean>;
 }
 
 export type TitleOwner = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
@@ -44,6 +44,14 @@ export interface SessionAutoTitleCorePorts {
     synthesizedPlaceholder?: string | null,
   ) => Promise<boolean>;
   canWrite?: () => boolean;
+}
+
+function titleRepeatsInput(title: string, input: string): boolean {
+  const cleanTitle = normalizeAutoTitle(title).toLowerCase();
+  const cleanInput = normalizeAutoTitle(input).toLowerCase();
+  if (cleanInput.startsWith(cleanTitle)) return true;
+  if (/^[a-z]+$/.test(cleanInput)) return new RegExp(`(?<![a-z])${cleanInput}(?![a-z])`).test(cleanTitle);
+  return cleanTitle.includes(cleanInput);
 }
 
 function newTitleWork() {
@@ -169,7 +177,7 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
 
     let placeholderPersisted = false;
     try {
-      placeholderPersisted = await deps.persistTitle(request.sessionId, placeholder, target.title);
+      placeholderPersisted = await deps.persistTitle(request.sessionId, placeholder, target.title, true);
     } catch (err) {
       log.warn('auto-title placeholder write failed (continuing)', {
         sessionId: request.sessionId,
@@ -222,7 +230,9 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
 
     let smartPersisted = false;
     try {
-      smartPersisted = await deps.persistTitle(request.sessionId, generated, expectedForSmart);
+      smartPersisted = await deps.persistTitle(
+        request.sessionId, generated, expectedForSmart, titleRepeatsInput(generated, seedText),
+      );
     } catch (err) {
       log.warn('auto-title smart write failed', {
         sessionId: request.sessionId,
@@ -269,9 +279,9 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
               if (!topic || !current()) return null;
               return (await compose?.(topic)) || format(topic);
             },
-            persistTitle: async (id, title, expected) => {
+            persistTitle: async (id, title, expected, repeatsInput) => {
               if (!current() || wasManuallyRenamed(owner, id)) return false;
-              const saved = await baseDeps.persistTitle(id, title, expected);
+              const saved = await baseDeps.persistTitle(id, title, expected, repeatsInput);
               if (saved && current()) applied = normalizeAutoTitle(title);
               return saved;
             },
