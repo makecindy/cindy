@@ -1301,7 +1301,8 @@ function scheduleStaleReadRetry(
   const timer = setTimeout(() => {
     if (staleReadRetryTimers.get(deviceId) === timer) staleReadRetryTimers.delete(deviceId);
     const checkActive = options?.isActive ?? (() => hasActiveDeviceReader(deviceId));
-    if (!isPluginEngineCacheStale(deviceId) || !checkActive()) return;
+    if (!checkActive()) return;
+    if (!isPluginEngineCacheStale(deviceId) && hasSettledPluginEngineCatalogue(deviceId)) return;
     void loadPluginEngines(deviceId, reader, options);
   }, STALE_READ_RETRY_DELAYS_MS[attempt]);
   (timer as unknown as { unref?: () => void })?.unref?.();
@@ -2294,7 +2295,9 @@ export function loadPluginEngines(
       ) {
         setCachedPluginEngines(deviceId, [], false);
       }
-      if (answersInvalidation && isMobileAuthOwnerCurrent(owner)) {
+      const checkActive = options?.isActive ?? (() => hasActiveDeviceReader(deviceId));
+      if (isMobileAuthOwnerCurrent(owner)
+        && (answersInvalidation || (!hasSettledPluginEngineCatalogue(deviceId) && checkActive()))) {
         scheduleStaleReadRetry(deviceId, reader, options);
       }
     })

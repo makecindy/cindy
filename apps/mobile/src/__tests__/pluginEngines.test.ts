@@ -1686,6 +1686,29 @@ it('retries a resume re-read that failed before the link was back', async () => 
   }
 });
 
+it('retries an active initial local catalogue read after a generation-zero failure', async () => {
+  vi.useFakeTimers();
+  try {
+    setMobileAuthOwner('initial-local-retry-owner');
+    const deviceId = 'initial-local-retry';
+    const reader = {
+      listPluginEngines: vi.fn()
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_OFFLINE] link not ready'))
+        .mockResolvedValue([]),
+      refreshPluginEngines: async () => undefined,
+    };
+    await loadPluginEngines(deviceId, reader, { isActive: () => true });
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(1);
+    expect(hasSettledPluginEngineCatalogue(deviceId)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(2);
+    expect(hasSettledPluginEngineCatalogue(deviceId)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    setMobileAuthOwner(null);
+  }
+});
+
 it('re-arms the bounded stale-read retries for a new invalidation', async () => {
   vi.useFakeTimers();
   try {
