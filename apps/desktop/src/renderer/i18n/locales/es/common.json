@@ -12413,7 +12413,39 @@
     "title": "No se pudieron abrir los datos locales",
     "description": "Inténtalo de nuevo o vuelve a las opciones de inicio de sesión y selecciona un modo otra vez.",
     "retry": "Reintentar",
-    "backToLogin": "Volver al inicio de sesión"
+    "backToLogin": "Volver al inicio de sesión",
+    "guestAdoption": {
+      "title": "¿Traer el contenido creado sin iniciar sesión?",
+      "description": "Se copia a esta cuenta. No se quita nada del estado sin iniciar sesión.",
+      "items": {
+        "tasks": "Tareas",
+        "projects": "Proyectos",
+        "schedules": "Tareas programadas",
+        "memory": "Memoria",
+        "partners": "Amigos",
+        "customProviders": "Proveedores personalizados",
+        "nativeSubscriptions": "Suscripciones de Claude / Codex"
+      },
+      "transferNote": "Se mueve aquí",
+      "hint": "Los complementos, las conexiones MCP, los chats de grupo con amigos y los chats entre amigos no se traen · Si eliges «Ahora no», no volveremos a preguntar",
+      "accept": "Traer",
+      "decline": "Ahora no",
+      "adoptingTitle": "Trayendo contenido…",
+      "resumingTitle": "Reanudando…",
+      "adoptingDescription": "Puede tardar unos minutos. Si sales, no se pierde nada; continuará la próxima vez.",
+      "progressLabel": "Progreso",
+      "phase": {
+        "copying": "Copiando datos",
+        "pruning": "Preparando la selección",
+        "files": "Copiando proyectos y memoria",
+        "finishing": "Terminando"
+      },
+      "failedTitle": "No se pudo terminar",
+      "failedDescription": "El contenido sin iniciar sesión no cambió. Puedes reintentar.",
+      "skip": "No traer",
+      "retry": "Reintentar",
+      "done": "Se trajo el contenido creado sin iniciar sesión"
+    }
   },
   "login": {
     "networkResponseHint": "El servicio de inicio de sesión devolvió una respuesta inesperada. Un intermediario de red o proxy podría estar bloqueando la solicitud. Revisa la configuración de red y proxy.",
@@ -14103,6 +14135,15 @@
       "runningTaskTitle": "¿Detener las tareas en ejecución y cambiar de cuenta?",
       "runningTaskDescription": "Hay tareas en ejecución. Al cambiar de cuenta, se detendrán primero y el trabajo sin terminar no continuará.",
       "runningTaskConfirm": "Detener tareas y cambiar",
+      "scheduleTitle": "¿Cambiar de cuenta?",
+      "scheduleDescription_one": "{{count}} tarea programada de esta cuenta se pausará y seguirá cuando vuelvas.",
+      "scheduleDescription_other": "{{count}} tareas programadas de esta cuenta se pausarán y seguirán cuando vuelvas.",
+      "scheduleDescription_many": "{{count}} tareas programadas de esta cuenta se pausarán y seguirán cuando vuelvas.",
+      "scheduleConfirm": "Cambiar",
+      "scheduleContinue": "Continuar",
+      "runningTaskWithSchedulesDescription_one": "Hay tareas en curso. Al cambiar se detendrán, y {{count}} tarea programada se pausará hasta que vuelvas.",
+      "runningTaskWithSchedulesDescription_other": "Hay tareas en curso. Al cambiar se detendrán, y {{count}} tareas programadas se pausarán hasta que vuelvas.",
+      "runningTaskWithSchedulesDescription_many": "Hay tareas en curso. Al cambiar se detendrán, y {{count}} tareas programadas se pausarán hasta que vuelvas.",
       "startFailed": "No se pudo abrir la página de inicio de sesión. Inténtalo más tarde",
       "addAccount": "Iniciar sesión en otra cuenta",
       "back": "Atrás",
@@ -25134,6 +25175,9 @@
     "confirm": {
       "logoutTitle": "Cerrar sesión",
       "logoutDescription": "¿Cerrar sesión en la cuenta actual?",
+      "logoutScheduleDescription_one": "{{count}} tarea programada se pausará y seguirá cuando vuelvas a iniciar sesión.",
+      "logoutScheduleDescription_other": "{{count}} tareas programadas se pausarán y seguirán cuando vuelvas a iniciar sesión.",
+      "logoutScheduleDescription_many": "{{count}} tareas programadas se pausarán y seguirán cuando vuelvas a iniciar sesión.",
       "logoutConfirm": "Cerrar sesión",
       "cancel": "Cancelar",
       "sessionExpiredTitle": "Sesión vencida",
