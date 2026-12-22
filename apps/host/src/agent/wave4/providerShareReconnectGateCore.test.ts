@@ -13,7 +13,10 @@ function deferred() {
 
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
 
-function harness(t: TestContext, options: { online?: boolean } = {}) {
+type PendingAbort = { resolve(): void; reject(error: Error): void };
+
+function harness(t: TestContext, options: { online?: boolean; manualAborts?: boolean } = {}) {
+  const pendingAborts: PendingAbort[] = [];
   const state = {
     online: options.online ?? true, sequence: 0, lastRead: 0, complete: true, nextComplete: true, failNext: 0,
     hold: null as ReturnType<typeof deferred> | null, inner: true,
@@ -51,6 +54,10 @@ function harness(t: TestContext, options: { online?: boolean } = {}) {
     readSequence: () => state.sequence,
     async abortGuests() {
       state.aborts++;
+      if (options.manualAborts) {
+        await new Promise<void>((resolve, reject) => { pendingAborts.push({ resolve, reject: error => reject(error) }); });
+        return;
+      }
       if (state.abortFails > 0) { state.abortFails--; throw new Error('abort failed'); }
     },
     reconnected: () => { state.reconnects++; },
@@ -58,7 +65,7 @@ function harness(t: TestContext, options: { online?: boolean } = {}) {
   t.after(() => gate.stop());
   const view = gate.view(lifecycle);
   const relay = (online: boolean) => { state.online = online; for (const listener of [...listeners]) listener(); };
-  return { state, gate, view, relay, read, listeners };
+  return { state, gate, view, relay, read, listeners, pendingAborts };
 }
 
 test('the guest view keeps every other lifecycle member and opens only after a read that began after the gate', async t => {
@@ -199,4 +206,114 @@ test('a gate created while the relay is down opens only after it comes back and 
   await settle();
   assert.equal(h.gate.open(), true);
   assert.equal(h.state.reconnects, 1);
+});
+
+test('an earlier abort that succeeds while a later one is still running keeps the gate shut until the later one ends', async t => {
+  const h = harness(t, { manualAborts: true });
+  await h.read();
+  h.relay(false);
+  h.relay(true);
+  await settle();
+  assert.equal(h.pendingAborts.length, 2, 'the drop abort and the reconnect retry overlap');
+  await settle();
+  assert.equal(h.state.refreshes, 0, 'the reconnect refresh waits for the retry');
+  const [drop, retry] = h.pendingAborts.splice(0);
+  drop!.resolve();
+  await settle();
+  await h.read();
+  assert.ok(h.state.lastRead > 0);
+  assert.equal(h.gate.open(), false, 'the retry is still running');
+  assert.deepEqual(h.view.guestAccess(PEER), { denied: 'host-not-running' });
+  retry!.resolve();
+  await settle();
+  assert.equal(h.gate.open(), true, 'both aborts ended well and a fresh list was read');
+});
+
+test('aborts that finish out of order, later one first, both well, open the gate once both are done', async t => {
+  const h = harness(t, { manualAborts: true });
+  await h.read();
+  h.relay(false);
+  h.relay(true);
+  await settle();
+  const [drop, retry] = h.pendingAborts.splice(0);
+  retry!.resolve();
+  await settle();
+  await h.read();
+  assert.equal(h.gate.open(), false, 'the earlier abort is still running');
+  drop!.resolve();
+  await settle();
+  assert.equal(h.gate.open(), true, 'the earlier abort finishing late does not lower what already succeeded');
+});
+
+test('an earlier abort that succeeds after a later one failed does not cover the failure', async t => {
+  const h = harness(t, { manualAborts: true });
+  await h.read();
+  h.relay(false);
+  h.relay(true);
+  await settle();
+  const [drop, retry] = h.pendingAborts.splice(0);
+  retry!.reject(new Error('abort failed'));
+  await settle();
+  drop!.resolve();
+  await settle();
+  await h.read();
+  assert.equal(h.gate.open(), false, 'the newer failure stands even though the older abort finished later and well');
+  h.relay(false);
+  h.relay(true);
+  await settle();
+  for (const pending of h.pendingAborts.splice(0)) pending.resolve();
+  await settle();
+  assert.equal(h.gate.open(), true, 'a later abort that succeeds compensates and, with a fresh read, opens the gate');
+});
+
+test('a failed abort followed by a retry that also fails stays shut, and the next successful retry opens with a fresh list', async t => {
+  const h = harness(t, { manualAborts: true });
+  await h.read();
+  h.relay(false);
+  await settle();
+  h.pendingAborts.shift()!.reject(new Error('abort failed'));
+  await settle();
+  h.relay(true);
+  await settle();
+  h.pendingAborts.shift()!.reject(new Error('abort failed again'));
+  await settle();
+  assert.equal(h.state.refreshes, 2, 'the reconnect still refreshes the list');
+  assert.equal(h.gate.open(), false, 'a complete fresh list alone is not enough');
+  h.relay(false);
+  h.relay(true);
+  await settle();
+  for (const pending of h.pendingAborts.splice(0)) pending.resolve();
+  await settle();
+  assert.equal(h.gate.open(), true, 'abort succeeded and a list read after this reconnect completed');
+});
+
+test('rapid drops and reconnects need the read after the last reconnect, and expire every grant on the way', async t => {
+  const h = harness(t, { manualAborts: true });
+  await h.read();
+  const grants = [h.view.captureGuest(PEER)];
+  h.relay(false);
+  h.relay(true);
+  await settle();
+  for (const pending of h.pendingAborts.splice(0)) pending.resolve();
+  await settle();
+  assert.equal(h.gate.open(), true);
+  grants.push(h.view.captureExecutionGuest(PEER));
+  h.state.hold = deferred();
+  const between = h.read();
+  h.relay(false);
+  h.relay(true);
+  h.relay(false);
+  h.relay(true);
+  const hold = h.state.hold;
+  h.state.hold = null;
+  hold.resolve();
+  await between;
+  for (const pending of h.pendingAborts.splice(0)) pending.resolve();
+  assert.equal(h.gate.open(), false, 'a read that began before the last reconnect does not count');
+  await settle();
+  for (const pending of h.pendingAborts.splice(0)) pending.resolve();
+  await settle();
+  assert.equal(h.gate.open(), true);
+  for (const grant of grants) assert.throws(() => grant.assertCurrent(), /expired/);
+  assert.equal(h.view.accessStamp(), '6:inner');
 });
