@@ -652,6 +652,23 @@ test('signed renewal keeps the original standby permit and its receipt generatio
   assert.equal(f.allowed('child'), false);
 });
 
+for (const axis of ['wall', 'mono'] as const) {
+  test('repeated standby admission keeps the child deadline on ' + axis, async () => {
+    const f = fixture();
+    await f.send({ standby });
+    await f.admit();
+    f.state[axis] += 60_000;
+    f.state.approval.generation = randomUUID();
+    await f.send({ standby, generation: f.state.approval.generation, cleanupEpoch: 4 });
+    assert.deepEqual(await f.admit(), { generation: admission.admissionId, leaseDurationMs: 1_740_000 });
+    f.state[axis] += 1_739_999;
+    assert.ok(f.allowed('child'));
+    f.state[axis]++;
+    assert.ok(f.allowed('main'));
+    await assert.rejects(f.begin(), /REMOTE_AGENT_UNAVAILABLE/);
+  });
+}
+
 test('standby promotion denies switching the provider or model on a live session', async () => {
   const f = fixture();
   await f.send({ standby });

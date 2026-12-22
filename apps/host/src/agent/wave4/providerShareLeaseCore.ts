@@ -344,24 +344,25 @@ export function createShareLeaseCore(scope: ShareLeaseScope, live: () => ShareLe
         ensure(anchor(peer, sourceSessionId) === source && source.standby === permit && pending.get(id) === work);
       };
       current();
-      const old = leases.get(id);
-      if (old && (old.generation !== admissionId || old.source?.token !== permit.token)) busy();
-      if (!old) {
+      let lease = leases.get(id);
+      if (lease && (lease.generation !== admissionId || lease.source?.token !== permit.token)) busy();
+      if (!lease) {
         capacity(id, false);
         reserve(id, source, running, false);
         try {
           scope.origin(peer, sessionId, source.ownerDeviceId, current);
           current();
-          leases.set(id, { ...source, sessionId, generation: admissionId, standby: undefined, nonce: randomUUID(),
-            source: { sessionId: sourceSessionId, token: permit.token, agentKind, generation: source.generation } });
+          lease = { ...source, sessionId, generation: admissionId, standby: undefined, nonce: randomUUID(),
+            source: { sessionId: sourceSessionId, token: permit.token, agentKind, generation: source.generation } };
+          leases.set(id, lease);
         } catch (error) {
           release(id);
           throw error;
         }
       }
-      const leaseDurationMs = Math.floor(Math.min(source.wallUntil - clock.wall(), source.monoUntil - clock.mono()));
+      const leaseDurationMs = Math.floor(Math.min(lease.wallUntil - clock.wall(), lease.monoUntil - clock.mono()));
       ensure(leaseDurationMs > 0);
-      return { generation: admissionId, leaseDurationMs };
+      return { generation: lease.generation, leaseDurationMs };
     }).finally(() => {
       if (pending.get(id) === work) pending.delete(id);
     });
