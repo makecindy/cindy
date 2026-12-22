@@ -213,6 +213,7 @@ describe('createGhCliTokenSource', () => {
   });
 
   it('gh 二进制不存在(ENOENT)时按读完的空账号列表收口', async () => {
+    ghLogWarn.mockClear();
     const err = Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
     const execFileFn = vi.fn(
       (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) => cb(err, '', ''),
@@ -220,6 +221,7 @@ describe('createGhCliTokenSource', () => {
     const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
 
     expect(await src.listLogins()).toEqual({ logins: [], complete: true });
+    expect(ghLogWarn).not.toHaveBeenCalled();
   });
 
   it('候选账号凭证读取失败记录受控诊断并节流，不泄露原始错误', async () => {

@@ -230,8 +230,14 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
           { timeout: GH_PROBE_TIMEOUT_MS, env: ghAccountEnv(), windowsHide: true },
           (err, stdout) => {
             if (err) {
+              const reason = classifyExecError(err);
+              if (reason === 'gh-missing') {
+                log.debug('gh auth account list unavailable', { stage: 'exec', reason });
+                resolve({ logins: [], complete: true });
+                return;
+              }
               noteLoginListFailure('exec', err);
-              resolve(classifyExecError(err) === 'gh-missing' ? { logins: [], complete: true } : null);
+              resolve(null);
               return;
             }
             const parsed = parseLogins(stdout);
@@ -240,6 +246,11 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
           },
         );
       } catch (err) {
+        if (err instanceof Error && classifyExecError(err) === 'gh-missing') {
+          log.debug('gh auth account list unavailable', { stage: 'spawn', reason: 'gh-missing' });
+          resolve({ logins: [], complete: true });
+          return;
+        }
         noteLoginListFailure('spawn', err);
         resolve(null);
       }
