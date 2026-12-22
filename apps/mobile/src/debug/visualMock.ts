@@ -13,6 +13,8 @@ import {
   visualPickerSetPendingRouteEffort,
   visualPickerUnbindRoute,
 } from './modelPickerVisualFixture';
+import type { ConversationSearchRequest } from '@cindy/maker-shared/conversation-search';
+import { searchCachedDeviceSessions } from '@/session/conversationSearch';
 import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { pluginPreviewFixture } from './pluginPreviewFixture';
 import { groupExecutionVisualFixture } from './groupExecutionVisualFixture';
@@ -646,6 +648,25 @@ function handleVisualForkRequest(req: Partial<ForkRequest>): ForkReceipt<RemoteS
   return receipt;
 }
 
+function visualProjectFolder(repositoryUrl: string | undefined, name: string | undefined): string {
+  let slug = typeof name === 'string' ? name.trim() : '';
+  if (repositoryUrl) {
+    const url = repositoryUrl.trim();
+    let end = url.length;
+    while (end > 0 && url[end - 1] === '/') end -= 1;
+    const path = url.slice(0, end);
+    const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf(':')) + 1;
+    slug = path.slice(start).replace(/\.git$/i, '');
+  }
+
+  const folder = slug.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  let start = 0;
+  let end = folder.length;
+  while (start < end && folder[start] === '-') start += 1;
+  while (end > start && folder[end - 1] === '-') end -= 1;
+  return folder.slice(start, end) || `project-${++visualProjectCreateSeq}`;
+}
+
 function visualProjectInfo() {
   return {
     aliases: Array.from(visualProjectNames, ([projectKey, alias]) => ({ projectKey, alias })),
@@ -858,6 +879,19 @@ async function visualMockInvoke<T = unknown>(
     const reply = providerShareVisualInvoke(_deviceId, args[0]);
     if (reply !== undefined) return reply as T;
   }
+  if (channel === 'maker:usage:device-rows') {
+    const { gzip } = await import('pako');
+    const now = new Date();
+    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const modelRows = Array.from({length: _deviceId === VISUAL_MOCK_DEVICE_ID ? 75 : 3}, (_, i) => {
+      const day = new Date(today-i*86400000).toISOString().slice(0,10);
+      return ['gpt-5.4','claude-opus-4-6','gemini-2.5-pro','gpt-5.3-codex','deepseek-chat'].map((model,j) => ({
+        day,model,agentKind:['codex','claude-code','pi','codex','pi'][j],
+        inputTokens:Math.round(81000*(1.2+Math.sin(i/7+j*2))**2/(j+1)),outputTokens:2300,cacheReadTokens:47090,cacheCreateTokens:0,
+      }));
+    }).flat();
+    return {format:'usage-device-rows-v1',sinceDay:null,todayKey:modelRows[0].day,rowsGz:btoa(String.fromCharCode(...gzip(JSON.stringify({modelRows}))))} as T;
+  }
   if (channel === DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL && _deviceId === VISUAL_MOCK_DEVICE_ID) {
     const now = new Date();
     const readings = [
@@ -1002,6 +1036,15 @@ async function visualMockInvoke<T = unknown>(
   const teammateResult = realData ? undefined : teammateVisualFixture(channel, args);
   if (teammateResult !== undefined)
     return (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL ? withPluginManagementManifest(teammateResult) : teammateResult) as T;
+  if (channel === 'local-db:conversations:search') {
+    const deviceId = realData?.device.deviceId ?? VISUAL_MOCK_DEVICE_ID;
+    const sessions = _deviceId === deviceId ? realData?.sessions ?? visualMockSessions('all') : [];
+    return searchCachedDeviceSessions(
+      { deviceId: _deviceId, deviceName: realData?.device.name ?? VISUAL_MOCK_DEVICE_NAME, reachable: true },
+      args[0] as ConversationSearchRequest,
+      sessions.map(session => ({ ...session, deviceLinkDeviceId: deviceId })),
+    ) as T;
+  }
   if (channel === 'local-db:task-tags:execute') {
     const request = args[0] as TaskTagRequest;
     if (request.action !== 'list' && request.action !== 'get') {
@@ -1132,10 +1175,7 @@ async function visualMockInvoke<T = unknown>(
         : request.field === 'name' ? { name: request.value as string } : { icon: request.value as string | null };
       let projectKey = request.projectKey;
       if (request.create && (projectKey === 'local:' || request.repositoryUrl)) {
-        const rawSlug = request.repositoryUrl
-          ? request.repositoryUrl.trim().replace(/\/+$/, '').split(/[/:]/).at(-1)?.replace(/\.git$/i, '') ?? ''
-          : (typeof changes.name === 'string' ? changes.name.trim() : '');
-        const folder = rawSlug.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || `project-${++visualProjectCreateSeq}`;
+        const folder = visualProjectFolder(request.repositoryUrl, changes.name);
         const baseDir = projectKey === 'local:' ? `${VISUAL_PROJECT_CREATION_ROOT}/${folder}` : projectKey.slice(6);
         projectKey = `local:${baseDir}`;
         recordVisualCreatedDir(baseDir);

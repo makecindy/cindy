@@ -26,7 +26,7 @@ import {
   type ImDefaultAgentSettings,
   type ImDefaultSettingsChannel,
   type ImDefaultSettings,
-  isUnconditionalTurnPolicyChannel,
+  channelEnforcesTurnPolicyForMode,
 } from '../../shared/imDefaultSettings.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { createLogger } from '../logger';
@@ -150,7 +150,9 @@ export async function resolveImSessionDefaults(
   let unavailableGroup: ModelGroupResolveResult | undefined;
   if (raw.modelGroup && groupBridge) {
     const keptModelName = activeImDefaultAgentSettings(raw).model || config.defaultModel;
-    const rejectPi = Boolean(channel && isUnconditionalTurnPolicyChannel(channel));
+    const rejectPi = Boolean(
+      channel && channelEnforcesTurnPolicyForMode(channel, raw.permissionMode ?? config.defaultPermissionMode),
+    );
     try {
       const materializeGroupRoute = async (
         route: {

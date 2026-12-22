@@ -1,3 +1,4 @@
+import { parseDesktopFileRequest, type DesktopFileRequest } from "./desktopFiles";
 import {
   parseClipboardContentRequest,
   type ClipboardContentRequest,
@@ -205,6 +206,22 @@ export interface RemoteDesktopDisplay {
   width: number;
   height: number;
 }
+
+export function distinguishDesktopDisplays(displays: RemoteDesktopDisplay[]): RemoteDesktopDisplay[] {
+  const counts = new Map<string, number>();
+  for (const { name } of displays) counts.set(name, (counts.get(name) ?? 0) + 1);
+  if (counts.size === displays.length) return displays;
+  const numbers = new Map<string, number>();
+  return displays.map((display) => {
+    const { name } = display;
+    if (!name || counts.get(name) === 1) return display;
+    let n = numbers.get(name) ?? 0;
+    do n++; while (counts.has(`${name} (${n})`));
+    numbers.set(name, n);
+    return { ...display, name: `${name} (${n})` };
+  });
+}
+
 export interface RemoteDesktopWindow {
   id: string;
   title: string;
@@ -235,6 +252,7 @@ export interface RemoteDesktopCapabilities {
   channelRequests?: boolean;
   signalingContinuity?: boolean;
   liveDisplaySwitch?: boolean;
+  multiDisplay?: boolean;
   autoControl?: boolean;
   backgroundViewing?: boolean;
   cursorOverlay?: boolean;
@@ -244,7 +262,11 @@ export interface RemoteDesktopCapabilities {
   windowDisplay?: boolean;
   clipboardSync?: boolean;
   clipboardInline?: boolean;
+  desktopFiles?: true;
+  desktopFileStream?: true;
+  desktopFileDirect?: true;
   privacyScreen?: boolean;
+  privacyScreenOnStart?: boolean;
   hostMute?: boolean;
   viewerHidden?: boolean;
   windowActions?: boolean;
@@ -362,6 +384,7 @@ export interface RemoteDesktopLease {
   lease: string;
   display: RemoteDesktopDisplay;
   controlling: boolean;
+  privacyActive?: true;
   viewerDisplayRequest?: { width: number; height: number };
   videoKept?: boolean;
   window?: RemoteDesktopLeaseWindow;
@@ -394,6 +417,7 @@ export type RemoteDesktopRequest =
   | { op: "switchDisplay"; lease: string; displayId: string; serial?: number }
   | RemoteDesktopIceRequest
   | ClipboardContentRequest
+  | DesktopFileRequest
   | { op: "capabilities" }
   | { op: "screens" }
   | { op: "permissions"; action: "check" | "guide" }
@@ -402,7 +426,9 @@ export type RemoteDesktopRequest =
       displayId: string;
       resume?: boolean;
       takeover?: boolean;
+      multiDisplay?: boolean;
       control?: boolean;
+      privacyScreenOnStart?: true;
       lockOnExit?: boolean;
       idleTimeoutMinutes?: number;
       handoff?: string;
@@ -495,7 +521,22 @@ export function parseRemoteDesktopRequest(
       throw new Error("INVALID_REQUEST");
     if (v.takeover !== undefined && typeof v.takeover !== "boolean")
       throw new Error("INVALID_REQUEST");
+    if (v.multiDisplay !== undefined && typeof v.multiDisplay !== "boolean")
+      throw new Error("INVALID_REQUEST");
     if (v.takeover === true && v.resume === true)
+      throw new Error("INVALID_REQUEST");
+    if (
+      v.multiDisplay === true &&
+      (v.handoff !== undefined || v.screen !== undefined)
+    )
+      throw new Error("INVALID_REQUEST");
+    if (
+      v.privacyScreenOnStart !== undefined &&
+      (v.privacyScreenOnStart !== true ||
+        v.control !== true ||
+        v.screen !== undefined ||
+        v.handoff !== undefined)
+    )
       throw new Error("INVALID_REQUEST");
     if (
       v.handoff !== undefined &&
@@ -534,6 +575,8 @@ export function parseRemoteDesktopRequest(
           }
         : {}),
       ...(v.takeover === true ? { takeover: true } : {}),
+      ...(v.multiDisplay === true ? { multiDisplay: true } : {}),
+      ...(v.privacyScreenOnStart === true ? { privacyScreenOnStart: true } : {}),
       ...(typeof v.resume === "boolean" ? { resume: v.resume } : {}),
       ...control(),
       ...lockOnExit(),
@@ -611,6 +654,7 @@ export function parseRemoteDesktopRequest(
       ...(v.retire === true ? { retire: true } : {}),
     };
   }
+  if (v.op === "desktopFiles") return parseDesktopFileRequest(v, lease);
   if (v.op === "clipboardContent")
     return parseClipboardContentRequest(v, lease);
   if (v.op === "clipboard") {
@@ -785,6 +829,7 @@ export const REMOTE_DESKTOP_CHANNEL_OPS: ReadonlySet<string> = new Set([
   "editableClick",
   "moveWindowHere",
   "screenShape",
+  "switchDisplay",
 ]);
 export const REMOTE_DESKTOP_CHANNEL_MAX_ID_CHARS = 64;
 export const REMOTE_DESKTOP_CHANNEL_MAX_BYTES = 32_768;

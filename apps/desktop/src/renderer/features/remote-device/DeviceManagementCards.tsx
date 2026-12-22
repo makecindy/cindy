@@ -51,6 +51,8 @@ import { useDeviceWol } from './useDeviceWol';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { deviceDisplayName } from '@/lib/deviceName';
+import { deviceInstanceSuffixes, formatDeviceInstanceName, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
+import { DeviceInstanceLabel } from './DeviceInstanceLabel';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import type {
   DeviceMenuPlace,
@@ -436,15 +438,16 @@ export function DeviceManagementCards({
     }
   }, [selectedId, allOthers, standaloneById]);
 
-  const titleOf = useCallback(
-    (d: DeviceLinkDeviceView) =>
-      cloud?.displayName?.(d) ??
-      deviceLabel(
-        { ...d, name: deviceDisplayName(d.deviceId, d.name, s.devices ?? []) },
-        t,
-      ),
-    [cloud, s.devices, t],
-  );
+  const instanceSuffixes = useMemo(() => deviceInstanceSuffixes(s.devices ?? []), [s.devices]);
+  const instanceOf = (d: DeviceLinkDeviceView) => {
+    const suffix = instanceSuffixes.get(d.deviceId);
+    const development = isDevelopmentDevice(d);
+    const title = cloud?.displayName?.(d) ?? deviceLabel(
+      { ...d, name: deviceDisplayName(d.deviceId, d.name, suffix ? [] : s.devices ?? []) },
+      t,
+    );
+    return { title, suffix, development, actionName: formatDeviceInstanceName(title, suffix, development) };
+  };
 
   const handleRename = useCallback(
     async (deviceId: string) => {
@@ -554,7 +557,7 @@ export function DeviceManagementCards({
 
   const renderDeviceMenuItems = (
     d: DeviceLinkDeviceView,
-    title: string,
+    actionName: string,
     place: DeviceMenuPlace,
     handOffFocus: () => void,
   ) => {
@@ -572,13 +575,13 @@ export function DeviceManagementCards({
             label={t('remoteDesktop.title')}
             disabled={!a.canRemoteDesktop}
             reason={desktopReason}
-            onSelect={() => openRemoteDesktop(d.deviceId, title)}
+            onSelect={() => openRemoteDesktop(d.deviceId, actionName)}
           />
           {a.canTerminal && (
             <DeviceMenuRow
               icon={SquareTerminal}
               label={t('deviceTerminal.title')}
-              onSelect={() => openDeviceTerminal(d.deviceId, title)}
+              onSelect={() => openDeviceTerminal(d.deviceId, actionName)}
             />
           )}
           {a.showUniversalActions && (
@@ -606,7 +609,7 @@ export function DeviceManagementCards({
                   handOffFocus();
                   setUpdateDialogTarget({
                     deviceId: d.deviceId,
-                    deviceName: title,
+                    deviceName: actionName,
                     appVersion: d.appVersion,
                     platform: d.platform,
                     cloudComputerId: cloud?.hostUpdateComputerId?.(d.deviceId) ?? null,
@@ -650,7 +653,7 @@ export function DeviceManagementCards({
           onSelect={() => {
             handOffFocus();
             requestDelete(
-              { deviceId: d.deviceId, name: title },
+              { deviceId: d.deviceId, name: actionName },
               () => cardRefs.current.get(d.deviceId) ?? null,
             );
           }}
@@ -674,7 +677,7 @@ export function DeviceManagementCards({
 
   const renderCard = (d: DeviceLinkDeviceView, isOnlineGroup: boolean) => {
     const node = nodeById.get(d.deviceId);
-    const title = titleOf(d);
+    const { title, suffix, development, actionName } = instanceOf(d);
     const controlActivity = controlActivityById.get(d.deviceId);
     const isExecuting = controlActivity === 'executing';
     const isViewing = controlActivity === 'viewing';
@@ -868,11 +871,11 @@ export function DeviceManagementCards({
 
             {!isEditing && (
               <DeviceActionsMenu
-                label={t('settings.devices.actions.menuAria', { name: title })}
+                label={t('settings.devices.actions.menuAria', { name: actionName })}
                 open={menuFor === `card:${d.deviceId}`}
                 onOpenChange={(next) => setMenuFor(next ? `card:${d.deviceId}` : null)}
               >
-                {(handOffFocus) => renderDeviceMenuItems(d, title, 'card', handOffFocus)}
+                {(handOffFocus) => renderDeviceMenuItems(d, actionName, 'card', handOffFocus)}
               </DeviceActionsMenu>
             )}
           </div>
@@ -927,12 +930,12 @@ export function DeviceManagementCards({
               </button>
             </div>
           ) : (
-            <span
-              className="min-w-0 flex-1 truncate text-14 font-medium leading-[1.35] text-[var(--text-primary)]"
-              title={title}
-            >
-              {title}
-            </span>
+            <DeviceInstanceLabel
+              name={title}
+              suffix={suffix}
+              development={development}
+              className="flex-1 text-14 font-medium leading-[1.35] text-[var(--text-primary)]"
+            />
           )}
         </div>
 
@@ -976,10 +979,10 @@ export function DeviceManagementCards({
                   type="button"
                   data-testid={`device-card-wol-wake-${d.deviceId}`}
                   disabled={wakePhase !== 'idle'}
-                  aria-label={t('settings.devices.wol.wakeAria', { name: title })}
+                  aria-label={t('settings.devices.wol.wakeAria', { name: actionName })}
                   onClick={(e) => {
                     e.stopPropagation();
-                    void wol.wake(d.deviceId, title);
+                    void wol.wake(d.deviceId, actionName);
                   }}
                   className={cn(
                     'inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-2 text-11 font-medium text-[var(--text-primary)] transition-colors',
@@ -1118,7 +1121,7 @@ export function DeviceManagementCards({
 
   const renderDetailPanel = (d: DeviceLinkDeviceView) => {
     const node = nodeById.get(d.deviceId);
-    const title = titleOf(d);
+    const { title, suffix, development, actionName } = instanceOf(d);
     const isMobile = isMobilePlatform(d.platform);
     const peerRevoked = revokedByPeer.has(d.deviceId);
     const control = controlToggleState(d);
@@ -1213,7 +1216,7 @@ export function DeviceManagementCards({
 
     return (
       <aside
-        aria-label={t('remoteDevice.statusModal.drawer.ariaLabel', { name: title })}
+        aria-label={t('remoteDevice.statusModal.drawer.ariaLabel', { name: actionName })}
         className={cn(
           'flex flex-col gap-4 bg-[var(--surface-elevated)]',
           presentation === 'modal'
@@ -1263,9 +1266,12 @@ export function DeviceManagementCards({
             </Tip>
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate text-14 font-medium text-[var(--text-primary)]" title={title}>
-                  {title}
-                </span>
+                <DeviceInstanceLabel
+                  name={title}
+                  suffix={suffix}
+                  development={development}
+                  className="text-14 font-medium text-[var(--text-primary)]"
+                />
                 {cloudBadge}
               </div>
               {headerSub ? (
@@ -1279,11 +1285,11 @@ export function DeviceManagementCards({
             {cloud?.menuItems?.(d, 'details') ? null : cloud?.headerActions?.(d)}
             <DeviceActionsMenu
               size="header"
-              label={t('settings.devices.actions.menuAria', { name: title })}
+              label={t('settings.devices.actions.menuAria', { name: actionName })}
               open={menuFor === `drawer:${d.deviceId}`}
               onOpenChange={(next) => setMenuFor(next ? `drawer:${d.deviceId}` : null)}
             >
-              {(handOffFocus) => renderDeviceMenuItems(d, title, 'details', handOffFocus)}
+              {(handOffFocus) => renderDeviceMenuItems(d, actionName, 'details', handOffFocus)}
             </DeviceActionsMenu>
             <button
               type="button"
@@ -1335,7 +1341,7 @@ export function DeviceManagementCards({
                 compact
                 type="button"
                 disabled={!remoteActionsReady}
-                aria-label={t('settings.devices.actions.settingsAria', { name: title })}
+                aria-label={t('settings.devices.actions.settingsAria', { name: actionName })}
                 onClick={() => openDeviceSettings(d.deviceId)}
               >
                 <Settings size={13} aria-hidden />
@@ -1356,11 +1362,11 @@ export function DeviceManagementCards({
                 compact
                 type="button"
                 disabled={!remoteActionsReady}
-                aria-label={t('settings.devices.actions.updateAria', { name: title })}
+                aria-label={t('settings.devices.actions.updateAria', { name: actionName })}
                 onClick={() =>
                   setUpdateDialogTarget({
                     deviceId: d.deviceId,
-                    deviceName: title,
+                    deviceName: actionName,
                     appVersion: d.appVersion,
                     platform: d.platform,
                     cloudComputerId: cloud?.hostUpdateComputerId?.(d.deviceId) ?? null,
@@ -1387,8 +1393,8 @@ export function DeviceManagementCards({
                 compact
                 type="button"
                 disabled={drawerWakePhase !== 'idle'}
-                aria-label={t('settings.devices.wol.wakeAria', { name: title })}
-                onClick={() => void wol.wake(d.deviceId, title)}
+                aria-label={t('settings.devices.wol.wakeAria', { name: actionName })}
+                onClick={() => void wol.wake(d.deviceId, actionName)}
               >
                 {drawerWakePhase === 'idle' ? (
                   <Power size={13} aria-hidden />
@@ -1410,8 +1416,8 @@ export function DeviceManagementCards({
                 compact
                 type="button"
                 disabled={powerBusy}
-                aria-label={t('settings.devices.wol.sleepAria', { name: title })}
-                onClick={() => setSleepConfirmTarget({ deviceId: d.deviceId, name: title })}
+                aria-label={t('settings.devices.wol.sleepAria', { name: actionName })}
+                onClick={() => setSleepConfirmTarget({ deviceId: d.deviceId, name: actionName })}
               >
                 {powerBusy ? <Spinner size={11} className="shrink-0" /> : <Moon size={13} aria-hidden />}
                 {t('settings.devices.wol.sleepButton')}
@@ -1434,7 +1440,7 @@ export function DeviceManagementCards({
               <AccessRow label={t('settings.remoteControl.myDevices.iCan')} reason={controlReason}>
                 <AccessPill
                   label={t('settings.remoteControl.myDevices.controlIt')}
-                  ariaLabel={t('settings.remoteControl.deviceControlToggleAria', { name: title })}
+                  ariaLabel={t('settings.remoteControl.deviceControlToggleAria', { name: actionName })}
                   pressed={control.checked}
                   onToggle={(v) => void s.setDeviceControlEnabled(d.deviceId, v)}
                 />
@@ -1447,7 +1453,7 @@ export function DeviceManagementCards({
               <div className="flex flex-wrap items-center gap-1.5">
                 <AccessPill
                   label={t('settings.remoteControl.myDevices.controlThisDevice')}
-                  ariaLabel={t('settings.remoteControl.myDevices.allowInboundAria', { name: title })}
+                  ariaLabel={t('settings.remoteControl.myDevices.allowInboundAria', { name: actionName })}
                   pressed={inbound.checked}
                   disabled={inbound.disabled}
                   onToggle={(v) => void onInboundChange(d.deviceId, v)}
@@ -1455,7 +1461,7 @@ export function DeviceManagementCards({
                 {!isMobile && !isManagedCloud && (
                   <AccessPill
                     label={t('settings.devices.wol.trustedProxy')}
-                    ariaLabel={t('settings.devices.wol.trustedProxyAria', { name: title })}
+                    ariaLabel={t('settings.devices.wol.trustedProxyAria', { name: actionName })}
                     pressed={wol.trustedProxyIds.has(d.deviceId)}
                     disabled={inbound.disabled || !inbound.checked}
                     onToggle={(v) => void wol.setTrustedProxy(d.deviceId, v)}
@@ -1465,7 +1471,7 @@ export function DeviceManagementCards({
             </AccessRow>
             {sshView && sshHosts && (
               <AccessRow label={t('settings.remoteControl.sshAccess.device.rowName')}>
-                <SshDeviceHostRow view={sshView} name={title} onRestore={sshHosts.restore} />
+                <SshDeviceHostRow view={sshView} name={actionName} onRestore={sshHosts.restore} />
               </AccessRow>
             )}
           </div>
@@ -1492,7 +1498,7 @@ export function DeviceManagementCards({
                 size="sm"
                 compact
                 type="button"
-                onClick={() => openRemoteDesktop(d.deviceId, title)}
+                onClick={() => openRemoteDesktop(d.deviceId, actionName)}
               >
                 <Monitor size={13} aria-hidden />
                 {t('remoteDesktop.title')}
@@ -1504,7 +1510,7 @@ export function DeviceManagementCards({
                 size="sm"
                 compact
                 type="button"
-                onClick={() => openDeviceTerminal(d.deviceId, title)}
+                onClick={() => openDeviceTerminal(d.deviceId, actionName)}
               >
                 <SquareTerminal size={13} aria-hidden />
                 {t('deviceTerminal.title')}
@@ -1838,7 +1844,7 @@ export function DeviceManagementCards({
   }
 
   const detailTitle = selectedDevice
-    ? titleOf(selectedDevice)
+    ? instanceOf(selectedDevice).actionName
     : (selectedStandalone?.name ?? '');
   return (
     <div className="flex flex-col">

@@ -14,7 +14,7 @@ export function remoteRetryLabelKey({ kind }: RemoteSessionReconnectAttempt) {
 const USAGE_LIMIT_RESET_REASON = 'usage-limit-reset';
 const NETWORK_RECOVERY_REASON = 'network-recovery';
 
-export type MobileAutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type MobileAutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
 export interface MobileAutoResumeAgentSwitch {
   from: string;
@@ -22,7 +22,7 @@ export interface MobileAutoResumeAgentSwitch {
   cause: MobileAutoResumeAgentSwitchCause;
 }
 
-const AGENT_SWITCH_CAUSES: readonly MobileAutoResumeAgentSwitchCause[] = ['usage-limit', 'auth', 'unavailable', 'overload', 'failed'];
+const AGENT_SWITCH_CAUSES: readonly MobileAutoResumeAgentSwitchCause[] = ['usage-limit', 'auth', 'source-unavailable', 'unavailable', 'overload', 'failed'];
 
 function readAgentSwitch(value: unknown): MobileAutoResumeAgentSwitch | undefined {
   if (!value || typeof value !== 'object') return undefined;

@@ -11,6 +11,7 @@ import {
   DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
   DL_SUBSCRIBE_CHANNEL,
   isProviderSharePeer,
+  isScopedPeer,
   isSharedTaskPeer,
   parseProviderSharePeer,
   parseSharedTaskPeer,
@@ -506,7 +507,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
 
     expect(bootstrap).toMatch(/import \{[^}]*\binitDeviceLinkService\b[^}]*\} from '\.\/device-link';/);
     const serviceInit = bootstrap.search(/\binitDeviceLinkService\s*\(\s*\{/);
-    const ipcRegistration = bootstrap.search(/\bregisterDeviceLinkIpc\s*\(\s*\)\s*;/);
+    const ipcRegistration = bootstrap.search(/\bregisterDeviceLinkIpc\s*\(\s*undefined\s*,\s*viewerRelay\s*\)\s*;/);
     expect(serviceInit).toBeGreaterThanOrEqual(0);
     expect(ipcRegistration).toBeGreaterThanOrEqual(0);
     expect(serviceInit).toBeLessThan(ipcRegistration);
@@ -601,6 +602,8 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
     });
     Object.assign(a.context, {
+      isScopedPeer, revokedByRemote: new Set<string>(),
+      activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
       sharedTaskTopics, assertNotStandby: () => {}, assertRemoteControlTargetEnabled: () => {},
       assertRemoteControlTargetEnabledAfterReopen: () => {},
       snapshotSubscriptions: (peer?: string) => refs.filter((ref) => !peer || ref.deviceId === peer),

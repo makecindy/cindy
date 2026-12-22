@@ -1,3 +1,4 @@
+import { startForegroundInterval } from '@/platform/startForegroundInterval';
 import { useRemoteProjectAliases } from './remoteProjectAliases';
 import { ProjectSettingsSheet } from "./ProjectSettingsSheet";
 import { resolveProjectNotificationsMuted } from "@cindy/maker-shared/project-alias-sync";
@@ -11,6 +12,7 @@ import { SessionMenuPrLinks } from "./SessionMenuPrLinks";
 import { CodexResetAutoUseControl } from "./CodexResetAutoUseControl";
 import { TaskTagLabels, TaskTagsPanel } from "./TaskTags";
 import { TaskTagsSheet, useTaskTagsSheet } from "./TaskTagsSheet";
+import { useSheetBodyMounted } from "./useSheetBodyMounted";
 import type { OpenAiAccountProvider } from "./sessionControls";
 import { formatQuotaResetCountdown } from "./sessionUsagePresentation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -221,7 +223,9 @@ export function SessionMenuSheet({
   const pendingProjectSettings = useRef(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const pendingArchiveRef = useRef<(() => void) | null>(null);
+  const [bodyMounted, settleBody] = useSheetBodyMounted(visible);
   const handleClosed = useCallback(() => {
+    settleBody();
     const archive = pendingArchiveRef.current;
     pendingArchiveRef.current = null;
     onClosed?.();
@@ -231,7 +235,7 @@ export function SessionMenuSheet({
       setProjectSettingsOpen(true);
     }
     archive?.();
-  }, [onClosed, projectMove.parentClosed]);
+  }, [onClosed, projectMove.parentClosed, settleBody]);
   const pluginEngine = usePluginEngineFor(
     session.deviceLinkDeviceId,
     session.agentKind === 'acp' ? session.providerId : null,
@@ -255,7 +259,6 @@ export function SessionMenuSheet({
   const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
 
-  const [currentQuestionIds, setCurrentQuestionIds] = useState<{ all?: string; mine?: string }>({});
   const preferMine = useQuestionFilterPreference();
   const [view, setView] = useState<SessionMenuView>(initialView === 'info' ? 'info' : 'menu');
   const [opening, setOpening] = useState({ visible, initialView });
@@ -533,11 +536,12 @@ export function SessionMenuSheet({
   }, [visible, quotaBucketTables, quotaStaleTick]);
 
   const [countdownTick, setCountdownTick] = useState(0);
+  const showLimitCountdown = visible && !messageOnly && view === 'info' && !menuUsage.account
+    && !!(accountUsage || quotaBucketTables.byLimitId || quotaBucketTables.appServerBuckets);
   useEffect(() => {
-    if (!visible) return undefined;
-    const timer = setInterval(() => setCountdownTick((tick) => tick + 1), 30_000);
-    return () => clearInterval(timer);
-  }, [visible]);
+    if (!showLimitCountdown) return;
+    return startForegroundInterval(() => setCountdownTick(tick => tick + 1), 30_000);
+  }, [showLimitCountdown]);
 
   const accountLimits = useMemo(() => {
     const now = Date.now();
@@ -616,11 +620,13 @@ export function SessionMenuSheet({
   const mixedQuestions = questionsVisible && ownQuestions.length !== myQuestions?.questions.length;
   const filteredQuestions = mixedQuestions && preferMine;
   const visibleQuestions = filteredQuestions ? ownQuestions : myQuestions?.questions ?? [];
-  const showingQuestions = view === 'questions' && !!myQuestions;
+  const showingQuestions = bodyMounted && view === 'questions' && !!myQuestions;
   const questionTitle = t('session.questions.title');
-  const questionHeader = showingQuestions ? <MyQuestionsCount count={visibleQuestions.length} mixed={mixedQuestions} filtered={filteredQuestions} onChange={setQuestionFilterPreference} /> : undefined;
-  const questionList = showingQuestions ? (scrollProps: Parameters<typeof MyQuestionsList>[0]['scrollProps']) => <MyQuestionsList key={filteredQuestions ? "mine" : "all"} model={{ ...myQuestions!, questions: visibleQuestions }} currentId={filteredQuestions ? currentQuestionIds.mine : currentQuestionIds.all} scrollProps={scrollProps} /> : undefined;
-  const menuContent = (
+  const questionCount = t(myQuestions?.hasMoreCount ? 'session.questions.countMore' : 'session.questions.count',
+    { count: myQuestions?.questions.length ?? 0 });
+  const questionHeader = showingQuestions ? <MyQuestionsCount count={visibleQuestions.length} hasMoreCount={myQuestions?.hasMoreCount} mixed={mixedQuestions} filtered={filteredQuestions} onChange={setQuestionFilterPreference} /> : undefined;
+  const questionList = showingQuestions ? (scrollProps: Parameters<typeof MyQuestionsList>[0]['scrollProps']) => <MyQuestionsList key={filteredQuestions ? "mine" : "all"} model={{ ...myQuestions!, questions: visibleQuestions }} currentId={myQuestions!.current(visibleQuestions)} scrollProps={scrollProps} /> : undefined;
+  const menuContent = bodyMounted ? (
     <View style={styles.menuBody} testID="session.menuSheetBody">
       {renaming ? (
         <View style={styles.renameBlock} testID="session.renameBlock">
@@ -698,12 +704,12 @@ export function SessionMenuSheet({
             <View style={styles.topActions}>
               {questionsVisible ? (
                 <Pressable accessibilityRole="button"
-                  accessibilityLabel={questionTitle + ' · ' + t('session.questions.count', { count: myQuestions!.questions.length })}
-                  onPress={() => { setCurrentQuestionIds({ all: myQuestions!.current(myQuestions!.questions), mine: myQuestions!.current(ownQuestions) }); setView('questions'); }}
+                  accessibilityLabel={questionTitle + ' · ' + questionCount}
+                  onPress={() => setView('questions')}
                   testID="session.myQuestions.entry" style={({ pressed }) => [styles.topAction, pressed && styles.topActionPressed]}>
                   <List size={iconSize.xl} color={colors.textPrimary} />
                   <Text style={styles.topActionText}>{questionTitle}</Text>
-                  <Text style={styles.topActionCount}>{t('session.questions.count', { count: myQuestions!.questions.length })}</Text>
+                  <Text style={styles.topActionCount}>{questionCount}</Text>
                 </Pressable>
               ) : null}
               {onOpenSearch && !workerMode ? (
@@ -730,6 +736,7 @@ export function SessionMenuSheet({
               <Text style={styles.openHeading}>{t('session.menu.openSection')}</Text>
               {Platform.OS === 'ios' ? (
                 <SessionDetailsNativeActions actions={openEntries.map((entry) => ({
+                  icon: entry.icon,
                   label: entry.label,
                   disabled: entry.disabled,
                   testID: `session.open.${entry.id}`,
@@ -758,13 +765,14 @@ export function SessionMenuSheet({
 
           {onOpenSideChats ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              label: t('session.sideChat.title'), onPress: onOpenSideChats, testID: 'session.sideChat.entry',
+              icon: MessageSquarePlus, label: t('session.sideChat.title'), onPress: onOpenSideChats, testID: 'session.sideChat.entry',
             }]} /> : <View style={styles.actionGroup}>
               <MenuActionRow icon={MessageSquarePlus} label={t('session.sideChat.title')} onPress={onOpenSideChats} testID="session.sideChat.entry" />
             </View>
           ) : null}
           {Platform.OS === 'ios' ? (
             <SessionDetailsNativeActions actions={listedActions.map(action => ({
+              icon: menuActionIcon(action, session),
               label: action.id === 'copyLink' ? copyLabel(action.label, 'copyLink', t('session.menu.linkCopied')) : action.label,
               disabled: action.disabled,
               testID: action.testID,
@@ -787,7 +795,7 @@ export function SessionMenuSheet({
 
           {!messageOnly && sessionAllowsProjectMove(session) ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              label: t('session.menu.moveToProject'), disabled: busy,
+              icon: Folder, label: t('session.menu.moveToProject'), disabled: busy,
               onPress: () => projectMove.open(session, onClose, tagDeviceId), testID: 'session.moveToProject',
             }]} /> : <View style={styles.actionGroup}>
               <MenuActionRow icon={Folder} label={t('session.menu.moveToProject')} disabled={busy}
@@ -797,7 +805,7 @@ export function SessionMenuSheet({
 
           {workerMode ? null : !messageOnly && isSharedTaskPeer(session.deviceLinkDeviceId) && onLeaveSharing ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              label: t('sharedTask.leave'), danger: true, disabled: leavingSharing,
+              icon: LogOut, label: t('sharedTask.leave'), danger: true, disabled: leavingSharing,
               onPress: onLeaveSharing, testID: 'session.leaveSharingButton',
             }]} /> : <View style={styles.actionGroup}>
               <MenuActionRow icon={LogOut} label={t('sharedTask.leave')} danger disabled={leavingSharing}
@@ -805,7 +813,7 @@ export function SessionMenuSheet({
             </View>
           ) : !messageOnly && onOpenSharing && !isSharedTaskPeer(session.deviceLinkDeviceId) ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              label: t('sharedTask.title'),
+              icon: Link2, label: t('sharedTask.title'),
               onPress: onOpenSharing,
               testID: 'session.sharingButton',
             }]} /> : <View style={styles.actionGroup}>
@@ -837,6 +845,7 @@ export function SessionMenuSheet({
                     key={action.id}
                     actions={[
                       {
+                        icon: menuActionIcon(action, session),
                         label: action.label,
                         disabled: action.disabled,
                         testID: action.testID,
@@ -859,7 +868,7 @@ export function SessionMenuSheet({
           {sideChatCloseMode && onCloseSideChat ? Platform.OS === 'ios' ? (
             <SessionDetailsNativeActions
               actions={[{
-                label: t('session.sideChat.close'),
+                icon: X, label: t('session.sideChat.close'),
                 testID: 'session.sideChat.close',
                 disabled: busy || sideChatClosing,
                 danger: true,
@@ -879,7 +888,7 @@ export function SessionMenuSheet({
             </View>
           ) : deleteAction ? Platform.OS === 'ios' ? (
               <SessionDetailsNativeActions
-                actions={[{ label: deleteAction.label, testID: deleteAction.testID, disabled: deleteAction.disabled, danger: true, onPress: () => handleAction(deleteAction) }]} />
+                actions={[{ icon: Trash2, label: deleteAction.label, testID: deleteAction.testID, disabled: deleteAction.disabled, danger: true, onPress: () => handleAction(deleteAction) }]} />
           ) : (
             <View style={styles.actionGroup}>
               <MenuActionRow
@@ -895,9 +904,9 @@ export function SessionMenuSheet({
         </>
       )}
     </View>
-  );
+  ) : null;
 
-  const infoContent = (
+  const infoContent = bodyMounted ? (
     <View style={styles.infoBody} testID="session.infoSheetBody">
       {!sharedGuest && (tagDeviceId ?? session.deviceLinkDeviceId) && <SessionPrLinks key={`${session.id}:${tagDeviceId ?? session.deviceLinkDeviceId}`} sessionId={session.id} deviceId={(tagDeviceId ?? session.deviceLinkDeviceId)!} readOnly={session.source === 'review'} />}
       <SessionUsageSummary modelLabel={effectiveModelLabel} providerName={effectiveProviderName} session={session} usage={menuUsage} mixed={mixedBalance} contextUsage={contextUsage} detail translucent={Platform.OS === 'ios'} />
@@ -1105,9 +1114,9 @@ export function SessionMenuSheet({
       ) : null}
 
     </View>
-  );
+  ) : null;
 
-  const renameFooter = renaming ? (
+  const renameFooter = bodyMounted && renaming ? (
     <MainWindowActionGroup
       primaryActions={[{
         accessibilityLabel: t('session.menu.confirmRename'),
@@ -1276,7 +1285,7 @@ function WorkerMenuActions({
         {idle ? (
           <SessionDetailsNativeActions
             actions={[{
-              label: t('session.collab.idleAction'),
+              icon: CirclePause, label: t('session.collab.idleAction'),
               onPress: idle,
               testID: 'session.workerIdle',
             }]}
@@ -1285,7 +1294,7 @@ function WorkerMenuActions({
         {archive ? (
           <SessionDetailsNativeActions
             actions={[{
-              label: t('session.collab.archiveConfirm'),
+              icon: Archive, label: t('session.collab.archiveConfirm'),
               danger: true,
               onPress: archive,
               testID: 'session.workerArchive',

@@ -49,6 +49,6 @@ export function modelGroupAlignmentTarget(
 ): ModelGroupCandidate | null {
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome !== 'found') return null;
-  return target.route.candidates.find(candidate => !candidate.off && !candidate.agentDeviceId
+  return target.route.candidates.find(candidate => !candidate.off
     && modelGroupCandidateKey(candidate) === key) ?? null;
 }

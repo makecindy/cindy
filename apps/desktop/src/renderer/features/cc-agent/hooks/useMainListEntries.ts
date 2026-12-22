@@ -8,8 +8,9 @@ import {
 const EMPTY_ATTENTION_IDS: ReadonlySet<string> = new Set<string>();
 
 export function useMainListEntries(input: BuildMainListEntriesInput) {
-  const { projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin, sortBy,
-    projectOrder, manualProjectOrder, projectKeyScope, notifications, scheduleSessionIndex } = input;
+  const { projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin,
+    hideEmptyProjects, sortBy, projectOrder, manualProjectOrder, projectKeyScope, notifications,
+    scheduleSessionIndex } = input;
   const inputPriorityContext = input.priorityContext;
   const runningSessionIds = inputPriorityContext?.runningSessionIds;
   const remoteRunningRows = inputPriorityContext?.remoteRunningRows;
@@ -35,8 +36,10 @@ export function useMainListEntries(input: BuildMainListEntriesInput) {
         ? recencyPriorityContext
         : undefined;
   return useMemo(() => buildMainListEntries({
-    projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin, sortBy,
-    projectOrder, manualProjectOrder, projectKeyScope, notifications, scheduleSessionIndex, priorityContext,
-  }), [projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin, sortBy,
-    projectOrder, manualProjectOrder, projectKeyScope, notifications, scheduleSessionIndex, priorityContext]);
+    projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin,
+    hideEmptyProjects, sortBy, projectOrder, manualProjectOrder, projectKeyScope, notifications,
+    scheduleSessionIndex, priorityContext,
+  }), [projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin,
+    hideEmptyProjects, sortBy, projectOrder, manualProjectOrder, projectKeyScope, notifications,
+    scheduleSessionIndex, priorityContext]);
 }

@@ -223,6 +223,48 @@ describe('shared task media access', () => {
     if (allowed) await expect(access).resolves.toEqual({ file });
     else await expect(access).rejects.toThrow('PERMISSION_DENIED');
   });
+  it.each(['mcp:cindy:deliver_files', 'mcp:other:deliver_files', 'Bash'])('requires the paired Cindy tool to authorize delivery via %s', async toolName => {
+    const file = path.resolve('deliveries/report.pdf');
+    const url = 'xdt-file://local/?path=' + encodeURIComponent(file);
+    const content = JSON.stringify({ ok: true, xdt_delivered_files: [{ url }] });
+    deps.query.mockResolvedValueOnce([{ rowid: 2, role: 'tool_result', toolUseId: 'u', content }])
+      .mockResolvedValueOnce([{ content: JSON.stringify({ toolName, input: {} }) }]);
+    const access = assertSharedTaskMedia(url, capture);
+    if (toolName === 'mcp:cindy:deliver_files') await expect(access).resolves.toEqual({ file });
+    else await expect(access).rejects.toThrow('PERMISSION_DENIED');
+  });
+  it.each(['mcp:cindy:ghost_call', 'mcp:other:ghost_call', 'Bash'])('authorizes plugin saved-file receipts only via the paired Cindy ghost_call (%s)', async toolName => {
+    const file = path.resolve('downloads/attachment.pdf');
+    const url = 'xdt-file://local/?path=' + encodeURIComponent(file);
+    const content = JSON.stringify({ ok: true, xdt_saved_files: [{ url }] });
+    deps.query.mockResolvedValueOnce([{ rowid: 2, role: 'tool_result', toolUseId: 'u', content }])
+      .mockResolvedValueOnce([{ content: JSON.stringify({ toolName, input: {} }) }]);
+    const access = assertSharedTaskMedia(url, capture);
+    if (toolName === 'mcp:cindy:ghost_call') await expect(access).resolves.toEqual({ file });
+    else await expect(access).rejects.toThrow('PERMISSION_DENIED');
+  });
+  it.each([
+    ['private result', { botPrivateReply: true }, null],
+    ['failed attempt result', { failedSamplingAttempt: true }, null],
+    ['subagent result', { parentToolUseId: 'toolu_parent' }, null],
+    ['subagent call', null, { parentToolUseId: 'toolu_parent' }],
+    ['claude subagent call', null, { parentUuid: 'toolu_parent' }],
+  ])('does not authorize delivery receipts from a %s', async (_label, resultMeta, useMeta) => {
+    const file = path.resolve('deliveries/private.pdf');
+    const url = 'xdt-file://local/?path=' + encodeURIComponent(file);
+    const content = JSON.stringify({ ok: true, xdt_delivered_files: [{ url }] });
+    deps.query.mockResolvedValueOnce([{ rowid: 2, role: 'tool_result', toolUseId: 'u', content, agentMeta: resultMeta && JSON.stringify(resultMeta) }])
+      .mockResolvedValueOnce([{ content: JSON.stringify({ toolName: 'mcp:cindy:deliver_files', input: {} }), agentMeta: useMeta && JSON.stringify(useMeta) }]);
+    await expect(assertSharedTaskMedia(url, capture)).rejects.toThrow('PERMISSION_DENIED');
+  });
+  it('authorizes saved-file receipts when the tool_use stores a bare ghost_call name plus mcpToolName', async () => {
+    const file = path.resolve('downloads/bare.pdf');
+    const url = 'xdt-file://local/?path=' + encodeURIComponent(file);
+    const content = JSON.stringify({ ok: true, xdt_saved_files: [{ url }] });
+    deps.query.mockResolvedValueOnce([{ rowid: 2, role: 'tool_result', toolUseId: 'u', content }])
+      .mockResolvedValueOnce([{ content: JSON.stringify({ toolName: 'ghost_call', mcpToolName: 'mcp:cindy:ghost_call', input: {} }) }]);
+    await expect(assertSharedTaskMedia(url, capture)).resolves.toEqual({ file });
+  });
   it.each(['tool_use', 'tool_result'])('checks wrapped tool failures through the %s authorization route', async (role) => {
     const file = path.resolve('deliveries/report.pdf');
     const url = 'xdt-file://local?path=' + encodeURIComponent(file);

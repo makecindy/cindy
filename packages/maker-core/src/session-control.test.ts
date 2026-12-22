@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { Session } from './session.js';
+import { toSessionDispatchOutcome } from './session-send-outcome.js';
 import { TurnDispatchRejectedError, type AgentSessionHandle } from './agents/base-agent.js';
 import type {
   AgentEvent,
@@ -689,6 +690,21 @@ describe('Session current-generation terminal observation', () => {
     });
     expect(session.getTurnGeneration()).toBe(1);
     expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'done', generation: 1 });
+  });
+
+  it('preserves context recovery guidance through Session rejection', async () => {
+    const stub = createHandle();
+    const session = createSession(stub);
+    stub.handle.send = vi.fn(async () => {
+      throw new TurnDispatchRejectedError('private recovery details', { diagnostic: 'pi-retry-context-unavailable' });
+    });
+
+    const result = await session.send('Retry');
+    expect(result).toEqual({ accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'pi-retry-context-unavailable' });
+    expect(toSessionDispatchOutcome(result, 'desktop/retry')).toMatchObject({
+      dispatched: false,
+      message: '[PI_RETRY_CONTEXT_UNAVAILABLE] Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the task or continue in a new task.',
+    });
   });
 
   it('promotes a prior-generation terminal that arrives while a later send is rejected', async () => {

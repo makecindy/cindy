@@ -75,7 +75,16 @@ export default {
       await restored.waitFor();
       assert.equal(await restored.locator('[data-remote-source-mark]').count(), 1);
       await ui.capture('automation-plugin-share-restored');
-      await restored.click();
+      await page.keyboard.press('Escape');
+      await page.getByTestId('reopen').waitFor();
+      await page.evaluate(() => window.catalogAcceptance.pausePluginShare());
+      await page.getByTestId('reopen').click();
+      await save.click();
+      await page.getByText(await ui.t('scheduler.editor.validation.pluginEngineUnavailable'), { exact: true }).waitFor();
+      assert.equal(await page.getByRole('dialog').count(), 1);
+      assert.equal(await page.evaluate(() => window.catalogAcceptance.calls.filter(call => call.channel === 'maker:schedule:update').length), 1);
+      await ui.capture('automation-plugin-share-paused');
+      await page.getByRole('button').filter({ has: page.locator('[data-remote-source-mark]') }).first().click();
       await page.getByRole('button', { name: 'Host Engine', exact: true }).click();
       await page.getByText('Host Model', { exact: true }).filter({ visible: true }).first().click();
       await save.click();

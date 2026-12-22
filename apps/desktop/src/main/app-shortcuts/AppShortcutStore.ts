@@ -226,8 +226,9 @@ export class AppShortcutStore {
         }
         return out;
       },
-      applyPatch: async (select) => {
+      applyPatch: async (select, assertWritable, publishLocked, reportWritten) => {
         let writtenOverrides: AppShortcutOverrides | null = null;
+        const accepted: string[] = [];
         await this.hostFile().updateAtomic((state) => {
           const current = normalizeAppShortcutOverrides(state.value.overrides, this.options.platform);
           const customizedHere: Record<string, unknown> = {};
@@ -236,17 +237,17 @@ export class AppShortcutStore {
           }
           const requested = select(customizedHere);
           const next: AppShortcutOverrides = { ...current };
-          let changed = false;
           for (const [id, rawCombo] of Object.entries(requested)) {
             if (Object.prototype.hasOwnProperty.call(current, id)) continue;
             if (this.validateOverride(id, rawCombo, next) !== null) continue;
             next[id as AppShortcutId] = rawCombo === null ? null : normalizeAppShortcutCombo(rawCombo)!;
-            changed = true;
+            accepted.push(id);
           }
-          if (!changed) return null;
+          if (!accepted.length) return null;
           writtenOverrides = next;
           return { version: 1, overrides: next };
-        }, { preserveDefaults: true });
+        }, { preserveDefaults: true, assertWritable, publishLocked });
+        reportWritten?.(accepted);
         if (!writtenOverrides) return false;
         this.overrides = writtenOverrides;
         const snapshot = { ...(writtenOverrides as AppShortcutOverrides) };

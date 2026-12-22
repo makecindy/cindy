@@ -19,7 +19,7 @@ const store = vi.hoisted(() => ({
   readInputDeliveryReceipts: vi.fn(async (_lead: string, ids: string[]) => ids.map(clientId => ({ clientId, state: 'pending' as const }))),
   archiveSingleWorkerSession: vi.fn(async () => undefined),
   getActiveTeamByLead: vi.fn(async () => ({ id: 'team-1' })),
-  getTeamById: vi.fn(async () => ({ id: 'team-1', leadSessionId: 'lead-1' })),
+  getTeamById: vi.fn(async (_teamId?: string) => ({ id: 'team-1', leadSessionId: 'lead-1' })),
   readOwnedRemoteWorkerRegistration: vi.fn(async (_entry: LeadOwnedWorker) => 'missing' as 'missing' | 'attached' | 'archived' | 'changed'),
   settleOwnedRemoteWorkerRegistration: vi.fn(async () => undefined),
   getRemoteWorkerByProxySession: vi.fn(async (_sessionId: string) => null),
@@ -71,7 +71,8 @@ const fail = (code: string, message: string): InvokeResultPayload =>
 function setup(opts: {
   getOwnerToken?: () => unknown;
   devices?: DeviceLinkDeviceView[];
-  directoryState?: { stale?: boolean; partial?: boolean };
+  directoryState?: { stale?: boolean; partial?: boolean; accountDirectory?: boolean };
+  listDevices?: OrcaRemoteWorkersDeps['listDevices'];
   handle?: (deviceId: string, channel: string, args: unknown[]) => InvokeResultPayload | undefined | Promise<InvokeResultPayload | undefined>;
   getTeamService?: () => OrcaTeamService | null;
   readLeadTitle?: OrcaRemoteWorkersDeps['readLeadTitle'];
@@ -118,7 +119,7 @@ function setup(opts: {
     getOwnerToken: opts.getOwnerToken,
     ownedWorktrees: opts.ownedWorktrees,
     remoteInvoke,
-    listDevices: async () => ({ devices, ...opts.directoryState }),
+    listDevices: opts.listDevices ?? (async () => ({ devices, ...opts.directoryState })),
     getTeamService: opts.getTeamService ?? (() => null),
     notifyBlockedInput: vi.fn(),
     broadcastOrcaWorkerChanged: vi.fn(),
@@ -306,6 +307,25 @@ describe('openRemoteWorker', () => {
       expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:remote-worker:open')).toHaveLength(1);
       expect(store.addRemoteWorker).not.toHaveBeenCalled();
       expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();
+    } finally { workers.stop(); }
+  });
+
+  it('sends the route default intent in the Lead data and preserves fallback effort', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel, args) => {
+      if (channel === 'maker:orca:remote-worker:caps') return ok({ version: 1, modelGroup: true });
+      if (channel === 'maker:orca:remote-worker:open') return ok({
+        sessionId: (args[0] as { sessionId: string }).sessionId, agentKind: 'claude-code',
+        model: 'luna', effort: 'low', workingDir: '/worker',
+      });
+      return undefined;
+    } });
+    try {
+      await expect(workers.openRemoteWorker({
+        ...openInput, model: 'fallback', modelGroup: 'coding', effort: 'high', routeTaskEffort: null,
+      })).resolves.toMatchObject({ ok: true, model: 'luna', proxySession: { effort: 'low' } });
+      const open = remoteInvoke.mock.calls.find(([, channel]) => channel === 'maker:orca:remote-worker:open');
+      expect(open?.[2][0]).toMatchObject({ modelGroup: 'coding', effort: 'high', lead: { routeTaskEffort: null } });
+      expect(open?.[2][0]).not.toHaveProperty('routeTaskEffort');
     } finally { workers.stop(); }
   });
 
@@ -971,6 +991,39 @@ describe('wrapTeamDeps', () => {
       expect(h.workers.runtime.isRemote('proxy-1')).toBe(true);
     } finally { restoreRunning(); h.workers.stop(); }
   });
+
+  it.each(['refused', 'retirement failed', 'unknown'] as const)(
+    'reconciles a missing remote session through the Lead queue when delivery is %s', async outcome => {
+      const h = await trackedTeam({ handle: (_device, channel) => {
+        if (channel === 'maker:list-active') return ok({ sessions: [] });
+        if (channel === 'maker:input:get-projection') return fail('IPC_ERROR', '[NOT_FOUND] Session remote-1 not found');
+      } });
+      try {
+        await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'proxy-1', message: 'A' });
+        h.deps.sendAutoBridgeToLead.mockImplementationOnce(async () => {
+          if (outcome === 'retirement failed') {
+            store.saveWorkerRemoteReport.mockRejectedValueOnce(new Error('storage unavailable'));
+            return { accepted: true };
+          }
+          store.readInputDeliveryReceipts.mockResolvedValueOnce([]);
+          return { accepted: false, reportRejected: outcome === 'refused', deliveryUnknown: outcome === 'unknown' };
+        });
+        const { runtime } = h.workers;
+        await runtime.pollNow();
+        expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledWith('lead-1', expect.stringContaining('无法确认'),
+          'w-1', undefined, expect.any(String));
+        expect(runtime.hasPendingReport('proxy-1')).toBe(true);
+        expect(h.getWorker().status).toBe('error');
+        await runtime.pollNow();
+        await runtime.pollNow();
+        expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledTimes(outcome === 'refused' ? 2 : 1);
+        expect(store.saveWorkerRemoteReport).toHaveBeenLastCalledWith('w-1', null);
+        expect(runtime.hasPendingReport('proxy-1')).toBe(false);
+        expect(h.getWorker().status).toBe('error');
+        expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+      } finally { h.workers.stop(); }
+    },
+  );
 
   it.each([true, false])('reconciles an automatic handoff without sending twice after retirement fails (visible input: %s)', async (visibleInput) => {
     const report = reportService();
@@ -2023,6 +2076,45 @@ describe('remote open recovery', () => {
 });
 
 describe('remote Worker-owned worktrees', () => {
+  it('matches only the same Worker checkout across path separator formats', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-windows-path-'));
+    try {
+      const checkoutPath = 'C:\\repo\\.cindy-worktrees\\owned';
+      const sameDirectory = 'C:/repo/.cindy-worktrees/owned';
+      const differentDirectory = 'C:/repo/.cindy-worktrees/other';
+      const request = { action: 'open', sessionId: 'remote-1', workerId: 'w-1', teamId: 'team-1', leadSessionId: 'lead-1',
+        agentKind: 'codex', workingDir: 'C:\\repo', permissionMode: 'auto', title: 'Worker',
+        lead: { leadSessionId: 'lead-1', leadTitle: 'Lead', workerLabel: 'Worker' } };
+      const open = (workerPath: string, file: string) => {
+        let started = false;
+        const ledger = createOwnedWorkerLedger(path.join(root, file), () => {});
+        const receive = createOwnedWorkerReceiver({
+          ledger,
+          assertAccess: () => {},
+          admitWrite: () => () => {},
+          withSessionLock: withSendToSessionLock,
+          prepare: async () => ({ baseRepo: 'C:\\repo', commit: 'abc', repoStamp: 'repo', gitStamp: 'git' }),
+          inspect: async () => started ? 'bound' : 'none',
+          create: async () => ({ path: checkoutPath, branch: 'cindy/owned', generation: 'original' }),
+          start: async entry => {
+            started = true;
+            return { sessionId: entry.sessionId, workingDir: workerPath, model: 'test-model', agentKind: 'codex' };
+          },
+          settle: async () => 'settled',
+        });
+        return { ledger, receive: () => receive('lead-device', request) };
+      };
+      const matching = open(sameDirectory, 'target-match.json');
+      await expect(matching.receive()).resolves.toMatchObject({
+        state: 'ready', worker: { workingDir: sameDirectory },
+      });
+      expect(matching.ledger.read().target['remote-1']).toMatchObject({ phase: 'ready', checkout: { path: checkoutPath } });
+      await expect(open(differentDirectory, 'target-different.json').receive()).rejects.toThrow('Worker worktree identity changed');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { firstTitle: 'Original Lead', retriedTitle: 'Renamed Lead' },
     { firstTitle: undefined, retriedTitle: 'Recovered Lead title' },
@@ -2490,6 +2582,271 @@ describe('remote Worker-owned worktrees', () => {
       expect(invoke).toHaveBeenLastCalledWith('mac-mini',
         expect.objectContaining({ action: 'abandon', sessionId: 'target', workerId: 'w-1' }), expect.any(Function));
       expect(ledger.read().lead.target?.phase).toBe('archived');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('retries ended owned worktree archives on startup, periodic timer, and device reconnect without using legacy release', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-owned-retry-'));
+    try {
+      const ledger = createOwnedWorkerLedger(path.join(root, 'ledger.json'), () => {});
+      const attached: LeadOwnedWorker = {
+        sessionId: 'remote-attached', workerId: 'w-attached', proxySessionId: 'proxy-attached',
+        teamId: 'team-ended', deviceId: 'mac-mini', leadSessionId: 'lead-1', label: 'dev',
+        phase: 'archiving', signature: 'sig-1',
+        ready: {
+          workerId: 'w-attached',
+          teamId: 'team-ended',
+          leadSessionId: 'lead-1',
+          sessionId: 'remote-attached',
+          state: 'ready',
+          branch: 'cindy/w-attached',
+          generation: 'sig-1',
+          worker: { sessionId: 'remote-attached', agentKind: 'codex', model: 'test-model', workingDir: '/remote/wt' },
+        },
+      };
+      const unattached: LeadOwnedWorker = {
+        sessionId: 'remote-unattached', workerId: 'w-unattached', proxySessionId: 'proxy-unattached',
+        teamId: 'team-ended', deviceId: 'other-pc', leadSessionId: 'lead-1', label: 'qa',
+        phase: 'archiving', signature: 'sig-2',
+      };
+      const activeTeamWorker: LeadOwnedWorker = {
+        sessionId: 'remote-active', workerId: 'w-active', proxySessionId: 'proxy-active',
+        teamId: 'team-active', deviceId: 'mac-mini', leadSessionId: 'lead-2', label: 'ops',
+        phase: 'archiving', signature: 'sig-3',
+      };
+      ledger.update(draft => {
+        draft.lead[attached.sessionId] = attached;
+        draft.lead[unattached.sessionId] = unattached;
+        draft.lead[activeTeamWorker.sessionId] = activeTeamWorker;
+      }, () => {});
+      store.getTeamById.mockImplementation(async (teamId?: string) =>
+        teamId === 'team-active'
+          ? { id: 'team-active', leadSessionId: 'lead-2', status: 'active' } as never
+          : { id: teamId ?? 'team-ended', leadSessionId: 'lead-1', status: 'completed' } as never,
+      );
+      store.readOwnedRemoteWorkerRegistration.mockImplementation(async (entry: LeadOwnedWorker) =>
+        entry.sessionId === attached.sessionId ? 'archived' : 'missing',
+      );
+      const invoke = vi.fn(async (_deviceId: string, request: { action: string; sessionId: string }) => {
+        if (request.sessionId === attached.sessionId) return fail('DEVICE_OFFLINE', 'offline');
+        return ok({
+          sessionId: unattached.sessionId,
+          workerId: unattached.workerId,
+          leadSessionId: unattached.leadSessionId,
+          teamId: unattached.teamId,
+          state: 'abandoned',
+        });
+      });
+      const listDevices = vi.fn(async () => ({
+        devices: [
+          device({ deviceId: 'mac-mini', online: false }),
+          device({ deviceId: 'other-pc', online: true }),
+        ],
+        accountDirectory: true,
+      }));
+      const { workers, remoteInvoke } = setup({
+        listDevices,
+        ownedWorktrees: {
+          ledger: () => ledger,
+          captureWrite: () => () => {},
+          invoke,
+          withLeadLock: withSendToSessionLock,
+        },
+      });
+
+      await workers.retryPendingReleases('mac-mini');
+      expect(invoke).not.toHaveBeenCalled();
+
+      await workers.start();
+      await vi.waitFor(() => {
+        expect(ledger.read().lead[unattached.sessionId]?.phase).toBe('archived');
+      });
+      expect(ledger.read().lead[attached.sessionId]?.phase).toBe('archiving');
+      expect(ledger.read().lead[activeTeamWorker.sessionId]?.phase).toBe('archiving');
+      expect(invoke).toHaveBeenCalledWith(
+        'other-pc',
+        expect.objectContaining({ action: 'abandon', sessionId: unattached.sessionId }),
+        expect.any(Function),
+      );
+      expect(invoke).toHaveBeenCalledWith(
+        'mac-mini',
+        expect.objectContaining({ action: 'archive', sessionId: attached.sessionId }),
+        expect.any(Function),
+      );
+      expect(remoteInvoke).not.toHaveBeenCalled();
+
+      invoke.mockResolvedValueOnce(ok({
+        sessionId: attached.sessionId,
+        workerId: attached.workerId,
+        leadSessionId: attached.leadSessionId,
+        teamId: attached.teamId,
+        state: 'archived',
+      }));
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(ledger.read().lead[attached.sessionId]?.phase).toBe('archived');
+      });
+      expect(store.settleOwnedRemoteWorkerRegistration).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: attached.sessionId, workerId: attached.workerId }),
+        expect.any(Function),
+      );
+
+      const reconnectEntry: LeadOwnedWorker = {
+        sessionId: 'remote-reconnect', workerId: 'w-reconnect', proxySessionId: 'proxy-reconnect',
+        teamId: 'team-ended', deviceId: 'mac-mini', leadSessionId: 'lead-1', label: 'build',
+        phase: 'archiving', signature: 'sig-4',
+      };
+      const otherPeerEntry: LeadOwnedWorker = {
+        sessionId: 'remote-other-peer', workerId: 'w-other-peer', proxySessionId: 'proxy-other-peer',
+        teamId: 'team-ended', deviceId: 'other-pc', leadSessionId: 'lead-1', label: 'test',
+        phase: 'archiving', signature: 'sig-5',
+      };
+      ledger.update(draft => {
+        draft.lead[reconnectEntry.sessionId] = reconnectEntry;
+        draft.lead[otherPeerEntry.sessionId] = otherPeerEntry;
+      }, () => {});
+      invoke.mockClear();
+      listDevices.mockClear();
+      await workers.retryPendingReleases('unrelated-pc');
+      expect(listDevices).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+
+      invoke.mockResolvedValueOnce(ok({
+        sessionId: reconnectEntry.sessionId,
+        workerId: reconnectEntry.workerId,
+        leadSessionId: reconnectEntry.leadSessionId,
+        teamId: reconnectEntry.teamId,
+        state: 'abandoned',
+      }));
+      await workers.retryPendingReleases('mac-mini');
+      expect(ledger.read().lead[reconnectEntry.sessionId]?.phase).toBe('archived');
+      expect(ledger.read().lead[otherPeerEntry.sessionId]?.phase).toBe('archiving');
+
+      workers.stop();
+      invoke.mockClear();
+      await workers.retryPendingReleases('other-pc');
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('deduplicates concurrent owned retries, respects directory deletion and owner switch, and reports missing ledger entries as pending', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-owned-guards-'));
+    try {
+      const ledger = createOwnedWorkerLedger(path.join(root, 'ledger.json'), () => {});
+      const entry: LeadOwnedWorker = {
+        sessionId: 'remote-dup', workerId: 'w-dup', proxySessionId: 'proxy-dup',
+        teamId: 'team-ended', deviceId: 'mac-mini', leadSessionId: 'lead-1', label: 'dev',
+        phase: 'archiving', signature: 'sig-dup',
+      };
+      const deletedDeviceEntry: LeadOwnedWorker = {
+        sessionId: 'remote-deleted-dev', workerId: 'w-del', proxySessionId: 'proxy-del',
+        teamId: 'team-ended', deviceId: 'deleted-pc', leadSessionId: 'lead-1', label: 'qa',
+        phase: 'archiving', signature: 'sig-del',
+      };
+      ledger.update(draft => {
+        draft.lead[entry.sessionId] = entry;
+        draft.lead[deletedDeviceEntry.sessionId] = deletedDeviceEntry;
+      }, () => {});
+      store.getTeamById.mockResolvedValue({ id: 'team-ended', leadSessionId: 'lead-1', status: 'completed' } as never);
+      let resolveInvoke!: (value: InvokeResultPayload) => void;
+      const invoke = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { resolveInvoke = resolve; }));
+      let owner = 'owner-a';
+      const listDevices = vi.fn(async () => ({
+        devices: [device({ deviceId: 'mac-mini', online: true })],
+        accountDirectory: true,
+      }));
+      const { workers, remoteInvoke } = setup({
+        getOwnerToken: () => owner,
+        listDevices,
+        ownedWorktrees: {
+          ledger: () => ledger,
+          captureWrite: () => () => {},
+          invoke,
+          withLeadLock: withSendToSessionLock,
+        },
+      });
+      await workers.start();
+      await vi.waitFor(() => {
+        expect(invoke).toHaveBeenCalledTimes(1);
+      });
+      const overlapping = workers.retryPendingReleases('mac-mini');
+      await vi.waitFor(() => {
+        expect(listDevices).toHaveBeenCalledTimes(2);
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      resolveInvoke(ok({
+        sessionId: entry.sessionId,
+        workerId: entry.workerId,
+        leadSessionId: entry.leadSessionId,
+        teamId: entry.teamId,
+        state: 'abandoned',
+      }));
+      await overlapping;
+      expect(ledger.read().lead[entry.sessionId]?.phase).toBe('archived');
+      expect(ledger.read().lead[deletedDeviceEntry.sessionId]?.phase).toBe('archiving');
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      const ownerSwitchEntry: LeadOwnedWorker = {
+        sessionId: 'remote-owner-switch', workerId: 'w-switch', proxySessionId: 'proxy-switch',
+        teamId: 'team-ended', deviceId: 'mac-mini', leadSessionId: 'lead-1', label: 'switch',
+        phase: 'archiving', signature: 'sig-switch',
+      };
+      ledger.update(draft => {
+        draft.lead[ownerSwitchEntry.sessionId] = ownerSwitchEntry;
+      }, () => {});
+      let resolveSwitchInvoke!: (value: InvokeResultPayload) => void;
+      invoke.mockImplementationOnce(() => new Promise<InvokeResultPayload>(resolve => { resolveSwitchInvoke = resolve; }));
+      const switchRetry = workers.retryPendingReleases('mac-mini');
+      await vi.waitFor(() => {
+        expect(invoke).toHaveBeenCalledTimes(2);
+      });
+      owner = 'owner-b';
+      resolveSwitchInvoke(ok({
+        sessionId: ownerSwitchEntry.sessionId,
+        workerId: ownerSwitchEntry.workerId,
+        leadSessionId: ownerSwitchEntry.leadSessionId,
+        teamId: ownerSwitchEntry.teamId,
+        state: 'abandoned',
+      }));
+      await switchRetry;
+      expect(ledger.read().lead[ownerSwitchEntry.sessionId]?.phase).toBe('archiving');
+
+      const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-empty-ledger-'));
+      try {
+        const emptyLedger = createOwnedWorkerLedger(path.join(emptyRoot, 'missing-ledger.json'), () => {});
+        const { workers: w2 } = setup({
+          ownedWorktrees: {
+            ledger: () => emptyLedger,
+            captureWrite: () => () => {},
+            invoke: vi.fn(),
+            withLeadLock: withSendToSessionLock,
+          },
+        });
+        store.listUnreleasedEndedRemoteWorkers.mockResolvedValueOnce([
+          {
+            workerId: 'w-missing-ledger',
+            teamId: 'team-ended',
+            leadSessionId: 'lead-1',
+            proxySessionId: 'proxy-missing',
+            deviceId: 'mac-mini',
+            remoteSessionId: 'remote-missing',
+            worktreeBranch: 'cindy/w-missing',
+          } as never,
+        ]);
+        await expect(w2.archiveEndedOwnedWorkers({ teamId: 'team-ended' })).resolves.toEqual({
+          attempted: true,
+          pendingWorkerArchives: [{ workerId: 'w-missing-ledger', status: 'archive_pending' }],
+        });
+        expect(remoteInvoke).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(emptyRoot, { recursive: true, force: true });
+      }
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

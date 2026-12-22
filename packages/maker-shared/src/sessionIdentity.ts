@@ -54,3 +54,20 @@ function basename(value: string): string {
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] || value;
 }
+
+export interface TaskListSessionIdentity extends SessionCollaborationLike {
+  orcaRemoteLead?: { releasedAt?: number | null } | null;
+  status?: string;
+}
+
+export type SessionSearchScope = 'active' | 'archived' | 'all';
+
+export function isTaskListSession(row: TaskListSessionIdentity): boolean {
+  return row.orcaRole !== 'worker' && row.orcaRemoteLead == null;
+}
+
+export function isSearchableSession(row: TaskListSessionIdentity, scope: SessionSearchScope = 'all'): boolean {
+  if (isTaskListSession(row)) return true;
+  if (row.status === 'archived') return scope !== 'active';
+  return row.orcaRole !== 'worker' && row.orcaRemoteLead?.releasedAt != null && scope === 'all';
+}

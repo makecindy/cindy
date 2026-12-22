@@ -763,14 +763,14 @@ for (const boundary of ['logout', 'expired-owner', 'stop']) {
     const bridge = createPlatformClientBridge({ ownerId: 'fixture-owner', assertCurrent() {} });
     let entered;
     const started = new Promise(resolve => { entered = resolve; });
-    const server = createHostServer({ token: TOKEN, platformClient: () => bridge,
+    const server = createHostServer({ token: TOKEN, instanceId: 'fixture-host', platformClient: () => bridge,
       browserBackend: () => { entered(); return bridge.call({ method: 'browser.probe' }); },
       logout: async () => { assert.equal(bridge.status().waiting, 0); return { authenticated: false }; },
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(() => { bridge.close(); server.closeAllConnections(); server.close(); });
     const base = `http://127.0.0.1:${server.address().port}`;
-    const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+    const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'fixture-host', 'content-type': 'application/json' };
     const pending = fetch(`${base}/api/browser-backend/get-health`, { method: 'POST', headers, body: '{}' });
     await started;
     assert.equal(bridge.status().waiting, 1);

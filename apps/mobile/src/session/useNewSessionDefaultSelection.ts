@@ -322,7 +322,11 @@ export function useNewSessionDefaultSelection({
         pendingEntry.settled = true;
         setDraft((current) => ({
           ...current,
-          ...resolveStoredRuntime(current.effort),
+          ...(pendingEntry.step === 'full'
+            ? resolveStoredRuntime(current.effort)
+            : current.agentKind === storedAgentKind
+              ? {}
+              : { model: '', providerId: null, effort: '', fastMode: false }),
           agentKind: storedAgentKind,
           permissionMode: confirmed ? nextPermissionMode : current.permissionMode,
         }));

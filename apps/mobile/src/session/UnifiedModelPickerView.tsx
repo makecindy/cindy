@@ -3,7 +3,7 @@ import { ModelSpeedIcon } from "./ModelSpeedIcon";
 import { ModelQuotaBar } from "./ModelQuotaBar";
 import { QuotaLeftPie } from "./QuotaLeftPie";
 import { quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
-import { ErrorNotice } from "@/components/ErrorNotice";
+import { ErrorNotice, ErrorNoticeAction } from "@/components/ErrorNotice";
 import type { ReactNode } from "react";
 import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
@@ -189,7 +189,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
           onPress={() => onSelect(row)}
           style={({ pressed }) => [
             styles.modelMain,
-            row.disabled && styles.rowDisabled,
+            disabled && styles.rowDisabled,
             pressed && styles.pressed,
           ]}
           testID={testID}
@@ -578,6 +578,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     if (p.query.length > 0) cancelInitialScroll();
     modelListRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [p.query, p.filter, activeSubTab]);
+  useEffect(() => {
+    if (!p.error || p.errorDisclosure?.expanded) return;
+    cancelInitialScroll();
+    modelListRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [p.error, p.errorDisclosure?.expanded]);
   const scrollToSelected = () => {
     const targetIndex = selectedIndexRef.current;
     const itemCount = modelItemsLengthRef.current;
@@ -1407,7 +1412,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           accessibilityState={{ selected: row.selected, disabled: p.busy }}
           disabled={p.busy}
           onPress={() => p.modelGroups?.onSelect(row.id)}
-          style={({ pressed }) => [styles.modelMain, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.modelMain, p.busy && styles.rowDisabled, pressed && styles.pressed]}
           testID={inFavorites ? `${p.testID}.favorite.modelGroup.${row.id}` : `${p.testID}.modelGroup.${row.id}`}
         >
           <View style={styles.leading}>
@@ -1417,7 +1422,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             <Text numberOfLines={1} style={[styles.rowTitle, styles.titleText, row.selected && styles.rowTitleSelected]}>{row.title}</Text>
             {row.subtitle ? <Text numberOfLines={1} style={styles.rowSubtitle}>{row.subtitle}</Text> : null}
           </View>
-          {row.selected ? selectedCheck : null}
+          {p.selectingModelKey === `modelGroup:${row.id}` ? (
+            <ActivityIndicator size="small" color={colors.textSecondary} />
+          ) : row.selected ? selectedCheck : null}
         </Pressable>
         {effortMenu ? (
           <NativePullDownMenu
@@ -1525,7 +1532,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             accessibilityState={{ selected: row.selected, disabled }}
             disabled={disabled}
             onPress={() => p.pluginEngines?.onSelect(row)}
-            style={({ pressed }) => [styles.modelMain, row.disabled && styles.rowDisabled, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.modelMain, disabled && styles.rowDisabled, pressed && styles.pressed]}
             testID={testID}
           >
             <View style={styles.leading}>
@@ -1537,7 +1544,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               {row.quotaLabel ? <Text numberOfLines={1} style={styles.quotaText}>{row.quotaLabel}</Text> : null}
               {row.notice ? <Text numberOfLines={2} style={styles.rowNotice}>{row.notice}</Text> : null}
             </View>
-            {row.selected ? selectedCheck : null}
+            {p.selectingModelKey === `pluginEngine:${row.key}` ? (
+              <ActivityIndicator size="small" color={colors.textSecondary} />
+            ) : row.selected ? selectedCheck : null}
           </Pressable>
           {onQuickEffort ? (
             <NativePullDownMenu
@@ -1707,7 +1716,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           onPress={() => p.onSelect(row)}
           style={({ pressed }) => [
             styles.modelMain,
-            row.disabled && styles.rowDisabled,
+            disabled && styles.rowDisabled,
             pressed && styles.pressed,
           ]}
           testID={testID}
@@ -1969,6 +1978,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       />
     </Group>
   ) : null;
+  const failureNotice = p.error ? (
+    <ErrorNotice message={p.error} actions={p.errorDisclosure ? (
+      <ErrorNoticeAction label={p.errorDisclosure.label} onPress={p.errorDisclosure.onPress} testID="picker.errorDetails" />
+    ) : undefined} />
+  ) : null;
   const warningNoticeBanner = p.warningNotice ? (
     <Text style={styles.warningNoticeText} testID={`${p.testID}.warningNotice`}>
       {p.warningNotice}
@@ -2173,7 +2187,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     ListHeaderComponent={
                       p.error || p.warningNotice ? (
                         <View>
-                          {p.error ? <ErrorNotice message={p.error} /> : null}
+                          {failureNotice}
                           {warningNoticeBanner}
                         </View>
                       ) : undefined
@@ -2192,7 +2206,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               : undefined
           }
         >
-          {!showSecondary && p.error ? <ErrorNotice message={p.error} /> : null}
+          {!showSecondary ? failureNotice : null}
           {listPage}
         </SheetSurface>
       </View>
@@ -2214,7 +2228,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             testID={p.testID}
             title={title}
           >
-            {p.error ? <ErrorNotice message={p.error} /> : null}
+            {failureNotice}
             {page === "harness" && options
                 ? harnessPage
                 : options

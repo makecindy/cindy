@@ -1,6 +1,7 @@
 import { app, type BrowserWindow } from 'electron';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { getSystemErrorMap } from 'node:util';
 import { isHardwareAccelerationDisabled } from './gpuRenderingPolicy';
 import { createLogger } from './logger';
 import type { VibrancyConfig } from './vibrancyConfig';
@@ -14,14 +15,28 @@ export interface MacWindowFullscreenInspection {
   cgOnScreen: boolean | null;
 }
 
+export interface MacAwaySignal {
+  writeFd: number;
+  watchLock(handle: Buffer): boolean;
+}
+
 interface NativeDesktopBlur {
+  openAwaySignal?(): MacAwaySignal | null;
   apply(handle: Buffer, radius: number): boolean;
   setSidebar(handle: Buffer, width: number, dark: boolean): boolean;
+  watchOcclusion?(handle: Buffer, callback: (occluded: boolean) => void): (() => void) | null;
   inspectFullscreen?(handle: Buffer): MacWindowFullscreenInspection | null;
   configurePrivacyMask?(handle: Buffer, lowered: boolean): boolean;
 }
 const log = createLogger('macosDesktopBlur');
 const requireNative = createRequire(__filename);
+const nativeAwayErrorCodes = new Set([
+  ...Array.from(getSystemErrorMap().values(), ([code]) => code),
+  'ERR_DLOPEN_FAILED',
+  'ERR_INVALID_ARG_TYPE',
+  'ERR_INVALID_ARG_VALUE',
+  'ERR_OUT_OF_RANGE',
+]);
 let rawNative: NativeDesktopBlur | null | undefined;
 function loadRawAddon(): NativeDesktopBlur | null {
   if (rawNative !== undefined) return rawNative;
@@ -41,6 +56,21 @@ function load(): NativeDesktopBlur | null {
   return loadRawAddon();
 }
 
+export function watchMacWindowOcclusion(
+  win: BrowserWindow,
+  callback: (occluded: boolean) => void,
+  getNative: () => NativeDesktopBlur | null = loadRawAddon,
+  platform: NodeJS.Platform = process.platform,
+): (() => void) | null {
+  if (platform !== 'darwin' || win.isDestroyed()) return null;
+  try {
+    return getNative()?.watchOcclusion?.(win.getNativeWindowHandle(), callback) ?? null;
+  } catch {
+    log.warn('Native window occlusion unavailable; retaining page visibility handling');
+    return null;
+  }
+}
+
 export function inspectMacWindowFullscreen(
   win: BrowserWindow,
   getNative: () => NativeDesktopBlur | null = loadRawAddon,
@@ -54,6 +84,33 @@ export function inspectMacWindowFullscreen(
   } catch {
     return null;
   }
+}
+
+export function openMacAwaySignal(
+  getNative: () => NativeDesktopBlur | null = loadRawAddon,
+  platform: NodeJS.Platform = process.platform,
+): MacAwaySignal | null {
+  if (platform !== 'darwin') return null;
+  const stage = 'openAwaySignal';
+  let code = 'API_UNAVAILABLE';
+  try {
+    const native = getNative();
+    if (!native) return null;
+    if (typeof native.openAwaySignal === 'function') {
+      const signal = native.openAwaySignal();
+      if (signal) return signal;
+      code = 'NO_SIGNAL';
+    }
+  } catch (error) {
+    const nativeCode: unknown = error instanceof Error
+      ? Object.getOwnPropertyDescriptor(error, 'code')?.value
+      : undefined;
+    code = typeof nativeCode === 'string' && nativeAwayErrorCodes.has(nativeCode)
+      ? nativeCode
+      : 'NATIVE_CALL_FAILED';
+  }
+  log.warn('Native away lock signal unavailable', { stage, code });
+  return null;
 }
 
 export function configureMacPrivacyMask(

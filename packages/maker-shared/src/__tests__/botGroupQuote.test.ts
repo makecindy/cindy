@@ -50,6 +50,18 @@ describe('botGroupQuoteFromMessage', () => {
     expect(snapshot.excerpt.endsWith('…')).toBe(true);
   });
 
+  it('uses only the attachment label in draft, live, and saved quote previews', () => {
+    const content = 'See [report](cindy-attachment://report-attachment)';
+    const original = message({ content });
+    const draft = botGroupQuoteFromMessage(original);
+    const card = buildBotGroupQuoteCard(draft);
+    expect(draft.excerpt).toBe('See report');
+    expect(card.data.excerpt).toBe('See report');
+    expect(card.fallback).toBe('> Cindy (Chris): See report');
+    expect(resolveBotGroupQuote(draft, [original])).toMatchObject({ state: 'live', excerpt: 'See report' });
+    expect(original.content).toBe(content);
+  });
+
   it('quotes a human message as a user author', () => {
     expect(botGroupQuoteFromMessage(message({ authorKind: 'user', authorName: 'Dash' })).authorKind).toBe('user');
   });
@@ -78,6 +90,14 @@ describe('quote card', () => {
   it('keeps a readable fallback for an attachment-only original', () => {
     expect(buildBotGroupQuoteCard(quote({ excerpt: '', attachmentCount: 1, attachmentName: 'shot.png' })).fallback)
       .toBe('> Cindy (Chris): 📎 shot.png');
+  });
+
+  it('cleans an older quote whose saved excerpt ends in a clipped attachment link', () => {
+    const legacy = quote({ excerpt: 'See [report](cindy-attachment://report-att…' });
+    const card = buildBotGroupQuoteCard(legacy);
+    expect(card).toMatchObject({ fallback: '> Cindy (Chris): See report…', data: { excerpt: 'See report…' } });
+    expect(readBotGroupQuoteCard({ ...card, data: { ...card.data, excerpt: legacy.excerpt } })?.excerpt).toBe('See report…');
+    expect(resolveBotGroupQuote(legacy, [])).toMatchObject({ state: 'snapshot', excerpt: 'See report…' });
   });
 
   it('is not a quote when the revision or any field is wrong', () => {

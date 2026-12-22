@@ -1,5 +1,108 @@
 import { useEffect, useRef, useState } from 'react';
-import { evictAgentCapabilitiesForDevice } from './agentCapabilitiesCache';
+import type { MobileAgentCapabilities } from './agentCapabilities';
+import {
+  buildAgentCapabilitiesCacheKey,
+  evictAgentCapabilitiesForDevice,
+  getCachedAgentCapabilities,
+  isAgentCapabilitiesFresh,
+} from './agentCapabilitiesCache';
+
+export const HOST_CAPABILITY_PROBE_AGENTS = ['claude-code', 'codex', 'pi'] as const;
+export type HostCapabilityProbeAgentKind = (typeof HOST_CAPABILITY_PROBE_AGENTS)[number];
+
+export interface CachedHostCapabilitiesMatch {
+  agentKind: HostCapabilityProbeAgentKind;
+  capabilities: MobileAgentCapabilities;
+  fresh: boolean;
+}
+
+export interface LoadHostCapabilitiesResult {
+  agentKind: HostCapabilityProbeAgentKind;
+  capabilities: MobileAgentCapabilities;
+  raw: unknown;
+}
+
+export interface LoadHostCapabilitiesOutcome {
+  result: LoadHostCapabilitiesResult | null;
+  lastError: unknown;
+  unsupported: boolean;
+}
+
+export function resolveHostCapabilityProbeAgents(
+  preferredAgentKind: HostCapabilityProbeAgentKind,
+  pluginEngineTask: boolean,
+): readonly HostCapabilityProbeAgentKind[] {
+  if (!pluginEngineTask) return [preferredAgentKind];
+  return [
+    preferredAgentKind,
+    ...HOST_CAPABILITY_PROBE_AGENTS.filter((agentKind) => agentKind !== preferredAgentKind),
+  ];
+}
+
+export function getCachedHostCapabilitiesForDevice(
+  deviceId: string,
+  preferredAgentKind: HostCapabilityProbeAgentKind,
+  pluginEngineTask: boolean,
+): CachedHostCapabilitiesMatch | null {
+  if (!deviceId) return null;
+  const probeAgents = resolveHostCapabilityProbeAgents(preferredAgentKind, pluginEngineTask);
+  let fallback: CachedHostCapabilitiesMatch | null = null;
+  for (const agentKind of probeAgents) {
+    const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
+    const capabilities = getCachedAgentCapabilities(key);
+    if (!capabilities) continue;
+    const match: CachedHostCapabilitiesMatch = {
+      agentKind,
+      capabilities,
+      fresh: isAgentCapabilitiesFresh(key),
+    };
+    if (!pluginEngineTask || capabilities.supportsSessionAgentSwitch === true) {
+      return match;
+    }
+    if (!fallback) fallback = match;
+  }
+  return fallback;
+}
+
+export async function loadHostCapabilitiesWithFallback(options: {
+  preferredAgentKind: HostCapabilityProbeAgentKind;
+  pluginEngineTask: boolean;
+  fetchCapabilities: (agentKind: HostCapabilityProbeAgentKind) => Promise<unknown>;
+  normalize: (raw: unknown) => MobileAgentCapabilities | null;
+  isCancelled?: () => boolean;
+  shouldStopOnError?: (error: unknown) => boolean;
+}): Promise<LoadHostCapabilitiesOutcome> {
+  const probeAgents = resolveHostCapabilityProbeAgents(
+    options.preferredAgentKind,
+    options.pluginEngineTask,
+  );
+  let lastError: unknown = null;
+  let unsupported = false;
+  for (const agentKind of probeAgents) {
+    if (options.isCancelled?.()) {
+      return { result: null, lastError: null, unsupported: false };
+    }
+    try {
+      const raw = await options.fetchCapabilities(agentKind);
+      if (options.isCancelled?.()) {
+        return { result: null, lastError: null, unsupported: false };
+      }
+      const capabilities = options.normalize(raw);
+      if (capabilities) {
+        return {
+          result: { agentKind, capabilities, raw },
+          lastError: null,
+          unsupported: false,
+        };
+      }
+      unsupported = true;
+    } catch (error) {
+      lastError = error;
+      if (options.shouldStopOnError?.(error)) break;
+    }
+  }
+  return { result: null, lastError, unsupported };
+}
 
 export interface SessionCapabilitiesRecoverySnapshot {
   deviceId: string;

@@ -77,6 +77,11 @@ const channel = 'maker:send';
 const accepted = (result: string) => ({ kind: 'completed' as const, result });
 const limited = { kind: 'not-started' as const, error: Object.assign(new Error('quota'), { sdkError: 'rate_limit' }) };
 
+const codex = { id: 'openai', name: 'OpenAI', source: 'builtin', connected: true, remoteInvocationEnabled: true,
+  agents: ['codex'], auth: { method: 'oauth', native: 'codex' }, routing: { codex: {} },
+  models: { codex: [{ id: 'gpt-4.1-mini', name: 'mini', contextWindow: 100_000, efforts: [], defaultEffort: null }] },
+} as unknown as ReturnType<typeof claude>;
+
 const SHARE = { ...LOCAL, key: 'share:a:anthropic', kind: 'share', agentDeviceId: 'share:a' } as const;
 
 function attachGuest(t: TestContext, state: { generation: number; held: boolean; lease: boolean }) {
@@ -145,6 +150,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
     async invokeRemoteWorker(peer: string, name: string, args: unknown[], check?: () => void) {
       check?.();
       assert.equal(peer, 'mini');
+      if (mixed && name === 'maker:provider:list') return { ok: true as const, result: { providers: [codex] } };
       return minicomputer(name, args) as InvokeResultPayload;
     },
     async listAccountDevices() {
@@ -168,7 +174,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
     prepareGroup: async (_, check) => check(), isRunning: () => false, storage,
     createRuntime: input => createHostProviderGroupRuntime({
       ...input, receivedShares: shared?.service.receivedShares, pluginGroups: null, ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
-      deviceLink: () => link, listLocalProviders: async () => [claude('anthropic')],
+      deviceLink: () => link, listLocalProviders: async () => [mixed ? codex : claude('anthropic')],
       localDeviceName: () => 'fixture', localAppVersion: () => '9.9.9', deviceLinkEndpoint: () => 'https://link.invalid',
       readSubscriptionPoolUsage: async () => undefined,
       usage: { localLoad: async () => new Map(), claude: async () => { state.usage++; return claudeUsage(10, 15); },
@@ -445,4 +451,188 @@ test('paused mixed member and inconsistent native history fail before send witho
   await assert.rejects(core.execute({ ...turn, phase: 'continue', row: { ...turn.row, sdkSessionId: 'thread' } }, send), /Mixed pool/);
   assert.equal(readAccountBinding('task:' + id, 'openai')?.accountId, 'default');
   assert.equal(called, 0);
+});
+
+test('settlement keeps a completed answer after target retirement without crediting stale accounts', async t => {
+  const { core, turn, state } = await fixture(t, true);
+  assert.equal(await core.execute(turn, async (_, send) => {
+    send();
+    state.ready = false;
+    return accepted('finished');
+  }), 'finished');
+  assert.equal(state.successes, 0);
+  assert.equal(state.reply(), true);
+  state.lease = false;
+  assert.equal(state.reply(), false);
+});
+
+async function remoteFirst(t: TestContext) {
+  const f = await fixture(t);
+  await f.ports.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: MINI_KEY },
+    Date.now(), host.lease.assertCurrent);
+  host.db.drizzle.update(sessions).set({ providerId: MINI.providerId, agentDeviceId: 'mini' }).where(eq(sessions.id, f.id)).run();
+  return { ...f, turn: { ...f.turn, phase: 'retry' as const, row: await f.row() } };
+}
+
+test('settlement retries an explicit remote refusal on local after the old device disconnected', async t => {
+  const { core, turn, state, row, binding } = await remoteFirst(t);
+  const attempts: string[] = [];
+  const result = await core.execute(turn, async (route, send) => {
+    attempts.push(route.memberKey!);
+    if (route.agentDeviceId) {
+      state.peerEpoch++;
+      return limited;
+    }
+    send();
+    return accepted('local');
+  });
+  assert.deepEqual(attempts, [MINI_KEY, 'local']);
+  assert.equal(result, 'local');
+  assert.equal(binding()?.memberKey, 'local');
+  assert.equal((await row()).agentDeviceId, null);
+  assert.equal(state.reply(), true);
+  assert.equal(state.releases, 2);
+});
+
+async function mixedGroup(t: TestContext, autoSwitch = true) {
+  const f = await fixture(t, true);
+  await f.ports.storage.groups.writeProviderGroup('openai', {
+    members: [{ ...LOCAL, providerId: 'openai' }, { ...MINI, providerId: 'openai', key: 'device:mini:openai' }],
+    autoSwitch,
+  });
+  await f.ports.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'openai', memberKey: 'local' },
+    Date.now(), host.lease.assertCurrent);
+  return f;
+}
+
+test('settlement advances to a device after the local mixed pool runs out', async t => {
+  const { core, turn, ports, state, binding } = await mixedGroup(t);
+  const acquire = ports.acquireAccount;
+  const attempts: string[] = [];
+  ports.acquireAccount = async (...args) => args[4].exclude.size ? null : acquire(...args);
+  const result = await core.execute(turn, async (route, send) => {
+    attempts.push(route.memberKey!);
+    if (!route.agentDeviceId) return limited;
+    send();
+    return accepted('other');
+  });
+  assert.equal(result, 'other');
+  assert.deepEqual(attempts, ['local', 'device:mini:openai']);
+  assert.equal(binding()?.memberKey, 'device:mini:openai');
+  assert.deepEqual([state.accounts, state.running, state.releases], [1, 0, 3]);
+});
+
+test('settlement releases a failed running registration without decrementing another task', async t => {
+  const { core, turn, ports, state } = await fixture(t, true);
+  const acquire = ports.acquireAccount;
+  const cause = new Error('running failed');
+  ports.acquireAccount = async (...args) => {
+    const account = (await acquire(...args))!;
+    return { ...account,
+      running(on) { if (on) throw cause; account.running(false); },
+      release() { account.release(); throw new Error('secondary cleanup failure'); },
+    };
+  };
+  await assert.rejects(core.execute(turn, async () => assert.fail()), error => error === cause);
+  assert.deepEqual([state.running, state.accounts, state.releases], [0, 1, 1]);
+});
+
+test('settlement keeps the result after a policy change but delivery still requires session and owner authority', async t => {
+  const { core, turn, state } = await fixture(t, true);
+  assert.equal(await core.execute(turn, async (_, send) => {
+    send();
+    await saveApiKeyPoolMembers('openai', [{ connectionId: 'work-key', paused: true }], host.lease.assertCurrent);
+    return accepted('real');
+  }), 'real');
+  assert.equal(state.successes, 0);
+  assert.equal(state.reply(), true);
+  for (const key of ['active', 'writer', 'authorized', 'lease'] as const) {
+    state[key] = false;
+    assert.equal(state.reply(), false, key);
+    state[key] = true;
+  }
+  host.setDb();
+  assert.equal(state.reply(), false);
+});
+
+for (const reason of ['unknown', 'completed', 'writer', 'caller', 'owner', 'hold', 'local', 'session'] as const) {
+  test('settlement never replays a disconnected turn on ' + reason, async t => {
+    const { core, turn, state, binding, id } = await remoteFirst(t);
+    let attempts = 0;
+    await assert.rejects(core.execute(turn, async (_, send) => {
+      attempts++;
+      send();
+      state.peerEpoch++;
+      if (reason === 'unknown') throw limited.error;
+      if (reason === 'completed') return accepted('lost');
+      if (reason === 'writer') state.writer = false;
+      if (reason === 'caller') state.authorized = false;
+      if (reason === 'owner') configureHostOwner({ userDataDir: host.profile, ownerId: 'next', mode: 'cloud' });
+      if (reason === 'hold') state.generation++;
+      if (reason === 'local') state.ready = false;
+      if (reason === 'session') host.db.drizzle.update(sessions).set({ model: 'changed' }).where(eq(sessions.id, id)).run();
+      return limited;
+    }));
+    assert.equal(attempts, 1);
+    assert.equal(state.reply(), false);
+    if (reason !== 'owner') assert.equal(binding()?.memberKey, MINI_KEY);
+  });
+}
+
+test('settlement skips a depleted local pool once and stops after the last device refuses', async t => {
+  const { core, turn, ports, state } = await mixedGroup(t);
+  let acquisitions = 0;
+  ports.acquireAccount = async () => {
+    acquisitions++;
+    throw new Error('No subscription account is available');
+  };
+  const attempted: string[] = [];
+  await assert.rejects(core.execute(turn, async route => {
+    attempted.push(route.memberKey!);
+    return limited;
+  }));
+  assert.deepEqual(attempted, ['device:mini:openai']);
+  assert.deepEqual([acquisitions, state.releases], [1, 2]);
+});
+
+for (const reason of ['disabled', 'continuation', 'authority', 'exception'] as const) {
+  test('settlement refuses pool fallback on ' + reason, async t => {
+    const { core, turn, ports, state, binding } = await mixedGroup(t, reason !== 'disabled');
+    let calls = 0;
+    ports.acquireAccount = async () => {
+      if (reason === 'authority') state.writer = false;
+      if (reason === 'exception') throw new Error('account service failed');
+      return null;
+    };
+    await assert.rejects(core.execute({ ...turn, phase: reason === 'continuation' ? 'continue' : 'first' }, async () => {
+      calls++;
+      return accepted('bad');
+    }));
+    assert.equal(calls, 0);
+    assert.equal(binding()?.memberKey, 'local');
+  });
+}
+
+test('a binding replaced under the group mutation lock stops publication and preserves the new member', async t => {
+  const { core, turn, binding, state } = await fixture(t);
+  const lock = ownerScopedUserDataPath('provider-group-mutation.lock');
+  const file = ownerScopedUserDataPath('provider-group-bindings.json');
+  let replaced = false;
+  const replacement = { providerId: 'anthropic', memberKey: MINI_KEY, at: 42 };
+  host.watch(() => {
+    if (!replaced && fs.existsSync(lock)) {
+      replaced = true;
+      const previous = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+      const sessions = { ...previous.sessions, [turn.sessionId]: replacement };
+      fs.writeFileSync(file + '.next', JSON.stringify({ ...previous, sessions }), { flag: 'wx' });
+      fs.renameSync(file + '.next', file);
+    }
+    return false;
+  });
+  let sent = 0;
+  await assert.rejects(core.execute(turn, async (_, send) => { send(); sent++; return accepted('stale'); }), /conflict/i);
+  assert.equal(replaced, true);
+  assert.equal(sent, 0);
+  assert.equal(state.releases, 1);
+  assert.deepEqual(binding(), replacement);
 });

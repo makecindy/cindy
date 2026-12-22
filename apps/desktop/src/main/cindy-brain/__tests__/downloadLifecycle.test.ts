@@ -424,6 +424,8 @@ it.each([
   });
   const prompt = vi.fn(async () => true);
   const { install } = createDesktopInstall({
+    isSameGhostMutationOwner: (ownerScope: string) => ownerScope === activeOwnerScopeKey(),
+    broadcastGhostsChanged: noop,
     manager: desktop.manager, installAndDock, obtainGhostInstallConsent,
     createWindowGhostInstallConsentPrompt: () => prompt,
     assertTrustedAppRendererEvent: noop, captureGhostMutationOwner: activeOwnerScopeKey,

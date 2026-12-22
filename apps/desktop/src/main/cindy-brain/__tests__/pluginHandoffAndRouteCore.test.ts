@@ -81,3 +81,22 @@ it.each([false, true])('rechecks the document after the model probe (navigation=
   else await expect(result).resolves.toMatchObject({ outcome: 'routed', route: model });
   expect(usage).toHaveBeenCalledTimes(navigate ? 0 : 1);
 });
+
+it.each([false, true])('keeps the requested route when the remote catalog fails (aborted=%s)', async aborted => {
+  const ghost = { manifest: { id: 'art', name: 'Art' } } as InstalledGhost;
+  const model = { agentKind: 'pi', providerId: 'mine', model: 'm' } as const;
+  const warn = vi.fn(), usage = vi.fn();
+  const failure = aborted ? new DOMException('fake-private-abort', 'AbortError')
+    : Object.assign(new Error('fake-private-response'), { code: 'ENOTFOUND' });
+  const route = createGhostNewTaskRouter({
+    ownerScope: () => 'owner', findPlugin: () => ghost, readPublishedModels: () => [{ id: 'auto' }],
+    screen: async () => ({ action: 'route', route: { ...model, agentDeviceId: 'remote' }, ghostId: 'art', ghostName: 'Art', reason: 'configured' }),
+    localViews: async () => [], localAgents: () => ['pi'], remoteViews: async () => { throw failure; },
+    harnessInstalled: async () => true, warn, recordUsage: usage,
+  });
+
+  await expect(route('art', { modelId: 'auto', text: '', attachmentCount: 0, route: model }))
+    .resolves.toEqual({ outcome: 'kept', pluginName: 'Art', why: 'unavailable-route', modelName: 'm' });
+  expect(usage).not.toHaveBeenCalled();
+  expect(warn.mock.calls).toEqual(aborted ? [] : [['plugin task route model catalog lookup failed', { code: 'ENOTFOUND' }]]);
+});

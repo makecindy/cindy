@@ -1,5 +1,5 @@
 import { createId } from '@paralleldrive/cuid2';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { bindingStore } from '../../im/binding.js';
 import {
@@ -15,7 +15,7 @@ import {
 } from '../agentHandoffHistory.js';
 import { listBotRecallSessionIds } from '../botHistoryScope.js';
 import type { DbClient } from '../client/DbClient.js';
-import { sessions } from '../schema.js';
+import { botSessionLinks, messages, sessions } from '../schema.js';
 
 export const BOT_CANONICAL_ROTATE_HANDOFF_SOURCE_LIMIT = 80;
 export const BOT_CANONICAL_ROTATE_HANDOFF_MAX_BYTES = 24 * 1024;
@@ -25,11 +25,13 @@ export interface BotCanonicalRotationHandoffMarker {
   id: string;
   clientId: string;
   content: string;
+  expectedClearedAt?: number | null;
 }
 
 export interface BuiltBotNativeRotationHandoff {
   handoff: string;
   handoffCoverage: HandoffCoverage;
+  clearedAt: number | null;
   sourceUserClientId: string | null;
   sourceAgentKind: 'cc' | 'codex' | 'pi' | 'acp';
   sourceModel: string | null;
@@ -39,6 +41,7 @@ export interface BuiltBotNativeRotationHandoff {
 
 export interface BuildBotNativeRotationHandoffInput {
   client: DbClient;
+  botId?: string;
   sessionId: string;
   extraSourceSessionIds?: readonly string[];
   agentKind?: string | null;
@@ -75,43 +78,195 @@ export function normalizeBotRotationDbAgentKind(
   return 'cc';
 }
 
+function resolveArchivedBoundary(
+  sessionArchivedAt: number | null | undefined,
+  linkArchivedAt: number | null | undefined,
+): number | null {
+  const sessionTs =
+    typeof sessionArchivedAt === 'number' && Number.isFinite(sessionArchivedAt)
+      ? sessionArchivedAt
+      : null;
+  const linkTs =
+    typeof linkArchivedAt === 'number' && Number.isFinite(linkArchivedAt) ? linkArchivedAt : null;
+  if (sessionTs !== null && linkTs !== null) return Math.min(sessionTs, linkTs);
+  return sessionTs ?? linkTs;
+}
+
+function resolveEffectiveClearedAt(
+  status: string | null | undefined,
+  clearedAt: number | null | undefined,
+  archivedAt: number | null,
+  hasStoredMessages: boolean,
+): number | null {
+  if (typeof clearedAt !== 'number' || !Number.isFinite(clearedAt)) return null;
+  if (status === 'archived' && archivedAt !== null && clearedAt > archivedAt && !hasStoredMessages) {
+    return null;
+  }
+  return clearedAt;
+}
+
 async function loadRecentRotationMessages(
   client: DbClient,
   sessionIds: readonly string[],
-): Promise<AgentHandoffHistoryRow[]> {
+  botId?: string,
+): Promise<{ rows: AgentHandoffHistoryRow[]; maxClearedAt: number | null }> {
   const uniqueIds = [...new Set(sessionIds.filter(Boolean))];
-  if (uniqueIds.length === 0) return [];
+  if (uniqueIds.length === 0) return { rows: [], maxClearedAt: null };
+  let sessionRows: Array<{
+    id: string;
+    status: string | null;
+    clearedAt: number | null;
+    archivedAt: number | null;
+  }>;
+  try {
+    sessionRows = await client.drizzle
+      .select({
+        id: sessions.id,
+        status: sessions.status,
+        clearedAt: sessions.clearedAt,
+        archivedAt: sessions.archivedAt,
+      })
+      .from(sessions)
+      .where(inArray(sessions.id, uniqueIds));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/no such column/i.test(message)) throw error;
+    const fallbackRows = await client.drizzle
+      .select({
+        id: sessions.id,
+        status: sessions.status,
+        clearedAt: sessions.clearedAt,
+      })
+      .from(sessions)
+      .where(inArray(sessions.id, uniqueIds));
+    sessionRows = fallbackRows.map(row => ({ ...row, archivedAt: null }));
+  }
+  const linkArchivedBySession = new Map<string, number>();
+  if (uniqueIds.length > 1 || sessionRows.some(row => row.status === 'archived')) {
+    try {
+      const linkRows = await client.drizzle
+        .select({
+          sessionId: botSessionLinks.sessionId,
+          archivedAt: botSessionLinks.archivedAt,
+        })
+        .from(botSessionLinks)
+        .where(
+          botId
+            ? and(
+                eq(botSessionLinks.botId, botId),
+                inArray(botSessionLinks.sessionId, uniqueIds),
+              )
+            : inArray(botSessionLinks.sessionId, uniqueIds),
+        );
+      for (const linkRow of linkRows) {
+        if (typeof linkRow.archivedAt === 'number' && Number.isFinite(linkRow.archivedAt)) {
+          const prev = linkArchivedBySession.get(linkRow.sessionId);
+          if (prev === undefined || linkRow.archivedAt < prev) {
+            linkArchivedBySession.set(linkRow.sessionId, linkRow.archivedAt);
+          }
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/no such table/i.test(message)) throw error;
+    }
+  }
+  const archivedPostClearCandidateIds: string[] = [];
+  for (const row of sessionRows) {
+    const archivedBoundary = resolveArchivedBoundary(
+      row.archivedAt,
+      linkArchivedBySession.get(row.id) ?? null,
+    );
+    if (
+      row.status === 'archived'
+      && archivedBoundary !== null
+      && typeof row.clearedAt === 'number'
+      && Number.isFinite(row.clearedAt)
+      && row.clearedAt > archivedBoundary
+    ) {
+      archivedPostClearCandidateIds.push(row.id);
+    }
+  }
+  const sessionsWithStoredMessages = new Set<string>();
+  if (archivedPostClearCandidateIds.length > 0) {
+    try {
+      const storedRows = await client.drizzle
+        .selectDistinct({ sessionId: messages.sessionId })
+        .from(messages)
+        .where(inArray(messages.sessionId, archivedPostClearCandidateIds));
+      for (const storedRow of storedRows) {
+        sessionsWithStoredMessages.add(storedRow.sessionId);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/no such table/i.test(message)) throw error;
+    }
+  }
+  let maxClearedAt: number | null = null;
+  for (const row of sessionRows) {
+    const archivedBoundary = resolveArchivedBoundary(
+      row.archivedAt,
+      linkArchivedBySession.get(row.id) ?? null,
+    );
+    const effectiveClearedAt = resolveEffectiveClearedAt(
+      row.status,
+      row.clearedAt,
+      archivedBoundary,
+      sessionsWithStoredMessages.has(row.id),
+    );
+    if (effectiveClearedAt !== null && (maxClearedAt === null || effectiveClearedAt > maxClearedAt)) {
+      maxClearedAt = effectiveClearedAt;
+    }
+  }
+  const after = maxClearedAt !== null
+    ? { createdAt: maxClearedAt, rowid: Number.MAX_SAFE_INTEGER }
+    : undefined;
   if (uniqueIds.length === 1) {
-    return listMessagesForAgentHandoff(
+    const rows = await listMessagesForAgentHandoff(
       uniqueIds[0]!,
       BOT_CANONICAL_ROTATE_HANDOFF_SOURCE_LIMIT,
-      undefined,
+      after,
       undefined,
       undefined,
       client,
     );
+    return {
+      rows: maxClearedAt === null ? rows : rows.filter(row => row.createdAt > maxClearedAt),
+      maxClearedAt,
+    };
   }
   const combined: AgentHandoffHistoryRow[] = [];
   for (const id of uniqueIds) {
     const rows = await listMessagesForAgentHandoff(
       id,
       BOT_CANONICAL_ROTATE_HANDOFF_SOURCE_LIMIT,
-      undefined,
+      after,
       undefined,
       undefined,
       client,
     );
-    combined.push(...rows);
+    for (const row of rows) {
+      if (maxClearedAt === null || row.createdAt > maxClearedAt) {
+        combined.push(row);
+      }
+    }
   }
-  combined.sort((a, b) => a.createdAt - b.createdAt);
-  return combined.slice(-BOT_CANONICAL_ROTATE_HANDOFF_SOURCE_LIMIT);
+  combined.sort((a, b) => (a.createdAt - b.createdAt) || ((a.rowid ?? 0) - (b.rowid ?? 0)));
+  return {
+    rows: combined.slice(-BOT_CANONICAL_ROTATE_HANDOFF_SOURCE_LIMIT),
+    maxClearedAt,
+  };
 }
 
 export async function buildBotNativeRotationHandoff(
   input: BuildBotNativeRotationHandoffInput,
 ): Promise<BuiltBotNativeRotationHandoff | null> {
   const sourceSessionIds = [input.sessionId, ...(input.extraSourceSessionIds ?? [])];
-  const recentMessages = await loadRecentRotationMessages(input.client, sourceSessionIds);
+  const { rows: recentMessages, maxClearedAt } = await loadRecentRotationMessages(
+    input.client,
+    sourceSessionIds,
+    input.botId,
+  );
   if (recentMessages.length === 0) return null;
 
   let agentKind = input.agentKind;
@@ -176,6 +331,7 @@ export async function buildBotNativeRotationHandoff(
   const marker: BotCanonicalRotationHandoffMarker = {
     id: createId(),
     clientId: `context-rebuild:canonical-rotation:${createId()}`,
+    expectedClearedAt: maxClearedAt,
     content: JSON.stringify({
       handoff: built.handoff,
       handoffCoverage: built.handoffCoverage,
@@ -192,6 +348,7 @@ export async function buildBotNativeRotationHandoff(
   return {
     handoff: built.handoff,
     handoffCoverage: built.handoffCoverage,
+    clearedAt: maxClearedAt,
     sourceUserClientId,
     sourceAgentKind: normalizedKind,
     sourceModel: model ?? null,

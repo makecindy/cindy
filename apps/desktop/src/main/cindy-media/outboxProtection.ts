@@ -3,6 +3,7 @@ import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import path from 'node:path';
 import os from 'node:os';
 import { app } from 'electron';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
 import { createMediaPublicationLock } from './mediaPublicationLock.js';
 import { composerDraftMediaUrls } from '../maker-host/composerDraftsCore.js';
 import { outboxMediaUrls } from '../maker-host/remoteOutboxStoreCore.js';
@@ -11,7 +12,7 @@ import { getBlobsRoot, hasContainedBlobSync, parseBlobUrl } from './blobStore.de
 const filename = 'desktop-remote-outbox.json';
 const batchSize = 8;
 
-const publication = createMediaPublicationLock(() => app.getPath('userData'));
+const publication = createMediaPublicationLock(() => resolveBusinessUserDataDir(app.getPath('userData')));
 const { withRootLock, revisionPath } = publication;
 export const withOutboxMediaLock = publication.withMediaLock;
 
@@ -35,7 +36,7 @@ async function lstatBigintIfPresent(file: string) {
 }
 
 async function sources(): Promise<Map<string, string>> {
-  const profile = app.getPath('userData');
+  const profile = resolveBusinessUserDataDir(app.getPath('userData'));
   const roots = [profile];
   for (const root of [path.join(profile, 'owners'), path.join(os.tmpdir(), 'cindy-no-session')]) {
     const info = await lstatBigintIfPresent(root);

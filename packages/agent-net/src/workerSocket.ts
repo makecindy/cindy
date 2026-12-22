@@ -203,7 +203,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   static async open(options: AgentNetWorkerSocketOptions & { workerFile: string | URL }): Promise<AgentNetWorkerSocket> {
     options.assertCurrent?.();
     const socket = new AgentNetWorkerSocket(options, options.client);
-    socket.worker = new Worker(options.workerFile, { resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 } });
+    socket.worker = new Worker(options.workerFile, {
+      name: 'cindy-agentNet',
+      resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
+    });
     const ready = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('AGENT_NET_WORKER_START_TIMEOUT')), 15_000); timer.unref();
       const finish = (error?: Error) => { clearTimeout(timer); if (error) reject(error); else resolve(); };
@@ -213,8 +216,15 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         if (message.type === 'ready') { finish(); return; }
         if (message.type === 'failed') {
           const error = new Error(message.code);
-          finish(message.code === 'DEVICE_REVOKED' ? Object.assign(error, { code: message.code }) : error);
-          socket.dispose(message.code === 'AGENT_NET_UPGRADE_UNCONFIRMED' ? 1006 : 4410);
+          const confirmed =
+            message.code === 'DEVICE_REVOKED' ||
+            message.code === 'PROOF_INVALID' ||
+            message.code === 'CERTIFICATE_INVALID' ||
+            message.code === 'DEVICE_UNKNOWN';
+          finish(confirmed ? Object.assign(error, { code: message.code }) : error);
+          socket.dispose(
+            message.code === 'DEVICE_REVOKED' || message.code === 'AGENT_NET_CLOSED_4410' ? 4410 : 1006,
+          );
           return;
         }
         socket.receive(message);

@@ -115,6 +115,30 @@ describe('prepareCodexGlobalSkillsLinks', () => {
     await expect(fs.stat(path.join(homeDir, '.claude'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('explains how to recover from EISDIR during Skill link creation and accepts a later retry', async () => {
+    const homeDir = await makeTmpDir();
+    const codexHome = path.join(homeDir, 'history');
+    const root = path.join(homeDir, 'shared-system-skills');
+    await writeSkill(root, 'example');
+    const options = {
+      homeDir,
+      managedRoots: [root],
+      managedSkills: [{ path: path.join(root, 'example', 'SKILL.md'), claudeCommandName: 'example' }],
+    };
+    const link = vi.spyOn(fs, 'symlink').mockRejectedValueOnce(
+      Object.assign(new Error('private source path'), { code: 'EISDIR', syscall: 'symlink' }),
+    );
+    const attempt = prepareCodexGlobalSkillsLinks(codexHome, options);
+    await expect(attempt).rejects.toThrow(/cindy-example.*EISDIR.*CODEX_HOME.*skills.*NTFS.*retry/i);
+    await expect(attempt).rejects.not.toThrow('private source path');
+    expect(link).toHaveBeenCalledTimes(1);
+    const retry = await prepareCodexGlobalSkillsLinks(codexHome, options);
+    expect(retry.sources.find(source => source.name === 'cindy-example')?.status).toBe('linked');
+    const next = await prepareCodexGlobalSkillsLinks(codexHome, options);
+    expect(next.sources.find(source => source.name === 'cindy-example')?.status).toBe('kept');
+    expect(link).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['directory-conflict', 'create-error', 'replace-error', 'missing', 'cycle'] as const)(
     'rejects an incomplete managed projection (%s) instead of reporting a successful refresh',
     async (failure) => {

@@ -46,6 +46,31 @@ describe('Desktop database startup with workspace moves', () => {
     await expect(fs.readdir(root)).resolves.toEqual(before);
   });
 
+  it.each(['unavailable', 'failed', 'unfinished'] as const)('blocks an %s Beta recovery before workspace moves, cleanup or opening SQLite', async state => {
+    const file = getDbPathForUser(user);
+    const record = file + '.beta-restore';
+    await fs.writeFile(record, 'pending');
+    const journal = path.join(owner, 'workspace-migrations');
+    await fs.mkdir(journal, { recursive: true });
+    await fs.writeFile(path.join(journal, 'invalid.json'), 'invalid workspace journal');
+    const runStartupSlimming = vi.fn();
+    const prepareBetaRecovery = vi.fn(async () => {
+      if (state === 'failed') throw new Error('SQLITE_CORRUPT');
+    });
+    configureLocalDbHostUi({
+      isPackaged: () => false, reportFatal: vi.fn(), broadcast: vi.fn(), exitApp: vi.fn(),
+      showMessageBoxSync: () => 1, showInfo: vi.fn(), runStartupSlimming,
+      prepareBetaRecovery: state === 'unavailable' ? undefined : prepareBetaRecovery,
+    });
+    await expect(ensureReady(user)).resolves.toMatchObject({
+      ready: false, error: { code: 'DB_INIT_FAILED', message: expect.stringContaining('BETA_RECOVERY_BLOCKED') },
+    });
+    expect(prepareBetaRecovery).toHaveBeenCalledTimes(state === 'unavailable' ? 0 : 1);
+    expect(runStartupSlimming).not.toHaveBeenCalled();
+    expect(await fs.readFile(record, 'utf8')).toBe('pending');
+    await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it.each(['missing', 'empty'] as const)('opens the account database through a relocated profile when the journal directory is %s', async journal => {
     const physical = path.join(root, 'physical', 'profile');
     const alias = path.join(root, 'alias');

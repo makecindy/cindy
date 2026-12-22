@@ -1,12 +1,14 @@
 let locale: string | undefined;
 let dateFormatter: Intl.DateTimeFormat | undefined;
 let timeFormatter: Intl.DateTimeFormat | undefined;
+let monthDayFormatter: Intl.DateTimeFormat | undefined;
 const dateTimeFormatters = new Map<boolean, Intl.DateTimeFormat>();
 
 export function clearPresentationDateFormatters(): void {
   locale = undefined;
   dateFormatter = undefined;
   timeFormatter = undefined;
+  monthDayFormatter = undefined;
   dateTimeFormatters.clear();
 }
 
@@ -26,6 +28,11 @@ export function formatPresentationTime(date: Date, language: string): string {
   selectLocale(language);
   timeFormatter ??= new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit' });
   return timeFormatter.format(date);
+}
+
+export function formatShortMonthDay(date: Date): string {
+  monthDayFormatter ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+  return monthDayFormatter.format(date);
 }
 
 export function formatShortDateTime(timestamp: number, language: string): string {

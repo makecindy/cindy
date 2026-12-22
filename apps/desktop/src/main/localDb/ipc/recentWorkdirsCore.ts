@@ -176,7 +176,7 @@ export async function upsertRecentWorkdir(
   }
 }
 
-async function dirExists(path: string): Promise<boolean> {
+export async function dirExists(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();
   } catch {
@@ -208,6 +208,7 @@ export async function listRecentWorkdirs(client: DbClient = getDbClient(), hidde
         isNull(sessions.remoteHostId),
         isNotNull(sessions.workingDir),
         or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+        isNull(sessions.orcaRemoteLead),
       ),
     );
   const knownKindsByPath = new Map<string, Set<string>>();

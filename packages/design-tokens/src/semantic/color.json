@@ -1863,6 +1863,36 @@
           "$value": "{reference.defaults.bot-unread-fg.dark}"
         }
       },
+      "bot-group-mention-self-bg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-self-bg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-self-bg.dark}"
+        }
+      },
+      "bot-group-mention-self-fg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-self-fg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-self-fg.dark}"
+        }
+      },
+      "bot-group-mention-all-fg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-all-fg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-all-fg.dark}"
+        }
+      },
       "chat-input-chip-border": {
         "light": {
           "$type": "color",
