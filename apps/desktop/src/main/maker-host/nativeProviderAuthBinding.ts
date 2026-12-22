@@ -794,11 +794,11 @@ export function migrateLocalNativeProviderAuthBindings(ownerId: string): boolean
   });
 }
 
-export function inspectLocalNativeProviderAuthTransfer(ownerId: string): ('anthropic' | 'openai')[] {
+export function inspectLocalNativeProviderAuthTransfer(ownerId: string): ('anthropic' | 'openai')[] | null {
   const normalizedOwnerId = ownerId.trim();
   if (!normalizedOwnerId || normalizedOwnerId === LOCAL_DATA_OWNER_ID) return [];
   const snapshot = readBindingsOrFail(false);
-  if (!snapshot.ok) return [];
+  if (!snapshot.ok) return null;
   const bindings = snapshot.bindings;
   if ('legacyClaimOwner' in bindings && bindings.legacyClaimOwner !== normalizedOwnerId) return [];
   return (['anthropic', 'openai'] as const).filter(

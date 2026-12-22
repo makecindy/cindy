@@ -544,6 +544,19 @@ describe('local → cloud native provider binding migration', () => {
     expect(JSON.parse(fs.readFileSync(bindingFile, 'utf8'))).toMatchObject({ openai: 'local-v1' });
   });
 
+  it('reports an unreadable binding file as unknown rather than as nothing left to move', () => {
+    session.dataOwnerId = 'local-v1';
+    expect(claimDetectedNativeProviderAuth('openai', () => true)).toBe(true);
+    const saved = fs.readFileSync(bindingFile, 'utf8');
+    fs.writeFileSync(bindingFile, '{broken');
+
+    session.dataOwnerId = 'owner-a';
+    expect(inspectLocalNativeProviderAuthTransfer('owner-a')).toBeNull();
+
+    fs.writeFileSync(bindingFile, saved);
+    expect(inspectLocalNativeProviderAuthTransfer('owner-a')).toEqual(['openai']);
+  });
+
   it('avoids the mutation lock when no local binding can move', () => {
     expect(reserveCommittedLegacyNativeProviderAuthOwner('owner-a')).toBe('claimed');
     fs.rmSync(bindingLockDb, { force: true });

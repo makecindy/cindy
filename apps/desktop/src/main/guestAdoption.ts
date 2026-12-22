@@ -82,10 +82,10 @@ export function createProductionGuestAdoptionDeps(
       copyGuestOwnerFiles(userDataDir, fromOwnerId, toOwnerId, selection),
     discardCopiedOwnerFiles: (ownerId) => discardGuestOwnerFileCopies(userDataDir, ownerId),
     forgetCopiedOwnerFiles: (ownerId) => forgetGuestOwnerFileCopies(userDataDir, ownerId),
-    inspectNativeSubscriptions: (ownerId) => inspectLocalNativeProviderAuthTransfer(ownerId).length,
+    inspectNativeSubscriptions: (ownerId) => inspectLocalNativeProviderAuthTransfer(ownerId)?.length ?? 0,
     transferNativeSubscriptions: (ownerId) => {
       migrateLocalNativeProviderAuthBindings(ownerId);
-      return inspectLocalNativeProviderAuthTransfer(ownerId).length === 0;
+      return inspectLocalNativeProviderAuthTransfer(ownerId)?.length === 0;
     },
     keepNativeSubscriptionsWithGuest: (ownerId) => {
       claimLocalNativeProviderAuthWithoutTransfer(ownerId);
