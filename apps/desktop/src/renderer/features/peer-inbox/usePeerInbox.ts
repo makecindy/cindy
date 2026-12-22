@@ -29,21 +29,23 @@ function refresh(): Promise<void> {
   }
   const requestOwner = owner;
   const requestEpoch = refreshEpoch;
+  const flightRef: { promise?: Promise<void> } = {};
   const flight = (async () => {
-    do {
-      stale = false;
-      const snapshot = await window.electronAPI.getPeerInboxSnapshot().catch(() => null);
-      if (snapshot && refreshEpoch === requestEpoch && owner === requestOwner && getDataOwnerGeneration() === requestOwner) {
-        current = snapshot;
-        listeners.forEach(listener => listener());
-      }
-    } while (stale && refreshEpoch === requestEpoch && owner === requestOwner && getDataOwnerGeneration() === requestOwner);
+    try {
+      do {
+        stale = false;
+        const snapshot = await window.electronAPI.getPeerInboxSnapshot().catch(() => null);
+        if (snapshot && refreshEpoch === requestEpoch && owner === requestOwner && getDataOwnerGeneration() === requestOwner) {
+          current = snapshot;
+          listeners.forEach(listener => listener());
+        }
+      } while (stale && refreshEpoch === requestEpoch && owner === requestOwner && getDataOwnerGeneration() === requestOwner);
+    } finally {
+      if (loading === flightRef.promise) loading = null;
+    }
   })();
+  flightRef.promise = flight;
   loading = flight;
-  void flight.then(
-    () => { if (loading === flight) loading = null; },
-    () => { if (loading === flight) loading = null; },
-  );
   return flight;
 }
 

@@ -193,3 +193,24 @@ it('keeps a new subscription action pending through its own follow-up after an o
   await expect(pending).resolves.toEqual({ ok: true, data: null });
   expect(second.result.current.snapshot?.settings?.unseen).toBe(0);
 });
+
+it('refreshes after a seen receipt resolves while the snapshot flight is settling', async () => {
+  const { result } = renderHook(() => usePeerInbox());
+  const initial = requests.shift()!;
+  let complete!: (value: { ok: true; data: null }) => void;
+  send.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  let returned = false;
+  const pending = result.current.act({ kind: 'seen' }).then(value => { returned = true; return value; });
+
+  act(() => {
+    initial(snapshot(7));
+    complete({ ok: true, data: null });
+  });
+  await flush();
+
+  expect(requests).toHaveLength(1);
+  expect(returned).toBe(false);
+  await resolve(requests.shift()!, 0);
+  await expect(pending).resolves.toEqual({ ok: true, data: null });
+  expect(result.current.snapshot?.settings?.unseen).toBe(0);
+});
