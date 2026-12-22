@@ -271,6 +271,59 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     },
   );
 
+  it.each(['low', 'high', 'max'])('sends the discovered Kimi level %s when Codex uses the Anthropic interface', async effort => {
+    const root = 'https://api.kimi.com/coding';
+    const discovered = parseModelsListResponse({ data: [{ id: 'k3.2-flash', reasoning: {
+      type: 'only', effort: { valid: ['low', 'high', 'max'], default: 'high' },
+    } }] }, `${root}/v1/models`)!;
+    const provider = buildUserProvider({ id: 'kimi-levels', name: 'Kimi', runtimes: { codex: {
+      baseUrl: `${root}/v1`, catalogPresetId: 'moonshot-kimi-code', wireProtocol: 'openai-chat',
+      models: mergeDiscoveredRuntimeModels([], discovered)
+        .map(model => ({ ...model, interfaceId: 'moonshot-kimi-code-anthropic-messages' })),
+    } } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const model = provider.models.codex![0];
+    expect(model).toMatchObject({ selectedInterface: { profileId: 'moonshot-kimi-code-anthropic-messages' }, efforts: ['low', 'high', 'max'] });
+    let sent: Record<string, unknown> | undefined;
+    const send = createPiProviderFetch({ row: invocationModelRecord(model, model.route!.baseUrl)!, providerId: provider.id,
+      apiKey: 'fixture-key', fetchImpl: async (url, init) => {
+        expect(String(url).split('?')[0]).toBe(`${root}/v1/messages`);
+        sent = JSON.parse(String(init?.body));
+        return new Response('event: message_stop\ndata: {"type":"message_stop"}\n\n', { headers: { 'content-type': 'text/event-stream' } });
+      } });
+    await (await send('https://unused.invalid', { body: JSON.stringify({
+      model: model.id, input: 'Hello', reasoning: { effort }, stream: true,
+    }) })).text();
+    expect(sent).toMatchObject({ thinking: { type: 'adaptive' }, output_config: { effort } });
+  });
+
+  it.each([
+    ['openai-completions', {}],
+    ['anthropic-messages', { thinking: { type: 'disabled' } }],
+    ['openai-responses', { reasoning: { effort: 'none' } }],
+  ])('keeps Kimi Highspeed requests over %s unchanged by a discovery without levels', async (api, expected) => {
+    const id = 'kimi-for-coding-highspeed';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
+    const saved = { ...preset.runtimes.codex!.models.find(model => model.id === id)!, interfaceId: `moonshot-kimi-code-${api}` };
+    const discovered = parseModelsListResponse({ data: [{ id, reasoning: { type: 'only' } }] },
+      'https://api.kimi.com/coding/v1/models')!;
+    for (const models of [[saved], mergeDiscoveredRuntimeModels([saved], discovered)]) {
+      const provider = buildUserProvider({ id: 'kimi-highspeed', name: 'Kimi', runtimes: { codex: {
+        ...preset.runtimes.codex!, catalogPresetId: preset.id, models,
+      } } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      const model = provider.models.codex![0];
+      let sent: Record<string, unknown> = {};
+      const send = createPiProviderFetch({ row: invocationModelRecord(model, model.route!.baseUrl)!, providerId: provider.id,
+        apiKey: 'fixture-key', fetchImpl: async (_url, init) => {
+          sent = JSON.parse(String(init?.body));
+          return new Response('{}', { status: 400 });
+        } });
+      await (await send('https://unused.invalid', { body: JSON.stringify({ model: id, input: 'Hello', stream: true }) })).text();
+      expect(sent.model).toBe(id);
+      const { thinking, output_config, reasoning, reasoning_effort } = sent;
+      expect({ thinking, output_config, reasoning, reasoning_effort }).toEqual(expected);
+    }
+  });
+
   it.each([true, false, undefined])('sends discovered Sub2API effort and declared Fast (%s) through the native Chat adapter', async supportsFastMode => {
     const upstream = 'https://sub2api.example/custom/v1';
     const models = parseModelsListResponse({ data: [{ id: 'grok-4.7',

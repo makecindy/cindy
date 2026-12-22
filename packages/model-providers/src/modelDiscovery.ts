@@ -196,6 +196,31 @@ function declaredReasoningEfforts(value: unknown, key: "effort" | "value") {
   return [...new Set(supported)];
 }
 
+function isKimiCodeModelsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.origin === 'https://api.kimi.com' || url.origin === 'https://api.kimi.ai')
+      && url.pathname.replace(/\/+$/, '') === '/coding/v1/models'
+      && !url.username && !url.password;
+  } catch { return false; }
+}
+
+function kimiCodeReasoning(value: unknown): ModelMetadata {
+  if (!value || typeof value !== 'object') return {};
+  const { type, effort } = value as { type?: unknown; effort?: { valid?: unknown; default?: unknown } | null };
+  if (type === 'none') return { supportsReasoning: false, reasoningRequired: false, efforts: [] };
+  if (type !== 'only' && type !== 'both') return {};
+  const valid = Array.isArray(effort?.valid) ? effort.valid.filter(level => typeof level === 'string') : undefined;
+  const efforts = declaredReasoningEfforts(valid, 'effort');
+  if (!efforts?.length) return {};
+  return pickModelMetadata({
+    supportsReasoning: true,
+    reasoningRequired: type === 'only',
+    efforts,
+    defaultEffort: efforts.find(level => level === effort?.default),
+  });
+}
+
 export function parseModelsListResponse(
   json: unknown,
   sourceUrl?: string,
@@ -226,6 +251,7 @@ export function parseModelsListResponse(
   const copilot = sourceUrl && copilotModelsUrl(sourceUrl);
   const magpieCatalog = list.some(item => !!item && typeof item === "object" && !!discoveredMagpieSource(item as Record<string, unknown>));
   const openCode = openCodeModelsChannel(sourceUrl);
+  const kimiCode = sourceUrl !== undefined && isKimiCodeModelsUrl(sourceUrl);
   const out: DiscoveredModel[] = [];
   const seen = new Set<string>();
   for (const item of list) {
@@ -378,7 +404,7 @@ export function parseModelsListResponse(
     const openCodeGroup = openCode && typeof record.type === 'string'
       ? record.type === 'chat' ? categorize(id) : openCodeModelGroups.get(record.type)
       : undefined;
-    const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
+    const discoveredMetadata = { ...nestedLimits, ...(kimiCode ? kimiCodeReasoning(record.reasoning) : {}), ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
       ...([rec?.display_name, rec?.name, google?.displayName].some(

@@ -5,7 +5,7 @@ import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecor
 import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderWireProtocol } from '@cindy/model-providers';
 import { matchesManagedOllamaFingerprint } from '../../shared/localModelRuntime.js';
 import { applyQwen38NativeOverlay, shouldApplyQwen38Overlay } from '../local-model-runtime/qwenProfile.js';
-import { hostCredentialEndpointAllowed } from './pi-provider-transport.js';
+import { hostCredentialEndpointAllowed, usesKimiCodeAdaptiveThinking } from './pi-provider-transport.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
 
 export const PI_PROVIDER_HEADER = 'x-cindy-pi-provider-id';
@@ -631,6 +631,10 @@ export function buildPiNativeProvidersFromConfigs(
               minimal: spec.thinkingLevelMap.minimal ? 'low' : null,
             };
           }
+        }
+        if (spec.reasoning && !explicitRoute?.requestPath && !rt.requestPath &&
+          usesKimiCodeAdaptiveThinking(modelBaseUrl ?? rt.baseUrl, modelApi)) {
+          spec.compat = { ...spec.compat, forceAdaptiveThinking: true };
         }
         if (modelApi === 'openai-completions' && !explicitRoute?.requestPath && !rt.requestPath &&
           isOfficialGoogleChatEndpoint(modelBaseUrl ?? rt.baseUrl)) {

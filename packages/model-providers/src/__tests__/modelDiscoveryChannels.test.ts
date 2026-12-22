@@ -667,6 +667,86 @@ describe('Sub2API Codex manifest reasoning', () => {
   });
 });
 
+describe('Kimi Code reasoning discovery', () => {
+  const kimiCodeModels = 'https://api.kimi.com/coding/v1/models';
+  const levels = ['low', 'high', 'max'];
+  const alwaysThinks = { type: 'only', effort: { valid: levels, default: 'high' } };
+  const discover = (fields: object, sourceUrl = kimiCodeModels, id = 'k3.2-flash') =>
+    parseModelsListResponse({ data: [{ id, ...fields }] }, sourceUrl)!;
+
+  it.each([
+    [kimiCodeModels, 'k3.2-flash'],
+    ['https://api.kimi.ai/coding/v1/models/?client_version=1', 'kimi-unreleased'],
+  ])('offers the levels declared by %s for %s in every engine after a refresh', (sourceUrl, id) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
+    const models = JSON.parse(JSON.stringify(
+      mergeDiscoveredRuntimeModels([{ id, name: id }], discover({ reasoning: alwaysThinks }, sourceUrl, id))));
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const provider = buildUserProvider({ id: 'kimi', name: 'Kimi Code', runtimes: {
+        [agent]: { ...preset.runtimes[agent]!, catalogPresetId: preset.id, models },
+      } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      const model = provider.models[agent]![0];
+      expect(model, agent).toMatchObject({ id, efforts: levels, defaultEffort: 'high', reasoningRequired: true });
+      expect(model.effortsUnknown, agent).not.toBe(true);
+    }
+  });
+
+  it.each([
+    undefined, null, 'only', [], {}, { type: 'maybe', effort: alwaysThinks.effort }, { effort: alwaysThinks.effort },
+  ])('leaves reasoning unknown for %j', reasoning => {
+    const [model] = discover({ reasoning });
+    for (const field of ['efforts', 'defaultEffort', 'supportsReasoning', 'reasoningRequired']) {
+      expect(model.discoveredMetadata).not.toHaveProperty(field);
+    }
+  });
+
+  it.each(['only', 'both'].flatMap(type => [
+    undefined, null, 'high', {}, { default: 'high' }, { valid: 'high', default: 'high' },
+    { valid: ['future'], default: 'future' }, { valid: [] }, { valid: [42] },
+  ].map(effort => ({ type, effort }))))('declares nothing without usable levels in %j', reasoning => {
+    expect(discover({ reasoning })[0].discoveredMetadata).toEqual(discover({})[0].discoveredMetadata);
+  });
+
+  it('keeps valid levels next to malformed ones', () => {
+    const [model] = discover({ reasoning: { type: 'only', effort: { valid: ['low', '', 42, null, 'max'], default: 'max' } } });
+    expect(model.discoveredMetadata).toMatchObject({ efforts: ['low', 'max'], defaultEffort: 'max' });
+  });
+
+  it.each([
+    ['none', { type: 'none' }, { supportsReasoning: false, reasoningRequired: false, efforts: [] }],
+    ['optional', { type: 'both', effort: { valid: ['high'], default: 'max' } },
+      { supportsReasoning: true, reasoningRequired: false, efforts: ['high'] }],
+  ])('replaces previously discovered levels when thinking becomes %s', (_state, reasoning, expected) => {
+    const known = mergeDiscoveredRuntimeModels([], discover({ reasoning: alwaysThinks }));
+    const [refreshed] = mergeDiscoveredRuntimeModels(known, discover({ reasoning }));
+    expect(refreshed.discoveredMetadata).toMatchObject(expected);
+    expect(refreshed.discoveredMetadata?.efforts).toEqual(expected.efforts);
+  });
+
+  it.each([
+    'https://api.kimi.com.example/coding/v1/models',
+    'https://api.kimi.com/v1/models',
+    'https://user:pass@api.kimi.com/coding/v1/models',
+    'https://ai-gateway.vercel.sh/v1/models',
+    'https://relay.example/v1/models',
+  ])('ignores the Kimi Code declaration from %s', sourceUrl => {
+    const [model] = discover({ type: 'language', reasoning: alwaysThinks }, sourceUrl);
+    for (const field of ['efforts', 'defaultEffort', 'supportsReasoning', 'reasoningRequired']) {
+      expect(model.discoveredMetadata).not.toHaveProperty(field);
+    }
+  });
+
+  it.each([
+    [{ efforts: ['low'], defaultEffort: 'low' }, { efforts: ['low'], defaultEffort: 'low' }],
+    [{ supported_reasoning_levels: ['low'], default_reasoning_level: 'low' }, { efforts: ['low'], defaultEffort: 'low' }],
+    [{ supportsReasoningEffort: false }, { efforts: [] }],
+    [{ model_info: { supports_reasoning: false } }, { efforts: [] }],
+  ])('keeps %j ahead of the Kimi Code declaration', (fields, expected) => {
+    const [model] = discover({ ...fields, reasoning: alwaysThinks });
+    expect(model.discoveredMetadata).toMatchObject(expected);
+  });
+});
+
 describe('Sub2API Grok model discovery', () => {
   it.each(['grok-4.6', 'grok-4.7', 'team-grok'])('imports and refreshes %s without rewriting user choices', id => {
     const payload = { data: [{ id, supportsReasoningEffort: true, reasoningEffort: 'high',

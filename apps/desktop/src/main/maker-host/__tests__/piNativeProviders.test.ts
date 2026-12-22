@@ -1092,6 +1092,77 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     },
   );
 
+  describe('Kimi Code thinking on Pi', () => {
+    const alwaysThinks = { type: 'only', effort: { valid: ['low', 'high', 'max'], default: 'high' } };
+    const kimiConfig = (id: string, baseUrl: string, reasoning: object) => {
+      const discovered = parseModelsListResponse({ data: [{ id, reasoning }] }, 'https://api.kimi.com/coding/v1/models')!;
+      return { id: 'kimi-thinking', name: 'Kimi', runtimes: { pi: {
+        catalogPresetId: 'moonshot-kimi-code', baseUrl, wireProtocol: 'anthropic-messages' as const,
+        models: mergeDiscoveredRuntimeModels([], discovered),
+      } } };
+    };
+    const project = (id: string, baseUrl: string, reasoning: object = alwaysThinks) => {
+      const config = kimiConfig(id, baseUrl, reasoning);
+      const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, buildUserProvider(config)] };
+      return buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined, catalog).providers[0].models[0];
+    };
+    const requestFor = async (spec: ReturnType<typeof project>, reasoning?: 'low' | 'high' | 'max') => {
+      let payload: { thinking?: unknown; output_config?: unknown } = {};
+      const model = { ...spec, provider: 'kimi-thinking', api: 'anthropic-messages', baseUrl: 'http://127.0.0.1:1',
+        input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, maxTokens: 32_000,
+      } as unknown as Model<'anthropic-messages'>;
+      await streamSimple(model, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] }, {
+        apiKey: 'fixture-key', maxRetries: 0, ...(reasoning ? { reasoning } : {}),
+        onPayload: (body) => { payload = body as typeof payload; throw new Error('captured'); },
+      }).result();
+      return { thinking: payload.thinking, output_config: payload.output_config };
+    };
+
+    it.each([
+      ['k3.2-flash', 'https://api.kimi.com/coding'],
+      ['k3.1-pro', 'https://api.kimi.com/coding'],
+      ['k3.2-flash', 'https://api.kimi.ai/coding/'],
+    ])('sends the chosen level for %s at %s and never disables mandatory thinking', async (id, baseUrl) => {
+      const spec = project(id, baseUrl);
+      for (const level of ['low', 'high', 'max'] as const) {
+        expect(await requestFor(spec, level)).toEqual({
+          thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: level },
+        });
+      }
+      expect(await requestFor(spec)).toEqual({ thinking: undefined, output_config: undefined });
+    });
+
+    it.each(['both', 'only'])('leaves thinking to the server when %s declares no levels', async type => {
+      expect(await requestFor(project('kimi-toggle', 'https://api.kimi.com/coding', { type })))
+        .toEqual({ thinking: undefined, output_config: undefined });
+    });
+
+    it('keeps the Highspeed thinking controls when discovery declares no levels', () => {
+      const id = 'kimi-for-coding-highspeed';
+      const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
+      const saved = preset.runtimes.pi!.models.find(model => model.id === id)!;
+      const discovered = parseModelsListResponse({ data: [{ id, reasoning: { type: 'only' } }] }, 'https://api.kimi.com/coding/v1/models')!;
+      const specs = [[saved], mergeDiscoveredRuntimeModels([saved], discovered)].map(models => {
+        const config = { id: 'kimi-highspeed', name: 'Kimi', runtimes: { pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id, models } } };
+        const provider = buildUserProvider(config, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+        const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+        const { reasoning, thinkingLevelMap, compat } = buildPiNativeProvidersFromConfigs(
+          [config], () => 'fixture-key', undefined, undefined, catalog).providers[0].models[0];
+        return { reasoning, thinkingLevelMap, compat };
+      });
+      expect(specs[0].reasoning).toBe(true);
+      expect(specs[1]).toEqual(specs[0]);
+    });
+
+    it.each(['https://api.kimi.com.example/coding', 'https://api.kimi.com/other', 'https://relay.example/coding'])(
+      'does not infer adaptive thinking from %s', baseUrl => {
+        const spec = project('k3.2-flash', baseUrl);
+        expect(spec.reasoning).toBe(true);
+        expect(spec.compat?.forceAdaptiveThinking).not.toBe(true);
+      },
+    );
+  });
+
   it.each(['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'])(
     'sends the Google Gemini API preset %s to the native /v1beta root', (id) => {
       const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-gemini-api')!;
