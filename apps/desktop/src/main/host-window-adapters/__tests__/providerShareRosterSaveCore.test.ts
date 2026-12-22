@@ -1,4 +1,5 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,9 +8,17 @@ import {
   providerShareRosterCsv, providerShareRosterFiles, saveProviderShareRoster, type ProviderShareRosterSnapshot,
 } from '../providerShareRosterSaveCore';
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
+
 const NOW = Date.parse('2026-12-23T01:02:03.004Z');
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.mocked(open).mockClear();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 const roster = (over: Partial<ProviderShareRosterSnapshot> = {}): ProviderShareRosterSnapshot => ({
   providerId: 'anthropic', generation: 'share-runtime:1', membership: '[["m-1"]]',
@@ -49,11 +58,26 @@ describe('provider share roster save', () => {
     writeFileSync(s.target, 'old');
     await expect(saveProviderShareRoster(' anthropic ', s.ports)).resolves.toEqual({ saved: true });
     expect(readFileSync(s.target, 'utf8')).toBe(providerShareRosterCsv(roster().rows, '2026-12-23T01:02:03.004Z'));
-    expect(statSync(s.target).mode & 0o777).toBe(0o600);
+    expect(vi.mocked(open).mock.calls).toEqual([[join(s.dir, '.cindy-roster-fixed.tmp'), 'wx', 0o600]]);
+    if (process.platform !== 'win32') expect(statSync(s.target).mode & 0o777).toBe(0o600);
     expect(s.entries()).toEqual(['roster.csv']);
     expect(s.ports.pickFile).toHaveBeenCalledWith('cindy-member-roster-2026-12-23T01-02-03-004Z.csv');
     expect(s.ports.read.mock.calls).toEqual([['anthropic'], ['anthropic']]);
     expect(s.ports.assertCaller).toHaveBeenCalledTimes(5);
+  });
+
+  it('creates the temp file exclusively and never opens, rewrites or removes one that already exists', async () => {
+    const s = setup([roster()]);
+    writeFileSync(s.target, 'old');
+    const temp = join(s.dir, '.cindy-roster-fixed.tmp');
+    writeFileSync(temp, 'someone else');
+    await expect(saveProviderShareRoster('anthropic', s.ports))
+      .rejects.toMatchObject({ code: 'INTERNAL', message: expect.stringContaining('Could not create the roster file') });
+    expect(vi.mocked(open).mock.calls).toEqual([[temp, 'wx', 0o600]]);
+    expect(readFileSync(temp, 'utf8')).toBe('someone else');
+    expect(readFileSync(s.target, 'utf8')).toBe('old');
+    expect(s.entries()).toEqual(['.cindy-roster-fixed.tmp', 'roster.csv']);
+    expect(s.ports.read).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the old file and removes the temp file when the roster, generation or caller changes before replacing', async () => {
