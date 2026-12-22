@@ -2316,6 +2316,144 @@ describe("app-owned delivery and reconciliation", () => {
       await vi.waitFor(() => expect(store.getSnapshot().map(r => r.item.sessionId)).toEqual(['session-b']));
       expect(deps.enqueue).not.toHaveBeenCalled();
     });
+
+    describe('anchor read diagnostics', () => {
+      const event = 'history anchor read failed';
+      const secret = 'https://relay.example.test/private?token=synthetic user@example.test session-a id-1 mac-a alice';
+      const failed = (code: string) => [event, { phase: 'history-anchor', code }];
+
+      it.each([
+        ['an IPC error', Object.assign(new Error(secret), { code: 'IPC_ERROR' }), 'SYNC_IPC_ERROR'],
+        ['an IPC error with an inner code', new Error(`[IPC_ERROR] [BACKPRESSURE] ${secret}`), 'SYNC_BACKPRESSURE'],
+        ['an unwrapped IPC error', new Error(secret), 'UNKNOWN'],
+        ['an undecodable response', new TypeError(`cannot decode ${secret}`), 'UNKNOWN'],
+        ['an unlisted code', Object.assign(new Error(secret), { code: secret }), 'UNKNOWN'],
+        ['an unlisted prefix', new Error(`[ALICE_MAC_A] ${secret}`), 'UNKNOWN'],
+        ['a listed code with private text appended', Object.assign(new Error(secret), { code: `IPC_ERROR ${secret}` }), 'UNKNOWN'],
+        ['an array code', Object.assign(new Error(secret), { code: ['IPC_ERROR', secret] }), 'UNKNOWN'],
+        ['a single-item array code', Object.assign(new Error(secret), { code: ['IPC_ERROR'] }), 'UNKNOWN'],
+        ['an array message', { code: 'IPC_ERROR', message: [secret] }, 'SYNC_IPC_ERROR'],
+        ['a thrown array', [secret], 'UNKNOWN'],
+        ['an inherited property name', { code: 'constructor', message: secret }, 'UNKNOWN'],
+        ['a timeout', new DeviceLinkError('INVOKE_TIMEOUT', secret), 'SYNC_INVOKE_TIMEOUT'],
+        ['a thrown string', secret, 'UNKNOWN'],
+        ['a thrown undefined', undefined, 'UNKNOWN'],
+      ])('records only a phase and a listed code after %s', async (_name, error, code) => {
+        const { store, deps } = await setup();
+        await store.add(stuck());
+        const before = store.getSnapshot()[0];
+        await store.add({ ...message('id-2'), createdAt: 2 });
+        const history = vi.fn(async (r: DurableOutboxRecord): Promise<boolean> => {
+          if (r.item.clientId === 'id-1') throw error;
+          return false;
+        });
+        const trace = vi.fn();
+        const runner = createDurableOutboxDelivery({ ...deps, history, trace, cacheHistory: async () => false });
+        await runner.run();
+        await vi.waitFor(() => expect(deps.enqueue).toHaveBeenCalledOnce());
+        await runner.run();
+        await vi.waitFor(() => expect(trace.mock.calls.filter(([name]) => name === event)).toEqual([failed(code)]));
+        expect(trace.mock.calls.filter(([name]) => name === 'send attempt failed')).toEqual([]);
+        expect(history.mock.calls.filter(([r]) => r.item.clientId === 'id-1')).toHaveLength(1);
+        expect(store.getSnapshot().find(r => r.item.clientId === 'id-1')).toBe(before);
+      });
+
+      it.each([
+        ['no matching row', async (): Promise<boolean> => false],
+        ['a row without rowid', async (): Promise<boolean> => true],
+        ['a missing row', async () => { throw Object.assign(new Error('[NOT_FOUND] Message does not exist'), { code: 'NOT_FOUND' }); }],
+        ['a missing row without a code', async () => { throw new Error('[NOT_FOUND] Message does not exist'); }],
+      ] as const)('stays quiet after %s', async (_name, respond) => {
+        const { store, deps } = await setup();
+        await store.add(stuck());
+        deps.history.mockImplementation(respond);
+        const trace = vi.fn();
+        await createDurableOutboxDelivery({ ...deps, trace, cacheHistory }).run();
+        expect(deps.history).toHaveBeenCalledOnce();
+        expect(trace).not.toHaveBeenCalled();
+      });
+
+      it('limits repeats of one code across wakes without changing how often history is read', async () => {
+        const { store, deps } = await setup();
+        await store.add(stuck());
+        const clock = vi.spyOn(Date, 'now');
+        try {
+          let now = 1_000_000;
+          clock.mockImplementation(() => now);
+          const trace = vi.fn();
+          const runner = createDurableOutboxDelivery({ ...deps, trace, cacheHistory });
+          const attempt = async (error: unknown) => {
+            deps.history.mockRejectedValueOnce(error);
+            runner.wake('mac-a');
+            await runner.run();
+          };
+          const ipc = Object.assign(new Error(secret), { code: 'IPC_ERROR' });
+          await attempt(ipc);
+          now += 30_000;
+          await attempt(ipc);
+          expect(trace.mock.calls).toEqual([failed('SYNC_IPC_ERROR')]);
+          await attempt(new TypeError(secret));
+          now += 29_999;
+          await attempt(ipc);
+          expect(trace.mock.calls).toEqual([failed('SYNC_IPC_ERROR'), failed('UNKNOWN')]);
+          now += 1;
+          await attempt(ipc);
+          expect(trace.mock.calls).toEqual([failed('SYNC_IPC_ERROR'), failed('UNKNOWN'), failed('SYNC_IPC_ERROR')]);
+          now -= 600_000;
+          await attempt(ipc);
+          expect(trace).toHaveBeenCalledTimes(4);
+          expect(deps.history).toHaveBeenCalledTimes(6);
+          expect(deps.enqueue).not.toHaveBeenCalled();
+        } finally {
+          clock.mockRestore();
+        }
+      });
+
+      it.each(['account', 'stop'] as const)('ignores a late failure after the %s changes', async (kind) => {
+        const { store, deps, deactivate } = await setup();
+        await store.add(stuck());
+        const before = store.getSnapshot();
+        let fail!: () => void;
+        deps.history.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+          fail = () => reject(new Error(secret));
+        }));
+        const oldTrace = vi.fn();
+        const old = createDurableOutboxDelivery({ ...deps, trace: oldTrace, cacheHistory });
+        const running = old.run();
+        await vi.waitFor(() => expect(deps.history).toHaveBeenCalledOnce());
+        if (kind === 'account') deactivate();
+        else old.stop();
+        fail();
+        await running;
+        expect(oldTrace).not.toHaveBeenCalled();
+        expect(store.getSnapshot()).toEqual(before);
+
+        const next = await setup();
+        await next.store.add(stuck());
+        next.deps.history.mockRejectedValue(new Error(secret));
+        const nextTrace = vi.fn();
+        await createDurableOutboxDelivery({ ...next.deps, trace: nextTrace, cacheHistory }).run();
+        expect(nextTrace.mock.calls).toEqual([failed('UNKNOWN')]);
+      });
+
+      it.each([false, true])('settles on the next wake after a failure when the trace sink throws: %s', async (throws) => {
+        const { store, deps } = await setup();
+        await store.add(stuck());
+        deps.history.mockRejectedValueOnce(new Error(secret)).mockResolvedValueOnce(anchor);
+        const trace = vi.fn(() => {
+          if (throws) throw new Error('sink failed');
+        });
+        const runner = createDurableOutboxDelivery({ ...deps, trace, cacheHistory });
+        await runner.run();
+        expect(store.getSnapshot()).toHaveLength(1);
+        runner.wake('mac-a');
+        await runner.run();
+        expect(store.getSnapshot()).toEqual([]);
+        expect(trace.mock.calls).toEqual([failed('UNKNOWN')]);
+        expect(deps.history).toHaveBeenCalledTimes(2);
+        expect(deps.enqueue).not.toHaveBeenCalled();
+      });
+    });
   });
   it('skips a ledger row with a corrupt persisted historyAnchor', async () => {
     const first = await setup();

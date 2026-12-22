@@ -141,6 +141,28 @@ function hasRemoteCode(error: unknown, code: string): boolean {
   return !!error && typeof error === 'object' && 'code' in error && error.code === code;
 }
 
+const ANCHOR_FAILURE_TRACE_INTERVAL_MS = 60_000;
+const ANCHOR_FAILURE_CODES = [
+  'INVOKE_TIMEOUT', 'PEER_RESET', 'LINK_NOT_OPEN', 'NOT_CONNECTED', 'BACKPRESSURE', 'DEVICE_OFFLINE',
+  'ACCESS_REVOKED', 'REMOTE_DISABLED', 'CHANNEL_NOT_ALLOWED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED',
+  'VERSION_MISMATCH', 'PERMISSION_DENIED', 'PRECONDITION_FAILED', 'INVALID_PARAMS', 'INTERNAL', 'IPC_ERROR',
+] as const;
+
+function anchorFailureCode(error: unknown): string {
+  try {
+    const { code, message } = Object(error) as { code?: unknown; message?: unknown };
+    const inner = typeof message === 'string'
+      ? /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_]+)\]/.exec(message.slice(0, 80))?.[1]
+      : undefined;
+    const listed = (value: unknown) => ANCHOR_FAILURE_CODES.find(known => known === value);
+    const outer = listed(code);
+    const known = outer && outer !== 'IPC_ERROR' ? outer : listed(inner) ?? outer;
+    return known ? `SYNC_${known}` : 'UNKNOWN';
+  } catch {
+    return 'UNKNOWN';
+  }
+}
+
 export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   let scanning = false;
   let rescan = false;
@@ -156,6 +178,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const requireProjection = new Set<string>();
   const anchorReads = new Set<string>();
   const anchorWakes = new Map<string, { timedOut: boolean }>();
+  const anchorFailureTracedAt = new Map<string, number>();
   const id = (r: DurableOutboxRecord) =>
     JSON.stringify([r.deviceId, r.item.sessionId, r.item.clientId]);
   const current = (r: DurableOutboxRecord) =>
@@ -170,6 +193,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       deps.trace?.(event, fields);
     } catch {
     }
+  };
+  const traceAnchorFailure = (error: unknown) => {
+    const code = anchorFailureCode(error);
+    const now = Date.now();
+    const elapsed = now - (anchorFailureTracedAt.get(code) ?? -Infinity);
+    if (elapsed >= 0 && elapsed < ANCHOR_FAILURE_TRACE_INTERVAL_MS) return;
+    anchorFailureTracedAt.set(code, now);
+    trace('history anchor read failed', { phase: 'history-anchor', code });
   };
   const readHistory = async (
     record: DurableOutboxRecord,
@@ -275,6 +306,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       const epoch = deps.connectionEpoch?.(record.deviceId);
       const history = await readHistory(record).catch((error: unknown) => {
         if (hasRemoteCode(error, 'INVOKE_TIMEOUT')) wakeState.timedOut = true;
+        if (current(record)) traceAnchorFailure(error);
         return undefined;
       });
       if (history?.kind !== 'found' || !history.anchor || !canRead()
