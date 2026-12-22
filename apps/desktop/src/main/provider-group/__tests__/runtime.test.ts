@@ -876,7 +876,7 @@ describe('provider group runtime quota account selection', () => {
         if (refreshSlow) await new Promise(() => {});
         await waiting;
       }
-      return { ok: true, result: { providerId, pooled: true, usage: quota(deviceId === 'busy' ? 20 : 0) } };
+      return { ok: true, result: { providerId, pooled: true, usage: quota(deviceId === 'busy' ? 50 : 0) } };
     });
     const router = getProviderGroupRouter();
     const pick = () => router.pick({ providerId: h.localId, model, agentKind: native === 'codex' ? 'codex' : 'claude-code' });

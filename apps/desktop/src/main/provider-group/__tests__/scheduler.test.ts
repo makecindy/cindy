@@ -310,5 +310,14 @@ describe('only the expiring strategy ranks by quota; every other strategy is wha
       ];
       expect(pickProviderGroupMember(pool, 'expiring')).toBe('large');
     });
+
+    it('applies the same load decay during failover re-selection when excluding failed members', () => {
+      const pool = [
+        m('failed', { urgency: 2.0, running: 0, limit: 5 }),
+        m('busy', { urgency: 1.4, running: 1, limit: 5 }),
+        m('idle', { urgency: 1.0, running: 0, limit: 5 }),
+      ];
+      expect(pickProviderGroupMember(pool, 'expiring', { exclude: new Set(['failed']) })).toBe('idle');
+    });
   });
 });
