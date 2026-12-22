@@ -235,6 +235,13 @@ export class AcpUpdateTranslator {
     return this.tools.get(toolCallId);
   }
 
+  getMcpToolName(toolCallId: string): string | undefined {
+    const tool = this.tools.get(toolCallId);
+    if (!tool) return undefined;
+    const mcp = this.mountedMcpTool(tool);
+    return mcp ? `mcp:${mcp.serverName}:${mcp.toolName}` : undefined;
+  }
+
   isRejectedToolUpdate(update: AcpRecord): boolean {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return false;
     const id = asNonEmptyString(update.toolCallId);

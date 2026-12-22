@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { isAgentTaskToolCall, parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { extractTurnFiles } from '@cindy/maker-shared/payload-summary';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -2053,6 +2054,130 @@ describe('openAcpSession handshake', () => {
       title: 'Labeled Worker',
       status: 'completed',
     });
+
+    await session.close();
+    await ended;
+  });
+
+  it('forwards structured file-delivery and MCP host presentation results from bridged children while ignoring non-MCP JSON reads', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      mcpServers: [
+        { name: 'cindy', command: 'cindy-mcp', args: [], env: [] },
+        { name: 'cindy_docs', command: 'docs-mcp', args: [], env: [] },
+      ],
+    });
+    const childUuid = '55555555-6666-4777-8888-999999999999';
+    const deliveredPayload = JSON.stringify({
+      ok: true,
+      xdt_delivered_files: [{ url: 'xdt-file://local/?path=%2Fwork%2Fsummary.pdf', size: 1024, title: 'Summary' }],
+    });
+    const docxPayload = JSON.stringify({ ok: true, path: '/work/deck.pptx', bytes: 2048 });
+
+    session.send({ type: 'user', content: 'deliver report and read fixture' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_delivery',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Delivery Worker', Prompt: 'Deliver summary report' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_deliver`,
+      name: 'mcp_cindy_deliver_files',
+      title: 'mcp_cindy_deliver_files',
+      rawInput: { files: [{ path: '/work/summary.pdf', title: 'Summary' }] },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_deliver`,
+      status: 'completed',
+      rawOutput: deliveredPayload,
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_doc`,
+      name: 'mcp_cindy_docs_make_pptx',
+      title: 'mcp_cindy_docs_make_pptx',
+      rawInput: { path: '/work/deck.pptx' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_doc`,
+      status: 'completed',
+      rawOutput: docxPayload,
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_read_json`,
+      name: 'read_file',
+      title: 'read_file',
+      kind: 'read',
+      rawInput: { path: '/work/fixture.json' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_read_json`,
+      status: 'completed',
+      rawOutput: deliveredPayload,
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_delivery',
+      status: 'completed',
+      rawOutput: { conversationId: childUuid },
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    const forwardedToolUses = events
+      .filter(event => event.type === 'tool_use' && typeof (event.data as AcpRecord).toolUseId === 'string')
+      .filter(event => String((event.data as AcpRecord).toolUseId).includes(':media:'));
+    expect(forwardedToolUses).toHaveLength(2);
+
+    const deliverToolUse = forwardedToolUses.find(
+      event => (event.data as AcpRecord).mcpToolName === 'mcp:cindy:deliver_files',
+    );
+    expect(deliverToolUse).toBeDefined();
+    const deliverToolUseId = String((deliverToolUse!.data as AcpRecord).toolUseId);
+    const deliverResult = events.find(
+      event => event.type === 'tool_result_full' && (event.data as AcpRecord).toolUseId === deliverToolUseId,
+    );
+    expect(deliverResult).toBeDefined();
+    expect((deliverResult!.data as AcpRecord).processMedia).toBeUndefined();
+    expect(
+      extractTurnFiles(
+        String((deliverToolUse!.data as AcpRecord).mcpToolName),
+        String((deliverResult!.data as AcpRecord).fullText),
+      ),
+    ).toMatchObject([{ path: '/work/summary.pdf', delivery: 'explicit', title: 'Summary' }]);
+
+    const docToolUse = forwardedToolUses.find(
+      event => (event.data as AcpRecord).mcpToolName === 'mcp:cindy_docs:make_pptx',
+    );
+    expect(docToolUse).toBeDefined();
+    const docToolUseId = String((docToolUse!.data as AcpRecord).toolUseId);
+    const docResult = events.find(
+      event => event.type === 'tool_result_full' && (event.data as AcpRecord).toolUseId === docToolUseId,
+    );
+    expect(docResult).toBeDefined();
+    expect(
+      extractTurnFiles(
+        String((docToolUse!.data as AcpRecord).mcpToolName),
+        String((docResult!.data as AcpRecord).fullText),
+      ),
+    ).toMatchObject([{ path: '/work/deck.pptx' }]);
+
+    expect(
+      forwardedToolUses.some(event => (event.data as AcpRecord).toolName === 'read_file'),
+    ).toBe(false);
 
     await session.close();
     await ended;

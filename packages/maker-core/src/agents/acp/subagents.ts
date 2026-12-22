@@ -1,7 +1,9 @@
 import type { ReportedSubagentActivity, SubagentRecentActivity } from '@cindy/maker-shared/agent-task';
+import { extractTurnFiles } from '@cindy/maker-shared/payload-summary';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentEvent } from '../../types/events.js';
 import type { SubagentRunStatus, SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-workspace';
+import { hasHostPresentationTokens, parseAcpMcpToolName } from './mcp-tool-result.js';
 import type { AcpUpdateTranslator } from './translator.js';
 import { asNonEmptyString, asRecord, type AcpRecord } from './protocol.js';
 
@@ -945,9 +947,22 @@ export class AcpSubagents {
           content: String(data.fullText ?? ''),
           isError: data.isError === true,
         });
-        if (Array.isArray(data.processMedia) && data.processMedia.length > 0) {
-          const call = child.translator.getToolCall(data.toolUseId);
-          const toolName = asNonEmptyString(call?.name) ?? asNonEmptyString(call?.title) ?? child.lastToolName ?? 'tool';
+        const fullText = String(data.fullText ?? '');
+        const isError = data.isError === true;
+        const hasMedia = Array.isArray(data.processMedia) && data.processMedia.length > 0;
+        const call = child.translator.getToolCall(data.toolUseId);
+        const mcpToolName = child.translator.getMcpToolName(data.toolUseId);
+        const toolName = asNonEmptyString(call?.name) ?? asNonEmptyString(call?.title) ?? child.lastToolName ?? 'tool';
+        const effectiveToolName = mcpToolName ?? toolName;
+        const isMcpPresentationCandidate =
+          Boolean(mcpToolName) || parseAcpMcpToolName(toolName) !== null;
+        const hasDeliveredOutput =
+          !isError
+          && (
+            extractTurnFiles(effectiveToolName, fullText).length > 0
+            || (isMcpPresentationCandidate && hasHostPresentationTokens(fullText))
+          );
+        if (hasMedia || hasDeliveredOutput) {
           const mediaToolUseId = `${child.taskId}:media:${identity(data.toolUseId)}`;
           const parentMeta = { parentToolUseId: child.taskId, parentUuid: child.taskId };
           mediaEvents.push(
@@ -957,6 +972,7 @@ export class AcpSubagents {
               data: {
                 toolUseId: mediaToolUseId,
                 toolName,
+                ...(mcpToolName ? { mcpToolName } : {}),
                 input: call?.rawInput ?? {},
               },
             },
@@ -965,9 +981,9 @@ export class AcpSubagents {
               agentMeta: parentMeta,
               data: {
                 toolUseId: mediaToolUseId,
-                fullText: String(data.fullText ?? ''),
-                isError: data.isError === true,
-                processMedia: data.processMedia,
+                fullText,
+                isError,
+                ...(hasMedia ? { processMedia: data.processMedia } : {}),
               },
             },
           );
