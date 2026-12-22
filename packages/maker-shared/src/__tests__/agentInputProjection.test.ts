@@ -824,6 +824,98 @@ describe('agent-facing Composer projection', () => {
     const text = [open, 'cindy://session/visible?device=remote', complete].join('\n');
     expect(buildLateSessionReferenceReadNote(text, hint)).toContain('<deviceId>::<id>');
   });
+
+  it('classifies mixed local and remote plain links per entry in order without contradicting ?device=local', () => {
+    const localHref = 'cindy://session/A?device=dev-local';
+    const remoteHref = 'cindy://session/B?device=dev-other';
+    const hostHint = {
+      agentKind: 'pi' as const,
+      supportsRemote: false,
+      supportsTaskDigest: false,
+      selfDeviceId: 'dev-local',
+    };
+
+    const forwardText = `${localHref}\n${remoteHref}\nCheck both`;
+    const forward = projectAgentFacingText({ text: forwardText, sessionRead: hostHint });
+    expect(forward).toContain(forwardText);
+    expect(forward).not.toContain('Links with ?device=<deviceId> belong to another computer');
+    expect(forward).toContain('do not strip ?device=');
+    const forwardLocal = `"${localHref}" -> local task (use session_id "A")`;
+    const forwardRemote = `"${remoteHref}" -> another computer (device "dev-other", unavailable to read in this task)`;
+    expect(forward).toContain(forwardLocal);
+    expect(forward).toContain(forwardRemote);
+    expect(forward.indexOf(forwardLocal)).toBeLessThan(forward.indexOf(forwardRemote));
+
+    const reverseText = `${remoteHref}\n${localHref}\nCheck both`;
+    const reverse = projectAgentFacingText({ text: reverseText, sessionRead: hostHint });
+    expect(reverse).toContain(reverseText);
+    expect(reverse).not.toContain('Links with ?device=<deviceId> belong to another computer');
+    expect(reverse.indexOf(forwardRemote)).toBeLessThan(reverse.indexOf(forwardLocal));
+
+    const sameIdLocal = 'cindy://session/same-id?device=dev-local';
+    const sameIdRemote = 'cindy://session/same-id?device=dev-other';
+    const sameIdHost = projectAgentFacingText({
+      text: `${sameIdLocal}\n${sameIdRemote}`,
+      sessionRead: hostHint,
+    });
+    expect(sameIdHost).toContain(`"${sameIdLocal}" -> local task (use session_id "same-id")`);
+    expect(sameIdHost).toContain(`"${sameIdRemote}" -> another computer (device "dev-other", unavailable to read in this task)`);
+
+    const remoteCapableHint = {
+      agentKind: 'claude-code' as const,
+      supportsRemote: true,
+      supportsTaskDigest: true,
+      selfDeviceId: 'dev-local',
+    };
+    const sameIdDesktop = projectAgentFacingText({
+      text: `${sameIdLocal}\n${sameIdRemote}`,
+      sessionRead: remoteCapableHint,
+    });
+    expect(sameIdDesktop).toContain('pass "<deviceId>::<id>"');
+    expect(sameIdDesktop).not.toContain('For links with ?device=<deviceId>, pass');
+    expect(sameIdDesktop).toContain('For links to another computer only');
+    const lateDesktop = buildLateSessionReferenceReadNote(`${sameIdRemote}\n${sameIdLocal}`, remoteCapableHint);
+    expect(lateDesktop).not.toContain('For links with ?device=<deviceId>, pass');
+    expect(lateDesktop).toContain('For links to another computer only');
+    expect(sameIdDesktop).toContain(`"${sameIdLocal}" -> local task (use session_id "same-id")`);
+    expect(sameIdDesktop).toContain(`"${sameIdRemote}" -> another computer (device "dev-other", use "dev-other::same-id")`);
+
+    const legacyMixed = projectAgentFacingText({
+      text: 'cindy://session/A\ncindy://session/B',
+      sessionRefDevices: { B: 'dev-other' },
+      sessionRead: hostHint,
+    });
+    expect(legacyMixed).toContain('cindy://session/A\ncindy://session/B?device=dev-other');
+    expect(legacyMixed).toContain('"cindy://session/A" -> local task (use session_id "A")');
+    expect(legacyMixed).toContain('"cindy://session/B?device=dev-other" -> another computer (device "dev-other", unavailable to read in this task)');
+
+    const lateForward = buildLateSessionReferenceReadNote(forwardText, hostHint);
+    expect(lateForward).toBe(forward.slice(forward.indexOf(PROJECTED_SESSION_LINKS_NOTE_MARKER)));
+    const lateReverse = buildLateSessionReferenceReadNote(reverseText, hostHint);
+    expect(lateReverse).toBe(reverse.slice(reverse.indexOf(PROJECTED_SESSION_LINKS_NOTE_MARKER)));
+
+    const coldLocal = projectAgentFacingText({
+      text: localHref,
+      agentReferences: [{
+        kind: 'session',
+        start: 0,
+        end: localHref.length,
+        href: localHref,
+        sessionId: 'A',
+        title: 'Local A',
+      }],
+    });
+    const lateBlockMixed = buildLateSessionReferenceReadNote(`${coldLocal}\n${remoteHref}`, hostHint);
+    expect(lateBlockMixed).not.toContain('Links with ?device=<deviceId> belong to another computer');
+    expect(lateBlockMixed).toContain(`"${localHref}" -> local task (use session_id "A")`);
+    expect(lateBlockMixed).toContain(`"${remoteHref}" -> another computer (device "dev-other", unavailable to read in this task)`);
+
+    const onlyLocal = projectAgentFacingText({ text: localHref, sessionRead: hostHint });
+    expect(onlyLocal).toContain(localHref);
+    expect(onlyLocal).not.toContain('another computer');
+    const onlyRemote = projectAgentFacingText({ text: remoteHref, sessionRead: hostHint });
+    expect(onlyRemote).toContain('point to another computer');
+  });
 });
 
 describe('tail recovery', () => {
