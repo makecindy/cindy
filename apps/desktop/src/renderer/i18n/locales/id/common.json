@@ -171,6 +171,14 @@
       "throttled": "Saldo baru saja disegarkan. Coba lagi beberapa saat lagi.",
       "unknown": "Cindy tidak dapat memuat saldo Penyedia. Coba lagi nanti."
     },
+    "vercel": {
+      "balance": "Saldo API tim {{amount}}",
+      "passRemaining": "Sisa Token Pass {{amount}}",
+      "passUnreadable": "Saldo Token Pass saat ini tidak dapat dibaca",
+      "passResetsAt": "Token Pass direset pada {{at}}",
+      "windowUsed": "Jendela 5 jam terpakai {{used}} / {{limit}}",
+      "windowResetsAt": "Jendela 5 jam direset pada {{at}}"
+    },
     "commandCode": {
       "creditsLine": "Tersisa {{remaining}} / {{total}} kredit"
     },

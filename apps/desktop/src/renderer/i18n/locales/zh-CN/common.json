@@ -171,6 +171,14 @@
       "throttled": "刚刚刷新过余额，请稍后重试。",
       "unknown": "Cindy 无法加载供应商余额，请稍后重试。"
     },
+    "vercel": {
+      "balance": "团队 API 余额 {{amount}}",
+      "passRemaining": "Token Pass 剩余 {{amount}}",
+      "passUnreadable": "Token Pass 余额暂时无法读取",
+      "passResetsAt": "Token Pass 恢复时间 {{at}}",
+      "windowUsed": "5 小时窗口已用 {{used}} / {{limit}}",
+      "windowResetsAt": "5 小时窗口恢复时间 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "剩余 {{remaining}} / {{total}} credits"
     },

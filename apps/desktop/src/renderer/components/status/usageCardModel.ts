@@ -20,6 +20,7 @@ import type {
   ZhipuCodingPlanQuotaSnapshot,
 } from '../../../shared/providerAccountUsage';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
+import type { VercelGatewayCreditsSnapshot } from '../../../shared/vercelGatewayUsage';
 import {
   isXaiWeeklyUsageCurrent,
   type XaiSubscriptionUsageSnapshot,
@@ -199,6 +200,37 @@ export function buildDeepSeekUsageCard(
     details,
     updatedAt: snapshot.fetchedAt,
   };
+}
+
+export function buildVercelGatewayUsageCard(
+  snapshot: VercelGatewayCreditsSnapshot | null,
+  t: TFunction,
+  nowMs: number,
+  locale?: string,
+): UsageCardAccount {
+  const title = 'Vercel AI Gateway';
+  if (!snapshot) return { title, windows: [], emptyText: t('quotaCard.waiting') };
+  const money = (value: string) => formatDeepSeekBalanceAmount(value, 'USD', locale);
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  const elapsed = (time: number | null) => time !== null && time <= nowMs;
+  const details = [t('providerAccountUsage.vercel.balance', { amount: money(snapshot.balance) })];
+  const pass = snapshot.tokenPass;
+  if (pass) {
+    const passElapsed = elapsed(pass.resetsAt);
+    details.push(pass.remaining === null || passElapsed
+      ? t('providerAccountUsage.vercel.passUnreadable')
+      : t('providerAccountUsage.vercel.passRemaining', { amount: money(pass.remaining) }));
+    if (pass.resetsAt !== null && !passElapsed) {
+      details.push(t('providerAccountUsage.vercel.passResetsAt', { at: date.format(pass.resetsAt) }));
+    }
+    if (pass.window && !passElapsed && !elapsed(pass.window.resetsAt)) {
+      details.push(t('providerAccountUsage.vercel.windowUsed', { used: money(pass.window.used), limit: money(pass.window.limit) }));
+      if (pass.window.resetsAt !== null) {
+        details.push(t('providerAccountUsage.vercel.windowResetsAt', { at: date.format(pass.window.resetsAt) }));
+      }
+    }
+  }
+  return { title, windows: [], details, updatedAt: snapshot.fetchedAt };
 }
 
 export function buildZhipuUsageCard(

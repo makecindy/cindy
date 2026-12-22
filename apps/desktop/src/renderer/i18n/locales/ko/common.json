@@ -171,6 +171,14 @@
       "throttled": "잔액을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
       "unknown": "제공자 잔액을 불러올 수 없습니다. 나중에 다시 시도하세요."
     },
+    "vercel": {
+      "balance": "팀 API 잔액 {{amount}}",
+      "passRemaining": "Token Pass 남은 금액 {{amount}}",
+      "passUnreadable": "지금은 Token Pass 잔액을 읽을 수 없습니다",
+      "passResetsAt": "Token Pass 초기화 시각 {{at}}",
+      "windowUsed": "5시간 구간 사용 {{used}} / {{limit}}",
+      "windowResetsAt": "5시간 구간 초기화 시각 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "남은 credits {{remaining}} / {{total}}"
     },
