@@ -1205,6 +1205,12 @@ async function inspectCleanupCandidates(
       };
     };
 
+    const untrustedGitLink = managed && dirExists && await fs.lstat(path.join(entry.physical, '.git'), { bigint: true })
+      .then(stat => stat.isSymbolicLink(), (error: NodeJS.ErrnoException) => error.code !== 'ENOENT');
+    if (untrustedGitLink && !hasRunningSession) {
+      return buildCandidate({ category: 'protected', sizeEst: null, protectedReason: 'check-unavailable', unchecked: !!demand });
+    }
+
     if (isProtected) {
       const sizeEst =
         targetKey !== undefined || skipAllDiskSize || skipProtectedDiskSize
