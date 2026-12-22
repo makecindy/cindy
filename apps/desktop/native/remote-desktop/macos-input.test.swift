@@ -113,6 +113,9 @@ capsLockActive = false
 precondition(applyCapsLockState(true) && capsLockActive)
 precondition(!applyCapsLockState(true) && capsLockActive)
 precondition(!applyCapsLockState(false) && capsLockActive)
+keys = [57]
+releaseAll()
+precondition(keys.isEmpty && capsLockActive, "releaseAll must clear held keys without resetting latched Caps Lock")
 precondition(applyCapsLockState(true) && !capsLockActive)
 precondition(!applyCapsLockState(false) && !capsLockActive)
 precondition(nextInputSourceIndex(ids: [], currentId: nil) == nil)

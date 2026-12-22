@@ -281,7 +281,6 @@ func mouse(_ button: Int, _ down: Bool) {
 func releaseAll() {
   for b in Array(buttons) { mouse(b, false) }
   for k in Array(keys) { key(k, false) }
-  capsLockActive = false
 }
 struct HandoffConfine { let window: CGWindowID; let pid: Int32 }
 var confine: HandoffConfine?
