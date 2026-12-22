@@ -1669,6 +1669,22 @@ export function loadControlledPluginEngines(
   const lastRead = controlledLastReadAt.get(key) ?? 0;
   const stale = isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
   if (!options?.force && isWithinTransientFailureBackoff(controlledFailureBackoff, key, now)) {
+    const checkActive = options?.isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
+    const backoff = controlledFailureBackoff.get(key);
+    if (backoff && checkActive() && !hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)) {
+      scheduleControlledRetryAfterBackoff(
+        `catalog:${key}`,
+        controlledReadGen(controlledDeviceId, agentDeviceId),
+        backoff.retryAfter - now,
+        async () => {
+          if (!isMobileAuthOwnerCurrent(owner)) return;
+          if (!checkActive()) return;
+          if (!isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
+            && hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)) return;
+          await loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
+        },
+      );
+    }
     return Promise.resolve();
   }
   if (!options?.force && !stale && controlledCache.has(key) && now - lastRead < CONTROLLED_REREAD_MS) {

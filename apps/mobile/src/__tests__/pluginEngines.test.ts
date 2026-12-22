@@ -1359,6 +1359,32 @@ it('keeps retry eligibility when a pending source epoch is evicted by unrelated 
   }
 });
 
+it('schedules a controlled catalogue retry when a reader becomes active during backoff', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-reactivate-retry');
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const invoke = vi.fn()
+      .mockImplementationOnce(async () => {
+        throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      })
+      .mockImplementationOnce(async () => offered) as unknown as RemoteInvoke;
+    let active = false;
+    const options = { isActive: () => active };
+    await loadControlledPluginEngines('host-reactivate', 'studio', invoke, options);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    active = true;
+    await loadControlledPluginEngines('host-reactivate', 'studio', invoke, options);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hasSettledControlledPluginEngineCatalogue('host-reactivate', 'studio')).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
 it('preserves a forced join for the trailing read after the first unforced read fails', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-join-forced');
