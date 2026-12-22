@@ -1296,23 +1296,30 @@ function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
     else pairs.set(id, null);
   }
   const priority = plan >= 0 ? [plan] : [];
-  const evidence: number[] = [];
+  const evidence = new Set<Pair>();
   for (const call of [edit, check]) {
     if (call < 0) continue;
     const id = entries[call]!.record!.toolId;
     const pair = id && pairs.get(id);
     if (!pair || pair.result < 0) return priority;
-    evidence.push(call, pair.result);
+    evidence.add(pair);
   }
+  const lastFinished = new Map<'edit' | 'check', Pair>();
   let failure: Pair | undefined;
   for (const pair of pairs.values()) {
-    if (!pair || pair.call === check || pair.result <= (failure?.result ?? check)) continue;
+    if (!pair || pair.result < 0) continue;
     const operation = entries[pair.call]!.recovery;
+    if (operation === 'edit' || operation === 'check') {
+      if (pair.result > (lastFinished.get(operation)?.result ?? -1)) lastFinished.set(operation, pair);
+    }
     if (operation !== 'command' && operation !== 'check') continue;
+    if (pair.call === check || pair.result <= (failure?.result ?? check)) continue;
     if (isFailedOutcome(entries[pair.result]!.record?.outcome)) failure = pair;
   }
-  if (failure) evidence.push(failure.call, failure.result);
-  return priority.concat(evidence);
+  for (const pair of lastFinished.values()) evidence.add(pair);
+  if (failure) evidence.add(failure);
+  for (const { call, result } of evidence) priority.push(call, result);
+  return priority;
 }
 
 function latestHandoffIndexes(entries: ReplayEntry[]): number[] {

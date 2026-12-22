@@ -130,6 +130,23 @@ describe('context overflow recovery', () => {
     expect(history.match(/Negative quantity/g)).toHaveLength(1);
   });
 
+  it.each(['Edit', 'ACP'])('includes a late %s write even when another edit and check finish first', kind => {
+    const [start, finish] = tool('slow', 'Edit', { file_path: 'limits.ts' }, 'Updated limits.ts');
+    if (kind === 'ACP') start!.content = { toolName: 'Change limits.ts', acpKind: 'edit' };
+    const result = recover([start!, ...edit, ...verify, finish!]);
+    expect(result.handoffCoverage).toBe('condensed');
+    const history = replay(result.handoff);
+    expect(history).toMatch(/limits\.ts[\s\S]*Updated cart\.ts[\s\S]*3 passed[\s\S]*Updated limits\.ts/);
+    expect(history.match(/Updated limits\.ts/g)).toHaveLength(1);
+  });
+
+  it('preserves both ends of overlapping checks without replacing the more recent failure', () => {
+    const [start, finish] = tool('slow', 'Bash', { command: 'pnpm test limits' }, { exitCode: 0, fullText: 'Limits passed' });
+    const fast = tool('fast', 'Bash', { command: 'pnpm test cart' }, { exitCode: 1, fullText: 'Cart failed' });
+    const history = replay(recover([start!, ...edit, ...fast, finish!]).handoff);
+    expect(history).toMatch(/pnpm test limits[\s\S]*Updated cart\.ts[\s\S]*Cart failed[\s\S]*Limits passed/);
+  });
+
   it('skips ambiguous or unpaired failures without losing the last matching result', () => {
     const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
     const other = tool('reused', 'Bash', { command: './ci/ambiguous' }, { exitCode: 1, fullText: 'Unrelated failure' });
