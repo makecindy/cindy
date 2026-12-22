@@ -65,10 +65,10 @@ describe('voice reply correlation', () => {
       '原计划 3~5 天，9:00~11:30。 删除 1~2~3，5结束，6。',
     );
   });
-  it('keeps a split numeric range when emitting a sentence and the final tail', () => {
+  function startSentencePlayback() {
     const tracker = new VoiceReplyTracker();
     tracker.expect('mine');
-    const take = (content: string, complete = false) =>
+    return (content: string, complete = false) =>
       tracker.take(
         [
           message('mine', 'user'),
@@ -81,6 +81,24 @@ describe('voice reply correlation', () => {
         ],
         true,
       );
+  }
+
+  it.each([
+    ['https://例子。', '测试/path'],
+    ['https://example.org。', '测试/path'],
+    ['https://例子。很长的域名', '/path'],
+    ['https://example.org?', 'page=2'],
+    ['https://example.org/a!', 'b'],
+  ])('keeps speaking when a bare URL continues after %s', (start, tail) => {
+    const take = startSentencePlayback();
+    const prefix = '先看这里。打开 ' + start;
+    expect(take(prefix)?.text).toBe('先看这里。');
+    expect(take(prefix + tail)).toBeNull();
+    expect(take(prefix + tail + ' 然后继续。')?.text).toBe('打开 然后继续。');
+    expect(take(prefix + tail + ' 然后继续。完成', true)?.text).toBe('完成');
+  });
+  it('keeps a split numeric range when emitting a sentence and the final tail', () => {
+    const take = startSentencePlayback();
     expect(take('9:00~')).toBeNull();
     expect(take('9:00~11:30 开会。14:00~')?.text).toBe('9:00~11:30 开会。');
     expect(take('9:00~11:30 开会。14:00~16:00 培训', true)?.text).toBe('14:00~16:00 培训');

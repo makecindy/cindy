@@ -391,6 +391,17 @@ function isIdnDotInHostname(
   return chars.length <= 3;
 }
 
+export function hasPendingUrlBoundary(raw: string): boolean {
+  const cut = clipBareHttpAutolink(raw);
+  if (cut === raw.length) return false;
+  if (PROSE_TRAILING_PUNCT.has(raw[cut])) {
+    return [...raw.slice(cut)].every((char) => PROSE_TRAILING_PUNCT.has(char));
+  }
+  if (!isIdnDomainDot(raw[cut])) return false;
+  const { start, end } = hostnameRange(raw);
+  return cut >= start && end === raw.length && nextHostLabelEnd(raw, cut + 1, end) === end;
+}
+
 function findAutolinkProseBoundary(raw: string): number {
   const { start: hostStart, end: hostEnd } = hostnameRange(raw);
   for (let index = 0; index < raw.length; ) {

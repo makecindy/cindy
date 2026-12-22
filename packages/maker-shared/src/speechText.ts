@@ -1,5 +1,5 @@
 import { Lexer, type Token, type Tokens } from 'marked';
-import { clipBareHttpAutolink } from './urlTextBoundary';
+import { clipBareHttpAutolink, hasPendingUrlBoundary } from './urlTextBoundary';
 
 export function speechAfterBareUrl(raw: string): string {
   const urls = /https?:\/\//gi;
@@ -13,6 +13,14 @@ export function speechAfterBareUrl(raw: string): string {
     urls.lastIndex = end;
   }
   return result + raw.slice(end);
+}
+
+function stableSpeechMarkdown(markdown: string): string {
+  let start = -1;
+  for (const match of markdown.matchAll(/https?:\/\//gi)) start = match.index;
+  if (start < 0) return markdown;
+  const tail = markdown.slice(start);
+  return !/\s/.test(tail) && hasPendingUrlBoundary(tail) ? markdown.slice(0, start) : markdown;
 }
 
 export function streamingSpeechText(markdown: string, complete: boolean): string {
@@ -62,7 +70,7 @@ export function streamingSpeechText(markdown: string, complete: boolean): string
         }
       })
       .join('');
-  return prose(Lexer.lex(markdown))
+  return prose(Lexer.lex(complete ? markdown : stableSpeechMarkdown(markdown)))
     .replace(/https?:\/\/\S+/gi, speechAfterBareUrl)
     .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
     .replace(/\s+/g, ' ')
