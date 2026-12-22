@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module';
 
+import { describeErrorChain } from '../../utils/errorChain.js';
+
 import type { WakeWordWorkerRequest, WakeWordWorkerResponse } from './protocol.js';
 
 type KeywordStream = {
@@ -99,7 +101,6 @@ port.on('message', ({ data: request }: { data: WakeWordWorkerRequest }) => {
         break;
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    port.postMessage({ id: request.id, ok: false, error: message } satisfies WakeWordWorkerResponse);
+    port.postMessage({ id: request.id, ok: false, error: describeErrorChain(error) } satisfies WakeWordWorkerResponse);
   }
 });

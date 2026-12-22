@@ -146,6 +146,22 @@ describe('WakeWordEngine', () => {
     expect(onDetected).toHaveBeenCalledWith('wake_bot');
   });
 
+  it('surfaces a failed fire-and-forget audio request through onError', async () => {
+    const onError = vi.fn();
+    const engine = new WakeWordEngine(vi.fn(), onError);
+    const started = engine.start(spec, '/tmp/keywords.txt', 0.25);
+    await vi.waitFor(() => expect(m.workers).toHaveLength(1));
+    const init = m.workers[0].posted[0];
+    m.workers[0].emit('message', { id: init.id, ok: true });
+    await started;
+
+    engine.feed(new ArrayBuffer(4));
+    const audio = m.workers[0].posted.at(-1)!;
+    expect(audio.op).toBe('audio');
+    m.workers[0].emit('message', { id: audio.id, ok: false, error: 'decode failed (EIO)' });
+    expect(onError).toHaveBeenCalledWith('decode failed (EIO)');
+  });
+
   it('ignores reset when no worker is running', () => {
     const engine = new WakeWordEngine(vi.fn(), vi.fn());
     expect(() => engine.reset()).not.toThrow();

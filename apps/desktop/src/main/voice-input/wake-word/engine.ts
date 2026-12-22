@@ -132,7 +132,10 @@ export class WakeWordEngine {
         return;
       }
       const pending = this.pending.get(response.id);
-      if (!pending) return;
+      if (!pending) {
+        if (!response.ok && this.worker === worker) this.onError(response.error);
+        return;
+      }
       clearTimeout(pending.timer);
       this.pending.delete(response.id);
       if (response.ok) pending.resolve();

@@ -319,8 +319,10 @@ export class WakeWordService {
     }
     const threshold = WAKE_WORD_THRESHOLDS[this.settings.wakeWordSensitivity ?? 'balanced'];
     if (this.engine.signatureOf(spec, this.keywordsPath, threshold)) {
-      for (const [label, target] of nextTargets) {
-        if (!this.targets.has(label)) this.targets.set(label, target);
+      for (const [label, next] of nextTargets) {
+        const existing = this.targets.get(label);
+        if (existing) existing.bot = next.bot;
+        else this.targets.set(label, next);
       }
       for (const label of [...this.targets.keys()]) {
         if (!nextTargets.has(label)) this.targets.delete(label);
