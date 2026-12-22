@@ -475,6 +475,7 @@ describe('openAcpSession handshake', () => {
       toolCallId: 'call_spawn_zero',
       title: 'invoke_subagent',
       rawInput: { TypeName: 'research', Role: 'Quick Reviewer', Prompt: 'Summarize result' },
+      rawOutput: { conversationId: 'c3d4e5f6-a7b8-4901-cdef-123456789012' },
       status: 'completed',
     });
 
@@ -1056,6 +1057,184 @@ describe('openAcpSession handshake', () => {
       ['Subagent', 'completed'],
       ['Subagent', 'completed'],
     ]);
+  });
+
+  it('settles permission-tracked parent invoke_subagent tools in the root translator before consuming bridge updates', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      now: () => now,
+      permissionMode: 'bypassPermissions',
+    });
+    const gatedUuid = '55555555-aaaa-4bbb-8ccc-555555555555';
+
+    session.send({ type: 'user', content: 'spawn via permission gate' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const outcome = await agent.requestPermission({
+      toolCall: {
+        toolCallId: 'call_spawn_gated',
+        name: 'invoke_subagent',
+        title: 'invoke_subagent',
+        rawInput: { TypeName: 'self', Role: 'Gated Worker', Prompt: 'Check files' },
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(outcome).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_gated',
+      status: 'completed',
+      rawOutput: { conversationId: gatedUuid },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${gatedUuid}:call_read`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+
+    expect(events.some(
+      event => event.type === 'tool_result_full' && (event.data as AcpRecord).toolUseId === 'call_spawn_gated',
+    )).toBe(true);
+    const workerUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Gated Worker');
+    expect(workerUpdates.at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
+  });
+
+  it('retains uncorrelated pending spawns across end_turn so late child tools create a single run with original metadata', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const lateUuid = '66666666-aaaa-4bbb-8ccc-666666666666';
+
+    session.send({ type: 'user', content: 'launch async worker without returned id' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_late_spawn',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Late Worker', Prompt: 'Inspect async', Model: 'flash' },
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    expect(
+      events.filter(event => event.type === 'tool_use' && (event.data as AcpRecord).toolName === 'acp:subagent'),
+    ).toHaveLength(0);
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${lateUuid}:call_late_1`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${lateUuid}:call_late_1`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'late output' } }],
+    });
+
+    await vi.waitFor(() => {
+      const lateUpdates = events
+        .filter(event => event.type === 'agent_task_update')
+        .map(event => event.data as AcpRecord)
+        .filter(u => u.title === 'Late Worker');
+      expect(lateUpdates.at(-1)).toMatchObject({
+        provider: 'acp',
+        title: 'Late Worker',
+        description: 'Inspect async',
+        model: 'flash',
+        status: 'completed',
+      });
+    });
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+
+    expect(
+      events.filter(event => event.type === 'tool_use' && (event.data as AcpRecord).toolName === 'acp:subagent'),
+    ).toHaveLength(1);
+  });
+
+  it('hands lifecycle authority permanently to native subagent_update after a wire-bridged start', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const nativeUuid = '77777777-aaaa-4bbb-8ccc-777777777777';
+
+    session.send({ type: 'user', content: 'start hybrid child' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${nativeUuid}:call_init`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: nativeUuid,
+      title: 'Native Authority Worker',
+      state: { state: 'running' },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${nativeUuid}:call_init`,
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(true);
+    const beforeNativeIdle = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Native Authority Worker');
+    expect(beforeNativeIdle.at(-1)?.status).toBe('running');
+
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: nativeUuid,
+      state: { state: 'idle', stopReason: 'end_turn' },
+    });
+    await vi.waitFor(() => {
+      const afterNativeIdle = events
+        .filter(event => event.type === 'agent_task_update')
+        .map(event => event.data as AcpRecord)
+        .filter(u => u.title === 'Native Authority Worker');
+      expect(afterNativeIdle.at(-1)?.status).toBe('completed');
+    });
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
   });
 
   it.each([

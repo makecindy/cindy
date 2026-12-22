@@ -625,7 +625,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
             <span
               data-agent-task-inspect-label="true"
               className={cn(
-                'mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-11 font-medium leading-[1.454545]',
+                'mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-11 font-medium leading-[1.454545]',
                 status === 'failed'
                   ? 'border-[var(--error-border)] bg-[var(--surface-elevated)] text-[var(--error-fg)]'
                   : 'border-[var(--border-default)] bg-[var(--surface)] text-[var(--text-secondary)]',

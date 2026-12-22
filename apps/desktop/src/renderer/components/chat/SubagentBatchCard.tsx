@@ -341,7 +341,7 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
               data-subagent-batch-toggle="true"
               aria-expanded={effectiveExpanded}
               className={cn(
-                'inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2 py-0.5 text-11 font-medium leading-[1.454545] text-[var(--text-secondary)]',
+                'inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface)] px-2 py-0.5 text-11 font-medium leading-[1.454545] text-[var(--text-secondary)]',
                 'transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
               )}
@@ -364,7 +364,7 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
                 onClick={handleOpenPanel}
                 data-subagent-batch-open-panel="true"
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2 py-0.5 text-11 font-medium leading-[1.454545] text-[var(--text-secondary)]',
+                  'inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface)] px-2 py-0.5 text-11 font-medium leading-[1.454545] text-[var(--text-secondary)]',
                   'transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                 )}
@@ -385,7 +385,7 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
               <span
                 key={entry.item.key}
                 className={cn(
-                  'inline-flex max-w-[180px] items-center gap-1.5 rounded-md border px-2 py-0.5 text-11 leading-[1.454545]',
+                  'inline-flex max-w-[180px] items-center gap-1.5 rounded-full border px-2 py-0.5 text-11 leading-[1.454545]',
                   entry.status === 'failed'
                     ? 'border-[var(--error-border)] bg-[var(--error-bg)] text-[var(--error-fg)]'
                     : 'border-[var(--border-default)] bg-[var(--surface)] text-[var(--text-secondary)]',
@@ -407,7 +407,7 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
               </span>
             ))}
             {overflowCount > 0 && (
-              <span className="inline-flex items-center rounded-md bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium leading-[1.454545] tabular-nums text-[var(--text-secondary)]">
+              <span className="inline-flex items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium leading-[1.454545] tabular-nums text-[var(--text-secondary)]">
                 +{overflowCount}
               </span>
             )}

@@ -228,7 +228,7 @@ export class AcpSubagents {
     if (direct) return direct;
     if (typeof toolCallId !== 'string') return undefined;
     const match = WIRE_CHILD_TOOL_ID_RE.exec(toolCallId);
-    return match?.[1] ? this.children.get(match[1]) : undefined;
+    return match?.[1] ? this.findChildById(match[1]) : undefined;
   }
 
   resolveOrCreateWireChild(root: string, sessionId: unknown, toolCallId?: unknown): Child | undefined {
@@ -503,7 +503,7 @@ export class AcpSubagents {
   }
 
   private ensureWireChild(root: string, childId: string, replay = false): Child | undefined {
-    const existing = this.children.get(childId);
+    const existing = this.findChildById(childId);
     if (existing) return existing;
     const claimed = replay ? undefined : this.claimPendingSpawn(childId);
     this.announce(
@@ -619,7 +619,7 @@ export class AcpSubagents {
 
     const childId = extractWireChildId(toolCallId, root);
     if (!childId) return false;
-    let child = this.children.get(childId);
+    let child = this.findChildById(childId);
     if (!child) {
       child = this.ensureWireChild(root, childId, replay);
     } else if (child.wireBridged && !child.confirmedRunning && !replay) {
@@ -628,7 +628,7 @@ export class AcpSubagents {
       if (!isExistingTool && !isTerminalStatus) {
         this.announce(root, root, {
           sessionUpdate: 'subagent_update',
-          sessionId: childId,
+          sessionId: child.id,
           state: { state: 'running' },
         });
         child.finishPendingAfterTurn = !this.inTurn;
@@ -636,14 +636,18 @@ export class AcpSubagents {
     }
     if (!child) return false;
     if (replay) return true;
-    return this.handle(root, childId, update, false);
+    return this.handle(root, child.id, update, false);
   }
 
   handle(root: string, owner: string, update: AcpRecord, replay = false) {
     if (update.sessionUpdate === 'subagent_update') {
       const targetId = asNonEmptyString(update.sessionId);
-      const existing = targetId ? this.children.get(targetId) : undefined;
-      if (existing) existing.finishPendingAfterTurn = false;
+      const existing = targetId ? this.findChildById(targetId) : undefined;
+      if (existing) {
+        existing.wireBridged = false;
+        existing.finishPendingAfterTurn = false;
+        existing.wireMetadataUncorrelated = false;
+      }
       this.announce(root, owner, update, replay);
       return true;
     }
@@ -814,34 +818,37 @@ export class AcpSubagents {
     }
     for (const [key, spawn] of Array.from(this.pendingSpawns.entries())) {
       if (spawn.claimed) {
-        if (spawn.settled) this.pendingSpawns.delete(key);
+        if (spawn.settled || stopReason !== 'end_turn') this.pendingSpawns.delete(key);
         continue;
       }
       if (!spawn.settled && stopReason === 'end_turn') continue;
-      this.pendingSpawns.delete(key);
       if (spawn.childId) {
+        this.pendingSpawns.delete(key);
         const existing = this.findChildById(spawn.childId);
         if (existing) {
           this.backfillChildMetadata(root, existing, spawn);
           continue;
         }
-      } else if (uncorrelatedWireChildren.length > 0) {
-        const matched = uncorrelatedWireChildren.shift()!;
-        matched.wireMetadataUncorrelated = false;
+        this.announce(root, root, {
+          sessionUpdate: 'subagent_update',
+          sessionId: spawn.childId,
+          title: spawn.title ?? 'Subagent',
+          ...(spawn.description ? { description: spawn.description } : {}),
+          ...(spawn.model ? { model: spawn.model } : {}),
+          state: { state: 'idle', stopReason },
+        });
+        const created = this.children.get(spawn.childId);
+        if (created) created.wireBridged = true;
         continue;
       }
-      const targetId = spawn.childId ?? `spawn-${spawn.toolCallId}`;
-      this.announce(root, root, {
-        sessionUpdate: 'subagent_update',
-        sessionId: targetId,
-        title: spawn.title ?? 'Subagent',
-        ...(spawn.description ? { description: spawn.description } : {}),
-        ...(spawn.model ? { model: spawn.model } : {}),
-        state: { state: 'idle', stopReason },
-      });
-      const created = this.children.get(targetId);
-      if (created && spawn.childId) {
-        created.wireBridged = true;
+      if (uncorrelatedWireChildren.length > 0) {
+        const matched = uncorrelatedWireChildren.shift()!;
+        matched.wireMetadataUncorrelated = false;
+        this.pendingSpawns.delete(key);
+        continue;
+      }
+      if (stopReason !== 'end_turn') {
+        this.pendingSpawns.delete(key);
       }
     }
     this.observedManageKills.clear();
