@@ -47,7 +47,7 @@ function makeHostedItem(
 }
 
 describe('automationsModel', () => {
-  it('filters by computer, status, and query while sorting active/expired above paused by lastFiredAt desc', () => {
+  it('filters by computer, status, and query with expired history last and excluded from active counts', () => {
     const items: HostedAutomationItem[] = [
       makeHostedItem('mac', 'MacBook', makeSchedule({ id: 'paused-recent', name: 'Nightly', status: 'paused', lastFiredAt: 9_000 })),
       makeHostedItem('mac', 'MacBook', makeSchedule({ id: 'active-old', name: 'Morning PR', status: 'active', lastFiredAt: 2_000 })),
@@ -58,12 +58,14 @@ describe('automationsModel', () => {
     const allSorted = selectHostedAutomations({ items, deviceId: '', statusFilter: 'all', query: '' });
     expect(allSorted.map((item) => item.schedule.id)).toEqual([
       'active-new',
-      'expired-mid',
       'active-old',
       'paused-recent',
+      'expired-mid',
     ]);
 
-    expect(countHostedAutomationsByStatus(items, '')).toEqual({ all: 4, active: 3, paused: 1 });
+    expect(countHostedAutomationsByStatus(items, '')).toEqual({ all: 4, active: 2, paused: 1 });
+    const active = selectHostedAutomations({ items, deviceId: '', statusFilter: 'active', query: '' });
+    expect(active.map(item => item.schedule.id)).toEqual(['active-new', 'active-old']);
     expect(countHostedAutomationsByStatus(items, 'mac')).toEqual({ all: 2, active: 1, paused: 1 });
 
     const pausedOnly = selectHostedAutomations({ items, deviceId: '', statusFilter: 'paused', query: '' });

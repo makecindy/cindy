@@ -975,6 +975,9 @@ importers:
       expo-web-browser:
         specifier: ~58.0.7
         version: 58.0.7(expo@58.0.23)(react-native@0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))
+      fflate:
+        specifier: 0.8.4
+        version: 0.8.4
       i18next:
         specifier: ^26.3.6
         version: 26.3.6(typescript@6.0.3)

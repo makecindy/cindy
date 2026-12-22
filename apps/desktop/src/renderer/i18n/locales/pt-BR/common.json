@@ -3631,6 +3631,7 @@
         "dbSlimmingBackupDirectoryFailed": "Não foi possível escolher uma pasta de backup. Tente novamente.",
         "dbSlimmingScanFailed": "Não foi possível verificar o banco de dados. Tente novamente.",
         "dbSlimmingScheduleFailed": "Não foi possível agendar a limpeza do banco de dados. Faça uma nova verificação e tente novamente.",
+        "dbSlimmingRestartRefused": "O Cindy não conseguiu reiniciar para limpar o banco de dados. Nada foi alterado. Tente de novo mais tarde",
         "dbSlimmingBackupMissing": "Não foi possível encontrar o backup de limpeza mais recente.",
         "dbSlimmingBackupOpenFailed": "Não foi possível abrir o local do backup de limpeza. Tente novamente.",
         "dbSlimmingReportTasks": "Serão limpas {{deleted}} tarefas marcadas como excluídas e {{archived}} tarefas arquivadas",
@@ -3671,6 +3672,11 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpar {{size}}",
         "confirmCleanupNoSize": "Limpar",
+        "cleanupProtectionUnavailable": "A Cindy não conseguiu verificar quais arquivos ainda estão em uso. Tente fazer a limpeza mais tarde.",
+        "cleanupInterrupted": "Limpeza interrompida. A Cindy não conseguiu verificar quais arquivos ainda estão em uso. Espaço liberado: {{size}}. Itens ignorados: {{skipped}}. Tente novamente mais tarde.",
+        "cleanupTmpDone": "Arquivos temporários removidos: {{removed}}.",
+        "cleanupTmpIncomplete": "Arquivos temporários removidos: {{removed}}. Não foi possível remover {{skipped}}. Tente novamente mais tarde.",
+        "cleanupPartial": "Espaço liberado: {{size}}. Itens não removidos: {{skipped}}. Tente novamente mais tarde.",
         "cleanupDoneToast": "{{size}} liberados",
         "cleanupFailed": "Falha na limpeza",
         "cleanupResult": "Limpeza concluída, {{size}} liberados; {{skipped}} itens foram ignorados com segurança porque seu estado mudou",
@@ -5671,6 +5677,8 @@
         "codexResetCredits": "{{count}} créditos de redefinição de limite"
       },
       "localAccount": {
+        "usePi": "Usar o login local do Pi",
+        "piUnavailable": "O login local do Pi não está mais disponível. Entre com o Google.",
         "useClaude": "Entrar com Claude Code",
         "unavailable": "O Claude Code integrado ainda não está pronto. Tente novamente em instantes."
       },
@@ -14242,6 +14250,7 @@
         "cancel": "Cancelar",
         "dismissFailed": "Fechar",
         "scheduledToast": "Movimentação agendada para o próximo reinício da Cindy",
+        "restartRefused": "O Cindy não conseguiu reiniciar desta vez. A mudança continua agendada. Tente reiniciar de novo mais tarde",
         "cancelledToast": "Movimentação cancelada",
         "previewTitle": "Pronto para mover o espaço de trabalho",
         "previewSummary": "Tamanho dos arquivos: {{size}}",
@@ -15741,6 +15750,7 @@
       "generate": "Criar amigo",
       "modelRequired": "Escolha um modelo disponível acima para continuar.",
       "remoteDefaultModelRequired": "Defina um modelo padrão disponível para os amigos em {{device}} e tente novamente.",
+      "remoteModelSyncRequired": "As configurações de modelo de {{device}} ainda não foram sincronizadas. Conecte o aplicativo para computador e tente novamente após a sincronização.",
       "remoteCreateUnconfirmed": "A criação em {{device}} não foi confirmada. Tente novamente para abrir o mesmo amigo.",
       "modelFollowsDefault": "Segue o modelo padrão de amigos.",
       "modelForThisBot": "Esta seleção vale apenas para este amigo.",
@@ -18088,7 +18098,10 @@
         "customTitle": "Antes de usar este modelo",
         "customHint": "É necessário fazer uma solicitação antes do uso. Clique para ver os detalhes.",
         "provider": "Provedor: {{provider}}",
-        "destination": "Abre {{domain}}"
+        "destination": "Abre {{domain}}",
+        "pluginPreparation": "Assim que o acesso for confirmado, Cindy vai preparar o plugin necessário. No primeiro uso, talvez seja preciso baixar uma ferramenta e entrar na conta.",
+        "pluginPreparationMixed": "Assim que o acesso for confirmado, Cindy vai preparar o plugin necessário se você o usar. No primeiro uso, talvez seja preciso baixar uma ferramenta e entrar na conta.",
+        "pluginSettingsLocked": "Obtenha acesso antes de configurar o plugin necessário."
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",
@@ -19788,6 +19801,7 @@
       "revealImage": "Mostrar imagem na pasta",
       "revealImageSidebar": "Mostrar no gerenciador de arquivos",
       "openInBrowser": "Abrir no navegador",
+      "openWithPlugin": "Abrir com {{name}}",
       "openWithApp": "Abrir com o aplicativo padrão",
       "openWithAppFailed": "Falha ao abrir",
       "saveAs": "Salvar como…",
@@ -21270,10 +21284,10 @@
       "savedModel": {
         "loading": "Conectando ao modelo selecionado…",
         "checkFailed": "Não foi possível verificar o modelo selecionado",
-        "engine": "O mecanismo selecionado não está disponível. Escolha um modelo para esta tarefa.",
-        "source": "A origem selecionada não está disponível. Escolha um modelo para esta tarefa.",
-        "model": "O modelo selecionado não está disponível. Escolha um modelo para esta tarefa.",
-        "thisTaskOnly": "O modelo selecionado se aplica somente a esta tarefa"
+        "engine": "O mecanismo selecionado não está disponível. Escolha outro modelo.",
+        "source": "A origem selecionada não está disponível. Escolha outro modelo.",
+        "model": "O modelo selecionado não está disponível. Escolha outro modelo.",
+        "recentEffortOnly": "O nível de raciocínio anterior se aplica somente a esta tarefa"
       },
       "deviceStillLoading": "O dispositivo remoto ainda está carregando. Aguarde",
       "remoteDefaultsLoadFailed": "Não foi possível carregar as configurações do dispositivo remoto. Verifique a conexão; o Cindy está tentando novamente.",
@@ -23645,6 +23659,7 @@
       }
     },
     "deadline": {
+      "retention": "Esta automação e seu histórico são excluídos 7 dias após a expiração. Falhas não lidas adiam a limpeza. As tarefas vinculadas são mantidas.",
       "label": "Data e hora de término",
       "clear": "Limpar",
       "hint": "Deixe vazio para não limitar. Fuso horário: {{timezone}}. Após essa data e hora, novas execuções automáticas não serão iniciadas; as já iniciadas poderão terminar.",
@@ -29600,7 +29615,8 @@
       "markDone": "Marcar como resolvida",
       "markOpen": "Marcar como pendente",
       "openTask": "Abrir tarefa",
-      "recalled": "O remetente retirou esta mensagem."
+      "recalled": "O remetente retirou esta mensagem.",
+      "handleHere": "Tratar neste computador"
     },
     "note": {
       "person": "O Cindy vai tratar na tarefa de {{name}}.",
@@ -29625,7 +29641,7 @@
       "minutes": "{{n}} min",
       "cap": "Limite automático por pessoa",
       "capValue": "{{n}} por hora",
-      "hint": "Só este computador trata as mensagens, e isso só muda quando você troca. Você pode definir o que acontece ao chegar para cada pessoa."
+      "hint": "As respostas voltam automaticamente para o computador e a tarefa que enviaram a mensagem."
     },
     "mode": {
       "person": "Uma tarefa por pessoa",
@@ -29671,6 +29687,7 @@
       "request": "Enviar solicitação",
       "requested": "Solicitação enviada. Aguardando a pessoa aceitar",
       "already": "Vocês já podem trocar mensagens",
+      "incoming": "A pessoa enviou uma solicitação. Aceite em Mensagens.",
       "self": "Este é o seu próprio código do cartão",
       "notFound": "Ninguém tem este código do cartão",
       "hint": "Envie este código para alguém. Depois da solicitação, aceite em Mensagens."

@@ -12634,6 +12634,7 @@ assertRouteCurrent();
             previousTotal: previousTotal?.totalTokens ?? null,
             cumulativeTotal: cumulativeTotal.totalTokens,
           });
+          if (totalInput > 0) return;
         }
         const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now());
         if (stormDecision?.escalate) {

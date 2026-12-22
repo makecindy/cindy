@@ -443,7 +443,7 @@ import { collectAssistantTurnUsageDetails } from '@/lib/userTurnUsage';
 import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 
-interface MessageStreamProps {
+type MessageStreamProps = {
   pendingMessages?: readonly ChatMessage[];
   renderPendingMessage?: (message: ChatMessage, pluginUi: PluginUiMessageCandidates) => ReactNode;
   header?: ReactNode;
@@ -488,7 +488,6 @@ interface MessageStreamProps {
   historyClearedAtMs?: number | null;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
-  isSessionStreaming?: boolean;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   onLoadMore?: (automatic?: boolean) => Promise<boolean>;
@@ -516,7 +515,10 @@ interface MessageStreamProps {
   isLocalUserSend?: (clientId: string) => boolean;
   ownsHardwareScrollActions?: boolean;
   onInlinePlanVisibilityChange?: (state: InlinePlanVisibility | null) => void;
-}
+} & (
+  | { isSessionStreaming?: false; isPlanTurnWorking?: false }
+  | { isSessionStreaming: boolean; isPlanTurnWorking: boolean }
+);
 
 export interface InlinePlanVisibility {
   key: string;
@@ -1349,7 +1351,7 @@ export function collectTaskImageGallery(
   for (const item of items) {
     liveKeys.add(item.key);
     const cached = cache?.entries.get(item.key);
-    if (cached?.item === item) {
+    if (cached && sameMediaSourceItem(cached.item, item)) {
       gallery.push(...cached.images);
       for (const replyId of cached.replyIds) liveReplyIds.add(replyId);
       continue;
@@ -1853,12 +1855,7 @@ export function buildRenderItems(
     }
     if (!opts?.botSessionId) {
       for (const changeSet of changeSets) {
-        if (
-          !hasReviewableTurnChanges(changeSet) &&
-          !changeSet.incompleteReasons.includes('outside-workspace')
-        ) {
-          continue;
-        }
+        if (!hasReviewableTurnChanges(changeSet)) continue;
         items.push({
           type: 'turn_changes',
           key: `turnchanges-${changeSet.id}`,
@@ -1914,6 +1911,7 @@ export function buildRenderItems(
       }
     }
     const workingDir = opts?.workingDir ?? '';
+    const explicit = new Map<string, GeneratedFileRef>();
     if (workingDir) {
       const start = Date.parse(messages[lo]?.createdAt ?? '');
       const end = Date.parse(messages[hi]?.createdAt ?? '');
@@ -1939,6 +1937,10 @@ export function buildRenderItems(
       }
       for (const file of collectCachedGeneratedFiles(slice, workingDir)) {
         const normalized = pathKey(file.path);
+        if (file.delivered) {
+          explicit.set(normalized, file);
+          continue;
+        }
         if (exactPaths.has(normalized) && changeSets.length > 0) continue;
         generatedByPath.set(normalized, file);
       }
@@ -1950,7 +1952,8 @@ export function buildRenderItems(
         }
       }
     }
-    const generatedFiles = [...generatedByPath.values()];
+    for (const key of explicit.keys()) generatedByPath.delete(key);
+    const generatedFiles = [...explicit.values(), ...generatedByPath.values()];
     if (generatedFiles.length === 0) return;
     let turnStartMs: number | null = null;
     for (const message of slice) {
@@ -2013,6 +2016,7 @@ export function buildRenderItems(
             todos: insertion.todos,
             sourceClientIds: insertion.sourceClientIds,
             createdAt: msg.createdAt,
+            ...(insertion.sealed && { sealed: true }),
           });
         }
         let j = i + 1;
@@ -3095,6 +3099,7 @@ export function MessageStream({
   taskUpdates,
   subagentRunStatuses,
   isSessionStreaming: tailStreaming = false,
+  isPlanTurnWorking: tailPlanWorking = false,
   continuationTurnClientId = null,
   continuationInFlightProjectionCapability = 'unknown',
   onLoadMore: loadTailHistory,
@@ -3125,6 +3130,7 @@ export function MessageStream({
   const section = readingLocation && readingLocation.tail === tailView ? readingLocation.section : null;
   const historyView = section ?? tailView;
   const isSessionStreaming = !section && tailStreaming;
+  const isPlanTurnWorking = !section && tailPlanWorking;
   const [connecting, setConnecting] = useState(false);
   const pendingMessages = section ? undefined : tailPendingMessages;
   const fullHistorySnapshot = useSyncExternalStore(
@@ -7286,7 +7292,8 @@ export function MessageStream({
                             <InlinePlanCard
                               todos={item.todos}
                               animated={
-                                isSessionStreaming &&
+                                isPlanTurnWorking &&
+                                !item.sealed &&
                                 latestInlinePlanBelongsToActiveTurn &&
                                 item.key === latestInlinePlanKey
                               }

@@ -14,7 +14,7 @@ export type HoldToTalkOutcome =
   | { kind: 'empty' }
   | { kind: 'failed'; reason: HoldToTalkFailureReason };
 
-export type HoldToTalkNotice = 'notHeard' | 'micDenied' | 'unsupported' | 'failed' | 'rateLimited';
+export type HoldToTalkNotice = 'micDenied' | 'unsupported' | 'failed' | 'rateLimited';
 
 export type HoldToTalkAction =
   | { type: 'send'; text: string }
@@ -61,18 +61,17 @@ export function resolveHoldToTalkAction(outcome: HoldToTalkOutcome): HoldToTalkA
     case 'edit':
     case 'interrupted': {
       const text = outcome.text.trim();
-      if (!text) return outcome.kind === 'interrupted' ? { type: 'none' } : { type: 'notice', notice: 'notHeard' };
+      if (!text) return { type: 'none' };
       if (outcome.kind === 'send') return { type: 'send', text };
       if (outcome.kind === 'edit') return { type: 'edit', text };
       return { type: 'restore', text };
     }
-    case 'empty':
-      return { type: 'notice', notice: 'notHeard' };
     case 'failed':
       if (outcome.reason === 'micDenied') return { type: 'notice', notice: 'micDenied' };
       if (outcome.reason === 'unsupported') return { type: 'notice', notice: 'unsupported' };
       if (outcome.reason === 'rateLimited') return { type: 'notice', notice: 'rateLimited' };
       return { type: 'notice', notice: 'failed' };
+    case 'empty':
     case 'cancelled':
       return { type: 'none' };
   }

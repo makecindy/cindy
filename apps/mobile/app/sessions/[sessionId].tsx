@@ -920,6 +920,9 @@ import {
 } from '@/session/historyWindowGap';
 import { isHiddenSyntheticTriggerItem, type MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
+import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
+import { useMobileNavIndex } from '@/session/useMobileNavIndex';
+import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
   commitMobileStreamingPrefixItems,
@@ -1492,6 +1495,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     if (messageScreenFocusedRef.current && messageAppActiveRef.current) historyView.view.setActive(true);
   }, [connectionEpoch, messageReloadRevision, historyView.view]);
+  const routeFocusKey = routeFocusClientId
+    ? `${sessionId}:${routeFocusClientId}:${routeFocusRequestKey ?? 'default'}`
+    : null;
+  const currentClearedAt = Date.parse(currentSession?.clearedAt ?? '');
+  const clearedAtMs = Number.isFinite(currentClearedAt) ? currentClearedAt : null;
+  const questionReading = useMobileQuestionReading({
+    accountGeneration: auth.accountGeneration, deviceId, sessionId, tail: historyView.view,
+    clearedAtMs, sideChatBoundary, remoteHistoryAvailable, routeFocusKey,
+  });
+  const exitQuestionReading = questionReading.exit;
+  const detachedReading = questionReading.active !== null;
+  const renderHistoryView = questionReading.active?.section ?? historyView.view;
+  const renderHistorySnapshot = questionReading.snapshot ?? historyView.snapshot;
   const inheritedMessages = useSessionMessages(sessionId, deviceId);
   const rawMessages = useMemo(() => sideChatBoundary === undefined ? inheritedMessages
     : inheritedMessages.filter(
@@ -1967,11 +1983,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     setJumpFocusTarget(null);
   }, [sessionId]);
-  useEffect(() => {
-    if (!jumpFocusTarget) return;
-    const timer = setTimeout(() => setJumpFocusTarget(null), 1800);
-    return () => clearTimeout(timer);
-  }, [jumpFocusTarget]);
   const collapsedPendingRequestIds = useCollapsedPendingRequestIds(sessionId);
   const [pendingPlanViewerState, setPendingPlanViewerState] = useState<MobilePlanViewerState>('half');
   const [searchQuery, setSearchQuery] = useState('');
@@ -2038,6 +2049,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const outboxSessionAliveRef = useRef<string | null>(sessionId);
   const messageListFollowLatestCounterRef = useRef(0);
   const [messageListFollowLatestRequestKey, setMessageListFollowLatestRequestKey] = useState<number | string>(0);
+  const returnToLiveHistory = useCallback(() => {
+    exitQuestionReading();
+    setJumpFocusTarget(null);
+    messageListFollowLatestCounterRef.current += 1;
+    setMessageListFollowLatestRequestKey(messageListFollowLatestCounterRef.current);
+  }, [exitQuestionReading]);
   const [bottomOverlayContentHeight, setBottomOverlayContentHeight] = useState(0);
   const [composerInputTop, setComposerInputTop] = useState(0);
   const [topOverlayHeight, setTopOverlayHeight] = useState(0);
@@ -2647,7 +2664,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let active = true;
     const isActive = () => active && isMobileAuthOwnerCurrent(owner) && messageScreenFocusedRef.current && messageAppActiveRef.current;
     const cancel = deferScheduleIndexHydration(() => {
-      if (!sessionMayHaveScheduleRuns(deviceId, sessionId, sessionSourceForSchedule, sessionArchivedForSchedule)) return;
+      if (!sessionMayHaveScheduleRuns(deviceId, sessionId, sessionSourceForSchedule, sessionArchivedForSchedule)) {
+        setScheduleFailure((current) =>
+          current?.source === scheduleNoticeSource && current.run
+            ? { source: scheduleNoticeSource, run: undefined }
+            : current,
+        );
+        return;
+      }
       void withTransientRemoteRetry(() => markSessionScheduleRunsRead(maker, sessionId, deviceId, isActive, {
         archived: sessionArchivedForSchedule,
         onIndex: (index) => {
@@ -4492,6 +4516,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const snapshotStartedAt = Date.now();
     const options = { replaceMessages: syncRun.replaceMessages };
     if (!deviceId || !sessionId || syncRun.isStale()) return;
+    if (options.replaceMessages) exitQuestionReading();
     if (!remoteHistoryAvailable) { setLoading(false); return; }
     const messageAuthority = remoteSessionStore.captureSessionMessageAuthority(sessionId);
     const messageAuthorityCurrent = () =>
@@ -4806,7 +4831,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       if (!syncRun.isStale() && messageAuthorityCurrent()) setLoading(false);
     }
-  }, [deviceId, deviceName, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
+  }, [deviceId, deviceName, exitQuestionReading, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
   const remoteSyncContextKey = JSON.stringify([
     deviceId,
     sessionId,
@@ -5491,14 +5516,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return buildMobileSessionRenderWindow({
         raw: {
           cacheKey: i18nInstance.language,
-          messages: projectedMessages,
+          messages: detachedReading ? [] : projectedMessages,
           messageStructureChangedIndexes: projectedMessageStructureChangedIndexes,
           messageStructureToken: renderMessageStructureToken,
           options: {
             autoResumePending: inputProjection.autoResumePending,
             preserveSourceOrder: effectiveOptimisticUsers.length > 0,
-            isSessionStreaming: isMessageListStreaming,
-            renderOrphanTaskUpdates: makerTurnRunning,
+            isSessionStreaming: !detachedReading && isMessageListStreaming,
+            renderOrphanTaskUpdates: !detachedReading && makerTurnRunning,
             sessionId,
             sessionSource: currentSession?.source,
             pendingQuestionIds,
@@ -5508,14 +5533,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           taskUpdates,
         },
         history: {
-          view: historyView.view, snapshot: historyView.snapshot, messages: projectedMessages,
-          streaming: isMessageListStreaming, sessionId, sessionSource: currentSession?.source, taskUpdates, pendingQuestionIds,
-          pendingHandoff: handoff.pending, staleTail: handoff.tail, localUserClientIds,
+          view: renderHistoryView, snapshot: renderHistorySnapshot, messages: detachedReading ? [] : projectedMessages,
+          streaming: !detachedReading && isMessageListStreaming, sessionId, sessionSource: currentSession?.source,
+          taskUpdates: detachedReading ? undefined : taskUpdates, pendingQuestionIds,
+          pendingHandoff: detachedReading ? undefined : handoff.pending,
+          staleTail: detachedReading ? undefined : handoff.tail, localUserClientIds,
         },
         forkOrigin, errorTailClientId, activeError, previousRenderState: previousRenderItemsRef.current,
       });
     },
-    [pendingQuestionIds, companionChat, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, historyView.snapshot, historyView.view, handoff.pending, handoff.tail, errorTailClientId, activeError, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
+    [pendingQuestionIds, companionChat, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, renderHistorySnapshot, renderHistoryView, detachedReading, handoff.pending, handoff.tail, errorTailClientId, activeError, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
   );
   const renderItems = useMemo(() => !companionChat && optimisticClientIds.size === 0 ? renderWindow.items : renderWindow.items.filter((item) =>
     !isHiddenSyntheticTriggerItem(item) && !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
@@ -5529,13 +5556,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : attachCompanionStartedTasks(renderWindow.items),
     [companionChat, deviceId, isMessageListStreaming, renderWindow.items],
   );
-  const myQuestions = useMemo(
+  const loadedMyQuestions = useMemo(
     () => settingsOpen && currentSession?.orcaRole !== 'worker' ? deriveMyQuestions(renderItems) : [],
     [settingsOpen, currentSession?.orcaRole, renderItems],
   );
   const renderItemsStructureKey = useMemo(
     () => ({}),
-    [pendingQuestionIds, effectiveOptimisticUsers, historyView.snapshot, errorTailClientId, activeError, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, sessionId, taskUpdates],
+    [pendingQuestionIds, effectiveOptimisticUsers, renderHistorySnapshot, errorTailClientId, activeError, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, sessionId, taskUpdates],
   );
   useLayoutEffect(() => {
     if (
@@ -5578,10 +5605,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => findMobileRenderItemKeyByClientId(timelineItems, jumpFocusTarget?.clientId ?? null),
     [timelineItems, jumpFocusTarget?.clientId],
   );
+  useEffect(() => {
+    if (!jumpFocusedItemKey || !jumpFocusTarget) return;
+    const timer = setTimeout(() => setJumpFocusTarget(current => current === jumpFocusTarget ? null : current), 1800);
+    return () => clearTimeout(timer);
+  }, [jumpFocusedItemKey, jumpFocusTarget]);
+  const jumpToQuestion = useMobileQuestionJump({
+    reading: questionReading, deviceId, sessionId, tail: historyView.view, clearedAtMs, sideChatBoundary,
+    around: maker.aroundMessagesByClientId,
+    isInTimeline: clientId => Boolean(findMobileRenderItemKeyByClientId(timelineItems, clientId)),
+    captureRawAuthority: () => {
+      const authority = remoteSessionStore.captureSessionMessageAuthority(sessionId);
+      const owner = getMobileAuthOwner();
+      return {
+        isCurrent: () => isMobileAuthOwnerCurrent(owner) && messageScreenFocusedRef.current
+          && remoteSessionStore.isSessionMessageAuthorityCurrent(authority),
+        merge: rows => remoteSessionStore.mergeMessages(sessionId, rows, { authority }),
+      };
+    },
+    syncHistory: () => requestSync({ reason: 'manual', replaceMessages: true }),
+    onFocus: clientId => { setSearchOpen(false); jumpToMessage(clientId); },
+    onNotFound: () => setError(t('session.screen.locateMessageNotFound')),
+    onError: error => setError(formatRemoteError(error)),
+  });
   const focusedMessageItemKey = activeSearchHit?.itemKey ?? jumpFocusedItemKey ?? routeFocusedItemKey;
-  const routeFocusKey = routeFocusClientId
-    ? `${sessionId}:${routeFocusClientId}:${routeFocusRequestKey ?? 'default'}`
-    : null;
   const focusedMessageRequestKey = activeSearchHit
     ? `search:${searchQuery}:${activeSearchIndex}`
     : jumpFocusedItemKey && jumpFocusTarget
@@ -5654,6 +5701,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
 
   useEffect(() => {
+    if (detachedReading) return;
     if (!routeFocusClientId || !routeFocusKey || !deviceId || !sessionId) {
       setRouteFocusedClientId(null);
       loadedRouteFocusKeyRef.current = null;
@@ -5731,7 +5779,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       cancelled = true;
       releasePendingRouteFocusLookup();
     };
-  }, [deviceId, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, sessionId]);
+  }, [detachedReading, deviceId, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, sessionId]);
 
   useEffect(() => {
     if (!routeFocusedItemKey || !routeFocusKey) return;
@@ -6133,7 +6181,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const question = pendingQuestionJump.current;
     pendingQuestionJump.current = null;
     if (question && question.sessionId === sessionId && question.deviceId === deviceId) {
-      jumpToMessage(question.clientId);
+      void jumpToQuestion(question.clientId);
     }
     const action = consumePendingSideChatMenuAction(sideChatMenuPendingRef.current, sideChatMenuTargetRef.current);
     if (action === 'create') {
@@ -6145,7 +6193,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSessionSearchPendingOpen(false);
       setSearchOpen(true);
     }
-  }, [sessionSearchPendingOpen, deviceId, sessionId, jumpToMessage, shortcutScope, taskTools.actions]);
+  }, [sessionSearchPendingOpen, deviceId, sessionId, jumpToQuestion, shortcutScope, taskTools.actions]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
     pendingSkillSelectionRef.current = command.kind === 'agent-skill'
       ? { name: command.name, sid: sessionId }
@@ -7055,8 +7103,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const confirmedViewUserClientIds = historyView.snapshot.ready ? confirmedUserClientIds : undefined;
   const messageListItems = useMemo(
-    () => mergePendingSendItems(timelineItems, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds),
-    [timelineItems, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds],
+    () => detachedReading ? timelineItems : mergePendingSendItems(timelineItems, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds),
+    [detachedReading, timelineItems, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds],
   );
   const preparingActivityPhase = useSyncExternalStore(
     remoteSessionStore.subscribe,
@@ -7073,9 +7121,28 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const preparationLabel = preparationKey ? t(preparationKey) : null;
   const canLoadEarlierHistory = (historyView.snapshot.ready ? historyView.snapshot.hasMore : hasOlderMessages && messages.length > 0)
     && !isScheduleDetail;
+  const navIndex = useMobileNavIndex({
+    settingsOpen: settingsOpen && appStateActive && pluginScreenFocused,
+    hasUnloadedHistory: canLoadEarlierHistory || detachedReading,
+    isWorker: collab.isWorker || currentSession?.orcaRole === 'worker', companionChat, isScheduleDetail,
+    remoteHistoryAvailable, creationBlocksReads, accountGeneration: auth.accountGeneration,
+    deviceId, sessionId, clearedAtMs, sideChatBoundary, historyRevision: questionReading.historyRevision,
+    readNavIndex: maker.readNavIndex,
+  });
+  const myQuestions = useMemo(() => mergeLoadedWithIndexedQuestions(navIndex.indexedQuestions, loadedMyQuestions),
+    [navIndex.indexedQuestions, loadedMyQuestions]);
+  const canLoadEarlierReading = detachedReading ? Boolean(renderHistorySnapshot.hasMore) && !isScheduleDetail : canLoadEarlierHistory;
+  const isLoadingEarlierHistory = historyView.snapshot.ready ? historyView.view.isLoadingOlder() : loadingEarlier;
+  const isLoadingEarlierReading = detachedReading ? renderHistoryView.isLoadingOlder()
+    : isLoadingEarlierHistory;
+  const loadEarlierInQuestionReading = useCallback(() => questionReading.loadOlder({
+    onHistoryError: error => setHistoryError(error ? formatRemoteError(error) : null),
+    onHistoryUnavailable: () => requestSync({ reason: 'manual', replaceMessages: true }),
+  }), [questionReading.loadOlder, requestSync]);
+  const loadEarlierReading = detachedReading ? loadEarlierInQuestionReading : loadEarlierMessages;
   const chasingHiddenHistory = useHiddenHistoryChase({
     scope: `${auth.accountGeneration}:${deviceId}:${sessionId}`,
-    enabled: appStateActive && remoteHistoryAvailable && !isScheduleDetail,
+    enabled: appStateActive && remoteHistoryAvailable && !isScheduleDetail && !detachedReading,
     visibleCount: messageListItems.length,
     canLoadEarlier: canLoadEarlierHistory,
     loading: historyView.snapshot.ready ? historyView.snapshot.loading : loading || loadingEarlier,
@@ -7611,6 +7678,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (options.documentOverride) applyComposerDocument(options.documentOverride);
       return;
     }
+    exitQuestionReading();
     const collapseComposerAfterSend = () => {
       setComposerVoiceHoldArmed(false);
       composerInputRef.current?.blur();
@@ -11885,6 +11953,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       offer,
       t,
       (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+        requireKnownDeviceName: Platform.OS === 'android',
         remoteAgentCatalogs,
         extraCatalogs: switchOfferRemoteCatalogs,
         remotePluginEngines: remotePluginEngines.engines,
@@ -13552,7 +13621,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 loading={loading || loadingEarlier}
                 onSync={() => {
                   if (companionEntry.error) companionEntry.retry();
-                  if (bannerRetriesHistory) void loadEarlierMessages();
+                  if (bannerRetriesHistory) void loadEarlierReading();
                   else void requestSync({ reason: 'manual', replaceMessages: false });
                 }}
                 status={status}
@@ -13630,10 +13699,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             myQuestions={{
               questions: myQuestions,
               current: questions => currentMyQuestion(questions, timelineItems,
-                messageReadingPosition(deviceId, sessionId).read()),
-              hasOlder: canLoadEarlierHistory,
-              loadingEarlier: historyView.snapshot.ready ? historyView.view.isLoadingOlder() : loadingEarlier,
-              onLoadEarlier: () => void loadEarlierMessages(),
+                detachedReading ? questionReading.position.read() : messageReadingPosition(deviceId, sessionId).read(), detachedReading),
+              hasOlder: navIndex.active ? navIndex.hasMore : canLoadEarlierHistory,
+              loadingEarlier: navIndex.active ? navIndex.loadingOlder : isLoadingEarlierHistory,
+              onLoadEarlier: () => void (navIndex.active ? navIndex.loadOlder() : loadEarlierMessages()),
+              hasMoreCount: navIndex.active && navIndex.hasMore,
               onJump: clientId => {
                 if (!deviceId || pendingQuestionJump.current) return;
                 pendingQuestionJump.current = { deviceId, sessionId, clientId };
@@ -14438,29 +14508,32 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     topOverlayHeight={messageListTopOverlayHeight}
                     busyAction={messageActionBusy?.kind ?? null}
                     busyClientId={messageActionBusy?.clientId ?? null}
-                    canLoadEarlier={canLoadEarlierHistory}
+                    canLoadEarlier={canLoadEarlierReading}
+                    detachedReading={detachedReading}
+                    detachedReadingPosition={questionReading.position}
+                    onExitDetachedReading={returnToLiveHistory}
                     emptyTestID="session.messageList.empty"
                     emptyMessage={companionEntry.threadRootSessionId ? t('groupChat.thread.empty') : messageEmptyState.emptyMessage}
                     focusedItemKey={focusedMessageItemKey ?? null}
                     focusedRequestKey={focusedMessageRequestKey}
                     followLatestRequestKey={messageListFollowLatestRequestKey}
-                    isSessionStreaming={isSessionStreaming}
-                    makerTurnRunning={makerTurnRunning}
+                    isSessionStreaming={!detachedReading && isSessionStreaming}
+                    makerTurnRunning={!detachedReading && makerTurnRunning}
                     continuationTurnClientId={inputProjection.continuationTurnClientId}
                     continuationInFlightProjectionCapability={
                       inputProjection.continuationInFlightProjectionCapability
                     }
-                    hasPendingInteraction={Boolean(companionInlineInteraction && !shareSelectionActive)}
+                    hasPendingInteraction={!detachedReading && Boolean(companionInlineInteraction && !shareSelectionActive)}
                     items={messageListItems}
                     itemsStructureKey={messageListStructureKey}
                     readingTail={renderWindow.readingTail}
-                    historyReceipt={historyView.snapshot.stale ? undefined : historyView.snapshot.readReceipt}
-                    readingTailFresh={readingTailFresh}
+                    historyReceipt={detachedReading || historyView.snapshot.stale ? undefined : historyView.snapshot.readReceipt}
+                    readingTailFresh={!detachedReading && readingTailFresh}
                     pendingSend={pendingSendActions}
                     pendingSendGroupKeys={pendingSendGroupKeys}
                     getSentImagePreview={getSentImagePreview}
-                    loadingEarlier={historyView.snapshot.ready ? historyView.view.isLoadingOlder() : loadingEarlier}
-                    loadEarlierProgressKey={oldestLoadedMessageCursor}
+                    loadingEarlier={isLoadingEarlierReading}
+                    loadEarlierProgressKey={detachedReading ? renderHistorySnapshot.nextCursor : oldestLoadedMessageCursor}
                     onCopyMessageLink={copyMessageLink}
                     onAddMessageToComposer={canUseComposer ? addMessageToComposer : undefined}
                     onSideChatMessage={canUseSideChats && currentSession?.source !== 'side-chat' ? askInSideChat : undefined}
@@ -14470,7 +14543,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     retryErrorBusy={tailBannerBusy}
                     onDeleteMessage={isSharedTaskPeer(deviceId) ? undefined : deleteMessage}
                     onForkMessage={isSharedTaskPeer(deviceId) ? undefined : forkAtMessage}
-                    onLoadEarlier={loadEarlierMessages}
+                    onLoadEarlier={loadEarlierReading}
                     onLoadToolInput={loadToolInput}
                     onRetryImageDelivery={isSharedTaskPeer(deviceId) ? undefined : retryImageDelivery}
                     onOpenForkOrigin={forkOrigin ? openForkOrigin : undefined}

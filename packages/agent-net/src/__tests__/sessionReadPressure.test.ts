@@ -252,6 +252,36 @@ it.each(['relay', null] as const)('observes a late direct route after %s without
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each(['direct', 'route', 'session', 'closed', 'progress', 'scoped', 'late timer', 'short budget'] as const)(
+  'does not report a stale or ineligible control handshake (%s)', async change => {
+    const { links, session, relay, direct, switchToDirect, replace, calls } = setup(change === 'direct' ? 'direct' : 'relay');
+    const peer = change === 'scoped' ? providerShareHostPeer('share', 'host') : 'peer';
+    let accept!: () => void;
+    session.open = () => new Promise(resolve => { accept = () => resolve({}); });
+    const opened = links.openLink(peer, {}, change === 'short budget' ? 4000 : 30_000).catch(error => error);
+    try {
+      if (change === 'route') switchToDirect();
+      if (change === 'session') replace();
+      if (change === 'closed') links.closeLink(peer, 'user');
+      if (change === 'progress') {
+        await vi.advanceTimersByTimeAsync(50);
+        const request = links.invoke(peer, resources);
+        calls[0]!.respond('ok');
+        await request;
+      }
+      if (change === 'late timer') vi.spyOn(performance, 'now').mockReturnValue(15_000);
+      await vi.advanceTimersByTimeAsync(4500);
+      expect(relay).not.toHaveBeenCalled();
+      expect(direct).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      accept();
+      await opened;
+      links.stop();
+    }
+  },
+);
+
 it.each(['unchanged', 'route', 'session'])('attributes a timeout only to the original session and route (%s)', async change => {
   const { links, calls, direct, relay, switchToDirect, replace } = setup();
   const request = links.invoke('peer', catalog, 10000).catch(error => error);

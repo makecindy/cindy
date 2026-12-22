@@ -67,10 +67,14 @@ describe('remote file preview pager wiring', () => {
     expect(source).toContain('const pdfSource = useMemo(() => (url ? { uri: url } : null), [url]);');
     expect(source).toContain('<PdfDocumentPreview uri={pdfSource.uri} />');
     const reader = readSource('src/session/PdfDocumentPreview.tsx');
-    expect(reader).toContain('key={`${uri}:${retry}`}');
+    expect(reader).toContain('key={webViewKey}');
+    expect(reader).toContain('JSON.stringify([uri, retry, colors.surface, colors.textPrimary])');
+    expect(reader).toContain(': `${uri}:${retry}`');
     expect(reader).toContain('source={{ html }}');
+    expect(reader).toContain('injectedJavaScript={MARKDOWN_FILE_PAGER_SCRIPT}');
+    expect(reader).not.toContain('navigation.count > 1 ? MARKDOWN_FILE_PAGER_SCRIPT');
     const document = reader.slice(reader.indexOf('const html = useMemo('), reader.indexOf('const command ='));
-    expect(document).toContain('[base64, pdfRuntime, colors.surface, colors.textPrimary]');
+    expect(document).toContain('[previewData, pdfRuntime, colors.surface, colors.textPrimary]');
     expect(document).not.toMatch(/\b(?:status|zoom|page)\b/);
   });
 

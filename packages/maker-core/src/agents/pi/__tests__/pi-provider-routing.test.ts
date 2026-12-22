@@ -49,6 +49,8 @@ const captured = vi.hoisted(() => ({
   initialModel: undefined as string | undefined,
   runtimeProvider: undefined as string | undefined,
   runtimeModel: undefined as string | undefined,
+  switchSessionProvider: undefined as string | undefined,
+  switchSessionModel: undefined as string | undefined,
   remoteModels: new Map<string, string>(),
   refreshAckMode: 'ok' as 'ok' | 'invalid',
   hasRefreshCommand: true,
@@ -186,16 +188,28 @@ vi.mock("../rpc-client.js", () => {
             !Array.isArray((response.data as { commands?: unknown } | undefined)?.commands)) {
           return { type: 'response', command: 'get_commands', success: true,
             data: { commands: captured.hasRefreshCommand
-              ? [{ name: 'cindy-native-provider-refresh', source: 'extension',
-                sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
-                  'extensions', 'cindy-native-provider-refresh.ts') } }] : [] } };
+              ? [
+                  { name: 'cindy-native-provider-refresh', source: 'extension',
+                    sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
+                      'extensions', 'cindy-native-provider-refresh.ts') } },
+                  { name: 'cindy-runtime-settings-reload', source: 'extension',
+                    sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
+                      'extensions', 'cindy-native-provider-refresh.ts') } },
+                ] : [] } };
+        }
+        if (response.success && command.type === "prompt"
+            && command.message === "/cindy-runtime-settings-reload") {
+          const file = path.join(String(captured.env.PI_CODING_AGENT_DIR), 'settings.json');
+          const remote = captured.remoteModels.get(file)
+            ?? [...captured.remoteModels].find(([name]) => name.endsWith('/settings.json'))?.[1];
+          this.nativeSettings = JSON.parse(remote ?? readFileSync(file, 'utf8'));
         }
         if (response.success && command.type === "set_model") {
           captured.runtimeProvider = String(command.provider);
           captured.runtimeModel = String(command.modelId);
         } else if (response.success && command.type === "switch_session") {
-          captured.runtimeProvider = captured.initialProvider;
-          captured.runtimeModel = captured.initialModel;
+          captured.runtimeProvider = captured.switchSessionProvider ?? captured.initialProvider;
+          captured.runtimeModel = captured.switchSessionModel ?? captured.initialModel;
         }
         if (response.success && command.type === "get_state") {
           const data = (response.data ?? {}) as Record<string, unknown>;
@@ -298,6 +312,8 @@ describe("Pi provider-aware model routing", () => {
     captured.initialModel = undefined;
     captured.runtimeProvider = undefined;
     captured.runtimeModel = undefined;
+    captured.switchSessionProvider = undefined;
+    captured.switchSessionModel = undefined;
     captured.remoteModels.clear();
     captured.refreshAckMode = 'ok';
     captured.hasRefreshCommand = true;
@@ -3461,6 +3477,55 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
+  it("keeps parent-only native auth out of child routes after a live catalog refresh", async () => {
+    const providerId = "google-ai-ultra";
+    const model = "gemini-4-neon";
+    const sessionId = "subagent-refresh-native-auth";
+    const authFile = path.join(agentHome, "profile-auth.json");
+    writeFileSync(authFile, "{}", { mode: 0o600 });
+    const gatewayModel: ModelDescriptor = {
+      id: "new-gateway-model",
+      displayName: "New Gateway Model",
+      contextWindow: 200_000,
+      efforts: [],
+      defaultEffort: null,
+    };
+    const deps = byomDeps(async () => ({
+      providers: [{
+        id: providerId,
+        name: "Native fixture",
+        baseUrl: "http://native.test",
+        nativeAuth: { file: authFile, assertCurrent: () => {}, persistSessionAuth: () => {} },
+        inheritModels: true,
+        models: [{ id: model, contextWindow: 200_000 }],
+      }],
+      env: {},
+    }), []);
+    let gatewayModels: ModelDescriptor[] = [];
+    deps.resolvePiRuntimeModels = () => gatewayModels;
+    deps.isNativeProviderSourceConnected = () => true;
+    captured.requestHandler = async (command) => ({
+      success: true,
+      data: command.type === "get_available_models"
+        ? { models: [{ provider: providerId, id: model, contextWindow: 200_000 }] }
+        : command.type === "get_state"
+          ? { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } }
+          : {},
+    });
+    const handle = await new PiAgent(deps).startSession({ sessionId, workingDir: cwd, model, providerId });
+    const readRoutes = (): Record<string, Array<{ provider: string; model: string }>> =>
+      JSON.parse(readFileSync(runtimeFileOf("subagent", sessionId), "utf8")).modelRoutes;
+
+    expect(readRoutes()[model]).toBeUndefined();
+    gatewayModels = [gatewayModel];
+    expect(await handle.previewModelSwitch?.(model, { providerId })).toMatchObject({ action: "refresh" });
+    await handle.setModel!(model, { providerId });
+    const routes = readRoutes();
+    expect(routes[gatewayModel.id]).toEqual([{ provider: "cindy", model: gatewayModel.id }]);
+    expect(routes[model]).toBeUndefined();
+    await handle.close();
+  });
+
   it("fails closed when provider-less aliases are ambiguous", async () => {
     const agent = new PiAgent(
       byomDeps(async () => ({
@@ -6065,6 +6130,89 @@ describe("Pi provider-aware model routing", () => {
       expect(rebuiltSettings.compaction?.modelOverrides?.['pi-native/wire-model']?.reserveTokens)
         .toBe(window * 0.25);
       await rebuilt.close();
+    }
+  });
+
+  it('reapplies the requested physical model after a resumed router selection', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'local-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const resumeFile = path.join(agentHome, 'resume-router-selection.jsonl');
+    writeFileSync(resumeFile, '{}\n');
+    captured.switchSessionProvider = 'cindy-runtime-router';
+    captured.switchSessionModel = 'selected-task';
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'resume-router-selection', resumeSessionId: resumeFile,
+      workingDir: cwd, model: 'local-model', providerId: 'native-a',
+    });
+    try {
+      const switchIndex = captured.requests.findIndex(request => request.type === 'switch_session');
+      const reapplyIndex = captured.requests.findIndex(request => request.type === 'set_model');
+      expect(switchIndex).toBeGreaterThanOrEqual(0);
+      expect(reapplyIndex).toBeGreaterThan(switchIndex);
+      expect(captured.requests[reapplyIndex]).toEqual({
+        type: 'set_model', provider: 'native-a', modelId: 'local-model',
+      });
+      expect(captured.runtimeProvider).toBe('native-a');
+      expect(captured.runtimeModel).toBe('local-model');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps a matching resumed physical model without rewriting its history', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'local-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const resumeFile = path.join(agentHome, 'resume-physical-selection.jsonl');
+    writeFileSync(resumeFile, '{}\n');
+    captured.switchSessionProvider = 'native-a';
+    captured.switchSessionModel = 'local-model';
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'resume-physical-selection', resumeSessionId: resumeFile,
+      workingDir: cwd, model: 'local-model', providerId: 'native-a',
+    });
+    try {
+      expect(captured.requests.some(request => request.type === 'switch_session')).toBe(true);
+      expect(captured.requests.some(request => request.type === 'set_model')).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps an inherited native model hot when its window relies on Pi compaction defaults', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'pi-native', sourceProviderId: 'native-account', name: 'Inherited', baseUrl: 'http://b.test',
+        inheritModels: true, modelIdAliases: { 'catalog-alias': 'catalog-model' },
+        models: [{ id: 'catalog-model', wireId: 'wire-model' }] },
+    ], env: {} }));
+    captured.requestHandler = async (command) => {
+      if (command.type === 'get_available_models') return { success: true, data: { models: [
+        { provider: 'pi-native', id: 'wire-model', contextWindow: 400_000 },
+      ] } };
+      return { success: true, data: command.type === 'get_state'
+        ? { sessionFile: '/mock/s.jsonl', model: { contextWindow: 400_000 } }
+        : {} };
+    };
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'inherited-default-compaction', workingDir: cwd,
+      model: 'catalog-alias', providerId: 'native-account',
+    });
+    try {
+      const settings = JSON.parse(readFileSync(
+        path.join(captured.env.PI_CODING_AGENT_DIR!, 'settings.json'), 'utf8',
+      )) as { compaction?: { reserveTokens?: number; modelOverrides?: Record<string, unknown> } };
+      expect(settings.compaction?.reserveTokens).toBeUndefined();
+      expect(settings.compaction?.modelOverrides?.['cindy-runtime-router/selected-task']).toBeUndefined();
+      expect(await handle.previewModelSwitch?.('catalog-alias', { providerId: 'native-account' }))
+        .toMatchObject({ action: 'hot', targetContextWindow: 400_000 });
+      expect(await handle.requiresModelSwitchRebuild?.('catalog-alias', { providerId: 'native-account' }))
+        .toBe(false);
+      await handle.setModel!('catalog-alias', { providerId: 'native-account' });
+    } finally {
+      await handle.close();
     }
   });
 

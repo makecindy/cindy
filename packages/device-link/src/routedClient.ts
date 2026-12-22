@@ -549,6 +549,10 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.hasPendingInvokeResult(dst, requestId) ?? super.hasPendingInvokeResult(dst, requestId);
   }
 
+  override hasOnlyUnwrittenInvokeSkips(dst: string): boolean {
+    return this.routed(dst)?.hasOnlyUnwrittenInvokeSkips(dst) ?? super.hasOnlyUnwrittenInvokeSkips(dst);
+  }
+
   override getReliableSendQueueDepth(dst: string): number {
     return this.routed(dst)?.getReliableSendQueueDepth(dst) ?? super.getReliableSendQueueDepth(dst);
   }
