@@ -94,22 +94,24 @@ function normalizeTargetAgentKind(kind: string | null | undefined): 'cc' | 'code
   return null;
 }
 
-function resolveBoundLocalAccountId(
+function resolveLocalAccounts(
   sessionId: string,
   route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; agentDeviceId?: string; accountId?: string },
   current: ModelGroupSessionTarget | null,
   readTaskAccount: ModelGroupHandlersPorts['readTaskAccount'],
-): string | undefined {
-  if (route.agentDeviceId || !route.accountId) return route.accountId;
+): { boundAccountId?: string; currentAccountId?: string | null } {
+  const requested = { boundAccountId: route.accountId, currentAccountId: current?.accountId };
+  if (route.agentDeviceId || !route.accountId) return requested;
   if (!current || current.status === 'deleted' || current.remoteHostId || current.agentDeviceId) {
-    return route.accountId;
+    return requested;
   }
   if (normalizeTargetAgentKind(current.agentKind) !== route.agentKind || current.providerId !== route.providerId) {
-    return route.accountId;
+    return requested;
   }
   const nativeSessionId = current.sdkSessionId || null;
   if (!nativeSessionId) {
-    return route.accountId;
+    if (route.agentKind !== 'acp' || current.accountId != null) return requested;
+    return { ...requested, currentAccountId: readTaskAccount(sessionId, route.providerId) };
   }
   const liveAccountId = readTaskAccount(sessionId, route.providerId, nativeSessionId);
   if (liveAccountId && liveAccountId !== route.accountId) {
@@ -119,9 +121,9 @@ function resolveBoundLocalAccountId(
       requestedAccountId: route.accountId,
       liveAccountId,
     });
-    return liveAccountId;
+    return { boundAccountId: liveAccountId, currentAccountId: liveAccountId };
   }
-  return route.accountId;
+  return { ...requested, currentAccountId: liveAccountId ?? current.accountId };
 }
 
 function parseModelGroupsUpdate(raw: unknown) {
@@ -405,12 +407,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
           ? await ports.readSessionTarget(sessionId) : null;
         assertCurrent();
         if (confirm && (!current || current.status === 'deleted')) return;
-        const boundAccountId = unconfirmedLocalAccount
-          ? resolveBoundLocalAccountId(sessionId, { agentKind, providerId, agentDeviceId, accountId }, current, ports.readTaskAccount)
-          : accountId;
+        const { boundAccountId, currentAccountId } = unconfirmedLocalAccount
+          ? resolveLocalAccounts(sessionId, { agentKind, providerId, agentDeviceId, accountId }, current, ports.readTaskAccount)
+          : { boundAccountId: accountId, currentAccountId: current?.accountId };
         const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId: boundAccountId });
+        const verifyAccount = confirm && !!accountId;
         const cancelDeferred = current?.status === 'active' && current.model === model &&
-          isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId }) && ports.cancelDeferredRouteChoice;
+          isSameAcpModelRoute({ ...current, accountId: currentAccountId }, {
+            agentKind, providerId, agentDeviceId, accountId: verifyAccount ? undefined : accountId,
+          }) && ports.cancelDeferredRouteChoice;
         const record = confirm || cancelDeferred ? await ports.readSessionModelChoice?.(sessionId) : null;
         assertCurrent();
         const pending = confirm ? ports.readPendingSessionTarget?.(sessionId) : undefined;
@@ -429,7 +434,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
             })) return;
           } else if (record && !cancelDeferred) return;
         }
-        const verifyAccount = confirm && !!accountId;
         let restoreAccount: (() => Promise<void>) | undefined;
         const publish = () => {
           assertCurrent();

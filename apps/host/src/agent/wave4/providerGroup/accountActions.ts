@@ -65,6 +65,12 @@ const sessionPrefsStore = createOverrideSettingsFile<SessionPrefsFile>({
   preserveUnreadableFile: true, logLoadedValue: false, log: desktopMakerLogger.child('provider-group-session-prefs'),
   normalize: raw => ({ autoRebalance: normalizeSessions((raw as Partial<SessionPrefsFile> | null)?.autoRebalance), disabledRebalance: normalizeSessions((raw as Partial<SessionPrefsFile> | null)?.disabledRebalance) }),
 });
+export function readProviderGroupSessionPrefs(sessionId: string): { autoRebalance: boolean; rebalanceDisabled: boolean } {
+  if (!SESSION_ID_PATTERN.test(sessionId)) return { autoRebalance: false, rebalanceDisabled: false };
+  sessionPrefsStore.invalidateIfChanged();
+  const { autoRebalance, disabledRebalance } = sessionPrefsStore.read();
+  return { autoRebalance: autoRebalance[sessionId] !== undefined, rebalanceDisabled: disabledRebalance[sessionId] !== undefined };
+}
 const sweepInFlightMerges = () => { for (const [key, entry] of accountMergesInFlight) if (!entry.alive()) accountMergesInFlight.delete(key); };
 function denyLocalOnly(): never { throwIpcError('PERMISSION_DENIED', 'Provider groups are local only'); }
 function rejectScope(message = 'Provider group account authority changed'): never { throwIpcError('PRECONDITION_FAILED', message); }
@@ -190,8 +196,8 @@ export function createProviderGroupAccountActions(ports: ProviderGroupAccountAct
         await sessionPrefsStore.updateAtomic(({ value }) => { assertWritable(); return edit(value); }, { assertWritable });
         committed = true;
       };
-      const ok = command.action === 'rebalance-preference'
-        ? await ports.rebalancePreference(command.sessionId, command.enabled, {
+      const run = () => command.action === 'rebalance-preference'
+        ? ports.rebalancePreference(command.sessionId, command.enabled, {
           ...control, markCommitted: commit,
           writeEnabled: () => updatePrefs(value => {
             const disabledRebalance = { ...value.disabledRebalance };
@@ -199,21 +205,25 @@ export function createProviderGroupAccountActions(ports: ProviderGroupAccountAct
             return { ...value, disabledRebalance: pruneSessions(disabledRebalance) };
           }),
         })
-        : await ports.rebalanceDecision(command.sessionId, command.memberKey, command.remember, command.clientId, {
+        : ports.rebalanceDecision(command.sessionId, command.memberKey, command.remember, command.clientId, {
           ...control, markCommitted: commit,
           writeAutoRebalance: () => updatePrefs(value => ({ ...value, autoRebalance: pruneSessions({ ...value.autoRebalance, [command.sessionId]: now() }) })),
         });
+      const ok = await (ports.withWriter ? ports.withWriter(run) : run());
       if (!committed) assertWritable();
       assertDelivery();
       return { ok };
     }
 
     if (command.action === 'account-quota') {
-      const { views, groups } = await readAccounts();
-      assertWritable();
-      const account = accountDirectory(views, groups, command.providerId, canonical).find(item => item.id === command.accountId), refresh = ports.refreshAccountQuota;
-      if (!account?.included || account.kind !== 'subscription' || !refresh) rejectScope('Subscription account unavailable');
-      const view = await refresh(account.id, true, control);
+      const run = async () => {
+        const { views, groups } = await readAccounts();
+        assertWritable();
+        const account = accountDirectory(views, groups, command.providerId, canonical).find(item => item.id === command.accountId), refresh = ports.refreshAccountQuota;
+        if (!account?.included || account.kind !== 'subscription' || !refresh) rejectScope('Subscription account unavailable');
+        return refresh(account.id, true, control);
+      };
+      const view = await (ports.withWriter ? ports.withWriter(run) : run());
       assertDelivery();
       return view.accounts.map(({ id, identity, usage }) => ({ id, identity, usage }));
     }
