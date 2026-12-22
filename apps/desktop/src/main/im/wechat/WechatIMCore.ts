@@ -223,6 +223,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   #authorizationAbort: AbortController | null = null;
   #authorizationScope?: DomesticImScope;
   #nextExpiryCheckAt = 0;
+  #recountAttempts = 0;
   #pollBarrier: Promise<void> = Promise.resolve();
   #compatibilityDisabled = false;
   #compatibilityRevision = 0;
@@ -1335,15 +1336,26 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     generation: number,
     scope?: DomesticImScope,
   ): Promise<void> {
+    let leaseFailures = 0;
+    let releasedInRow = 0;
+    let releasedTaskId: string | null = null;
     while (!signal.aborted && this.#isGenerationCurrent(generation)) {
       scope?.assertCurrent();
       await this.#pollBarrier;
       scope?.assertCurrent();
       if (signal.aborted) break;
-      const task = await this.#requireStore().leaseNextTask({
-        bindingEpoch: binding.bindingEpoch,
-        now: this.#now(),
-      });
+      let task: WechatTask | null;
+      try {
+        task = await this.#requireStore().leaseNextTask({
+          bindingEpoch: binding.bindingEpoch,
+          now: this.#now(),
+        });
+        leaseFailures = 0;
+      } catch (error) {
+        await this.#backOffTaskStorage('lease', error, leaseFailures, signal, generation, scope);
+        leaseFailures += 1;
+        continue;
+      }
       scope?.assertCurrent();
       if (signal.aborted) {
         if (task) await this.#requireStore().releaseDispatch(task.bindingEpoch, task.id);
@@ -1355,26 +1367,74 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       }
       try {
         await this.#processTask(task);
+        releasedInRow = 0;
       } catch (error) {
         this.log.warn('WeChat task processing failed', {
           task: shortId(task.id),
           code: machineErrorCode(error),
         });
-        const interrupted = await this.#requireStore().commitInterrupted({
+        if (await this.#settleFailedTask(task, machineErrorCode(error), signal, generation, scope)) {
+          if (releasedTaskId !== task.id) releasedInRow = 0;
+          releasedTaskId = task.id;
+          const untilExpiry = Math.max(0, task.expiresAt - this.#now());
+          await delay(Math.min(withJitter(taskStorageBackoff(releasedInRow)), untilExpiry), signal);
+          releasedInRow += 1;
+        } else {
+          releasedInRow = 0;
+        }
+      }
+      if (signal.aborted || !this.#isGenerationCurrent(generation)) break;
+      const recounted = await this.#recountQueuedTasks(binding.bindingEpoch, signal, generation, scope);
+      if (!recounted) this.#recountAttempts = EXPIRY_RECOUNT_ATTEMPTS;
+    }
+  }
+
+  async #settleFailedTask(
+    task: WechatTask,
+    errorCode: string,
+    signal: AbortSignal,
+    generation: number,
+    scope?: DomesticImScope,
+  ): Promise<boolean> {
+    const store = this.#requireStore();
+    for (let failures = 0; failures <= RECONNECT_DELAYS_MS.length; failures += 1) {
+      if (failures > 0 && (signal.aborted || !this.#isGenerationCurrent(generation))) return false;
+      try {
+        const interrupted = await store.commitInterrupted({
           bindingEpoch: task.bindingEpoch,
           taskId: task.id,
           now: this.#now(),
-          errorCode: machineErrorCode(error),
+          errorCode,
         });
-        if (!interrupted) {
-          await this.#requireStore().releaseDispatch(task.bindingEpoch, task.id);
+        return !interrupted && await store.releaseDispatch(task.bindingEpoch, task.id);
+      } catch (error) {
+        if (failures === RECONNECT_DELAYS_MS.length) {
+          this.log.warn('WeChat task settlement abandoned', {
+            task: shortId(task.id),
+            code: storageErrorCode(error),
+          });
+          return false;
         }
+        await this.#backOffTaskStorage('settle', error, failures, signal, generation, scope);
       }
-      this.#setState({
-        ...this.#state,
-        queuedTasks: await this.#requireStore().countQueuedTasks(binding.bindingEpoch),
-      });
     }
+    return false;
+  }
+
+  async #backOffTaskStorage(
+    stage: 'lease' | 'settle',
+    error: unknown,
+    failures: number,
+    signal: AbortSignal,
+    generation: number,
+    scope?: DomesticImScope,
+  ): Promise<void> {
+    if (signal.aborted || !this.#isGenerationCurrent(generation)) return;
+    scope?.assertCurrent();
+    if (failures < RECONNECT_DELAYS_MS.length) {
+      this.log.warn('WeChat task storage unavailable', { stage, code: storageErrorCode(error) });
+    }
+    await delay(withJitter(taskStorageBackoff(failures)), signal);
   }
 
   async #processTask(task: WechatTask): Promise<void> {
@@ -1865,7 +1925,6 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     generation: number,
     scope?: DomesticImScope,
   ): Promise<void> {
-    let recountAttempts = 0;
     while (!signal.aborted && this.#isGenerationCurrent(generation)) {
       scope?.assertCurrent();
       const now = this.#now();
@@ -1879,12 +1938,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         scope?.assertCurrent();
         this.#publishExpiryHistory(scan?.history, generation);
         this.#nextExpiryCheckAt = Math.min(this.#nextExpiryCheckAt, scan?.nextExpiryAt ?? Infinity);
-        recountAttempts = EXPIRY_RECOUNT_ATTEMPTS;
+        this.#recountAttempts = EXPIRY_RECOUNT_ATTEMPTS;
       }
       await this.#flushOutbox(transport, binding.bindingEpoch, signal);
-      if (recountAttempts > 0 && !signal.aborted) {
+      if (this.#recountAttempts > 0 && !signal.aborted) {
         const recounted = await this.#recountQueuedTasks(binding.bindingEpoch, signal, generation, scope);
-        recountAttempts = recounted ? 0 : recountAttempts - 1;
+        this.#recountAttempts = recounted ? 0 : this.#recountAttempts - 1;
       }
       await delay(1_000, signal);
     }
@@ -2491,6 +2550,15 @@ function detectOutboundWechatKind(bytes: Uint8Array): 'image' | 'video' | 'file'
 
 function withJitter(value: number): number {
   return Math.round(value * (0.8 + Math.random() * 0.4));
+}
+
+function taskStorageBackoff(failures: number): number {
+  return RECONNECT_DELAYS_MS[Math.min(failures, RECONNECT_DELAYS_MS.length - 1)]!;
+}
+
+function storageErrorCode(error: unknown): string {
+  const code = error instanceof Error ? (error as Error & { code?: unknown }).code : undefined;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'UNKNOWN';
 }
 
 function shortId(value: string): string {
