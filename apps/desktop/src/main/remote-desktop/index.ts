@@ -1659,9 +1659,9 @@ async function liveScreenOffer(
   if (settings?.audio) throw new Error('DESKTOP_AUDIO_UNAVAILABLE');
   const session = liveSession;
   if (!session) throw new Error('DESKTOP_SCREEN_ENDED');
-  stopVideo();
-  const slot = primarySlot;
-  reserveSlotLease(slot, lease.lease);
+  const existing = slotsByLease.get(lease.lease);
+  if (existing) stopSlot(existing);
+  const slot = slotForLease(lease.lease, true)!;
   slot.preparingOffer = true;
   const generation = slot.offerGeneration;
   const current = () =>

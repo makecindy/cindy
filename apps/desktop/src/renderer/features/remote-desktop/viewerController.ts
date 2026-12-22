@@ -212,6 +212,7 @@ export class DesktopViewerController {
   private recoveryRelease: { presented: string | null } | null = null;
   private pendingDisplayId: string | null = null;
   private lastActivateSeq = 0;
+  private pendingActivateDisplay: { displayId: string; seq: number } | null = null;
   private retryAt = 0;
   private retryDelay = 1000;
   private connectionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -555,13 +556,14 @@ export class DesktopViewerController {
       }
       if (
         scope.activateDisplaySeq &&
-        scope.activateDisplaySeq > this.lastActivateSeq &&
+        scope.activateDisplaySeq > Math.max(this.lastActivateSeq, this.pendingActivateDisplay?.seq ?? 0) &&
         scope.activateDisplayId
       ) {
-        this.lastActivateSeq = scope.activateDisplaySeq;
-        if (this.state.ready && !this.state.closing && scope.activateDisplayId !== this.state.displayId) {
-          this.selectDisplay(scope.activateDisplayId, true);
-        }
+        this.pendingActivateDisplay = {
+          displayId: scope.activateDisplayId,
+          seq: scope.activateDisplaySeq,
+        };
+        this.flushPendingDisplayIntent();
       }
       return;
     }
@@ -584,6 +586,7 @@ export class DesktopViewerController {
     this.resuming = scope.resume === true;
     this.hasPresentedFrame = false;
     this.pendingDisplayId = null;
+    this.pendingActivateDisplay = null;
     this.lastActivateSeq = scope.activateDisplaySeq ?? 0;
     this.retryDelay = 1000;
     this.publish({
@@ -901,6 +904,7 @@ export class DesktopViewerController {
         this.publish({ controlPending: false });
         this.syncControl();
         this.applySettings();
+        this.flushPendingDisplayIntent();
       }
     }
   }
@@ -978,6 +982,10 @@ export class DesktopViewerController {
     return this.scope.generation;
   }
   selectDisplay(displayId: string, forceLocal = false): void {
+    if (!forceLocal && this.pendingActivateDisplay) {
+      this.lastActivateSeq = Math.max(this.lastActivateSeq, this.pendingActivateDisplay.seq);
+      this.pendingActivateDisplay = null;
+    }
     if (
       this.state.controlPending ||
       this.media.waitingForDisplay ||
@@ -1170,7 +1178,6 @@ export class DesktopViewerController {
       this.lastWindowRequest = null;
       this.media.displayChanged(next.videoKept);
       const keepActiveId = next.videoKept ? (this.queuedDisplaySwitch ?? displayId) : displayId;
-      if (!next.videoKept) this.queuedDisplaySwitch = null;
       this.publish({
         displayId: keepActiveId,
         fittedDisplay: null,
@@ -1206,23 +1213,52 @@ export class DesktopViewerController {
       }
     } finally {
       this.displaySwitching = false;
-      const queued = this.queuedDisplaySwitch;
+      if (this.session.lease !== lease || this.state.closing) {
+        this.queuedDisplaySwitch = null;
+      } else if (this.queuedDisplaySwitch === this.session.lease.display.id) {
+        this.queuedDisplaySwitch = null;
+        if (this.state.displayId !== this.session.lease.display.id) {
+          this.publish({ displayId: this.session.lease.display.id });
+        }
+      }
+      this.flushPendingDisplayIntent();
+    }
+  }
+  private flushPendingDisplayIntent(): void {
+    if (
+      this.disposed ||
+      !this.scope.active ||
+      !this.state.ready ||
+      this.state.closing ||
+      this.state.controlPending ||
+      this.media.waitingForDisplay ||
+      this.displaySwitching
+    )
+      return;
+    const pendingActivate = this.pendingActivateDisplay;
+    if (pendingActivate) {
+      this.pendingActivateDisplay = null;
+      this.lastActivateSeq = Math.max(this.lastActivateSeq, pendingActivate.seq);
+      if (
+        pendingActivate.displayId !== this.state.displayId &&
+        this.state.caps?.displays.some((d) => d.id === pendingActivate.displayId)
+      ) {
+        this.queuedDisplaySwitch = null;
+        this.selectDisplay(pendingActivate.displayId, true);
+        return;
+      }
+    }
+    const queued = this.queuedDisplaySwitch;
+    if (queued) {
       this.queuedDisplaySwitch = null;
       if (
-        queued &&
-        this.session.lease === lease &&
-        !this.state.closing &&
+        this.session.lease &&
         this.state.controlling &&
-        !this.media.waitingForDisplay &&
-        queued !== this.session.lease.display.id
+        queued !== this.session.lease.display.id &&
+        this.state.caps?.displays.some((d) => d.id === queued)
       ) {
         void this.switchDisplay(queued);
-      } else if (
-        queued &&
-        this.session.lease === lease &&
-        !this.state.closing &&
-        this.state.displayId !== this.session.lease.display.id
-      ) {
+      } else if (this.session.lease && this.state.displayId !== this.session.lease.display.id) {
         this.publish({ displayId: this.session.lease.display.id });
       }
     }
@@ -2205,8 +2241,10 @@ export class DesktopViewerController {
     this.syncControl();
     this.applySettings();
     void this.refreshSafety();
+    this.flushPendingDisplayIntent();
   }
   dispose(): void {
+    this.pendingActivateDisplay = null;
     this.cancel();
     this.disposed = true;
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer);

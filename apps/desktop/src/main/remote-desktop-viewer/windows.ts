@@ -390,25 +390,29 @@ export class RemoteDesktopViewerWindows {
     this.closingEntries.set(entry, { deviceId, promise });
     return promise;
   }
-  private waitForDisplayRelease(entry: Entry, displayId: string, timeoutMs = 2000): Promise<void> {
+  private waitForDisplayRelease(
+    entry: Entry,
+    displayId: string,
+    timeoutMs = 2000,
+  ): Promise<boolean> {
     if (!entry.connection.active || entry.connection.activeDisplayId !== displayId) {
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
-    return new Promise<void>((resolve) => {
+    return new Promise<boolean>((resolve) => {
       let settled = false;
-      const done = () => {
+      const done = (released: boolean) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         this.displayReleaseWaiters.delete(check);
-        resolve();
+        resolve(released);
       };
       const check = () => {
         if (!entry.connection.active || entry.connection.activeDisplayId !== displayId) {
-          done();
+          done(true);
         }
       };
-      const timer = setTimeout(done, timeoutMs);
+      const timer = setTimeout(() => done(false), timeoutMs);
       timer.unref?.();
       this.displayReleaseWaiters.add(check);
     });
@@ -666,14 +670,39 @@ export class RemoteDesktopViewerWindows {
     const remainingOwned = sourceOwned.filter((id) => id !== displayId);
     const closingSource = remainingOwned.length === 0;
     if (closingSource && sourceEntry.role === 'primary') return;
+    const prevSourceOwned = sourceEntry.ownedDisplayIds ? new Set(sourceEntry.ownedDisplayIds) : null;
+    const prevTargetOwned = targetEntry.ownedDisplayIds ? new Set(targetEntry.ownedDisplayIds) : null;
+    let switchSeq: number | null = null;
+    const rollback = () => {
+      if (sourceEntry.connection.active) {
+        sourceEntry.ownedDisplayIds = prevSourceOwned;
+        if (switchSeq !== null && sourceEntry.pendingActivate?.seq === switchSeq) {
+          sourceEntry.pendingActivate = null;
+        }
+      }
+      if (targetEntry.connection.active) {
+        targetEntry.ownedDisplayIds = prevTargetOwned;
+      }
+      this.syncPeerGroup(deviceId);
+    };
     if (sourceEntry.ownedDisplayIds !== null) sourceEntry.ownedDisplayIds.delete(displayId);
     if (targetEntry.ownedDisplayIds !== null) targetEntry.ownedDisplayIds.add(displayId);
+    let released = true;
     if (closingSource) {
       await this.closeChildEntry(sourceEntry);
+      released = !sourceEntry.connection.active;
     } else if (sourceEntry.connection.activeDisplayId === displayId && remainingOwned[0]) {
-      sourceEntry.pendingActivate = { displayId: remainingOwned[0], seq: ++this.activateSeq };
+      switchSeq = ++this.activateSeq;
+      sourceEntry.pendingActivate = { displayId: remainingOwned[0], seq: switchSeq };
       this.syncPeerGroup(deviceId);
-      await this.waitForDisplayRelease(sourceEntry, displayId);
+      released = await this.waitForDisplayRelease(sourceEntry, displayId);
+    }
+    if (
+      !released ||
+      (sourceEntry.connection.active && sourceEntry.connection.activeDisplayId === displayId)
+    ) {
+      rollback();
+      return;
     }
     if (!targetEntry.connection.active) {
       this.syncPeerGroup(deviceId);

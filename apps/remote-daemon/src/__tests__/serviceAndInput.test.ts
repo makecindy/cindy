@@ -651,4 +651,75 @@ rl.on('line', (line) => {
       await bridge.release();
     }
   });
+
+  it('notifies every lease sharing NativeInputBridge on unexpected child exit and respects stopped leases', async () => {
+    const helperBin = path.join(tmpRoot, 'mock-shared-exit-input.fixture.cjs');
+    const pidLog = path.join(tmpRoot, 'shared-exit-pids.txt');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+if (process.argv[2] === '--check') {
+  process.stdout.write('ready\\n');
+  process.exit(0);
+}
+fs.appendFileSync(${JSON.stringify(pidLog)}, String(process.pid) + '\\n');
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (line.includes('KeyX')) {
+    process.exit(1);
+  }
+  process.stdout.write('ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const displays = [
+      { id: '1', name: 'Left', x: 0, y: 0, width: 1920, height: 1080 },
+      { id: '2', name: 'Right', x: 1920, y: 0, width: 2560, height: 1440 },
+    ];
+    const bridge = new NativeInputBridge({
+      platform: 'darwin',
+      binaryPath: helperBin,
+      resolveDisplay: async (id) => displays.find((d) => d.id === id) ?? null,
+    });
+    try {
+      const onFail1 = vi.fn();
+      const onFail2 = vi.fn();
+      await bridge.start('1', onFail1, 'lease-1');
+      await bridge.start('2', onFail2, 'lease-2');
+
+      const pidsFirstRun = (await fs.readFile(pidLog, 'utf8')).trim().split('\n');
+      expect(pidsFirstRun).toHaveLength(1);
+
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyX', down: true }], '2')).resolves.toBe(
+        false,
+      );
+      await vi.waitFor(() => {
+        expect(onFail1).toHaveBeenCalledTimes(1);
+        expect(onFail2).toHaveBeenCalledTimes(1);
+      });
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(
+        false,
+      );
+
+      const onFail3 = vi.fn();
+      const onFail4 = vi.fn();
+      await bridge.start('1', onFail3, 'lease-3');
+      await bridge.start('2', onFail4, 'lease-4');
+      bridge.stop('lease-3', '1');
+
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyX', down: true }], '2')).resolves.toBe(
+        false,
+      );
+      await vi.waitFor(() => {
+        expect(onFail4).toHaveBeenCalledTimes(1);
+      });
+      expect(onFail3).not.toHaveBeenCalled();
+    } finally {
+      await bridge.release();
+    }
+  });
 });

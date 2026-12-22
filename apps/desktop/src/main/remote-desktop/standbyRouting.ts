@@ -204,7 +204,11 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     if (pendingDaemonSession) {
       if (pendingDaemonSession.service !== service) {
         pendingDaemonSession = null;
-      } else if (current?.leases.includes(pendingDaemonSession.lease)) {
+      } else if (
+        current &&
+        current.peer === pendingDaemonSession.peer &&
+        current.leases.includes(pendingDaemonSession.lease)
+      ) {
         pendingDaemonSession = null;
         return current;
       } else if (!current) {
@@ -213,7 +217,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         }
         return null;
       } else {
-        return current;
+        return null;
       }
     }
     return current;
@@ -251,15 +255,22 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     const pending = pendingDaemonSession;
     const fallback = filteredBridgeSession(service);
     if (typeof service.fetchStatus !== 'function') {
+      pendingDaemonSession = null;
       if (fallback) {
-        pendingDaemonSession = null;
+        if (fallback.peer === pending.peer) {
+          const leases = [...new Set([...fallback.leases, pending.lease])];
+          return { lease: pending.lease, peer: fallback.peer, leases };
+        }
         return fallback;
       }
-      pendingDaemonSession = null;
       return null;
     }
     const status = await fetchStatusBounded(service);
     if (!status) {
+      if (fallback && fallback.peer === pending.peer) {
+        const leases = [...new Set([...fallback.leases, pending.lease])];
+        return { lease: pending.lease, peer: pending.peer, leases };
+      }
       return { lease: pending.lease, peer: pending.peer };
     }
     const live = activeLeasesOf(status.activeRemoteDesktop);
@@ -270,7 +281,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     if (pendingDaemonSession === pending) {
       pendingDaemonSession = {
         service,
-        lease: live.lease,
+        lease: live.leases.includes(pending.lease) ? pending.lease : live.lease,
         peer: live.peer,
         startedAt: now(),
       };

@@ -776,4 +776,36 @@ describe('multi-display standby routing', () => {
       .map(([, req]) => (req as { displayId?: string }).displayId);
     expect(startedDisplays).toEqual(['1']);
   });
+
+  it('reconciles via fetchStatus when a pending same-peer lease is missing from the stale bridge summary', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const first = (await h.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    h.setDaemonActive({ lease: first.lease, peer: 'viewer-a', leases: [first.lease] } as never);
+
+    const second = (await h.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    expect(second.lease).not.toBe(first.lease);
+    h.setDaemonLiveStatus({ lease: second.lease, peer: 'viewer-a', leases: [second.lease] } as never);
+
+    h.requestDesktop.mockClear();
+    h.fetchStatus.mockClear();
+
+    await h.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    expect(h.fetchStatus).toHaveBeenCalledTimes(1);
+    const stoppedLeases = h.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedLeases).toEqual([second.lease]);
+  });
 });

@@ -82,6 +82,7 @@ const h = vi.hoisted(() => ({
   getSources: vi.fn(),
   macCaptureServicesReady: vi.fn(async () => true),
   handoff: null as null | { windowId: number; pid: number },
+  liveScreenLease: null as null | string,
   input: vi.fn(),
   viewHeartbeat: vi.fn(),
   controllerState: null as null | { peer: string; controlling: boolean },
@@ -314,8 +315,8 @@ vi.mock('../controller', () => ({
     handoffWindow(value: string) {
       return value === h.lease ? h.handoff : null;
     }
-    liveScreen() {
-      return null;
+    liveScreen(value: string) {
+      return value === h.liveScreenLease ? { plugin: 'sim', id: 'UDID-1' } : null;
     }
     isBackgroundViewing(value: string) {
       return value === h.lease && h.background;
@@ -560,6 +561,7 @@ beforeEach(() => {
   h.getSources.mockClear();
   h.macCaptureServicesReady.mockReset().mockResolvedValue(true);
   h.handoff = null;
+  h.liveScreenLease = null;
   h.input.mockReset();
   h.viewHeartbeat.mockClear();
   h.releaseControl.mockClear();
@@ -4434,5 +4436,147 @@ it('matches Windows display-metrics-changed against physical dimensions with DPI
     expect(h.stop).toHaveBeenCalledTimes(1);
   } finally {
     Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+it('keeps existing multi-display video slots untouched when a third liveScreen lease sends an offer', async () => {
+  const { createServer } = await import('node:http');
+  const openResponses = new Set<import('node:http').ServerResponse>();
+  const server = createServer((_req, res) => {
+    openResponses.add(res);
+    res.on('close', () => openResponses.delete(res));
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+    res.flushHeaders();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    server.close();
+    throw new Error('Expected TCP address');
+  }
+  const streamUrl = `http://127.0.0.1:${address.port}/stream`;
+
+  registerRemoteDesktopIpc(undefined, undefined, () => ({
+    list: async () => [
+      {
+        plugin: 'sim',
+        pluginName: 'Simulator',
+        id: 'UDID-1',
+        name: 'iPhone',
+        platform: 'ios' as const,
+        state: 'running' as const,
+        taskIds: [],
+      },
+    ],
+    open: async () => ({
+      url: streamUrl,
+      screen: {
+        plugin: 'sim',
+        id: 'UDID-1',
+        name: 'iPhone',
+        state: 'running' as const,
+        platform: 'ios' as const,
+        width: 390,
+        height: 844,
+        cornerRadius: 0,
+        maxTouches: 1,
+        keyboard: false,
+        buttons: [],
+      },
+    }),
+    input: async () => {},
+    control: async () => {},
+    close: async () => {},
+  }));
+
+  try {
+    h.source = Promise.resolve([
+      { id: 'screen:1', display_id: '1' },
+      { id: 'screen:2', display_id: '2' },
+    ]);
+    h.activeLeases.add('lease-1');
+    h.activeLeases.add('lease-2');
+    h.activeLeases.add('lease-live');
+
+    const offer1 = h.deps.offer(
+      { lease: 'lease-1', display: { id: '1' } },
+      'sdp-1',
+      undefined,
+      false,
+      'attempt-1',
+    );
+    const win1 = h.windows[h.windows.length - 1];
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event(win1));
+    await vi.waitFor(() => {
+      expect(win1.send).toHaveBeenCalledWith(
+        DESKTOP_LOCAL.COMMAND,
+        expect.objectContaining({ op: 'offer', lease: 'lease-1' }),
+      );
+    });
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(win1), win1.send.mock.lastCall[1].id, 'answer-1');
+    await expect(offer1).resolves.toBe('answer-1');
+
+    const offer2 = h.deps.offer(
+      { lease: 'lease-2', display: { id: '2' } },
+      'sdp-2',
+      undefined,
+      false,
+      'attempt-2',
+    );
+    const win2 = h.windows[h.windows.length - 1];
+    expect(win2).not.toBe(win1);
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event(win2));
+    await vi.waitFor(() => {
+      expect(win2.send).toHaveBeenCalledWith(
+        DESKTOP_LOCAL.COMMAND,
+        expect.objectContaining({ op: 'offer', lease: 'lease-2' }),
+      );
+    });
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(win2), win2.send.mock.lastCall[1].id, 'answer-2');
+    await expect(offer2).resolves.toBe('answer-2');
+
+    await h.deps.liveScreens.open('sim', 'UDID-1', () => {});
+    h.liveScreenLease = 'lease-live';
+
+    const offerLive = h.deps.offer(
+      { lease: 'lease-live', display: { id: 'live-screen' } },
+      'sdp-live',
+      undefined,
+      false,
+      'attempt-live',
+    );
+    const winLive = h.windows[h.windows.length - 1];
+    expect(winLive).not.toBe(win1);
+    expect(winLive).not.toBe(win2);
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event(winLive));
+    await vi.waitFor(() => {
+      expect(winLive.send).toHaveBeenCalledWith(
+        DESKTOP_LOCAL.COMMAND,
+        expect.objectContaining({ op: 'offer', liveScreen: true, lease: 'lease-live' }),
+      );
+    });
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(
+      event(winLive),
+      winLive.send.mock.lastCall[1].id,
+      'answer-live',
+    );
+    await expect(offerLive).resolves.toBe('answer-live');
+
+    expect(win1.dead).toBe(false);
+    expect(win2.dead).toBe(false);
+    expect(h.stop).not.toHaveBeenCalled();
+    expect(() => h.handlers.get(DESKTOP_LOCAL.VIEW_HEARTBEAT)(event(win1), 'lease-1')).not.toThrow();
+    expect(() => h.handlers.get(DESKTOP_LOCAL.VIEW_HEARTBEAT)(event(win2), 'lease-2')).not.toThrow();
+
+    h.deps.stopVideo('lease-live');
+    expect(winLive.dead).toBe(true);
+    expect(win1.dead).toBe(false);
+    expect(win2.dead).toBe(false);
+  } finally {
+    h.liveScreenLease = null;
+    await h.deps.liveScreens.close?.();
+    registerRemoteDesktopIpc();
+    for (const res of openResponses) res.end();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

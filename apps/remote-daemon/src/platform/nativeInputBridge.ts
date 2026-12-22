@@ -90,6 +90,8 @@ export class NativeInputBridge {
   private activeDisplay: NativeInputDisplayBounds | null = null;
   private readonly displays = new Map<string, NativeInputDisplayBounds>();
   private readonly leaseDisplays = new Map<string, string>();
+  private readonly leaseFailureHandlers = new Map<string, () => void>();
+  private unkeyedFailureHandler: (() => void) | null = null;
   private starting: Promise<void> | null = null;
   private childReady: Promise<void> | null = null;
   private childStarted = false;
@@ -210,7 +212,13 @@ export class NativeInputBridge {
       if (this.child && this.child.exitCode === null && this.child.signalCode === null && this.childStarted) {
         this.displays.set(displayId, display);
         this.activeDisplay = display;
-        if (lease) this.leaseDisplays.set(lease, displayId);
+        if (lease) {
+          this.leaseDisplays.set(lease, displayId);
+          if (onFailure) this.leaseFailureHandlers.set(lease, onFailure);
+          else this.leaseFailureHandlers.delete(lease);
+        } else if (onFailure) {
+          this.unkeyedFailureHandler = onFailure;
+        }
         return;
       }
     }
@@ -230,12 +238,22 @@ export class NativeInputBridge {
       }
       this.activeDisplay = display;
       this.displays.set(displayId, display);
-      if (lease) this.leaseDisplays.set(lease, displayId);
+      if (lease) {
+        this.leaseDisplays.set(lease, displayId);
+        if (onFailure) this.leaseFailureHandlers.set(lease, onFailure);
+      } else if (onFailure) {
+        this.unkeyedFailureHandler = onFailure;
+      }
       const spawnArgs = this.resolveServeArgs ? this.resolveServeArgs(display) : this.serveArgs;
       if (!spawnArgs) {
         this.activeDisplay = null;
         this.displays.delete(displayId);
-        if (lease) this.leaseDisplays.delete(lease);
+        if (lease) {
+          this.leaseDisplays.delete(lease);
+          this.leaseFailureHandlers.delete(lease);
+        } else {
+          this.unkeyedFailureHandler = null;
+        }
         throw new Error('DESKTOP_INPUT_UNAVAILABLE');
       }
       const checkClicks = !spawnArgs.length && this.editableClick.supports(bin);
@@ -250,8 +268,19 @@ export class NativeInputBridge {
       let started = false;
       const fail = () => {
         if (this.generation !== generation || this.child !== child) return;
+        const callbacks = [
+          ...this.leaseFailureHandlers.values(),
+          ...(this.unkeyedFailureHandler ? [this.unkeyedFailureHandler] : []),
+        ];
         this.stop();
-        if (started) onFailure?.();
+        if (started) {
+          for (const cb of callbacks) {
+            try {
+              cb();
+            } catch {
+            }
+          }
+        }
       };
       let buf = '';
       let seenReady = false;
@@ -491,6 +520,7 @@ export class NativeInputBridge {
     if (lease !== undefined) {
       const releasedDisplay = this.leaseDisplays.get(lease);
       const hadLease = this.leaseDisplays.delete(lease);
+      this.leaseFailureHandlers.delete(lease);
       if (this.leaseDisplays.size > 0) {
         if (hadLease && this.childStarted && this.child && !this.child.stdin.destroyed) {
           const releaseTarget = releasedDisplay ?? displayId;
@@ -514,6 +544,8 @@ export class NativeInputBridge {
     this.activeDisplay = null;
     this.displays.clear();
     this.leaseDisplays.clear();
+    this.leaseFailureHandlers.clear();
+    this.unkeyedFailureHandler = null;
     this.starting = null;
     this.childReady = null;
     this.childStarted = false;
