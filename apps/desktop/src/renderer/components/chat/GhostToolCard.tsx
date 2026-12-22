@@ -416,6 +416,7 @@ function GhostCardCanvas({
   const promptSourceElRef = useRef<HTMLElement | null>(null);
   const [sessionLinks, setSessionLinks] = useState<Array<{ element: HTMLElement; href: string }>>([]);
   const openCardLink = useCallback((url: string): void => {
+    iframeRef.current?.blur();
     void window.electronAPI.openExternal(url).then((res) => {
       if (!res.success) toast.error(t('chat.ghostCall.linkOpenFailed'));
     });
@@ -884,19 +885,15 @@ function GhostCardCanvas({
       el.setAttribute('role', 'link');
       if (el.dataset.xdtLinkBridged === '1') return;
       el.dataset.xdtLinkBridged = '1';
-      const activateLink = (): void => {
-        iframeRef.current?.blur();
-        openCardLink(url);
-      };
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        activateLink();
+        openCardLink(url);
       });
       el.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           e.stopPropagation();
-          activateLink();
+          openCardLink(url);
         }
       });
     });
