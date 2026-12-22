@@ -2471,22 +2471,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const guestDispatch = withSharedGuestTurn(sess, dispatch);
             const tpCap = sess.capabilities?.turnPermissionPolicy;
             const currentMode = sess.stablePermissionModeState?.mode;
-            const canDowngradeBypass = currentMode === 'bypassPermissions'
-              && sess.capabilities?.setPermissionModeMidSession?.supported === true
-              && sess.capabilities?.permissionModes?.some(m => m.id === 'auto') === true
-              && !tpCap?.unsupportedPermissionModes?.includes('auto');
-            const modeSupported = !currentMode
-              || !tpCap?.unsupportedPermissionModes?.includes(currentMode)
-              || canDowngradeBypass;
             if (
               tpCap?.supported?.supported === true
-              && modeSupported
-              && typeof (sess as Partial<Session>).onEvent === 'function'
+              && (!currentMode || !tpCap.unsupportedPermissionModes?.includes(currentMode))
             ) {
-              return withImTurnPermissions(
-                { session: sess as unknown as Session, policy: createSharedTaskGuestMemoryTurnPolicy() },
-                guestDispatch,
-              );
+              return guestDispatch({ turnPermissionPolicy: createSharedTaskGuestMemoryTurnPolicy() });
             }
             return withBlockedSharedGuestMemory(sess, guestDispatch);
           }

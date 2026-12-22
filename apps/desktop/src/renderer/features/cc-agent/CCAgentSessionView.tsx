@@ -2995,7 +2995,7 @@ function CCAgentSessionContent({
     sessionId,
     !hideRuntimeControls && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId)
       && (isTailSafetyRefusalActive
-        || (!!error && (
+        || (!!error && !errorIsRecoverable && (
           isLiveSafetyRefusalActive
           || !!usageLimitWait
           || usageLimitRecovery?.isAccountUsageLimit === true
