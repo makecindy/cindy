@@ -64,6 +64,11 @@ export interface TraceSample {
   loopDelayMs: number;
   processes: Array<{ pid: number; type: string; cpu: number; memoryKB: number }>;
 }
+export interface TraceStartupStage {
+  stage: 'main' | 'renderer' | 'chromium';
+  durationMs: number;
+  outcome: 'ready' | 'busy' | 'timeout' | 'failed';
+}
 export interface TraceReport {
   version: 1;
   reportId: string;
@@ -78,11 +83,10 @@ export interface TraceReport {
   droppedEvents: number;
   events: PerformanceTraceEvent[];
   samples: TraceSample[];
+  startup?: TraceStartupStage[];
   profiles: Array<{ process: 'main' | 'renderer'; offsetMs: number; profile: CpuProfile }>;
 }
 
-/** Only Cindy-owned bundled code gets names/locations. External and evaluated code stays opaque.
- * No source text, full paths, script ids or arbitrary profiler properties enter the report. */
 export function projectCpuProfile(
   profile: CpuProfile,
   appRoot: string,
@@ -128,7 +132,6 @@ export function projectCpuProfile(
   });
   const ids = new Set(nodes.map((n) => n.id));
   for (const node of nodes) node.children = node.children?.filter((id) => ids.has(id));
-  // Preserve timeline gaps for omitted nodes instead of making later samples appear earlier.
   const samples: number[] = [],
     timeDeltas: number[] = [];
   let delta = 0;

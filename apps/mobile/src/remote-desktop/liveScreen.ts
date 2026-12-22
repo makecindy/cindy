@@ -21,10 +21,6 @@ import {
   type LiveScreenButtonIcon,
 } from "@cindy/device-link";
 
-/**
- * A plugin live screen in the `liveScreen` route param: `plugin|id` (neither may
- * contain `|`). Not `screen`: navigation treats that param as a nested page and drops it.
- */
 export function liveScreenParam(screen: {
   plugin: string;
   id: string;
@@ -46,7 +42,17 @@ export function parseLiveScreenParam(
     : undefined;
 }
 
-/** Native glyphs for the button names a live screen descriptor uses. */
+export function liveScreenBackAction(view: {
+  focused: boolean;
+  hidden: boolean;
+  open: boolean;
+  zooming: boolean;
+}): "panel" | "zoom" | null {
+  if (!view.focused || view.hidden) return null;
+  if (view.open) return "panel";
+  return view.zooming ? "zoom" : null;
+}
+
 export const LIVE_SCREEN_ICONS: Record<LiveScreenButtonIcon, LucideIcon> = {
   home: House,
   back: Undo2,
@@ -64,13 +70,8 @@ export const LIVE_SCREEN_ICONS: Record<LiveScreenButtonIcon, LucideIcon> = {
   screenshot: Camera,
 };
 
-/** Buttons on the toolbar itself; the rest stay in the controls panel. */
 export const LIVE_SCREEN_TOOLBAR_BUTTONS = 3;
 
-/**
- * Device buttons the full-screen menu leaves out: turning follows the phone's
- * own orientation, and shaking belongs to the phone itself (not wired yet).
- */
 export const LIVE_SCREEN_NOT_IN_MENU: ReadonlySet<string> = new Set([
   "rotate-left",
   "rotate-right",
@@ -79,7 +80,6 @@ export const LIVE_SCREEN_NOT_IN_MENU: ReadonlySet<string> = new Set([
   "shake",
 ]);
 
-/** A foldable's hinge poses (closed, half open, flat): their own row, not the menu. */
 export const LIVE_SCREEN_POSTURES: readonly string[] = [
   "posture-closed",
   "posture-open",

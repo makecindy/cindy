@@ -1,15 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FAILED_VOICE_AUDIO_TTL_MS,
   isRetainedFailedVoiceAudioExpired,
   type RetainedFailedVoiceAudio,
 } from '@cindy/voice-input-core';
 
-/**
- * Holds at most one failed voice recording in bounded memory for one-click
- * re-recognition, with automatic cleanup on TTL expiry, scope switch,
- * replacement, or unmount.
- */
 export function useMobileFailedVoiceRetry(scopeKey?: string) {
   const retainedRef = useRef<RetainedFailedVoiceAudio | null>(null);
   const expireTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -48,11 +43,16 @@ export function useMobileFailedVoiceRetry(scopeKey?: string) {
     return current;
   }, [clear]);
 
+  const hasRetainedAudio = useCallback(() => retainedRef.current !== null, []);
+
   useEffect(() => {
     clear();
   }, [clear, scopeKey]);
 
   useEffect(() => clear, [clear]);
 
-  return { canRetry, retain, peek, clear };
+  return useMemo(
+    () => ({ canRetry, retain, peek, clear, hasRetainedAudio }),
+    [canRetry, retain, peek, clear, hasRetainedAudio],
+  );
 }

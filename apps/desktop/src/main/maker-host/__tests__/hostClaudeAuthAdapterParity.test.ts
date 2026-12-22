@@ -1,23 +1,3 @@
-/**
- * Host vs desktop: the Claude auth adapter behind the loopback proxy.
- *
- *   DesktopClaudeAuthAdapter and the Host's proxy adapter (apps/host/src/agent/runtime.ts
- *   createClaudeGatewayAuth with a proxy) read the same facts here: gateway key, Claude
- *   Code login and its binding, proxy readiness, SuperGrok logins and subscription
- *   account kinds. For every source × credential mode × model they must return the same
- *   state and the same spawn environment: what maker-core's buildClaudeEnv makes of the
- *   adapter's environment and the engine endpoint (the loopback proxy once ready, else the
- *   upstream), so the Claude Code login branch that drops ANTHROPIC_BASE_URL is compared too.
- *   The allowed differences, only while the proxy is ready: where the desktop CLI carries the
- *   public provider placeholder, the Host CLI carries its runtime secret; where the desktop CLI
- *   carries the gateway key, the Host CLI carries its gateway secret, which the Host proxy swaps
- *   for the key current when each request arrives (GATEWAY_SECRET_CELLS lists them). A Host
- *   secret always comes with the loopback address. When the proxy did not start, both carry the
- *   desktop's values to the upstream. The effective one-shot request (getOneShotAuth, else the
- *   adapter's key on the engine endpoint, as maker-core's oneShot) matches the same way, so
- *   neither side's one-shot request uses the subscription.
- *   Facts are synthetic; no CLI, network or real credential store is used.
- */
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AuthAdapter, AuthAdapterOptions, AuthState } from '@cindy/maker-core';
 import { buildClaudeEnv } from '../../../../../../packages/maker-core/src/agents/claude-code/env-builder.js';
@@ -54,7 +34,6 @@ vi.mock('../claude-native-auth.js', () => ({
   hasClaudeNativeLogin: () => h.bound && h.nativeLogin,
   hasClaudeNativeLoginUnbound: () => h.nativeLogin,
 }));
-// The desktop's readClaudeNativeLogin: the binding, then the CLI's own status.
 vi.mock('../claude-native-connection.js', () => ({
   readClaudeNativeLogin: async () => (h.bound && h.nativeLogin ? { loggedIn: true, email: 'user@example.test' } : null),
   disconnectClaudeNativeLogin: async () => {},
@@ -71,7 +50,6 @@ vi.mock('../subscription-account-kind.js', async (original) => {
     isXaiSubscriptionProviderId: (id?: string | null) => id === 'xai' || kind(id) === 'xai',
   };
 });
-// The desktop's real subscriptionAccountState reads these two.
 vi.mock('../grok-oauth-login.desktop.js', async (original) => ({
   ...(await original<typeof import('../grok-oauth-login.desktop.js')>()),
   hasGrokOAuthLogin: (id: string) => h.grokLogins.has(id),
@@ -97,7 +75,6 @@ vi.mock('../built-in-skills.js', () => ({
   resolveBundledSystemSkillsRoot: () => '/tmp/cindy-bundled-system-skills',
 }));
 vi.mock('../anthropic-compat-proxy-host.js', () => ({ isAnthropicCompatProxyHandleReady: () => h.proxyReady }));
-// Both sides' claudeUpstreamEndpoint read the effective gateway endpoint.
 vi.mock('../../model-access/effectiveEndpoint.js', async (original) => ({
   ...(await original<typeof import('../../model-access/effectiveEndpoint.js')>()),
   effectiveXdGatewayBaseUrl: () => h.gatewayEndpoint,
@@ -109,7 +86,6 @@ const HOST_SECRET = 'host-runtime-secret-fixture';
 const HOST_GATEWAY_SECRET = 'host-gateway-secret-fixture';
 const NO_FOLD = '<no fold>';
 const PROXY_URL = 'http://127.0.0.1:4545';
-/** The engine endpoint on both sides (getClaudeEndpoint): the proxy once ready, else the upstream. */
 const engineEndpoint = () => (h.proxyReady ? PROXY_URL : h.gatewayEndpoint);
 const runtimeConfig = { get endpoint() { return engineEndpoint(); } };
 type Adapter = {
@@ -121,7 +97,6 @@ let host: Adapter;
 const desktop: Adapter = new DesktopClaudeAuthAdapter();
 
 beforeAll(async () => {
-  // A non-literal specifier keeps the Host sources out of the desktop typecheck.
   const hostRuntime = '../../../../../host/src/agent/runtime.ts';
   const { createClaudeGatewayAuth } = (await import(/* @vite-ignore */ hostRuntime)) as {
     createClaudeGatewayAuth(...args: unknown[]): Adapter;
@@ -137,17 +112,10 @@ beforeAll(async () => {
   host = createClaudeGatewayAuth(gateway, async () => { throw new Error('Unexpected direct route'); }, cli, proxy, grok);
 }, 120_000);
 
-/** The allowed differences, folded to common tokens. */
 const placeholder = (env: Record<string, string>, own: string, gatewayKey: string) =>
   Object.fromEntries(Object.entries(env).map(([k, v]) => [k, k !== 'ANTHROPIC_API_KEY' ? v
     : v === own ? '<proxy placeholder>' : v === gatewayKey ? '<gateway key via the proxy>' : v]));
 
-/**
- * Source and credential mode of every cell where the desktop CLI spawns with the gateway key (with
- * or without a Claude Code login, for every model): every source but a retired Claude account, with
- * no credential mode or the gateway-key mode, except a SuperGrok account without a mode, which only
- * starts on its own login. There the Host CLI carries its gateway secret.
- */
 const GATEWAY_SECRET_CELLS = ['- -', '- gateway-key', 'anthropic -', 'anthropic gateway-key', 'cindy -', 'cindy gateway-key',
   'cprov-custom -', 'cprov-custom gateway-key', 'openai -', 'openai gateway-key', 'xai-acct gateway-key',
   'xd -', 'xd gateway-key'];
@@ -171,18 +139,14 @@ describe('Host and desktop Claude adapters decide the same way', () => {
     for (const f of facts) {
       Object.assign(h, { gatewayKey: f.gatewayKey, nativeLogin: f.nativeLogin, bound: f.bound, proxyReady: f.proxyReady });
       h.grokLogins = f.grok ? new Map([['xai-acct', 'grok@example.test']]) : new Map();
-      // The facts are fixed for this round, so its cells can run together.
       const round = providers.flatMap(providerId => modes.flatMap(credentialMode => models.map(model => ({ providerId, credentialMode, model }))));
       cells += round.length;
-      // buildClaudeEnv reads only these inputs (the source only outside the gateway-key mode, the
-      // model only without a mode): spawn each distinct set once per round.
       const spawns = new Map<string, Promise<[Record<string, string>, Record<string, string>]>>();
       await Promise.all(round.map(async cell => {
         const opts = cell as AuthAdapterOptions;
         const [ds, hs] = await Promise.all([desktop.getState(opts), host.getState(opts)]);
         if (JSON.stringify(ds) !== JSON.stringify(hs)) mismatches.push({ facts: f, opts, desktop: ds, host: hs });
         if (!ds.authenticated) return;
-        // As maker-core's Claude spawn: the effective mode decides the Claude Code login branch.
         const nativeCliAuth = resolveEffectiveCredentialModeFromAuthSource(cell.credentialMode, ds.authSource) === 'oauth-bearer';
         if (nativeCliAuth) nativeCells += 1;
         const spawn = (adapter: Adapter) => buildClaudeEnv(adapter as AuthAdapter, runtimeConfig as never, {
@@ -192,10 +156,8 @@ describe('Host and desktop Claude adapters decide the same way', () => {
         if (!spawns.has(key)) spawns.set(key, Promise.all([spawn(desktop), spawn(host)]));
         const [de, he] = await spawns.get(key)!;
         if (nativeCliAuth && ('ANTHROPIC_BASE_URL' in de || 'ANTHROPIC_BASE_URL' in he)) mismatches.push({ facts: f, opts, native: { de, he } });
-        // A Host secret only ever travels with the loopback address.
         if ([HOST_SECRET, HOST_GATEWAY_SECRET].includes(he.ANTHROPIC_API_KEY) && he.ANTHROPIC_BASE_URL !== PROXY_URL)
           mismatches.push({ facts: f, opts, secretOffProxy: he });
-        // A proxy that did not start leaves both CLIs on the upstream with the desktop's values: no fold.
         const denv = placeholder(de, f.proxyReady ? CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY : NO_FOLD, f.proxyReady ? h.gatewayKey ?? '' : NO_FOLD);
         const henv = placeholder(he, f.proxyReady ? HOST_SECRET : NO_FOLD, f.proxyReady ? HOST_GATEWAY_SECRET : NO_FOLD);
         if (de.ANTHROPIC_API_KEY !== undefined && de.ANTHROPIC_API_KEY === h.gatewayKey && he.ANTHROPIC_API_KEY === HOST_GATEWAY_SECRET)
@@ -210,7 +172,6 @@ describe('Host and desktop Claude adapters decide the same way', () => {
   }, 120_000);
 
   it('the effective one-shot request matches for every set of facts', async () => {
-    // maker-core's Claude oneShot: getOneShotAuth, else the adapter's key on the engine endpoint.
     const effective = async (adapter: Adapter) => {
       if (!(await adapter.getState()).authenticated) return null;
       const own = await adapter.getOneShotAuth!();
@@ -230,8 +191,6 @@ describe('Host and desktop Claude adapters decide the same way', () => {
         .toEqual({ facts: f, host: fold(d, viaProxy ? h.gatewayKey ?? '' : NO_FOLD) });
       outcomes.add(JSON.stringify(d));
     }
-    // With a login, the gateway key on the gateway endpoint; without one, the key on the engine
-    // endpoint; without a key, nothing.
     expect([...outcomes].sort()).toEqual([JSON.stringify({ apiKey: 'sk-xd-gateway', baseURL: 'https://gateway.test' }),
       JSON.stringify({ apiKey: 'sk-xd-gateway', baseURL: PROXY_URL }), 'null'].sort());
   }, 120_000);

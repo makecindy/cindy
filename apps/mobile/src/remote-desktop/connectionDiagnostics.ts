@@ -10,7 +10,6 @@ type Stage =
   | "video-frame-ready"
   | "video-presented"
   | "stopped";
-/** One sample per milestone, with no host IDs or media/credential content. */
 export function connectionDiagnostics(
   attempt: number,
   now = () => performance.now(),

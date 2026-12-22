@@ -24,7 +24,7 @@
   "dependencies": {
     "@cindy/maker-core": "workspace:*",
     "@cindy/maker-shared": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.0.0"
   },
   "devDependencies": {

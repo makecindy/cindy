@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { collectReplyReferences, replyArtifactAttachments, replyPathToLookup, replyTextWithFiles, toolResultImageUrls, REPLY_ARTIFACTS_MAX } from '../replyArtifacts.js';
@@ -63,6 +64,22 @@ describe('replyArtifactAttachments', () => {
     await fs.rm(outside, { recursive: true, force: true });
   });
 
+  it('mirrors delivered files before prose links, once, with a bounded list and explicit omissions', async () => {
+    const paths = Array.from({ length: REPLY_ARTIFACTS_MAX + 1 }, (_, i) => path.join(root, '文件 ' + i + '.pdf'));
+    await Promise.all(paths.map(file => fs.writeFile(file, 'pdf')));
+    const external = path.join(outside, 'excluded.pdf');
+    await fs.writeFile(external, 'private');
+    const notes: string[] = [];
+    const text = '[open](' + pathToFileURL(paths[0]!).href + ')';
+    expect(collectReplyReferences(text).paths).toContain(paths[0]);
+    const files = await replyArtifactAttachments({ id: 'm', createdAt: 200 }, text, 's1', deps({
+      turnArtifacts: async () => ({ images: [], files: [external, ...paths].map(file => 'xdt-file://local/?path=' + encodeURIComponent(file)) }),
+      unavailable: name => notes.push(name),
+    }));
+    expect(files.map(file => file.path)).toEqual(paths.slice(0, REPLY_ARTIFACTS_MAX));
+    expect(notes).toEqual(['excluded.pdf', path.basename(paths[REPLY_ARTIFACTS_MAX]!)]);
+  });
+
   it('lists the existing files inside the work folder that the reply names, by relative or absolute path', async () => {
     const files = await replyArtifactAttachments({ id: 'm1' }, `做好了 documents/report.docx，也见 ${path.join(root, 'documents', 'report.docx')} 和 documents/missing.docx`, 's1', deps());
     expect(files).toHaveLength(1);
@@ -76,7 +93,6 @@ describe('replyArtifactAttachments', () => {
     await fs.writeFile(path.join(root, 'src', 'keys', 'service-account.json'), '{}');
     await fs.writeFile(path.join(root, 'src', 'index.ts'), 'export {}');
     await fs.writeFile(path.join(root, 'documents', 'chart.png'), 'png');
-    // A link to a configuration file by an allowed name does not make it a delivery either.
     await fs.symlink(path.join(root, 'config', 'production.yml'), path.join(root, 'documents', 'looks-fine.pdf'));
     const text = '见 config/production.yml、src/keys/service-account.json、src/index.ts、documents/report.docx、[图](documents/chart.png)、documents/looks-fine.pdf';
     const files = await replyArtifactAttachments({ id: 'm1' }, text, 's1', deps());
@@ -129,7 +145,6 @@ describe('images made by tools during the turn', () => {
     expect(toolResultImageUrls(JSON.stringify(result))).toEqual([url('a'), url('b')]);
     expect(toolResultImageUrls(JSON.stringify(JSON.stringify(result)))).toEqual([url('a'), url('b')]);
     expect(toolResultImageUrls(JSON.stringify({ ...result, _xdt_render_image: false }))).toEqual([]);
-    // The host's own ledger of produced media counts when the tool named no image field, also inside the ghost_call envelope.
     const ledger = { xdt_media_produced: [url('c'), `cindy-media://blobs/${'d'.repeat(64)}.mp4`, 'https://example.com/x.png'] };
     expect(toolResultImageUrls(JSON.stringify(ledger))).toEqual([url('c')]);
     expect(toolResultImageUrls(JSON.stringify({ ok: true, result: ledger }))).toEqual([url('c')]);
@@ -148,7 +163,6 @@ describe('images made by tools during the turn', () => {
     });
     expect(asked).toEqual([['s1', { id: 'm1', createdAt: 100 }]]);
     expect(files.map(file => [file.url, file.category])).toEqual([[url('b'), 'image'], [url('a'), 'image']]);
-    // A failure to look costs the reply nothing else.
     const plain = await replyArtifactAttachments({ id: 'm2', createdAt: 100 }, `看看 ${url('b')}`, 's1', {
       roots: async () => [], maxBytes: 1000, blob: async () => ({ mimeType: 'image/png', size: 1 }),
       turnImages: async () => { throw new Error('boom'); },

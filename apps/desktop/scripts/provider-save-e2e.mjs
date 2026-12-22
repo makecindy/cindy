@@ -1,6 +1,4 @@
 import { assertProviderE2EProfile } from './provider-e2e-profile.mjs';
-// Real isolated Desktop IPC + persistence + loopback HTTP. No host mocks or real keys.
-// Start with XDT_CDP_PORT=19427 pnpm restart:desktop:remote --region=global --isolated=@worktree --passive
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -143,8 +141,6 @@ try {
     assert.ok(posts.every(r => r.marker === 'preserved-through-wizard'));
     assert.ok(posts.every(r => r.path.startsWith(item.prefix + '/v1/')));
     const expectedPaths = expectedAgents.map(agent => {
-      // The existing provider interface audit overrides LM Studio's Codex
-      // catalog default to Responses (providerInterfaceRoutes.ts).
       const wire = item.back ? 'openai-chat' : item.system === 'lmstudio' && agent === 'codex' ? 'openai-responses'
         : preset.runtimes[agent].wireProtocol ?? (agent === 'claude-code' ? 'anthropic-messages' : agent === 'codex' ? 'openai-responses' : 'openai-chat');
       assert.equal(stored[agent].wireProtocol ?? (agent === 'claude-code' ? 'anthropic-messages' : agent === 'codex' ? 'openai-responses' : 'openai-chat'), wire);

@@ -1,6 +1,7 @@
 import type { RegionPoint, RegionRect, RegionScreenshotBitmap } from './regionScreenshot';
 
 export type RegionCaptureMode = 'scroll' | 'video' | 'gif';
+export type RegionRecordingFormat = 'mp4' | 'gif';
 export interface RegionCaptureCapabilities {
   autoScroll: boolean;
   keys: boolean;
@@ -17,7 +18,7 @@ export interface RecordingPreviewDocument {
   token: string;
   locale: string;
   bytes: Uint8Array<ArrayBuffer>;
-  format: 'webm' | 'gif';
+  format: RegionRecordingFormat;
 }
 export const RECORDING_PREVIEW_CHANNEL = {
   READY: 'recording-preview:ready', BEGIN: 'recording-preview:begin', END: 'recording-preview:end',
@@ -57,19 +58,10 @@ type Viewport = { width: number; height: number };
 
 const wholeDisplay = (viewport: Viewport): RegionRect => ({ x: 0, y: 0, width: viewport.width, height: viewport.height });
 
-/**
- * Controls stay on the capture display and outside its pixels, even while dragged.
- * `area` is the display's chrome area (no menu bar, camera housing or Dock); the
- * whole display is used only when the selection leaves no room inside it.
- */
 export function recordingControlsBounds(selection: RegionRect, viewport: Viewport, expanded: boolean, point?: RegionPoint, area: RegionRect = wholeDisplay(viewport)): RegionRect | null {
   return controlsWithin(selection, area, expanded, point) ?? controlsWithin(selection, wholeDisplay(viewport), expanded, point);
 }
 
-/**
- * Which way the recording controls' tooltips open: always away from the selection, so a hover
- * label never lands inside the pixels being recorded (the controls sit only 8px outside it).
- */
 export function recordingControlsTipSide(controls: RegionRect, selection: RegionRect): 'top' | 'bottom' | 'left' | 'right' {
   if (controls.y >= selection.y + selection.height) return 'bottom';
   if (controls.y + controls.height <= selection.y) return 'top';
@@ -95,10 +87,6 @@ function controlsWithin(selection: RegionRect, area: RegionRect, expanded: boole
   return candidates[0] ?? null;
 }
 
-/**
- * The preview/actions belong to the selection and never cover source pixels.
- * They prefer the chrome `area` and fall back to the whole display.
- */
 export function scrollCaptureLayout(selection: RegionRect, viewport: Viewport, area: RegionRect = wholeDisplay(viewport)): ScrollCaptureLayout | null {
   return scrollLayoutWithin(selection, viewport, area, true) ?? scrollLayoutWithin(selection, viewport, wholeDisplay(viewport), false);
 }
@@ -123,11 +111,9 @@ function scrollLayoutWithin(selection: RegionRect, viewport: Viewport, area: Reg
   auto.x = Math.max(areaLeft + 8, Math.min(auto.x, actions.x - auto.width - gap));
   if (sideX !== null) {
     const anchor = Math.min(areaBottom - 8, bottom);
-    // A selection ending inside the menu bar leaves no usable preview in the chrome area.
     if (preferred && anchor - areaTop - 8 < 48) return null;
     return { viewport, auto, actions, preview: { x: sideX, y: areaTop + 8, width, height: anchor - areaTop - 8 } };
   }
-  // Wide selections place the thumbnail above/below, still on this display.
   const available = below ? areaBottom - bottom - 56 : selection.y - areaTop - 56;
   const previewHeight = Math.min(220, available);
   if (previewHeight < 48) return null;
@@ -135,15 +121,32 @@ function scrollLayoutWithin(selection: RegionRect, viewport: Viewport, area: Reg
   return { viewport, auto, actions, preview };
 }
 
-/** Shared by native hit-testing and the bottom-anchored preview. */
 export function scrollPreviewBounds(layout: ScrollCaptureLayout, visibleHeight: number): RegionRect {
   const height = Math.max(1, Math.min(layout.preview.height, visibleHeight));
   return { ...layout.preview, y: layout.preview.y + layout.preview.height - height, height };
 }
 
-/** Only fixed-format clip bytes cross the export bridge; paths never do. */
+const MP4_BRANDS = new Set([
+  '3gp4', '3gp5', '3gp6', '3gp7', '3gp8', '3gp9', 'avc1', 'av01', 'dash',
+  'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'iso8', 'iso9', 'isom', 'M4V ',
+  'mmp4', 'MP4 ', 'mp41', 'mp42', 'MSNV',
+]);
+const NON_VIDEO_ISO_BRANDS = new Set(['qt  ', 'M4A ', 'M4B ', 'M4P ', 'F4A ', 'F4B ']);
+
+function isValidMp4Bytes(raw: Uint8Array): boolean {
+  if (raw.length < 16 || raw[4] !== 0x66 || raw[5] !== 0x74 || raw[6] !== 0x79 || raw[7] !== 0x70) return false;
+  const declaredSize = (((raw[0] << 24) >>> 0) | (raw[1] << 16) | (raw[2] << 8) | raw[3]);
+  if (declaredSize < 16 || declaredSize > raw.length || (declaredSize - 16) % 4 !== 0) return false;
+  const brands = [String.fromCharCode(raw[8], raw[9], raw[10], raw[11])];
+  for (let offset = 16; offset + 4 <= declaredSize; offset += 4) {
+    brands.push(String.fromCharCode(raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3]));
+  }
+  if (brands.some((brand) => NON_VIDEO_ISO_BRANDS.has(brand))) return false;
+  return brands.some((brand) => MP4_BRANDS.has(brand));
+}
+
 export function validRecordingBytes(raw: unknown, format: unknown): raw is Uint8Array {
   if (!(raw instanceof Uint8Array) || raw.length < 16 || raw.length > MAX_RECORDING_BYTES) return false;
   if (format === 'gif') return String.fromCharCode(...raw.subarray(0, 6)) === 'GIF89a' && raw[raw.length - 1] === 0x3b;
-  return format === 'webm' && raw[0] === 0x1a && raw[1] === 0x45 && raw[2] === 0xdf && raw[3] === 0xa3;
+  return format === 'mp4' && isValidMp4Bytes(raw);
 }

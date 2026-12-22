@@ -9,7 +9,6 @@ export interface ComposerPromptRecommendationVisibilityInput {
   mutationLocked: boolean;
 }
 
-/** 生成、Overlay 与 Tab 接受共用输入框资格；草稿和临时锁定不消费候选。 */
 export function isComposerReadyForPromptRecommendation(
   input: Omit<ComposerPromptRecommendationVisibilityInput, 'prompt'>,
 ): boolean {

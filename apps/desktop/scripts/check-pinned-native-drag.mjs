@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Real Chromium drag gestures against production sorting components and CSS.
-// Run: node apps/desktop/scripts/check-pinned-native-drag.mjs <Chromium executable>
-// Add --stylesheet-ref=<pre-fix commit> to demonstrate the CSS regression.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -101,7 +98,7 @@ try {
     await page.mouse.down();
     await page.mouse.move(x + 10, y, { steps: 5 });
     await page.mouse.move(b.x + Math.min(32, b.width / 2), b.y + b.height / 2, { steps: 20 });
-    await page.waitForTimeout(180); // Allow Sortable's native dragover loop to settle.
+    await page.waitForTimeout(180);
     if (finish !== 'inside') {
       assert.notDeepEqual(await buckets(), before, 'cancellation must follow a temporary DOM move');
       if (finish === 'escape') await page.keyboard.press('Escape');
@@ -178,7 +175,6 @@ try {
       assert.deepEqual(await order(), initial, 'child rows must not reorder the project');
       assert.equal(await page.getByTestId('writes').textContent(), '0');
 
-      // First move through the list, then leave it; the temporary move must not save.
       await drag(title, page.getByTestId('project-c-title'), 'escape');
       assert.deepEqual(await order(), initial, 'Escape must restore the original order');
       assert.equal(await page.getByTestId('writes').textContent(), '0');

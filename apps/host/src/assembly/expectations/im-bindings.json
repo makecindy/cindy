@@ -1,0 +1,4 @@
+{
+  "replyChannels": ["binding:list-attached", "binding:resolve-session", "binding:revoke", "botImConnection:set-feishu-reply-setting"],
+  "nativeOwnerPush": ["binding:changed"]
+}

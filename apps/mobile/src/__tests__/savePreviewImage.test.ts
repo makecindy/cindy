@@ -31,10 +31,6 @@ vi.mock('expo-file-system/legacy', () => ({
 }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ copyRemoteFile: async () => undefined }));
 
-// Unit regression for PR #12410. A Markdown image may supply only its URL, with
-// no MIME hint. Toolbar tests mock the export helper, so they cannot catch a
-// missing original-file extension at the native gallery boundary. An alt label
-// like preview.png must not override the known source URL extension.
 it.each(['avif', 'heic', 'heif', 'bmp'])('uses the Markdown image URL extension .%s ahead of its display title', async (extension) => {
   native.createAsset.mockClear();
   await expect(savePreviewImage(`https://example.invalid/photo.${extension}?signature=test`, undefined, 'preview.png'))
@@ -44,8 +40,6 @@ it.each(['avif', 'heic', 'heif', 'bmp'])('uses the Markdown image URL extension 
   );
 });
 
-// Unit regression for PR #12410: message normalization preserves MIME parameters
-// in inline image URLs. The previous URL-only tests never staged inline bytes.
 it('saves base64 image attachments with MIME parameters and escaped padding', async () => {
   native.createAsset.mockClear();
   const base64 = 'iVBORw0KGgo=';

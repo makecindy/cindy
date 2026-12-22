@@ -12,11 +12,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/**
- * 断言请求 URL = 期望前缀 + `&t=<时间戳>`。
- * 刻意不用 `new RegExp` 拼含 host 的字符串:URL 里的 `.` 在正则里是通配,
- * 会匹配到别的主机(CodeQL js/incomplete-hostname-regexp)。
- */
 function expectCacheBustedUrl(url: unknown, prefix: string): void {
   expect(typeof url).toBe('string');
   const bustPrefix = `${prefix}&t=`;
@@ -52,8 +47,6 @@ describe('fetchLatestRelease —— 区分"无更新"与"连不上"', () => {
   });
 
   it('一律绕缓存:每次请求都带 cache-buster + no-cache 头', async () => {
-    // 可变指针 + 原地改 minVersion:边缘旧副本两个方向都会错判(误挡 / 误放行),
-    // 所以四条调用路径统一不吃缓存。
     const fetchMock = vi.fn(async () => resp(200, { runtimeVersion: 'rtv1' }));
     vi.stubGlobal('fetch', fetchMock);
     await fetchLatestRelease('ios', 8000, BASE);

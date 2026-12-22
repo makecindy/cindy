@@ -23,7 +23,6 @@ def stage(source, artifact):
     pin = codex_pin['runtimeAssets']['linux-x64']
     if (codex / '.version').read_text().strip() != codex_pin['version'] or (codex / '.asset-digest.bin').read_text().strip() != pin['sha256']:
         raise ValueError('CODEX_PIN_MISMATCH')
-    # Reuse the application's full directory-manifest and package validation.
     subprocess.run(['node', '--input-type=module', '-e', '''
 import {pathToFileURL} from 'node:url';
 const [source, directory, raw] = process.argv.slice(1), pin=JSON.parse(raw);

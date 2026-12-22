@@ -91,8 +91,6 @@ describe('useFeishuBot', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  // Unit: a failed lifecycle write had no visible failure outcome. Drive the
-  // real settings hook using the status already confirmed by Main.
   it('keeps the Feishu lifecycle setting when a new value is refused', async () => {
     const { api } = installFeishuApi();
     const { result } = renderHook(() => useFeishuBot());
@@ -104,9 +102,6 @@ describe('useFeishuBot', () => {
     expect(toast.error).toHaveBeenCalledExactlyOnceWith('ipcError.INTERNAL');
   });
 
-  // Unit regression: reconnect previously overwrote newer transport status and
-  // only toasted failures. These cases drive the real hook through the IPC API;
-  // existing coverage only checks initial hydration and registration races.
   it.each(['error', 'connected'] as const)(
     'uses the latest %s state and reason after a failed reconnect verdict',
     async (status) => {
@@ -203,8 +198,6 @@ describe('useFeishuBot', () => {
     expect(second.result.current.ownerOpenId).toBe('ou_new_owner');
   });
 
-  // Unit: settings accepted a non-hex App ID that the Lark SDK cannot connect.
-  // Exercise the save hook and verify the existing validation feedback before IPC.
   it('rejects an invalid App ID before saving the selected Lark service', async () => {
     const { api } = installFeishuApi();
     api.getState.mockResolvedValueOnce({

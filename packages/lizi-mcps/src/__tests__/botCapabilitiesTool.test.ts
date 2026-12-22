@@ -110,15 +110,37 @@ it('advertises teammate names while accepting saved legacy helper calls', async 
   expect(callbacks.list).toHaveBeenCalledWith({ callerSessionId: 'current-bot', kind: 'skill' });
 });
 
-it('exposes app default model operations with bound callers and propagates unconfirmed writes', async () => {
+it('exposes app default model operations with bound callers, location forwarding and unconfirmed write errors', async () => {
   const registry = new XdtHelperToolRegistry();
-  const models = vi.fn(async () => ({ ok: true as const, current: null, available: [] }));
+  const models = vi.fn(async ({ agentDeviceId }: { callerSessionId: string; agentDeviceId?: string | null }) => ({
+    ok: true as const,
+    current: null,
+    location: agentDeviceId ?? null,
+    locations: [{ agentDeviceId: 'imac-1', name: "Studio Mac" }],
+    available: [],
+  }));
   const setDefaultModel = vi.fn(async () => ({ ok: false as const, errorCode: 'MODEL_DEFAULT_NOT_CONFIRMED', message: 'not saved' }));
   const ordinary = fixture().callbacks;
   registerBotCapabilityTools(registry, { getSessionContext: () => ({ sessionId: 'current-bot', agentKind: 'codex', workingDir: '/w' }),
     callbacks: { ...ordinary, models, setDefaultModel } });
-  await registry.call('get_app_default_model', {});
+  const parseReply = (reply: Awaited<ReturnType<typeof registry.call>>) => {
+    const first = reply.content[0];
+    if (!first || first.type !== 'text') throw new Error('expected text reply');
+    return JSON.parse(first.text);
+  };
+  const localReply = await registry.call('get_app_default_model', {});
   expect(models).toHaveBeenCalledWith({ callerSessionId: 'current-bot' });
+  expect(parseReply(localReply)).toMatchObject({
+    ok: true,
+    provider_device_id: 'local',
+    locations: [{ provider_device_id: 'imac-1', agent_device_id: 'imac-1', name: "Studio Mac" }],
+  });
+  const remoteReply = await registry.call('get_app_default_model', { provider_device_id: 'imac-1' });
+  expect(models).toHaveBeenLastCalledWith({ callerSessionId: 'current-bot', agentDeviceId: 'imac-1' });
+  expect(parseReply(remoteReply)).toMatchObject({ ok: true, provider_device_id: 'imac-1' });
+  await registry.call('get_app_default_model', { agent_device_id: 'local' });
+  expect(models).toHaveBeenLastCalledWith({ callerSessionId: 'current-bot', agentDeviceId: null });
+  expect((await registry.call('get_app_default_model', { provider_device_id: 'imac-1', agent_device_id: 'other' })).isError).toBe(true);
   expect((await registry.call('set_app_default_model', { id: 'selected', callerSessionId: 'other' })).isError).toBe(true);
   expect(setDefaultModel).not.toHaveBeenCalled();
   expect((await registry.call('set_app_default_model', { id: 'selected', effort: 'medium' })).isError).toBe(true);

@@ -12,18 +12,15 @@ import { parseDirectLearnInvocation, type CindyLearnInvocationGrant } from './in
 interface LearnInvocationSession {
   id: string;
   instanceId: string;
-  /** 'acp' = plugin engine: its Skill list is the one its `/<skill>` messages expand from. */
   agentKind: EngineKind;
   workDir: string;
   remoteHostId: string | null;
   getStatus?(): 'active' | 'aborting' | 'closed' | 'error';
 }
 
-/** A live session of any engine. */
 type AnyEngineLearnSession = LearnInvocationSession;
 
 interface LearnInvocationCaptureDeps {
-  // Compared by identity only.
   getSession(id: string): AnyEngineLearnSession | null | undefined;
   builtInSkillDescriptors(): readonly BuiltInSkillDescriptor[];
   isSkillEnabled(source: string): boolean;
@@ -31,7 +28,6 @@ interface LearnInvocationCaptureDeps {
   listSkills(session: LearnInvocationSession): Promise<ListAgentSkillsResult>;
 }
 
-/** Ignore discovery errors scoped solely to unrelated Skill files; fail closed on unscoped, directory, or learn-named errors. */
 function isBlockingSkillDiscoveryError(error: { path?: string }): boolean {
   const rawPath = error.path?.trim();
   if (!rawPath) return true;
@@ -45,15 +41,12 @@ function isBlockingSkillDiscoveryError(error: { path?: string }): boolean {
     || parentDir === 'cindy-cindy%3alearn';
 }
 
-/** Capture the trusted Skill file for this exact persisted and dispatched user turn. */
 export function createCindyLearnInvocationCapture(deps: LearnInvocationCaptureDeps) {
   return async (
     session: AnyEngineLearnSession,
     persistedContent: unknown,
     dispatchedText: string,
   ): Promise<CindyLearnInvocationGrant | null> => {
-    // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-25) read the same Skill list their
-    // `/<skill>` messages are expanded from (AcpAgent.listAgentSkills), so the attested file is checked alike.
     const invocationText = visibleMessageTextForConversationSearch(
       'user',
       typeof persistedContent === 'string' ? persistedContent : JSON.stringify(persistedContent),
@@ -81,12 +74,7 @@ export function createCindyLearnInvocationCapture(deps: LearnInvocationCaptureDe
 
     const result = await deps.listSkills(session);
     if (result.errors?.some(isBlockingSkillDiscoveryError) || deps.getSession(session.id) !== session) return null;
-    // The explicit Cindy alias still selects the attested built-in file;
-    // Pi exposes that file under its native skill:learn runtime command.
     const namespacedRuntimeName = session.agentKind === 'pi' ? 'skill:learn' : 'cindy:learn';
-    // A plugin engine expands `/cindy:learn` by dropping the `cindy:` prefix and reading the attested
-    // built-in file; its Skill list carries no runtime command names, so the prefixed form selects the
-    // built-in entry itself (still checked below to be Cindy's own file).
     const prefixedSelectsBuiltIn = (skill: { builtIn?: boolean; runtimeCommandName?: string }) =>
       skill.builtIn === true && (session.agentKind === 'acp' || skill.runtimeCommandName === namespacedRuntimeName);
     const learnCandidates = activeCindyBuiltInAgentSkills(

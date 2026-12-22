@@ -24,7 +24,6 @@ function validateDomain<K extends keyof SettingsSnapshotDomains>(key: K, value: 
   return (parsed.success ? parsed.data : { ...unavailable[key] }) as SettingsSnapshotDomains[K];
 }
 
-/** 从命名字段新建投影，不复制完整设置对象；坏领域只影响自身，不泄漏原始错误。 */
 export function projectSettingsSnapshot(snapshot: HostSettingsSnapshot, publicIds: SettingsPublicIdentifiers = NO_PUBLIC_SETTINGS_IDENTIFIERS): SettingsSnapshotDomains {
   const next = snapshot.newTaskDefaults;
   let newTaskDefaults = { ...unavailable.newTaskDefaults };

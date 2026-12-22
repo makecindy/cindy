@@ -1,16 +1,52 @@
 import {
+  deliveryNamespaceFields,
   installedGhostStoragePart,
   knownDeliveryNamespacesDiffer,
 } from '../../shared/pluginIdentity.js';
-import type { InstalledGhost } from '../../shared/ghost.js';
+import { GHOST_INSTALL_MANIFEST_MAX_BYTES, type InstalledGhost } from '../../shared/ghost.js';
+import { findFeatureRetirement } from '../../shared/featureRetirements.js';
 import type { PluginUsageIdentity } from '../../shared/pluginUsage.js';
-import type { PluginMarketInstallationRecord } from '../plugin-market/ledger.js';
+import { readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
+import type { PluginMarketAuthorizationLookup, PluginMarketAuthorizationTarget, PluginMarketInstallationRecord } from '../plugin-market/ledger.js';
 import {
+  installedMarketManifestIdentity,
   verifyInstalledMarketManifest,
   type InstalledMarketManifestIdentity,
 } from '../plugin-market/installedManifestIdentity.js';
 
-/** Distribution identity and trust labels are independent. Custom public scope stays custom. */
+export interface EnabledPluginUsageSample {
+  identities: PluginUsageIdentity[];
+  complete: boolean;
+}
+
+export function collectEnabledPluginUsageSample(
+  ghosts: readonly InstalledGhost[],
+  lookup: (target: PluginMarketAuthorizationTarget) => PluginMarketAuthorizationLookup,
+  serverRoot: string,
+): EnabledPluginUsageSample {
+  const identities: PluginUsageIdentity[] = [];
+  let complete = true;
+  for (const ghost of ghosts) {
+    if (!ghost.enabled || ghost.approval.state !== 'approved' || findFeatureRetirement(ghost.manifest) ||
+        ghost.namespaceState === 'pending' || ghost.namespaceState === 'unconfirmed') continue;
+    const result = lookup({ ghostId: ghost.manifest.id, ...deliveryNamespaceFields(ghost) });
+    if (result.kind === 'invalid') {
+      complete = false;
+      continue;
+    }
+    if (result.kind !== 'found' || !result.record.installed || result.record.serverRoot !== serverRoot ||
+        (result.record.source !== 'market' && result.record.source !== 'legacy-adopted')) continue;
+    const manifest = readInstalledGhostManifestSnapshot(ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+    if (!manifest.ok) {
+      complete = false;
+      continue;
+    }
+    const identity = pluginUsageIdentity(ghost, result.record, installedMarketManifestIdentity(manifest.snapshot), serverRoot);
+    if (identity?.releaseId) identities.push(identity);
+  }
+  return { identities, complete };
+}
+
 export function pluginUsageIdentity(
   ghost: InstalledGhost,
   record: PluginMarketInstallationRecord | null,

@@ -1,18 +1,10 @@
-/**
- * peerAppUpdateStore —— 移动端按需探测并触发电脑端 Cindy 更新(与桌面 peerAppUpdate.ts 同协议同语义)。
- * -----------------------------------------------------------------------------------------------
- * - 非 dev 版本、在线可控的桌面版 Cindy 才探测。
- * - 不常驻轮询:仅在聚焦/手动刷新时按需探测一次(15s 冷却 + 单飞去重);老版本返回 CHANNEL_NOT_ALLOWED 时
- *   静默记为 unsupported,不展示更新入口。
- * - 触发更新前必须经用户二次确认;确认后状态保存在模块级 store,离开详情页返回列表仍可看到进度,
- *   后台下载/重启期间按有界间隔观察(downloading 3s×60 / relaunching 4s×5),账号切换时立即清空。
- */
 import {
   DeviceLinkError,
   PEER_APP_UPDATE_CHANNEL,
   parsePeerAppUpdateInstallAccepted,
   parsePeerAppUpdateStatus,
   peerAppUpdateErrorCode,
+  type AutoUpdateWindow,
   type DeviceView,
   type PeerAppUpdateErrorCode,
   type PeerAppUpdateRequest,
@@ -27,6 +19,10 @@ import {
 } from '@/auth/authOwnerGeneration';
 import type { DeviceLinkInvokeOptions } from './DeviceLinkContext';
 import { isDesktopDevicePlatform } from './machineStatusPresentation';
+import {
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from './selfHostedRelayRouting';
 
 export type PeerUpdateEntry =
   | { kind: 'checking' }
@@ -37,6 +33,8 @@ export type PeerUpdateEntry =
       busy: boolean;
       platform?: string;
       ready: boolean;
+      verifiedAt?: number;
+      legacyChannel?: boolean;
     }
   | {
       kind: 'updating';
@@ -44,9 +42,9 @@ export type PeerUpdateEntry =
       currentVersion: string;
       targetVersion: string;
     }
-  | { kind: 'up-to-date'; currentVersion: string }
+  | { kind: 'up-to-date'; currentVersion: string; verifiedAt?: number }
   | { kind: 'unsupported' }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable'; reason?: string; currentVersion?: string };
 
 export interface PeerUpdateConfirmTarget {
   deviceId: string;
@@ -71,7 +69,6 @@ export type PeerAppUpdateInvoker = <T = unknown>(
 const SEMVER_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const DEV_PRERELEASE_PATTERN = /(?:^|[.-])dev(?:[.-]|$)/i;
 
-/** 非 dev / 非占位版本才展示与探测更新入口(与桌面端完全一致)。 */
 export function isNonDevAppVersion(version: string | null | undefined): boolean {
   if (typeof version !== 'string') return false;
   const trimmed = version.trim();
@@ -85,7 +82,6 @@ export function isNonDevAppVersion(version: string | null | undefined): boolean 
   return true;
 }
 
-/** 该远端设备是否允许探测并触发电脑版 Cindy 更新。 */
 export function canProbeMobilePeerUpdate(
   device: Pick<DeviceView, 'app' | 'appVersion' | 'online' | 'platform' | 'remoteControlEnabled' | 'isSelf'>,
   canOpen: boolean,
@@ -108,26 +104,49 @@ const WATCH_RELAUNCH_INTERVAL_MS = 4_000;
 const MAX_DOWNLOAD_TICKS = 60;
 const MAX_RELAUNCH_TICKS = 5;
 
+export interface MobilePeerUpdatePolicy {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  timeZone?: string;
+}
+
+export type MobilePeerUpdatePolicyPatch = Partial<Omit<MobilePeerUpdatePolicy, 'timeZone'>>;
+
 interface Snapshot {
   entries: ReadonlyMap<string, PeerUpdateEntry>;
+  policies: ReadonlyMap<string, MobilePeerUpdatePolicy>;
 }
 
 const entries = new Map<string, PeerUpdateEntry>();
 const probedAt = new Map<string, number>();
 const probing = new Map<string, Promise<PeerUpdateEntry>>();
-/** 进行中的查询是按哪个上报版本发起的;版本变化时据此作废旧查询。 */
+const freshProbes = new Set<string>();
+const policies = new Map<string, MobilePeerUpdatePolicy>();
+const policyRevision = new Map<string, number>();
 const probingVersion = new Map<string, string>();
+const observedVersions = new Map<string, string>();
 const watchAbort = new Map<string, () => void>();
+
+function currentPolicyRevision(deviceId: string): number {
+  return policyRevision.get(deviceId) ?? 0;
+}
+
+function bumpPolicyRevision(deviceId: string): number {
+  const next = currentPolicyRevision(deviceId) + 1;
+  policyRevision.set(deviceId, next);
+  return next;
+}
 
 function dropInflightProbe(deviceId: string): void {
   probing.delete(deviceId);
+  freshProbes.delete(deviceId);
   probingVersion.delete(deviceId);
 }
-let snapshot: Snapshot = { entries: new Map() };
+let snapshot: Snapshot = { entries: new Map(), policies: new Map() };
 const listeners = new Set<() => void>();
 
 function publish(): void {
-  snapshot = { entries: new Map(entries) };
+  snapshot = { entries: new Map(entries), policies: new Map(policies) };
   for (const listener of listeners) listener();
 }
 
@@ -142,12 +161,20 @@ function clearAllState(): void {
   watchAbort.clear();
   entries.clear();
   probedAt.clear();
+  policies.clear();
+  policyRevision.clear();
+  freshProbes.clear();
   probing.clear();
   probingVersion.clear();
+  observedVersions.clear();
   publish();
 }
 
 subscribeMobileAuthOwner(() => {
+  clearAllState();
+});
+
+subscribeSelfHostedRelayRoute(() => {
   clearAllState();
 });
 
@@ -166,7 +193,32 @@ export const peerAppUpdateStore = {
   },
 };
 
-function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
+function readPolicy(deviceId: string, status: PeerAppUpdateStatus | null): MobilePeerUpdatePolicy | undefined {
+  if (
+    status?.canManageAutoUpdate === true
+    && status.unattendedInstallSupported === true
+    && status.autoRelaunchOnIdle !== undefined
+    && status.autoUpdateWindow !== undefined
+  ) {
+    const policy = {
+      autoRelaunchOnIdle: status.autoRelaunchOnIdle,
+      autoUpdateWindow: status.autoUpdateWindow,
+      timeZone: status.timeZone,
+    };
+    policies.set(deviceId, policy);
+    return policy;
+  }
+  policies.delete(deviceId);
+  return undefined;
+}
+
+function entryFromStatus(status: PeerAppUpdateStatus, checkedAt?: number): PeerUpdateEntry {
+  const legacyChannel = checkedAt !== undefined && status.channelChecked !== true;
+  const verifiedAt = checkedAt !== undefined && !legacyChannel ? checkedAt : undefined;
+  const verified = verifiedAt !== undefined ? { verifiedAt } : {};
+  if (status.lastErrorCode && verifiedAt === undefined) {
+    return { kind: 'unavailable', reason: status.lastErrorCode, currentVersion: status.currentVersion };
+  }
   switch (status.state) {
     case 'available':
     case 'ready':
@@ -178,6 +230,8 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
         busy: status.busy === true,
         platform: status.platform,
         ready: status.state === 'ready',
+        ...verified,
+        ...(legacyChannel ? { legacyChannel } : {}),
       };
     case 'downloading':
     case 'relaunching':
@@ -189,19 +243,45 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
         targetVersion: status.targetVersion,
       };
     case 'up-to-date':
-      return { kind: 'up-to-date', currentVersion: status.currentVersion };
+      return legacyChannel
+        ? { kind: 'unavailable', currentVersion: status.currentVersion, reason: 'legacy_channel_unverified' }
+        : { kind: 'up-to-date', currentVersion: status.currentVersion, ...verified };
     case 'unsupported':
       return { kind: 'unsupported' };
     case 'failed':
-      return { kind: 'unavailable' };
+      return { kind: 'unavailable', reason: status.lastErrorCode ?? status.errorCode, currentVersion: status.currentVersion };
   }
 }
 
+function preserveSameVersionVerification(
+  previous: PeerUpdateEntry | undefined,
+  next: PeerUpdateEntry,
+): PeerUpdateEntry {
+  if (!previous) return next;
+  if (
+    previous.kind === 'up-to-date'
+    && next.kind === 'up-to-date'
+    && previous.verifiedAt !== undefined
+    && next.verifiedAt === undefined
+    && previous.currentVersion === next.currentVersion
+  ) {
+    return { ...next, verifiedAt: previous.verifiedAt };
+  }
+  if (
+    previous.kind === 'available'
+    && next.kind === 'available'
+    && previous.verifiedAt !== undefined
+    && next.verifiedAt === undefined
+    && previous.currentVersion === next.currentVersion
+    && previous.targetVersion === next.targetVersion
+  ) {
+    return { ...next, verifiedAt: previous.verifiedAt };
+  }
+  return next;
+}
+
 function isUnsupportedChannelError(error: unknown): boolean {
-  const code = error instanceof DeviceLinkError
-    ? String(error.code)
-    : (error as { code?: unknown } | null)?.code;
-  return code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY';
+  return error === 'CHANNEL_NOT_ALLOWED' || error === 'UNSUPPORTED_CAPABILITY';
 }
 
 function errorMessageOf(error: unknown): string {
@@ -213,7 +293,7 @@ async function askPeerUpdate(
   invoke: PeerAppUpdateInvoker,
   deviceId: string,
   request: PeerAppUpdateRequest,
-): Promise<{ ok: true; result: unknown } | { ok: false; unsupported: boolean; message: string }> {
+): Promise<{ ok: true; result: unknown } | { ok: false; unsupported: boolean; code?: string; message: string }> {
   try {
     const result = await invoke<unknown>(deviceId, PEER_APP_UPDATE_CHANNEL, [request], {
       background: true,
@@ -221,35 +301,38 @@ async function askPeerUpdate(
     });
     return { ok: true, result };
   } catch (error) {
+    const code = error instanceof DeviceLinkError ? String(error.code) : (error as { code?: unknown } | null)?.code;
     return {
       ok: false,
-      unsupported: isUnsupportedChannelError(error),
+      unsupported: isUnsupportedChannelError(code),
+      code: typeof code === 'string' ? code : undefined,
       message: errorMessageOf(error),
     };
   }
 }
 
-/**
- * 设备上报的版本变化时校正缓存:正好升到目标版本 → 立即记为 up-to-date;
- * 变成其他版本(经别的途径更新或跳到更新的版本)→ 丢弃旧缓存并解除冷却,下一次 probe 重新查询。
- */
+export function suspendMobilePeerUpdateVerification(deviceId: string): void {
+  watchAbort.get(deviceId)?.();
+  dropInflightProbe(deviceId);
+  bumpPolicyRevision(deviceId);
+  probedAt.delete(deviceId);
+  policies.delete(deviceId);
+  if (entries.get(deviceId)?.kind !== 'updating') setEntry(deviceId, null);
+  else publish();
+}
+
 export function syncMobilePeerUpdateVersion(deviceId: string, observedVersion: string | null | undefined): void {
   const clean = typeof observedVersion === 'string' ? observedVersion.trim() : '';
-  if (!clean) return;
-  // 按另一个版本发起、尚未返回的查询结果可能是旧状态:作废它,后续查询重新发起,旧结果不写缓存。
+  if (!clean || observedVersions.get(deviceId) === clean) return;
+  observedVersions.set(deviceId, clean);
   const inflightVersion = probingVersion.get(deviceId);
   if (probing.has(deviceId) && inflightVersion !== undefined && inflightVersion !== clean) {
     dropInflightProbe(deviceId);
   }
   const current = entries.get(deviceId);
   if (!current || !('currentVersion' in current) || current.currentVersion === clean) return;
-  watchAbort.get(deviceId)?.();
+  if (current.kind === 'updating') return;
   dropInflightProbe(deviceId);
-  if ((current.kind === 'updating' || current.kind === 'available') && current.targetVersion === clean) {
-    probedAt.set(deviceId, Date.now());
-    setEntry(deviceId, { kind: 'up-to-date', currentVersion: clean });
-    return;
-  }
   probedAt.delete(deviceId);
   setEntry(deviceId, null);
 }
@@ -257,14 +340,12 @@ export function syncMobilePeerUpdateVersion(deviceId: string, observedVersion: s
 export async function probeMobilePeerUpdate(
   invoke: PeerAppUpdateInvoker,
   deviceId: string,
-  options: { force?: boolean; observedVersion?: string | null; now?: () => number } = {},
+  options: { force?: boolean; silent?: boolean; observedVersion?: string | null; now?: () => number } = {},
 ): Promise<PeerUpdateEntry> {
   const now = options.now ?? Date.now;
   syncMobilePeerUpdateVersion(deviceId, options.observedVersion);
   const existing = entries.get(deviceId);
 
-  // 只有仍在跟踪的更新才跳过普通 probe;跟踪已结束(到达次数上限或首次 probe 就遇到下载中)
-  // 的 updating 缓存照常查询,否则下载失败或下载完未安装时会一直卡在「更新中」。
   if (existing?.kind === 'updating' && watchAbort.has(deviceId) && !options.force) {
     return existing;
   }
@@ -275,43 +356,74 @@ export async function probeMobilePeerUpdate(
   }
 
   const inflight = probing.get(deviceId);
-  if (inflight) return inflight;
+  if (inflight && (!options.force || freshProbes.has(deviceId))) {
+    if (options.force && !options.silent && existing?.kind !== 'updating') {
+      setEntry(deviceId, { kind: 'checking' });
+    }
+    return inflight;
+  }
 
   const owner = getMobileAuthOwner();
-  if (!existing) {
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const probePolicyRev = currentPolicyRevision(deviceId);
+  if (options.force) watchAbort.get(deviceId)?.();
+  if (!existing || (options.force && !options.silent && existing.kind !== 'updating')) {
     setEntry(deviceId, { kind: 'checking' });
   }
 
-  const req = askPeerUpdate(invoke, deviceId, { action: 'status' }).then((reply) => {
+  const req = askPeerUpdate(invoke, deviceId, {
+    action: 'status',
+    ...(options.force ? { forceRefresh: true } : {}),
+  }).then((reply) => {
     const stillCurrent = probing.get(deviceId) === req;
     if (stillCurrent) dropInflightProbe(deviceId);
-    if (!isMobileAuthOwnerCurrent(owner)) {
+    if (!isMobileAuthOwnerCurrent(owner) || getSelfHostedRelayRouteGeneration() !== relayGeneration) {
       return { kind: 'unavailable' } as PeerUpdateEntry;
     }
-    // 已被版本变化作废(或被更新的查询取代):结果可能对应旧版本,不写缓存、不重置冷却。
     if (!stillCurrent) {
       return entries.get(deviceId) ?? ({ kind: 'unavailable' } as PeerUpdateEntry);
     }
     let next: PeerUpdateEntry;
+    let nextPolicyStatus: PeerAppUpdateStatus | null = null;
     if (!reply.ok) {
-      next = reply.unsupported ? { kind: 'unsupported' } : { kind: 'unavailable' };
+      next = reply.unsupported ? { kind: 'unsupported' } : {
+        kind: 'unavailable',
+        ...(reply.code ? { reason: reply.code } : {}),
+      };
     } else {
       const parsed = parsePeerAppUpdateStatus(reply.result);
-      next = parsed ? entryFromStatus(parsed) : { kind: 'unavailable' };
+      nextPolicyStatus = parsed;
+      const stillOnPreviousVersion = existing?.kind === 'updating'
+        && parsed?.state === 'up-to-date' && parsed.currentVersion === existing.currentVersion;
+      if (stillOnPreviousVersion) {
+        next = {
+          kind: 'unavailable',
+          reason: parsed?.lastErrorCode ?? 'running_previous_version',
+          currentVersion: parsed?.currentVersion,
+        };
+      } else if (!parsed) {
+        next = { kind: 'unavailable' };
+      } else {
+        const parsedEntry = entryFromStatus(parsed, options.force ? now() : undefined);
+        next = options.force ? parsedEntry : preserveSameVersionVerification(existing, parsedEntry);
+      }
     }
     if (entries.get(deviceId)?.kind === 'updating' && watchAbort.has(deviceId) && next.kind !== 'updating') {
       return entries.get(deviceId)!;
     }
+    if (currentPolicyRevision(deviceId) === probePolicyRev) {
+      readPolicy(deviceId, nextPolicyStatus);
+    }
     probedAt.set(deviceId, now());
     setEntry(deviceId, next);
-    // 电脑端已在下载/重启(例如由另一台设备发起)而本机没有跟踪时,接上同一套有界跟踪。
     if (next.kind === 'updating' && !watchAbort.has(deviceId)) {
-      watchUpdatingPeer(invoke, deviceId, next.targetVersion, next.phase, owner);
+      watchUpdatingPeer(invoke, deviceId, next.targetVersion, next.phase, owner, relayGeneration);
     }
     return next;
   });
 
   probing.set(deviceId, req);
+  if (options.force) freshProbes.add(deviceId);
   const observed = typeof options.observedVersion === 'string' ? options.observedVersion.trim() : '';
   if (observed) probingVersion.set(deviceId, observed);
   else probingVersion.delete(deviceId);
@@ -324,10 +436,12 @@ export async function probeMobilePeerUpdates(
   options: { force?: boolean; now?: () => number; shouldContinue?: () => boolean } = {},
 ): Promise<void> {
   if (targets.length === 0) return;
-  // 整批固定在发起时的账号;页面失焦/切后台(shouldContinue=false)或换账号后不再领取剩余设备,
-  // 已发出的请求照常结束。
   const owner = getMobileAuthOwner();
-  const canContinue = () => isMobileAuthOwnerCurrent(owner) && (options.shouldContinue?.() ?? true);
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const canContinue = () =>
+    isMobileAuthOwnerCurrent(owner)
+    && getSelfHostedRelayRouteGeneration() === relayGeneration
+    && (options.shouldContinue?.() ?? true);
   let cursor = 0;
   const workerCount = Math.min(MAX_CONCURRENT_PROBES, targets.length);
   const workers = Array.from({ length: workerCount }, async () => {
@@ -351,6 +465,7 @@ function watchUpdatingPeer(
   expectedVersion: string,
   initialPhase: 'downloading' | 'relaunching',
   owner: MobileAuthOwnerGeneration,
+  relayGeneration: number,
   onBackgroundError?: (errorCode: string) => void,
 ): void {
   watchAbort.get(deviceId)?.();
@@ -358,6 +473,9 @@ function watchUpdatingPeer(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let phase: 'downloading' | 'relaunching' = initialPhase;
   let ticks = 0;
+
+  const isScopeCurrent = () =>
+    isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
 
   const stop = () => {
     stopped = true;
@@ -368,39 +486,41 @@ function watchUpdatingPeer(
   watchAbort.set(deviceId, stop);
 
   const schedule = () => {
-    if (stopped || !isMobileAuthOwnerCurrent(owner)) {
+    if (stopped || !isScopeCurrent()) {
       stop();
       return;
     }
     const maxTicks = phase === 'downloading' ? MAX_DOWNLOAD_TICKS : MAX_RELAUNCH_TICKS;
     if (ticks >= maxTicks) {
-      // 跟踪次数用完仍没有终态(例如下载卡住):设备一直在线时不会再有别的查询触发,
-      // 留着 updating 会一直显示「更新中」。丢掉缓存并解除冷却,下一次查询重新取状态。
       stop();
       probedAt.delete(deviceId);
-      if (entries.get(deviceId)?.kind === 'updating') setEntry(deviceId, null);
+      const current = entries.get(deviceId);
+      if (current?.kind === 'updating') setEntry(deviceId, { kind: 'unavailable', reason: 'restart_unverified' });
       return;
     }
     const delay = phase === 'downloading' ? WATCH_DOWNLOAD_INTERVAL_MS : WATCH_RELAUNCH_INTERVAL_MS;
     timer = setTimeout(async () => {
       timer = null;
-      if (stopped || !isMobileAuthOwnerCurrent(owner)) {
+      if (stopped || !isScopeCurrent()) {
         stop();
         return;
       }
       ticks += 1;
+      const watchPolicyRev = currentPolicyRevision(deviceId);
       const reply = await askPeerUpdate(invoke, deviceId, { action: 'status' });
-      if (stopped || !isMobileAuthOwnerCurrent(owner)) {
+      if (stopped || !isScopeCurrent()) {
         stop();
         return;
       }
       if (!reply.ok) {
-        // relaunching 期间断开属于预期行为(目标电脑正在重启);停止轮询,待重连后版本号同步。
-        if (phase === 'relaunching') {
+        if (reply.unsupported) {
           stop();
+          setEntry(deviceId, { kind: 'unsupported' });
           return;
         }
-        schedule();
+        stop();
+        probedAt.delete(deviceId);
+        setEntry(deviceId, { kind: 'unavailable', reason: reply.code ?? 'restart_unverified' });
         return;
       }
       const status = parsePeerAppUpdateStatus(reply.result);
@@ -408,44 +528,41 @@ function watchUpdatingPeer(
         schedule();
         return;
       }
-      const next = entryFromStatus(status);
       if (status.state === 'downloading' || status.state === 'relaunching') {
         if (status.state === 'relaunching' && phase !== 'relaunching') {
           phase = 'relaunching';
           ticks = 0;
         }
-        // 缺少 targetVersion 时 next 退化为 unavailable；保留已知 updating 状态等下一轮轮询。
+        const next = entryFromStatus(status);
         if (next.kind === 'updating') {
           setEntry(deviceId, next);
         }
         schedule();
         return;
       }
-      probedAt.set(deviceId, Date.now());
-      setEntry(deviceId, next);
       stop();
-      // 终态失败由 status.errorCode 表示;lastErrorCode 只是附在正常状态上的近期后台失败。
       const failureCode = status.state === 'failed'
         ? status.errorCode ?? status.lastErrorCode ?? 'PEER_APP_UPDATE_FAILED'
         : status.lastErrorCode;
       if (failureCode && status.currentVersion !== expectedVersion) {
+        if (currentPolicyRevision(deviceId) === watchPolicyRev) {
+          readPolicy(deviceId, status);
+        }
+        setEntry(deviceId, { kind: 'unavailable', reason: failureCode, currentVersion: status.currentVersion });
         onBackgroundError?.(failureCode);
+        return;
       }
+      await probeMobilePeerUpdate(invoke, deviceId, { force: true });
     }, delay);
   };
 
   schedule();
 }
 
-/**
- * 失败原因是确认框里的目标版本已过期(版本变了或已无可装更新)。
- * startMobilePeerUpdate 已强制重新探测,调用方应关闭旧确认框,而不是让用户原样重试旧版本。
- */
 export function isStalePeerUpdateTarget(result: Extract<StartPeerUpdateResult, { ok: false }>): boolean {
   return result.code === 'PEER_APP_UPDATE_VERSION_CHANGED' || result.code === 'PEER_APP_UPDATE_NO_UPDATE';
 }
 
-/** 二次确认后触发目标电脑的 Cindy 内置更新。 */
 export async function startMobilePeerUpdate(
   invoke: PeerAppUpdateInvoker,
   deviceId: string,
@@ -454,14 +571,14 @@ export async function startMobilePeerUpdate(
   onBackgroundError?: (errorCode: string) => void,
 ): Promise<StartPeerUpdateResult> {
   const owner = getMobileAuthOwner();
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
   const reply = await askPeerUpdate(invoke, deviceId, { action: 'install', expectedVersion });
-  if (!isMobileAuthOwnerCurrent(owner)) {
+  if (!isMobileAuthOwnerCurrent(owner) || getSelfHostedRelayRouteGeneration() !== relayGeneration) {
     return { ok: false, code: 'UNREACHABLE' };
   }
   if (!reply.ok) {
     const code = peerAppUpdateErrorCode(reply.message);
     if (code === 'PEER_APP_UPDATE_VERSION_CHANGED' || code === 'PEER_APP_UPDATE_NO_UPDATE') {
-      // 目标版本已过期:作废可能还在途的旧查询,确保恢复探测发出新请求而不是复用旧 Promise。
       dropInflightProbe(deviceId);
       void probeMobilePeerUpdate(invoke, deviceId, { force: true });
     }
@@ -477,6 +594,33 @@ export async function startMobilePeerUpdate(
     currentVersion,
     targetVersion: accepted.targetVersion,
   });
-  watchUpdatingPeer(invoke, deviceId, accepted.targetVersion, accepted.state, owner, onBackgroundError);
+  watchUpdatingPeer(invoke, deviceId, accepted.targetVersion, accepted.state, owner, relayGeneration, onBackgroundError);
   return { ok: true, state: accepted.state, targetVersion: accepted.targetVersion };
+}
+
+export async function saveMobilePeerUpdatePolicy(
+  invoke: PeerAppUpdateInvoker,
+  deviceId: string,
+  patch: MobilePeerUpdatePolicyPatch,
+): Promise<boolean> {
+  const owner = getMobileAuthOwner();
+  if (!policies.has(deviceId)) return false;
+  const startRev = bumpPolicyRevision(deviceId);
+  const reply = await askPeerUpdate(invoke, deviceId, { action: 'set-policy', ...patch });
+  if (!isMobileAuthOwnerCurrent(owner)) return false;
+  const readback = await askPeerUpdate(invoke, deviceId, { action: 'status' });
+  if (!isMobileAuthOwnerCurrent(owner)) return false;
+  if (currentPolicyRevision(deviceId) !== startRev) return false;
+  bumpPolicyRevision(deviceId);
+  const policy = readPolicy(deviceId, readback.ok ? parsePeerAppUpdateStatus(readback.result) : null);
+  publish();
+  if (!reply.ok || !policy) return false;
+  const window = patch.autoUpdateWindow;
+  return (patch.autoRelaunchOnIdle === undefined || patch.autoRelaunchOnIdle === policy.autoRelaunchOnIdle)
+    && (window === undefined || (
+      window === null
+        ? policy.autoUpdateWindow === null
+        : window.startHour === policy.autoUpdateWindow?.startHour
+          && window.durationHours === policy.autoUpdateWindow.durationHours
+    ));
 }

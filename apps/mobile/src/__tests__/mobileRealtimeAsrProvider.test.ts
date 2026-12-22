@@ -16,7 +16,6 @@ import {
   createMobileAsrProvider,
 } from '@/session/mobileRealtimeAsrProvider';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -132,8 +131,6 @@ function credential(overrides: Partial<StoredMobileVoiceCredential> = {}): Store
   };
 }
 
-// 托管票据建连:direct-dial(credential key 直拨上游)已删除,测试用一个从
-// credential 派生等价 URL/token 的 connectionProvider 模拟 voice-server 票据。
 function managedWsUrl(cred: StoredMobileVoiceCredential): string {
   const base = new URL(cred.proxyBaseUrl);
   const endpoint = new URL(cred.asr.endpointPath ?? '', 'https://placeholder.invalid');
@@ -183,9 +180,6 @@ function volcengineProvider(options: VolcengineProviderOptions): MobileVolcengin
 }
 
 describe('mobileRealtimeAsrProvider', () => {
-  // Empty completions used to discard PCM in both fallback protocols. Exercise
-  // the controller/provider boundary, including Qwen's bound, young unbound,
-  // and missing-commit paths, so reconnecting alone cannot pass this test.
   it.each(['openai', 'qwen_bound', 'qwen_unbound', 'qwen_no_commit'] as const)(
     'replays audio after an empty fallback completion and recovers text: %s', async (scenario) => {
       vi.useFakeTimers();
@@ -285,7 +279,7 @@ describe('mobileRealtimeAsrProvider', () => {
       const retry = FakeSocket.instances[1];
       retry.open();
       await vi.advanceTimersByTimeAsync(0);
-      expect(retry.sent).toHaveLength(3); // initial request, original PCM, final silence
+      expect(retry.sent).toHaveLength(3);
       expect(retry.sent[1]).toEqual(first.sent[1]);
       retry.rawMessage(volcengineTranscriptPacket('找回这句话', true, true));
       await stopping;
@@ -1007,6 +1001,7 @@ describe('mobileRealtimeAsrProvider', () => {
     });
     const events: string[] = [];
     provider.onEvent((event) => {
+      if (event.type === 'connected') events.push('connected');
       if (event.type === 'partial') events.push(`partial:${event.text}`);
     });
 
@@ -1034,7 +1029,7 @@ describe('mobileRealtimeAsrProvider', () => {
         sample_rate: 16000,
       },
     });
-    expect(events).toEqual(['partial:fallback text']);
+    expect(events).toEqual(['connected', 'partial:fallback text']);
   });
 
   it('uses the websocket close status when a generic RN connect error is followed by 403', async () => {
@@ -1938,7 +1933,7 @@ describe('mobileRealtimeAsrProvider', () => {
     await runScenario('hello', 'hello', 'hello', 'hello hello');
   });
 
-  it('forwards personal dictionary hotwords and recent context to Qwen, OpenAI, and Volcengine mobile providers', async () => {
+  it('forwards dictionary hotwords to Qwen/OpenAI and adds dialog context for Volcengine mobile providers', async () => {
     const hints = {
       hotwords: ['PostgreSQL', 'Cindy'],
       recentContext: ['排查线上数据库'],
@@ -1953,8 +1948,18 @@ describe('mobileRealtimeAsrProvider', () => {
     );
     expect((qwenUpdate.session as { input_audio_transcription: Record<string, unknown> }).input_audio_transcription).toEqual({
       language: 'zh',
-      corpus: { text: 'PostgreSQL, Cindy\n排查线上数据库' },
+      corpus: { text: 'PostgreSQL, Cindy' },
     });
+
+    const qwenHistoryOnly = buildSessionUpdateMessage(
+      'qwen3-asr-flash-realtime',
+      'zh-CN',
+      16000,
+      'qwen-asr-server-vad',
+      { hotwords: [], recentContext: ['排查线上数据库'] },
+    );
+    expect((qwenHistoryOnly.session as { input_audio_transcription: Record<string, unknown> }).input_audio_transcription)
+      .toEqual({ language: 'zh' });
 
     const openAiUpdate = buildSessionUpdateMessage(
       'gpt-4o-transcribe',
@@ -2118,7 +2123,6 @@ describe('mobileRealtimeAsrProvider', () => {
     await expect(started).rejects.toThrow('session rejected upstream');
     expect(socket.readyState).toBe(3);
 
-    // If a fallback retry without prompt also fails with an error, start rejects instead of looping.
     FakeSocket.instances = [];
     const retryFailsProvider = realtimeProvider({
       credential: credential({

@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import type {
   DedicatedScheduleSessionRequest,
   ProvisionedDedicatedScheduleSession,
 } from '@cindy/mcps';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { getDbClient } from '../localDb/client/current.js';
-import { botSessionLinks, sessions } from '../localDb/schema.js';
+import { botProfiles, botSessionLinks, recentWorkdirs, sessions } from '../localDb/schema.js';
 import { openSession, type OpenedSessionRow, type SessionOpenBody } from '../localDb/sessionOpening.js';
 import { deleteUnsentSessionRow, removeEmptyDialogueDir } from '../localDb/provisionalSessions.js';
 import { resolveSessionProject } from '../mcp-integrations/projectManagementCore.js';
@@ -17,17 +18,17 @@ import {
   type HandoffWorktreeDeps,
 } from './handoffWorktree.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
-import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
+import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
+import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
+import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
 
 export type DedicatedScheduleSessionSourceRow = typeof sessions.$inferSelect;
 
 export interface DedicatedScheduleSessionPorts {
-  /** Capture current owner/profile-hold fence; returned guard throws when stale. */
   captureOwner(): () => void;
-  /** Optional host-level check (e.g. TaskAction / plugin invocation still current). */
+  captureBotCreation(sourceSessionId: string, botId: string, assertOwner: () => void): Promise<((sessionId: string) => Promise<void>) | null>;
   assertActionCurrent?: () => Promise<void> | void;
-  /** Optional host-specific admissibility check on the source task. */
   assertSourceAllowed?: (
     row: DedicatedScheduleSessionSourceRow,
     botRole: string | null,
@@ -36,12 +37,101 @@ export interface DedicatedScheduleSessionPorts {
   openSession?: typeof openSession;
   resolveSessionProject?: typeof resolveSessionProject;
   validateWorkingDir?: typeof validateHandoffWorkingDir;
+  resolveGitHubRepos?: (dir: string) => Promise<ReadonlySet<string>>;
   worktree: Omit<HandoffWorktreeDeps, 'createId'>;
   discardWorktree: (sessionId: string, worktreePath: string) => Promise<unknown>;
   deleteUnsentSessionRow?: typeof deleteUnsentSessionRow;
   removeEmptyDialogueDir?: typeof removeEmptyDialogueDir;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   broadcastCreated: (sessionId: string) => void;
   createId?: () => string;
+}
+
+const MAX_GIT_CONFIG_BYTES = 256 * 1024;
+const MAX_GIT_ASCENT = 32;
+const MAX_CANDIDATE_REPO_CHECKS = 40;
+const MAX_CANDIDATE_PROJECT_ROWS = 500;
+
+function extractGitHubSlugFromRemoteUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+  const match = /(?:github\.com[:/])([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(trimmed);
+  return match ? match[1].toLowerCase() : null;
+}
+
+async function resolveGitConfigPath(startDir: string): Promise<string | null> {
+  let dir: string;
+  try {
+    dir = await fs.promises.realpath(startDir);
+  } catch {
+    return null;
+  }
+  for (let depth = 0; depth < MAX_GIT_ASCENT; depth += 1) {
+    const dotGit = path.join(dir, '.git');
+    let st: fs.Stats;
+    try {
+      st = await fs.promises.lstat(dotGit);
+    } catch {
+      const parent = path.dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+      continue;
+    }
+    if (st.isDirectory()) {
+      return path.join(dotGit, 'config');
+    }
+    if (!st.isFile() || st.size <= 0 || st.size > 4096) return null;
+    try {
+      const raw = await fs.promises.readFile(dotGit, 'utf8');
+      const match = /^gitdir:\s*([^\r\n\0]+?)\s*$/m.exec(raw);
+      if (!match) return null;
+      const gitDir = await fs.promises.realpath(path.resolve(dir, match[1].trim()));
+      const commonPath = path.join(gitDir, 'commondir');
+      try {
+        const commonSt = await fs.promises.lstat(commonPath);
+        if (commonSt.isFile() && commonSt.size > 0 && commonSt.size <= 4096) {
+          const rawCommon = (await fs.promises.readFile(commonPath, 'utf8')).trim();
+          if (rawCommon && !/[\r\n\0]/.test(rawCommon)) {
+            const commonDir = await fs.promises.realpath(path.resolve(gitDir, rawCommon));
+            return path.join(commonDir, 'config');
+          }
+        }
+      } catch {
+      }
+      return path.join(gitDir, 'config');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function readDirGitHubRepos(dir: string): Promise<ReadonlySet<string>> {
+  const slugs = new Set<string>();
+  const configPath = await resolveGitConfigPath(dir);
+  if (!configPath) return slugs;
+  try {
+    const st = await fs.promises.stat(configPath);
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_GIT_CONFIG_BYTES) return slugs;
+    const text = await fs.promises.readFile(configPath, 'utf8');
+    let inRemote = false;
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+      if (trimmed.startsWith('[')) {
+        inRemote = /^\[remote\s+"[^"]+"\]/i.test(trimmed);
+        continue;
+      }
+      if (!inRemote) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = trimmed.slice(0, eqIdx).trim().toLowerCase();
+      if (key !== 'url') continue;
+      const slug = extractGitHubSlugFromRemoteUrl(trimmed.slice(eqIdx + 1));
+      if (slug) slugs.add(slug);
+    }
+  } catch {
+  }
+  return slugs;
 }
 
 function isSamePathOrUnder(a: string, b: string): boolean {
@@ -54,17 +144,6 @@ function isSamePathOrUnder(a: string, b: string): boolean {
   return na === nb || na.startsWith(nb + path.sep);
 }
 
-/**
- * Shared Electron-free provisioner for `schedule_create({ dedicatedSession })`.
- *
- * Opens a durable Cindy session row inheriting project placement, working directory,
- * default execution route, and `permissionMode` (clamped via `permissionModeOrAsk`,
- * never escalating) from `sourceSessionId`, plus an isolated managed worktree when
- * requested — with zero LLM turns and zero agent process startup.
- *
- * Desktop (`mcp-providers.ts`) and Node Host (`apps/host/src/main.ts`) both wire
- * this single implementation.
- */
 export function createDedicatedScheduleSessionProvisioner(
   ports: DedicatedScheduleSessionPorts,
 ): (request: DedicatedScheduleSessionRequest) => Promise<ProvisionedDedicatedScheduleSession> {
@@ -72,6 +151,7 @@ export function createDedicatedScheduleSessionProvisioner(
   const open = ports.openSession ?? openSession;
   const resolveProject = ports.resolveSessionProject ?? resolveSessionProject;
   const validateDir = ports.validateWorkingDir ?? validateHandoffWorkingDir;
+  const resolveGitHubRepos = ports.resolveGitHubRepos ?? readDirGitHubRepos;
   const deleteRow = ports.deleteUnsentSessionRow ?? deleteUnsentSessionRow;
   const cleanupDialogueDir = ports.removeEmptyDialogueDir ?? removeEmptyDialogueDir;
   const nextId = ports.createId ?? (() => randomUUID());
@@ -96,7 +176,9 @@ export function createDedicatedScheduleSessionProvisioner(
     const [found] = await db
       .select({
         row: sessions,
+        botId: botSessionLinks.botId,
         botRole: botSessionLinks.role,
+        botLinkArchivedAt: botSessionLinks.archivedAt,
       })
       .from(sessions)
       .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
@@ -108,6 +190,33 @@ export function createDedicatedScheduleSessionProvisioner(
       throw new Error(`[NOT_FOUND] source session ${request.sourceSessionId} not found`);
     }
     const { row: sourceRow, botRole } = found;
+    let sourceBotId: string | undefined;
+    let sourceBotName: string | undefined;
+    if (
+      found.botId &&
+      found.botLinkArchivedAt == null &&
+      (botRole === 'canonical' ||
+        botRole === 'thread' ||
+        botRole === 'channel' ||
+        botRole === 'group' ||
+        botRole === 'routine' ||
+        botRole === 'collab')
+    ) {
+      let profile: { displayName: string; status: string } | undefined;
+      try {
+        [profile] = await db
+          .select({ displayName: botProfiles.displayName, status: botProfiles.status })
+          .from(botProfiles)
+          .where(eq(botProfiles.id, found.botId))
+          .limit(1);
+      } catch {
+        profile = undefined;
+      }
+      if (!profile || profile.status !== 'deleting') {
+        sourceBotId = found.botId;
+        sourceBotName = profile?.displayName || found.botId;
+      }
+    }
     if (sourceRow.remoteHostId) {
       throw new Error('[UNSUPPORTED_CAPABILITY] dedicatedSession is not supported for remote SSH tasks');
     }
@@ -133,7 +242,7 @@ export function createDedicatedScheduleSessionProvisioner(
       explicitWorkingDir = checkedDir.dir;
     }
 
-    const project = await resolveProject({
+    let project = await resolveProject({
       callerSessionId: sourceRow.id,
       ...(explicitWorkingDir !== undefined ? { workingDir: explicitWorkingDir } : {}),
     });
@@ -142,7 +251,7 @@ export function createDedicatedScheduleSessionProvisioner(
       throw new Error(`[INVALID_PARAMS] ${project.message}`);
     }
 
-    const workspaceKind: 'project' | 'dialogue' =
+    let workspaceKind: 'project' | 'dialogue' =
       project.projectDir === null ? 'dialogue' : 'project';
 
     let resolvedWorkingDir: string | undefined;
@@ -152,11 +261,80 @@ export function createDedicatedScheduleSessionProvisioner(
       resolvedWorkingDir = sourceRow.workingDir || project.projectDir || undefined;
     }
 
-    const effectiveDispatcherId =
+    let effectiveDispatcherId =
       explicitWorkingDir !== undefined ? undefined : sourceRow.id;
+    let skippedRepoMismatch = false;
 
-    // Without a dedicated worktree, never pin the new session inside the source
-    // task's managed worktree (it would disappear when the source task archives).
+    const wantRepo = request.expectedRepo?.trim().toLowerCase();
+    if (explicitWorkingDir === undefined && wantRepo && resolvedWorkingDir) {
+      const sourceRepos = await resolveGitHubRepos(resolvedWorkingDir);
+      await checkCurrent();
+      if (sourceRepos.size > 0 && !sourceRepos.has(wantRepo)) {
+        const candidates: string[] = [];
+        const seenCandidates = new Set<string>();
+        const addCandidate = (raw: string | null | undefined) => {
+          const trimmed = typeof raw === 'string' ? raw.trim() : '';
+          if (!trimmed || !path.isAbsolute(trimmed)) return;
+          const key = process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
+          if (seenCandidates.has(key)) return;
+          seenCandidates.add(key);
+          candidates.push(trimmed);
+        };
+        for (const wt of ports.worktree.listAll()) addCandidate(wt.baseRepo);
+        try {
+          const registered = await db
+            .select({ path: recentWorkdirs.path })
+            .from(recentWorkdirs)
+            .orderBy(desc(recentWorkdirs.lastUsedAt))
+            .limit(MAX_CANDIDATE_PROJECT_ROWS);
+          await checkCurrent();
+          for (const row of registered) addCandidate(row.path);
+        } catch {
+        }
+        try {
+          const rows = await db
+            .selectDistinct({ projectDir: sessions.projectDir })
+            .from(sessions)
+            .limit(MAX_CANDIDATE_PROJECT_ROWS);
+          await checkCurrent();
+          for (const row of rows) addCandidate(row.projectDir);
+        } catch {
+        }
+        let matchedWorkingDir: string | undefined;
+        let checked = 0;
+        for (const candidate of candidates) {
+          if (checked >= MAX_CANDIDATE_REPO_CHECKS) break;
+          if (isSamePathOrUnder(candidate, resolvedWorkingDir) && isSamePathOrUnder(resolvedWorkingDir, candidate)) continue;
+          checked += 1;
+          const repos = await resolveGitHubRepos(candidate);
+          await checkCurrent();
+          if (!repos.has(wantRepo)) continue;
+          const validated = await validateDir(candidate);
+          await checkCurrent();
+          if (!validated.ok) continue;
+          const candidateProject = await resolveProject({
+            callerSessionId: sourceRow.id,
+            projectDir: validated.dir,
+            workingDir: validated.dir,
+          });
+          await checkCurrent();
+          if (!candidateProject.ok) continue;
+          matchedWorkingDir = validated.dir;
+          break;
+        }
+        if (matchedWorkingDir) {
+          resolvedWorkingDir = matchedWorkingDir;
+          effectiveDispatcherId = undefined;
+        } else {
+          resolvedWorkingDir = undefined;
+          effectiveDispatcherId = undefined;
+          workspaceKind = 'dialogue';
+          project = { ok: true, projectDir: null };
+          skippedRepoMismatch = true;
+        }
+      }
+    }
+
     if (useWorktreeMode === false && !explicitWorkingDir && resolvedWorkingDir) {
       const own = ports.worktree.getForSession(sourceRow.id);
       if (own && isSamePathOrUnder(resolvedWorkingDir, own.path)) {
@@ -178,25 +356,86 @@ export function createDedicatedScheduleSessionProvisioner(
     }
     const normalizedAgentKind: NonNullable<SessionOpenBody['agentKind']> = rawAgentKind;
     const inheritedPermissionMode = permissionModeOrAsk(sourceRow.permissionMode);
+    const sourceMessageClientId = await readSessionSenderMessageAnchor(db, sourceRow.id);
+    const inheritedOrigin = parseSessionCreatedBy(sourceRow.createdBySession ?? null);
     const createdBySession =
       buildSessionCreatedBy({
         sessionId: sourceRow.id,
         title: sourceRow.title,
+        botId: sourceBotId,
+        botName: sourceBotName,
+        groupId: sourceBotId ? undefined : inheritedOrigin?.groupId,
+        groupName: sourceBotId ? undefined : inheritedOrigin?.groupName,
+        messageClientId: sourceMessageClientId,
       }) ?? undefined;
+    const recordBotCreation =
+      sourceBotId
+        ? await ports.captureBotCreation(sourceRow.id, sourceBotId, assertOwner).catch(() => null)
+        : null;
     const sessionTitle = request.title?.trim() || undefined;
+
+    let sessionAgentKind: NonNullable<SessionOpenBody['agentKind']> = normalizedAgentKind;
+    let sessionModel: SessionOpenBody['model'] = sourceRow.model;
+    let sessionProviderId: SessionOpenBody['providerId'] = sourceRow.providerId;
+    let sessionEffort: string | undefined = sourceRow.effort || undefined;
+    let sessionFastMode: boolean | 'ultrafast' = normalizedAgentKind === 'acp' ? false : (sourceRow.fastMode ?? false);
+    let sessionAgentDeviceId: string | undefined = sourceRow.agentDeviceId || undefined;
+    let preparedModelGroup: ModelGroupStartPrepared | null = null;
+
+    const requestedGroupId = request.modelGroup?.trim();
+    if (requestedGroupId && ports.modelGroupStart) {
+      const routeContext = request.modelRoute?.effort || request.modelRoute?.fastMode
+        ? {
+            ...(request.modelRoute.effort ? { effort: request.modelRoute.effort } : {}),
+            ...(request.modelRoute.fastMode ? { fastMode: request.modelRoute.fastMode } : {}),
+          }
+        : undefined;
+      preparedModelGroup = await ports.modelGroupStart.prepare(requestedGroupId, {
+        scheduled: true,
+        keptModelName: request.modelRoute?.model?.trim() || sourceRow.model || normalizedAgentKind,
+        localOnly: Boolean(request.modelRoute?.localOnly),
+        ...(routeContext ? { context: routeContext } : {}),
+      }).catch(() => null);
+      await checkCurrent();
+      if (preparedModelGroup?.route) {
+        const { route } = preparedModelGroup;
+        sessionAgentKind = route.agentKind;
+        sessionModel = route.model;
+        sessionProviderId = route.providerId;
+        sessionEffort = route.effort || undefined;
+        sessionFastMode = route.agentKind === 'acp' ? false : (route.fastMode ?? false);
+        sessionAgentDeviceId = route.agentDeviceId || undefined;
+      } else if (request.modelRoute?.model?.trim()) {
+        const rawFallbackKind = request.modelRoute.agentKind === 'claude-code'
+          ? 'cc'
+          : request.modelRoute.agentKind;
+        const fallbackKind: NonNullable<SessionOpenBody['agentKind']> =
+          rawFallbackKind === 'cc' || rawFallbackKind === 'codex' || rawFallbackKind === 'pi' || rawFallbackKind === 'acp'
+            ? rawFallbackKind
+            : normalizedAgentKind;
+        sessionAgentKind = fallbackKind;
+        sessionModel = request.modelRoute.model.trim();
+        sessionProviderId = request.modelRoute.providerId?.trim() || null;
+        sessionEffort = request.modelRoute.effort || undefined;
+        sessionFastMode = fallbackKind === 'acp' ? false : (request.modelRoute.fastMode ?? false);
+        sessionAgentDeviceId = request.modelRoute.agentDeviceId === undefined
+          ? (sourceRow.agentDeviceId || undefined)
+          : (request.modelRoute.agentDeviceId.trim() || undefined);
+      }
+    }
 
     const buildBody = (workingDir: string | undefined): SessionOpenBody => ({
       title: sessionTitle,
-      agentKind: normalizedAgentKind,
-      model: sourceRow.model,
-      providerId: sourceRow.providerId,
-      effort: sourceRow.effort || undefined,
-      fastMode: normalizedAgentKind === 'acp' ? false : (sourceRow.fastMode ?? false),
+      agentKind: sessionAgentKind,
+      model: sessionModel,
+      providerId: sessionProviderId,
+      effort: sessionEffort,
+      fastMode: sessionFastMode,
       permissionMode: inheritedPermissionMode,
       workspaceKind,
       projectDir: project.projectDir,
       workingDir,
-      ...(sourceRow.agentDeviceId ? { agentDeviceId: sourceRow.agentDeviceId } : {}),
+      ...(sessionAgentDeviceId ? { agentDeviceId: sessionAgentDeviceId } : {}),
       ...(createdBySession ? { createdBySession } : {}),
     });
 
@@ -209,6 +448,12 @@ export function createDedicatedScheduleSessionProvisioner(
 
     const makeCommit = (sessionId: string) => () => {
       assertOwner();
+      if (preparedModelGroup) {
+        ports.modelGroupStart?.attach(sessionId, preparedModelGroup.token);
+      }
+      if (recordBotCreation) {
+        void recordBotCreation(sessionId).catch(() => undefined);
+      }
       ports.broadcastCreated(sessionId);
     };
 
@@ -236,7 +481,7 @@ export function createDedicatedScheduleSessionProvisioner(
     } else if (useWorktreeMode === true || baseRef) {
       throw new Error('[INVALID_PARAMS] dedicatedSession.useWorktree requires a project or workingDir');
     } else if (useWorktreeMode === 'auto') {
-      worktreeStatus = 'skipped-non-git';
+      worktreeStatus = skippedRepoMismatch ? 'skipped-repo-mismatch' : 'skipped-non-git';
     }
 
     let allocatedDialogueDir: string | undefined;

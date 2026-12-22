@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { AttachedFile } from '@/lib/fileTypes';
 import {
+  botGroupAttachmentPreview,
   botGroupAttachmentScope,
   botGroupAttachmentSignature,
+  prepareBotGroupAttachmentsForSend,
   refreshPendingBotGroupAttachments,
   botGroupAttachmentRows,
   toBotGroupAttachmentInputs,
@@ -76,7 +78,6 @@ describe('botGroupAttachments', () => {
     expect(botGroupAttachmentSignature([])).not.toBe(botGroupAttachmentSignature(base));
   });
 
-  // The flattened rows are the attachments in sent order, whatever each one is drawn as.
   const order = (rows: ReturnType<typeof botGroupAttachmentRows>) =>
     rows.flatMap((row) => row.kind === 'picture' ? [row.slot] : row.slots)
       .map((slot) => slot.kind === 'pending' ? `${slot.attachment.id}:${slot.state}` : `${slot.attachment.id}:${slot.kind}`);
@@ -89,7 +90,6 @@ describe('botGroupAttachments', () => {
       { id: 'd', name: 'd.pdf', category: 'pdf', mimeType: 'application/pdf', size: 1, url: null, path: null },
       { id: 'e', name: 'shot.PNG', category: 'file', mimeType: '', size: 0, url: null, path: null, state: 'loading' },
     ]);
-    // A PDF with neither address nor path is not silently dropped.
     expect(order(rows)).toEqual(['a:file', 'b:image', 'c:file', 'd:unavailable', 'e:loading']);
     expect(rows.map((row) => row.kind === 'picture' ? row.slot.attachment.id : row.slots.map((slot) => slot.attachment.id).join('+')))
       .toEqual(['a', 'b', 'c+d', 'e']);
@@ -97,7 +97,6 @@ describe('botGroupAttachments', () => {
 
   it('keeps every attachment at its sent position through any arrival order and outcome', () => {
     const names = ['report.pdf', 'photo.png', 'notes.md', 'shot.jpg', 'mock.png'];
-    // What each one turns out to be once it arrives; the `.png` step artifact is a plain file.
     const arrived: BotGroupAttachment[] = [
       { id: '0', name: names[0]!, category: 'pdf', mimeType: 'application/pdf', size: 1, url: null, path: '/tmp/0' },
       { id: '1', name: names[1]!, category: 'image', mimeType: 'image/png', size: 1, url: 'cindy-media://blobs/1.png', path: null },
@@ -107,7 +106,6 @@ describe('botGroupAttachments', () => {
     ];
     const pending = (attachment: BotGroupAttachment, state: 'loading' | 'unavailable'): BotGroupAttachment =>
       ({ ...attachment, category: 'file', mimeType: '', size: 0, url: null, path: null, state });
-    // Every combination of not-yet / failed / arrived for the five slots.
     for (let mask = 0; mask < 3 ** arrived.length; mask += 1) {
       const view = arrived.map((attachment, index) => {
         const state = Math.floor(mask / 3 ** index) % 3;
@@ -115,6 +113,19 @@ describe('botGroupAttachments', () => {
       });
       expect(order(botGroupAttachmentRows(view)).map((entry) => entry.split(':')[0])).toEqual(['0', '1', '2', '3', '4']);
     }
+  });
+
+  it('never displays virtual clipboard paths as file chips', () => {
+    const path = 'clipboard://paste-1';
+    const preview = botGroupAttachmentPreview(attached({ path }));
+    expect(preview.path).toBeNull();
+    expect(order(botGroupAttachmentRows([{ ...preview, path }]))).toEqual(['f1:unavailable']);
+  });
+
+  it.each([undefined, '!', ' '])('rejects unusable clipboard bytes without retry: %s', async base64 => {
+    const file = attached({ path: 'clipboard://paste-1', base64 });
+    await expect(prepareBotGroupAttachmentsForSend([file], 'bot-group:g1'))
+      .rejects.toMatchObject({ retryable: false });
   });
 });
 
@@ -131,14 +142,12 @@ describe('refreshPendingBotGroupAttachments', () => {
     const reads: number[] = [];
     const refreshed = await refreshPendingBotGroupAttachments(loaded, 400, async (before) => {
       reads.push(before);
-      // Each page is the 100 messages before `before`; the second one also reaches unloaded history.
       return before === 201 ? [message(150), message(200, [ready('other')])] : [message(5), message(10, [ready('old')])];
     });
     expect(reads).toEqual([201, 11]);
     expect(refreshed?.map((m) => m.sequence)).toEqual([10, 11, 200, 201, 400]);
     expect(refreshed?.find((m) => m.sequence === 10)?.attachments[0]).toMatchObject({ id: 'old', url: 'cindy-media://blobs/old.png' });
     expect(refreshed?.find((m) => m.sequence === 200)?.attachments[0]).toMatchObject({ id: 'other', category: 'image' });
-    // The page just read is left alone, even while its attachment is still loading.
     expect(refreshed?.find((m) => m.sequence === 400)?.attachments[0]?.state).toBe('loading');
   });
 

@@ -1,10 +1,8 @@
-/** Undiscounted presentation quote; its unit never participates in token cost estimates. */
 export interface SummaryQuote {
   price: number;
   maxPrice?: number;
   unit: string;
   quantity: number;
-  /** Optional charge category; unknown identifiers are retained for forward compatibility. */
   component?: string;
   tier?: string;
   priceType?: "exact" | "estimated";
@@ -14,7 +12,6 @@ export type ModelDisplayPricingSummary = Partial<
   Record<"input" | "output" | "cacheRead" | "cacheWrite", SummaryQuote[]>
 >;
 
-/** Provider presentation only; never used to calculate usage or authorize a model. */
 export interface ModelDisplayPricing {
   items: Array<{
     label: string;
@@ -28,7 +25,6 @@ export interface ModelDisplayPricing {
   summary?: ModelDisplayPricingSummary;
 }
 
-/** The whole table is atomic: never silently drop a charge or billing condition. */
 export function parseModelDisplayPricing(
   value: unknown,
 ): ModelDisplayPricing | undefined {
@@ -66,7 +62,6 @@ export function parseModelDisplayPricing(
   };
 }
 
-/** Invalid optional summaries never discard the independent detailed price table. */
 function parseSummary(value: unknown): ModelDisplayPricingSummary | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return undefined;
@@ -81,7 +76,6 @@ function parseSummary(value: unknown): ModelDisplayPricingSummary | undefined {
     for (const quote of quotes) {
       if (!quote || typeof quote !== "object" || Array.isArray(quote))
         return undefined;
-      // Reuse item validation, then restrict summary qualifiers to exact or estimated.
       const item = parseQuote(quote as Record<string, unknown>);
       if (!item) return undefined;
       const { priceType, ...fields } = item;
@@ -107,7 +101,6 @@ function parseSummary(value: unknown): ModelDisplayPricingSummary | undefined {
       }
       result.push({
         ...fields,
-        // A malformed optional category must never discard an otherwise valid quote.
         ...(typeof quote.component === "string" && /^[a-z][a-z0-9_]{0,31}$/.test(quote.component)
           ? { component: quote.component }
           : {}),
@@ -126,7 +119,6 @@ function text(value: unknown, max: number): value is string {
   );
 }
 
-/** Shared quote fields; summaries additionally reject the item-only starting_at qualifier. */
 function parseQuote(
   row: Record<string, unknown>,
 ): Omit<ModelDisplayPricing["items"][number], "label"> | undefined {

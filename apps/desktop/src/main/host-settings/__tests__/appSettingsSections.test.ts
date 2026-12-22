@@ -19,7 +19,6 @@ import { runtimeSettingsSections } from '../../app-settings/runtime.js';
 import { configureHostSettingsApplication } from '../index.js';
 import { registerHostAppSettingsSections, HOST_APP_SETTINGS_SECTION_IDS } from '../appSettingsSections.js';
 
-// Sections the app already registers, and Host domains that map onto them or stay out of the Agent surface.
 const APP_SECTIONS = ['preferences', 'appearance', 'git-safety', 'goal-defaults', 'agent-resources', 'subagent-models', 'vision-bridge', 'memory', 'auxiliary-models'];
 const NOT_REGISTERED = ['appearance', 'gitSafety', 'agentResource', 'memory', 'subagentModel', 'auxiliaryModel', 'visionBridge',
   'modelVisibility', 'modelContext', 'modelAccess', 'providerNames', 'modelPrices', 'newTaskDefaults', 'personalization',

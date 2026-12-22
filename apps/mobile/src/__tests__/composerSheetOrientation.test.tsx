@@ -73,10 +73,6 @@ vi.mock('@/theme', () => ({ spacing: { sm: 8, lg: 16 }, iconSize: { lg: 20 }, us
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-// PR #7036: existing cases omit aboveContent and never deliver native geometry.
-// Unit coverage exercises the real ComposerSheet's photo visibility and resizing;
-// zero width followed by 653 -> 500 models opening and resizing a Duo sheet.
-// This protects the RN state bridge, while native clipping is checked on-device.
 it('shows the photo strip only after measurement and follows changes to the sheet width', () => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -128,8 +124,6 @@ it('selects a supported native detent when opening and rotating a menu', () => {
   } finally { act(() => root.unmount()); }
 });
 
-// iOS re-check (#12684): at the medium detent an upward swipe expands the sheet instead of scrolling, so a plugin
-// consent with high-risk items could not be read to the end. largeOnly opens large; omitting it keeps both detents.
 it('opens only at the large detent when asked, and keeps medium and large by default', () => {
   const root = createRoot(document.createElement('div'));
   try {
@@ -140,8 +134,6 @@ it('opens only at the large detent when asked, and keeps medium and large by def
   } finally { act(() => root.unmount()); }
 });
 
-// #7658: native appearance/dismissal events guard focus and opening the created group.
-// RN Modal + ScreenStack swallowed row touches on-device; this mock rejects that nesting.
 it('keeps native form actions outside the roster and waits for completed dismissal', () => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -199,7 +191,6 @@ it('keeps native form actions outside the roster and waits for completed dismiss
   } finally { act(() => root.unmount()); }
 });
 
-// DOM mocks cover composition; native scrolling needs simulator/device acceptance.
 it('composes a content-sized RN bridge inside the native scroll component and a sibling footer', () => {
   state.width = 402; state.height = 874;
   const container = document.createElement('div');
@@ -230,13 +221,11 @@ it('keeps self-scrolling companion pages on the existing RN viewport path', () =
     expect(viewport?.querySelector('[data-preserve-position="0"]')?.textContent).toBe('Todo');
     expect(viewport?.textContent).toContain('Save');
     expect(viewport?.querySelector('[data-rn-scroll]')?.textContent).not.toContain('Save');
-    // The hosted viewport keeps the large layout; a medium detent would push the footer off screen.
     expect(presentationDetents).toHaveBeenLastCalledWith(['large'], { selection: 'large' });
   } finally { act(() => root.unmount()); }
 });
 
 
-// #6947: per-row editMode never exposes native handles; it belongs on the Form/List.
 it.each([false, true])('applies requested edit mode to the native container (plain list: %s)', (nativeList) => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -256,9 +245,6 @@ it.each([false, true])('applies requested edit mode to the native container (pla
   } finally { act(() => root.unmount()); }
 });
 
-// Unit regression: ComposerSheet and FormSheet must keep the shared native modal
-// registry active from visible=true through native onDismiss/onFinishTransitioning
-// so the floating task drawer cannot present on top of a dismissing UIKit sheet.
 it('tracks ComposerSheet and FormSheet through dismissal completion and records lifecycle logs', () => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -280,13 +266,11 @@ it('tracks ComposerSheet and FormSheet through dismissal completion and records 
         <span>Models</span>
       </ComposerSheet>,
     ));
-    // Still active during iOS UIKit sheet dismiss animation until onDismiss fires.
     expect(hasActiveNativeModal()).toBe(true);
     act(() => state.sheet.onDismiss());
     expect(onClosed).toHaveBeenCalledOnce();
     expect(hasActiveNativeModal()).toBe(false);
 
-    // FormSheet follows the same native lifecycle through onFinishTransitioning.
     const formClosed = vi.fn();
     const renderForm = (visible: boolean) => act(() => root.render(
       <FormSheet visible={visible} title="Project" testID="session.projectSettings" onClose={vi.fn()} onClosed={formClosed}

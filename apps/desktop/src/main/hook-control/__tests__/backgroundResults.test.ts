@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBackgroundResults } from '../backgroundResults';
 import { setSilencedRunProbe } from '../../scheduler-host/silent-output';
+import { createTurnNotificationRegistry, stampTurnCompletionPolicy } from '../../maker-ipc/turnNotificationState';
 import type { HookContinuationWatchRequest, HookSessionRunner } from '../dispatcher';
 
 function fixture(key = 'telegram:dm:bot:user:g0') {
@@ -45,7 +46,6 @@ describe('IM session background results', () => {
     }) }));
   });
 
-  // 官方 Discord 未协商 session-result-v1(服务端丢弃 background 帧), 与未知渠道一样不观察。
   it.each(['x:post:1', 'discord:dm:100000000000000001:200000000000000002:g0', 'matrix:channel-1', 'arbitrary', 'dm:U1:invalid', 'T1:C1:invalid'])(
     'does not observe unsupported lane %s', (key) => {
       const f = fixture(key);
@@ -59,7 +59,6 @@ describe('IM session background results', () => {
     const f = fixture();
     f.owned.mockReturnValue(true);
     f.output.start('session', '/work', 'other-task');
-    // A harness wake-up while the hook turn still observes the session belongs to that turn.
     f.output.start('session', '/work', 'provider-wake');
     expect(f.watchContinuation).not.toHaveBeenCalled();
     f.owned.mockReturnValue(false);
@@ -133,7 +132,6 @@ describe('IM session background results', () => {
 
     f.output.start('session', '/work');
     f.watch().onSettling?.(origin('quiet-run'));
-    // The run finishes after the terminal event; the decision taken at settle time stands.
     silencedRuns.delete('quiet-run');
     f.watch().onSettling?.();
     f.watch().onEnd(result);
@@ -151,6 +149,20 @@ describe('IM session background results', () => {
     expect(f.send).toHaveBeenCalledTimes(2);
   });
 
+  it('uses the terminal event after the project silence record is cleared', () => {
+    const f = fixture();
+    const registry = createTurnNotificationRegistry({ isProjectKeyMuted: () => true });
+    f.output.start('session', '/work');
+    registry.beginTurn('session', { mode: 'notify', projectKey: 'local:/work' });
+    const origin = { kind: 'scheduler' as const, scheduleId: 's', runId: 'ordinary-run' };
+    const completion = { type: 'done' as const, data: {}, turnOrigin: origin };
+    stampTurnCompletionPolicy(registry, 'session', completion);
+    registry.settleTurn('session', 'done');
+    f.watch().onSettling?.(origin, completion);
+    f.watch().onEnd(result);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
   it('ignores empty output and admits the following turn during attachment collection', () => {
     const f = fixture();
     f.output.start('session', '/work', 'other-task');
@@ -162,5 +174,81 @@ describe('IM session background results', () => {
     f.watch().onSettling?.();
     f.watch().onEnd(result);
     expect(f.send).toHaveBeenCalledOnce();
+  });
+
+  it('forwards official Feishu other-task and provider-wake turns via resolveFeishuTarget without relaying desktop or scheduled runs', async () => {
+    const feishuKey = 'feishu:topic:cli_app:oc_chat:om_root:ou_owner:g1';
+    let watch!: HookContinuationWatchRequest;
+    let generation = 0;
+    const feishuSend = vi.fn(async () => {});
+    const resolveFeishuTarget = vi.fn<() => Promise<{ send: typeof feishuSend } | null>>(async () => ({ send: feishuSend }));
+    const get = vi.fn(() => 'session');
+    const warn = vi.fn();
+    const watchContinuation = vi.fn((req: HookContinuationWatchRequest) => {
+      watch = req;
+      req.onClaim();
+      return vi.fn();
+    });
+    const output = createBackgroundResults({
+      bindings: { get, set() {}, remove() {}, findBySession: () => [{ connectionId: 'slack:acct:feishu', externalKey: feishuKey }] },
+      runner: { watchContinuation } as unknown as HookSessionRunner,
+      sender: () => undefined,
+      allowed: () => false,
+      owned: () => false,
+      resolveFeishuTarget,
+      generation: () => generation,
+      log: { warn },
+    });
+
+    output.start('session', '/work');
+    output.start('session', '/work', 'scheduled-followup');
+    expect(watchContinuation).not.toHaveBeenCalled();
+
+    output.start('session', '/work', 'other-task');
+    expect(watchContinuation).toHaveBeenCalledTimes(1);
+    expect(watch.isDirAuthorized?.('/work')).toBe(true);
+    expect(watch.isDirAuthorized?.('/other')).toBe(false);
+    watch.onSettling?.(undefined);
+    watch.onEnd(result);
+    await vi.waitFor(() => expect(feishuSend).toHaveBeenCalledTimes(1));
+    expect(feishuSend).toHaveBeenCalledWith(result.finalText, expect.any(String));
+
+    output.start('session', '/work', 'provider-wake');
+    watch.onSettling?.({ kind: 'scheduler', scheduleId: 's', runId: 'r' });
+    watch.onEnd(result);
+    await Promise.resolve();
+    expect(feishuSend).toHaveBeenCalledTimes(1);
+
+    output.start('session', '/work', 'provider-wake');
+    watch.onSettling?.(undefined);
+    watch.onEnd({ status: 'ok', finalText: '跟进结果', errorMessage: null, durationMs: 5 });
+    await vi.waitFor(() => expect(feishuSend).toHaveBeenCalledTimes(2));
+
+    const registry = createTurnNotificationRegistry({ isProjectKeyMuted: () => true });
+    output.start('session', '/work', 'other-task');
+    registry.beginTurn('session', { mode: 'notify', projectKey: 'local:/work' });
+    const completion = { type: 'done' as const, data: {} };
+    stampTurnCompletionPolicy(registry, 'session', completion);
+    registry.settleTurn('session', 'done');
+    watch.onSettling?.(undefined, completion);
+    watch.onEnd(result);
+    await Promise.resolve();
+    expect(feishuSend).toHaveBeenCalledTimes(2);
+
+    output.start('session', '/work', 'other-task');
+    watch.onSettling?.(undefined);
+    let release!: (target: { send: typeof feishuSend } | null) => void;
+    resolveFeishuTarget.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    watch.onEnd(result);
+    generation += 1;
+    release({ send: feishuSend });
+    await Promise.resolve();
+    expect(feishuSend).toHaveBeenCalledTimes(2);
+
+    feishuSend.mockRejectedValueOnce(new Error('CARD_CONNECTION_UNAVAILABLE'));
+    output.start('session', '/work', 'other-task');
+    watch.onSettling?.(undefined);
+    watch.onEnd(result);
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('background feishu result could not be sent'));
   });
 });

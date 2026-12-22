@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Fixture data only: device and plugin names are generic examples, never real user data.
 const sources = [
   { deviceId: 'mbp', name: 'MacBook Pro', platform: 'darwin', online: true, lastSeenAt: null },
   { deviceId: 'office', name: 'Office PC', platform: 'win32', online: true, lastSeenAt: null, unavailable: 'remote-control-off' },
@@ -101,7 +100,6 @@ const plan = {
 
 const checklistAfter = [
   { id: 'plugin-setup:_root__gmail', kind: 'plugin-setup', label: 'Gmail', ref: '_root__gmail', details: ['Google account'] },
-  // Keys copied from the other computer: done right away.
   ...plan.checklist.map((item) => (item.kind === 'provider-key' || item.kind === 'mcp-token' || item.kind === 'provider-connection' ? { ...item, done: true } : item)),
   { id: 'ssh-host:build', kind: 'ssh-host', label: 'Build server', ref: 'build' },
 ];
@@ -127,7 +125,15 @@ const applyResponse = {
   handledKeys: ['provider:openrouter', 'mcp:docs'],
 };
 
-const waitForSource = { planId: 'fixture-plan', key: 'secrets', phase: 'running', completed: 7, total: 10, confirmCode: '482913' };
+const waitForSource = {
+  planId: 'fixture-plan',
+  key: 'secrets',
+  phase: 'running',
+  completed: 7,
+  total: 10,
+  confirmCode: '482913',
+  confirmDeadlineAt: Date.now() + 95_000,
+};
 
 const tools = [{ id: 'browser', name: 'Browser' }];
 
@@ -159,8 +165,6 @@ async function start(page, ui) {
 export default {
   name: 'setup-migration',
   entry: './setup-migration-fixture.tsx',
-  // The window host now watches sign-ins to start the get-started guide. A session already
-  // signed in at startup is not a new sign-in, so the guide stays closed in these scenes.
   stubs: {
     'src/renderer/contexts/AuthContext': {
       partial: "export const useAuth = () => ({ mode: 'cloud', dataOwnerId: 'fixture', isAuthenticated: true, isInitializing: false });",
@@ -171,14 +175,24 @@ export default {
   notCovered: 'Main-side snapshot, plan, plugin/skill installers, settings writes, key copy and SSH authorization (unit-tested in src/main/setup-migration and src/main/remote-ssh), the confirmation dialog on the other computer (native), device-link transport, login behavior and two real computers',
   cases: {
     'settings-entry': {
-      about: 'Opening Settings stays quiet; the explicit migration action opens an unselected source list',
+      about: 'Opening Settings stays quiet; the explicit migration action opens with the single available source preselected',
       data: { surface: 'settings', sources, plan, applyResponse, tools, state: { lastRun: null } },
     },
     'same-name': {
-      about: 'Same-name development devices are distinguishable without a default selection',
-      data: { surface: 'dialog', sources: sources.map((source) => ({ ...source, name: 'Development Mac' })), plan, applyResponse, tools },
+      about: 'Multiple available same-name devices are distinguishable without a default selection',
+      data: {
+        surface: 'dialog',
+        sources: [
+          { deviceId: 'mbp', name: 'Development Mac', platform: 'darwin', online: true, lastSeenAt: null },
+          { deviceId: 'studio', name: 'Development Mac', platform: 'darwin', online: true, lastSeenAt: null },
+          { deviceId: 'old', name: 'Development Mac', platform: 'darwin', online: false, lastSeenAt: null, unavailable: 'offline' },
+        ],
+        plan,
+        applyResponse,
+        tools,
+      },
     },
-    source: { about: 'Pick a computer; offline and remote-control-off computers explain why they cannot be read', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
+    source: { about: 'Pick a computer; single available computer is preselected while offline/remote-control-off ones explain why they cannot be read', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
     default: { about: 'Review what moves: plugins, skills, settings, providers/MCP, access switches and the one-time checklist', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
     permissions: { about: 'One confirmation for the permissions of all selected market plugins', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
     done: { about: 'Result with a failed item and what is left to do on this computer', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
@@ -207,14 +221,15 @@ export default {
       assert.equal(await page.getByRole('dialog').count(), 0);
       await page.getByRole('button', { name: await ui.t('setupMigration.settings.start'), exact: true }).click();
       await page.getByRole('radio').first().waitFor();
-      assert.equal(await page.getByRole('radio').first().isChecked(), false);
-      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), true);
+      assert.equal(await page.getByRole('radio').first().isChecked(), true);
+      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), false);
       return;
     }
     if (ui.case === 'same-name') {
       await page.getByText('Development Mac (1)', { exact: true }).waitFor();
       await page.getByText('Development Mac (2)', { exact: true }).waitFor();
       assert.equal(await page.getByRole('radio').first().isChecked(), false);
+      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), true);
       return;
     }
     if (ui.case === 'settings') {
@@ -233,16 +248,14 @@ export default {
     }
     await page.getByText('MacBook Pro', { exact: true }).waitFor();
     if (ui.case === 'source') {
-      assert.equal(await page.getByRole('radio').first().isChecked(), false);
-      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), true);
+      assert.equal(await page.getByRole('radio').first().isChecked(), true);
+      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), false);
       return;
     }
     await next(page, ui);
     if (ui.case === 'default') {
-      // Already-identical items are summarized instead of listed.
       assert.equal(await page.getByText('GitHub', { exact: true }).count(), 0);
       await ui.capture('scrolled', {});
-      // Keys and SSH servers sit at the end of the list.
       await page.getByText(await ui.t('setupMigration.review.groups.ssh'), { exact: true }).scrollIntoViewIfNeeded();
       await ui.capture('keys-and-ssh', {});
       return;

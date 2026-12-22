@@ -1,4 +1,3 @@
-/** BrowserWindow bounds shape used by the permission-guide placement helper. */
 export interface PermissionGuideRectangle {
   x: number;
   y: number;
@@ -18,9 +17,6 @@ interface ExternalWindowSnapshot {
 export const PERMISSION_GUIDE_WINDOW_WIDTH = 480;
 export const PERMISSION_GUIDE_WINDOW_HEIGHT = 272;
 
-// The visible card lives inside a larger transparent BrowserWindow. The extra
-// space above the card is intentional: the animated cursor can travel outside
-// the card without being clipped by the native window bounds.
 const CARD_RIGHT_INSET = 16;
 const CARD_TOP_INSET = 48;
 
@@ -73,10 +69,6 @@ function isSystemSettingsWindow(window: ExternalWindowSnapshot): boolean {
   );
 }
 
-/**
- * Select the real, visible System Settings window from cua-driver's window
- * snapshot. Empty helper windows and menu-bar surfaces are ignored.
- */
 export function findSystemSettingsWindowBounds(result: unknown): PermissionGuideRectangle | null {
   if (!result || typeof result !== 'object') return null;
   const windows = (result as { windows?: unknown }).windows;
@@ -101,11 +93,6 @@ export function findSystemSettingsWindowBounds(result: unknown): PermissionGuide
   return candidates[0]?.bounds ?? null;
 }
 
-/**
- * Center the visible guide card vertically on the System Settings window, with
- * the card's right edge aligned to the system window. The transparent native
- * window remains clamped to the current display work area.
- */
 export function computeComputerPermissionGuideBounds(
   systemWindow: PermissionGuideRectangle,
   workArea: PermissionGuideRectangle,

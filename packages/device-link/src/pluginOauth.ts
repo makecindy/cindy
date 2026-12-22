@@ -3,19 +3,13 @@ import {
   type PluginSettingsRequest,
 } from "./pluginSettings.js";
 
-/** Host-to-Host encrypted control only. Never expose its envelope replies to a Renderer. */
 export const PLUGIN_OAUTH_CHANNEL = "device-link:plugin-oauth:v3";
 export const PLUGIN_OAUTH_LOCAL_CHANNEL = "plugin-oauth:assist";
 export const PLUGIN_OAUTH_TTL_MS = 5 * 60_000;
-/**
- * Sealed JSON limits: offers may contain one 代输入 screenshot; callbacks may
- * contain a settings request body. Each inner operation retains its own limits.
- */
 export const PLUGIN_OAUTH_SEALED_MAX_BYTES = {
   offer: 480_000,
   callback: 144_000,
 } as const;
-/** A well-formed base64url box for a direction: IV (12) + body + tag (16). */
 export function isPluginOauthBox(
   direction: "offer" | "callback",
   box: unknown,
@@ -45,7 +39,6 @@ export type PluginOauthRequest =
       authorizationV1?: true;
       secretSubmission?: true;
       connectionSubmission?: true;
-      /** Input handoff step submission (代输入); bound to a Host-owned card. */
       inputHandoff?: true;
     } & PluginOauthAction)
   | { op: "status"; id: string }

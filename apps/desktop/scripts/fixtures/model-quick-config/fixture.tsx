@@ -43,8 +43,6 @@ function Fixture({ data }: { data: Record<string, unknown> }) {
     effort: (data.effort ?? 'medium') as Effort, fast: false as boolean | 'ultrafast', engine: (data.engine ?? 'codex') as Engine,
   });
   const remote = typeof data.device === 'string';
-  // Per-model effort / speed presets, as the composer keeps them: tuning a row that is not in use
-  // only changes that row's preset, it does not switch the task to it.
   const memory = useRef(new Map<string, { effort?: Effort; fast?: boolean | 'ultrafast' }>());
   const [memoryVersion, setMemoryVersion] = useState(0);
   const modelMemory = useMemo(() => {
@@ -59,7 +57,6 @@ function Fixture({ data }: { data: Record<string, unknown> }) {
       getFast: (agent: string, providerId: string, modelId: string) => memory.current.get(key(agent, providerId, modelId))?.fast,
       setFast: (agent: string, providerId: string, modelId: string, fast: boolean | 'ultrafast') => edit(key(agent, providerId, modelId), { fast }),
     };
-    // A new accessor object per edit re-renders the panel with the new preset.
   }, [memoryVersion]);
   return (
     <main className="flex h-screen items-end justify-end p-6">
@@ -97,7 +94,6 @@ void mountPage({
         effortLevels: ['low', 'medium', 'high'].map((id) => ({ id, displayName: id })),
         permissionModes: [{ id: 'default', displayName: 'Default' }] }),
     },
-    // Remote control: the controlled computer's catalog and (empty) favorites come over device-link.
     deviceLink: {
       invoke: async (_deviceId: string, channel: string) => {
         if (channel === 'maker:provider:list') return { providers: providers(false) };

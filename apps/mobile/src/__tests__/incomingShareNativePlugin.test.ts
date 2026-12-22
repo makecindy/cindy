@@ -28,8 +28,6 @@ it("runs the generated Swift launch and feedback behavior", ({ skip }) => {
   const result = spawnSync(process.execPath, [script], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
-    // The script bounds compilation at 120s and execution at 10s. Leave room
-    // for Node startup and cleanup. Compilation also checks Swift availability.
     timeout: 150_000,
     killSignal: "SIGKILL",
   });
@@ -37,7 +35,6 @@ it("runs the generated Swift launch and feedback behavior", ({ skip }) => {
     `[share-feedback] END harness (${Math.round(performance.now() - started)}ms, status=${result.status}, error=${(result.error as NodeJS.ErrnoException | undefined)?.code ?? "none"})`,
   );
   if (result.error) throw result.error;
-  // The harness reserves 77 for compile ENOENT, never for a timeout or failure.
   if (result.status === 77) return skip();
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("PASS: generated Swift share feedback");
@@ -94,22 +91,18 @@ describe("incoming share native file ownership", () => {
       "guard !shareClosed else {\n        cleanupSharedPayloads(payload)\n        return\n      }\n      if !payload.isEmpty",
     );
     expect(patched).toContain("func didSelectCancel()");
-    // Invalid input, an empty parsed payload and a failed persistent write all
-    // report reception failure, not "received" or silent completeRequest.
-    expect(patched.match(/showShareFeedback\(received: false\)/g)).toHaveLength(
+    expect(patched.match(/showShareFeedback\(received: false, messageKey:/g)).toHaveLength(
       3,
     );
     expect(patched.match(/completeRequest\(returningItems:/g)).toHaveLength(1);
     expect(patched).toContain(
-      "guard saveToUserDefaults(payload) else {\n          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false)",
+      "guard saveToUserDefaults(payload) else {\n          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false, messageKey: \"storageMessage\")",
     );
     expect(patched).toContain("NSFileCoordinator().coordinate(readingItemAt: url, options: []");
     expect(patched).toContain("streamCopyFile(from: resolved, to: destinationURL)");
     expect(patched).toContain("try? FileManager.default.removeItem(at: directory)");
   });
 
-  // 入口/结果：真实 resolveShareScheme 解析 CN/Global/Dev/数组 scheme；依据：Android IncomingShareActivity 依赖 strings.xml 中的 scheme 精确唤起当前马甲包；
-  // 缺口：原测试仅覆盖 iOS Swift 模板；最小反例：传入 cindycn / ['cindydev','cindy'] / 空值须返回对应 scheme 或默认 cindy。
   it("resolves Android deep-link scheme from Expo config without hardcoding one region", () => {
     expect(resolveShareScheme({ scheme: "cindycn" })).toBe("cindycn");
     expect(resolveShareScheme({ scheme: ["cindydev", "cindy"] })).toBe("cindydev");
@@ -142,8 +135,10 @@ describe("incoming share native file ownership", () => {
         "receivedMessage",
         "receivedTitle",
         "receiving",
+        "storageMessage",
         "tooManyMessage",
         "tooManyTitle",
+        "unreadableMessage",
       ]);
       expect(
         Object.values(values).every((value) => value.trim().length > 0),

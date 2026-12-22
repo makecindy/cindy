@@ -7,7 +7,6 @@ import { i18n } from '@/i18n';
 import { sha256MobileAttachmentFile } from '@/session/mobileAttachmentSha256';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 
-// 真实摘要要逐块读完数 GB,这里只验证路由:摘要换成定值。
 vi.mock('@/session/mobileAttachmentSha256', () => ({
   sha256MobileAttachmentFile: vi.fn(async () => 'a'.repeat(64)),
   sha256MobileAttachmentBody: vi.fn(async () => 'a'.repeat(64)),
@@ -21,8 +20,6 @@ const size = OSS_ATTACHMENT_MAX_BYTES + 1;
 const readFileChunk = vi.fn();
 
 describe('mobileAttachmentUpload beyond the OSS limit', () => {
-  // Unit: size preflight must preserve the same encrypted shared destination as
-  // the upload. The backend owns its encryption size limit; no GB bytes are read.
   it('lets the encrypted shared-task backend enforce its own size bound before any legacy request', async () => {
     const deviceId = sharedTaskHostPeer('unit-shared-task', 'host'), apiFetch = vi.fn(), cleanup = vi.fn(async () => {});
     const snapshotFile = vi.fn(async () => ({ uri: 'file:///snapshot', size, cleanup }));

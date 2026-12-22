@@ -1,12 +1,3 @@
-/**
- * markdownDocumentImages — pure resolution, bounded fetch scheduling, and
- * ImageLightbox gallery construction for images embedded inside Markdown files
- * previewed on Mobile.
- *
- * Kept free of React / React Native / Expo runtime imports so every path edge
- * case, security boundary (UNC / SSH workdir), concurrency limit, and memory
- * budget is directly unit-testable in Node Vitest.
- */
 import {
   classifyChatPathLinkTarget,
   isUncPathOutsideWorkdir,
@@ -28,11 +19,8 @@ import {
 } from '@/session/messageMarkdown';
 import { buildMediaPayload } from '@/session/messagePayload';
 
-/** Maximum number of distinct remote images fetched per Markdown document. */
 export const MARKDOWN_DOC_IMAGE_LIMIT = 40;
-/** Per-image byte limit when falling back from inline thumbnails to OSS download. */
 export const MARKDOWN_DOC_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
-/** Total character budget for inlined `data:` URIs inside the Markdown WebView. */
 export const MARKDOWN_DOC_IMAGE_TOTAL_MAX_CHARS = 12 * 1024 * 1024;
 
 const IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
@@ -50,14 +38,11 @@ const IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
 const WIN_DRIVE_RE = /^([A-Za-z]:)([\\/])/;
 
 export interface MarkdownDocumentImageEntry {
-  /** 0-based document order index matching `data-xdt-img-index` in rendered HTML. */
   index: number;
-  /** Raw URL as parsed from Markdown (used as key for WebView DOM hydration). */
   rawUrl: string;
   alt: string;
   title: string;
   kind: 'direct' | 'remote' | 'unresolvable';
-  /** Canonical loadable URL (`https://...` for direct, `xdt-file://` / `xdt-image://` / `cindy-media://` for remote). */
   fetchUrl: string | null;
   fileName: string;
   mimeType: string;
@@ -65,14 +50,7 @@ export interface MarkdownDocumentImageEntry {
 
 export type MarkdownImageResolution =
   | { status: 'ready'; uri: string }
-  /**
-   * Inline WebView thumbnail could not be loaded (e.g. >40th image, over inline
-   * data-URI budget, oversize fallback, or transient error), while the image
-   * still has a valid `fetchUrl` in the gallery and remains tappable to open
-   * full-resolution `ImageLightbox` on demand.
-   */
   | { status: 'deferred' }
-  /** Path or scheme is unresolvable / blocked by security boundary; not clickable. */
   | { status: 'error' };
 
 export interface ResolveMarkdownDocumentImageOptions {
@@ -104,11 +82,6 @@ function imageMimeForPath(fsPath: string): string | null {
   return IMAGE_MIME_BY_EXT[fsPath.slice(dot).toLowerCase()] ?? null;
 }
 
-/**
- * Collapse `.` and `..` segments in a resolved absolute path while keeping
- * separator style intact. Allows `docs/guide.md` to reference `../img/a.png`
- * cleanly before checking SSH workdir containment.
- */
 export function normalizeAbsPathSegments(absPath: string): string {
   if (!/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(absPath)) return absPath;
   if (absPath.startsWith('\\\\')) return absPath;
@@ -225,10 +198,6 @@ export function resolveMarkdownDocumentImageTarget(
   };
 }
 
-/**
- * Extract all images in a Markdown document in exact rendered order (matching
- * `selectableMarkdownHtml`'s `data-xdt-img-index`).
- */
 export function collectMarkdownDocumentImages(
   markdown: string,
   docAbsPath: string,
@@ -253,7 +222,6 @@ export interface MarkdownDocumentImageFetchTarget {
   refCount: number;
 }
 
-/** Deduplicate fetchable remote images by `rawUrl` while capping total count. */
 export function planMarkdownDocumentImageFetches(
   entries: readonly MarkdownDocumentImageEntry[],
   limit = MARKDOWN_DOC_IMAGE_LIMIT,
@@ -289,11 +257,6 @@ export function planMarkdownDocumentImageFetches(
   return { targets, overLimitRawUrls: [...overLimit] };
 }
 
-/**
- * Attach a host-enforced `maxBytes` constraint to `xdt-file://` preview URLs
- * so remote hosts reject oversize fallback uploads / SSH transfers before
- * spending bandwidth. Non-`xdt-file://` URLs pass through unchanged.
- */
 export function appendRemoteMediaMaxBytes(fetchUrl: string, maxBytes: number): string {
   if (!fetchUrl.startsWith('xdt-file://') || !Number.isFinite(maxBytes) || maxBytes <= 0) {
     return fetchUrl;
@@ -309,11 +272,6 @@ export function appendRemoteMediaMaxBytes(fetchUrl: string, maxBytes: number): s
   return `${base}${sep}maxBytes=${capped}${hash}`;
 }
 
-/**
- * Fetch Markdown document images with bounded concurrency and cumulative
- * data-URI memory budget, notifying `onResult` incrementally as each image
- * settles so the WebView can hydrate images progressively without reloading.
- */
 export async function fetchMarkdownDocumentImages(
   targets: readonly MarkdownDocumentImageFetchTarget[],
   fetchOne: (
@@ -364,7 +322,6 @@ export async function fetchMarkdownDocumentImages(
           usedChars += uri.length;
           record(target.rawUrl, { status: 'ready', uri });
         } else if (uri && uri.startsWith('data:image/') && usedChars + dataUriCharsForBytes(0) <= totalBudget) {
-          // Over budget: keep slot tappable to open full-res ImageLightbox on demand.
           record(target.rawUrl, { status: 'deferred' });
         } else {
           record(target.rawUrl, { status: 'deferred' });
@@ -379,7 +336,6 @@ export async function fetchMarkdownDocumentImages(
   return results;
 }
 
-/** Build the Mobile `ImageLightbox` gallery list for a Markdown document. */
 export function buildMarkdownDocumentGallery(
   entries: readonly MarkdownDocumentImageEntry[],
   resolvedImages: ReadonlyMap<string, MarkdownImageResolution>,

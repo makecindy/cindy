@@ -2,9 +2,8 @@ import { HISTORY_GAP_SPLIT_MS } from './historyGap.js';
 
 export const BOT_MESSAGE_TIME_GROUP_MS = 5 * 60 * 1_000;
 
-/** Presentation only: process and reply rows keep their keys and share one portrait.
- * A sealed reply, visible boundary or unloaded history gap starts a new turn.
- * Artifacts do not claim a portrait or break the surrounding reply column. */
+export const BOT_TIMELINE_DATE_DIVIDER_MIN_MESSAGES = 3;
+
 export function collectBotTurnContinuations<T extends { key: string }>(
   items: readonly T[],
   describe: (item: T) => {
@@ -47,10 +46,6 @@ function timestampOf(value: BotTimelineMessage['createdAt']): number | null {
   return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null;
 }
 
-/**
- * 返回每个时间组第一条可见消息的时间。工具调用与思考块应在调用前被排除，
- * 因为它们不是伙伴对话时间线里的消息，也不能偷偷切开一个五分钟分组。
- */
 export function collectBotMessageTimeGroups(
   messages: readonly BotTimelineMessage[],
   windowMs = BOT_MESSAGE_TIME_GROUP_MS,
@@ -68,11 +63,6 @@ export function collectBotMessageTimeGroups(
   return groups;
 }
 
-/**
- * Find the first visible Bot reply after the read position captured on entry.
- * The caller only supplies already-simplified render items, so hidden work rows
- * cannot steal the divider from the first reply the user can actually see.
- */
 export function findFirstUnreadBotReplyClientId(
   messages: readonly BotReplyTimelineMessage[],
   boundaryAt: number | null | undefined,
@@ -80,13 +70,17 @@ export function findFirstUnreadBotReplyClientId(
   if (boundaryAt === null || boundaryAt === undefined || !Number.isFinite(boundaryAt)) return null;
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
-    // Bot-to-Bot stamps are internal conversation traces. The unread divider
-    // belongs on the Bot's next real reply/result, not on the message it received.
     if (message.systemCardType === 'bot-direct-message' || message.botPrivateReply) continue;
     const timestamp = timestampOf(message.createdAt);
     if (timestamp !== null && timestamp > boundaryAt) return message.clientId;
   }
   return null;
+}
+
+export function botTimelineDayStart(timestamp = Date.now(), dayOffset = 0): number {
+  const date = new Date(timestamp);
+  date.setDate(date.getDate() + dayOffset);
+  return date.setHours(0, 0, 0, 0);
 }
 
 function isSameLocalDay(left: Date, right: Date): boolean {
@@ -97,10 +91,6 @@ function isSameLocalDay(left: Date, right: Date): boolean {
   );
 }
 
-/**
- * 群聊时间线的日期分隔：返回每个本地自然日第一条消息的时间。群聊不按五分钟切时间组，
- * 一天只出一条日期线，具体时刻放在消息上（连续消息悬停可见）。
- */
 export function collectBotTimelineDateDividers(
   messages: readonly BotTimelineMessage[],
 ): ReadonlyMap<string, number> {
@@ -116,30 +106,131 @@ export function collectBotTimelineDateDividers(
   return dividers;
 }
 
-/** Same local calendar day; invalid input never matches. */
+export interface BotGroupTimelineMarkMessage extends BotTimelineMessage {
+  conversational?: boolean;
+}
+
+export interface BotGroupTimelineMark {
+  dateDivider: number | null;
+  inlineDate: boolean;
+}
+
+export interface BotGroupTimelineMarkOptions {
+  allowDateDividers?: boolean;
+  minMessagesForDateDivider?: number;
+  unreadBoundaryId?: string | null;
+  initialDayTimestamp?: number | null;
+  now?: number;
+}
+
+export function collectBotGroupTimelineMarks(
+  messages: readonly BotGroupTimelineMarkMessage[],
+  options: BotGroupTimelineMarkOptions = {},
+): ReadonlyMap<string, BotGroupTimelineMark> {
+  const allowDateDividers = options.allowDateDividers !== false;
+  const minMessages = options.minMessagesForDateDivider ?? BOT_TIMELINE_DATE_DIVIDER_MIN_MESSAGES;
+  const unreadBoundaryId = options.unreadBoundaryId ?? null;
+  const initialDayTs = timestampOf(options.initialDayTimestamp ?? null);
+  const initialDay = initialDayTs !== null ? new Date(initialDayTs) : null;
+  const currentDay = new Date(options.now ?? Date.now());
+
+  type DayRun = { day: Date; entries: Array<{ clientId: string; timestamp: number }> };
+  const runs: DayRun[] = [];
+  for (const message of messages) {
+    if (message.conversational === false) continue;
+    const timestamp = timestampOf(message.createdAt);
+    if (timestamp === null) continue;
+    const day = new Date(timestamp);
+    const current = runs[runs.length - 1];
+    if (current && isSameLocalDay(current.day, day)) {
+      current.entries.push({ clientId: message.clientId, timestamp });
+    } else {
+      runs.push({ day, entries: [{ clientId: message.clientId, timestamp }] });
+    }
+  }
+
+  const marks = new Map<string, BotGroupTimelineMark>();
+  for (let index = 0; index < runs.length; index++) {
+    const run = runs[index]!;
+    const first = run.entries[0]!;
+    if (index === 0 && !allowDateDividers && initialDay !== null && isSameLocalDay(run.day, initialDay)) {
+      continue;
+    }
+    const promoteToDivider = allowDateDividers
+      && run.entries.length >= minMessages
+      && first.clientId !== unreadBoundaryId;
+    if (run.entries.length < minMessages && runs.length === 1 && initialDay === null && isSameLocalDay(run.day, currentDay)) {
+      continue;
+    }
+    marks.set(first.clientId, promoteToDivider
+      ? { dateDivider: first.timestamp, inlineDate: false }
+      : { dateDivider: null, inlineDate: true });
+  }
+  return marks;
+}
+
 export function isSameBotTimelineDay(left: number, right: number): boolean {
   if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
   return isSameLocalDay(new Date(left), new Date(right));
 }
 
-/** 「今天」「昨天」, else a short date (with the year when it is not this year). */
-export function formatBotTimelineDate(timestamp: number, locale: string, now = Date.now()): string {
-  const value = new Date(timestamp);
-  const current = new Date(now);
+export interface BotTimelineDateLabels {
+  today?: string;
+  yesterday?: string;
+}
+
+function formatRelativeDayLabel(
+  value: Date,
+  current: Date,
+  locale: string,
+  labels?: BotTimelineDateLabels,
+): string | null {
   const yesterday = new Date(current.getFullYear(), current.getMonth(), current.getDate() - 1);
   const relative = isSameLocalDay(value, current) ? 0 : isSameLocalDay(value, yesterday) ? -1 : null;
-  if (relative !== null) {
+  if (relative === null) return null;
+  const explicit = relative === 0 ? labels?.today : labels?.yesterday;
+  if (explicit) return explicit;
+  if (typeof Intl !== 'undefined' && typeof Intl.RelativeTimeFormat === 'function') {
     const text = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(relative, 'day');
     return text.charAt(0).toLocaleUpperCase(locale) + text.slice(1);
   }
+  return null;
+}
+
+export function formatBotTimelineDate(
+  timestamp: number,
+  locale: string,
+  now = Date.now(),
+  labels?: BotTimelineDateLabels,
+): string {
+  const value = new Date(timestamp);
+  const current = new Date(now);
+  const relativeLabel = formatRelativeDayLabel(value, current, locale, labels);
+  if (relativeLabel) return relativeLabel;
   return new Intl.DateTimeFormat(locale, value.getFullYear() === current.getFullYear()
     ? { month: 'short', day: 'numeric', weekday: 'short' }
     : { year: 'numeric', month: 'short', day: 'numeric' }).format(value);
 }
 
-/** Time of day only, for the time beside an author or in a merged line's gutter. */
 export function formatBotTimelineClock(timestamp: number, locale: string): string {
   return new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(timestamp));
+}
+
+export function formatBotTimelineInlineTime(
+  timestamp: number,
+  locale: string,
+  now = Date.now(),
+  labels?: BotTimelineDateLabels,
+): string {
+  const value = new Date(timestamp);
+  const current = new Date(now);
+  const clock = formatBotTimelineClock(timestamp, locale);
+  const relativeLabel = formatRelativeDayLabel(value, current, locale, labels);
+  if (relativeLabel) return `${relativeLabel} ${clock}`;
+  const datePart = new Intl.DateTimeFormat(locale, value.getFullYear() === current.getFullYear()
+    ? { month: 'short', day: 'numeric' }
+    : { year: 'numeric', month: 'short', day: 'numeric' }).format(value);
+  return `${datePart} ${clock}`;
 }
 
 export function formatBotMessageGroupTime(

@@ -1,18 +1,5 @@
-/**
- * inboundKind.ts — 入站附件分流的**唯一判据**(各渠道共用)。
- *
- * 不变量: 一个入站附件只由 `classifyInboundAttachment` 判一次去处 ——
- *   - image: 进 host 媒体总仓(cacheImage);
- *   - av:    进 host 媒体总仓(cacheMedia);
- *   - file:  交 host 文件暂存(IMHost.files)。
- * 图片与音视频收不收由总仓按白名单与真实字节决定, 拒收即标不支持, 不回落文件
- * 暂存。平台给的 MIME 经常是空或 `application/octet-stream`, 所以 MIME 与扩展名
- * 任一命中即归类, 并给出交给总仓的 MIME。
- */
-
 import path from 'node:path';
 
-/** Permanent host rejection; transports must report unsupported instead of retrying. */
 export class UnsupportedInboundMediaError extends Error {
   constructor(kind: 'image' | 'av') {
     super(`IM inbound ${kind} bytes do not match a supported media type`);
@@ -81,7 +68,6 @@ export function classifyInboundAttachment(
   return { kind: 'file', mimeType: normalized || 'application/octet-stream' };
 }
 
-/** 音视频 → 交给总仓的 MIME; 不是音视频返回 null(classifyInboundAttachment 的便捷形)。 */
 export function audioVideoMimeOf(
   mime: string | null | undefined,
   fileName: string | null | undefined,

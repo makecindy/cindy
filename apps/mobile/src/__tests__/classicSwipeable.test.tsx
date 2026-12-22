@@ -26,17 +26,18 @@ vi.mock('react-native-gesture-handler', () => ({
   State: { UNDETERMINED: 0, FAILED: 1, BEGAN: 2, CANCELLED: 3, ACTIVE: 4, END: 5 },
 }));
 
-// Unit, #10586: exercise the shared production row's native boundary and release
-// path, absent from the caller lifecycle fixtures (which replace ClassicSwipeable).
-// Native threshold arbitration itself still requires Android device verification.
 function row(extra = {}) {
   const opened = vi.fn();
+  const willOpen = vi.fn();
+  const closed = vi.fn();
+  const willClose = vi.fn();
   const started = vi.fn();
   const swipe = new Swipeable({ ...Swipeable.defaultProps, onSwipeableOpen: opened,
+    onSwipeableWillOpen: willOpen, onSwipeableClose: closed, onSwipeableWillClose: willClose,
     onSwipeableOpenStartDrag: started, ...extra });
   swipe.setState = ((state: object) => Object.assign(swipe.state, state)) as typeof swipe.setState;
   Object.assign(swipe.state, { leftWidth: 80, rowWidth: 400, rightOffset: 320 });
-  return { swipe, opened, started, pan: swipe.render().props };
+  return { swipe, opened, willOpen, closed, willClose, started, pan: swipe.render().props };
 }
 
 describe('shared classic swipe recognition boundary', () => {
@@ -45,7 +46,6 @@ describe('shared classic swipe recognition boundary', () => {
     const { swipe, pan, opened, started } = row();
     expect(pan.activeOffsetX).toEqual([-16, 16]);
     expect(pan.failOffsetY).toEqual([-16, 16]);
-    // Native failure before activation, even if horizontal drift later passes 16.
     pan.onHandlerStateChange({ nativeEvent: {
       oldState: State.BEGAN, state: State.FAILED, translationX: 24, translationY: 90, velocityX: 0,
     } });
@@ -66,6 +66,40 @@ describe('shared classic swipe recognition boundary', () => {
       expect(swipe.state.rowState).toBe(position);
     },
   );
+
+  it.each([
+    [240, 'left', State.CANCELLED],
+    [-240, 'right', State.CANCELLED],
+    [240, 'left', State.FAILED],
+  ] as const)(
+    'closes without triggering open callbacks when active swipe %s ends in %s (%s)',
+    (translationX, expectedCloseDirection, terminalState) => {
+      Platform.OS = 'android';
+      const { swipe, pan, opened, willOpen, closed, willClose } = row();
+      const nativeEvent = { translationX, translationY: 2, velocityX: translationX * 2 };
+      pan.onHandlerStateChange({ nativeEvent: { ...nativeEvent, oldState: State.BEGAN, state: State.ACTIVE } });
+      pan.onHandlerStateChange({ nativeEvent: { ...nativeEvent, oldState: State.ACTIVE, state: terminalState } });
+      expect(swipe.state.rowState).toBe(0);
+      expect(willOpen).not.toHaveBeenCalled();
+      expect(opened).not.toHaveBeenCalled();
+      expect(willClose).toHaveBeenCalledWith(expectedCloseDirection);
+      expect(closed).toHaveBeenCalledWith(expectedCloseDirection, swipe);
+    },
+  );
+
+  it('closes an already-open row without re-firing open callbacks when a subsequent drag is cancelled', () => {
+    Platform.OS = 'android';
+    const { swipe, pan, opened, willOpen, closed, willClose } = row();
+    swipe.setState({ rowState: 1 });
+    const nativeEvent = { translationX: 180, translationY: 0, velocityX: 300 };
+    pan.onHandlerStateChange({ nativeEvent: { ...nativeEvent, oldState: State.BEGAN, state: State.ACTIVE } });
+    pan.onHandlerStateChange({ nativeEvent: { ...nativeEvent, oldState: State.ACTIVE, state: State.CANCELLED } });
+    expect(swipe.state.rowState).toBe(0);
+    expect(willOpen).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    expect(willClose).toHaveBeenCalledWith('left');
+    expect(closed).toHaveBeenCalledWith('left', swipe);
+  });
 
   it('preserves iOS defaults and explicit caller gesture overrides', () => {
     Platform.OS = 'ios';

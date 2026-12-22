@@ -24,7 +24,6 @@ export function buildInstanceStatus(
     instanceId: config.deviceId,
     phase: stopping ? "stopping" : ready ? "ready" : "starting",
     heartbeatAtMs: now,
-    // Top level on purpose: older CIS strips unknown top-level fields but parses authRecovery strictly.
     ...(authRecovery ? { authRecovery, authRecoveryCapabilities: [...AUTH_RECOVERY_CAPABILITIES] } : {}),
     ...(ready && !stopping && oauthIdentity ? {oauthIdentity} : {}),
     readiness: Object.fromEntries(

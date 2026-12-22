@@ -10,12 +10,6 @@ export interface CompanionCloudActorRef {
 
 const NON_COMPANION_BOT_SEGMENTS = new Set(['list', 'roster', 'market', 'groups', 'remote']);
 
-/**
- * Stable client-local wallpaper key for a companion.
- * - Local companions and cloud companions (same logical companion across computers) use `botId`.
- * - Non-cloud remote companions are scoped by `remote:<deviceId>:<botId>` so built-in `cindy-default`
- *   on another computer does not collide with this computer's local Cindy.
- */
 export function companionWallpaperKey(
   botId: string,
   deviceId?: string | null,
@@ -29,7 +23,6 @@ export function companionWallpaperKey(
   return isValidCompanionWallpaperKey(candidate) ? candidate : null;
 }
 
-/** Capture identity before the host can remove the companion from its roster. */
 export function prepareRemoteCompanionWallpaperCleanup(deviceId: string, botId: string) {
   const owner = getDataOwnerGeneration();
   const key = companionWallpaperKey(botId, deviceId, getCompanionCloudSnapshot());
@@ -38,15 +31,10 @@ export function prepareRemoteCompanionWallpaperCleanup(deviceId: string, botId: 
     try {
       await window.electronAPI?.companionWallpapers?.deleteEntry?.(key);
     } catch {
-      // Local cleanup must not turn a confirmed remote deletion into a failure.
     }
   };
 }
 
-/**
- * Extract the active companion's wallpaper key from a router location.
- * Returns null for ordinary tasks, group chats, roster/list/market pages, settings, etc.
- */
 export function companionWallpaperKeyFromLocation(
   { pathname, search }: { pathname: string; search?: string },
   cloud?: CompanionCloudActorRef | null,

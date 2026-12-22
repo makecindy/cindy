@@ -35,7 +35,9 @@ import type { NavigateFunction } from 'react-router-dom';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, subscribe } from '../store';
 import { mergeSidebarWindowBack } from './mergeSidebarWindowBack';
 import { requestRightSidebarVisibility } from './sidebarCommands';
-import type { TabGroupId } from '../tabGroups';
+import { getActiveGlobalTabId, isSidebarSessionActive, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
+import { DEFAULT_TAB_GROUP, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
+import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { hydrateSideChatState } from '../plugins/side-chat/state';
 import {
   buildPreviewSideChatSession,
@@ -58,7 +60,6 @@ export interface SideChatTabPlacement {
 
 const log = createLogger('side-chat');
 const restoring = new Map<string, { revision: number; schedule: ReturnType<typeof createCoalescedRefresh<void>> }>();
-/** Parents whose branch restore arrived while an optimistic creation was in flight. */
 const deferredRestores = new Set<string>();
 
 function resolveLocalParentSession(sessionId: string, deviceId: string | null): Session | null {
@@ -118,6 +119,7 @@ function settlePendingSideChatCreation(
   deviceId: string | null,
   owner: DataOwnerGeneration,
   creationPromise: Promise<Session>,
+  onAutoCloseRestore?: () => void,
 ): void {
   void creationPromise.then(
     async (child) => {
@@ -136,8 +138,6 @@ function settlePendingSideChatCreation(
         remoteProjectsStore.pinSessionOrigin(deviceId, child.id);
         remoteProjectsStore.mergeDeviceSessions(deviceId, remoteProjectsStore.getDeviceName(deviceId) ?? '', [child]);
       }
-      // If a creation broadcast restored a separate tab before we bound this one,
-      // remove the duplicate and keep the tab the user is already typing in.
       const duplicate = getBucket(sessionId).tabs.find(tab => tab.id !== tabId && tab.kind === 'side-chat'
         && (tab.state as { sessionId?: string } | null)?.sessionId === child.id);
       if (duplicate) {
@@ -182,6 +182,7 @@ function settlePendingSideChatCreation(
       } else {
         clearDraft(draftKey);
         removePendingSideChat(tabId);
+        onAutoCloseRestore?.();
         await closeTab(sessionId, tabId, { skipBeforeClose: true }).catch(() => undefined);
       }
       flushDeferredRestore(sessionId, owner);
@@ -189,7 +190,6 @@ function settlePendingSideChatCreation(
   );
 }
 
-/** Retry a failed optimistic side-chat creation in place without losing the user's draft. */
 export function retryPendingSideChatCreation(parentSessionId: string, tabId: string): boolean {
   const pending = getPendingSideChat(tabId);
   if (!pending || pending.parentSessionId !== parentSessionId || pending.status !== 'failed') return false;
@@ -208,15 +208,10 @@ export type SideChatUnavailableKey =
   | 'chat.sideChat.archivedTask'
   | 'chat.sideChat.failed';
 
-/**
- * Why this task cannot open a side chat, as an i18n key; null when it can.
- * `deviceId` is the caller's resolved origin; the list snapshot may not carry it yet.
- */
 export function sideChatUnavailableKey(
   session: Session | null | undefined,
   deviceId?: string | null,
 ): SideChatUnavailableKey | null {
-  // The host never lets shared-task guests create or list branches (#9136).
   if (isSharedTaskPeer(deviceId ?? '') || isSharedTaskPeer(session?.deviceLinkDeviceId ?? '')) {
     return 'chat.sideChat.sharedTaskUnavailable';
   }
@@ -230,11 +225,8 @@ export function canOpenSideChat(session: Session | null | undefined): boolean {
   return sideChatUnavailableKey(session) === null;
 }
 
-/** Reconcile the host's branches on both the execution computer and its controllers. */
 export function restoreSideChatTabs(sessionId: string, isActive: () => boolean = () => true): Promise<void> {
   const deviceId = getStickySessionDeviceId(sessionId) ?? null;
-  // Shared-task guests own no branches; the host rejects their list reads. Check
-  // on every read: a watcher may start before the guest origin resolves.
   if (isSharedTaskPeer(deviceId ?? '')) return Promise.resolve();
   const owner = getDataOwnerGeneration();
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, sessionId]);
@@ -249,12 +241,9 @@ export function restoreSideChatTabs(sessionId: string, isActive: () => boolean =
     && current.revision === revision && (getStickySessionDeviceId(sessionId) ?? null) === deviceId;
   return current.schedule(async () => {
     if (!valid()) return;
-    // The detached window owns the tab bucket until its handoff completes. Its
-    // temporary empty main-window projection must not create duplicate tabs.
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) return;
     await ensureHydrated(sessionId);
     if (!valid()) return;
-    // Do not remove tabs created while an older list query was in flight.
     const previousTabs = getBucket(sessionId).tabs.filter(tab => tab.kind === 'side-chat');
     const children = await makerApiForSticky(sessionId).listSideChats(sessionId);
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) return;
@@ -273,8 +262,6 @@ export function restoreSideChatTabs(sessionId: string, isActive: () => boolean =
       if (!valid()) return;
       await closeTab(sessionId, tabId, { skipBeforeClose: true });
     }
-    // Linked tasks are absent from the recovery list. Check existing unmatched
-    // tabs for terminal status before dropping the stored label.
     const details = new Map((await readSessionBatch(unlisted.map(tab => tab.childId), deviceId ?? undefined))
       .map(result => [result.sessionId, result]));
     for (const { tabId, childId } of unlisted) {
@@ -287,8 +274,6 @@ export function restoreSideChatTabs(sessionId: string, isActive: () => boolean =
       }
     }
     if (hasInFlightSideChatForParent(sessionId)) {
-      // Wait for the optimistic tab on this parent to claim its new child before
-      // adding unknown children from the host list, preventing duplicate tabs.
       deferredRestores.add(sessionId);
       return;
     }
@@ -305,7 +290,6 @@ export function restoreSideChatTabs(sessionId: string, isActive: () => boolean =
   });
 }
 
-/** Subscribe before the initial read so a branch created during it is not missed. */
 export function watchSideChatTabs(sessionId: string): () => void {
   const deviceId = getStickySessionDeviceId(sessionId) ?? null;
   const owner = getDataOwnerGeneration();
@@ -318,7 +302,6 @@ export function watchSideChatTabs(sessionId: string): () => void {
     });
   };
   const changed = (patch?: Partial<Session>) => {
-    // Usage/title/streaming changes cannot affect branch membership.
     if (!patch || patch.status !== undefined || (patch.sideChatPromoted !== true
       && (patch.parentSessionId !== undefined || patch.source !== undefined))) refresh();
   };
@@ -339,9 +322,6 @@ export function watchSideChatTabs(sessionId: string): () => void {
         if (isDataOwnerPushCurrent(stamp)) changed(patch);
       }),
     ];
-  // Invalidate in-flight reads when MainLayout clears the handoff bucket, then
-  // reconcile after its persisted tabs / in-memory snapshot arrive. Recovery
-  // waits for hydration; ordinary tab edits must not trigger another read.
   let hydrated = getBucket(sessionId).hydrated;
   off.push(subscribe(changedSessionId => {
     if (changedSessionId !== sessionId || !valid()) return;
@@ -362,7 +342,6 @@ export function findLinkedSideChatTab(parentId: string, childId: string, deviceI
   });
 }
 
-/** Return to the original parent's existing tab, or reopen that same task there. */
 export async function reopenLinkedSideChat(
   parentId: string, childId: string, deviceId: string | null, navigate: NavigateFunction,
 ): Promise<void> {
@@ -396,14 +375,11 @@ export async function reopenLinkedSideChat(
   navigate(standardSessionRoute(parentId, deviceId));
 }
 
-/** Open an independent follow-up immediately while forking on the parent's execution host. */
 export async function openSideChatTab(
   sessionId: string,
   options: { prompt?: string; attachments?: AttachedFile[]; quote?: string; placement?: SideChatTabPlacement } = {},
 ): Promise<boolean> {
   const deviceId = getStickySessionDeviceId(sessionId) ?? null;
-  // Shared-task guests cannot create branches on the host (#9136). Answer
-  // locally instead of sending a request the host will deny.
   if (isSharedTaskPeer(deviceId ?? '')) {
     toast.info(i18n.t('chat.sideChat.sharedTaskUnavailable'));
     return false;
@@ -424,7 +400,44 @@ export async function openSideChatTab(
   const draftKey = createPendingSideChatDraftKey();
   const hasTransferredAttachments = Boolean(options.attachments?.length);
   let registeredTabId: string | null = null;
+  const pendingReveal: {
+    tabId: string | null;
+    previousGroupActive: { groupId: TabGroupId; tabId: string | null } | null;
+    clearedGlobalTabId: string | null;
+  } = {
+    tabId: null,
+    previousGroupActive: null,
+    clearedGlobalTabId: null,
+  };
   let creationPromise: Promise<Session> | null = null;
+  const restorePreviousReveal = (restoreOptions?: { requireBucketActive?: boolean }) => {
+    const previousGroupActive = pendingReveal.previousGroupActive;
+    const revealedTabId = pendingReveal.tabId;
+    if (!previousGroupActive || !revealedTabId) return;
+    if (getGroupActiveTabId(previousGroupActive.groupId, sessionId) !== revealedTabId) return;
+    if (restoreOptions?.requireBucketActive) {
+      const bucketActive = getBucket(sessionId).activeTabId;
+      if (
+        bucketActive !== undefined &&
+        bucketActive !== null &&
+        bucketActive !== revealedTabId &&
+        getTabGroup(bucketActive) === previousGroupActive.groupId
+      ) return;
+    }
+    pendingReveal.previousGroupActive = null;
+    const clearedGlobalTabId = pendingReveal.clearedGlobalTabId;
+    pendingReveal.clearedGlobalTabId = null;
+    setGroupActiveTabId(previousGroupActive.groupId, sessionId, previousGroupActive.tabId);
+    if (
+      clearedGlobalTabId &&
+      isSidebarSessionActive(sessionId) &&
+      getActiveGlobalTabId() === null &&
+      getTabGroup(clearedGlobalTabId) === previousGroupActive.groupId &&
+      !isTabPoppedOut(clearedGlobalTabId)
+    ) {
+      setActiveGlobalTabId(clearedGlobalTabId);
+    }
+  };
   try {
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) {
       if (!isDataOwnerGenerationCurrent(owner)) return false;
@@ -441,9 +454,8 @@ export async function openSideChatTab(
       });
     }
     if (options.quote) appendQuoteToDraft(draftKey, { text: options.quote });
-    // Start the fork in parallel with adding the optimistic tab so the user can
-    // start typing immediately without waiting for the host fork to complete.
     creationPromise = makerApiForSticky(sessionId).createSideChat(sessionId);
+    void creationPromise.catch(() => undefined);
     const registerForTab = (tabId: string) => {
       registeredTabId = tabId;
       registerPendingSideChat({
@@ -460,26 +472,64 @@ export async function openSideChatTab(
         },
       });
     };
+    const initialGroupId = options.placement?.groupId ?? DEFAULT_TAB_GROUP;
+    const initialGlobalTabId = getActiveGlobalTabId();
+    const initialGroupActiveTabId = getGroupActiveTabId(initialGroupId, sessionId);
+    const revealForTab = (tabId: string) => {
+      pendingReveal.tabId = tabId;
+      if (options.placement?.onOptimisticAdd) return;
+      const groupId = options.placement?.groupId ?? getTabGroup(tabId);
+      pendingReveal.previousGroupActive = { groupId, tabId: getGroupActiveTabId(groupId, sessionId) };
+      setGroupActiveTabId(groupId, sessionId, tabId);
+      const globalTabId = getActiveGlobalTabId();
+      if (
+        isSidebarSessionActive(sessionId) &&
+        globalTabId &&
+        getTabGroup(globalTabId) === groupId &&
+        !isTabPoppedOut(globalTabId)
+      ) {
+        pendingReveal.clearedGlobalTabId = globalTabId;
+        setActiveGlobalTabId(null);
+      }
+      requestRevealSessionTab(sessionId, tabId);
+    };
     const tab = await addTab(sessionId, 'side-chat', { sessionId: null, deviceId }, {
       ...options.placement,
       onOptimisticAdd: (tabId) => {
         registerForTab(tabId);
+        revealForTab(tabId);
         options.placement?.onOptimisticAdd?.(tabId);
       },
     });
     if (!registeredTabId) registerForTab(tab.id);
-    // Menus in other groups or popout windows already own their visible host.
+    if (!pendingReveal.tabId) {
+      const groupId = options.placement?.groupId ?? getTabGroup(tab.id);
+      if (
+        getActiveGlobalTabId() === initialGlobalTabId &&
+        getGroupActiveTabId(groupId, sessionId) === initialGroupActiveTabId
+      ) {
+        revealForTab(tab.id);
+      }
+    }
     if (!options.placement?.onOptimisticAdd && (!options.placement?.groupId || options.placement.groupId === 'right')) {
       requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     }
-    settlePendingSideChatCreation(sessionId, tab.id, draftKey, deviceId, owner, creationPromise);
+    settlePendingSideChatCreation(
+      sessionId,
+      tab.id,
+      draftKey,
+      deviceId,
+      owner,
+      creationPromise,
+      () => restorePreviousReveal({ requireBucketActive: true }),
+    );
     return true;
   } catch (error) {
     if (registeredTabId) {
       cancelPendingSideChat(registeredTabId);
       removePendingSideChat(registeredTabId);
     }
-    // These files still belong to the parent's rejected send; do not recycle them.
+    restorePreviousReveal();
     clearDraft(draftKey);
     if (creationPromise) {
       void creationPromise.then(

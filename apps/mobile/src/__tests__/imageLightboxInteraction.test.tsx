@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { DeviceLinkError } from '@cindy/device-link';
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +21,10 @@ import {
   ImageLightbox,
   type ImageLightboxProps,
 } from "@/session/ImageLightbox";
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { PreviewHeader } from '@/session/PreviewChrome';
+import { startMessageMediaOpen } from '@/session/messageImageOpen';
+import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 
 type Handler = (...args: any[]) => void;
 type GestureNode = {
@@ -48,8 +53,6 @@ const runtime = vi.hoisted(() => ({
   renderPageIndex: 0,
 }));
 
-// 预览外壳的液态玻璃与系统菜单:测试环境没有原生模块,走实色底与底部面板回退。
-// Keep the real preview layout hook so rotation assertions exercise production geometry.
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({
   ...runtime.dimensions, insets: runtime.insets, regularWidth: false, regularHeight: true,
   barEdge: 'none', reservedRegionsSupported: false, regions: [],
@@ -76,6 +79,7 @@ vi.mock("react-i18next", async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
+  SafeAreaProvider: ({ children }: any) => children,
   useSafeAreaInsets: () => runtime.insets,
 }));
 vi.mock("lucide-react-native", () => ({
@@ -122,7 +126,6 @@ vi.mock("react-native", async () => {
       absoluteFill: {},
       hairlineWidth: 1,
     },
-    // 图片页铺满整屏,浮动 chrome 盖在图上:手势画布就是整个窗口。
     useWindowDimensions: () => runtime.dimensions,
     FlatList: (props: any) => {
       runtime.nodes.set("FlatList", props);
@@ -132,7 +135,7 @@ vi.mock("react-native", async () => {
         [],
       );
       const index = runtime.renderPageIndex;
-      return props.data.length ? props.renderItem({ item: props.data[index], index }) : null;
+      return <>{props.ListHeaderComponent}{props.data.length ? props.renderItem({ item: props.data[index], index }) : null}</>;
     },
   };
 });
@@ -198,8 +201,6 @@ vi.mock("@/platform/gestureHandler", async () => {
     },
   };
 });
-// Execute the production handlers with real React hooks. Animations stay pending
-// until the test advances a frame, including cancellation callbacks and zero-motion completion.
 vi.mock("react-native-reanimated", async () => {
   const { useRef } = await import("react");
   const native = await import("react-native");
@@ -226,7 +227,7 @@ vi.mock("react-native-reanimated", async () => {
           set value(next: number | Animation) {
             cancel(cell);
             if (typeof next === "number") current = next;
-            else if (runtime.immediate) {
+            else if (runtime.immediate || (!next.decay && current === next.target)) {
               current = next.target;
               next.done?.(true);
             } else cell.animation = next;
@@ -247,7 +248,6 @@ vi.mock("react-native-reanimated", async () => {
     cancelAnimation: cancel,
     withTiming: timing,
     withSpring: timing,
-    // 惯性滑行:测试里按速度方向直接落到 clamp 端点。
     withDecay: (decay: NonNullable<Animation["decay"]>, done?: Animation["done"]) => ({
       target: decay.velocity > 0 ? decay.clamp[1] : decay.clamp[0],
       done,
@@ -259,7 +259,6 @@ vi.mock("react-native-reanimated", async () => {
 let root: Root;
 let container: HTMLDivElement;
 const isMounted = (id: string) => !!container.querySelector(`[data-testid="${id}"]`);
-/** 当前显示的是第几张(手机不再显示「2 / 7」计数,从各页的 active 读出)。 */
 const activePosition = () => {
   const list = runtime.nodes.get('FlatList');
   const index = list.data.findIndex((item: any, i: number) => list.renderItem({ item, index: i }).props.active);
@@ -306,6 +305,14 @@ function mount(overrides: Partial<ImageLightboxProps> = {}) {
   render();
   return { props, render };
 }
+
+it('registers the full-screen image preview until it is removed', () => {
+  expect(hasActiveNativeModal()).toBe(false);
+  mount();
+  expect(hasActiveNativeModal()).toBe(true);
+  act(() => root.render(null));
+  expect(hasActiveNativeModal()).toBe(false);
+});
 
 describe('pending image gallery updates', () => {
   const collect = (thumbs: MobileOutboxThumb[]) => collectMobileMessageGalleryImages([{
@@ -377,14 +384,12 @@ describe('pending image gallery updates', () => {
         locallyRemovedClientIds: new Set(reason === 'local cancellation' ? [target.clientId] : []) });
       expect(settling.map((item) => item.clientId)).toEqual(reason === 'settling expiry' ? [target.clientId] : []);
       if (reason === 'settling expiry') {
-        // Head departure is ambiguous: preserve the open viewer while the existing settling window is live.
         props.images = lightboxImagesForPayload([], clicked, sourceKey, props.images, false, true);
         render();
         expect(onClose).not.toHaveBeenCalled();
       }
       const current = collectMobileMessageGalleryImages(buildPendingSendItems({ ...input, queue: after, settling: [] }));
       props.images = lightboxImagesForPayload(current, clicked, sourceKey, props.images, false, false);
-      // The fixture's node registry also contains unmounted controls unless cleared before rendering.
       runtime.nodes.clear();
       render();
       expect(props.images).toEqual([]);
@@ -427,7 +432,6 @@ describe('pending image gallery updates', () => {
     props.images = collectMobileMessageGalleryImages(buildPendingSendItems({ ...input,
       queue: [], outbox: [outboxDisplayItem(item)] }));
     render();
-    // Production's synchronous dispatch observer captures the slot identity before queue materialization.
     rememberSentMessageImagePreviews(previews, 's', item.clientId, outboxItemAttachments(item),
       () => (phase === 'remote-only' ? null : 'file:///durable.jpg'), (attachment) => {
         const slot = item.attachmentSlots.findIndex((entry) => entry?.id === attachment.id);
@@ -446,7 +450,6 @@ describe('pending image gallery updates', () => {
     expect(page().annotationStrokes).toEqual([{ points: [{ x: 0.25, y: 0.25 }] }]);
     expect(page().annotationDraftStroke).toEqual({ points: [{ x: 0.5, y: 0.5 }] });
     expect(page().naturalSize).toEqual({ width: 400, height: 800 });
-    // Keeping a slot/URL while changing the actual attachment must still discard the old image's state.
     const replaced = collectQueued({ ...file, id: 'replacement', url: queued[0].url });
     props.images = lightboxImagesForPayload(replaced, clicked, 'message-pending', props.images, true);
     render();
@@ -480,7 +483,6 @@ describe('pending image gallery updates', () => {
     const unsubscribe = observeDurableOutboxSending(restored, 'desktop', 's', onSending, vi.fn());
     try {
       const previews: SentMessageImagePreviews = new Map();
-      // Capture on first render; the dispatch observer does not replay restored sends.
       rememberOutboxImagePreviews(previews, 's', row.item, new Set([item.clientId]));
       const getPreview: GetSentMessageImagePreview = (...args) => getSentMessageImagePreview(previews, 's', ...args);
       const input = { settling: [], hiddenClientIds: new Set<string>(), sendingClientIds: new Set<string>(),
@@ -497,7 +499,6 @@ describe('pending image gallery updates', () => {
       fire(draw(), 'onStart', { x: 100, y: 200 });
       fire(draw(), 'onFinalize', {}, true);
       fire(draw(), 'onStart', { x: 200, y: 400 });
-      // Even a retry cannot be used to bootstrap identity: the observer already saw this clientId.
       const queuedFiles = [files[0], pdf, files[1]].map((file, index) => ({ ...file, url: `https://example.invalid/queued-${index}.jpg` }));
       const queued = { clientId: item.clientId, text: '', chatMessage: {}, files: queuedFiles } as unknown as QueuedRemoteMessage;
       await restored.update(row, { state: 'queued' });
@@ -541,7 +542,6 @@ describe('pending image gallery updates', () => {
     expect(activePosition()).toBe('2 / 2');
     await act(async () => runtime.nodes.get('message.imageLightboxShareButton').onPress());
     expect(onShareImage.mock.lastCall?.[0].url).toBe(updated[1].url);
-    // Paging away from the originally clicked page must also survive a row handoff.
     act(() => runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 0 } } }));
     props.images = lightboxImagesForPayload([], clicked, 'pending', props.images, false, true);
     render();
@@ -584,7 +584,6 @@ describe('pending image gallery updates', () => {
     const getPreview: GetSentMessageImagePreview = (...args) => getSentMessageImagePreview(previews, 's', ...args);
     if (proof === 'materialized queue') {
       const queuedFiles = files.map((file, index) => ({ ...file, url: `cindy-media://blobs/formal-${index}.jpg` }));
-      // The session observes Desktop's new URL under the same attachment ID, without new local pixels.
       rememberSentMessageImagePreviews(previews, 's', item.clientId, queuedFiles, () => null);
       const queued = collectMobileMessageGalleryImages(buildPendingSendItems({ ...input, outbox: [],
         queue: [{ clientId: item.clientId, text: '', chatMessage: {}, files: queuedFiles } as unknown as QueuedRemoteMessage],
@@ -627,7 +626,6 @@ describe('pending image gallery updates', () => {
       mimeType: 'image/jpeg', ext: 'jpg', size: 100, ...(proof === 'hash' ? { sha256: String(index).repeat(64) } : {}) }));
     const previews: SentMessageImagePreviews = new Map();
     const getPreview: GetSentMessageImagePreview = (...args) => getSentMessageImagePreview(previews, 's', ...args);
-    // The session observes a remote/reopened queue, with no local outbox or preview URI.
     const liveClientIds = new Set(['pending', ...Array.from({ length: liveCount - 1 }, (_, index) => `other-${index}`)]);
     for (const clientId of liveClientIds) {
       rememberSentMessageImagePreviews(previews, 's', clientId, files, () => null, undefined, liveClientIds);
@@ -865,7 +863,6 @@ describe('pending image gallery updates', () => {
       render();
     }
     const replacement = { ...thumbs[1], key: 'replacement', uri: thumbs[0].uri };
-    // One update inserts an earlier readable page and replaces the active identity.
     props.images = collect([thumbs[0], replacement]);
     render();
     const page = runtime.nodes.get('FlatList').renderItem({ item: props.images[1], index: 1 }).props;
@@ -896,7 +893,6 @@ describe('pending image gallery updates', () => {
     expect(page.annotationStrokes).toEqual([]);
     expect(page.annotationDraftStroke).toBeNull();
     expect(page.naturalSize).toBeNull();
-    // The FlatList mock mounts page zero only; deliver the active page's decoder/draw callbacks.
     const activePage = () => runtime.nodes.get('FlatList').renderItem({ item: props.images[1], index: 1 }).props;
     act(() => activePage().onNaturalSize(props.images[1].key, { width: 800, height: 400 }));
     act(() => activePage().onDrawPoint('start', 200, 400, 0, 0, 1));
@@ -915,7 +911,6 @@ describe('pending image gallery updates', () => {
     const initial = collect(waiting);
     const onShareImage = vi.fn();
     const { props, render } = mount({ images: initial, initialUrl: initial[0].url, onShareImage });
-    // Same key, URL and readable index, but the active thumbnail's slot changes from 2 to 1.
     props.images = collect(waiting.slice(1));
     render();
     const replacement = { ...thumbs[1], key: 'replacement', uri: 'file:///replacement.jpg' };
@@ -970,7 +965,6 @@ describe('pending image gallery updates', () => {
     fire(draw(), 'onUpdate', { x: 240, y: 440 });
     const completed = [{ points: [{ x: 0.25, y: 0.25 }] }];
     const draft = { points: [{ x: 0.5, y: 0.5 }, { x: 0.6, y: 0.55 }] };
-    // Inserting/removing an earlier page changes only this image's index, not its identity.
     for (const images of [collect(thumbs), initial]) {
       props.images = images;
       render();
@@ -1024,7 +1018,6 @@ describe('pending image gallery updates', () => {
     const images = lightboxImagesForPayload(updated, clicked, 'pending');
     const initialImage = images[galleryImageIndexForPayload(images, clicked)];
     const onShareImage = vi.fn();
-    // Mirror the renderer's selected-image props; identity must disambiguate equal URLs.
     const { props, render } = mount({ images,
       initialImageKey: initialImage?.key ?? clicked.galleryImageKey,
       initialUrl: initialImage?.url ?? clicked.media.url, onShareImage });
@@ -1033,7 +1026,6 @@ describe('pending image gallery updates', () => {
     await act(async () => runtime.nodes.get('message.imageLightboxShareButton').onPress());
     expect(onShareImage.mock.lastCall?.[0]).toBe(images[1].payload.media);
 
-    // Adopt the replacement on the very first render, so later shifts still follow its identity.
     props.images = [{ ...images[0], key: 'inserted',
       payload: { ...images[0].payload, galleryImageKey: 'inserted' } }, ...images];
     render();
@@ -1052,7 +1044,6 @@ describe('pending image gallery updates', () => {
       editingClientId: null, steeringClientIds: new Set(), presentationByClientId: new Map(),
     }));
     const initial = collectQueued('original', 'https://example.invalid/original.jpg');
-    // Cover both the original click and paging from an unchanged neighbor before a remote edit.
     const clicked = initial[openedFrom === 'neighbor' ? 1 : 0].payload;
     const onSubmit = vi.fn(() => new Promise<void>(() => undefined));
     const { props, render } = mount({ images: initial, initialUrl: clicked.media.url,
@@ -1066,7 +1057,6 @@ describe('pending image gallery updates', () => {
     fire(draw(), 'onStart', { x: 200, y: 400 });
     const page = () => runtime.nodes.get('FlatList').renderItem({ item: props.images[0], index: 0 }).props;
 
-    // A new URL for the same attachment must retain both strokes and known dimensions.
     const settled = collectQueued('original', 'https://example.invalid/settled.jpg');
     props.images = lightboxImagesForPayload(settled, clicked, 'message-pending', props.images);
     render();
@@ -1093,7 +1083,6 @@ describe('pending image gallery updates', () => {
   });
 
   it('keeps ordinary message pages selected when a completed work group rebuilds its keys', async () => {
-    // Ordinary message pages have no stable pending attachment identity.
     const initial = collect(thumbs).map((image) => ({ ...image, payload: { ...image.payload, galleryImageKey: undefined } }));
     const onShareImage = vi.fn();
     const { props, render } = mount({ images: initial, initialUrl: initial[1].url, onShareImage });
@@ -1102,7 +1091,6 @@ describe('pending image gallery updates', () => {
     expect(activePosition()).toBe('2 / 2');
     await act(async () => runtime.nodes.get('message.imageLightboxShareButton').onPress());
     expect(onShareImage.mock.lastCall?.[0].url).toBe(initial[1].url);
-    // After rebuilding the keys, moving this page must follow its adopted key.
     const updated = collect([{ ...thumbs[1], uri: 'https://example.invalid/current.jpg' }])[0];
     props.images = [{ ...updated, key: props.images[1].key }, props.images[0]];
     render();
@@ -1113,10 +1101,92 @@ describe('pending image gallery updates', () => {
 });
 
 describe('gallery prefetch boundaries', () => {
-  // #6517 review P1, unit: real viewer + production queue, with both slots occupied
-  // and a background thumbnail ahead of a prefetched neighbor. Queue-only tests
-  // cannot detect the viewer dropping the promotion when the user pages to it.
-  // Single-file validation: 117 tests, 3.39s (vitest run imageLightboxInteraction.test.tsx --maxWorkers=1).
+  it('decodes the tapped image first and measures each displayed layer once without paths', async () => {
+    const images = ['a', 'b', 'c'].map<ImageLightboxProps['images'][number]>(key => {
+      const url = `xdt-image://private/${key}.png`;
+      return { key, title: key, url, payload: { kind: 'media', title: key, body: '',
+        media: { kind: 'image', url, previewable: false } } };
+    });
+    const calls: string[] = [];
+    const events: unknown[] = [];
+    setMobileDebugSink((_level, _scope, [event, fields]) => {
+      if (event === 'message image open') events.push(fields);
+    });
+    try {
+      runtime.renderPageIndex = 1;
+      await act(async () => { mount({
+        images, initialUrl: images[1].url, imageOpen: startMessageMediaOpen('image'),
+        onResolveRemoteMedia: async media => {
+          if (!media.thumbnail) calls.push(media.url);
+          return { url: media.thumbnail ? 'file:///private/preview.png' : 'file:///private/full.png',
+            ossKey: '', mimeType: 'image/png', size: 100, expiresAt: '2099-01-01', previewable: true };
+        },
+      }); });
+      expect(calls).toEqual([images[1].url]);
+      const preview = runtime.nodes.get('message.imageLightboxPreviewLayer');
+      act(() => { preview.onDisplay(); preview.onDisplay(); });
+      const full = runtime.nodes.get('Image');
+      await act(async () => { full.onLoad({ source: { width: 1600, height: 900 } }); });
+      expect(calls).toEqual([images[1].url, images[0].url, images[2].url]);
+      expect(events).toHaveLength(2);
+      act(() => { full.onDisplay(); full.onDisplay(); });
+      expect(events).toEqual([
+        expect.objectContaining({ stage: 'tap' }),
+        expect.objectContaining({ stage: 'preview', elapsedMs: expect.any(Number) }),
+        expect.objectContaining({ stage: 'full', resolveMs: expect.any(Number), displayMs: expect.any(Number) }),
+      ]);
+      expect(JSON.stringify(events)).not.toContain('private');
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  it('drops queued originals left behind on a rapid swipe and reopens the selected page', async () => {
+    const images = ['a', 'b', 'c', 'd'].map<ImageLightboxProps['images'][number]>(key => {
+      const url = `xdt-image://cache/${key}.png`;
+      return { key, title: key, url, payload: { kind: 'media', title: key, body: '',
+        media: { kind: 'image', url, previewable: false } } };
+    });
+    const done = Promise.withResolvers<MobileResolvedRemoteMedia>();
+    const queue = createRemoteMediaResolveQueue({ resolve: () => done.promise }, { maxConcurrent: 1 });
+    const block = queue.request({ kind: 'image', url: 'busy' });
+    const props = { images, initialUrl: images[0].url, onResolveRemoteMedia: queue.request };
+    await act(async () => { mount(props); });
+    const swipe = (index: number) => act(() => {
+      runtime.renderPageIndex = index;
+      runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: index * 400 } } });
+    });
+    swipe(1);
+    swipe(2);
+    swipe(3);
+    expect(queue.stats()).toEqual({ inFlight: 1, queued: 2 });
+    await act(async () => root.render(null));
+    expect(queue.stats().queued).toBe(0);
+    await act(async () => { mount({ ...props, initialUrl: images[3].url }); });
+    expect(queue.stats().queued).toBe(1);
+    await act(async () => {
+      done.resolve({ url: 'file:///d.png', ossKey: '', mimeType: 'image/png', size: 1,
+        expiresAt: '2099-01-01', previewable: true });
+      await block;
+    });
+    expect(runtime.nodes.get('Image').source.uri).toBe('file:///d.png');
+  });
+
+  it('withdraws the gallery request on exit without requiring a session teardown', async () => {
+    const url = 'xdt-image://cache/gallery.png';
+    const image: ImageLightboxProps['images'][number] = { key: url, title: 'gallery', url,
+      payload: { kind: 'media', title: 'gallery', body: '', media: { kind: 'image', url, previewable: false } } };
+    const signals: AbortSignal[] = [];
+    await act(async () => { mount({ images: [image], initialUrl: url, onResolveRemoteMedia: async (_media, options) => {
+      if (options?.signal) signals.push(options.signal);
+      return new Promise<never>(() => {});
+    } }); });
+    expect(signals.map(signal => signal.aborted)).toEqual([false, false]);
+    expect(signals[0]).toBe(signals[1]);
+    await act(async () => root.render(null));
+    expect(signals[0]!.aborted).toBe(true);
+  });
+
   it.each([0, 1])('promotes the last selected image %i ahead of background work without downloading it twice', async (selected) => {
     const images = ['a', 'b', 'c'].map<ImageLightboxProps['images'][number]>((key) => ({ key, title: key, url: `xdt-image://cache/${key}.png`,
       payload: { kind: 'media', title: key, body: '', media: { kind: 'image', url: `xdt-image://cache/${key}.png`, previewable: false } },
@@ -1260,6 +1330,15 @@ const pinch = () => gestures().find((g) => g.kind === "Pinch")!;
 function fire(gesture: GestureNode, name: string, event = {}, success = true) {
   act(() => gesture.handlers[name]?.(event, success));
 }
+function advanceAnimationsHalfway() {
+  for (const cell of runtime.values) {
+    const animation = cell.animation;
+    if (!animation) continue;
+    cell.animation = undefined;
+    cell.value = (cell.value + animation.target) / 2;
+    cell.animation = animation;
+  }
+}
 function finishAnimations() {
   act(() => {
     for (const cell of runtime.values) {
@@ -1279,7 +1358,6 @@ function transform() {
     scale: style.transform[4].scale,
   };
 }
-/** 画面位移(origin 折进 translate 后):捏合中途重新锚定会改 raw translate,画面不变。 */
 function visual() {
   const t = runtime.nodes.get("Image").style[1].current.transform;
   const scale = t[4].scale;
@@ -1311,6 +1389,22 @@ describe("image viewer gesture lifecycle", () => {
     },
   );
 
+  it("keeps horizontal motion in sync with zoom on a wide image with no vertical travel", () => {
+    mount();
+    act(() => runtime.nodes.get("Image").onLoad({ source: { width: 1800, height: 780 } }));
+    const tap = () => fire(doubleTap(), "onEnd", { x: 330, y: 410 });
+    const fit = { x: 0, y: 0, scale: 1 };
+    const zoomed = { x: -195, y: 0, scale: 2.5 };
+    for (const [start, end] of [[fit, zoomed], [zoomed, fit]]) {
+      tap();
+      expect(transform()).toEqual(start);
+      advanceAnimationsHalfway();
+      expect(transform()).toEqual({ x: -97.5, y: 0, scale: 1.75 });
+      finishAnimations();
+      expect(transform()).toEqual(end);
+    }
+  });
+
   it("rapid double taps toggle the animation destination even before the first frame", () => {
     mount();
     doubleTapAtCorner();
@@ -1326,15 +1420,7 @@ describe("image viewer gesture lifecycle", () => {
       doubleTapAtCorner();
       finishAnimations();
       doubleTapAtCorner();
-      // Move halfway through the pending zoom-out without completing its callbacks.
-      const moving = runtime.values.filter((v) => v.animation);
-      for (const cell of moving) {
-        const animation = cell.animation!;
-        cell.animation = undefined;
-        const half = (cell.value + animation.target) / 2;
-        cell.value = half;
-        cell.animation = animation;
-      }
+      advanceAnimationsHalfway();
       const gesture = kind === "pan" ? pan() : pinch();
       fire(gesture, "onStart", { focalX: 200, focalY: 400 });
       if (kind === "pan")
@@ -1371,7 +1457,6 @@ describe("image viewer gesture lifecycle", () => {
     expect(transform().x).toBe(-195);
   });
 
-  // 双击右下角后:2.5x,T=(-195,-375);未知尺寸按 400×800 铺满,溢出 x=300、y=600。
   it("keeps following a zoomed pan past the image edge and springs back on release", () => {
     mount();
     doubleTapAtCorner();
@@ -1381,7 +1466,6 @@ describe("image viewer gesture lifecycle", () => {
     const stretched = transform().x;
     expect(stretched).toBeLessThan(-300);
     expect(stretched).toBeGreaterThan(-395);
-    // 往回拖同样的距离回到原处,越界段不吞位移
     fire(pan(), "onChange", { changeX: 200, changeY: 0 });
     expect(transform().x).toBeCloseTo(-195, 6);
     fire(pan(), "onChange", { changeX: -200, changeY: 0 });
@@ -1403,7 +1487,6 @@ describe("image viewer gesture lifecycle", () => {
     act(() => pan().handlers.onTouchesDown({}, { fail }));
     expect(fail).not.toHaveBeenCalled();
     expect(runtime.values.some((v) => v.animation?.decay)).toBe(false);
-    // 接住后没拖就抬手:在边界内原地停住,不再滑也不回弹
     const caught = transform();
     fire(pan(), "onFinalize", {}, false);
     finishAnimations();
@@ -1414,7 +1497,6 @@ describe("image viewer gesture lifecycle", () => {
     mount();
     doubleTapAtCorner();
     finishAnimations();
-    // 焦点相对中心 (50,-100),其下图片点 p = (F - T) / 2.5 = (98, 110)
     fire(pinch(), "onStart", { focalX: 250, focalY: 300 });
     fire(pinch(), "onChange", { focalX: 250, focalY: 300, scale: 2.4 });
     expect(transform().scale).toBeGreaterThan(4);
@@ -1449,12 +1531,10 @@ describe("image viewer gesture lifecycle", () => {
     fire(pinch(), "onStart", { focalX: 250, focalY: 300, numberOfPointers: 2 });
     fire(pinch(), "onChange", { focalX: 250, focalY: 300, scale: 1.2, numberOfPointers: 2 });
     const pinched = visual();
-    // 先抬一指:焦点跳到余下那根手指上(半个指距),倍率不变,画面不能跟着跳。
     fire(pinch(), "onChange", { focalX: 330, focalY: 300, scale: 1.2, numberOfPointers: 1 });
     expect(visual().x).toBeCloseTo(pinched.x, 6);
     expect(visual().y).toBeCloseTo(pinched.y, 6);
     expect(visual().scale).toBeCloseTo(pinched.scale, 6);
-    // 余下那根手指激活的单指平移不能叠加位移,松手也不另起惯性滑行。
     fire(pan(), "onStart");
     fire(pan(), "onChange", { changeX: 40, changeY: 0 });
     expect(visual().x).toBeCloseTo(pinched.x, 6);
@@ -1472,13 +1552,11 @@ describe("image viewer gesture lifecycle", () => {
     mount();
     doubleTapAtCorner();
     finishAnimations();
-    // 单指先拖,第二根手指落下开始捏合
     fire(pan(), "onStart");
     fire(pan(), "onChange", { changeX: 10, changeY: 0 });
     fire(pinch(), "onStart", { focalX: 250, focalY: 300, numberOfPointers: 2 });
     fire(pinch(), "onChange", { focalX: 250, focalY: 300, scale: 1.2, numberOfPointers: 2 });
     const pinched = visual();
-    // 平移在捏合进行中收到位移并结束:不叠加、不滑行,也不改写捏合起点
     fire(pan(), "onChange", { changeX: 40, changeY: 0 });
     fire(pan(), "onFinalize", { velocityX: 2000, velocityY: 0 });
     expect(runtime.values.some((v) => v.animation?.decay)).toBe(false);
@@ -1488,7 +1566,6 @@ describe("image viewer gesture lifecycle", () => {
     expect(visual().y).toBeCloseTo(pinched.y, 6);
     fire(pinch(), "onFinalize");
     finishAnimations();
-    // 平移后画面位移 (-185,-375),焦点 (50,-100) 下的图片点 p = (F - T) / 2.5 = (94, 110)
     const after = transform();
     expect(after.scale).toBe(3);
     expect(after.x + 94 * after.scale).toBeCloseTo(50, 6);
@@ -1530,7 +1607,6 @@ describe("image viewer gesture lifecycle", () => {
     fire(pinch(), "onStart", { focalX: 250, focalY: 300, numberOfPointers: 2 });
     fire(pinch(), "onChange", { focalX: 250, focalY: 300, scale: 1.2, numberOfPointers: 2 });
     const before = visual();
-    // 指数变化那一帧手势倍率回到 1:画面倍率不能跟着掉回 2.5x。
     fire(pinch(), "onChange", { focalX: 330, focalY: 300, scale: 1, numberOfPointers: 1 });
     expect(visual().scale).toBeCloseTo(before.scale, 6);
     expect(visual().x).toBeCloseTo(before.x, 6);
@@ -1540,13 +1616,11 @@ describe("image viewer gesture lifecycle", () => {
     mount();
     doubleTapAtCorner();
     finishAnimations();
-    // 拖过左边缘松手:回弹尚未落定
     fire(pan(), "onStart");
     fire(pan(), "onChange", { changeX: -200, changeY: 0 });
     fire(pan(), "onFinalize", { velocityX: 0, velocityY: 0 });
     const start = transform();
     expect(start.x).toBeLessThan(-300);
-    // 回弹途中在屏幕中心捏到 4x:中心下的图片点 p = (0 - T) / 2.5
     const pointX = -start.x / 2.5;
     fire(pinch(), "onStart", { focalX: 200, focalY: 400 });
     fire(pinch(), "onChange", { focalX: 200, focalY: 400, scale: 1.6 });
@@ -1564,7 +1638,6 @@ describe("image viewer gesture lifecycle", () => {
     expect(transform().scale).toBeLessThan(1);
     expect(transform().scale).toBeGreaterThan(0.5);
     fire(pinch(), "onFinalize");
-    // 回弹到 1x 落定前不放开翻页:快速横划不能在回弹中途切走当前图。
     expect(runtime.nodes.get("FlatList").scrollEnabled).toBe(false);
     finishAnimations();
     expect(transform()).toEqual({ x: 0, y: 0, scale: 1 });
@@ -1588,7 +1661,6 @@ describe("image viewer gesture lifecycle", () => {
     fire(pinch(), "onStart", { focalX: 250, focalY: 300 });
     fire(pinch(), "onChange", { focalX: 250, focalY: 300, scale: 2.4 });
     fire(pinch(), "onFinalize");
-    // 横图 1600×900 contain 后 400×225:4x 时纵向溢出只剩 (900-800)/2 = 50
     act(() => runtime.nodes.get("Image").onLoad({ source: { width: 1600, height: 900 } }));
     finishAnimations();
     const settled = transform();
@@ -1599,7 +1671,6 @@ describe("image viewer gesture lifecycle", () => {
 
   it("unlocks paging when the image size arrives during a translation-only settle at 1x", () => {
     mount();
-    // 倍率未变、只有焦点漂移:松手只回弹位移
     fire(pinch(), "onStart", { focalX: 200, focalY: 400 });
     fire(pinch(), "onChange", { focalX: 260, focalY: 400, scale: 1 });
     fire(pinch(), "onFinalize");
@@ -1642,13 +1713,111 @@ describe("image viewer actions", () => {
     expect(harness.props.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([2, 3])('opens the last of %i images on its own page while the modal still has another screen\'s width', (count) => {
+    const images = Array.from({ length: count }, (_, index) => ({
+      key: String(index), title: `${index}.jpg`, url: `https://example.org/${index}.jpg`,
+      payload: { kind: 'media', media: { kind: 'image', url: `https://example.org/${index}.jpg`, previewable: true } },
+    }) as ImageLightboxProps['images'][number]);
+    const landedPage = (modalWidth: number) => {
+      const list = runtime.nodes.get('FlatList');
+      const pageWidth = list.getItemLayout(null, 0).length;
+      const lastOffset = count * pageWidth - (list.style.width ?? modalWidth);
+      return Math.min(runtime.scrollToOffset.mock.lastCall![0].offset, lastOffset) / pageWidth;
+    };
+    runtime.dimensions = { width: 669, height: 951 };
+    const view = mount({ images, initialUrl: images[count - 1].url });
+    expect(landedPage(951)).toBe(count - 1);
+    runtime.dimensions = { width: 466, height: 678 };
+    view.render();
+    expect(landedPage(669)).toBe(count - 1);
+  });
+
+  it('realigns a later video page without releasing the stream or paging on stale rotation momentum', async () => {
+    const url = 'xdt-video://cache/rotate.mp4';
+    const video = { key: 'rotate', title: 'rotate.mp4', url,
+      payload: { kind: 'media', media: { kind: 'video', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const release = vi.fn();
+    const resolve = vi.fn().mockResolvedValue({ url: 'http://127.0.0.1:12345/stream', previewable: true,
+      mimeType: 'video/mp4', ossKey: '', size: 1024, expiresAt: '2099-01-01T00:00:00Z', protectLocalFile: () => release });
+    const images = [0, 1].map(key => ({ ...video, key: String(key), url: 'https://example.org/' + key + '.jpg',
+      payload: { ...video.payload, media: { kind: 'image' as const, url: 'https://example.org/' + key + '.jpg', previewable: true } } }));
+    runtime.renderPageIndex = 2;
+    let view!: ReturnType<typeof mount>;
+    await act(async () => { view = mount({ images: [...images, video], initialUrl: url, onResolveRemoteMedia: resolve }); });
+    const list = () => runtime.nodes.get('FlatList');
+    const momentum = () => list().onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 800 } } });
+    runtime.renderPageIndex = 1;
+    runtime.dimensions = { width: 800, height: 400 };
+    view.props.images = [...view.props.images];
+    view.render();
+    expect(list().getItemLayout(null, 2).length).toBe(800);
+    expect(isMounted('message.imageLightboxVideoPage')).toBe(true);
+    act(() => { list().onContentSizeChange(); momentum(); });
+    expect(runtime.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 1600 });
+    expect(runtime.nodes.get('message.imageLightboxVideoPlayer').visible).toBe(true);
+    expect(release).not.toHaveBeenCalled();
+    expect(resolve.mock.calls.filter(([request]) => !request.thumbnail)).toHaveLength(1);
+    act(() => { list().onScrollBeginDrag(); momentum(); });
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('closes an unused stream that finishes opening after a swipe and resolves it again on return', async () => {
+    const url = 'xdt-video://cache/late-page.mp4';
+    const video = { key: 'late', title: 'late.mp4', url,
+      payload: { kind: 'media', media: { kind: 'video', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const next = 'https://example.org/photo.jpg';
+    const images = [video, { ...video, key: 'photo', url: next,
+      payload: { ...video.payload, media: { kind: 'image' as const, url: next, previewable: true } } }];
+    let finish!: (media: MobileResolvedRemoteMedia) => void;
+    const closeUnusedStream = vi.fn();
+    const resolved = { url: 'http://127.0.0.1:12345/late', previewable: true, mimeType: 'video/mp4',
+      ossKey: '', size: 16, expiresAt: '2099-01-01T00:00:00Z', closeUnusedStream };
+    const resolve = vi.fn().mockImplementationOnce(() => new Promise<MobileResolvedRemoteMedia>(ready => { finish = ready; }))
+      .mockResolvedValue({ ...resolved, url: 'http://127.0.0.1:12345/new' });
+    await act(async () => { mount({ images, initialUrl: url, onResolveRemoteMedia: resolve, resolveOpaqueSource: true }); });
+    const go = (x: number) => runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x } } });
+    await act(async () => { go(400); });
+    await act(async () => { finish(resolved); });
+    expect(closeUnusedStream).toHaveBeenCalledOnce();
+    await act(async () => { go(0); });
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(runtime.nodes.get('message.imageLightboxVideoPlayer').url).toBe('http://127.0.0.1:12345/new');
+  });
+
+  it('reopens a closed video using normal cache validation after leaving the page', async () => {
+    const url = 'xdt-video://cache/closed.mp4';
+    const video = { key: 'closed', title: 'closed.mp4', url,
+      payload: { kind: 'media', media: { kind: 'video', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const next = 'https://example.org/next.jpg';
+    const images = [video, { ...video, key: 'next', url: next,
+      payload: { ...video.payload, media: { kind: 'image' as const, url: next, previewable: true } } }];
+    const refresh: boolean[] = [];
+    await act(async () => {
+      mount({ images, initialUrl: url, onResolveRemoteMedia: async (request, opts) => {
+        if (request.thumbnail) throw new Error('no thumbnail');
+        refresh.push(!!opts?.forceRefresh);
+        let open = true;
+        return { url: 'http://127.0.0.1:12345/stream' + refresh.length, previewable: true,
+          mimeType: 'video/mp4', ossKey: '', size: 16, expiresAt: '2099-01-01T00:00:00Z',
+          isAvailable: () => open, protectLocalFile: () => {
+            if (!open) throw new Error('closed');
+            return () => { open = false; };
+          } };
+      } });
+    });
+    const go = (x: number) => runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x } } });
+    await act(async () => { go(400); });
+    await act(async () => { go(0); });
+    expect(refresh).toEqual([false, false]);
+    expect(runtime.nodes.get('message.imageLightboxVideoPlayer').url).toBe('http://127.0.0.1:12345/stream2');
+  });
+
   it('reclamps zoom after rotation and still returns to the centered image', () => {
     const harness = mount();
     act(() => runtime.nodes.get('Image').onLoad({ source: { width: 400, height: 800 } }));
     doubleTapAtCorner(); finishAnimations();
     runtime.dimensions = { width: 800, height: 400 };
     runtime.insets = { top: 0, bottom: 20, left: 59, right: 0 };
-    // The native dimensions hook schedules its own render; this mock uses a changed prop.
     harness.props.onClose = vi.fn();
     harness.render();
     const chromeBounds = () => Object.assign({}, ...runtime.nodes.get("preview.header").style);
@@ -1735,7 +1904,6 @@ describe("image viewer actions", () => {
     expect(runtime.nodes.get("Image").source.uri).toBe(props.initialUrl);
   });
 
-  // Android regression: one decoded image must be exportable even without a host share action.
   it("saves the original directly from the toolbar without a share handler", async () => {
     const { props } = mount();
     expect(runtime.nodes.get("message.imageLightboxSave").disabled).toBe(true);
@@ -1784,7 +1952,6 @@ describe("image viewer actions", () => {
         annotation: { allowDirectSubmit: true, submitLabel: "Send", onSubmit },
       });
       if (annotating) {
-        // 画笔要等自然尺寸就位才可用(坐标换算基准)。
         act(() => runtime.nodes.get("Image").onLoad({ source: { width: 400, height: 800 } }));
         press("message.imageLightboxAnnotateButton");
       }
@@ -1832,7 +1999,6 @@ describe("image viewer actions", () => {
 describe("annotation drawing", () => {
   const drawGesture = () => gestures().find((g) => g.kind === "Pan" && g.options.minDistance === 0)!;
   const load = () => act(() => runtime.nodes.get("Image").onLoad({ source: { width: 400, height: 800 } }));
-  // 标注模式锁翻页:FlatList 每次渲染都会重新登记,比「节点是否存在」更可靠(卸载节点不会从登记表移除)。
   const annotating = () => runtime.nodes.get("FlatList").scrollEnabled === false;
   const submittedStrokes = async (onSubmit: ReturnType<typeof vi.fn>) => {
     press("message.imageLightboxAnnotationSubmit");
@@ -1856,14 +2022,12 @@ describe("annotation drawing", () => {
     mount({ annotation: { submitLabel: "Save", onSubmit: vi.fn(), annotationBlockedReason: () => reason } });
     load();
     const pen = () => runtime.nodes.get("message.imageLightboxAnnotateButton");
-    // 置灰但可点:点按说明原因,不进入标注。
     expect(pen().disabled).toBe(false);
     expect(pen().accessibilityLabel).toBe("message.lightbox.annotateImageUnavailable");
     expect(pen().accessibilityHint).toBe("Still uploading");
     press("message.imageLightboxAnnotateButton");
     expect(runtime.alerts).toEqual([["message.lightbox.annotateUnavailableTitle", "Still uploading"]]);
     expect(annotating()).toBe(false);
-    // 阻塞解除后(下次渲染)恢复正常。
     reason = undefined;
     act(() => runtime.nodes.get("Image").onLoad({ source: { width: 401, height: 800 } }));
     expect(pen().accessibilityLabel).toBe("message.lightbox.annotateImage");
@@ -1876,15 +2040,12 @@ describe("annotation drawing", () => {
     mount({ annotation: { submitLabel: "Send", onSubmit } });
     load();
     press("message.imageLightboxAnnotateButton");
-    // 捏合起手:第一根手指落下开始一笔,第二根手指落下让画笔手势被取消。
     fire(drawGesture(), "onStart", { x: 100, y: 200 });
     fire(drawGesture(), "onUpdate", { x: 104, y: 203 });
     fire(drawGesture(), "onFinalize", {}, false);
     expect(runtime.nodes.get("message.imageLightboxAnnotationUndo").disabled).toBe(true);
-    // 单指点按(正常结束)= 圆点,保留。
     fire(drawGesture(), "onStart", { x: 200, y: 400 });
     fire(drawGesture(), "onFinalize", {}, true);
-    // 画了一段后第二根手指落下:保留已画的半笔。
     fire(drawGesture(), "onStart", { x: 100, y: 100 });
     fire(drawGesture(), "onUpdate", { x: 140, y: 100 });
     fire(drawGesture(), "onFinalize", {}, false);
@@ -1909,7 +2070,6 @@ describe("annotation drawing", () => {
     load();
     press("message.imageLightboxAnnotateButton");
     fire(drawGesture(), "onStart", { x: 100, y: 200 });
-    // 显示矩形 400×800:阈值 = 1.5 / 800(长边),纵向 1px 不记录、2px 记录。
     fire(drawGesture(), "onUpdate", { x: 100, y: 201 });
     fire(drawGesture(), "onUpdate", { x: 100, y: 202 });
     fire(drawGesture(), "onFinalize", {}, true);
@@ -1934,14 +2094,12 @@ describe("annotation drawing", () => {
     const [title, , buttons] = runtime.alerts[0];
     expect(title).toBe("message.lightbox.discardAnnotationTitle");
     expect(buttons.map((b) => b.style)).toEqual(["cancel", "destructive"]);
-    act(() => buttons[0].onPress?.()); // 继续标注
+    act(() => buttons[0].onPress?.());
     expect(annotating()).toBe(true);
-    // Android 返回键走同一确认。
     act(() => runtime.nodes.get("Modal").onRequestClose());
     expect(runtime.alerts).toHaveLength(2);
-    act(() => runtime.alerts[1][2][1].onPress?.()); // 放弃
+    act(() => runtime.alerts[1][2][1].onPress?.());
     expect(annotating()).toBe(false);
-    // 笔迹已恢复:再次进入标注时没有可撤销的笔迹。
     press("message.imageLightboxAnnotateButton");
     expect(runtime.nodes.get("message.imageLightboxAnnotationUndo").disabled).toBe(true);
   });
@@ -2010,7 +2168,6 @@ describe("chrome toggle, loading and video pages", () => {
     fire(singleTap(), "onEnd", {}, true);
     finishAnimations();
     expect(props.onClose).not.toHaveBeenCalled();
-    // 单击收起顶栏与底栏,再点一下出来(用户定稿 2026-11-06)。
     expect(isMounted("message.imageLightboxCloseButton")).toBe(false);
 
     doubleTapAtCorner();
@@ -2047,7 +2204,6 @@ describe("chrome toggle, loading and video pages", () => {
     expect(
       runtime.nodes.get("message.imageLightboxLoadingBar").accessibilityLabel,
     ).toBe("message.lightbox.loadingOriginal");
-    // 载入中整条底栏只有载入提示,不摆一排点不动的按钮。
     expect(isMounted("message.imageLightboxShareButton")).toBe(false);
     expect(isMounted("message.imageLightboxSendToChatButton")).toBe(false);
     expect(isMounted("message.imageLightboxAnnotateButton")).toBe(false);
@@ -2060,7 +2216,6 @@ describe("chrome toggle, loading and video pages", () => {
     await act(async () => {
       finish({ url: "file:///full.png", previewable: true, mimeType: "image/png" });
     });
-    // 取件完成但原图还在解码:仍是载入提示。
     expect(isMounted("message.imageLightboxLoadingBar")).toBe(true);
     act(() => runtime.nodes.get("Image").onLoad({ source: { width: 1600, height: 900 } }));
     expect(isMounted("message.imageLightboxLoadingBar")).toBe(false);
@@ -2075,7 +2230,6 @@ describe("chrome toggle, loading and video pages", () => {
       key: "sent", title: "Sent", url, previewUri: "file:///sent-local.jpg",
       payload: { kind: "media", media: { kind: "image", url, previewable: false } },
     } as ImageLightboxProps["images"][number];
-    // 气泡用的是本地图,从没取过远程缩略图:缓存查询必然落空,原图仍在路上。
     const resolver = vi.fn((media: { thumbnail?: boolean }) =>
       media.thumbnail
       ? Promise.reject(new Error("not cached"))
@@ -2087,11 +2241,10 @@ describe("chrome toggle, loading and video pages", () => {
     expect(runtime.nodes.has("message.imageLightboxRetryButton")).toBe(false);
   });
 
-  // #6517, unit: mount the real viewer with a decoded preview, then reject the original.
-  // Existing coverage checked paging reset, allowing the visible image to be discarded.
-  // Also cover loss of the last readable layer and native decode/refresh failure at the same URI.
-  // Single-file validation: 117 tests, 3.39s (vitest run imageLightboxInteraction.test.tsx --maxWorkers=1).
-  it("keeps the zoomed preview through original failures and retries until the original paints", async () => {
+  it.each([
+    [Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' }), 'message.lightbox.deviceOffline'],
+    [new DeviceLinkError('MEDIA_FETCH_FAILED', 'AGENT_NET_MEDIA_PEER_UNAVAILABLE'), 'message.lightbox.agentNetUnavailable'],
+  ] as const)('keeps the zoomed preview through %s and retries until the original paints', async (failure, messageKey) => {
     const url = "xdt-image://cache/broken.png";
     const image = {
       key: "broken", title: "Broken", url,
@@ -2118,16 +2271,16 @@ describe("chrome toggle, loading and video pages", () => {
     finishAnimations();
     expect(runtime.nodes.get("FlatList").scrollEnabled).toBe(false);
 
-    await act(async () => { fail(Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' })); });
+    await act(async () => { fail(failure); });
     const preview = () => runtime.nodes.get('message.imageLightboxPreviewLayer');
     expect(isMounted('message.imageLightboxPreviewLayer')).toBe(true);
     expect(preview().source.uri).toBe('file:///thumb.png');
     expect(preview().style[1].current.transform[4].scale).toBe(2.5);
     expect(container.textContent).toContain('message.lightbox.originalUnavailable');
-    expect(container.textContent).toContain('message.lightbox.deviceOffline');
+    expect(container.textContent).toContain(messageKey);
+    expect(container.textContent).not.toContain('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
     expect(runtime.nodes.has("message.imageLightboxRetryButton")).toBe(true);
     expect(runtime.nodes.get("FlatList").scrollEnabled).toBe(false);
-    // 失败不算载入:不留永远转圈的提示,按钮置灰、由页内重试接手。
     expect(isMounted('message.imageLightboxLoadingBar')).toBe(false);
     expect(runtime.nodes.get('message.imageLightboxShareButton').disabled).toBe(true);
     expect(runtime.nodes.get('message.imageLightboxSendToChatButton').disabled).toBe(true);
@@ -2143,7 +2296,7 @@ describe("chrome toggle, loading and video pages", () => {
     expect(resolver.mock.calls).toHaveLength(callsWhileLoading);
     expect(runtime.nodes.get('message.imageLightboxRetryButton').disabled).toBe(true);
     expect(preview().style[1].current.transform[4].scale).toBe(2.5);
-    expect(resolver).toHaveBeenLastCalledWith(expect.objectContaining({ url }), { front: true, forceRefresh: true });
+    expect(resolver).toHaveBeenLastCalledWith(expect.objectContaining({ url }), { front: true, forceRefresh: true, signal: expect.any(AbortSignal) });
     await act(async () => { fail(new Error('still offline')); });
     expect(preview().source.uri).toBe('file:///thumb.png');
     expect(runtime.nodes.get('message.imageLightboxRetryButton').disabled).toBe(false);
@@ -2231,7 +2384,6 @@ describe("chrome toggle, loading and video pages", () => {
     const player = runtime.nodes.get("message.imageLightboxVideoPlayer");
     expect(runtime.nodes.get('message.videoDownload')).toMatchObject({ source: resolved.url, mimeType: 'video/mp4',
     });
-    // 视频页 chrome 常驻:页面铺满整屏,但让出顶栏和底栏,系统播放控件不被底栏压住。
     expect(runtime.nodes.get('message.imageLightboxVideoPage').style).toMatchObject({
       height: runtime.dimensions.height,
       paddingTop: runtime.insets.top + 64,
@@ -2248,11 +2400,9 @@ describe("chrome toggle, loading and video pages", () => {
     expect(web.url).toBe(resolved.url);
     expect(consumers).toBe(1);
 
-    // WebView 兜底也播不了:落失败态给重试,重试经 forceRefresh 重新取件后回到原生播放器。
     runtime.nodes.delete("message.imageLightboxVideoPlayer");
     act(() => web.onStatusChange({ type: "xdt-media-player/status", state: "error", error: "decode" }));
     expect(runtime.nodes.has("message.imageLightboxRetryButton")).toBe(true);
-    // Playback failure must not invalidate the footer's export source.
     expect(runtime.nodes.get('message.videoDownload').source).toBe(resolved.url);
     expect(consumers).toBe(1);
     await act(async () => press("message.imageLightboxRetryButton"));
@@ -2269,8 +2419,6 @@ describe("chrome toggle, loading and video pages", () => {
     root = createRoot(document.createElement("div"));
   });
 
-  // Playback refresh does not prove the original unavailable. Real React unit
-  // regression for #10136: leased file/Range and unleased OSS HTTPS, plus expiry.
   it.each([
     ['file:///cache/clip.mp4', true, false],
     ['http://127.0.0.1:12345/clip', true, false],
@@ -2309,10 +2457,6 @@ describe("chrome toggle, loading and video pages", () => {
     expect(consumers).toBe(0);
   });
 
-  // #10136: the existing player test covered rendering/cache eviction, not stream
-  // survival. Real React + production stream idle/retain logic, unit tier; only
-  // native commands/reader are in-memory. A paused active page is the minimum
-  // failure input; paging and close must restore the original idle reclamation.
   it('keeps an active gallery stream past idle expiry and releases it on paging and close', async () => {
     vi.useFakeTimers();
     const stream = await openNativeByteStream({
@@ -2337,14 +2481,12 @@ describe("chrome toggle, loading and video pages", () => {
       expect(isMounted('message.imageLightboxRetryButton')).toBe(true);
       expect(runtime.nodes.get('message.videoDownload').source).toBe(stream.url);
       expect(stream.isOpen()).toBe(true);
-      // Keep the first page mounted but inactive, as a virtualized list can.
       act(() => runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } }));
       await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
       expect(stream.isOpen()).toBe(true);
       act(() => runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 0 } } }));
       await act(async () => { await vi.advanceTimersByTimeAsync(308_000); });
       expect(stream.isOpen()).toBe(true);
-      // Unmount/close relinquishes this consumer without closing other leases.
       const releaseOther = stream.retain!();
       act(() => root.unmount());
       root = createRoot(document.createElement('div'));
@@ -2390,14 +2532,11 @@ describe("chrome toggle, loading and video pages", () => {
     expect(resolver).toHaveBeenLastCalledWith(expect.objectContaining({ url }), expect.objectContaining({ forceRefresh: true }));
     const freshProtect = vi.fn(() => { consumers++; return () => { consumers--; }; });
     const fresh = { ...resolved, protectLocalFile: freshProtect };
-    // A refreshed source can keep its URL; its lease identity still changes.
     await act(async () => {
       if (refreshResult === 'rejected') reject(new Error('REMOTE_OFFLINE'));
       else finish(refreshResult === 'stale' ? resolved : fresh);
     });
     if (refreshResult !== 'success') {
-      // Both an unavailable cached result and a rejected refresh offer manual
-      // retry immediately, without waiting for the stale players to error.
       expect(isMounted('message.imageLightboxRetryButton')).toBe(true);
       expect(isMounted('message.imageLightboxVideoPlayer')).toBe(false);
       expect(isMounted('message.imageLightboxVideoWebPlayer')).toBe(false);
@@ -2425,4 +2564,128 @@ describe("chrome toggle, loading and video pages", () => {
     root = createRoot(document.createElement('div'));
     expect(consumers).toBe(0);
   });
+});
+
+it('navigates mixed attachments by title buttons or a title swipe while leaving the PDF canvas in control', async () => {
+  const image = { key: 'photo', title: 'photo.png', url: 'https://example.invalid/photo.png',
+    payload: buildAttachmentPayload({ kind: 'image', name: 'photo.png', uri: 'https://example.invalid/photo.png', previewable: true }) };
+  if (image.payload.kind !== 'media') throw new Error('not an image');
+  const photo = { ...image, payload: image.payload };
+  const documentPage = { key: 'pdf', title: 'notes.pdf', url: 'document:pdf', ownsHorizontalPan: true,
+    renderDocument: vi.fn(() => <div data-testid="test.pdf"><PreviewHeader name="notes.pdf" onClose={vi.fn()} /></div>) };
+  const images = [photo, documentPage, { ...photo, key: 'last' }];
+  const list = () => runtime.nodes.get('FlatList');
+  act(() => root.render(<ImageLightbox images={images} initialUrl={photo.url} onClose={vi.fn()} />));
+  expect(runtime.nodes.get('preview.previous').disabled).toBe(true);
+  expect(documentPage.renderDocument).not.toHaveBeenCalled();
+  runtime.renderPageIndex = 1;
+  press('preview.next');
+  expect(isMounted('test.pdf')).toBe(true);
+  expect(list().scrollEnabled).toBe(false);
+  expect(runtime.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 400 });
+  runtime.renderPageIndex = 2;
+  const title = runtime.nodes.get('preview.pageTitle');
+  act(() => {
+    title.onTouchStart({ nativeEvent: { pageX: 180, pageY: 36 } });
+    title.onTouchEnd({ nativeEvent: { pageX: 70, pageY: 38 } });
+  });
+  expect(list().scrollEnabled).toBe(true);
+  expect(isMounted('test.pdf')).toBe(false);
+  expect(runtime.nodes.get('preview.next').disabled).toBe(true);
+  expect(runtime.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 800 });
+});
+
+describe('document pages during a pager swipe', () => {
+  const photo = (key: string) => {
+    const url = `https://example.invalid/${key}.png`;
+    return { key, title: `${key}.png`, url,
+      payload: buildAttachmentPayload({ kind: 'image', name: `${key}.png`, uri: url, previewable: true }) };
+  };
+  const documentPage = (key: string) => ({ key, title: `${key}.pdf`, url: `document:${key}`, ownsHorizontalPan: true,
+    renderDocument: vi.fn(() => <div data-testid={`test.${key}`}><PreviewHeader name={`${key}.pdf`} onClose={vi.fn()} /></div>) });
+  const list = () => runtime.nodes.get('FlatList');
+  const open = (pages: any[], initialUrl: string) =>
+    act(() => root.render(<ImageLightbox images={pages} initialUrl={initialUrl} onClose={vi.fn()} />));
+  const beginDrag = () => act(() => { list().onScrollBeginDrag(); });
+  const drag = (x: number) => act(() => { list().onScroll?.({ nativeEvent: { contentOffset: { x } } }); });
+  const settle = (x: number) => act(() => { list().onMomentumScrollEnd({ nativeEvent: { contentOffset: { x } } }); });
+  const mountedDocuments = () => list().data.flatMap((item: any, index: number) => {
+    const row = list().renderItem({ item, index });
+    return row.props.testID === 'preview.documentPage' && row.props.children ? [item.key] : [];
+  });
+  const pagePosition = () => runtime.nodes.get('preview.position').children;
+
+  it('mounts the incoming document page once the swipe passes half a page, before momentum ends', () => {
+    const pdf = documentPage('notes');
+    const pages = [photo('photo'), pdf, photo('last')];
+    runtime.renderPageIndex = 1;
+    open(pages, pages[0].url);
+    expect(pdf.renderDocument).not.toHaveBeenCalled();
+    beginDrag();
+    drag(0.4 * 400);
+    expect(pdf.renderDocument).not.toHaveBeenCalled();
+    drag(0.6 * 400);
+    expect(pdf.renderDocument).toHaveBeenCalledOnce();
+    expect(isMounted('test.notes')).toBe(true);
+    const renders = pdf.renderDocument.mock.calls.length;
+    drag(0.7 * 400);
+    drag(0.9 * 400);
+    expect(pdf.renderDocument).toHaveBeenCalledTimes(renders);
+    expect(activePosition()).toBe('1 / 3');
+    settle(400);
+    expect(pagePosition()).toEqual([2, ' / ', 3]);
+    expect(mountedDocuments()).toEqual(['notes']);
+  });
+
+  it('keeps a single document mounted once the pager settles, even when the swipe turns back without another scroll event', () => {
+    const first = documentPage('first');
+    const second = documentPage('second');
+    const pages = [first, second, photo('last')];
+    open(pages, pages[0].url);
+    expect(mountedDocuments()).toEqual(['first']);
+    beginDrag();
+    drag(240);
+    expect(mountedDocuments()).toEqual(['first', 'second']);
+    settle(0);
+    expect(mountedDocuments()).toEqual(['first']);
+    drag(260);
+    expect(mountedDocuments()).toEqual(['first', 'second']);
+    settle(400);
+    expect(mountedDocuments()).toEqual(['second']);
+  });
+
+  it('ignores scroll events from a relayout until the next drag begins', () => {
+    const pdf = documentPage('notes');
+    const pages = [photo('photo'), pdf, photo('last')];
+    runtime.renderPageIndex = 1;
+    open(pages, pages[0].url);
+    runtime.dimensions = { width: 800, height: 400 };
+    open(pages, pages[0].url);
+    drag(0.6 * 800);
+    expect(pdf.renderDocument).not.toHaveBeenCalled();
+    beginDrag();
+    drag(0.6 * 800);
+    expect(pdf.renderDocument).toHaveBeenCalledOnce();
+    expect(isMounted('test.notes')).toBe(true);
+  });
+
+  it('keeps only the active document mounted when earlier pages leave the gallery while it is open', () => {
+    const pdf = documentPage('notes');
+    const last = documentPage('last');
+    open([photo('photo'), pdf, last], pdf.url);
+    expect(mountedDocuments()).toEqual(['notes']);
+    open([pdf, last], pdf.url);
+    expect(mountedDocuments()).toEqual(['notes']);
+  });
+});
+
+it('keeps markup strokes on their original page and blocks swipes during annotation', () => {
+  mount({ annotation: { submitLabel: 'Send', onSubmit: vi.fn() } });
+  act(() => runtime.nodes.get('Image').onLoad({ source: { width: 800, height: 400 } }));
+  press('message.imageLightboxAnnotateButton');
+  expect(isMounted('preview.next')).toBe(false);
+  const list = runtime.nodes.get('FlatList');
+  expect(list.scrollEnabled).toBe(false);
+  act(() => list.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } }));
+  expect(activePosition()).toBe('1 / 2');
 });

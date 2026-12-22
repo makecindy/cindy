@@ -17,26 +17,34 @@ function canHostGuest(tab: TabState): boolean {
   return tab.kind === 'web-browser' || tab.kind === 'file-browser';
 }
 
-/**
- * Keep the slots of live browser and file preview guests connected when their task leaves the
- * sidebar. Moving a pooled webview to parking and back recreates its Electron
- * guest, even when the wrapper DOM object itself survives.
- *
- * The pool remains the sole resource budget: retention never acquires or pins
- * a guest. Close, eviction and host handoff remove the corresponding hidden
- * body. File listings and other tabs without a live guest are not retained.
- */
 export function useRetainedBrowserTabHosts(
   current: readonly TabBodyHostDescriptor[],
 ): TabBodyHostDescriptor[] {
   const previous = useRef<readonly TabBodyHostDescriptor[]>([]);
+  const currentIdsRef = useRef<ReadonlySet<string>>(new Set());
   const [, refresh] = useState(0);
 
+  const remaining = new Map(current.map((host) => [host.tab.id, host]));
+
   useEffect(() => {
-    const onChange = () => refresh((version) => version + 1);
-    const unsubscribeStore = subscribe(onChange);
-    const unsubscribeRelease = browserWebviewPool.onRelease(onChange);
-    const unsubscribeCreated = browserWebviewPool.onEntryCreated(onChange);
+    const hasBackgroundRetained = (predicate: (host: TabBodyHostDescriptor) => boolean) =>
+      previous.current.some(
+        (host) => !currentIdsRef.current.has(host.tab.id) && predicate(host),
+      );
+    const unsubscribeStore = subscribe((changedSessionId) => {
+      if (!hasBackgroundRetained((host) => !changedSessionId || host.sessionId === changedSessionId)) {
+        return;
+      }
+      refresh((version) => version + 1);
+    });
+    const unsubscribeRelease = browserWebviewPool.onRelease((releasedTabId) => {
+      if (!hasBackgroundRetained((host) => host.tab.id === releasedTabId)) return;
+      refresh((version) => version + 1);
+    });
+    const unsubscribeCreated = browserWebviewPool.onEntryCreated((createdTabId) => {
+      if (!previous.current.some((host) => host.tab.id === createdTabId)) return;
+      refresh((version) => version + 1);
+    });
     return () => {
       unsubscribeStore();
       unsubscribeRelease();
@@ -45,7 +53,6 @@ export function useRetainedBrowserTabHosts(
   }, []);
 
   const hosts: TabBodyHostDescriptor[] = [];
-  const remaining = new Map(current.map((host) => [host.tab.id, host]));
   for (const host of previous.current) {
     const foreground = remaining.get(host.tab.id);
     if (foreground) {
@@ -53,22 +60,16 @@ export function useRetainedBrowserTabHosts(
       remaining.delete(host.tab.id);
       continue;
     }
-    // 页签已不由本 renderer 承载(弹出到别的窗口 / 从多页签窗口合并回去):不再保留它的后台 body。
     if (!host.sessionId || !isTabHostedHere(host.tab.id)) continue;
     if (!browserWebviewPool.peek(host.tab.id)) continue;
-    // Background navigation/close updates belong to the original task. Never
-    // reuse the foreground task's context or revive a tab missing from its bucket.
     const bucket = getBucket(host.sessionId);
     const tab = bucket.hydrated && bucket.tabs.find((candidate) => candidate.id === host.tab.id);
     if (tab && canHostGuest(tab)) hosts.push({ ...host, tab });
   }
-  // Stable browser order matters too: React moving an ancestor of a webview
-  // within this list disconnects the guest just like reparenting its wrapper.
   hosts.push(...remaining.values());
 
   useLayoutEffect(() => {
-    // Capture current candidates too: their child effects may materialize the
-    // guest later in this commit, before the user can switch tasks.
+    currentIdsRef.current = new Set(current.map((host) => host.tab.id));
     previous.current = hosts.filter(({ tab }) => canHostGuest(tab));
   });
 

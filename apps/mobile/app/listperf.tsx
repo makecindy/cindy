@@ -1,16 +1,3 @@
-/**
- * DEV-only 列表性能 harness(临时,profiling 结束后删)。
- * 直接用合成数据渲染真正的 MessageRenderer,隔离列表渲染性能,绕开 auth / device-link / 网络。
- * 顶层路由(不在 (auth) 组)→ 已登录用户可直接访问,auth 守卫不拦。
- *
- * 用法(deeplink):
- *   lizcn://listperf?turns=300&media=1&auto=1&vel=45&recycle=1
- *   - turns: 轮数(每轮 1 user + 1 assistant),默认 300
- *   - media: 1=含 mermaid/math(WebView),0=纯文本(隔离 WebView 成本),默认 1
- *   - auto:  1=进入后自动做一次「顶→底」匀速滚动扫描并测帧,默认 0
- *   - vel:   滚动速度 px/帧(模拟 fling),默认 45
- *   - recycle: 1=开启 cell 回收做 A/B,默认 0(与正式列表一致)
- */
 import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
@@ -60,10 +47,7 @@ export default function ListPerfHarness() {
     setMarkdownMetrics(null);
     setPhase(auto ? 'waiting…' : 'manual');
     if (!auto) return undefined;
-    // Counters are process-global so repeated A/B deeplinks must start from a
-    // clean window; otherwise B includes all parses performed by A.
     resetMobileMarkdownRenderMetrics();
-    // 轮询等列表布局稳定(contentHeight 被 onContentSizeChange/onScroll 填好),再开扫。
     const waitAndRun = (attempt: number) => {
       if (cancelled) return;
       const api = apiRef.current;
@@ -74,8 +58,6 @@ export default function ListPerfHarness() {
         timer = setTimeout(() => waitAndRun(attempt + 1), 200);
         return;
       }
-      // 从顶向下匀速扫:持续挂载「尚未渲染」的 cell(变高虚拟化下 contentHeight 会低估,
-      // 不能靠它算底部;从顶向下 +vel 推进 maxFrames 帧,保证测的是冷挂载稳态)。
       setPhase(`sweeping top→down @${pxPerFrame}px/f`);
       api!.scrollTo(0);
       timer = setTimeout(() => {
@@ -95,7 +77,6 @@ export default function ListPerfHarness() {
             const currentMarkdownMetrics = api!.getMarkdownMetrics();
             if (currentMarkdownMetrics) setMarkdownMetrics(currentMarkdownMetrics);
             setPhase('done');
-            // 打到 Metro 日志,便于抓取。
             // eslint-disable-next-line no-console
             console.log(`[PERF] ${s.label} | frames=${s.frames} dur=${s.durationMs}ms fps=${s.fps} avg=${s.avgMs} p50=${s.p50} p95=${s.p95} p99=${s.p99} max=${s.maxMs} jank>32ms=${s.jank32} jank>50ms=${s.jank50}`);
           },
@@ -144,9 +125,6 @@ export default function ListPerfHarness() {
         <MessageRenderer
           key={runKey}
           items={items}
-          // Enter history through the real message-navigation path before sweeping.
-          // Otherwise follow-to-latest keeps correcting each measured scroll back
-          // to the tail, repeatedly mounting opposite ends of the list.
           focusedItemKey={auto ? items[0]?.key : undefined}
           devRecycleItems={recycle}
           testID="perf.list"
