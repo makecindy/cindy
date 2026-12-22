@@ -339,9 +339,10 @@ function hasGatewayBudgetReceipt(root: UnknownRecord, status: number | undefined
 export function isGatewayBudgetRejection(data: unknown): boolean {
   const root = asRecord(data);
   if (!root) return false;
-  const status = finiteNumber(root.errorStatus ?? root.status) ?? undefined;
-  if (status !== undefined && status !== 429) return false;
   const message = typeof root.message === 'string' ? root.message : '';
+  const leadingStatus = /^\s*(?:HTTP\s*)?([45]\d{2})\s*:/i.exec(message)?.[1];
+  const status = finiteNumber(root.errorStatus ?? root.status) ?? (leadingStatus ? Number(leadingStatus) : undefined);
+  if (status !== undefined && status !== 429) return false;
   const code = readTurnAccountLimitCode(root, status, message);
   return code === 'budget_exceeded' || (status === 429 && code === 'insufficient_balance_error')
     || hasGatewayBudgetReceipt(root, status, message);

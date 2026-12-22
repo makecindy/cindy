@@ -43,6 +43,7 @@ import {
   parseAgentErrorCode,
   parseGeminiInputRateLimit,
   PROVIDER_SAFETY_REFUSAL_REASON,
+  REQUEST_BUDGET_EXCEEDED_REASON,
   localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
   requiresAgentErrorConfigurationChange,
@@ -473,7 +474,7 @@ export function ErrorBanner({
     openAiReconnectRequired ||
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
   const isSessionOwnerRefused = isClaudeSessionOwnerRefusedError(error, errorReason);
-  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch
+  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch || errorReason === REQUEST_BUDGET_EXCEEDED_REASON
     || (isSessionOwnerRefused && Boolean(providerGroupSwitch ?? modelGroupSwitch));
   const safeRetryText = !hideRetry && retryText ? retryText : null;
   const switchRetryText = !hideRetryBase && retryText ? retryText : null;

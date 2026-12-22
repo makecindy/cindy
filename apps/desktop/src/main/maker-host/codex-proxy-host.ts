@@ -225,6 +225,7 @@ interface CodexImageGenerationLogParams {
 
 export interface CodexProxyHostPorts {
   diagnoseLocalResponsesLifecycle?: boolean;
+  normalizeBudgetResponses?: boolean;
   hasAttestedCodexDescendantMcpContext?(threadId: string, rootThreadId: string, sessionId: string): boolean;
   canCodexDescendantCallGhost?(threadId: string, rootThreadId: string, sessionId: string): Promise<boolean>;
   canCodexDescendantReadback?(threadId: string, rootThreadId: string, sessionId: string, instance: string, tool: string): Promise<boolean>;
@@ -412,7 +413,8 @@ const smartSubagentRoutesByThread = new Map<
 >();
 const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentIdentity>();
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
-type ResponsesAttempt = { sessionId: string; turnId: string | null; ambiguous: boolean; failedAt?: number; budgetRequestId?: string | null };
+type BudgetResponse = { requestId?: string | null; normalized?: true };
+type ResponsesAttempt = { sessionId: string; turnId: string | null; ambiguous: boolean; failedAt?: number; budgetResponse?: BudgetResponse };
 const activeResponsesByThread = new Map<string, Set<ResponsesAttempt>>();
 const MAX_RECENT_RESPONSE_TURNS = 8;
 const responsesAttemptsByThread = new Map<string, Map<string, ResponsesAttempt>>();
@@ -474,8 +476,29 @@ function getUnambiguousResponsesAttempt(sessionId: string, threadId: string, tur
     && attempt.turnId === turnId && !attempt.ambiguous ? attempt : undefined;
 }
 
-function getCodexBudgetRequestId(sessionId: string, threadId: string, turnId: string): string | null | undefined {
-  return getUnambiguousResponsesAttempt(sessionId, threadId, turnId)?.budgetRequestId;
+function getCodexBudgetResponse(sessionId: string, threadId: string, turnId: string): BudgetResponse | undefined {
+  return getUnambiguousResponsesAttempt(sessionId, threadId, turnId)?.budgetResponse;
+}
+
+function isExplicitGatewayBudgetError(error: Record<string, unknown> | null | undefined): boolean {
+  if (error?.code === 'rate_limit_exceeded' || error?.type === 'rate_limit_exceeded' || error?.type === 'rate_limit_error') return false;
+  return error?.type === 'budget_exceeded' || error?.code === 'budget_exceeded'
+    || error?.type === 'insufficient_balance_error' || error?.code === 'insufficient_balance_error';
+}
+
+function rewriteCodexBudgetResponse(ctx: ResponseObserverCtx): ((body: Buffer) => Buffer | null) | null {
+  if (ctx.status !== 429 || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')
+    || !headerValue(ctx.responseHeaders, 'content-type').toLowerCase().includes('application/json')) return null;
+  const encoding = parseContentEncoding(headerValue(ctx.responseHeaders, 'content-encoding'));
+  if (encoding === 'unsupported') return null;
+  return (body) => {
+    const decoded = encoding === 'identity' ? body : decompressBufferSync(encoding, body);
+    const response = decoded && parseJsonObject(decoded.toString('utf8'));
+    if (!isPlainObject(response?.error) || !isExplicitGatewayBudgetError(response.error)) return null;
+    const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
+    if (attempt) attempt.budgetResponse = { ...attempt.budgetResponse, normalized: true };
+    return Buffer.from(JSON.stringify({ ...response, error: { ...response.error, code: 'insufficient_quota' } }));
+  };
 }
 
 function hasCodexUpstreamServerError(sessionId: string, threadId: string, turnId: string): boolean {
@@ -637,9 +660,8 @@ function createCodexResponseErrorObserver(): ResponseObserver {
           const parsed = parseJsonObject(text);
           if (inspectBudget && budgetAttempt) {
             const error = isPlainObject(parsed?.error) ? parsed.error : parsed;
-            if (error?.type === 'budget_exceeded' || error?.code === 'budget_exceeded'
-              || error?.type === 'insufficient_balance_error' || error?.code === 'insufficient_balance_error') {
-              budgetAttempt.budgetRequestId = requestId || null;
+            if (isExplicitGatewayBudgetError(error)) {
+              budgetAttempt.budgetResponse = { ...budgetAttempt.budgetResponse, requestId: requestId || null };
             }
             return;
           }
@@ -4933,6 +4955,7 @@ async function createCodexProxyHandle(
         },
       };
     },
+    rewriteErrorResponse: ports.normalizeBudgetResponses && !guestProviderId ? rewriteCodexBudgetResponse : undefined,
     transformResponse: (ctx) => {
       const response = {
         contentType: ctx.responseHeaders['content-type'] ?? '',
@@ -5494,5 +5517,5 @@ function clearSessionThreads(sessionId: string): string[] {
   }));
   clearCodexTextOnlyPolicies();
 }
-return { setCodexAppliedCustomProviderRoutes, getCodexBudgetRequestId, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
+return { setCodexAppliedCustomProviderRoutes, getCodexBudgetResponse, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
 }

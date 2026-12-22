@@ -14880,11 +14880,12 @@ describe('CodexAgent MCP thread context hooks', () => {
       { receipt: undefined, observed: 'request-a', matched: false },
       { receipt: undefined, observed: null, matched: true },
       { receipt: undefined, observed: undefined, matched: false },
-    ])('correlates a terminal budget response to its native request ($receipt, $observed)', async ({ receipt, observed, matched }) => {
+      { receipt: undefined, observed: undefined, normalized: true, matched: true },
+    ])('correlates a terminal budget response to its native request ($receipt, $observed)', async ({ receipt, observed, normalized, matched }) => {
       vi.useFakeTimers();
       try {
-        const lookup = vi.fn(() => observed);
-        const agent = new CodexAgent(createDeps({}, { getCodexBudgetRequestId: lookup }));
+        const lookup = vi.fn(() => normalized ? { normalized } : observed === undefined ? undefined : { requestId: observed });
+        const agent = new CodexAgent(createDeps({}, { getCodexBudgetResponse: lookup }));
         const host = installCapacityHost(agent);
         const handle = await agent.startSession({ sessionId: 'budget-session', model: 'gpt-5.4', workingDir: '/repo' });
         await handle.send({ type: 'user', content: 'hello' });
@@ -14893,7 +14894,7 @@ describe('CodexAgent MCP thread context hooks', () => {
         host.getThreadHandlers()?.error?.({
           threadId: 'start-thread-id', turnId: 'turn-1', willRetry: false,
           error: { message: TERMINAL_RATE_LIMIT_MESSAGE + (receipt ? `, request id: ${receipt}` : ''),
-            codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } },
+            codexErrorInfo: normalized ? 'usageLimitExceeded' : { responseTooManyFailedAttempts: { httpStatusCode: 429 } } },
         });
         await vi.advanceTimersByTimeAsync(20_000);
         expect(events.find(event => event.type === 'error')?.data).toMatchObject(matched

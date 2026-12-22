@@ -847,6 +847,17 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
 
 describe('runProviderProbe（注入 fetch，不联网）', () => {
   it.each([
+    ['budget_exceeded', 'insufficient_quota'],
+    ['insufficient_balance_error', 'credit_balance_exhausted'],
+  ])('reports %s using an existing connection-probe billing code', async (type, billingCode) => {
+    const result = await runProviderProbe(
+      { agent: 'codex', baseUrl: 'http://127.0.0.1:38383/v1', modelId: 'probe-model', apiKey: 'local-fixture' },
+      async () => Response.json({ error: { type, code: '429' } }, { status: 429 }),
+    );
+    expect(result).toMatchObject({ ok: false, status: 429, code: 'QUOTA_EXCEEDED', billingCode });
+  });
+
+  it.each([
     [400, '400 The provided model identifier is invalid.', 'MODEL_NOT_FOUND', undefined],
     [403, '403 invalid token', 'AUTH_INVALID', undefined],
     [400, '400 The provided model identifier is invalid.', 'MODEL_NOT_FOUND', 'ValidationException'],
