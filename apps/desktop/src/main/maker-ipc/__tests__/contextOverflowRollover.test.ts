@@ -1,3 +1,6 @@
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
+import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../../../../../../packages/maker-core/src/agents/pi/native-provider-adapter-source.js';
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
 import { contextRecoveryRebuilt, replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from '../contextRecoveryAssembly.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
@@ -2516,6 +2519,59 @@ describe('createContextOverflowRollover', () => {
     source.push(msg('context_rebuild', {}, 'rebuilt'));
     await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(false);
     expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  async function nativeAdapterError(errorMessage: string): Promise<{ provider: string; errorMessage: string }> {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+    let provider: { streamSimple(model: unknown, context: unknown, options: unknown): AsyncIterable<{ error: { provider: string; errorMessage: string } }> } | undefined;
+    const sandbox: Record<string, any> = {
+      process: { env: { CINDY_PI_NATIVE_PROVIDER_ADAPTERS: JSON.stringify([{ id: 'saved-go', name: 'Saved Go', provider: 'opencode-go' }]) } },
+      CINDY_HOSTED: null, AbortController, AbortSignal,
+      __loadPiAi: async (name: string) => name.endsWith('/compat')
+        ? { getApiProvider: () => ({ streamSimple: async function* (model: { provider: string }) {
+          yield { type: 'error', error: { provider: model.provider, errorMessage } };
+        } }) }
+        : { lazyStream: async function* (_model: unknown, load: () => Promise<AsyncIterable<unknown>>) { yield* await load(); } },
+    };
+    runInNewContext(ts.transpileModule(PI_NATIVE_PROVIDER_ADAPTER_SOURCE.replaceAll('import(', '__loadPiAi(')
+      + '\n(globalThis as any).register = registerCindyNativeProviderAdapters;', {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText, sandbox);
+    await sandbox.register({
+      on: (name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) => handlers.set(name, handler),
+      registerProvider: (value: typeof provider) => { provider = value; },
+    });
+    const model = { provider: 'saved-go', id: 'm', api: 'openai-responses' };
+    await handlers.get('session_start')!({}, { modelRegistry: { getAll: () => [model] } });
+    for await (const event of provider!.streamSimple(model, { messages: [] }, {})) return event.error;
+    throw new Error('The adapter did not report the synthetic failure');
+  }
+
+  it.each([
+    { providerId: 'saved-go', raw: providerLimit('opencode-go'), rebuilt: true },
+    { providerId: 'saved-go', raw: 'opencode-go API error (400): 400 Invalid input: Maximum of 1000 items allowed in input.', rebuilt: true },
+    { providerId: 'other-go', raw: providerLimit('opencode-go'), rebuilt: false },
+    { providerId: 'opencode-go', raw: providerLimit('opencode-go'), rebuilt: false },
+    { providerId: null, raw: providerLimit('opencode-go'), rebuilt: false },
+    { providerId: 'saved-go', raw: providerLimit('Other'), rebuilt: false },
+    { providerId: 'saved-go', raw: 'opencode-go API error (400): {"message":"Invalid input: expected string"}', rebuilt: false },
+  ])('recovers a saved native adapter item limit only for its own connection: $providerId $raw', async ({ providerId, raw, rebuilt }) => {
+    const error = await nativeAdapterError(raw);
+    expect(error.provider).toBe('saved-go');
+    const source = [
+      msg('user', 'Inspect', 'failed'),
+      msg('tool_use', { id: 't1', name: 'bash', input: { command: 'touch SYNTHETIC_DONE' } }, 't1'),
+      msg('tool_result', { tool_use_id: 't1', content: 'SYNTHETIC_RESULT' }, 'r1'),
+      msg('error', { sdkError: error.errorMessage }, 'e1'),
+      msg('user', 'Finish now', 'fresh'),
+    ];
+    const deps = makeDeps(source);
+    const row = await deps.getSessionRow();
+    deps.getSessionRow.mockResolvedValue({ ...row, providerId: providerId as string });
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'fresh')).resolves.toBe(rebuilt);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(rebuilt ? 1 : 0);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    if (rebuilt) expect((deps.setPendingHandoff.mock.calls[0]?.[1] as string).split('SYNTHETIC_RESULT')).toHaveLength(2);
   });
 
   it.each([

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { completedPiResponsesMessage } from '../responses-completion.js';
 import { CINDY_BRIDGE_EXTENSION_SOURCE, CINDY_PI_RESPONSES_COMPLETION_PREFIX } from '../cindy-bridge-source.js';
 import { nativeProviderAdapterAliases, PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../native-provider-adapter-source.js';
+import { piRetryBranch } from '../session-tree.js';
 
 type RegisteredProvider = { id: string; auth: { apiKey?: unknown; oauth?: unknown }; getModels: () => unknown[]; filterModels?: () => unknown;
   streamSimple(model: unknown, context: unknown, options: unknown): Promise<unknown> | AsyncIterable<unknown> };
@@ -420,6 +421,42 @@ describe('Cindy native provider refresh bridge', () => {
     fetchGrant.mockRejectedValueOnce(new Error('disconnected'));
     await expect(request()).rejects.toThrow('disconnected');
     expect(stream).toHaveBeenCalledTimes(1);
+  });
+  const itemLimit = 'Invalid input: Maximum of 1000 items allowed in input.';
+  const limitError = (provider: string, status = 400) => provider + ' API error (' + status + '): ' + JSON.stringify({ message: itemLimit });
+  it.each([
+    { spelling: 'the adapter JSON body', raw: limitError('opencode-go'), saved: limitError('saved-go'), retry: true },
+    { spelling: 'the adapter text body', raw: 'opencode-go API error (400): 400 ' + itemLimit, saved: 'saved-go API error (400): 400 ' + itemLimit, retry: true },
+    { spelling: 'the fixed OpenAI prefix', raw: limitError('OpenAI'), retry: true },
+    { spelling: 'another provider', raw: limitError('Other'), retry: false },
+    { spelling: 'a longer provider name', raw: limitError('opencode-go-2'), retry: false },
+    { spelling: 'a shorter provider name', raw: limitError('opencode'), retry: false },
+    { spelling: 'a quoted adapter failure', raw: 'tool failed: ' + limitError('opencode-go'), retry: false },
+    { spelling: 'an adapter 429', raw: limitError('opencode-go', 429), retry: false },
+    { spelling: 'another adapter 400', raw: 'opencode-go API error (400): {"message":"Invalid input: expected string"}', retry: false },
+    { spelling: 'an adapter 413', raw: 'opencode-go API error (413): {"message":"length limit exceeded"}', retry: true },
+  ])('keeps the saved connection identity on an input item limit for $spelling', async ({ raw, saved, retry }) => {
+    const alias = { id: 'saved-go', name: 'Saved Go', provider: 'opencode-go' };
+    const seen: string[] = [];
+    const h = loadAdapter([alias], { local: true, fetch: vi.fn(), stream: async function* (model: any) {
+      seen.push(model.provider);
+      yield { type: 'error', reason: 'error', error: { role: 'assistant', stopReason: 'error', content: [], provider: model.provider, errorMessage: raw } };
+    } });
+    await h.adapter.registerCindyNativeProviderAdapters(h.pi);
+    await h.handlers.get('session_start')!({}, h.ctx);
+    const events: any[] = [];
+    const stream = await h.providers.get('saved-go')!.streamSimple({ provider: 'saved-go', id: 'old', api: 'openai-responses' }, { messages: [] }, {});
+    for await (const event of stream as AsyncIterable<unknown>) events.push(event);
+    expect(seen).toEqual(['opencode-go']);
+    expect(events).toHaveLength(1);
+    expect(events[0].error).toEqual({ role: 'assistant', stopReason: 'error', content: [], provider: 'saved-go', errorMessage: saved ?? raw });
+    const history = (provider?: string) => ({ leafId: provider ? 'm' : 'f', tree: [{
+      entry: { id: 'u', parentId: null, type: 'message', message: { role: 'user', content: 'draft' } },
+      children: [{ entry: { id: 'f', parentId: 'u', type: 'message', message: events[0].error },
+        children: provider ? [{ entry: { id: 'm', parentId: 'f', type: 'model_change', provider, modelId: 'm' }, children: [] }] : [] }],
+    }] });
+    expect(piRetryBranch(history(), 'u')).toEqual({ parentId: null, requestTooLarge: retry });
+    if (saved) expect(piRetryBranch(history('opencode-go'), 'u')).toEqual({ parentId: null, requestTooLarge: false });
   });
   it('filters inherited models and authorizes each guest native stream before calling the SDK', async () => {
     let allowed = true;
