@@ -257,6 +257,11 @@ export function pluginEngineHasAccountPool(engineKey: string): boolean {
   return !!liveEngine(engineKey)?.accounts?.methods.length;
 }
 
+export function pluginEnginePublishesModel(engineKey: string, model: string | undefined): boolean {
+  const id = concretePluginQuotaModel(model);
+  return !!id && !!liveEngine(engineKey)?.models?.some(entry => entry.id === id);
+}
+
 export function anyPluginEngineAccountPool(): boolean {
   return getPluginHarnessRegistry().list().some(harness => !!harness.accounts?.methods.length);
 }
@@ -1484,6 +1489,10 @@ export async function acquirePluginEngineAccount(
         forgetPluginAccountModels(key);
         if (selected === 'default') rememberPluginHarnessModels(engineKey, []);
       }
+      if (usageLimit) {
+        invalidatePluginHarnessUsage(engineKey, accountDir);
+        void refreshAccountUsage(state, ref, selected);
+      }
       changed(engineKey);
       return true;
     },
@@ -2174,14 +2183,14 @@ async function runLogin(
     if (login.cancelled) throw new Error('login_cancelled');
     if (confirmed.failed) throw new AccountServiceUnreachableError('plugin-unavailable');
     if (confirmed.status?.state !== 'signed-in') throw new PluginAccountLoginError('confirmation');
-    void refreshUsageAfterLogin(state, ref, accountId);
+    void refreshAccountUsage(state, ref, accountId);
   } finally {
     if (state.logins.get(fullKey)?.accountId === accountId) state.logins.delete(fullKey);
     changed(ref.engineKey);
   }
 }
 
-async function refreshUsageAfterLogin(state: RuntimeState, ref: PluginEngineProviderRef, accountId: string): Promise<void> {
+async function refreshAccountUsage(state: RuntimeState, ref: PluginEngineProviderRef, accountId: string): Promise<void> {
   await state.usageFlights.get(accountKey(ref.engineKey, accountId))?.complete.catch(() => null);
   if (runtime !== state) return;
   await readUsage(state, ref, accountId, true).catch(() => null);
@@ -2294,7 +2303,7 @@ export async function runPluginEngineAccountCommand(
       invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
       state.usage.set(key, { usage: null, at: Date.now() });
       changed(ref.engineKey);
-      void refreshUsageAfterLogin(state, ref, accountId);
+      void refreshAccountUsage(state, ref, accountId);
       return readPluginEnginePoolView(command.providerId);
     }
     case 'login': {
