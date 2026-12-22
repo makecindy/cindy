@@ -14,6 +14,13 @@ const TOKENHUB_GUIDE_IDS = [
   'tokenhub-minimax-video-v2-v1',
   'tokenhub-vega-videos-v1',
   'tokenhub-minimax-tts-v1',
+  'tokenhub-vega-videos-rtc-v1',
+  'tokenhub-vega-videos-1-0-lite-v1',
+  'tokenhub-vega-videos-1-5-lite-v1',
+  'tokenhub-vega-videos-1-0-pro-v1',
+  'tokenhub-vega-videos-1-5-pro-v1',
+  'tokenhub-gn-image-v1',
+  'tokenhub-og-image-v1',
 ] as const;
 
 type Json = Record<string, any>;
@@ -90,7 +97,8 @@ describe('媒体 Guide 容错：规范化、operation 级 requires 与未知枚�
   });
 
   it('requires 含未知特性时只跳过该 operation，并记录被跳过的能力', () => {
-    const base = tokenhubGuide('tokenhub-si-image-v1');
+    const full = tokenhubGuide('tokenhub-si-image-v1');
+    const base = { ...full, operations: [full.operations[0]] };
     const future = { ...base.operations[0], capability: 'image.edit', requires: ['strictInput', 'referenceUpload'] };
     const parsed = parseMediaInvocationGuide({ ...base, operations: [base.operations[0], future] });
     expect(parsed).toEqual({ ok: true, value: { ...base, unsupportedCapabilities: ['image.edit'] } });
@@ -99,7 +107,8 @@ describe('媒体 Guide 容错：规范化、operation 级 requires 与未知枚�
   });
 
   it('同一能力的新版 operation 被跳过时，旧版 operation 作为后备生效', () => {
-    const base = tokenhubGuide('tokenhub-si-image-v1');
+    const full = tokenhubGuide('tokenhub-si-image-v1');
+    const base = { ...full, operations: [full.operations[0]] };
     const future = { ...base.operations[0], requires: ['strictInput', 'referenceUpload'] };
     expect(parseMediaInvocationGuide({ ...base, operations: [future, base.operations[0]] }))
       .toEqual({ ok: true, value: base });

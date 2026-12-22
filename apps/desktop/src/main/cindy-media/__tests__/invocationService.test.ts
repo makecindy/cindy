@@ -3851,7 +3851,8 @@ describe('Cindy Core media invocation state and security boundary', () => {
       const { invocationId } = await setupTokenhub('tokenhub-minimax-video-v2-v1', 'video_generation');
       const submit = await tokenhubFixture('upstream/minimax-video-v2/submit.200.json');
       const request = await tokenhubFixture('upstream/minimax-video-v2/submit.request.json');
-      const { model: _model, ...body } = request;
+      const { model: _model, ...recorded } = request;
+      const body = { ...recorded, duration: 5 };
       mocks.outboundFetch.mockResolvedValueOnce(Response.json(submit));
       expect(await callCindyMedia({ action: 'request', invocationId, body })).toMatchObject({ ok: true, status: 'pending', recommended_poll_after_ms: 10_000 });
       expect(mocks.rows.get(invocationId)?.taskId).toBe(submit.task_id);
@@ -3883,7 +3884,7 @@ describe('Cindy Core media invocation state and security boundary', () => {
       mocks.ingestMedia.mockResolvedValueOnce({ url: `cindy-media://blobs/${'c'.repeat(64)}.mp4` });
       mocks.outboundFetch.mockResolvedValueOnce(Response.json(submit)).mockResolvedValueOnce(Response.json(succeeded))
         .mockResolvedValueOnce(new Response(MP4, { headers: { 'content-type': 'video/mp4' } }));
-      await callCindyMedia({ action: 'request', invocationId, body: { content: [{ type: 'text', text: '灯塔' }], resolution: '480P', duration: 4, ratio: '16:9' } });
+      await callCindyMedia({ action: 'request', invocationId, body: { content: [{ type: 'text', text: '灯塔' }], resolution: '480P', duration: 5, ratio: '16:9' } });
       expect(await callCindyMedia({ action: 'poll', invocationId })).toMatchObject({ ok: true, status: 'complete',
         xdt_video_urls: [`cindy-media://blobs/${'c'.repeat(64)}.mp4`] });
       expect(String(mocks.outboundFetch.mock.calls[2]![0])).toContain('aigc-output-video-1326893053.cos.ap-guangzhou.myqcloud.com');
@@ -3963,7 +3964,8 @@ describe('Cindy Core media invocation state and security boundary', () => {
       mocks.providerModel.mockReturnValue(model);
       mocks.httpConnection.mockReturnValue({ baseUrl: 'https://litellm.example', headers: {}, revision: 'r', assertCurrent: vi.fn() });
       mocks.resolvedGuide.mockResolvedValue({ source: 'official', protocol: 'tokenhub-si-image',
-        value: { ...guide, unsupportedCapabilities: ['image.edit'] } });
+        value: { ...guide, operations: guide.operations.filter((operation: Json) => operation.capability !== 'image.edit'),
+          unsupportedCapabilities: ['image.edit'] } });
       expect(await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId: model.id, capability: 'image.edit' }))
         .toMatchObject({ ok: false, errorCode: 'CLIENT_UPGRADE_REQUIRED', outcomeKnown: true });
       expect(await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId: model.id, capability: 'image.generate' }))

@@ -490,7 +490,8 @@
                 "mode": "image_generation",
                 "modalities": {
                   "input": [
-                    "text"
+                    "text",
+                    "image"
                   ],
                   "output": [
                     "image"
@@ -500,6 +501,46 @@
               {
                 "id": "minimax-image-h3-highspeed",
                 "name": "Minimax-Image-H3-Highspeed",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "custom-model-gn-v4",
+                "name": "Google 生图 v4",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "custom-model-gn-v3.0",
+                "name": "Google 生图 v3.0",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "custom-model-og-v2.6-s",
+                "name": "OpenAI 生图 v2.6",
                 "mode": "image_generation",
                 "modalities": {
                   "input": [
@@ -516,7 +557,8 @@
                 "mode": "video_generation",
                 "modalities": {
                   "input": [
-                    "text"
+                    "text",
+                    "image"
                   ],
                   "output": [
                     "video"
@@ -529,7 +571,8 @@
                 "mode": "video_generation",
                 "modalities": {
                   "input": [
-                    "text"
+                    "text",
+                    "image"
                   ],
                   "output": [
                     "video"
@@ -542,7 +585,50 @@
                 "mode": "video_generation",
                 "modalities": {
                   "input": [
-                    "text"
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.0-pro",
+                "name": "WAND-Vega-Video-1.0-Pro",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.5-pro",
+                "name": "WAND-Vega-Video-1.5-Pro",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.0-rtc",
+                "name": "WAND-Vega-Video-1.0-RTC",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
                   ],
                   "output": [
                     "video"

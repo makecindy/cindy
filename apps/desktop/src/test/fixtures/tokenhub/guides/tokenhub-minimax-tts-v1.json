@@ -37,34 +37,76 @@
         "text": "你好，这是一次接口测试。",
         "stream": false,
         "output_format": "url",
-        "voice_setting": { "voice_id": "male-qn-qingse", "speed": 1, "vol": 1, "pitch": 0 },
-        "audio_setting": { "sample_rate": 32000, "bitrate": 128000, "format": "mp3", "channel": 1 }
+        "voice_setting": {
+          "voice_id": "male-qn-qingse",
+          "speed": 1,
+          "vol": 1,
+          "pitch": 0
+        },
+        "audio_setting": {
+          "sample_rate": 32000,
+          "bitrate": 128000,
+          "format": "mp3",
+          "channel": 1
+        }
       },
       "inputSchema": {
         "type": "object",
         "required": ["text", "stream", "output_format", "voice_setting"],
         "properties": {
-          "text": { "type": "string", "minLength": 1, "maxLength": 5000 },
-          "stream": { "const": false },
-          "output_format": { "const": "url" },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000
+          },
+          "stream": {
+            "const": false
+          },
+          "output_format": {
+            "const": "url"
+          },
           "voice_setting": {
             "type": "object",
             "required": ["voice_id"],
             "properties": {
-              "voice_id": { "type": "string", "minLength": 1, "maxLength": 256 },
-              "speed": { "type": "number", "minimum": 0.5, "maximum": 2 },
-              "vol": { "type": "number", "exclusiveMinimum": 0, "maximum": 10 },
-              "pitch": { "type": "integer", "minimum": -12, "maximum": 12 }
+              "voice_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "speed": {
+                "type": "number",
+                "minimum": 0.5,
+                "maximum": 2
+              },
+              "vol": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 10
+              },
+              "pitch": {
+                "type": "integer",
+                "minimum": -12,
+                "maximum": 12
+              }
             },
             "additionalProperties": false
           },
           "audio_setting": {
             "type": "object",
             "properties": {
-              "sample_rate": { "enum": [8000, 16000, 22050, 24000, 32000, 44100] },
-              "bitrate": { "enum": [32000, 64000, 128000, 256000] },
-              "format": { "enum": ["mp3", "wav"] },
-              "channel": { "enum": [1, 2] }
+              "sample_rate": {
+                "enum": [8000, 16000, 22050, 24000, 32000, 44100]
+              },
+              "bitrate": {
+                "enum": [32000, 64000, 128000, 256000]
+              },
+              "format": {
+                "enum": ["mp3", "wav"]
+              },
+              "channel": {
+                "enum": [1, 2]
+              }
             },
             "additionalProperties": false
           }

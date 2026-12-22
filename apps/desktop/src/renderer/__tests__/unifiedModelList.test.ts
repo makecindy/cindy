@@ -513,7 +513,7 @@ it('groups a managed media-only directory without adding chat models', () => {
   expect(rows.every(row => isCapabilityRow(row, false))).toBe(true);
 });
 
-it('keeps the two text engines and six independent media switches when editing TokenHub', () => {
+it('keeps the two text engines and twelve independent media switches when editing TokenHub', () => {
   const presets = BUNDLED_CATALOG.presets!;
   const preset = presets.find(item => item.id === 'tencent-tokenhub')!;
   const runtimes = Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) =>
@@ -523,7 +523,7 @@ it('keeps the two text engines and six independent media switches when editing T
   const rows = buildUnionRows(view);
   expect(rows.filter(row => !isCapabilityRow(row, true))).toHaveLength(2);
   const media = rows.filter(row => isCapabilityRow(row, true));
-  expect(media).toHaveLength(6);
+  expect(media).toHaveLength(12);
   for (const row of media) {
     expect(row.byAgent.pi?.defaultEnabled).toBe(true);
     expect(modelVisibilityTargets(view, row, true)).toEqual([{ agent: 'pi', modelId: row.id }]);

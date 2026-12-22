@@ -9,7 +9,7 @@ import upstream from './fixtures/tokenhub/v1-models.full.json';
 import excerpt from './fixtures/tokenhub/v1-models.excerpt.json';
 
 describe('provider media presets', () => {
-  it('adds only the six verified models at runtime, with no mutation of stored models', () => {
+  it('adds the twelve verified models at runtime, with no mutation of stored models', () => {
     const preset = sanitizePresets(presets)[0]!;
     const runtime = preset.runtimes.pi!;
     expect(runtime.models.map(model => model.maxOutputTokens)).toEqual([64000, 348000]);
@@ -18,8 +18,13 @@ describe('provider media presets', () => {
     } } };
     const provider = buildUserProvider(config, { presets: [preset] });
     expect(provider.routing.pi?.mediaProtocol).toEqual('tencent-tokenhub');
-    expect(provider.imageModels).toHaveLength(2);
-    expect(provider.videoModels).toHaveLength(3);
+    expect(provider.imageModels?.map(model => model.id)).toEqual([
+      'seedream-image-v5.5', 'minimax-image-h3-highspeed', 'custom-model-gn-v4', 'custom-model-gn-v3.0', 'custom-model-og-v2.6-s',
+    ]);
+    expect(provider.videoModels?.map(model => model.id)).toEqual([
+      'minimax-video-h3-max', 'wand-vega-video-1.0-lite', 'wand-vega-video-1.5-lite', 'wand-vega-video-1.0-pro',
+      'wand-vega-video-1.5-pro', 'wand-vega-video-1.0-rtc',
+    ]);
     expect(provider.audioModels).toHaveLength(1);
     expect(provider.models.pi?.filter(m => m.presetMedia).map(m => m.id)).toEqual(runtime.media?.models.map(m => m.id));
     expect(config.runtimes.pi.models).toHaveLength(2);
@@ -40,7 +45,7 @@ describe('provider media presets', () => {
     const items = runtime.media.models;
     const original = items[0]!;
     items.push(original, { ...original, id: 'a', mode: 'future_mode' }, { ...original, id: runtime.models[0]!.id });
-    expect(sanitizePresets(input)[0]?.runtimes.pi?.media?.models).toHaveLength(6);
+    expect(sanitizePresets(input)[0]?.runtimes.pi?.media?.models).toHaveLength(12);
     runtime.media.protocol = '../invalid';
     const parsed = sanitizePresets(input)[0]!;
     expect(parsed.runtimes.pi?.media).toBeUndefined();
