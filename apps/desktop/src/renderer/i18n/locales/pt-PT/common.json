@@ -12413,7 +12413,39 @@
     "title": "Não foi possível abrir os dados locais",
     "description": "Tente novamente ou volte às opções de início de sessão e selecione um modo novamente.",
     "retry": "Tentar novamente",
-    "backToLogin": "Voltar ao início de sessão"
+    "backToLogin": "Voltar ao início de sessão",
+    "guestAdoption": {
+      "title": "Trazer o conteúdo criado sem sessão iniciada?",
+      "description": "Uma cópia vai para esta conta. Nada é removido do estado sem sessão iniciada.",
+      "items": {
+        "tasks": "Tarefas",
+        "projects": "Projetos",
+        "schedules": "Tarefas agendadas",
+        "memory": "Memória",
+        "partners": "Amigos",
+        "customProviders": "Fornecedores personalizados",
+        "nativeSubscriptions": "Subscrições Claude / Codex"
+      },
+      "transferNote": "Passa para esta conta",
+      "hint": "Os plugins, as ligações MCP, as conversas de grupo com amigos e as conversas entre amigos não são trazidos · Se escolher «Agora não», não voltamos a perguntar",
+      "accept": "Trazer",
+      "decline": "Agora não",
+      "adoptingTitle": "A trazer o conteúdo…",
+      "resumingTitle": "A retomar…",
+      "adoptingDescription": "Pode demorar alguns minutos. Se sair, nada se perde; continua da próxima vez.",
+      "progressLabel": "Progresso",
+      "phase": {
+        "copying": "A copiar dados",
+        "pruning": "A preparar a seleção",
+        "files": "A copiar projetos e memória",
+        "finishing": "A concluir"
+      },
+      "failedTitle": "Não foi possível concluir",
+      "failedDescription": "O conteúdo sem sessão iniciada não mudou. Pode tentar novamente.",
+      "skip": "Não trazer",
+      "retry": "Tentar novamente",
+      "done": "Conteúdo criado sem sessão iniciada trazido"
+    }
   },
   "login": {
     "networkResponseHint": "O serviço de início de sessão devolveu uma resposta inesperada. Um intermediário de rede ou proxy pode estar a bloquear o pedido. Verifique as definições de rede e proxy.",
@@ -14103,6 +14135,15 @@
       "runningTaskTitle": "Parar as tarefas em execução e mudar de conta?",
       "runningTaskDescription": "Há tarefas em execução. Mudar de conta irá pará-las primeiro e o trabalho inacabado não continuará.",
       "runningTaskConfirm": "Parar tarefas e mudar",
+      "scheduleTitle": "Mudar de conta?",
+      "scheduleDescription_one": "{{count}} tarefa agendada desta conta será pausada e continuará quando voltar.",
+      "scheduleDescription_other": "{{count}} tarefas agendadas desta conta serão pausadas e continuarão quando voltar.",
+      "scheduleDescription_many": "{{count}} tarefas agendadas desta conta serão pausadas e continuarão quando voltar.",
+      "scheduleConfirm": "Mudar",
+      "scheduleContinue": "Continuar",
+      "runningTaskWithSchedulesDescription_one": "Há tarefas em execução. Mudar vai interrompê-las, e {{count}} tarefa agendada fica em pausa até voltar.",
+      "runningTaskWithSchedulesDescription_other": "Há tarefas em execução. Mudar vai interrompê-las, e {{count}} tarefas agendadas ficam em pausa até voltar.",
+      "runningTaskWithSchedulesDescription_many": "Há tarefas em execução. Mudar vai interrompê-las, e {{count}} tarefas agendadas ficam em pausa até voltar.",
       "startFailed": "Não foi possível abrir a página de início de sessão. Tente novamente mais tarde",
       "addAccount": "Iniciar sessão noutra conta",
       "back": "Voltar",
@@ -25134,6 +25175,9 @@
     "confirm": {
       "logoutTitle": "Terminar sessão",
       "logoutDescription": "Terminar sessão na conta atual?",
+      "logoutScheduleDescription_one": "{{count}} tarefa agendada será pausada e continuará quando iniciar sessão de novo.",
+      "logoutScheduleDescription_other": "{{count}} tarefas agendadas serão pausadas e continuarão quando iniciar sessão de novo.",
+      "logoutScheduleDescription_many": "{{count}} tarefas agendadas serão pausadas e continuarão quando iniciar sessão de novo.",
       "logoutConfirm": "Terminar sessão",
       "cancel": "Cancelar",
       "sessionExpiredTitle": "Sessão expirada",

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { AccessibilityInfo, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -81,6 +81,21 @@ function Invitation({ link, sequence, relay, focused }: { link: string; sequence
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const { view, select, accept, retry } = useProviderShareInvitation(link, sequence, relay, focused);
+  const statusText = view.kind === 'loading' || view.kind === 'preview' || view.kind === 'accepting' || view.kind === 'choose'
+    ? undefined
+    : view.kind === 'approved' || view.kind === 'member'
+      ? t('providerShare.link.approved', { device: view.computer.name })
+      : view.kind === 'pending' ? t('providerShare.link.pending', { code: view.code })
+      : view.kind === 'failed' ? t('providerShare.manage.loadFailed')
+      : t(`providerShare.link.${view.kind}`);
+  const lastStatus = useRef(statusText);
+  useEffect(() => {
+    if (lastStatus.current === statusText) return;
+    lastStatus.current = statusText;
+    if (statusText && focused && Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibilityWithOptions(statusText, { queue: true });
+    }
+  }, [focused, statusText]);
   if (view.kind === 'preview' || view.kind === 'accepting') {
     return <>
       <Text accessibilityRole="header" style={styles.heading}>
@@ -107,13 +122,7 @@ function Invitation({ link, sequence, relay, focused }: { link: string; sequence
   if (view.kind === 'loading') return <Text style={styles.body}>{t('shared.syncing')}</Text>;
   const recoverable = view.kind === 'offline' || view.kind === 'update' || view.kind === 'failed';
   return <>
-    <Text accessibilityLiveRegion="polite" style={styles.body}>
-      {view.kind === 'approved' || view.kind === 'member'
-        ? t('providerShare.link.approved', { device: view.computer.name })
-        : view.kind === 'pending' ? t('providerShare.link.pending', { code: view.code })
-        : view.kind === 'failed' ? t('providerShare.manage.loadFailed')
-        : t(`providerShare.link.${view.kind}`)}
-    </Text>
+    <Text accessibilityLiveRegion="polite" style={styles.body}>{statusText}</Text>
     {recoverable ? (
       <View style={styles.actions}>
         <MainWindowActionButton action={{ label: t('devices.management.retry'), tone: 'primary', onPress: retry }} />

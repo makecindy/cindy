@@ -12413,7 +12413,39 @@
     "title": "Impossible d'ouvrir les données locales",
     "description": "Réessayez, ou revenez aux options de connexion et choisissez à nouveau un mode.",
     "retry": "Réessayer",
-    "backToLogin": "Retour à la connexion"
+    "backToLogin": "Retour à la connexion",
+    "guestAdoption": {
+      "title": "Récupérer le contenu créé sans connexion ?",
+      "description": "Une copie est ajoutée à ce compte. Rien n’est retiré du mode non connecté.",
+      "items": {
+        "tasks": "Tâches",
+        "projects": "Projets",
+        "schedules": "Tâches planifiées",
+        "memory": "Mémoire",
+        "partners": "Amis",
+        "customProviders": "Fournisseurs personnalisés",
+        "nativeSubscriptions": "Abonnements Claude / Codex"
+      },
+      "transferNote": "Passe sur ce compte",
+      "hint": "Les plugins, connexions MCP, discussions de groupe avec les amis et discussions entre amis ne sont pas repris · Avec « Plus tard », nous ne vous le redemanderons pas",
+      "accept": "Récupérer",
+      "decline": "Plus tard",
+      "adoptingTitle": "Récupération en cours…",
+      "resumingTitle": "Reprise en cours…",
+      "adoptingDescription": "Cela peut prendre quelques minutes. Si vous quittez, rien n’est perdu : la récupération reprendra au prochain lancement.",
+      "progressLabel": "Progression",
+      "phase": {
+        "copying": "Copie des données",
+        "pruning": "Préparation de la sélection",
+        "files": "Copie des projets et de la mémoire",
+        "finishing": "Finalisation"
+      },
+      "failedTitle": "La récupération n’a pas abouti",
+      "failedDescription": "Le contenu du mode non connecté n’a pas changé. Vous pouvez réessayer.",
+      "skip": "Ne pas récupérer",
+      "retry": "Réessayer",
+      "done": "Contenu créé sans connexion récupéré"
+    }
   },
   "login": {
     "networkResponseHint": "Le service de connexion a renvoyé une réponse inattendue. Un intermédiaire réseau ou un proxy bloque peut-être la requête. Vérifiez les paramètres réseau et proxy.",
@@ -14103,6 +14135,15 @@
       "runningTaskTitle": "Arrêter les tâches en cours et changer de compte ?",
       "runningTaskDescription": "Des tâches sont en cours d'exécution. Changer de compte les arrêtera d'abord, et le travail inachevé ne se poursuivra pas.",
       "runningTaskConfirm": "Arrêter les tâches et changer",
+      "scheduleTitle": "Changer de compte ?",
+      "scheduleDescription_one": "{{count}} tâche planifiée de ce compte sera suspendue et reprendra à votre retour.",
+      "scheduleDescription_other": "{{count}} tâches planifiées de ce compte seront suspendues et reprendront à votre retour.",
+      "scheduleDescription_many": "{{count}} tâches planifiées de ce compte seront suspendues et reprendront à votre retour.",
+      "scheduleConfirm": "Changer",
+      "scheduleContinue": "Continuer",
+      "runningTaskWithSchedulesDescription_one": "Des tâches sont en cours d'exécution. Changer de compte les arrêtera, et {{count}} tâche planifiée sera suspendue jusqu’à votre retour.",
+      "runningTaskWithSchedulesDescription_other": "Des tâches sont en cours d'exécution. Changer de compte les arrêtera, et {{count}} tâches planifiées seront suspendues jusqu’à votre retour.",
+      "runningTaskWithSchedulesDescription_many": "Des tâches sont en cours d'exécution. Changer de compte les arrêtera, et {{count}} tâches planifiées seront suspendues jusqu’à votre retour.",
       "startFailed": "Impossible d'ouvrir la page de connexion. Réessayez plus tard",
       "addAccount": "Se connecter à un autre compte",
       "back": "Retour",
@@ -25134,6 +25175,9 @@
     "confirm": {
       "logoutTitle": "Se déconnecter",
       "logoutDescription": "Se déconnecter du compte actuel ?",
+      "logoutScheduleDescription_one": "{{count}} tâche planifiée sera suspendue et reprendra à votre prochaine connexion.",
+      "logoutScheduleDescription_other": "{{count}} tâches planifiées seront suspendues et reprendront à votre prochaine connexion.",
+      "logoutScheduleDescription_many": "{{count}} tâches planifiées seront suspendues et reprendront à votre prochaine connexion.",
       "logoutConfirm": "Se déconnecter",
       "cancel": "Annuler",
       "sessionExpiredTitle": "Connexion expirée",

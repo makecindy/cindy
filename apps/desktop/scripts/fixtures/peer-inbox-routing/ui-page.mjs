@@ -1,6 +1,6 @@
 const devices = [
   { deviceId: 'device-studio', name: 'Studio', isSelf: true, online: true },
-  { deviceId: 'device-office', name: 'Office', isSelf: false, online: true },
+  { deviceId: 'device-office', name: 'Office', isSelf: false, online: false },
 ];
 
 export default {
@@ -27,8 +27,20 @@ export default {
       const handleHere = page.getByRole('button', { name: await ui.t('peerInbox.detail.handleHere') });
       await handleHere.waitFor();
       await ui.capture('routed-remote-takeover');
+      const target = { device: 'Office' };
+      const remote = page.getByRole('button', { name: await ui.t('peerInbox.detail.handleOn', target), exact: true });
+      await remote.click();
+      await page.getByText(await ui.t('peerInbox.status.requestedOn', target), { exact: true }).first().waitFor();
+      await handleHere.waitFor();
+      if (await remote.isEnabled()) throw new Error('Remote handling was already requested');
+      await ui.capture('requested-remote-takeover');
+      await handleHere.click();
+      await handleHere.waitFor({ state: 'hidden' });
+      const local = { name: await ui.t('peerInbox.detail.handle'), exact: true };
+      await page.getByRole('button', { ...local, disabled: true }).waitFor();
       await page.getByText('Lin').first().click();
-      await page.getByRole('button', { name: await ui.t('peerInbox.detail.handle') }).waitFor();
+      await page.getByRole('button', { ...local, disabled: false }).waitFor();
+      if (await handleHere.isVisible()) throw new Error('Expected local handling only');
       await ui.capture('local-default');
       return;
     }
