@@ -11,7 +11,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 
 import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
-import { providerGroupCoolingMessage, readProviderGroupCoolingInfo, type ProviderGroupCoolingInfo, type ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
+import { PROVIDER_GROUP_COOLING_REASON, providerGroupCoolingMessage, readProviderGroupCoolingInfo, type ProviderGroupCoolingInfo, type ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { isGatewayBudgetRejection, isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
@@ -224,6 +224,7 @@ export function isProviderGroupModelUnavailable(signals: InterruptedTurnErrorSig
   const text = sdkError ? `${message}\n${sdkError}` : message;
   const code = errorCodeOf(message) ?? errorCodeOf(sdkError);
   const remoteModelNotOffered = code === REMOTE_MODEL_UNAVAILABLE_CODE
+    && !text.includes(PROVIDER_GROUP_COOLING_REASON)
     && !text.includes(REMOTE_PROVIDER_DISCONNECTED_MESSAGE);
   return signals.codexErrorInfo === 'modelNotFound'
     || signals.reason === CODEX_MODEL_UNAVAILABLE_REASON

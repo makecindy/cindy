@@ -237,6 +237,13 @@ describe('decideProviderGroupFailure — this member cannot run the selected mod
     }
   });
 
+  it('keeps a legacy cooling peer eligible for later recovery', () => {
+    const message = '[REMOTE_AGENT_MODEL_UNAVAILABLE] provider group members for this model are cooling down';
+    expect(isProviderGroupModelUnavailable({ message })).toBe(false);
+    expect(isProviderGroupModelUnavailable({ sdkError: message })).toBe(false);
+    for (const phase of PHASES) expect(decideProviderGroupFailure({ message }, phase)).toEqual(switchTo('unavailable'));
+  });
+
   it('keeps a temporarily disconnected provider eligible instead of treating it as a missing model', () => {
     const signals = {
       message: '[REMOTE_AGENT_MODEL_UNAVAILABLE] The selected provider (anthropic) is disconnected on the execution computer.',
