@@ -270,28 +270,41 @@ describe('native startup manifest batching', () => {
     expect(JSON.parse(f.answered.at(-1)!)).toMatchObject({ id: 6, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
   });
 
-  it('shortcuts unmapped host paths outside mirrorRoot when crossPlatformTask is true', () => {
-    const mirrorRoot = path.join(base, 'sessions', 's1', 'fs');
+  it('shortcuts unmapped host paths outside mirrorRoot when crossPlatformTask is true while keeping previousMirrorRoots reachable', () => {
+    const mirrorRoot = path.join(base, 'sessions', 's2', 'fs');
+    const previousMirrorRoot = path.join(base, 'sessions', 's1', 'fs');
     const mappedRoot = path.join(mirrorRoot, 'workspace', 'p', 'mapped');
     const outsideGit = pathToFileURL(path.join(base, 'sessions', '.git')).href;
     const outsideAgents = pathToFileURL(path.join(base, '.git')).href;
+    const previousParentGit = pathToFileURL(path.join(base, 'sessions', 's1', '.git')).href;
+    const previousWorkspaceFile = pathToFileURL(path.join(previousMirrorRoot, 'workspace', 'p', 'mapped', 'AGENTS.md')).href;
+    const previousHomeSkills = pathToFileURL(path.join(previousMirrorRoot, 'home', '.agents', 'skills')).href;
     const mappedHome = pathToFileURL(path.join(mirrorRoot, 'home', '.agents', 'skills')).href;
     const mappedWorkspace = pathToFileURL(path.join(mappedRoot, 'AGENTS.md')).href;
 
     const samePlatform = createExecServerShortcut({ mirrorRoot, mappedRoot });
     expect(samePlatform(query(1, outsideGit))).toBeNull();
 
-    const crossPlatform = createExecServerShortcut({ mirrorRoot, mappedRoot, crossPlatformTask: true });
+    const crossPlatform = createExecServerShortcut({
+      mirrorRoot,
+      mappedRoot,
+      crossPlatformTask: true,
+      previousMirrorRoots: [previousMirrorRoot],
+    });
     expect(JSON.parse(crossPlatform(query(2, outsideGit))!)).toMatchObject({
       id: 2,
       error: { code: EXEC_SERVER_NOT_FOUND_CODE },
     });
-    expect(JSON.parse(crossPlatform(JSON.stringify({
+    expect(JSON.parse(crossPlatform(query(3, previousParentGit))!)).toMatchObject({
       id: 3,
+      error: { code: EXEC_SERVER_NOT_FOUND_CODE },
+    });
+    expect(JSON.parse(crossPlatform(JSON.stringify({
+      id: 4,
       method: 'fs/getMetadataBatch',
       params: { paths: [outsideGit, outsideAgents], sandbox: null },
     }))!)).toEqual({
-      id: 3,
+      id: 4,
       result: {
         results: [
           { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
@@ -299,7 +312,19 @@ describe('native startup manifest batching', () => {
         ],
       },
     });
-    expect(crossPlatform(query(4, mappedHome))).toBeNull();
-    expect(crossPlatform(query(5, mappedWorkspace))).toBeNull();
+    expect(crossPlatform(query(5, mappedHome))).toBeNull();
+    expect(crossPlatform(query(6, mappedWorkspace))).toBeNull();
+    expect(crossPlatform(query(7, previousWorkspaceFile))).toBeNull();
+    expect(crossPlatform(query(8, previousHomeSkills))).toBeNull();
+    expect(crossPlatform(JSON.stringify({
+      id: 9,
+      method: 'fs/readFile',
+      params: { path: previousWorkspaceFile, sandbox: null },
+    }))).toBeNull();
+    expect(crossPlatform(JSON.stringify({
+      id: 10,
+      method: 'fs/getMetadataBatch',
+      params: { paths: [outsideGit, previousWorkspaceFile], sandbox: null },
+    }))).toBeNull();
   });
 });

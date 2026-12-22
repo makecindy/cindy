@@ -67,7 +67,12 @@ import {
   startupMcpFailureFields,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
-import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
+import {
+  CODEX_MCP_PREWARM_SERVER_TIMEOUT_MS,
+  MCP_PREWARM_PATH,
+  prewarmedHandshakes,
+  prewarmStartupMcp,
+} from '../mcpStartupPrewarm';
 import { CINDY_EXEC_MCP_SERVER, PROTOCOL_VERSIONS as EXEC_MCP_PROTOCOL_VERSIONS } from '../executor/ccMcp';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog } from '../relaySwitchLogging';
@@ -900,6 +905,7 @@ async function prepareAndStartRemoteAgentSession(
         protocolVersion: LATEST_PROTOCOL_VERSION,
         supportedVersions: (server) => server === CINDY_EXEC_MCP_SERVER ? EXEC_MCP_PROTOCOL_VERSIONS : SUPPORTED_PROTOCOL_VERSIONS,
         probeDiscover: pluginEngine,
+        ...(kind === 'codex' ? { perServerTimeoutMs: CODEX_MCP_PREWARM_SERVER_TIMEOUT_MS } : {}),
         signal,
       });
       if (signal.aborted || (pluginEngine ? opened : !isCurrent())) return { type: 'http', status: 409, headers: [] };

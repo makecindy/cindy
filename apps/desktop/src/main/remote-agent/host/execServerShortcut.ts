@@ -12,6 +12,7 @@ export interface ExecServerShortcutLayout {
   mirrorRoot: string;
   mappedRoot: string;
   crossPlatformTask?: boolean;
+  previousMirrorRoots?: readonly string[];
   ancestorAbsence?: ReadonlyArray<{ dir: string; absent: ReadonlySet<string> }>;
   taskAncestorAbsence?: ReadonlyArray<{ dir: string; absent: ReadonlySet<string> }>;
 }
@@ -44,7 +45,10 @@ function unreachableOnTaskComputer(target: string, layout: ExecServerShortcutLay
     if (!isWithin(resolved, path.resolve(layout.mappedRoot))) return true;
     return reportedAbsent(resolved, layout.ancestorAbsence);
   }
-  if (layout.crossPlatformTask && isUnmappedHostOnlyPath(resolved)) return true;
+  if (layout.crossPlatformTask && isUnmappedHostOnlyPath(resolved)) {
+    if ((layout.previousMirrorRoots ?? []).some((root) => isWithin(resolved, path.resolve(root)))) return false;
+    return true;
+  }
   return reportedAbsent(resolved, layout.taskAncestorAbsence);
 }
 

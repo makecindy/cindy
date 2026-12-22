@@ -137,11 +137,14 @@ import {
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import {
+  CODEX_MCP_INITIALIZE_WAIT_MS,
+  CODEX_MCP_PREWARM_TIMEOUT_MS,
   createMcpPrewarmReplay,
   decodeMcpPrewarm,
   isMcpInitializeRequest,
   MCP_PREWARM_PATH,
   MCP_PREWARM_TIMEOUT_MS,
+  mcpServerNameFromPath,
 } from '../mcpStartupPrewarm';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
 import { createProviderToolResultsInterceptor } from './providerToolResults';
@@ -2030,7 +2033,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  const CODEX_MCP_PREWARM_TIMEOUT_MS = 30_000;
   const CODEX_MCP_REPLAY_IDLE_MS = 30_000;
 
   function endCodexMcpReplay(run: Run): void {
@@ -2179,7 +2181,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       );
       run.workspaceDir = sessionRoot;
       run.virtualRoot = payload.virtualWorkspace ? mirrorRoot : undefined;
-      const shortcut = payload.virtualWorkspace && !applicationMcp ? createExecServerShortcut(shortcutLayout) : null;
+      const shortcut = payload.virtualWorkspace && !applicationMcp
+        ? createExecServerShortcut({
+            ...shortcutLayout,
+            ...(previousMirrorRoots.length ? { previousMirrorRoots } : {}),
+          })
+        : null;
       execServerStats.shortcutEnabled = shortcut !== null;
       startupBatchWindowOpened = true;
       run.execBatchWindowDepth = (run.execBatchWindowDepth ?? 0) + 1;
@@ -2194,6 +2201,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           })
         : null;
       const execConns = new Set<string>();
+      const bypassedMcpServers = new Set<string>();
       let mcpReplay: ReturnType<typeof createMcpPrewarmReplay> | null = null;
       let mcpReplayPromise: Promise<ReturnType<typeof createMcpPrewarmReplay> | null> | null = null;
       const tunnel = await timing.measure('tunnel-prepare', () =>
@@ -2230,13 +2238,20 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               const localToolResult = await toolResultsInterceptor(request);
               if (localToolResult) return localToolResult;
             }
-            if (run.kind === 'codex' && mcpReplayPromise && !mcpReplay && !drainingCancelledStartup()
+            const serverName = mcpServerNameFromPath(request.path);
+            if (run.kind === 'codex' && serverName && !bypassedMcpServers.has(serverName)
+              && mcpReplayPromise && !mcpReplay && !drainingCancelledStartup()
               && run.codexMcpReplayActive && isMcpInitializeRequest(request)) {
-              const replay = await raceWithAbort(mcpReplayPromise, signal);
+              const waitDeadline = AbortSignal.timeout(CODEX_MCP_INITIALIZE_WAIT_MS);
+              const waitSignal = AbortSignal.any([signal, waitDeadline]);
+              const replay = await raceWithAbort(mcpReplayPromise, waitSignal);
               if (replay) mcpReplay = replay;
+              else if (waitDeadline.aborted) bypassedMcpServers.add(serverName);
             }
             const replayStartup = run.kind === 'codex' ? run.codexMcpReplayActive === true : !startupComplete;
-            const replayed = drainingCancelledStartup() ? null : mcpReplay?.(request, replayStartup);
+            const replayed = drainingCancelledStartup() || (serverName !== null && bypassedMcpServers.has(serverName))
+              ? null
+              : mcpReplay?.(request, replayStartup);
             if (replayed) return replayed;
             return reverseHttp(run, request, signal);
           },
@@ -2383,7 +2398,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             mcpReplay = replay;
             return replay;
           })
-          .catch(() => null);
+          .catch(() => null)
+          .finally(() => {
+            mcpReplayPromise = null;
+          });
       }
       const localApplicationStorage = payload.options.localApplication
         ? path.join(guestHomeFor(guestScopeOf(run.controller, run.relayKey)),
