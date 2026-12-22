@@ -109,7 +109,7 @@ import type { AgentEvent } from '../../../../../../packages/maker-core/src/types
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger.js';
 import {
   InterruptedTurnAutoResumeGuard, INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
-  isInterruptedTurnError,
+  codexReconnectRecoveryNote, isInterruptedTurnError,
 } from '../interruptedTurnAutoResume.js';
 import { createQueuedDispatchReceipts } from '../queuedDispatchReceipts.js';
 import { discardQueuedInvitationWelcomes } from '../queuedInvitationWelcome.js';
@@ -6729,7 +6729,7 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.onDispatchedUserTurn.mock.calls[1]?.[1]?.originalSyntheticTrigger).toBe('continue');
   });
 
-  it('supersedes automatic encrypted-content recovery without replaying the failed history', async () => {
+  it.each([undefined, 'codex_reconnect_stalled'])('surfaces a blocked encrypted-content takeover and continues on manual retry with reason %s', async (reason) => {
     const h = createHarness();
     const sid = 'auto-retry-codex-invalid-encrypted-content';
     const encryptedContentError = 'Encrypted content could not be decrypted or parsed. code=invalid_encrypted_content';
@@ -6739,7 +6739,7 @@ describe('AgentInputCoordinator send transaction', () => {
       attempt: 1,
       maxAttempts: 3,
       sessionTotal: 1,
-      reason: 'codex_reconnect_stalled',
+      reason,
       error: encryptedContentError,
     });
     const original = makeItem('q-auto', 'original long task');
@@ -6748,25 +6748,37 @@ describe('AgentInputCoordinator send transaction', () => {
     await flush();
 
     h.setRunning(false);
-    h.coordinator.onTurnEvent(sid, 'error', encryptedContentError, {
-      errorStatus: 400,
-      reason: 'codex_reconnect_stalled',
-    });
+    h.coordinator.onTurnEvent(sid, 'error', encryptedContentError, { errorStatus: 400, reason });
     await flush();
 
     expect(h.coordinator.getProjection(sid)).toMatchObject({
       error: null,
       recovery: { kind: 'active-turn' },
-      autoResumePending: { reason: 'codex_reconnect_stalled', error: encryptedContentError },
+      autoResumePending: { reason, error: encryptedContentError },
       turnInProgress: false,
     });
 
-    await expect(h.coordinator.autoRetryLastError(sid, 1)).resolves.toBe('superseded');
+    await expect(h.coordinator.autoRetryLastError(sid, 2)).resolves.toBe('superseded');
+    await expect(h.coordinator.autoRetryLastError(sid, 1)).resolves.toBe('no-progress');
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
-    expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'active-turn' });
+    h.coordinator.abandonAutoResume(sid, encryptedContentError, 1);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: encryptedContentError,
+      recovery: { kind: 'active-turn' },
+    });
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    const content = reason
+      ? `${CONTINUE_AFTER_ERROR_PROMPT}\n\n---\n${codexReconnectRecoveryNote({ errorStatus: 400 })}`
+      : CONTINUE_AFTER_ERROR_PROMPT;
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content });
   });
 
-  it('keeps remote compact encrypted-content recovery on its existing replay path', async () => {
+  it.each([
+    { message: 'Error running remote compact task: { "type": "error", "error": { "code": "invalid_encrypted_content" } }', reason: undefined },
+    { message: 'invalid_encrypted_content', reason: 'remote-compact-encrypted-content' },
+  ])('keeps remote compact encrypted-content recovery on its existing replay path for $message', async ({ message, reason }) => {
     const h = createHarness();
     const sid = 'retry-codex-remote-compact-encrypted-content';
     h.setAgentKind('codex');
@@ -6779,8 +6791,8 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.onTurnEvent(
       sid,
       'error',
-      'Error running remote compact task: { "type": "error", "error": { "code": "invalid_encrypted_content" } }',
-      { errorStatus: 400 },
+      message,
+      { errorStatus: 400, reason },
     );
     await flush();
 

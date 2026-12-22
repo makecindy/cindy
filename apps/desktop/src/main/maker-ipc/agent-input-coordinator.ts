@@ -3984,11 +3984,7 @@ export class AgentInputCoordinator {
     const claudeInvalidImage = recovery.kind === 'active-turn' && !recovery.item.createOpts.remoteHostId
       && this.deps.getAgentKind(sessionId) === 'claude-code'
       && isClaudeInvalidImageError({ message: state.error });
-    const codexInvalidEncryptedContent = recovery.kind === 'active-turn'
-      && recovery.item.createOpts.agentKind === 'codex'
-      && isInvalidEncryptedContentError(state.autoResumePending?.error ?? state.error)
-      && !isRemoteCompactEncryptedContentError(state.autoResumePending?.error ?? state.error ?? '');
-    if (automatic && (claudeInvalidImage || codexInvalidEncryptedContent)) {
+    if (automatic && claudeInvalidImage) {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
     if (!automatic) state.orcaReportsStopped = false;
@@ -3997,6 +3993,14 @@ export class AgentInputCoordinator {
       (!state.autoResumePending || state.autoResumeAttemptToken !== opts.attemptToken)
     ) {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
+    const retryError = state.autoResumePending?.error ?? state.error ?? '';
+    const codexInvalidEncryptedContent = recovery.kind === 'active-turn'
+      && recovery.item.createOpts.agentKind === 'codex'
+      && isInvalidEncryptedContentError(retryError)
+      && !isRemoteCompactEncryptedContentError(retryError, state.autoResumePending?.reason ?? state.errorReason);
+    if (automatic && codexInvalidEncryptedContent) {
+      return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
     }
     let continueItem: AgentInputQueuedMessage | null = null;
     let progressKnown = false;
