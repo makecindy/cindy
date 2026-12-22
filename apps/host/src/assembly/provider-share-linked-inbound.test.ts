@@ -67,7 +67,7 @@ function world() {
       ownedGuest: async (_request: DelegationRequest) => true,
       otherDelegation: undefined as LinkedInboundSources['otherDelegation'],
       sharingRoute: undefined as LinkedInboundSources['sharingRoute'],
-      captures: 0,
+      captures: 0, now: 0,
     };
     const node: LinkedInboundNode = {
       currentMember: () => state.member,
@@ -107,6 +107,7 @@ function world() {
       get otherDelegation() { return state.otherDelegation; },
       get sharingRoute() { return state.sharingRoute; },
       log: { warn: message => { warnings.push(message); } },
+      now: () => state.now,
     };
     const inbound = createProviderShareLinkedInbound(sources);
     const executor = createHostProviderShareLinkedExecutor(inbound.live);
@@ -457,6 +458,7 @@ test('executor proof refuses a grant naming a different host and logs the mismat
   assert.match(exec.warnings[0]!, /grant names host owner-1.*caller is owner-2/);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   try {
+    exec.state.now += 60_000;
     const pending = exec.inbound.wait(exec.executor, input, 'owner-2', lease.generation);
     await new Promise(resolve => setImmediate(resolve));
     t.mock.timers.tick(4000);
@@ -471,16 +473,53 @@ test('executor proof refuses a grant naming a different host and logs the mismat
   const abort = new AbortController();
   abort.abort(new Error('stop'));
   shared.visible = true;
+  exec.state.now += 60_000;
   await assert.rejects(exec.inbound.wait(exec.executor, input, 'owner-2', lease.generation, abort.signal), /stop/);
   assert.equal(exec.warnings.length, 3);
   assert.ok(exec.inbound.proof(exec.executor, input, host.deviceId, lease.generation));
   assert.equal(exec.inbound.proof(exec.executor, input, host.deviceId, 'other-generation'), null);
   assert.equal(exec.warnings.length, 3);
   const bad = { ...input, shareId: 'bad share/id' };
+  exec.state.now += 60_000;
   assert.equal(exec.inbound.proof(exec.executor, bad, 'owner-2'), null);
+  exec.state.now += 60_000;
   await assert.rejects(exec.inbound.wait(exec.executor, bad, 'owner-2'), /Invalid providerShare identifier/);
   assert.equal(exec.warnings.length, 5);
   assert.equal(exec.warnings[4], 'linked executor mismatch check skipped: stage=grant-lookup code=LOOKUP_FAILED');
+  assert.ok(exec.warnings.every(line => !/Invalid|identifier|Error/.test(line)));
+});
+
+test('proof diagnostics are throttled per diagnostic and bounded overall', async () => {
+  const { owner, exec, shared } = world();
+  const lease = await owner.executor.grant(input);
+  assert.ok(lease);
+  shared.visible = true;
+  for (let i = 0; i < 5; i++) assert.equal(exec.inbound.proof(exec.executor, input, 'owner-2', lease.generation), null);
+  assert.equal(exec.warnings.length, 1);
+  exec.state.now += 59_999;
+  assert.equal(exec.inbound.proof(exec.executor, input, 'owner-2', lease.generation), null);
+  assert.equal(exec.warnings.length, 1);
+  exec.state.now += 1;
+  assert.equal(exec.inbound.proof(exec.executor, input, 'owner-2', lease.generation), null);
+  assert.equal(exec.warnings.length, 2);
+  assert.match(exec.warnings[1]!, /caller is owner-2 \(suppressed 5\)$/);
+  const bad = { ...input, shareId: 'bad share/id' };
+  for (let i = 0; i < 4; i++) assert.equal(exec.inbound.proof(exec.executor, bad, 'owner-2'), null);
+  assert.equal(exec.warnings.length, 3);
+  assert.equal(exec.warnings[2], 'linked executor mismatch check skipped: stage=grant-lookup code=LOOKUP_FAILED');
+  for (let i = 0; i < 30; i++) assert.equal(exec.inbound.proof(exec.executor, input, `caller-${i}`, lease.generation), null);
+  assert.equal(exec.warnings.length, 9);
+  assert.match(exec.warnings[3]!, /caller is caller-0 \(suppressed 3\)$/);
+  exec.state.now += 60_000;
+  assert.equal(exec.inbound.proof(exec.executor, input, 'caller-0', lease.generation), null);
+  assert.equal(exec.warnings.length, 10);
+  assert.match(exec.warnings[9]!, /caller is caller-0 \(suppressed 24\)$/);
+  for (let round = 1; round <= 10; round++) {
+    exec.state.now += 60_000;
+    const before: number = exec.warnings.length;
+    for (let i = 0; i < 9; i++) exec.inbound.proof(exec.executor, input, `wave-${round}-${i}`, lease.generation);
+    assert.equal(exec.warnings.length, before + 8);
+  }
   assert.ok(exec.warnings.every(line => !/Invalid|identifier|Error/.test(line)));
 });
 
