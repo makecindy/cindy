@@ -3943,9 +3943,7 @@ function UnifiedModelPickerSheetBody(
                         ? {
                             ...config,
                             providerId: item.providerId,
-                            modelId: item.providerId === favoriteSource
-                              ? storedFavoriteModelId
-                              : item.modelId,
+                            modelId: item.modelId,
                             uid: item.uid,
                           }
                         : item,
