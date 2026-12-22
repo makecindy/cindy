@@ -18,6 +18,8 @@ import { useTranslation } from 'react-i18next';
 import { GestureDetector } from '@/platform/gestureHandler';
 import { AskSheetHeaderWrapContext } from '@/session/InteractionPanel';
 import {
+  ASK_SHEET_GRABBER_TOUCH_HEIGHT,
+  askSheetGrabberTouchPadding,
   shouldCollapseFromScrollOverscroll,
   type AskSheetSnap,
   type AskSheetSnapBounds,
@@ -27,7 +29,7 @@ import {
   PendingAnswerTrailingInsetContext,
   type usePendingQuestionScroll,
 } from '@/session/usePendingQuestionScroll';
-import { radius, spacing, useThemedStyles, type ThemeColors } from '@/theme';
+import { radius, useThemedStyles, type ThemeColors } from '@/theme';
 
 export interface AskUserSheetContainerProps {
   bounds: AskSheetSnapBounds;
@@ -99,7 +101,6 @@ export function AskUserSheetContainer({
           <Pressable
             accessibilityLabel={snap === 'full' ? t('interaction.panel.collapse') : t('interaction.panel.continue')}
             accessibilityRole="button"
-            hitSlop={10}
             onPress={handleToggleGrabber}
             style={styles.grabberButton}
             testID="interaction.ask.grabberButton"
@@ -173,6 +174,8 @@ export function CollapsedAskBarDragWrap({
   );
 }
 
+const grabberTouchPadding = askSheetGrabberTouchPadding();
+
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   container: {
     backgroundColor: colors.surface,
@@ -186,14 +189,15 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   dragZone: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingBottom: spacing.xs,
-    paddingTop: spacing.sm,
   },
   grabberButton: {
     alignItems: 'center',
+    alignSelf: 'stretch',
     justifyContent: 'center',
-    minHeight: 16,
+    minHeight: ASK_SHEET_GRABBER_TOUCH_HEIGHT,
     minWidth: 72,
+    paddingBottom: grabberTouchPadding.bottom,
+    paddingTop: grabberTouchPadding.top,
   },
   grabber: {
     backgroundColor: colors.sheetGrabber,
