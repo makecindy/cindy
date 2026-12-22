@@ -308,6 +308,7 @@ export function createLowPriorityReadGate(
         focus.isCurrent = isCurrent;
         focus.isOpening = isOpening;
         focus.other = undefined;
+        if (focus.pendingReads === 0) focus.served = false;
       } else {
         focus = { deviceId, until, isCurrent, isOpening, pendingReads: 0 };
       }
@@ -338,13 +339,14 @@ export function createLowPriorityReadGate(
       const finish = (success = true) => {
         if (settled) return;
         settled = true;
+        const superseded = !!hold && hold !== window && (hold.cellular || !opened);
         if (opened) {
           opened.pendingReads -= 1;
-          opened.served ||= success;
+          opened.served ||= success && !superseded;
         }
         if (focus !== opened) return;
         if (opened ? opened.pendingReads > 0 || !opened.served : !success) return;
-        if (hold && hold !== window && (hold.cellular || !opened)) return;
+        if (superseded) return;
         focus = undefined;
         if (!hold || limit !== 0) return;
         clearTimeout(recoveryTimer);

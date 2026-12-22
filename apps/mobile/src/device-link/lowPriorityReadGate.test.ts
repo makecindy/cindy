@@ -509,6 +509,24 @@ describe('foreground reads without a network transition', () => {
     gate.dispose();
   });
 
+  it('does not let a success from before a cellular recovery release it after a failed retry', async () => {
+    const gate = createLowPriorityReadGate();
+    gate.noteTaskFocus('visible', yes, no);
+    const stale = gate.captureLatestRead()!;
+    gate.beginCellularRecovery(yes);
+    const task = vi.fn(async () => 1);
+    const list = gate.run('pr', task, prs);
+    stale();
+    const retry = gate.captureLatestRead()!;
+    retry(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(task).not.toHaveBeenCalled();
+    gate.captureLatestRead()!();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(list).resolves.toBe(1);
+    gate.dispose();
+  });
+
   it('keeps an explicit cellular recovery protected from incidental traffic and a previous read', async () => {
     const gate = createLowPriorityReadGate();
     gate.noteTaskFocus('visible', yes, yes);
