@@ -1163,6 +1163,10 @@ function controlledDeviceEpochInUse(deviceId: string): boolean {
   return false;
 }
 
+function controlledLocationsEpochInUse(deviceId: string): boolean {
+  return controlledLocationsInFlight.has(deviceId);
+}
+
 function bumpEpochMap(map: Map<string, number>, key: string, keep?: (key: string) => boolean): void {
   const next = (map.get(key) ?? 0) + 1;
   map.delete(key);
@@ -2210,7 +2214,7 @@ function invalidateControlledLocationsForResume(controlledDeviceId: string): voi
   controlledLocationsReadAt.delete(controlledDeviceId);
   controlledLocationsFailureBackoff.delete(controlledDeviceId);
   clearControlledRetry(`locations:${controlledDeviceId}`);
-  bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
+  bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId, controlledLocationsEpochInUse);
   if (controlledLocationsInFlight.has(controlledDeviceId)) {
     controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
   }
@@ -2239,7 +2243,7 @@ export function invalidateControlledPluginEnginesCache(
       controlledLocationsReadAt.delete(controlledDeviceId);
       controlledLocationsFailureBackoff.delete(controlledDeviceId);
       clearControlledRetry(`locations:${controlledDeviceId}`);
-      bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
+      bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId, controlledLocationsEpochInUse);
       if (controlledLocationsInFlight.has(controlledDeviceId)) {
         controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
       }
@@ -2258,7 +2262,7 @@ export function invalidateControlledPluginEnginesCache(
   controlledLocationsReadAt.delete(controlledDeviceId);
   controlledLocationsFailureBackoff.delete(controlledDeviceId);
   clearControlledRetry(`locations:${controlledDeviceId}`);
-  bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
+  bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId, controlledLocationsEpochInUse);
   if (controlledLocationsInFlight.has(controlledDeviceId)) {
     controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
   }

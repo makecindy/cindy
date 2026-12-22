@@ -1447,6 +1447,38 @@ it('keeps a pending device-backoff epoch when unrelated devices reset', async ()
   }
 });
 
+it('keeps a pending locations backoff epoch when unrelated hosts invalidate', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-locations-epoch-protected');
+  const release = retainActiveControlledPluginEngineReader('host-loc-epoch');
+  try {
+    const locations = { locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] };
+    const seed = vi.fn(async () => locations) as unknown as RemoteInvoke;
+    await loadControlledPluginEngineLocations('host-loc-epoch', seed, true);
+    invalidateControlledPluginEnginesCache('host-loc-epoch');
+    let rejectFirst!: (error: Error) => void;
+    const invokeMock = vi.fn((deviceId: string) => {
+      if (deviceId === 'host-loc-epoch' && !rejectFirst) {
+        return new Promise((_resolve, reject) => { rejectFirst = reject; });
+      }
+      return Promise.resolve(locations);
+    });
+    const invoke = invokeMock as unknown as RemoteInvoke;
+    const pending = loadControlledPluginEngineLocations('host-loc-epoch', invoke, true);
+    for (let index = 0; index < 260; index += 1) {
+      invalidateControlledPluginEnginesCache(`other-loc-${index}`);
+    }
+    rejectFirst(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+    await pending;
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(invokeMock.mock.calls.filter(([deviceId]) => deviceId === 'host-loc-epoch')).toHaveLength(2);
+  } finally {
+    release();
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
 it('preserves a forced join for the trailing read after the first unforced read fails', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-join-forced');
