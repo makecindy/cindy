@@ -36,8 +36,31 @@ interface ToolBlockDescriptor {
 interface ToolBlockLineSummary {
   lineIndex: number;
   role: unknown;
+  uuid?: string;
+  sourceToolAssistantUuid?: string;
   parentKey?: string;
   blocks: ToolBlockDescriptor[];
+}
+
+interface ResolvedToolIdTarget {
+  finalId: string;
+  deduped: boolean;
+}
+
+interface OpenToolCall extends ResolvedToolIdTarget {
+  originalId: string;
+  batch: number;
+  parentKey?: string;
+  assistantUuid?: string;
+}
+
+interface AssistantCallRecord extends ResolvedToolIdTarget {
+  batch: number;
+}
+
+interface RecordedUserResultGroup {
+  batch: number;
+  entries: ResolvedToolIdTarget[];
 }
 
 interface RefLineSummary {
@@ -94,9 +117,12 @@ function messageRole(entry: JsonObject): unknown {
   return isRecord(entry.message) ? entry.message.role : undefined;
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
 function parentKeyOf(entry: JsonObject): string | undefined {
-  const p = entry.parent_tool_use_id ?? entry.parentUuid;
-  return typeof p === 'string' && p ? p : undefined;
+  return nonEmptyString(entry.parent_tool_use_id) ?? nonEmptyString(entry.parentUuid);
 }
 
 function childKeyOf(entry: JsonObject): string | undefined {
@@ -153,6 +179,8 @@ function collectLineMetadata(
       toolBlockLines.push({
         lineIndex,
         role: messageRole(entry),
+        uuid: nonEmptyString(entry.uuid),
+        sourceToolAssistantUuid: nonEmptyString(entry.sourceToolAssistantUUID),
         parentKey: parentKeyOf(entry),
         blocks: extractedBlocks,
       });
@@ -212,7 +240,9 @@ function planToolIdNormalization(
   let offsetBlockCount = 0;
   let duplicateIdCount = 0;
   const callSeen = new Map<string, number>();
-  const openCalls = new Map<string, Array<{ originalId: string; finalId: string; batch: number; parentKey?: string }>>();
+  const openCalls = new Map<string, OpenToolCall[]>();
+  const callsByAssistantUuid = new Map<string, Map<string, AssistantCallRecord[]>>();
+  const resolvedUserResults = new Map<string, RecordedUserResultGroup>();
   let lastAssistantBatch = -1;
   const firstFinalByOriginal = new Map<string, string>();
   const occurrenceByOriginal = new Map<string, Array<{ line: number; finalId: string }>>();
@@ -221,6 +251,18 @@ function planToolIdNormalization(
     const index = line.lineIndex;
     const role = line.role;
     const blockEdits: Array<{ blockIndex: number; field: 'id' | 'tool_use_id'; value: string }> = [];
+    let resultCountByOriginal: Map<string, number> | undefined;
+    let resultOrdinalByOriginal: Map<string, number> | undefined;
+    let lineRecordedByOriginal: Map<string, ResolvedToolIdTarget[]> | undefined;
+    if (role === 'user' && line.sourceToolAssistantUuid !== undefined) {
+      resultCountByOriginal = new Map();
+      resultOrdinalByOriginal = new Map();
+      for (const block of line.blocks) {
+        if (block.kind === 'tool_result') {
+          resultCountByOriginal.set(block.id, (resultCountByOriginal.get(block.id) ?? 0) + 1);
+        }
+      }
+    }
     for (const block of line.blocks) {
       if (role === 'assistant' && block.kind === 'tool_use') {
         lastAssistantBatch = index;
@@ -230,11 +272,13 @@ function planToolIdNormalization(
         if (n === 2) duplicateIdCount += 1;
         let finalId = originalId;
         let blockChanged = false;
+        let isDeduped = false;
         if (n >= 2) {
           finalId = freeDupSuffix(originalId, usedIds);
           usedIds.add(finalId);
           dedupedBlockCount += 1;
           blockChanged = true;
+          isDeduped = true;
         }
         const offset = offsetMintedId(finalId, usedIds);
         if (offset !== null) {
@@ -258,31 +302,106 @@ function planToolIdNormalization(
           stack = [];
           openCalls.set(originalId, stack);
         }
-        stack.push({ originalId, finalId, batch: index, parentKey: line.parentKey });
+        stack.push({
+          originalId,
+          finalId,
+          deduped: isDeduped,
+          batch: index,
+          parentKey: line.parentKey,
+          assistantUuid: line.uuid,
+        });
+        if (line.uuid !== undefined) {
+          let byOriginal = callsByAssistantUuid.get(line.uuid);
+          if (!byOriginal) {
+            byOriginal = new Map();
+            callsByAssistantUuid.set(line.uuid, byOriginal);
+          }
+          let records = byOriginal.get(originalId);
+          if (!records || (records.length > 0 && records[0].batch !== index)) {
+            records = [];
+            byOriginal.set(originalId, records);
+          }
+          records.push({ finalId, deduped: isDeduped, batch: index });
+        }
       } else if (role === 'user' && block.kind === 'tool_result') {
         const originalId = block.id;
-        const stack = openCalls.get(originalId);
-        let matched: { originalId: string; finalId: string; batch: number; parentKey?: string } | undefined;
-        if (stack) {
-          const resultParent = line.parentKey;
-          const sameParent = resultParent !== undefined
-            ? stack.filter((c) => c.parentKey === resultParent)
-            : stack;
-          const candidates = sameParent.length > 0 ? sameParent : stack;
-          if (resultParent !== undefined && sameParent.length > 0) {
-            const sameBatch = sameParent.filter((c) => c.batch === lastAssistantBatch);
-            matched = sameBatch.length > 0 ? sameBatch[0] : sameParent[sameParent.length - 1];
+        const sourceAssistantUuid = line.sourceToolAssistantUuid;
+        const sourceCalls = sourceAssistantUuid !== undefined
+          ? callsByAssistantUuid.get(sourceAssistantUuid)?.get(originalId)
+          : undefined;
+        let resolved: ResolvedToolIdTarget | undefined;
+        if (sourceAssistantUuid !== undefined && sourceCalls && sourceCalls.length > 0) {
+          const sourceBatch = sourceCalls[0].batch;
+          const ordinal = resultOrdinalByOriginal?.get(originalId) ?? 0;
+          resultOrdinalByOriginal?.set(originalId, ordinal + 1);
+          const countInLine = resultCountByOriginal?.get(originalId) ?? 1;
+          const replayKey = line.uuid !== undefined
+            ? `${line.uuid}\0${sourceAssistantUuid}\0${originalId}`
+            : undefined;
+          const replayed = replayKey !== undefined ? resolvedUserResults.get(replayKey) : undefined;
+          const usedReplay = Boolean(
+            replayed && replayed.batch === sourceBatch && replayed.entries.length === countInLine,
+          );
+          if (usedReplay && replayed) {
+            resolved = replayed.entries[ordinal];
           } else {
-            const batchMatch = candidates.find((c) => c.batch === lastAssistantBatch);
-            matched = batchMatch ?? candidates[candidates.length - 1];
+            const stack = openCalls.get(originalId);
+            const matched = stack?.find(
+              (c) => c.assistantUuid === sourceAssistantUuid && c.batch === sourceBatch,
+            );
+            if (matched && stack) {
+              stack.splice(stack.indexOf(matched), 1);
+              resolved = { finalId: matched.finalId, deduped: matched.deduped };
+            } else if (sourceCalls.length === 1) {
+              resolved = sourceCalls[0];
+            } else if (countInLine === sourceCalls.length) {
+              resolved = sourceCalls[ordinal];
+            } else {
+              resolved = sourceCalls[0];
+            }
+            if (replayKey !== undefined) {
+              if (!lineRecordedByOriginal) lineRecordedByOriginal = new Map();
+              let recorded = lineRecordedByOriginal.get(originalId);
+              if (!recorded) {
+                recorded = [];
+                lineRecordedByOriginal.set(originalId, recorded);
+              }
+              recorded.push({ finalId: resolved.finalId, deduped: resolved.deduped });
+            }
           }
-          stack.splice(stack.indexOf(matched), 1);
+        } else {
+          const stack = openCalls.get(originalId);
+          let matched: OpenToolCall | undefined;
+          if (stack && stack.length > 0) {
+            const resultParent = line.parentKey;
+            const sameParent = resultParent !== undefined
+              ? stack.filter((c) => c.parentKey === resultParent)
+              : stack;
+            const candidates = sameParent.length > 0 ? sameParent : stack;
+            if (resultParent !== undefined && sameParent.length > 0) {
+              const sameBatch = sameParent.filter((c) => c.batch === lastAssistantBatch);
+              matched = sameBatch.length > 0 ? sameBatch[0] : sameParent[sameParent.length - 1];
+            } else {
+              const batchMatch = candidates.find((c) => c.batch === lastAssistantBatch);
+              matched = batchMatch ?? candidates[candidates.length - 1];
+            }
+            if (matched) {
+              stack.splice(stack.indexOf(matched), 1);
+            }
+          }
+          if (matched) {
+            resolved = { finalId: matched.finalId, deduped: matched.deduped };
+          } else {
+            const firstFinal = firstFinalByOriginal.get(originalId);
+            if (firstFinal !== undefined) {
+              resolved = { finalId: firstFinal, deduped: false };
+            }
+          }
         }
-        const inherited = matched?.finalId ?? firstFinalByOriginal.get(originalId);
-        if (inherited !== undefined) {
-          if (inherited !== originalId) {
-            blockEdits.push({ blockIndex: block.blockIndex, field: 'tool_use_id', value: inherited });
-            if (matched && matched.finalId !== matched.originalId && matched.finalId.includes('_dup')) {
+        if (resolved !== undefined) {
+          if (resolved.finalId !== originalId) {
+            blockEdits.push({ blockIndex: block.blockIndex, field: 'tool_use_id', value: resolved.finalId });
+            if (resolved.deduped) {
               dedupedBlockCount += 1;
             } else {
               offsetBlockCount += 1;
@@ -295,6 +414,17 @@ function planToolIdNormalization(
             blockEdits.push({ blockIndex: block.blockIndex, field: 'tool_use_id', value: offset });
             offsetBlockCount += 1;
           }
+        }
+      }
+    }
+    if (lineRecordedByOriginal && line.uuid !== undefined && line.sourceToolAssistantUuid !== undefined) {
+      for (const [originalId, entries] of lineRecordedByOriginal) {
+        const sourceCalls = callsByAssistantUuid.get(line.sourceToolAssistantUuid)?.get(originalId);
+        if (sourceCalls && sourceCalls.length > 0) {
+          resolvedUserResults.set(`${line.uuid}\0${line.sourceToolAssistantUuid}\0${originalId}`, {
+            batch: sourceCalls[0].batch,
+            entries,
+          });
         }
       }
     }
