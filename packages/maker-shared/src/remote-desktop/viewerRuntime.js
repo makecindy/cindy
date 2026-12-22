@@ -1320,6 +1320,23 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const MAX_INPUT_JSON_UNITS = 16_384;
   const MAX_INPUT_PAYLOAD_BYTES = 32_768 - 128;
+  const NATIVE_INPUT_ACK_TIMEOUT_MS = 10_000;
+  const INPUT_BUCKET_MS = 100;
+  const dispatchedInput = [];
+  function recentInput(now) {
+    while (dispatchedInput.length && dispatchedInput[0].expires <= now)
+      dispatchedInput.shift();
+    return dispatchedInput;
+  }
+  function reserveNativeInput(events) {
+    if (!ctrlPasteAsInput) return;
+    const now = performance.now();
+    const expires = Math.ceil(now / INPUT_BUCKET_MS) * INPUT_BUCKET_MS + NATIVE_INPUT_ACK_TIMEOUT_MS;
+    const bytes = utf8Bytes(JSON.stringify(events)) + 1;
+    const last = recentInput(now).at(-1);
+    if (last?.expires === expires) last.bytes += bytes;
+    else dispatchedInput.push({ expires, bytes });
+  }
   function utf8Bytes(text) {
     let bytes = 0;
     for (let i = 0; i < text.length; i++) {
@@ -1378,6 +1395,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const direct = directChannelReady();
     if (!direct && !pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open") return;
     const events = takeInputBatch(pasteAt);
+    reserveNativeInput(events);
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
     if (direct) {
@@ -2290,7 +2308,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const capacity = MAX_PENDING_INPUTS - pending.length - modifierEvents;
     const nativeBytes = (event) => utf8Bytes(JSON.stringify(event)) + 3;
     const controlKey = { kind: "key", code: "ControlLeft", down: false };
-    let bytes = pending.reduce((sum, event) => sum + nativeBytes(event), 0);
+    const reserved = recentInput(performance.now()).reduce((sum, bucket) => sum + bucket.bytes, 0);
+    let bytes = pending.reduce((sum, event) => sum + nativeBytes(event), reserved);
     bytes += modifierEvents * nativeBytes(controlKey);
     const chunks = [];
     for (const chunk of keyboardChunks(text)) {
@@ -3176,6 +3195,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pending = [];
     sending = false;
     epoch = null;
+    dispatchedInput.length = 0;
     hostPaste = null;
     clearCursor();
     closeRtc(preserveFrame);
@@ -3544,6 +3564,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         sending = false;
         seq = 0;
         epoch = message.epoch;
+        dispatchedInput.length = 0;
         protectedSession = message.privacyActive === true;
         macKeyboard = config.desktop && message.macKeyboard === true;
         clipboardModifier =
@@ -3644,7 +3665,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pending = [];
         if (releaseHost && config.desktop) {
           sending = true;
-          post({ type: "input", sequence: ++seq, events: [{ kind: "release" }], recoveryRelease: true });
+          const events = [{ kind: "release" }];
+          reserveNativeInput(events);
+          post({ type: "input", sequence: ++seq, events, recoveryRelease: true });
         } else if (releaseHost || queuedRelease) {
           pending = [{ kind: "release" }];
           if (!queuedRelease) pendingSince = performance.now();

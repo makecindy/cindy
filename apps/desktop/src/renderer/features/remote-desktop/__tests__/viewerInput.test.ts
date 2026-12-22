@@ -53,7 +53,7 @@ beforeEach(() => {
     (message) => {
       messages.push(message);
       if (message.type === 'input')
-        viewer.receive({ type: 'ack', epoch: 'lease', sequence: message.sequence });
+        viewer.receive({ type: 'ack', epoch: message.epoch, sequence: message.sequence });
     },
     { desktop: true, net: REMOTE_DESKTOP_NETWORK, iceServers: [], keyCodes: DESKTOP_KEY_CODES },
   );
@@ -1305,7 +1305,7 @@ it('flushes discrete inputs immediately and coalesces motion on a short 8ms wind
     { kind: 'key', code: 'Enter', down: true },
   ]);
 });
-async function connectInputChannels() {
+async function connectInputChannels(options: Record<string, unknown> = {}) {
   const channel = () => ({
     readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn(),
     onclose: null as (() => void) | null,
@@ -1329,7 +1329,7 @@ async function connectInputChannels() {
     async setLocalDescription() {}
   }
   vi.stubGlobal('RTCPeerConnection', Peer);
-  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600 });
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, ...options });
   const config = messages.findLast((message) => message.type === 'iceConfig')!;
   viewer.receive({
     type: 'iceConfig',
@@ -1340,6 +1340,84 @@ async function connectInputChannels() {
   await vi.advanceTimersByTimeAsync(0);
   return { reliable, unordered, configs, config };
 }
+
+function pasteFallbackText(text: string) {
+  document.getElementById('keyboard-input')!.dispatchEvent(Object.assign(
+    new Event('paste', { bubbles: true, cancelable: true }),
+    { clipboardData: { files: [], getData: () => text } },
+  ));
+}
+
+it('counts pending and dispatched chunks together and clears reservations for the next lease', () => {
+  const init = (epoch: string) => {
+    viewer.receive({ type: 'init', epoch, width: 1000, height: 600,
+      fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+    viewer.receive({ type: 'control', enabled: true });
+    pointer('pointerdown');
+    pointer('pointerup');
+    vi.advanceTimersByTime(50);
+    messages = [];
+  };
+  init('lease');
+  const first = 'a'.repeat(20 * 1024);
+  const second = '汉'.repeat(4500);
+  const entered = () => events().filter(e => e.kind === 'text').map(e => e.text).join('');
+  pasteFallbackText(first);
+  expect(entered().length).toBeGreaterThan(0);
+  expect(entered().length).toBeLessThan(first.length);
+  pasteFallbackText(second);
+  vi.advanceTimersByTime(100);
+  expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(1);
+  expect(entered()).toBe(first);
+  viewer.receive({ type: 'stop' });
+  init('next');
+  pasteFallbackText(second);
+  vi.advanceTimersByTime(100);
+  expect(entered()).toBe(second);
+});
+
+it.each(['relay', 'direct', 'direct-to-relay'])(
+  'reserves dispatched fallback input across consecutive pastes over %s',
+  async route => {
+    const options = { fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true };
+    const channel = route === 'relay' ? null : (await connectInputChannels(options)).reliable;
+    if (!channel) viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, ...options });
+    viewer.receive({ type: 'control', enabled: true });
+    pointer('pointerdown');
+    pointer('pointerup');
+    vi.advanceTimersByTime(50);
+    messages = [];
+    channel?.send.mockClear();
+    const batches = () => [
+      ...(channel?.send.mock.calls.map(([data]) => JSON.parse(data).events) ?? []),
+      ...messages.filter(m => m.type === 'input').map(m => m.events),
+    ];
+    const entered = () => batches().flat().filter(e => e.kind === 'text').map(e => e.text).join('');
+    const first = 'a'.repeat(20 * 1024);
+    const second = 'b'.repeat(20 * 1024);
+    pasteFallbackText(first);
+    vi.advanceTimersByTime(70);
+    expect(entered()).toBe(first);
+    if (channel && route === 'direct-to-relay') {
+      channel.readyState = 'closed';
+      channel.onclose?.();
+    }
+    pasteFallbackText(second);
+    vi.advanceTimersByTime(79);
+    const bytes = batches().reduce((sum, batch) => sum + Buffer.byteLength(JSON.stringify(batch) + '\n'), 0);
+    expect(bytes).toBeLessThanOrEqual(32_768);
+    expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(1);
+    expect(entered()).toBe(first);
+    pasteFallbackText('小段😀');
+    vi.advanceTimersByTime(100);
+    expect(entered()).toBe(first + '小段😀');
+    vi.advanceTimersByTime(10_100);
+    pasteFallbackText(second);
+    vi.advanceTimersByTime(100);
+    expect(entered()).toBe(first + '小段😀' + second);
+    expect(messages.some(m => m.type === 'inputOverflow')).toBe(false);
+  },
+);
 
 it('keeps dragging through a busy reliable channel without passing unsent button edges', async () => {
   const { reliable, unordered } = await connectInputChannels();
