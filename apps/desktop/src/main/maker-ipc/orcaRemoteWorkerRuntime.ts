@@ -901,7 +901,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
   return {
     track(ref: RemoteWorkerRef, opts: { workingDir?: string } = {}): void {
       const existing = workers.get(ref.proxySessionId);
-      if (existing && existing.ref.deviceId === ref.deviceId) {
+      const sameWorker = existing && existing.ref.workerId === ref.workerId &&
+        existing.ref.teamId === ref.teamId && existing.ref.leadSessionId === ref.leadSessionId &&
+        existing.ref.remoteSessionId === ref.remoteSessionId;
+      if (sameWorker && existing.ref.deviceId === ref.deviceId) {
         existing.ref = ref;
         existing.workingDir = opts.workingDir || existing.workingDir;
         return;
@@ -914,23 +917,26 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
         };
         devices.set(ref.deviceId, device);
       }
+      const awaiting = sameWorker ? existing.awaiting : ref.pendingReport ? {
+        ...ref.pendingReport,
+        startedNotified: false,
+        terminalHandler: deps.captureTurnEnded(ref.proxySessionId),
+        previous: null,
+        historyScan: null,
+        missingReplyPolls: 0,
+      } : null;
+      if (sameWorker && awaiting) {
+        awaiting.historyScan = null;
+        awaiting.missingReplyPolls = 0;
+      }
       const state: WorkerState = {
         ref,
         inTurn: false,
         workingDir: opts.workingDir || null,
-        persistence: Promise.resolve(),
+        persistence: sameWorker ? existing.persistence : Promise.resolve(),
         reporting: null,
-        delivery: ref.pendingReport?.delivery,
-        awaiting: ref.pendingReport
-          ? {
-              ...ref.pendingReport,
-              startedNotified: false,
-              missingReplyPolls: 0,
-              terminalHandler: deps.captureTurnEnded(ref.proxySessionId),
-              previous: null,
-              historyScan: null,
-            }
-          : null,
+        delivery: sameWorker ? existing.delivery : ref.pendingReport?.delivery,
+        awaiting,
       };
       workers.set(ref.proxySessionId, state);
       device.workers.add(state);
@@ -989,6 +995,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       const { ref } = state;
       const deviceName = deps.deviceName(ref.deviceId);
       let prepared: AwaitingReport | null = null;
+      const pendingDispatch = () => {
+        const tracked = workers.get(params.proxySessionId);
+        return tracked && current(tracked) && tracked.awaiting === prepared ? tracked : undefined;
+      };
       let acceptedCheckFailed = false;
       try {
         const row = (await deps.invoke(ref.deviceId, 'local-db:sessions:get', [
@@ -1035,7 +1045,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
         if (!current(state) || state.awaiting !== prepared)
           throw new Error('remote worker owner or dispatch changed');
         const resolveReceipt = async (fallback: 'queued' | 'unknown', delivery?: Awaited<ReturnType<typeof readDelivery>> | null): Promise<RemoteWorkerDispatchResult> => {
-          if (!current(state)) return { ok: false, code: 'SEND_FAILED', message: 'remote worker owner changed' };
+          if (!current(state)) {
+            if (pendingDispatch()) return { ok: true, mode: fallback, agentKind: createOpts.agentKind };
+            return { ok: false, code: 'SEND_FAILED', message: 'remote worker owner changed' };
+          }
           setReachable(ref.deviceId, true);
           schedule(ref.deviceId);
           if (params.initialTask) {
@@ -1081,9 +1094,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
         }
         return resolveReceipt('queued');
       } catch (err) {
-        if (prepared && current(state) && state.awaiting === prepared) {
-          state.awaiting = prepared.previous;
-          await persist(state).catch((persistError) =>
+        const tracked = pendingDispatch();
+        if (prepared && tracked) {
+          tracked.awaiting = prepared.previous;
+          await persist(tracked).catch((persistError) =>
             deps.log.warn('orca remote worker: rollback persistence failed', {
               workerId: ref.workerId,
               err: errorMessage(persistError),

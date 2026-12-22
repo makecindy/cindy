@@ -170,7 +170,8 @@ describe('remote Worker device polling', () => {
 
   function setupPolling(isOwnerCurrent = () => true) {
     vi.useFakeTimers({ now: 0 });
-    const { deps, invoke, state } = setup({ running: true });
+    const { coreRuntime, deps, invoke, state } = setup({ running: true });
+    coreRuntime.stop();
     const timerFired = vi.fn();
     const clearTimer = vi.fn((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
     const runtime = createOrcaRemoteWorkerRuntime({
@@ -348,52 +349,113 @@ describe('remote Worker device polling', () => {
     runtime.stop();
   });
 
+  it('moves fast polling and the pending turn to the new device without accepting the old poll', async () => {
+    const { runtime, invoke, state, polls, deps } = setupPolling();
+    const oldPoll = Promise.withResolvers<unknown>();
+    try {
+      runtime.track({ ...ref, pendingReport });
+      runtime.track({ ...other, remoteSessionId: 'idle-session' });
+      invoke.mockImplementationOnce(() => oldPoll.promise);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(polls(ref.deviceId)).toHaveLength(1);
+      runtime.track({ ...ref, deviceId: other.deviceId });
+      oldPoll.resolve({ sessions: [{ sessionId: ref.remoteSessionId, isTurnRunning: true }] });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(true);
+      expect(deps.onTurnStarted).not.toHaveBeenCalled();
+      expect(polls(other.deviceId)).toHaveLength(0);
+      state.running = false;
+      state.receipts['c-1'] = 'accepted';
+      state.assistant = { id: 'reply', content: 'Finished' };
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status: 'done', finalText: 'Finished' });
+      expect(deps.saveReport).toHaveBeenCalledExactlyOnceWith(ref.workerId, null, 'reply');
+      expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(false);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(polls(ref.deviceId)).toHaveLength(1);
+      expect(polls(other.deviceId)).toHaveLength(2);
+      expect(state.enqueued).toHaveLength(0);
+    } finally {
+      runtime.stop();
+      oldPoll.resolve({ sessions: [] });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
+  it('keeps the outstanding Lead receipt across a device change and settles it once', async () => {
+    const { runtime, deps } = setupPolling();
+    try {
+      runtime.track({ ...ref, pendingReport });
+      await runtime.runReportDelivery(ref.proxySessionId, ['c-1'], async () => false, Boolean);
+      runtime.track({ ...ref, deviceId: other.deviceId });
+      vi.mocked(deps.readLeadReportReceipt).mockResolvedValue('accepted');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(deps.saveReport).toHaveBeenLastCalledWith(ref.workerId, null, undefined, true);
+      expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(false);
+      expect(deps.onTurnEnded).not.toHaveBeenCalled();
+      expect(deps.saveReport).toHaveBeenCalledTimes(2);
+    } finally {
+      runtime.stop();
+    }
+  });
+
   it('keeps a slow device single-flight, remembers an online signal and lets the other device run', async () => {
     const { runtime, invoke, polls, timerFired } = setupPolling();
-    let fail!: (error: Error) => void;
-    invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
-    runtime.track({ ...ref, pendingReport });
-    runtime.track({ ...other, pendingReport });
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(polls(ref.deviceId)).toHaveLength(1);
-    expect(polls(other.deviceId)).toHaveLength(5);
-    expect(timerFired).toHaveBeenCalledTimes(5);
-    runtime.deviceOnline(ref.deviceId);
-    runtime.deviceOnline(ref.deviceId);
-    expect(polls(ref.deviceId)).toHaveLength(1);
-    fail(new Error('[DEVICE_OFFLINE] late failure'));
-    await vi.advanceTimersByTimeAsync(1);
-    expect(polls(ref.deviceId)).toHaveLength(2);
-    expect(runtime.isReachable(ref.proxySessionId)).toBe(true);
-    expect(runtime.isTurnRunning(ref.proxySessionId)).toBe(true);
-    runtime.stop();
+    const slow = Promise.withResolvers<unknown>();
+    try {
+      invoke.mockImplementationOnce(() => slow.promise);
+      runtime.track({ ...ref, pendingReport });
+      runtime.track({ ...other, pendingReport });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(polls(ref.deviceId)).toHaveLength(1);
+      expect(polls(other.deviceId)).toHaveLength(5);
+      expect(timerFired).toHaveBeenCalledTimes(5);
+      runtime.deviceOnline(ref.deviceId);
+      runtime.deviceOnline(ref.deviceId);
+      expect(polls(ref.deviceId)).toHaveLength(1);
+      slow.reject(new Error('[DEVICE_OFFLINE] late failure'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(polls(ref.deviceId)).toHaveLength(2);
+      expect(runtime.isReachable(ref.proxySessionId)).toBe(true);
+      expect(runtime.isTurnRunning(ref.proxySessionId)).toBe(true);
+    } finally {
+      runtime.stop();
+      slow.resolve({ sessions: [] });
+      await vi.advanceTimersByTimeAsync(0);
+    }
   });
 
   it('drops old timers and in-flight results across owner changes, reset and stop', async () => {
     let current = true;
     const { runtime, invoke, polls, deps } = setupPolling(() => current);
-    let finish!: (result: unknown) => void;
-    invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    runtime.track({ ...ref, pendingReport });
-    runtime.track(other);
-    await vi.advanceTimersByTimeAsync(2_000);
-    current = false;
-    runtime.deviceOnline(ref.deviceId);
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(polls(other.deviceId)).toHaveLength(0);
-    runtime.reset();
-    current = true;
-    runtime.track(ref);
-    finish({ sessions: [{ sessionId: ref.remoteSessionId, isTurnRunning: true }] });
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(runtime.isTurnRunning(ref.proxySessionId)).toBe(false);
-    expect(deps.onTurnStarted).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(1);
-    runtime.stop();
-    runtime.deviceOnline(ref.deviceId);
-    await runtime.pollNow();
-    expect(polls(ref.deviceId)).toHaveLength(1);
-    expect(vi.getTimerCount()).toBe(0);
+    const pending = Promise.withResolvers<unknown>();
+    try {
+      invoke.mockImplementationOnce(() => pending.promise);
+      runtime.track({ ...ref, pendingReport });
+      runtime.track(other);
+      await vi.advanceTimersByTimeAsync(2_000);
+      current = false;
+      runtime.deviceOnline(ref.deviceId);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(polls(other.deviceId)).toHaveLength(0);
+      runtime.reset();
+      current = true;
+      runtime.track(ref);
+      pending.resolve({ sessions: [{ sessionId: ref.remoteSessionId, isTurnRunning: true }] });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(runtime.isTurnRunning(ref.proxySessionId)).toBe(false);
+      expect(deps.onTurnStarted).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+      runtime.stop();
+      runtime.deviceOnline(ref.deviceId);
+      await runtime.pollNow();
+      expect(polls(ref.deviceId)).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      runtime.stop();
+      pending.resolve({ sessions: [] });
+      await vi.advanceTimersByTimeAsync(0);
+    }
   });
 });
 
@@ -814,6 +876,41 @@ describe('orca remote worker runtime', () => {
     expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith('proxy-1', {
       status: 'done', finalText: 'A completed',
     });
+  });
+
+  it('keeps an enqueued input confirmable when its device changes before the response arrives', async () => {
+    const { runtime, invoke, deps, state } = setup();
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) => {
+      const result = await original(device, channel, args);
+      if (channel === 'maker:input:enqueue') runtime.track({ ...ref, deviceId: 'other-device' });
+      return result;
+    });
+    await expect(runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'A', clientId: 'a' }))
+      .resolves.toMatchObject({ ok: true, mode: 'queued' });
+    state.receipts.a = 'accepted';
+    state.assistant = { id: 'reply-a', content: 'Finished' };
+    await runtime.pollNow();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith('proxy-1', { status: 'done', finalText: 'Finished' });
+    expect(state.enqueued).toHaveLength(1);
+    expect(runtime.hasPendingReport('proxy-1')).toBe(false);
+  });
+
+  it('rolls back only the unsent input when the device changes before enqueue', async () => {
+    const { runtime, deps, state } = setup();
+    await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'A', clientId: 'a' });
+    const result = await runtime.dispatch({
+      proxySessionId: 'proxy-1', rawContent: 'B', clientId: 'b',
+      beforeEnqueue: () => runtime.track({ ...ref, deviceId: 'other-device' }),
+    });
+    expect(result).toMatchObject({ ok: false, code: 'SEND_FAILED' });
+    expect(state.enqueued).toHaveLength(1);
+    expect(deps.saveReport).toHaveBeenLastCalledWith(ref.workerId, expect.objectContaining({ clientIds: ['a'] }), undefined);
+    state.receipts.a = 'accepted';
+    state.assistant = { id: 'reply-a', content: 'First result' };
+    await runtime.pollNow();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith('proxy-1', { status: 'done', finalText: 'First result' });
+    expect(runtime.hasPendingReport('proxy-1')).toBe(false);
   });
 
   it('does not resurrect reported A when B is prepared during settlement then rejected', async () => {
