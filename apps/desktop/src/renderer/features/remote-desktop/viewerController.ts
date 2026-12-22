@@ -5,6 +5,7 @@ import {
   REMOTE_DESKTOP_MAX_FRAME_BYTES,
   RemoteDesktopViewerSession,
   REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS,
+  REMOTE_DESKTOP_LEASE_MS,
   findRememberedMode,
   RemoteDesktopViewerMedia,
   RemoteDesktopAutoVideoRoute,
@@ -205,7 +206,9 @@ export class DesktopViewerController {
   private retryDelay = 1000;
   private connectionTimer: ReturnType<typeof setTimeout> | null = null;
   private frameBusy: string | null = null;
-  private heartbeatBusy: string | null = null;
+  private heartbeatBusy: RemoteDesktopLease | null = null;
+  private heartbeatTimeoutSince: number | null = null;
+  private heartbeatRecoveryPending = false;
   private windowHintTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeats = new DesktopHeartbeatHistory();
   private lastRequestFailure: {
@@ -463,6 +466,7 @@ export class DesktopViewerController {
       this.privacyConfirmed = false;
     }
     this.scope = scope;
+    this.heartbeatRecoveryPending = false;
     this.videoRoute.restart();
     this.resuming = scope.resume === true;
     this.hasPresentedFrame = false;
@@ -502,6 +506,7 @@ export class DesktopViewerController {
     this.rememberedLease = null;
     this.unlockAttempt = null;
     this.heartbeats = new DesktopHeartbeatHistory();
+    this.heartbeatTimeoutSince = null;
     this.lastRequestFailure = null;
     if (this.settingsTimer) clearTimeout(this.settingsTimer);
     this.settingsTimer = null;
@@ -545,6 +550,7 @@ export class DesktopViewerController {
   private async connect({ takeover = false, skipResolution = false } = {}): Promise<void> {
     if (this.opening || !this.scope.active || this.state.closing || this.disposed) return;
     this.opening = true;
+    if (!this.resuming) this.heartbeatRecoveryPending = false;
     const epoch = this.epoch;
     const status = this.resuming || this.pendingDisplayId || this.state.status === 'reconnecting'
       ? 'reconnecting'
@@ -675,7 +681,7 @@ export class DesktopViewerController {
       transport: this.state.transport,
       latencyMs: this.state.latency,
       controlling: this.session.lease?.controlling ?? false,
-      heartbeatPending: !!lease && this.heartbeatBusy === lease,
+      heartbeatPending: !!lease && this.heartbeatBusy === this.session.lease,
       heartbeats: this.heartbeats.snapshot(),
       lastRequestFailure: this.lastRequestFailure,
     };
@@ -1435,6 +1441,9 @@ export class DesktopViewerController {
       if (this.session.lease === lease) this.publish({ displayChangeFailed: true });
     }
   }
+  private get readyVideoStream(): number | null {
+    return this.streaming && this.state.ready ? this.videoStream : null;
+  }
   private async heartbeat(): Promise<void> {
     if (!this.scope.active || this.disposed || this.state.closing) return;
     if (!this.session.lease) {
@@ -1442,18 +1451,20 @@ export class DesktopViewerController {
       return;
     }
     const lease = this.session.lease;
-    const leaseId = lease.lease;
-    if (this.heartbeatBusy === leaseId) return;
-    this.heartbeatBusy = leaseId;
+    if (this.heartbeatBusy === lease) return;
+    this.heartbeatBusy = lease;
+    const stream = this.readyVideoStream;
     const sample = this.heartbeats.add({ requestedAt: Date.now() });
     const epoch = this.epoch;
     try {
       const result = await this.session.heartbeat();
       sample.settledAt = Date.now();
       sample.result = result.controlling ? 'controlling' : 'view-only';
-      if (epoch === this.epoch) {
+      if (epoch === this.epoch && this.session.lease === lease) {
+        this.heartbeatTimeoutSince = null;
+        if (stream !== null && stream === this.readyVideoStream) this.heartbeatRecoveryPending = false;
         const shape = lease.screen ? liveScreenShape(result.shape) : null;
-        if (shape && this.session.lease === lease) this.applyScreenShape(lease, shape);
+        if (shape) this.applyScreenShape(lease, shape);
         if (!result.controlling && !this.opening && !this.state.controlPending)
           this.fail(new Error('DESKTOP_VIEW_ONLY'), 'heartbeat');
         else this.syncControl();
@@ -1462,10 +1473,23 @@ export class DesktopViewerController {
     } catch (error) {
       sample.settledAt = Date.now();
       sample.result = desktopDiagnosticCode(error);
-      if (epoch === this.epoch && !(error instanceof Error && error.message === 'INVOKE_TIMEOUT'))
+      if (epoch !== this.epoch || this.session.lease !== lease) return;
+      if (!(error instanceof Error && error.message === 'INVOKE_TIMEOUT')) {
         this.fail(error, 'heartbeat');
+        return;
+      }
+      if (stream === null || stream !== this.readyVideoStream || lease.screen || this.scope.target?.handoff) {
+        this.heartbeatTimeoutSince = null;
+        return;
+      }
+      const now = performance.now();
+      this.heartbeatTimeoutSince ??= now;
+      if (now - this.heartbeatTimeoutSince < REMOTE_DESKTOP_LEASE_MS) return;
+      const failure = this.heartbeatRecoveryPending ? new Error('DESKTOP_CONNECTION_TIMEOUT') : error;
+      this.heartbeatRecoveryPending = true;
+      this.fail(failure, 'heartbeat');
     } finally {
-      if (this.heartbeatBusy === leaseId) this.heartbeatBusy = null;
+      if (this.heartbeatBusy === lease) this.heartbeatBusy = null;
     }
   }
   private async frame(): Promise<void> {

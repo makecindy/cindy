@@ -1870,7 +1870,7 @@ import {
   refreshAutoModelGroupRoutes,
 } from '../model-groups/desktopResolver.js';
 import { desktopModelGroupHandlers, registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
-import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
+import { modelGroupSessionStart, resolveDesktopModelGroupLocationName } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource, recoveryContext } from '../model-groups/recoveryPick.js';
 import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
 import { recordRouteSourceFailure } from '../model-groups/sourceCooldown.js';
@@ -12933,6 +12933,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       rawRequest,
       createDispatchBackedSessionCreateAndEnqueuePorts({
         assertOwnerCurrent,
+        modelGroupNoteText: {
+          t: key => t(key),
+          locale: () => getResolvedMainLocale(),
+          locationName: id => resolveDesktopModelGroupLocationName(id),
+        },
         getExistingSession: async (sessionId) => {
           const row = await getSessionRowSnapshotStrict(sessionId);
           return row ? { id: sessionId, ...row, turnElapsedMs: null, imAttached: false } : null;
@@ -13337,7 +13342,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     stop: (id, check) => remoteWorkerHost.stopOwnedRuntime(id, check),
     runtimeIdentity: id => maker.getSession(id) ?? undefined,
     isRuntimeAlive: id => !!maker.getSession(id) || hasPendingRemoteStart(id),
-    publishArchive: id => broadcastSessionPatched(id, { status: 'archived' }),
+    publishArchive: broadcastSessionPatched,
   });
   registerOrcaRemoteWorkerHandlers(makerSessionRegistry, remoteWorkerHost);
 
