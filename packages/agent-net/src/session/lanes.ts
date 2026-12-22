@@ -48,7 +48,7 @@ export interface SessionLanesOptions {
   onError(error: Error): void;
   openBody?(lane: SessionLane, key: number): import('../types.js').SessionBodyWriter | null;
   onProgress?(id: string, received: number, total: number): void;
-  onInlineResult?(id: string): void;
+  onInlineResult?(id: string, complete: boolean): void;
 }
 
 interface InboundBody { chunks: Uint8Array[]; length: number; ended: boolean; total?: number; id?: string }
@@ -200,10 +200,12 @@ export class SessionLanes {
           && state.length - bytes.length < INLINE_RESULT_PREFIX_BYTES) {
           const prefix = decoder.decode(peek(state, INLINE_RESULT_PREFIX_BYTES).subarray(4));
           const id = /^\{"m":\{"t":"result","id":"([^"\\]+)",/.exec(prefix)?.[1];
-          if (id) this.options.onInlineResult(id);
+          state.inlineResultId = id;
         }
+        if (state.inlineResultId && bytes.length) this.options.onInlineResult?.(state.inlineResultId, false);
         break;
       }
+      state.inlineResultId = undefined;
       const body = take(state, 4 + length).subarray(4);
       let frame: unknown;
       try { frame = JSON.parse(decoder.decode(body)); }
@@ -215,7 +217,7 @@ export class SessionLanes {
       if (frame.z && !this.expectBody(frame)) return;
       if (frame.c === 'result' && !frame.z) {
         const message = frame.m as { t?: unknown; id?: unknown } | undefined;
-        if (message?.t === 'result' && typeof message.id === 'string') this.options.onInlineResult?.(message.id);
+        if (message?.t === 'result' && typeof message.id === 'string') this.options.onInlineResult?.(message.id, true);
       }
       state.queue.push({ frame, bytes: length });
       this.heldBytes += length;
@@ -347,7 +349,7 @@ export class SessionLanes {
   }
 }
 
-interface Inbound { chunks: Uint8Array[]; length: number; queue: Array<{ frame: Frame; bytes: number }>; busy: boolean }
+interface Inbound { inlineResultId?: string; chunks: Uint8Array[]; length: number; queue: Array<{ frame: Frame; bytes: number }>; busy: boolean }
 
 function join(chunks: Uint8Array[], length: number): Uint8Array {
   if (chunks.length === 1) return chunks[0];

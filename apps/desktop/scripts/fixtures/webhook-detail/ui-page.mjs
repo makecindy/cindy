@@ -1,6 +1,6 @@
 export default {
   name: 'webhook-detail', entry: './detail-fixture.tsx', viewport: { width: 780, height: 620 },
-  real: 'RunHistoryPane, WebhookTriggerPanel, RunHistoryCard, account manager, buttons, translations and theme',
+  real: 'TaskListPane, RunHistoryPane, WebhookTriggerPanel, RunHistoryCard, account manager, buttons, translations and theme',
   notCovered: 'Fixture account/status/run data. No real authentication, receiving, model execution or server mutations.',
   stubs: {
     'src/renderer/contexts/AuthContext': 'export const useOptionalDataOwnerGeneration = () => 0;',
@@ -12,6 +12,8 @@ export default {
     'src/renderer/lib/errorDiagnosisPrompt': { partial: 'export const buildErrorDiagnosisPrompt = () => ""; export const prefillErrorDiagnosisDraft = () => {};' },
   },
   cases: {
+    'expired-order': { about: '全部列表的同组已到期项排在近期暂停和活跃项之后', viewport: { width: 960, height: 640 }, data: {} },
+    expired: { about: '已到期的一次性自动化显示保留期限与未读失败保护', data: {} },
     'feishu-delivery': { about: '官方飞书旧计划只在详情显示一个具名确认按钮', data: {} },
     'single-pr': { about: '特定 PR 的合并触发条件与运行记录', data: {} },
     'app-editing': { about: '编辑时背景详情停止账号读取：返回窗口仅一次读取', data: {} },
@@ -29,6 +31,24 @@ export default {
     await page.locator('[role="status"], textarea, h2').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'expired-order') {
+      const rows = page.locator('aside [data-schedule-key]');
+      await rows.nth(2).waitFor();
+      await page.getByRole('tab', { name: await ui.t('scheduler.list.status.active'), exact: true }).click();
+      await rows.nth(1).waitFor({ state: 'detached' });
+      await page.getByRole('tab', { name: await ui.t('scheduler.list.status.all'), exact: true }).click();
+      await rows.nth(2).waitFor();
+      await ui.capture('dialogue-order');
+      const keys = await rows.evaluateAll(nodes => nodes.map(node => node.dataset.scheduleKey));
+      if (ui.role === 'after' && keys.join(',') !== 'local:paused,local:active,local:expired')
+        throw new Error(`Unexpected dialogue order: ${keys.join(',')}`);
+      return;
+    }
+    if (ui.case === 'expired') {
+      await page.locator('aside').getByText(await ui.t('scheduler.deadline.expired'), { exact: false }).waitFor();
+      await page.getByText(await ui.t('scheduler.deadline.retention'), { exact: true }).waitFor();
+      return;
+    }
     if (ui.case === 'feishu-delivery') {
       const confirm = page.getByRole('button', { name: /测试项目群/ });
       await confirm.first().waitFor();

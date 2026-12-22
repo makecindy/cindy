@@ -1,7 +1,7 @@
-# MCP Apps 接入与验证
+# 交互视图接入与验证
 
-Cindy 实现通用 MCP Apps Host。业务服务器按官方协议提供工具与 HTML 资源，
-可以使用官方 MCP Apps SDK，也可以自行实现标准消息；无需修改 Cindy 前端，
+Cindy 支持自定义 MCP 服务提供的交互视图。业务服务器按官方协议提供工具与 HTML 资源，
+可以使用官方 `@modelcontextprotocol/ext-apps` SDK，也可以自行实现标准消息；无需修改 Cindy 前端，
 也无需把页面做成 Cindy `.cindy` 插件。
 基准为 [官方 `2026-01-26` 规范](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)，
 Host 与 View 互操作使用 `@modelcontextprotocol/ext-apps@1.7.5`，MCP SDK 保持现有 1.x。
@@ -23,14 +23,14 @@ Codex 原生未必自行发送 MCP 取消；服务仍须限制长操作，并区
 
 具名页面与 Cindy 原生位置的增量见随包作者手册
 [插件界面扩展](../apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md)。
-`mcpApps.host` 引用同一个 MCP Apps 资源，复用原 Host/SDK/隔离/工具审批；
+`mcpApps.host` 引用同一个交互视图资源，复用原 Host/SDK/隔离/工具审批；
 支持真实全局/任务来源、原生入口、可选正文展示和按批准开放的宿主操作。
 这一增量尚未发布，不能套用下文历史 SDK 版本下限。新入口目前仅 Desktop 本机；原远程和手机卡片不变。
 
 原生控件沿既有插件管子和窗口 IPC 更新；窗口合并实际消费需求，先有消费者才构造、推送状态。
 `message.menu` 将已批准动作加入消息「更多」菜单；菜单关闭时不订阅这些菜单项，打开后才接状态，关闭释放。
 页面状态沿标准 host context，普通历史消息只查本地候选，不增加逐消息 SQL、IPC 或插件渲染调用。
-入口旁页面使用 `presentation:"popover"`，沿同一个 MCP App presenter，关闭或不可见即释放。
+入口旁页面使用 `presentation:"popover"`，沿同一个交互视图容器，关闭或不可见即释放。
 草稿选区替换使用原编辑器与 revision；区域显隐使用原布局和面板停放机制，释放插件后恢复。
 外观资源与可写字段逐项批准，经原设置所有者应用；字体按资源缓存。
 实现回归见 `nativeState.test.ts`、`ghostNativeUi.test.ts`、`PluginUiContributions.test.tsx`、`MessageActionBar.test.tsx` 与 `hostUi.test.ts`。
@@ -55,7 +55,7 @@ Main 为已批准页面能力的插件建立进程内 MCP 服务：`tools/list` 
 附件或 `save_dir` 过户凭据。页面工具结果不会再生成第二张 App 卡片。
 
 普通安装确认列出交互页面；新增资源、页面域名或工具的 app 访问权限需要确认。只改 HTML 内容不扩权；同一文件的 URI 改名不扩权，改名同时新增域名或 app 工具权限仍需确认。
-`mcpApps` 是 Cindy 的清单扩展，并非 MCP Apps 标准包格式。资源的 `file` 不透传到 `_meta.ui`；`domain` / `permissions` 校验并保留，但一期不授予相应浏览器能力或指定源。未知 `mcpApps` 扩展保留为数据。
+`mcpApps` 是 Cindy 的清单扩展，并非官方协议规定的包格式。资源的 `file` 不透传到 `_meta.ui`；`domain` / `permissions` 校验并保留，但一期不授予相应浏览器能力或指定源。未知 `mcpApps` 扩展保留为数据。
 服务端 `defaultInstall` 下发的插件，交互页面能力随下发方静默授予：首次默认安装、组织默认接管、
 同源静默更新以及仍具默认资格的恢复都随真实包批准写入 `uiCapabilityApproved`，不另询问、不出待确认提示条。
 旧 Host 安装缺该事实时，Main 依据当前默认资格、来源账本、owner、实例与 revision，复用市场更新事务
@@ -172,7 +172,7 @@ HTML、preload 返回值或 JavaScript Request。顶层 Renderer 的 message/pol
 与标准 `ui/request-display-mode` 成功后的模式同步。
 远程 Desktop 的专用本机入口仅允许打开、取消、环境和显示状态及关闭；Main 取得远端文档后
 绑定本机账号、窗口、任务、设备和远端 View，只将真实 frame 的请求转发到既有 device-link。
-通用 `deviceLink.invoke` 不再转发 MCP Apps channel，Renderer 也不能提供远端 HTML、
+通用 `deviceLink.invoke` 不再转发 交互视图通道，Renderer 也不能提供远端 HTML、
 重绑 View 或直接打开 App 外链。外链只能来自 Main 保存的轮询事件，在执行 Host 明确复核
 该 `linkId` 后由查看端 Main 打开。关闭期间保留 frame；窗口重载/崩溃仅取消和回收本窗口的
 加载及 View。短暂断连只重试该 View 的读取轮询，最多 30 秒，不重放工具/消息，不重置
@@ -235,7 +235,7 @@ Cindy 当前没有供 magpie 等外部工具管理自定义 MCP 列表的全局 
 新设备配置迁移。请求头的保存方式遵循本地加密凭证存储逻辑。
 
 保存后，桌面端刷新 Claude Code、Codex 和 Pi 的工具列表；新建或重启的普通 Agent 会话使用更新后的配置。
-伙伴在本对话的配置表单中添加工具后，下一条消息就可以使用。三个引擎通过 Cindy 的 MCP Apps Host
+伙伴在本对话的配置表单中添加工具后，下一条消息就可以使用。三个引擎通过 Cindy 的交互视图宿主
 调用服务，凭证不会传给页面。普通 MCP 可直接提供文本工具；支持 Apps 的工具还可生成独立卡片，历史卡片可重新连接。
 
 App 发起的 `tools/call` 在 Host 到 MCP server 这一段有 30 分钟总时限；服务端进度不会
@@ -264,7 +264,7 @@ SSH 远端使用既有认证桥和 Session instance 路由；只暴露实际配�
 设备互联和手机端只负责显示与转发，不下放凭证。远程调用授权已做 loopback 回归；
 尚未验证真实 SSH 主机与真机 Mobile 的端到端行为。
 共享任务访客在 Desktop 和 Mobile 只显示卡片名称、已保存结果中的 text 块和任务发起人专属
-操作说明，不挂载交互 View、不请求 MCP Apps channel；没有文字结果时仍保留名称与说明。
+操作说明，不挂载交互 View、不请求 交互视图通道；没有文字结果时仍保留名称与说明。
 历史、增量推送和离线队列在 Host 的共享访客 wire 边界统一投影为仅含版本、名称和公开
 文本的 `mcpAppHistory`；不下发调用参数、服务器身份、schema、structuredContent、
 View-only `_meta`、嵌入资源或未知附加字段，持久化的房主完整记录不变。房主本机及同账号远控
@@ -356,7 +356,7 @@ pnpm.cmd --filter desktop mcp-apps:mock --raw
 
 同样输出随机 loopback HTTP/SSE 地址；添加为普通自定义 MCP 后调用 `open_metrics`。
 看板的 View 只使用标准 JSON-RPC/postMessage，不依赖 Cindy API 或官方 View SDK；
-服务器使用普通 MCP SDK 的低层 handler，不使用 MCP Apps 注册 helper。
+服务器使用普通 MCP SDK 的低层 handler，不使用 `@modelcontextprotocol/ext-apps` 提供的注册函数。
 它与申请表复用同一生产 Host，覆盖分页发现、blob HTML、resources/list metadata、
 App-only 刷新、完整工具结果、模型上下文、消息、显示模式和尺寸通知。
 测试还使用 text HTML、read-level metadata 和旧 `ui/resourceUri` 组合验证兼容读取。

@@ -1,6 +1,7 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
-import { duplicateSubscriptionProviders, listedSourceFolds } from '@cindy/model-providers';
+import { duplicateSubscriptionProviders, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
 import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-providers/branding';
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useRoutingReturn } from './useRoutingReturn';
@@ -397,7 +398,7 @@ function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
     provider.source === 'builtin' &&
     provider.id !== 'xd' &&
     !provider.subscriptionPool &&
-    (['openai', 'anthropic', 'xai'].includes(provider.id) ||
+    (['openai', 'anthropic', 'xai', PI_GOOGLE_AI_ULTRA_PROVIDER].includes(provider.id) ||
       (provider.auth.method === 'oauth' && !!provider.auth.oauth) ||
       (provider.auth.method === 'apiKey' && isBuiltinApiKeyProviderId(provider.id)))
   );
@@ -1566,7 +1567,7 @@ function GenericOAuthHeader({
   const xaiDeviceFlow = provider.auth.native === 'xai';
   const { deviceCode, browserUrl, clearDeviceCode, beginOwnedLogin, cancelOwnedLogin } =
     pageHooks.useProviderOAuthDeviceCode(provider.id, {
-      observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex',
+      observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex' || provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
     });
 
   const handleLogin = useCallback(async (method: 'browser' | 'device' = 'browser') => {
@@ -3264,9 +3265,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           }
           refreshedAgents.add(agent);
           if (r.listingReceipt) listingReceipts[agent] = r.listingReceipt;
-          const openRouterCatalog = /^https:\/\/openrouter\.ai\/api(?:\/v1)?\/?$/.test(rt.baseUrl)
-            ? (rt.modelsUrl ?? 'https://openrouter.ai/api/v1/models')
-            : undefined;
+          const openRouterCatalog = openRouterDiscoveryCatalogUrl(rt.baseUrl, rt.modelsUrl ?? config.auth?.oauth?.modelsDiscoveryUrl);
           const merged = appendDiscoveredCustomProviderModels(
             rt.models,
             r.models,

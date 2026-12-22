@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { EventEmitter } from 'node:events';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -40,6 +41,8 @@ vi.mock('@/lib/logger', () => ({
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { remoteProjectsStore, requestRemoteReseed, requestRemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createRemoteReadBridge } from '../../preload/remoteReadBridge';
+import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
 
 const SESSIONS_LIST = 'local-db:sessions:list';
 const PROJECT_ALIASES = 'sidebar-settings:get-project-aliases';
@@ -538,6 +541,39 @@ describe('old peers that only lack optional channels', () => {
     await advance(1_000);
     expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
     expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+  });
+
+  it('ask a peer without project names once per link instead of every reconcile, and again after it upgrades', async () => {
+    const events = new EventEmitter();
+    const bridge = createRemoteReadBridge({
+      invoke: async (_method: string, payload: { deviceId: string; channel: string; args: unknown[] }) =>
+        invoke(payload.deviceId, payload.channel, payload.args),
+      on: events.on.bind(events),
+    });
+    Object.assign(window.electronAPI.deviceLink, { invoke: bridge.invoke });
+    rejectWith('old', PROJECT_ALIASES, `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${PROJECT_ALIASES}' not allowed remotely`);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    const before = traffic('old');
+    const healthyBefore = traffic('healthy');
+
+    await advance(FIVE_MINUTES);
+    const healthyAliasReads = traffic('healthy')[PROJECT_ALIASES] - healthyBefore[PROJECT_ALIASES];
+    expect(healthyAliasReads).toBeGreaterThanOrEqual(4);
+    expect(traffic('old')[PROJECT_ALIASES]).toBe(1);
+    expect(traffic('old')[SESSIONS_LIST] - before[SESSIONS_LIST])
+      .toBe(traffic('healthy')[SESSIONS_LIST] - healthyBefore[SESSIONS_LIST]);
+
+    rejections.delete(`old\0${PROJECT_ALIASES}`);
+    events.emit(DEVICE_LINK_PUSH.PRESENCE_CHANGED, {}, {
+      deviceId: 'old', online: true, remoteControlEnabled: true, appVersion: 'with-project-names',
+    });
+    act(() => { window.dispatchEvent(new Event('pointerdown')); });
+    const resumedAt = { old: traffic('old')[PROJECT_ALIASES], healthy: traffic('healthy')[PROJECT_ALIASES] };
+    await advance(3 * 60_000);
+    expect(traffic('old')[PROJECT_ALIASES] - resumedAt.old)
+      .toBe(traffic('healthy')[PROJECT_ALIASES] - resumedAt.healthy);
+    expect(traffic('old')[PROJECT_ALIASES] - resumedAt.old).toBeGreaterThanOrEqual(2);
   });
 });
 

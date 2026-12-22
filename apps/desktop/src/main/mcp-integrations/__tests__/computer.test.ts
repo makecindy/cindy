@@ -35,6 +35,7 @@ const {
   mcpListToolsMock,
   transportCloseMock,
   transportCtorMock,
+  resolveCuaMcpArgsMock,
   resolveDesktopOutboundProxyMock,
 } = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
@@ -46,6 +47,7 @@ const {
   mcpListToolsMock: vi.fn(),
   transportCloseMock: vi.fn(),
   transportCtorMock: vi.fn(),
+  resolveCuaMcpArgsMock: vi.fn(async () => ['mcp']),
   resolveDesktopOutboundProxyMock: vi.fn(),
 }));
 
@@ -88,6 +90,8 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawn: spawnMock,
   execFile: vi.fn(),
 }));
+
+vi.mock('../computer-mcp-args.js', () => ({ resolveCuaMcpArgs: resolveCuaMcpArgsMock }));
 
 vi.mock('node:fs', async () => {
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
@@ -2940,6 +2944,24 @@ describe('computer mcp integration', () => {
     } finally { finish?.(); human.release(); }
   });
 
+  it('does not start the driver after a session closes during MCP argument probing', async () => {
+    const probe = createDeferred<string[]>();
+    const started = createDeferred<void>();
+    resolveCuaMcpArgsMock.mockImplementationOnce(() => {
+      started.resolve();
+      return probe.promise;
+    });
+    const sessionId = 'closed-during-mcp-probe';
+    const call = callComputerDriverTool('list_windows', {}, { sessionId });
+    await started.promise;
+    const closing = cleanupComputerDriverSession(sessionId);
+    probe.resolve(['mcp', '--legacy-mcp']);
+    await expect(call).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+    await closing;
+    expect(transportCtorMock).not.toHaveBeenCalled();
+    expect(mcpCallToolMock).not.toHaveBeenCalled();
+  });
+
   it.each(['connect', 'tools/list'] as const)('cancels the caller during %s without interrupting shared startup', async (phase) => {
     mcpCallToolMock.mockResolvedValue({ structuredContent: { width: 1920, height: 1080 } });
     let finish!: () => void;
@@ -3164,6 +3186,7 @@ describe('computer mcp integration', () => {
   });
 
   it('starts a fresh driver session for the next call once the driver process exits', async () => {
+    resolveCuaMcpArgsMock.mockResolvedValueOnce(['mcp']).mockResolvedValueOnce(['mcp', '--legacy-mcp']);
     mcpCallToolMock.mockResolvedValue({ structuredContent: { ok: true } });
     await callComputerDriverTool('get_screen_size', {}, { sessionId: 'driver-exited' });
     const closedClient = vi.mocked(Client).mock.results.at(-1)?.value as { onclose?: () => void };
@@ -3172,6 +3195,9 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock.mock.calls.some(([call]) => call.name === 'end_session')).toBe(false);
     await callComputerDriverTool('click', { pid: 123, window_id: 7, x: 10, y: 20 }, { sessionId: 'driver-exited' });
     expect(mcpConnectMock).toHaveBeenCalledTimes(2);
+    expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([
+      ['mcp'], ['mcp', '--legacy-mcp'],
+    ]);
   });
 
   it('rotates the driver session and retries once when cua-driver returns Not connected as an error result', async () => {
@@ -3335,6 +3361,141 @@ describe('computer mcp integration', () => {
       .map((mockCall) => mockCall[0])
       .filter((mockCall) => mockCall?.name === 'get_screen_size');
     expect(screenCalls).toHaveLength(1);
+  });
+
+  describe('Win32 list_windows during driver startup', () => {
+    const sessionId = 'win32-startup';
+
+    beforeEach(() => {
+      setPlatform('win32');
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('filters the snapshot on first startup and same-task retry, then returns to the recovered driver', async () => {
+      mcpConnectMock.mockReturnValueOnce(createDeferred<void>().promise);
+      mcpListToolsMock.mockReturnValueOnce(createDeferred<never>().promise);
+      const deps = getComputerMcpDeps();
+      for (const attempt of [1, 2]) {
+        mockWin32FallbackSpawn({
+          windows: [
+            { windowId: 7, pid: 123, title: 'Notes', left: 0, top: 0, width: 800, height: 600 },
+            { windowId: 8, pid: 456, title: 'Notes', left: 0, top: 0, width: 800, height: 600 },
+            { windowId: 9, pid: 123, title: 'Other', left: 0, top: 0, width: 800, height: 600 },
+          ],
+          processes: [{ pid: 123, name: 'editor' }, { pid: 456, name: 'browser' }],
+        });
+        const call = deps.callTool('list_windows', { pid: 123, query: 'Notes' }, { sessionId });
+        const result = expect(call).resolves.toMatchObject({
+          ok: true, degraded: true, accessibility_unavailable: true, source: 'xdmaker_win32_fallback',
+          windows: [{ window_id: 7, pid: 123, title: 'Notes' }],
+        });
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(spawnMock).toHaveBeenCalledTimes(attempt - 1);
+        await Promise.all([result, vi.advanceTimersByTimeAsync(1)]);
+        expect(mcpConnectMock).toHaveBeenCalledTimes(attempt);
+        expect(mcpCloseMock).toHaveBeenCalledTimes(attempt);
+        expect(spawnMock.mock.calls.filter(isWin32FallbackSpawnCall)).toHaveLength(attempt);
+        expect(mcpCallToolMock).not.toHaveBeenCalled();
+      }
+      mcpCallToolMock.mockResolvedValueOnce({ structuredContent: { windows: [] } });
+      await expect(deps.callTool('list_windows', {}, { sessionId })).resolves.toEqual({ windows: [] });
+      expect(mcpConnectMock).toHaveBeenCalledTimes(3);
+      expect(spawnMock.mock.calls.filter(isWin32FallbackSpawnCall)).toHaveLength(2);
+    });
+
+    it('handles a startup timeout while reconnecting a stale session', async () => {
+      mcpConnectMock.mockResolvedValueOnce(undefined).mockReturnValueOnce(createDeferred<void>().promise);
+      mcpCallToolMock.mockRejectedValueOnce(new Error('Not connected'));
+      mockWin32FallbackSpawn({ windows: [], processes: [] });
+      const result = expect(callComputerDriverTool('list_windows', {}, { sessionId })).resolves.toMatchObject({
+        degraded: true, windows: [],
+      });
+      await Promise.all([result, vi.advanceTimersByTimeAsync(10_000)]);
+      expect(mcpConnectMock).toHaveBeenCalledTimes(2);
+      expect(mcpCallToolMock.mock.calls.filter(([tool]) => tool.name === 'list_windows')).toHaveLength(1);
+    });
+
+    it.each(['permission denied', 'transport closed', 'upstream timed out after 10000ms'])(
+      'preserves a startup rejection from the driver: %s', async message => {
+        const error = new Error(message);
+        mcpConnectMock.mockRejectedValueOnce(error);
+        await expect(callComputerDriverTool('list_windows', {}, { sessionId })).rejects.toBe(error);
+        expect(spawnMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it('only serves a live reader sharing startup with a cancelled reader and an input action', async () => {
+      mcpConnectMock.mockReturnValueOnce(createDeferred<void>().promise);
+      mockWin32FallbackSpawn({ windows: [], processes: [] });
+      const controller = new AbortController();
+      const cancelled = callComputerDriverTool('list_windows', {}, { sessionId, signal: controller.signal });
+      const reader = callComputerDriverTool('list_windows', {}, { sessionId });
+      const action = callComputerDriverTool('click', { pid: 123, window_id: 7, x: 1, y: 1 }, { sessionId });
+      const results = Promise.all([
+        expect(cancelled).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' }),
+        expect(reader).resolves.toMatchObject({ degraded: true, windows: [] }),
+        expect(action).rejects.toThrow('startup timed out after 10000ms'),
+      ]);
+      controller.abort();
+      await Promise.all([results, vi.advanceTimersByTimeAsync(10_000)]);
+      expect(mcpConnectMock).toHaveBeenCalledTimes(1);
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(spawnMock.mock.calls.filter(isWin32FallbackSpawnCall)).toHaveLength(1);
+    });
+
+    it('does not read windows after the session closes during startup', async () => {
+      mcpConnectMock.mockReturnValueOnce(createDeferred<void>().promise);
+      const call = callComputerDriverTool('list_windows', {}, { sessionId });
+      const rejected = expect(call).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+      await vi.advanceTimersByTimeAsync(1);
+      const closing = cleanupComputerDriverSession(sessionId);
+      await Promise.all([closing, rejected, vi.advanceTimersByTimeAsync(10_000)]);
+      expect(spawnMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['startup', 'snapshot'])('honors caller revocation during %s', async phase => {
+      mcpConnectMock.mockReturnValueOnce(createDeferred<void>().promise);
+      let revoked = false;
+      const assertCurrent = () => { if (revoked) throw new Error('PERMISSION_DENIED'); };
+      mockDriverSpawn({
+        stdout: '{"Windows":[],"Processes":[]}',
+        onSpawn: () => { revoked = true; },
+      });
+      const call = callComputerDriverTool('list_windows', {}, { sessionId, assertCurrent });
+      const rejected = expect(call).rejects.toThrow('PERMISSION_DENIED');
+      await vi.advanceTimersByTimeAsync(1);
+      if (phase === 'startup') revoked = true;
+      await Promise.all([rejected, vi.advanceTimersByTimeAsync(10_000)]);
+      expect(spawnMock).toHaveBeenCalledTimes(phase === 'startup' ? 0 : 1);
+    });
+
+    it('does not extend startup fallback to X11 sessions', async () => {
+      setPlatform('linux');
+      vi.stubEnv('DISPLAY', ':0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+      vi.stubEnv('WAYLAND_DISPLAY', '');
+      try {
+        mcpConnectMock.mockReturnValueOnce(createDeferred<void>().promise);
+        const call = callComputerDriverTool('list_windows', {}, { sessionId });
+        await Promise.all([expect(call).rejects.toThrow('startup timed out after 10000ms'), vi.advanceTimersByTimeAsync(10_000)]);
+        expect(spawnMock).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('preserves the startup error if the native snapshot also times out', async () => {
+      mcpConnectMock.mockReturnValueOnce(createDeferred<void>().promise);
+      mockNeverSettlingSpawn();
+      const call = callComputerDriverTool('list_windows', {}, { sessionId });
+      const rejected = expect(call).rejects.toThrow('startup timed out after 10000ms');
+      await Promise.all([rejected, vi.advanceTimersByTimeAsync(14_000)]);
+      expect(spawnMock.mock.calls.filter(isWin32FallbackSpawnCall)).toHaveLength(1);
+    });
   });
 
   it('returns degraded Win32 list_windows data when Windows Cua list_windows times out', async () => {

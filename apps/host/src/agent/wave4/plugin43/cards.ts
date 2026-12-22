@@ -23,6 +23,13 @@ type Check = () => void;
 type Registration = SessionRequestScope['registration'];
 type Selection = { registration: Registration; check: Check } & ({ path: string } | { upload: MailAttachmentUpload });
 type Clock = Pick<CardActionPendingTrackerDeps, 'now' | 'setTimer' | 'clearTimer'>;
+export interface CardMailPickTarget {
+  readonly callId: string;
+  readonly actionId: string;
+  readonly ghostId: string;
+  readonly approvalToken: string;
+}
+
 export interface PluginCardPorts extends SessionRequestPorts {
   cards: GhostCardService;
   current(): boolean;
@@ -35,7 +42,13 @@ export interface PluginCardPorts extends SessionRequestPorts {
   usage: Pick<PluginInvocations, 'recordAccepted'>;
   publish: CardActionPendingTrackerDeps['onChange'];
   available: NonNullable<CardActionDispatchDeps['isModelRouteAvailable']>;
-  pick(registration: Registration, inline: boolean, session: string, signal: AbortSignal): Promise<Selection | null>;
+  pick(
+    registration: Registration,
+    inline: boolean,
+    session: string,
+    signal: AbortSignal,
+    target?: CardMailPickTarget,
+  ): Promise<Selection | null>;
   stage: NonNullable<Parameters<typeof prepareMailAttachmentSelection>[3]>;
   materialize: NonNullable<Parameters<typeof prepareMailAttachmentUpload>[2]>;
   clock?: Clock;
@@ -148,6 +161,12 @@ export function createPluginCards(ports: PluginCardPorts) {
   function updated(id: string, generation: object, call: string, html: string) {
     const affected = [...flights, ...notices].filter(([key, f]) => key === call || f.spawn === call);
     if (!affected.length || !affected.every(([, f]) => matches(f, id, generation))) return;
+    for (const [key] of affected) {
+      const flight = flights.get(key);
+      if (!flight || key === call || flight.spawn !== call) continue;
+      const pending = tracker.view(key);
+      if (pending?.clickId === flight.click && !pending.label && valid(flight.write)) flight.resolve(true);
+    }
     tracker.cardUpdated(call, html);
   }
 
@@ -164,7 +183,12 @@ export function createPluginCards(ports: PluginCardPorts) {
     return currentPendingSnapshot(true, tracker);
   }
 
-  async function action(ctx: HostIpcHandlerContext, document: SessionRequestScope, args: readonly unknown[]) {
+  async function action(
+    ctx: HostIpcHandlerContext,
+    document: SessionRequestScope,
+    args: readonly unknown[],
+    pickOverride?: PluginCardPorts['pick'],
+  ) {
     const request = capture(ctx, document);
     const { write, deliver, signal } = request;
     write();
@@ -173,6 +197,8 @@ export function createPluginCards(ports: PluginCardPorts) {
     const result = Promise.withResolvers<boolean>();
     let sent = false, click: string | undefined;
     let identity: Check | undefined, running: object | null = null;
+    let resolvedGhostId: string | undefined;
+    let resolvedApprovalToken: string | undefined;
     const dispatcher = new GhostCardActionDispatcher({
       ownerScope: { capture: () => scope, isCurrent: key => key === scope, isStable: () => valid(write) },
       resolveLiveInfo: key => cards.callInfoOf(key),
@@ -190,6 +216,8 @@ export function createPluginCards(ports: PluginCardPorts) {
         const stamp = installedGhostMutationTargetToken(ghost, scope);
         requireCard(stamp);
         running = ports.generation(id);
+        resolvedGhostId = id;
+        resolvedApprovalToken = stamp;
         identity = () => {
           current();
           const active = ports.getGhostReadOnly(id);
@@ -203,7 +231,14 @@ export function createPluginCards(ports: PluginCardPorts) {
       isModelRouteAvailable: route => { write(); return ports.available(route); },
       async pickMailAttachment(inline, session) {
         write();
-        const selected = await ports.pick(document.registration, inline, session, signal);
+        requireCard(resolvedGhostId && resolvedApprovalToken && typeof actionId === 'string');
+        const target: CardMailPickTarget = {
+          callId: call,
+          actionId,
+          ghostId: resolvedGhostId,
+          approvalToken: resolvedApprovalToken,
+        };
+        const selected = await (pickOverride ?? ports.pick)(document.registration, inline, session, signal, target);
         write();
         if (!selected) return null;
         requireCard(selected.registration === document.registration);
@@ -263,5 +298,5 @@ export function createPluginCards(ports: PluginCardPorts) {
     return { ok: dispatched.ok && sent };
   }
 
-  return { action, snapshot, acknowledge, updated, retire, close };
+  return { action, snapshot, isPendingLocked: (callId: string) => tracker.isLocked(callId), acknowledge, updated, retire, close };
 }

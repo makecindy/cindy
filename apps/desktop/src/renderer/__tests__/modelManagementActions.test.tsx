@@ -17,6 +17,7 @@ import {
 } from '../state/modelVisibilityPrefs';
 
 const writeFailure = vi.hoisted(() => vi.fn());
+const confirmUpstreamGuide = vi.hoisted(() => vi.fn(async (_options: unknown) => false));
 const openExternal = vi.fn(async () => ({ success: true }));
 const resolveModelPricePresentation = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/toast', () => ({ toast: { error: writeFailure } }));
@@ -31,7 +32,7 @@ vi.mock('@/lib/modelPricePresentation', async importOriginal => {
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { price?: string }) => values?.price ? `${key} ${values.price}` : key, i18n: { resolvedLanguage: 'en' } }) }));
 vi.mock('../components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
-  useOptionalConfirmDialog: () => null,
+  useOptionalConfirmDialog: () => ({ confirm: confirmUpstreamGuide }),
 }));
 vi.mock('../hooks/useModelPricing', () => ({
   useGatewayModelPricing: () => null,
@@ -424,6 +425,7 @@ it.each([false, true])('groups a locked plugin model and keeps its switch disabl
   const model: CatalogModel = {
     ...models[0], id: 'factory/sonnet', name: 'Factory Sonnet', mode: 'chat', disabled,
     availability: 'requires_payment', upstreamAccess: { state: 'requires_application', reason: 'not_listed', applyUrl },
+    ...(disabled ? { upstreamGuide: { hint: 'Complete training', description: 'Training instructions' } } : {}),
     byokPluginEngine: { wireProtocol: 'anthropic-messages' },
   };
   const view: ProviderView = {
@@ -433,7 +435,14 @@ it.each([false, true])('groups a locked plugin model and keeps its switch disabl
   };
   render(<UnifiedModelList provider={view} />);
   const row = within(screen.getByText(model.name).closest<HTMLElement>('[data-upstream-application-row]')!);
-  expect(screen.getByText(applyUrl ? 'newChat.modelSelector.upstreamApplication.group' : 'newChat.modelSelector.upstreamApplication.groupNoLink')).toBeTruthy();
+  const copy = disabled ? 'Complete training' : 'newChat.modelSelector.upstreamApplication.group';
+  expect(screen.getByText(copy)).toBeTruthy();
+  if (disabled) {
+    fireEvent.click(screen.getByText(model.name));
+    expect(confirmUpstreamGuide).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'newChat.modelSelector.upstreamApplication.customTitle', description: 'Training instructions',
+    }));
+  }
   const action = screen.queryByRole('button', { name: 'newChat.modelSelector.upstreamApplication.action' });
   if (applyUrl) {
     fireEvent.click(action!);

@@ -9,6 +9,7 @@ sources:
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/remote-daemon/src/service/macStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
+  - "apps/desktop/src/shared/macControlPermission.ts"
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopHost.tsx"
   - "apps/desktop/native/computer-permission-guide/macos-computer-permission-guide-helper.swift"
   - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
@@ -25,6 +26,8 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
   - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
   - "apps/desktop/src/main/remote-desktop/desktopDropTargetCore.ts"
   - "apps/desktop/src/main/remote-desktop/desktopFileWindowCore.ts"
@@ -36,8 +39,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-19
-verifiedRevision: fcc3c72c13aeadc951c68d22e85938949c676e82
+verified: 2026-12-20
+verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -49,12 +52,16 @@ verifiedRevision: fcc3c72c13aeadc951c68d22e85938949c676e82
 3. 在手机或另一台电脑的设备列表中选中这台电脑，打开 **远程桌面**。能看到画面后，试着滚动一个窗口来确认输入权限。
 4. 用完后点 **断开连接**。如需撤销访问权限，在被控电脑上打开 **设置 → 远程连接 → 我的设备**，找到刚才用来连接的手机或电脑，在它的 **它可以** 一栏关闭 **控制本机**。
 
-在 Mac 上，**Cindy 远程桌面** 是独立 App，与 Cindy 不共用权限。点缺少权限的那一项旁的 **打开系统设置**，按引导中显示的 App 名称找到对应条目。
+在被控 Mac 上，**Cindy 远程桌面** 是独立 App，与 Cindy 不共用权限。点缺少权限那一项旁的 **打开系统设置**，按浮窗里的 App 名称查找。录屏请选上方的 **录屏与系统录音**。
 
-- **列表中已有这个 App**，打开它旁边的开关。
-- **列表中没有这个 App**，按住浮窗里高亮的应用卡片，拖入权限列表，按系统提示确认并打开开关。也可以点 **在访达中显示 Cindy 远程桌面**，从访达拖入。
+在 **macOS 27.3 及以后版本**，根据缺少的权限操作。
 
-录屏要选 **录屏与系统录音**，不要选下方的 **仅系统录音**。如果系统要求选择键鼠控制范围，请先核对权限。远程键鼠需要控制整台 Mac，只允许部分 App 时无法操作。Cindy 会自动检测授权状态。如果 macOS 提示重新打开 App，请按提示操作。
+- 授予**屏幕录制**权限时，如果 App 已在列表里，打开它的开关。找不到时，点录屏列表下方的 **＋**，把浮窗里的 App 拖到弹出的文件选择窗口。核对选中的 App，点 **打开**，按系统提示授权。
+- 授予**键鼠控制**权限时，点 **＋** 选择 App。已在列表里时，点 App 右侧的 **ⓘ** 查看权限。远程键鼠需要控制整台 Mac，只允许部分 App 时无法操作。请先核对访问范围，再决定是否允许。
+
+在 **macOS 27.2 及以前版本**，找到录屏或辅助功能列表中的 App，打开它旁边的开关。如果列表里没有这个 App，把浮窗里高亮的应用卡片拖入列表，再按提示授权。
+
+如果拖动没有反应，点浮窗上的 **复制 App 路径**，用列表下方的 **＋** 打开文件选择窗口。按 **⇧⌘G**，粘贴路径并按回车，核对后点 **打开**。Cindy 会自动检测授权状态。如果 macOS 提示重新打开 App，请按提示操作。
 
 能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
 
@@ -96,7 +103,9 @@ Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务
 
 勾选 **连接时打开隐私屏** 后，Cindy 会先检查被控电脑能否在连接前遮住所有显示器。如果不支持，连接会停止。如果看到 **正在开启隐私屏**，请等被控电脑确认遮挡完成。确认后才会显示远程画面并接受输入。等待超时会停止连接，重连时也会重新检查。
 
-当前版本的 Windows 被控端尚未开放这项连接保护。如果需要保护，请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
+Windows 被控端默认关闭这项功能。如果电脑不支持在连接前遮住所有显示器，隐私屏开关会显示为不可用，当前连接会继续。隐私屏开启期间，现场人员可以在电脑的实体键盘上**连按两次 Esc** 断开连接。此时手机不能使用画中画。
+
+如果之前已勾选隐私屏，但电脑无法确认遮挡，需要隐私保护时请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
 
 - 从电脑连接时，点 **关闭隐私屏并连接**。
 - 从手机连接时，先点 **关闭隐私屏选项**，再点 **连接**。

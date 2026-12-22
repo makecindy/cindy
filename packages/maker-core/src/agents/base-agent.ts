@@ -229,6 +229,7 @@ export type PiGatewayModelSpec = Pick<
 >;
 
 export interface PiNativeProviderSpec {
+  nativeAuth?: { file: string; assertCurrent(): void; persistSessionAuth?(sessionFile: string): void };
   adapterProvider?: string;
   id: string;
   sourceProviderId?: string;
@@ -1695,9 +1696,11 @@ export interface AgentSessionHandle {
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
+  readonly navigationDispatchGuard?: boolean;
   navigateSessionTree?(
     entryId: string,
     options?: NavigateSessionTreeOptions,
+    beforeDispatch?: () => void,
   ): Promise<NavigateSessionTreeResult>;
 
   setFastMode?(enabled: boolean | 'ultrafast'): Promise<void>;

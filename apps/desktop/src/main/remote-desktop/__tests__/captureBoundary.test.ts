@@ -1,4 +1,8 @@
 import type { RemoteDesktopDisplay } from '@cindy/device-link';
+import { app } from 'electron';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   DESKTOP_AUDIO_RETRY_MS,
@@ -9,6 +13,8 @@ import {
 vi.hoisted(() => {
   vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '26.0' });
 });
+
+vi.mock('../../app-icon.js', () => ({ restoreDockIconAfterShow: vi.fn() }));
 
 const h = vi.hoisted(() => ({
   wayland: false,
@@ -78,6 +84,7 @@ const h = vi.hoisted(() => ({
   viewHeartbeat: vi.fn(),
   controllerState: null as null | { peer: string; controlling: boolean },
   privacyFailed: vi.fn(async (_terminate: boolean) => {}),
+  stopPrivacyByUser: vi.fn(async () => {}),
   controllerRequest: vi.fn(async (..._args: any[]): Promise<unknown> => ({})),
   hostInput: vi.fn(),
   startInput: vi.fn(async () => {}),
@@ -184,7 +191,7 @@ vi.mock('../viewerDisplay', () => ({
   waitForDisplayRestore: h.waitForGeometry,
 }));
 vi.mock('electron', () => ({
-  app: { on: vi.fn(), getPath: () => '/tmp/cindy-test', commandLine: { getSwitchValue: () => '' } },
+  app: { on: vi.fn(), getPath: () => '/tmp/cindy-test', getFileIcon: vi.fn(), commandLine: { getSwitchValue: () => '' } },
   powerMonitor: {
     on: (name: string, fn: () => void) => h.powerHandlers.set(name, fn),
     removeListener: (name: string, fn: () => void) => {
@@ -268,6 +275,10 @@ vi.mock('../captureWindow', () => ({
     }
   },
 }));
+vi.mock('node:os', async (original) => {
+  const os = await original<typeof import('node:os')>();
+  return { ...os, release: () => process.platform === 'win32' ? '10.0.26300' : os.release() };
+});
 vi.mock('../controller', () => ({
   RemoteDesktopController: class {
     constructor(deps: any) {
@@ -278,6 +289,7 @@ vi.mock('../controller', () => ({
     }
     request = h.controllerRequest;
     privacyFailed = h.privacyFailed;
+    stopPrivacyByUser = h.stopPrivacyByUser;
     displayId = '1';
     changingDisplay = false;
     displayGeometryMatches = h.geometryMatches;
@@ -343,9 +355,24 @@ vi.mock('../inputHost', () => ({
     input = h.hostInput;
     start = h.startInput;
   },
+  clearSavedWindowsDisplayMode: vi.fn(),
   clearSavedX11DisplayMode: vi.fn(),
   readDesktopDisplayModes: vi.fn(),
   setDesktopDisplayMode: vi.fn(),
+  waitForWindowsDisplay: vi.fn(async () => {}),
+  windowsDisplayModesAvailable: vi.fn(async () => false),
+  windowsPhysicalRectForDisplay: vi.fn((display: {
+    bounds: { x: number; y: number; width: number; height: number };
+    scaleFactor?: number;
+  }) => {
+    const scale = display.scaleFactor && display.scaleFactor > 0 ? display.scaleFactor : 1;
+    return {
+      x: Math.round(display.bounds.x * scale),
+      y: Math.round(display.bounds.y * scale),
+      width: Math.round(display.bounds.width * scale),
+      height: Math.round(display.bounds.height * scale),
+    };
+  }),
   readDesktopInputPermission: vi.fn(),
   readDesktopLockState: h.lockState,
   lockDesktopScreen: h.lockDesktopScreen,
@@ -433,6 +460,9 @@ import {
 import { deviceLinkApiFetch } from '../../device-link/deviceLinkApi.desktop.js';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
 import { PrivacyScreen } from '../privacyScreen';
+import { ControlledOverlay } from '../controlledOverlay';
+import { isLocalPrivacyScreenActive } from '../privacyScreenPresence';
+import { WindowsSessionPrivacy } from '../../../../../remote-daemon/src/platform/windowsPrivacy.js';
 const event = (owner = h.owner) => ({ sender: owner, senderFrame: owner.mainFrame });
 const flush = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
@@ -703,11 +733,13 @@ it.each(['screenRecording', 'accessibility'])('opens system settings for missing
 });
 
 it('points to the stable macOS bundle and never requests main-app access for a granted service permission', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '27.3.1' });
   const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: false, macSupervisor: true });
   h.daemonBridge.mockReturnValue({ isDesktopStandby: true, desktopPermissions });
   const result = await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }));
   expect(result).toMatchObject({
     screenRecording: 'granted', accessibility: 'missing', permissionAppName: 'Cindy Remote Desktop',
+    macSystemVersion: '27.3.1',
     appBundlePath: expect.stringMatching(/state[\\/]CindyRemoteDaemon\.app$/),
   });
   await expect(h.permissionDeps.request('screenRecording', () => true, new AbortController().signal)).resolves.toBe(true);
@@ -717,6 +749,31 @@ it('points to the stable macOS bundle and never requests main-app access for a g
   expect(await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }))).toMatchObject({
     screenRecording: 'unknown', accessibility: 'unknown',
   });
+});
+
+it('uses the dedicated standby icon even after caching a nonempty file icon for the same bundle', async ({ onTestFinished }) => {
+  const profile = await mkdtemp(join(tmpdir(), 'standby-icon-'));
+  onTestFinished(() => rm(profile, { recursive: true, force: true }));
+  vi.spyOn(app, 'getPath').mockReturnValue(profile);
+  const contents = join(profile, 'remote-desktop-service', 'state', 'CindyRemoteDaemon.app', 'Contents');
+  const resources = join(contents, 'Resources');
+  await mkdir(contents, { recursive: true });
+  await writeFile(join(contents, 'Info.plist'), '');
+  const fileIcon = 'data:image/png;base64,AAAA';
+  vi.mocked(app.getFileIcon).mockResolvedValueOnce({ isEmpty: () => false, toDataURL: () => fileIcon } as Electron.NativeImage);
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: false, control: false, macSupervisor: true });
+  const read = () => {
+    h.daemonBridge.mockReturnValueOnce({ isDesktopStandby: true, desktopPermissions });
+    return h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }));
+  };
+  expect(await read()).toMatchObject({ permissionAppIcon: fileIcon });
+  await mkdir(resources);
+  expect(await read()).toMatchObject({ permissionAppName: 'CindyRemoteDaemon', permissionAppIcon: fileIcon });
+  await writeFile(join(resources, 'RemoteDesktop.icns'), '');
+  const dedicated = await read();
+  expect(dedicated.permissionAppName).toBe('Cindy Remote Desktop');
+  expect(dedicated.permissionAppIcon).toBeUndefined();
+  expect((await read()).permissionAppIcon).toBeUndefined();
 });
 
 it('reports standby daemon permissions as granted on macOS without falling back to main app missing status', async () => {
@@ -1371,10 +1428,76 @@ it('negotiates cursor-free capture on darwin only when requested', async () => {
   expect(h.deferRestart).toHaveBeenCalledWith(expect.any(Number));
 });
 
-it('keeps protected startup disabled on the Windows host until the release gate opens', async () => {
+it('requires an explicit Windows opt-in and a successful native probe for protected startup', async () => {
+  const env = { ...process.env, CINDY_WINDOWS_PRIVACY_SCREEN: '' };
+  vi.stubGlobal('process', { ...process, platform: 'win32', env });
+  const settings = await import('../../device-link/settings-store.desktop');
+  vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+    remoteDesktopEnabled: true, remoteControlEnabled: true, revokedControllers: [],
+    keepAwake: false, disabledControlDeviceIds: [], lastKnownDeviceNames: {},
+  });
+  const probe = vi.spyOn(WindowsSessionPrivacy.prototype, 'available')
+    .mockResolvedValueOnce(false).mockResolvedValue(true);
+  expect((await h.deps.capabilities()).privacyScreenOnStart).toBe(false);
+  expect(probe).not.toHaveBeenCalled();
+  env.CINDY_WINDOWS_PRIVACY_SCREEN = '1';
+  expect((await h.deps.capabilities()).privacyScreenOnStart).toBe(false);
+  expect((await h.deps.capabilities()).privacyScreenOnStart).toBe(true);
+  expect(probe).toHaveBeenCalledTimes(2);
+});
+
+it.each(['loss', 'local', 'display'] as const)(
+  'uses the confirmed native cover for protected Windows sessions and stops on %s', async (reason) => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', env: { CINDY_WINDOWS_PRIVACY_SCREEN: '1' } });
+    h.privacyFailed.mockClear();
+    h.stopPrivacyByUser.mockClear();
+    const fallback = vi.spyOn(PrivacyScreen.prototype, 'set');
+    const stop = vi.spyOn(WindowsSessionPrivacy.prototype, 'stop').mockResolvedValue(undefined);
+    let confirm!: () => void;
+    let end!: (local: boolean) => void;
+    vi.spyOn(WindowsSessionPrivacy.prototype, 'set').mockImplementation(async (_, current, done) => {
+      expect(current()).toBe(true);
+      end = done;
+      await new Promise<void>(resolve => { confirm = resolve; });
+    });
+    try {
+      const start = h.deps.privacyScreen(true, () => true, 'protected-start');
+      expect(isLocalPrivacyScreenActive()).toBe(false);
+      confirm();
+      await start;
+      expect(isLocalPrivacyScreenActive()).toBe(true);
+      expect(fallback).not.toHaveBeenCalled();
+      if (reason === 'display') h.screenHandlers.get('display-added')({}, { id: 2 });
+      else end(reason === 'local');
+      if (reason === 'local') expect(h.stopPrivacyByUser).toHaveBeenCalledOnce();
+      else expect(h.privacyFailed).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      h.deps.stopPrivacyScreen();
+    }
+    end(false);
+    expect(h.privacyFailed).toHaveBeenCalledTimes(reason === 'local' ? 0 : 1);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(isLocalPrivacyScreenActive()).toBe(false);
+  },
+);
+
+it('keeps the standby control notice off a confirmed native privacy cover only', () => {
   vi.stubGlobal('process', { ...process, platform: 'win32' });
-  const caps = await h.deps.capabilities();
-  expect(caps.privacyScreenOnStart).toBe(false);
+  const update = vi.spyOn(ControlledOverlay.prototype, 'update').mockImplementation(() => {});
+  const active = { peer: 'phone', displayId: '1', controlling: true };
+  h.daemonBridge.mockReturnValue({ isConnected: true, currentRemoteDesktop: active });
+  try {
+    syncControlledOverlay();
+    expect(update).toHaveBeenLastCalledWith({ ...active, noticeOnly: true });
+    h.daemonBridge.mockReturnValue({ isConnected: true, currentRemoteDesktop: { ...active, privacyActive: true } });
+    syncControlledOverlay();
+    expect(update).toHaveBeenLastCalledWith(null);
+    expect(isLocalPrivacyScreenActive()).toBe(true);
+  } finally {
+    h.daemonBridge.mockReset();
+    syncControlledOverlay();
+  }
+  expect(isLocalPrivacyScreenActive()).toBe(false);
 });
 
 it('prefers Chromium GPU capture on unlocked Windows and restores it after lock-screen fallback', async () => {
@@ -4021,4 +4144,68 @@ it('starts Windows source selection while the GPU capture page loads, then waits
   expect(cmd).toMatchObject({ gpuCapture: true, sourceId: 'screen:1' });
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), cmd.id, 'answer');
   await expect(pending).resolves.toBe('answer');
+});
+
+it.each([true, false])(
+  'advertises Windows displayModes (%s) and settles temporary Windows resolution via waitForWindowsDisplay',
+  async (available) => {
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const { setDesktopDisplayMode, waitForWindowsDisplay, windowsDisplayModesAvailable } =
+      await import('../inputHost');
+    vi.mocked(windowsDisplayModesAvailable).mockResolvedValueOnce(available);
+    vi.mocked(setDesktopDisplayMode).mockResolvedValue(undefined);
+    vi.mocked(waitForWindowsDisplay).mockClear();
+    try {
+      const settings = await import('../../device-link/settings-store.desktop');
+      vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+        remoteDesktopEnabled: true,
+        remoteControlEnabled: true,
+      } as ReturnType<typeof settings.readDeviceLinkSettings>);
+      expect((await h.deps.capabilities()).displayModes).toBe(available);
+
+      const guard = vi.fn();
+      const expected = { width: 1920, height: 1080 };
+      await h.deps.resolution('1', '192001080', guard, expected);
+      expect(waitForWindowsDisplay).toHaveBeenCalledWith('1', expected, guard, {
+        requirePresent: true,
+      });
+
+      await h.deps.restoreResolution('1', '384002160', guard, { width: 3840, height: 2160 });
+      expect(waitForWindowsDisplay).toHaveBeenLastCalledWith('1', { width: 3840, height: 2160 }, guard);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
+  },
+);
+
+it('matches Windows display-metrics-changed against physical dimensions with DPI rounding tolerance', () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  h.stop.mockClear();
+  h.geometryMatches.mockClear();
+  try {
+    const onMetrics = h.screenHandlers.get('display-metrics-changed');
+    const scaledDisplay = {
+      id: 1,
+      scaleFactor: 1.5,
+      size: { width: 1707, height: 960 },
+      bounds: { x: 0, y: 0, width: 1707, height: 960 },
+    };
+
+    h.geometryMatches.mockReturnValueOnce(true);
+    onMetrics({}, scaledDisplay, ['bounds', 'workArea', 'scaleFactor']);
+    expect(h.geometryMatches).toHaveBeenLastCalledWith('1', 2561, 1440, 2);
+    expect(h.stop).not.toHaveBeenCalled();
+
+    h.geometryMatches.mockReturnValueOnce(false);
+    onMetrics({}, scaledDisplay, ['bounds']);
+    expect(h.stop).toHaveBeenCalledTimes(1);
+
+    h.stop.mockClear();
+    onMetrics({}, scaledDisplay, ['rotation']);
+    expect(h.stop).toHaveBeenCalledTimes(1);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
 });

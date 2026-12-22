@@ -88,9 +88,11 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
   const webview = useRef<WebView>(null);
   const clientRef = useRef<PluginSettingsClient | undefined>(undefined);
   const documentEpoch = useRef(0);
+  const loadFailureReported = useRef(false);
   const documentChannels = useRef<{
     send(command: PluginSettingsCommand, epoch: number): Promise<unknown>;
     reset(): void;
+    dispose(): void;
   } | undefined>(undefined);
   const pollRef = useRef<(() => void) | undefined>(undefined);
   const covered = useRef(0);
@@ -337,6 +339,7 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
         check();
         clientRef.current = client;
         documentChannels.current = {
+          dispose,
           send(command, epoch) {
             if (command.kind === "fetch") {
               const { path, method, body } = command;
@@ -370,6 +373,7 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
               }
             });
             void channelQueue.catch((error) => {
+              if (disposed) return;
               report(error);
               clearTimeout(timer);
               abort.abort();
@@ -384,6 +388,7 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           abort.signal,
         );
         check();
+        loadFailureReported.current = false;
         setSource({ uri: resource.url });
         pollRef.current = () => {
           pollRef.current = undefined;
@@ -395,7 +400,8 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
         if (!disposed) latest.current.onLoading?.(false);
       }
     })();
-    return () => {
+    function dispose() {
+      if (disposed) return;
       disposed = true;
       clearTimeout(timer);
       abort.abort();
@@ -410,7 +416,8 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
       void resource?.close().catch(() => {});
       void client?.close().catch(() => {});
       setSource(undefined);
-    };
+    }
+    return dispose;
   }, [
     deviceId,
     instanceId,
@@ -437,6 +444,12 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
     } catch {
       return false;
     }
+  };
+  const loadFailed = () => {
+    if (loadFailureReported.current) return;
+    loadFailureReported.current = true;
+    latest.current.onLoading?.(false);
+    latest.current.onError?.(new Error("PLUGIN_SETTINGS_UNAVAILABLE"), "load");
   };
   const openLink = (url: string) => {
     const check = () => {
@@ -544,13 +557,14 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
         }}
         mediaCapturePermissionGrantType="deny"
         onFileDownload={() =>
-          latest.current.onError?.(
+          pageCurrent() && latest.current.onError?.(
             new Error("PLUGIN_SETTINGS_DOWNLOAD_BLOCKED"),
             "operation",
           )
         }
         onLoadStart={() => {
           if (!pageCurrent()) return;
+          loadFailureReported.current = false;
           documentEpoch.current++;
           documentChannels.current?.reset();
           latest.current.onLoading?.(true);
@@ -563,13 +577,11 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           );
           pollRef.current?.();
         }}
-        onError={() => {
+        onError={() => { if (pageCurrent()) loadFailed(); }}
+        onRenderProcessGone={() => {
           if (!pageCurrent()) return;
-          latest.current.onLoading?.(false);
-          latest.current.onError?.(
-            new Error("PLUGIN_SETTINGS_UNAVAILABLE"),
-            "load",
-          );
+          documentChannels.current?.dispose();
+          loadFailed();
         }}
         onMessage={(event) => {
           const client = navigationClient;
