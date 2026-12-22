@@ -512,6 +512,9 @@ it('settles native ownership when an auto-collapsed pane loses readiness before 
   await act(async () => { rerender({ collapsed: true, ready: true, userToggle: false, session: 'task-a' }); });
   await act(async () => { rerender({ collapsed: true, ready: false, userToggle: false, session: 'task-a' }); });
   expect(settle).toHaveBeenCalledOnce();
+  resize.mockClear();
+  await act(async () => { rerender({ collapsed: false, ready: true, userToggle: false, session: 'task-a' }); });
+  expect(resize).not.toHaveBeenCalled();
   await act(async () => { rerender({ collapsed: false, ready: true, userToggle: false, session: 'task-b' }); });
   await act(async () => { rerender({ collapsed: true, ready: false, userToggle: false, session: 'task-b' }); });
   await act(async () => { rerender({ collapsed: false, ready: true, userToggle: false, session: 'task-b' }); });

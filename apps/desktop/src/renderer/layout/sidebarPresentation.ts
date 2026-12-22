@@ -168,8 +168,6 @@ export function useSidebarPresentation(
       }
       if (autoSettled || (collapsed && (restored || wasCollapsed === true))) {
         void window.electronAPI.windowSidebarSettle?.().catch(() => undefined);
-      }
-      if (autoSettled) {
         const snapshot = beforeGap.current;
         if (snapshot) beforeGap.current = { ...snapshot, ownsWidth: false };
       }
