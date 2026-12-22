@@ -48,7 +48,6 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
         identity,
         itemCount,
         clearedAtMs: stillShown ? before.clearedAtMs : clearedAtMs,
-        // 重置先清空历史窗口，旧消息会多留一会儿；窗口重新有内容才算重置结束。
         resets: before && !snapshot.items.length ? before.resets : resets,
       };
       return;
