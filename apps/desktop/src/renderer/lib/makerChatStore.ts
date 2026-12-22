@@ -2324,6 +2324,10 @@ export function pluginEngineAgentSwitchIntent(
 
 export type ContinuationInFlightProjectionCapability = 'unknown' | 'supported' | 'legacy';
 
+type HiddenFailure = Pick<AgentInputProjection,
+  | 'error' | 'errorReason' | 'actionRequired' | 'reconnectHandoff' | 'toolLoop' | 'outputLimit'
+  | 'errorRetryText' | 'errorCanContinue' | 'errorPersistId'>;
+
 export interface SessionChatState {
   remoteQueueSnapshot?: AgentInputProjection['queueSnapshot'];
   agentKind: 'claude-code' | 'codex' | 'pi';
@@ -2433,6 +2437,8 @@ export interface SessionChatState {
   turnStoppedByUser: boolean;
   lastAgentMeta: import('@/lib/ccAgent.types').AgentMeta | null;
   lastHostTurn?: CCAgentStreamEvent['hostTurn'];
+  projectedFailureId?: string;
+  hiddenFailure?: HiddenFailure;
 }
 
 export type SessionChatLightState = Pick<
@@ -4270,6 +4276,7 @@ function leaveView(sessionId: string): void {
     _pendingErrorClearOnLeave.delete(sessionId);
     setState(sessionId, (s) => ({
       ...s,
+      hiddenFailure: undefined,
       ...(s.historyLoaded ? { historyLoaded: false } : {}),
       ...(s.error
         ? { error: null, usageLimitRecovery: null, errorRetryText: null, errorPersistId: null }
@@ -4564,7 +4571,9 @@ function setState(
   const prev = existing ?? createInitialState();
   let next = updater(prev);
   if (next === prev) return;
+  if (next.hiddenFailure && !next.recoverableError) next = { ...next, hiddenFailure: undefined };
   if (next.errorCanContinue && (!next.error || (!opts.fromInputProjection
+    && prev.hiddenFailure?.error !== next.error
     && (!prev.errorCanContinue || !prev.error
       || !liveErrorTextMatchesRow(next.error, prev.error, next.errorReason ?? undefined))))) {
     next = { ...next, errorCanContinue: false };
@@ -4946,6 +4955,61 @@ function trackQueueSnapshot(remote: boolean): boolean {
   return remote || globalThis.window?.electronAPI?.hostClientMode === true;
 }
 
+function withoutSettledFailure(
+  projection: AgentInputProjection,
+  state: SessionChatState | undefined,
+): AgentInputProjection {
+  const failureId = projection.error ? projection.tailRecovery?.id : undefined;
+  if (
+    !failureId || failureId !== state?.projectedFailureId || !state.recoverableError
+    || projection.turnInProgress !== true || hostErrorReceiptRequired(projection.sessionId)
+    || projection.recovery?.kind === 'queue-head'
+    || projection.autoResumePending || projection.credentialSwitchWait
+    || projection.usageLimitWait || projection.networkRecoveryWait
+  ) return projection;
+  return {
+    ...projection,
+    error: null,
+    errorReason: null,
+    errorRetryText: null,
+    errorCanContinue: false,
+    toolLoop: null,
+    outputLimit: null,
+  };
+}
+
+function toHiddenFailure(projection: AgentInputProjection): HiddenFailure {
+  const {
+    error, errorReason, actionRequired, reconnectHandoff, toolLoop, outputLimit,
+    errorRetryText, errorCanContinue, errorPersistId,
+  } = projection;
+  return {
+    error, errorReason, actionRequired, reconnectHandoff, toolLoop, outputLimit,
+    errorRetryText, errorCanContinue, errorPersistId,
+  };
+}
+
+function restoreHiddenFailure(state: SessionChatState): SessionChatState {
+  const failure = state.hiddenFailure;
+  if (!failure?.error) return state;
+  const reason = failure.errorReason || null;
+  return {
+    ...state,
+    hiddenFailure: undefined,
+    error: failure.error,
+    usageLimitRecovery: extractUsageLimitRecoveryHint({ message: failure.error, ...(reason ? { reason } : {}) }),
+    errorReason: reason,
+    actionRequired: reason === ACP_ACTION_REQUIRED_REASON && failure.actionRequired
+      ? readAcpActionRequiredDetails(failure.actionRequired) : undefined,
+    reconnectHandoff: parseReconnectHandoff(reason, failure.reconnectHandoff),
+    toolLoop: parseToolLoopErrorDetails(failure.toolLoop) ?? null,
+    outputLimit: parseOutputLimitDetails(failure.outputLimit) ?? null,
+    errorRetryText: failure.errorRetryText,
+    errorCanContinue: failure.errorCanContinue === true,
+    errorPersistId: failure.errorPersistId || null,
+  };
+}
+
 function applyInputProjection(
   projection: AgentInputProjection,
   opts: { supersedeQueries?: boolean } = {},
@@ -5004,6 +5068,10 @@ function applyInputProjection(
   ) {
     _disposedLiveErrorIntents.delete(projection.sessionId);
   }
+  const projectedFailureId = projection.error ? projection.tailRecovery?.id : undefined;
+  const receivedProjection = projection;
+  projection = withoutSettledFailure(projection, sessions.get(projection.sessionId));
+  const hiddenFailure = projection === receivedProjection ? undefined : toHiddenFailure(receivedProjection);
   const continuationInFlightProjectionCapability: ContinuationInFlightProjectionCapability =
     Object.prototype.hasOwnProperty.call(projection, 'continuationTurnClientId')
       ? 'supported'
@@ -5239,6 +5307,8 @@ function applyInputProjection(
       toolLoop: projectionToolLoop,
       outputLimit: projectionOutputLimit,
       recoverableError,
+      projectedFailureId,
+      hiddenFailure,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
       ...(tracksHostErrorReceipt ? {
@@ -6113,7 +6183,7 @@ export function handleStreamEvent(
   const stateBeforeReconnectCleanup =
     !hasCodexReconnectRecoveryOutput || stateAtIngress.recoverableError == null
       ? stateAtIngress
-      : { ...stateAtIngress, recoverableError: null };
+      : { ...(event.type === 'done' ? restoreHiddenFailure(stateAtIngress) : stateAtIngress), recoverableError: null };
   const messagesAfterReconnectCleanup = shouldClearCodexReconnectPendingCard
     ? removeCodexReconnectPendingCard(stateBeforeReconnectCleanup.messages)
     : stateBeforeReconnectCleanup.messages;
@@ -6778,7 +6848,9 @@ export function handleStreamEvent(
           ...state,
           error: null,
           usageLimitRecovery,
-          errorReason: omission ? 'claude-image-omitted' : reason ?? null,
+          errorReason: omission ? 'claude-image-omitted'
+            : reason ?? (marker === 'rate-limit-retry' && counts ? TERMINAL_RATE_LIMIT_RETRY_REASON : null),
+          ...(rateLimitRetry || usageLimitRetry || overloadRetry ? {} : { projectedFailureId: undefined, hiddenFailure: undefined }),
           reconnectHandoff: undefined,
           toolLoop: null,
           outputLimit: null,
@@ -6833,6 +6905,7 @@ export function handleStreamEvent(
         outputLimit:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (outputLimit ?? null),
         recoverableError: null,
+        hiddenFailure: undefined,
         errorRetryText: derivedRetryText ?? preservedRetryText,
         ...(eventVersion ? { hostProjectionVersion: previousVersion?.host === eventVersion.host && previousVersion.sequence > eventVersion.sequence
           ? previousVersion : eventVersion } : {}),
@@ -16332,7 +16405,8 @@ function popQueueTail(sessionId: string): boolean {
 }
 
 function disposeLiveErrorPersist(sessionId: string): Promise<boolean> {
-  const state = sessions.get(sessionId);
+  const current = sessions.get(sessionId);
+  const state = current && restoreHiddenFailure(current);
   const persistId = state?.errorPersistId;
   if (persistId) {
     return markLiveErrorRowDisposed(sessionId, persistId);
