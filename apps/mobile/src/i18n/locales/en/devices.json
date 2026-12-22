@@ -1148,6 +1148,7 @@
     "artifacts": "Artifacts",
     "direct": "Buddy Messages",
     "settings": "Models & Permissions",
+    "confirmToggleOff": "Turn Off",
     "search": "Search Messages",
     "models": "Model Chain",
     "permissions": "Operation Permissions",

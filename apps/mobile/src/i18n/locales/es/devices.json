@@ -1160,6 +1160,7 @@
     "artifacts": "Artefactos",
     "direct": "Mensajes de amigos",
     "settings": "Modelos y permisos",
+    "confirmToggleOff": "Desactivar",
     "search": "Buscar mensajes",
     "models": "Cadena de modelos",
     "permissions": "Permisos de operación",
