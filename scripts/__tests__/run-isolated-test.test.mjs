@@ -51,11 +51,12 @@ test("buildIsolatedEnv rejects inherited GIT_* in strict mode and scrubs them wh
         PATH: "/usr/bin",
         GIT_DIR: "/shared/.git",
         SSH_AUTH_SOCK: "/tmp/agent.sock",
-        TSX_DISABLE_CACHE: "1",
       },
       strictGitEnv: false,
     });
-    assert.equal("TSX_DISABLE_CACHE" in scrubbed.env, false);
+    assert.equal(scrubbed.env.TSX_DISABLE_CACHE, "1");
+    const cached = buildIsolatedEnv({ sandboxRoot: sandbox, baseEnv: { TSX_DISABLE_CACHE: "1" }, tsxCache: true });
+    assert.equal("TSX_DISABLE_CACHE" in cached.env, false);
     assert.equal(scrubbed.env.GIT_DIR, undefined);
     assert.equal(scrubbed.env.SSH_AUTH_SOCK, undefined);
     assert.equal(scrubbed.env.HOME, path.join(sandbox, "home"));
@@ -192,6 +193,7 @@ test("CLI blocks inherited GIT_DIR with exit 78 and slims heavy assets on failin
     assert.equal(fs.readFileSync(logPath, "utf8"), "kept-on-fail");
     const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
     assert.equal(receipt.exitCode, 23);
+    assert.equal("tsxDisableCache" in receipt, false);
     assert.equal(receipt.cleanup.removed.length, 1);
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
@@ -252,12 +254,13 @@ test("buildIsolatedEnv rejects extra environment values that override isolation 
       extraEnv: { MY_FLAG: "1" },
     });
     assert.equal(ok.env.MY_FLAG, "1");
+    assert.equal(ok.env.TSX_DISABLE_CACHE, "1");
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
 });
 
-test("each run transpiles into its own tsx cache and leaves none behind in any cleanup mode", () => {
+test("a tsx cache stays inside its own run and none is left behind in any cleanup mode", () => {
   const root = makeTempDir("cindy-iso-tsx-");
   try {
     const shared = path.join(root, "shared-tmp");
@@ -299,6 +302,29 @@ test("each run transpiles into its own tsx cache and leaves none behind in any c
       assert.deepEqual(left, [], cleanup);
       assert.equal(fs.existsSync(path.join(sandbox, "tmp", "case-1")), cleanup !== "all", cleanup);
       assert.equal(fs.existsSync(path.join(sandbox, "node_modules")), cleanup === "none", cleanup);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a reused sandbox whose tmp is a link never loses files outside the sandbox", () => {
+  const root = makeTempDir("cindy-iso-linked-tmp-");
+  try {
+    const outside = path.join(root, "outside", TSX_CACHE_DIR_NAME, "kept");
+    fs.mkdirSync(path.dirname(outside), { recursive: true });
+    fs.writeFileSync(outside, "{}", "utf8");
+    const sandbox = path.join(root, "sandbox");
+    fs.mkdirSync(sandbox);
+    fs.symlinkSync(path.join(root, "outside"), path.join(sandbox, "tmp"), process.platform === "win32" ? "junction" : "dir");
+    for (const cleanup of ["none", "slim", "all"]) {
+      const run = spawnSync(
+        process.execPath,
+        [RUNNER_PATH, "--scrub-git-env", "--sandbox", sandbox, "--cleanup", cleanup, "--", process.execPath, "-e", ""],
+        { encoding: "utf8" },
+      );
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(fs.existsSync(outside), true, cleanup);
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -534,22 +560,47 @@ test("isolation leaves CI, nested tests, script arguments and invalid options to
   }
 });
 
+test("only runs that start their test files in batches use a tsx cache", async () => {
+  const four = ["a.test.ts", "b.test.ts", "c.test.mjs", "d.test.mjs"];
+  for (const [command, workers, batched, env = {}] of [
+    [["node", "--import", "tsx", "--test", "a.test.ts"], 1, false],
+    [["node", "--test", ...four], 4, false],
+    [["node", "--test", ...four], 3, true],
+    [["node", "--test", "--test-concurrency=1", ...four], 1, true],
+    [["node", "--test", "src/**/*.test.ts"], 14, true],
+    [["node", "--test"], 14, true],
+    [["pnpm", "test"], 0, true],
+    [["pnpm", "exec", "node", "--test", "a.test.ts"], 0, false],
+    [["sh", "-c", "node --test a.test.ts && echo done"], 0, false],
+    [["node", "--test", "--test-concurrency=4", ...four], 0, false, { CI: "1" }],
+    [["node", "--test", "--test-concurrency=2", ...four], 0, true, { NODE_TEST_CONTEXT: "child-v8" }],
+  ]) {
+    const seen = await withNodeTestBudget(command, env, (_, plan) => plan, async () => ({ workers, async release() {} }));
+    assert.deepEqual(seen, { batched }, command.join(" "));
+  }
+});
+
 test("CLI budgets node tests before isolating CI and temporary directories", () => {
   const sandbox = makeTempDir("cindy-iso-node-cli-");
   try {
     const file = path.join(sandbox, "example.test.mjs");
+    const second = path.join(sandbox, "second.test.mjs");
     const receipt = path.join(sandbox, "receipt.json");
     fs.writeFileSync(file, 'import assert from "node:assert/strict"; assert.equal(process.env.CI, "1");\n');
+    fs.copyFileSync(file, second);
     const env = { ...process.env, TMPDIR: sandbox, TEMP: sandbox, TMP: sandbox };
     for (const key of ["CI", "GITHUB_ACTIONS", "NODE_TEST_CONTEXT", "VITEST_WORKER_ID"]) delete env[key];
-    const child = spawnSync(process.execPath, [
-      RUNNER_PATH, "--scrub-git-env", "--cleanup", "all", "--receipt", receipt,
-      "--", process.execPath, "--test", "--test-concurrency=8", file,
-    ], { encoding: "utf8", env, timeout: 30000 });
-    assert.equal(child.status, 0, child.stdout + child.stderr);
-    const summary = JSON.parse(fs.readFileSync(receipt, "utf8"));
-    assert.deepEqual(summary.command, [process.execPath, "--test", "--test-concurrency=1", file]);
-    assert.equal(fs.existsSync(summary.sandboxRoot), false);
+    for (const [cap, files, tsxDisableCache] of [[8, [file], "1"], [1, [file, second], undefined]]) {
+      const child = spawnSync(process.execPath, [
+        RUNNER_PATH, "--scrub-git-env", "--cleanup", "all", "--receipt", receipt,
+        "--", process.execPath, "--test", "--test-concurrency=" + cap, ...files,
+      ], { encoding: "utf8", env, timeout: 30000 });
+      assert.equal(child.status, 0, child.stdout + child.stderr);
+      const summary = JSON.parse(fs.readFileSync(receipt, "utf8"));
+      assert.deepEqual(summary.command, [process.execPath, "--test", "--test-concurrency=1", ...files]);
+      assert.equal(summary.tsxDisableCache, tsxDisableCache);
+      assert.equal(fs.existsSync(summary.sandboxRoot), false);
+    }
     assert.deepEqual(fs.readdirSync(path.join(sandbox, "cindy-work-v1-" + (process.getuid?.() ?? "local"))), []);
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });

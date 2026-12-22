@@ -63,6 +63,7 @@ export function buildIsolatedEnv({
   strictGitEnv = true,
   extraPath = [],
   extraEnv = {},
+  tsxCache = false,
   platform = process.platform,
 }) {
   const inheritedGitKeys = findInheritedGitEnvKeys(baseEnv, { platform });
@@ -99,6 +100,7 @@ export function buildIsolatedEnv({
     XDG_CONFIG_HOME: xdgConfig,
     XDG_DATA_HOME: xdgData,
     NODE_COMPILE_CACHE: compileCache,
+    ...(tsxCache ? {} : { TSX_DISABLE_CACHE: "1" }),
     LANG: baseEnv.LANG || "C.UTF-8",
     CI: "1",
   };
@@ -250,6 +252,10 @@ export function slimSandboxDirectory(sandboxRoot, { dryRun = false, tsxCacheOnly
   removed.sort((a, b) => a.path.localeCompare(b.path));
   failed.sort((a, b) => a.path.localeCompare(b.path));
   return { root, dryRun, removed, failed };
+}
+
+function dropTsxCaches(sandboxRoot) {
+  return slimSandboxDirectory(fs.realpathSync(sandboxRoot), { tsxCacheOnly: true });
 }
 
 export function cloneDirectoryCow(sourceDir, destDir, { platform = process.platform } = {}) {
@@ -414,8 +420,9 @@ Runs a test command in an isolated environment:
   - Fails closed (exit 78) if any GIT_* variable is inherited (use --scrub-git-env to strip instead)
   - Isolates HOME, TMPDIR, XDG_*, and NODE_COMPILE_CACHE under the sandbox directory
   - Shares local node --test worker capacity with other tests and builds (CI and watch mode exempt)
-  - Gives each run its own tsx cache inside the sandbox TMPDIR and deletes it on exit in every cleanup
-    mode, so the shared /tmp/tsx-<uid> never grows
+  - Keeps tsx out of the shared /tmp/tsx-<uid>: a run gets its own cache inside the sandbox TMPDIR,
+    deleted on exit in every cleanup mode, or TSX_DISABLE_CACHE=1 when the command names no more test
+    files than it has workers (they all start at once and have nothing to reuse)
   - Strips heavy rebuildable assets (node_modules, offline-deps, deps.tar) on exit while keeping logs
 
 Options:
@@ -446,8 +453,8 @@ export async function runIsolatedCli(argv = process.argv.slice(2), baseEnv = pro
   if (options.strictGitEnv && findInheritedGitEnvKeys(baseEnv).length) {
     return runSandbox(options, baseEnv);
   }
-  return withNodeTestBudget(options.command, baseEnv, command =>
-    runSandbox({ ...options, command }, baseEnv),
+  return withNodeTestBudget(options.command, baseEnv, (command, { batched }) =>
+    runSandbox({ ...options, command, tsxCache: batched }, baseEnv),
   );
 }
 
@@ -470,6 +477,7 @@ function runSandbox(options, baseEnv) {
       strictGitEnv: options.strictGitEnv,
       extraPath: options.extraPath,
       extraEnv: options.extraEnv,
+      tsxCache: options.tsxCache,
     });
   } catch (err) {
     if (autoCreated) removeNoFollow(sandboxRoot);
@@ -477,7 +485,7 @@ function runSandbox(options, baseEnv) {
     return EXIT_ISOLATION_STOP;
   }
 
-  fs.rmSync(path.join(built.env.TMPDIR, TSX_CACHE_DIR_NAME), { recursive: true, force: true });
+  dropTsxCaches(sandboxRoot);
   for (const dir of built.dirs) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
@@ -512,10 +520,7 @@ function runSandbox(options, baseEnv) {
   } else if (options.cleanup === "slim") {
     cleanupSummary = { mode: "slim", ...slimSandboxDirectory(sandboxRoot) };
   } else if (fs.existsSync(sandboxRoot)) {
-    cleanupSummary = {
-      mode: "none",
-      ...slimSandboxDirectory(fs.realpathSync(sandboxRoot), { tsxCacheOnly: true }),
-    };
+    cleanupSummary = { mode: "none", ...dropTsxCaches(sandboxRoot) };
   }
 
   const cleanupIncomplete = (cleanupSummary.failed?.length ?? 0) > 0;
@@ -542,6 +547,7 @@ function runSandbox(options, baseEnv) {
           command: options.command,
           exitCode,
           durationMs,
+          tsxDisableCache: built.env.TSX_DISABLE_CACHE,
           cleanupIncomplete,
           cleanup: cleanupSummary,
         },
