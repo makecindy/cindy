@@ -150,8 +150,7 @@ describe('WakeWordEngine', () => {
     const onError = vi.fn();
     const engine = new WakeWordEngine(vi.fn(), onError);
     const keywordsPath = path.join(dir, 'keywords.txt');
-    fs.writeFileSync(keywordsPath, 'HH AY1 @wake_bot
-');
+    fs.writeFileSync(keywordsPath, 'HH AY1 @wake_bot' + String.fromCharCode(10));
     const started = engine.start(spec, keywordsPath, 0.25);
     await vi.waitFor(() => expect(m.workers).toHaveLength(1));
     const init = m.workers[0].posted[0];

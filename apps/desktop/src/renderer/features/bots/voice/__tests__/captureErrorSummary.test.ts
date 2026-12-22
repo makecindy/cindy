@@ -20,9 +20,7 @@ describe('describeCaptureError', () => {
     expect(describeCaptureError(Object.assign(new Error(''), { name: 'OverconstrainedError', code: 'x' }))).toBe(
       'Error (OverconstrainedError, x)',
     );
-    expect(describeCaptureError(new Error('multi
-line
-message'))).toBe('multi line message');
+    expect(describeCaptureError(new Error(['multi', 'line', 'message'].join(String.fromCharCode(10))))).toBe('multi line message');
   });
 
   it('passes plain values through', () => {
