@@ -59,6 +59,7 @@
   "functionKeys": "Teclas de función",
   "inputMethod": "Teclado del teléfono",
   "computerKeyboard": "Teclado de la computadora",
+  "switchInputSource": "Cambiar el método de entrada remoto",
   "showMouseButtons": "Mostrar botones del mouse",
   "leftClick": "Clic izquierdo",
   "middleClick": "Clic central",

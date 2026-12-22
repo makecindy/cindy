@@ -63,7 +63,7 @@ export function assertCopyRequest(request: Receive, peer: string, self: string) 
 export async function receiveDeviceCopy(
   scope: Scope, receiver: Receiver, request: Receive, peer: string, self: string,
   signal: AbortSignal, delivery: () => void, checkJournal: () => void, canContinue: boolean,
-  select?: () => Promise<TaskProject>,
+  select?: () => Promise<TaskProject>, canBind = false,
 ): Promise<IncomingMigration> {
   const { files, id, sourceSessionId, targetProject } = request;
   assertCopyRequest(request, peer, self);
@@ -175,9 +175,11 @@ export async function receiveDeviceCopy(
     } finally { await handle.close(); }
   }
   try {
-    const workspace = readPeerWorkspace(await copy(files.manifest, 'workspace.json'), true, id);
+    const workspace = readPeerWorkspace(await copy(files.manifest, 'workspace.json'), true, id, sourceSessionId);
     const autoContinue = workspace.move?.autoContinue === true;
-    if (!!workspace.git !== !!files.repository || (files.repository && !workspace.move) || (autoContinue && !canContinue)) unsupported();
+    const bindings = workspace.move?.bindings && { bindings: workspace.move.bindings, sourceWorkingDir: workspace.move.sourceWorkingDir };
+    if (!!workspace.git !== !!files.repository || (files.repository && !workspace.move) || (autoContinue && !canContinue) ||
+        (bindings && !canBind)) unsupported();
     const dividerId = workspace.move ? randomUUID() : undefined;
     check();
     await receiver.checkTargetResources(scope, targetProject, destination, {
@@ -247,7 +249,7 @@ export async function receiveDeviceCopy(
                 kind: 'incoming', id, sessionId: id, sourceDeviceId: peer, sourceSessionId, receiverDeviceId: self,
                 stage: 'receiving', workingDir: dir, commitPending: false,
                 ...(selected && { selectedProject: selected.proof, peerTree: taskTreeDigest(dir) }),
-                ...(dividerId && { move: { autoContinue, divided: true as const } }),
+                ...(dividerId && { move: { autoContinue, divided: true as const, ...bindings } }),
                 copyProof: {
                   digest: copyDigest(request), directory: copyDirectory(dir), messageId, provider,
                   ...(dividerId && { dividerId }), ...(autoContinue && { autoContinue: true }),

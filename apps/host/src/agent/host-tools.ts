@@ -15,6 +15,7 @@ import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { SharedGuestInflightTracker, composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { withPluginSchedulerApproval } from '../../../desktop/src/main/cindy-brain/pluginSchedulerApproval.js';
 import { hasPluginHostToolGroupApproval } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
@@ -285,6 +286,7 @@ export function createHostToolService(options: Options) {
         },
       } : {}),
       getLocalDeviceId: options.deviceId,
+      getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
       describeUnsupportedReason: reason => scheduleRefusalLabel(reason, options.t),
       authorizeCall,
       withAccountDataAccess,
@@ -452,7 +454,7 @@ export function createHostToolService(options: Options) {
       return (await authorizeCall({ sessionId, server: 'cindy_helper', tool: 'history', args: {} })).ok;
     },
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
-      return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), {
+      return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), withPluginSchedulerApproval(id, {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         isSharedGuestCaller: (pluginId, callId) => isSharedGuestPluginCall(pluginId, callId),
@@ -462,7 +464,7 @@ export function createHostToolService(options: Options) {
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'
             ? 'Computer control is not connected to this Node plugin runtime.'
             : 'This execution environment does not support the requested Host service.' },
-      });
+      }));
     },
     stopPlugin(id: string) { options.confirmations.cancelPlugin(id); terminal.disposePlugin(id); },
     close() {

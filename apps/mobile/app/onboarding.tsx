@@ -223,24 +223,23 @@ export default function OnboardingScreen() {
               onPress={() => {
                 void setPreference(mode === "dark" ? "light" : "dark");
               }}
-              style={({ pressed }) => [
-                styles.iconButton,
-                pressed && styles.pressed,
-              ]}
+              style={({ pressed }) => [styles.hit, pressed && styles.pressed]}
             >
-              {mode === "dark" ? (
-                <Sun
-                  size={iconSize.md}
-                  color={styles.icon.color}
-                  strokeWidth={iconStroke.regular}
-                />
-              ) : (
-                <Moon
-                  size={iconSize.md}
-                  color={styles.icon.color}
-                  strokeWidth={iconStroke.regular}
-                />
-              )}
+              <View style={styles.iconButton}>
+                {mode === "dark" ? (
+                  <Sun
+                    size={iconSize.md}
+                    color={styles.icon.color}
+                    strokeWidth={iconStroke.regular}
+                  />
+                ) : (
+                  <Moon
+                    size={iconSize.md}
+                    color={styles.icon.color}
+                    strokeWidth={iconStroke.regular}
+                  />
+                )}
+              </View>
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -248,14 +247,13 @@ export default function OnboardingScreen() {
               onPress={() => {
                 void finish();
               }}
-              style={({ pressed }) => [
-                styles.skipButton,
-                pressed && styles.pressed,
-              ]}
+              style={({ pressed }) => [styles.hit, pressed && styles.pressed]}
             >
-              <Text style={styles.skipText}>
-                {t("onboarding.cindy3d.skip")}
-              </Text>
+              <View style={styles.skipButton}>
+                <Text style={styles.skipText}>
+                  {t("onboarding.cindy3d.skip")}
+                </Text>
+              </View>
             </Pressable>
           </View>
         </View>
@@ -389,7 +387,13 @@ function makeStyles({
       paddingHorizontal: pad,
     },
     wordmark: { height: compact ? 22 : 25, width: compact ? 70 : 79 },
-    headerActions: { alignItems: "center", flexDirection: "row", gap: 9 },
+    headerActions: { alignItems: "center", flexDirection: "row", gap: 4.5 },
+    hit: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 44,
+      minWidth: 44,
+    },
     iconButton: {
       alignItems: "center",
       backgroundColor: colors.surfaceTranslucent,
@@ -469,10 +473,10 @@ function makeStyles({
     },
     dotHit: {
       alignItems: "center",
-      height: 40,
+      height: 44,
       justifyContent: "center",
       paddingHorizontal: 5,
-      width: 28,
+      width: 44,
     },
     dot: {
       backgroundColor: colors.surfaceChip,

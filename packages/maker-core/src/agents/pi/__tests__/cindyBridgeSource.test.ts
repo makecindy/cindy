@@ -28,6 +28,7 @@ import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
+  normalizePiBalanceRejection,
 } from '../cindy-bridge-source.js';
 import { CONTROL_MARKER_KEY_FILENAME } from '../control-request-marker.js';
 import { limitSkillPromptDescriptions } from '../skill-prompt-budget.js';
@@ -867,7 +868,30 @@ describe('cindy-bridge extension source', () => {
     expect(guarded).toBeGreaterThan(source.lastIndexOf('installCindyCacheRecovery(pi)'));
     expect(hook).toBeGreaterThan(guarded);
     expect(source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery)')).toBeGreaterThan(hook);
-    expect(source.match(/pi\.on\('message_end'/g)).toHaveLength(1);
+    expect(source.slice(hook, source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery)')))
+      .toContain('normalizePiBalanceRejection(message.errorMessage)');
+  });
+
+  it('normalizes Pi balance 429 so the native retry classifier treats it as terminal', () => {
+    const error = { type: 'insufficient_balance_error', message: 'Insufficient balance', code: '429' };
+    expect(normalizePiBalanceRejection('429: ' + JSON.stringify(error))).toBe(
+      '429: ' + JSON.stringify({ ...error, code: 'insufficient_quota' }),
+    );
+    const response = { error: { code: 'insufficient_balance_error', message: 'Insufficient balance' }, request_id: 'test' };
+    expect(normalizePiBalanceRejection('HTTP 429: ' + JSON.stringify(response))).toBe(
+      'HTTP 429: ' + JSON.stringify({ ...response, error: { ...response.error, code: 'insufficient_quota', type: 'insufficient_balance_error' } }),
+    );
+  });
+
+  it.each([
+    '429: {"error":{"type":"insufficient_balance_error","code":"rate_limit_exceeded"}}',
+    '429: {"type":"rate_limit_error","code":"insufficient_balance_error"}',
+    '429: {"type":"rate_limit_exceeded","message":"insufficient_balance_error"}',
+    '429: {"type":"budget_exceeded","code":"429"}',
+    '429: insufficient_balance_error',
+    '503: {"type":"insufficient_balance_error"}',
+  ])('preserves unrelated Pi provider errors %s', (message) => {
+    expect(normalizePiBalanceRejection(message)).toBeUndefined();
   });
 
   it('leaves a marker-shaped user message untouched outside a subagent process', () => {
@@ -945,6 +969,33 @@ describe('cindy-bridge extension source', () => {
     expect(finished).toBe(false);
     answer('No');
     expect((await run).details).toEqual({ answers: { 'Continue?': 'No' }, cancelled: false });
+  });
+
+  it('announces each built-in select immediately before opening it and preserves the full reply', async () => {
+    const calls: string[][] = [];
+    const reply = JSON.stringify(['Train', 'Window seat']);
+    const result = await loadQuestionTool().execute('travel', {
+      questions: [
+        { question: 'How?', options: ['Train', 'Bus'] },
+        { question: 'Where?' },
+        { question: 'When?', options: ['Today', 'Tomorrow'] },
+      ],
+    }, undefined, undefined, {
+      ui: {
+        setStatus(key: string, id: string) { calls.push([key, id]); },
+        async select(title: string, options: string[]) {
+          calls.push([title, ...options]);
+          return title === 'How?' ? reply : 'Tomorrow';
+        },
+        async input(title: string) { calls.push([title]); return 'Central'; },
+      },
+    });
+    expect(calls).toEqual([
+      ['cindy:question-select', 'travel'], ['How?', 'Train', 'Bus'],
+      ['Where?'],
+      ['cindy:question-select', 'travel'], ['When?', 'Today', 'Tomorrow'],
+    ]);
+    expect(result.details.answers).toEqual({ 'How?': reply, 'Where?': 'Central', 'When?': 'Tomorrow' });
   });
 
   it('returns a typed answer outside the options as a real answer, not a cancel (#4273)', async () => {

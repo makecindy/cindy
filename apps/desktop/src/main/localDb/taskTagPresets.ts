@@ -1,6 +1,13 @@
 import type Database from 'better-sqlite3';
 import { TASK_TAG_PRESETS } from '@cindy/maker-shared';
 
+const ORIGINAL_TASK_TAG_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'] as const;
+
+export const BUILT_IN_TASK_TAG_IDS: ReadonlySet<string> = new Set([
+  ...ORIGINAL_TASK_TAG_COLORS.map((color) => `default:${color}`),
+  ...TASK_TAG_PRESETS.map((tag) => tag.id),
+]);
+
 export function initializeTaskTagPresets(db: Database.Database): void {
   db.transaction(() => {
     const rows = db
@@ -13,10 +20,9 @@ export function initializeTaskTagPresets(db: Database.Database): void {
       favorite_order: number | null;
       sort_order: number | null;
     }>;
-    const originalColors = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'];
     if (
-      rows.length !== originalColors.length ||
-      originalColors.some(
+      rows.length !== ORIGINAL_TASK_TAG_COLORS.length ||
+      ORIGINAL_TASK_TAG_COLORS.some(
         (color, index) =>
           !rows.some(
             (row) =>
