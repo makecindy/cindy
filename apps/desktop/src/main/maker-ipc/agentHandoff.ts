@@ -1107,7 +1107,7 @@ const REPLAY_GAP_BYTES = utf8Bytes(REPLAY_GAP) + 1;
 const REPLAY_ATTACHMENT_OMITTED = '\n[Attachment references omitted]';
 
 interface ReplayEntry {
-  recovery?: 'edit' | 'check' | 'plan' | 'command';
+  recovery?: 'edit' | 'check' | 'plan' | 'command' | 'background';
   role: string;
   record?: ReplayRecord;
 }
@@ -1269,9 +1269,11 @@ function recoveryOperation(value: unknown): ReplayEntry['recovery'] {
   const input = asRecord(content.input) ?? {};
   const tool = typeof content.toolName === 'string' ? content.toolName.toLowerCase() : '';
   const kind = typeof content.acpKind === 'string' ? content.acpKind.trim().toLowerCase() : '';
+  if (tool === 'bashoutput' || tool === 'taskoutput') return 'background';
   if (tool === 'update_plan' && Array.isArray(input.plan)) return 'plan';
   if (kind ? ['edit', 'move', 'delete'].includes(kind) : FILE_EDIT_TOOL_NAMES_LOWER.has(tool)) return 'edit';
   if (kind ? kind !== 'execute' : !COMMAND_TOOL_NAMES_LOWER.has(tool)) return;
+  if (input.run_in_background === true || input.background === true) return 'background';
   const title = content.title ?? (kind === 'execute' ? content.toolName : undefined);
   return isRecoveryCheck(commandTextOf(input, { title })) ? 'check' : 'command';
 }
@@ -1294,12 +1296,15 @@ function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
     else if (pair && pair.result < 0 && entry.role === 'tool_result') pair.result = i;
     else pairs.set(id, null);
   }
-  const latest = (kind: 'edit' | 'check') => entries.findLastIndex((entry, i) => {
-    if (entry.recovery !== kind) return false;
+  const inScope = (entry: ReplayEntry, i: number) => {
     if (i >= first) return true;
     const pair = pairs.get(entry.record?.toolId ?? '');
     return !!pair && pair.call === i && pair.result >= first;
-  });
+  };
+  if (entries.some((entry, i) => entry.recovery === 'background' && inScope(entry, i))) return [];
+  const latest = (kind: 'edit' | 'check') => entries.findLastIndex(
+    (entry, i) => entry.recovery === kind && inScope(entry, i),
+  );
   const edit = latest('edit');
   const check = latest('check');
   const priority = plan >= 0 ? [plan] : [];

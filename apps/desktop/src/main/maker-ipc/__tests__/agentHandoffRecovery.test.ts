@@ -175,6 +175,44 @@ describe('context overflow recovery', () => {
     expect(ambiguous).not.toContain('3 passed');
   });
 
+  const launched = tool('launch', 'Bash', { command: 'pnpm test cart', run_in_background: true }, {
+    fullText: 'Command running in background with ID: bash_01234567. Output is being written to: /tmp/bash_01234567.output. Use BashOutput with this ID to read new output, and KillShell to stop it.',
+    isError: false,
+  });
+  const output = tool('out', 'BashOutput', { bash_id: 'bash_01234567' }, {
+    fullText: '<status>completed</status>\n<exit_code>1</exit_code>\n<output>\nQuantity mismatch\n</output>',
+    isError: false,
+  });
+
+  it('does not displace terminal BashOutput with the earlier launch acknowledgement', () => {
+    const rows: HandoffSourceMessage[] = [
+      { role: 'user', content: 'Fix checkout, verify and document. Keep my files.', createdAt: 0 },
+      ...tool('edit', 'Edit', { file_path: 'cart.ts' }, 'Updated cart.ts'), ...launched,
+      ...tool('read-a', 'Read', { file_path: 'a.md' }, 'Notes on checkout.'),
+      ...tool('read-b', 'Read', { file_path: 'b.md' }, 'Notes on inventory.'), ...output,
+      ...Array.from({ length: 20 }, (_, i) =>
+        tool('read-' + i, 'Read', { file_path: 'docs/' + i + '.md' }, 'guide.md ' + 'g'.repeat(40))).flat(),
+      { role: 'assistant', content: 'Next I will update cart.md.', createdAt: 0 },
+    ];
+    const result = buildHandoff(rows.map((row, createdAt) => ({ ...row, createdAt })), {
+      ...options, fromLabel: 'Claude Code', toLabel: 'Claude Code', fromAgentKind: 'claude-code', toAgentKind: 'claude-code',
+    });
+    expect(result.handoffCoverage).toBe('condensed');
+    expect(replay(result.handoff)).toMatch(/BashOutput[\s\S]*<exit_code>1<\/exit_code>[\s\S]*Quantity mismatch/);
+  });
+
+  it('does not prioritize a background launch as a completed check', () => {
+    const history = replay(recover([...edit, ...launched]).handoff);
+    expect(history).not.toContain('Command running in background');
+  });
+
+  it('limits the background fallback to the active work, including a late output across a steer', () => {
+    const late = replay(recover([...launched, output[0]!, steer, ...verify, output[1]!]).handoff);
+    expect(late).not.toContain('3 passed');
+    const current = replay(recover([...launched, ...output, steer, ...verify]).handoff);
+    expect(current).toContain('3 passed');
+  });
+
   it('skips ambiguous or unpaired failures without losing the last matching result', () => {
     const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
     const other = tool('reused', 'Bash', { command: './ci/ambiguous' }, { exitCode: 1, fullText: 'Unrelated failure' });
