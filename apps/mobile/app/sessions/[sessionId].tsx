@@ -393,11 +393,13 @@ import { useHostManagedSession } from '@/session/hostManagedSession';
 import {
   interactionKind,
   isPendingInteractionCollapsed,
+  mergeAskFollowUpIntoDraft,
   pendingInteractionsBlockRemoteComposer,
   readRequestId,
   selectPendingInteractionByRequestId,
   shouldUseFullHeightPendingInteractionSurface,
 } from '@/session/interactionModel';
+import { askQuestionsIdentity, readAskUserDraftFor, saveAskUserDraft } from '@/session/interactionDraftStore';
 import {
   prunePendingInteractionCollapse,
   setPendingInteractionsCollapsed,
@@ -9848,6 +9850,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (submission.requestId) {
       const liveMatch = pending.find((item) => readRequestId(item) === submission.requestId);
       if (liveMatch) {
+        remoteSessionStore.protectAsyncQuestion(sessionId, liveMatch);
+        const questions = normalizeAskQuestions(liveMatch.request.questions);
+        const identity = askQuestionsIdentity(questions);
+        saveAskUserDraft(submission.requestId, mergeAskFollowUpIntoDraft(
+          questions,
+          submission.answers,
+          readAskUserDraftFor(submission.requestId, identity),
+          identity,
+        ));
         setPendingInteractionActiveRequestId(submission.requestId);
         if (isPendingInteractionCollapsed(collapsedPendingRequestIds, submission.requestId)) {
           togglePendingInteractionCollapse(sessionId, submission.requestId);

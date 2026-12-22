@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { askQuestionOptions } from '@cindy/maker-shared/interaction';
 import { i18n } from '@/i18n';
 import ts from 'typescript';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -28,6 +29,7 @@ import {
   isPlanReviewResolveBusy,
   interactionBlocksRemoteComposer,
   interactionKind,
+  mergeAskFollowUpIntoDraft,
   normalizeAskQuestions,
   pendingInteractionSummaryText,
   pendingInteractionsBlockRemoteComposer,
@@ -46,7 +48,7 @@ import {
   sortPendingInteractions,
   togglePendingInteractionCollapsed,
 } from '@/session/interactionModel';
-import { askQuestionsIdentity, clearAskUserDraft, saveAskUserDraft } from '@/session/interactionDraftStore';
+import { askQuestionsIdentity, clearAskUserDraft, saveAskUserDraft, type AskUserDraft } from '@/session/interactionDraftStore';
 import type { PendingInteraction } from '@/session/types';
 
 const AUTHORITATIVE = { authoritative: true } as const;
@@ -922,6 +924,172 @@ describe('resolveInteractionResilient', () => {
       getPendingInteractions: async () => [pendingItem('req-1')],
     }, 's1', 'req-1', {}, { sleep: noSleep })).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
     expect(resolveCalls).toBe(4);
+  });
+});
+
+describe('mergeAskFollowUpIntoDraft', () => {
+  const questions = normalizeAskQuestions([
+    { id: 'q1', question: 'First?', options: [{ label: 'Red' }, { label: 'Green' }] },
+    { id: 'q2', question: 'Second?', options: [{ label: 'Blue' }, { label: 'Yellow' }] },
+  ]);
+  const identity = askQuestionsIdentity(questions);
+  const existing = (draft: Partial<AskUserDraft>): AskUserDraft => ({
+    answers: {}, currentIndex: 0, customInput: '', questionsIdentity: identity, selectedLabels: [], showCustomInput: false,
+    ...draft,
+  });
+
+  it('moves the live card to the answered question with that answer selected', () => {
+    expect(mergeAskFollowUpIntoDraft(questions, { q2: 'Blue' }, null, identity)).toEqual({
+      answers: { q2: 'Blue' }, currentIndex: 1, customInput: '', questionsIdentity: identity,
+      selectedLabels: ['Blue'], showCustomInput: false,
+    });
+  });
+
+  it('keeps the answers and confirmations the live card already holds', () => {
+    expect(mergeAskFollowUpIntoDraft(questions, { q2: 'Blue' }, existing({
+      answers: { q1: 'Red' }, confirmedKeys: ['q1'], selectedLabels: ['Red'],
+    }), identity)).toEqual({
+      answers: { q1: 'Red', q2: 'Blue' }, confirmedKeys: ['q1'], currentIndex: 1, customInput: '',
+      questionsIdentity: identity, selectedLabels: ['Blue'], showCustomInput: false,
+    });
+  });
+
+  it('lets the follow-up answer replace an unconfirmed answer to the same question', () => {
+    expect(mergeAskFollowUpIntoDraft(questions, { q2: 'Blue' }, existing({
+      answers: { q2: 'Yellow' }, currentIndex: 1, selectedLabels: ['Yellow'],
+    }), identity)).toMatchObject({ answers: { q2: 'Blue' }, currentIndex: 1, selectedLabels: ['Blue'] });
+  });
+
+  it('opens the custom input with a typed follow-up answer', () => {
+    expect(mergeAskFollowUpIntoDraft(questions, { q2: 'use violet' }, null, identity)).toMatchObject({
+      answers: { q2: 'use violet' }, currentIndex: 1, selectedLabels: [], customInput: 'use violet', showCustomInput: true,
+    });
+  });
+
+  it('restores every label of a multi-select follow-up answer', () => {
+    const multi = normalizeAskQuestions([
+      { id: 'q1', question: 'First?', options: [{ label: 'Red' }, { label: 'Green' }] },
+      { id: 'q2', question: 'Second?', multiSelect: true, options: [{ label: 'Blue' }, { label: 'Yellow' }] },
+    ]);
+    const answer = encodeMultiSelectAnswer(multi[1].options ?? [], new Set(['Blue']), 'violet');
+    expect(mergeAskFollowUpIntoDraft(multi, { q2: answer }, null, askQuestionsIdentity(multi))).toMatchObject({
+      answers: { q2: answer }, currentIndex: 1, selectedLabels: ['Blue'], customInput: 'violet', showCustomInput: true,
+    });
+  });
+
+  it('opens on the first of several answered questions', () => {
+    expect(mergeAskFollowUpIntoDraft(questions, { q1: 'Green', q2: 'Blue' }, null, identity)).toMatchObject({
+      answers: { q1: 'Green', q2: 'Blue' }, currentIndex: 0, selectedLabels: ['Green'],
+    });
+  });
+
+  it('no longer treats a skipped question as skipped once the follow-up answers it', () => {
+    expect(mergeAskFollowUpIntoDraft(questions, { q2: 'Blue' }, existing({
+      answers: { q2: '' }, skippedKeys: ['q2'],
+    }), identity)).toEqual({
+      answers: { q2: 'Blue' }, currentIndex: 1, customInput: '', questionsIdentity: identity,
+      selectedLabels: ['Blue'], showCustomInput: false,
+    });
+  });
+
+  it('leaves the live card where it was when no follow-up answer belongs to a live question', () => {
+    expect(mergeAskFollowUpIntoDraft(questions, { legacy: 'x' }, existing({
+      answers: { q1: 'Red' }, selectedLabels: ['Red'],
+    }), identity)).toEqual({
+      answers: { legacy: 'x', q1: 'Red' }, currentIndex: 0, customInput: '', questionsIdentity: identity,
+      selectedLabels: ['Red'], showCustomInput: false,
+    });
+  });
+
+  it('keeps the ticks and text left unconfirmed on the question the live card was on', () => {
+    const multi = normalizeAskQuestions([
+      { id: 'q1', question: 'Colors?', multiSelect: true, options: [{ label: 'Red' }, { label: 'Green' }] },
+      { id: 'q2', question: 'Second?', options: [{ label: 'Blue' }, { label: 'Yellow' }] },
+    ]);
+    const multiIdentity = askQuestionsIdentity(multi);
+    expect(mergeAskFollowUpIntoDraft(multi, { q2: 'Blue' }, {
+      answers: {}, currentIndex: 0, customInput: 'A darker shade', questionsIdentity: multiIdentity,
+      selectedLabels: ['Red'], showCustomInput: true,
+    }, multiIdentity)).toEqual({
+      answers: { q1: '["Red","A darker shade"]', q2: 'Blue' }, currentIndex: 1, customInput: '',
+      questionsIdentity: multiIdentity, selectedLabels: ['Blue'], showCustomInput: false,
+    });
+  });
+
+  it('keeps an option with its typed supplement and no longer calls that question confirmed', () => {
+    expect(mergeAskFollowUpIntoDraft(questions, { q2: 'Blue' }, existing({
+      answers: {}, confirmedKeys: ['q1'], selectedLabels: ['Red'], customInput: 'a note', showCustomInput: true,
+    }), identity)).toEqual({
+      answers: { q1: '["Red","a note"]', q2: 'Blue' }, confirmedKeys: [], currentIndex: 1, customInput: '',
+      questionsIdentity: identity, selectedLabels: ['Blue'], showCustomInput: false,
+    });
+  });
+
+  it('keeps typed free text on the question the live card was on', () => {
+    const free = normalizeAskQuestions([
+      { id: 'q1', question: 'Notes?' },
+      { id: 'q2', question: 'Second?', options: [{ label: 'Blue' }, { label: 'Yellow' }] },
+    ]);
+    const freeIdentity = askQuestionsIdentity(free);
+    expect(mergeAskFollowUpIntoDraft(free, { q2: 'Blue' }, {
+      answers: {}, currentIndex: 0, customInput: '  Still drafting  ', questionsIdentity: freeIdentity,
+      selectedLabels: [], showCustomInput: false,
+    }, freeIdentity)).toMatchObject({
+      answers: { q1: 'Still drafting', q2: 'Blue' }, currentIndex: 1, selectedLabels: ['Blue'],
+    });
+  });
+
+  it('keeps the skip mark of a skipped question the live card was on', () => {
+    expect(mergeAskFollowUpIntoDraft(questions, { q2: 'Blue' }, existing({
+      answers: { q1: '' }, confirmedKeys: [], skippedKeys: ['q1'],
+    }), identity)).toEqual({
+      answers: { q1: '', q2: 'Blue' }, confirmedKeys: [], skippedKeys: ['q1'], currentIndex: 1, customInput: '',
+      questionsIdentity: identity, selectedLabels: ['Blue'], showCustomInput: false,
+    });
+  });
+
+  it('lets the follow-up replace the unconfirmed edits of the very question it answers', () => {
+    expect(mergeAskFollowUpIntoDraft(questions, { q1: 'Green' }, existing({
+      selectedLabels: ['Red'], customInput: 'a note', showCustomInput: true,
+    }), identity)).toEqual({
+      answers: { q1: 'Green' }, currentIndex: 0, customInput: '', questionsIdentity: identity,
+      selectedLabels: ['Green'], showCustomInput: false,
+    });
+  });
+
+  it('keeps typed text that repeats a hidden free-text option as custom input of a multi-select answer', () => {
+    const multi = normalizeAskQuestions([
+      { id: 'q1', question: 'First?', options: [{ label: 'Red' }, { label: 'Green' }] },
+      { id: 'q2', question: 'Colors?', multiSelect: true, options: [{ label: 'Blue' }, { label: 'Yellow' }, { label: 'Other' }] },
+    ]);
+    const visible = askQuestionOptions(multi[1]);
+    const answer = encodeMultiSelectAnswer(visible, new Set(['Blue']), 'Other');
+    const draft = mergeAskFollowUpIntoDraft(multi, { q2: answer }, null, askQuestionsIdentity(multi));
+    expect(encodeMultiSelectAnswer(visible, new Set(draft.selectedLabels), draft.customInput)).toBe(answer);
+    expect(draft).toMatchObject({ currentIndex: 1, selectedLabels: ['Blue'], customInput: 'Other', showCustomInput: true });
+  });
+
+  it('keeps typed text that repeats a hidden free-text option as custom input of a single-select answer', () => {
+    const single = normalizeAskQuestions([
+      { id: 'q1', question: 'First?', options: [{ label: 'Red' }, { label: 'Green' }] },
+      { id: 'q2', question: 'Approach?', options: [{ label: 'Blue' }, { label: 'Other' }] },
+    ]);
+    expect(mergeAskFollowUpIntoDraft(single, { q2: 'Other' }, null, askQuestionsIdentity(single))).toMatchObject({
+      answers: { q2: 'Other' }, currentIndex: 1, selectedLabels: [], customInput: 'Other', showCustomInput: true,
+    });
+  });
+
+  it('keeps a free-text option selected when allowed values make it a real choice', () => {
+    const constrained = normalizeAskQuestions([
+      { id: 'q1', question: 'First?', options: [{ label: 'Red' }, { label: 'Green' }] },
+      { id: 'q2', question: 'Approach?', options: [{ label: 'Blue' }, { label: 'Other' }],
+        answerConstraints: { required: true, choices: ['Blue', 'Other'] } },
+    ]);
+    const constrainedIdentity = askQuestionsIdentity(constrained);
+    expect(mergeAskFollowUpIntoDraft(constrained, { q2: 'Other' }, null, constrainedIdentity)).toEqual({
+      answers: { q2: 'Other' }, currentIndex: 1, customInput: '', questionsIdentity: constrainedIdentity,
+      selectedLabels: ['Other'], showCustomInput: false,
+    });
   });
 });
 
