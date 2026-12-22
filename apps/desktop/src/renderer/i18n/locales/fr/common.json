@@ -12406,7 +12406,7 @@
         "nativeSubscriptions": "Abonnements Claude / Codex"
       },
       "transferNote": "Transféré vers ce compte",
-      "hint": "Les plugins, connexions MCP et discussions avec les amis ne sont pas repris · Avec « Plus tard », nous ne vous le redemanderons pas",
+      "hint": "Les plugins, connexions MCP, discussions de groupe avec les amis et discussions entre amis ne sont pas repris · Avec « Plus tard », nous ne vous le redemanderons pas",
       "accept": "Récupérer",
       "decline": "Plus tard",
       "adoptingTitle": "Récupération en cours…",

@@ -12286,7 +12286,7 @@
         "nativeSubscriptions": "Langganan Claude / Codex"
       },
       "transferNote": "Pindah ke akun ini",
-      "hint": "Plugin, koneksi MCP, dan obrolan rekan tidak ikut dibawa · Pilih “Nanti” dan kami tidak akan bertanya lagi",
+      "hint": "Plugin, koneksi MCP, obrolan grup rekan, dan obrolan antar-rekan tidak ikut dibawa · Pilih “Nanti” dan kami tidak akan bertanya lagi",
       "accept": "Bawa",
       "decline": "Nanti",
       "adoptingTitle": "Membawa konten…",

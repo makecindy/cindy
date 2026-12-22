@@ -12406,7 +12406,7 @@
         "nativeSubscriptions": "Assinaturas Claude / Codex"
       },
       "transferNote": "Passa para esta conta",
-      "hint": "Plugins, conexões MCP e conversas com amigos não são trazidos · Se escolher “Agora não”, não perguntaremos de novo",
+      "hint": "Plugins, conexões MCP, conversas em grupo com amigos e conversas entre amigos não são trazidos · Se escolher “Agora não”, não perguntaremos de novo",
       "accept": "Trazer",
       "decline": "Agora não",
       "adoptingTitle": "Trazendo conteúdo…",

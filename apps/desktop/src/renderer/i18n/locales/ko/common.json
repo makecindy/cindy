@@ -12239,7 +12239,7 @@
         "nativeSubscriptions": "Claude / Codex 구독"
       },
       "transferNote": "이 계정으로 이동",
-      "hint": "플러그인, MCP 연결, 동반자 채팅은 옮겨지지 않습니다 · '나중에'를 선택하면 다시 묻지 않습니다",
+      "hint": "플러그인, MCP 연결, 동반자 그룹 채팅, 동반자끼리의 채팅은 옮겨지지 않습니다 · '나중에'를 선택하면 다시 묻지 않습니다",
       "accept": "가져오기",
       "decline": "나중에",
       "adoptingTitle": "가져오는 중…",

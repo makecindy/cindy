@@ -12303,7 +12303,7 @@
         "nativeSubscriptions": "Claude-/Codex-Abos"
       },
       "transferNote": "Wechselt zu diesem Konto",
-      "hint": "Plugins, MCP-Verbindungen und Freunde-Chats werden nicht übernommen · Nach „Nicht jetzt“ fragen wir nicht mehr",
+      "hint": "Plugins, MCP-Verbindungen, Gruppenchats mit Freunden und Chats zwischen Freunden werden nicht übernommen · Nach „Nicht jetzt“ fragen wir nicht mehr",
       "accept": "Übernehmen",
       "decline": "Nicht jetzt",
       "adoptingTitle": "Inhalte werden übernommen…",

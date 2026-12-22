@@ -12302,7 +12302,7 @@
         "nativeSubscriptions": "Claude / Codex subscriptions"
       },
       "transferNote": "Moves to this account",
-      "hint": "Plugins, MCP connections and buddy chats don’t carry over · Choose “Not now” and we won’t ask again",
+      "hint": "Plugins, MCP connections, buddy group chats and chats between buddies don’t carry over · Choose “Not now” and we won’t ask again",
       "accept": "Bring over",
       "decline": "Not now",
       "adoptingTitle": "Bringing content over…",
