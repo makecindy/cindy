@@ -643,7 +643,7 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics',
+  'repinAfterViewportExpand', 'reconcileDisclosureViewport', 'normalizeMessageScrollMetrics',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'scrollToBottom', 'handleJumpToBottom', 'handleFollowLatestRequest', 'checkTurnTopAnchor', 'releaseTurnTopAnchor', 'takeOverEntryPosition', 'handleScroll',
   'maybeTriggerHistoryTouch',
@@ -819,6 +819,7 @@ function productionHarness(options: {
 
   const environment: Record<string, any> = {
     ...scrollModel,
+    detachedReading: false,
     Platform: { OS: 'android' },
     spacing,
     requestAnimationFrame: scheduleFrame,
@@ -839,6 +840,8 @@ function productionHarness(options: {
     disclosureFollowSuspendedRef,
     disclosureViewportRef,
     followingDisclosureKeyRef: ref<string | null>(null),
+    disclosureManualScrollRef: ref(false),
+    disclosureMomentumStartRef: ref<{ offsetY: number; scrollGeneration: number; released: boolean } | null>(null),
     createMobileTailFollower,
     expandedBlockMemory: { isFoldableBlockExpanded },
     focusedItemKeyRef,

@@ -22,7 +22,7 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics',
+  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewport', 'normalizeMessageScrollMetrics',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize', 'takeOverEntryPosition',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',
@@ -67,6 +67,9 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     focusedItemKeyRef: ref<string | null>(null),
     disclosureResizePendingRef: ref(new Map<string, boolean>()),
     disclosureFollowSuspendedRef: ref(false),
+    followingDisclosureKeyRef: ref<string | null>(null),
+    disclosureManualScrollRef: ref(false),
+    disclosureMomentumStartRef: ref<{ offsetY: number; scrollGeneration: number; released: boolean } | null>(null),
     disclosureViewportRef: ref<scrollModel.MessageScrollMetrics | null>(null),
     inlineEditorCountRef: ref(0),
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false),
@@ -112,6 +115,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
     ...scrollModel, ...state, createMobileTailFollower, mobileDebugEnabled, mobileDebugLog,
+    detachedReading: false,
     Platform: { OS: 'android' }, spacing,
     sampleScrollDebug: createScrollDebugSampler(),
     initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(),
@@ -179,6 +183,45 @@ it('notifies the session when the user drags the message list without history po
   h.handleScrollBeginDrag(h.scrollEvent(1200));
 
   expect(onUserScrollBegin).toHaveBeenCalledTimes(1);
+});
+
+it.each(['active drag', 'focused result', 'work panel', 'more rows than native metrics'] as const)(
+  'keeps disclosure reading when a larger viewport does not take ownership: %s', kind => {
+    const h = harness();
+    h.state.nearBottomRef.current = false;
+    h.state.followingDisclosureKeyRef.current = 'question';
+    h.processViewport.inspecting.current = true;
+    if (kind === 'active drag') h.state.isDraggingRef.current = true;
+    if (kind === 'focused result') h.state.focusedItemKeyRef.current = 'target';
+    if (kind === 'work panel') h.state.followingDisclosureKeyRef.current = null;
+    if (kind === 'more rows than native metrics') h.listContentLength.current = 960;
+
+    h.reconcileDisclosureViewport(
+      { contentHeight: 760, offsetY: 0, viewportHeight: 500 },
+      { contentHeight: 760, offsetY: 0, viewportHeight: 850 },
+    );
+
+    expect(h.processViewport.resume).not.toHaveBeenCalled();
+    expect(h.state.nearBottomRef.current).toBe(false);
+  },
+);
+
+it('does not give programmatic momentum an older disclosure drag that it already superseded', () => {
+  const h = harness();
+  h.state.nearBottomRef.current = false;
+  h.state.followingDisclosureKeyRef.current = 'question';
+  h.processViewport.inspecting.current = true;
+
+  h.handleScrollBeginDrag(h.scrollEvent(180, 760, 500));
+  h.handleScroll(h.scrollEvent(174, 760, 500));
+  h.scrollToOffsetProgrammatically(174, false);
+  h.handleScrollEndDrag(h.scrollEvent(174, 760, 500));
+  h.handleMomentumScrollBegin();
+  h.handleScroll(h.scrollEvent(147, 760, 500));
+  h.handleMomentumScrollEnd(h.scrollEvent(64, 760, 500));
+
+  expect(h.state.disclosureManualScrollRef.current).toBe(false);
+  expect(h.state.disclosureMomentumStartRef.current).toBeNull();
 });
 
 describe('late native positioning after task reentry', () => {
