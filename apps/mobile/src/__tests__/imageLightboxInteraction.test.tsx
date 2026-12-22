@@ -227,7 +227,7 @@ vi.mock("react-native-reanimated", async () => {
           set value(next: number | Animation) {
             cancel(cell);
             if (typeof next === "number") current = next;
-            else if (runtime.immediate) {
+            else if (runtime.immediate || (!next.decay && current === next.target)) {
               current = next.target;
               next.done?.(true);
             } else cell.animation = next;
@@ -1330,6 +1330,15 @@ const pinch = () => gestures().find((g) => g.kind === "Pinch")!;
 function fire(gesture: GestureNode, name: string, event = {}, success = true) {
   act(() => gesture.handlers[name]?.(event, success));
 }
+function advanceAnimationsHalfway() {
+  for (const cell of runtime.values) {
+    const animation = cell.animation;
+    if (!animation) continue;
+    cell.animation = undefined;
+    cell.value = (cell.value + animation.target) / 2;
+    cell.animation = animation;
+  }
+}
 function finishAnimations() {
   act(() => {
     for (const cell of runtime.values) {
@@ -1380,6 +1389,22 @@ describe("image viewer gesture lifecycle", () => {
     },
   );
 
+  it("keeps horizontal motion in sync with zoom on a wide image with no vertical travel", () => {
+    mount();
+    act(() => runtime.nodes.get("Image").onLoad({ source: { width: 1800, height: 780 } }));
+    const tap = () => fire(doubleTap(), "onEnd", { x: 330, y: 410 });
+    const fit = { x: 0, y: 0, scale: 1 };
+    const zoomed = { x: -195, y: 0, scale: 2.5 };
+    for (const [start, end] of [[fit, zoomed], [zoomed, fit]]) {
+      tap();
+      expect(transform()).toEqual(start);
+      advanceAnimationsHalfway();
+      expect(transform()).toEqual({ x: -97.5, y: 0, scale: 1.75 });
+      finishAnimations();
+      expect(transform()).toEqual(end);
+    }
+  });
+
   it("rapid double taps toggle the animation destination even before the first frame", () => {
     mount();
     doubleTapAtCorner();
@@ -1395,14 +1420,7 @@ describe("image viewer gesture lifecycle", () => {
       doubleTapAtCorner();
       finishAnimations();
       doubleTapAtCorner();
-      const moving = runtime.values.filter((v) => v.animation);
-      for (const cell of moving) {
-        const animation = cell.animation!;
-        cell.animation = undefined;
-        const half = (cell.value + animation.target) / 2;
-        cell.value = half;
-        cell.animation = animation;
-      }
+      advanceAnimationsHalfway();
       const gesture = kind === "pan" ? pan() : pinch();
       fire(gesture, "onStart", { focalX: 200, focalY: 400 });
       if (kind === "pan")
@@ -2556,6 +2574,90 @@ it('navigates mixed attachments by title buttons or a title swipe while leaving 
   expect(isMounted('test.pdf')).toBe(false);
   expect(runtime.nodes.get('preview.next').disabled).toBe(true);
   expect(runtime.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 800 });
+});
+
+describe('document pages during a pager swipe', () => {
+  const photo = (key: string) => {
+    const url = `https://example.invalid/${key}.png`;
+    return { key, title: `${key}.png`, url,
+      payload: buildAttachmentPayload({ kind: 'image', name: `${key}.png`, uri: url, previewable: true }) };
+  };
+  const documentPage = (key: string) => ({ key, title: `${key}.pdf`, url: `document:${key}`, ownsHorizontalPan: true,
+    renderDocument: vi.fn(() => <div data-testid={`test.${key}`}><PreviewHeader name={`${key}.pdf`} onClose={vi.fn()} /></div>) });
+  const list = () => runtime.nodes.get('FlatList');
+  const open = (pages: any[], initialUrl: string) =>
+    act(() => root.render(<ImageLightbox images={pages} initialUrl={initialUrl} onClose={vi.fn()} />));
+  const beginDrag = () => act(() => { list().onScrollBeginDrag(); });
+  const drag = (x: number) => act(() => { list().onScroll?.({ nativeEvent: { contentOffset: { x } } }); });
+  const settle = (x: number) => act(() => { list().onMomentumScrollEnd({ nativeEvent: { contentOffset: { x } } }); });
+  const mountedDocuments = () => list().data.flatMap((item: any, index: number) => {
+    const row = list().renderItem({ item, index });
+    return row.props.testID === 'preview.documentPage' && row.props.children ? [item.key] : [];
+  });
+  const pagePosition = () => runtime.nodes.get('preview.position').children;
+
+  it('mounts the incoming document page once the swipe passes half a page, before momentum ends', () => {
+    const pdf = documentPage('notes');
+    const pages = [photo('photo'), pdf, photo('last')];
+    runtime.renderPageIndex = 1;
+    open(pages, pages[0].url);
+    expect(pdf.renderDocument).not.toHaveBeenCalled();
+    beginDrag();
+    drag(0.4 * 400);
+    expect(pdf.renderDocument).not.toHaveBeenCalled();
+    drag(0.6 * 400);
+    expect(pdf.renderDocument).toHaveBeenCalledOnce();
+    expect(isMounted('test.notes')).toBe(true);
+    const renders = pdf.renderDocument.mock.calls.length;
+    drag(0.7 * 400);
+    drag(0.9 * 400);
+    expect(pdf.renderDocument).toHaveBeenCalledTimes(renders);
+    expect(activePosition()).toBe('1 / 3');
+    settle(400);
+    expect(pagePosition()).toEqual([2, ' / ', 3]);
+    expect(mountedDocuments()).toEqual(['notes']);
+  });
+
+  it('keeps a single document mounted once the pager settles, even when the swipe turns back without another scroll event', () => {
+    const first = documentPage('first');
+    const second = documentPage('second');
+    const pages = [first, second, photo('last')];
+    open(pages, pages[0].url);
+    expect(mountedDocuments()).toEqual(['first']);
+    beginDrag();
+    drag(240);
+    expect(mountedDocuments()).toEqual(['first', 'second']);
+    settle(0);
+    expect(mountedDocuments()).toEqual(['first']);
+    drag(260);
+    expect(mountedDocuments()).toEqual(['first', 'second']);
+    settle(400);
+    expect(mountedDocuments()).toEqual(['second']);
+  });
+
+  it('ignores scroll events from a relayout until the next drag begins', () => {
+    const pdf = documentPage('notes');
+    const pages = [photo('photo'), pdf, photo('last')];
+    runtime.renderPageIndex = 1;
+    open(pages, pages[0].url);
+    runtime.dimensions = { width: 800, height: 400 };
+    open(pages, pages[0].url);
+    drag(0.6 * 800);
+    expect(pdf.renderDocument).not.toHaveBeenCalled();
+    beginDrag();
+    drag(0.6 * 800);
+    expect(pdf.renderDocument).toHaveBeenCalledOnce();
+    expect(isMounted('test.notes')).toBe(true);
+  });
+
+  it('keeps only the active document mounted when earlier pages leave the gallery while it is open', () => {
+    const pdf = documentPage('notes');
+    const last = documentPage('last');
+    open([photo('photo'), pdf, last], pdf.url);
+    expect(mountedDocuments()).toEqual(['notes']);
+    open([pdf, last], pdf.url);
+    expect(mountedDocuments()).toEqual(['notes']);
+  });
 });
 
 it('keeps markup strokes on their original page and blocks swipes during annotation', () => {

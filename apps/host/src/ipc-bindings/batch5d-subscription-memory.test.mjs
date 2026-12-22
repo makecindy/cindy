@@ -36,6 +36,7 @@ import { createSubscriptionProvider, writeSubscriptionAccountName } from '../../
 import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { readHostProviderAccountUsage } from '../provider-account-usage.ts';
 import { readPluginEnginePoolSnapshot, readPluginEnginePoolView, readPluginEngineSessionAccountSnapshot } from '../../../desktop/src/main/plugin-engine-accounts/runtime.ts';
+import { readHostModelGroupTaskAccount } from '../agent/model-groups.ts';
 import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
 import { newPluginEngineAccountId, pluginEngineAccountRoot } from '../../../desktop/src/main/plugin-engine-accounts/paths.ts';
 import { updatePluginEnginePool, writePluginEngineBindings } from '../../../desktop/src/main/plugin-engine-accounts/store.ts';
@@ -399,6 +400,9 @@ test('plugin pool and bound session reads never start account or quota probes', 
     ],
   }));
   await writePluginEngineBindings(engineKey, ['task:plugin-task'], 'default');
+  await writePluginEngineBindings(engineKey, ['native:plugin-native'], secondId);
+  assert.equal(readHostModelGroupTaskAccount('plugin-task', providerId), 'default');
+  assert.equal(readHostModelGroupTaskAccount('plugin-task', providerId, 'plugin-native'), secondId);
   const before = h.fingerprint();
   h.holdForDesktop();
   const result = await h.invokeSubscription({ action: 'session', providerId, sessionId: 'plugin-task' });

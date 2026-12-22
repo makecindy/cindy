@@ -31,6 +31,7 @@ import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
 import { isManagedCloudInstance } from '../host-settings/personalization.js';
 import { clearCodexAccountUsageSnapshot, peekClaudeSubscriptionUsageSnapshot } from '../usageBroadcaster.js';
+import { reconcileAsyncQuestionNotPending } from '../messagePersistBroadcaster.desktop.js';
 
 import { createMediaDownloadContext } from '../cindy-media/mediaDownloadApproval.js';
 import { setPluginModelPickerAgentProvider, setPluginRouteAgentStatusProvider } from '../cindy-brain/ghostModelPicker.js';
@@ -166,6 +167,7 @@ import {
   recordRemoteReadInterrupted,
   recordRemoteRunEnded,
   clearRemoteReadInterruption,
+  reconcilePendingAsyncQuestionNotPending,
 } from '../maker-ipc/register.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
@@ -326,7 +328,7 @@ import { isSharedChannelSession, noteSessionStartAccountIndex } from '../im/shar
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { withholdAccountMemoryIndexInSharedConversation } from './shared-conversation-memory.js';
 import {
-  getCodexBudgetRequestId,
+  getCodexBudgetResponse,
   hasCodexUpstreamServerError,
   getRejectedCodexDownshiftModel,
   getObservedCodexUpstreamCapacity,
@@ -357,11 +359,13 @@ import {
 } from './codex-proxy-host.desktop.js';
 import { createDesktopMcpProviders } from '../mcp-integrations/mcp-providers.js';
 import { clearHostToolProviders } from '../mcp-integrations/hostToolCaller.js';
-import { appendPluginMarketDiscoveryPolicy, getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
+import { appendPluginMarketDiscoveryPolicy, getGhostRosterSnapshot } from '../mcp-integrations/ghost.desktop.js';
 
-const getEngineGhostRosterPrompt = (ctx: { workingDir?: string }): string => (
-  ctx.workingDir?.trim() ? appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt(ctx)) : ''
-);
+const getEngineGhostRosterSnapshot = (ctx: { workingDir?: string }): { prompt: string; visibleCount: number | null } => {
+  const snapshot = getGhostRosterSnapshot(ctx);
+  return ctx.workingDir?.trim() ? { ...snapshot, prompt: appendPluginMarketDiscoveryPolicy(snapshot.prompt) } : snapshot;
+};
+const getEngineGhostRosterPrompt = (ctx: { workingDir?: string }): string => getEngineGhostRosterSnapshot(ctx).prompt;
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../cindy-brain/startupGhostTool.js';
 import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
@@ -1077,7 +1081,16 @@ export function getMaker(): Maker {
         if (!session || session.instanceId !== context.sessionInstanceId || isAppSessionBoundaryPending()) {
           throw new Error('Question caller is no longer active');
         }
-        return session.manageAsyncUserQuestions(input);
+        const result = session.manageAsyncUserQuestions(input);
+        if (input.action === 'withdraw' && result.results) {
+          for (const item of result.results) {
+            if (item.status === 'not_pending') {
+              reconcilePendingAsyncQuestionNotPending(session.id, item.request_id);
+              reconcileAsyncQuestionNotPending(session.id, item.request_id);
+            }
+          }
+        }
+        return result;
       },
       askUserQuestionAsync: (
         context: import('@cindy/mcps').LiziMcpSessionContext,
@@ -1791,7 +1804,7 @@ export function getMaker(): Maker {
         }),
       getCodexSubagentIdentity: ({ childThreadId }) =>
         getObservedCodexSubagentIdentity(childThreadId),
-      getCodexBudgetRequestId,
+      getCodexBudgetResponse,
       hasCodexUpstreamServerError,
       getRejectedCodexDownshiftModel,
       getObservedCodexUpstreamCapacity,
@@ -2010,6 +2023,7 @@ export function getMaker(): Maker {
         await settleLocalPiPackageRuntimeSnapshot(maker, snapshot, callerSessionId, publishOutcome, createRetirementFailureEvent);
       },
       getGhostRosterPrompt: getEngineGhostRosterPrompt,
+      getGhostRosterSnapshot: getEngineGhostRosterSnapshot,
       probeRemotePiProviderEndpoint: async (remoteHostId, baseUrl) => {
         const host = getRemoteSshPool().get(remoteHostId);
         if (!host || host.getStatus() !== 'ready') return false;

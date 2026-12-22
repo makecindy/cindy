@@ -11,6 +11,7 @@ import { getSessionProvider, hasSessionProvider, normalizeSessionProviderId, set
 import { unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { resolveDeviceHandoffWindow, resolveRemoteProviderRoute, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { remoteWindowFailureMessage } from './modelSelectionDiagnosticsCore.js';
 import { projectPendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import {
   acceptSessionRuntimeMutation, deferSessionRuntimeAxisMutation, getPendingSessionRuntimeMutation,
@@ -207,11 +208,13 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     const verifyWindowOnSend = orcaSelectionOnSend || ownerWindowRebuild;
     let wireModelId: string | undefined;
     let verifiedCurrentWindow: number | undefined;
+    let remoteCatalogStale: boolean | undefined;
     const recheckExecutor = (verifyExecutionRouteOnApply || orcaSelectionOnSend || (ownerWindowRebuild && agentKind !== 'codex')) && runtimeStatus.agentDeviceId;
     if (recheckExecutor) {
       const catalog = await readUsableAgentDeviceCatalog(
         recheckExecutor, agentKind, model, targetProviderId,
       );
+      remoteCatalogStale = catalog.stale;
       if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
       assertRuntimeOwnerCurrent();
       if (startSelectedDeviceRuntime) {
@@ -240,7 +243,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       if (runtimeStatus.sdkSessionId && (!targetContextWindow || agentKind === 'pi')) {
         throwIpcError('PRECONDITION_FAILED', agentKind === 'pi'
           ? 'Pi final context window on the execution computer could not be verified; runtime selection was not changed'
-          : 'target context window could not be verified; runtime selection was not changed');
+          : remoteWindowFailureMessage(runtimeStatus.model, model, remoteCatalogStale));
       }
     }
     if (live && isSessionInTurn(sessionId)) {

@@ -85,6 +85,7 @@ import { createHostContextRecoveryWiring } from './context-recovery-wiring.ts';
 import { CODEX_HISTORY_OVERSIZED_REASON, CODEX_LIVE_TAIL_OVERSIZED_BYTES } from '@cindy/maker-core';
 import { createHostContextRecoveryRollover } from './context-recovery-assembly.ts';
 import { createHostAgentHandoffPending } from './handoff-pending.ts';
+import { rotateOversizedBotCanonicalSessions, DEFAULT_BOT_CANONICAL_ROTATION_POLICY } from '../../../desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts';
 import { createHostSessionHandoff } from './session-handoff.ts';
 import { markCodexPlanInterrupted, writeCodexPlanUpdate } from '../../../desktop/src/main/localDb/codexPlanState.ts';
 import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/planReconcile.ts';
@@ -3434,6 +3435,29 @@ test('steering a queued row takes it out of the queue, as the desktop does', asy
   await h.queue.dispose();
 });
 
+test('ordinary queued input settles a lost Host terminal without a steer or another wake', async t => {
+  const h = createHarness();
+  const id = 'queued-before-host-idle';
+  t.after(async () => { t.mock.timers.reset(); await h.queue.dispose(); });
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  const generation = session.getTurnGeneration();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' });
+  await settle();
+  t.mock.timers.tick(2_000);
+  await settle();
+  assert.deepEqual(session.sent, ['first']);
+  session.getObservedCurrentTurnTerminal = () => session.getTurnGeneration() === generation
+    ? { kind: 'done', generation } : { kind: 'none' };
+  session.running = false;
+  for (let i = 0; i < 20; i++) { t.mock.timers.tick(250); await settle(); }
+  assert.deepEqual(session.sent, ['first', 'second']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  assert.equal(session.aborted, 0);
+  assert.deepEqual(session.steerMessages, []);
+});
+
 test('FB-1022 queued steer settles a lost Host terminal before dispatching FIFO', async t => {
   const ended = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -5081,6 +5105,104 @@ async function assembledRecovery(t, overrides = {}) {
   const rows = (id, role) => db.db.prepare('SELECT client_id, content FROM messages WHERE session_id = ? AND role = ?').all(id, role);
   const marker = id => JSON.parse(rows(id, 'context_rebuild').at(-1).content);
   return { db, h, handoffs, runtimes, overflow, rows, marker };
+}
+
+test('canonical rotation handoffs respect committed local and synced clears, including delayed writes', async t => {
+  const writer = { profile: 'test', assertCurrent() {} };
+  const { db, h, handoffs } = await assembledRecovery(t, {
+    sessionControlAdmission: { profile: 'test', current: () => writer },
+  });
+  const id = 'bot-clear';
+  await db.createTask(id);
+  const initial = handoffs.readGeneration(id);
+  handoffs.set(id, 'before sync', initial);
+  assert.equal(await h.queue.applyCompanionClearBoundary(id, 500, () => {}), true);
+  assert.equal(await handoffs.peek(id), null);
+  handoffs.set(id, 'delayed rotation', initial);
+  assert.equal(await handoffs.peek(id), null);
+  const synced = handoffs.readGeneration(id);
+  handoffs.set(id, 'after sync', synced);
+  assert.equal(await h.queue.applyCompanionClearBoundary(id, 500, () => {}), false);
+  assert.equal(await handoffs.peek(id), 'after sync');
+  await h.queue.sessionControls().clearSession(id, new Date(600).toISOString());
+  assert.equal(await handoffs.peek(id), null);
+  handoffs.set(id, 'late after local clear', synced);
+  assert.equal(await handoffs.peek(id), null);
+});
+
+for (const scenario of ['empty', 'consumed', 'post-commit lookup failed']) {
+  test(`canonical rotation carries history through the first accepted input (${scenario})`, async t => {
+    const { db, h, handoffs, marker, rows } = await assembledRecovery(t);
+    const id = 'bot-main';
+    await db.createTask(id);
+    db.db.prepare("UPDATE sessions SET source = 'bot', sdk_session_id = 'native' WHERE id = ?").run(id);
+    db.db.prepare("INSERT INTO bot_profiles (id, display_name, canonical_session_id, created_at, updated_at) VALUES ('bot', 'Bot', ?, 1, 1)").run(id);
+    db.db.prepare("INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('link', 'bot', ?, 'canonical', 1)").run(id);
+    if (scenario === 'consumed') handoffs.set(id, 'older summary');
+    await enqueue(h, id, { clientId: 'before', text: 'remember the blue folder' });
+    const finish = async session => {
+      session.emit({ type: 'done', data: {}, sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId });
+      await waitFor(() => !h.queue.isTurnRunning(id) && !h.queue.hasPendingQueuedWork(id));
+    };
+    const previous = h.maker.getSession(id);
+    assert.equal(previous.sent[0], (scenario === 'consumed' ? 'older summary\n\n' : '') + 'remember the blue folder');
+    await finish(previous);
+    assert.equal(await handoffs.peek(id), null);
+    const owner = getCurrentDbClientSnapshot();
+    const failLookup = scenario === 'post-commit lookup failed';
+    const clearCache = t.mock.method(handoffs, 'clear');
+    let lookupFailed = false;
+    if (failLookup) {
+      const commit = owner.client.tx;
+      t.mock.method(owner.client, 'tx', async (...args) => {
+        const result = await commit(...args);
+        t.mock.method(owner.client.drizzle, 'select', () => {
+          lookupFailed = true;
+          throw new Error('background read timed out');
+        }, { times: 1 });
+        return result;
+      }, { times: 1 });
+    }
+    const rotated = await rotateOversizedBotCanonicalSessions({
+      client: owner.client, assertCurrent: () => assert.equal(getCurrentDbClientSnapshot(), owner),
+      pendingHandoff: handoffs, closeSession: h.maker.closeSession,
+      policy: { ...DEFAULT_BOT_CANONICAL_ROTATION_POLICY, hardMessages: 1 },
+    });
+    assert.equal(lookupFailed, failLookup);
+    assert.equal(rotated.length, 1);
+    assert.deepEqual(clearCache.mock.calls.map(call => call.arguments), failLookup ? [[id]] : []);
+    const { handoff } = marker(id);
+    assert.match(handoff, /remember the blue folder/);
+    const cold = () => createHostAgentHandoffPending({ getOwner: getCurrentDbClientSnapshot, publish() {}, log: quiet });
+    assert.equal(await cold().peek(id), handoff);
+    const text = scenario === 'empty' ? 'continue' : 'Use this option';
+    const refused = [];
+    const create = h.maker.createSession;
+    h.maker.createSession = async opts => {
+      const session = await create(opts);
+      const send = session.send;
+      session.send = async (input, options) => {
+        if (refused.length) return send(input, options);
+        refused.push(typeof input === 'string' ? input : input.content);
+        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      };
+      return session;
+    };
+    await h.queue.enqueue(id, { clientId: 'refused', text });
+    await waitFor(() => refused.length && h.queue.projection(id).error);
+    assert.deepEqual(refused, [handoff + '\n\n' + text]);
+    assert.equal(marker(id).consumed, false);
+    await h.queue.retryLastError(id);
+    await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+    const current = h.maker.getSession(id);
+    assert.deepEqual(current.sent, refused);
+    await waitFor(() => marker(id).consumed);
+    assert.equal(await cold().peek(id), null);
+    assert.deepEqual(rows(id, 'user').map(row => row.content), ['remember the blue folder', text]);
+    await finish(current);
+    await enqueueUntilSent(h, id, { clientId: 'after', text: 'next' }, 2);
+    assert.equal(current.sent[1], 'next');
+  });
 }
 
 test('context usage: a turn\'s end writes the task\'s context tokens and window to its row', { timeout: 30_000 }, async t => {
@@ -12921,7 +13043,7 @@ test('session writer clear cannot commit during a home change and succeeds after
   const writer = { profile: 'test', assertCurrent() {} };
   const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => writer } });
   t.after(() => h.queue.dispose());
-  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at,list_message_count) VALUES (?,'desktop','active',1,1,4)", [id]);
   const at = new Date(500).toISOString();
   const release = tryBeginSessionWrite(id, 'handover');
   try {
@@ -12929,7 +13051,8 @@ test('session writer clear cannot commit during a home change and succeeds after
     assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, null);
   } finally { release(); }
   await h.queue.sessionControls().clearSession(id, at);
-  assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, 500);
+  assert.deepEqual(await unitDatabase.queryOne('SELECT cleared_at, list_message_count FROM sessions WHERE id = ?', [id]),
+    { cleared_at: 500, list_message_count: null });
 });
 
 test('session writer clear survives a new queue reading the SQLite boundary', async t => {

@@ -237,9 +237,13 @@ const LABELS: Record<string, string> = {
   PageUp: "PgUp",
   PageDown: "PgDn",
   ControlLeft: "Ctrl",
+  ControlRight: "Ctrl",
   AltLeft: "Alt",
+  AltRight: "Alt",
   ShiftLeft: "Shift",
+  ShiftRight: "Shift",
   MetaLeft: "Meta",
+  MetaRight: "Meta",
   ArrowLeft: "←",
   ArrowRight: "→",
   ArrowUp: "↑",
@@ -390,6 +394,8 @@ export function RemoteDesktopSession({
   const landscape =
     systemSideRail ||
     (!tableRegion && orientationSize.width > orientationSize.height);
+  const androidLandscapeInsets =
+    Platform.OS === "android" && landscape ? insets : undefined;
   const sideRailWidth = Math.max(60, geometry.insets.right + spacing.md);
   const statusReservation = geometry.regions.filter(
     (r) =>
@@ -474,6 +480,8 @@ export function RemoteDesktopSession({
     width: number;
     height: number;
   } | null>(null);
+  const deviceShapeRef = useRef(deviceShape);
+  deviceShapeRef.current = deviceShape;
   const [windowsOpen, setWindowsOpen] = useState(false);
   useEffect(() => {
     setWindowsOpen(false);
@@ -616,6 +624,7 @@ export function RemoteDesktopSession({
   const [showMouseButtons, setShowMouseButtons] = useMouseButtonsPreference();
   const [keyboard, setKeyboard] = useState(false);
   const [fullKeys, setFullKeys] = useState(false);
+  const [compositionText, setCompositionText] = useState("");
   const [keyboardFocusRequest, setKeyboardFocusRequest] = useState(0);
   const [fieldTap, setFieldTap] = useState<{ lease: string; sequence: number } | null>(null);
   const fullKeysRef = useRef(fullKeys);
@@ -758,6 +767,7 @@ export function RemoteDesktopSession({
   useEffect(() => {
     const enabled = keyboard && !fullKeys && focused && canInput;
     if (!enabled) {
+      setCompositionText("");
       send({ type: "keyboard", enabled: false });
       Keyboard.dismiss();
       return;
@@ -851,6 +861,7 @@ export function RemoteDesktopSession({
         hostCaps?.deviceId !== deviceId ||
         hostCaps.value.channelRequests !== true ||
         (message.op === "heartbeat" && hostCaps.value.signalingContinuity !== true) ||
+        (message.op === "switchDisplay" && hostCaps.value.multiDisplay !== true) ||
         !("lease" in message) ||
         message.lease !== lease.lease ||
         !isRemoteDesktopChannelRequest(message)
@@ -858,7 +869,13 @@ export function RemoteDesktopSession({
         return relay();
       const outcome = await sendOverChannel(message, preSend);
       if (outcome.kind === "result") return outcome.value as T;
-      if (outcome.kind === "relay") return relay();
+      if (
+        outcome.kind === "relay" ||
+        (message.op === "switchDisplay" &&
+          (outcome.code === "INVALID_REQUEST" ||
+            outcome.code === "DESKTOP_CHANNEL_UNSUPPORTED"))
+      )
+        return relay();
       throw Object.assign(new Error(outcome.code), { code: outcome.code });
     },
     [deviceId, sendOverChannel],
@@ -1701,6 +1718,8 @@ export function RemoteDesktopSession({
           width: next.display.width,
           height: next.display.height,
           fillHeight: landscape,
+          extendedKeys: result.extendedKeys === true,
+          macKeyboard: Platform.OS === "ios",
           audio:
             result.systemAudio &&
             videoSettingsRef.current.audio &&
@@ -2033,7 +2052,17 @@ export function RemoteDesktopSession({
       })
         .then((result) => {
           const shape = liveScreenShape(result.shape);
-          if (shape && active.current === current)
+          const known = deviceShapeRef.current;
+          if (
+            shape &&
+            active.current === current &&
+            !(
+              known &&
+              known.lease === current.lease &&
+              known.width === shape.width &&
+              known.height === shape.height
+            )
+          )
             setDeviceShape({ lease: current.lease, ...shape });
           if (
             active.current !== current ||
@@ -2446,7 +2475,12 @@ export function RemoteDesktopSession({
         }
         break;
       case "channelClosed":
-        if (privacyRequired.current && viewerMedia.matches(message.attemptId))
+        if (
+          privacyRequired.current &&
+          !settingInFlight.current &&
+          !viewerMedia.waitingForDisplay &&
+          viewerMedia.matches(message.attemptId)
+        )
           fail(new Error("DESKTOP_STOPPED"));
         break;
       case "channelRequestState":
@@ -2813,6 +2847,14 @@ export function RemoteDesktopSession({
           latencyMs: metric(message.latencyMs),
           at: Date.now(),
         });
+        break;
+      }
+      case "composition": {
+        setCompositionText(
+          message.active === true && typeof message.text === "string"
+            ? message.text
+            : "",
+        );
         break;
       }
       case "fieldTap": {
@@ -3367,6 +3409,11 @@ export function RemoteDesktopSession({
       if (active.current !== current) return;
       if (remoteDesktopErrorCode(cause) === "DESKTOP_DISPLAY_BUSY")
         setWindowTarget(displayId);
+      else if (
+        serial === undefined &&
+        remoteDesktopErrorCode(cause) === "DESKTOP_INPUT_UNSUPPORTED"
+      )
+        void connect(displayId);
       else fail(cause);
     } finally {
       if (active.current === current) {
@@ -3799,14 +3846,17 @@ export function RemoteDesktopSession({
     if (caps?.platform === "darwin") {
       const mac: Record<string, string> = {
         ControlLeft: "Control",
+        ControlRight: "Control",
         AltLeft: "Option",
+        AltRight: "Option",
         MetaLeft: "Command",
+        MetaRight: "Command",
         Enter: "Return",
         Delete: "⌦",
       };
       if (mac[code]) return mac[code];
     }
-    if (code === "MetaLeft")
+    if (code === "MetaLeft" || code === "MetaRight")
       return caps?.platform === "win32"
         ? "Win"
         : caps?.platform === "linux"
@@ -4237,6 +4287,45 @@ export function RemoteDesktopSession({
     },
     [resetKeySurfaceState, send],
   );
+  const switchRemoteInputSource = useCallback(async () => {
+    const current = active.current;
+    if (
+      !current ||
+      !current.controlling ||
+      viewOnlyRef.current ||
+      !frameReady ||
+      screenPlugin
+    )
+      return;
+    if (
+      capsRef.current?.deviceId === deviceId &&
+      capsRef.current.value.switchInputSource
+    ) {
+      const switched = await viewerSession.current
+        ?.switchInputSource()
+        .catch(() => false);
+      if (switched) return;
+    }
+    if (
+      active.current !== current ||
+      !current.controlling ||
+      viewOnlyRef.current
+    )
+      return;
+    const keys =
+      capsRef.current?.value.platform === "win32"
+        ? ["MetaLeft", "Space"]
+        : ["ControlLeft", "Space"];
+    send({
+      type: "events",
+      events: [
+        ...keys.map((code) => ({ kind: "key" as const, code, down: true })),
+        ...[...keys]
+          .reverse()
+          .map((code) => ({ kind: "key" as const, code, down: false })),
+      ],
+    });
+  }, [deviceId, frameReady, screenPlugin, send, viewerSession]);
   const keySurface = {
     onKeyDown: (code: string) => {
       const feedback = remotePresentation?.keyFeedbackForSkin
@@ -4248,6 +4337,12 @@ export function RemoteDesktopSession({
       void feedback?.catch(() => {});
     },
     platform: caps?.platform,
+    extendedKeys: caps?.extendedKeys === true,
+    onSwitchInputSource: screenPlugin
+      ? undefined
+      : () => {
+          void switchRemoteInputSource();
+        },
     enabled: canInput && appState === "active",
     allowInput: foldKeyInputAllowed,
     resyncRef: keyResync,
@@ -4749,12 +4844,13 @@ export function RemoteDesktopSession({
                 StyleSheet.absoluteFill,
                 {
                   bottom:
-                    Platform.OS === "ios" || landscape ? 0 : toolbarSize.height,
+                    androidLandscapeInsets?.bottom ??
+                    (Platform.OS === "ios" || landscape ? 0 : toolbarSize.height),
                   right:
                     Platform.OS === "ios"
                       ? 0
                       : landscape
-                        ? toolbarSize.width
+                        ? toolbarSize.width + (androidLandscapeInsets?.right ?? 0)
                         : 0,
                 },
               ]}
@@ -5029,6 +5125,11 @@ export function RemoteDesktopSession({
                 paddingLeft: landscape ? 0 : edgePadding.paddingLeft,
                 paddingBottom: keyboard || nativeKeyboard ? 0 : insets.bottom,
               },
+              androidLandscapeInsets && {
+                right: androidLandscapeInsets.right,
+                bottom: androidLandscapeInsets.bottom,
+                paddingBottom: 0,
+              },
               Platform.OS === "ios" && {
                 backgroundColor: "transparent",
                 ...(landscape
@@ -5154,6 +5255,40 @@ export function RemoteDesktopSession({
             onPress={back}
           />
         </View>
+      )}
+      {keyboard && !panelKeys && compositionText.length > 0 && (
+        <Animated.View
+          testID="remoteDesktop.imePreedit"
+          pointerEvents="none"
+          style={[
+            styles.imePreeditAnchor,
+            landscapeKeyboardOverlay && keyboardMotion.panelStyle,
+            {
+              bottom:
+                (foldLayout
+                  ? geometry.height - foldControls.y - foldControls.height
+                  : 0) +
+                (keyboardPanelHeight || KEY_BAR_HEIGHT) +
+                spacing.xs,
+            },
+            foldLayout && {
+              left: foldControls.x,
+              right: undefined,
+              width: foldControls.width,
+            },
+          ]}
+        >
+          <View style={styles.imePreeditPill}>
+            <Text
+              testID="remoteDesktop.imePreeditText"
+              numberOfLines={1}
+              ellipsizeMode="head"
+              style={styles.imePreeditText}
+            >
+              {compositionText}
+            </Text>
+          </View>
+        </Animated.View>
       )}
       {keyboard && (
         <RemoteKeyboardPanel
@@ -5310,6 +5445,7 @@ export function RemoteDesktopSession({
             right: insets.right,
           }}
           hidden={operations}
+          focused={focused}
           labels={{
             menu: t("remoteDesktop.deviceMenu"),
             orientation: t("remoteDesktop.orientation"),
@@ -5461,6 +5597,27 @@ const makeStyles = (colors: ThemeColors) =>
       height: KEY_BAR_HEIGHT,
       alignItems: "center",
       justifyContent: "center",
+    },
+    imePreeditAnchor: {
+      position: "absolute",
+      left: spacing.md,
+      right: spacing.md,
+      alignItems: "center",
+      zIndex: 4,
+    },
+    imePreeditPill: {
+      maxWidth: "90%",
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.pill,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border,
+    },
+    imePreeditText: {
+      color: colors.textPrimary,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
     },
   });
 

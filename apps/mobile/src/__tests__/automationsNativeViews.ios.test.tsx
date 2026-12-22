@@ -13,6 +13,7 @@ import {
 } from '@/scheduler/AutomationDetailSheet.ios';
 import { AutomationFormSheet } from '@/scheduler/AutomationFormSheet.ios';
 import type { HostedAutomationItem } from '@/scheduler/automationsModel';
+import { MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
 
 const h = vi.hoisted(() => ({
   props: new Map<string, any>(),
@@ -135,6 +136,8 @@ vi.mock('@/scheduler/automationsLocalizer', () => ({
     translate: (_key: string, fallback: string) => fallback,
   },
 }));
+
+vi.mock('@/scheduler/useAutomationsData', () => ({ MAX_RUNS_LIMIT: 100 }));
 
 vi.mock('@expo/ui', () => ({
   Host: ({ children }: any) => createElement('div', { 'data-native': 'Host' }, children),
@@ -457,7 +460,7 @@ describe('iOS native automations views', () => {
       },
     ];
 
-    await act(async () => {
+    const renderDetail = (item: HostedAutomationItem) => act(async () => {
       root.render(
         <AutomationDetailModal
           visible
@@ -465,7 +468,7 @@ describe('iOS native automations views', () => {
           onSnapChange={vi.fn()}
           onClose={vi.fn()}
           onClosed={onClosed}
-          item={sampleItem}
+          item={item}
           runs={runs}
           runsLoading={false}
           runsError={null}
@@ -482,6 +485,8 @@ describe('iOS native automations views', () => {
       );
     });
 
+    await renderDetail(sampleItem);
+    expect(container.textContent).not.toContain('automations.expiredRetention');
     expect(h.props.get('automations.detailSheet').nativeContent).toBe(true);
     h.props.get('automations.detailSheet').onClosed();
     expect(onClosed).toHaveBeenCalledTimes(1);
@@ -508,6 +513,13 @@ describe('iOS native automations views', () => {
     expect(onOpenSession).toHaveBeenCalledWith('sess-1', 'run-1');
     h.props.get('automations.run.delete.run-1').onPress();
     expect(onDeleteRun).toHaveBeenCalledWith('run-1');
+
+    const expired = { ...sampleItem.schedule, status: 'expired' as const };
+    await renderDetail({ ...sampleItem, schedule: expired });
+    expect(container.textContent).toContain('automations.expiredRetention');
+    await renderDetail({ ...sampleItem, schedule: { ...expired, source: 'project' } });
+    expect(container.textContent).toContain('automations.projectManagedHint');
+    expect(container.textContent).not.toContain('automations.expiredRetention');
   });
 
   it('submits create form using native Picker, DatePicker (exact minute), and IME-safe native TextField state', async () => {
@@ -566,5 +578,56 @@ describe('iOS native automations views', () => {
       }),
     );
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { count: MAX_RUNS_LIMIT, hasMoreRuns: false, capped: true },
+    { count: 40, hasMoreRuns: false, capped: false },
+    { count: MAX_RUNS_LIMIT, hasMoreRuns: true, capped: false },
+  ])('puts the capped footnote under the last run only at the cap with nothing left to load ($count runs, hasMoreRuns $hasMoreRuns)', async ({ count, hasMoreRuns, capped }) => {
+    const runs: RemoteScheduleRun[] = Array.from({ length: count }, (_, i) => ({
+      id: `run-${i + 1}`,
+      scheduleId: 'sched-1',
+      status: 'skipped',
+      firedAt: 100_000 - i,
+    }));
+
+    await act(async () => {
+      root.render(
+        <AutomationDetailModal
+          visible
+          snap="half"
+          onSnapChange={vi.fn()}
+          onClose={vi.fn()}
+          item={sampleItem}
+          runs={runs}
+          runsLoading={false}
+          hasMoreRuns={hasMoreRuns}
+          runsError={null}
+          busy={false}
+          onRunNow={vi.fn()}
+          onToggleStatus={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onOpenSession={vi.fn()}
+          onMarkAllRead={vi.fn()}
+          onDeleteRun={vi.fn()}
+          onRetryRuns={vi.fn()}
+          onLoadMoreRuns={vi.fn()}
+        />,
+      );
+    });
+
+    const footnote = container.querySelector('[data-testid="automations.detail.runsCapped"]');
+    const loadMore = container.querySelector('[data-testid="automations.detail.loadMoreRuns"]');
+    const lastRun = container.querySelector(`[data-testid="automations.run.run-${count}"]`);
+    expect(lastRun).not.toBeNull();
+    expect(loadMore !== null).toBe(hasMoreRuns);
+    expect(footnote?.textContent ?? null).toBe(
+      capped ? `automations.detail.runsCapped:{"count":${MAX_RUNS_LIMIT}}` : null,
+    );
+    if (footnote) {
+      expect(lastRun!.compareDocumentPosition(footnote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 });

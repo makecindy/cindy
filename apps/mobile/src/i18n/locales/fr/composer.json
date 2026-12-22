@@ -15,6 +15,10 @@
     "removeFailed": "Retirer la pièce jointe en échec {{name}}",
     "cancelUpload": "Annuler l'envoi de {{name}}",
     "uploadFailed": "{{name}} · Échec de l'envoi",
+    "preparing": "Préparation…",
+    "uploadingPercent": "Envoi {{percent}} %",
+    "uploadPercent": "{{percent}} %",
+    "processing": "Traitement…",
     "collapsedBadge": "{{count}} pièces jointes, touchez pour développer",
     "imageNotAnnotatable": "Cette image ne peut pas être annotée ni transférée.",
     "downloadOriginalFailed": "Impossible de télécharger l'image d'origine. Réessayez plus tard (HTTP {{status}}).",
@@ -144,7 +148,6 @@
     "preparing": "Préparation de la reconnaissance vocale…",
     "accessibilityAction": "Maintenir pour parler",
     "notice": {
-      "notHeard": "Je n’ai pas compris. Réessayez",
       "micDenied": "Autorisez d’abord l’accès au micro",
       "unsupported": "La reconnaissance vocale sur l’appareil n’est pas disponible ici",
       "failed": "Impossible de commencer l’écoute. Maintenez à nouveau"

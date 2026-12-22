@@ -1451,6 +1451,7 @@
     "fit": "Ajuster à la fenêtre",
     "display": "Écran",
     "displayNumber": "Écran {{number}}",
+    "displayNamed": "Écran {{number}} ({{name}})",
     "followWindow": "Suivre la fenêtre active",
     "moveWindowHere": "Déplacer la fenêtre active ici",
     "windowOnDisplay": "Fenêtre sur {{display}} · Afficher",
@@ -1557,7 +1558,25 @@
       "fixedHint": "Redimensionner la fenêtre ne changera que le zoom. La résolution d’origine sera rétablie à la déconnexion.",
       "applyResolution": "Appliquer la résolution",
       "windowResolutionHint": "Redimensionnez la fenêtre pour ajuster la résolution et les proportions de l’écran distant. La résolution d’origine est rétablie à la déconnexion.",
-      "resolutionHint": "Les changements de résolution s'appliquent au moniteur distant réel."
+      "resolutionHint": "Les changements de résolution s'appliquent au moniteur distant réel.",
+      "displayWindowOpen": "Ouverte",
+      "openInNewWindow": "Nouvelle fenêtre",
+      "openAllDisplays": "Ouvrir tous les écrans",
+      "openDisplayFailed": "Impossible d’ouvrir la fenêtre de l’écran",
+      "audioInOtherWindow": "Le son est diffusé dans une autre fenêtre de cet ordinateur",
+      "detachDisplayWindow": "Détacher {{display}} dans une nouvelle fenêtre",
+      "mergeAllDisplays": "Tout fusionner dans cette fenêtre",
+      "mergeIntoWindow": "Fusionner",
+      "dragToDetachHint": "Relâchez pour ouvrir {{display}} dans une nouvelle fenêtre",
+      "confirmDisconnectAllHint": "Toutes les fenêtres d’écran séparées seront fermées et la connexion au bureau à distance prendra fin. Les applications de l’ordinateur resteront en cours d'exécution.",
+      "returnToMainWindow": "Ramener dans la fenêtre principale",
+      "detachToNewWindow": "Détacher dans une nouvelle fenêtre",
+      "dropToMergeSlot": "Relâchez pour fusionner ici",
+      "dragToMergeHint": "Relâchez pour fusionner {{display}} dans la fenêtre cible",
+      "dragChildToMergeHint": "Glissez {{display}} vers une autre barre d’onglets pour fusionner",
+      "switchInputSource": "Changer la méthode de saisie distante",
+      "localIme": "Utiliser la méthode de saisie locale",
+      "localImeHint": "Utilise par défaut la méthode de saisie de l’ordinateur distant. Activez cette option s’il ne dispose pas d’une méthode de saisie adaptée."
     },
     "settingUnsupported": "Cet ordinateur ne prend pas encore en charge ce paramètre",
     "privacyScreen": "Écran de confidentialité pendant la connexion",
@@ -3631,6 +3650,7 @@
         "dbSlimmingBackupDirectoryFailed": "Impossible de choisir un dossier de sauvegarde. Réessayez.",
         "dbSlimmingScanFailed": "Impossible d'analyser la base de données. Réessayez.",
         "dbSlimmingScheduleFailed": "Impossible de planifier le nettoyage de la base de données. Relancez l'analyse et réessayez.",
+        "dbSlimmingRestartRefused": "Cindy n’a pas pu redémarrer pour nettoyer la base de données. Rien n’a été modifié. Réessayez plus tard",
         "dbSlimmingBackupMissing": "Dernière sauvegarde de nettoyage introuvable.",
         "dbSlimmingBackupOpenFailed": "Impossible d'ouvrir l'emplacement de la sauvegarde de nettoyage. Réessayez.",
         "dbSlimmingReportTasks": "{{deleted}} tâches supprimées (suppression douce) et {{archived}} tâches archivées seront nettoyées",
@@ -3671,6 +3691,11 @@
         "cancelButton": "Annuler",
         "confirmCleanup": "Nettoyer {{size}}",
         "confirmCleanupNoSize": "Nettoyer",
+        "cleanupProtectionUnavailable": "Cindy n’a pas pu vérifier quels fichiers sont encore utilisés. Relancez le nettoyage plus tard.",
+        "cleanupInterrupted": "Nettoyage interrompu. Cindy n’a pas pu vérifier quels fichiers sont encore utilisés. Espace libéré : {{size}}. Éléments ignorés : {{skipped}}. Réessayez plus tard.",
+        "cleanupTmpDone": "Fichiers temporaires supprimés : {{removed}}.",
+        "cleanupTmpIncomplete": "Fichiers temporaires supprimés : {{removed}}. Échecs de suppression : {{skipped}}. Réessayez plus tard.",
+        "cleanupPartial": "Espace libéré : {{size}}. Éléments non nettoyés : {{skipped}}. Réessayez plus tard.",
         "cleanupDoneToast": "{{size}} libérés",
         "cleanupFailed": "Échec du nettoyage",
         "cleanupResult": "Nettoyage terminé, {{size}} libérés ; {{skipped}} éléments ont été ignorés par sécurité car leur état a changé",
@@ -5671,6 +5696,8 @@
         "codexResetCredits": "{{count}} crédit(s) de réinitialisation de limite"
       },
       "localAccount": {
+        "usePi": "Utiliser la connexion locale de Pi",
+        "piUnavailable": "La connexion locale de Pi est indisponible. Connectez-vous avec Google.",
         "useClaude": "Se connecter avec Claude Code",
         "unavailable": "Le Claude Code intégré n'est pas encore prêt. Réessayez dans un instant."
       },
@@ -8117,7 +8144,7 @@
             "requireMention": "Exiger une @mention dans les groupes",
             "requireMentionHint": "Si cette option est activée, Cindy répond uniquement aux messages de groupe qui la mentionnent avec @, y compris dans les fils et les réponses directes à Cindy. Les discussions privées ne sont pas concernées.",
             "alwaysUseThread": "Toujours répondre dans un fil",
-            "alwaysUseThreadHint": "Si cette option est activée, Cindy utilise un fil pour chaque réponse. Sinon, Cindy répond là où le message a été envoyé, sans ouvrir de nouveau fil.",
+            "alwaysUseThreadHint": "Si cette option est activée, Cindy utilise un fil pour chaque réponse. Sinon, Cindy répond par défaut là où le message a été envoyé, sans imposer de fil.",
             "overrides": "Réponses en fil par groupe",
             "overrideCount_many": "{{count}} groupes configurés",
             "overrideCount_one": "{{count}} groupe configuré",
@@ -9190,6 +9217,19 @@
           "hint": "Si activé, les autres membres qui mentionnent le bot reçoivent aussi une réponse, avec le projet et le modèle de ce groupe. Leurs questions s’exécutent au plus en révision automatique : les actions demandent toujours votre accord ; vos propres questions utilisent les autorisations du groupe.",
           "guard": "Si vous n’écrivez pas dans le groupe, les membres sont mis en pause après {{limit}} questions d’affilée, jusqu’à ce que vous y mentionniez le bot ou cliquiez sur Reprendre. Les commandes ne marchent que pour vous.",
           "paused": "En pause pour les membres : ils ont posé {{limit}} questions d’affilée pendant votre absence.",
+          "guardUnlimited": "Sans limite : les membres continuent de recevoir des réponses en votre absence, ce qui consomme en continu votre quota de modèle. Les commandes ne marchent que pour vous.",
+          "limit": {
+            "label": "Questions d’affilée en votre absence",
+            "times": "{{limit}} questions",
+            "default": "{{limit}} questions (par défaut)",
+            "unlimited": "Sans limite"
+          },
+          "unlimitedConfirm": {
+            "title": "Supprimer la limite de questions des membres dans {{name}} ?",
+            "description": "Le bot continuera de répondre aux membres en votre absence, sans pause, et consommera en continu votre quota de modèle.",
+            "confirm": "Supprimer la limite",
+            "cancel": "Annuler"
+          },
           "resume": "Reprendre",
           "chip": "Membres autorisés",
           "pausedChip": "Membres en pause",
@@ -12389,7 +12429,39 @@
     "title": "Impossible d'ouvrir les données locales",
     "description": "Réessayez, ou revenez aux options de connexion et choisissez à nouveau un mode.",
     "retry": "Réessayer",
-    "backToLogin": "Retour à la connexion"
+    "backToLogin": "Retour à la connexion",
+    "guestAdoption": {
+      "title": "Récupérer le contenu créé sans connexion ?",
+      "description": "Une copie est ajoutée à ce compte. Rien n’est retiré du mode non connecté.",
+      "items": {
+        "tasks": "Tâches",
+        "projects": "Projets",
+        "schedules": "Tâches planifiées",
+        "memory": "Mémoire",
+        "partners": "Amis",
+        "customProviders": "Fournisseurs personnalisés",
+        "nativeSubscriptions": "Abonnements Claude / Codex"
+      },
+      "transferNote": "Passe sur ce compte",
+      "hint": "Les plugins, connexions MCP, discussions de groupe avec les amis et discussions entre amis ne sont pas repris · Avec « Plus tard », nous ne vous le redemanderons pas",
+      "accept": "Récupérer",
+      "decline": "Plus tard",
+      "adoptingTitle": "Récupération en cours…",
+      "resumingTitle": "Reprise en cours…",
+      "adoptingDescription": "Cela peut prendre quelques minutes. Si vous quittez, rien n’est perdu : la récupération reprendra au prochain lancement.",
+      "progressLabel": "Progression",
+      "phase": {
+        "copying": "Copie des données",
+        "pruning": "Préparation de la sélection",
+        "files": "Copie des projets et de la mémoire",
+        "finishing": "Finalisation"
+      },
+      "failedTitle": "La récupération n’a pas abouti",
+      "failedDescription": "Le contenu du mode non connecté n’a pas changé. Vous pouvez réessayer.",
+      "skip": "Ne pas récupérer",
+      "retry": "Réessayer",
+      "done": "Contenu créé sans connexion récupéré"
+    }
   },
   "login": {
     "networkResponseHint": "Le service de connexion a renvoyé une réponse inattendue. Un intermédiaire réseau ou un proxy bloque peut-être la requête. Vérifiez les paramètres réseau et proxy.",
@@ -14079,6 +14151,15 @@
       "runningTaskTitle": "Arrêter les tâches en cours et changer de compte ?",
       "runningTaskDescription": "Des tâches sont en cours d'exécution. Changer de compte les arrêtera d'abord, et le travail inachevé ne se poursuivra pas.",
       "runningTaskConfirm": "Arrêter les tâches et changer",
+      "scheduleTitle": "Changer de compte ?",
+      "scheduleDescription_one": "{{count}} tâche planifiée de ce compte sera suspendue et reprendra à votre retour.",
+      "scheduleDescription_other": "{{count}} tâches planifiées de ce compte seront suspendues et reprendront à votre retour.",
+      "scheduleDescription_many": "{{count}} tâches planifiées de ce compte seront suspendues et reprendront à votre retour.",
+      "scheduleConfirm": "Changer",
+      "scheduleContinue": "Continuer",
+      "runningTaskWithSchedulesDescription_one": "Des tâches sont en cours d'exécution. Changer de compte les arrêtera, et {{count}} tâche planifiée sera suspendue jusqu’à votre retour.",
+      "runningTaskWithSchedulesDescription_other": "Des tâches sont en cours d'exécution. Changer de compte les arrêtera, et {{count}} tâches planifiées seront suspendues jusqu’à votre retour.",
+      "runningTaskWithSchedulesDescription_many": "Des tâches sont en cours d'exécution. Changer de compte les arrêtera, et {{count}} tâches planifiées seront suspendues jusqu’à votre retour.",
       "startFailed": "Impossible d'ouvrir la page de connexion. Réessayez plus tard",
       "addAccount": "Se connecter à un autre compte",
       "back": "Retour",
@@ -14242,6 +14323,7 @@
         "cancel": "Annuler",
         "dismissFailed": "Fermer",
         "scheduledToast": "Déplacement programmé pour le prochain redémarrage de Cindy",
+        "restartRefused": "Cindy n’a pas pu redémarrer cette fois. Le déplacement reste prévu. Réessayez de redémarrer plus tard",
         "cancelledToast": "Déplacement annulé",
         "previewTitle": "Prêt à déplacer l'espace de travail",
         "previewSummary": "Taille des fichiers : {{size}}",
@@ -15741,6 +15823,7 @@
       "generate": "Créer l’ami",
       "modelRequired": "Choisissez un modèle disponible ci-dessus pour continuer.",
       "remoteDefaultModelRequired": "Choisissez un modèle par défaut disponible pour les amis sur {{device}}, puis réessayez.",
+      "remoteModelSyncRequired": "Les paramètres des modèles sur {{device}} ne sont pas encore synchronisés. Connectez l’application de bureau et réessayez après la synchronisation.",
       "remoteCreateUnconfirmed": "La création sur {{device}} reste à confirmer. Réessayez pour ouvrir le même ami.",
       "modelFollowsDefault": "Suit le modèle par défaut des amis.",
       "modelForThisBot": "Ce choix s'applique uniquement à cet ami.",
@@ -18088,7 +18171,10 @@
         "customTitle": "Avant d’utiliser ce modèle",
         "customHint": "Une demande est nécessaire avant toute utilisation. Cliquez pour en savoir plus.",
         "provider": "Fournisseur : {{provider}}",
-        "destination": "Ouvre {{domain}}"
+        "destination": "Ouvre {{domain}}",
+        "pluginPreparation": "Une fois l’accès confirmé, Cindy préparera le module requis. À la première utilisation, tu devras peut-être télécharger un outil et te connecter.",
+        "pluginPreparationMixed": "Une fois l’accès confirmé, Cindy préparera le module requis si tu l’utilises. À la première utilisation, tu devras peut-être télécharger un outil et te connecter.",
+        "pluginSettingsLocked": "Obtiens l’accès avant de configurer le module requis."
       },
       "hidden": "Masqué",
       "modelListAria": "Liste des modèles",
@@ -19630,6 +19716,7 @@
       "piManagerUnavailable": "Le gestionnaire Pi distant n'est pas prêt. Réessayez dans un instant ; si l'échec persiste, réinstallez Pi dans Paramètres → Machines distantes.",
       "piBundledNodeMissing": "Il manque l'environnement d'exécution (Node.js) sur l'hôte distant. Développez l'hôte dans Paramètres → Machines distantes et cliquez d'abord sur Installer pour Claude Code ou Codex (ils incluent Node.js), puis démarrez une tâche Pi.",
       "remoteCompactEncryptedContent": "La compaction du contexte a échoué, car le modèle n'a pas pu lire l'historique chiffré. La reprise automatique n'a pas abouti. Réessayez pour tenter une récupération.",
+      "inputItemLimit": "Cette requête contient trop d’éléments en entrée. Créez une nouvelle tâche avec uniquement les informations nécessaires pour continuer.",
       "contextOverflow": "Cette requête dépasse la limite de contexte du modèle. Créez une tâche en précisant votre objectif et les informations nécessaires pour continuer. Si votre texte ou vos pièces jointes sont volumineux, envoyez-les en plusieurs parties.",
       "attachmentAccessDeniedTitle": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé.",
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
@@ -19788,6 +19875,7 @@
       "revealImage": "Afficher l'image dans le dossier",
       "revealImageSidebar": "Afficher dans le navigateur de fichiers",
       "openInBrowser": "Ouvrir dans le navigateur",
+      "openWithPlugin": "Ouvrir avec {{name}}",
       "openWithApp": "Ouvrir avec l'application par défaut",
       "openWithAppFailed": "Impossible d'ouvrir",
       "saveAs": "Enregistrer sous…",
@@ -21269,10 +21357,10 @@
       "savedModel": {
         "loading": "Connexion au modèle sélectionné…",
         "checkFailed": "Impossible de vérifier le modèle sélectionné",
-        "engine": "Le moteur sélectionné est indisponible. Choisissez un modèle pour cette tâche.",
-        "source": "La source sélectionnée est indisponible. Choisissez un modèle pour cette tâche.",
-        "model": "Le modèle sélectionné est indisponible. Choisissez un modèle pour cette tâche.",
-        "thisTaskOnly": "Le modèle sélectionné s’applique uniquement à cette tâche"
+        "engine": "Le moteur sélectionné est indisponible. Choisissez un autre modèle.",
+        "source": "La source sélectionnée est indisponible. Choisissez un autre modèle.",
+        "model": "Le modèle sélectionné est indisponible. Choisissez un autre modèle.",
+        "recentEffortOnly": "Le niveau de raisonnement précédent s’applique uniquement à cette tâche"
       },
       "deviceStillLoading": "L'appareil distant est encore en cours de chargement, veuillez patienter",
       "remoteDefaultsLoadFailed": "Impossible de charger les paramètres de l'appareil distant. Vérifiez la connexion ; Cindy réessaie.",
@@ -23644,6 +23732,7 @@
       }
     },
     "deadline": {
+      "retention": "Cette automatisation et son historique sont supprimés 7 jours après expiration. Les échecs non lus retardent la suppression. Les tâches associées sont conservées.",
       "label": "Date et heure de fin",
       "clear": "Effacer",
       "hint": "Laissez vide pour ne pas limiter la durée. Fuseau : {{timezone}}. Aucune exécution automatique ne démarrera après cette date ; celles en cours pourront se terminer.",
@@ -25102,6 +25191,9 @@
     "confirm": {
       "logoutTitle": "Se déconnecter",
       "logoutDescription": "Se déconnecter du compte actuel ?",
+      "logoutScheduleDescription_one": "{{count}} tâche planifiée sera suspendue et reprendra à votre prochaine connexion.",
+      "logoutScheduleDescription_other": "{{count}} tâches planifiées seront suspendues et reprendront à votre prochaine connexion.",
+      "logoutScheduleDescription_many": "{{count}} tâches planifiées seront suspendues et reprendront à votre prochaine connexion.",
       "logoutConfirm": "Se déconnecter",
       "cancel": "Annuler",
       "sessionExpiredTitle": "Connexion expirée",
@@ -29598,7 +29690,8 @@
       "markDone": "Marquer comme traité",
       "markOpen": "Marquer comme à traiter",
       "openTask": "Ouvrir la tâche",
-      "recalled": "L'expéditeur a retiré ce message."
+      "recalled": "L'expéditeur a retiré ce message.",
+      "handleHere": "Traiter sur cet ordinateur"
     },
     "note": {
       "person": "Cindy le traitera dans la tâche de {{name}}.",
@@ -29623,7 +29716,7 @@
       "minutes": "{{n}} min",
       "cap": "Limite auto par personne",
       "capValue": "{{n}} par heure",
-      "hint": "Seul cet ordinateur traite les messages, et cela ne change que si vous le changez. Vous pouvez régler le comportement à réception pour chaque personne."
+      "hint": "Les réponses reviennent automatiquement à l’ordinateur et à la tâche ayant envoyé le message."
     },
     "mode": {
       "person": "Une tâche par personne",
@@ -29669,6 +29762,7 @@
       "request": "Envoyer la demande",
       "requested": "Demande envoyée. En attente de son acceptation",
       "already": "Vous pouvez déjà vous envoyer des messages",
+      "incoming": "Cette personne a envoyé une demande. Acceptez-la dans Messages.",
       "self": "C'est votre propre code de carte",
       "notFound": "Personne n'a ce code de carte",
       "hint": "Envoyez ce code à quelqu'un. Après sa demande, acceptez-la dans Messages."

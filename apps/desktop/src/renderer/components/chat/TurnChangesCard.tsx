@@ -24,7 +24,11 @@ import { turnChangeReadApiFor } from '@/lib/gitReviewTransport';
 import { basename, cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
-import type { TurnChangeFileSummary, TurnChangeSetSummary } from '../../../shared/turnChangeSet';
+import {
+  hasTurnChangeCaptureFailure,
+  type TurnChangeFileSummary,
+  type TurnChangeSetSummary,
+} from '../../../shared/turnChangeSet';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
@@ -56,6 +60,7 @@ function TurnChangeFileRow({
   const contextMenu = useFileChipContextMenu({
     fileName: absolutePath,
     getAbsPath: () => absolutePath,
+    location: { absPath: absolutePath },
     canOpenInBrowser: isBrowserOpenablePath(absolutePath),
     sidebarOpenSessionId: htmlWithSession,
     onViewSource: htmlWithSession
@@ -137,6 +142,17 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   const isPartial = changeSet.state === 'partial';
   const showsRecordedCount = isPartial && files.length > 0;
   const appliesCapturedSubset = isPartial && changeSet.isReversible;
+  const hasCaptureFailure = isPartial && hasTurnChangeCaptureFailure(changeSet.incompleteReasons);
+  const partialMessageKey =
+    files.length === 0
+      ? changeSet.incompleteReasons.includes('outside-workspace') && !hasCaptureFailure
+        ? 'chat.turnChanges.outsideWorkingDirectory'
+        : 'chat.turnChanges.partialNone'
+      : appliesCapturedSubset
+        ? 'chat.turnChanges.partialReversible'
+        : changeSet.incompleteReasons.includes('outside-workspace') && !hasCaptureFailure
+          ? 'chat.turnChanges.outsideWorkingDirectory'
+          : 'chat.turnChanges.partial';
 
   useEffect(() => {
     setWorkspaceStateOverride(null);
@@ -240,17 +256,14 @@ export const TurnChangesCard = memo(function TurnChangesCard({
             </div>
           )}
           {isPartial && (
-            <div className="mt-1 flex items-center gap-1 text-11 text-[var(--warning-fg)]">
-              <AlertTriangle size={12} className="shrink-0" />
-              <span>{t(
-                changeSet.incompleteReasons.includes('outside-workspace')
-                  ? 'chat.turnChanges.outsideWorkingDirectory'
-                  : files.length === 0
-                    ? 'chat.turnChanges.partialNone'
-                    : appliesCapturedSubset
-                      ? 'chat.turnChanges.partialReversible'
-                      : 'chat.turnChanges.partial',
-              )}</span>
+            <div
+              className={cn(
+                'mt-1 flex items-center gap-1 text-11',
+                hasCaptureFailure ? 'text-[var(--warning-fg)]' : 'text-[var(--text-secondary)]',
+              )}
+            >
+              {hasCaptureFailure && <AlertTriangle size={12} className="shrink-0" />}
+              <span>{t(partialMessageKey)}</span>
             </div>
           )}
         </div>

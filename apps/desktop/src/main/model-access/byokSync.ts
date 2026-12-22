@@ -20,9 +20,12 @@ export interface ByokOwner {
 }
 type ReadyCredential = Extract<ByokCredential, { status: 'ready' }>;
 export interface ByokConnection {
-  provider: ByokProvider;
+  provider: ByokDirectoryProvider;
   credential: ReadyCredential;
 }
+export type ByokDirectoryProvider = Omit<ByokProvider, 'models'> & {
+  models: (ByokProvider['models'][number] & { retainedBuiltInRoute?: true })[];
+};
 export interface ByokOperationFence {
   isCurrent(): boolean;
   refusal(): Error;
@@ -39,9 +42,10 @@ export interface ByokSyncDependencies {
   replace(
     owner: ByokOwner | null,
     connections: readonly ByokConnection[],
-    directory?: readonly ByokProvider[],
+    directory?: readonly ByokDirectoryProvider[],
     liveDirectory?: boolean,
     authoritativeDirectory?: boolean,
+    pausedPluginProviderIds?: ReadonlySet<string>,
   ): void;
 }
 import type { ByokStatus as ByokSyncStatus } from '../../shared/modelAccess.js';
@@ -84,8 +88,8 @@ function preserveBindingProjection(
   previous: readonly ByokProvider[],
   next: readonly ByokProvider[],
   incompatibleModels: Map<string, Set<string>>,
-): ByokProvider[] {
-  const out = next.map<ByokProvider>(({ pluginEngine: _binding, invalidPluginEngine: _invalid, ...ordinary }) => ({
+): ByokDirectoryProvider[] {
+  const out = next.map<ByokDirectoryProvider>(({ pluginEngine: _binding, invalidPluginEngine: _invalid, ...ordinary }) => ({
     ...ordinary,
     models: ordinary.models.filter(model => model.agents?.length || model.mode === 'image_generation')
       .map(({ pluginEngine: _route, invalidPluginEngineModel: _invalidModel, ...model }) => model),
@@ -109,13 +113,14 @@ function preserveBindingProjection(
         ? { pluginEngine }
         : { invalidPluginEngineModel: true as const };
       if (current) Object.assign(current, route);
-      else models.push({ ...metadata, ...route, agents: [], perAgent: {} });
+      else models.push({ ...metadata, ...route, agents: [], perAgent: {},
+        ...(model.agents?.length ? { retainedBuiltInRoute: true } : {}) });
     }
     const projection = { ...(prior.pluginEngine ? { pluginEngine: prior.pluginEngine } : {}),
       ...(prior.invalidPluginEngine ? { invalidPluginEngine: prior.invalidPluginEngine } : {}), models };
     if (target) Object.assign(target, projection);
     else {
-      const { upstreamGuide: _guide, ...previousProvider } = prior;
+      const { upstreamGuide: _guide, upstreamAccess: _access, ...previousProvider } = prior;
       out.push({ ...previousProvider, ...projection, imageBinding: undefined });
     }
   }
@@ -152,6 +157,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
   let authoritativeDirectory = false;
   let lastResponseCatalog: ByokProvidersResponse | null = null;
   let retainedBindings: readonly ByokProvider[] = [];
+  const pausedPluginProviderIds = new Set<string>();
   const incompatibleModels = new Map<string, Set<string>>();
 
   function current(generation: number) {
@@ -188,7 +194,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
   ): boolean {
     if (guard && !guard()) return false;
     try {
-      deps.replace(owner, next, directory, liveDirectory, authoritativeDirectory);
+      deps.replace(owner, next, directory, liveDirectory, authoritativeDirectory, new Set(pausedPluginProviderIds));
     } catch (error) {
       connections = [];
       throw error;
@@ -344,8 +350,12 @@ export function createByokSync(deps: ByokSyncDependencies) {
       authoritativeDirectory = accepted;
       if (accepted) {
         incompatibleModels.clear();
+        pausedPluginProviderIds.clear();
         liveDirectory = true;
         retainedBindings = parsed.value.providers.filter(provider => provider.pluginEngine || provider.invalidPluginEngine);
+      }
+      for (const provider of parsed.value.providers) {
+        if (provider.upstreamAccess?.state === 'requires_application') pausedPluginProviderIds.add(provider.id);
       }
       lastResponseCatalog = parsed.value;
       const nextCatalog = accepted ? parsed.value : {
@@ -488,6 +498,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
       liveDirectory = false;
       authoritativeDirectory = false;
       retainedBindings = [];
+      pausedPluginProviderIds.clear();
       incompatibleModels.clear();
       lastResponseCatalog = null;
       if (next) {
@@ -496,6 +507,9 @@ export function createByokSync(deps: ByokSyncDependencies) {
           catalog = cached.catalog;
           lastResponseCatalog = cached.catalog;
           retainedBindings = cached.catalog.providers.filter(provider => provider.pluginEngine || provider.invalidPluginEngine);
+          for (const provider of retainedBindings) {
+            if (provider.upstreamAccess?.state === 'requires_application') pausedPluginProviderIds.add(provider.id);
+          }
           directoryCapabilities = cached.capabilities ?? [];
           try {
             publish(cached.connections, cached.catalog.providers, false);

@@ -6,7 +6,7 @@ import { ActivityIndicator, PixelRatio, Pressable, StyleSheet, View } from 'reac
 import { Text } from '@/components/AppText';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import type { PendingLocalAttachmentUpload } from '@/session/mobileLocalAttachmentUpload';
-import { attachmentDisplayLabel, pendingUploadDisplayLabel } from '@/session/attachments';
+import { attachmentDisplayLabel, pendingUploadDisplayLabel, pendingUploadStage } from '@/session/attachments';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
 const THUMB_SIZE = 72;
@@ -49,6 +49,15 @@ export function ComposerAttachmentTray({
   const pendingIndicator = (color: string) => sending
     ? <Clock color={color} size={iconSize.action} strokeWidth={iconStroke.regular} />
     : <ActivityIndicator color={color} size="small" />;
+  const pendingPercent = (pending: PendingLocalAttachmentUpload) => {
+    const stage = pendingUploadStage(pending);
+    return !sending && !pending.failed && stage.kind === 'uploading' ? stage.percent : null;
+  };
+  const pendingStatus = (pending: PendingLocalAttachmentUpload) => {
+    const stage = pendingUploadStage(pending);
+    if (stage.kind === 'uploading') return t('composer.attachments.uploadingPercent', { percent: stage.percent });
+    return t(stage.kind === 'processing' ? 'composer.attachments.processing' : 'composer.attachments.preparing');
+  };
   return (
     <View style={styles.tray} testID={`${testIDPrefix}.attachmentTray`}>
       {attachments.map((attachment) => {
@@ -141,6 +150,11 @@ export function ComposerAttachmentTray({
                 testID={`${testIDPrefix}.attachmentPendingPreviewButton`}
               >
                 {pendingIndicator(colors.swipeActionText)}
+                {pendingPercent(pending) === null ? null : (
+                  <Text style={styles.thumbFailedText} testID={`${testIDPrefix}.attachmentPendingThumbProgress`}>
+                    {t('composer.attachments.uploadPercent', { percent: pendingPercent(pending) })}
+                  </Text>
+                )}
               </Pressable>
             )}
           </View>
@@ -174,9 +188,20 @@ export function ComposerAttachmentTray({
             pendingIndicator(colors.textSecondary)
           )}
           <FileTypeIcon name={pending.name} />
-          <Text numberOfLines={1} style={styles.chipText}>
-            {pending.failed ? t('composer.attachments.uploadFailed', { name: pending.name }) : pendingUploadDisplayLabel(pending)}
-          </Text>
+          {sending || pending.failed ? (
+            <Text numberOfLines={1} style={styles.chipText}>
+              {pending.failed ? t('composer.attachments.uploadFailed', { name: pending.name }) : pendingUploadDisplayLabel(pending)}
+            </Text>
+          ) : (
+            <View style={styles.chipLabelStack}>
+              <Text numberOfLines={1} style={styles.chipText}>
+                {pendingUploadDisplayLabel(pending)}
+              </Text>
+              <Text numberOfLines={1} style={styles.chipStatus} testID={`${testIDPrefix}.attachmentPendingStatus`}>
+                {pendingStatus(pending)}
+              </Text>
+            </View>
+          )}
           <Pressable
             accessibilityHint={removeDisabledReason}
             accessibilityLabel={pending.failed ? t('composer.attachments.removeFailed', { name: pending.name }) : t('composer.attachments.cancelUpload', { name: pending.name })}
@@ -360,6 +385,16 @@ function makeTrayStyles(colors: ThemeColors) {
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
       maxWidth: 220,
+    },
+    chipLabelStack: {
+      flexShrink: 1,
+    },
+    chipStatus: {
+      color: colors.textSecondary,
+      flexShrink: 0,
+      fontSize: typeScale.caption,
+      fontVariant: ['tabular-nums' as const],
+      lineHeight: lineHeight.caption,
     },
     chipRemove: {
       alignItems: 'center' as const,

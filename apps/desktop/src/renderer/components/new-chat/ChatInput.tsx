@@ -593,6 +593,7 @@ interface ChatInputProps {
   modelPickerRequest?: number;
   onModelPickerRequestConsumed?: (nonce: number) => void;
   onModelPickerIdleClose?: () => void;
+  onModelPickerSelectionApplied?: (options?: { expectedSwitchRevision?: number }) => void | Promise<void>;
   onSend: (
     message: string,
     model: string,
@@ -733,6 +734,7 @@ interface ChatInputProps {
   moveDraftOnStorageKeyChange?: boolean;
   focusRequest?: unknown;
   shortcutFocusKey?: string;
+  focusOnOpen?: boolean;
   ownsHardwareComposerActions?: boolean;
   onOpenProjectSettings?: () => void;
   extraDirs?: string[];
@@ -945,6 +947,7 @@ export function ChatInput({
   modelPickerRequest,
   onModelPickerRequestConsumed,
   onModelPickerIdleClose,
+  onModelPickerSelectionApplied,
   onSend,
   onComposerTyping,
   onComposerVoiceBusyChange,
@@ -1030,6 +1033,7 @@ export function ChatInput({
   focusOnStorageKeyChange = false,
   moveDraftOnStorageKeyChange = false,
   focusRequest,
+  focusOnOpen = false,
   shortcutFocusKey,
   ownsHardwareComposerActions: hardwareActionsEnabled = true,
   extraDirs,
@@ -3883,6 +3887,51 @@ export function ChatInput({
     if (focusRequest == null || !editor || editor.isDestroyed || !editor.isEditable || editor.isFocused) return;
     editor.commands.focus();
   }, [editor, focusRequest]);
+
+  const focusedOnOpenEditorRef = useRef<Editor | null>(null);
+  useEffect(() => {
+    if (!focusOnOpen || disableAutofocus || composerTypingLocked) return;
+    if (!editor || editor.isDestroyed || !hasHydratedRef.current) return;
+    if (focusedOnOpenEditorRef.current === editor) return;
+
+    const focusAtEndIfNeeded = (): boolean => {
+      if (editor.isDestroyed || !editor.isEditable) return false;
+      if (editor.isFocused) {
+        focusedOnOpenEditorRef.current = editor;
+        return true;
+      }
+      const endSelection = Selection.atEnd(editor.state.doc);
+      if (!editor.state.selection.eq(endSelection)) {
+        editor.view.dispatch(editor.state.tr.setSelection(endSelection).scrollIntoView());
+      } else {
+        editor.commands.scrollIntoView();
+      }
+      if (editor.view.dom.isConnected) {
+        editor.view.focus();
+      }
+      const activeEl = editor.view.dom.ownerDocument.activeElement;
+      if (
+        editor.isFocused ||
+        (activeEl !== null && editor.view.dom.contains(activeEl))
+      ) {
+        focusedOnOpenEditorRef.current = editor;
+        return true;
+      }
+      return false;
+    };
+
+    if (focusAtEndIfNeeded()) return;
+
+    let cancelled = false;
+    const frame = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      focusAtEndIfNeeded();
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [composerHydrationGeneration, composerTypingLocked, disableAutofocus, editor, focusOnOpen]);
 
   const [pendingDraftSyncVersion, setPendingDraftSyncVersion] = useState(0);
 
@@ -7199,13 +7248,20 @@ export function ChatInput({
   );
 
   const performModelChange = useCallback(
-    async (newModelId: string, expectedAgentSwitchRevision?: number) => {
+    async (
+      newModelId: string,
+      expectedAgentSwitchRevision?: number,
+      onSwitchStaged?: (revision: number) => void,
+    ) => {
       if (settingsLocked) return false;
       if (sessionId && sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind &&
           expectedAgentSwitchRevision === undefined) {
         const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId));
-        return performAgentSwitch(intent?.target ?? runtimeAgentKind, newModelId,
-          intent ? intent.providerId : effectiveSourceId ?? null);
+        return onSwitchStaged
+          ? performAgentSwitch(intent?.target ?? runtimeAgentKind, newModelId,
+            intent ? intent.providerId : effectiveSourceId ?? null, { onSwitchStaged })
+          : performAgentSwitch(intent?.target ?? runtimeAgentKind, newModelId,
+            intent ? intent.providerId : effectiveSourceId ?? null);
       }
       const sourceSessionId = sessionId;
       const sourceRemoteDeviceId = sourceSessionId
@@ -7232,6 +7288,7 @@ export function ChatInput({
         const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))!;
         return await performAgentSwitch(intent.target, newModelId, null, {
           ...(intent.effort ? { effort: intent.effort as Effort } : {}),
+          ...(onSwitchStaged ? { onSwitchStaged } : {}),
         });
       }
       let rollbackModelAfterPersistFailure: { model: string; seq: number } | null = null;
@@ -7477,11 +7534,15 @@ export function ChatInput({
   );
 
   const handleModelChange = useCallback(
-    (newModelId: string, expectedAgentSwitchRevision?: number): Promise<void | boolean> => {
+    (
+      newModelId: string,
+      expectedAgentSwitchRevision?: number,
+      onSwitchStaged?: (revision: number) => void,
+    ): Promise<void | boolean> => {
       const remoteDeviceId = sessionId
         ? (deviceLinkDeviceId ?? getSessionDeviceId(sessionId))
         : undefined;
-      const select = () => performModelChange(newModelId, expectedAgentSwitchRevision);
+      const select = () => performModelChange(newModelId, expectedAgentSwitchRevision, onSwitchStaged);
       if (!sessionId) return select();
       if (!remoteDeviceId) return effortChangeCoordinatorRef.current.enqueue(sessionId, select);
       if (sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind && expectedAgentSwitchRevision === undefined) {
@@ -7739,6 +7800,7 @@ export function ChatInput({
       reconciledEffort?: Effort,
       expectedAgentSwitchRevision?: number,
       reconciledFast?: boolean | 'ultrafast',
+      onSwitchStaged?: (revision: number) => void,
     ) => {
       if (settingsLocked) return false;
       if (sessionId && sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind &&
@@ -7748,6 +7810,7 @@ export function ChatInput({
           reconciledModelId ?? intent?.model ?? activeModel, newProviderId, {
             effort: reconciledEffort,
             fastMode: reconciledFast,
+            ...(onSwitchStaged ? { onSwitchStaged } : {}),
           });
       }
       const sourceSessionId = sessionId;
@@ -7785,6 +7848,7 @@ export function ChatInput({
           {
             ...(nextEffort ? { effort: nextEffort as Effort } : {}),
             ...(reconciledFast !== undefined ? { fastMode: reconciledFast } : {}),
+            ...(onSwitchStaged ? { onSwitchStaged } : {}),
           },
         );
       }
@@ -8090,6 +8154,7 @@ export function ChatInput({
       reconciledEffort?: Effort,
       expectedAgentSwitchRevision?: number,
       reconciledFast?: boolean | 'ultrafast',
+      onSwitchStaged?: (revision: number) => void,
     ): Promise<void | boolean> => {
       const remoteDeviceId = sessionId
         ? (deviceLinkDeviceId ?? getSessionDeviceId(sessionId))
@@ -8100,6 +8165,7 @@ export function ChatInput({
         reconciledEffort,
         expectedAgentSwitchRevision,
         reconciledFast,
+        onSwitchStaged,
       );
       if (!sessionId) return select();
       if (!remoteDeviceId) return effortChangeCoordinatorRef.current.enqueue(sessionId, select);
@@ -8495,6 +8561,42 @@ export function ChatInput({
   const planModeIndicatorDisabled =
     runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || voiceBusyOnCurrentComposer;
 
+  const notifyModelPickerSelectionApplied = useCallback((expectedSwitchRevision?: number) => {
+    if (!modelPickerOnly || !onModelPickerSelectionApplied) return;
+    void Promise.resolve(onModelPickerSelectionApplied(
+      expectedSwitchRevision === undefined ? undefined : { expectedSwitchRevision },
+    )).catch((error) => {
+      log.warn('model picker recovery failed:', error instanceof Error ? error.message : String(error));
+    });
+  }, [modelPickerOnly, onModelPickerSelectionApplied]);
+  const handleModelPickerModelChange = useCallback(async (newModelId: string) => {
+    let expectedSwitchRevision: number | undefined;
+    const applied = await handleModelChange(newModelId, undefined, (revision) => {
+      expectedSwitchRevision = revision;
+    });
+    if (applied !== false) notifyModelPickerSelectionApplied(expectedSwitchRevision);
+    return applied;
+  }, [handleModelChange, notifyModelPickerSelectionApplied]);
+  const handleModelPickerProviderChange = useCallback(async (
+    newProviderId: string | null,
+    reconciledModelId?: string,
+    reconciledEffort?: Effort,
+    reconciledFast?: boolean | 'ultrafast',
+  ) => {
+    let expectedSwitchRevision: number | undefined;
+    const applied = await handleProviderChange(
+      newProviderId,
+      reconciledModelId,
+      reconciledEffort,
+      undefined,
+      reconciledFast,
+      (revision) => {
+        expectedSwitchRevision = revision;
+      },
+    );
+    if (applied !== false) notifyModelPickerSelectionApplied(expectedSwitchRevision);
+    return applied;
+  }, [handleProviderChange, notifyModelPickerSelectionApplied]);
   const modelSelector = !hideRuntimeControls && !sessionModelLoading && (
     <ModelSelector
       purpose="chat"
@@ -8512,7 +8614,7 @@ export function ChatInput({
       sshCodex={sshCodexCatalog}
       modelId={activeModel}
       effort={activeEffort}
-      onModelChange={handleModelChange}
+      onModelChange={modelPickerOnly ? handleModelPickerModelChange : handleModelChange}
       onEffortChange={handleEffortChange}
       showEffortShortcut={deviceLinkDeviceId !== undefined && !noConnectedSource}
       fastMode={composerSelection.display.fastMode}
@@ -8664,8 +8766,9 @@ export function ChatInput({
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}
-      onProviderChange={(providerId, modelId, effort, fast) =>
-        handleProviderChange(providerId, modelId, effort, undefined, fast)
+      onProviderChange={modelPickerOnly
+        ? (providerId, modelId, effort, fast) => handleModelPickerProviderChange(providerId, modelId, effort, fast)
+        : (providerId, modelId, effort, fast) => handleProviderChange(providerId, modelId, effort, undefined, fast)
       }
       onNavigateToProviders={handleNavigateToProviders}
       onReconnectSource={handleReconnectSource}
