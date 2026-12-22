@@ -2452,6 +2452,47 @@ describe('provider group relay for shared users', () => {
 });
 
 describe('provider group relay: starting, load and cleanup', () => {
+  it.each(['caps', 'open'])('rechecks the reserved member after %s before sending any task', async phase => {
+    let allowed = true;
+    const load = { setRunning: vi.fn(), release: vi.fn(), assertOpen: vi.fn(() => {
+      if (!allowed) throw new Error('revoked');
+    }) };
+    const env = setup({
+      plans: [{ kind: 'member', ...MEMBER_MINI, load }],
+      intercept: async (_, request, forward) => {
+        if (request.op === phase) allowed = false;
+        return forward();
+      },
+    });
+    try {
+      env.relay.noteStartFailure.mockReturnValue(false);
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION))).rejects.toThrow();
+      expect(load.assertOpen).toHaveBeenCalled();
+      expect(env.memberStarted.mini).toHaveLength(0);
+      expect(load.release).toHaveBeenCalled();
+    } finally {
+      for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
+    }
+  });
+
+  it('releases a replacement reservation when the owner retires during connect', async () => {
+    const load = { setRunning: vi.fn(), release: vi.fn() };
+    const env = setup({ miniCapable: false, plans: [
+      { kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO, load },
+    ] });
+    const connect = env.relay.connect.getMockImplementation()!;
+    env.relay.connect.mockImplementation(device => {
+      if (device === 'studio') throw new Error('retired');
+      return connect(device);
+    });
+    try {
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION))).rejects.toThrow();
+      expect(load.release).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
+    }
+  });
+
   it('tries every computer in the group before giving up, however many there are', async () => {
     const unreachable = Array.from({ length: 9 }, (_, i): GroupRelayPlan => ({
       kind: 'member',

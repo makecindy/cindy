@@ -896,14 +896,18 @@ export function resolveHostModelGroupLocationName(
   sources: HostModelGroupLocationSources,
   t: TFunction,
 ): string {
-  const deviceName = (name?: string | null) => sources.requireKnownDeviceName
-    ? knownMobileDeviceName(agentDeviceId, name)
-    : name?.trim();
-  const fromCatalog = deviceName(sources.remoteAgentCatalogs?.find((catalog) => catalog.deviceId === agentDeviceId)?.name)
-    || deviceName(sources.extraCatalogs?.find((catalog) => catalog.deviceId === agentDeviceId)?.name);
-  if (fromCatalog && fromCatalog !== agentDeviceId) return fromCatalog;
-  const fromPlugin = deviceName(sources.remotePluginEngines?.find((engine) => engine.deviceId === agentDeviceId)?.deviceName);
-  if (fromPlugin && fromPlugin !== agentDeviceId) return fromPlugin;
+  for (const catalogs of [sources.remoteAgentCatalogs, sources.extraCatalogs]) {
+    for (const catalog of catalogs ?? []) {
+      if (catalog.deviceId !== agentDeviceId) continue;
+      const name = knownMobileDeviceName(agentDeviceId, catalog.name);
+      if (name) return name;
+    }
+  }
+  for (const engine of sources.remotePluginEngines ?? []) {
+    if (engine.deviceId !== agentDeviceId) continue;
+    const name = knownMobileDeviceName(agentDeviceId, engine.deviceName);
+    if (name) return name;
+  }
   const share = sources.cachedShares?.find((entry) => entry.agentDeviceId === agentDeviceId);
   const ownerName = share?.ownerName?.trim();
   if (ownerName) return t('providerShare.picker.shareName', { owner: ownerName });
