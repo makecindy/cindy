@@ -1703,6 +1703,64 @@ describe('openAcpSession handshake', () => {
     await maxTokens.ended;
   });
 
+  it('settles open child tools as failed when invoke_subagent fails and preserves failed status across end_turn', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const failedUuid = 'eeeeeeee-1111-4222-8333-111111111111';
+
+    session.send({ type: 'user', content: 'spawn worker that fails while tool is open' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_will_fail',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Failing Worker', Prompt: 'Run check' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${failedUuid}:call_open_work`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_will_fail',
+      status: 'failed',
+      rawOutput: 'subagent crashed',
+    });
+
+    const failedTranslator = (session as unknown as {
+      subagents: { get: (id: string) => { translator: AcpUpdateTranslator } | undefined };
+    }).subagents.get(failedUuid)?.translator;
+    expect(failedTranslator).toBeDefined();
+    expect(failedTranslator!.openToolCount()).toBe(0);
+    expect(failedTranslator!.getToolCall(`${failedUuid}:call_open_work`)).toBeUndefined();
+    expect(failedTranslator!.isKnownToolCall(`${failedUuid}:call_open_work`)).toBe(true);
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${failedUuid}:call_open_work`,
+      status: 'failed',
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+
+    const updates = events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .filter((u) => u.title === 'Failing Worker');
+    expect(updates.at(-1)?.status).toBe('failed');
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+    await session.close();
+    await ended;
+  });
+
   it('settles nested child invoke_subagent permissions, surfaces ID-less zero-tool answers, and kills pre-tool children', async () => {
     let now = 1_000;
     const agent = createFakeAgent();

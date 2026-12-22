@@ -279,21 +279,36 @@ export class AcpSubagents {
     return false;
   }
 
+  private terminateWireChild(
+    root: string,
+    child: Child | undefined,
+    stopReason: 'end_turn' | 'cancelled' | 'error',
+    requireZeroOpenTools = false,
+  ): boolean {
+    if (!child?.wireBridged || !child.confirmedRunning) return false;
+    const hasOpenTools = child.translator.openToolCount() > 0;
+    if (requireZeroOpenTools && hasOpenTools) return false;
+    child.finishPendingAfterTurn = false;
+    if (hasOpenTools) {
+      this.tools(
+        root,
+        child,
+        child.translator.settleOpenTools(stopReason === 'end_turn' ? 'done' : 'interrupted'),
+      );
+    }
+    if (child.confirmedRunning) {
+      this.announce(root, child.parent, {
+        sessionUpdate: 'subagent_update',
+        sessionId: child.id,
+        state: { state: 'idle', stopReason },
+      });
+    }
+    return true;
+  }
+
   settleWireChildren(root: string, stopReason: 'end_turn' | 'cancelled' | 'error') {
-    const toolResult = stopReason === 'end_turn' ? 'done' : 'interrupted';
     for (const child of this.children.values()) {
-      if (!child.wireBridged || !child.confirmedRunning) continue;
-      child.finishPendingAfterTurn = false;
-      if (child.translator.openToolCount() > 0) {
-        this.tools(root, child, child.translator.settleOpenTools(toolResult));
-      }
-      if (child.confirmedRunning) {
-        this.announce(root, child.parent, {
-          sessionUpdate: 'subagent_update',
-          sessionId: child.id,
-          state: { state: 'idle', stopReason },
-        });
-      }
+      this.terminateWireChild(root, child, stopReason);
     }
   }
 
@@ -599,16 +614,6 @@ export class AcpSubagents {
     return created;
   }
 
-  private settleIdleZeroToolWireChild(root: string, child: Child | undefined, stopReason: 'end_turn' | 'error') {
-    if (!child?.wireBridged || !child.confirmedRunning || child.translator.openToolCount() > 0) return;
-    child.finishPendingAfterTurn = false;
-    this.announce(root, child.parent, {
-      sessionUpdate: 'subagent_update',
-      sessionId: child.id,
-      state: { state: 'idle', stopReason },
-    });
-  }
-
   private observeInvokeSubagent(root: string, callerId: string, update: AcpRecord, replay: boolean): void {
     const toolCallId = asNonEmptyString(update.toolCallId);
     if (!toolCallId) return;
@@ -623,7 +628,7 @@ export class AcpSubagents {
       this.claimedSpawnChildren.delete(spawnKey);
       const targetId = extractSpawnedChildId(update, root) ?? claimedId;
       if (!replay && targetId) {
-        this.settleIdleZeroToolWireChild(root, this.findChildById(targetId), 'error');
+        this.terminateWireChild(root, this.findChildById(targetId), 'error');
       }
       return;
     }
@@ -649,7 +654,7 @@ export class AcpSubagents {
       if (status === 'completed') {
         this.claimedSpawnChildren.delete(spawnKey);
         if (!replay && !this.inTurn) {
-          this.settleIdleZeroToolWireChild(root, child, 'end_turn');
+          this.terminateWireChild(root, child, 'end_turn', true);
         }
       } else if (!replay && child) {
         this.rememberClaimedSpawn(spawnKey, child.id);
@@ -665,7 +670,7 @@ export class AcpSubagents {
       if (status === 'completed') {
         this.claimedSpawnChildren.delete(spawnKey);
         if (!replay && !this.inTurn) {
-          this.settleIdleZeroToolWireChild(root, claimedChild, 'end_turn');
+          this.terminateWireChild(root, claimedChild, 'end_turn', true);
         }
       }
       return;
@@ -711,15 +716,7 @@ export class AcpSubagents {
                 || this.isAncestor(pendingKill.callerId, child.id)
               : pendingKill.ids.some((id) => id.toLowerCase() === child.id.toLowerCase());
           if (matched) {
-            child.finishPendingAfterTurn = false;
-            if (child.translator.openToolCount() > 0) {
-              this.tools(root, child, child.translator.settleOpenTools('interrupted'));
-            }
-            this.announce(root, child.parent, {
-              sessionUpdate: 'subagent_update',
-              sessionId: child.id,
-              state: { state: 'idle', stopReason: 'cancelled' },
-            });
+            this.terminateWireChild(root, child, 'cancelled');
           }
         }
       }
@@ -972,15 +969,9 @@ export class AcpSubagents {
       child.wireBridged
       && child.finishPendingAfterTurn
       && child.confirmedRunning
-      && child.translator.openToolCount() === 0
       && events.some((event) => event.type === 'tool_result_full')
     ) {
-      child.finishPendingAfterTurn = false;
-      this.announce(root, child.parent, {
-        sessionUpdate: 'subagent_update',
-        sessionId: child.id,
-        state: { state: 'idle', stopReason: 'end_turn' },
-      });
+      this.terminateWireChild(root, child, 'end_turn', true);
     }
   }
 
@@ -1000,19 +991,7 @@ export class AcpSubagents {
         child.translator.pruneSettledTools();
         continue;
       }
-      child.finishPendingAfterTurn = false;
-      if (child.translator.openToolCount() > 0) {
-        this.tools(
-          root,
-          child,
-          child.translator.settleOpenTools(stopReason === 'end_turn' ? 'done' : 'interrupted'),
-        );
-      }
-      this.announce(root, child.parent, {
-        sessionUpdate: 'subagent_update',
-        sessionId: child.id,
-        state: { state: 'idle', stopReason },
-      });
+      this.terminateWireChild(root, child, stopReason);
     }
     if (stopReason !== 'end_turn') {
       this.pendingSpawns.clear();
