@@ -43,6 +43,7 @@ function fixture({
     timerId = 0,
     clock = 100000,
     flow;
+  let hostMessageHandler;
   const cards = [],
     receipts = [],
     continuations = [],
@@ -167,7 +168,7 @@ function fixture({
       return { ok: true, json: async () => copy(kv) };
     },
     cindy: {
-      onHostMessage() {},
+      onHostMessage(handler) { hostMessageHandler = handler; },
       async send(card) {
         if (card.type === 'card-action-ack') {
           receipts.push(copy(card));
@@ -346,6 +347,7 @@ function fixture({
         formValues: fields,
         ...extra,
       }),
+    hostMessage: (message) => hostMessageHandler(message),
     waitCountdown: async () => {
       for (let i = 0; i < 300 && ![...timers.values()].some(t => t.at === clock + 10000); i++) await Promise.resolve();
       assert.ok([...timers.values()].some(t => t.at === clock + 10000), "countdown armed");
@@ -1959,4 +1961,33 @@ test('account failure during Send Now recovers card to retryable error state', a
   await f.card('now', undefined, { formValues: undefined });
   await retry;
   assert.equal(f.writes.filter(w => w.send).length, 1);
+});
+
+test('an accepted attachment reports its own click receipt and a rejected one is explicit', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const clickId = 'attach-click-0001';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId,
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'notes.txt', bytes: 12 },
+  });
+  assert.deepEqual(f.receipts, [{ type: 'card-action-ack', clickId, status: 'accepted' }]);
+  await f.advance(2000);
+  assert.equal(f.current().attachments[0]?.filename, 'notes.txt');
+  const rejectedId = 'attach-click-0002';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: rejectedId,
+    formValues: {},
+  });
+  assert.deepEqual(f.receipts.at(-1), { type: 'card-action-ack', clickId: rejectedId, status: 'rejected' });
 });

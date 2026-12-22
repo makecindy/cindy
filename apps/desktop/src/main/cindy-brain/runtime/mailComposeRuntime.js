@@ -1302,6 +1302,7 @@ var cindyMail = (function () {
           }
         }
       }
+      let attachmentQueued = false;
       if (['attach', 'image'].includes(match[1]) && adapter.richText && edit && !edit.sent && !edit.sending && message.mailAttachment) {
         cancelMailSend(key);
         if (edit.error?.execution === 'not_executed' && !edit.error.stale) edit.error = undefined;
@@ -1311,6 +1312,7 @@ var cindyMail = (function () {
           edit.fields.bodyHtml += '<p><img src="cid:' + message.mailAttachment.contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
         }
         edit.revision++;
+        attachmentQueued = true;
       }
       let actionRevision = edit?.revision;
       const [records, copy] = await Promise.all([mailRecords(), mailCopy()]);
@@ -1426,6 +1428,8 @@ var cindyMail = (function () {
           );
         if (!canPublishEdit()) return;
         scheduleMailSave(key, record.callId, copy.failed);
+        if (['attach', 'image'].includes(match[1]))
+          return attachmentQueued ? { ok: true, accepted: true } : { ok: false, execution: 'not_executed', message: copy.failed };
         return;
       }
       clearTimeout(edit.timer);
@@ -1538,7 +1542,8 @@ var cindyMail = (function () {
       return operation === "send" || !result.ok ? result : null;
     }
     async function handleMailCardWithReceipt(message) {
-      const clickId = /^mail:(send|now):/.test(message.actionId) ? message.clickId : undefined;
+      const pickAction = /^mail:(attach|image):/.test(message.actionId);
+      const clickId = /^mail:(send|now):/.test(message.actionId) || pickAction ? message.clickId : undefined;
       let result;
       try {
         result = await handleMailCard(message);
@@ -1548,9 +1553,9 @@ var cindyMail = (function () {
         await mailStatus(message.callId, note).catch(() => {});
       }
       if (!clickId) return;
-      const rejected = result?.ok === false && !result.cancelled;
-      await cindy.send({ type: 'card-action-ack', clickId, status: rejected ? 'rejected' : 'done',
-        ...(rejected && result.message ? { note: result.message } : {}) }).catch(() => {});
+      const rejected = pickAction ? result?.accepted !== true : result?.ok === false && !result.cancelled;
+      await cindy.send({ type: 'card-action-ack', clickId, status: rejected ? 'rejected' : pickAction ? 'accepted' : 'done',
+        ...(rejected && result?.message ? { note: result.message } : {}) }).catch(() => {});
     }
     cindy.onHostMessage(async function (message) {
       if (message?.type !== "event" || message.name !== "card-action" || !message.actionId?.startsWith("mail:")) return;
