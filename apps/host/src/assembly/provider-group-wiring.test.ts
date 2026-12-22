@@ -648,6 +648,20 @@ test('a quota read still in flight when the Host usage service is replaced is re
   assert.deepEqual([first.reads, next.reads], [['openai'], ['openai']]);
 });
 
+test('production wiring passes no execution source, so a bound session gets no rebalance suggestion and its turn is never even looked up', async t => {
+  const f = await fixture(t);
+  const asked: string[] = [];
+  f.hosts.graph = { maker: {
+    getSession: (id: string) => { asked.push(id); return { isTurnRunning: () => false }; },
+    listActiveSessions: () => [],
+  } } as unknown as ProviderGroupWiringServices['agentGraph'];
+  const w = await f.open();
+  await w.invoke(save);
+  await f.storage.bindings.writeProviderGroupBinding('s1', { providerId: 'anthropic', memberKey: 'local' });
+  assert.equal(await w.invoke({ action: 'rebalance-suggestion', sessionId: 's1' }), null);
+  assert.deepEqual(asked, []);
+});
+
 test('the assembled group inputs count a turn as running while the session runs it or the input queue still runs or recovers it', () => {
   const running = new Set(['queued']), recovering = new Set(['recovering']), live = new Set(['live']);
   const services = {
