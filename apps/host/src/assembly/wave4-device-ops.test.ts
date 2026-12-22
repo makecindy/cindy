@@ -48,7 +48,9 @@ import { createHostAssemblyContext } from './context.js';
 import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from './manifest.js';
 import { hostAssemblySources } from './wiring/index.js';
 
-import { SETUP_SNAPSHOT_CHANNEL, SETUP_TRANSFER_CHANNEL } from '@cindy/device-link';
+import {
+  SETUP_SNAPSHOT_CHANNEL, SETUP_TRANSFER_CHANNEL, type SetupSnapshotSettingsGroup, type SetupSnapshotSkill,
+} from '@cindy/device-link';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { attachNativeInternalBindings, nativeInternalRoute } from './native-internal-ipc.js';
 import { createSetupHostApplyPort } from '../../../desktop/src/main/setup-migration/setupHostApplyPort.js';
@@ -56,9 +58,10 @@ import { resolveAttachedServiceProfile } from '../../../desktop/src/main/attache
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createSetupApplyFence, readSetupWriter } from '../../../desktop/src/main/setup-migration/setupApplyWriterCore.js';
 import {
-  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup,
+  setupGlobalSkills, setupLocalSkillImporter, setupSkillEnabledSetter, setupSkillLookup,
   setupTransferClient,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
+import { registryService } from '../../../desktop/src/main/skillhub/registry/index.js';
 import { importLocalSkill, inspectLocalSkill } from '../../../desktop/src/main/skillhub/importLocalSkill.js';
 import { getSkillInstallLockOwner } from '../../../desktop/src/main/skillhub/installLock.js';
 import { scanAllSkills } from '../../../desktop/src/main/skillhub/scanner.js';
@@ -559,7 +562,7 @@ test('task-management:request handles read, update, protect, reset and blocks wr
 type SetupTransferPort = ReturnType<Parameters<typeof createSetupMigrationService>[0]['transfer']>;
 
 async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort, 'transfer' | 'importLocalSkill'>> = {}) {
-  const f = await fixture(t);
+  const f = await fixture(t, { second(second) { second.setupPreviewSkills = async () => new Map(); } });
   const client = new WebSocket(f.url.replace('http:', 'ws:') + '/control/platform/socket', {
     headers: { authorization: 'Bearer ' + f.token, 'x-cindy-host-instance': 'device-host' },
   });
@@ -1973,12 +1976,18 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     beforeContinue: async () => {}, continued: 0, prepared: 0, fetched: [] as string[], downloads: 0,
     endSession: () => {}, beforeDownload: async () => {}, desktopInstalls: 0, desktopSettings: 0,
     sshKeys: 0, sshHosts: [] as string[], consents: 0, consentAnswer: true, desktopPlugins: 0, desktopKeys: [] as string[],
+    desktopScans: 0, claudeRoot: '', beforeScan: async () => {}, legacyPreview: false, targetSkills: undefined as unknown,
     staleView: undefined as (() => Record<string, unknown>) | undefined, staleSkills: false,
     checklistDone: (_item: import('../../../desktop/src/shared/setupMigration.js').SetupMigrationChecklistItem): boolean | null => null };
   const listCustomizations = async () => {
-    const names = await fs.readdir(skillsRoot).catch(() => [] as string[]);
-    return { errors: [], items: names.filter(name => !name.startsWith('.')).map(name => ({ kind: 'skill' as const,
-      engine: 'claude-code', scope: 'user', name, absolutePath: path.join(skillsRoot, name), mdPath: path.join(skillsRoot, name, 'SKILL.md') })) };
+    await effects.beforeScan();
+    const items = [];
+    for (const root of effects.claudeRoot ? [effects.claudeRoot, skillsRoot] : [skillsRoot]) {
+      const names = await fs.readdir(root).catch(() => [] as string[]);
+      items.push(...names.filter(name => !name.startsWith('.')).map(name => ({ kind: 'skill' as const,
+        engine: 'claude-code', scope: 'user', name, absolutePath: path.join(root, name), mdPath: path.join(root, name, 'SKILL.md') })));
+    }
+    return { errors: [], items };
   };
   const scan = async () => (await scanAllSkills({ projects: [] }, { listCustomizations } as never)).skills;
   let stopped = Promise.withResolvers<void>();
@@ -2018,6 +2027,8 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       wiring = services as unknown as SharedWiringServices;
     },
     second(second) {
+      const previewSkills = second.setupPreviewSkills;
+      second.setupPreviewSkills = async wanted => effects.staleSkills ? new Map() : previewSkills(wanted);
       const production = options.market || options.transfer ? createSetupHostExecution({ ...hostSetupExecutionSources(wiring, {
         maker: () => wiring.agentGraph?.maker as never, managedRoots: () => [],
         prepare: () => wiring.agentGraph?.ensureSharedGlobalSkills(),
@@ -2087,7 +2098,9 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       if (request.method === 'identity') return { pid: process.pid, id: 'setup-window', protocol: 1 };
       if (request.method === 'ready') return true;
       assert.equal(request.method, 'setup.window');
+      if (request.action === 'plan') effects.targetSkills = request.targetSkillsV1;
       const answer = await answerSetupWindow(request, signal);
+      if (request.action === 'open' && effects.legacyPreview) return { legacyMigrated: false };
       await effects.onAnswer(String(request.action));
       return answer;
     },
@@ -2132,7 +2145,8 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       executionRoot: () => f.account, executionWriter: () => fence.assertWriter(),
       targetGhosts: () => options.transfer ? setupGhostFacts(remote.state.ghosts) : [], marketNames: async () => new Set(),
       catalog: async () => new Map([[SYNTHETIC_PLUGIN.pluginId, syntheticCatalog()]]),
-      localSkills: setupLocalSkillState(async () => effects.staleSkills ? [] : list()), providerIds: async () => new Set(), mcpIds: async () => new Set(),
+      async localSkills() { effects.desktopScans++; throw Error('Client has no Maker'); },
+      providerIds: async () => new Set(), mcpIds: async () => new Set(),
       builtinTools: async () => new Map(), builtinKeys: () => new Set(), sshHostIds: async () => new Set(),
       access: () => ({ remoteControlEnabled: false, keepAwake: false }),
       looksNew: async () => true, legacyMigrated: () => false, checklistItemDone: item => effects.checklistDone(item),
@@ -2750,6 +2764,108 @@ test('setup preview keeps a memory settings file that became unreadable after a 
 
 const marketNotes = { name: 'notes', version: '1.0.0', enabled: true, catalogScope: 'market' as const, origin: 'installed' as const };
 
+test('setup preview reads only matching Host switches and refreshes after a toggle without reinstalling', async t => {
+  const f = await hostExecution(t, 'host', { market: true });
+  await f.userSkill('notes', 'Keep this copy');
+  f.session.value = snapshot({ skills: [{ ...marketNotes, enabled: false }, { ...marketNotes, name: 'missing' }] });
+  const plan = await f.a.plan();
+  assert.deepEqual(f.effects.targetSkills, [true, null]);
+  assert.deepEqual(states(plan), [['skill:notes', 'ready'], ['skill:missing', 'ready']]);
+  const result = await f.a.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] });
+  assert.deepEqual(result.results, [{ key: 'skill:notes', outcome: 'done' }]);
+  assert.equal(isCindySkillEnabled(path.join(f.skillsRoot, 'notes')), false);
+  assert.match(f.body('notes'), /Keep this copy/);
+  f.restart();
+  assert.deepEqual(states(await (await f.window(2)).plan()), [['skill:notes', 'present'], ['skill:missing', 'ready']]);
+  assert.deepEqual(f.effects.targetSkills, [false, null]);
+  assert.deepEqual([f.effects.downloads, f.effects.desktopInstalls, f.effects.desktopScans], [0, 0, 0]);
+});
+
+async function claudeCopy(t: TestContext, f: Awaited<ReturnType<typeof hostExecution>>, name: string) {
+  const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'setup-claude-')));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const folder = path.join(f.effects.claudeRoot = path.join(home, '.claude', 'skills'), name);
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(path.join(folder, 'SKILL.md'), `---\nname: ${name}\ndescription: Mine\n---\nMine\n`);
+  return folder;
+}
+
+test('setup preview recognizes an installed catalog Skill behind the user\'s own same-name copy with another switch', async t => {
+  for (const scope of ['market', 'team'] as const) {
+    await t.test(scope, async t => {
+      const f = await hostExecution(t, 'host', { market: true });
+      const mine = await claudeCopy(t, f, 'notes');
+      await setCindySkillEnabled(mine, false);
+      t.after(() => setCindySkillEnabled(mine, true));
+      const source = (skill: Partial<SetupSnapshotSkill>, settings: SetupSnapshotSettingsGroup[] = []) => {
+        f.session.value = snapshot({ skills: [{ ...marketNotes, catalogScope: scope, ...skill }], settings, transfer: 2 });
+      };
+      source({});
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+      await f.installElsewhere('notes', scope);
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present']]);
+      source({ version: '2.0.0' });
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present']]);
+      source({ catalogScope: scope === 'market' ? 'team' : 'market' });
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+      source({ catalogScope: null, version: null, origin: null });
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+      source({}, [{ id: 'providerOrder', values: { providerOrder: ['synthetic-b', 'synthetic-a'] } }]);
+      const plan = await f.a.plan();
+      const answer = await f.a.apply({ planId: plan.planId, keys: ['settings:providerOrder'], approvedPluginKeys: [] });
+      assert.deepEqual(answer.results, [{ key: 'settings:providerOrder', outcome: 'done' }]);
+      assert.deepEqual([f.effects.downloads, f.effects.desktopInstalls], [1, 0]);
+      assert.equal(isCindySkillEnabled(mine), false);
+      assert.match(await fs.readFile(path.join(mine, 'SKILL.md'), 'utf8'), /Mine/);
+    });
+  }
+});
+
+test('setup preview matches a catalog Skill installed under another folder name and ignores a project-only copy', async t => {
+  const f = await hostExecution(t, 'host', { market: true });
+  const projectCopy = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-project-'));
+  t.after(() => fs.rm(projectCopy, { recursive: true, force: true }));
+  const entry = { version: '1.0.0', origin: 'installed' as const, catalogScope: 'market' as const, installedAt: 1, updatedAt: 1 };
+  const inProject = path.join(projectCopy, '.agents', 'skills', 'notes');
+  await fs.mkdir(inProject, { recursive: true });
+  await fs.writeFile(path.join(inProject, 'SKILL.md'), '---\nname: notes\ndescription: Project\n---\nProject\n');
+  await registryService.addInstall('notes', inProject, entry as never);
+  t.after(() => registryService.removeInstall('notes', inProject));
+  f.session.value = snapshot({ skills: [marketNotes] });
+  assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+  const alias = await claudeCopy(t, f, 'notes-alias');
+  await registryService.addInstall('notes', alias, entry as never);
+  t.after(() => registryService.removeInstall('notes', alias));
+  assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present']]);
+});
+
+test('setup preview cannot offer a Skill on failed discovery or missing negotiation and can retry', async t => {
+  const f = await hostExecution(t);
+  f.session.value = snapshot({ skills: [marketNotes], settings: [{ id: 'windowBehavior', values: { limit: 3 } }] });
+  f.effects.legacyPreview = true;
+  assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'unavailable']]);
+  assert.equal(f.effects.prepared, 0);
+  assert.equal(f.effects.targetSkills, undefined);
+  f.effects.legacyPreview = false;
+  f.effects.beforeScan = async () => { throw Error('discovery unavailable'); };
+  const failed = await f.a.plan();
+  assert.deepEqual(states(failed), [['skill:notes', 'unavailable']]);
+  assert.equal(failed.settings[0].state, 'ready');
+  assert.equal(f.effects.targetSkills, null);
+  f.effects.beforeScan = async () => {};
+  assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+  assert.equal(f.effects.desktopScans, 0);
+});
+
+test('setup preview cannot deliver a Host scan across an account change', async t => {
+  const f = await hostExecution(t, 'host', { liveOwner: true });
+  f.effects.beforeScan = async () => { f.switchOwner('synthetic-b'); };
+  await assert.rejects(f.a.plan());
+  assert.ok(f.effects.prepared > 0);
+  assert.equal(f.effects.targetSkills, undefined);
+  await absent(f.migration);
+});
+
 test('setup apply installs a market or team Skill on Host after shared Skill preparation and finishes the rest on Desktop', async t => {
   for (const scope of ['market', 'team'] as const) {
     await t.test(scope, async t => {
@@ -2769,6 +2885,7 @@ test('setup apply installs a market or team Skill on Host after shared Skill pre
       assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
       const again = await f.a.plan();
       assert.deepEqual([...again.skills, ...again.settings].map(item => item.state), ['present', 'present']);
+      assert.equal(f.effects.desktopScans, 0);
     });
   }
 });
@@ -2822,7 +2939,8 @@ test('setup apply refuses a same-name Skill from another catalog or version befo
   f.effects.staleSkills = true;
   for (const skill of [{ ...marketNotes, catalogScope: 'team' as const }, { ...marketNotes, version: '2.0.0' }]) {
     f.session.value = snapshot({ skills: [skill], settings: [{ id: 'providerOrder', values: hostOrder }], transfer: 2 });
-    const { planId } = await f.a.plan();
+    const { planId, skills } = await f.a.plan();
+    assert.equal(skills[0].state, 'ready');
     await assert.rejects(f.a.apply({ planId, keys: ['settings:providerOrder', 'skill:notes'], approvedPluginKeys: [] }),
       (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
     assert.deepEqual(providerOrderPortableSettings.readCustomized(), {});

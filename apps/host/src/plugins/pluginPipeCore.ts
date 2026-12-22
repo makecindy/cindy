@@ -60,7 +60,7 @@ export interface HostPluginPipePorts {
   mailCards: {
     restore(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
     handleRecords(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-    handle(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
+    handle(ghost: InstalledGhost, payload: unknown, current: () => boolean): Promise<unknown>;
   };
   cards: {
     callInfoOf(callId: string): HostPluginPipeCardRecord | null | undefined;
@@ -195,7 +195,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: typeof ports.hasModelRegistry === 'function'
           ? ports.hasModelRegistry()
           : ports.hasModelRegistry === true,
-        'tasks.hiddenTasks': false,
+        'tasks.hiddenTasks': true,
         'tasks.pluginDefaultModel': false,
         'card.liveSlots': true,
         'card.taskArchive': true,
@@ -329,7 +329,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
           ? await ports.mailCards.restore(id, payload, isMailCurrent)
           : type === 'mail-draft-records'
             ? await ports.mailCards.handleRecords(id, payload, isMailCurrent)
-            : await ports.mailCards.handle(id, payload, isMailCurrent);
+            : await ports.mailCards.handle(ghost, payload, isMailCurrent);
       }
       if (type === 'context-usage-request') {
         if (!isLive() || !ports.isDbOwnerCurrent()) {

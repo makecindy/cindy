@@ -12,6 +12,7 @@ import { createSetupMigrationService } from '../../../desktop/src/main/setup-mig
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import {
   setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  type SetupPreviewSkill,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -35,6 +36,13 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
   managedRoots(): readonly string[];
   prepare?(): Promise<void> | undefined;
 }, network: SetupSkillNetwork = hostSetupSkillNetwork(s.skillhubMarketFetch)): SetupHostExecutionSources {
+  async function scanSkills(requireComplete = false) {
+    const maker = skills.maker() ?? unsupported();
+    await joinSharedSkillPreparation(skills.prepare && (async () => { await skills.prepare?.(); }), 'setup-migration');
+    const scanned = await runWithManagedSkillsRequestScope(() => scanAllSkills({ projects: [], requireComplete }, maker, skills.managedRoots(),
+      builtInSkillDescriptors(getUserDataDir(), getAppDataDir())), { passiveListing: true });
+    return scanned.skills;
+  }
   return {
     platform: process.platform,
     network,
@@ -42,13 +50,8 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
       ...hostSetupProfileSettingsGroups(s.profileDir, s.hostLog)],
     userDataDir: getUserDataDir,
     setSkillEnabled: setCindySkillEnabled,
-    async scanSkills() {
-      const maker = skills.maker() ?? unsupported();
-      await joinSharedSkillPreparation(skills.prepare && (async () => { await skills.prepare?.(); }), 'setup-migration');
-      const scanned = await runWithManagedSkillsRequestScope(() => scanAllSkills({ projects: [] }, maker, skills.managedRoots(),
-        builtInSkillDescriptors(getUserDataDir(), getAppDataDir())), { passiveListing: true });
-      return scanned.skills;
-    },
+    scanSkills,
+    previewSkills: setupLocalSkillState(() => scanSkills(true)),
     identity: () => ({
       userId: s.account.authenticated ? s.accountUser?.id ?? null : null,
       dataOwnerId: s.taskWriteAdmission.readOwnerStamp().dataOwnerId,
@@ -71,6 +74,7 @@ export interface SetupHostExecutionSources {
   platform: string;
   userDataDir(): string;
   scanSkills(): Promise<readonly Skill[]>;
+  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, { enabled: boolean }>>;
   network?: SetupSkillNetwork;
   settingsGroups(ports: Parameters<SetupHostExecutor>[0], source: Parameters<SetupHostExecutor>[1], writer: () => void): readonly SetupSettingsGroup[];
   ownerSettingsGroups?(execution: SetupOwnerExecution): readonly SetupSettingsGroup[];

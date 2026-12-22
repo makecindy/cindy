@@ -4380,6 +4380,31 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
   });
 });
 
+it.each(['cancel', 'owner'] as const)('does not mutate a local session after plugin admission is interrupted by %s', async cause => {
+  let owner = 1;
+  const controller = new AbortController();
+  const beforeMutation = vi.fn(async () => {});
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({
+      source: 'desktop', agentKind: 'acp', providerId: 'acp-plugin:example:ag', model: 'test',
+      agentDeviceId: null, sdkSessionId: 'native-local',
+    })),
+    readOwnerGeneration: () => owner,
+    admitPluginEngineTarget: async () => {
+      await Promise.resolve();
+      if (cause === 'cancel') controller.abort(new Error('switch cancelled'));
+      else owner++;
+      return { model: 'test', effort: 'high', permissionMode: 'default', engineName: 'Example' };
+    },
+  });
+  await expect(performSessionAgentSwitch(deps, {
+    sessionId: 's1', targetAgentKind: 'acp', model: 'test', providerId: 'acp-plugin:_root__example:ag',
+    agentDeviceId: null, applyNow: true, skipBootstrap: true, signal: controller.signal, beforeMutation,
+  })).rejects.toThrow(cause === 'cancel' ? 'switch cancelled' : 'signed-in account changed');
+  expect(beforeMutation).not.toHaveBeenCalled();
+  expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+});
+
 it.each([true, false])('switches a plugin engine to another computer with an explicit handoff (keeps group: %s)', async group => {
   const clearProviderGroupBinding = vi.fn(async () => {});
   const { deps } = makeDeps({

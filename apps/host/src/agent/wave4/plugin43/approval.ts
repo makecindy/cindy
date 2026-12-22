@@ -4,9 +4,7 @@ import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext, type HostIpcOwner
 import { pluginHasToolUi } from '@cindy/plugin-protocol';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../../desktop/src/main/appSessionState.js';
 import { withGhostInstallLock } from '../../../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
-import {
-  ensurePluginTaskApproval, pluginCapabilityApproval, PluginTaskApprovalGate,
-} from '../../../../../desktop/src/main/cindy-brain/taskCapability.js';
+import { ensurePluginTaskApproval, pluginCapabilityApproval } from '../../../../../desktop/src/main/cindy-brain/taskCapability.js';
 import { getDeviceLinkInvokeContext } from '../../../../../desktop/src/main/device-link/invoke-context.js';
 import { readInstalledGhostManifestSnapshot } from '../../../../../desktop/src/main/installedGhostManifest.js';
 import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
@@ -20,6 +18,7 @@ import { installedGhostMutationTargetToken, installedGhostStoragePart, isGhostIn
 import type { DomainAdmissionLease } from '../../../assembly/domain-admission.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../../assembly/request-document.js';
 import type { createHostPluginRuntime } from '../../../plugins/runtime.js';
+import { pluginTaskApprovalGate } from '../../../plugins/pluginTaskApprovalGates.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../../provisional-session-commit.js';
 
 type Plugins = Awaited<ReturnType<typeof createHostPluginRuntime>>;
@@ -66,8 +65,6 @@ async function rememberDecline(id: string, version: string, check: () => void) {
   });
   return modified;
 }
-
-const gates = new WeakMap<Plugins['manager'], PluginTaskApprovalGate>();
 
 export function createPluginApprovalRuntime(ports: Ports) {
   async function request(caller: HostIpcHandlerContext, input: unknown, capability: Capability) {
@@ -180,9 +177,7 @@ export function createPluginApprovalRuntime(ports: Ports) {
       projectionOnly = false;
       return true;
     });
-    let gate = gates.get(manager);
-    if (!gate) gates.set(manager, gate = new PluginTaskApprovalGate());
-    const granted = approved(ghost) || await gate.request(`${capability}:${id}`, token, true, async () => {
+    const granted = approved(ghost) || await pluginTaskApprovalGate(manager).request(`${capability}:${id}`, token, true, async () => {
       if (capability !== 'ui') return ensurePluginTaskApproval(id, {
         getGhost: () => ghost, isCurrent: () => { write(); return true; },
         confirm: facts => review({ purpose: 'task-capability', initiator: 'user', origin: 'local-file', facts }),

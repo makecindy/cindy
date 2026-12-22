@@ -661,6 +661,7 @@ import {
 import { PluginEngineMark } from '@/session/PluginEngineMark';
 import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
 import { formatProviderAccountLabel, resolveSessionUsageAccount } from '@/session/sessionUsageAccount';
+import { switchOfferCatalogProviders, type LiveSwitchOffer } from '@/session/switchOfferCatalog';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import { useSessionProviderGroup } from '@/session/useSessionProviderGroup';
@@ -968,13 +969,11 @@ import {
   type CollabSessionStateLike,
 } from '@/session/collabSessionNavigation';
 import type { RemoteSessionListItem } from '@/session/sessionList';
-import {
-  findMobileMessageSearchHits,
-  nextMessageSearchIndex,
-  normalizeMessageSearchIndex,
-} from '@/session/messageSearch';
+import { findMobileMessageSearchHits, nextMessageSearchIndex } from '@/session/messageSearch';
+import { useSessionMessageSearchSelection } from '@/session/useSessionMessageSearchSelection';
 import {
   buildSearchLoadEarlierAction,
+  companionInteractionBottomInset,
   findMobileRenderItemKeyByClientId,
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
 } from '@/session/messageScroll';
@@ -1029,7 +1028,7 @@ import {
 import {
   createCachedRemoteMediaQueue,
   remoteMediaDiskSource,
-  sharedRemoteMediaDiskCache,
+  resolveImageShareUri,
   type CachedRemoteMediaQueue,
 } from '@/session/cachedRemoteMediaQueue';
 import { ChatFilePathContext, type ChatFilePathContextValue, type ChatFilePathTarget } from '@/session/chatFilePathContext';
@@ -1986,7 +1985,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const collapsedPendingRequestIds = useCollapsedPendingRequestIds(sessionId);
   const [pendingPlanViewerState, setPendingPlanViewerState] = useState<MobilePlanViewerState>('half');
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeSearchIndex, setActiveSearchIndex] = useState(-1);
   const [routeFocusedClientId, setRouteFocusedClientId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -5596,7 +5594,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : [],
     [renderItems, searchOpen, searchQuery],
   );
-  const activeSearchHit = activeSearchIndex >= 0 ? (searchHits[activeSearchIndex] ?? null) : null;
+  const { activeSearchHit, activeSearchIndex, setActiveSearchIndex } = useSessionMessageSearchSelection(
+    searchHits, searchQuery, JSON.stringify([deviceId, sessionId]),
+  );
   const routeFocusedItemKey = useMemo(
     () => findMobileRenderItemKeyByClientId(timelineItems, routeFocusedClientId),
     [timelineItems, routeFocusedClientId],
@@ -5630,7 +5630,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   const focusedMessageItemKey = activeSearchHit?.itemKey ?? jumpFocusedItemKey ?? routeFocusedItemKey;
   const focusedMessageRequestKey = activeSearchHit
-    ? `search:${searchQuery}:${activeSearchIndex}`
+    ? `search:${JSON.stringify([searchQuery, activeSearchHit.sourceKey])}`
     : jumpFocusedItemKey && jumpFocusTarget
       ? `jump:${jumpFocusTarget.seq}:${jumpFocusTarget.clientId}`
       : routeFocusedItemKey && routeFocusKey
@@ -5792,14 +5792,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [routeFocusedItemKey, routeFocusKey]);
 
   useEffect(() => {
-    setActiveSearchIndex(searchQuery.trim() && searchHits.length > 0 ? 0 : -1);
-  }, [searchQuery, searchHits.length]);
-
-  useEffect(() => {
-    setActiveSearchIndex((index) => normalizeMessageSearchIndex(searchHits.length, index));
-  }, [searchHits.length]);
-
-  useEffect(() => {
     if (!visualOpenSearch) return;
     setSearchOpen(true);
     if (visualSearchQuery !== null) setSearchQuery(visualSearchQuery);
@@ -5807,12 +5799,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const moveSearchHit = useCallback((direction: 'previous' | 'next') => {
     setActiveSearchIndex((index) => nextMessageSearchIndex(searchHits.length, index, direction));
-  }, [searchHits.length]);
+  }, [searchHits.length, setActiveSearchIndex]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
     setSearchQuery('');
-    setActiveSearchIndex(-1);
   }, []);
 
   const resolveRemoteMedia = useCallback(
@@ -5889,32 +5880,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
 
   const shareLightboxImage = useCallback(async (
-    media: { kind: 'image' | 'video' | 'audio'; url: string; previewable: boolean;
-      },
+    media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
     mimeType?: string,
     sizeBytes?: number,
   ) => {
     try {
       const effectiveMime = mimeType ?? imageMimeFromUrl(displayUri) ?? undefined;
-      let localUri = displayUri.startsWith('file://') ? displayUri : null;
-      const diskCache = localUri ? null : await sharedRemoteMediaDiskCache().catch(() => null);
-      if (!localUri && diskCache) {
-        const cached = await diskCache.lookup(diskCacheSourceOf(media.url)).catch(() => null);
-        if (cached) {
-          localUri = cached.uri;
-        } else if (displayUri.startsWith('http')) {
-          if (media.previewable) {
-            localUri = await downloadRemoteMediaShareTemp(displayUri, effectiveMime ?? 'image/jpeg');
-          } else {
-            await diskCache.store(diskCacheSourceOf(media.url), displayUri, effectiveMime ?? 'image/jpeg', sizeBytes);
-            localUri = (await diskCache.lookup(diskCacheSourceOf(media.url)).catch(() => null))?.uri ?? null;
-            if (!localUri) {
-              localUri = await downloadRemoteMediaShareTemp(displayUri, effectiveMime ?? 'image/jpeg');
-            }
-          }
-        }
-      }
+      const localUri = await resolveImageShareUri(media, displayUri, effectiveMime ?? 'image/jpeg', diskCacheSourceOf, sizeBytes);
       if (!localUri) throw new Error(t('session.screen.shareNoLocalImage'));
       const sharing = await import('expo-sharing');
       await sharing.shareAsync(localUri, effectiveMime ? { mimeType: effectiveMime } : undefined);
@@ -8688,18 +8661,28 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [applyProjectionIfCurrent, outboxConnectionDispatchBlocked, queueBusy, sessionId]);
 
   const [stopPending, setStopPending] = useState(false);
+  const androidStopInFlightRef = useRef(false);
   const stopSession = () => {
-    if (queueBusy) return;
+    const isAndroid = Platform.OS === 'android';
+    if (queueBusy || (isAndroid && (androidStopInFlightRef.current
+      || outboxSessionAliveRef.current !== sessionId
+      || deviceIdRef.current !== deviceId
+      || !navigation.isFocused()
+      || !isMobileAuthOwnerCurrent(outboxOwner)))) return;
     if (remoteStopUnavailable) {
       setError(status === 'online'
         ? '[DEVICE_OFFLINE]'
         : '[NOT_CONNECTED]');
       return;
     }
+    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true });
+    if (isAndroid) androidStopInFlightRef.current = true;
     playHaptic('commit');
     setStopPending(true);
-    void runQueueAction(captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true }))
-      .finally(() => setStopPending(false));
+    void runQueueAction(requestStop).finally(() => {
+      if (isAndroid) androidStopInFlightRef.current = false;
+      setStopPending(false);
+    });
   };
 
   const pendingImagePreview = useComposerPendingImagePreview(
@@ -10760,7 +10743,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ]);
   const selectUnifiedComposerModel = useCallback(async (
     config: MobileModelConfiguration,
-    source?: { deviceId: string | null; preserveModelGroupBinding?: boolean },
+    source?: {
+      deviceId: string | null;
+      preserveModelGroupBinding?: boolean;
+      readSwitchOfferProviders?: () => readonly ProviderView[];
+    },
     readCapabilities?: ModelSelectionCapabilities,
   ): Promise<boolean> => {
     if (!canUseRemoteSessionControls || !currentSession || controlBusy) return false;
@@ -10772,15 +10759,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ? (remoteAgentCatalogs.find((item) => item.deviceId === catalogDeviceId)?.providers ?? [])
           : composerDeviceProviders.providers;
       const fallbackProviders = lastKnownCatalogProvidersRef.current.byCatalogKey.get(catalogDeviceId ?? '') ?? [];
-      const capability = resolveAgentCapability(catalogProviders, config.providerId, config.modelId, config.agent)
+      const resolveSwitchOfferCapability = () => source?.readSwitchOfferProviders
+        ? resolveAgentCapability(source.readSwitchOfferProviders(), config.providerId, config.modelId, config.agent)
+        : null;
+      const knownCapability = resolveAgentCapability(catalogProviders, config.providerId, config.modelId, config.agent)
         ?? (fallbackProviders.length > 0
           ? resolveAgentCapability(fallbackProviders, config.providerId, config.modelId, config.agent)
           : null);
-      if (!capability) return false;
+      if (!knownCapability && !resolveSwitchOfferCapability()) return false;
       const targetCapabilities = readCapabilities
         ? await readCapabilities(config.agent, catalogDeviceId)
         : normalizeMobileAgentCapabilities(await loadComposerAgentCapabilities(config.agent, catalogDeviceId));
       if (!targetCapabilities || deviceIdRef.current !== deviceId) return false;
+      const capability = knownCapability ?? resolveSwitchOfferCapability();
+      if (!capability) return false;
       if (config.fast && (!capability.supportsFastMode || !targetCapabilities.hasFastMode)) return false;
       const location = resolveAgentLocationPick({
         movable: agentLocationMovable,
@@ -11773,51 +11765,92 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     return rawSessionModelGroupSwitchOffer;
   }, [rawSessionModelGroupSwitchOffer, isSafetyRefusalShowing, currentSafetyCanonicalModel, refusedCanonicalModel]);
+  const switchOfferRemoteDeviceId = sessionModelGroupSwitchOffer?.agentDeviceId ?? null;
+  const switchOfferKeepDeviceIds = useMemo(
+    () => (switchOfferRemoteDeviceId ? [switchOfferRemoteDeviceId] : []),
+    [switchOfferRemoteDeviceId],
+  );
+  const switchOfferRemoteCatalogs = useRemoteAgentCatalogs({
+    enabled: !!deviceId && !isSharedTaskPeer(deviceId) && !!switchOfferRemoteDeviceId
+      && !remoteAgentCatalogs.some((catalog) => catalog.deviceId === switchOfferRemoteDeviceId),
+    controlledDeviceId: deviceId,
+    keepDeviceIds: switchOfferKeepDeviceIds,
+    keepOnly: true,
+  });
+  const switchOfferScope = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
+  const liveSwitchOfferRef = useRef<LiveSwitchOffer & { accountGeneration: number }>({
+    accountGeneration: auth.accountGeneration, scope: '', offer: null, catalogs: [], revokedDeviceIds: revokedDevices,
+  });
+  useLayoutEffect(() => {
+    liveSwitchOfferRef.current = {
+      accountGeneration: auth.accountGeneration,
+      scope: switchOfferScope,
+      offer: sessionModelGroupSwitchOffer,
+      catalogs: [...remoteAgentCatalogs, ...switchOfferRemoteCatalogs],
+      revokedDeviceIds: revokedDevices,
+    };
+  }, [auth.accountGeneration, switchOfferScope, sessionModelGroupSwitchOffer, remoteAgentCatalogs, switchOfferRemoteCatalogs, revokedDevices]);
+  const switchOfferApplyingRef = useRef(false);
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
-    if (!currentSession || !canConfigureSessionModel || controlBusy) return;
-    updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
-    const capturedRecoveryClientId = readCurrentRecoveryClientId();
-    const capturedTailRecoveryId = inputProjection.tailRecovery?.id;
-    const applied = offer.agentKind === 'acp'
-      ? await selectComposerPluginEngine({
-          providerId: offer.providerId,
-          modelId: offer.model,
-          ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
-          ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
-        }, { preserveModelGroupBinding: true })
-      : await selectUnifiedComposerModel(
-          {
-            agent: offer.agentKind === 'cc' ? 'claude-code' : offer.agentKind,
-            modelId: offer.model,
+    if (!currentSession || !canConfigureSessionModel || controlBusy || switchOfferApplyingRef.current) return;
+    if (source === 'tail' && tailBannerBusy) return;
+    switchOfferApplyingRef.current = true;
+    if (source === 'tail') setTailBannerBusy(true);
+    const accountGeneration = auth.accountGeneration;
+    try {
+      updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
+      const capturedRecoveryClientId = readCurrentRecoveryClientId();
+      const capturedTailRecoveryId = inputProjection.tailRecovery?.id;
+      const applied = offer.agentKind === 'acp'
+        ? await selectComposerPluginEngine({
             providerId: offer.providerId,
-            effort: offer.effort ?? '',
-            fast: offer.fastMode ?? false,
-          },
-          { deviceId: offer.agentDeviceId ?? null, preserveModelGroupBinding: true },
+            modelId: offer.model,
+            ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
+            ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
+          }, { preserveModelGroupBinding: true })
+        : await selectUnifiedComposerModel(
+            {
+              agent: offer.agentKind === 'cc' ? 'claude-code' : offer.agentKind,
+              modelId: offer.model,
+              providerId: offer.providerId,
+              effort: offer.effort ?? '',
+              fast: offer.fastMode ?? false,
+            },
+            {
+              deviceId: offer.agentDeviceId ?? null,
+              preserveModelGroupBinding: true,
+              readSwitchOfferProviders: () => switchOfferCatalogProviders(offer, switchOfferScope, liveSwitchOfferRef.current),
+            },
+          );
+      if (!applied || liveSwitchOfferRef.current.accountGeneration !== accountGeneration) return;
+      await maker.bindModelGroupSession({
+        sessionId,
+        selection: offer.selection,
+        route: {
+          agentKind: offer.agentKind,
+          providerId: offer.providerId,
+          model: offer.model,
+          ...(offer.agentDeviceId ? { agentDeviceId: offer.agentDeviceId } : {}),
+          ...(!offer.agentDeviceId && offer.accountId ? { accountId: offer.accountId } : {}),
+        },
+      }).catch(() => undefined);
+      if (liveSwitchOfferRef.current.accountGeneration !== accountGeneration) return;
+      if (source === 'tail' || activeSafetyRefusalRef.current?.surface === 'tail') {
+        await continueTailBanner();
+      } else if (inputProjection.errorRetryText) {
+        retryQueueErrorWithRecovery(
+          capturedRecoveryClientId ?? readCurrentRecoveryClientId(),
+          capturedTailRecoveryId ?? inputProjection.tailRecovery?.id,
         );
-    if (!applied) return;
-    await maker.bindModelGroupSession({
-      sessionId,
-      selection: offer.selection,
-      route: {
-        agentKind: offer.agentKind,
-        providerId: offer.providerId,
-        model: offer.model,
-        ...(offer.agentDeviceId ? { agentDeviceId: offer.agentDeviceId } : {}),
-        ...(!offer.agentDeviceId && offer.accountId ? { accountId: offer.accountId } : {}),
-      },
-    }).catch(() => undefined);
-    if (source === 'tail' || activeSafetyRefusalRef.current?.surface === 'tail') {
-      await continueTailBanner();
-    } else if (inputProjection.errorRetryText) {
-      retryQueueErrorWithRecovery(
-        capturedRecoveryClientId ?? readCurrentRecoveryClientId(),
-        capturedTailRecoveryId ?? inputProjection.tailRecovery?.id,
-      );
-    } else if (canContinueError) {
-      continueQueueError();
+      } else if (canContinueError) {
+        continueQueueError();
+      }
+    } finally {
+      switchOfferApplyingRef.current = false;
+      if (source === 'tail') setTailBannerBusy(false);
     }
   }, [currentSession, canConfigureSessionModel, controlBusy, updateSafetyRefusalEpisode, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
+    auth.accountGeneration, switchOfferScope, tailBannerBusy,
     continueTailBanner, inputProjection.errorRetryText, inputProjection.tailRecovery?.id, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
   const stagedSafetySelectionKey = activeSessionModelGroupBinding?.pendingSwitch
     ? `${activeSessionModelGroupBinding.selection.type}:${activeSessionModelGroupBinding.selection.id}`
@@ -11936,18 +11969,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     agentSwitchIntent?.targetAgentKind,
     sessionAgentKind,
   ]);
-  const switchOfferRemoteDeviceId = sessionModelGroupSwitchOffer?.agentDeviceId ?? null;
-  const switchOfferKeepDeviceIds = useMemo(
-    () => (switchOfferRemoteDeviceId ? [switchOfferRemoteDeviceId] : []),
-    [switchOfferRemoteDeviceId],
-  );
-  const switchOfferRemoteCatalogs = useRemoteAgentCatalogs({
-    enabled: !!deviceId && !isSharedTaskPeer(deviceId) && !!switchOfferRemoteDeviceId
-      && !remoteAgentCatalogs.some((catalog) => catalog.deviceId === switchOfferRemoteDeviceId),
-    controlledDeviceId: deviceId,
-    keepDeviceIds: switchOfferKeepDeviceIds,
-    keepOnly: true,
-  });
   const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => {
     const model = formatHostModelGroupSwitchOfferModel(
       offer,
@@ -13324,6 +13345,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           void (async () => {
             setMessageActionBusy({ clientId, kind: 'delete' });
             setError(null);
+            const deletion = remoteSessionStore.trackMessageDeletion(deviceId, sessionId, clientId);
             try {
               const result = await maker.deleteMessage(sessionId, clientId);
               const returnedClientIds = Array.isArray(result.clientIds)
@@ -13335,6 +13357,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 sessionId,
                 returnedClientIds.length > 0 ? returnedClientIds : [clientId],
                 deviceId,
+                ...(deletion.confirms(result.clientIds) ? [{ keepReadingPosition: true }] : []),
               );
             } catch (err) {
               if (isSessionRunningRemoteError(err)) {
@@ -13343,6 +13366,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 setError(formatRemoteError(err));
               }
             } finally {
+              deletion.release();
               setMessageActionBusy(null);
             }
           })();
@@ -13702,6 +13726,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 detachedReading ? questionReading.position.read() : messageReadingPosition(deviceId, sessionId).read(), detachedReading),
               hasOlder: navIndex.active ? navIndex.hasMore : canLoadEarlierHistory,
               loadingEarlier: navIndex.active ? navIndex.loadingOlder : isLoadingEarlierHistory,
+              loadError: navIndex.error,
               onLoadEarlier: () => void (navIndex.active ? navIndex.loadOlder() : loadEarlierMessages()),
               hasMoreCount: navIndex.active && navIndex.hasMore,
               onJump: clientId => {
@@ -14498,10 +14523,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
                     contentBottomInset={companionInlineInteraction && !inlineFeedbackInteraction && !shareSelectionActive
-                      ? Platform.OS === 'ios' && activePendingKind === 'ask_user_question' && activePendingCollapsed
-                        && sessionOperationLayout.composerSlot === 'editable'
-                        ? (bottomOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + spacing.md
-                        : spacing.md
+                      ? companionInteractionBottomInset({
+                          platform: Platform.OS, kind: activePendingKind, collapsed: activePendingCollapsed,
+                          composerEditable: sessionOperationLayout.composerSlot === 'editable',
+                          bottomOverlayHeight, gap: spacing.md,
+                        })
                       : nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
                       ? bottomOverlayHeight > 0 ? bottomOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING
                                 : undefined}

@@ -2238,6 +2238,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   <BotGroupProgressStrip step={step} speakers={[speaker]} onStop={scope => void stopRound(scope)}
                     autoExpand={speaker === autoOpenSpeaker}
                     canStop={group.round.canStop !== false && speakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }))} stopping={stopping}
+                    stopAffectsSpeaker={item => canStopBotGroupSpeaker(group, { ...item, botId: item.member.botId })}
                     showStop={speaker === stopSpeaker}
                     assistantEnabled={group.assistantEnabled}
                     readOnly={Boolean(group.archived || group.dissolvedAt)}

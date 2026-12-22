@@ -58,7 +58,7 @@ it('clips the input and held card at the selected region while measuring only th
 });
 
 it('keeps the newest row above the measured phone composer, including expanded input and safe area', async () => {
-  const { mobileMessageListBottomPadding, mobileMessageListEndOffset } = await import('@/session/messageScroll');
+  const { companionInteractionBottomInset, mobileMessageListBottomPadding, mobileMessageListEndOffset } = await import('@/session/messageScroll');
   let inset: ts.Expression | undefined;
   function visit(node: ts.Node) {
     if (ts.isJsxAttribute(node) && node.name.getText(source) === 'contentBottomInset') {
@@ -68,7 +68,7 @@ it('keeps the newest row above the measured phone composer, including expanded i
   }
   visit(source);
   if (!inset) throw new Error('Missing production content bottom inset');
-  const contentInset = new Function('bottomOverlayHeight', 'options = {}', `
+  const evaluateInset = new Function('companionInteractionBottomInset', 'bottomOverlayHeight', 'options = {}', `
     const { companionInlineInteraction = false, activePendingCollapsed = false, os = 'ios',
       activePendingKind = 'ask_user_question', composerSlot = 'editable' } = options;
     const shareSelectionActive = false, inlineFeedbackInteraction = false, nativeComposerFrameAvailable = true,
@@ -76,6 +76,7 @@ it('keeps the newest row above the measured phone composer, including expanded i
       MOBILE_MESSAGE_LIST_BOTTOM_PADDING = 132;
     return (${inset!.getText(source)});
   `);
+  const contentInset = (height: number, options?: object) => evaluateInset(companionInteractionBottomInset, height, options);
   for (const keyboard of [0, 310]) for (const composer of [96, 132, 280]) for (const body of [64, 2400, 3000]) {
     const viewport = 844 - keyboard;
     const padding = mobileMessageListBottomPadding(composer, contentInset(composer));
