@@ -74,7 +74,7 @@ export function CollaborationSection() {
   const [settings, setSettings] = useState<CollaborationSettings | null>(null);
   const revision = useRef(0);
   const mounted = useRef(false);
-  const latestKeyRequest = useRef<Partial<Record<CollaborationSettingKey, number>>>({});
+  const latestKeyRequest = useRef<Partial<Record<CollaborationSettingKey | 'remoteWorkerModel', number>>>({});
   const lastResetRequest = useRef(0);
   const lastFailedRequest = useRef(0);
   const unreportedFailures = useRef(new Set<number>());
@@ -138,32 +138,37 @@ export function CollaborationSection() {
     };
   }, [confirm]);
 
-  const persist = (key: CollaborationSettingKey, value: number) => {
+  const beginSave = (key: CollaborationSettingKey | 'remoteWorkerModel') => {
     const previous = latestKeyRequest.current[key];
     if (previous !== undefined) unreportedFailures.current.delete(previous);
     const request = ++revision.current;
     latestKeyRequest.current[key] = request;
     const owner = getDataOwnerGeneration();
-    const current = () => request === revision.current && isDataOwnerGenerationCurrent(owner);
+    const fail = async () => {
+      if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
+      if (request === revision.current) {
+        await recover(request, owner, 'localAgent.saveFailed');
+        return;
+      }
+      if (request !== latestKeyRequest.current[key] || request <= lastResetRequest.current || request <= lastFailedRequest.current) return;
+      if (confirmed.current && confirmed.current.request > request) {
+        toast.error(translate.current('localAgent.saveFailed'));
+      } else {
+        unreportedFailures.current.add(request);
+      }
+    };
+    return { request, owner, fail };
+  };
+
+  const persist = (key: CollaborationSettingKey, value: number) => {
+    const { request, owner, fail } = beginSave(key);
     setSettings((prev) => (prev ? { ...prev, [key]: value, isCustomized: true } : prev));
     void window.electronAPI.localDb.orcaWorkflows
       .setCollaborationSetting?.(key, value)
       .then((next) => {
         if (isDataOwnerGenerationCurrent(owner)) confirm(request, next as CollaborationSettings);
       })
-      .catch(async () => {
-        if (current()) {
-          await recover(request, owner, 'localAgent.saveFailed');
-          return;
-        }
-        if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
-        if (request !== latestKeyRequest.current[key] || request <= lastResetRequest.current || request <= lastFailedRequest.current) return;
-        if (confirmed.current && confirmed.current.request > request) {
-          toast.error(translate.current('localAgent.saveFailed'));
-        } else {
-          unreportedFailures.current.add(request);
-        }
-      });
+      .catch(fail);
   };
 
   if (!settings) {
@@ -182,14 +187,13 @@ export function CollaborationSection() {
         <RemoteWorkerModelField
           value={settings.remoteWorkerModel}
           onChange={async (choice: OrcaRemoteWorkerDefault | null) => {
-            const request = ++revision.current;
-            const owner = getDataOwnerGeneration();
+            const { request, owner, fail } = beginSave('remoteWorkerModel');
             try {
               const next = await window.electronAPI.localDb.orcaWorkflows.setCollaborationSetting('remoteWorkerModel', choice);
               if (isDataOwnerGenerationCurrent(owner)) confirm(request, next as CollaborationSettings);
               return true;
             } catch {
-              await recover(request, owner, 'localAgent.saveFailed');
+              await fail();
               return false;
             }
           }}

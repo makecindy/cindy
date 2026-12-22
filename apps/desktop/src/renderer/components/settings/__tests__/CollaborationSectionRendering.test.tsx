@@ -539,6 +539,124 @@ describe('CollaborationSection', () => {
     expect(toast.error).toHaveBeenCalledWith('localAgent.saveFailed');
   });
 
+  it.each(['before', 'after'])('reports a failed remote-model save once when it settles %s a later numeric save and keeps every edit', async (order) => {
+    const user = userEvent.setup();
+    const api = installElectronApi(DEFAULT_WIRE);
+    const modelWrite = Promise.withResolvers<Wire>();
+    const softWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(modelWrite.promise).mockReturnValueOnce(softWrite.promise);
+    render(<CollaborationSection />);
+    const [soft, hard] = await screen.findAllByRole<HTMLInputElement>('spinbutton');
+
+    fireEvent.click(screen.getByText('choose'));
+    fireEvent.change(soft!, { target: { value: '6' } });
+    await user.clear(hard!);
+    await user.keyboard('1');
+    const rejectModel = () => act(async () => modelWrite.reject(new Error('model failed')));
+    const acknowledgeSoft = () => act(async () => {
+      softWrite.resolve({ ...DEFAULT_WIRE, workerSoftLimit: 6, isCustomized: true });
+    });
+    if (order === 'before') {
+      await rejectModel();
+      expect(soft!.value).toBe('6');
+      expect(hard!.value).toBe('1');
+      await acknowledgeSoft();
+    } else {
+      await acknowledgeSoft();
+      expect(toast.error).not.toHaveBeenCalled();
+      await rejectModel();
+    }
+
+    expect(screen.getByText('automatic')).toBeTruthy();
+    expect(soft!.value).toBe('6');
+    expect(hard!.value).toBe('1');
+    expect(vi.mocked(toast.error).mock.calls).toEqual([['localAgent.saveFailed']]);
+    expect(api.getCollaborationSettings).toHaveBeenCalledTimes(1);
+
+    const retry = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(retry.promise);
+    fireEvent.click(screen.getByText('choose'));
+    const choice = { agent: 'codex', model: 'gpt-5.5', effort: 'high' };
+    await act(async () => {
+      retry.resolve({ ...DEFAULT_WIRE, workerSoftLimit: 6, isCustomized: true, remoteWorkerModel: choice } as Wire);
+    });
+    expect(api.setCollaborationSetting.mock.calls).toEqual([
+      ['remoteWorkerModel', choice], ['workerSoftLimit', 6], ['remoteWorkerModel', choice],
+    ]);
+    expect(screen.getByText('gpt-5.5/high')).toBeTruthy();
+    expect(soft!.value).toBe('6');
+    expect(hard!.value).toBe('1');
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['model', 'number'])('reports once and restores saved values when a remote-model save and a later numeric save both fail, %s first', async (first) => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    const modelWrite = Promise.withResolvers<Wire>();
+    const softWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(modelWrite.promise).mockReturnValueOnce(softWrite.promise);
+    render(<CollaborationSection />);
+    const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+
+    fireEvent.click(screen.getByText('choose'));
+    fireEvent.change(soft, { target: { value: '6' } });
+    const writes = first === 'model' ? [modelWrite, softWrite] : [softWrite, modelWrite];
+    for (const write of writes) await act(async () => write.reject(new Error('write failed')));
+
+    expect(screen.getByText('automatic')).toBeTruthy();
+    expect(soft.value).toBe('5');
+    expect(vi.mocked(toast.error).mock.calls).toEqual([['localAgent.saveFailed']]);
+  });
+
+  it('drops an unreported remote-model failure once the same choice is retried and saved', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    const modelWrite = Promise.withResolvers<Wire>();
+    const softWrite = Promise.withResolvers<Wire>();
+    const retry = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(modelWrite.promise)
+      .mockReturnValueOnce(softWrite.promise).mockReturnValueOnce(retry.promise);
+    render(<CollaborationSection />);
+    const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+
+    fireEvent.click(screen.getByText('choose'));
+    fireEvent.change(soft, { target: { value: '6' } });
+    await act(async () => modelWrite.reject(new Error('model failed')));
+    fireEvent.click(screen.getByText('choose'));
+    const saved = { ...DEFAULT_WIRE, workerSoftLimit: 6, isCustomized: true };
+    await act(async () => softWrite.resolve(saved));
+    await act(async () => {
+      retry.resolve({ ...saved, remoteWorkerModel: { agent: 'codex', model: 'gpt-5.5', effort: 'high' } } as Wire);
+    });
+
+    expect(screen.getByText('gpt-5.5/high')).toBeTruthy();
+    expect(soft.value).toBe('6');
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each(['switching accounts', 'leaving the page', 'restoring defaults'])('keeps a late remote-model failure silent after a numeric edit and %s', async (event) => {
+    const previousOwner = getDataOwnerGeneration();
+    setDataOwnerGeneration('owner-a');
+    try {
+      const api = installElectronApi({ ...DEFAULT_WIRE, isCustomized: true });
+      const modelWrite = Promise.withResolvers<Wire>();
+      api.setCollaborationSetting.mockReturnValueOnce(modelWrite.promise);
+      const view = render(<CollaborationSection />);
+      const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+      fireEvent.click(screen.getByText('choose'));
+      await act(async () => { fireEvent.change(soft, { target: { value: '6' } }); });
+      await act(async () => {
+        if (event === 'switching accounts') setDataOwnerGeneration('owner-b');
+        else if (event === 'leaving the page') view.unmount();
+        else fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
+      });
+      await act(async () => modelWrite.reject(new Error('late model error')));
+
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(api.getCollaborationSettings).toHaveBeenCalledTimes(1);
+    } finally {
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    }
+  });
+
   it('ignores older save replies during editing, after another commit and after reset', async () => {
     const user = userEvent.setup();
     const api = installElectronApi(DEFAULT_WIRE);
