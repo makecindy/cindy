@@ -58,6 +58,7 @@ type NativeCaptureRouteChange = {
 type NativeRealtimeAudioModule = {
   supportsRouteDiagnostics?(): boolean;
   playDictationStartCue?(captureId: string): Promise<boolean>;
+  playDictationEndCue?(wav: Uint8Array): Promise<'played' | 'unowned' | 'skipped'>;
   start(options?: {
     sampleRate?: number;
     bufferSize?: number;
@@ -602,6 +603,17 @@ async function startExpoAudioRealtimeAudio(
   return async () => {
     stopStream();
   };
+}
+
+export function requestNativeDictationEndCue(wav: Uint8Array, onDeclined: () => void): boolean {
+  if (isE2eMockRealtimeAudioEnabled()) return false;
+  const native = getNativeBinding()?.module;
+  if (!native?.playDictationEndCue) return false;
+  void native.playDictationEndCue(wav).then(
+    (result) => { if (result === 'unowned') onDeclined(); },
+    () => undefined,
+  );
+  return true;
 }
 
 export function prewarmMobileRealtimeAudio(): void {

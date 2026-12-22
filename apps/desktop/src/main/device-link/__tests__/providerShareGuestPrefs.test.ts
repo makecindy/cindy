@@ -13,6 +13,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: warnings, error
 
 import {
   configureProviderShareGuestPrefs,
+  dropProviderShareGuestPrefsReadCache,
   flushProviderShareGuestPrefs,
   forgetProviderShareGuestPrefs,
   invalidateProviderShareGuestPrefsCache,
@@ -58,6 +59,54 @@ afterEach(async () => {
 });
 
 describe('provider share guest prefs', () => {
+  it('lets a caller guard stop trust and removal writes before anything reaches disk', async () => {
+    await setProviderShareCredentialConsent('kept', 'global', true);
+    let checks = 0;
+    await setProviderShareCredentialConsent('probe', 'cn', true, () => { checks++; });
+    await forgetProviderShareGuestPrefs('probe');
+    expect(checks).toBeGreaterThan(2);
+    const checksBeforeRename = checks;
+    const before = fs.readFileSync(file(), 'utf8');
+    for (let failAt = 1; failAt <= checksBeforeRename; failAt++) {
+      let seen = 0;
+      const guard = () => { if (++seen === failAt) throw createIpcError('PRECONDITION_FAILED', 'held'); };
+      await expect(setProviderShareCredentialConsent('blocked', 'cn', true, guard)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(fs.readFileSync(file(), 'utf8')).toBe(before);
+      expect(isProviderShareCredentialConsentSkipped('blocked')).toBe(false);
+      seen = 0;
+      await expect(forgetProviderShareGuestPrefs('kept', guard)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(fs.readFileSync(file(), 'utf8')).toBe(before);
+    }
+    await forgetProviderShareGuestPrefs('kept', () => {});
+    expect(stored().shares).toEqual({});
+  });
+
+  it('does not report a committed write as failed when the guard trips after the file was replaced', async () => {
+    let held = false;
+    const rename = fsp.rename.bind(fsp);
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async (...args) => { await rename(...args); held = true; });
+    const guard = () => { if (held) throw createIpcError('PRECONDITION_FAILED', 'held'); };
+    await setProviderShareCredentialConsent('late', 'cn', true, guard);
+    expect(stored().shares).toEqual({ late: { region: 'cn', skipCredentialConsent: true } });
+    expect(isProviderShareCredentialConsentSkipped('late')).toBe(true);
+    held = false;
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async (...args) => { await rename(...args); held = true; });
+    await forgetProviderShareGuestPrefs('late', guard);
+    expect(stored().shares).toEqual({});
+  });
+
+  it('re-reads the file without failing a save that is still pending', async () => {
+    await setProviderShareCredentialConsent('kept', 'global', true);
+    const pending = setProviderShareCredentialConsent('later', 'cn', true);
+    dropProviderShareGuestPrefsReadCache();
+    expect(isProviderShareCredentialConsentSkipped('kept')).toBe(true);
+    await pending;
+    expect(stored().shares).toEqual({
+      kept: { region: 'global', skipCredentialConsent: true },
+      later: { region: 'cn', skipCredentialConsent: true },
+    });
+  });
+
   it.each(['mkdir', 'writeFile', 'rename'] as const)('does not publish or retry a failed trust update when %s fails', async (operation) => {
     await setProviderShareCredentialConsent('kept', 'global', true);
     vi.spyOn(fsp, operation).mockRejectedValueOnce(new Error('disk unavailable'));

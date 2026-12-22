@@ -84,6 +84,8 @@ test('a local Git project moves there and back with history, staging, edits, del
   assert.deepEqual(await files(back.dir.dir), before.files);
   checkTaskGit(source, back.dir.dir);
   assert.equal(taskGitStamp(there.dir.dir), there.stamp);
+  await fs.writeFile(path.join(there.dir.dir, 'notes', 'plan.md'), 'edited in place');
+  assert.throws(() => there.dir.verify(), /TARGET_UNKNOWN/);
   t.diagnostic(JSON.stringify({ restored: Object.keys(before.files).length, git: readdirSync(path.join(back.dir.dir, '.git')).sort() }));
 
   const plain = path.join(root, 'plain');

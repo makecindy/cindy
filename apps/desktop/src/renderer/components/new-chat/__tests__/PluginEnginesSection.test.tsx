@@ -21,6 +21,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
       const table: Record<string, string> = {
         'modelGroups.picker.mergedLabel': `${o.name} · Route (${o.count})`,
         'modelGroups.balance.cycleRemaining': `Cycle ${o.percent}%`,
+        'quotaCard.resetIn': `quotaCard.resetIn ${o.duration}`,
         'newChat.modelSelector.modelListAria': 'Models',
         'newChat.modelSelector.options': 'Options',
         'newChat.modelSelector.search.placeholderAll': 'Search models',
@@ -2372,6 +2373,125 @@ describe('a task running on a plugin engine', () => {
       expect(getPluginEngineUsage).not.toHaveBeenCalled();
     } finally {
       window.electronAPI = prevApi;
+    }
+  });
+
+  it('switches the header and open details between model windows with the same group label', async () => {
+    const now = Date.now();
+    const reporting = engine('scoped-header:dsh', 'Scoped Header', {
+      reportsUsage: true,
+      models: [
+        { id: 'alpha', displayName: 'Alpha' },
+        { id: 'beta', displayName: 'Beta' },
+        { id: 'other', displayName: 'Other' },
+      ],
+    });
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: now,
+      windows: [
+        { label: 'Pool · weekly', remainingPercent: 78, resetsAt: now + 2 * 3_600_000, models: ['alpha'] },
+        { label: 'Pool · 5h', remainingPercent: 0, resetsAt: now + 3_600_000, models: ['beta'] },
+      ],
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, maker: { ...prevApi?.maker, getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      const picker = (modelId: string) => draftPickerElement({
+        engines: [reporting], active: { providerId: reporting.providerId, modelId }, onSelect: vi.fn(),
+      });
+      const view = render(picker('alpha'));
+      fireEvent.click(screen.getByRole('button', { name: 'Scoped Header' }));
+      const header = await screen.findByLabelText(/Pool · 78%/);
+      expect(header.textContent).toContain('78%');
+      fireEvent.click(header);
+      const details = await screen.findByRole('tooltip');
+      expect(details.textContent).toContain('quotaCard.weeklyLabel');
+      expect(details.textContent).toContain('quotaCard.resetIn 2h');
+      expect(details.textContent).not.toContain('quotaCard.fiveHourLabel');
+
+      view.rerender(picker('beta'));
+      expect(header.getAttribute('aria-label')).toBe('quotaCard.fiveHourLabel · quotaCard.exhausted · quotaCard.resetIn 1h');
+      expect(header.textContent).not.toContain('78%');
+      expect(details.textContent).toContain('quotaCard.fiveHourLabel · quotaCard.exhausted · quotaCard.resetIn 1h');
+      expect(details.textContent).not.toContain('quotaCard.weeklyLabel');
+
+      view.rerender(picker('alpha'));
+      expect(header.textContent).toContain('78%');
+      expect(details.textContent).not.toContain('quotaCard.exhausted');
+      view.rerender(picker('other'));
+      expect(document.querySelector('[data-plugin-engine-quota]')).toBeNull();
+      expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      window.electronAPI = prevApi;
+    }
+  });
+
+  it('keeps the shared limit and balance when the only scoped window belongs to another model', async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const reporting = engine('single-cap:dsh', 'Single Cap', {
+      reportsUsage: true, models: [{ id: 'alpha', displayName: 'Alpha' }, { id: 'beta', displayName: 'Beta' }],
+    });
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: now,
+      windows: [
+        { label: 'Pool · 5h', remainingPercent: 0, resetsAt: now + 90_000 },
+        { label: 'Pool · weekly', remainingPercent: 78, models: ['beta'] },
+      ],
+      balances: [{ currency: 'USD', amount: '12' }],
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, maker: { ...prevApi?.maker, getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      renderDraftPicker({
+        engines: [reporting], active: { providerId: reporting.providerId, modelId: 'alpha' }, onSelect: vi.fn(),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Single Cap' }));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByLabelText(/quotaCard.fiveHourLabel · quotaCard.exhausted/).getAttribute('aria-label'))
+        .not.toContain('78%');
+      await act(async () => { vi.advanceTimersByTime(90_000); });
+      expect(screen.getByLabelText('providerAccountUsage.deepSeek.chipBalance').hasAttribute('data-plugin-engine-quota')).toBe(true);
+      expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      window.electronAPI = prevApi;
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows an exhausted account cap in the focused header and model row until it resets', async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const model = { id: 'gemini-pro', displayName: 'Gemini Pro' };
+    const reporting = engine('shared-quota:agy', 'Shared Quota', { reportsUsage: true, models: [model] });
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: now,
+      windows: [
+        { label: 'Weekly', remainingPercent: 0, resetsAt: now + 90_000 },
+        { label: 'Gemini Models · 5h', remainingPercent: 90, models: [model.id], resetsAt: now + 3_600_000 },
+      ],
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, maker: { ...prevApi?.maker, getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      renderDraftPicker({
+        engines: [reporting], active: { providerId: reporting.providerId, modelId: model.id }, onSelect: vi.fn(),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Shared Quota' }));
+      await act(async () => { await Promise.resolve(); });
+      const row = () => screen.getByRole('option', { name: /Gemini Pro/ }).querySelector('[data-plugin-model-exhausted]');
+      const header = screen.getByLabelText(/Gemini.*quotaCard\.weeklyLabel.*quotaCard\.exhausted/);
+      expect(header.textContent).not.toContain('90%');
+      expect(row()?.textContent).toBe(header.querySelector('[data-quota-warning]')?.textContent);
+      expect(row()?.textContent).toContain('quotaCard.resetIn');
+
+      await act(async () => { vi.advanceTimersByTime(95_000); });
+      expect(screen.getByLabelText(/Gemini · 90%/).querySelector('[data-quota-warning]')).toBeNull();
+      expect(row()).toBeNull();
+      expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      window.electronAPI = prevApi;
+      vi.useRealTimers();
     }
   });
 

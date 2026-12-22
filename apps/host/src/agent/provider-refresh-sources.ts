@@ -1,3 +1,4 @@
+import type { ProviderModelDiscoveryFailure } from '@cindy/model-providers';
 import type { Maker } from '@cindy/maker-core';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { createHostAssemblyContext } from '../assembly/context.js';
@@ -19,6 +20,10 @@ interface OwnerModelExecution {
   refresh: Omit<ProviderModelRefreshExecution, 'assertCurrent'>;
   maker: Pick<Maker, 'refreshAgentLocalModels'>;
   subscription(providerId: string): 'anthropic' | 'openai' | null;
+  prepareCodexRediscovery?(id: string, admit: () => void): Promise<ProviderModelDiscoveryFailure | {
+    assertCurrent(): void;
+    onModelsListed: NonNullable<RefreshOptions['onModelsListed']>;
+  }>;
   onCodexModels: (id: string, models: Parameters<NonNullable<RefreshOptions['onModelsListed']>>[0]) => Promise<void>;
   onClaudeModels: (id: string, models: unknown[]) => void;
   offers: Pick<ApplyModelGroupSwitchOfferCorePorts, 'readOffer' | 'readRecovery'>;
@@ -68,18 +73,22 @@ export function createHostModelRefreshSources(
         rediscoverModels: async id => {
           const kind = source.subscription(id);
           if (kind) {
+            const prepared = kind === 'openai' && id !== 'openai'
+              ? await source.prepareCodexRediscovery?.(id, assertCurrent) : undefined;
+            if (prepared && 'kind' in prepared) return prepared;
             const options = {
-              providerId: id, credentialMode: 'oauth-bearer' as const, assertCurrent, assertDeliveryCurrent, signal: caller.signal,
-              onModelsListed: (models: Parameters<OwnerModelExecution['onCodexModels']>[1]) => {
+              providerId: id, credentialMode: 'oauth-bearer' as const, assertDeliveryCurrent, signal: caller.signal,
+              assertCurrent: prepared?.assertCurrent ?? assertCurrent,
+              onModelsListed: prepared?.onModelsListed ?? ((models: Parameters<OwnerModelExecution['onCodexModels']>[1]) => {
                 assertCurrent();
                 return source.onCodexModels(id, models);
-              },
+              }),
               onSupportedModels: (models: unknown[]) => {
                 assertCurrent();
                 source.onClaudeModels(id, models);
               },
             };
-            assertCurrent();
+            options.assertCurrent();
             if (!await source.maker.refreshAgentLocalModels(kind === 'anthropic' ? 'claude-code' : 'codex', options))
               throw new Error('Subscription model discovery did not produce a current snapshot');
           }

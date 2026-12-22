@@ -200,7 +200,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   }
 
   async function renewClaim(messageId: string, entry: ActiveClaim): Promise<void> {
-    if (disposed || entry.renewing || !handlesHere()) return;
+    if (disposed || entry.renewing || !canProcessHere()) return;
     const claim = local?.claims[messageId];
     if (claim?.epoch !== entry.epoch || claim.settlement?.outcome.kind === 'failed') return;
     entry.renewing = true;
@@ -208,7 +208,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       if (!entry.delivering && !claim.settlement) {
         const sessionId = local?.sessions[messageId];
         const pending = sessionId ? await ports.hasPendingInput(sessionId, messageId, claim.clientId) : false;
-        if (disposed || local?.claims[messageId] !== claim || !handlesHere()) return;
+        if (disposed || local?.claims[messageId] !== claim || !canProcessHere()) return;
         if (!pending) {
           if (entry.missing) await settle(messageId, { kind: 'failed' }, claim.clientId);
           entry.missing = true;
@@ -247,6 +247,11 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   }
 
   const handlesHere = () => Boolean(settings?.enabled && settings.thisDevice && settings.deviceId === settings.thisDevice);
+  const canProcessHere = () => Boolean(settings?.enabled && settings.thisDevice);
+  const handlesMessageHere = (message: PeerInboxMessage): boolean => {
+    if (message.routeDeviceId) return canProcessHere() && message.routeDeviceId === settings?.thisDevice;
+    return handlesHere();
+  };
 
   function snapshot(): PeerInboxSnapshot {
     return {
@@ -299,7 +304,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     const origin = continuation && message.replyToId ? await usable(state.outbound[message.replyToId]) : null;
     const personal = !continuation && preferences.receiveMode === 'person';
     const sessionId = origin ?? (personal ? await usable(state.threads[message.fromId]) : null);
-    const claim = await plain(`/inbox/messages/${message.id}/claim`) as { epoch: number };
+    const claim = await plain(`/inbox/messages/${message.id}/claim`, {}) as { epoch: number };
     const clientId = peerInboxClientId(message.id, claim.epoch);
     const release = () => plain(`/inbox/messages/${message.id}/release`, { epoch: claim.epoch }).catch(error => ports.warn('release', error));
     try {
@@ -321,8 +326,13 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     if (disposed) return;
     const activeClaim = keepClaim(message.id, claim.epoch, true);
     const delivered = await ports.deliver({
-      messageId: message.id, clientId, peer: people[message.fromId] ?? { id: message.fromId, name: '' }, text: message.text,
-      continuation, sessionId, receiveMode: preferences.receiveMode,
+      messageId: message.id,
+      clientId,
+      peer: people[message.fromId] ?? { id: message.fromId, name: '' },
+      text: message.text,
+      continuation,
+      sessionId,
+      receiveMode: preferences.receiveMode,
     }).catch((error): { ok: false; code: string } => {
       ports.warn('deliver', error);
       return { ok: false, code: 'DELIVERY_FAILED' };
@@ -344,16 +354,17 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   }
 
   async function pump(): Promise<void> {
-    if (!handlesHere()) {
+    if (!canProcessHere()) {
       capped = new Set();
       return;
     }
     const state = await localState();
     const now = ports.now();
     const scheduleDue = isPeerInboxScheduleDue(state.lastScheduleAt, now, preferences.scheduleMinutes);
-    if (scheduleDue) await updateLocal(latest => ({ ...latest, lastScheduleAt: now }));
+    const candidates = messages.filter(item => item.state === 'new' && handlesMessageHere(item)).reverse();
+    if (scheduleDue && candidates.length > 0) await updateLocal(latest => ({ ...latest, lastScheduleAt: now }));
     const nextCapped = new Set<string>();
-    for (const message of messages.filter(item => item.state === 'new').reverse()) {
+    for (const message of candidates) {
       if (disposed) return;
       const decision = decidePeerInboxHandling({
         message: {
@@ -398,7 +409,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       }
     }
     try {
-      if (handlesHere() && !disposed) {
+      if (canProcessHere() && !disposed) {
         const state = await localState();
         await Promise.all(Object.entries(state.claims).filter(([, claim]) => claim.settlement)
           .map(([id]) => flushSettlement(id)));
@@ -444,6 +455,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
 
   function scheduleWaiting(): boolean {
     return messages.some(message => message.state === 'new' && !message.claimed && !message.requestedAt
+      && handlesMessageHere(message)
       && peerInboxArrivalFor(preferences, message.fromId) === 'scheduled');
   }
 
@@ -453,7 +465,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         void sync();
         return;
       }
-      if (!handlesHere()) return;
+      if (!canProcessHere()) return;
       if (Object.values(local?.claims ?? {}).some(claim => claim.settlement)) void sync(loadRetryAt === null);
       else if (loadRetryAt === null && scheduleWaiting()
         && isPeerInboxScheduleDue(local?.lastScheduleAt ?? null, ports.now(), preferences.scheduleMinutes)) void sync(false);
@@ -481,7 +493,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       } catch (error) {
         ports.warn('settle', error);
         if (!isClaimGone(error) && !(error instanceof PeerInboxError && error.code === 'REPLY_TARGET_NOT_FOUND')) {
-          if (!disposed && outcome.kind !== 'failed' && handlesHere()) keepClaim(messageId, entry.epoch);
+          if (!disposed && outcome.kind !== 'failed' && canProcessHere()) keepClaim(messageId, entry.epoch);
           return;
         }
       }
@@ -545,7 +557,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
           applyPeerInboxPreferencePatch(normalizePeerInboxPreferences(value), action.patch));
         break;
       case 'handle':
-        await post(`/inbox/messages/${action.messageId}/request`);
+        await post(`/inbox/messages/${action.messageId}/request`, action.here ? { here: true } : {});
         break;
       case 'mark':
         await post(`/inbox/messages/${action.messageId}/state`, action.state === 'handled' ? { state: 'handled', outcome: 'manual' } : { state: 'new' });
@@ -606,6 +618,25 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     return [...accepted, ...colleagues].filter(person => !seen.has(person.id) && Boolean(seen.add(person.id)));
   }
 
+  async function history(peerId: string, options?: { limit?: number; before?: string; assertCurrent?: () => void }): Promise<InboxPage> {
+    if (!isPeerInboxActorId(peerId)) throw new PeerInboxError('INVALID_ARGS');
+    const limit = Math.min(LIST_LIMIT, Math.max(1, Math.trunc(options?.limit ?? 20)));
+    const params = new URLSearchParams({ box: 'all', peer: peerId, limit: String(limit) });
+    if (options?.before) params.set('before', options.before);
+    const page = await ports.request(`/inbox/messages?${params.toString()}`, {
+      method: 'GET',
+      assertCurrent: options?.assertCurrent,
+    }) as InboxPage;
+    const normalizedPeer = peerId.toLowerCase();
+    return {
+      messages: (page.messages ?? []).filter(
+        message => message.fromId.toLowerCase() === normalizedPeer || message.toId.toLowerCase() === normalizedPeer,
+      ),
+      people: page.people ?? {},
+      nextBefore: page.nextBefore ?? null,
+    };
+  }
+
   function dispose(): void {
     disposed = true;
     cancelDebounce?.();
@@ -622,6 +653,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     act,
     settle,
     targets,
+    history,
     thread: (threadId: string) => ports.request(`/inbox/threads/${threadId}`, { method: 'GET' }),
     isCapped: (actorId: string) => isPeerInboxCapReached(local?.autoRuns[actorId], ports.now(), preferences.hourlyCap),
     dispose,

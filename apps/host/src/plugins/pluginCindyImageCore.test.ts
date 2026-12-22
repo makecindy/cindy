@@ -208,6 +208,26 @@ test('a Desktop hold mid-generation discards the image; a fresh request after re
   assert.equal(f.a.charged(), 0.25);
 });
 
+test('an owner write drain mid-generation keeps the image out of the gallery and uncharged; a request after the drain works', async t => {
+  const f = await imageFixture(t);
+  const gate = f.holdGateway();
+  const pending = f.send({ kind: 'gen_image', prompt: 'p', callId: 'c1' });
+  await f.reachedGateway(pending);
+  f.drainOwnerWrites();
+  gate.open();
+  const drained = await pending;
+  assert.equal(drained.ok, false);
+  assert.equal(f.a.gallery(), 0);
+  assert.equal(f.a.charged(), 0);
+  assert.ok(!f.a.invocationStates().includes('complete'), `ledger completed during the drain: ${f.a.invocationStates()}`);
+  f.endOwnerWriteDrain();
+  f.gw.held = null;
+  const after = await f.send({ kind: 'gen_image', prompt: 'p', callId: 'c2' });
+  assert.equal(after.ok, true, JSON.stringify(after));
+  assert.equal(f.a.gallery(), 1);
+  assert.equal(f.a.charged(), 0.25);
+});
+
 test('a Desktop hold that ends before the gateway answers still writes neither the image nor the charge', async t => {
   const f = await imageFixture(t);
   f.inFlight.set('c1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
