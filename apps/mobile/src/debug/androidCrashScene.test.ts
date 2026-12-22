@@ -21,7 +21,7 @@ it('coalesces navigation, retains only bounded categories and stops periodic sam
   sampler.observe('background', '/plugins');
   vi.advanceTimersByTime(90_000);
   expect(write).toHaveBeenCalledTimes(4);
-  expect(write).toHaveBeenLastCalledWith('active>background', 'session>settings>other>plugins', 1000);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'session>settings>other>plugins', 0);
   expect(JSON.stringify(write.mock.calls)).not.toContain('private');
   sampler.observe('active', '/');
   sampler.reset();
@@ -86,7 +86,34 @@ it('restarts background duration even when both transitions fit inside a samplin
   vi.advanceTimersByTime(400);
   sampler.observe('background', '/');
   vi.advanceTimersByTime(500);
-  expect(write).toHaveBeenLastCalledWith('background>active>background', 'home', 500);
+  expect(write).toHaveBeenLastCalledWith('background>active>background', 'home', 0);
+  sampler.reset();
+});
+
+it('records background transitions and later background work even when timers never fire', () => {
+  vi.useFakeTimers();
+  const write = vi.fn();
+  const sampler = createCrashSceneSampler(write);
+  sampler.observe('active', '/');
+  vi.setSystemTime(Date.now() + 200);
+  sampler.observe('background', '/');
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'home', 0);
+  sampler.work();
+  vi.setSystemTime(Date.now() + 9_000);
+  sampler.work();
+  expect(write).toHaveBeenCalledTimes(2);
+  vi.setSystemTime(Date.now() + 2_000);
+  sampler.work();
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'home', expect.any(Number));
+  sampler.work();
+  expect(write).toHaveBeenCalledTimes(3);
+  vi.setSystemTime(Date.now() + 500);
+  sampler.observe('active', '/');
+  expect(write).toHaveBeenCalledTimes(3);
+  vi.advanceTimersByTime(500);
+  expect(write).toHaveBeenLastCalledWith('active>background>active', 'home');
   sampler.reset();
 });
 
