@@ -9524,6 +9524,34 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it('preserves a newer consent hold when an older deferred update completes', async () => {
+    const { item, h } = upgradeFixture({});
+    const untrack = trackPluginEngineSession(item.ghostId, { isTurnRunning: () => true });
+    const deferPrompt = Object.assign(vi.fn(async () => true), {
+      requestOutcome: vi.fn(async () => 'defer' as const),
+    });
+    try {
+      const result = await h.service.install(item.id,
+        { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+        { consent: { prompt: deferPrompt, initiator: 'user' } });
+      expect(result.deferred).toBe(true);
+      untrack();
+      const nextManifest = manifest(item.ghostId, '3.0.0', ['notify', 'fs']);
+      item.currentRelease = { ...item.currentRelease, id: 'release-3', version: '3.0.0' };
+      h.api.detail.mockImplementation(async () => {
+        runtime.inspectedManifest = nextManifest;
+        return { ...item, currentRelease: { ...item.currentRelease, manifest: nextManifest } };
+      });
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+      await h.service.drainDeferredManualUpgrades(item.ghostId);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+    } finally {
+      untrack();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it.each(['market', 'local'] as const)('clears a deferred manual upgrade after %s removal despite ledger publication failure', async source => {
     const { item, h } = upgradeFixture({});
     const ghost = runtime.ghosts[0]!;

@@ -311,9 +311,11 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
   const locale = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const service = new PluginMarketService(api, ledger, undefined, undefined, {
     endpoint,
+    beginAttentionDiscovery: () => removal?.service.beginAttentionDiscovery(),
     onAttentionAvailability(owner, availability) {
       if (closed || owner?.generation !== generation || owner.dataOwnerId !== dataOwnerId || owner.mode !== mode) return;
       request().check();
+      if (availability.discoveryGeneration === undefined) return;
       removal?.service.noteAttentionAvailability(owner, availability);
     },
     getAuthState: () => ({

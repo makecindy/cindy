@@ -1443,7 +1443,7 @@ export class PluginMarketService {
       try {
         assertCurrent();
         await entry.commit(assertCurrent);
-        this.clearUninstalledPluginAttention(entry.runtimeId);
+        this.settleCompletedInstallAttention(entry.pluginId, entry.runtimeId, entry.releaseId);
         if (this.removeDeferredManualUpgrade(entry)) {
           this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === entry.pluginId);
           this.consentHoldsChangedListener?.();
@@ -1870,7 +1870,8 @@ export class PluginMarketService {
     return holds;
   }
 
-  private beginAttentionDiscovery(): number {
+  beginAttentionDiscovery(): number | undefined {
+    if (this.ports.beginAttentionDiscovery) return this.ports.beginAttentionDiscovery();
     this.attentionDiscoveryGeneration += 1;
     return this.attentionDiscoveryGeneration;
   }

@@ -1119,6 +1119,49 @@ test('foreground catalog failures and recovery update the background attention o
   assert.deepEqual(listUpdateAttention(), initial);
 });
 
+test('an older foreground discovery cannot prune a newer background consent hold', async t => {
+  const { commands, state, open, listUpdateAttention } = await heldUpdateFixture(t);
+  const healthy = state.after!;
+  for (let i = 0; i < 5; i++) await commands['plugin-market:snapshot'](open().request);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let blocked = false;
+  state.after = async hop => {
+    const response = await healthy(hop);
+    if (!blocked && (hop.path === '/api/plugins' || hop.path === '/api/plugins/resolve')) {
+      blocked = true;
+      entered.resolve();
+      await release.promise;
+    }
+    return response;
+  };
+  const stale = commands['plugin-market:snapshot'](open().request);
+  await entered.promise;
+  const v3 = 'c' + '3'.repeat(24);
+  state.after = async hop => {
+    const response = await healthy({ ...hop, path: hop.path.replace(v3, 'c' + '2'.repeat(24)) });
+    if (!response) return response;
+    const value = await response.json() as Record<string, unknown>;
+    if (hop.path.includes('/download')) value.releaseId = v3;
+    const update = (candidate: unknown) => {
+      const plugin = candidate as { currentRelease?: { id: string; version: string } };
+      if (plugin.currentRelease) Object.assign(plugin.currentRelease, { id: v3 });
+    };
+    if (Array.isArray(value.plugins)) value.plugins.forEach(update);
+    if (value.plugin) update(value.plugin);
+    if (Array.isArray(value.results)) value.results.forEach(result => update(result.plugin));
+    return Response.json(value);
+  };
+  try {
+    await commands.reconcileServerRemovals({ trigger: 'owner-ready' });
+    assert.equal(listUpdateAttention()[0]?.releaseKey, v3);
+  } finally {
+    release.resolve();
+  }
+  await stale;
+  assert.equal(listUpdateAttention()[0]?.releaseKey, v3);
+});
+
 test('a successful local-file replacement clears the old market hold and a rejected update preserves it', async t => {
   const { runtime, manager, lease, ledger, published, listUpdateAttention } = await heldUpdateFixture(t);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'market-attention-local-'));
