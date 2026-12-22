@@ -403,6 +403,7 @@ function botTaskDispatchHarness(
     AcceptedCallbackDispatchCancelled: class extends Error {},
     resolveSendToSessionCreateRoute,
     listPluginEngineViews: () => [],
+    listPluginEngineViewsForAdmission: async () => (stubs.listPluginEngineViews as () => unknown[])(),
     readModelDisableOverrides: () => ({}),
     readOfferedRemotePluginEngines: async () => [],
     isBotGroupInTaskClientId,
@@ -1272,7 +1273,7 @@ describe('external handoff to hidden group lanes', () => {
       admitPluginEngineSwitchTarget(target, [engine as Parameters<typeof admitPluginEngineSwitchTarget>[1][number]]);
     const h = botTaskDispatchHarness({}, {}, {
       captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget,
+      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitLocalPluginEngineSwitchTarget: admit,
       modelGroupSessionStart: { prepare: async () => ({ token: 't', route: {
         agentKind: 'acp', providerId, model: 'chosen', agentDeviceId: deviceId,
       } }), attach: vi.fn() },
@@ -1307,6 +1308,8 @@ describe('external handoff to hidden group lanes', () => {
     const h = botTaskDispatchHarness({ created: { permissionMode: 'plan', planModeEnabled: true } }, {}, {
       captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
       getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget,
+      admitLocalPluginEngineSwitchTarget: (target: Parameters<typeof admitPluginEngineSwitchTarget>[0]) =>
+        admitPluginEngineSwitchTarget(target, [engine as Parameters<typeof admitPluginEngineSwitchTarget>[1][number]]),
       SessionModelUnavailableError, PLUGIN_ENGINE_DEFAULT_MODEL, isIpcError,
       listPluginEngineViews: () => [engine], openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), agentSwitchDeps: {},
       inspectAppDefaultModel, teammatePluginEngineModelChoices, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),

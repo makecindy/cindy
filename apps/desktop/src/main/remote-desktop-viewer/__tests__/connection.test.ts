@@ -626,6 +626,7 @@ it.each([true, false])(
         clipboardSync: false,
         lockOnExit: true,
         connectionRoute: 'auto',
+        localIme: false,
       }),
       credentials: { dispose, run: vi.fn() },
     });

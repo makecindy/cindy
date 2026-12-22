@@ -1547,7 +1547,10 @@
       "detachToNewWindow": "析為獨窗",
       "dropToMergeSlot": "釋手合入此窗",
       "dragToMergeHint": "釋手合 {{display}} 入目標窗",
-      "dragChildToMergeHint": "拖 {{display}} 至他窗頁籤欄以合"
+      "dragChildToMergeHint": "拖 {{display}} 至他窗頁籤欄以合",
+      "switchInputSource": "切遠端輸入法",
+      "localIme": "用本機輸入法",
+      "localImeHint": "預設徑用遠方之機輸入法。若遠端未備所需輸入法，可啟此項。"
     },
     "settingUnsupported": "此機端尚不支援此設定",
     "privacyScreen": "連時啟隱私畫面",
@@ -9061,6 +9064,19 @@
           "hint": "開之，則群中他人 @ 機器人亦得其答，用此群之項目與模型。其問至多以「自審」行之，有所作為者仍待汝許；汝自問者從此群之權柄。",
           "guard": "汝不言於群時，群眾連問滿 {{limit}} 次則暫止，待汝於群中 @ 機器人一言或點「復」。號令唯聽於汝。",
           "paused": "已暫止答群眾：彼連問 {{limit}} 次，汝皆未言於群。",
+          "guardUnlimited": "已設不限：汝雖不在群，亦恆答群眾，耗汝模型之限額不止。號令唯聽於汝。",
+          "limit": {
+            "label": "汝不在時至多連答",
+            "times": "{{limit}} 次",
+            "default": "{{limit}} 次（預設）",
+            "unlimited": "不限"
+          },
+          "unlimitedConfirm": {
+            "title": "不復限「{{name}}」群眾之問乎？",
+            "description": "汝不在群時，機器人亦恆答群眾，不自暫止，耗汝模型之限額不止。",
+            "confirm": "設為不限",
+            "cancel": "取消"
+          },
           "resume": "復",
           "chip": "群眾可問",
           "pausedChip": "群眾暫止",
@@ -12250,7 +12266,39 @@
     "title": "本地資料暫無從開啟",
     "description": "可再試，或歸登入方式，重擇使用之式。",
     "retry": "再試",
-    "backToLogin": "歸登入方式"
+    "backToLogin": "歸登入方式",
+    "guestAdoption": {
+      "title": "攜未登門時之物入此名籍乎？",
+      "description": "錄一副本入此名籍，未登門時之物仍存。",
+      "items": {
+        "tasks": "差事",
+        "projects": "案",
+        "schedules": "定時差事",
+        "memory": "記憶",
+        "partners": "同伴",
+        "customProviders": "自定供方",
+        "nativeSubscriptions": "Claude / Codex 訂閱"
+      },
+      "transferNote": "轉歸此名籍",
+      "hint": "法器、MCP 之聯、同伴群談與同伴相談皆不隨遷 · 擇「暫不」則不復問",
+      "accept": "攜入",
+      "decline": "暫不",
+      "adoptingTitle": "攜入中…",
+      "resumingTitle": "續攜入…",
+      "adoptingDescription": "物多則需數分。中途退出無所失，再啟則續。",
+      "progressLabel": "攜入之進度",
+      "phase": {
+        "copying": "錄資料",
+        "pruning": "理所擇",
+        "files": "錄案與記憶",
+        "finishing": "收尾"
+      },
+      "failedTitle": "攜入未竟",
+      "failedDescription": "未登門時之物未改，可再試。",
+      "skip": "暫不攜入",
+      "retry": "再試",
+      "done": "未登門時之物已攜入"
+    }
   },
   "login": {
     "networkResponseHint": "登入之應異常，或為網路、 Proxy 所阻。請察網路與 Proxy 之設。",
@@ -13922,6 +13970,13 @@
       "runningTaskTitle": "斷差事而易名籍？",
       "runningTaskDescription": "今有差事方行。易名籍將先斷此等差事，未竟之執行不復繼續。",
       "runningTaskConfirm": "斷差事並易之",
+      "scheduleTitle": "易名籍乎？",
+      "scheduleDescription_one": "今名籍之 {{count}} 定時差事將暫止，易回則續。",
+      "scheduleDescription_other": "今名籍之 {{count}} 定時差事將暫止，易回則續。",
+      "scheduleConfirm": "易之",
+      "scheduleContinue": "續",
+      "runningTaskWithSchedulesDescription_one": "今有差事方行，易之則斷；{{count}} 定時差事將暫止，易回則續。",
+      "runningTaskWithSchedulesDescription_other": "今有差事方行，易之則斷；{{count}} 定時差事將暫止，易回則續。",
       "startFailed": "不能啟登門之頁，請稍後再試",
       "addAccount": "另登一名籍",
       "back": "歸",
@@ -24719,6 +24774,8 @@
     "confirm": {
       "logoutTitle": "辭出",
       "logoutDescription": "確欲辭出今之名籍乎？",
+      "logoutScheduleDescription_one": "{{count}} 定時差事將暫止，復登門則續。",
+      "logoutScheduleDescription_other": "{{count}} 定時差事將暫止，復登門則續。",
       "logoutConfirm": "辭出",
       "cancel": "罷",
       "sessionExpiredTitle": "登入已逾時",

@@ -151,6 +151,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     image = find("image"),
     video = find("video"),
     cursor = find("cursor");
+  if (config.desktop && stage.tabIndex < 0) stage.tabIndex = 0;
   const fastVideo =
     config.lowLatencyVideo &&
     typeof globalThis.MediaStreamTrackProcessor === "function"
@@ -279,6 +280,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     mode = "pointer",
     control = false,
     macKeyboard = false,
+    localIme = false,
+    extendedKeys = false,
     pc = null,
     dc = null,
     seq = 0,
@@ -330,10 +333,27 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     mouseControlHandlers.set(el.id + ":" + type, handler);
   }
   const keyboardInput = find("keyboard-input");
+  const extendedKeySet = new Set([
+    "CapsLock",
+    "ShiftRight",
+    "ControlRight",
+    "AltRight",
+    "MetaRight",
+  ]);
+  const desktopUsesTextInput = () => config.desktop && (localIme || deviceTouch);
+  const desktopFocusTarget = () =>
+    desktopUsesTextInput() ? keyboardInput : stage;
   let keyboardEnabled = false,
     resumeKeyboard = false,
-    composing = false;
+    composing = false,
+    reportedComposition = "";
   const keyboardSentinel = "\u200b";
+  function reportComposition(text) {
+    const next = composing ? text : "";
+    if (next === reportedComposition) return;
+    reportedComposition = next;
+    post({ type: "composition", active: composing && next.length > 0, text: next });
+  }
   function resetKeyboard() {
     keyboardInput.value = keyboardSentinel;
     keyboardInput.setSelectionRange(1, 1);
@@ -343,14 +363,24 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       recovering &&
       config.desktop &&
       !document.hidden &&
-      document.activeElement === keyboardInput &&
+      document.activeElement === desktopFocusTarget() &&
       document.hasFocus();
     keyboardEnabled = enabled && control;
     if (config.desktop) keyboardInput.readOnly = !keyboardEnabled;
     if (!keyboardEnabled) {
       composing = false;
+      reportComposition("");
       resetKeyboard();
       keyboardInput.blur();
+      if (config.desktop && document.activeElement === stage) stage.blur();
+      return;
+    }
+    if (config.desktop && !desktopUsesTextInput()) {
+      composing = false;
+      reportComposition("");
+      resetKeyboard();
+      if (document.activeElement === keyboardInput) keyboardInput.blur();
+      if (document.activeElement !== stage) stage.focus({ preventScroll: true });
       return;
     }
     if (composing) return;
@@ -388,15 +418,27 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     resetKeyboard();
   }
-  listen(keyboardInput, "compositionstart", () => {
+  listen(keyboardInput, "compositionstart", (e) => {
     composing = true;
+    reportComposition(
+      keyboardInput.value.replace(keyboardSentinel, "") || e.data || "",
+    );
+  });
+  listen(keyboardInput, "compositionupdate", (e) => {
+    composing = true;
+    reportComposition(
+      keyboardInput.value.replace(keyboardSentinel, "") || e.data || "",
+    );
   });
   listen(keyboardInput, "compositionend", () => {
     composing = false;
+    reportComposition("");
     commitKeyboard();
   });
   listen(keyboardInput, "input", (e) => {
-    if (!e.isComposing) commitKeyboard();
+    if (composing || e.isComposing)
+      reportComposition(keyboardInput.value.replace(keyboardSentinel, ""));
+    else commitKeyboard();
   });
   listen(keyboardInput, "beforeinput", (e) => {
     if (composing || e.isComposing) return;
@@ -2172,29 +2214,36 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   listen(stage, "selectstart", (e) => e.preventDefault());
   listen(stage, "dragstart", (e) => e.preventDefault());
   const normalizedKey = (code) =>
-    /^(Shift|Control|Alt|Meta)Right$/.test(code)
+    !extendedKeys && /^(Shift|Control|Alt|Meta)Right$/.test(code)
       ? code.replace(/Right$/, "Left")
       : code;
+  const isAllowedKey = (code) =>
+    validKeys.has(code) && (extendedKeys || !extendedKeySet.has(code));
   const hardwareKeys = new Set();
   const commandKeys = new Set();
   let deferredCommand = null;
-  const isModifier = (code) => /^(Shift|Control|Alt|Meta)Left$/.test(code);
+  const isCommandKey = (code) => code === "MetaLeft" || code === "MetaRight";
+  const isModifier = (code) =>
+    /^(Shift|Control|Alt|Meta)(Left|Right)$/.test(code);
+  const hasCommandHeld = () =>
+    hardwareKeys.has("MetaLeft") || hardwareKeys.has("MetaRight");
   function sendDeferredCommand() {
     if (!deferredCommand) return;
+    const code = deferredCommand.code;
     deferredCommand = null;
-    pressKey("MetaLeft");
+    pressKey(code);
   }
   function pressKey(code) {
     if (!hardwareKeys.has(code)) {
-      if (macKeyboard && hardwareKeys.has("MetaLeft") && !isModifier(code))
+      if (macKeyboard && hasCommandHeld() && !isModifier(code))
         commandKeys.add(code);
       hardwareKeys.add(code);
     }
     queue({ kind: "key", code, down: true });
   }
   function releaseKey(code, send) {
-    if (code === "MetaLeft" && deferredCommand) {
-      if (send && deferredCommand === "tap") sendDeferredCommand();
+    if (deferredCommand && code === deferredCommand.code) {
+      if (send && deferredCommand.mode === "tap") sendDeferredCommand();
       else {
         deferredCommand = null;
         return send;
@@ -2202,7 +2251,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     commandKeys.delete(code);
     if (!hardwareKeys.delete(code)) return false;
-    if (code === "MetaLeft") {
+    if ((code === "MetaLeft" || code === "MetaRight") && !hasCommandHeld()) {
       for (const held of commandKeys)
         if (hardwareKeys.delete(held) && send)
           queue({ kind: "key", code: held, down: false }, true);
@@ -2242,9 +2291,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (desktopFiles && fileClipboard && !e.shiftKey && (chord || (macKeyboard ? e.metaKey : e.ctrlKey)) &&
         (code === "KeyC" || code === "KeyV")) {
       if (macKeyboard && clipboardModifier === "control" && e.metaKey &&
-          (deferredCommand || hardwareKeys.has("MetaLeft"))) {
+          (deferredCommand || hasCommandHeld())) {
+        const commandCode =
+          deferredCommand?.code ??
+          (hardwareKeys.has("MetaRight") ? "MetaRight" : "MetaLeft");
         if (hardwareKeys.has("MetaLeft")) releaseKey("MetaLeft", true);
-        deferredCommand = "clipboard";
+        if (hardwareKeys.has("MetaRight")) releaseKey("MetaRight", true);
+        deferredCommand = { code: commandCode, mode: "clipboard" };
       }
       if (!e.repeat) queueHostPaste(code === "KeyC" ? "copy" : "paste");
       return true;
@@ -2271,11 +2324,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         post({ type: "releaseFocus" });
         return;
       }
-      if (document.activeElement !== keyboardInput) return;
+      if (document.activeElement !== desktopFocusTarget()) return;
+      if (desktopUsesTextInput() && (e.isComposing || composing)) return;
     }
     if (e.isComposing || (composing && document.activeElement === keyboardInput)) return;
     if (
-      (config.desktop || keyboardEnabled) &&
+      (desktopUsesTextInput() || (!config.desktop && keyboardEnabled)) &&
       document.activeElement === keyboardInput &&
       !e.ctrlKey &&
       !e.metaKey &&
@@ -2286,13 +2340,25 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         (keyboardEnabled && ["Backspace", "Enter"].includes(e.code)))
     )
       return;
-    if (control && validKeys.has(normalizedKey(e.code))) {
+    const code = normalizedKey(e.code);
+    if (control && isAllowedKey(code)) {
       e.preventDefault();
       if (uploadingFiles) return;
-      const code = normalizedKey(e.code);
-      if (code === "MetaLeft" && macKeyboard && clipboardModifier === "control" &&
+      if (macKeyboard && code === "CapsLock") {
+        if (!e.repeat) {
+          queue({ kind: "key", code, down: true });
+          queue({ kind: "key", code, down: false });
+          flush();
+        }
+        return;
+      }
+      if (isCommandKey(code) && macKeyboard && clipboardModifier === "control" &&
           desktopFiles && fileClipboard && !hardwareKeys.size) {
-        deferredCommand ??= "tap";
+        if (!deferredCommand) deferredCommand = { code, mode: "tap" };
+        else if (deferredCommand.code !== code) {
+          sendDeferredCommand();
+          pressKey(code);
+        }
         return;
       }
       if (clipboardShortcut(e, code)) return;
@@ -2302,13 +2368,40 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   });
   listen(document, "keyup", (e) => {
     const code = normalizedKey(e.code);
-    if (releaseKey(code, control && validKeys.has(code))) e.preventDefault();
+    if (
+      macKeyboard &&
+      code === "CapsLock" &&
+      control &&
+      isAllowedKey(code) &&
+      (!config.desktop || document.activeElement === desktopFocusTarget())
+    ) {
+      e.preventDefault();
+      queue({ kind: "key", code, down: true });
+      queue({ kind: "key", code, down: false });
+      flush();
+      return;
+    }
+    if (releaseKey(code, control && isAllowedKey(code))) e.preventDefault();
   });
   if (config.desktop) {
     listen(document, "focusin", () => {
       resumeKeyboard = false;
     });
-    listen(keyboardInput, "blur", release);
+    const handleFocusBlur = (e) => {
+      const next = e.relatedTarget;
+      if (next === stage || next === keyboardInput) return;
+      composing = false;
+      reportComposition("");
+      forgetKeys();
+      release();
+    };
+    listen(keyboardInput, "blur", handleFocusBlur);
+    listen(stage, "blur", handleFocusBlur);
+  } else {
+    listen(keyboardInput, "blur", () => {
+      composing = false;
+      reportComposition("");
+    });
   }
   listen(window, "blur", () => {
     resumeKeyboard = false;
@@ -3489,7 +3582,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         seq = 0;
         epoch = message.epoch;
         protectedSession = message.privacyActive === true;
-        macKeyboard = config.desktop && message.macKeyboard === true;
+        composing = false;
+        reportedComposition = "";
+        macKeyboard = message.macKeyboard === true;
+        extendedKeys = message.extendedKeys === true;
+        if (config.desktop && typeof message.localIme === "boolean")
+          localIme = message.localIme;
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
         pasteOnHost = config.desktop && message.pasteOnHost === true;
@@ -3603,6 +3701,25 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           deviceTouch && Number.isInteger(message.maxTouches)
             ? Math.max(0, Math.min(10, message.maxTouches))
             : 0;
+        break;
+      case "inputMode": {
+        if (!config.desktop) break;
+        const next = message.localIme === true;
+        if (next === localIme) break;
+        const hadFocus =
+          document.activeElement === stage ||
+          document.activeElement === keyboardInput;
+        release();
+        forgetKeys();
+        composing = false;
+        reportComposition("");
+        resetKeyboard();
+        localIme = next;
+        if (hadFocus && control) showKeyboard(true);
+        break;
+      }
+      case "focusInput":
+        if (config.desktop && control) showKeyboard(true);
         break;
       case "mode":
         release();
