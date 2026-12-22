@@ -187,6 +187,44 @@ describe('useContextSheetMediaAssets', () => {
     expect(result.current.assets).toEqual([]);
   });
 
+  it('照片条打开期间授权被收回时，切到未授权提示而不是空白', async () => {
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
+    await act(async () => {});
+    expect(result.current.status).toBe('ready');
+
+    mediaLibrary.getPermissionsAsync.mockResolvedValueOnce({ granted: false, canAskAgain: false });
+    await act(() => prefetchContextSheetMediaAssets('recent'));
+    expect(result.current.status).toBe('denied');
+  });
+
+  it('较早开始的未授权预取不会清掉之后授权读到的照片，较早的查询也不会写回已收回授权的照片', async () => {
+    let denyPrefetch!: (permission: { granted: boolean; canAskAgain: boolean }) => void;
+    mediaLibrary.getPermissionsAsync.mockReturnValueOnce(new Promise((resolve) => { denyPrefetch = resolve; }));
+    const prefetching = prefetchContextSheetMediaAssets('recent');
+
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
+    await act(async () => {});
+    await act(async () => {
+      denyPrefetch({ granted: false, canAskAgain: false });
+      await prefetching;
+    });
+    expect(result.current.assets).toEqual(library);
+
+    let finishOldQuery!: (assets: ReturnType<typeof found>) => void;
+    mediaLibrary.exeForMetadata.mockReturnValueOnce(new Promise((resolve) => { finishOldQuery = resolve; }));
+    const oldPrefetch = prefetchContextSheetMediaAssets('recent');
+    await act(async () => {});
+    mediaLibrary.getPermissionsAsync.mockResolvedValueOnce({ granted: false, canAskAgain: false });
+    await act(() => prefetchContextSheetMediaAssets('recent'));
+    await act(async () => {
+      finishOldQuery(found(library.slice(1)));
+      await oldPrefetch;
+    });
+    expect(result.current.assets).toEqual([]);
+  });
+
   it('读取失败后，同一条照片条之后被别处刷新成功时恢复显示', async () => {
     failNextRead('exeForMetadata');
     const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'screenshots' }));
