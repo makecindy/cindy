@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PiAgent } from '../index.js';
+import { LIBRARY_READ_ROOT } from '../../shared/library-native-read.js';
 import { Maker } from '../../../maker.js';
 import type { SessionMeta, SessionStorage } from '../../../interfaces/session-storage.js';
 import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
@@ -1003,7 +1004,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     return events;
   }
 
-  it.each(['initial', 'resume', 'replace', 'revoke'])('checks a completion claim with %s directory grants', { timeout: 30_000 }, async mode => {
+  it.each(['initial', 'resume', 'replace', 'revoke', 'library'])('checks a completion claim with %s directory grants', { timeout: 30_000 }, async mode => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-verify-'));
     const workingDir = path.join(root, 'project');
     const reference = path.join(root, 'reference');
@@ -1015,9 +1016,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const options = {
         sessionId: 'verify-' + mode, workingDir, model: 'pi-test-model',
         permissionMode: 'ask' as const, extraDirs: [reference], writableDirs: [output],
+        ...(mode === 'library' ? { [LIBRARY_READ_ROOT]: reference } : {}),
       };
       handle = await agent.startSession(options);
-      if (mode !== 'initial') await sendCompletedTurn(handle, 'Describe the workspace.');
+      const updating = mode !== 'initial' && mode !== 'library';
+      if (updating) await sendCompletedTurn(handle, 'Describe the workspace.');
       if (mode === 'resume') {
         const resumeSessionId = handle.id;
         await handle.close();
@@ -1041,10 +1044,16 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         anthropicStreamBody('The requested test is unverified.'),
       );
       const start = seenRequests.length;
-      await sendCompletedTurn(handle, 'Fix the cart and run `pnpm test cart`.');
+      const asset = 'assets/ab/' + 'ab'.repeat(32) + '/blob.png';
+      const context = mode === 'library' ? 'Use library:' + asset + '. ' : '';
+      await sendCompletedTurn(handle, context + 'Fix the cart and run `pnpm test cart`.');
       const turn = seenRequests.slice(start);
       const latest = JSON.stringify(JSON.parse(turn[0]!.body).messages.at(-1));
-      if (mode !== 'initial') expect(latest).toContain('Full access is now disabled');
+      if (updating) expect(latest).toContain('Full access is now disabled');
+      if (mode === 'library') {
+        const row = JSON.stringify({ ref: 'library:' + asset, path: path.join(reference, ...asset.split('/')) });
+        expect(latest).toContain(jsonStringContent(row));
+      }
       if (mode === 'revoke') expect(latest).toContain('No extra reference or writable directories');
       else {
         expect(latest).toContain('<cindy-extra-reference-directories>');

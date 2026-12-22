@@ -81,6 +81,20 @@ describe('Pi completion check', () => {
     expect(redirected.settle()).toBeUndefined();
   });
 
+  it('distinguishes missing and passing checks for workspace and named test scripts', () => {
+    for (const script of ['pnpm test:unit:related', 'pnpm run test:unit:related', 'pnpm --filter desktop typecheck']) {
+      const input = 'Fix the cart and run `' + script + '`.';
+      const missing = fixture(input);
+      missing.write();
+      expect(missing.settle()).toMatchObject({ continue: true });
+      const verified = fixture(input);
+      verified.write();
+      verified.start('bash', 'test', { args: { command: script } });
+      verified.finish('bash', 'test');
+      expect(verified.settle()).toBeUndefined();
+    }
+  });
+
   it('uses the last structured attempt and accepts a passing retry', () => {
     const failed = fixture();
     failed.write();
@@ -139,6 +153,7 @@ describe('Pi completion check', () => {
   it.each([
     'Run tests if appropriate.', '不要运行 `pnpm test cart`', 'Do not run `pnpm test cart`.',
     'Run `pnpm test cart && echo ok`', 'Run `pnpm test cart` and `pytest`', 'Run `echo ok`',
+    'Run `pnpm --filter test build`', 'Run `pnpm run test:unit:related || true`',
     '改完不运行 `pnpm test cart`', 'Example: run `pnpm test cart`', 'How to run `pnpm test cart`',
     '/plan run `pnpm test cart`', 'Example:\nRun `pnpm test cart`',
   ])('skips requests outside the supported scope: %s', text => {

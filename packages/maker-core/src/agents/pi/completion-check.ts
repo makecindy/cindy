@@ -37,9 +37,10 @@ type CheckApi = {
   on<K extends keyof Events>(name: K, handler: (event: Events[K], ctx: Context) => unknown): void;
 };
 
-export function installCompletionCheck(pi: CheckApi, enabled: (preamble?: string) => boolean, newId: () => string) {
+export function installCompletionCheck(pi: CheckApi, enabled: (preamble?: string, userText?: string) => boolean, newId: () => string) {
   const marker = 'cindy:verification-checkpoint';
-  const check = /^(?:(?:npm|pnpm|yarn|bun) (?:run )?(?:test|typecheck)|node --test|(?:python3? -m )?(?:pytest|unittest)|(?:go|cargo) test|(?:npx |pnpm exec )?(?:vitest run|jest|tsc --noEmit))(?: [a-zA-Z0-9_./:-]+)*$/;
+  const scriptCheck = /^(?:npm|pnpm|yarn|bun) (?:(?:--filter[= ]|-F |--workspace[= ]|-w )[\w@./-]+ )?(?:run )?(?:test|typecheck)(?::[\w.-]+)*(?: [\w./:@-]+)*$/;
+  const check = /^(?:node --test|(?:python3? -m )?(?:pytest|unittest)|(?:go|cargo) test|(?:npx |pnpm exec )?(?:vitest run|jest|tsc --noEmit))(?: [\w./:-]+)*$/;
   const claim = /^(?:已(?:经)?(?:完成|修复|解决|实现)|修复完成|测试(?:全部)?通过|(?:done|fixed|completed|implemented|all tests passed)\b)/i;
   const allClear = /\b(?:no|zero|0) (?:(?:tests?|checks?) )?(?:failures?|failed|failing tests?|regressions?)\b|(?:没有|未发现|无|零|(?<!\d)0\s*(?:个|项)?)(?:测试)?(?:失败|问题|回归|错误)/gi;
   const caveat = /未|没|失败|无法|不(?:能|通过|可|确定)|跳过|受阻|仍需|待(?:验证|运行|确认|测试)|\b(?:not|no (?:tests?|checks?|verification|results?|evidence)|never|fail(?:ed|ing|ures?)?|unable|cannot|skipped|pending|blocked|unverified|untested|except|but)\b|n['’]t\b/i;
@@ -74,9 +75,10 @@ export function installCompletionCheck(pi: CheckApi, enabled: (preamble?: string
     const prompt = event.text;
     if (typeof prompt !== 'string' || prompt.length > 65_536) return;
     const boundary = prompt.lastIndexOf('\n\n');
-    const command = requestedCommand(boundary < 0 ? prompt : prompt.slice(boundary + 2));
-    if (!command || !check.test(command) || !ctx.cwd) return;
-    if (!enabled(boundary < 0 ? undefined : prompt.slice(0, boundary))) return;
+    const userText = boundary < 0 ? prompt : prompt.slice(boundary + 2);
+    const command = requestedCommand(userText);
+    if (!command || !(check.test(command) || scriptCheck.test(command)) || !ctx.cwd) return;
+    if (!enabled(boundary < 0 ? undefined : prompt.slice(0, boundary), userText)) return;
     const session = ctx.sessionManager?.getSessionId?.();
     if (!session) return;
     turn = {

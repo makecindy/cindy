@@ -1,6 +1,6 @@
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { formatDirectoryGrantNotice, formatDirectoryGrants, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
-import { formatLibraryNativeReadContext } from '../shared/library-native-read.js';
+import { createLibraryNativeRead, parseLibraryAssetRef } from '../shared/library-native-read.js';
 import { isPiPlan } from './plan.js';
 import { installCompletionCheck } from './completion-check.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
@@ -5196,8 +5196,8 @@ export default async function cindyBridge(piApi: any) {
       !taskSystemPromptFile && !process.env[SUBAGENT_RUN_DIR_ENV] && process.env.CINDY_PI_REVIEW_ONLY !== '1') {
     const grants = ${formatDirectoryGrants.toString()};
     const notice = ${formatDirectoryGrantNotice.toString()};
-    const libraryMapping = ${formatLibraryNativeReadContext.toString()};
-    (${installCompletionCheck.toString()})(pi, (preamble?: string) => {
+    const { libraryNativeReadContext } = (${createLibraryNativeRead.toString()})(path, ${parseLibraryAssetRef.toString()});
+    (${installCompletionCheck.toString()})(pi, (preamble?: string, userText?: string) => {
       if (toolsDisabledForTurn() || modelRequestControlActive || !pi.getActiveTools?.().includes('bash')) return false;
       const state = currentPermissionState();
       if (state.reviewOnly) return false;
@@ -5207,8 +5207,7 @@ export default async function cindyBridge(piApi: any) {
       const fullAccess = state.mode === 'bypassPermissions';
       const dirs = grants(readOnlyRoots.sort(), writableRoots.sort(), libraryRoot, fullAccess);
       const reset = fullAccess ? '' : ${JSON.stringify(FULL_ACCESS_DISABLED_GUIDANCE)};
-      const authorized = libraryRoot && path.isAbsolute(libraryRoot) && readOnlyRoots.includes(libraryRoot);
-      const library = libraryRoot === undefined ? '' : libraryMapping(authorized ? libraryRoot : null, []);
+      const library = libraryNativeReadContext(libraryRoot, readOnlyRoots, userText);
       return preamble === library || [false, true].some(replaced =>
         preamble === [notice(dirs, replaced, reset), library].filter(Boolean).join('\n\n'));
     }, randomUUID);
