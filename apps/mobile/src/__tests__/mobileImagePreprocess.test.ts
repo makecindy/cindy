@@ -394,9 +394,40 @@ describe('detectPngAlphaFromBytes & probePngHasAlpha', () => {
     await expect(probePngHasAlpha('file:///photos/icc-trns.png', { openFile: () => trnsHandle })).resolves.toBe(true);
     expect(trnsHandle.close).toHaveBeenCalledOnce();
 
-    await expect(probePngHasAlpha('file:///photos/unreadable.png', {
-      openFile: () => { throw new Error('EACCES'); },
-    })).resolves.toBeNull();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(probePngHasAlpha('file:///photos/unreadable.png', {
+        openFile: () => { throw Object.assign(new Error('secret /photos/unreadable.png permission denied'), { code: 'EACCES' }); },
+      })).resolves.toBeNull();
+      await expect(probePngHasAlpha('file:///photos/unreadable-2.png', {
+        openFile: () => { throw Object.assign(new Error('secret /photos/unreadable-2.png permission denied'), { code: 'EACCES' }); },
+      })).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith('[mobile-image-preprocess]', {
+        operation: 'probePngHeader',
+        phase: 'open',
+        code: 'EACCES',
+      });
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('unreadable');
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('secret');
+
+      await expect(probePngHeader('content://photos/prefix-fail.png', {
+        readPrefixBytes: async () => { throw Object.assign(new Error('content resolver crash'), { code: 'EIO' }); },
+      })).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenLastCalledWith('[mobile-image-preprocess]', {
+        operation: 'probePngHeader',
+        phase: 'readPrefix',
+        code: 'EIO',
+      });
+
+      await expect(probePngHeader('content://photos/not-a-png.jpg', {
+        readPrefixBytes: async () => Uint8Array.from([0xff, 0xd8, 0xff, 0xe0]),
+      })).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('含 acTL 的动态 PNG(APNG)在前缀探测与大块寻址探测两条路径均识别为动画并跳过重编码', async () => {

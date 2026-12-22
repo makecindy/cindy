@@ -136,18 +136,51 @@ export function detectPngAlphaFromBytes(bytes: Uint8Array): boolean | null {
   return header.hasAlpha;
 }
 
+const PNG_PROBE_DIAGNOSTIC_CODE_PATTERN = /^[A-Z0-9_:-]{1,48}$/i;
+let lastPngProbeFailureKey: string | null = null;
+
+function classifyPngProbeDiagnosticCode(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && PNG_PROBE_DIAGNOSTIC_CODE_PATTERN.test(code)) {
+      return code;
+    }
+    const name = (error as { name?: unknown }).name;
+    if (typeof name === 'string' && PNG_PROBE_DIAGNOSTIC_CODE_PATTERN.test(name)) {
+      return name;
+    }
+  }
+  return 'PNG_PROBE_ERROR';
+}
+
+function reportPngProbeDiagnostic(phase: 'open' | 'read' | 'readPrefix', error: unknown): void {
+  const code = classifyPngProbeDiagnosticCode(error);
+  const key = `${phase}:${code}`;
+  if (lastPngProbeFailureKey === key) return;
+  lastPngProbeFailureKey = key;
+  console.warn('[mobile-image-preprocess]', {
+    operation: 'probePngHeader',
+    phase,
+    code,
+  });
+}
+
 export async function probePngHeader(
   uri: string,
   deps: MobilePngAlphaProbeDeps = {},
 ): Promise<MobilePngHeaderInfo | null> {
+  let phase: 'open' | 'read' | 'readPrefix' = 'open';
   try {
     if (!deps.readPrefixBytes && (deps.openFile || uri.startsWith('file://'))) {
+      phase = 'open';
       const handle = deps.openFile
         ? await deps.openFile(uri)
         : await openPngProbeHandleNative(uri);
       try {
+        phase = 'read';
         handle.offset = 0;
         const prefix = await handle.readBytes(PNG_HEADER_INITIAL_BYTES);
+        lastPngProbeFailureKey = null;
         const inspected = inspectPngPrefix(prefix);
         if (inspected.status === 'animated') return { animated: true, hasAlpha: null };
         if (inspected.status === 'static') return { animated: false, hasAlpha: inspected.hasAlpha };
@@ -179,11 +212,14 @@ export async function probePngHeader(
         }
       }
     }
+    phase = 'readPrefix';
     const bytes = deps.readPrefixBytes
       ? await deps.readPrefixBytes(uri, PNG_FALLBACK_PREFIX_BYTES)
       : await readPngPrefixBase64Native(uri, PNG_FALLBACK_PREFIX_BYTES);
+    lastPngProbeFailureKey = null;
     return detectPngHeaderFromBytes(bytes);
-  } catch {
+  } catch (error) {
+    reportPngProbeDiagnostic(phase, error);
     return null;
   }
 }
