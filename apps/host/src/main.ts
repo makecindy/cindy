@@ -253,6 +253,7 @@ import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstance
 import { createHostGroupExecutionBinder, startHostProductionOwnerWithLocalGroupRooms } from './assembly/wave4-group-rooms-local-startup.js';
 import { createWave4RuntimeOwners, createHostWindowKeyBinding, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
 import { createWave4ConfirmationsWiring, type Wave4ConfirmationsWiring } from './assembly/wave4-plugin-confirmations-window.js';
+import { createHostPluginTaskControls } from './assembly/plugin-task-controls.js';
 import { imRegionalProductionFor } from './assembly/im-regional-production.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
@@ -1983,6 +1984,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     agentTaskHandoff: () => groupTaskHandoff,
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
+    taskControls: createHostPluginTaskControls({ sessionControl: () => hostSessionControl, pendingSwitch: id => runtimeSelection.pendingSwitches.get(id), runtimeProfiles: id => runtimeSelection.readSessionRuntimeProfiles(id), updateSession: () => serverDeps.updateSession }),
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
       localAgents: () => agentGraph?.maker.listAvailableAgents() ?? [],
@@ -2569,6 +2571,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         assertHostIpcWritable();
       };
       return {
+        pendingHandoff,
         ensureQueueRestored: id => inputQueue.schedulerQueue().ensureQueueRestored(id),
         hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
         getScheduleReplyOrigins: () => scheduleReplyOrigins,
@@ -4009,8 +4012,29 @@ const hostMemorySettings = assembleMakerMemorySettings({
   getGraph: () => agentGraph,
   getManager: () => makerMemory,
 });
+const broadcastMcpChanged = (ownerStamp: HostIpcOwnerStamp) => {
+  eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.MCP_CHANGED, payload: {}, ownerStamp });
+  tapWindowBroadcast(MAKER_PUSH.MCP_CHANGED, {}, ownerStamp);
+};
+const refreshMcpHarnesses = createHostMcpHarnessRefresher({
+  getCodexRefresher: () => {
+    const graph = agentGraph;
+    return graph ? reason => graph.refreshCodexMcpEnvironment(reason) : null;
+  },
+  getMcpRuntime: () => mcpRuntime,
+  syncLiveSessionsMcp: reason => agentGraph
+    ? agentGraph.maker.syncLiveSessionsMcp({ reason })
+    : Promise.resolve(),
+  isOwnerCurrent: ingress => {
+    if (isAppSessionBoundaryPending()) return false;
+    const current = getActiveDataOwnerPushStamp();
+    return current.dataOwnerId === ingress.dataOwnerId
+      && current.ownerGeneration === ingress.ownerGeneration;
+  },
+});
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
+  broadcastMcpChanged, refreshMcpHarnesses, setupPluginLifecycle: wave4.setupMarketLifecycle,
   hostMemorySettings: hostMemorySettings.memorySettings,
   llamaCppOwner: localModels.current,
   registerWave4OwnerPorts: wave4.registerOwnerPorts,
@@ -4270,26 +4294,8 @@ const ipcRoute = createSkillhubHostIpcRoute({
     pickModelGroupRoute: (groupId, options) => hostModelGroups.pickModelGroupRoute(groupId, options),
     getPendingSwitchIntent: sessionId => runtimeSelection.getPendingSwitchIntent(sessionId),
     getBotLiveSession: sessionId => agentGraph?.maker.getSession(sessionId),
-    broadcastMcpChanged: ownerStamp => {
-      eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.MCP_CHANGED, payload: {}, ownerStamp });
-      tapWindowBroadcast(MAKER_PUSH.MCP_CHANGED, {}, ownerStamp);
-    },
-    refreshMcpHarnesses: createHostMcpHarnessRefresher({
-      getCodexRefresher: () => {
-        const graph = agentGraph;
-        return graph ? reason => graph.refreshCodexMcpEnvironment(reason) : null;
-      },
-      getMcpRuntime: () => mcpRuntime,
-      syncLiveSessionsMcp: reason => agentGraph
-        ? agentGraph.maker.syncLiveSessionsMcp({ reason })
-        : Promise.resolve(),
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const current = getActiveDataOwnerPushStamp();
-        return current.dataOwnerId === ingress.dataOwnerId
-          && current.ownerGeneration === ingress.ownerGeneration;
-      },
-    }),
+    broadcastMcpChanged,
+    refreshMcpHarnesses,
     getPiPackages: () => agentGraph?.piPackages ?? null,
     getScheduleGhosts: () => plugins,
     getScheduleOperations: access => access === 'write'

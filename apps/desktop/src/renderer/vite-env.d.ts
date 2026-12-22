@@ -3778,6 +3778,8 @@ interface ElectronAPI {
    * Open a local file path with the OS default application. Used by the
    * TextLightbox toolbar Open-in-System button and the Oversize main button.
    */
+  listFileOpeners: (filePath: string) => Promise<import('../shared/openPathResult').PluginFileOpener[]>;
+  openWithPlugin: (filePath: string, instanceId: string) => Promise<boolean>;
   openPath: (filePath: string) => Promise<import('../shared/openPathResult').OpenPathResult>;
 
   /**
@@ -6929,7 +6931,7 @@ interface ElectronAPI {
     /** 通用 OAuth 供应商（目录 auth.oauth 描述符驱动）登录 / 登出 / 取消。 */
     providerOAuthLogin: (
       providerId: string,
-      options?: { ownerId?: string; method?: 'browser' | 'device' },
+      options?: { ownerId?: string; method?: 'browser' | 'device' | 'local' },
     ) => Promise<{ ok: boolean; reason?: string }>;
     providerOAuthLogout: (
       providerId: string,

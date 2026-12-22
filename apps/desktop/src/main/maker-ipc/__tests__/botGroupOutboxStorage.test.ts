@@ -185,6 +185,49 @@ it('persists Main enqueue order, not renderer clocks or preparation/claim order,
   expect(JSON.parse(readFileSync(file(first), 'utf8'))).toMatchObject({ status: 'sent', messageId: 'receipt', queueOrdinal: 1 });
 });
 
+function plainText(clientId: string, groupId = 'room') {
+  const row = draft(clientId, groupId);
+  row.input.mentions = { all: false, botIds: [] };
+  return row;
+}
+
+it('keeps a rejected text but releases its group queue in FIFO order across restart', async () => {
+  const rejected = plainText('rejected-text'); const first = plainText('first-text'); const second = plainText('second-text');
+  const control = plainText('control-text', 'other');
+  let storage = make(); const sender = windowSender().sender;
+  for (const row of [rejected, first, second, control]) await enqueue(storage, sender, row);
+  const deliver = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async input =>
+    input.clientId === rejected.input.clientId ? { ok: false, errorCode: 'INVALID_PARAMS', message: 'refused' }
+      : { ok: true, messageId: input.clientId });
+  const send = async (row: BotGroupOutboxStoredEntry) =>
+    storage.send(sender, row.input as unknown as BotGroupSendInput, await claim(storage, sender, row), deliver);
+  await send(rejected);
+  await send(control);
+  storage = make();
+  await expect(claim(storage, sender, rejected)).rejects.toThrow('NOT_CLAIMABLE');
+  await expect(send(second)).rejects.toThrow('WAITING_FOR_HEAD');
+  await send(first);
+  await send(second);
+  expect(deliver.mock.calls.map(([input]) => input.clientId)).toEqual(['rejected-text', 'control-text', 'first-text', 'second-text']);
+  const saved = (await command(make(), sender, { action: 'snapshot' })).entries.filter(row => row.input.groupId === 'room');
+  expect(saved.map(row => [row.queueOrdinal, row.status])).toEqual([[1, 'failed'], [2, 'sent'], [3, 'sent']]);
+  expect(saved[0]).toMatchObject({ input: rejected.input, retryable: false });
+});
+
+it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'AUTH_REQUIRED', 'SERVICE_ERROR', 'SLOWMODE_LIMITED'] as const)(
+  'does not bypass a group head on %s after restart', async errorCode => {
+    const sender = windowSender().sender; const storage = make();
+    const head = plainText('head-text'); const next = plainText('next-text');
+    await enqueue(storage, sender, head); await enqueue(storage, sender, next);
+    await storage.send(sender, head.input as unknown as BotGroupSendInput, await claim(storage, sender, head),
+      async () => ({ ok: false, errorCode, message: 'blocked' }));
+    const reopened = make();
+    const execution = await claim(reopened, sender, next);
+    await expect(reopened.send(sender, next.input as unknown as BotGroupSendInput, execution, success)).rejects.toThrow('WAITING_FOR_HEAD');
+    expect(success).not.toHaveBeenCalled();
+  },
+);
+
 it('snapshot does not claim, competing windows cannot steal, same-owner repair preserves an active claim', async () => {
   const storage = make(); const a = windowSender().sender; const b = windowSender().sender; const row = draft('a');
   await enqueue(storage, a, row);

@@ -285,8 +285,8 @@ describe('cleanupTmpFiles(.tmp 残留)', () => {
     const past = new Date(Date.now() - 48 * 60 * 60 * 1000);
     fs.utimesSync(oldTmp, past, past);
 
-    const removed = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS);
-    expect(removed).toBe(1);
+    const result = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS);
+    expect(result).toEqual({ removed: 1, skipped: 0 });
     expect(fs.existsSync(oldTmp)).toBe(false);
     expect(fs.existsSync(newTmp)).toBe(true);
   });

@@ -285,9 +285,10 @@ describe('mobile native deep-link redirects', () => {
     expect(getPendingSharedTaskInvitationIntent()).toBeNull();
   });
 
-  it.each([true, false])('sends provider-share links to the computer-only notice without the token (initial=%s)', initial => {
+  it.each([true, false])('opens the provider share screen without exposing the token in the route (initial=%s)', initial => {
     for (const [path, link] of [
       [shareIncoming, shareWebLink],
+      [shareWebLink, shareWebLink],
       [shareIncoming.replace('cindy://', 'cindycn://'), shareWebLink + '?app=cindycn'],
       [shareIncoming.replace('cindy://', 'cindydev://'), shareWebLink + '?app=cindydev'],
       [shareIncoming.replace('cindy://', 'xdt-maker://'), shareWebLink],

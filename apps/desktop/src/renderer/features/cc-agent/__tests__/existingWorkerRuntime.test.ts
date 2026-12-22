@@ -6,7 +6,7 @@ import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { modelGroupCandidateKey } from '../../../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import {
-  changeWorkerRouteTaskEffort, confirmWorkerRuntimeWrite, pickWorkerMergedRoute, readWorkerRuntime,
+  changeWorkerRouteTaskEffort, confirmWorkerRuntimeWrite, pendingWorkerSourceRoute, pickWorkerMergedRoute, readWorkerRuntime,
   resolveWorkerRuntimeTarget, saveWorkerRuntime, selectWorkerModelGroup, workerRuntimeFeatures, workerRuntimeSelection,
   WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, type WorkerRuntimeTarget, type WorkerRuntimeRead,
 } from '../existingWorkerRuntime';
@@ -43,7 +43,8 @@ const modern = {
   availableModels: [], effortLevels: [], permissionModes: [], hasFastMode: true,
 } satisfies AgentCapabilities;
 const baseline = (): WorkerRuntimeRead => ({
-  session: settings, effective: workerRuntimeSelection(settings), pending: null, binding: null, groupSupport: 'available', intentKnown: true,
+  session: settings, effective: workerRuntimeSelection(settings), pending: null, binding: null, groupSupport: 'available',
+  intentKnown: true, intentFailed: false,
 });
 
 beforeEach(() => {
@@ -195,6 +196,25 @@ describe('runtime writes', () => {
       workerRuntimeFeatures(remoteTarget, modern), async () => { throw new WorkerRuntimeUnavailable('scope'); }))
       .rejects.toThrow('scope');
     expect(api.invoke).not.toHaveBeenCalled();
+  });
+
+  it('shows the pending source model without replacing the active runtime or a different selection', async () => {
+    const selection = { type: 'route' as const, id: 'next' };
+    const candidate = { agentKind: 'codex' as const, providerId: 'pool', model: 'new-model' };
+    const route = { id: selection.id, name: 'Next', strategy: 'order' as const, candidates: [candidate],
+      parent: { id: 'pool', name: 'Pool', model: 'new-model' } };
+    const binding = { selection, routeName: route.name, pendingSwitch: true, isSourceRoute: true, autoSwitch: true };
+    api.getSessionBinding.mockResolvedValue(binding);
+    const read = await readWorkerRuntime(localTarget, team, current);
+    expect(pendingWorkerSourceRoute(read, { routes: [route] })).toEqual({ binding, model: 'new-model' });
+    expect(read.pending?.model).toBe(settings.model);
+    expect(read.effective.model).toBe(settings.model);
+    expect(pendingWorkerSourceRoute(read, { routes: [] })).toEqual({ binding, model: undefined });
+    const disabled = { ...route, candidates: [{ ...candidate, off: true }] };
+    expect(pendingWorkerSourceRoute(read, { routes: [disabled] })?.model).toBeUndefined();
+    expect(pendingWorkerSourceRoute({ ...read, binding: { ...binding, pendingSwitch: false } }, { routes: [route] })).toBeUndefined();
+    expect(pendingWorkerSourceRoute({ ...read, binding: { ...binding, isSourceRoute: false } }, { routes: [route] })).toBeUndefined();
+    expect(pendingWorkerSourceRoute({ ...read, pending: read.effective }, { routes: [route] })).toBeUndefined();
   });
 
   it('follows the route effort instead of the previous model effort when no route task effort is chosen', async () => {
@@ -451,6 +471,120 @@ function setupHook(target: WorkerRuntimeTarget = localTarget) {
   });
   return { ...view, observed };
 }
+
+describe('pending worker model selection', () => {
+  const staged = {
+    agentKind: 'codex', model: 'staged', providerId: 'old-source', agentDeviceId: 'old-device',
+    effort: 'low', fastMode: true,
+  } as const;
+  const runtimePending = { generation: 2, source: 'agent', profile: staged } as const;
+  const choice = {
+    targetAgentKind: 'codex', model: 'chosen', providerId: 'new-source', agentDeviceId: null,
+    effort: 'medium', fastMode: false,
+  } as const;
+
+  it('reopens on the complete switch target and follows withdrawal and settlement separately from the active profile', async () => {
+    api.localSession.mockResolvedValue({ ...settings, agentDeviceId: 'active-device', runtimePending });
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue(choice);
+    const { result } = setupHook();
+    await waitFor(() => expect(result.current.runtime?.model).toBe(choice.model));
+    const chosen = {
+      agentKind: 'codex', model: 'chosen', providerId: 'new-source', agentDeviceId: null,
+      effort: 'medium', fastMode: false, group: null, routeTaskEffort: null,
+    } as const;
+    expect(result.current.runtime).toEqual(chosen);
+    expect(confirmWorkerRuntimeWrite(result.current.loaded!.read, { decision: 'deferred', selection: chosen })).toBe('deferred');
+    expect(result.current.loaded?.read.effective).toMatchObject({ model: settings.model, agentDeviceId: 'active-device' });
+    expect(result.current.runtimeDirty).toBe(false);
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue(null);
+    act(() => result.current.retryLoad());
+    await waitFor(() => expect(result.current.runtime).toMatchObject(staged));
+    api.localSession.mockResolvedValue(settings);
+    act(() => result.current.retryLoad());
+    await waitFor(() => expect(result.current.runtime?.model).toBe(settings.model));
+    expect(result.current.loaded?.read.pending).toBeNull();
+    api.localSession.mockResolvedValue({ ...settings, runtimeEffective: chosen });
+    act(() => result.current.retryLoad());
+    await waitFor(() => expect(result.current.loaded?.read.effective).toEqual(chosen));
+    expect(result.current.loaded?.read.pending).toBeNull();
+  });
+
+  it('keeps omitted switch options at their defaults when a staged profile also exists', async () => {
+    api.localSession.mockResolvedValue({ ...settings, fastMode: 'ultrafast', runtimePending });
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue({
+      targetAgentKind: 'codex', model: 'chosen', providerId: 'new-source',
+    });
+    const { result } = setupHook();
+    await waitFor(() => expect(result.current.runtime?.model).toBe('chosen'));
+    const read = result.current.loaded!.read;
+    expect(read.effective).toMatchObject({ effort: 'high', fastMode: 'ultrafast' });
+    expect(result.current.runtime).toMatchObject({ effort: null, fastMode: false });
+    const selection = { ...read.pending!, effort: null, fastMode: false };
+    expect(confirmWorkerRuntimeWrite(read, { decision: 'deferred', selection })).toBe('deferred');
+    expect(() => confirmWorkerRuntimeWrite(read, {
+      decision: 'deferred', selection: { ...selection, effort: 'high' },
+    })).toThrow('[CONFLICT]');
+  });
+
+  it('reads a preparing switch from the worker host without borrowing the staged device', async () => {
+    api.invoke.mockImplementation(async (_device, channel) => {
+      if (channel === 'local-db:sessions:get') return { ...settings, agentDeviceId: 'current-device', runtimePending };
+      if (channel === 'maker:get-session-agent-switch-intent') return {
+        targetAgentKind: 'pi', model: 'remote-choice', providerId: null, preparation: 'preparing', fastMode: 'ultrafast',
+      };
+      return null;
+    });
+    const read = await readWorkerRuntime(remoteTarget, team, current);
+    expect(read.pending).toMatchObject({
+      agentKind: 'pi', model: 'remote-choice', providerId: null, agentDeviceId: 'current-device', effort: null, fastMode: 'ultrafast',
+    });
+    expect(api.local.getSessionAgentSwitchIntent).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the staged profile when preparation fails or the intent cannot be read', async () => {
+    api.localSession.mockResolvedValue({ ...settings, runtimePending });
+    api.local.getSessionAgentSwitchIntent.mockResolvedValueOnce({ ...choice, preparation: 'failed' })
+      .mockRejectedValueOnce(new Error('unavailable'));
+    const localTeam = { ...team, leadDeviceId: null };
+    expect(await readWorkerRuntime(localTarget, localTeam, current)).toMatchObject({ pending: staged, intentKnown: true });
+    expect(await readWorkerRuntime(localTarget, localTeam, current)).toMatchObject({ pending: staged, intentKnown: false });
+  });
+
+  it('keeps permission changes deferred while a failed engine switch is retained for retry', async () => {
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue({ ...choice, targetAgentKind: 'pi', preparation: 'failed' });
+    const { result } = setupHook();
+    await waitFor(() => expect(result.current.loaded).toBeDefined());
+    act(() => result.current.changePermission('auto'));
+    const sections = { runtime: false, permission: true };
+    await act(async () => {
+      expect(await result.current.validateSections(sections, () => true)).toBe('permission');
+      expect(await result.current.saveSections(sections)).toEqual({ runtime: 'skipped', permission: 'deferred-engine', ok: false });
+    });
+    expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+    expect(result.current.permissionDirty).toBe(true);
+    expect(result.current.permission).toBe('auto');
+  });
+
+  it.each(['conflicting', 'failed', 'unreadable'] as const)('retains a draft when the staged profile matches but the switch is %s', async scenario => {
+    const { result } = setupHook();
+    await waitFor(() => expect(result.current.loaded).toBeDefined());
+    const wanted = { ...result.current.runtime!, model: 'wanted' };
+    act(() => result.current.changeRuntime(wanted));
+    api.local.setModel.mockImplementation(async () => {
+      api.localSession.mockResolvedValue({ ...settings, runtimePending: { ...runtimePending, profile: wanted } });
+      if (scenario === 'unreadable') api.local.getSessionAgentSwitchIntent.mockRejectedValue(new Error('unavailable'));
+      else api.local.getSessionAgentSwitchIntent.mockResolvedValue(scenario === 'failed' ? { ...choice, preparation: 'failed' } : choice);
+      return { deferred: true };
+    });
+    await act(() => result.current.saveSections({ runtime: true, permission: false }));
+    expect(result.current.runtimeFeedback).toEqual({
+      error: scenario === 'unreadable' ? new WorkerRuntimeUnavailable('loadFailed') : new Error('[CONFLICT]'),
+    });
+    expect(result.current.runtimeDirty).toBe(true);
+    expect(result.current.runtime).toEqual(wanted);
+    expect(result.current.loaded?.read.pending?.model).toBe(scenario === 'conflicting' ? choice.model : wanted.model);
+  });
+});
 
 it('rejects validation and saves while the newly selected member is still loading', async () => {
   const { result, rerender } = setupHook();

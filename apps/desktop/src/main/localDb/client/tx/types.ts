@@ -561,6 +561,7 @@ export interface SessionImportShareMessageRow {
 }
 
 export interface SessionImportShareArgs {
+  taskImages?: import('../../worker/opHandlers/taskImageRefsCore.js').TaskImageRef[];
   session: SessionImportShareSessionRow;
   messages: SessionImportShareMessageRow[];
   replaceSessions?: Array<{ id: string; status: 'active' | 'archived' }>;
