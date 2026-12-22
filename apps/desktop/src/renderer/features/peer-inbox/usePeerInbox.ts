@@ -7,10 +7,12 @@ let current: PeerInboxSnapshot | null = null;
 let owner = getDataOwnerGeneration();
 let loading: Promise<void> | null = null;
 let stale = false;
+let refreshEpoch = 0;
 let unsubscribe: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
 function reset(): void {
+  refreshEpoch += 1;
   owner = getDataOwnerGeneration();
   current = null;
   loading = null;
@@ -26,21 +28,23 @@ function refresh(): Promise<void> {
     return loading;
   }
   const requestOwner = owner;
-  const flight = window.electronAPI.getPeerInboxSnapshot()
-    .then((snapshot) => {
-      if (loading !== flight || getDataOwnerGeneration() !== requestOwner) return;
-      current = snapshot;
-      listeners.forEach(listener => listener());
-    })
-    .catch(() => undefined)
-    .finally(() => {
-      if (loading !== flight) return;
-      loading = null;
-      if (stale) {
+  const requestEpoch = refreshEpoch;
+  const flightRef: { promise?: Promise<void> } = {};
+  const flight = (async () => {
+    try {
+      do {
         stale = false;
-        void refresh();
-      }
-    });
+        const snapshot = await window.electronAPI.getPeerInboxSnapshot().catch(() => null);
+        if (snapshot && refreshEpoch === requestEpoch && owner === requestOwner && getDataOwnerGeneration() === requestOwner) {
+          current = snapshot;
+          listeners.forEach(listener => listener());
+        }
+      } while (stale && refreshEpoch === requestEpoch && owner === requestOwner && getDataOwnerGeneration() === requestOwner);
+    } finally {
+      if (loading === flightRef.promise) loading = null;
+    }
+  })();
+  flightRef.promise = flight;
   loading = flight;
   return flight;
 }
@@ -74,7 +78,7 @@ export async function runPeerInboxAction<T = unknown>(action: PeerInboxAction): 
   const result = await window.electronAPI.runPeerInboxAction(action)
     .catch((): PeerInboxActionResult => ({ ok: false, code: 'FAILED' }));
   if (getDataOwnerGeneration() !== requestOwner) return { ok: false, code: 'UNAVAILABLE' };
-  await refresh();
+  if (listeners.size > 0) await refresh();
   if (getDataOwnerGeneration() !== requestOwner) return { ok: false, code: 'UNAVAILABLE' };
   return result as PeerInboxActionResult<T>;
 }

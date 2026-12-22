@@ -30,6 +30,7 @@ it.skipIf(process.platform !== 'darwin')(
         'native qr detection passed',
         'native away input gate passed',
         'native privacy gesture guard passed',
+        'native viewer shortcut gate passed',
         'native clipboard passed',
       ]);
     } finally {

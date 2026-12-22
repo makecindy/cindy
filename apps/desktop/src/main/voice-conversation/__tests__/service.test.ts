@@ -791,6 +791,30 @@ it.each(['startPreview', 'start', 'startPlayback'] as const)(
   },
 );
 
+it('asks the dialogue to report an unsupported engine only for turns from this computer', async () => {
+  const { deps } = fixture();
+  const submit = vi.fn(async () => true);
+  const service = new VoiceConversationService({
+    ...deps,
+    createDialogue: vi.fn(() => ({
+      start: vi.fn(async () => {}),
+      end: vi.fn(async () => {}),
+      submit,
+    })) as never,
+  });
+  active.push(service);
+
+  await service.start(1, selection);
+  expect(await service.submitTurn(1, selection.callId, 'u1', '你好', false)).toBe(true);
+  expect(submit).toHaveBeenLastCalledWith('u1', '你好', false, true);
+  await service.end(1);
+
+  await service.start('remote-controller', selection);
+  expect(await service.submitTurn('remote-controller', selection.callId, 'u2', '你好', false)).toBe(true);
+  expect(submit).toHaveBeenLastCalledWith('u2', '你好', false);
+  await service.end('remote-controller');
+});
+
 it('triggers opening greeting at most once per conversation call and respects setting, mute, speech, and playback-only bounds', async () => {
   let defaultOpeningGreetingOverride: boolean | undefined;
   const recorded: string[] = [];
