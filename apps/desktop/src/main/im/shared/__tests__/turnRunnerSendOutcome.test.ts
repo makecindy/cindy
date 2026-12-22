@@ -882,6 +882,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     expect(lastReplace?.[0]).toContain('读取 a.ts');
     expect(lastReplace?.[0]).not.toContain('☑ 拉取套件');
     expect(lastReplace?.[1]).toEqual({
+      progressBody: '',
       plan: {
         title: '1/2 · 执行核对',
         items: [
@@ -1003,6 +1004,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     await waitForAssertion(() => {
       expect(mocks.feishuIm.startStreamingText).toHaveBeenCalledTimes(1);
       expect(handle.replace).toHaveBeenLastCalledWith('', {
+        progressBody: '',
         plan: {
           title: '0/1 · 执行校验',
           items: [{ content: '执行校验', status: 'in_progress' }],
@@ -9878,7 +9880,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           const expectedNotice = switchedAgain
             ? 'Claude · Mac Studio 连不上，已换到 Claude · Mac Pro 继续'
             : 'Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续';
-          await vi.waitFor(() => expect(streamHandle.replace).toHaveBeenCalledWith(expect.stringContaining(expectedNotice)));
+          await vi.waitFor(() => expect(streamHandle.replace).toHaveBeenCalledWith(
+            expect.stringContaining(expectedNotice), { progressBody: '' },
+          ));
           const notices = streamHandle.replace.mock.calls.map(([text]) => String(text));
           if (!recoveryBeforeAcceptance) expect(notices[0]).toContain(expectedNotice);
           if (switchedAgain) expect(notices.join('\n')).not.toContain('已换到 Claude · Mac Studio');
