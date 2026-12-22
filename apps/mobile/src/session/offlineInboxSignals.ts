@@ -101,14 +101,15 @@ export function projectOrcaLeadInboxSignals(
   return projected;
 }
 
+export function withoutCachedOrcaWorkers(sessions: readonly RemoteSession[]): RemoteSession[] {
+  return sessions.filter(session => isTaskListSession(session) || (session.orcaRole === 'worker' && session.orcaRemoteLead == null));
+}
+
 export function projectUncachedOrcaWorkerInboxSignals(
   sessions: readonly RemoteSession[],
   signals: OfflineInboxSignalIndex,
 ): OfflineInboxSignalIndex {
-  return projectOrcaLeadInboxSignals(
-    sessions.filter(session => isTaskListSession(session) || (session.orcaRole === 'worker' && session.orcaRemoteLead == null)),
-    signals,
-  );
+  return projectOrcaLeadInboxSignals(withoutCachedOrcaWorkers(sessions), signals);
 }
 
 export function createOfflineInboxSignalHold() {

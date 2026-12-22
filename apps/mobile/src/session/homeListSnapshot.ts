@@ -2,6 +2,7 @@ import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
 import type { RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
 import { getHomeViewSession } from './homeViewSession';
 import type { HomeListSnapshot } from './mobileHomeListCache';
+import { withoutCachedOrcaWorkers } from './offlineInboxSignals';
 import { filterMobileScheduleIndexWithOptimisticReads, getAllOptimisticallyReadMobileRunIds } from './remoteReadReplay';
 import { remoteSessionStore } from './remoteSessionStore';
 import { collectMobileOrcaLeadFollowingKeys } from './teammateWorkspaceTasks';
@@ -16,7 +17,7 @@ export function collectHomeListSnapshot(): HomeListSnapshot {
   );
   const inboxSignals = new Map(remoteSessionStore.captureInboxSignals());
   const followingLeads = collectMobileOrcaLeadFollowingKeys(
-    sessions,
+    withoutCachedOrcaWorkers(sessions),
     (sessionId) => scheduleIndex.get(sessionId)?.hasActiveFollowUp === true,
   );
   for (const { id, deviceLinkDeviceId } of sessions) {

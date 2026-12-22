@@ -301,6 +301,23 @@ describe('a lead whose worker runs on another computer', () => {
     expect(readInbox().working).toContain('followed-lead');
   });
 
+  it('stops following once the worker\'s computer drops its automation after a reopen without a network', async () => {
+    const followed = new Map(AUTOMATIONS);
+    followed.delete('followed-worker');
+    followed.set('remote-worker', automation({ hasActiveFollowUp: true }));
+    writeAutomations(followed);
+    expect(readInbox().working).toContain('followed-lead');
+
+    disconnect();
+    remoteSessionStore.markDevicesOffline([MINI]);
+    await reopenWithoutNetwork();
+    expect(readInbox().working).toContain('followed-lead');
+
+    remoteSessionStore.setDeviceSessions(MINI, 'Mac mini', [remoteWorker]);
+    writeAutomations(new Map([...readAutomations()].filter(([id]) => id !== 'remote-worker')));
+    expect(readInbox().working).not.toContain('followed-lead');
+  });
+
   it('keeps waiting for the worker until that computer is back', () => {
     remoteSessionStore.applySessionActivity(MINI, {
       sessionId: 'remote-worker', phase: 'needs-interaction', interactionKind: 'ask_user_question', attention: false,
