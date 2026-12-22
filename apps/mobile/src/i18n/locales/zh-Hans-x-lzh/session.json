@@ -939,6 +939,7 @@
     "PLUGIN_ENGINE_RESUME_TIMEOUT": "法器引擎久未应。请察网络或 Proxy 之设，于此差事再试。",
     "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "此法器引擎不能用差事所在之机之工具，暂不可自他机行此差事。请易他引擎或模型。",
     "REMOTE_AGENT_RESUME_REJECTED": "运行模型之电脑无法续此差事。请由差事列表新建差事，复制所需内容以续。原差事及待发之讯皆保留。",
+    "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "此供方受近三十日用量之限，远程调用已暂停。请于「远程与分享」查看用量，调高或解除上限后再发。",
     "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "此模型已达分享者所设之模型占比上限。请择他可用之模型以续。",
     "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "此分享已达分享者所设近 30 日耗用上限。可易他供方以续，或请分享者调限。",
     "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "彼机未允远程调用此供方。请于彼机之「设置 → 模型供应商」中打开「允许远程调用」，或易一模型。",

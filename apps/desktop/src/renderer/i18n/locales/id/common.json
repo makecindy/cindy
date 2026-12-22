@@ -20454,6 +20454,7 @@
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Mesin plugin ini tidak dapat memakai alat di komputer tempat tugas berada, jadi belum bisa menjalankan tugas ini dari komputer lain. Pilih mesin atau model lain.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Mesin plugin ini hanya dapat menjalankan tugas di komputer ini. Komputer lain belum bisa memakainya.",
       "REMOTE_AGENT_RESUME_REJECTED": "Komputer yang menjalankan model tidak bisa melanjutkan tugas ini. Buat tugas baru dari daftar tugas dan salin isi yang perlu dilanjutkan. Tugas asli dan pesan yang mengantre tetap disimpan.",
+      "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Permintaan jarak jauh dijeda oleh batas penggunaan 30 hari penyedia ini. Periksa penggunaan di Remote & Sharing, naikkan atau nonaktifkan batasnya, lalu kirim ulang pesan.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Model ini sudah mencapai batas porsi model yang ditetapkan pemiliknya. Pilih model lain yang tersedia untuk melanjutkan.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Komputer itu belum membuka penyedia atau model yang dipilih untukmu. Jika itu komputermu sendiri, aktifkan “Izinkan komputer lain memakai model komputer ini” di pengaturan Koneksi Jarak Jauh-nya; jika orang lain membagikannya, minta mereka menyesuaikan akses di Remote & Sharing. Atau pilih model lain.",
       "REMOTE_AGENT_FORK_FAILED": "Komputer yang menjalankan Agent tidak dapat memulai tugas baru dari sini. Coba lagi, atau coba dengan pesan lain.",
