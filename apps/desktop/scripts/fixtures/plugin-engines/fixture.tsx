@@ -366,7 +366,7 @@ void mountPage({
               updatedAt: now,
               windows: [
                 { label: 'Pro · weekly', remainingPercent: 78, resetsAt: now + 150 * 60_000, models: ['gemini-4-neon'] },
-                { label: 'Pro · 5h', remainingPercent: 0, resetsAt: now + 60 * 60_000, models: ['claude-sonnet-5-5'] },
+                { label: 'Pro · 5h', remainingPercent: 0, resetsAt: now + 60 * 60_000, models: ['Claude-Sonnet-5-5'] },
               ],
             };
           }

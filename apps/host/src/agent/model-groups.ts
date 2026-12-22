@@ -391,7 +391,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   function projectBinding(
     sessionId: string,
-    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null },
+    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; sdkSessionId?: string | null },
   ): ModelGroupSessionBindingView | null {
     try {
       const binding = peekModelGroupSessionBinding(sessionId);
@@ -401,7 +401,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         config: readModelGroupsConfigForSelected(),
         current: target,
         includeAlignment: !isDeviceLinkInvoke(),
-        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId, target.sdkSessionId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
     } catch {

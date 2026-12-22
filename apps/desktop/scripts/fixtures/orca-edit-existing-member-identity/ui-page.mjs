@@ -8,6 +8,7 @@ export default {
   notCovered: 'Uses isolated example data without an account, network calls or real Host writes',
   cases: {
     'pending-route': { about: 'Existing member pending route names its next model in both the status and picker', viewport: { width: 480, height: 340 } },
+    'pending-source-toggle': { about: 'Disable and restore the only source of an existing member’s pending route', viewport: { width: 480, height: 340 } },
     'pending-effort': { about: 'Pending route shows the edited task effort before saving', viewport: { width: 480, height: 340 } },
     'pending-reset': { about: 'Clearing the task effort removes the previous pending override', viewport: { width: 480, height: 340 } },
     default: { about: 'Existing member selected, identity dirty, append action blocked' },
@@ -16,6 +17,28 @@ export default {
     pencil: { about: 'The detail pencil is keyboard accessible', viewport: { width: 520, height: 380 } },
   },
   async check(page, ui) {
+    if (ui.case === 'pending-source-toggle') {
+      const source = page.getByRole('checkbox', { name: 'Writing · Demo' });
+      const runtime = page.locator('[data-existing-runtime]');
+      const trigger = runtime.getByRole('button').first();
+      for (const stage of ['enabled', 'disabled', 'restored']) {
+        const enabled = stage !== 'disabled';
+        await source.setChecked(enabled);
+        const name = enabled ? 'GPT-5.4' : 'Writing';
+        await runtime.getByRole('status').filter({ hasText: name }).waitFor();
+        await ui.capture(stage);
+        if (ui.role === 'after') {
+          assert.ok((await trigger.innerText()).includes(name));
+          for (const attribute of ['title', 'aria-label']) {
+            const label = await trigger.getAttribute(attribute);
+            assert.match(label, /gpt-4o/i);
+            assert.ok(label.indexOf(name) > label.toLowerCase().indexOf('gpt-4o'));
+            if (!enabled) assert.doesNotMatch(label, /GPT-5\.4/i);
+          }
+        }
+      }
+      return;
+    }
     if (['pending-route', 'pending-effort', 'pending-reset'].includes(ui.case)) {
       const runtime = page.locator('[data-existing-runtime]');
       const status = runtime.getByRole('status');

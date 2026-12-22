@@ -8,6 +8,7 @@ import { connectedProvidersForAgent } from '@cindy/model-providers/registry';
 
 import { __testing as authOwnerTesting, setMobileAuthOwner, getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
+import { deviceDisplayName } from '@/device-link/deviceName';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { createLatestWriteGuard, createPendingWriteTracker } from '@/session/swipeRowRegistry';
 import {
@@ -623,6 +624,32 @@ describe('host model group strategies', () => {
     });
     expect(buildHostModelGroupRouteNote(routedRemote, 'Kept', t, 'en', () => 'Google Gemini · Bob')?.modelName)
       .toBe('Gemini 4 Neon · Google Gemini · Bob');
+  });
+
+  it('uses the first reliable name for the offered computer across catalogs and plugin engines', () => {
+    const t = ((key: string, values?: Record<string, unknown>) =>
+      key === 'models.modelGroups.sourceOnDevice' ? `${values?.provider} · ${values?.device}` : key) as never;
+    const deviceId = 'desk-b';
+    const offer = { modelName: 'GPT', sourceName: 'Work', agentDeviceId: deviceId };
+    const devices = [{ deviceId: 'desk-a', name: 'Studio' }, { deviceId, name: 'Studio' }];
+    const label = (sources: Parameters<typeof resolveHostModelGroupLocationName>[1]) =>
+      formatHostModelGroupSwitchOfferModel(offer, t, id => resolveHostModelGroupLocationName(id, sources, t));
+    const remoteAgentCatalogs = [{ deviceId, name: deviceDisplayName(deviceId) }];
+    const extraCatalogs = [{ deviceId, name: '另一台电脑 (2)' }];
+    const remotePluginEngines = [{ deviceId, deviceName: 'Unknown' }];
+
+    expect(label({ remoteAgentCatalogs, devices })).toBe('GPT · Work · Studio (2)');
+    expect(label({ extraCatalogs, devices })).toBe('GPT · Work · Studio (2)');
+    expect(label({ remotePluginEngines, devices })).toBe('GPT · Work · Studio (2)');
+    expect(label({ remoteAgentCatalogs, extraCatalogs, remotePluginEngines }))
+      .toBe('GPT · Work · models.modelGroups.anotherDevice');
+    expect(label({
+      remoteAgentCatalogs: [{ deviceId, name: deviceId }], extraCatalogs: [{ deviceId, name: 'Office' }], devices,
+    })).toBe('GPT · Work · Office');
+    expect(label({
+      remoteAgentCatalogs, extraCatalogs, remotePluginEngines: [...remotePluginEngines, { deviceId, deviceName: 'Lab' }], devices,
+    })).toBe('GPT · Work · Lab');
+    expect(label({ remoteAgentCatalogs: [{ deviceId, name: 'Office (2)' }], devices })).toBe('GPT · Work · Office (2)');
   });
 
   it('preserves route fastMode, parses sourceRoutes + expandedRoutes, and parses binding / switchOffer', async () => {
@@ -1507,6 +1534,14 @@ it('skips placeholders in source order and keeps numbered real names on Android 
     devices: [{ deviceId: 'backup', name: 'Office' }],
   };
   expect(resolveHostModelGroupLocationName('backup', sources, t)).toBe('Studio (2)');
+  expect(resolveHostModelGroupLocationName('backup', {
+    ...sources,
+    remoteAgentCatalogs: [
+      ...sources.remoteAgentCatalogs,
+      { deviceId: 'other', name: 'Other PC' },
+      { deviceId: 'backup', name: 'Lab (2)' },
+    ],
+  }, t)).toBe('Lab (2)');
   expect(resolveHostModelGroupLocationName('backup', { ...sources, extraCatalogs: [] }, t)).toBe('Office');
   expect(resolveHostModelGroupLocationName('share:s1', {
     requireKnownDeviceName: true,
@@ -1520,7 +1555,13 @@ it('formats mobile switch-offer labels with remote computer or share location na
     key === 'models.modelGroups.sourceOnDevice'
       ? `${values?.provider} · ${values?.device}`
       : key) as never;
-  const deviceName = (id: string) => (id === 'share:s1' ? '来自 Dash 的分享' : 'Mac mini');
+  const deviceName = (id: string) => resolveHostModelGroupLocationName(id, {
+    remoteAgentCatalogs: [
+      { deviceId: 'mac-mini', name: 'Mac mini' },
+      { deviceId: 'share:s1', name: '来自 Dash 的分享' },
+      { deviceId: 'share:s2', name: '来自 Dash 的分享 (2) · 离线' },
+    ],
+  }, t);
   expect(formatHostModelGroupSwitchOfferModel(
     { modelName: 'Fable 5.2', sourceName: 'Anthropic · sub2@huang.co' },
     t,
@@ -1536,6 +1577,11 @@ it('formats mobile switch-offer labels with remote computer or share location na
     t,
     deviceName,
   )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'share:s2' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享 (2) · 离线');
 });
 
 it('preserves custom automatic smart provider names on mobile without scrubbing suffixes', () => {

@@ -38,6 +38,7 @@ import {
   type PluginResourceCacheMeta,
   type PluginResourceSnapshot,
 } from '@/session/pluginResultCardCache';
+import { peekSpawnCallIds, rememberSpawnCallIds } from '@/session/pluginSpawnCardCache';
 
 function isSupersededCardBlocks(blocks: readonly RemoteResourceBlock[] | undefined): boolean {
   return blocks?.some(block => block.primitive === 'plugin-card-actions' &&
@@ -207,6 +208,7 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
         const ids = await pending.promise;
         if (valid() && expected === generation) {
           setSnapshot({ binding, ids });
+          rememberSpawnCallIds(binding, connectionEpoch, ids);
           setFailure({ binding, error: false });
         }
       } catch {
@@ -243,8 +245,9 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
     void load();
     return () => { disposed = true; generation += 1; off(); stop(); app.remove(); if (timer) clearTimeout(timer); };
   }, [binding, scope, enabled, deviceId, sessionId, rootCallId, focused, status, invoke, onRemoteResourceChanged, subscribe, unsubscribe, owner, attempt]);
+  const settledIds = snapshot?.binding === binding ? snapshot.ids : enabled ? peekSpawnCallIds(binding, connectionEpoch) : undefined;
   return {
-    callIds: snapshot?.binding === binding ? snapshot.ids : [],
+    callIds: settledIds ?? [],
     error: enabled && failure?.binding === binding && failure.error,
     retry,
   };
