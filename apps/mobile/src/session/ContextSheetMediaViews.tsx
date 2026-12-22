@@ -39,7 +39,6 @@ export function RecentPhotosStrip({
   testID,
 }: ContextSheetMediaCallbacks & { enabled: boolean; testID?: string }) {
   const dismiss = useContextSheetDismissAction();
-  const selecting = !!selection && selection.assets.length > 0;
   const styles = useThemedStyles(makeMediaStyles);
   const media = useContextSheetMediaAssets({ enabled, kind: 'recent' });
 
@@ -69,7 +68,14 @@ export function RecentPhotosStrip({
           busy={busyAssetIds?.has(asset.id) ?? false}
           disabled={disabled || selectedAssetIds.has(asset.id) || busyAssetIds?.has(asset.id)}
           key={asset.id}
-          onPress={() => (selecting ? selection.toggle(asset) : onToggleAsset(asset, dismiss))}
+          onPress={() => {
+            if (selection) {
+              const current = selection.readAssets();
+              if (!current) return;
+              if (current.length) return selection.toggle(asset);
+            }
+            onToggleAsset(asset, dismiss);
+          }}
           onToggleSelect={selection ? () => selection.toggle(asset) : undefined}
           pendingIndex={selection?.order.get(asset.id)}
           selected={selectedAssetIds.has(asset.id)}
