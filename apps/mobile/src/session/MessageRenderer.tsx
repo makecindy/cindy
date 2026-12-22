@@ -566,6 +566,8 @@ type HistoryImageFrames = Map<string, AttachmentImageIntrinsicSize | null>;
 const HistoryImageFramesContext = createContext<HistoryImageFrames | null>(null);
 const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
+type BeginPayloadOpen = () => () => boolean;
+const BeginPayloadOpenContext = createContext<BeginPayloadOpen | null>(null);
 const TurnModelProvidersContext = createContext<{ providers?: readonly TurnModelProvider[]; deviceId?: string | null }>({});
 const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
 const TurnTopAnchorReleaseContext = createContext<((expanding: boolean | null, disclosureKey: string) => void) | null>(null);
@@ -1304,7 +1306,17 @@ export function MessageRenderer({
   }, [sessionId, remoteDeviceId, accountGeneration]);
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
   const imageOpen = useRef<MessageImageOpen | undefined>(undefined);
+  const pendingPayloadOpen = useRef<object | null>(null);
+  useLayoutEffect(() => () => {
+    pendingPayloadOpen.current = null;
+  }, [accountGeneration, historyActive, remoteDeviceId, sessionId]);
+  const beginPayloadOpen = useCallback<BeginPayloadOpen>(() => {
+    const selection = {};
+    pendingPayloadOpen.current = selection;
+    return () => pendingPayloadOpen.current === selection;
+  }, []);
   const openPayload = useCallback((next: MessagePayload) => {
+    pendingPayloadOpen.current = null;
     imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
       ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(null);
@@ -1312,6 +1324,7 @@ export function MessageRenderer({
     setPayload(asPreviewPayload(next));
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
+    pendingPayloadOpen.current = null;
     imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
       ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(sourceGroupKey);
@@ -1338,7 +1351,10 @@ export function MessageRenderer({
   useEffect(() => {
     if (!historyActive) setPayload(null);
   }, [historyActive, payload]);
-  const closePayload = useCallback(() => setPayload(null), []);
+  const closePayload = useCallback(() => {
+    pendingPayloadOpen.current = null;
+    setPayload(null);
+  }, []);
   const markProgrammaticScroll = useCallback((animated: boolean) => {
     const generation = programmaticScrollGenerationRef.current + 1;
     const settleMs = animated
@@ -3972,6 +3988,7 @@ export function MessageRenderer({
     <PinFullscreenVideo.Provider value={pinFullscreen}>
     <TableDocumentListContext.Provider value={tableDocuments.context}>
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
+    <BeginPayloadOpenContext.Provider value={beginPayloadOpen}>
     <MessageListRevealContext.Provider value={revealContextValue}>
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
     <TurnModelProvidersContext.Provider value={modelDirectory}>
@@ -4117,6 +4134,7 @@ export function MessageRenderer({
     </TurnModelProvidersContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
     </MessageListRevealContext.Provider>
+    </BeginPayloadOpenContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
     </TableDocumentListContext.Provider>
     </PinFullscreenVideo.Provider>
@@ -5930,6 +5948,7 @@ function ProjectedToolInputButton({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const beginPayloadOpen = useContext(BeginPayloadOpenContext);
   const [status, setStatus] = useState<'error' | 'idle' | 'loading'>('idle');
   const requestSeqRef = useRef(0);
 
@@ -5941,10 +5960,12 @@ function ProjectedToolInputButton({
     if (!actions.onLoadToolInput || !actions.onOpenPayload || status === 'loading') return;
     const requestSeq = requestSeqRef.current + 1;
     requestSeqRef.current = requestSeq;
+    const isCurrentOpen = beginPayloadOpen?.();
     setStatus('loading');
     void actions.onLoadToolInput(projection).then((detail) => {
       if (requestSeqRef.current !== requestSeq) return;
       setStatus('idle');
+      if (isCurrentOpen?.() === false) return;
       actions.onOpenPayload?.(buildTextPayload(
         t('message.renderer.toolInputTitle', { label: detail.toolName }),
         detail.body,
@@ -5952,7 +5973,7 @@ function ProjectedToolInputButton({
     }).catch(() => {
       if (requestSeqRef.current === requestSeq) setStatus('error');
     });
-  }, [actions, projection, status, t]);
+  }, [actions, beginPayloadOpen, projection, status, t]);
 
   const label = status === 'loading'
     ? t('message.renderer.loadingToolInput')
@@ -8795,6 +8816,30 @@ function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize,
   );
 }
 
+function audioPayloadOpenHandlers(
+  beginOpen: BeginPayloadOpen | null,
+  payload: Extract<MessagePayload, { kind: 'media' }> | undefined,
+  openPayload: ((payload: MessagePayload) => void) | undefined,
+  resolve: ResolveRemoteMediaFn | undefined,
+  fallback: (() => void) | undefined,
+): Pick<ComponentProps<typeof AudioAttachmentCard>, 'prepare' | 'onOpen'> {
+  if (!payload || !openPayload) return { onOpen: fallback };
+  let isCurrentOpen: (() => boolean) | undefined;
+  return {
+    prepare: resolve ? (signal, forceRefresh) => {
+      isCurrentOpen = beginOpen?.();
+      return resolveAttachmentPreviewSource(payload, resolve, signal, forceRefresh);
+    } : undefined,
+    onOpen: (onAudioPhaseChange, preparedAudioSource) => {
+      if (isCurrentOpen?.() === false) {
+        onAudioPhaseChange('idle');
+        return;
+      }
+      openPayload({ ...payload, onAudioPhaseChange, preparedAudioSource });
+    },
+  };
+}
+
 function MediaPreview({
   layout,
   media,
@@ -8828,6 +8873,7 @@ function MediaPreview({
   const visible = useContext(MessageHeavyContentVisibilityContext);
   const inViewport = useContext(MessageListItemInViewportContext);
   const positioning = useMessageHistoryPositioning();
+  const beginPayloadOpen = useContext(BeginPayloadOpenContext);
   const allowThumbnail = inViewport === null || (positioning && (visible || inViewport));
   const mediaPayload = buildMediaPayload(media, label);
   const preview = summarizeMessagePayloadPreview(mediaPayload);
@@ -8961,12 +9007,7 @@ function MediaPreview({
         needsFetch={!isDirectPreviewableMediaUrl(media.url)}
         availableWidth={layout.markdownTableAvailableWidth}
         presentationOnly={presentationOnly}
-        prepare={onResolveRemoteMedia && onOpenAudioPayload
-          ? (signal, forceRefresh) => resolveAttachmentPreviewSource(mediaPayload, onResolveRemoteMedia, signal, forceRefresh)
-          : undefined}
-        onOpen={onOpenAudioPayload
-          ? (onAudioPhaseChange, preparedAudioSource) => onOpenAudioPayload({ ...mediaPayload, onAudioPhaseChange, preparedAudioSource })
-          : onOpen}
+        {...audioPayloadOpenHandlers(beginPayloadOpen, mediaPayload, onOpenAudioPayload, onResolveRemoteMedia, onOpen)}
       />
     );
     return insetAudio ? <View style={[styles.companionAvatarInset, styles.audioReplyInset]}>{card}</View> : card;
@@ -9150,6 +9191,7 @@ function FileChip({
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const beginPayloadOpen = useContext(BeginPayloadOpenContext);
   const preview = summarizeMessagePayloadPreview(buildFilePayload(name, path ?? ''));
   if (audioSource && (attachmentPreviewKind(name, mimeType) === 'audio'
     || attachmentPreviewKind(previewSourceName(audioSource, '')) === 'audio')) {
@@ -9165,12 +9207,7 @@ function FileChip({
         availableWidth={layout.markdownTableAvailableWidth}
         align={audioAlign}
         presentationOnly={presentationOnly}
-        prepare={audioPayload && onResolveRemoteMedia
-          ? (signal, forceRefresh) => resolveAttachmentPreviewSource(audioPayload, onResolveRemoteMedia, signal, forceRefresh)
-          : undefined}
-        onOpen={audioPayload && onOpenAudioPayload
-          ? (onAudioPhaseChange, preparedAudioSource) => onOpenAudioPayload({ ...audioPayload, onAudioPhaseChange, preparedAudioSource })
-          : onOpen}
+        {...audioPayloadOpenHandlers(beginPayloadOpen, audioPayload, onOpenAudioPayload, onResolveRemoteMedia, onOpen)}
       />
     );
     return insetAudio ? <View style={[styles.companionAvatarInset, styles.audioReplyInset]}>{card}</View> : card;
