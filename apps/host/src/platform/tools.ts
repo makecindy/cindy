@@ -130,6 +130,7 @@ export function createHostPlatformTools(options: {
     providers,
     browser: {
       ...browser,
+      getHostBrowserBackendStore: settings.getHostBrowserBackendStore,
       openBrowserForLogin: (openOptions?: { assertBeforeStart?: () => void }) =>
         browser.openBrowserForLogin({
           assertBeforeStart: () => {

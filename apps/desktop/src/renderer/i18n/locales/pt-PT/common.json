@@ -1451,6 +1451,7 @@
     "fit": "Ajustar à janela",
     "display": "Ecrã",
     "displayNumber": "Ecrã {{number}}",
+    "displayNamed": "Ecrã {{number}} ({{name}})",
     "followWindow": "Seguir a janela ativa",
     "moveWindowHere": "Mover a janela ativa para aqui",
     "windowOnDisplay": "Janela em {{display}} · Mudar",
@@ -1557,7 +1558,22 @@
       "fixedHint": "Redimensionar a janela só altera o zoom. A resolução original é reposta ao desligar.",
       "applyResolution": "Aplicar resolução",
       "windowResolutionHint": "Redimensione a janela para ajustar a resolução e a proporção do ecrã remoto. Ao desligar, a resolução original é reposta.",
-      "resolutionHint": "As alterações de resolução afetam o monitor remoto real."
+      "resolutionHint": "As alterações de resolução afetam o monitor remoto real.",
+      "displayWindowOpen": "Aberta",
+      "openInNewWindow": "Nova janela",
+      "openAllDisplays": "Abrir todos os ecrãs",
+      "openDisplayFailed": "Não foi possível abrir a janela do ecrã",
+      "audioInOtherWindow": "O áudio está a ser reproduzido noutra janela deste computador",
+      "detachDisplayWindow": "Separar {{display}} numa nova janela",
+      "mergeAllDisplays": "Unir todas nesta janela",
+      "mergeIntoWindow": "Unir",
+      "dragToDetachHint": "Largue para abrir {{display}} numa nova janela",
+      "confirmDisconnectAllHint": "Todas as janelas de ecrã separadas serão fechadas e a ligação de ambiente de trabalho remoto terminará. As aplicações continuarão a ser executadas.",
+      "returnToMainWindow": "Voltar à janela principal",
+      "detachToNewWindow": "Separar numa nova janela",
+      "dropToMergeSlot": "Largue para unir aqui",
+      "dragToMergeHint": "Largue para unir {{display}} na janela de destino",
+      "dragChildToMergeHint": "Arraste {{display}} para outra barra de separadores para unir"
     },
     "settingUnsupported": "Este computador ainda não suporta esta definição",
     "privacyScreen": "Ecrã de privacidade durante a ligação",
@@ -3672,6 +3688,11 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpar {{size}}",
         "confirmCleanupNoSize": "Limpar",
+        "cleanupProtectionUnavailable": "A Cindy não conseguiu verificar que ficheiros ainda estão em utilização. Tente fazer a limpeza mais tarde.",
+        "cleanupInterrupted": "Limpeza interrompida. A Cindy não conseguiu verificar que ficheiros ainda estão em utilização. Espaço libertado: {{size}}. Itens ignorados: {{skipped}}. Tente novamente mais tarde.",
+        "cleanupTmpDone": "Ficheiros temporários removidos: {{removed}}.",
+        "cleanupTmpIncomplete": "Ficheiros temporários removidos: {{removed}}. Não foi possível remover {{skipped}}. Tente novamente mais tarde.",
+        "cleanupPartial": "Espaço libertado: {{size}}. Itens não removidos: {{skipped}}. Tente novamente mais tarde.",
         "cleanupDoneToast": "{{size}} libertados",
         "cleanupFailed": "A limpeza falhou",
         "cleanupResult": "Limpeza concluída, {{size}} libertados; {{skipped}} itens foram ignorados em segurança porque o seu estado mudou",
@@ -5672,6 +5693,8 @@
         "codexResetCredits": "{{count}} créditos de reposição de limite"
       },
       "localAccount": {
+        "usePi": "Usar a sessão local do Pi",
+        "piUnavailable": "A sessão local do Pi já não está disponível. Inicie sessão com a Google.",
         "useClaude": "Iniciar sessão com Claude Code",
         "unavailable": "O Claude Code integrado ainda não está pronto. Tente novamente dentro de momentos."
       },
@@ -8118,7 +8141,7 @@
             "requireMention": "Exigir @menções em grupos",
             "requireMentionHint": "Quando esta opção está ativa, Cindy só responde a mensagens de grupo que a mencionem com @, incluindo mensagens em tópicos e respostas diretas à Cindy. As conversas privadas não são afetadas.",
             "alwaysUseThread": "Responder sempre num tópico",
-            "alwaysUseThreadHint": "Quando ativado, Cindy usa um tópico em cada resposta. Quando desativado, responde onde a mensagem foi enviada, sem abrir um novo tópico.",
+            "alwaysUseThreadHint": "Quando ativado, Cindy usa um tópico em cada resposta. Quando desativado, responde por predefinição onde a mensagem foi enviada, sem exigir um tópico.",
             "overrides": "Respostas em tópicos por grupo",
             "overrideCount_many": "{{count}} grupos configurados",
             "overrideCount_one": "{{count}} grupo configurado",
@@ -15743,6 +15766,7 @@
       "generate": "Criar amigo",
       "modelRequired": "Escolha um modelo disponível acima para continuar.",
       "remoteDefaultModelRequired": "Defina um modelo predefinido disponível para os amigos em {{device}} e tente novamente.",
+      "remoteModelSyncRequired": "As definições de modelo de {{device}} ainda não foram sincronizadas. Ligue a aplicação para computador e tente novamente após a sincronização.",
       "remoteCreateUnconfirmed": "A criação em {{device}} não foi confirmada. Tente novamente para abrir o mesmo amigo.",
       "modelFollowsDefault": "Segue o modelo predefinido para amigos.",
       "modelForThisBot": "Esta seleção aplica-se apenas a este amigo.",
@@ -19635,6 +19659,7 @@
       "piManagerUnavailable": "O gestor do Pi remoto não está pronto. Tente novamente dentro de momentos; se o problema persistir, reinstale o Pi em Definições → Máquinas remotas.",
       "piBundledNodeMissing": "O anfitrião remoto não tem o ambiente de execução (Node.js). Expanda o anfitrião em Definições → Máquinas remotas e clique primeiro em Instalar no Claude Code ou no Codex (incluem Node.js). Depois, inicie uma tarefa do Pi.",
       "remoteCompactEncryptedContent": "A compactação do contexto falhou porque o modelo não conseguiu ler o histórico encriptado. A continuação automática não foi concluída. Tente novamente para recuperar.",
+      "inputItemLimit": "O pedido tem demasiados itens de entrada. Crie uma nova tarefa apenas com as informações necessárias para continuar.",
       "contextOverflow": "Este pedido excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os por partes.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo de origem; a mensagem não foi enviada.",
       "attachmentAccessDeniedRecovery": "Guarde uma cópia em Transferências ou noutra pasta acessível, remova o anexo original e adicione a cópia através do botão de anexos antes de voltar a enviar.",
@@ -19793,6 +19818,7 @@
       "revealImage": "Mostrar imagem na pasta",
       "revealImageSidebar": "Mostrar no explorador de ficheiros",
       "openInBrowser": "Abrir no navegador",
+      "openWithPlugin": "Abrir com {{name}}",
       "openWithApp": "Abrir com a aplicação predefinida",
       "openWithAppFailed": "Falha ao abrir",
       "saveAs": "Guardar como…",
@@ -21274,10 +21300,10 @@
       "savedModel": {
         "loading": "A ligar ao modelo selecionado…",
         "checkFailed": "Não foi possível verificar o modelo selecionado",
-        "engine": "O motor selecionado não está disponível. Escolhe um modelo para esta tarefa.",
-        "source": "A origem selecionada não está disponível. Escolhe um modelo para esta tarefa.",
-        "model": "O modelo selecionado não está disponível. Escolhe um modelo para esta tarefa.",
-        "thisTaskOnly": "O modelo selecionado aplica-se apenas a esta tarefa"
+        "engine": "O motor selecionado não está disponível. Escolhe outro modelo.",
+        "source": "A origem selecionada não está disponível. Escolhe outro modelo.",
+        "model": "O modelo selecionado não está disponível. Escolhe outro modelo.",
+        "recentEffortOnly": "O nível de raciocínio anterior aplica-se apenas a esta tarefa"
       },
       "deviceStillLoading": "O dispositivo remoto ainda está a carregar. Aguarde",
       "remoteDefaultsLoadFailed": "Não foi possível carregar as definições do dispositivo remoto. Verifique a ligação; a Cindy está a tentar novamente.",
@@ -29604,7 +29630,8 @@
       "markDone": "Marcar como resolvida",
       "markOpen": "Marcar como pendente",
       "openTask": "Abrir tarefa",
-      "recalled": "O remetente retirou esta mensagem."
+      "recalled": "O remetente retirou esta mensagem.",
+      "handleHere": "Tratar neste computador"
     },
     "note": {
       "person": "O Cindy vai tratar na tarefa de {{name}}.",
@@ -29629,7 +29656,7 @@
       "minutes": "{{n}} min",
       "cap": "Limite automático por pessoa",
       "capValue": "{{n}} por hora",
-      "hint": "Só este computador trata as mensagens, e isso só muda quando o alterar. Pode definir o que acontece à chegada para cada pessoa."
+      "hint": "As respostas regressam automaticamente ao computador e à tarefa que enviaram a mensagem."
     },
     "mode": {
       "person": "Uma tarefa por pessoa",
@@ -29675,6 +29702,7 @@
       "request": "Enviar pedido",
       "requested": "Pedido enviado. A aguardar que a pessoa aceite",
       "already": "Já podem trocar mensagens",
+      "incoming": "A pessoa enviou um pedido. Aceite em Mensagens.",
       "self": "Este é o seu próprio código do cartão",
       "notFound": "Ninguém tem este código do cartão",
       "hint": "Envie este código a alguém. Depois do pedido, aceite em Mensagens."

@@ -3477,6 +3477,55 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
+  it("keeps parent-only native auth out of child routes after a live catalog refresh", async () => {
+    const providerId = "google-ai-ultra";
+    const model = "gemini-4-neon";
+    const sessionId = "subagent-refresh-native-auth";
+    const authFile = path.join(agentHome, "profile-auth.json");
+    writeFileSync(authFile, "{}", { mode: 0o600 });
+    const gatewayModel: ModelDescriptor = {
+      id: "new-gateway-model",
+      displayName: "New Gateway Model",
+      contextWindow: 200_000,
+      efforts: [],
+      defaultEffort: null,
+    };
+    const deps = byomDeps(async () => ({
+      providers: [{
+        id: providerId,
+        name: "Native fixture",
+        baseUrl: "http://native.test",
+        nativeAuth: { file: authFile, assertCurrent: () => {}, persistSessionAuth: () => {} },
+        inheritModels: true,
+        models: [{ id: model, contextWindow: 200_000 }],
+      }],
+      env: {},
+    }), []);
+    let gatewayModels: ModelDescriptor[] = [];
+    deps.resolvePiRuntimeModels = () => gatewayModels;
+    deps.isNativeProviderSourceConnected = () => true;
+    captured.requestHandler = async (command) => ({
+      success: true,
+      data: command.type === "get_available_models"
+        ? { models: [{ provider: providerId, id: model, contextWindow: 200_000 }] }
+        : command.type === "get_state"
+          ? { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } }
+          : {},
+    });
+    const handle = await new PiAgent(deps).startSession({ sessionId, workingDir: cwd, model, providerId });
+    const readRoutes = (): Record<string, Array<{ provider: string; model: string }>> =>
+      JSON.parse(readFileSync(runtimeFileOf("subagent", sessionId), "utf8")).modelRoutes;
+
+    expect(readRoutes()[model]).toBeUndefined();
+    gatewayModels = [gatewayModel];
+    expect(await handle.previewModelSwitch?.(model, { providerId })).toMatchObject({ action: "refresh" });
+    await handle.setModel!(model, { providerId });
+    const routes = readRoutes();
+    expect(routes[gatewayModel.id]).toEqual([{ provider: "cindy", model: gatewayModel.id }]);
+    expect(routes[model]).toBeUndefined();
+    await handle.close();
+  });
+
   it("fails closed when provider-less aliases are ambiguous", async () => {
     const agent = new PiAgent(
       byomDeps(async () => ({

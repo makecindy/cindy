@@ -53,6 +53,7 @@ import type { ErrorDiagnosisSource } from './errorDiagnosisPrompt';
 import { AgentErrorDetails } from './AgentErrorDetails';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import { localizeAgentError } from './agentErrorI18n';
+import { DeliveredFiles } from './DeliveredFiles';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { CompanionThreadSummary, type CompanionThreads } from './CompanionThreads';
 import { companionTimeGroupRows, companionTurnContinuations } from './companionConversationPresentation';
@@ -524,7 +525,7 @@ import {
   type MermaidDiagramWebViewHandle,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
-import { OversizedMarkdownRowContext, useMarkdownBlockViewport, useOversizedMarkdownRow } from '@/session/useMarkdownBlockViewport';
+import { MarkdownViewportRowContext, useMarkdownBlockViewport, useMarkdownViewportRow } from '@/session/useMarkdownBlockViewport';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
@@ -4359,7 +4360,7 @@ const RenderListItemView = memo(function RenderListItemView({
   const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
-  const oversizedRow = useOversizedMarkdownRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
+  const viewportRow = useMarkdownViewportRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -4370,7 +4371,7 @@ const RenderListItemView = memo(function RenderListItemView({
     <LegendListRowContext.Provider value>
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
-    <OversizedMarkdownRowContext.Provider value={oversizedRow}>
+    <MarkdownViewportRowContext.Provider value={viewportRow}>
     <GeneratedImagesShownOutsideContext.Provider value>
     <FullscreenVideoRow.Provider value={item.key}>
     <TableDocumentRow rowKey={item.key}>
@@ -4378,7 +4379,7 @@ const RenderListItemView = memo(function RenderListItemView({
     </TableDocumentRow>
     </FullscreenVideoRow.Provider>
     </GeneratedImagesShownOutsideContext.Provider>
-    </OversizedMarkdownRowContext.Provider>
+    </MarkdownViewportRowContext.Provider>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
     </LegendListRowContext.Provider>
@@ -8610,6 +8611,7 @@ function ToolMediaBlock({
   const openPayload = actions.onOpenPayload;
   const insetAudio = !!(actions.companion && actions.companionAvatar);
   const files = [...new Map(item.tools.flatMap((tool) => tool.files ?? []).map((file) => [file.url, file])).values()];
+  const delivered = files.filter(file => file.delivery);
   const cards = [...new Map(item.tools.flatMap((tool) => (tool.cardIds ?? []).map((callId) => ({ callId, sessionId: tool.source.sessionId }))).map((card) => [card.callId, card])).values()];
   if (media.length === 0 && files.length === 0 && cards.length === 0) return null;
   return (
@@ -8621,7 +8623,10 @@ function ToolMediaBlock({
         <PluginResultCard key={card.callId} {...card} actions={actions}
         anchoredCallIds={cards.filter(candidate => candidate.sessionId === card.sessionId).map(candidate => candidate.callId)}
         excludedUrls={[...item.tools.flatMap((tool) => extractPayloadToolResultMedia(tool.secondaryBody ?? '').map((entry) => entry.url)), ...files.map((file) => file.url)]} />))}
-      {files.map((file) => (
+      {delivered.length > 0 && <DeliveredFiles key={JSON.stringify(delivered.map(file => file.url))} files={delivered}
+        resolve={actions.onResolveRemoteMedia}
+        open={openPayload ? file => openPayload(buildFilePayload(file.name ?? file.title, file.url)) : undefined} />}
+      {files.filter(file => !file.delivery).map((file) => (
         <FileChip key={file.url} name={file.title} path={file.url} layout={contentLayout}
         onOpen={openPayload ? () => openPayload(buildFilePayload(file.title, file.url)) : undefined}
         insetAudio={insetAudio} onOpenAudioPayload={openPayload} onResolveRemoteMedia={actions.onResolveRemoteMedia} />
@@ -8647,7 +8652,7 @@ function ToolMediaBlock({
 function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCallIds = [] }: {
   callId: string; sessionId: string; excludedUrls: string[]; actions: MessageActions; anchoredCallIds?: readonly string[];
 }) {
-  const { blocks, error, retry, hidden, spawnCallIds = [] } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId, false, true);
+  const { blocks, error, retry, hidden, offline, spawnCallIds = [] } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId, false, true);
   const layout = buildMessageContentLayout({ screenWidth: actions.screenWidth });
   const styles = useMessageReadingStyles();
   const { t } = useTranslation();
@@ -8694,7 +8699,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
         <Text style={styles.detailText}>{t('message.renderer.loading')}</Text>
       ) : null}
     {error ? (
-        <MessageContentOpenButton onPress={retry} accessibilityLabel={t('message.renderer.retryPreview')}>
+        <MessageContentOpenButton onPress={retry} disabled={offline} accessibilityLabel={t('message.renderer.retryPreview')}>
       <Text style={styles.detailText}>{t('message.renderer.retryPreview')}</Text>
     </MessageContentOpenButton>
       ) : null}

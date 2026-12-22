@@ -1420,7 +1420,8 @@
     "zoomOut": "缩小",
     "fit": "适应窗口",
     "display": "显示器",
-    "displayNumber": "显示器 {{number}}",
+    "displayNumber": "显示屏 {{number}}",
+    "displayNamed": "显示屏 {{number}} ({{name}})",
     "followWindow": "自动跟随窗口切屏",
     "moveWindowHere": "将当前窗口移到此屏幕",
     "windowOnDisplay": "窗口在 {{display}} · 切换过去",
@@ -1527,7 +1528,22 @@
       "fixedHint": "拖动窗口只缩放画面，断开后恢复原分辨率。",
       "applyResolution": "应用分辨率",
       "windowResolutionHint": "选择“跟随窗口”后，远端分辨率和比例会随窗口大小变化，断开连接后自动恢复。",
-      "resolutionHint": "分辨率修改会影响远端的实际显示器。"
+      "resolutionHint": "分辨率修改会影响远端的实际显示器。",
+      "displayWindowOpen": "已打开",
+      "openInNewWindow": "新窗口",
+      "openAllDisplays": "打开全部显示器",
+      "openDisplayFailed": "无法打开显示器窗口",
+      "audioInOtherWindow": "声音由该电脑的另一个窗口播放",
+      "detachDisplayWindow": "分离 {{display}} 到独立窗口",
+      "mergeAllDisplays": "全部合并到当前窗口",
+      "mergeIntoWindow": "合回",
+      "dragToDetachHint": "松开以在新窗口打开 {{display}}",
+      "confirmDisconnectAllHint": "将同时关闭所有已分离的屏幕窗口并结束远程桌面连接，电脑上的应用仍会继续运行。",
+      "returnToMainWindow": "合并回主窗口",
+      "detachToNewWindow": "分离到独立窗口",
+      "dropToMergeSlot": "松手合并到此窗口",
+      "dragToMergeHint": "松手将 {{display}} 合并到目标窗口",
+      "dragChildToMergeHint": "将 {{display}} 拖到其他窗口标签栏以合并"
     },
     "settingUnsupported": "当前电脑端暂不支持此设置",
     "privacyScreen": "连接时打开隐私屏",
@@ -3586,6 +3602,11 @@
         "cancelButton": "取消",
         "confirmCleanup": "清理 {{size}}",
         "confirmCleanupNoSize": "清理",
+        "cleanupProtectionUnavailable": "暂时无法确认哪些文件仍在使用。请稍后重试。",
+        "cleanupInterrupted": "无法确认哪些文件仍在使用，清理已停止。已释放 {{size}}，跳过 {{skipped}} 项。请稍后重试。",
+        "cleanupTmpDone": "已清理 {{removed}} 个临时文件。",
+        "cleanupTmpIncomplete": "已清理 {{removed}} 个临时文件，{{skipped}} 个未能清理。请稍后重试。",
+        "cleanupPartial": "已释放 {{size}}，{{skipped}} 项未能清理。请稍后重试。",
         "cleanupDoneToast": "已释放 {{size}}",
         "cleanupFailed": "清理失败",
         "cleanupResult": "清理完成，已释放 {{size}}；{{skipped}} 项因状态变化被安全跳过",
@@ -5533,6 +5554,8 @@
         "codexResetCredits": "限额重置券 {{count}} 张"
       },
       "localAccount": {
+        "usePi": "使用本机 Pi 登录",
+        "piUnavailable": "本机 Pi 的登录凭证已不可用。请使用 Google 账号登录。",
         "useClaude": "使用 Claude Code 登录",
         "unavailable": "内置的 Claude Code 尚未就绪，请稍后重试。"
       },
@@ -7968,7 +7991,7 @@
             "requireMention": "群里必须 @ 才回复",
             "requireMentionHint": "开启后，群里没有 @ Cindy 的消息都不会回复，包括话题里的消息和直接回复 Cindy 的消息。私聊不受影响。",
             "alwaysUseThread": "必须用话题回复",
-            "alwaysUseThreadHint": "开启后，每次都用话题回复。关闭时，按发消息的位置回复（不新开话题）。",
+            "alwaysUseThreadHint": "开启后，每次都用话题回复。关闭时，默认按发消息的位置回复，不强制开话题。",
             "overrides": "按群单独设置话题回复",
             "overrideCount_other": "已设 {{count}} 个群",
             "default": "默认",
@@ -15532,6 +15555,7 @@
       "generate": "生成伙伴",
       "modelRequired": "请在上方选择可用模型后继续。",
       "remoteDefaultModelRequired": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
+      "remoteModelSyncRequired": "「{{device}}」的模型设置尚未同步。请连接桌面客户端，同步后重试。",
       "remoteCreateUnconfirmed": "还未确认是否已在「{{device}}」创建。重试可打开同一位伙伴。",
       "modelFollowsDefault": "跟随伙伴默认模型。",
       "modelForThisBot": "此选择仅用于这位伙伴。",
@@ -19377,6 +19401,7 @@
       "piManagerUnavailable": "远端 Pi 管理器未就绪，请稍后重试；若持续失败请到「设置 → 远端机器」重新安装 Pi。",
       "piBundledNodeMissing": "远端缺少运行环境（Node.js）。请到「设置 → 远端机器」展开该主机，先在 Claude Code 或 Codex 行点击「安装」（会附带 Node.js），再创建 Pi 任务。",
       "remoteCompactEncryptedContent": "整理上下文失败：模型无法读取历史中的加密内容。自动接续未完成，可重试恢复。",
+      "inputItemLimit": "这次请求的输入条目过多。可以新建任务，只带上继续所需的信息。",
       "contextOverflow": "本次请求超过了模型的上下文上限。可以新建任务，写明目标和继续所需的信息。如果输入或附件较大，可以分段发送。",
       "attachmentAccessDeniedTitle": "Cindy 无法读取源附件，消息未发送。",
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
@@ -19528,6 +19553,7 @@
       "revealImage": "打开图片所在目录",
       "revealImageSidebar": "在文件浏览器中显示",
       "openInBrowser": "在浏览器打开",
+      "openWithPlugin": "用 {{name}} 打开",
       "openWithApp": "用默认应用打开",
       "openWithAppFailed": "打开失败",
       "saveAs": "另存为…",
@@ -20939,10 +20965,10 @@
       "savedModel": {
         "loading": "正在连接所选模型…",
         "checkFailed": "未能检查所选模型",
-        "engine": "所选引擎不可用，请为本次任务选择模型",
-        "source": "所选来源不可用，请为本次任务选择模型",
-        "model": "所选模型不可用，请为本次任务选择模型",
-        "thisTaskOnly": "所选模型仅用于本次任务"
+        "engine": "所选引擎不可用，请选择其他模型",
+        "source": "所选来源不可用，请选择其他模型",
+        "model": "所选模型不可用，请选择其他模型",
+        "recentEffortOnly": "历史推理强度仅用于本次任务"
       },
       "deviceStillLoading": "远程设备仍在加载中，请稍候",
       "remoteDefaultsLoadFailed": "无法读取远程设备配置。请检查连接，Cindy 正在重试。",
@@ -22639,7 +22665,7 @@
         "showAll": "查看全部记录"
       },
       "filterEmpty": "该筛选条件下暂无运行记录",
-      "skippedGroupSummary": "连续跳过 {{count}} 次（{{start}} – {{end}}，条件不满足）",
+      "skippedGroupSummary": "连续跳过 {{count}} 次（{{start}} – {{end}}）",
       "expandSkippedGroup": "展开",
       "collapseSkippedGroup": "收起"
     },
@@ -29081,7 +29107,8 @@
       "markDone": "标为已处理",
       "markOpen": "标为未处理",
       "openTask": "打开任务",
-      "recalled": "这条消息已被对方撤回。"
+      "recalled": "这条消息已被对方撤回。",
+      "handleHere": "在这台电脑处理"
     },
     "note": {
       "person": "交给 Cindy 后，会放进 {{name}} 的任务里处理。",
@@ -29106,7 +29133,7 @@
       "minutes": "{{n}} 分钟",
       "cap": "每人自动处理上限",
       "capValue": "每小时 {{n}} 次",
-      "hint": "只有这台电脑会处理，要换只能手动换。每个人可以单独设置收到后怎么办。"
+      "hint": "发出的消息收到回复后，会自动回到原电脑和原任务。"
     },
     "mode": {
       "person": "每个人一条任务",
@@ -29152,6 +29179,7 @@
       "request": "申请加好友",
       "requested": "已申请，等对方同意",
       "already": "你们已经可以互相发消息",
+      "incoming": "对方已发来申请，请在消息中同意",
       "self": "这是你自己的名片码",
       "notFound": "没找到这个名片码",
       "hint": "把名片码发给对方，对方申请后你在消息里同意。"

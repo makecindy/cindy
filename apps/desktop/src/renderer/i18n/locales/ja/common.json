@@ -1421,6 +1421,7 @@
     "fit": "ウィンドウに合わせる",
     "display": "ディスプレイ",
     "displayNumber": "ディスプレイ {{number}}",
+    "displayNamed": "ディスプレイ {{number}} ({{name}})",
     "followWindow": "アクティブなウインドウに追従",
     "moveWindowHere": "アクティブなウインドウをこの画面に移動",
     "windowOnDisplay": "ウインドウは {{display}} にあります · 切り替える",
@@ -1527,7 +1528,22 @@
       "fixedHint": "適用後、ウィンドウのサイズを変えると表示倍率だけが変わります。切断すると元の解像度に戻ります。",
       "applyResolution": "解像度を適用",
       "windowResolutionHint": "ウィンドウのサイズに合わせて接続先の解像度と縦横比を変更します。切断すると元の解像度に戻ります。",
-      "resolutionHint": "解像度の変更はリモートの実際のモニターに反映されます。"
+      "resolutionHint": "解像度の変更はリモートの実際のモニターに反映されます。",
+      "displayWindowOpen": "開いています",
+      "openInNewWindow": "新しいウィンドウ",
+      "openAllDisplays": "すべてのディスプレイを開く",
+      "openDisplayFailed": "ディスプレイウィンドウを開けませんでした",
+      "audioInOtherWindow": "音声はこのコンピュータの別のウィンドウで再生されています",
+      "detachDisplayWindow": "{{display}} を別ウィンドウに分離",
+      "mergeAllDisplays": "すべてこのウィンドウに統合",
+      "mergeIntoWindow": "統合",
+      "dragToDetachHint": "離すと {{display}} を新しいウィンドウで開きます",
+      "confirmDisconnectAllHint": "分離されたすべてのディスプレイウィンドウを閉じてリモートデスクトップ接続を終了します。コンピュータ上のアプリは引き続き動作します。",
+      "returnToMainWindow": "メインウィンドウに戻す",
+      "detachToNewWindow": "別ウィンドウに分離",
+      "dropToMergeSlot": "ドロップして統合",
+      "dragToMergeHint": "離すと {{display}} を対象ウィンドウに統合します",
+      "dragChildToMergeHint": "{{display}} を他のタブバーにドラッグして統合"
     },
     "settingUnsupported": "このパソコンはまだこの設定に対応していません",
     "privacyScreen": "接続中にプライバシースクリーンを表示",
@@ -3586,6 +3602,11 @@
         "cancelButton": "キャンセル",
         "confirmCleanup": "{{size}} をクリーンアップ",
         "confirmCleanupNoSize": "クリーンアップ",
+        "cleanupProtectionUnavailable": "使用中のファイルを確認できないため、クリーンアップできません。後でもう一度お試しください。",
+        "cleanupInterrupted": "使用中のファイルを確認できないため、クリーンアップを停止しました。{{size}} を解放し、{{skipped}} 件をスキップしました。後でもう一度お試しください。",
+        "cleanupTmpDone": "一時ファイルを {{removed}} 件削除しました。",
+        "cleanupTmpIncomplete": "一時ファイルを {{removed}} 件削除しました。{{skipped}} 件は削除できませんでした。後でもう一度お試しください。",
+        "cleanupPartial": "{{size}} を解放しました。{{skipped}} 件は削除できませんでした。後でもう一度お試しください。",
         "cleanupDoneToast": "{{size}} を解放しました",
         "cleanupFailed": "クリーンアップに失敗",
         "cleanupResult": "クリーンアップ完了、{{size}} を解放しました。{{skipped}} 件は状態が変わったため安全にスキップされました",
@@ -5533,6 +5554,8 @@
         "codexResetCredits": "上限リセット券 {{count}} 枚"
       },
       "localAccount": {
+        "usePi": "ローカルの Pi ログインを使用",
+        "piUnavailable": "ローカルの Pi ログインを利用できなくなりました。Google でログインしてください。",
         "useClaude": "Claude Code でログイン",
         "unavailable": "内蔵の Claude Code の準備ができていません。しばらくしてから再試行してください。"
       },
@@ -7968,7 +7991,7 @@
             "requireMention": "グループでは @ メンションが必要",
             "requireMentionHint": "オンにすると、グループでは Cindy を @ メンションしたメッセージにのみ返信します。スレッド内のメッセージや Cindy への直接返信も対象です。個別チャットには影響しません。",
             "alwaysUseThread": "常にスレッドで返信",
-            "alwaysUseThreadHint": "オンにすると毎回スレッドで返信します。オフの場合は、新しいスレッドを作らずにメッセージの送信場所で返信します。",
+            "alwaysUseThreadHint": "オンにすると毎回スレッドで返信します。オフの場合は、既定でメッセージの送信場所で返信し、スレッド返信を強制しません。",
             "overrides": "グループごとにスレッド返信を設定",
             "overrideCount_other": "{{count}} 件のグループを設定済み",
             "default": "既定",
@@ -15532,6 +15555,7 @@
       "generate": "仲間を生成",
       "modelRequired": "上で利用可能なモデルを選択して続けてください。",
       "remoteDefaultModelRequired": "{{device}} で仲間の既定モデルを利用可能なものに設定し、もう一度お試しください。",
+      "remoteModelSyncRequired": "「{{device}}」のモデル設定がまだ同期されていません。デスクトップアプリを接続し、同期後にもう一度お試しください。",
       "remoteCreateUnconfirmed": "{{device}} での作成を確認できません。もう一度試すと同じ仲間を開けます。",
       "modelFollowsDefault": "仲間の既定モデルに従います。",
       "modelForThisBot": "この選択はこの仲間にのみ適用されます。",
@@ -19377,6 +19401,7 @@
       "piManagerUnavailable": "リモート Pi マネージャーが準備できていません。しばらくして再試行してください。失敗が続く場合は「設定 → リモートマシン」で Pi を再インストールしてください。",
       "piBundledNodeMissing": "リモートホストに実行環境（Node.js）がありません。「設定 → リモートマシン」でホストを展開し、まず Claude Code または Codex の「インストール」をクリックしてください（Node.js もインストールされます）。その後 Pi タスクを開始してください。",
       "remoteCompactEncryptedContent": "履歴内の暗号化された内容をモデルが読み取れず、コンテキストの圧縮に失敗しました。自動継続は完了していません。再試行して復旧を試せます。",
+      "inputItemLimit": "リクエストの入力項目が多すぎます。新しいタスクを作成し、続行に必要な情報だけを引き継いでください。",
       "contextOverflow": "今回のリクエストはモデルのコンテキスト上限を超えています。新しいタスクを作成し、目的と続行に必要な情報を入力してください。入力や添付ファイルが大きい場合は、分割して送信してください。",
       "attachmentAccessDeniedTitle": "Cindy が元の添付ファイルを読み取れないため、メッセージは送信されていません。",
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
@@ -19528,6 +19553,7 @@
       "revealImage": "画像のフォルダを開く",
       "revealImageSidebar": "ファイルブラウザで表示",
       "openInBrowser": "ブラウザで開く",
+      "openWithPlugin": "{{name}} で開く",
       "openWithApp": "デフォルトのアプリで開く",
       "openWithAppFailed": "開けませんでした",
       "saveAs": "名前を付けて保存…",
@@ -20939,10 +20965,10 @@
       "savedModel": {
         "loading": "選択したモデルに接続中…",
         "checkFailed": "選択したモデルを確認できませんでした",
-        "engine": "選択したエンジンは利用できません。このタスクで使うモデルを選択してください。",
-        "source": "選択した接続先は利用できません。このタスクで使うモデルを選択してください。",
-        "model": "選択したモデルは利用できません。このタスクで使うモデルを選択してください。",
-        "thisTaskOnly": "選択したモデルはこのタスクにのみ適用されます"
+        "engine": "選択したエンジンは利用できません。別のモデルを選択してください。",
+        "source": "選択した接続先は利用できません。別のモデルを選択してください。",
+        "model": "選択したモデルは利用できません。別のモデルを選択してください。",
+        "recentEffortOnly": "以前の思考深度はこのタスクにのみ適用されます"
       },
       "deviceStillLoading": "リモートデバイスの読み込み中です。しばらくお待ちください",
       "remoteDefaultsLoadFailed": "リモートデバイスの設定を読み込めませんでした。接続を確認してください。Cindy が再試行しています。",
@@ -29083,7 +29109,8 @@
       "markDone": "処理済みにする",
       "markOpen": "未処理に戻す",
       "openTask": "タスクを開く",
-      "recalled": "このメッセージは送信者が取り消しました。"
+      "recalled": "このメッセージは送信者が取り消しました。",
+      "handleHere": "このコンピューターで処理"
     },
     "note": {
       "person": "Cindy に任せると、{{name}} さんのタスクで処理します。",
@@ -29108,7 +29135,7 @@
       "minutes": "{{n}} 分",
       "cap": "1 人あたりの自動処理上限",
       "capValue": "1 時間に {{n}} 回",
-      "hint": "処理するのはこのパソコンだけで、変更は手動でのみ行えます。受信後の動作は相手ごとに設定できます。"
+      "hint": "返信はメッセージを送信したコンピューターとタスクに自動で返ります。"
     },
     "mode": {
       "person": "相手ごとに 1 つのタスク",
@@ -29154,6 +29181,7 @@
       "request": "リクエストを送信",
       "requested": "リクエスト済み。相手の承認待ち",
       "already": "すでにメッセージを送り合えます",
+      "incoming": "相手から申請が届いています。メッセージで承認してください",
       "self": "これはあなた自身の名刺コードです",
       "notFound": "この名刺コードは見つかりません",
       "hint": "このコードを相手に送ってください。相手がリクエストしたら、メッセージで承認します。"

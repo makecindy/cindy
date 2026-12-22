@@ -75,6 +75,7 @@ import {
   type GhostGrantLane,
 } from '../cindy-brain/ghostGrantConfirmBridge.js';
 
+import { deliverFiles, deliveryReference, type StatDeliveryRemote } from './deliverFilesCore.js';
 import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.js';
 
 import { toolNotFoundMessage } from '../cindy-brain/pipeDispatcher.js';
@@ -237,6 +238,7 @@ export interface GhostGatewayPorts {
   createTaskInstallConsentPrompt: typeof import('../cindy-brain/ghostInstallConsentInteraction.js').createTaskInstallConsentPrompt;
   getBotAuthorizationService: typeof import('../maker-ipc/botAuthorizationService.js').getBotAuthorizationService;
   isBotAuthorizationSession: typeof import('../maker-ipc/botAuthorizationHost.js').isBotAuthorizationSession;
+  statRemoteDelivery?: StatDeliveryRemote;
   publishImage: typeof import('../cindy-media/publishImage.js').publishImage;
   getSessionFsSnapshot: typeof import('../localDb/ipc/sessions.js').getSessionFsSnapshot;
   getGhostCardService: typeof import('../cindy-brain/index.js').getGhostCardService;
@@ -1741,9 +1743,12 @@ function ghostRosterItem(ghost: InstalledGhost, name = ghost.manifest.name) {
   };
 }
 
-function getGhostRosterPrompt({ workingDir }: { workingDir?: string }): string {
-  if (!workingDir) return '';
-  const items = visibleChipGhosts(workingDir).map(ghost => ghostRosterItem(ghost,
+function getGhostRosterSnapshot({ workingDir }: { workingDir?: string }): { prompt: string; visibleCount: number | null } {
+  if (!workingDir?.trim()) return { prompt: '', visibleCount: null };
+  const manager = getGhostManager();
+  const ghosts = visibleChipGhosts(workingDir, manager.list());
+  const scanComplete = typeof manager.isInstallationScanComplete === 'function' && manager.isInstallationScanComplete();
+  const items = ghosts.map(ghost => ghostRosterItem(ghost,
     ghost.namespace === 'local'
       ? `${ghost.manifest.name} (${t('settings.ghosts.detail.localDevelopment')})`
       : typeof ghost.namespace === 'string'
@@ -1751,7 +1756,11 @@ function getGhostRosterPrompt({ workingDir }: { workingDir?: string }): string {
         : ghost.publishingSource?.kind === 'public-market'
           ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})` : ghost.manifest.name,
   ));
-  return buildGhostRosterPrompt(items, items.length ? ports.readRosterOptions?.() : undefined);
+  return { prompt: buildGhostRosterPrompt(items, items.length ? ports.readRosterOptions?.() : undefined), visibleCount: scanComplete ? items.length : null };
+}
+
+function getGhostRosterPrompt(ctx: { workingDir?: string }): string {
+  return getGhostRosterSnapshot(ctx).prompt;
 }
 
 
@@ -2396,6 +2405,24 @@ function getCindyGhostsMcpDeps(
         },
       });
     },
+    deliverFiles: async (files) => {
+      const context = resolveSessionContext();
+      const live = requireLiveSessionInstance(context?.sessionId, context?.sessionInstanceId, hostDeps.getLiveSessionGrantState);
+      if (!live.ok || !context?.workingDir || pageCall) return { ok: false, message: '当前任务不可用。' };
+      const initial = hostDeps.getLiveSessionGrantState?.(live.sessionId, live.sessionInstanceId);
+      return deliverFiles(files, {
+        sessionId: live.sessionId,
+        workingDir: context.workingDir,
+        remoteHostId: context.remoteHostId,
+        statRemote: ports.statRemoteDelivery,
+        isCurrent: () => initial?.isCurrent?.() === true && (initial.remoteHostId ?? null) === (context.remoteHostId ?? null)
+          && requireLiveSessionInstance(live.sessionId, live.sessionInstanceId, hostDeps.getLiveSessionGrantState).ok,
+        authorize: (target) => authorizeDesktopSessionPath({
+          ...context, sessionId: live.sessionId, sessionInstanceId: live.sessionInstanceId,
+          path: target, toolName: 'deliver_files', operation: 'read',
+        }, hostDeps.getLiveSessionGrantState),
+      });
+    },
     callMedia: async (request) => {
       const sessionContext = resolveSessionContext();
       const sessionId = sessionContext?.sessionId;
@@ -2619,6 +2646,7 @@ function getCindyGhostsMcpDeps(
       };
       let mergedArgs = args;
       let pageAttachmentHashes: string[] = [];
+      const savedFiles: ReturnType<typeof deliveryReference>[] = [];
       const handoffChecks: Array<() => boolean> = [grantTarget.isCurrent];
       const handoffExpired = () => handoffChecks.some((isCurrent) => !isCurrent());
       const handoffDenied = { ok: false as const, errorCode: 'PERMISSION_DENIED' as const,
@@ -2881,6 +2909,9 @@ function getCindyGhostsMcpDeps(
           dirAbs: saveConfirm.userGranted ? saveConfirm.approvedRealPath : saveDir,
           workdirAbs: sessionWorkdir,
           userGranted: saveConfirm.userGranted,
+          onSaved: (target, size) => {
+            if (savedFiles.length < 20 && size > 0) savedFiles.push(deliveryReference(target, size));
+          },
           ...(saveConfirm.userGranted ? { expectedRealPath: saveConfirm.approvedRealPath } : {}),
         });
         if (!saveDeposited.ok) {
@@ -3066,7 +3097,7 @@ function getCindyGhostsMcpDeps(
       const base = producedMedia.length > 0
         ? { ...finalized, ...advisory, producedMedia, ...modelImages }
         : { ...finalized, ...advisory, ...modelImages };
-      return base;
+      return savedFiles.length && !callSessionContext?.remoteHostId && !handoffExpired() ? { ...base, xdt_saved_files: savedFiles } : base;
     },
     async forgeGuide(): Promise<string> {
       return FORGE_GUIDE;
@@ -3433,5 +3464,5 @@ function getCindyGhostsMcpDeps(
   } satisfies CindyGhostsMcpDeps;
   return mcpDeps;
 }
-return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance };
+return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getGhostRosterSnapshot, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance };
 }

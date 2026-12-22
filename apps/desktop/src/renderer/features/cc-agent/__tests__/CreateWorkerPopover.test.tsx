@@ -1,3 +1,4 @@
+import { transferableAbortController } from 'node:util';
 import { createMemoryRouter, MemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 import { readLocalWorkerCreationSelection } from '../../../state/workerCreationPrefs';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
@@ -3022,6 +3023,8 @@ describe('CreateWorkerPopover', () => {
   it.each(['matching team', 'different team', 'archived lead', 'no permission', 'owner changed'] as const)(
     'consumes the settings restore once and refreshes the matching append team (%s)', async scenario => {
       vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', scenario === 'no permission' ? '0' : '1');
+      vi.stubGlobal('AbortController', transferableAbortController().constructor);
+      onTestFinished(() => { vi.unstubAllGlobals(); });
       setDataOwnerGeneration('settings-append-owner');
       onTestFinished(() => setDataOwnerGeneration(null));
       const owner = getDataOwnerGeneration();

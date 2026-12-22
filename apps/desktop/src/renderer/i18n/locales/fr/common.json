@@ -1451,6 +1451,7 @@
     "fit": "Ajuster à la fenêtre",
     "display": "Écran",
     "displayNumber": "Écran {{number}}",
+    "displayNamed": "Écran {{number}} ({{name}})",
     "followWindow": "Suivre la fenêtre active",
     "moveWindowHere": "Déplacer la fenêtre active ici",
     "windowOnDisplay": "Fenêtre sur {{display}} · Afficher",
@@ -1557,7 +1558,22 @@
       "fixedHint": "Redimensionner la fenêtre ne changera que le zoom. La résolution d’origine sera rétablie à la déconnexion.",
       "applyResolution": "Appliquer la résolution",
       "windowResolutionHint": "Redimensionnez la fenêtre pour ajuster la résolution et les proportions de l’écran distant. La résolution d’origine est rétablie à la déconnexion.",
-      "resolutionHint": "Les changements de résolution s'appliquent au moniteur distant réel."
+      "resolutionHint": "Les changements de résolution s'appliquent au moniteur distant réel.",
+      "displayWindowOpen": "Ouverte",
+      "openInNewWindow": "Nouvelle fenêtre",
+      "openAllDisplays": "Ouvrir tous les écrans",
+      "openDisplayFailed": "Impossible d’ouvrir la fenêtre de l’écran",
+      "audioInOtherWindow": "Le son est diffusé dans une autre fenêtre de cet ordinateur",
+      "detachDisplayWindow": "Détacher {{display}} dans une nouvelle fenêtre",
+      "mergeAllDisplays": "Tout fusionner dans cette fenêtre",
+      "mergeIntoWindow": "Fusionner",
+      "dragToDetachHint": "Relâchez pour ouvrir {{display}} dans une nouvelle fenêtre",
+      "confirmDisconnectAllHint": "Toutes les fenêtres d’écran séparées seront fermées et la connexion au bureau à distance prendra fin. Les applications de l’ordinateur resteront en cours d'exécution.",
+      "returnToMainWindow": "Ramener dans la fenêtre principale",
+      "detachToNewWindow": "Détacher dans une nouvelle fenêtre",
+      "dropToMergeSlot": "Relâchez pour fusionner ici",
+      "dragToMergeHint": "Relâchez pour fusionner {{display}} dans la fenêtre cible",
+      "dragChildToMergeHint": "Glissez {{display}} vers une autre barre d’onglets pour fusionner"
     },
     "settingUnsupported": "Cet ordinateur ne prend pas encore en charge ce paramètre",
     "privacyScreen": "Écran de confidentialité pendant la connexion",
@@ -3672,6 +3688,11 @@
         "cancelButton": "Annuler",
         "confirmCleanup": "Nettoyer {{size}}",
         "confirmCleanupNoSize": "Nettoyer",
+        "cleanupProtectionUnavailable": "Cindy n’a pas pu vérifier quels fichiers sont encore utilisés. Relancez le nettoyage plus tard.",
+        "cleanupInterrupted": "Nettoyage interrompu. Cindy n’a pas pu vérifier quels fichiers sont encore utilisés. Espace libéré : {{size}}. Éléments ignorés : {{skipped}}. Réessayez plus tard.",
+        "cleanupTmpDone": "Fichiers temporaires supprimés : {{removed}}.",
+        "cleanupTmpIncomplete": "Fichiers temporaires supprimés : {{removed}}. Échecs de suppression : {{skipped}}. Réessayez plus tard.",
+        "cleanupPartial": "Espace libéré : {{size}}. Éléments non nettoyés : {{skipped}}. Réessayez plus tard.",
         "cleanupDoneToast": "{{size}} libérés",
         "cleanupFailed": "Échec du nettoyage",
         "cleanupResult": "Nettoyage terminé, {{size}} libérés ; {{skipped}} éléments ont été ignorés par sécurité car leur état a changé",
@@ -5672,6 +5693,8 @@
         "codexResetCredits": "{{count}} crédit(s) de réinitialisation de limite"
       },
       "localAccount": {
+        "usePi": "Utiliser la connexion locale de Pi",
+        "piUnavailable": "La connexion locale de Pi est indisponible. Connectez-vous avec Google.",
         "useClaude": "Se connecter avec Claude Code",
         "unavailable": "Le Claude Code intégré n'est pas encore prêt. Réessayez dans un instant."
       },
@@ -8118,7 +8141,7 @@
             "requireMention": "Exiger une @mention dans les groupes",
             "requireMentionHint": "Si cette option est activée, Cindy répond uniquement aux messages de groupe qui la mentionnent avec @, y compris dans les fils et les réponses directes à Cindy. Les discussions privées ne sont pas concernées.",
             "alwaysUseThread": "Toujours répondre dans un fil",
-            "alwaysUseThreadHint": "Si cette option est activée, Cindy utilise un fil pour chaque réponse. Sinon, Cindy répond là où le message a été envoyé, sans ouvrir de nouveau fil.",
+            "alwaysUseThreadHint": "Si cette option est activée, Cindy utilise un fil pour chaque réponse. Sinon, Cindy répond par défaut là où le message a été envoyé, sans imposer de fil.",
             "overrides": "Réponses en fil par groupe",
             "overrideCount_many": "{{count}} groupes configurés",
             "overrideCount_one": "{{count}} groupe configuré",
@@ -15743,6 +15766,7 @@
       "generate": "Créer l’ami",
       "modelRequired": "Choisissez un modèle disponible ci-dessus pour continuer.",
       "remoteDefaultModelRequired": "Choisissez un modèle par défaut disponible pour les amis sur {{device}}, puis réessayez.",
+      "remoteModelSyncRequired": "Les paramètres des modèles sur {{device}} ne sont pas encore synchronisés. Connectez l’application de bureau et réessayez après la synchronisation.",
       "remoteCreateUnconfirmed": "La création sur {{device}} reste à confirmer. Réessayez pour ouvrir le même ami.",
       "modelFollowsDefault": "Suit le modèle par défaut des amis.",
       "modelForThisBot": "Ce choix s'applique uniquement à cet ami.",
@@ -19635,6 +19659,7 @@
       "piManagerUnavailable": "Le gestionnaire Pi distant n'est pas prêt. Réessayez dans un instant ; si l'échec persiste, réinstallez Pi dans Paramètres → Machines distantes.",
       "piBundledNodeMissing": "Il manque l'environnement d'exécution (Node.js) sur l'hôte distant. Développez l'hôte dans Paramètres → Machines distantes et cliquez d'abord sur Installer pour Claude Code ou Codex (ils incluent Node.js), puis démarrez une tâche Pi.",
       "remoteCompactEncryptedContent": "La compaction du contexte a échoué, car le modèle n'a pas pu lire l'historique chiffré. La reprise automatique n'a pas abouti. Réessayez pour tenter une récupération.",
+      "inputItemLimit": "Cette requête contient trop d’éléments en entrée. Créez une nouvelle tâche avec uniquement les informations nécessaires pour continuer.",
       "contextOverflow": "Cette requête dépasse la limite de contexte du modèle. Créez une tâche en précisant votre objectif et les informations nécessaires pour continuer. Si votre texte ou vos pièces jointes sont volumineux, envoyez-les en plusieurs parties.",
       "attachmentAccessDeniedTitle": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé.",
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
@@ -19793,6 +19818,7 @@
       "revealImage": "Afficher l'image dans le dossier",
       "revealImageSidebar": "Afficher dans le navigateur de fichiers",
       "openInBrowser": "Ouvrir dans le navigateur",
+      "openWithPlugin": "Ouvrir avec {{name}}",
       "openWithApp": "Ouvrir avec l'application par défaut",
       "openWithAppFailed": "Impossible d'ouvrir",
       "saveAs": "Enregistrer sous…",
@@ -21274,10 +21300,10 @@
       "savedModel": {
         "loading": "Connexion au modèle sélectionné…",
         "checkFailed": "Impossible de vérifier le modèle sélectionné",
-        "engine": "Le moteur sélectionné est indisponible. Choisissez un modèle pour cette tâche.",
-        "source": "La source sélectionnée est indisponible. Choisissez un modèle pour cette tâche.",
-        "model": "Le modèle sélectionné est indisponible. Choisissez un modèle pour cette tâche.",
-        "thisTaskOnly": "Le modèle sélectionné s’applique uniquement à cette tâche"
+        "engine": "Le moteur sélectionné est indisponible. Choisissez un autre modèle.",
+        "source": "La source sélectionnée est indisponible. Choisissez un autre modèle.",
+        "model": "Le modèle sélectionné est indisponible. Choisissez un autre modèle.",
+        "recentEffortOnly": "Le niveau de raisonnement précédent s’applique uniquement à cette tâche"
       },
       "deviceStillLoading": "L'appareil distant est encore en cours de chargement, veuillez patienter",
       "remoteDefaultsLoadFailed": "Impossible de charger les paramètres de l'appareil distant. Vérifiez la connexion ; Cindy réessaie.",
@@ -29604,7 +29630,8 @@
       "markDone": "Marquer comme traité",
       "markOpen": "Marquer comme à traiter",
       "openTask": "Ouvrir la tâche",
-      "recalled": "L'expéditeur a retiré ce message."
+      "recalled": "L'expéditeur a retiré ce message.",
+      "handleHere": "Traiter sur cet ordinateur"
     },
     "note": {
       "person": "Cindy le traitera dans la tâche de {{name}}.",
@@ -29629,7 +29656,7 @@
       "minutes": "{{n}} min",
       "cap": "Limite auto par personne",
       "capValue": "{{n}} par heure",
-      "hint": "Seul cet ordinateur traite les messages, et cela ne change que si vous le changez. Vous pouvez régler le comportement à réception pour chaque personne."
+      "hint": "Les réponses reviennent automatiquement à l’ordinateur et à la tâche ayant envoyé le message."
     },
     "mode": {
       "person": "Une tâche par personne",
@@ -29675,6 +29702,7 @@
       "request": "Envoyer la demande",
       "requested": "Demande envoyée. En attente de son acceptation",
       "already": "Vous pouvez déjà vous envoyer des messages",
+      "incoming": "Cette personne a envoyé une demande. Acceptez-la dans Messages.",
       "self": "C'est votre propre code de carte",
       "notFound": "Personne n'a ce code de carte",
       "hint": "Envoyez ce code à quelqu'un. Après sa demande, acceptez-la dans Messages."

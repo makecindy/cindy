@@ -199,6 +199,7 @@ export type CindyGhostCallResult =
       result: unknown;
       setup?: CindyGhostSetupAssessment;
       producedMedia?: string[];
+      xdt_saved_files?: { url: string; size: number }[];
       images?: Array<{ data: string; mimeType: string }>;
       imagesOmitted?: number;
     }
@@ -404,6 +405,7 @@ export interface CindyGhostsMcpDeps {
   pluginAutomationHost?(target: PluginManagementTarget, operation: PluginAutomationHostAction, signal?: AbortSignal): Promise<Record<string, unknown>>;
   connectAccount?(target: { kind: 'plugin'; id: string; namespace?: string | null; reauthorize?: boolean; organization?: string } | { kind: 'host'; id: CindyHostConnectionId; reauthorize?: boolean }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   callEvaluate?(request: CindyEvaluateToolRequest, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  deliverFiles?(files: { path: string; title?: string }[]): Promise<Record<string, unknown>>;
   callMedia?(request: CindyMediaToolRequest): Promise<Record<string, unknown>>;
   onGhostToolResult?(receipt: {
     ghostId: string;

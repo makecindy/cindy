@@ -1433,6 +1433,7 @@
     "fit": "Fit to window",
     "display": "Display",
     "displayNumber": "Display {{number}}",
+    "displayNamed": "Display {{number}} ({{name}})",
     "followWindow": "Follow the active window",
     "moveWindowHere": "Move the active window here",
     "windowOnDisplay": "Window on {{display}} · Switch",
@@ -1539,7 +1540,22 @@
       "fixedHint": "Resizing the window will only scale the picture. Disconnecting restores the original resolution.",
       "applyResolution": "Apply resolution",
       "windowResolutionHint": "Resize this window to change the remote display’s resolution and aspect ratio. Disconnecting restores its original resolution.",
-      "resolutionHint": "Resolution changes affect the actual remote monitor."
+      "resolutionHint": "Resolution changes affect the actual remote monitor.",
+      "displayWindowOpen": "Open",
+      "openInNewWindow": "New window",
+      "openAllDisplays": "Open all displays",
+      "openDisplayFailed": "Could not open display window",
+      "audioInOtherWindow": "Audio plays in another window for this computer",
+      "detachDisplayWindow": "Detach {{display}} to new window",
+      "mergeAllDisplays": "Merge all into this window",
+      "mergeIntoWindow": "Merge",
+      "dragToDetachHint": "Release to open {{display}} in a new window",
+      "confirmDisconnectAllHint": "This will close all separated display windows and end the remote desktop session. Apps on the computer will keep running.",
+      "returnToMainWindow": "Merge to main window",
+      "detachToNewWindow": "Detach to new window",
+      "dropToMergeSlot": "Drop to merge here",
+      "dragToMergeHint": "Release to merge {{display}} into target window",
+      "dragChildToMergeHint": "Drag {{display}} to another tab bar to merge"
     },
     "settingUnsupported": "This computer does not support this setting yet",
     "privacyScreen": "Privacy screen while connected",
@@ -3624,6 +3640,11 @@
         "cancelButton": "Cancel",
         "confirmCleanup": "Clean up {{size}}",
         "confirmCleanupNoSize": "Clean up",
+        "cleanupProtectionUnavailable": "Cleanup is unavailable because Cindy couldn’t check which files are still in use. Try again later.",
+        "cleanupInterrupted": "Cleanup stopped because Cindy couldn’t check which files are still in use. Freed {{size}}. Items skipped: {{skipped}}. Try again later.",
+        "cleanupTmpDone": "Temporary files removed: {{removed}}.",
+        "cleanupTmpIncomplete": "Temporary files removed: {{removed}}. Couldn’t remove {{skipped}}. Try again later.",
+        "cleanupPartial": "Freed {{size}}. Items not cleaned up: {{skipped}}. Try again later.",
         "cleanupDoneToast": "Freed {{size}}",
         "cleanupFailed": "Cleanup failed",
         "cleanupResult": "Cleanup finished, freed {{size}}; {{skipped}} items were safely skipped because their state changed",
@@ -5595,6 +5616,8 @@
         "codexResetCredits": "{{count}} limit reset credits"
       },
       "localAccount": {
+        "usePi": "Use local Pi sign-in",
+        "piUnavailable": "The local Pi sign-in is no longer available. Sign in with Google to connect.",
         "useClaude": "Sign in with Claude Code",
         "unavailable": "The built-in Claude Code isn't ready yet. Try again shortly."
       },
@@ -8029,7 +8052,7 @@
             "requireMention": "Require @mentions in group chats",
             "requireMentionHint": "When enabled, Cindy only replies to group messages that @mention it, including messages in threads and direct replies to Cindy. Private chats are unaffected.",
             "alwaysUseThread": "Always reply in a thread",
-            "alwaysUseThreadHint": "When enabled, Cindy uses a thread for each reply. When off, Cindy replies where the message was sent without starting a new thread.",
+            "alwaysUseThreadHint": "When enabled, Cindy uses a thread for each reply. When off, Cindy replies where the message was sent by default instead of requiring a thread.",
             "overrides": "Thread replies by group",
             "overrideCount_one": "{{count}} group customized",
             "overrideCount_other": "{{count}} groups customized",
@@ -15604,6 +15627,7 @@
       "generate": "Create buddy",
       "modelRequired": "Choose an available model above to continue.",
       "remoteDefaultModelRequired": "Set an available default buddy model on {{device}}, then try again.",
+      "remoteModelSyncRequired": "Model settings on {{device}} haven’t synced yet. Connect the desktop app and try again after it syncs.",
       "remoteCreateUnconfirmed": "Creation on {{device}} is unconfirmed. Retry to open the same buddy.",
       "modelFollowsDefault": "Follows the default buddy model.",
       "modelForThisBot": "This selection applies only to this buddy.",
@@ -19481,6 +19505,7 @@
       "piManagerUnavailable": "Remote Pi manager is not ready. Retry shortly; if it keeps failing, reinstall Pi under Settings → Remote Machines.",
       "piBundledNodeMissing": "The remote host is missing its runtime (Node.js). Expand the host under Settings → Remote Machines and click Install on Claude Code or Codex first (they bundle Node.js), then start a Pi session.",
       "remoteCompactEncryptedContent": "Context compaction failed because the model could not read encrypted history. Automatic continuation did not complete. Retry to attempt recovery.",
+      "inputItemLimit": "This request has too many input items. Start a new session with just the details you need to continue.",
       "contextOverflow": "This request exceeds the model’s context limit. Start a new session with your goal and the details you need to continue. If your input or attachments are large, split them into smaller parts.",
       "attachmentAccessDeniedTitle": "Cindy cannot read the source attachment; the message was not sent.",
       "attachmentAccessDeniedRecovery": "Save a copy to Downloads or another accessible folder, remove the original attachment, and add the copy using the attachment button before sending again.",
@@ -19632,6 +19657,7 @@
       "revealImage": "Reveal image in folder",
       "revealImageSidebar": "Reveal in file browser",
       "openInBrowser": "Open in browser",
+      "openWithPlugin": "Open with {{name}}",
       "openWithApp": "Open with default app",
       "openWithAppFailed": "Failed to open",
       "saveAs": "Save as…",
@@ -21052,10 +21078,10 @@
       "savedModel": {
         "loading": "Connecting to the selected model…",
         "checkFailed": "Could not check the selected model",
-        "engine": "The selected engine is unavailable. Choose a model for this session.",
-        "source": "The selected source is unavailable. Choose a model for this session.",
-        "model": "The selected model is unavailable. Choose a model for this session.",
-        "thisTaskOnly": "Model selected for this session only"
+        "engine": "The selected engine is unavailable. Choose another model.",
+        "source": "The selected source is unavailable. Choose another model.",
+        "model": "The selected model is unavailable. Choose another model.",
+        "recentEffortOnly": "The previous reasoning effort applies to this session only"
       },
       "deviceStillLoading": "The remote device is still loading. Wait a moment.",
       "remoteDefaultsLoadFailed": "Could not load the remote device settings. Check the connection; Cindy is retrying.",
@@ -29256,7 +29282,8 @@
       "markDone": "Mark as done",
       "markOpen": "Mark as open",
       "openTask": "Open session",
-      "recalled": "The sender withdrew this message."
+      "recalled": "The sender withdrew this message.",
+      "handleHere": "Handle on this computer"
     },
     "note": {
       "person": "Cindy will handle it in the session for {{name}}.",
@@ -29281,7 +29308,7 @@
       "minutes": "{{n}} min",
       "cap": "Auto limit per person",
       "capValue": "{{n}} per hour",
-      "hint": "Only this computer handles messages, and it changes only when you switch it. You can set what happens on arrival for each person."
+      "hint": "Replies return to the computer and session that sent the message."
     },
     "mode": {
       "person": "One session per person",
@@ -29327,6 +29354,7 @@
       "request": "Send request",
       "requested": "Request sent. Waiting for them to accept",
       "already": "You can already message each other",
+      "incoming": "Request received. Accept in Messages.",
       "self": "This is your own card code",
       "notFound": "No one has this card code",
       "hint": "Send this code to someone. After they send a request, accept it in Messages."
