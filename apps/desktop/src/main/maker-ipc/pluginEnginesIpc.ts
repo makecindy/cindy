@@ -375,14 +375,28 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   remoteUseAccess = opts.remoteUse ?? null;
   settingsAccess = opts.settings ?? null;
   accountProvidersAccess = opts.accountProviders ?? null;
+  let lastWindowPayload = '';
+  let lastPayload = '';
+  let lastRemotePayload = JSON.stringify(remotePluginEngineViews(listPluginEngineViews(), true));
   opts.handle(PLUGIN_ENGINES_INVOKE.LIST, (event, input) => {
     if (remote()) {
       const omitIcons = input && typeof input === 'object' && !Array.isArray(input)
         && (input as { includeIcons?: unknown }).includeIcons === false;
-      return remotePluginEngineViews(listPluginEngineViews(), !omitIcons);
+      const engines = listPluginEngineViews();
+      const views = remotePluginEngineViews(engines, true);
+      if (lastRemotePayload && JSON.stringify(views) !== lastRemotePayload) {
+        lastPayload = '';
+        lastRemotePayload = '';
+      }
+      return omitIcons ? remotePluginEngineViews(engines, false) : views;
     }
     opts.assertTrusted(event);
-    return listPluginEngineViewsWithDetails();
+    const views = listPluginEngineViewsWithDetails();
+    if (lastWindowPayload && JSON.stringify(views) !== lastWindowPayload) {
+      lastPayload = '';
+      lastWindowPayload = '';
+    }
+    return views;
   });
   opts.handle(PLUGIN_ENGINES_INVOKE.REFRESH, (event, targetGhostId) => {
     if (remote()) {
@@ -469,7 +483,6 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     const updated = harness ? listPluginEngineViews().find((view) => view.key === key) : undefined;
     return updated ? withReportedModelDetails(updated) : null;
   });
-  let lastWindowPayload = '';
   const publishToWindows = (engines: PluginEngineView[]): void => {
     const views = engines.map(withReportedModelDetails);
     const payload = JSON.stringify(views);
@@ -477,8 +490,6 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     lastWindowPayload = payload;
     opts.broadcast(PLUGIN_ENGINES_PUSH.CHANGED, views);
   };
-  let lastPayload = '';
-  let lastRemotePayload = JSON.stringify(remotePluginEngineViews(listPluginEngineViews(), true));
   const publish = (): void => {
     const engines = listPluginEngineViews();
     const payload = JSON.stringify(engines);

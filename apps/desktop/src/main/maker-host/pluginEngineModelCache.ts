@@ -209,6 +209,17 @@ export function hasCachedPluginAccountModels(accountKey: string): boolean {
   return false;
 }
 
+export function forgetPluginAccountModels(accountKey: string, keepKey?: string): void {
+  load();
+  let changed = false;
+  for (const key of harnessModels.keys()) {
+    if (key === keepKey || !key.startsWith(`${accountKey}|`)) continue;
+    harnessModels.delete(key);
+    changed = true;
+  }
+  if (changed) saveAndNotifyModelsChanged();
+}
+
 export function resetPluginHarnessModelCacheForTests(): void {
   harnessModels.clear();
   harnessResumeSupport.clear();
@@ -256,6 +267,10 @@ export function rememberPluginHarnessModels(key: string, offered: unknown): void
   if (JSON.stringify(previous ?? []) === JSON.stringify(next)) return;
   harnessModels.delete(key);
   if (next.length) harnessModels.set(key, next);
+  saveAndNotifyModelsChanged();
+}
+
+function saveAndNotifyModelsChanged(): void {
   save();
   for (const listener of listeners) {
     try { listener(); } catch { }

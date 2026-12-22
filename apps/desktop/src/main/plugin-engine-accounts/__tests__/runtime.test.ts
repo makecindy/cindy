@@ -156,6 +156,66 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it('forgets anonymous account models after the first signed-out status following a restart', async () => {
+    const { resetPluginHarnessModelCacheForTests } = await import('../../maker-host/pluginEngineModelCache.js');
+    h.status.set(A, { state: 'signed-in' });
+    const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    lease!.observeModels([{ id: 'previous-login' }]);
+    lease!.release();
+    expect(readPluginEnginePoolModels(PROVIDER)).toHaveLength(1);
+    resetPluginEngineAccountsRuntimeForTests();
+    resetPluginHarnessModelCacheForTests();
+    h.status.set(A, { state: 'signed-out' });
+    await warmPluginEnginePoolAccounts(PROVIDER);
+    h.status.set(A, { state: 'signed-in' });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+  });
+
+  it('republishes the same model list after a reader sees an expired account snapshot', async () => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINES_PUSH } = await import('../../../shared/pluginEngines.js');
+    const broadcast = vi.fn();
+    const notifyRemoteChanged = vi.fn();
+    let remote = false;
+    let list!: () => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = () => listener({} as never);
+      },
+      assertTrusted: () => {},
+      isDeviceLinkInvoke: () => remote,
+      broadcast,
+      notifyRemoteChanged,
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
+      },
+    });
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra' }]);
+      lease!.release();
+      const initial = list();
+      expect(initial).toMatchObject([{ models: [{ id: 'extra' }] }]);
+      expect(broadcast).toHaveBeenLastCalledWith(PLUGIN_ENGINES_PUSH.CHANGED, initial);
+      broadcast.mockClear();
+      notifyRemoteChanged.mockClear();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      expect(list()).toMatchObject([{ models: [] }]);
+      remote = true;
+      expect(list()).toMatchObject([{ models: [] }]);
+      await warmPluginEnginePoolAccounts(PROVIDER);
+      expect(broadcast).toHaveBeenCalledExactlyOnceWith(PLUGIN_ENGINES_PUSH.CHANGED, initial);
+      expect(notifyRemoteChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
   it('rechecks a persisted catalog on restart and never reuses it under a different login', async () => {
     const { resetPluginHarnessModelCacheForTests } = await import('../../maker-host/pluginEngineModelCache.js');
     const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });

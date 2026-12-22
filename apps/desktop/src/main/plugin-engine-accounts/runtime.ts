@@ -38,6 +38,7 @@ import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js'
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import {
+  forgetPluginAccountModels,
   getCachedPluginHarnessModels,
   hasCachedPluginAccountModels,
   rememberPluginHarnessModels,
@@ -686,8 +687,8 @@ async function readStatus(
     if (accountId === 'default' && (status?.state === 'signed-out' || (previous?.modelCatalog && previous.modelCatalog !== snapshot.modelCatalog))) {
       rememberPluginHarnessModels(ref.engineKey, []);
     }
-    if (previous?.modelCatalog && previous.modelCatalog !== snapshot.modelCatalog) {
-      rememberPluginHarnessModels(previous.modelCatalog.key, []);
+    if (status && (!previous || previous.modelCatalog !== snapshot.modelCatalog || status.state === 'signed-out')) {
+      forgetPluginAccountModels(key, snapshot.modelCatalog?.key);
     }
     const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
     if (!snapshot.failed && snapshot.confirmedPlan && poolAccount && signedInFor(snapshot, poolAccount)) {
@@ -1453,6 +1454,8 @@ export async function acquirePluginEngineAccount(
         const quotaLogin = state.status.get(key)?.quotaLogin;
         if (quotaLogin) state.status.set(key, { status: null, failed: true, at: 0, requestedAt: now, quotaLogin });
         else state.status.delete(key);
+        forgetPluginAccountModels(key);
+        if (selected === 'default') rememberPluginHarnessModels(engineKey, []);
       }
       changed(engineKey);
       return true;
@@ -2316,10 +2319,11 @@ export async function runPluginEngineAccountCommand(
         delete placement[command.accountId];
         return { ...current, accounts: current.accounts.filter(entry => entry.id !== command.accountId), placement };
       });
+      assertOwner(state);
       clearPluginEngineAccountCapacity(ref.engineKey, command.accountId);
       const key = accountKey(ref.engineKey, command.accountId);
-      const catalog = state.status.get(key)?.modelCatalog;
-      if (catalog) rememberPluginHarnessModels(catalog.key, []);
+      forgetPluginAccountModels(key);
+      if (command.accountId === 'default') rememberPluginHarnessModels(ref.engineKey, []);
       const login = state.status.get(key)?.quotaLogin;
       if (login) login.recent = undefined;
       state.cooling.delete(key);
