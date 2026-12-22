@@ -349,6 +349,7 @@ async function submit(options: {
   createFailure?: boolean;
   outboxWriteFailure?: boolean;
   goalRejected?: boolean;
+  onRemoteGoal?: (sessionId: string) => void;
   sourceBranch?: string;
   defaultSourceBranch?: string;
   returnFromExistingWorktree?: boolean;
@@ -536,6 +537,7 @@ async function submit(options: {
     if (channel === 'worktree:create') leaveGoalPage('worktree');
     if (channel === 'maker:create-session') leaveGoalPage('create');
     if (channel === 'maker:goal:set') {
+      options.onRemoteGoal?.(args[0].sessionId);
       if (options.goalRejected) throw new Error('Goal rejected');
       return {};
     }
@@ -818,7 +820,7 @@ async function submit(options: {
     prepareProvisionalDraftForSend: (args: { id: string }) => args.id,
     markSessionStarting: noop, clearSessionStarting: noop,
     rehomeDraftAttachments: options.copyAttachments ?? (async () => []),
-    getComposerDraft: options.composerKey ? getComposerDraft : () => !activeDraftPage.current && options.editAfterLeaving === 'composer' ? { text: 'updated' } : fixtureDraft,
+    getComposerDraft: options.composerKey ? getComposerDraft : () => !activeDraftPage.current && options.editAfterLeaving === 'composer' ? { ...fixtureDraft, text: 'updated' } : fixtureDraft,
     captureNewTaskDraftSubmission: (...args: Parameters<typeof captureNewTaskDraftSubmission>) => {
       const submission = captureNewTaskDraftSubmission(...args);
       return fixtureDraft ? { ...submission, draft: fixtureDraft } : submission;
@@ -2042,6 +2044,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
     { label: 'remote', deviceId: 'host', entry: 'send' },
     { label: 'local goal', deviceId: undefined, entry: 'goal' },
     { label: 'remote goal', deviceId: 'host', entry: 'goal' },
+    { label: 'local goal after leaving during creation', deviceId: undefined, entry: 'goal', creating: true },
+    { label: 'remote goal after leaving during creation', deviceId: 'host', entry: 'goal', creating: true },
     { label: 'extra writable folder', deviceId: undefined, entry: 'send', writableDirs: ['/fixture/extra'] },
     { label: 'local worktree', deviceId: undefined, entry: 'send', worktree: { enabled: true, sourceBranch: 'main' } },
   ] as const)('keeps text still waiting for the editor to save during $label creation', async row => {
@@ -2057,7 +2061,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
         entry, deviceId, providers: [provider(providerId, ['medium'])],
         writableDirs: 'writableDirs' in row ? row.writableDirs?.slice() : undefined,
         worktree: 'worktree' in row ? row.worktree : undefined,
-        composerKey: key, navigate, leaveDuringPreflight: true,
+        composerKey: key, navigate, leaveDuringPreflight: !('creating' in row),
+        leaveDuringGoal: 'creating' in row ? 'create' : undefined,
         duringPreflight: () => {
           unregister = registerDraftFlush(key, () => saveDraft(key, next, { silent: true }));
         },
@@ -2065,10 +2070,19 @@ describe('homepage submission to Main admission and first-message handoff', () =
       });
       expect(result.errors).toEqual([]);
       if (entry === 'send') expect(result.sendMessage).toHaveBeenCalledTimes(1);
-      else if (!deviceId) expect(result.setGoal).toHaveBeenCalledTimes(1);
-      else expect(result.setPendingGoal).toHaveBeenCalledTimes(1);
+      else if ('creating' in row) {
+        if (deviceId) expect(result.invokeRemote).toHaveBeenCalledWith(deviceId, 'maker:goal:set', [
+          { sessionId: 'remote-created', objective: 'hello goal', limits: goalLimits },
+        ]);
+        else expect(result.setGoal).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result.ipcCreate).not.toHaveBeenCalled();
+        expect(result.invokeRemote.mock.calls.map(([, channel]) => channel)).not.toContain('maker:create-session');
+        expect(result.setGoal).not.toHaveBeenCalled();
+        expect(result.setPendingGoal).not.toHaveBeenCalled();
+      }
       expect(result.clearDraft).not.toHaveBeenCalled();
-      if (entry === 'send') expect(navigate).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
       expect(getComposerDraft(key)).toEqual(next);
     } finally {
       unregister?.();
@@ -4308,6 +4322,14 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
     expect(result.environment.navigate).not.toHaveBeenCalled();
     expect(result.clearDraft).toHaveBeenCalledOnce();
     expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])('holds the off-page Goal until remote delivery settles (rejected: %s)', async goalRejected => {
+    const observed = vi.fn((sessionId: string) => worktreeCreationStore.get(sessionId)?.status);
+    const result = await submit({ entry: 'goal', deviceId: 'host', leaveDuringGoal: 'create', goalRejected, onRemoteGoal: observed });
+    expect(observed).toHaveBeenCalledExactlyOnceWith('remote-created');
+    expect(observed).toHaveReturnedWith('handing-off-first-input');
+    expect(result.errors).toHaveLength(goalRejected ? 1 : 0);
+    expect(worktreeCreationStore.get('remote-created')).toBeUndefined();
   });
   it('preserves the source draft when off-page remote Goal delivery fails', async () => {
     const result = await submit({ entry: 'goal', deviceId: 'host', leaveDuringGoal: 'create', goalRejected: true });

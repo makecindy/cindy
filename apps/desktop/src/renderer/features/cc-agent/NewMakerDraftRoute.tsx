@@ -8950,8 +8950,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 : catalogDeviceId,
               ...(isRemoteProjectDraft && effectiveRemoteHostId ? { remoteHostId: effectiveRemoteHostId } : {}),
             });
-        if (!proceed) return;
-        if (!isCurrentSubmission()) return;
+        if (!proceed || !isCurrentDataOwner()) return;
+        if (!isCurrentPage()) {
+          flushDraft(NEW_MAKER_DRAFT_KEY);
+          return;
+        }
         if (isDeviceLinkDraft) {
           if (!effectiveDeviceLinkDeviceId) {
             throw new Error(t('ccAgent.draft.createSessionFailed'));
@@ -9257,8 +9260,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               remoteCollab: { deviceId, pendingLeadInput: objective, ...remoteCollabTarget },
             } : {}),
           };
+          const deliverOffPage = !isCurrentPage();
+          if (deliverOffPage) releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(remoteSessionId);
           rememberRecoverableHandoff(remoteSessionId, 'goal', objective);
-          if (isCurrentPage()) {
+          if (!deliverOffPage) {
             setPendingGoal(remoteSessionId, remoteGoal);
           } else {
             const subscription = createRemoteSessionSubscription(deviceId, remoteSessionId);
