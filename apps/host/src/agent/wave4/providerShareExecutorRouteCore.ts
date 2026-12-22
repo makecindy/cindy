@@ -108,8 +108,8 @@ export function createProviderShareExecutorRouteCore(live: () => ExecutorRouteSc
       }
       admit();
       if (!scope.commit(pin, next, admit)) denied();
-      receipt(next);
       for (const [key, value] of misses) if (value.share === share) misses.delete(key);
+      receipt(next);
     }
 
     function sources() {

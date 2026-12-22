@@ -541,3 +541,50 @@ test('private denial still permits a later verified candidate for the requested 
   assert.equal(state.pin?.networkId, next.networkId);
   assert.equal(state.changes, 1);
 });
+
+test('a published binding clears the old 404 even when the caller cancels before receipt', async () => {
+  const { state, port } = fixture(null);
+  const control = new AbortController();
+  state.roster = async () => ({ shares: [owned] });
+  state.inspect = async () => { throw missing(); };
+  assert.deepEqual(await port.check(input), inactive);
+  state.local = active();
+  state.saved = () => control.abort();
+  await assert.rejects(port.check(input, control.signal, 'session'), { name: 'AbortError' });
+  assert.equal(state.pin?.resourceId, input.shareId);
+  assert.equal(state.probes, 1);
+  state.local = null;
+  const next = { ...active(), generation: 'replacement' };
+  state.inspect = async () => next;
+  assert.deepEqual(await port.check(input, undefined, next.generation), next);
+  assert.equal(state.probes, 2);
+  assert.equal(state.changes, 1);
+});
+
+test('a rejected binding preserves the previous 404 deadline', async () => {
+  const { state, scope, port } = fixture(null);
+  state.roster = async () => ({ shares: [owned] });
+  state.inspect = async () => { throw missing(); };
+  assert.deepEqual(await port.check(input), inactive);
+  state.local = active();
+  scope.commit = () => false;
+  await assert.rejects(port.check(input, undefined, 'session'), refused);
+  state.local = null;
+  state.inspect = async () => active();
+  assert.deepEqual(await port.check(input), inactive);
+  assert.equal(state.pin, null);
+  assert.equal(state.probes, 1);
+});
+
+test('a published release clears the old 404 even if membership changes before receipt', async () => {
+  const { state, port } = fixture();
+  state.inspect = async () => { throw missing(); };
+  state.saved = () => { state.allowed = false; };
+  await assert.rejects(port.check(input), refused);
+  assert.equal(state.pin, null);
+  state.allowed = true;
+  state.inspect = async () => active();
+  assert.equal((await port.check(input))?.active, true);
+  assert.equal(state.probes, 2);
+  assert.equal(state.changes, 1);
+});
