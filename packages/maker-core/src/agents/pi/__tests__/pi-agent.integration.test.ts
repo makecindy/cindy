@@ -1498,6 +1498,68 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { rmSync(workingDir, { recursive: true, force: true }); }
   });
 
+  it('compresses real Pi skill descriptions while preserving task prompts and reading the original skill', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-skill-budget-real-'));
+    const shortPath = path.join(workingDir, '.agents', 'skills', 'short-skill', 'SKILL.md');
+    const longPath = path.join(workingDir, '.agents', 'skills', 'long-skill', 'SKILL.md');
+    mkdirSync(path.dirname(shortPath), { recursive: true });
+    mkdirSync(path.dirname(longPath), { recursive: true });
+    const shortBody = 'Short skill body that stays unchanged.';
+    const longDescription = 'Long skill with &amp; &apos; &lt; &gt; and 😀. ' + 'Bilingual 中文内容 '.repeat(30);
+    const longBody = '完整技能正文：' + 'Do not rewrite this body. '.repeat(30) + '😀 & < >';
+    writeFileSync(shortPath, `---\nname: short-skill\ndescription: Short skill\n---\n${shortBody}`);
+    writeFileSync(longPath, `---\nname: long-skill\ndescription: "${longDescription}"\n---\n${longBody}`);
+    const deps = buildDeps();
+    deps.getManagedSkills = async () => [
+      { kind: 'agent-skill', name: 'short-skill', path: shortPath, source: 'skill', enabled: true, claudeCommandName: 'short-skill' },
+      { kind: 'agent-skill', name: 'long-skill', path: longPath, source: 'skill', enabled: true, claudeCommandName: 'long-skill' },
+    ];
+    let handle: AgentSessionHandle | undefined;
+    const taskPrompt = 'taskSystemPrompt REAL INTEGRATION';
+    const before = seenRequests.length;
+    try {
+      scriptedResponses.push(anthropicToolUseBody('read', { path: longPath }), anthropicStreamBody('read complete'));
+      handle = await new PiAgent(deps).startSession({
+        sessionId: 'skill-budget-real', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+        [TASK_SYSTEM_PROMPT]: taskPrompt,
+      });
+      const done = (async () => { for await (const event of handle!.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Read the long skill and report its contents.' });
+      await done;
+      const requests = seenRequests.slice(before).map(request => JSON.parse(request.body));
+      expect(requests.length).toBeGreaterThanOrEqual(2);
+      const system = typeof requests[0].system === 'string' ? requests[0].system
+        : requests[0].system.map((block: { text: string }) => block.text).join('\n');
+      expect(system).toContain(taskPrompt);
+      expect(system).toMatch(/<name>short-skill<\/name>\s*<description>Short skill<\/description>/);
+      const long = system.match(/<name>long-skill<\/name>\s*<description>(.*?)<\/description>/s)?.[1];
+      expect(long).toBeTruthy();
+      expect(long!.endsWith('…')).toBe(true);
+      const decoded = long!.replace(/&(#(?:x[0-9a-f]+|[0-9]+)|amp|lt|gt|quot|apos);/giu, (match: string, entity: string) => {
+        if (entity === 'amp') return '&';
+        if (entity === 'lt') return '<';
+        if (entity === 'gt') return '>';
+        if (entity === 'quot') return '"';
+        if (entity === 'apos') return "'";
+        const radix = entity[1]?.toLowerCase() === 'x' ? 16 : 10;
+        return String.fromCodePoint(Number.parseInt(entity.slice(radix === 16 ? 2 : 1), radix));
+      });
+      expect(Array.from(decoded).length).toBeLessThanOrEqual(160);
+      expect(long).not.toMatch(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/iu);
+      expect(long).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
+      expect(system).toContain(`<location>${longPath}</location>`);
+      expect(JSON.stringify(requests[1].messages)).toContain(longBody);
+      expect(readFileSync(longPath, 'utf8')).toContain(longBody);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('restores static fragments after selecting, deselecting and reselecting on resumed history', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-static-prompt-reselect-'));
     const runtimeHome = path.join(workingDir, 'runtime');

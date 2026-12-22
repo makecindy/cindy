@@ -313,7 +313,14 @@ export function resolveDeviceSectionProjectOrder(
   hostSnapshot: SyncedProjectOrderSnapshot | undefined,
   viewer: { projectOrder: SyncedProjectOrderMode; manualProjectOrder: readonly string[] },
   hostManualProjectOrder: readonly string[],
+  scopeKind: ProjectOrderWriteScope['kind'] = 'viewer',
 ): { projectOrder: SyncedProjectOrderMode; manualProjectOrder: readonly string[] } {
+  if (scopeKind === 'viewer' && !hostSnapshot?.authoritative) {
+    return {
+      projectOrder: viewer.projectOrder,
+      manualProjectOrder: [...viewer.manualProjectOrder],
+    };
+  }
   return resolveDisplayedProjectOrder(
     { kind: 'host', deviceId },
     hostSnapshot,

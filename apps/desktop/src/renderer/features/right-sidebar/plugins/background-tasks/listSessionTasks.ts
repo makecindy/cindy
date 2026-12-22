@@ -244,6 +244,11 @@ export function listSessionTasks(input: {
       }
     }
 
+    if (isBackgroundBash && !update && !msg.agentMeta?.agentTaskStatus) {
+      if (isSessionStreaming && !settled) continue;
+      if (typeof resultContent === 'string' && isSubagentResultError(resultContent)) continue;
+    }
+
     const derivedTaskId =
       isWorkflowTool && !update?.taskId ? extractWorkflowTaskId(resultContent) : undefined;
 

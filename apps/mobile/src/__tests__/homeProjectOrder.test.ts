@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  applyHostProjectOrder,
   applyRemoteProjectOrderPush,
   fetchHostProjectOrder,
   HOST_PROJECT_ORDER_FRESH_MS,
@@ -207,4 +208,49 @@ it('bypasses a settled order read for manual refresh but shares the pending requ
   } finally {
     resetRemoteProjectOrderPushFence('pc');
   }
+});
+
+it('preserves host manual order across mode switches and seeds only when empty', async () => {
+  const saved = ['local:C:/Repo/B', 'local:/hidden', 'local:/A'];
+  const ownerStamp = { dataOwnerId: 'owner-1', ownerGeneration: 3 };
+  const invokeSpy = vi.fn(async (_deviceId: string, _channel: string, args: unknown[]) => ({
+    ...(args[0] as Record<string, unknown>),
+    authoritative: true,
+    available: true,
+    ownerStamp,
+  }));
+  const invoke = <T,>(deviceId: string, channel: string, args: unknown[]) =>
+    invokeSpy(deviceId, channel, args) as Promise<T>;
+  await applyHostProjectOrder(invoke, 'pc', {
+    knownHostKeys: saved,
+    ownerStamp,
+    projectOrder: 'activity',
+  });
+  expect(invokeSpy).toHaveBeenNthCalledWith(1, 'pc', expect.any(String), [{
+    ...ownerStamp,
+    manualProjectOrder: saved,
+    projectOrder: 'activity',
+  }]);
+  await applyHostProjectOrder(invoke, 'pc', {
+    initialManualProjectOrder: ['device:pc:/A', 'device:pc:c:/repo/b'],
+    knownHostKeys: saved,
+    ownerStamp,
+    projectOrder: 'custom',
+  });
+  expect(invokeSpy).toHaveBeenNthCalledWith(2, 'pc', expect.any(String), [{
+    ...ownerStamp,
+    manualProjectOrder: saved,
+    projectOrder: 'custom',
+  }]);
+  await applyHostProjectOrder(invoke, 'pc', {
+    initialManualProjectOrder: ['device:pc:/A', 'device:pc:c:/repo/b'],
+    knownHostKeys: [],
+    ownerStamp,
+    projectOrder: 'custom',
+  });
+  expect(invokeSpy).toHaveBeenNthCalledWith(3, 'pc', expect.any(String), [{
+    ...ownerStamp,
+    manualProjectOrder: ['local:/A', 'local:c:/repo/b'],
+    projectOrder: 'custom',
+  }]);
 });

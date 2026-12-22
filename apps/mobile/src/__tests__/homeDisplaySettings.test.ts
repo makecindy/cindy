@@ -1,6 +1,7 @@
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import ts from 'typescript';
-import { buildMobileHomeFilterIndex, buildMobileHomePresentation } from '@/session/mobileHome';
+import { buildMobileHomeFilterIndex, buildMobileHomePresentation, canBrowseMobileHomeDevice } from '@/session/mobileHome';
+import { resolveMobileProjectOrderScope } from '@cindy/maker-shared/project-order-sync';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -564,6 +565,27 @@ describe('task info and retained Home behavior', () => {
   it('keeps hidden project slots when applying the actual host-visible subset', () => {
     const visible = surfaceValue('visibleKeys', { visibleProjectKeys: ['A', 'C', 'read-only'], hostWritable: new Set(['A', 'B', 'C']) });
     expect(reorderVisibleProjectByDropIndex(['A', 'B', 'C'], visible, 'C', 0)).toEqual(['C', 'B', 'A']);
+  });
+
+  it('counts cached offline computers separately from live fetch targets when resolving all-devices scope', () => {
+    const browsable = surfaceValue('browsableProjectOrderDeviceIds', {
+      useMemo,
+      projectOrderDeviceIds: ['online-mac'],
+      canBrowseMobileHomeDevice,
+      home: {
+        deviceFilters: [
+          { deviceId: null, available: true, sessionCount: 2, state: 'ready' },
+          { deviceId: 'online-mac', available: true, sessionCount: 1, state: 'ready' },
+          { deviceId: 'offline-win', available: false, sessionCount: 1, state: 'offline' },
+        ],
+        projects: [
+          { key: 'device:online-mac:/a', deviceId: 'online-mac' },
+          { key: 'device:offline-win:/b', deviceId: 'offline-win' },
+        ],
+      },
+    });
+    expect(browsable).toEqual(['offline-win', 'online-mac']);
+    expect(resolveMobileProjectOrderScope(null, browsable)).toEqual({ kind: 'viewer' });
   });
 
   it('keeps real project candidates available despite nonmatching search and status', () => {

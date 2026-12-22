@@ -82,17 +82,25 @@ test('closing the actual task Session ends its managed child process', async t =
   } finally { terminal.disposeScoped(); await exited; }
 });
 
+const routineEventsStub = () => ({
+  start() {}, close() {}, stateChanged() {}, isSubscribed: () => false,
+  handle: async () => ({ ok: false, message: 'Routine events are not part of this fixture' }),
+});
+
 const credentialAssembly = await Promise.all(['authorization', 'runtime'].map(async name => {
   const output = await build({ entryPoints: [fileURLToPath(new URL(`./plugins/${name}.ts`, import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'silent' });
   return new Function('require', 'module', 'exports', output.outputFiles[0].text);
 }));
 
+const agentRequestsStub = () => ({ invalidatePlugin() {}, userActionIssued() {}, busy: () => false, close() {} });
+
 test('headless plugin capabilities distinguish scheduler support from PR trigger support', async () => {
   const ghost = { enabled: true, manifest: { id: 'test-scheduler', agent: { hostTools: ['scheduler'] } } };
   let send;
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     buildGhostHostCapabilities, createCardDelivery, createGhostExecutionPipe, installedGhostStoragePart,
     createHostPluginAuthorization: () => ({ i18n: { t: key => key } }),
     createHostPluginPipeCore, createHostPluginSessionStateReader,
@@ -101,6 +109,7 @@ test('headless plugin capabilities distinguish scheduler support from PR trigger
     createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: options => {
       send = options.send;
       return { adapter: {}, deliver: noop };
@@ -141,6 +150,7 @@ test('Host assembly injects an existing saved credential and rejects its revoked
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
@@ -148,6 +158,7 @@ test('Host assembly injects an existing saved credential and rejects its revoked
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (_url, init) => {
       requests.push(init); return Response.json({ accepted: true });
@@ -242,6 +253,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, heldCredentialError, holdCredentialFetch,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
@@ -249,6 +261,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (url, init) => {
       requests.push(String(url));
@@ -297,10 +310,19 @@ test('page tools accept a null task without changing task-bound context', async 
   let answerStep;
   let completeTool = async () => ({ ok: true, result: { content: [{ type: 'text', text: 'delivered' }] } });
   const contexts = [], restored = [], grantDeps = [];
+  const pages = { input: null, bound: [], opened: [] };
   const session = { id: 'task', instanceId: 'instance', agentKind: 'codex', workDir: '/workspace' };
   const boundaries = {
     createMcpAppsRuntime: () => ({ setMcpAppsHost() {} }),
     createNodeMcpAppInvoker,
+    readDeviceLinkModelSelectionOrigin: () => 'owner',
+    createHostPluginPageViews: input => {
+      pages.input = input;
+      return {
+        resolve() { throw new Error('MCP_APP_SOURCE_UNAVAILABLE'); },
+        bind: async id => { pages.opened.push(id); throw new Error('PAGE_BINDER_REACHED'); },
+      };
+    },
     getCurrentDbClientSnapshot: () => undefined,
     createCustomMcpStore: () => ({}), createCustomMcpRegistry: () => ({}),
     createAppServerProxyFactory: () => () => undefined,
@@ -341,10 +363,16 @@ test('page tools accept a null task without changing task-bound context', async 
         if (held) throw Object.assign(new Error('profile held'), { code: 'PRECONDITION_FAILED' });
       },
       authorization: { i18n: {} },
+      root: (...parts) => ['/profile', ...parts].join('/'), getGhost: () => null,
+      bindPluginPageViews: resolve => { pages.bound.push(resolve); return () => {}; },
     },
     profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
     restoreSession: async id => { assert.equal(id, session.id); restored.push(id); return session; },
   });
+  assert.equal(pages.input.ledgerPath, '/profile/plugin-market/ledger.v1.json');
+  assert.equal(pages.bound.length, 1);
+  await assert.rejects(gateway.invoke('local', session.id, { op: 'open-session' }), { message: 'PAGE_BINDER_REACHED' });
+  assert.deepEqual(pages.opened, [session.id]);
   for (const sessionId of [null, session.id]) {
     const result = await runPageTool({ sessionId, instance: 'plugin', tool: 'read', assertCurrent: async () => {} },
       {}, new AbortController().signal);
@@ -358,6 +386,14 @@ test('page tools accept a null task without changing task-bound context', async 
     {}, new AbortController().signal), { code: 'PRECONDITION_FAILED' });
   assert.deepEqual(restored, [session.id], 'held page tools must stop before task restore');
   assert.equal(contexts.length, 2);
+  held = false;
+  const pageResult = await runPageTool({ sessionId: 'page-task', pluginSession: true, instance: 'plugin', tool: 'read',
+    assertCurrent: async () => {} }, {}, new AbortController().signal);
+  assert.deepEqual(pageResult, { content: [{ type: 'text', text: 'delivered' }] });
+  assert.deepEqual(restored, [session.id], 'plugin pages call tools without restoring an agent task');
+  assert.deepEqual(contexts.at(-1), { sessionId: 'page-task', agentKind: '', workingDir: '' });
+  contexts.pop();
+  held = true;
 
   await t.test('page tools preserve an uncertain outcome when a hold interrupts dispatch', async () => {
     held = false;
@@ -396,7 +432,8 @@ test('page tools accept a null task without changing task-bound context', async 
     const checks = [];
     let executor = null;
     const options = {
-      runtime: { current: () => true, assertCurrent() {}, assertPluginAvailable() {}, authorization: { i18n: {} } },
+      runtime: { current: () => true, assertCurrent() {}, assertPluginAvailable() {}, authorization: { i18n: {} },
+        root: () => '/unused', getGhost: () => null, bindPluginPageViews: () => () => {} },
       profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
       restoreSession: async () => session,
       getSession: id => (id === session.id ? session : undefined),

@@ -30,7 +30,10 @@ import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
-import { PROVIDER_GROUP_COMMAND_CHANNEL, PROVIDER_GROUP_COMMAND_IPC } from '../ipc-bindings/provider-group.js';
+import { hostProviderGroupMemberLocator, PROVIDER_GROUP_COMMAND_CHANNEL, PROVIDER_GROUP_COMMAND_IPC } from '../ipc-bindings/provider-group.js';
+import type { ProviderGroupSessionRow } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
+import { readProviderGroupSessionPrefs } from '../agent/wave4/providerGroup/accountActions.js';
+import { createProviderGroupHostRebalance } from '../agent/wave4/providerGroup/rebalanceCore.js';
 import { createHostProviderGroupRuntime } from '../agent/provider-group-runtime.js';
 import { createHostGroupFastPolicy, createHostProviderGroupCommand, type HostProviderGroupCommandSources } from './provider-group-command.js';
 import { createHostGroupStorage, type HostGroupWriterPolicy } from './provider-group-storage.js';
@@ -87,6 +90,7 @@ async function fixture(t: TestContext) {
   const state = {
     writable: true, beforeMutation: () => {}, onSelf: () => {}, locks: [] as boolean[], effects: [] as string[], remote: [] as string[],
     policy: null as HostGroupWriterPolicy | null,
+    rows: new Map<string, ProviderGroupSessionRow>(), patches: [] as string[], moves: true, live: true,
   };
   const policy: HostGroupWriterPolicy = {
     check() { if (!state.writable) throwIpcError('PRECONDITION_FAILED', 'Host provider group writer retired'); },
@@ -109,12 +113,25 @@ async function fixture(t: TestContext) {
   cleanup.after(() => controllers.close());
   const lifetime = new AbortController();
   cleanup.after(() => lifetime.abort());
-  const sources: HostProviderGroupCommandSources = {
-    profileDir: profile, storage, runtime,
-    reads: {
-      readProviderGroupBinding: id => storage.bindings.readProviderGroupBinding(id), readSessionRow: async () => null,
-      listProviderViews: async () => views, localDeviceId: () => 'here', ownerKey: activeOwnerScopeKey,
+  const reads: HostProviderGroupCommandSources['reads'] = {
+    readProviderGroupBinding: id => storage.bindings.readProviderGroupBinding(id), readSessionRow: async id => state.rows.get(id) ?? null,
+    listProviderViews: async () => views, localDeviceId: () => 'here', ownerKey: activeOwnerScopeKey,
+  };
+  const rebalance = createProviderGroupHostRebalance({
+    session: {
+      isTurnRunning: () => false, isEligible: async () => true, movesSessions: () => state.moves,
+      captureSessionPatch: () => {
+        const stamp = owner();
+        return (sessionId, patch) => state.patches.push(`${stamp.dataOwnerId} ${sessionId} ${patch.providerGroupRebalanceEnabled}`);
+      },
     },
+    runtime, locator: hostProviderGroupMemberLocator(reads),
+    readBinding: id => storage.bindings.readProviderGroupBinding(id), readGroup: id => storage.groups.readProviderGroup(id),
+    readSessionRow: id => reads.readSessionRow(id), readPrefs: readProviderGroupSessionPrefs,
+    live: () => state.live, now: () => Date.now(), warn: code => state.effects.push(code),
+  });
+  const sources: HostProviderGroupCommandSources = {
+    profileDir: profile, storage, runtime, reads, rebalance,
     accounts: {
       keyChecks: () => [{ providerId: 'work-key', checks: [{ agent: 'pi' }] }],
       accountResult: () => ({ checks: [{ agent: 'codex' }] }),
@@ -133,7 +150,7 @@ async function fixture(t: TestContext) {
     cutover: {
       reshare: { summary: () => null, refreshIfStale: () => {}, kick: reason => state.effects.push('reshare ' + reason) },
       notifyShareCatalogChanged: id => state.effects.push('catalog ' + id),
-      accounts: { refreshAccountQuota: async () => refused('quota'), rebalanceDecision: async () => refused('rebalance'), rebalancePreference: async () => refused('rebalance') },
+      accounts: { refreshAccountQuota: async () => refused('quota') },
       remote: {
         shareGuest, lifetime: lifetime.signal, deviceLink: () => null, revocation: () => null, localDeviceId: () => 'here',
         captureRemoteAccess: () => null, readDeviceCatalog: async () => refused('remote'), onApprovalWatchRegistered: () => refused('remote'),
@@ -186,10 +203,11 @@ async function fixture(t: TestContext) {
     return { invoke: (cmd: object) => post(entry.channel, { args: [cmd], documentTicket: ticket }) };
   }
   const files = { groups: groupsFile, fastPolicy: ownerScopedUserDataPath('provider-group-fast-policy.json'),
-    apiKeyMembers: ownerScopedUserDataPath('subscription-api-key-members.json'), bindings: ownerScopedUserDataPath('provider-group-bindings.json') };
+    apiKeyMembers: ownerScopedUserDataPath('subscription-api-key-members.json'), bindings: ownerScopedUserDataPath('provider-group-bindings.json'),
+    sessionPrefs: ownerScopedUserDataPath('provider-group-session-prefs.json') };
   const snapshot = () => Object.fromEntries(Object.entries(files).map(([key, file]) => [key, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null]));
   return {
-    open, state, storage, sources, profile, ownerId, files, snapshot, groupsFile,
+    open, state, storage, sources, rebalance, profile, ownerId, files, snapshot, groupsFile,
     hold: () => { held = true; holdGen++; }, unhold: () => { held = false; holdGen++; },
     switchOwner: () => configureHostOwner({ userDataDir: profile, ownerId: 'owner-b', mode: 'cloud' }),
   };
@@ -246,27 +264,69 @@ test('the dormant Host assembly answers every read and runs the main write path 
   const accounts = await w.invoke({ action: 'account-list', providerId: 'openai' }) as { id: string; included: boolean }[];
   assert.equal(accounts.find(account => account.id === 'work-key')?.included, true);
   assert.deepEqual((await w.invoke({ action: 'account-detail', providerId: 'openai' }) as { accounts: unknown }).accounts, accounts);
-  for (const cutover of [{ action: 'account-quota', providerId: 'openai', accountId: 'openai' },
-    { action: 'rebalance-preference', sessionId: 's1', enabled: false }]) {
-    await assert.rejects(w.invoke(cutover), /UNSUPPORTED_CAPABILITY|PRECONDITION_FAILED/, cutover.action);
-  }
+  await assert.rejects(w.invoke({ action: 'account-quota', providerId: 'openai', accountId: 'openai' }), /UNSUPPORTED_CAPABILITY: quota belongs to the cutover package/);
+  assert.deepEqual(await w.invoke({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), { ok: false });
   assert.equal(fs.existsSync(ownerScopedUserDataPath('subscription-dispatch.lock')), false);
+});
+
+test('rebalance preference and decision go through the Host writer into the session prefs file, and the turn takes an accepted decision once', async t => {
+  const f = await fixture(t), w = await f.open();
+  const prefsFile = ownerScopedUserDataPath('provider-group-session-prefs.json');
+  await w.invoke(save);
+  await f.storage.bindings.writeProviderGroupBinding('s1', { providerId: 'anthropic', memberKey: 'local' });
+  f.state.rows.set('s1', { agentKind: 'claude-code', model: 'claude-fable-5-2', providerId: 'anthropic', agentDeviceId: null, remoteHostId: null, sdkSessionId: null });
+
+  assert.deepEqual(await w.invoke({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), { ok: true });
+  assert.deepEqual(readProviderGroupSessionPrefs('s1'), { autoRebalance: false, rebalanceDisabled: true });
+  assert.deepEqual(f.state.patches, ['owner-a s1 false']);
+  const turnedOffOnDisk = fs.readFileSync(prefsFile, 'utf8');
+  assert.deepEqual(await w.invoke({ action: 'rebalance-decision', sessionId: 's1', memberKey: 'local', remember: true, clientId: 'm1' }), { ok: false });
+  assert.deepEqual(await w.invoke({ action: 'rebalance-preference', sessionId: 's1', enabled: true }), { ok: true });
+  fs.writeFileSync(prefsFile, turnedOffOnDisk);
+  assert.deepEqual(await w.invoke({ action: 'rebalance-decision', sessionId: 's1', memberKey: 'local', remember: false, clientId: 'm1' }), { ok: false });
+  assert.deepEqual(await w.invoke({ action: 'rebalance-preference', sessionId: 's1', enabled: true }), { ok: true });
+  assert.deepEqual(f.state.patches, ['owner-a s1 false', 'owner-a s1 true', 'owner-a s1 true']);
+
+  assert.deepEqual(await w.invoke({ action: 'rebalance-decision', sessionId: 's1', memberKey: 'local', remember: true, clientId: 'm1' }), { ok: true });
+  assert.deepEqual(readProviderGroupSessionPrefs('s1'), { autoRebalance: true, rebalanceDisabled: false });
+  assert.deepEqual(await w.invoke({ action: 'rebalance-decision', sessionId: 's1', memberKey: 'gone', remember: false, clientId: 'm2' }), { ok: false });
+  assert.equal(f.rebalance.take('s1', 'm2'), null);
+  assert.equal(f.rebalance.take('s1', 'm1'), 'local');
+  assert.equal(f.rebalance.take('s1', 'm1'), null);
+
+  f.state.moves = false;
+  assert.equal(await w.invoke({ action: 'rebalance-suggestion', sessionId: 's1' }), null);
+  assert.deepEqual(await w.invoke({ action: 'rebalance-decision', sessionId: 's1', memberKey: 'local', remember: false, clientId: 'm3' }), { ok: false });
+  assert.equal(f.rebalance.take('s1', 'm3'), null);
+
+  const before = fs.readFileSync(prefsFile, 'utf8');
+  f.state.writable = false;
+  await assert.rejects(w.invoke({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), /PRECONDITION_FAILED/);
+  assert.equal(fs.readFileSync(prefsFile, 'utf8'), before);
+  assert.equal(f.state.patches.length, 3);
 });
 
 test('a Desktop process holding the subscription writer keeps every Host write out and nothing changes on disk', { timeout: 60_000 }, async t => {
   const f = await fixture(t), w = await f.open();
+  await w.invoke(save);
+  await f.storage.bindings.writeProviderGroupBinding('s1', { providerId: 'anthropic', memberKey: 'local' });
+  f.state.rows.set('s1', { agentKind: 'claude-code', model: 'claude-fable-5-2', providerId: 'anthropic', agentDeviceId: null, remoteHostId: null, sdkSessionId: null });
   const desktop = holdDesktopWriter(t, f.profile, f.ownerId);
   await desktop.held();
-  const before = f.snapshot();
-  await assert.rejects(w.invoke(save), /Subscription writer unavailable/);
+  const before = f.snapshot(), effects = f.state.effects.join();
+  await assert.rejects(w.invoke({ ...save, config: { ...save.config, strategy: 'weighted' } }), /Subscription writer unavailable/);
   const expectedConfig = f.storage.groups.readProviderGroup('work-key');
   await assert.rejects(w.invoke({ action: 'account-allocation', providerId: 'work-key', expectedConfig, edit: { strategy: 'expiring' } }), /Subscription writer unavailable/);
   await assert.rejects(w.invoke({ action: 'account-merge', providerId: 'work-key', targetProviderId: 'openai' }), /Subscription writer unavailable/);
+  await assert.rejects(w.invoke({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), /Subscription writer unavailable/);
+  await assert.rejects(w.invoke({ action: 'rebalance-decision', sessionId: 's1', memberKey: 'local', remember: true, clientId: 'm1' }), /Subscription writer unavailable/);
   assert.deepEqual(f.snapshot(), before);
-  assert.equal(f.state.effects.join(), '');
+  assert.equal(f.state.effects.join(), effects);
+  assert.deepEqual(f.state.patches, []);
+  assert.equal(f.rebalance.take('s1', 'm1'), null);
   await desktop.release();
-  await w.invoke(save);
-  assert.ok(f.storage.groups.readProviderGroup('anthropic'));
+  assert.deepEqual(await w.invoke({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), { ok: true });
+  assert.deepEqual(readProviderGroupSessionPrefs('s1'), { autoRebalance: false, rebalanceDisabled: true });
 });
 
 test('a Host writer that is lost, missing or replaced before the call refuses it before anything is written', async t => {
@@ -335,9 +395,19 @@ test('a Desktop process holding the subscription writer keeps fast policy writes
 test('the provider group command assembly stays dormant until the cutover package', () => {
   assert.equal(HOST_IPC_ENTRIES.some(item => item.channel === PROVIDER_GROUP_COMMAND_CHANNEL), false);
   const hostSrc = path.join(import.meta.dirname, '..');
+  const dormant = [
+    path.join('assembly', 'provider-group-command.ts'),
+    path.join('assembly', 'provider-group-wiring.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'hostRuntimeCore.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'hostOwnerCore.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'rebalanceCore.ts'),
+  ];
   const users = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
-    .filter(file => file !== path.join('assembly', 'provider-group-command.ts'))
-    .filter(file => /provider-group-command(\.[jt]s)?['"]|createHostProviderGroupCommand/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+    .filter(file => !dormant.includes(file))
+    .filter(file => {
+      const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
+      return /(provider-group-command|provider-group-wiring|hostRuntimeCore|hostOwnerCore|rebalanceCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b/.test(text);
+    });
   assert.deepEqual(users, []);
 });

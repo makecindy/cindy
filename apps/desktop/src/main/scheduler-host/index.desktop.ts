@@ -59,7 +59,7 @@ import { withoutScheduleReplyOrigin } from './replyOrigin';
 import { scheduledReplyRequest, shouldSendScheduleOwnerNotification } from './replyOrigin.desktop';
 import { runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { runOutsideTaskActionContext } from '../maker-ipc/taskActionAuthorization.js';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, pluginEngineSettingsOf } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { MakerScheduleRunner } from './runner.desktop';
@@ -219,7 +219,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
         }
-        return admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
+        return admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides(),
+          route.boundSession ? pluginEngineSettingsOf : undefined);
       },
       schedulerQueue: {
         getLastUserActionAt: getSessionLastUserActionAt,

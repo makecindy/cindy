@@ -36,10 +36,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { DialogueGroupMenu } from '../DialogueGroupMenu';
-import {
-  useEffectiveSelectedMachineId,
-  useMachineSwitcher,
-} from '@/features/device-link/useMachineSwitcher';
+import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
 import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
 import {
   useRemoteDevices,
@@ -335,22 +332,22 @@ export function ProjectsSection({
   );
   const reducedMotion = useReducedMotion();
   const selectedMachineForOrder = useEffectiveSelectedMachineId();
-  const switcherDevices = useMachineSwitcher().devices;
-  const switcherRemoteDeviceIds = useMemo(
-    () => switcherDevices.map((device) => device.deviceId),
-    [switcherDevices],
-  );
+  const knownRemoteDeviceIds = useMemo(() => {
+    const ids = new Set<string>(remoteDeviceIndex?.keys() ?? []);
+    for (const device of remoteDevices) ids.add(device.deviceId);
+    return [...ids].sort();
+  }, [remoteDeviceIndex, remoteDevices]);
   const localHostProjectOrder = useLocalHostProjectOrder();
   const remoteHostProjectOrders = useRemoteHostProjectOrders(
     selectedMachineForOrder,
-    switcherRemoteDeviceIds,
+    knownRemoteDeviceIds,
   );
   const { mode: taskListMode } = useTaskListMode();
   const { mode: mainViewMode } = useSidebarMainViewMode();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
   const projectOrderScope = useMemo(
-    () => projectOrderWriteScopeForSelection(selectedMachineForOrder, switcherRemoteDeviceIds),
-    [selectedMachineForOrder, switcherRemoteDeviceIds],
+    () => projectOrderWriteScopeForSelection(selectedMachineForOrder, knownRemoteDeviceIds),
+    [selectedMachineForOrder, knownRemoteDeviceIds],
   );
   const hostSnapshotForDisplay =
     projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
@@ -394,11 +391,11 @@ export function ProjectsSection({
         localHostProjectOrder.snapshot,
         viewer,
         localHostProjectOrder.snapshot.manualProjectOrder,
+        projectOrderScope.kind,
       ),
     );
     const remoteIds = new Set<string>([
-      ...switcherRemoteDeviceIds,
-      ...(remoteDeviceIndex?.keys() ?? []),
+      ...knownRemoteDeviceIds,
       ...remoteHostProjectOrders.orders.keys(),
     ]);
     for (const deviceId of remoteIds) {
@@ -409,7 +406,8 @@ export function ProjectsSection({
           deviceId,
           snapshot,
           viewer,
-          controllerManualOrderForDevice(deviceId, snapshot) ?? [],
+          snapshot ? (controllerManualOrderForDevice(deviceId, snapshot) ?? []) : [],
+          projectOrderScope.kind,
         ),
       );
     }
@@ -418,8 +416,8 @@ export function ProjectsSection({
     filter.projectOrder,
     filter.manualProjectOrder,
     localHostProjectOrder.snapshot,
-    switcherRemoteDeviceIds,
-    remoteDeviceIndex,
+    knownRemoteDeviceIds,
+    projectOrderScope.kind,
     remoteHostProjectOrders.orders,
   ]);
   const customProjectOrder =
@@ -444,10 +442,17 @@ export function ProjectsSection({
         deviceId?: string | null;
       },
     ) => {
+      const baseScope = projectOrderWriteScopeForSelection(selectedMachineForOrder, knownRemoteDeviceIds);
+      const sectionSnapshot =
+        context.deviceId === undefined
+          ? undefined
+          : context.deviceId === null
+            ? localHostProjectOrder.snapshot
+            : remoteHostProjectOrders.orders.get(context.deviceId);
       const scope: ProjectOrderWriteScope =
-        context.deviceId !== undefined
+        context.deviceId !== undefined && (baseScope.kind === 'host' || sectionSnapshot?.authoritative)
           ? { kind: 'host', deviceId: context.deviceId }
-          : projectOrderWriteScopeForSelection(selectedMachineForOrder, switcherRemoteDeviceIds);
+          : baseScope;
       const hostSnapshot =
         scope.kind === 'host' && scope.deviceId === null
           ? localHostProjectOrder.snapshot
@@ -531,7 +536,7 @@ export function ProjectsSection({
       remoteProjectCatalogsForOrder,
       remoteHostProjectOrders,
       selectedMachineForOrder,
-      switcherRemoteDeviceIds,
+      knownRemoteDeviceIds,
       localPlatform,
       projectComparisonKey,
     ],
@@ -698,12 +703,22 @@ export function ProjectsSection({
     scheduleSessionIndex,
   });
 
+  const deviceProjectOrdersScope = useMemo(
+    () =>
+      deviceGroupingActive
+        ? [...deviceProjectOrders.entries()]
+            .sort(([a], [b]) => (a ?? '').localeCompare(b ?? ''))
+            .map(([deviceId, order]) => [deviceId, order.projectOrder, order.manualProjectOrder])
+        : null,
+    [deviceGroupingActive, deviceProjectOrders],
+  );
   const heldKeys = useProjectOrderHold(sortedEntries, JSON.stringify([
     selectedMachineId, filter.status, filter.projects, filter.vendor, filter.creators,
     filter.lastActivity, filter.hideAutomations, filter.hideIm, filter.hideTaskCreated,
     filter.pluginSources, filter.groupBy, filter.groupDialogue, filter.groupAutomation,
     filter.groupIm, filter.groupPlugin, filter.groupDevice, filter.sortBy,
     displayedProjectOrder.projectOrder, displayedProjectOrder.manualProjectOrder,
+    deviceProjectOrdersScope,
   ]), projectComparisonKey, allProjectSessions, viewedIdForSort, viewedSessionDeviceId);
   const mixedEntries = useMemo(
     () => applyProjectOrderHold(sortedEntries, heldKeys, projectComparisonKey),
@@ -830,18 +845,6 @@ export function ProjectsSection({
     localPlatform,
     priorityContext,
   ]);
-  const visualProjectKeys = useMemo(
-    () =>
-      (deviceGroupingActive
-        ? baseDeviceSections.flatMap((section) => section.entries)
-        : mixedEntries
-      )
-        .filter(
-          (entry): entry is Extract<MainListEntry, { kind: 'project' }> => entry.kind === 'project',
-        )
-        .map((entry) => entry.project.projectKey),
-    [deviceGroupingActive, baseDeviceSections, mixedEntries],
-  );
   const deviceSections = useMemo<MainListDeviceSection[]>(() => {
     if (!deviceGroupingActive || visibleProjectImports.length === 0) return baseDeviceSections;
     const present = new Set(baseDeviceSections.map((section) => section.deviceId));
@@ -1347,7 +1350,6 @@ export function ProjectsSection({
         onLocateSession={onLocateSession}
         filter={filter}
         allKnownProjects={allKnownProjects}
-        visualProjectKeys={visualProjectKeys}
         dialogueCount={dialogueCount}
         pluginHarnesses={pluginHarnesses}
         hasRemoteDevices={deviceGroupingAvailable}

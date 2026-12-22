@@ -10,6 +10,8 @@ import {
   ProjectsSection,
   type ProjectsSectionProps,
 } from '../features/cc-agent/sidebar/sections/ProjectsSection';
+import { holdProjectOrderForArchive } from '../features/cc-agent/lib/projectOrderHold';
+import { sessionRowKey } from '../features/cc-agent/sidebar/sessionRowKey';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
@@ -728,5 +730,86 @@ describe('Manual project order under device grouping and collapsed overflow', ()
     const p03 = screen.getByText('Project03');
     const p01 = screen.getByText('Project01');
     expect(p03.compareDocumentPosition(p01) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('releases an active archive hold in grouped all-machines view when a remote host order updates and writes drags to that host', () => {
+    mockOrderState.selectedMachine = 'all';
+    mockOrderState.remoteOrders = new Map([
+      [
+        'remote',
+        {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom',
+          manualProjectOrder: ['local:/first', 'local:/second'],
+        },
+      ],
+    ]);
+    const localProject = makeProject('local:/local', 'LocalProject', '2026-10-03T00:00:00Z', null, 's-local');
+    const first = makeProject('device:remote:/first', 'FirstRemote', '2026-10-01T00:00:00Z', 'remote', 's-first');
+    const second = makeProject('device:remote:/second', 'SecondRemote', '2026-10-02T00:00:00Z', 'remote', 's-second');
+    const extraSession: Session = {
+      ...first.sessions[0],
+      id: 's-first-archived',
+      title: 'Archive Me',
+      updatedAt: '2026-10-04T00:00:00Z',
+    };
+    const firstWithTwo: ProjectNode = {
+      ...first,
+      sessions: [extraSession, first.sessions[0]],
+      latestActivityAt: '2026-10-04T00:00:00Z',
+    };
+
+    const p = props(true);
+    p.projects = [localProject, second, firstWithTwo];
+    p.allKnownProjects = [localProject, second, firstWithTwo];
+    p.allProjectKeysForOrder = [localProject.projectKey, second.projectKey, firstWithTwo.projectKey];
+    p.filter.projectOrder = 'activity';
+    p.filter.manualProjectOrder = [];
+    p.remoteDeviceIndex = new Map([['remote', { name: 'Remote Mac', online: true }]]);
+    p.activeSessionId = 's-first';
+    p.viewedSessionDeviceId = 'remote';
+
+    const view = render(<ProjectsSection {...p} />);
+    const remoteSortable = mockOrderState.sortableProps.find((entry) =>
+      entry.items.some((item) => item.projectKey === first.projectKey),
+    );
+    expect(remoteSortable?.disabled).toBe(false);
+
+    act(() => {
+      holdProjectOrderForArchive(sessionRowKey(extraSession));
+    });
+
+    const afterArchiveProps: ProjectsSectionProps = {
+      ...p,
+      projects: [localProject, second, first],
+      allKnownProjects: [localProject, second, first],
+    };
+    view.rerender(<ProjectsSection {...afterArchiveProps} />);
+
+    act(() => {
+      remoteSortable?.onReorder?.([second.projectKey, first.projectKey]);
+    });
+    expect(mockOrderState.remoteApply).toHaveBeenCalledWith('remote', {
+      manualProjectOrder: [second.projectKey, first.projectKey],
+      projectOrder: 'custom',
+    });
+
+    mockOrderState.remoteOrders = new Map([
+      [
+        'remote',
+        {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom',
+          manualProjectOrder: ['local:/second', 'local:/first'],
+        },
+      ],
+    ]);
+    view.rerender(<ProjectsSection {...afterArchiveProps} />);
+
+    const secondEl = screen.getByText('SecondRemote');
+    const firstEl = screen.getByText('FirstRemote');
+    expect(secondEl.compareDocumentPosition(firstEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

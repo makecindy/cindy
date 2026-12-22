@@ -381,5 +381,16 @@ describe('project order write routing', () => {
       manualProjectOrder: ['device:dev-a:/second', 'device:dev-a:/first'],
     });
     expect(resolveDeviceSectionProjectOrder('dev-a', unavailable, viewer, [])).toEqual(viewer);
+    const nonAuthoritative = {
+      authoritative: false,
+      available: true,
+      manualProjectOrder: [],
+      projectOrder: 'activity' as const,
+    };
+    expect(resolveDeviceSectionProjectOrder('dev-a', nonAuthoritative, viewer, [], 'viewer')).toEqual(viewer);
+    expect(resolveDeviceSectionProjectOrder('dev-a', nonAuthoritative, viewer, [], 'host')).toEqual({
+      projectOrder: 'activity',
+      manualProjectOrder: [],
+    });
   });
 });

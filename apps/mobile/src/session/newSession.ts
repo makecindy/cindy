@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { composerSlashInvocationName, leadingSlashInvocation } from '@cindy/maker-shared/composer-palette';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { buildComposerPaletteCacheKey } from './composerPaletteCache';
@@ -521,7 +522,7 @@ export function buildRecentWorkspaceOptions(
     if (deviceId && session.deviceLinkDeviceId && session.deviceLinkDeviceId !== deviceId) continue;
     if (session.status === 'deleted') continue;
     if (session.workspaceKind !== 'project') continue;
-    if (session.orcaRole === 'worker') continue;
+    if (!isTaskListSession(session)) continue;
     const rawWorkingDir = sessionProjectDirectory(session)?.trim();
     if (!rawWorkingDir || isTeammateProjectPath(rawWorkingDir)) continue;
     const workingDir = collapseWorktreeDirForGrouping(rawWorkingDir);

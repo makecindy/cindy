@@ -1395,7 +1395,7 @@ function ExpandedView({
   });
   const switcherDevices = useSwitcherDevices();
   const switcherRemoteDeviceIds = useMemo(
-    () => switcherDevices.map((device) => device.deviceId),
+    () => switcherDevices.filter((device) => device.status !== 'rejected').map((device) => device.deviceId),
     [switcherDevices],
   );
   const { orders: remoteHostProjectOrders } = useRemoteHostProjectOrders(

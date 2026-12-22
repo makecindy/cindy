@@ -221,7 +221,12 @@ export function useLocalHostProjectOrder(seed?: {
   }): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }>;
   snapshot: SyncedProjectOrderSnapshot;
 } {
-  const [snapshot, setSnapshot] = useState<SyncedProjectOrderSnapshot>(PENDING_LOCAL_SNAPSHOT);
+  const [snapshot, setSnapshot] = useState<SyncedProjectOrderSnapshot>(() =>
+    typeof window.electronAPI?.sidebarSettings?.getProjectOrder === 'function'
+    && typeof window.electronAPI?.sidebarSettings?.onProjectOrderChanged === 'function'
+      ? PENDING_LOCAL_SNAPSHOT
+      : UNAVAILABLE_PROJECT_ORDER_SNAPSHOT,
+  );
   const seedRef = useRef(seed);
   const snapshotRef = useRef(snapshot);
   const fetchFenceRef = useRef(createProjectOrderFetchFence());
@@ -297,8 +302,9 @@ export function useLocalHostProjectOrder(seed?: {
     projectOrder: SyncedProjectOrderMode;
   }): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }> => {
     const api = window.electronAPI?.sidebarSettings;
+    if (typeof api?.applyProjectOrder !== 'function') return { kind: 'unavailable' };
     const ownerStamp = snapshotRef.current.ownerStamp;
-    if (!api?.applyProjectOrder || !ownerStamp) return { kind: 'transient' };
+    if (!ownerStamp) return { kind: 'transient' };
     try {
       const next = await api.applyProjectOrder({
         manualProjectOrder: hostLocalProjectKeysOnly(request.manualProjectOrder),
@@ -316,13 +322,18 @@ export function useLocalHostProjectOrder(seed?: {
   return { apply, snapshot };
 }
 
+type RemoteProjectOrderRequest =
+  | { projectOrder: 'activity' }
+  | { projectOrder: 'custom'; initialManualProjectOrder: readonly string[] }
+  | { projectOrder: 'custom'; manualProjectOrder: readonly string[] };
+
 export function useRemoteHostProjectOrders(
   selectedMachineId: MachineSelection,
   allRemoteDeviceIds?: readonly string[],
 ): {
   apply(
     deviceId: string,
-    request: { manualProjectOrder: readonly string[]; projectOrder: SyncedProjectOrderMode },
+    request: RemoteProjectOrderRequest,
   ): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }>;
   orders: ReadonlyMap<string, SyncedProjectOrderSnapshot>;
 } {
@@ -421,22 +432,24 @@ export function useRemoteHostProjectOrders(
 
   const apply = useCallback(async (
     deviceId: string,
-    request: { manualProjectOrder: readonly string[]; projectOrder: SyncedProjectOrderMode },
+    request: RemoteProjectOrderRequest,
   ): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }> => {
     const owner = getDataOwnerGeneration();
     try {
-      const ownerStamp = orders.get(deviceId)?.ownerStamp;
-      if (!ownerStamp) return { kind: 'transient' };
+      const snapshot = orders.get(deviceId);
+      if (!snapshot?.ownerStamp) return { kind: 'transient' };
+      let manualProjectOrder = snapshot.authoritative ? snapshot.manualProjectOrder : [];
+      if ('manualProjectOrder' in request) {
+        manualProjectOrder = remapControllerOrderToHost(deviceId, request.manualProjectOrder, snapshot.manualProjectOrder);
+      } else if (request.projectOrder === 'custom' && manualProjectOrder.length === 0) {
+        manualProjectOrder = remapControllerOrderToHost(deviceId, request.initialManualProjectOrder);
+      }
       const raw = await window.electronAPI.deviceLink.invoke(
         deviceId,
         SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL,
         [{
-          ...ownerStamp,
-          manualProjectOrder: remapControllerOrderToHost(
-            deviceId,
-            request.manualProjectOrder,
-            orders.get(deviceId)?.manualProjectOrder ?? [],
-          ),
+          ...snapshot.ownerStamp,
+          manualProjectOrder,
           projectOrder: request.projectOrder,
         }],
       );

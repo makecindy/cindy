@@ -384,7 +384,10 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain("<HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted} scope={embedded ? 'effective' : 'app'}>");
     expect(source).toContain('</HomeChromeFrost>');
     expect(source).toContain('<HomeNativeStackHeader');
-    expect(source).toContain('onProjectDragStart={displayedProjectOrder === \'custom\'');
+    expect(source).toContain('const rowProjectDragEnabled = sectionDeviceId');
+    expect(source).toContain("(deviceProjectOrders.get(sectionDeviceId)?.projectOrder ?? displayedProjectOrder) === 'custom'");
+    expect(source).toContain("displayedProjectOrder === 'custom'");
+    expect(source).toContain('onProjectDragStart={rowProjectDragEnabled ? beginProjectDrag : undefined}');
     expect(source).toContain('projectOrder: displayedProjectOrder,');
     expect(source).toContain('resolveDisplayedProjectOrder(');
     expect(source).not.toContain('projectOrder={selectedDeviceId ? hostProjectOrder : projectOrder}');
