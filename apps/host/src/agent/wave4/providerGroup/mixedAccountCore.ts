@@ -1,0 +1,520 @@
+import type { AgentKind } from '@cindy/maker-core';
+import { activeOwnerScopeKey } from '../../../../../desktop/src/main/appSessionState.js';
+import { readTurnUsageResetAt } from '../../../../../desktop/src/main/goal-host/usageLimit.js';
+import { isNativeProviderAuthBound, isNativeProviderAuthSharedSystemCredential } from '../../../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from '../../../../../desktop/src/main/provider-group/cooling.js';
+import { readSubscriptionAccountCooling } from '../../../../../desktop/src/main/provider-group/coolingStore.js';
+import { decideProviderGroupFailure, providerGroupFailureSignals } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
+import type { ProviderGroupRuntimePorts } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
+import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from '../../../../../desktop/src/main/provider-group/router.js';
+import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates,
+  type RouteWeightStep, type SchedulableMember } from '../../../../../desktop/src/main/provider-group/scheduler.js';
+import { providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
+import { apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { apiKeyEngineModel } from '../../../../../desktop/src/main/subscription-accounts/apiKeyModel.js';
+import { accountProviderId, pinnedOwnAccount, providerAccounts, readProviderStrategy, resolveSubscriptionPoolProvider,
+  type SubscriptionPoolProviderRef } from '../../../../../desktop/src/main/subscription-accounts/placement.js';
+import { readAccountBinding, readLegacyCodexProviderId, readPool, writeAccountBindings } from '../../../../../desktop/src/main/subscription-accounts/store.js';
+import { effectiveConcurrencyLimit } from '../../../../../desktop/src/shared/providerGroup.js';
+import { DEFAULT_ROUTE_STRATEGY } from '../../../../../desktop/src/shared/routeStrategy.js';
+import type { SubscriptionAccountConfig, SubscriptionPoolConfig, SubscriptionPoolScheduling } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
+import type { AcquireMixedAccount } from './mixedPoolCore.js';
+
+type Check = () => void;
+type AcquireOptions = Parameters<AcquireMixedAccount>[4];
+type MixedAccountLease = NonNullable<Awaited<ReturnType<AcquireMixedAccount>>>;
+type Access = { remote: boolean; ownComputer: boolean };
+
+export interface MixedSubscriptionFacts {
+  authenticated: boolean;
+  unavailable?: boolean;
+  signingIn?: boolean;
+  accountKey?: string;
+  identity?: string;
+  usage?: Parameters<typeof providerGroupMemberUsageState>[0];
+  models?: readonly string[];
+}
+
+export interface MixedApiKeyFacts {
+  hasKey(connectionId: string, agent: AgentKind): boolean;
+  usable(connectionId: string, engineModel: string, agent: AgentKind): boolean;
+  unavailable(connectionId: string, agent: AgentKind): boolean;
+  revision(connectionId: string): number;
+}
+
+export interface MixedAccountPorts {
+  subscription?(accountId: string, check: Check): Promise<MixedSubscriptionFacts | null>;
+  apiKeys: MixedApiKeyFacts;
+  routeAllows(providerId: string, model: string, access: Access): boolean;
+  assertWritable(): void;
+  now?(): number;
+  changed?(providerId: string): void;
+}
+
+interface Request extends Access {
+  ref: SubscriptionPoolProviderRef;
+  model: string;
+  agent: AgentKind;
+  resuming: boolean;
+  exclude: ReadonlySet<string>;
+  reservePercent: number;
+  accountId?: string;
+  binding?: { accountId: string; via?: string };
+  keys: readonly string[];
+  selectionProvider: string;
+  needsModels: boolean;
+  creditsFallback: boolean;
+}
+
+interface Member extends SchedulableMember {
+  id: string;
+  connectionId?: string;
+  accountKey?: string;
+  authenticated: boolean;
+  unavailable: boolean;
+  signingIn: boolean;
+  belowReserve: boolean;
+  planQuotaCooling: boolean;
+}
+
+const NO_ACCOUNT = 'No subscription account is available';
+const FULL = '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit';
+const CHANGED = 'The task subscription account changed';
+const API_UNAVAILABLE = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable';
+const DISCONNECTED = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected';
+const LOGIN_REQUIRED = '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login';
+const SIGNING_IN = '[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in';
+
+function refused(): never {
+  throw new Error('[UNSUPPORTED_CAPABILITY] Mixed pool account cannot be proved');
+}
+
+function defaultAccountBound(pool: Pick<SubscriptionPoolConfig, 'legacyCodexDefault'>): boolean {
+  return isNativeProviderAuthBound('openai', { repair: false })
+    && (pool.legacyCodexDefault === true || isNativeProviderAuthSharedSystemCredential('openai', { repair: false }));
+}
+
+function proven(account: SubscriptionAccountConfig, pool: SubscriptionPoolConfig, info: MixedSubscriptionFacts): MixedSubscriptionFacts {
+  if (account.id === 'default' && !defaultAccountBound(pool)) return { authenticated: false };
+  const linked = account.linkedLogin;
+  if (!linked || !info.authenticated || (info.identity?.trim().toLowerCase() === linked.identity.toLowerCase()
+    && (linked.accountKey === undefined || info.accountKey === linked.accountKey))) return info;
+  return { authenticated: false, identity: linked.identity };
+}
+
+function bare(model: string | undefined): string | undefined {
+  return model?.replace(/^chatgpt\//, '');
+}
+
+export function createMixedAccountAllocator(ports: MixedAccountPorts) {
+  const owner = activeOwnerScopeKey();
+  const running = new Map<string, Set<symbol>>();
+  const lastPicked = new Map<string, string>();
+  const weights = new Map<string, Map<string, number>>();
+  const cooling = new Map<string, Record<string, number>>();
+  const authCooling = new Map<string, number>();
+  const known = new Map<string, MixedSubscriptionFacts>();
+  let closed = false;
+  const now = () => ports.now?.() ?? Date.now();
+  const live = () => { if (closed || activeOwnerScopeKey() !== owner) refused(); };
+  const runningOf = (id: string) => running.get(id)?.size ?? 0;
+  const changed = (providerId: string) => { if (!closed) ports.changed?.(providerId); };
+
+  function remember(id: string, info: MixedSubscriptionFacts | null | undefined, pool = readPool('openai')) {
+    const account = pool?.accounts.find(entry => entry.id === id);
+    const value = info && account && pool ? proven(account, pool, info) : undefined;
+    if (value) known.set(id, value);
+    else known.delete(id);
+    return value;
+  }
+
+  function scopedAccounts(accounts: readonly SubscriptionAccountConfig[], selection: string, ref: SubscriptionPoolProviderRef) {
+    return poolDispatchOrder(selection, [...providerAccounts(ref.kind, [...accounts], selection), ...apiKeyPoolMembers(selection)]);
+  }
+
+  function routeAdmits(request: Request, id: string, model: string) {
+    return (!request.remote || id === request.ref.providerId || ports.routeAllows(request.ref.providerId, model, request))
+      && ports.routeAllows(id, model, request);
+  }
+
+  function apiAllowed(request: Request, connectionId: string) {
+    return ports.apiKeys.hasKey(connectionId, request.agent)
+      && ports.apiKeys.usable(connectionId, apiKeyEngineModel(request.model, request.agent), request.agent)
+      && routeAdmits(request, connectionId, request.model);
+  }
+
+  function legacyCanRun(request: Request, id: string, newRoute: boolean, model = request.model) {
+    const imported = readLegacyCodexProviderId(id);
+    if (!imported) return true;
+    if (request.remote && !ports.routeAllows(imported, model, request)) return false;
+    return !newRoute || ports.routeAllows(imported, model, request);
+  }
+
+  function supportsModel(id: string, facts: MixedSubscriptionFacts | undefined, model: string) {
+    if (readLegacyCodexProviderId(id)) return true;
+    const wanted = bare(model);
+    return !!facts?.models?.some(entry => bare(entry) === wanted);
+  }
+
+  function persistedCooling(id: string) {
+    try { return readSubscriptionAccountCooling().openai?.[id]; } catch { return undefined; }
+  }
+
+  function coolingOf(id: string, model: string | undefined) {
+    const at = now();
+    const persisted = currentCooling(persistedCooling(id), at);
+    const local = currentCooling(cooling.get(id), at);
+    const scope = coolingScope(bare(model));
+    const until = Math.max(persisted[''] ?? 0, local[''] ?? 0, persisted[scope] ?? 0, local[scope] ?? 0);
+    return until > at ? { until, modelLimited: Boolean(scope && (persisted[scope] || local[scope])) } : undefined;
+  }
+
+  function blockReason(request: Request, account: SubscriptionAccountConfig, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
+    const api = apiKeyPoolMember(account.id);
+    if (api) return ports.apiKeys.unavailable(api.connectionId, request.agent) ? 'unusable' : null;
+    if (coolingOf(account.id, request.model)) return 'unusable';
+    const info = facts.get(account.id);
+    if (!info || info.unavailable) return null;
+    if (!info.authenticated) return 'unusable';
+    if (info.models && !supportsModel(account.id, info, request.model)) return 'unusable';
+    const usage = providerGroupMemberUsageState(info.usage ?? {}, bare(request.model), now(), 'codex');
+    return usage.limited ? 'plan-exhausted' : null;
+  }
+
+  function freshUnusable(request: Request, account: SubscriptionAccountConfig | undefined, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
+    if (!account || request.resuming || request.accountId) return false;
+    if (request.exclude.has(account.id)) return true;
+    if (apiKeyPoolMember(account.id)) return false;
+    const info = facts.get(account.id);
+    if (!info || info.signingIn || info.unavailable || !info.authenticated) return true;
+    if (request.needsModels && !supportsModel(account.id, info, request.model)) return true;
+    return !legacyCanRun(request, account.id, true);
+  }
+
+  function prepare(providerId: string, model: string, keys: readonly string[], options: AcquireOptions): Request {
+    live();
+    const ref = resolveSubscriptionPoolProvider(providerId);
+    if (!ref || ref.kind !== 'openai' || !model || options.includeApiKeys !== true) refused();
+    const pool = readPool('openai') ?? refused();
+    const found = keys.map(key => readAccountBinding(key, 'openai')).filter(entry => entry !== undefined);
+    let binding: (typeof found)[number] | undefined = found[0];
+    if (found.some(entry => entry.accountId !== binding?.accountId)) throw new Error(CHANGED);
+    if (binding && !options.accountId && ref.providerId !== (binding.via ?? 'openai')
+      && accountProviderId('openai', binding.accountId) !== ref.providerId) {
+      if (options.resuming) throw new Error(CHANGED);
+      binding = undefined;
+    }
+    let accountId = options.accountId;
+    if (!binding && !accountId) {
+      const own = pinnedOwnAccount(ref);
+      if (own && (ref.providerId !== 'openai' || options.resuming)) accountId = own;
+    }
+    const target = accountId ?? binding?.accountId;
+    const selectionProvider = target ? accountProviderId('openai', target) : ref.providerId;
+    if (pool.disconnected && selectionProvider === 'openai') throw new Error('Subscription provider was disconnected');
+    return {
+      ref, model, keys, agent: options.agent, remote: options.remote, ownComputer: options.ownComputer,
+      resuming: options.resuming, exclude: new Set(options.exclude), reservePercent: options.reservePercent ?? 0,
+      ...(accountId ? { accountId } : {}), ...(binding ? { binding } : {}),
+      selectionProvider, needsModels: !options.resuming, creditsFallback: true,
+    };
+  }
+
+  async function readFacts(request: Request, check: Check) {
+    const pool = readPool('openai') ?? refused();
+    const target = request.accountId ?? request.binding?.accountId;
+    const ids = scopedAccounts(pool.accounts, request.selectionProvider, request.ref)
+      .filter(account => !apiKeyPoolMember(account.id) && (!account.paused || account.id === target))
+      .map(account => account.id);
+    const facts = new Map<string, MixedSubscriptionFacts>();
+    const read = ports.subscription;
+    if (read) {
+      const settled = await Promise.allSettled(ids.map(async id => id === 'default' && !defaultAccountBound(pool)
+        ? { authenticated: false } : await read(id, check)));
+      check();
+      live();
+      const latest = readPool('openai');
+      settled.forEach((entry, index) => {
+        const value = remember(ids[index]!, entry.status === 'fulfilled' ? entry.value : null, latest);
+        if (value) facts.set(ids[index]!, value);
+      });
+    }
+    return facts;
+  }
+
+  function plan(request: Request, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
+    live();
+    const latest = readPool('openai');
+    if (!latest || (latest.disconnected && request.selectionProvider === 'openai')) throw new Error('Subscription accounts changed');
+    const group = scopedAccounts(latest.accounts, request.selectionProvider, request.ref);
+    const identity = (account: { id: string }) => {
+      const info = facts.get(account.id);
+      return info?.authenticated && !info.unavailable && info.accountKey ? `identity:${info.accountKey}` : `profile:${account.id}`;
+    };
+    const distinct = new Set(group.filter(account => !account.paused).map(identity)).size;
+    const { binding } = request;
+    const bound = binding && group.find(account => account.id === binding.accountId);
+    const fresh = !request.resuming;
+    const freshPaused = fresh && !!binding && (!bound || bound.paused === true);
+    const reason = fresh && !freshPaused && bound && !request.accountId ? blockReason(request, bound, facts) : null;
+    const freshExcluded = fresh && !freshPaused && !!bound && !request.accountId && request.exclude.has(bound.id);
+    const freshBlocked = !freshPaused && (reason !== null || freshExcluded || freshUnusable(request, bound, facts));
+    const planQuotaOnly = reason === 'plan-exhausted';
+    const at = now();
+    const build = (rebind: boolean, credits: boolean): Member[] => group.map(account => {
+      const api = apiKeyPoolMember(account.id);
+      const base = { key: account.id, id: account.id, paused: account.paused, weight: account.weight,
+        running: runningOf(account.id), limit: effectiveConcurrencyLimit(account) };
+      if (api) {
+        const usable = !planQuotaOnly && apiAllowed(request, api.connectionId);
+        return { ...base, connectionId: api.connectionId, usable, authenticated: usable, unavailable: !usable,
+          signingIn: false, belowReserve: false, planQuotaCooling: false };
+      }
+      const info = facts.get(account.id);
+      const usage = providerGroupMemberUsageState(info?.usage ?? {}, bare(request.model), at, 'codex');
+      const cooled = info?.authenticated && (!binding || rebind) && distinct >= 2 ? coolingOf(account.id, request.model) : undefined;
+      const admissible = !info?.signingIn && info?.authenticated === true && !info.unavailable
+        && (!request.needsModels || supportsModel(account.id, info, request.model))
+        && legacyCanRun(request, account.id, (!binding || rebind) && !request.resuming);
+      const authCooled = cooled !== undefined && (authCooling.get(account.id) ?? 0) > at;
+      const belowReserve = request.reservePercent > 0 && (usage.limited
+        || (usage.minWindowLeft != null && usage.minWindowLeft <= request.reservePercent));
+      return {
+        ...base,
+        ...(info?.authenticated && !info.unavailable && info.accountKey ? { accountKey: info.accountKey } : {}),
+        usable: admissible && !belowReserve && (!usage.limited || credits) && !cooled,
+        authenticated: info?.authenticated === true,
+        unavailable: !info || info.unavailable === true,
+        signingIn: info?.signingIn === true,
+        belowReserve,
+        planQuotaCooling: !account.paused && admissible && !usage.limited && cooled !== undefined && !cooled.modelLimited && !authCooled,
+        urgency: usage.urgency,
+        fiveHourTight: usage.fiveHourTight,
+        fiveHourLeft: usage.fiveHourLeft,
+        ...(usage.minWindowLeft !== undefined ? { minWindowLeft: usage.minWindowLeft } : {}),
+        headroom: usage.headroom,
+      };
+    });
+    if (binding && request.accountId && binding.accountId !== request.accountId) throw new Error(CHANGED);
+    const rebinding = freshPaused || freshBlocked;
+    let pinned = (rebinding ? undefined : binding?.accountId) ?? request.accountId;
+    const exclude = freshBlocked ? new Set([...request.exclude, bound!.id]) : request.exclude;
+    const strategy = request.selectionProvider === 'openai' ? latest.strategy
+      : readProviderStrategy(request.selectionProvider) ?? DEFAULT_ROUTE_STRATEGY;
+    const counters = weights.get(request.selectionProvider);
+    const candidates = (entries: readonly Member[]) => {
+      let last = lastPicked.get(request.selectionProvider);
+      const excluded = new Set(exclude);
+      const groups = new Map<string, Member[]>();
+      for (const entry of entries) {
+        const key = entry.accountKey ? `identity:${entry.accountKey}` : `profile:${entry.id}`;
+        groups.set(key, [...groups.get(key) ?? [], entry]);
+      }
+      const merged = [...groups.values()].map(peers => {
+        const head = peers.find(peer => peer.usable && !peer.paused) ?? peers[0]!;
+        if (peers.some(peer => exclude.has(peer.id))) excluded.add(head.id);
+        if (peers.some(peer => peer.id === last)) last = head.id;
+        return { ...head, running: peers.reduce((sum, peer) => sum + peer.running, 0),
+          limit: Math.min(...peers.map(peer => peer.limit)), weight: peers[0]!.weight };
+      });
+      return { candidates: merged, exclude: excluded, lastPicked: last,
+        keepUnknownQuota: apiKeyPoolMembers(request.selectionProvider).length > 0 };
+    };
+    let members = build(rebinding, pinned !== undefined);
+    let grouped = candidates(members);
+    const protectedPlan = routeMembersFull(grouped.candidates.filter(member => !member.connectionId), grouped)
+      || members.some(member => member.planQuotaCooling);
+    if (pinned === undefined && !protectedPlan && !planQuotaOnly && request.creditsFallback
+      && routeSchedulingCandidates(grouped.candidates, strategy, grouped).length === 0) {
+      members = build(rebinding, true);
+      grouped = candidates(members);
+    }
+    return {
+      members, grouped, strategy, counters,
+      schedule(): SubscriptionPoolScheduling | null {
+        if (strategy === 'weighted' && !request.reservePercent) return null;
+        const open = routeSchedulingCandidates(grouped.candidates, strategy, grouped);
+        const chosen = pickRouteMember(grouped.candidates, strategy, { ...grouped, weightCounters: counters }).key;
+        const next = open.find(member => member.key === chosen);
+        return { version: 1, accounts: next && pinned === undefined ? open.length : 0, running: next?.running ?? 0,
+          totalRunning: grouped.candidates.reduce((sum, member) => sum + member.running, 0),
+          full: pinned === undefined && routeMembersFull(grouped.candidates, grouped),
+          urgency: next?.urgency ?? null, fiveHourTight: next ? fiveHourTightFor(next) : false, headroom: next?.headroom ?? null,
+          ...(next?.minWindowLeft !== undefined ? { minWindowLeft: next.minWindowLeft } : {}) };
+      },
+      pick(): { selected: string; step?: RouteWeightStep } {
+        const picked = pinned === undefined ? pickRouteMember(grouped.candidates, strategy, { ...grouped, weightCounters: counters }) : null;
+        let choice = pinned ?? picked?.key ?? null;
+        if (freshBlocked && !freshExcluded && !choice) {
+          members = build(false, true);
+          pinned = bound!.id;
+          choice = pinned;
+        }
+        const member = members.find(entry => entry.id === choice);
+        if (!choice && pinned === undefined && routeMembersFull(grouped.candidates, grouped)) throw new Error(FULL);
+        if (!choice || !member || !member.usable || member.paused) {
+          const reserve = member ? [member] : members.filter(entry => !entry.paused && !grouped.exclude.has(entry.id));
+          if (reserve.some(entry => entry.belowReserve))
+            throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+          if (pinned === undefined) throw new Error(NO_ACCOUNT);
+          if (!member || (member.unavailable && !member.connectionId))
+            throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+          if (member.signingIn) throw new Error(SIGNING_IN);
+          if (!member.authenticated) throw new Error(member.connectionId ? API_UNAVAILABLE : LOGIN_REQUIRED);
+          throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request');
+        }
+        return { selected: choice, ...(picked?.weightStep ? { step: picked.weightStep } : {}) };
+      },
+    };
+  }
+
+  function lease(request: Request, selected: string, check: Check): MixedAccountLease {
+    const api = apiKeyPoolMember(selected);
+    const revision = api ? ports.apiKeys.revision(api.connectionId) : undefined;
+    const token = Symbol(selected);
+    const active = running.get(selected) ?? new Set<symbol>();
+    let released = false;
+    const disconnected = (pool: SubscriptionPoolConfig | null) => !pool
+      || (pool.disconnected === true && accountProviderId('openai', selected) === 'openai')
+      || !pool.accounts.some(account => account.id === selected)
+      || (selected === 'default' && !defaultAccountBound(pool));
+    const assertCurrent = (model = request.model, modelSwitch = false) => {
+      live();
+      if (released) refused();
+      if (api) {
+        const member = apiKeyPoolMember(selected);
+        const detached = !request.remote && member?.providerId === api.connectionId
+          && request.keys.some(key => readAccountBinding(key, 'openai')?.accountId === selected);
+        if ((member?.providerId !== request.selectionProvider && !detached) || member?.connectionId !== api.connectionId
+          || ports.apiKeys.revision(api.connectionId) !== revision || !ports.apiKeys.hasKey(api.connectionId, request.agent)
+          || !routeAdmits(request, api.connectionId, model)
+          || (modelSwitch && !ports.apiKeys.usable(api.connectionId, apiKeyEngineModel(model, request.agent), request.agent)))
+          throw new Error(API_UNAVAILABLE);
+        return;
+      }
+      if (disconnected(readPool('openai'))) throw new Error(DISCONNECTED);
+      if ((request.remote || modelSwitch) && !legacyCanRun(request, selected, modelSwitch, model))
+        throw new Error(request.remote ? 'Subscription account remote access was revoked' : 'Subscription account does not allow this model');
+    };
+    const linkedLogin = () => readPool('openai')?.accounts.find(entry => entry.id === selected)?.linkedLogin;
+    const assertIdentity = (info: MixedSubscriptionFacts | undefined) => {
+      const linked = linkedLogin();
+      if (linked && (!info?.authenticated || info.identity?.trim().toLowerCase() !== linked.identity.toLowerCase()
+        || (linked.accountKey !== undefined && info.accountKey !== linked.accountKey)))
+        throw new Error(LOGIN_REQUIRED);
+    };
+    const linked = !api && linkedLogin() !== undefined;
+    const handle: MixedAccountLease = {
+      accountId: selected,
+      ...(api ? { apiConnectionId: api.connectionId } : {}),
+      assertDispatchable(model?: string) {
+        assertCurrent(model, model !== undefined && model !== request.model);
+        const account = api ? apiKeyPoolMember(selected) : readPool('openai')?.accounts.find(entry => entry.id === selected);
+        if (account?.paused)
+          throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
+        if (api && ports.apiKeys.unavailable(api.connectionId, request.agent)) throw new Error(API_UNAVAILABLE);
+        if (api) return;
+        if (known.get(selected)?.signingIn) throw new Error(SIGNING_IN);
+        assertIdentity(known.get(selected));
+      },
+      ...(linked ? {
+        async verifyLinkedLogin() {
+          assertCurrent();
+          const info = ports.subscription ? await ports.subscription(selected, check) : null;
+          check();
+          assertCurrent();
+          assertIdentity(remember(selected, info));
+        },
+      } : {}),
+      async bind(keys, beforeWrite) {
+        assertCurrent();
+        await writeAccountBindings(keys, 'openai', selected, request.ref.providerId, () => {
+          assertCurrent();
+          beforeWrite?.();
+          ports.assertWritable();
+        });
+        assertCurrent();
+      },
+      running(value) {
+        if (released) return;
+        const before = active.has(token);
+        if (value) active.add(token);
+        else active.delete(token);
+        if (before !== active.has(token)) changed(request.ref.providerId);
+      },
+      release() {
+        if (released) return;
+        released = true;
+        const freed = active.delete(token);
+        if (!active.size && running.get(selected) === active) running.delete(selected);
+        if (freed) changed(request.ref.providerId);
+      },
+      observeFailure(error, failedModel, phase) {
+        try { assertCurrent(); } catch { return false; }
+        const signals = providerGroupFailureSignals(error);
+        const decision = decideProviderGroupFailure(signals, phase);
+        if (decision.action !== 'switch') return false;
+        if (api) return decision.cause === 'auth' || decision.cause === 'usage-limit' || decision.cause === 'overload';
+        if (!decision.cool) return true;
+        const at = now();
+        const usageLimit = decision.cause === 'usage-limit';
+        const resetAt = usageLimit ? readTurnUsageResetAt(signals, at) : null;
+        const until = !usageLimit ? at + PROVIDER_GROUP_FAILURE_COOLDOWN_MS
+          : resetAt !== null && resetAt > at ? resetAt : at + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
+        const scope = usageLimit ? coolingScope(bare(failedModel)) : '';
+        const scopes = currentCooling(cooling.get(selected), at);
+        const previous = scopes[scope] ?? 0;
+        delete scopes[scope];
+        scopes[scope] = Math.max(previous, until);
+        cooling.set(selected, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
+        if (decision.cause === 'auth') authCooling.set(selected, Math.max(authCooling.get(selected) ?? 0, until));
+        changed(request.ref.providerId);
+        return true;
+      },
+    };
+    running.set(selected, active);
+    active.add(token);
+    try {
+      changed(request.ref.providerId);
+    } catch (error) {
+      handle.release();
+      throw error;
+    }
+    return handle;
+  }
+
+  const acquire: AcquireMixedAccount = async (providerId, model, keys, control, options, check) => {
+    check();
+    if (control !== false) refused();
+    const request = prepare(providerId, model, keys, options);
+    const facts = await readFacts(request, check);
+    const { selected, step } = plan(request, facts).pick();
+    check();
+    live();
+    lastPicked.set(request.selectionProvider, selected);
+    if (step?.pickedKey === selected) weights.set(request.selectionProvider, applyRouteWeightStep(weights.get(request.selectionProvider), step));
+    return lease(request, selected, check);
+  };
+
+  return {
+    acquire,
+    readSubscriptionPoolScheduling: (async (providerId, model, options = {}) => {
+      live();
+      if (options.capability || resolveSubscriptionPoolProvider(providerId)?.kind !== 'openai' || !readPool('openai')) return null;
+      const request = { ...prepare(providerId, model, [], {
+        includeApiKeys: true, agent: options.agent ?? (model.startsWith('chatgpt/') ? 'pi' : 'codex'),
+        remote: options.remote === true, ownComputer: options.ownComputer === true, resuming: false, exclude: new Set(),
+        ...(options.reservePercent ? { reservePercent: options.reservePercent } : {}),
+      }), creditsFallback: options.excludeCreditsFallback !== true };
+      const facts = await readFacts(request, live);
+      return plan(request, facts).schedule();
+    }) satisfies ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'],
+    load(accountId: string): number {
+      return runningOf(accountId);
+    },
+    close() {
+      closed = true;
+      running.clear();
+    },
+  };
+}
