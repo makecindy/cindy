@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -183,10 +183,15 @@ it('omits the page drag strip when ContentHeader is visible and keeps header con
   }
 });
 
-it('offers a local takeover CTA when an open message is routed to another computer', () => {
+function renderRemoteReply({ requested, claimed, processing }: {
+  requested: boolean;
+  claimed: boolean;
+  processing: boolean;
+}) {
   vi.stubGlobal('electronAPI', { getPeerInboxThread: async () => ({ ok: false }) });
   currentSnapshot = {
     ...baseSnapshot,
+    processing: processing ? ['remote-reply'] : [],
     messages: [{
       id: 'remote-reply',
       seq: '10',
@@ -199,6 +204,8 @@ it('offers a local takeover CTA when an open message is routed to another comput
       recalled: false,
       state: 'new',
       routeDeviceId: 'office',
+      requestedAt: requested ? new Date(4000).toISOString() : null,
+      claimed,
     }],
   };
 
@@ -207,7 +214,24 @@ it('offers a local takeover CTA when an open message is routed to another comput
       <PeerInboxFeatureLayout />
     </MemoryRouter>,
   );
+}
 
-  fireEvent.click(screen.getByRole('button', { name: 'peerInbox.detail.handleHere' }));
+it.each([false, true])('offers local takeover of an unclaimed remote reply (requested: %s)', async (requested) => {
+  renderRemoteReply({ requested, claimed: false, processing: false });
+
+  expect(screen.getByRole('button', { name: 'peerInbox.detail.handleOn' }).hasAttribute('disabled')).toBe(requested);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'peerInbox.detail.handleHere' }));
+  });
   expect(actMock).toHaveBeenCalledWith({ kind: 'handle', messageId: 'remote-reply', here: true });
+});
+
+it.each([
+  { claimed: true, processing: false },
+  { claimed: false, processing: true },
+])('prevents takeover while a remote reply is in progress (claimed: $claimed, processing: $processing)', (state) => {
+  renderRemoteReply({ requested: true, ...state });
+
+  expect(screen.queryByRole('button', { name: 'peerInbox.detail.handleHere' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'peerInbox.detail.handleOn' }).hasAttribute('disabled')).toBe(true);
 });

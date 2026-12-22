@@ -4068,7 +4068,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onArchiveProject?: () => void;
   }) => {
     swipeRegistry.closeOpenRow();
-    setProjectOptionsTarget(target);
+    pendingProjectOptionActionRef.current = null;
+    setProjectOptionsTarget({ ...target });
   }, [swipeRegistry]);
   const toggleProjectMuteFromOptions = useCallback(async (input: {
     deviceId: string;
@@ -4117,6 +4118,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, []);
   const openDeviceSectionOptions = useCallback((deviceId: string, title: string) => {
     swipeRegistry.closeOpenRow();
+    pendingDeviceOptionActionRef.current = null;
     setDeviceOptionsTarget({ deviceId, title });
   }, [swipeRegistry]);
   const closeDeviceSectionOptions = useCallback(() => {
@@ -5424,6 +5426,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             title={target?.title ?? ''}
             sections={sections}
             testID="home.projectOptionsSheet"
+            presentationKey={target}
+            closesOnSelect
             onClose={closeProjectOptions}
             onClosed={handleProjectOptionsClosed}
           />
@@ -5500,6 +5504,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             ) : undefined}
             sections={items.length > 0 ? [{ id: 'actions', items }] : []}
             testID="home.deviceOptionsSheet"
+            presentationKey={target}
+            closesOnSelect
             onClose={closeDeviceSectionOptions}
             onClosed={handleDeviceOptionsClosed}
           />
