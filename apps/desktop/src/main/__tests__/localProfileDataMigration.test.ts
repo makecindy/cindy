@@ -56,6 +56,32 @@ async function fixture(): Promise<{ root: string; deps: LocalProfileDataMigratio
   };
 }
 
+async function leaveDeletionOnlyInLog(target: string): Promise<void> {
+  const staging = `${target}.staging`;
+  const db = createBetterSqliteDatabase(staging);
+  try {
+    db.pragma('journal_mode = WAL');
+    db.pragma('wal_autocheckpoint = 0');
+    db.exec("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('removed before sign-in')");
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.exec('DELETE FROM notes');
+    await fs.copyFile(staging, target);
+    await fs.copyFile(`${staging}-wal`, `${target}-wal`);
+  } finally {
+    db.close();
+  }
+  await fs.rm(staging, { force: true });
+}
+
+function countNotes(file: string): number {
+  const db = createBetterSqliteDatabase(file, { fileMustExist: true });
+  try {
+    return db.prepare('SELECT count(*) FROM notes').pluck().get() as number;
+  } finally {
+    db.close();
+  }
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
@@ -936,15 +962,15 @@ describe('adoptLocalProfileDatabase', () => {
   it('sets an empty cloud database aside only after the guest source is proven', async () => {
     const { root, deps } = await fixture();
     deps.fs.rename = (source, target) => fs.rename(source, target);
+    deps.fs.consolidateDatabase = createProductionLocalProfileDataMigrationDeps(root, 'cindy').fs.consolidateDatabase;
     const target = path.join(root, 'cindy-owner-a.db');
-    await fs.writeFile(target, 'empty-cloud-db');
-    await fs.writeFile(`${target}-wal`, 'empty-cloud-wal');
+    await leaveDeletionOnlyInLog(target);
     const replaceEmptyTarget = vi.fn(() => true);
 
     await expect(adoptLocalProfileDatabase('owner-a', deps, { replaceEmptyTarget })).resolves.toEqual({
       status: 'no-local-db',
     });
-    await expect(fs.readFile(target, 'utf8')).resolves.toBe('empty-cloud-db');
+    await expect(fs.access(`${target}-wal`)).resolves.toBeUndefined();
 
     await fs.writeFile(path.join(root, 'cindy-local-v1.db'), 'local-db');
     await expect(adoptLocalProfileDatabase('owner-a', deps, { replaceEmptyTarget })).resolves.toMatchObject({
@@ -953,12 +979,29 @@ describe('adoptLocalProfileDatabase', () => {
     expect(replaceEmptyTarget).toHaveBeenCalledWith(target);
     await expect(fs.readFile(target, 'utf8')).resolves.toBe('local-db');
     await expect(fs.access(`${target}-wal`)).rejects.toThrow();
+    await expect(fs.access(`${target}-shm`)).rejects.toThrow();
     const asideFiles = (await fs.readdir(root)).filter((name) =>
       name.startsWith('cindy-owner-a.db.before-guest-adoption-'),
     );
-    expect(asideFiles).toHaveLength(2);
-    const asideMain = asideFiles.find((name) => !name.endsWith('-wal'));
-    await expect(fs.readFile(path.join(root, asideMain ?? ''), 'utf8')).resolves.toBe('empty-cloud-db');
+    expect(asideFiles).toHaveLength(1);
+    expect(countNotes(path.join(root, asideFiles[0] ?? ''))).toBe(0);
+  });
+
+  it('never brings back rows an empty cloud database deleted when setting it aside fails', async () => {
+    const { root, deps } = await fixture();
+    deps.fs.consolidateDatabase = createProductionLocalProfileDataMigrationDeps(root, 'cindy').fs.consolidateDatabase;
+    const target = path.join(root, 'cindy-owner-a.db');
+    await leaveDeletionOnlyInLog(target);
+    deps.fs.rename = async (source, destination) => {
+      if (source === target) throw Object.assign(new Error('fixture rename failure'), { code: 'EBUSY' });
+      await fs.rename(source, destination);
+    };
+    await fs.writeFile(path.join(root, 'cindy-local-v1.db'), 'local-db');
+
+    await expect(
+      adoptLocalProfileDatabase('owner-a', deps, { replaceEmptyTarget: () => true }),
+    ).resolves.toMatchObject({ status: 'failed' });
+    expect(countNotes(target)).toBe(0);
   });
 
   it('keeps a cloud database that is not confirmed empty', async () => {

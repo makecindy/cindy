@@ -48,6 +48,7 @@ export interface LocalProfileDataMigrationFs {
     selection: GuestAdoptionDbSelection,
     onProgress?: (fraction: number) => void,
   ): Promise<void>;
+  consolidateDatabase?(file: string): Promise<void>;
   rename?(source: string, target: string): Promise<void>;
 }
 
@@ -177,6 +178,18 @@ const realFs: LocalProfileDataMigrationFs = {
   },
   removeIfExists: (file) => fs.promises.rm(file, { force: true }),
   pruneDatabase: (file, selection, onProgress) => pruneGuestAdoptionSnapshot(file, selection, onProgress),
+  consolidateDatabase: async (file) => {
+    const db = createBetterSqliteDatabase(file, { fileMustExist: true });
+    try {
+      const [checkpoint] = db.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[];
+      if (checkpoint && checkpoint.busy !== 0) throw new Error('database log is still in use');
+      if (db.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') {
+        throw new Error('database could not leave WAL mode');
+      }
+    } finally {
+      db.close();
+    }
+  },
   rename: (source, target) => fs.promises.rename(source, target),
 };
 
@@ -1094,13 +1107,15 @@ async function setAsideEmptyTargetDatabase(
   deps: LocalProfileDataMigrationDeps,
   targetDb: string,
 ): Promise<void> {
-  if (!deps.fs.rename) throw new Error('empty target database replacement is unavailable');
-  const backup = `${targetDb}.before-guest-adoption-${Date.now()}-${randomUUID().slice(0, 8)}`;
-  for (const suffix of DB_SIDECAR_SUFFIXES) {
-    if (await deps.fs.pathExists(`${targetDb}${suffix}`)) {
-      await deps.fs.rename(`${targetDb}${suffix}`, `${backup}${suffix}`);
-    }
+  if (!deps.fs.rename || !deps.fs.consolidateDatabase) {
+    throw new Error('empty target database replacement is unavailable');
   }
+  await deps.fs.consolidateDatabase(targetDb);
+  if (await deps.fs.pathExists(`${targetDb}-wal`)) {
+    throw new Error('empty target database still has a write-ahead log');
+  }
+  await deps.fs.removeIfExists(`${targetDb}-shm`);
+  const backup = `${targetDb}.before-guest-adoption-${Date.now()}-${randomUUID().slice(0, 8)}`;
   await deps.fs.rename(targetDb, backup);
   syncMarkerDirectory(targetDb);
 }
