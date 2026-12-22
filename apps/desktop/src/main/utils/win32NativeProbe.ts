@@ -678,6 +678,13 @@ export function createWin32NativeProbe(
       const assignProcessToJobObject = native.assignProcessToJobObject;
       const queryInformationJobObject = native.queryInformationJobObject;
 
+      const closeHandle = (handle: Win32Handle): void => {
+        try {
+          native.closeHandle(handle);
+        } catch {
+          return;
+        }
+      };
       let job: Win32Handle;
       try {
         job = createJobObject(0, 0);
@@ -723,10 +730,7 @@ export function createWin32NativeProbe(
         native.closeHandle(job);
         return null;
       } finally {
-        try {
-          native.closeHandle(processHandle);
-        } catch {
-        }
+        closeHandle(processHandle);
       }
 
       let closed = false;
@@ -756,10 +760,7 @@ export function createWin32NativeProbe(
         close(): void {
           if (closed) return;
           closed = true;
-          try {
-            native.closeHandle(job);
-          } catch {
-          }
+          closeHandle(job);
         },
       };
     },

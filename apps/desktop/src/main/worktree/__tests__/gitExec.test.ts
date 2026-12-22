@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
-import { OperationBudget } from '../../utils/operationBudget';
+import { assertGitDirectoryReady, OperationBudget, quarantineGitDirectory } from '../../utils/operationBudget';
 import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -282,7 +282,7 @@ describe('gitExec timeoutMs', () => {
 
   it('quarantines only the affected repository when automatic cleanup cannot be confirmed', async () => {
     setPlatform('win32');
-    const state = installExecFileMock();
+    installExecFileMock();
     const budget = new OperationBudget(50);
     const pending = budget.run(() => enqueueGitRepoWrite('/uncertain-snapshot', () => gitExec(['status'], '/uncertain-snapshot')));
     probe(pending);
@@ -293,6 +293,29 @@ describe('gitExec timeoutMs', () => {
     expect(write).not.toHaveBeenCalled();
     await enqueueGitRepoWrite('/independent-snapshot', write);
     expect(write).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a new quarantine when a concurrent check finishes against an older probe set', async () => {
+    const dir = '/renewed-quarantine';
+    let recovered = false;
+    const cleanup = vi.fn<() => boolean | Promise<boolean>>()
+      .mockReturnValueOnce(true)
+      .mockImplementationOnce(async () => {
+        await Promise.resolve();
+        quarantineGitDirectory(dir, () => recovered);
+        return true;
+      });
+    quarantineGitDirectory(dir, cleanup);
+    const first = assertGitDirectoryReady(dir);
+    const second = assertGitDirectoryReady(dir);
+    try {
+      await first;
+      await expect(second).rejects.toThrow('cleanup unconfirmed');
+      await expect(assertGitDirectoryReady(dir)).rejects.toThrow('cleanup unconfirmed');
+    } finally {
+      recovered = true;
+      await assertGitDirectoryReady(dir);
+    }
   });
 
   it('releases a quarantined repository after the Windows job confirms cleanup', async () => {

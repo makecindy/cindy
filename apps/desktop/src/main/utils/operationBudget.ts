@@ -24,11 +24,11 @@ export async function assertGitDirectoryReady(dir: string): Promise<void> {
       try {
         if (await cleanupProbe()) probes.delete(cleanupProbe);
       } catch {
+        continue;
       }
     }
-    if (probes.size === 0) {
+    if (probes.size === 0 && uncertainGitDirectories.get(key) === probes) {
       uncertainGitDirectories.delete(key);
-      return;
     }
   }
   if (uncertainGitDirectories.has(key)) {
