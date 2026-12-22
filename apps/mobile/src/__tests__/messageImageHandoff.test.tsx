@@ -36,6 +36,8 @@ const pendingSource = ts.createSourceFile('pending.tsx', readFileSync(resolve(pr
 const hookCode = pendingSource.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'useThumbCellUri')!.getText(pendingSource);
 const componentCode = source.statements.filter((node) => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? '')).map((node) => node.getText(source).replace(/^export /, '')).join('\n') + '\n' + hookCode;
 const compiled = ts.transpileModule(componentCode, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+const trackingArgument = source.getFullText().match(/useTableDocumentList\(richContent, ([^;\n]+)\);/)![1]!;
+const tracksViewport = new Function('Platform', 'companion', `return ${trackingArgument};`) as (platform: { OS: string }, companion: boolean) => boolean;
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
@@ -184,6 +186,78 @@ describe('image frame continuity', () => {
       expect(next).toHaveBeenCalledOnce();
       expect(f.host.querySelector('[data-testid="message.mediaThumbFallback"]')).not.toBeNull();
     }
+  });
+
+  describe.each([
+    ['ios', false], ['ios', true], ['android', false], ['android', true],
+  ] as const)('retained image recovery on %s with companion=%s', (os, companion) => {
+    const track = tracksViewport({ OS: os }, companion);
+    const managed = (name: string) => `cindy-media://blobs/${name}.png`;
+    function retained() {
+      const f = fixture();
+      let version = 0;
+      const resolver = vi.fn(async (_media: { url: string }, _options: { forceRefresh: boolean }) => (
+        { url: `file:///v${++version}.png`, previewable: true }));
+      const show = (positioned: boolean, name = 'a') => act(async () => f.render(
+        <MessageHistoryPositioning.Provider value={positioned}>
+          <MessageListItemInViewportContext.Provider value={track ? positioned : null}>
+            <f.MediaPreview layout={f.layout} label="image" variant="attachment" onResolveRemoteMedia={resolver}
+              media={{ kind: 'image', url: managed(name), previewable: false }} />
+          </MessageListItemInViewportContext.Provider>
+        </MessageHistoryPositioning.Provider>,
+      ));
+      const fail = (n: number) => act(async () => f.handlers.get(`file:///v${n}.png`)!.onError());
+      const calls = () => resolver.mock.calls.map(([media, options]) => [media.url, options.forceRefresh]);
+      const image = () => f.host.querySelector('[data-image]')?.getAttribute('data-image');
+      const failed = () => f.host.querySelector('[data-testid="message.mediaThumbFallback"]') !== null;
+      return { show, fail, calls, image, failed };
+    }
+
+    it('tracks the viewport only for ordinary Android conversations', () => {
+      expect(track).toBe(os === 'android' && !companion);
+    });
+
+    it('waits while inactive, then refreshes once across repeated returns', async () => {
+      const f = retained();
+      await f.show(true);
+      await f.show(false);
+      await f.fail(1);
+      await f.fail(1);
+      await f.show(false);
+      expect(f.calls()).toEqual([[managed('a'), false]]);
+      expect(f.failed()).toBe(false);
+      for (const positioned of [true, false, true, false, true]) await f.show(positioned);
+      expect(f.calls()).toEqual([[managed('a'), false], [managed('a'), true]]);
+      expect(f.image()).toBe('file:///v2.png');
+      await f.fail(2);
+      await f.show(false);
+      await f.show(true);
+      expect(f.calls()).toHaveLength(2);
+      expect(f.failed()).toBe(true);
+    });
+
+    it('refreshes an active failure immediately and only once', async () => {
+      const f = retained();
+      await f.show(true);
+      await f.fail(1);
+      expect(f.calls()).toEqual([[managed('a'), false], [managed('a'), true]]);
+      expect(f.image()).toBe('file:///v2.png');
+    });
+
+    it('keeps the first load timing and drops a waiting refresh when the image changes', async () => {
+      const f = retained();
+      await f.show(false);
+      expect(f.calls()).toHaveLength(track ? 0 : 1);
+      await f.show(true);
+      expect(f.calls()).toEqual([[managed('a'), false]]);
+      await f.show(false);
+      await f.fail(1);
+      await f.show(false, 'b');
+      expect(f.calls()).toHaveLength(track ? 1 : 2);
+      await f.show(true, 'b');
+      expect(f.calls()).toEqual([[managed('a'), false], [managed('b'), false]]);
+      expect(f.image()).toBe('file:///v2.png');
+    });
   });
 
   it('keeps the displayed image and its single forced retry across viewport changes, then defers a hidden replacement', async () => {

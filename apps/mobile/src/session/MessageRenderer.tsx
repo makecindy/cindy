@@ -8909,10 +8909,11 @@ function MediaPreview({
       if (request && !request.forceRefresh && resolveState.status === 'loading') request.controller.abort();
       return;
     }
+    if (retryThumbnail && !positioning) return;
     if (request && !retryThumbnail) return;
     if (resolveState.status === 'ready' && resolvedSourceRef.current === media.url) return;
     resolveThumbnail(retryThumbnail);
-  }, [autoResolve, allowThumbnail, resolveThumbnail, resolveState.status, media.url, retryThumbnail]);
+  }, [autoResolve, allowThumbnail, positioning, resolveThumbnail, resolveState.status, media.url, retryThumbnail]);
 
   const phase = mediaThumbnailPhase(media,
     resolveState.status === 'ready' && resolvedSourceRef.current !== media.url ? { status: 'idle' } : resolveState,
@@ -8930,7 +8931,7 @@ function MediaPreview({
       return;
     }
     const refreshed = thumbnailRequest.current?.forceRefresh;
-    if (inViewport !== null) {
+    if (inViewport !== null || !positioning) {
       setResolveState(current => {
         if (current !== resolveState) return current;
         return refreshed ? { status: 'error' } : { status: 'retry', source: media.url };
@@ -8942,7 +8943,7 @@ function MediaPreview({
       return;
     }
     resolveThumbnail(true);
-  }, [media.previewable, media.url, onImageError, resolveThumbnail, inViewport, resolveState, setResolveState]);
+  }, [media.previewable, media.url, onImageError, resolveThumbnail, inViewport, positioning, resolveState, setResolveState]);
 
   const measuredThumbUri = useRef<string | null>(null);
   const activeThumb = useRef<string | null>(null);
