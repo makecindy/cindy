@@ -6,9 +6,18 @@ import { safeStringify } from './mapper.js';
 import { messages, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
-const authorityRolePredicate = sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`;
-const boundaryRolePredicate = sql`${messages.role} IN ('context_rebuild', 'agent_switch')`;
-const visibleRolePredicate = sql`${messages.role} IN ('user', 'assistant')`;
+
+function authorityRolePredicate() {
+  return sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`;
+}
+
+function boundaryRolePredicate() {
+  return sql`${messages.role} IN ('context_rebuild', 'agent_switch')`;
+}
+
+function visibleRolePredicate() {
+  return sql`${messages.role} IN ('user', 'assistant')`;
+}
 
 export interface AgentHandoffConsumedPorts {
   captureOwnerBroadcastScope(): DataOwnerBroadcastScope | null;
@@ -37,7 +46,7 @@ async function findLatestAgentHandoffBoundary(
     .where(
       and(
         eq(messages.sessionId, sessionId),
-        boundaryRolePredicate,
+        boundaryRolePredicate(),
         or(
           and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
           eq(messages.role, 'context_rebuild'),
@@ -98,7 +107,7 @@ export async function findPendingAgentHandoffEntry(sessionId: string): Promise<{
     .where(
       and(
         eq(messages.sessionId, sessionId),
-        authorityRolePredicate,
+        authorityRolePredicate(),
         eq(messages.role, 'user'),
         isNull(messages.rewindAt),
         sql`(${messages.createdAt}, ${messageRowid}) > (${boundary.createdAt}, ${boundary.rowid})`,
@@ -129,7 +138,7 @@ export async function findPendingForkOrigin(sessionId: string): Promise<string |
     .where(
       and(
         eq(messages.sessionId, sessionId),
-        visibleRolePredicate,
+        visibleRolePredicate(),
         eq(messages.role, 'assistant'),
         isNull(messages.rewindAt),
         gte(messages.createdAt, sessRow.createdAt),
@@ -144,7 +153,7 @@ export async function findPendingForkOrigin(sessionId: string): Promise<string |
       .where(
         and(
           eq(messages.sessionId, sessionId),
-          authorityRolePredicate,
+          authorityRolePredicate(),
           eq(messages.role, 'user'),
           isNull(messages.rewindAt),
           gte(messages.createdAt, sessRow.createdAt),
@@ -192,7 +201,7 @@ export async function markLatestAgentHandoffConsumedWithPorts(
     .where(
       and(
         eq(messages.sessionId, sessionId),
-        boundaryRolePredicate,
+        boundaryRolePredicate(),
         or(
           and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
           eq(messages.role, 'context_rebuild'),

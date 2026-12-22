@@ -509,6 +509,12 @@ describe('partial index query plans for handoff, auto-review, projection, and qu
           );
         }
       }
+      const unionEarlierPlan = plans.find(({ sql }) => sql.includes('union all'))?.plan;
+      expect(unionEarlierPlan).toBeDefined();
+      expect(unionEarlierPlan).toContain('MERGE (UNION ALL)');
+      expect(unionEarlierPlan).toContain('idx_messages_session_authority');
+      expect(unionEarlierPlan).toContain('idx_messages_active_error_tail');
+      expect(unionEarlierPlan).not.toContain('TEMP B-TREE');
       expect(plans.some(({ plan }) => plan.includes('idx_messages_session_authority'))).toBe(true);
       expect(plans.some(({ plan }) => plan.includes('idx_messages_session_boundary'))).toBe(true);
       expect(plans.some(({ plan }) => plan.includes('idx_messages_active_error_tail'))).toBe(true);
@@ -765,7 +771,57 @@ describe('partial index query plans for handoff, auto-review, projection, and qu
     expect(tiedSeekPlans.length).toBeGreaterThanOrEqual(2);
     for (const entry of followUps) {
       const plan = explain(entry).join('\n');
-      expect(plan).not.toMatch(/idx_messages_session_created|\bSCAN messages\b/);
+      expect(plan).not.toMatch(/idx_messages_session_created|\bSCAN messages\b|TEMP B-TREE/);
+    }
+  });
+
+  it('buffers authority receipt candidates across error batches without re-scanning', async () => {
+    const { sqlite, captured, explain } = createInstrumentedHarness();
+    sqlite.prepare("INSERT INTO sessions (id, title, source, created_at) VALUES ('s-err-many', 'ManyErr', 'desktop', 1)").run();
+    const insertMsg = sqlite.prepare(
+      `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at)
+       VALUES (?, ?, 's-err-many', ?, ?, ?, ?, NULL)`,
+    );
+    sqlite.transaction(() => {
+      insertMsg.run(
+        'u-old',
+        'u-old',
+        'user',
+        'Keep original scope',
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Keep original scope' }),
+        10,
+      );
+      for (let i = 1; i <= 200; i += 1) {
+        insertMsg.run(`early-tool-${i}`, `early-tool-${i}`, 'tool_result', '{}', null, 15);
+      }
+      for (let i = 1; i <= 260; i += 1) {
+        const at = i <= 130 ? 20 : 30;
+        insertMsg.run(`err-${i}`, `err-${i}`, 'error', 'network timeout', null, at);
+        for (let j = 1; j <= 4; j += 1) {
+          insertMsg.run(`noise-${i}-${j}`, `noise-${i}-${j}`, 'tool_result', '{}', null, at);
+        }
+      }
+      for (let i = 1; i <= 2_050; i += 1) {
+        insertMsg.run(`tool-${i}`, `tool-${i}`, 'tool_result', '{}', null, 40 + i);
+      }
+    })();
+    sqlite.exec('ANALYZE');
+
+    captured.length = 0;
+    const replay = await readReplayHistoryPage('s-err-many');
+    expect(replay.complete).toBe(false);
+    expect(replay.messages.some((m) => m.clientId === 'u-old')).toBe(true);
+
+    const followUps = captured.splice(0).slice(1);
+    const authorityReceiptQueries = followUps.filter((entry) => entry.sql.includes('and json_valid("messages"."agent_meta")'));
+    expect(authorityReceiptQueries).toHaveLength(2);
+    const errorBatchQueries = followUps.filter(
+      (entry) => entry.sql.includes(`"messages"."role" = 'error'`) && !entry.sql.includes('union all'),
+    );
+    expect(errorBatchQueries.length).toBeGreaterThanOrEqual(8);
+    for (const entry of followUps) {
+      const plan = explain(entry).join('\n');
+      expect(plan).not.toMatch(/idx_messages_session_created|\bSCAN messages\b|TEMP B-TREE/);
     }
   });
 });
