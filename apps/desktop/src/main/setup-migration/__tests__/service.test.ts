@@ -255,6 +255,18 @@ describe('setup migration service', () => {
     expect(remote).not.toHaveBeenCalled();
   });
 
+  it('rechecks standalone Skills and distinguishes an unavailable scan from an empty installation', async () => {
+    const localSkills = vi.fn<SetupMigrationServiceDeps['localSkills']>()
+      .mockResolvedValueOnce(new Map([['deploy', { enabled: true }]]))
+      .mockRejectedValueOnce(new Error('scan failed'))
+      .mockResolvedValueOnce(new Map());
+    const { service } = harness({ localSkills });
+    const read = async () => (await service.preview('dev-old', 1)).skills[0].state;
+    expect(await read()).toBe('present');
+    expect(await read()).toBe('unavailable');
+    expect(await read()).toBe('ready');
+  });
+
   it('uses one directory read to validate and preview exactly the chosen source', async () => {
     const listDevices = vi.fn(async () => [device({ deviceId: 'another' }), device()]);
     const { service, remote } = harness({ listDevices });

@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "盡享或存",
+    "showAll": "觀諸文卷",
     "titleFallback": "遠端之卷",
     "workdirSuffix": " · 工作目錄",
     "footerOnline": "已連線 · 即時同步",
