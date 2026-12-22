@@ -1098,6 +1098,53 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toContain('session.entry.timedOut');
   });
 
+  it('retries a partial directory without a presence event and probes only new desktops', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValueOnce({ partial: true, devices: [makeDesktopDevice('other')] })
+      .mockResolvedValue({ devices: [makeDesktopDevice('other'), makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValueOnce(null).mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledTimes(2);
+    expect(state.openLink.mock.calls.map(([id]) => id)).toEqual(['other', 'mac']);
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('preserves a failed probe when a partial directory also contains an offline desktop', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValueOnce({ partial: true, devices: [makeDesktopDevice('mac'), makeDesktopDevice('old', { online: false })] })
+      .mockResolvedValue({ devices: [makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValue({ id: 'another-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(state.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+    expect(container.textContent).toContain('session.entry.failed');
+  });
+
+  it('bounds partial directory retries and never treats incomplete results as missing', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValue({ partial: true, devices: [] });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS - 1));
+    expect(state.readDeviceList).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain('session.entry.loading');
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(container.textContent).toContain('session.entry.timedOut');
+  });
+
+  it('cancels a partial directory retry at the original deadline', async () => {
+    vi.useFakeTimers();
+    const directory = deferred<{ partial: true; devices: [] }>();
+    state.readDeviceList.mockReturnValueOnce(directory.promise);
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS - 1));
+    await act(async () => directory.resolve({ partial: true, devices: [] }));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('session.entry.timedOut');
+  });
+
   it('bounds retries when the device directory stays unavailable', async () => {
     vi.useFakeTimers();
     state.readDeviceList.mockRejectedValue({ statusCode: 503 });

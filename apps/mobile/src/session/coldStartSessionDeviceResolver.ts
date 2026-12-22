@@ -41,8 +41,8 @@ async function* readSessionDirectories({ signal, isStale, readDeviceList }: Disc
     }
     if (roster) {
       yield roster;
-      if (!roster.stale || delay === undefined) return;
-      if (!waitForRefresh) {
+      if (delay === undefined) return;
+      if (roster.stale && !waitForRefresh) {
         waitForRefresh = true;
         continue;
       }
@@ -113,7 +113,7 @@ export async function resolveColdStartSessionDevice(request: Discovery): Promise
     if (cancelled()) return { status: 'waiting' };
     if (result.status === 'found') return result;
     if (result.status === 'failed') failed = true;
-    if (!roster.stale) {
+    if (!roster.stale && !roster.partial) {
       if (cachedUnavailable || result.status === 'waiting') return { status: 'waiting' };
       return { status: failed ? 'failed' : 'missing' };
     }
@@ -129,7 +129,7 @@ async function probeDirectory(
 ): Promise<Resolution> {
   const { signal, isStale } = request;
   const cancelled = () => signal.aborted || isStale();
-  let waiting = !roster.stale && !!roster.partial;
+  let waiting = false;
   let failed = false;
   const candidates: Candidate[] = [];
   for (const { device, canOpen, state } of toDeviceListItems(roster.devices, Date.now(), revokedDevicesStore.getSnapshot())) {
@@ -170,7 +170,7 @@ async function probeDirectory(
     const matches = await Promise.all(Array.from({ length: count }, worker));
     const match = matches.find(result => result !== undefined);
     if (match) return match;
-    if (roster.stale && failed) return { status: 'failed' };
+    if ((roster.stale || roster.partial) && failed) return { status: 'failed' };
     return { status: waiting ? 'waiting' : failed ? 'failed' : 'missing' };
   } finally {
     signal.removeEventListener('abort', stop);
