@@ -314,6 +314,20 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     expect(result).toEqual({ status: 200, text: JSON.stringify({ ok: true }) });
   });
 
+  it('connects directly to an IPv6 literal and keeps the brackets in the HTTP Host header', async () => {
+    const server = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ host: req.headers.host }));
+    });
+    const port = await listenOnFetchSafeLoopbackPort(server, '::1', {});
+    upstreamClose = () => new Promise<void>((resolve) => server.close(() => resolve()));
+    proxy = await createAnthropicCompatProxy({ upstream: `http://[::1]:${port}`, transformRequest: [] });
+
+    const result = await post(proxy.url, { model: 'x', input: 'hello' });
+    expect(result.status).toBe(200);
+    expect(new URL(`http://${JSON.parse(result.text).host}`).hostname).toBe('[::1]');
+  });
+
   it('reports a refused loopback upstream as "nothing is listening" with a stable code (#4100)', async () => {
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });
