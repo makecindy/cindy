@@ -214,6 +214,7 @@ export function createTranslationRelayRunner(deps: TranslationRelayRunnerDeps) {
         sessionId: params.sessionId,
         systemPrompt: params.systemPrompt,
         disableReasoning: true,
+        rejectTruncatedOutput: true,
         maxTokens: estimateMaxTokens(masked),
         timeoutMs: params.timeoutMs,
         signal: params.signal,

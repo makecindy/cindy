@@ -166,6 +166,7 @@ export interface FinishSessionTerminalEventDeps {
     sessionId: string,
     clientId: string,
     replyText: string,
+    options?: { preferPersistedContent?: boolean },
   ) => void;
   readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'handleWorkerTerminalTurn' | 'noteWorkerProductTerminal'> | null;
 }
@@ -528,19 +529,29 @@ export function finishSessionTerminalEvent(
       const replyText = typeof doneResult === 'string' && doneResult.length > 0
         ? doneResult
         : workerTerminalFinalText;
+      let hookPromise: Promise<void> | undefined;
       if (replyText.length > 0 && hasEnabledGhostAssistantHook()) {
         const turnModel =
           deps.turnModelPromiseBySession.get(session.id) ??
           Promise.resolve(session.model || 'unknown');
         const assistantPersistId = turnAssistantPersistId;
-        withGhostAssistantHookModel(turnModel, () => {
-          runGhostAssistantReplyHook(session.id, assistantPersistId, replyText);
-        });
+        hookPromise = withGhostAssistantHookModel(turnModel, () =>
+          runGhostAssistantReplyHook(session.id, assistantPersistId, replyText),
+        );
       }
       if (deps.onCompletedAssistantReplyForTranslation) {
         const assistantPersistId = turnAssistantPersistId;
-        void drainPersistQueue().then(() => {
-          deps.onCompletedAssistantReplyForTranslation?.(session.id, assistantPersistId, replyText);
+        const hadHook = Boolean(hookPromise);
+        void drainPersistQueue().then(async () => {
+          if (hookPromise) {
+            await hookPromise.catch(() => undefined);
+          }
+          deps.onCompletedAssistantReplyForTranslation?.(
+            session.id,
+            assistantPersistId,
+            replyText,
+            hadHook ? { preferPersistedContent: true } : undefined,
+          );
         });
       }
     }

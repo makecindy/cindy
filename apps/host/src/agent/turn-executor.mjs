@@ -45,7 +45,6 @@ import {
   createTranslationRelayOutputOrchestrator,
   createTranslationRelayTurnRegistry,
 } from '../../../desktop/src/main/maker-ipc/translationRelayOutputCore.ts';
-import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { orcaTeamRosterNotes } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
 import { latestVisiblePreview } from '../../../desktop/src/main/localDb/latestMessageText.ts';
@@ -192,10 +191,9 @@ export function createTurnExecutor(deps) {
         getUiLocale: () => deps.getResolvedMainLocale?.() ?? null,
         translateAssistantOutput: (params) => translationRelayRunner.translateAssistantOutputFromEnglish(params),
         readMessageContent: (sid, cid) => readMessageContentRow(getDbClient(), sid, cid),
-        persistAssistantTranslation: async (sid, cid, update) => {
-          await behindDurableWrites(sid, `translation-relay:${sid}:${cid}`, () =>
-            applyMessageTranslationRelayRow(getDbClient(), sid, cid, update));
-        },
+        persistAssistantTranslation: (sid, cid, update) =>
+          behindDurableWrites(sid, `translation-relay:${sid}:${cid}`, () =>
+            applyMessageTranslationRelayRow(getDbClient(), sid, cid, update)),
         broadcastUpdate: publishTranslationRelayUpdate,
         refreshSessionListPreview: async (sid) => {
           const latest = await latestVisiblePreview(sid);

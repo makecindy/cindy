@@ -22,11 +22,17 @@ import {
   translationRelayNativeName,
   type TranslationRelayTargetLanguage,
 } from '../../../shared/translationRelaySettings';
+import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
+import { useSettingDefinition } from './useSettingDefinition';
 
 const log = createLogger('TranslationRelaySection');
 
 export function TranslationRelaySection() {
   const { t } = useTranslation();
+  const sectionSetting = useSettingDefinition(personalizationDetailsSettings.translationRelayTitle, t);
+  const enableSetting = useSettingDefinition(personalizationDetailsSettings.translationRelayEnableLabel, t);
+  const targetLanguageSetting = useSettingDefinition(personalizationDetailsSettings.translationRelayTargetLanguageLabel, t);
+  const baseModelSetting = useSettingDefinition(personalizationDetailsSettings.translationRelayBaseModelLabel, t);
   const { settings, pending, update } = useTranslationRelaySettings();
   const auxiliaryRevision = useAppSettingsRevision('auxiliary-models');
   const dataOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -89,13 +95,7 @@ export function TranslationRelaySection() {
     [t],
   );
 
-  const modelModeOptions = useMemo(
-    () => [
-      { value: 'auxiliary', label: t('settings.translationRelay.modelFollowAuxiliary') },
-      { value: 'custom', label: t('settings.translationRelay.modelCustom') },
-    ],
-    [t],
-  );
+  const modelModeOptions = baseModelSetting.options;
 
   if (!settings) return null;
 
@@ -104,31 +104,35 @@ export function TranslationRelaySection() {
 
   return (
     <SettingsSection
-      title={t('settings.translationRelay.title')}
-      description={t('settings.translationRelay.description')}
+      title={sectionSetting.title}
+      description={sectionSetting.description}
     >
       <SettingsCard>
         <SettingsRow
-          title={t('settings.translationRelay.enableLabel')}
-          hint={t('settings.translationRelay.enableDescription')}
+          {...enableSetting.anchorProps}
+          title={enableSetting.title}
+          hint={enableSetting.description}
           trailing={
             <Switch
+              {...enableSetting.controlProps}
               checked={settings.enabled}
               disabled={pending}
               onCheckedChange={(checked) => {
                 void update({ enabled: checked });
               }}
-              aria-label={t('settings.translationRelay.enableLabel')}
+              aria-label={enableSetting.title}
             />
           }
         />
         <SettingsRow
-          title={t('settings.translationRelay.targetLanguageLabel')}
-          hint={t('settings.translationRelay.targetLanguageDescription')}
+          {...targetLanguageSetting.anchorProps}
+          title={targetLanguageSetting.title}
+          hint={targetLanguageSetting.description}
           trailing={
             <div className={cn(MODEL_FIELD_MIN_WIDTH_CLASS, 'w-full sm:w-auto')}>
               <Select
-                label={t('settings.translationRelay.targetLanguageLabel')}
+                {...targetLanguageSetting.controlProps}
+                label={targetLanguageSetting.title}
                 value={settings.targetLanguage}
                 onValueChange={(value) => {
                   void update({ targetLanguage: value as TranslationRelayTargetLanguage });
@@ -140,13 +144,15 @@ export function TranslationRelaySection() {
           }
         />
         <SettingsRow
-          title={t('settings.translationRelay.baseModelLabel')}
-          hint={t('settings.translationRelay.baseModelDescription')}
+          {...baseModelSetting.anchorProps}
+          title={baseModelSetting.title}
+          hint={baseModelSetting.description}
           trailing={
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:items-end">
               <div className={cn(MODEL_FIELD_MIN_WIDTH_CLASS, 'w-full sm:w-auto')}>
                 <Select
-                  label={t('settings.translationRelay.baseModelLabel')}
+                  {...baseModelSetting.controlProps}
+                  label={baseModelSetting.title}
                   value={useCustomModel ? 'custom' : 'auxiliary'}
                   onValueChange={(value) => {
                     if (value === 'auxiliary') {
@@ -162,7 +168,8 @@ export function TranslationRelaySection() {
               {useCustomModel && (
                 <div className={cn(MODEL_FIELD_MIN_WIDTH_CLASS, 'w-full sm:w-auto')}>
                   <OneshotModelPinPicker
-                    ariaLabel={t('settings.translationRelay.baseModelLabel')}
+                    {...baseModelSetting.controlProps}
+                    ariaLabel={baseModelSetting.title}
                     defaultOptionLabel={t('settings.translationRelay.modelFollowAuxiliary')}
                     value={settings.model}
                     options={options}

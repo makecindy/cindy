@@ -159,4 +159,59 @@ describe('translationRelayOutputCore', () => {
     expect(broadcasts).toHaveLength(1);
     expect(broadcasts[0].status).toBe('pending');
   });
+
+  it('suppresses done broadcast and preview refresh when persist guard rejects a deleted message', async () => {
+    const broadcasts: TranslationRelayUpdatePayload[] = [];
+    const refreshSessionListPreview = vi.fn(async () => undefined);
+    const orchestrator = createTranslationRelayOutputOrchestrator({
+      turnRegistry: createTranslationRelayTurnRegistry(),
+      readSettings: () => ({ enabled: true, targetLanguage: 'zh-CN', model: '' }),
+      getUiLocale: () => 'zh-CN',
+      translateAssistantOutput: vi.fn(async () => ({
+        status: 'translated' as const,
+        text: '不应复活已删除消息',
+      })),
+      persistAssistantTranslation: vi.fn(async () => false),
+      broadcastUpdate: (payload) => broadcasts.push(payload),
+      refreshSessionListPreview,
+    });
+
+    await orchestrator.translateCompletedAssistantReply('s6', 'a6', 'Deleted mid-flight');
+    expect(broadcasts).toHaveLength(1);
+    expect(broadcasts[0].status).toBe('pending');
+    expect(refreshSessionListPreview).not.toHaveBeenCalled();
+  });
+
+  it('reads post-hook persisted content when preferPersistedContent is enabled and skips if deleted', async () => {
+    const readMessageContent = vi.fn<() => Promise<string | null>>(async () => 'Rewritten by plugin.');
+    const translateAssistantOutput = vi.fn(async ({ text }: { text: string }) => ({
+      status: 'translated' as const,
+      text: `译:${text}`,
+    }));
+    const persistAssistantTranslation = vi.fn(async () => true);
+
+    const orchestrator = createTranslationRelayOutputOrchestrator({
+      turnRegistry: createTranslationRelayTurnRegistry(),
+      readSettings: () => ({ enabled: true, targetLanguage: 'zh-CN', model: '' }),
+      getUiLocale: () => 'zh-CN',
+      readMessageContent,
+      translateAssistantOutput,
+      persistAssistantTranslation,
+      broadcastUpdate: vi.fn(),
+    });
+
+    await orchestrator.translateCompletedAssistantReply('s7', 'a7', 'Original before hook.', {
+      preferPersistedContent: true,
+    });
+    expect(translateAssistantOutput).toHaveBeenCalledWith(expect.objectContaining({
+      text: 'Rewritten by plugin.',
+    }));
+
+    readMessageContent.mockResolvedValueOnce(null);
+    translateAssistantOutput.mockClear();
+    await orchestrator.translateCompletedAssistantReply('s7', 'a8', 'Deleted before translation.', {
+      preferPersistedContent: true,
+    });
+    expect(translateAssistantOutput).not.toHaveBeenCalled();
+  });
 });

@@ -8537,7 +8537,12 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   onSilentTurnSettled: (sessionId: string) => {
     getAgentIslandService()?.releaseSilentTurnHold(sessionId);
   },
-  onCompletedAssistantReplyForTranslation: (sessionId: string, clientId: string, replyText: string) => {
+  onCompletedAssistantReplyForTranslation: (
+    sessionId: string,
+    clientId: string,
+    replyText: string,
+    options?: { preferPersistedContent?: boolean },
+  ) => {
     const ownerScope = captureDataOwnerBroadcastScope();
     const orchestrator = createTranslationRelayOutputOrchestrator({
       turnRegistry: desktopTranslationRelayTurnRegistry,
@@ -8545,9 +8550,8 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
       getUiLocale: () => getResolvedMainLocale(),
       translateAssistantOutput: (params) => desktopTranslationRelayRunner.translateAssistantOutputFromEnglish(params),
       readMessageContent: (sid, cid) => readMessageContentRow(getDbClient(), sid, cid),
-      persistAssistantTranslation: async (sid, cid, update) => {
-        await applyMessageTranslationRelayRow(getDbClient(), sid, cid, update);
-      },
+      persistAssistantTranslation: (sid, cid, update) =>
+        applyMessageTranslationRelayRow(getDbClient(), sid, cid, update),
       broadcastUpdate: (payload) => {
         broadcastToAllWindows(MAKER_PUSH.TRANSLATION_RELAY_UPDATED, payload);
       },
@@ -8555,7 +8559,7 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
       isCurrent: () => isDataOwnerBroadcastScopeCurrent(ownerScope),
       log,
     });
-    void orchestrator.translateCompletedAssistantReply(sessionId, clientId, replyText);
+    void orchestrator.translateCompletedAssistantReply(sessionId, clientId, replyText, options);
   },
   get contextOverflowRolloverHolder() {
     return contextOverflowRolloverHolder;

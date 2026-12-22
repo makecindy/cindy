@@ -105,6 +105,7 @@ describe('translationRelayCore', () => {
         source: 'translation-relay',
         sessionId: 's1',
         disableReasoning: true,
+        rejectTruncatedOutput: true,
       }),
     );
   });

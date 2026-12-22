@@ -52,7 +52,7 @@ export interface TranslationRelayOutputOrchestratorDeps {
     sessionId: string,
     clientId: string,
     update: { content?: string; translationRelay: MessageTranslationRelayMeta },
-  ): Promise<void>;
+  ): Promise<boolean | void>;
   broadcastUpdate(payload: TranslationRelayUpdatePayload): void;
   refreshSessionListPreview?(sessionId: string): Promise<void>;
   isCurrent?(): boolean;
@@ -70,6 +70,7 @@ export function createTranslationRelayOutputOrchestrator(
     sessionId: string,
     clientId: string,
     initialReplyText: string,
+    options?: { preferPersistedContent?: boolean },
   ): Promise<void> {
     if (!sessionId || !clientId) return;
     if (deps.isCurrent && !deps.isCurrent()) return;
@@ -89,9 +90,16 @@ export function createTranslationRelayOutputOrchestrator(
     }
 
     if (!targetLocale) return;
-    const replyText = initialReplyText.trim()
-      ? initialReplyText
-      : ((await deps.readMessageContent?.(sessionId, clientId)) ?? '');
+    let replyText = '';
+    if (options?.preferPersistedContent && deps.readMessageContent) {
+      const persisted = await deps.readMessageContent(sessionId, clientId);
+      if (persisted === null) return;
+      replyText = persisted;
+    } else if (initialReplyText.trim()) {
+      replyText = initialReplyText;
+    } else if (deps.readMessageContent) {
+      replyText = (await deps.readMessageContent(sessionId, clientId)) ?? '';
+    }
     if (!replyText.trim()) return;
     if (deps.isCurrent && !deps.isCurrent()) return;
     if (!shouldTranslateAssistantTextFromEnglish(replyText, targetLocale)) return;
@@ -138,10 +146,11 @@ export function createTranslationRelayOutputOrchestrator(
           translatedText: result.text,
           ...(result.model ? { model: result.model } : {}),
         };
-        await deps.persistAssistantTranslation(sessionId, clientId, {
+        const persisted = await deps.persistAssistantTranslation(sessionId, clientId, {
           content: result.text,
           translationRelay: doneMeta,
         });
+        if (persisted === false) return;
         if (deps.isCurrent && !deps.isCurrent()) return;
         deps.broadcastUpdate({
           sessionId,
@@ -163,9 +172,10 @@ export function createTranslationRelayOutputOrchestrator(
         ...(result.model ? { model: result.model } : {}),
         ...(result.errorReason ? { errorReason: result.errorReason } : {}),
       };
-      await deps.persistAssistantTranslation(sessionId, clientId, {
+      const persisted = await deps.persistAssistantTranslation(sessionId, clientId, {
         translationRelay: failedMeta,
       });
+      if (persisted === false) return;
       if (deps.isCurrent && !deps.isCurrent()) return;
       deps.broadcastUpdate({
         sessionId,

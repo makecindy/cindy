@@ -4143,10 +4143,10 @@ export function runGhostAssistantReplyHook(
   sessionId: string,
   clientId: string,
   text: string,
-): void {
+): Promise<void> {
   const ownerStamp = getGhostOwnerPushStamp();
   const isCurrent = () => isGhostOwnerStampCurrent(ownerStamp);
-  void runAssistantReplyHook(
+  return runAssistantReplyHook(
     {
       isCurrent,
       ownerScope: activeOwnerScopeKey,

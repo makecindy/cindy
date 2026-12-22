@@ -1745,7 +1745,7 @@ export function UserMessage({
                       </button>
                       {showTranslatedPrompt && (
                         <div
-                          className="max-w-full whitespace-pre-wrap break-words rounded-md border px-2.5 py-1.5 text-left text-12"
+                          className="max-w-full whitespace-pre-wrap break-words rounded-lg border px-2.5 py-1.5 text-left text-12"
                           style={{
                             borderColor: 'var(--border-default)',
                             backgroundColor: 'var(--surface-elevated)',

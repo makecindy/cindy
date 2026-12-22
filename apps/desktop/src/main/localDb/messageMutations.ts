@@ -280,7 +280,12 @@ export async function readMessageContentRow(
   const [row] = await client.drizzle
     .select({ content: messages.content })
     .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId), isNull(messages.rewindAt)))
+    .where(and(
+      eq(messages.sessionId, sessionId),
+      eq(messages.clientId, clientId),
+      eq(messages.role, 'assistant'),
+      isNull(messages.rewindAt),
+    ))
     .limit(1);
   return typeof row?.content === 'string' ? row.content : null;
 }
@@ -295,23 +300,22 @@ export async function applyMessageTranslationRelayRow(
   },
   assertCommit?: () => void,
 ): Promise<boolean> {
-  if (update.content !== undefined) {
-    const updated = await writeMessageContentRow(
-      client,
-      sessionId,
-      clientId,
-      update.content,
-      undefined,
-      assertCommit,
-    );
-    if (!updated) return false;
-  }
-  const patched = await patchMessageAgentMetaWithResultRow(
-    client,
-    sessionId,
-    clientId,
-    { translationRelay: update.translationRelay },
-    assertCommit,
-  );
-  return patched !== null;
+  const metaExpr = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN
+    CASE WHEN json_type(${messages.agentMeta}) = 'object' THEN ${messages.agentMeta} ELSE '{}' END
+    ELSE '{}' END`;
+  const nextAgentMeta = sql`json_set(${metaExpr}, '$.translationRelay', json(${JSON.stringify(update.translationRelay)}))`;
+  const setValues = update.content !== undefined
+    ? { content: safeStringify(update.content), agentMeta: nextAgentMeta }
+    : { agentMeta: nextAgentMeta };
+  const stmt = drizzleForWrite(client, assertCommit)
+    .update(messages)
+    .set(setValues)
+    .where(and(
+      eq(messages.sessionId, sessionId),
+      eq(messages.clientId, clientId),
+      eq(messages.role, 'assistant'),
+      isNull(messages.rewindAt),
+    ));
+  if (!client.drizzleWithPreSend) assertCommit?.();
+  return (await stmt.run()).changes > 0;
 }

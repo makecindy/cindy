@@ -20,7 +20,10 @@ export function OtherModelSettings({ onOpenBuddyDevice }: { onOpenBuddyDevice?(d
       <section id={personalizationDetailsSettings.auxiliaryModelsTitle.targetId} aria-label={t(personalizationSettings.auxiliaryModels.titleKey)}>
         <AuxiliaryModelSection key={`auxiliary-models:${mode}:${dataOwnerId ?? 'none'}`} />
       </section>
-      <section aria-label={t('settings.translationRelay.title')}>
+      <section
+        id={personalizationDetailsSettings.translationRelayTitle.targetId}
+        aria-label={t(personalizationDetailsSettings.translationRelayTitle.titleKey)}
+      >
         <TranslationRelaySection key={`translation-relay:${mode}:${dataOwnerId ?? 'none'}`} />
       </section>
       <BuddyModelSettings key={`buddy-models:${mode}:${dataOwnerId ?? 'none'}`} {...(onOpenBuddyDevice ? { onOpenDevice: onOpenBuddyDevice } : {})} />
