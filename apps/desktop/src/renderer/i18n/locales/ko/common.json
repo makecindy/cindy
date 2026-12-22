@@ -2396,7 +2396,8 @@
         "manageKeysTip": "특정 호스트 없이 SSH 키를 탐색·생성·잠금 해제할 수 있습니다",
         "pickKey": "로컬 키에서 선택",
         "autoConnect": "자동 연결",
-        "autoConnectTip": "활성화하면 {{appName}} 시작 시 이 호스트에 자동으로 연결됩니다."
+        "autoConnectTip": "활성화하면 {{appName}} 시작 시 이 호스트에 자동으로 연결됩니다.",
+        "autoConnectClientModeTip": "자동 연결은 단독으로 실행 중인 {{appName}} 데스크톱 앱에서만 설정할 수 있습니다."
       },
       "edit": {
         "title": "{{id}} 편집",

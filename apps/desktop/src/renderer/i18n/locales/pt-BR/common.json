@@ -2482,7 +2482,8 @@
         "manageKeysTip": "Explore, gere ou desbloqueie chaves SSH sem precisar de um host específico",
         "pickKey": "Escolher entre chaves locais",
         "autoConnect": "Conectar automaticamente",
-        "autoConnectTip": "Quando ativado, {{appName}} se conectará a este host ao iniciar."
+        "autoConnectTip": "Quando ativado, {{appName}} se conectará a este host ao iniciar.",
+        "autoConnectClientModeTip": "A conexão automática só pode ser configurada no aplicativo para desktop da {{appName}} rodando sozinho."
       },
       "edit": {
         "title": "Editar {{id}}",

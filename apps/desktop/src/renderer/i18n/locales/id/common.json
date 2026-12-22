@@ -2431,7 +2431,8 @@
         "manageKeysTip": "Jelajahi, buat, atau buka kunci SSH lokal tanpa perlu host tertentu",
         "pickKey": "Pilih dari kunci lokal",
         "autoConnect": "Sambung otomatis",
-        "autoConnectTip": "Jika dicentang, {{appName}} akan menyambung ke remote ini ketika mulai."
+        "autoConnectTip": "Jika dicentang, {{appName}} akan menyambung ke remote ini ketika mulai.",
+        "autoConnectClientModeTip": "Sambung otomatis hanya bisa diatur di aplikasi desktop {{appName}} yang berjalan sendiri."
       },
       "edit": {
         "title": "Ubah {{id}}",

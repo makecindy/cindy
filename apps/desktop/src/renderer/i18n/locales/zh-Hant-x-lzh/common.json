@@ -2396,7 +2396,8 @@
         "manageKeysTip": "不繫特定主機，亦可瀏覽／生成／解鎖本地 SSH 金鑰",
         "pickKey": "擇本地金鑰",
         "autoConnect": "自連",
-        "autoConnectTip": "勾之，則 {{appName}} 啟動時自連此遠端。"
+        "autoConnectTip": "勾之，則 {{appName}} 啟動時自連此遠端。",
+        "autoConnectClientModeTip": "自連唯可於單獨執行之 {{appName}} 電腦端設之。"
       },
       "edit": {
         "title": "修 {{id}}",

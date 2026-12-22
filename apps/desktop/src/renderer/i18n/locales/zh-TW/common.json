@@ -2396,7 +2396,8 @@
         "manageKeysTip": "不繫結具體主機就能瀏覽/生成/解鎖本地 SSH 金鑰",
         "pickKey": "從本地金鑰選一把",
         "autoConnect": "自動連線",
-        "autoConnectTip": "勾選後，{{appName}} 啟動時會自動連線此遠端。"
+        "autoConnectTip": "勾選後，{{appName}} 啟動時會自動連線此遠端。",
+        "autoConnectClientModeTip": "自動連線只能在單獨執行的 {{appName}} 電腦端中設定。"
       },
       "edit": {
         "title": "編輯 {{id}}",

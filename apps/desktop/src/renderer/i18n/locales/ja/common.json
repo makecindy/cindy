@@ -2396,7 +2396,8 @@
         "manageKeysTip": "特定のホストを指定せずに SSH 鍵を参照・生成・アンロックできます",
         "pickKey": "ローカルの鍵から選択",
         "autoConnect": "自動接続",
-        "autoConnectTip": "有効にすると、{{appName}} 起動時に自動接続します。"
+        "autoConnectTip": "有効にすると、{{appName}} 起動時に自動接続します。",
+        "autoConnectClientModeTip": "自動接続は、単独で起動している {{appName}} デスクトップアプリでのみ設定できます。"
       },
       "edit": {
         "title": "{{id}} を編集",

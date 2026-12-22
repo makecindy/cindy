@@ -2434,7 +2434,8 @@
         "manageKeysTip": "Browse, generate, or unlock SSH keys without needing a specific host",
         "pickKey": "Pick from local keys",
         "autoConnect": "Auto-connect",
-        "autoConnectTip": "When enabled, {{appName}} will connect this host on startup."
+        "autoConnectTip": "When enabled, {{appName}} will connect this host on startup.",
+        "autoConnectClientModeTip": "Auto-connect can only be set in the {{appName}} desktop app running on its own."
       },
       "edit": {
         "title": "Edit {{id}}",

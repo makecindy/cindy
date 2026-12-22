@@ -2434,7 +2434,8 @@
         "manageKeysTip": "SSH-Schlüssel ohne bestimmten Host durchsuchen, generieren oder entsperren",
         "pickKey": "Aus lokalen Schlüsseln auswählen",
         "autoConnect": "Automatisch verbinden",
-        "autoConnectTip": "Wenn aktiviert, verbindet sich {{appName}} beim Start mit diesem Host."
+        "autoConnectTip": "Wenn aktiviert, verbindet sich {{appName}} beim Start mit diesem Host.",
+        "autoConnectClientModeTip": "Die automatische Verbindung lässt sich nur in der eigenständig laufenden {{appName}}-Desktop-App einstellen."
       },
       "edit": {
         "title": "{{id}} bearbeiten",

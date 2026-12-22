@@ -2482,7 +2482,8 @@
         "manageKeysTip": "Parcourir, générer ou déverrouiller des clés SSH sans passer par un hôte précis",
         "pickKey": "Choisir parmi les clés locales",
         "autoConnect": "Connexion automatique",
-        "autoConnectTip": "Si cette option est activée, {{appName}} se connectera à cet hôte au démarrage."
+        "autoConnectTip": "Si cette option est activée, {{appName}} se connectera à cet hôte au démarrage.",
+        "autoConnectClientModeTip": "La connexion automatique se règle uniquement dans l’application de bureau {{appName}} lorsqu’elle s’exécute seule."
       },
       "edit": {
         "title": "Modifier {{id}}",

@@ -2482,7 +2482,8 @@
         "manageKeysTip": "Procurar, gerar ou desbloquear chaves SSH sem precisar de um anfitrião específico",
         "pickKey": "Escolher entre as chaves locais",
         "autoConnect": "Ligação automática",
-        "autoConnectTip": "Quando ativada, {{appName}} liga-se a este anfitrião ao iniciar."
+        "autoConnectTip": "Quando ativada, {{appName}} liga-se a este anfitrião ao iniciar.",
+        "autoConnectClientModeTip": "A ligação automática só pode ser configurada na aplicação de computador da {{appName}} a ser executada sozinha."
       },
       "edit": {
         "title": "Editar {{id}}",

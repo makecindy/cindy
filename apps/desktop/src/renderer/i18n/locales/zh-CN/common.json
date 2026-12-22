@@ -2396,7 +2396,8 @@
         "manageKeysTip": "不绑定具体主机就能浏览/生成/解锁本地 SSH 密钥",
         "pickKey": "从本地密钥选一把",
         "autoConnect": "自动连接",
-        "autoConnectTip": "勾选后，{{appName}} 启动时会自动连接此远端。"
+        "autoConnectTip": "勾选后，{{appName}} 启动时会自动连接此远端。",
+        "autoConnectClientModeTip": "自动连接只能在单独运行的 {{appName}} 电脑端中设置。"
       },
       "edit": {
         "title": "编辑 {{id}}",
