@@ -346,7 +346,8 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
         noteRoutedCatalogSuccess(availabilityTicket);
-        const stillUnchecked = !!cached && !lastCheckedAt.has(cached) && payload.providerContinuity?.stale === true;
+        const stillUnchecked = payload.providerContinuity?.stale === true
+          && (cached ? !lastCheckedAt.has(cached) : parseModelCatalogKey(deviceId) !== null);
         if (!stillUnchecked) lastCheckedAt.set(payload, Date.now());
         cache.set(deviceId, payload);
         displayCache.set(deviceId, payload);

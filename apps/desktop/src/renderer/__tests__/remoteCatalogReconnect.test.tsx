@@ -24,7 +24,7 @@ vi.mock('@/lib/logger', () => ({
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
-import { getCachedCapabilities, useAgentCapabilities } from '@/hooks/useAgentCapabilities';
+import { getCachedCapabilities, prefetchDeviceCapabilities, useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useControlledModelLocations } from '@/hooks/useControlledModelLocations';
 import { getCachedDeviceProviders, prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
@@ -414,5 +414,99 @@ describe('remote model catalog after a missed change notice', () => {
     await open();
     expect(catalogReads).toBe(readsBefore + 1);
     expect(usable()).toEqual(['Main']);
+  });
+
+  const remembered = (value: object) => ({ ...value, providerContinuity: { stale: true, remainingMs: 30 * 60_000 } });
+  const focus = () => act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const routedReadsDuring = async (run: () => Promise<unknown>) => {
+    const before = [routedReads, routedCapabilityReads];
+    await run();
+    await settle();
+    return [routedReads - before[0]!, routedCapabilityReads - before[1]!];
+  };
+  const fastMode = () => getCachedCapabilities('codex', ROUTE)?.hasFastMode ?? null;
+  const prefetchRoute = () => act(async () => {
+    await Promise.all([
+      prefetchDeviceProviders(ROUTE), prefetchDeviceProviders(ROUTE),
+      prefetchDeviceCapabilities(ROUTE, ['codex']), prefetchDeviceCapabilities(ROUTE, ['codex']),
+    ]);
+  });
+  const returnToRemembered = async (kind: keyof typeof reconnect) => {
+    await mount();
+    await leaveRoute(await mountRoute());
+    const restore = await reconnect[kind]();
+    await restore();
+    readRoutedCatalog = async () => remembered(reply(routedCatalog));
+    readRoutedCapabilities = async () => remembered(capabilities);
+    let view!: Awaited<ReturnType<typeof mountRoute>>;
+    expect(await routedReadsDuring(async () => { view = await mountRoute(); })).toEqual([1, 1]);
+    expect(names(ROUTE)).toEqual(['Routed']);
+    expect(fastMode()).toBe(false);
+    return view;
+  };
+
+  it.each(cases)('rechecks a controlled catalog first returned from memory after %s without polling', async (kind) => {
+    const view = await returnToRemembered(kind);
+    expect(await routedReadsDuring(() => act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); }))).toEqual([0, 0]);
+    expect(await routedReadsDuring(focus)).toEqual([1, 1]);
+    expect(await routedReadsDuring(prefetchRoute)).toEqual([1, 1]);
+    expect(await routedReadsDuring(async () => {
+      view.unmount();
+      await mountRoute();
+    })).toEqual([1, 1]);
+    expect(names(ROUTE)).toEqual(['Routed']);
+
+    routedCatalog = { Renamed: ['new'] };
+    readRoutedCatalog = async () => reply(routedCatalog);
+    readRoutedCapabilities = async () => ({ ...capabilities, hasFastMode: true });
+    expect(await routedReadsDuring(focus)).toEqual([1, 1]);
+    expect(names(ROUTE)).toEqual(['Renamed']);
+    expect(fastMode()).toBe(true);
+    expect(await routedReadsDuring(async () => { await focus(); await prefetchRoute(); })).toEqual([0, 0]);
+  });
+
+  it.each(cases)('clears a remembered controlled catalog when the recheck is refused after %s', async (kind) => {
+    const view = await returnToRemembered(kind);
+    readRoutedCatalog = async () => { throw new Error('[REMOTE_AGENT_SHARE_UNAVAILABLE] revoked'); };
+    readRoutedCapabilities = readRoutedCatalog;
+    expect(await routedReadsDuring(focus)).toEqual([1, 1]);
+    expect(names(ROUTE)).toBeNull();
+    expect(fastMode()).toBeNull();
+    expect(view.result.current.catalog?.providers).toEqual([]);
+    expect(view.result.current.capabilities.capabilities).toBeNull();
+    expect(await routedReadsDuring(focus)).toEqual([0, 0]);
+  });
+
+  const boundaries = {
+    'access is revoked': () => emit('onAccessRevoked', { deviceId: 'supplier' }),
+    'the account changes': () => act(async () => {
+      invalidateRemoteCatalogSnapshots();
+      setDataOwnerGeneration('other-owner', 2);
+      await vi.advanceTimersByTimeAsync(0);
+    }),
+  };
+  it.each(cases.flatMap((kind) => (Object.keys(boundaries) as Array<keyof typeof boundaries>)
+    .map((boundary) => [boundary, kind] as const)),
+  )('does not restore a controlled catalog from a late recheck when %s after %s', async (boundary, kind) => {
+    await returnToRemembered(kind);
+    const lateCatalog = Promise.withResolvers<unknown>();
+    const lateCapabilities = Promise.withResolvers<unknown>();
+    readRoutedCatalog = () => lateCatalog.promise;
+    readRoutedCapabilities = () => lateCapabilities.promise;
+    expect(await routedReadsDuring(focus)).toEqual([1, 1]);
+    readRoutedCatalog = failRead;
+    readRoutedCapabilities = failRead;
+    await boundaries[boundary]();
+    expect(names(ROUTE)).toBeNull();
+    expect(fastMode()).toBeNull();
+    lateCatalog.resolve(reply({ Late: ['late'] }));
+    lateCapabilities.resolve({ ...capabilities, hasFastMode: true });
+    await settle();
+    await settle();
+    expect(names(ROUTE)).toBeNull();
+    expect(fastMode()).toBeNull();
   });
 });

@@ -479,7 +479,7 @@ async function fetchCapabilities(
         inflight.delete(key);
         if (deviceId) {
           notifyRemoteCapabilities(deviceId, agentKind, { status: 'ready', capabilities: caps });
-          if (cached && readProviderMetadataContinuity(value)?.stale) {
+          if ((cached || parseModelCatalogKey(deviceId)) && readProviderMetadataContinuity(value)?.stale) {
             unchecked.add(caps);
             recheckWhenRecovered(deviceId, agentKind);
           } else unchecked.delete(caps);
