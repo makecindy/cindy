@@ -1281,6 +1281,74 @@ describe('group timeline', () => {
     }
   });
 
+  it.each([
+    { name: 'group phone rotation', threadRootId: undefined, before: [390, 844], after: [844, 390], anchorY: 700,
+      insets: { top: 59, bottom: 34, left: 0, right: 0 }, nextInsets: { top: 0, bottom: 21, left: 59, right: 59 } },
+    { name: 'topic phone rotation', threadRootId: 't1', before: [390, 844], after: [844, 390], anchorY: 700,
+      insets: { top: 59, bottom: 34, left: 0, right: 0 }, nextInsets: { top: 0, bottom: 21, left: 59, right: 59 } },
+    { name: 'group iPad window resize', threadRootId: undefined, before: [1000, 1000], after: [1000, 600], anchorY: 850,
+      insets: { top: 24, bottom: 20, left: 10, right: 10 }, nextInsets: { top: 24, bottom: 20, left: 10, right: 10 } },
+  ])('keeps the open long-press menu on screen after $name', async ({ threadRootId, before, after, anchorY, insets, nextInsets }) => {
+    const originalWindow = h.window;
+    onTestFinished(() => { h.window = originalWindow; });
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const menuId = 'botGroup.thread.context.' + messageId;
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    h.chat.state = { kind: 'ready', group: group({ serverBacked: true, openPlan: null, messages: [
+      ...(threadRootId ? [message(threadRootId, 1, { authorKind: 'user', content: 'Topic root' })] : []),
+      message(messageId, 2, { authorKind: 'user', content: 'Resize', threadRootId: threadRootId ?? null }),
+    ] }) };
+    let pane = { x: 0, width: 0 };
+    const resize = async ([width, height]: number[], nextInsets: typeof insets) => {
+      const geometry = { width: width!, height: height!, insets: nextInsets, regularWidth: width! >= 600, regularHeight: height! >= 600,
+        barEdge: 'none' as const, regions: [], reservedRegionsSupported: false };
+      h.window = { ...h.window, width: width!, height: height! };
+      h.insets = nextInsets;
+      pane = sessionPaneLayout(geometry).detail;
+      await act(async () => root.render(
+        <GeometryContext.Provider value={geometry}>
+          <PaneViewportProvider value={{ ...sessionPaneLayout(geometry).detail, height: height! }}>
+            <BotGroupChatScreen deviceId="" deviceName="" groupId="g1" threadRootId={threadRootId} />
+          </PaneViewportProvider>
+        </GeometryContext.Provider>,
+      ));
+    };
+    const place = () => {
+      const { paddingTop, paddingLeft, paddingRight } = byId(menuId)!.parentElement!.parentElement!.style;
+      const rows = byId(menuId)!.querySelectorAll('[data-testid*=".action."]').length;
+      return { top: parseFloat(paddingTop), left: parseFloat(paddingLeft), right: parseFloat(paddingRight),
+        menuHeight: 56 + rows * 44, maxHeight: h.scrolls['botGroup.messageMenu.actions'].style.maxHeight };
+    };
+    await resize(before, insets);
+    const anchor = byId('botGroup.message.press.' + messageId)!.parentElement!.parentElement as any;
+    const measure = vi.fn((callback: any) => callback(16, anchorY, 358, 44));
+    anchor.measureInWindow = measure;
+    await openTopicMenu(messageId);
+    expect(measure).toHaveBeenCalledOnce();
+    const overlay = byId('botGroup.messageMenu');
+    const opened = place();
+    expect(opened.top).toBe(anchorY - opened.menuHeight - 8);
+
+    await resize(after, nextInsets);
+    const bottom = after[1]! - Math.max(nextInsets.bottom, 24) - 8;
+    const minTop = Math.max(nextInsets.top, 24) + 8;
+    const resized = place();
+    expect(byId('botGroup.messageMenu')).toBe(overlay);
+    expect(resized.top).toBe(Math.max(minTop, bottom - resized.menuHeight));
+    expect(resized.top + 56 + resized.maxHeight).toBeLessThanOrEqual(bottom);
+    expect(resized.maxHeight).toBeGreaterThanOrEqual(44);
+    expect(resized.left).toBe(pane.x + 16);
+    expect(resized.right).toBe(after[0]! - pane.x - pane.width + 16);
+
+    await resize(before, insets);
+    expect(place()).toEqual(opened);
+    expect(measure).toHaveBeenCalledOnce();
+    expect(h.chat.react).not.toHaveBeenCalled();
+    await click('botGroup.messageMenu.backdrop');
+    expect(byId('botGroup.messageMenu')).toBeNull();
+  });
+
   it('uses the in-pane iOS header beside the persistent sidebar and the native bar when narrow', async () => {
     const window = (width: number) => ({ width, height: 800, insets: { top: 59, right: 0, bottom: 34, left: 0 },
       regularWidth: width >= 600, regularHeight: true, barEdge: 'none' as const, regions: [], reservedRegionsSupported: false });
