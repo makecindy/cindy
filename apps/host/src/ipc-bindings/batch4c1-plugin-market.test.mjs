@@ -128,11 +128,10 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
         code: 'PRECONDITION_FAILED',
       });
     },
-    listUpdateAttention: () => attentionHolds,
   });
   const bindings = pluginMarketIpcBindings({ pluginMarket: {
     reads, owner: () => owner, isBoundaryPending: () => boundaryPending,
-  } });
+  } }, { listUpdateAttention: () => attentionHolds });
   const logs = [];
   const route = createHostIpcRoute({
     instanceId: 'fixture-host', readOwnerStamp: () => owner, isOwnerBoundaryPending: () => boundaryPending,

@@ -102,7 +102,6 @@ import type { HostMarketSystemIdleSample } from './marketIdleUpgradeCore.js';
 import { createMarketInstallRuntimeCore, isMarketInstallChannel, type MarketInstallOwnerExtras } from './marketInstallRuntimeCore.js';
 import { createMarketShareRuntimeCore, isMarketShareChannel } from './marketShareRuntimeCore.js';
 import type { PluginMarketInstallProgress } from '../../../../desktop/src/shared/pluginMarket.js';
-import type { PluginUpdateAttentionHold } from '../../../../desktop/src/shared/pluginUpdateAttention.js';
 import { createWallpaperRuntime, type WallpaperRuntimePorts } from './wallpaperRuntime.js';
 import { createModelExecutionRuntime, type ExecutionOwnerPorts } from './modelExecutionRuntime.js';
 import { createBotCommitRuntime } from './botCommitRuntime.js';
@@ -608,9 +607,7 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
     return { owner: stamp.dataOwnerId ?? retired(), ownerGeneration: stamp.ownerGeneration,
       holdGeneration: ports.profileHoldGeneration() };
   } }), x => x.close());
-  let marketInstantiated = false;
   const market = once(() => {
-    marketInstantiated = true;
     const source = input.market!;
     return createHostMarketServiceOwner({
       ...source,
@@ -928,10 +925,6 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
     onMarketWriteAuthorityResumed() {
       if (!input.market) return Promise.resolve(null);
       return market().onWriteAuthorityResumed();
-    },
-    listMarketUpdateAttention(): PluginUpdateAttentionHold[] {
-      if (!input.market || !marketInstantiated) return [];
-      return market().listAutomaticUpdateAttention();
     },
     pendingMarketIdleUpgradeCount() {
       if (!input.market) return 0;
@@ -2607,10 +2600,6 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         if (!inputs?.market || !batch) return Promise.resolve(null);
         return batch.onMarketWriteAuthorityResumed();
       },
-      listMarketUpdateAttention(): PluginUpdateAttentionHold[] {
-        if (!inputs?.market || !batch) return [];
-        return batch.listMarketUpdateAttention();
-      },
       pendingMarketIdleUpgradeCount() {
         if (!inputs?.market || !batch) return 0;
         return batch.pendingMarketIdleUpgradeCount();
@@ -2743,9 +2732,6 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     onMarketWriteAuthorityResumed() {
       return active?.onMarketWriteAuthorityResumed() ?? Promise.resolve(null);
-    },
-    listMarketUpdateAttention(): PluginUpdateAttentionHold[] {
-      return active?.listMarketUpdateAttention() ?? [];
     },
     pendingMarketIdleUpgradeCount() {
       return active?.pendingMarketIdleUpgradeCount() ?? 0;

@@ -297,6 +297,12 @@ function marketTransport(ports: MarketPorts, identity: Identity, request: () => 
   };
 }
 
+const attentionReaders = new WeakMap<Runtime, () => PluginUpdateAttentionHold[]>();
+
+export function readMarketUpdateAttention(runtime: Runtime | null): PluginUpdateAttentionHold[] {
+  return runtime?.current() ? attentionReaders.get(runtime)?.() ?? [] : [];
+}
+
 function createCatalog(ports: MarketPorts, identity: Identity, request: () => Request, writes: { tail: Promise<void> }) {
   const { runtime, manager, mode, dataOwnerId, generation, serverRoot } = identity;
   const endpoint = () => serverRoot;
@@ -700,15 +706,16 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     closed = true;
     closeAbort.abort();
     backgroundCheck = null;
+    if (attentionReaders.get(runtime) === listAutomaticUpdateAttention) attentionReaders.delete(runtime);
     removal?.close();
     removal = undefined;
     await writes.tail;
   }
 
+  attentionReaders.set(runtime, listAutomaticUpdateAttention);
   return {
     identity, service, put, project, localIcons,
     withWriteLock, reconcileServerRemovals, consumeRemovalNotice, hasPendingRemovalNotice,
-    listAutomaticUpdateAttention,
     hasPendingResumeSync, onWriteAuthorityResumed, startBackgroundSync,
     pendingIdleUpgradeCount, runIdleUpgradeCheck, notifyIdleGlobalBusyActivity,
     notifyIdleSystemResume, notifyIdleScreenLocked, recordSystemIdleSample,
@@ -894,9 +901,6 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
     },
     hasPendingRemovalNotice() {
       return active?.hasPendingRemovalNotice() ?? false;
-    },
-    listAutomaticUpdateAttention(): PluginUpdateAttentionHold[] {
-      return active?.listAutomaticUpdateAttention() ?? [];
     },
     hasPendingResumeSync() {
       return active?.hasPendingResumeSync() ?? false;

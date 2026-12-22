@@ -3,7 +3,6 @@ import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 import { PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES, type Fetcher, type PluginMarketApi } from '../../../desktop/src/main/plugin-market/api.js';
 import type { ApiFetchOptions } from '../../../desktop/src/main/serverApiClient.js';
 import { checkGitPreflight, type GitPreflightResult } from '../../../desktop/src/main/plugin-market/sources/preflight.js';
-import type { PluginUpdateAttentionHold } from '../../../desktop/src/shared/pluginUpdateAttention.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 export interface PluginMarketOwner {
@@ -18,7 +17,6 @@ export interface PluginMarketReadsDeps {
   token: () => string | null;
   owner: () => PluginMarketOwner;
   assertCurrent: () => void;
-  listUpdateAttention?: () => PluginUpdateAttentionHold[] | Promise<PluginUpdateAttentionHold[]>;
 }
 
 export type HostPluginMarketRequest = <T>(apiPath: string, options: ApiFetchOptions) => Promise<T>;
@@ -40,12 +38,6 @@ function normalizedServerRoot(endpoint: string): string {
 export function createHostPluginMarketReads(deps: PluginMarketReadsDeps) {
   return {
     gitPreflight: (): Promise<GitPreflightResult> => checkGitPreflight(),
-
-    async listUpdateAttention(): Promise<PluginUpdateAttentionHold[]> {
-      deps.assertCurrent();
-      if (!deps.listUpdateAttention) return [];
-      return await deps.listUpdateAttention();
-    },
 
     async authorUsage(pluginId: string, signal?: AbortSignal) {
       if (!isValidPluginResourceId(pluginId)) return null;

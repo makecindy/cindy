@@ -1153,12 +1153,13 @@ export class PluginMarketService {
   >();
   private readonly automaticUpgradeConsentHolds = new Map<
     string,
-    { releaseKey: string; contentKey: string; ownerGeneration: number; runtimeId?: string }
+    { releaseKey: string; contentKey: string; ownerGeneration: number; runtimeId?: string; organization: boolean }
   >();
   private consentHoldsChangedListener: (() => void) | null = null;
   private attentionAvailabilityOwnerKey: string | null = null;
   private unavailableCustomSourceNames = new Set<string>();
   private serverCatalogUnavailable = false;
+  private organizationCatalogUnavailable = false;
   private attentionBusyHoldKeys = new Set<string>();
   private attentionBusyTimer: ReturnType<typeof setInterval> | null = null;
   private idleUpgradeCoordinator: PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry> | null = null;
@@ -1279,6 +1280,7 @@ export class PluginMarketService {
     this.attentionAvailabilityOwnerKey = null;
     this.unavailableCustomSourceNames.clear();
     this.serverCatalogUnavailable = false;
+    this.organizationCatalogUnavailable = false;
     this.syncAttentionBusyWatcher();
     if (removed) this.consentHoldsChangedListener?.();
   }
@@ -1594,6 +1596,7 @@ export class PluginMarketService {
     contentKey: string,
     ownerGeneration: number,
     runtimeId?: string,
+    organization = false,
   ): void {
     const held = this.automaticUpgradeConsentHolds.get(retryKey);
     if (
@@ -1601,11 +1604,13 @@ export class PluginMarketService {
       && held.contentKey === contentKey
       && held.ownerGeneration === ownerGeneration
       && held.runtimeId === runtimeId
+      && held.organization === organization
     ) return;
     this.automaticUpgradeConsentHolds.set(retryKey, {
       releaseKey,
       contentKey,
       ownerGeneration,
+      organization,
       ...(runtimeId ? { runtimeId } : {}),
     });
     this.syncAttentionBusyWatcher();
@@ -1818,7 +1823,7 @@ export class PluginMarketService {
       const scheduled = this.deferredManualUpgrades.get(this.deferredManualUpgradeKey(owner, pluginId));
       if (scheduled?.releaseId === held.releaseKey) continue;
       const sourceUnavailable = sameAvailabilityOwner && (source === 'server'
-        ? this.serverCatalogUnavailable
+        ? this.serverCatalogUnavailable || (held.organization && this.organizationCatalogUnavailable)
         : this.unavailableCustomSourceNames.has(parseCustomMarketPluginId(pluginId)?.marketName ?? ''));
       holds.push({
         source, pluginId, releaseKey: held.releaseKey, contentKey: held.contentKey,
@@ -1835,6 +1840,7 @@ export class PluginMarketService {
       unavailableCustomSourceNames?: readonly string[];
       customDiscovery?: CustomMarketDiscovery;
       serverUnavailable?: boolean;
+      organizationUnavailable?: boolean;
       discoveredServerPlugins?: readonly VisiblePluginSummary[];
     },
   ): void {
@@ -1846,6 +1852,7 @@ export class PluginMarketService {
     if (
       unavailableCustom === undefined
       && input.serverUnavailable === undefined
+      && input.organizationUnavailable === undefined
       && input.customDiscovery === undefined
       && input.discoveredServerPlugins === undefined
     ) return;
@@ -1853,6 +1860,8 @@ export class PluginMarketService {
     const ownerChanged = this.attentionAvailabilityOwnerKey !== ownerKey;
     const prevCustom = ownerChanged ? new Set<string>() : this.unavailableCustomSourceNames;
     const prevServer = ownerChanged ? false : this.serverCatalogUnavailable;
+    const prevOrganization = ownerChanged ? false : this.organizationCatalogUnavailable;
+    const nextOrganization = input.organizationUnavailable ?? prevOrganization;
     const nextCustom = unavailableCustom !== undefined
       ? new Set(unavailableCustom)
       : new Set(prevCustom);
@@ -1861,10 +1870,11 @@ export class PluginMarketService {
       : prevServer;
     const sameCustom = nextCustom.size === prevCustom.size
       && [...nextCustom].every((name) => prevCustom.has(name));
-    const sameServer = nextServer === prevServer;
+    const sameServer = nextServer === prevServer && nextOrganization === prevOrganization;
     this.attentionAvailabilityOwnerKey = ownerKey;
     this.unavailableCustomSourceNames = nextCustom;
     this.serverCatalogUnavailable = nextServer;
+    this.organizationCatalogUnavailable = nextOrganization;
     let pruned = false;
     if (input.customDiscovery !== undefined) {
       const discoveredCustom = new Map<string, { releaseKey: string; contentKey: string }>();
@@ -1901,6 +1911,7 @@ export class PluginMarketService {
       const serverPrefix = [owner.mode, owner.dataOwnerId, 'server'].join('\u0000') + '\u0000';
       for (const [key, held] of this.automaticUpgradeConsentHolds) {
         if (!key.startsWith(serverPrefix) || held.ownerGeneration !== owner.generation) continue;
+        if (nextOrganization && held.organization) continue;
         const pluginId = key.slice(serverPrefix.length);
         const currentReleaseId = discoveredServer.get(pluginId);
         if (
@@ -1989,7 +2000,7 @@ export class PluginMarketService {
         && JSON.stringify(currentOrganization) !== JSON.stringify(page.currentOrganization))
         throwIpcError('PRECONDITION_FAILED', 'Plugin organization changed while reading defaults');
       currentOrganization ??= page.currentOrganization;
-      organizationAccessError = page.organizationAccessError;
+      organizationAccessError ??= page.organizationAccessError;
       for (const plugin of page.plugins) plugins.set(plugin.id, plugin);
       cursor = page.nextCursor;
       if (cursor && seen.has(cursor)) throwIpcError('PRECONDITION_FAILED', 'Plugin default cursor did not advance');
@@ -2194,7 +2205,8 @@ export class PluginMarketService {
       assertCurrent();
       this.recordCaughtRateLimit(owner, error, endpoint);
       const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : null;
-      if (typeof code === 'string' && (code === 'PLUGIN_NAMESPACE_CLIENT_REQUIRED' || code === 'PLUGIN_NAMESPACE_CONFIG_REQUIRED'))
+      if (code === 'PLUGIN_NAMESPACE_CLIENT_REQUIRED' || code === 'PLUGIN_NAMESPACE_CONFIG_REQUIRED'
+        || code === 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE')
         organizationAccessError = code;
       else if (state.serverCursor && sort && code === 'INVALID_PARAMS'
         && (error as { statusCode?: number }).statusCode === 400)
@@ -2224,6 +2236,8 @@ export class PluginMarketService {
     this.noteAttentionAvailability(owner, {
       ...(discovered || (owner && customSourceNames.length === 0) ? { customDiscovery: discovery } : {}),
       ...(serverPage !== null ? { serverUnavailable: unavailableReason != null } : {}),
+      ...(organizationAccessError || (serverPage && !unavailableReason && (scope === 'all' || scope === 'organization'))
+        ? { organizationUnavailable: organizationAccessError !== null } : {}),
     });
     return { items: this.withUpdateConsentHolds(items, owner ?? getActiveAppSession()),
       ...(!unavailableReason ? sortFields : {}),
@@ -2305,7 +2319,7 @@ export class PluginMarketService {
         const response = await this.api.resolve(batch);
         offset += batch.length;
         check();
-        organizationAccessError = organizationAccessErrorCode(response.organizationAccessError);
+        organizationAccessError ??= organizationAccessErrorCode(response.organizationAccessError);
         const resolvedNamespace = response.currentOrganization?.orgSlug;
         if (owner?.mode === 'cloud' && isValidPluginNamespace(resolvedNamespace) && !namespaces.includes(resolvedNamespace)) {
           namespaces.push(resolvedNamespace);
@@ -2329,7 +2343,11 @@ export class PluginMarketService {
     items.push(...this.projectCustomItems(custom.entries, local).filter(item => ghostIds.includes(item.ghostId)));
     this.noteAttentionAvailability(owner, {
       ...(owner ? { customDiscovery: custom } : {}),
-      ...(this.ports.endpoint() ? { serverUnavailable: unavailableReason != null } : {}),
+      ...(this.ports.endpoint() && targets.length ? {
+        serverUnavailable: unavailableReason != null,
+        ...(organizationAccessError || (!unavailableReason && namespaces.length > 1)
+          ? { organizationUnavailable: organizationAccessError !== null } : {}),
+      } : {}),
     });
     return { items, unavailableReason, organizationAccessError, customSourceNames, unavailableCustomSourceNames: custom.unavailableSourceNames };
   }
@@ -2379,7 +2397,8 @@ export class PluginMarketService {
     const organizationAccessError = organizationAccessErrorCode(catalog.organizationAccessError);
     this.noteAttentionAvailability(owner, {
       serverUnavailable: false,
-      ...(!organizationAccessError ? { discoveredServerPlugins: visiblePluginsForOwner(owner, catalog.plugins) } : {}),
+      organizationUnavailable: organizationAccessError !== null,
+      discoveredServerPlugins: visiblePluginsForOwner(owner, catalog.plugins),
     });
     if (this.lastMaintenanceCatalog?.owner === key && this.lastMaintenanceCatalog.fingerprint === fingerprint) return 'completed';
     let outcome: 'completed' | 'failed' = 'completed';
@@ -2732,7 +2751,8 @@ export class PluginMarketService {
     this.noteAttentionAvailability(owner, {
       customDiscovery,
       serverUnavailable: false,
-      ...(!organizationAccessError ? { discoveredServerPlugins: plugins } : {}),
+      organizationUnavailable: organizationAccessError !== null,
+      discoveredServerPlugins: plugins,
     });
     if (!options.discoveryOnly && options.deferReconciliation) {
       onDeferredStarted?.();
@@ -6212,7 +6232,9 @@ export class PluginMarketService {
         return 'rate-limited';
       }
       if (isGhostInstallConsentRequiredError(error)) {
-        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, releaseKey, owner.generation, runtimeId);
+        this.holdAutomaticUpgradeForConsent(
+          retryKey, releaseKey, releaseKey, owner.generation, runtimeId, summary.scope === 'organization',
+        );
         const record = serverInstallation(ledger, summary);
         if (record?.byokManaged && acceptsByokBinding(this.ports, owner, summary, record.byokBindingId)) {
           const directory = readByokPluginDirectory();

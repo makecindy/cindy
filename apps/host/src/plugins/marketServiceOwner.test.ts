@@ -29,6 +29,9 @@ import { createHostServerApi } from '../server-api.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import type { MarketInstallAccess } from './market-install.js';
 import { createHostPluginRuntime } from './runtime.js';
+import { assembleFamilyPorts } from '../assembly/family-ports.js';
+import { pluginMarketPorts } from '../assembly/plugin-market-ports.js';
+import { wirePlugins, type PluginsServices } from '../assembly/wiring/plugins.js';
 import { createHostMarketServiceOwner } from './marketServiceOwner.js';
 import { MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL } from '../../../../packages/maker-shared/src/hostMarketInstallProtocol.js';
 
@@ -1007,6 +1010,12 @@ async function heldUpdateFixture(t: TestContext) {
     urlOptions: () => ({ developmentObjectOrigin: 'https://objects.invalid' }),
   });
   const { commands, state, published } = f;
+  let current: typeof f.runtime | null = f.runtime;
+  const sources = wirePlugins({
+    get plugins() { return current; },
+    taskWriteAdmission: {},
+  } as unknown as PluginsServices);
+  const { listUpdateAttention } = assembleFamilyPorts({}, sources, [pluginMarketPorts]);
   const upgradedPlugin = {
     id, ghostId, scope: 'public', publisherKind: 'official', namespace: null, organizationId: null, defaultInstall: false,
     name: upgradedManifest.name, description: null, author: null,
@@ -1039,10 +1048,10 @@ async function heldUpdateFixture(t: TestContext) {
     }
   };
 
-  assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
+  assert.deepEqual(listUpdateAttention(), []);
   await commands.reconcileServerRemovals({ trigger: 'owner-ready' });
 
-  assert.deepEqual(commands.listAutomaticUpdateAttention(), [{
+  assert.deepEqual(listUpdateAttention(), [{
     source: 'server',
     pluginId: id,
     releaseKey: nextReleaseId,
@@ -1050,24 +1059,46 @@ async function heldUpdateFixture(t: TestContext) {
   }]);
   assert.ok(published.some(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL));
 
-  return f;
+  return { ...f, listUpdateAttention, setRuntime(value: typeof current) { current = value; } };
 }
 
+test('assembled attention reads follow the active runtime and release a closed catalog', async t => {
+  const { commands, listUpdateAttention, runtime, setRuntime } = await heldUpdateFixture(t);
+  setRuntime(null);
+  assert.deepEqual(listUpdateAttention(), []);
+  setRuntime(runtime);
+  assert.equal(listUpdateAttention().length, 1);
+  await commands.close();
+  assert.deepEqual(listUpdateAttention(), []);
+});
+
+test('organization access errors leave a public plugin confirmation visible through the Host assembly', async t => {
+  const { commands, state, open, listUpdateAttention } = await heldUpdateFixture(t);
+  const initial = listUpdateAttention();
+  state.after = () => Response.json({
+    schemaVersion: 2, plugins: [], nextCursor: null, counts: null, currentOrganization: { organizationId: 'org-1', orgSlug: 'acme', pluginPrefix: 'acme' },
+    organizationAccessError: { code: 'PLUGIN_NAMESPACE_CONFIG_REQUIRED', message: 'Organization unavailable' },
+  });
+  const result = await commands['plugin-market:query'](open().request, { counts: false });
+  assert.equal(result.organizationAccessError, 'PLUGIN_NAMESPACE_CONFIG_REQUIRED');
+  assert.deepEqual(listUpdateAttention(), initial);
+});
+
 test('foreground catalog failures and recovery update the background attention owner', async t => {
-  const { commands, state, open } = await heldUpdateFixture(t);
+  const { commands, state, open, listUpdateAttention } = await heldUpdateFixture(t);
   const healthy = state.after;
-  const initial = commands.listAutomaticUpdateAttention();
+  const initial = listUpdateAttention();
   state.after = () => new Response(null, { status: 503 });
   await commands['plugin-market:query'](open().request, { counts: false });
-  assert.deepEqual(commands.listAutomaticUpdateAttention(), [{ ...initial[0], sourceUnavailable: true }]);
+  assert.deepEqual(listUpdateAttention(), [{ ...initial[0], sourceUnavailable: true }]);
   state.after = healthy;
   const recovered = await commands['plugin-market:query'](open().request, { counts: false });
   assert.equal(recovered.unavailableReason, null);
-  assert.deepEqual(commands.listAutomaticUpdateAttention(), initial);
+  assert.deepEqual(listUpdateAttention(), initial);
 });
 
 test('successful Host market uninstall clears its consent hold and publishes the change', async t => {
-  const { commands, runtime, manager, lease, ledger, published } = await heldUpdateFixture(t);
+  const { listUpdateAttention, runtime, manager, lease, ledger, published } = await heldUpdateFixture(t);
   const db = { drizzle: {
     select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
     update: () => ({ set: () => ({ where: async () => undefined }) }),
@@ -1087,29 +1118,29 @@ test('successful Host market uninstall clears its consent hold and publishes the
   const eventCount = () => published.filter(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL).length;
   const before = eventCount();
   await assert.rejects(lifecycle.uninstallMarket(id, { ...confirmed, version: '0.0.0' }));
-  assert.equal(commands.listAutomaticUpdateAttention().length, 1);
+  assert.equal(listUpdateAttention().length, 1);
   assert.equal(eventCount(), before);
   assert.deepEqual(await lifecycle.uninstallMarket(id, confirmed), { ok: true });
   assert.equal(ledger.installationForPlugin({ ghostId, namespace: null })?.installed, false);
-  assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
+  assert.deepEqual(listUpdateAttention(), []);
   assert.equal(eventCount(), before + 1);
 });
 
 test('reconcileServerRemovals keeps consent holds until the manual market install completes', async t => {
-  const { commands, state, published } = await heldUpdateFixture(t);
+  const { commands, state, published, listUpdateAttention } = await heldUpdateFixture(t);
   state.active = false;
-  assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
+  assert.deepEqual(listUpdateAttention(), []);
   state.active = true;
 
   await commands.withWriteLock(async () => {
     const eventCount = () => published.filter(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL).length;
     const before = eventCount();
     commands.settleManualMarketInstall(id, true);
-    assert.equal(commands.listAutomaticUpdateAttention().length, 1);
+    assert.equal(listUpdateAttention().length, 1);
     assert.equal(eventCount(), before);
 
     commands.settleManualMarketInstall(id, false);
-    assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
+    assert.deepEqual(listUpdateAttention(), []);
     assert.equal(eventCount(), before + 1);
 
     commands.settleManualMarketInstall(id, false);

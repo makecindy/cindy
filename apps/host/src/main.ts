@@ -3644,7 +3644,6 @@ const pluginMarketReads = createHostPluginMarketReads({
   assertCurrent: () => {
     if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'The active account is changing');
   },
-  listUpdateAttention: () => wave4.listMarketUpdateAttention(),
 });
 const readImProjectionProviders = () => readImProviders({
   listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,

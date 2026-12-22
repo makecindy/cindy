@@ -8825,6 +8825,48 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it.each([
+    'PLUGIN_NAMESPACE_CONFIG_REQUIRED',
+    'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE',
+    'PLUGIN_NAMESPACE_CLIENT_REQUIRED',
+  ])('retains organization holds silently during %s until organization discovery recovers', async (code) => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const changed = vi.fn();
+    h.service.setConsentHoldsChangedListener(changed);
+    try {
+      await h.service.snapshot();
+      const initial = h.service.listAutomaticUpdateAttention();
+      expect(initial).toHaveLength(1);
+      const hidden = [{ ...initial[0], sourceUnavailable: true }];
+      const partial = {
+        plugins: [], removals: [], currentOrganization: { organizationId: 'org-1', orgSlug: 'acme', pluginPrefix: 'acme' },
+        organizationAccessError: { code, message: 'Organization unavailable' },
+      };
+      changed.mockClear();
+      h.api.read.mockResolvedValueOnce(partial);
+      await h.service.snapshot({ discoveryOnly: true, legacyCatalog: true });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(hidden);
+      expect(changed).toHaveBeenCalledOnce();
+
+      await h.service.query({ scope: 'public', counts: false });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(hidden);
+      expect(changed).toHaveBeenCalledOnce();
+
+      await h.service.refreshCatalogForForeground();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(initial);
+      expect(changed).toHaveBeenCalledTimes(2);
+
+      h.api.read.mockResolvedValueOnce(partial);
+      await h.service.query({ counts: false });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(hidden);
+      h.api.read.mockResolvedValueOnce({ plugins: [], removals: [], currentOrganization: null });
+      await h.service.snapshot({ discoveryOnly: true, legacyCatalog: true });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('updates server attention availability on foreground refresh failure and unchanged-fingerprint recovery', async () => {
     const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     const onConsentHoldsChanged = vi.fn();
