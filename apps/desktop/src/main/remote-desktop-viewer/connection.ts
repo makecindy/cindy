@@ -238,6 +238,9 @@ export class RemoteViewerConnection {
   get privacyScreenPreference(): boolean {
     return this.preferencesValue.privacyScreen;
   }
+  get captureSystemShortcutsPreference(): boolean {
+    return this.preferencesValue.captureSystemShortcuts !== false;
+  }
   private retireWindowsLease(): void {
     if (!this.windows || !this.lease) return;
     this.leaseRetired = true;

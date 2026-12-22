@@ -5,6 +5,8 @@ const fixture = vi.hoisted(() => ({
   windows: [] as any[],
   handlers: new Map<string, Function>(),
   calls: [] as any[],
+  spawns: [] as any[],
+  spawnStderrResumes: 0,
   owner: 'a:1',
   debug: vi.fn(),
   loadIce: vi.fn(async (_peerDeviceId?: string) => ({ kind: 'stun' as const })),
@@ -22,6 +24,7 @@ vi.mock('electron', () => ({
   powerMonitor: new EventEmitter(),
   screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
   clipboard: { readText: () => '', writeText: vi.fn() },
+  shell: { openExternal: vi.fn(async () => {}) },
   ipcMain: { on: vi.fn(), handle: (name: string, fn: Function) => fixture.handlers.set(name, fn) },
 }));
 vi.mock('../../logger', () => ({
@@ -42,6 +45,8 @@ vi.mock('../preferences', () => ({
     hostMute: false,
     clipboardSync: false,
     lockOnExit: fixture.lockOnExit,
+    smartKeyMapping: true,
+    captureSystemShortcuts: true,
   }),
   writeViewerPreferences: async (_target: string, patch: object) => ({
     audio: true,
@@ -49,6 +54,8 @@ vi.mock('../preferences', () => ({
     hostMute: false,
     clipboardSync: false,
     lockOnExit: fixture.lockOnExit,
+    smartKeyMapping: true,
+    captureSystemShortcuts: true,
     ...patch,
   }),
 }));
@@ -72,6 +79,29 @@ vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: () => {},
   isTrustedTopLevelCindyRendererEvent: (event: any) => event.senderFrame === event.sender.mainFrame,
   isTrustedCindyRendererWindow: () => true,
+}));
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn: (binary: string, args: string[], options: Record<string, unknown>) => {
+      const child: any = new EventEmitter();
+      child.stdin = { destroyed: false, write: vi.fn(), end: vi.fn() };
+      child.stdout = new EventEmitter();
+      child.stderr = {
+        resume: vi.fn(() => {
+          fixture.spawnStderrResumes += 1;
+        }),
+      };
+      child.kill = vi.fn(() => true);
+      fixture.spawns.push({ binary, args, options, child });
+      return child;
+    },
+  };
+});
+vi.mock('../../remote-desktop/inputHost', () => ({
+  resolveDesktopInputBinary: vi.fn(async () => '/mock/cindy-desktop-input'),
+  requestDesktopInputPermission: vi.fn(async () => false),
 }));
 vi.mock('../../utils/ipcValidate', () => ({
   throwIpcError: (_code: string, message: string) => {
@@ -1673,5 +1703,66 @@ it('aborts display transfer and rolls back ownership when source switch or close
     expect(afterCloseFailWin1.siblingDisplays).toEqual(['d2']);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it('resets shortcutCapture status via SHORTCUT_PERMISSION IPC and propagates keyboard preference patches across peer windows', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  const entries = [...(manager as any).entries] as Array<any>;
+  const entry = entries.find((item) => item.window === win);
+  const resetSpy = vi.spyOn(entry.shortcutCapture, 'resetStatus');
+  const untrusted = fixture.handlers.get(REMOTE_VIEWER.SHORTCUT_PERMISSION)!;
+  await expect(untrusted({ sender: win.webContents, senderFrame: {} })).rejects.toThrow();
+
+  const updated = await call(REMOTE_VIEWER.PREFERENCES, win, generation, {
+    smartKeyMapping: false,
+    captureSystemShortcuts: false,
+  });
+  expect(updated).toMatchObject({ smartKeyMapping: false, captureSystemShortcuts: false });
+  expect(entry.connection.captureSystemShortcutsPreference).toBe(false);
+
+  const permissionPromise = call(REMOTE_VIEWER.SHORTCUT_PERMISSION, win);
+  expect(resetSpy).toHaveBeenCalledOnce();
+  await permissionPromise.catch(() => {});
+});
+
+it('spawns viewer-shortcuts helper with piped stdio so macOS caller auth checks all three descriptors', async () => {
+  fixture.spawns.length = 0;
+  fixture.spawnStderrResumes = 0;
+  const sender: any = { id: 101 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const win = fixture.windows[0]!;
+  win.isFullScreen = () => true;
+  win.getNativeWindowHandle = () => {
+    const handle = Buffer.alloc(8);
+    handle.writeBigInt64LE(12345n);
+    return handle;
+  };
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  await call(REMOTE_VIEWER.INPUT_FOCUS, win, generation, true);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const shortcutSpawn = fixture.spawns.find((item) => item.args[0] === '--viewer-shortcuts');
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    expect(shortcutSpawn).toBeDefined();
+    expect(shortcutSpawn.options).toMatchObject({ stdio: 'pipe', windowsHide: true });
+    expect(fixture.spawnStderrResumes).toBeGreaterThanOrEqual(1);
+    shortcutSpawn.child.stdout.emit('data', Buffer.from('ready\n'));
+    expect(win.webContents.send).toHaveBeenCalledWith(REMOTE_VIEWER.SYSTEM_KEY, {
+      kind: 'status',
+      status: 'active',
+    });
   }
 });

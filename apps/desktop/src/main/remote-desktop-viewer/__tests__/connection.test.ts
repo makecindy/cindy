@@ -626,6 +626,8 @@ it.each([true, false])(
         clipboardSync: false,
         lockOnExit: true,
         connectionRoute: 'auto',
+        smartKeyMapping: true,
+        captureSystemShortcuts: true,
       }),
       credentials: { dispose, run: vi.fn() },
     });

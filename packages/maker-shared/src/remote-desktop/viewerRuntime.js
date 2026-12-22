@@ -279,6 +279,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     mode = "pointer",
     control = false,
     macKeyboard = false,
+    swapCmdCtrl = false,
     pc = null,
     dc = null,
     seq = 0,
@@ -2175,22 +2176,29 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     /^(Shift|Control|Alt|Meta)Right$/.test(code)
       ? code.replace(/Right$/, "Left")
       : code;
-  const hardwareKeys = new Set();
+  const hardwareKeys = new Map();
   const commandKeys = new Set();
   let deferredCommand = null;
   const isModifier = (code) => /^(Shift|Control|Alt|Meta)Left$/.test(code);
+  function mappedKeyCode(code) {
+    if (!swapCmdCtrl) return code;
+    if (code === "MetaLeft") return "ControlLeft";
+    if (code === "ControlLeft") return "MetaLeft";
+    return code;
+  }
   function sendDeferredCommand() {
     if (!deferredCommand) return;
     deferredCommand = null;
     pressKey("MetaLeft");
   }
   function pressKey(code) {
+    const sent = hardwareKeys.get(code) ?? mappedKeyCode(code);
     if (!hardwareKeys.has(code)) {
       if (macKeyboard && hardwareKeys.has("MetaLeft") && !isModifier(code))
         commandKeys.add(code);
-      hardwareKeys.add(code);
+      hardwareKeys.set(code, sent);
     }
-    queue({ kind: "key", code, down: true });
+    queue({ kind: "key", code: sent, down: true });
   }
   function releaseKey(code, send) {
     if (code === "MetaLeft" && deferredCommand) {
@@ -2201,14 +2209,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
     }
     commandKeys.delete(code);
-    if (!hardwareKeys.delete(code)) return false;
+    const sent = hardwareKeys.get(code);
+    if (!sent) return false;
+    hardwareKeys.delete(code);
     if (code === "MetaLeft") {
-      for (const held of commandKeys)
-        if (hardwareKeys.delete(held) && send)
-          queue({ kind: "key", code: held, down: false }, true);
+      for (const held of commandKeys) {
+        const heldSent = hardwareKeys.get(held);
+        if (heldSent && hardwareKeys.delete(held) && send)
+          queue({ kind: "key", code: heldSent, down: false }, true);
+      }
       commandKeys.clear();
     }
-    if (send) queue({ kind: "key", code, down: false });
+    if (send) queue({ kind: "key", code: sent, down: false });
     return send;
   }
   function forgetKeys() {
@@ -2218,30 +2230,37 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function queueHostPaste(fileAction) {
     if ((!pasteOnHost && !fileAction) || !control) return;
-    queue({ kind: "hostPaste", fileAction, id: ++hostPasteSerial, modifiers: [...hardwareKeys].filter(isModifier) });
+    queue({ kind: "hostPaste", fileAction, id: ++hostPasteSerial, modifiers: [...hardwareKeys.values()].filter(isModifier) });
     flush();
   }
   function clipboardShortcut(e, code) {
-    if (!config.desktop || e.altKey || (e.ctrlKey && e.metaKey)) return false;
+    const physCtrl = e.ctrlKey || hardwareKeys.has("ControlLeft");
+    const physMeta = e.metaKey || hardwareKeys.has("MetaLeft");
+    const physAlt = e.altKey || hardwareKeys.has("AltLeft");
+    const physShift = e.shiftKey || hardwareKeys.has("ShiftLeft");
+    if (!config.desktop || physAlt || (physCtrl && physMeta)) return false;
+    const remoteCtrl = swapCmdCtrl ? physMeta : physCtrl;
+    const remoteMeta = swapCmdCtrl ? physCtrl : physMeta;
     const shiftInsertPaste =
       clipboardModifier === "control" &&
-      e.shiftKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
+      physShift &&
+      !remoteCtrl &&
+      !remoteMeta &&
       code === "Insert";
     const ctrlInsertCopy =
       clipboardModifier === "control" &&
-      e.ctrlKey &&
-      !e.shiftKey &&
-      !e.metaKey &&
+      remoteCtrl &&
+      !physShift &&
+      !remoteMeta &&
       code === "Insert";
-    const chord = clipboardModifier === "meta" ? e.metaKey : e.ctrlKey;
+    const chord = clipboardModifier === "meta" ? remoteMeta : remoteCtrl;
     const isPaste = (chord && code === "KeyV") || shiftInsertPaste;
     const isCopy =
       (chord && (code === "KeyC" || code === "KeyX")) || ctrlInsertCopy;
-    if (desktopFiles && fileClipboard && !e.shiftKey && (chord || (macKeyboard ? e.metaKey : e.ctrlKey)) &&
+    if (desktopFiles && fileClipboard && !physShift &&
+        (chord || (!swapCmdCtrl && (macKeyboard ? physMeta : physCtrl))) &&
         (code === "KeyC" || code === "KeyV")) {
-      if (macKeyboard && clipboardModifier === "control" && e.metaKey &&
+      if (!swapCmdCtrl && macKeyboard && clipboardModifier === "control" && physMeta &&
           (deferredCommand || hardwareKeys.has("MetaLeft"))) {
         if (hardwareKeys.has("MetaLeft")) releaseKey("MetaLeft", true);
         deferredCommand = "clipboard";
@@ -2280,6 +2299,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       !e.ctrlKey &&
       !e.metaKey &&
       !e.altKey &&
+      !hardwareKeys.has("ControlLeft") &&
+      !hardwareKeys.has("MetaLeft") &&
+      !hardwareKeys.has("AltLeft") &&
       (e.key?.length === 1 ||
         e.key === "Process" ||
         e.key === "Dead" ||
@@ -2290,7 +2312,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       e.preventDefault();
       if (uploadingFiles) return;
       const code = normalizedKey(e.code);
-      if (code === "MetaLeft" && macKeyboard && clipboardModifier === "control" &&
+      if (!swapCmdCtrl && code === "MetaLeft" && macKeyboard && clipboardModifier === "control" &&
           desktopFiles && fileClipboard && !hardwareKeys.size) {
         deferredCommand ??= "tap";
         return;
@@ -3243,6 +3265,54 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "fileClipboard":
         fileClipboard = message.enabled === true;
         break;
+      case "keyMapping": {
+        const next = config.desktop && message.swapCmdCtrl === true;
+        if (swapCmdCtrl !== next) {
+          release();
+          swapCmdCtrl = next;
+        }
+        break;
+      }
+      case "systemKey": {
+        if (!config.desktop) break;
+        if (message.kind === "escape") {
+          release();
+          showKeyboard(false);
+          post({ type: "releaseFocus" });
+          break;
+        }
+        if (message.kind !== "key") break;
+        const code = typeof message.code === "string" ? normalizedKey(message.code) : "";
+        if (!validKeys.has(code)) break;
+        if (message.down === true) {
+          if (!control || uploadingFiles || document.activeElement !== keyboardInput) break;
+          const mods = [
+            ["ControlLeft", message.ctrl === true],
+            ["AltLeft", message.alt === true],
+            ["ShiftLeft", message.shift === true],
+            ["MetaLeft", message.meta === true],
+          ];
+          for (const [modCode, pressed] of mods) {
+            if (pressed && modCode !== code && !hardwareKeys.has(modCode)) {
+              pressKey(modCode);
+            }
+          }
+          const synthetic = {
+            ctrlKey: message.ctrl === true,
+            altKey: message.alt === true,
+            shiftKey: message.shift === true,
+            metaKey: message.meta === true,
+            repeat: message.repeat === true,
+          };
+          if (clipboardShortcut(synthetic, code)) break;
+          sendDeferredCommand();
+          pressKey(code);
+          flush();
+        } else if (releaseKey(code, control)) {
+          flush();
+        }
+        break;
+      }
       case "hostPasteDone":
         if (hostPaste && message.pasteId === hostPaste.id) {
           const modifiers = hostPaste.modifiers;
@@ -3490,6 +3560,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         epoch = message.epoch;
         protectedSession = message.privacyActive === true;
         macKeyboard = config.desktop && message.macKeyboard === true;
+        swapCmdCtrl = config.desktop && message.swapCmdCtrl === true;
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
         pasteOnHost = config.desktop && message.pasteOnHost === true;
