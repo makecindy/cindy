@@ -49,18 +49,20 @@ export interface SavedRemoteWorkerRecovery {
   teamId: string;
   leadSessionId: string;
   clientId: string;
-  dispatchAt: number;
+  turnStartedAt: number;
+  lastInputClientId: string;
   pendingReport: boolean;
 }
 
 function readRemoteWorkerRecovery(value: unknown): SavedRemoteWorkerRecovery | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const data = value as Partial<SavedRemoteWorkerRecovery>;
-  const { workerId, teamId, leadSessionId, clientId, dispatchAt, pendingReport } = data;
+  const { workerId, teamId, leadSessionId, clientId, turnStartedAt, lastInputClientId, pendingReport } = data;
   return typeof workerId === 'string' && !!workerId && typeof teamId === 'string' && !!teamId &&
     typeof leadSessionId === 'string' && !!leadSessionId && typeof clientId === 'string' && !!clientId &&
-    typeof dispatchAt === 'number' && Number.isFinite(dispatchAt) && dispatchAt > 0 && typeof pendingReport === 'boolean'
-    ? { workerId, teamId, leadSessionId, clientId, dispatchAt, pendingReport } : undefined;
+    typeof turnStartedAt === 'number' && Number.isFinite(turnStartedAt) && turnStartedAt > 0 &&
+    typeof lastInputClientId === 'string' && !!lastInputClientId && typeof pendingReport === 'boolean'
+    ? { workerId, teamId, leadSessionId, clientId, turnStartedAt, lastInputClientId, pendingReport } : undefined;
 }
 
 export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
@@ -201,6 +203,19 @@ export function createNetworkRecoveryStore(options: {
         }),
       );
       return saved;
+    },
+    async settleRemoteWorkerReport(sessionId: string, id: string, isCurrent = () => true): Promise<boolean> {
+      let settled = false;
+      await track(file.updateAtomic(current => {
+        const stored = current.value.waits[sessionId];
+        if (stored?.id !== id || !stored.remoteWorker || !isCurrent()) return null;
+        settled = true;
+        if (!stored.remoteWorker.pendingReport) return null;
+        return { waits: { ...current.value.waits, [sessionId]: {
+          ...stored, remoteWorker: { ...stored.remoteWorker, pendingReport: false },
+        } } };
+      }));
+      return settled;
     },
     async take(sessionId: string, id: string, assertWritable?: () => void, stoppedAt?: number): Promise<boolean> {
       let taken = false;

@@ -3,7 +3,7 @@ import { promoteProjectQuery } from '../hook-control/promoteProjectQuery.js';
 import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { createMemoryTaskCore } from './memoryTaskCore.js';
 import { createCompanionCloudCommandCore, companionBotId } from '../companion-cloud/commandCore.js';
-import { persistRemoteReadMessages } from './remoteReadMessageRecovery.js';
+import { persistRemoteReadMessages, readRecoveredAssistantReply, readRemoteWorkerInputBoundary, readWorkerReplyBeforeInterruption } from './remoteReadMessageRecovery.js';
 import type { RemoteEventProjection } from '../remote-agent/controller/eventProjection';
 import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity, remoteRunResume, type RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
@@ -2741,6 +2741,7 @@ const deferredRemoteWorkerTerminals = new Map<string, {
   token: number;
   terminal: OrcaSuppressedTerminal;
   retryClientId?: string;
+  replacementClientId?: string;
   stopping?: true;
 }>();
 
@@ -2771,7 +2772,8 @@ function finishRemoteWorkerTerminal(sessionId: string, options: {
 } = {}): void {
   const pending = deferredRemoteWorkerTerminals.get(sessionId);
   if (!pending || (options.token !== undefined && pending.token !== options.token) ||
-    (options.retryClientId !== undefined && pending.retryClientId !== options.retryClientId) ||
+    (options.retryClientId !== undefined && (pending.replacementClientId ?? pending.retryClientId) !== options.retryClientId) ||
+    (pending.replacementClientId && options.retryClientId !== pending.replacementClientId && !options.manual) ||
     (pending.stopping && !options.manual)) return;
   deferredRemoteWorkerTerminals.delete(sessionId);
   if (networkRecoverySuspended || isAppSessionBoundaryPending() || pending.scope !== activeOwnerScopeKey()) return;
@@ -2790,29 +2792,57 @@ function finishRemoteWorkerTerminal(sessionId: string, options: {
 
 function reconcileDeferredRemoteWorkerTerminal(sessionId: string): void {
   const pending = deferredRemoteWorkerTerminals.get(sessionId);
-  if (!pending || pending.retryClientId || agentInputCoordinatorHolder?.hasNetworkRecoveryCandidate(sessionId, pending.token)) return;
+  if (!pending || pending.retryClientId || pending.replacementClientId || agentInputCoordinatorHolder?.hasNetworkRecoveryCandidate(sessionId, pending.token)) return;
   queueMicrotask(() => {
-    if (deferredRemoteWorkerTerminals.get(sessionId) !== pending || pending.retryClientId ||
+    if (deferredRemoteWorkerTerminals.get(sessionId) !== pending || pending.retryClientId || pending.replacementClientId ||
         agentInputCoordinatorHolder?.hasNetworkRecoveryCandidate(sessionId, pending.token)) return;
     finishRemoteWorkerTerminal(sessionId, { token: pending.token });
   });
+}
+
+function onInputReplacingRemoteWorkerRecovery(sessionId: string, item: AgentInputQueuedMessage, automatic: boolean): void {
+  const ending = endedRemoteRuns.get(sessionId);
+  if (ending?.token === undefined && ending?.scope === activeOwnerScopeKey()) endedRemoteRuns.delete(sessionId);
+  const pending = deferredRemoteWorkerTerminals.get(sessionId);
+  if (!pending || pending.scope !== activeOwnerScopeKey()) return;
+  if (!automatic) deferredRemoteWorkerTerminals.delete(sessionId);
+  else if (item.createOpts.orcaRole === 'worker' && item.origin?.kind === 'orca' &&
+    !item.orcaReportDelivery && !item.origin.autoBridge && !item.origin.followUpEvent) {
+    const current = orcaTeamServiceForEvents?.captureWorkerTerminalTurn(sessionId);
+    const original = pending.terminal.capture as WorkerTerminalTurnCapture | undefined;
+    if (!current || !original || current.autoBridgeIdentity !== original.autoBridgeIdentity) return;
+    pending.replacementClientId = item.clientId;
+  } else return;
+  const saved = savedNetworkRecoveryWaits.get(sessionId);
+  if (saved?.token === pending.token && saved.record.remoteRead) {
+    agentInputCoordinatorHolder?.discardRemoteReadRecovery(sessionId, pending.token, true);
+  }
+}
+
+function noteRemoteWorkerRecoveryDispatch(sessionId: string, clientId: string): void {
+  const pending = deferredRemoteWorkerTerminals.get(sessionId);
+  if (pending && (pending.replacementClientId ?? pending.retryClientId) === clientId) {
+    deferredRemoteWorkerTerminals.delete(sessionId);
+  }
 }
 
 async function captureRemoteWorkerRecovery(
   sessionId: string, row: SessionRowSnapshot, clientId: string,
 ): Promise<SavedRemoteWorkerRecovery | undefined> {
   const service = orcaTeamServiceForEvents;
-  const dispatchAt = row.userSendAt;
-  if (!service || row.orcaRole !== 'worker' || !dispatchAt || parseOrcaRemoteLead(row.orcaRemoteLead)) return undefined;
+  const turnStartedAt = row.activeTurnStartedAt;
+  if (!service || row.orcaRole !== 'worker' || !turnStartedAt || parseOrcaRemoteLead(row.orcaRemoteLead)) return undefined;
   const current = service.captureWorkerTerminalTurn(sessionId);
-  const link = await getWorkerLink({ workerSessionId: sessionId });
-  if (!link) return undefined;
+  const [link, lastInputClientId] = await Promise.all([
+    getWorkerLink({ workerSessionId: sessionId }), readRemoteWorkerInputBoundary(sessionId, clientId),
+  ]);
+  if (!link || !lastInputClientId) return undefined;
   const worker = (await listWorkersByLead(link.leadSessionId)).find(entry => entry.id === link.workerId);
   if (!worker || worker.executionDevice || worker.archived ||
     current.autoBridgeIdentity !== service.captureWorkerTerminalTurn(sessionId).autoBridgeIdentity) return undefined;
   return {
     workerId: link.workerId, teamId: link.teamId, leadSessionId: link.leadSessionId,
-    clientId, dispatchAt, pendingReport: service.hasPendingWorkerReport(sessionId),
+    clientId, turnStartedAt, lastInputClientId, pendingReport: service.hasPendingWorkerReport(sessionId),
   };
 }
 
@@ -2824,8 +2854,10 @@ async function restoreRemoteWorkerCapture(
   if (!worker || !service) return undefined;
   const id = record.sessionId;
   const row = await getSessionRowSnapshot(id);
-  if (!row || row.orcaRole !== 'worker' || row.userSendAt !== worker.dispatchAt || row.status !== 'active' ||
-    (row.clearedAt ?? 0) >= worker.dispatchAt || parseOrcaRemoteLead(row.orcaRemoteLead)) return undefined;
+  if (!row || row.orcaRole !== 'worker' || row.activeTurnStartedAt !== worker.turnStartedAt || row.status !== 'active' ||
+    (row.clearedAt ?? 0) >= worker.turnStartedAt || (row.userSendAt ?? 0) > record.savedAt ||
+    parseOrcaRemoteLead(row.orcaRemoteLead) ||
+    await readRemoteWorkerInputBoundary(id, worker.clientId) !== worker.lastInputClientId) return undefined;
   const link = await getWorkerLink({ workerSessionId: id });
   if (!link || link.workerId !== worker.workerId || link.teamId !== worker.teamId || link.leadSessionId !== worker.leadSessionId) return undefined;
   const current = (await listWorkersByLead(link.leadSessionId)).find(entry => entry.id === link.workerId);
@@ -2839,7 +2871,59 @@ async function restoreRemoteWorkerCapture(
     if (service.captureWorkerTerminalTurn(id).autoBridgeIdentity) return undefined;
     if (worker.pendingReport) service.restoreWorkerPendingReport(id, link);
   }
+  markKnownOrcaWorkerSession(id);
   return { ...service.captureWorkerTerminalTurn(id), sourceMessageClientId: worker.clientId };
+}
+
+async function persistRemoteWorkerReportSettlement(
+  record: SavedNetworkRecoveryWait, scope: string, identity: object | null | undefined,
+): Promise<void> {
+  const service = orcaTeamServiceForEvents;
+  const remoteWorker = record.remoteWorker;
+  if (!service || !remoteWorker?.pendingReport || !identity) return;
+  const isCurrent = () => scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending() &&
+    service.captureWorkerTerminalTurn(record.sessionId).autoBridgeIdentity === identity &&
+    !service.hasPendingWorkerReport(record.sessionId);
+  if (!isCurrent()) return;
+  try {
+    if (await networkRecoveryStore.settleRemoteWorkerReport(record.sessionId, record.id, isCurrent)) {
+      remoteWorker.pendingReport = false;
+      const saved = savedNetworkRecoveryWaits.get(record.sessionId);
+      if (saved?.record.id === record.id && saved.record.remoteWorker) saved.record.remoteWorker.pendingReport = false;
+    }
+  } catch {
+    log.warn('Could not save Worker report settlement for remote recovery');
+  }
+}
+
+const remoteWorkerReportOperations = new WeakMap<object, Promise<void>>();
+
+function withRemoteWorkerReportOperation<T>(identity: object | null | undefined, operation: () => Promise<T>): Promise<T> {
+  if (!identity) return operation();
+  const result = (remoteWorkerReportOperations.get(identity) ?? Promise.resolve()).then(operation);
+  const tail = result.then(() => undefined, () => undefined);
+  remoteWorkerReportOperations.set(identity, tail);
+  void tail.then(() => {
+    if (remoteWorkerReportOperations.get(identity) === tail) remoteWorkerReportOperations.delete(identity);
+  });
+  return result;
+}
+
+function saveRemoteWorkerWait(
+  record: SavedNetworkRecoveryWait, scope: string, identity: object | null | undefined, isCurrent: () => boolean,
+): Promise<boolean> {
+  return withRemoteWorkerReportOperation(identity, async () => {
+    const retained = await networkRecoveryStore.save(record, () => {
+      if (!isCurrent()) return false;
+      const service = orcaTeamServiceForEvents;
+      if (identity && service && record.remoteWorker?.pendingReport &&
+        service.captureWorkerTerminalTurn(record.sessionId).autoBridgeIdentity === identity &&
+        !service.hasPendingWorkerReport(record.sessionId)) record.remoteWorker.pendingReport = false;
+      return true;
+    });
+    if (retained) await persistRemoteWorkerReportSettlement(record, scope, identity);
+    return retained;
+  });
 }
 
 const remoteRunReaders = new WeakMap<SavedNetworkRecoveryWait, ReturnType<typeof createRemoteRunReader>>();
@@ -2932,10 +3016,12 @@ export function recordRemoteReadInterrupted(
     item.text = item.persistedContent = CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT;
     item.chatMessage = { ...item.chatMessage, content: CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT };
     item.origin = coordinator.remoteReadSchedulerOrigin(sessionId, active);
+    const dispatchIdentity = row.orcaRole === 'worker' ? orcaTeamServiceForEvents?.captureWorkerTerminalTurn(sessionId).autoBridgeIdentity : undefined;
     const remoteWorker = row.orcaRole === 'worker' ? await captureRemoteWorkerRecovery(sessionId, row, active.clientId) : undefined;
     if (row.orcaRole === 'worker' && !remoteWorker) return false;
+    const lastReplyClientId = remoteWorker ? await readWorkerReplyBeforeInterruption(sessionId, remoteWorker.clientId, remoteWorker.turnStartedAt) : undefined;
     const now = Date.now();
-    const retained = await networkRecoveryStore.save({
+    const record: SavedNetworkRecoveryWait = {
       id: entry.id,
       sessionId,
       kind: 'queue-head',
@@ -2943,7 +3029,7 @@ export function recordRemoteReadInterrupted(
       error: 'Waiting for the remote device to reconnect',
       errorReason: REMOTE_RUN_ENDED_REASON,
       reason: 'remote-device',
-      remoteRead: read,
+      remoteRead: lastReplyClientId ? { ...read, lastReplyClientId } : read,
       ...(remoteWorker ? { remoteWorker } : {}),
       agentDeviceId: read.target,
       firstFailedAt: now,
@@ -2952,7 +3038,9 @@ export function recordRemoteReadInterrupted(
       savedAt: now,
       route: usageLimitSavedRoute(row),
       startupInterruptedAt: row.activeTurnStartedAt,
-    }, isCurrent);
+    };
+    const retained = remoteWorker ? await saveRemoteWorkerWait(record, entry.scope, dispatchIdentity, isCurrent)
+      : await networkRecoveryStore.save(record, isCurrent);
     if (!retained) logRejection(isCurrent() ? 'checkpoint-not-saved' : 'stale-owner');
     return retained;
   })().catch(() => {
@@ -3057,6 +3145,8 @@ async function isSavedNetworkRecoveryWaitValid(record: SavedNetworkRecoveryWait,
   ) {
     return false;
   }
+  if (record.remoteWorker && (row.activeTurnStartedAt !== record.remoteWorker.turnStartedAt ||
+    await readRemoteWorkerInputBoundary(record.sessionId, record.remoteWorker.clientId) !== record.remoteWorker.lastInputClientId)) return false;
   const origin = record.item.origin;
   if (origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(origin)) {
     const [schedule] = await getDbClient().drizzle
@@ -3119,7 +3209,7 @@ function cancelSavedNetworkRecoveryWaitForUser(sessionId: string): void {
     );
   }
   const worker = deferredRemoteWorkerTerminals.get(sessionId);
-  if (worker && !worker.retryClientId && !worker.stopping) {
+  if (worker && !worker.retryClientId) {
     if (pending?.record.remoteRead) agentInputCoordinatorHolder?.discardRemoteReadRecovery(sessionId, worker.token, false);
     else agentInputCoordinatorHolder?.cancelNetworkRecoveryWait(sessionId, worker.token);
     finishRemoteWorkerTerminal(sessionId, { token: worker.token });
@@ -3204,8 +3294,7 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
   if (!valid || (record.remoteWorker && !workerCapture)) {
     if (workerCapture) {
       const completed = record.remoteRead?.readOutcome === 'completed';
-      const assistant = record.remoteRead?.assistant;
-      const finalText = completed && assistant ? await readRecoveredWorkerReply(sessionId, assistant.clientId).catch(() => '') : '';
+      const finalText = completed ? await readRecoveredWorkerReply(record).catch(() => '') : '';
       if (scope !== activeOwnerScopeKey() || networkRecoverySuspended || coordinator.getGeneration(sessionId) !== generation) return;
       settleDeferredOrcaWorkerTerminal(sessionId, {
         status: completed ? 'done' : 'error', finalText, diagnostic: completed ? undefined : record.error, capture: workerCapture,
@@ -3225,7 +3314,7 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
   const pending = { token: 0, record };
   savedNetworkRecoveryWaits.set(sessionId, pending);
   const snapshot = workerCapture ? { ...record, item: { ...record.item, createOpts: { ...record.item.createOpts, orcaRole: 'worker' as const } } } : record;
-  const token = coordinator.restoreNetworkRecovery(sessionId, snapshot, generation);
+  const token = coordinator.restoreNetworkRecovery(sessionId, snapshot, generation, !!record.remoteRead);
   if (token === null) {
     if (workerCapture && !coordinator.isExecutingTurn(sessionId)) {
       settleDeferredOrcaWorkerTerminal(sessionId, { status: 'error', finalText: '', diagnostic: record.error, capture: workerCapture });
@@ -3831,10 +3920,9 @@ export async function listStartupAutoResumeCoveredSessionIds(
   return covered;
 }
 
-async function readRecoveredWorkerReply(sessionId: string, clientId: string): Promise<string> {
-  const [row] = await getDbClient().drizzle.select({ content: messages.content }).from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId), eq(messages.role, 'assistant'))).limit(1);
-  return row?.content ? extractPlainText(row.content) : '';
+async function readRecoveredWorkerReply(record: SavedNetworkRecoveryWait): Promise<string> {
+  return record.remoteRead && record.remoteWorker
+    ? readRecoveredAssistantReply(record.sessionId, record.remoteWorker.turnStartedAt, record.remoteRead) : '';
 }
 
 async function settleInterruptedRemoteSchedule(record: SavedNetworkRecoveryWait, error?: string): Promise<void> {
@@ -3936,8 +4024,11 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
       if (!endedRemoteRun) return false;
       if (ending?.token === token) endedRemoteRuns.delete(sessionId);
     }
-    const remoteWorker = endedRemoteRun && row.orcaRole === 'worker'
-      ? prior?.record.remoteWorker ?? await captureRemoteWorkerRecovery(sessionId, row, snapshot.item.clientId)
+    const workerRun = endedRemoteRun && row.orcaRole === 'worker';
+    const dispatchIdentity = workerRun ? orcaTeamServiceForEvents?.captureWorkerTerminalTurn(sessionId).autoBridgeIdentity : undefined;
+    const remoteWorker = workerRun
+      ? (prior?.token === token ? prior.record.remoteWorker : undefined) ??
+        await captureRemoteWorkerRecovery(sessionId, row, snapshot.item.clientId)
       : undefined;
     if ((endedRemoteRun && row.orcaRole === 'worker' && !remoteWorker) || scope !== activeOwnerScopeKey() ||
       networkRecoverySuspended || !agentInputCoordinatorHolder?.isNetworkRecoveryWaitCurrent(sessionId, token)) return false;
@@ -3957,17 +4048,11 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
       route: usageLimitSavedRoute(row),
     };
     savedNetworkRecoveryWaits.set(sessionId, { token, record });
-    if (
-      !(await networkRecoveryStore.save(
-        record,
-        () =>
-          scope === activeOwnerScopeKey() &&
-          !networkRecoverySuspended &&
-          agentInputCoordinatorHolder?.isNetworkRecoveryWaitCurrent(sessionId, token) === true,
-      ))
-    ) {
-      return false;
-    }
+    const isCurrent = () => scope === activeOwnerScopeKey() && !networkRecoverySuspended &&
+      agentInputCoordinatorHolder?.isNetworkRecoveryWaitCurrent(sessionId, token) === true;
+    const retained = remoteWorker ? await saveRemoteWorkerWait(record, scope, dispatchIdentity, isCurrent)
+      : await networkRecoveryStore.save(record, isCurrent);
+    if (!retained) return false;
     if (scope !== activeOwnerScopeKey() || networkRecoverySuspended) return false;
     if (!agentInputCoordinatorHolder?.isNetworkRecoveryWaitCurrent(sessionId, token)) {
       await networkRecoveryStore.take(sessionId, record.id);
@@ -4101,9 +4186,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
       if (outcome === 'completed') {
         let finalText = '';
         try {
-          if (saved.record.remoteWorker && saved.record.remoteRead.assistant) {
-            finalText = await readRecoveredWorkerReply(sessionId, saved.record.remoteRead.assistant.clientId);
-          }
+          if (saved.record.remoteWorker) finalText = await readRecoveredWorkerReply(saved.record);
           await settleInterruptedRemoteSchedule(saved.record);
           const marked = await markSessionTurnEndedDurable(sessionId, Date.now(), () => {
             if (!isCurrent() || holdForSleep()) throw new Error('Remote read completion was deferred');
@@ -4602,6 +4685,7 @@ function resetAutomaticRecoveryForExplicitStop(sessionId: string): void {
   const deferred = deferredRemoteWorkerTerminals.get(sessionId);
   if (deferred) {
     deferred.stopping = true;
+    if (deferred.retryClientId) agentInputCoordinatorHolder?.remove(sessionId, deferred.retryClientId);
     queueMicrotask(() => {
       if (deferredRemoteWorkerTerminals.get(sessionId) === deferred) finishRemoteWorkerTerminal(sessionId, { manual: true });
     });
@@ -5426,21 +5510,10 @@ export function captureLocalWorkerReport(
     if (!accepted || !capture.autoBridgeIdentity || scope !== activeOwnerScopeKey() ||
       isAppSessionBoundaryPending() || service.captureWorkerTerminalTurn(sessionId).autoBridgeIdentity !== capture.autoBridgeIdentity ||
       service.hasPendingWorkerReport(sessionId)) return;
-    const wait = networkRecoveryStore.readAll().find(record => record.sessionId === sessionId && record.remoteWorker?.pendingReport);
-    if (!wait?.remoteWorker) return;
-    const remoteWorker = { ...wait.remoteWorker, pendingReport: false };
-    try {
-      const persisted = await networkRecoveryStore.save({ ...wait, remoteWorker }, () =>
-        scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending() &&
-        service.captureWorkerTerminalTurn(sessionId).autoBridgeIdentity === capture.autoBridgeIdentity &&
-        !service.hasPendingWorkerReport(sessionId) &&
-        networkRecoveryStore.readAll().some(record => record.id === wait.id && record.remoteWorker?.pendingReport === true),
-      );
-      const saved = savedNetworkRecoveryWaits.get(sessionId);
-      if (persisted && saved?.record.id === wait.id) saved.record.remoteWorker = remoteWorker;
-    } catch {
-      log.warn('Could not save Worker report settlement for remote recovery');
-    }
+    await withRemoteWorkerReportOperation(capture.autoBridgeIdentity, async () => {
+      const wait = networkRecoveryStore.readAll().find(record => record.sessionId === sessionId && record.remoteWorker?.pendingReport);
+      if (wait?.remoteWorker) await persistRemoteWorkerReportSettlement(wait, scope, capture.autoBridgeIdentity);
+    });
   };
 }
 
@@ -26263,10 +26336,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const pending = deferredRemoteWorkerTerminals.get(sessionId);
       if (pending?.token === token) pending.retryClientId = retryClientId;
     },
+    onInputReplacingRemoteRecovery: onInputReplacingRemoteWorkerRecovery,
+    onUnownedRemoteRunEnded: sessionId => {
+      const ending = endedRemoteRuns.get(sessionId);
+      if (ending?.token === undefined && ending?.scope === activeOwnerScopeKey() &&
+        !inputCoordinator.isCurrentTurnRecoveryOwner(sessionId, ending.owner)) endedRemoteRuns.delete(sessionId);
+    },
     claimEndedRemoteRun: (sessionId, token, owner) => {
       const ending = endedRemoteRuns.get(sessionId);
-      if (!ending || ending.token !== undefined || ending.scope !== activeOwnerScopeKey() ||
-        !sameRemoteTurnRecoveryOwner(ending.owner, owner)) return false;
+      if (!ending || ending.token !== undefined || ending.scope !== activeOwnerScopeKey()) return false;
+      if (!sameRemoteTurnRecoveryOwner(ending.owner, owner)) {
+        if (endedRemoteRuns.get(sessionId) === ending) endedRemoteRuns.delete(sessionId);
+        return false;
+      }
       ending.token = token;
       return true;
     },
@@ -26478,11 +26560,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     bindSchedulerRetryDispatch,
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
-      const deferred = deferredRemoteWorkerTerminals.get(sessionId);
-      const capture = deferred?.terminal.capture as WorkerTerminalTurnCapture | undefined;
-      if (deferred && (deferred.retryClientId === item.clientId || capture?.sourceMessageClientId !== item.clientId)) {
-        deferredRemoteWorkerTerminals.delete(sessionId);
-      }
+      noteRemoteWorkerRecoveryDispatch(sessionId, item.clientId);
       if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
@@ -26521,7 +26599,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     noteSessionClearBoundary,
     onUserAction: (sessionId) => {
-      deferredRemoteWorkerTerminals.delete(sessionId);
+      if (!deferredRemoteWorkerTerminals.get(sessionId)?.stopping) deferredRemoteWorkerTerminals.delete(sessionId);
       usageLimitAutoResume.noteUserAction(sessionId);
       networkRecoveryAutoResume.noteUserAction(sessionId);
       turnNotificationRegistry.onUserAction(sessionId);
@@ -26556,7 +26634,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       publishUiContinuation(sessionId, clientId);
     },
     onUserEnqueue: (sessionId) => {
-      deferredRemoteWorkerTerminals.delete(sessionId);
+      if (!deferredRemoteWorkerTerminals.get(sessionId)?.stopping) deferredRemoteWorkerTerminals.delete(sessionId);
       contextOverflowRolloverHolder?.cancelRecovery(sessionId);
       autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(sessionId);
       failPendingSchedulerAutoResume(sessionId);

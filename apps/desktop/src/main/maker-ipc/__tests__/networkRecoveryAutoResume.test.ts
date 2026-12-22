@@ -28,6 +28,7 @@ import {
 } from '../networkRecoveryStore.js';
 import { parseProviderShareAgentDeviceId } from '../../device-link/providerShareGuestCore.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation, sameRemoteTurnRecoveryOwner, type RemoteTurnRecoveryOwner } from '../agent-input-coordinator.js';
+import { createOrcaTeamService, type OrcaTeamServiceDeps, type OrcaManualInterruptSnapshot, type WorkerTerminalTurnCapture } from '../orcaTeamService.js';
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
 import { readHostAutoContinueInterruption } from '../../localDb/sessionInterruptionBoot.js';
 import { createSleepAware, isLocalSleepExecution } from '../../sleepAware.js';
@@ -1186,7 +1187,7 @@ describe('createNetworkRecoveryStore', () => {
       filePath: () => join(root, 'waits.json'), scopeKey: () => 'owner', log: { info: vi.fn(), warn: vi.fn() },
     });
     const read = { runId: '12345678-1234-4234-8234-123456789012', cursor: 0, nativeId: 'native', deviceId: 'host', target: 'host' };
-    const remoteWorker = { workerId: 'worker', teamId: 'team', leadSessionId: 'lead', clientId: 'original', dispatchAt: 1_000, pendingReport: true };
+    const remoteWorker = { workerId: 'worker', teamId: 'team', leadSessionId: 'lead', clientId: 'original', turnStartedAt: 1_000, lastInputClientId: 'original', pendingReport: true };
     const wait: SavedNetworkRecoveryWait = {
       id: 'original-wait', sessionId: 'worker-task', kind: 'queue-head', item: makeQueuedItem('continuation'),
       reason: 'remote-device', error: 'Original run ended', errorReason: REMOTE_RUN_ENDED_REASON,
@@ -1194,9 +1195,11 @@ describe('createNetworkRecoveryStore', () => {
       route: 'route', onlineAttempts: 0, remoteRead: read, remoteWorker,
     };
     await store.save(wait);
-    await store.save({ ...wait, remoteWorker: { ...remoteWorker, pendingReport: false } });
-    await store.save({ ...wait, remoteRead: { ...read, cursor: 16 } });
-    expect(store.readAll()[0]).toMatchObject({ remoteRead: { cursor: 16 }, remoteWorker: { pendingReport: false } });
+    await store.save({ ...wait, remoteRead: { ...read, cursor: 16, readOutcome: 'completed' } });
+    await expect(store.settleRemoteWorkerReport(wait.sessionId, wait.id)).resolves.toBe(true);
+    expect(store.readAll()[0]).toMatchObject({ remoteRead: { cursor: 16, readOutcome: 'completed' }, remoteWorker: { pendingReport: false } });
+    await store.save({ ...wait, remoteRead: { ...read, cursor: 20 } });
+    expect(store.readAll()[0]).toMatchObject({ remoteRead: { cursor: 20 }, remoteWorker: { pendingReport: false } });
     await store.save({ ...wait, id: 'another-wait', remoteWorker: { ...remoteWorker, clientId: 'new-assignment' } });
     expect(store.readAll()[0]?.remoteWorker).toMatchObject({ clientId: 'new-assignment', pendingReport: true });
   });
@@ -1323,6 +1326,9 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
   restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>;
   finishRemoteWorkerTerminal(sessionId: string, options?: { token?: number; retryClientId?: string; completedText?: string }): void;
   reconcileDeferredRemoteWorkerTerminal(sessionId: string): void;
+  onInputReplacingRemoteWorkerRecovery(sessionId: string, item: AgentInputQueuedMessage, automatic: boolean): void;
+  abortSession(event: unknown, sessionId: string): Promise<void>;
+  noteRemoteWorkerRecoveryDispatch(sessionId: string, clientId: string): void;
 } {
   bindings = {
     releaseInterruptedRemoteRead: () => {}, endedRemoteRuns: new Map(), interruptedRemoteReads: new Map(),
@@ -1335,12 +1341,18 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
   const cancelStart = source.indexOf('  cancel: (sessionId, token)', source.indexOf('const networkRecoveryAutoResume ='));
   const cancelEnd = source.indexOf('  continueSession:', cancelStart);
   if (Math.min(eligibleStart, restoreStart, cancelStart, cancelEnd) < 0) throw new Error('Network recovery settings wiring not found');
+  const abortStart = source.indexOf('ipcMain.handle(MAKER_INVOKE.ABORT_SESSION,') + 'ipcMain.handle(MAKER_INVOKE.ABORT_SESSION, '.length;
+  const abortEnd = source.indexOf('\n  });', abortStart);
   const program = transpileModule(
     source.slice(eligibleStart, source.indexOf('type SessionRowSnapshot', eligibleStart)) +
     source.slice(source.indexOf('function finishRemoteWorkerTerminal('), source.indexOf('async function captureRemoteWorkerRecovery(')) +
+    source.slice(source.indexOf('function cancelSavedNetworkRecoveryWaitForUser('), source.indexOf('export function suspendNetworkRecoveryWaits(')) +
+    source.slice(source.indexOf('function resetAutomaticRecoveryForExplicitStop('), source.indexOf('export function noteSilentStopUserSend(')) +
+    source.slice(source.indexOf('function markWorkerManualInterruptIfKnown('), source.indexOf('export type {\n  DispatchOrcaInterAgentMessageParams')) +
+    'const abortSession = ' + source.slice(abortStart, abortEnd) + '\n};\n' +
     source.slice(source.indexOf('async function restoreRemoteWorkerCapture('), source.indexOf('const remoteRunReaders')) +
     source.slice(restoreStart, source.indexOf('export async function restoreNetworkRecoveryWaits(', restoreStart)) +
-    'return {isEligible: isNetworkRecoveryAutoResumeEligible, restoreSavedNetworkRecoveryWait, finishRemoteWorkerTerminal, reconcileDeferredRemoteWorkerTerminal,' +
+    'return {isEligible: isNetworkRecoveryAutoResumeEligible, restoreSavedNetworkRecoveryWait, finishRemoteWorkerTerminal, reconcileDeferredRemoteWorkerTerminal, onInputReplacingRemoteWorkerRecovery, noteRemoteWorkerRecoveryDispatch, abortSession,' +
     source.slice(cancelStart, cancelEnd) + '};',
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
@@ -1405,54 +1417,172 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     expect(retryClientId).not.toBe(input.clientId);
   });
 
-  it.each(['ended', 'completed', 'failed', 'cancelled', 'expired', 'reported', 'changed link'] as const)(
+  it.each([false, true])('arms real Worker recovery without userSendAt and saves report settlement during first write (%s)', async reportDuringSave => {
+    const root = mkdtempSync(join(tmpdir(), 'cindy-remote-worker-arm-'));
+    dirs.push(root);
+    const fileStore = createNetworkRecoveryStore({
+      filePath: () => join(root, 'waits.json'), scopeKey: () => 'owner', log: { info: vi.fn(), warn: vi.fn() },
+    });
+    const now = Date.now();
+    const runtime = { instanceId: 'runtime' };
+    const sessionId = 'lead-assigned-worker';
+    const identity = {};
+    let pendingReport = true;
+    const store = { ...fileStore, save: async (...args: Parameters<typeof fileStore.save>) => {
+      const saved = await fileStore.save(...args);
+      if (reportDuringSave) pendingReport = false;
+      return saved;
+    } };
+    const item = makeQueuedItem('assignment');
+    item.createOpts = { ...item.createOpts, orcaRole: 'worker', agentDeviceId: 'host' };
+    const row = { status: 'active', orcaRole: 'worker', workingDir: '/work', activeTurnStartedAt: now - 3000,
+      lastTurnEndedAt: now - 1, userSendAt: null, sdkSessionId: 'native', agentDeviceId: 'host' };
+    let service: NetworkRecoveryAutoResume;
+    let attempt: Promise<boolean> | undefined;
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      getTurnSessionIdentity: () => runtime, getTurnGeneration: () => 1,
+      onNetworkRecoverableError: (id, signals, _item, token) => { attempt = service.onRecoverableError(id, signals, token); },
+    }));
+    const read = { runId: '12345678-1234-4234-8234-123456789012', cursor: 0, nativeId: 'native', deviceId: 'host', target: 'host' };
+    const endedRemoteRuns = new Map([[sessionId, { scope: 'owner', read, token: 1 }]]);
+    const savedNetworkRecoveryWaits = new Map();
+    const workerLink = { workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('  saveWait: async (sessionId, token, entry)');
+    const end = source.indexOf('  cancel: (sessionId, token)', start);
+    const helpers = source.slice(source.indexOf('async function captureRemoteWorkerRecovery('), source.indexOf('const remoteRunReaders'));
+    const ports = {
+      activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false, networkRecoverySuspended: false,
+      agentInputCoordinatorHolder: coordinator, networkRecoveryStore: store, endedRemoteRuns, savedNetworkRecoveryWaits,
+      getSessionRowSnapshot: async () => row, usageLimitSavedRoute: () => 'route', randomUUID: () => 'record',
+      parseOrcaRemoteLead: () => null, REMOTE_RUN_ENDED_REASON, log: { warn: vi.fn() },
+      readRemoteWorkerInputBoundary: async () => item.clientId,
+      getWorkerLink: async () => workerLink, listWorkersByLead: async () => [{ id: workerLink.workerId }],
+      orcaTeamServiceForEvents: {
+        captureWorkerTerminalTurn: () => ({ autoBridgeIdentity: identity }),
+        hasPendingWorkerReport: () => pendingReport,
+      },
+    };
+    const saveWait = new Function(...Object.keys(ports), transpileModule(
+      helpers + 'return ({' + source.slice(start, end) + '}).saveWait;', { compilerOptions: { target: ScriptTarget.ES2022 } },
+    ).outputText)(...Object.values(ports)) as NonNullable<NetworkRecoveryAutoResumeDeps['saveWait']>;
+    service = createHarness({
+      now: () => now, getAgentDeviceId: async () => 'host', saveWait,
+      isCurrent: (id, token) => coordinator.isNetworkRecoveryWaitCurrent(id, token),
+      arm: (id, token, expiresAt, reason) => coordinator.armNetworkRecoveryWait(id, token, expiresAt, reason),
+    }).service;
+    coordinator.rememberDirectWorkerInput(runtime, 1, item, coordinator.getInputAbortSignal(sessionId));
+    coordinator.onTurnEvent(sessionId, 'error', 'Run ended', { reason: REMOTE_RUN_ENDED_REASON },
+      { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+    expect(attempt).toBeDefined();
+    await expect(attempt).resolves.toBe(true);
+    expect(service.hasWaitingSession(sessionId)).toBe(true);
+    expect(fileStore.readAll()[0]).toMatchObject({ remoteWorker: {
+      clientId: 'assignment', lastInputClientId: 'assignment', turnStartedAt: row.activeTurnStartedAt, pendingReport: !reportDuringSave,
+    } });
+    service.dispose();
+  });
+
+  it.each(['ended', 'completed', 'failed', 'cancelled', 'expired', 'reported', 'changed link', 'new turn',
+    'cold abort', 'clear error', 'rejected read retry', 'invalid', 'unresolved-request', 'lead takeover', 'lead rollback', 'new input same marker'] as const)(
     'restores only the owning Worker assignment and settles remote read outcome %s', async mode => {
       const sessionId = 'worker-on-restart';
       const now = Date.now();
       const read = { runId: '12345678-1234-4234-8234-123456789012', cursor: 0, nativeId: 'native', deviceId: 'host', target: 'host' };
-      const readMode = mode !== 'ended' && mode !== 'expired' && mode !== 'changed link';
+      const readMode = !['ended', 'expired', 'changed link', 'new turn', 'lead takeover', 'lead rollback', 'new input same marker'].includes(mode);
       const record: SavedNetworkRecoveryWait = {
         id: 'wait', sessionId, kind: readMode ? 'queue-head' : 'active-turn',
         item: makeQueuedItem('continuation', readMode ? CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT : 'original assignment'),
         reason: 'remote-device', errorReason: REMOTE_RUN_ENDED_REASON, agentDeviceId: 'host', error: 'Original run ended',
         ...(readMode ? { remoteRead: { ...read, assistant: { clientId: 'reply' } }, startupInterruptedAt: now - 30_000 } : { endedRemoteRun: read }),
         remoteWorker: { workerId: 'worker', teamId: 'team', leadSessionId: 'lead', clientId: 'assignment',
-          dispatchAt: now - 30_000, pendingReport: mode !== 'reported' },
+          turnStartedAt: now - 30_000, lastInputClientId: 'assignment', pendingReport: mode !== 'reported' },
         firstFailedAt: now - 20_000, savedAt: now - 20_000, expiresAt: now + (mode === 'expired' ? -1 : 30_000),
         route: 'route', onlineAttempts: 0,
       };
       record.item.createOpts.agentDeviceId = 'host';
-      const coordinator = new AgentInputCoordinator(createCoordinatorDeps({ getSdkSessionId: async () => 'native' }));
-      const row = { status: 'active', workingDir: '/work', orcaRole: 'worker', agentDeviceId: 'host', sdkSessionId: 'native',
-        userSendAt: record.remoteWorker!.dispatchAt };
+      let reconcile: ((id: string) => void) | undefined;
+      let replacing: ((id: string, item: AgentInputQueuedMessage, automatic: boolean) => void) | undefined;
+      let settleInput: ((id: string, item: AgentInputQueuedMessage) => void) | undefined;
+      let settleDispatch: ((id: string, clientId: string) => void) | undefined;
+      let bindRetry: ((id: string, token: number, retryClientId: string) => void) | undefined;
+      const submitted = vi.fn();
+      const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+        getSdkSessionId: async () => 'native',
+        emitProjection: projection => reconcile?.(projection.sessionId),
+        onInputReplacingRemoteRecovery: (id, item, automatic) => replacing?.(id, item, automatic),
+        onRejectedUserTurn: (id, item) => settleInput?.(id, item),
+        onEndedRemoteRunRetryQueued: (id, token, clientId) => bindRetry?.(id, token, clientId),
+        onDispatchedUserTurn: (id, item) => settleDispatch?.(id, item.clientId),
+        onDiscardedQueuedMessage: (id, item) => settleInput?.(id, item),
+        sendToAgent: async (id, message, options, sendOpts) => {
+          submitted(id, message, readRemoteRunResume(options));
+          if (mode === 'rejected read retry' || mode === 'lead rollback') throw new Error('Rejected before vendor dispatch');
+          await sendOpts.persistUserMessage?.onPersisted?.(sendOpts.signal);
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        },
+      }));
+      const row = { status: 'active', agentKind: 'cc', workingDir: '/work', orcaRole: 'worker', agentDeviceId: 'host', sdkSessionId: 'native',
+        userSendAt: null, activeTurnStartedAt: record.remoteWorker!.turnStartedAt + (mode === 'new turn' ? 1 : 0) };
       const saved = new Map();
       const deferredRemoteWorkerTerminals = new Map();
-      let identity: object | null = null;
-      const captureWorkerTerminalTurn = () => ({ sessionId, autoBridgeIdentity: identity, manualInterrupt: null });
-      const restoreWorkerPendingReport = vi.fn(() => { identity = {}; });
-      const settleDeferredOrcaWorkerTerminal = vi.fn();
+      let known = false;
+      let manualInterrupt: OrcaManualInterruptSnapshot | null = null;
+      let status: 'idle' | 'running' | 'done' | 'error' = 'running';
+      const link = { workerId: mode === 'changed link' ? 'different-worker' : 'worker', leadSessionId: 'lead', teamId: 'team', workerSessionId: sessionId };
+      const sendAutoBridgeToLead = vi.fn<OrcaTeamServiceDeps['sendAutoBridgeToLead']>(async () => ({ accepted: true }));
+      const listWorkersByLead = async () => [{ id: link.workerId, status }];
+      const team = createOrcaTeamService({
+        getLiveSession: () => undefined, getWorkerLinkBySessionId: async () => link, listWorkersByLead,
+        getManualInterrupt: () => manualInterrupt, clearManualInterrupt: () => { manualInterrupt = null; },
+        markWorkerIdle: async () => { status = 'idle'; },
+        updateWorkerStatus: async (_id: string, next: typeof status) => { status = next; },
+        broadcastOrcaWorkerChanged: vi.fn(), sendAutoBridgeToLead, log: { info: vi.fn(), warn: vi.fn() },
+      } as unknown as OrcaTeamServiceDeps);
+      const restoreWorkerPendingReport = vi.spyOn(team, 'restoreWorkerPendingReport');
+      const settlement: Promise<void>[] = [];
+      const settleDeferredOrcaWorkerTerminal = vi.fn((id: string, terminal: {
+        status: 'done' | 'error'; finalText: string; diagnostic?: string; capture: WorkerTerminalTurnCapture;
+      }) => { settlement.push(team.handleWorkerTerminalTurn({ ...terminal, sessionId: id })); });
       let present = true;
       const store = {
         readAll: () => present ? [record] : [],
         take: vi.fn(async () => { present = false; return true; }),
         save: vi.fn(async () => true),
       };
-      const link = { workerId: mode === 'changed link' ? 'different-worker' : 'worker', leadSessionId: 'lead', teamId: 'team' };
       const wiring = loadNetworkRecoverySettingsWiring({
         agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => 'owner', savedNetworkRecoveryWaits: saved,
         deferredRemoteWorkerTerminals, networkRecoverySuspended: false, app: { isPackaged: true }, networkRecoveryStore: store,
-        orcaTeamServiceForEvents: { captureWorkerTerminalTurn, restoreWorkerPendingReport }, startupOrcaWorkerContinuationHolder: vi.fn(),
+        orcaTeamServiceForEvents: team, startupOrcaWorkerContinuationHolder: vi.fn(),
         isSavedNetworkRecoveryWaitValid: async () => mode !== 'expired',
         getSessionRowSnapshot: async () => row, getWorkerLink: async () => link,
-        listWorkersByLead: async () => [{ id: link.workerId, status: 'running' }],
+        readRemoteWorkerInputBoundary: async () => mode === 'new input same marker' ? 'next-assignment' : 'assignment',
+        markKnownOrcaWorkerSession: () => { known = true; }, listWorkersByLead,
         parseOrcaRemoteLead: () => null, readInterruptedTurnAutoResumeSettings: () => ({ enabled: true }),
         isStartupInterruptedSessionEligible: async () => true, remoteRunRecoveryRoute: () => 'ready',
         REMOTE_RUN_ENDED_REASON, settleDeferredOrcaWorkerTerminal,
-        networkRecoveryAutoResume: { restore: (id: string, token: number) =>
+        networkRecoveryAutoResume: { noteUserAction: vi.fn(), restore: (id: string, token: number) =>
           coordinator.armNetworkRecoveryWait(id, token, record.expiresAt, record.reason) },
+        stopSavedStartupWaitOrTake: async () => { present = false; },
+        clearRemoteReadInterruption: vi.fn(), isKnownOrcaWorkerSession: () => known,
+        markManualInterrupt: () => { manualInterrupt = { markedAt: now, reason: 'abort_session' }; },
+        settleInterruptedRemoteSchedule: async () => {}, settleTerminalChildTaskFailure: vi.fn(),
+        getStableSessionForTurnBoundary: () => null, pauseGoalBeforeExplicitStop: async () => {},
+        getPluginPublisherConfirmBridge: () => ({ cancelSession: vi.fn() }), mcpSetupBridge: { cleanupForSession: vi.fn() },
+        silentStopAutoResumeGuard: { noteSessionReset: vi.fn() }, interruptedTurnAutoResumeGuard: { noteSessionReset: vi.fn() },
+        autoResumeBookkeeping: { teardown: vi.fn() }, deferredProductTurnFailureGate: { clearSession: vi.fn() },
       });
+      reconcile = wiring.reconcileDeferredRemoteWorkerTerminal;
+      replacing = wiring.onInputReplacingRemoteWorkerRecovery;
+      settleInput = (id, item) => wiring.finishRemoteWorkerTerminal(id, { retryClientId: item.clientId });
+      settleDispatch = wiring.noteRemoteWorkerRecoveryDispatch;
+      bindRetry = (id, token, retryClientId) => {
+        const pending = deferredRemoteWorkerTerminals.get(id);
+        if (pending?.token === token) pending.retryClientId = retryClientId;
+      };
       await wiring.restoreSavedNetworkRecoveryWait(sessionId);
-      if (mode === 'changed link') {
+      const identity = team.captureWorkerTerminalTurn(sessionId).autoBridgeIdentity;
+      if (mode === 'changed link' || mode === 'new turn' || mode === 'new input same marker') {
         expect(saved.size).toBe(0);
         expect(restoreWorkerPendingReport).not.toHaveBeenCalled();
         expect(settleDeferredOrcaWorkerTerminal).not.toHaveBeenCalled();
@@ -1466,6 +1596,34 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       }
       const token = saved.get(sessionId).token;
       expect(coordinator.endedRemoteWorkerCandidate(sessionId)).toBe(token);
+      if (mode === 'cold abort' || mode === 'clear error') {
+        if (mode === 'cold abort') await wiring.abortSession(undefined, sessionId);
+        else coordinator.clearError(sessionId);
+        await Promise.resolve();
+        expect(coordinator.hasNetworkRecoveryCandidate(sessionId)).toBe(false);
+        expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+        expect(settleDeferredOrcaWorkerTerminal).toHaveBeenCalledExactlyOnceWith(sessionId, expect.objectContaining({
+          capture: expect.objectContaining({ manualInterrupt: mode === 'cold abort' ? expect.any(Object) : null }),
+        }));
+        await Promise.all(settlement);
+        expect(status).toBe(mode === 'cold abort' ? 'idle' : 'error');
+        expect(sendAutoBridgeToLead).toHaveBeenCalledTimes(mode === 'cold abort' ? 0 : 1);
+        return;
+      }
+      if (mode === 'lead takeover' || mode === 'lead rollback') {
+        const next = makeQueuedItem('new-assignment');
+        next.createOpts.orcaRole = 'worker';
+        next.origin = { kind: 'orca', senderLabel: 'Lead', displayText: next.text };
+        await coordinator.enqueue(sessionId, next);
+        await vi.waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+        expect(coordinator.hasNetworkRecoveryCandidate(sessionId)).toBe(false);
+        if (mode === 'lead rollback') await vi.waitFor(() => expect(settleDeferredOrcaWorkerTerminal).toHaveBeenCalledOnce());
+        else await vi.waitFor(() => expect(deferredRemoteWorkerTerminals.size).toBe(0));
+        await Promise.all(settlement);
+        expect(sendAutoBridgeToLead).toHaveBeenCalledTimes(mode === 'lead rollback' ? 1 : 0);
+        expect(status).toBe(mode === 'lead rollback' ? 'error' : 'running');
+        return;
+      }
       const continueAfterNetworkRecovery = vi.spyOn(coordinator, 'continueAfterNetworkRecovery');
       const wake = createStartupNetworkWake({
         agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => 'owner', savedNetworkRecoveryWaits: saved,
@@ -1474,14 +1632,39 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         getSessionRowSnapshot: async () => row, parseProviderShareAgentDeviceId: () => null,
         getSchedulerIfInitialized: () => ({}), schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {},
         remoteRunReaders: new WeakMap(), pendingSchedulerAutoResumeRunBySession: new Map(),
-        remoteAgentInvoker: vi.fn(), remoteBackgroundInvoke: vi.fn(),
-        createRemoteRunReader: () => async () => mode === 'reported' ? 'completed' : mode,
+        remoteAgentInvoker: () => async () => {
+          if (mode === 'rejected read retry') return { runs: [{ runId: read.runId, cursor: 0, missing: true }] };
+          const item = mode === 'unresolved-request' ? { t: 'request', requestId: 'aaaaaaaa-1234-4234-8234-123456789012',
+            request: { type: 'interaction', request: { question: 'Continue?' } } }
+            : { t: 'event', event: { type: 'done', data: {
+              ...(mode === 'failed' ? { status: 'failed' } : mode === 'cancelled' ? { status: 'cancelled' } : { result: 'Recovered answer' }),
+            } } };
+          const bytes = Buffer.from(JSON.stringify(item) + '\n');
+          return { runs: [{ runId: read.runId, cursor: mode === 'invalid' ? 0 : bytes.length, data: bytes.toString('base64'), done: true }] };
+        }, remoteBackgroundInvoke: vi.fn(), createRemoteRunReader,
+        persistRemoteReadMessages: async ({ checkpoint }: { checkpoint: typeof read }) => checkpoint,
+        isPluginEngineKind: () => false, dbToMakerAgentKind: () => 'codex', resumeInterruptedScheduleRun: async () => null,
         settleInterruptedRemoteSchedule: async () => {}, markSessionTurnEndedDurable: async () => true,
-        readRecoveredWorkerReply: async () => 'Recovered answer', finishRemoteWorkerTerminal: wiring.finishRemoteWorkerTerminal,
+        readRecoveredWorkerReply: async (wait: SavedNetworkRecoveryWait) => wait.remoteRead?.terminalReply ?? '',
+        finishRemoteWorkerTerminal: wiring.finishRemoteWorkerTerminal,
       });
       const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
-      await expect(wake(sessionId, token, info, now)).resolves.toBe(mode === 'ended' ? 'resumed' : 'superseded');
-      if (mode === 'ended') {
+      const resumed = mode === 'ended' || mode === 'rejected read retry';
+      await expect(wake(sessionId, token, info, now)).resolves.toBe(resumed ? 'resumed' : mode === 'invalid' ? 'no-progress' : 'superseded');
+      if (mode === 'invalid') {
+        wiring.cancel(sessionId, token);
+        expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+      }
+      if (mode === 'rejected read retry') {
+        await vi.waitFor(() => expect(settleDeferredOrcaWorkerTerminal).toHaveBeenCalledOnce());
+        expect(submitted).toHaveBeenCalledWith(sessionId, expect.objectContaining({ content: CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT }),
+          expect.objectContaining({ runId: read.runId }));
+        expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+        expect(coordinator.hasNetworkRecoveryCandidate(sessionId)).toBe(false);
+        await Promise.all(settlement);
+        expect(sendAutoBridgeToLead).toHaveBeenCalledOnce();
+        expect(status).toBe('error');
+      } else if (mode === 'ended') {
         expect(continueAfterNetworkRecovery).toHaveBeenCalledExactlyOnceWith(sessionId, token, info, undefined,
           { ...read, sessionId }, expect.any(Function));
         expect(settleDeferredOrcaWorkerTerminal).not.toHaveBeenCalled();
@@ -1492,6 +1675,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           status: done ? 'done' : 'error', capture: expect.objectContaining({ sourceMessageClientId: 'assignment', autoBridgeIdentity: identity }),
           ...(done ? { finalText: 'Recovered answer' } : {}),
         }));
+        await Promise.all(settlement);
+        expect(status).toBe(done ? 'done' : 'error');
+        expect(sendAutoBridgeToLead).toHaveBeenCalledTimes(mode === 'reported' ? 0 : 1);
+        if (mode === 'completed') expect(sendAutoBridgeToLead.mock.calls[0]?.[1]).toContain('Recovered answer');
       }
     },
   );
