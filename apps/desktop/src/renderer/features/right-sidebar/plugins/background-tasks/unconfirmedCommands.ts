@@ -1,5 +1,5 @@
 import { backgroundBashResultIndicatesRunning } from '@cindy/maker-shared/agent-task';
-import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
+import { isRemoteExecBackgroundWakeupClientId, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 
 import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
 
@@ -18,6 +18,7 @@ interface Launch {
   item: SessionTaskItem;
   taskId?: string;
   settled?: boolean;
+  succeeded?: boolean;
   ambiguous?: boolean;
 }
 
@@ -73,6 +74,14 @@ export function findUnconfirmedCommands(
   for (const message of messages) {
     if (message.role === 'user') {
       if (!isRemoteExecBackgroundWakeupClientId(message.clientId)) continue;
+      if (message.succeededBackgroundCommandIds) {
+        for (const id of message.succeededBackgroundCommandIds.split(' ')) {
+          const launch = latestByTaskId.get(id);
+          if (launch && receiptOwners.get(id)?.size === 1) launch.succeeded = true;
+        }
+        continue;
+      }
+      if (message.content.startsWith(UI_ACTION_TRIGGER_PREFIX)) continue;
       for (const [token] of message.content.matchAll(/[\w-]+/g)) {
         const launch = latestByTaskId.get(token);
         if (launch) launch.settled = true;
@@ -119,12 +128,12 @@ export function findUnconfirmedCommands(
   }
 
   const unconfirmed = new Set<SessionTaskItem>();
-  for (const { item, taskId, settled, ambiguous } of launches.values()) {
+  for (const { item, taskId, settled, succeeded, ambiguous } of launches.values()) {
     if (!taskId || settled) continue;
     const update = taskUpdates.get(taskId);
     const confirmed = update?.parentToolUseId
       ? update.parentToolUseId === item.toolUseId
-      : update && !ambiguous && receiptOwners.get(taskId)?.size === 1;
+      : !ambiguous && (update ? receiptOwners.get(taskId)?.size === 1 : succeeded);
     if (!confirmed) unconfirmed.add(item);
   }
   return unconfirmed;

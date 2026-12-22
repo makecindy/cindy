@@ -168,6 +168,46 @@ describe('BackgroundTasksBody 历史中已有明确终态', () => {
     expect(text()).not.toContain(UNCONFIRMED);
   });
 
+  it('只有带隐藏前缀的持久化唤醒时不改成未确认,也不显示隐藏内容或增加请求', async () => {
+    h.rows.push({ id: 'n', clientId: 'remote-exec-bg:n', sessionId: 'x', role: 'user', createdAt: at(5),
+      content: '[UI_ACTION_TRIGGER]Background command job-a completed (exit code 0). Call BashOutput with bash_id="job-a" to read the remaining output and continue the task.' });
+    await mount();
+    expect(row('tu-a').textContent).toContain('已完成');
+    expect(text()).not.toContain(UNCONFIRMED);
+    expect(document.body.innerHTML).not.toMatch(/UI_ACTION_TRIGGER|BashOutput/);
+    expect(h.listTasks).toHaveBeenCalledTimes(1);
+    expect(h.readTail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['非零退出', 'completed (exit code 1)', 'remaining'],
+    ['退出码未知', 'exited (status unknown)', 'remaining'],
+    ['启动失败', 'failed to start', 'remaining'],
+    ['超时', 'timed out', 'partial'],
+  ])('持久化唤醒为%s时,行和详情都不显示成功', async (_name, outcome, output) => {
+    h.rows.push({ id: 'n', clientId: 'remote-exec-bg:n', sessionId: 'x', role: 'user', createdAt: at(5),
+      content: `[UI_ACTION_TRIGGER]Background command job-a ${outcome}. Call BashOutput with bash_id="job-a" to read the ${output} output and continue the task.` });
+    await mount();
+    expect(text()).toBe(`${UNCONFIRMED}构建${UNCONFIRMED}`);
+    await open('tu-a');
+    expect(text()).toContain(UNCONFIRMED);
+    expect(text()).not.toMatch(/已完成|最终结果|UI_ACTION_TRIGGER/);
+  });
+
+  it('另一会话的成功唤醒不影响当前会话', async () => {
+    const own = h.rows;
+    h.rows = [...own, { id: 'n', clientId: 'remote-exec-bg:n', sessionId: 'x', role: 'user', createdAt: at(5),
+      content: '[UI_ACTION_TRIGGER]Background command job-a completed (exit code 0). Call BashOutput with bash_id="job-a" to read the remaining output and continue the task.' }];
+    const other = sid;
+    (await mount()).unmount();
+    h.rows = own;
+    sid = `panel-${++sequence}`;
+    await mount();
+    expect(makerChatStore.getSnapshot(other).messages.some((message) => message.clientId === 'remote-exec-bg:n')).toBe(true);
+    makerChatStore.purgeSession(other);
+    expect(text()).toBe(`${UNCONFIRMED}构建${UNCONFIRMED}`);
+  });
+
   it.each([
     ['BashOutput', 'task_id', '<status>completed</status>'],
     ['BashOutput', 'shell_id', '<status>completed</status>'],
