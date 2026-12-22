@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+import { buildHandoff, type BuildHandoffOptions, type HandoffSourceMessage } from '../agentHandoff';
+
+const options: BuildHandoffOptions = {
+  fromLabel: 'Pi',
+  toLabel: 'Pi',
+  reason: 'context-overflow',
+  targetContextWindow: 8_000,
+  sessionId: 'ordinary',
+};
+
+function tool(id: string, toolName: string, input: unknown, result: unknown): HandoffSourceMessage[] {
+  return [
+    { role: 'tool_use', content: { toolName, input }, toolUseId: id, createdAt: 0 },
+    { role: 'tool_result', content: result, toolUseId: id, createdAt: 0 },
+  ];
+}
+
+const edit = tool('write', 'Edit', { file_path: 'cart.ts' }, { fullText: 'Updated cart.ts' });
+const verify = tool('check', 'Bash', { command: 'pnpm test cart' }, { exitCode: 0, fullText: '3 passed' });
+const plan = {
+  role: 'tool_use', toolUseId: 'plan:pi-1', createdAt: 0,
+  content: { toolName: 'update_plan', input: { plan: [
+    { step: 'Fix the cart', status: 'completed' },
+    { step: 'Check limits', status: 'in_progress' },
+    { step: 'Document behaviour', status: 'pending' },
+  ] } },
+};
+
+function recover(actions: HandoffSourceMessage[], override: Partial<BuildHandoffOptions> = {}, count = 26) {
+  const rows: HandoffSourceMessage[] = [
+    { role: 'user', content: 'Fix quantity, verify, then document it. Do not publish.', createdAt: 0 },
+    ...actions,
+    ...Array.from({ length: count }, (_, i) => [
+      ...tool('read-' + i, 'Bash', { command: 'ls docs/' + i }, 'guide.md'),
+      { role: 'assistant', content: 'Reviewing guidance. '.repeat(30), createdAt: 0 },
+    ]).flat(),
+    { role: 'assistant', content: 'Next I will update cart.md.', createdAt: 0 },
+  ];
+  return buildHandoff(rows.map((row, createdAt) => ({ ...row, createdAt })), { ...options, ...override });
+}
+
+function replay(text: string) {
+  const heading = '== Conversation replay ==';
+  expect(text).toContain(heading);
+  return text.slice(text.indexOf(heading) + heading.length);
+}
+
+describe('context overflow recovery', () => {
+  it('keeps a plan and the original call/result order after unrelated commands evict the test from the ledger', () => {
+    const after = recover([plan, ...edit, ...verify]);
+    const before = recover([plan, ...verify, ...edit]);
+    for (const result of [after, before]) {
+      expect(result.handoffCoverage).toBe('condensed');
+      expect(result.handoffTokens).toBeLessThanOrEqual(2400);
+      const history = replay(result.handoff);
+      expect(history).toContain('Do not publish.');
+      expect(history).toContain('Fix the cart');
+      expect(history).toContain('Check limits');
+      expect(history).toContain('Document behaviour');
+      expect(history).toContain('Next I will update cart.md.');
+      expect(history).toContain('ls docs/25');
+    }
+    expect(replay(after.handoff)).toMatch(/Edit.*cart\.ts[\s\S]*Updated cart\.ts[\s\S]*pnpm test cart[\s\S]*3 passed/);
+    expect(replay(before.handoff)).toMatch(/pnpm test cart[\s\S]*3 passed[\s\S]*Edit.*cart\.ts[\s\S]*Updated cart\.ts/);
+  });
+
+  it('keeps the most recent edit even if verification has not started', () => {
+    const update = tool('new', 'write', { path: 'cart.ts' }, { fullText: 'Second write finished' });
+    const history = replay(recover([...edit, ...update]).handoff);
+    expect(history).toMatch(/id=new.*cart\.ts[\s\S]*Second write finished/);
+    expect(history).not.toContain('3 passed');
+  });
+
+  it('retains the latest failure and a write while the check was running in arrival order', () => {
+    const [run, done] = tool('second', 'Bash', { command: 'python3 -m unittest -v test_limits' },
+      { isError: true, exitCode: 1, fullText: 'Negative inventory rejected' });
+    const result = recover([...verify, run!, ...edit, done!]);
+    expect(replay(result.handoff)).toMatch(/test_limits[\s\S]*Updated cart\.ts[\s\S]*id=second; failed[\s\S]*Negative inventory rejected/);
+  });
+
+  it('does not promote evidence with ambiguous IDs, missing results or an intervening user correction', () => {
+    const correction = { role: 'user', content: 'Forget the cart. Work on delivery instead.', createdAt: 0 };
+    const other = tool('check', 'Bash', { command: 'echo other' }, 'other');
+    for (const rows of [
+      [...edit, ...verify, correction],
+      [...edit, ...verify, ...other],
+      [...edit, verify[0]!],
+    ]) {
+      expect(replay(recover(rows).handoff)).not.toContain('pnpm test cart');
+    }
+    expect(replay(recover([...edit, ...verify, correction]).handoff)).toContain('Work on delivery instead.');
+  });
+
+  it('leaves complete history in its original order without duplicating evidence', () => {
+    const result = recover([plan, ...edit, ...verify], {}, 0);
+    expect(result.handoffCoverage).toBe('complete');
+    const history = replay(result.handoff);
+    expect(history.match(/pnpm test cart/g)).toHaveLength(1);
+    expect(history.match(/3 passed/g)).toHaveLength(1);
+  });
+
+  it('honours hidden tool results, truncated history and the original multi-byte budget', () => {
+    const actions = [...edit, ...verify];
+    const hidden = recover(actions, { includeToolResults: false });
+    expect(hidden.handoff).not.toContain('3 passed');
+    expect(replay(recover(actions, { sqlTruncated: true }).handoff)).not.toContain('pnpm test cart');
+    const tight = recover([plan, ...actions, { role: 'assistant', content: '校对文档。'.repeat(400), createdAt: 0 }],
+      { maxUtf8Bytes: 2900 });
+    expect(Buffer.byteLength(tight.handoff, 'utf8')).toBeLessThanOrEqual(2900);
+    expect(tight.handoff).toContain('Do not publish.');
+  });
+});

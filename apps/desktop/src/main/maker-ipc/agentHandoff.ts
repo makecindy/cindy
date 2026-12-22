@@ -1107,6 +1107,7 @@ const REPLAY_GAP_BYTES = utf8Bytes(REPLAY_GAP) + 1;
 const REPLAY_ATTACHMENT_OMITTED = '\n[Attachment references omitted]';
 
 interface ReplayEntry {
+  recovery?: 'edit' | 'check' | 'plan';
   role: string;
   record?: ReplayRecord;
 }
@@ -1227,6 +1228,52 @@ interface SelectedLine {
   line: string;
   units: number;
   bytes: number;
+}
+
+function isOverflowRecovery(opts: BuildHandoffOptions): boolean {
+  return opts.reason === 'context-overflow' && opts.mode === 'full' && !opts.sqlTruncated &&
+    !opts.companion && opts.includeToolResults !== false;
+}
+
+function recoveryOperation(value: unknown): ReplayEntry['recovery'] {
+  const content = asRecord(parseJsonObjectString(value));
+  const input = asRecord(content?.input);
+  if (!input || typeof content?.toolName !== 'string') return;
+  const tool = content.toolName.toLowerCase();
+  if (tool === 'update_plan' && Array.isArray(input.plan)) return 'plan';
+  if (FILE_EDIT_TOOL_NAMES_LOWER.has(tool)) return 'edit';
+  if (!COMMAND_TOOL_NAMES_LOWER.has(tool)) return;
+  const command = commandTextOf(input);
+  if (/^(?:(?:npm|pnpm|yarn|bun) (?:run )?(?:test|typecheck)|(?:python3? -m )?(?:pytest|unittest)|(?:cargo|go) test|node --test|(?:npx |pnpm exec )?(?:vitest|jest|tsc --noEmit))(?:\s|$)/.test(command)) {
+    return 'check';
+  }
+}
+
+function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
+  const first = entries.findLastIndex(entry => isUserReplayRole(entry.role)) + 1;
+  const latest = (kind: NonNullable<ReplayEntry['recovery']>) => entries.findLastIndex(
+    (entry, i) => i >= first && entry.recovery === kind,
+  );
+  const plan = latest('plan');
+  const edit = latest('edit');
+  const check = latest('check');
+  const priority = plan >= 0 ? [plan] : [];
+  const pairs: number[] = [];
+  for (const call of [edit, check]) {
+    if (call < 0) continue;
+    const id = entries[call]!.record!.toolId;
+    if (!id) return priority;
+    let result = -1;
+    for (let i = first; i < entries.length; i++) {
+      const entry = entries[i]!;
+      if (i === call || entry.record?.toolId !== id) continue;
+      if (i < call || result >= 0 || entry.role !== 'tool_result') return priority;
+      result = i;
+    }
+    if (result < 0) return priority;
+    pairs.push(call, result);
+  }
+  return priority.concat(pairs);
 }
 
 function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
@@ -1543,15 +1590,19 @@ function condenseReplay(
   effectiveCharScale: number,
   unitRoom: number,
   byteRoom: number,
-  agentSwitch: boolean,
+  opts: BuildHandoffOptions,
   prioritizeSources: boolean,
 ): string[] {
   const select = (source: ReplayEntry[], priority: number[]) =>
     selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority, prioritizeSources);
   const baseline = select(entries, []);
-  if (!agentSwitch) return baseline.lines;
+  const agentSwitch = opts.reason === 'agent-switch';
+  const anchors = isOverflowRecovery(opts) ? overflowRecoveryIndexes(entries) : [];
+  if (!agentSwitch && !anchors.length) return baseline.lines;
   const priority = latestHandoffIndexes(entries);
-  const { revised, repeats } = abbreviateScheduledRepeats(entries);
+  for (const i of anchors) if (!priority.includes(i)) priority.push(i);
+  const { revised, repeats } = agentSwitch ? abbreviateScheduledRepeats(entries)
+    : { revised: entries, repeats: new Map<number, number>() };
   if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
   const candidate = select(revised, priority);
   for (const i of priority) {
@@ -1640,7 +1691,9 @@ function buildHandoffWithReplayUser(
       if (typeof record.budgetClass === 'object') record.budgetClass.text = formatHistoricalImageMentions(record.budgetClass.text, opts);
     }
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
-      entries.push({ role: message.role, record });
+      const recovery = message.role === 'tool_use' && isOverflowRecovery(opts)
+        ? recoveryOperation(message.content) : undefined;
+      entries.push({ role: message.role, record, recovery });
     }
   }
 
@@ -1795,7 +1848,7 @@ function buildHandoffJointBudget(
   const unitRoom = unitLimit - tokenUnits(condensedFrame);
   const byteRoom = byteLimit - utf8Bytes(condensedFrame);
   const condensed = charRoom > 0 && unitRoom > 0 && byteRoom > 0
-    ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, opts.reason === 'agent-switch',
+    ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, opts,
       opts.companion === true && opts.mode === 'full')
     : [];
   const text = render(condensed, true);
