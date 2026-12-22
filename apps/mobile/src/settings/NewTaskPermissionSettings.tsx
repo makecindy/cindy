@@ -33,7 +33,7 @@ export function NewTaskPermissionSettings() {
 
   const reload = async () => {
     const started = ++revision.current;
-    const stored = (await readNewSessionPreferences()).defaultPermissionMode ?? null;
+    const stored = normalizeNewTaskDefaultPermission((await readNewSessionPreferences()).defaultPermissionMode);
     if (started !== revision.current) return;
     setMode(stored);
     setReady(true);

@@ -3365,6 +3365,17 @@ describe('startNewTaskWithDefaultPermission', () => {
       .toBe('bypassPermissions');
   });
 
+  it('only lowers remembered full access when the default is unreadable', () => {
+    const legacy = {
+      ...stored, lastPermissionMode: undefined, defaultPermissionMode: 'unreadable' as const,
+      permissionModeByAgent: { 'claude-code': 'ask', codex: 'bypassPermissions' },
+    };
+    const started = startNewTaskWithDefaultPermission(legacy);
+    expect(started.lastPermissionMode).toBeUndefined();
+    expect(started.permissionModeByAgent).toEqual({ 'claude-code': 'ask', codex: 'auto' });
+    expect(startNewTaskWithDefaultPermission(legacy, 'bypassPermissions').lastPermissionMode).toBe('bypassPermissions');
+  });
+
   it('keeps a permission already chosen for the open task', () => {
     const fixed = { ...stored, defaultPermissionMode: 'bypassPermissions' as const };
     expect(startNewTaskWithDefaultPermission(fixed, 'ask').lastPermissionMode).toBe('ask');

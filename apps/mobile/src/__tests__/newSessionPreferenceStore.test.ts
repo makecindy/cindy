@@ -399,6 +399,33 @@ describe('newSessionPreferenceStore', () => {
     expect(await startingPermission()).toBe(last);
   });
 
+  it.each([
+    { change: 'relay', starts: 'auto' },
+    { change: 'relay and default', starts: 'ask' },
+    { change: 'account', starts: 'auto' },
+  ])('keeps the fixed permission or lowers access when the $change changes during a read', async ({ change, starts }) => {
+    const { default: AsyncStorage } = await import('@react-native-async-storage/async-storage');
+    const relay = await import('@/device-link/selfHostedRelayRouting');
+    const { startNewTaskWithDefaultPermission } = await import('@/session/newSession');
+    const { readNewSessionPreferences, saveNewSessionPreferences, saveNewTaskDefaultPermission } =
+      await import('@/session/newSessionPreferenceStore');
+    await saveNewSessionPreferences({ lastPermissionMode: starts === 'ask' ? 'ask' : 'bypassPermissions' });
+    await saveNewTaskDefaultPermission('auto');
+    const generation = vi.spyOn(relay, 'getSelfHostedRelayRouteGeneration');
+    let release: (() => void) | undefined;
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce((key) => new Promise((resolve) => {
+      release = () => resolve(store.get(key) ?? null);
+    }));
+    const reading = readNewSessionPreferences();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    if (change === 'account') setMobileAuthOwner('account-b');
+    else generation.mockReturnValue(relay.getSelfHostedRelayRouteGeneration() + 1);
+    if (change === 'relay and default') await saveNewTaskDefaultPermission(null);
+    release?.();
+    expect(startNewTaskWithDefaultPermission(await reading).lastPermissionMode).toBe(starts);
+    generation.mockRestore();
+  });
+
   it('rejects a default permission save when signed out or when the account changes first', async () => {
     const { readNewSessionPreferences, saveNewTaskDefaultPermission } = await import('@/session/newSessionPreferenceStore');
     const saving = saveNewTaskDefaultPermission('bypassPermissions');

@@ -220,7 +220,7 @@ export function normalizeNewTaskDefaultPermission(value: unknown): NewTaskDefaul
 }
 
 export interface NewSessionStoredPreferences {
-  defaultPermissionMode?: NewTaskDefaultPermission;
+  defaultPermissionMode?: NewTaskDefaultPermission | 'unreadable';
   worktreeModeByProject?: Record<string, import('@cindy/maker-shared/worktree-paths').WorktreeMode>;
   agentKind: NewSessionAgentKind | null;
   device: NewSessionDeviceOption | null;
@@ -235,10 +235,22 @@ export interface NewSessionStoredPreferences {
   modelGroupByDevice?: Record<string, NewSessionModelGroupSelection>;
 }
 
+function withoutRememberedFullAccess(stored: NewSessionStoredPreferences): NewSessionStoredPreferences {
+  const limit = (mode: string) => (mode === 'bypassPermissions' ? 'auto' : mode);
+  return {
+    ...stored,
+    ...(stored.lastPermissionMode ? { lastPermissionMode: limit(stored.lastPermissionMode) } : {}),
+    permissionModeByAgent: Object.fromEntries(
+      Object.entries(stored.permissionModeByAgent).map(([agent, mode]) => [agent, limit(mode)]),
+    ),
+  };
+}
+
 export function startNewTaskWithDefaultPermission(
   stored: NewSessionStoredPreferences,
   pickedInThisTask?: string | null,
 ): NewSessionStoredPreferences {
+  if (!pickedInThisTask && stored.defaultPermissionMode === 'unreadable') return withoutRememberedFullAccess(stored);
   const permission = pickedInThisTask ?? stored.defaultPermissionMode;
   return permission ? { ...stored, lastPermissionMode: permission } : stored;
 }
