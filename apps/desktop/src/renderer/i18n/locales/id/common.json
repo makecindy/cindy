@@ -20672,6 +20672,7 @@
       "unsupported": "Agent tugas ini berjalan di lingkungan eksekusi lain; obrolan samping belum didukung di sini.",
       "updateHost": "Perbarui dulu komputer yang menjalankan tugas ini, lalu buka obrolan samping.",
       "failed": "Gagal membuka obrolan samping. Coba lagi nanti.",
+      "historyUnavailable": "Riwayat saat ini tidak dapat digunakan untuk obrolan samping. Anda dapat mencoba lagi setelah balasan baru selesai di tugas ini.",
       "mainTaskOnly": "Buka obrolan samping dari tugas utama.",
       "sharedTaskUnavailable": "Tugas bersama tidak mendukung obrolan samping",
       "archivedTask": "Batalkan pengarsipan dulu, lalu buka obrolan samping",

@@ -6,7 +6,7 @@ import type { Session } from '../../renderer/lib/ccAgent.types';
 import { forkRequestCapabilities, runForkRequest } from '../maker-orchestration/fork-request';
 
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending } from '../ownerContext.js';
-import { createSideChatWithWriter } from '../maker-orchestration/sessionBranchCreationCore.js';
+import { createSideChatWithWriter, isForkError } from '../maker-orchestration/sessionBranchCreationCore.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
 import { createSideChat, listSideChats, forkSessionAtMessage, forkSessionStripEncrypted } from '../maker-orchestration/fork.desktop.js';
@@ -95,7 +95,9 @@ export function registerMakerForkIpc(): void {
         const remoteCode = remoteAgentErrorCode(message);
         throwIpcError('PRECONDITION_FAILED', remoteCode
           ? `[${remoteCode}] Could not create a side chat from this history`
-          : 'Could not create a side chat from this history');
+          : isForkError(error) && code === 'UNSUPPORTED_HISTORY'
+            ? 'The current history cannot be used for a side chat'
+            : 'Could not create a side chat from this history');
       },
     });
   });

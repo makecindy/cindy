@@ -59,6 +59,7 @@ export interface SideChatTabPlacement {
 }
 
 const log = createLogger('side-chat');
+const SIDE_CHAT_HISTORY_UNAVAILABLE_MESSAGE = 'The current history cannot be used for a side chat';
 const restoring = new Map<string, { revision: number; schedule: ReturnType<typeof createCoalescedRefresh<void>> }>();
 const deferredRestores = new Set<string>();
 
@@ -70,8 +71,14 @@ function resolveLocalParentSession(sessionId: string, deviceId: string | null): 
   return sessionsStore.findById?.(sessionId) ?? null;
 }
 
+function isSideChatHistoryUnavailable(error: ReturnType<typeof extractIpcError>): boolean {
+  return error?.code === 'PRECONDITION_FAILED'
+    && error.message.replace(/^\[PRECONDITION_FAILED\] /, '') === SIDE_CHAT_HISTORY_UNAVAILABLE_MESSAGE;
+}
+
 function formatSideChatOpenError(error: unknown): string {
-  const code = extractIpcError(error)?.code;
+  const ipcError = extractIpcError(error);
+  const code = ipcError?.code;
   const rawMessage = error instanceof Error ? error.message : String(error);
   const recoveryKey = sharedTaskRecoveryI18nKey(rawMessage);
   const limitKey = remoteAgentLimitErrorKey(rawMessage);
@@ -79,7 +86,8 @@ function formatSideChatOpenError(error: unknown): string {
   log.warn('open failed', { code, remoteCode, hasSharedRecovery: Boolean(recoveryKey) });
   const key = code === 'NO_PRIOR_ASSISTANT' ? 'notReady'
     : code === 'UNSUPPORTED_CAPABILITY' ? 'unsupported'
-    : code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' ? 'updateHost' : 'failed';
+    : code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' ? 'updateHost'
+    : isSideChatHistoryUnavailable(ipcError) ? 'historyUnavailable' : 'failed';
   if (key !== 'failed') return i18n.t(`chat.sideChat.${key}`);
   if (recoveryKey) return i18n.t(recoveryKey, { defaultValue: i18n.t('chat.sideChat.failed') });
   if (limitKey) return i18n.t(limitKey, { defaultValue: i18n.t('chat.sideChat.failed') });

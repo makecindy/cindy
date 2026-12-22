@@ -87,7 +87,9 @@ function sideChatError(error: unknown): never {
   const remote = remoteAgentErrorCode(message);
   throwIpcError('PRECONDITION_FAILED', remote
     ? `[${remote}] Could not create a side chat from this history`
-    : 'Could not create a side chat from this history');
+    : isForkError(error) && code === 'UNSUPPORTED_HISTORY'
+      ? 'The current history cannot be used for a side chat'
+      : 'Could not create a side chat from this history');
 }
 
 export function createSessionBranchExecutor(ports: SessionBranchServices) {
