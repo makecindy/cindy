@@ -105,8 +105,11 @@ export function BotGroupLiveTaskCard({
   const asked = task.requesterName ? t('bots.groupChat.task.askedBy', { requester: task.requesterName }) : '';
   const status = [asked, state, task.summary].filter(Boolean).join(' · ');
   const open = () => {
+    if (viewSession) {
+      if (task.deviceId) viewSession(task.taskId, task.here ? 'local' : task.deviceId);
+      return;
+    }
     if (!task.here && task.deviceId) remoteProjectsStore.pinSessionOrigin(task.deviceId, task.taskId);
-    if (viewSession && task.deviceId) return viewSession(task.taskId, task.here ? 'local' : task.deviceId);
     void resolveSessionRoute(task.taskId, undefined, task.here ? undefined : { remote: true }).then(route => navigate(route));
   };
   const title = task.title || t('bots.groupChat.task.untitled');
@@ -190,8 +193,11 @@ function BotGroupPrivateTaskEntry({
     : resolvePrivateTaskStatus(here ? localLive?.phase : remoteLive?.phase, here ? attention : undefined, localRecordStatus === 'active');
   const dot = status === 'needs-action' ? 'awaiting' : status === 'error' ? 'error' : null;
   const open = () => {
+    if (viewSession) {
+      if (deviceId && taskRef.deviceId !== null) viewSession(taskRef.taskId, here ? 'local' : deviceId);
+      return;
+    }
     if (!here && deviceId) remoteProjectsStore.pinSessionOrigin(deviceId, taskRef.taskId);
-    if (viewSession && deviceId && taskRef.deviceId !== null) return viewSession(taskRef.taskId, here ? 'local' : deviceId);
     void resolveSessionRoute(taskRef.taskId, undefined, here ? undefined : { remote: true }).then(route => navigate(route));
   };
   return (

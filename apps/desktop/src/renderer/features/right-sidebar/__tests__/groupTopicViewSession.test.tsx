@@ -4,6 +4,8 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
+import { BotGroupMessageTasks } from '@/features/bots/BotGroupTaskCard';
+import { BotGroupViewSessionContext } from '@/features/bots/botGroupViewSessionContext';
 import { clearBotGroupDetails } from '@/features/bots/botGroupDetailCache';
 import { botGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import { CindyMakeSessionGate } from '@/features/cc-agent/CindyMakeSessionGate';
@@ -195,9 +197,7 @@ const answer = (id: string, sequence: number, extra: object) => makeMessage({
   id, sequence, authorKind: 'bot', authorBotId: 'bot-1', authorName: 'Aster', content: id, ...extra,
 } as Partial<BotGroupMessageView>);
 
-async function mount(topic = 'root-1', tabId = 'tab-1', override: {
-  replies?: BotGroupMessageView[]; speakers?: object[]; ready?: string;
-} = {}) {
+function installTopicApi() {
   installElectronApi();
   Object.assign(window.electronAPI, { sidebarTabWindow: { navigateGroupTopic } });
   Object.assign(window.electronAPI.localDb, {
@@ -205,6 +205,12 @@ async function mount(topic = 'root-1', tabId = 'tab-1', override: {
   });
   Object.assign(window.electronAPI.deviceLink, { invoke: vi.fn(async () => null), onRemotePush: () => () => {},
     subscribe: vi.fn(async () => {}), unsubscribe: vi.fn(async () => {}) });
+}
+
+async function mount(topic = 'root-1', tabId = 'tab-1', override: {
+  replies?: BotGroupMessageView[]; speakers?: object[]; ready?: string;
+} = {}) {
+  installTopicApi();
   const root = makeMessage({ id: topic });
   const replies = override.replies ?? [
     answer('reply-local', 2, {
@@ -312,8 +318,41 @@ describe('group topic session entries', () => {
       || button.closest('[data-testid="bot-group-private-task"]'));
     expect(notices).toHaveLength(1);
     expect(cards).toHaveLength(4);
+    const pin = vi.spyOn(remoteProjectsStore, 'pinSessionOrigin');
     for (const button of [...notices, ...cards]) await click(button);
+    expect(pin).not.toHaveBeenCalled();
     expect(navigateGroupTopic).not.toHaveBeenCalled();
+  });
+
+  it.each(['live', 'private', 'conflict'])('keeps the detached route and origins unchanged for an uncertain %s target', async kind => {
+    installTopicApi();
+    const view = vi.fn();
+    const pin = vi.spyOn(remoteProjectsStore, 'pinSessionOrigin');
+    const Location = () => <output data-testid="topic-location">{useLocation().pathname}</output>;
+    const taskId = 'uncertain-task';
+    render(
+      <MemoryRouter initialEntries={['/bots/groups/g1']}>
+        <Location />
+        <BotGroupViewSessionContext.Provider value={view}>
+          <BotGroupMessageTasks
+            liveTasks={kind === 'live' ? [{
+              taskId, title: taskId, openable: true, here: true, deviceId: null,
+              state: 'running', botName: 'Aster', requesterName: 'Member',
+            }] : []}
+            process={kind === 'live' ? undefined : {
+              groupId: 'g1', executionId: 'exec', sessionId: 'speaker', clientId: 'msg',
+              ...(kind === 'conflict' ? { deviceId: 'device-other' } : {}),
+              startedTasks: [kind === 'conflict' ? { taskId, deviceId: null } : { taskId }],
+            }}
+          />
+        </BotGroupViewSessionContext.Provider>
+      </MemoryRouter>,
+    );
+    await click(screen.getByRole('button'));
+    expect(view).not.toHaveBeenCalled();
+    expect(pin).not.toHaveBeenCalled();
+    expect(remoteProjectsStore.getSessionDeviceId(taskId)).toBeUndefined();
+    expect(screen.getByTestId('topic-location').textContent).toBe('/bots/groups/g1');
   });
 
   it('leaves the progress strip jump as it was', async () => {
