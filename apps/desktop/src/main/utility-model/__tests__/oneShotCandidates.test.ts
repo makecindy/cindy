@@ -1410,6 +1410,32 @@ describe('utility one-shot candidates', () => {
       expect(outcomes).toEqual([expected]);
     });
 
+    it('连续三次仅因不支持图片而跳过时，不上报整条链故障', async () => {
+      chainState.refs = ['codex-gpt-5.4-nano', 'cat:text-only:codex:small'];
+      activeCatalog.mockReturnValue({ providers: [{
+        id: 'text-only', agents: ['codex'], auth: { method: 'apiKey' }, routing: {},
+        models: { codex: [{ id: 'small', supportsImageInput: false }] },
+      }] } as never);
+      const maker = makerMock(true);
+      for (let i = 0; i < 3; i++) {
+        const result = await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' });
+        expect(result).toMatchObject({ ok: false, reason: 'no_candidate', attempts: [
+          { incompatibleInput: true }, { incompatibleInput: true },
+        ] });
+      }
+      expect(outcomes).toEqual([]);
+      expect(maker.oneShot).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('跳过纯文字模型后，视觉模型的真实故障仍上报', async () => {
+      chainState.refs = ['codex-gpt-5.4-nano', 'codex-gpt-5.4-mini'];
+      const maker = makerMock(true);
+      vi.mocked(maker.oneShot).mockRejectedValueOnce(new Error('codex down'));
+      await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' });
+      expect(outcomes).toEqual(['failed']);
+    });
+
     it('stays silent when the caller rejects the final LiteLLM dispatch', async () => {
       chainState.refs = ['litellm-gpt-5.4-mini'];
       readKey.mockReturnValue('proxy-key');

@@ -879,6 +879,8 @@ async function requestDefaultUtilityText(
   const attempts: UtilityTextAttempt[] = [];
   const settle = (result: UtilityTextResult): UtilityTextResult => {
     if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return result;
+    if (!result.ok && result.reason === 'no_candidate' && result.attempts.length > 0 &&
+      result.attempts.every(attempt => attempt.incompatibleInput)) return result;
     reportAuxiliaryChainOutcome?.(
       result.ok
         ? 'success'
