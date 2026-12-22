@@ -12246,7 +12246,39 @@
     "title": "로컬 데이터를 열 수 없습니다",
     "description": "다시 시도하거나 로그인 방식으로 돌아가 모드를 다시 선택하세요.",
     "retry": "다시 시도",
-    "backToLogin": "로그인 방식으로 돌아가기"
+    "backToLogin": "로그인 방식으로 돌아가기",
+    "guestAdoption": {
+      "title": "로그인하지 않았을 때의 내용을 가져오시겠습니까?",
+      "description": "이 계정에 사본을 만듭니다. 로그인하지 않은 상태의 내용은 그대로 남습니다.",
+      "items": {
+        "tasks": "작업",
+        "projects": "프로젝트",
+        "schedules": "예약 작업",
+        "memory": "메모리",
+        "partners": "동반자",
+        "customProviders": "사용자 지정 제공자",
+        "nativeSubscriptions": "Claude / Codex 구독"
+      },
+      "transferNote": "이 계정으로 이동",
+      "hint": "플러그인, MCP 연결, 동반자 그룹 채팅, 동반자끼리의 채팅은 옮겨지지 않습니다 · '나중에'를 선택하면 다시 묻지 않습니다",
+      "accept": "가져오기",
+      "decline": "나중에",
+      "adoptingTitle": "가져오는 중…",
+      "resumingTitle": "이어서 가져오는 중…",
+      "adoptingDescription": "내용이 많으면 몇 분 걸립니다. 중간에 종료해도 사라지지 않으며 다음에 열 때 이어서 진행합니다.",
+      "progressLabel": "가져오기 진행률",
+      "phase": {
+        "copying": "데이터 복사 중",
+        "pruning": "선택한 내용 정리 중",
+        "files": "프로젝트와 메모리 복사 중",
+        "finishing": "마무리 중"
+      },
+      "failedTitle": "가져오기를 완료하지 못했습니다",
+      "failedDescription": "로그인하지 않은 상태의 내용은 바뀌지 않았습니다. 다시 시도할 수 있습니다.",
+      "skip": "가져오지 않기",
+      "retry": "다시 시도",
+      "done": "로그인하지 않았을 때의 내용을 가져왔습니다"
+    }
   },
   "login": {
     "networkResponseHint": "로그인 서비스에서 예상치 못한 응답을 받았습니다. 중간 네트워크나 프록시가 요청을 차단했을 수 있습니다. 네트워크 및 프록시 설정을 확인하세요.",
@@ -13918,6 +13950,13 @@
       "runningTaskTitle": "실행 중인 작업을 중지하고 계정을 전환할까요?",
       "runningTaskDescription": "현재 실행 중인 작업이 있습니다. 계정을 전환하면 먼저 중지되며 완료되지 않은 작업은 계속되지 않습니다.",
       "runningTaskConfirm": "중지하고 전환",
+      "scheduleTitle": "계정을 전환하시겠습니까?",
+      "scheduleDescription_one": "현재 계정의 예약 작업 {{count}}개가 일시 중지되며, 다시 전환하면 이어서 실행됩니다.",
+      "scheduleDescription_other": "현재 계정의 예약 작업 {{count}}개가 일시 중지되며, 다시 전환하면 이어서 실행됩니다.",
+      "scheduleConfirm": "전환",
+      "scheduleContinue": "계속",
+      "runningTaskWithSchedulesDescription_one": "현재 실행 중인 작업이 있습니다. 전환하면 중지되며, 예약 작업 {{count}}개는 다시 전환할 때까지 일시 중지됩니다.",
+      "runningTaskWithSchedulesDescription_other": "현재 실행 중인 작업이 있습니다. 전환하면 중지되며, 예약 작업 {{count}}개는 다시 전환할 때까지 일시 중지됩니다.",
       "startFailed": "로그인 화면을 열 수 없습니다. 나중에 다시 시도하세요",
       "addAccount": "다른 계정으로 로그인",
       "back": "뒤로",
@@ -24715,6 +24754,8 @@
     "confirm": {
       "logoutTitle": "로그아웃",
       "logoutDescription": "현재 계정에서 로그아웃하시겠습니까?",
+      "logoutScheduleDescription_one": "예약 작업 {{count}}개가 일시 중지되며, 다시 로그인하면 이어서 실행됩니다.",
+      "logoutScheduleDescription_other": "예약 작업 {{count}}개가 일시 중지되며, 다시 로그인하면 이어서 실행됩니다.",
       "logoutConfirm": "로그아웃",
       "cancel": "취소",
       "sessionExpiredTitle": "로그인이 만료됨",

@@ -127,6 +127,7 @@ import {
 import {
   CINDY_BRIDGE_EXTENSION_FILENAME,
   CINDY_PI_PLAN_CALL_STATUS,
+  CINDY_PI_QUESTION_SELECT_STATUS,
   CINDY_PI_TEXT_ONLY_INPUT_PREFIX,
   CINDY_PI_MODEL_REQUEST_INPUT_PREFIX,
   CINDY_PI_TEXT_ONLY_READY_PREFIX,
@@ -3961,6 +3962,7 @@ export class PiAgent extends BaseAgent {
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
     const announcedPlanCalls = new Set<string>();
+    let nextSelectIsCindyQuestion = false;
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
     function readResponsesCompletion(): PiResponsesCompletion | undefined {
@@ -5423,6 +5425,8 @@ export class PiAgent extends BaseAgent {
         localExtensionDiagnostics: !remote,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
+          const cindyQuestionSelect = nextSelectIsCindyQuestion && event.type === 'extension_ui_request' && event.method === 'select';
+          nextSelectIsCindyQuestion = false;
           if (event.type === 'extension_ui_request' && event.method === 'input'
             && typeof event.title === 'string' && event.title.startsWith('cindy:project-query:')) {
             const owner = activeTurnPermissionPolicyOwner;
@@ -5576,6 +5580,11 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'extension_ui_request') {
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_QUESTION_SELECT_STATUS) {
+              const id = event.statusText;
+              nextSelectIsCindyQuestion = ctx.isStreaming && typeof id === 'string' && ctx.toolNamesByCallId.get(id) === 'ask_user_question';
+              return;
+            }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
               const id = event.statusText;
               if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
@@ -5613,6 +5622,7 @@ export class PiAgent extends BaseAgent {
             }
             this.handleExtensionUiRequest(event, proc, () => ({
               resolver: interactionResolver,
+              cindyQuestionSelect,
               permissionMode,
               currentModelIds: [mutableModel, mutableWireModel],
               readNativeFast: (provider, model) => !requestPrefsClosed && nativeFastEnabled &&
@@ -8942,6 +8952,7 @@ export class PiAgent extends BaseAgent {
     proc: PiRpcProcess,
     getPermissionCtx: () => {
       resolver: InteractionResolver | null;
+      cindyQuestionSelect: boolean;
       permissionMode: 'ask' | 'auto' | 'bypassPermissions';
       currentModelIds: readonly string[];
       readNativeFast?: (provider: string, model: string) => boolean;
@@ -9731,7 +9742,9 @@ export class PiAgent extends BaseAgent {
               header: title || 'Pi extension',
               ...(questionOptions ? {
                 options: questionOptions.map((label) => ({ label })),
-                answerConstraints: { required: false, ...(confirmChoices ? { choices: confirmChoices } : {}) },
+                ...(!context.cindyQuestionSelect ? {
+                  answerConstraints: { required: false, ...(confirmChoices ? { choices: confirmChoices } : {}) },
+                } : {}),
               } : {}),
             },
           ],
