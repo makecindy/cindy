@@ -2623,10 +2623,14 @@ export class AcpSession {
       finishNow,
     );
     if (!turn.compaction) {
-      this.subagents.finishTurn(
-        this.id,
-        'error' in outcome ? 'error' : outcome.stopReason === 'cancelled' ? 'cancelled' : 'end_turn',
-      );
+      const stopReason =
+        'error' in outcome || outcome.stopReason === 'refusal'
+          ? 'error'
+          : outcome.stopReason === 'cancelled'
+            ? 'cancelled'
+            : 'end_turn';
+      const carryOpen = !('error' in outcome) && outcome.stopReason === 'end_turn';
+      this.subagents.finishTurn(this.id, stopReason, carryOpen);
     }
     this.turn = null;
     const [first] = turn.usageReceipts;

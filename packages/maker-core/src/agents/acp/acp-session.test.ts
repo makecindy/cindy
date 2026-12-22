@@ -637,7 +637,7 @@ describe('openAcpSession handshake', () => {
       .filter(event => event.type === 'agent_task_update')
       .map(event => event.data as AcpRecord)
       .filter(u => u.title === 'Stopped Worker');
-    expect(workerUpdates.map(u => u.status)).toEqual(['running', 'running', 'stopped', 'stopped']);
+    expect(workerUpdates.map(u => u.status)).toEqual(['running', 'running', 'running', 'stopped']);
   });
 
   it('settles a cross-turn AGY wire-bridged child when its background tools finish after end_turn', async () => {
@@ -1614,6 +1614,93 @@ describe('openAcpSession handshake', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('settles bridged children on refusal/max_tokens stops and releases open tool payloads on silent management kills', async () => {
+    let now = 1_000;
+    const refusalAgent = createFakeAgent();
+    const refusal = await open(refusalAgent, { now: () => now });
+    const refusalUuid = 'dddddddd-1111-4222-8333-111111111111';
+
+    refusal.session.send({ type: 'user', content: 'run child before refusal' });
+    await vi.waitFor(() => expect(refusalAgent.prompts).toHaveLength(1));
+    refusalAgent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${refusalUuid}:call_open`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+    refusalAgent.prompts[0]!.settle.resolve({ stopReason: 'refusal' });
+    await vi.waitFor(() => expect(refusal.events.some((event) => event.type === 'error')).toBe(true));
+
+    const refusalUpdates = refusal.events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord);
+    expect(refusalUpdates.at(-1)?.status).toBe('failed');
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(refusal.session.hasActiveBackgroundWork()).toBe(false);
+    await refusal.session.close();
+    await refusal.ended;
+
+    const maxTokensAgent = createFakeAgent();
+    const maxTokens = await open(maxTokensAgent, { now: () => now });
+    const maxTokensUuid = 'dddddddd-1111-4222-8333-222222222222';
+    const killedSilentUuid = 'dddddddd-1111-4222-8333-333333333333';
+
+    maxTokens.session.send({ type: 'user', content: 'kill one child silently and hit max_tokens on another' });
+    await vi.waitFor(() => expect(maxTokensAgent.prompts).toHaveLength(1));
+    maxTokensAgent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${killedSilentUuid}:call_silent_kill`,
+      title: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'y'.repeat(10_000) },
+      status: 'in_progress',
+    });
+    maxTokensAgent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_kill_silent',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill', ConversationIds: [killedSilentUuid] },
+      status: 'completed',
+    });
+
+    const killedTranslator = (maxTokens.session as unknown as {
+      subagents: { get: (id: string) => { translator: AcpUpdateTranslator } | undefined };
+    }).subagents.get(killedSilentUuid)?.translator;
+    expect(killedTranslator).toBeDefined();
+    expect(killedTranslator!.openToolCount()).toBe(0);
+    expect(killedTranslator!.getToolCall(`${killedSilentUuid}:call_silent_kill`)).toBeUndefined();
+    expect(killedTranslator!.isKnownToolCall(`${killedSilentUuid}:call_silent_kill`)).toBe(true);
+
+    maxTokensAgent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${maxTokensUuid}:call_truncated`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    maxTokensAgent.prompts[0]!.settle.resolve({ stopReason: 'max_tokens' });
+    await vi.waitFor(() => expect(maxTokens.events.some((event) => event.type === 'done')).toBe(true));
+
+    const maxTokensTaskId = maxTokens.events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .find((u) => {
+        const obs = u.subagentObservation as { providerRunIds?: string[] } | undefined;
+        return obs?.providerRunIds?.includes(maxTokensUuid);
+      })?.taskId;
+    const maxTokensUpdates = maxTokens.events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .filter((u) => u.taskId === maxTokensTaskId);
+    expect(maxTokensUpdates.at(-1)?.status).toBe('completed');
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(maxTokens.session.hasActiveBackgroundWork()).toBe(false);
+    await maxTokens.session.close();
+    await maxTokens.ended;
   });
 
   it('settles nested child invoke_subagent permissions, surfaces ID-less zero-tool answers, and kills pre-tool children', async () => {

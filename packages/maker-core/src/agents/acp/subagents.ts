@@ -712,6 +712,9 @@ export class AcpSubagents {
               : pendingKill.ids.some((id) => id.toLowerCase() === child.id.toLowerCase());
           if (matched) {
             child.finishPendingAfterTurn = false;
+            if (child.translator.openToolCount() > 0) {
+              this.tools(root, child, child.translator.settleOpenTools('interrupted'));
+            }
             this.announce(root, child.parent, {
               sessionUpdate: 'subagent_update',
               sessionId: child.id,
@@ -981,7 +984,7 @@ export class AcpSubagents {
     }
   }
 
-  finishTurn(root: string, stopReason: 'end_turn' | 'cancelled' | 'error') {
+  finishTurn(root: string, stopReason: 'end_turn' | 'cancelled' | 'error', carryOpen = stopReason === 'end_turn') {
     this.inTurn = false;
     const uncorrelatedWireChildren: Child[] = [];
     for (const child of this.children.values()) {
@@ -992,14 +995,18 @@ export class AcpSubagents {
         child.translator.pruneSettledTools();
         continue;
       }
-      if (stopReason === 'end_turn' && child.translator.openToolCount() > 0) {
+      if (carryOpen && child.translator.openToolCount() > 0) {
         child.finishPendingAfterTurn = true;
         child.translator.pruneSettledTools();
         continue;
       }
       child.finishPendingAfterTurn = false;
-      if (stopReason !== 'end_turn' && child.translator.openToolCount() > 0) {
-        this.tools(root, child, child.translator.settleOpenTools('interrupted'));
+      if (child.translator.openToolCount() > 0) {
+        this.tools(
+          root,
+          child,
+          child.translator.settleOpenTools(stopReason === 'end_turn' ? 'done' : 'interrupted'),
+        );
       }
       this.announce(root, child.parent, {
         sessionUpdate: 'subagent_update',
