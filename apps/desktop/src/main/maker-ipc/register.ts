@@ -123,7 +123,7 @@ import {
   queryVisibleOpenSessionTarget,
   queryVisibleTaskInboxRows,
 } from '../localDb/taskInboxViewCore.js';
-import { getActiveAuthRealm, getAuthState, getDeviceId, isPassiveSharedUserDataInstance } from '../authManager.js';
+import { getActiveAuthRealm, getAuthState, getDeviceId, getRetiredDeviceIds, isPassiveSharedUserDataInstance } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createEmbeddedMemberRoleWriter } from './orcaEmbeddedMemberRoleCore.js';
 import { memberWriter, type MemberFence } from '../device-link/memberWriteFence.js';
@@ -1657,7 +1657,7 @@ import {
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
 import { cancelPiGoogleAiUltraLogin, hasLocalPiGoogleAiUltraLogin, loginPiGoogleAiUltra, logoutPiGoogleAiUltra } from '../maker-host/pi-google-ai-ultra.desktop.js';
 import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage.js';
-import { hydrateQueuedAgentReferences } from './agentInputReferences.js';
+import { hydrateQueuedAgentReferences, type MessageLinkDevice } from './agentInputReferences.js';
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
 import { compactAcpSessionNatively } from './acpNativeCompaction.js';
 import {
@@ -2859,6 +2859,10 @@ export function clearRemoteReadInterruption(sessionId: string, runId: string): v
   if (!entry || entry.read.runId !== runId || entry.scope !== activeOwnerScopeKey() || networkRecoverySuspended) return;
   interruptedRemoteReads.delete(sessionId);
   void networkRecoveryStore.take(sessionId, entry.id).catch(() => undefined);
+}
+
+function readMessageLinkDevice(): MessageLinkDevice {
+  return { own: [getSelfDeviceId(), getDeviceId()], retired: getRetiredDeviceIds() };
 }
 
 function isLocalSleepItem(item: AgentInputQueuedMessage): boolean {
@@ -26182,6 +26186,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const refreshed = await hydrateQueuedAgentReferences(item, {
         isSessionTurnRunning: (targetSessionId) =>
           getMakerIfReady()?.getSession(targetSessionId)?.isTurnRunning() ?? false,
+        messageLinkDevice: () => readMessageLinkDevice(),
       });
       Object.assign(item, refreshed);
       if (refreshed.agentReferences === undefined) delete item.agentReferences;
@@ -27345,6 +27350,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 await hydrateQueuedAgentReferences(queuedWithAttachments, {
                   isSessionTurnRunning: (targetSessionId) =>
                     getMakerIfReady()?.getSession(targetSessionId)?.isTurnRunning() ?? false,
+                  messageLinkDevice: () => readMessageLinkDevice(),
+                  remoteInput: deviceLinkInvoke,
                 }),
                 isMobileControllerInvoke(),
               ),
@@ -27681,6 +27688,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 await hydrateQueuedAgentReferences(queuedWithAttachments, {
                   isSessionTurnRunning: (targetSessionId) =>
                     getMakerIfReady()?.getSession(targetSessionId)?.isTurnRunning() ?? false,
+                  messageLinkDevice: () => readMessageLinkDevice(),
+                  remoteInput: deviceLinkInvoke,
                 }),
                 isMobileControllerInvoke(),
               ),
@@ -28115,6 +28124,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await hydrateQueuedAgentReferences(queuedWithAttachments, {
             isSessionTurnRunning: (targetSessionId) =>
               getMakerIfReady()?.getSession(targetSessionId)?.isTurnRunning() ?? false,
+            messageLinkDevice: () => readMessageLinkDevice(),
+            remoteInput: remote,
           }),
           {
             remote,

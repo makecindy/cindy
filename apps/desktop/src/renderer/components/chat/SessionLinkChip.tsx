@@ -180,11 +180,20 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
     };
   }, [sessionId, messageClientId, explicitLabel, targetsOtherDevice]);
 
+  const remoteSession = remoteSessions.find((s) =>
+    s.id === sessionId && (!targetDeviceId || s.deviceLinkDeviceId === targetDeviceId)) ?? null;
+  const knownSourceHrefRef = useRef<string | null>(null);
+  if (targetsOtherDevice && remoteSession) knownSourceHrefRef.current = href;
+  const sourceKnown = knownSourceHrefRef.current === href;
+  const messageSourceIdentity = targetDeviceId ? localDeviceId : null;
+
   useEffect(() => {
     setMessageText(null);
     if (!sessionId || !messageClientId) return;
     let cancelled = false;
-    resolveSessionMessageText(sessionId, messageClientId)
+    (targetDeviceId
+      ? resolveSessionMessageText(sessionId, messageClientId, targetDeviceId)
+      : resolveSessionMessageText(sessionId, messageClientId))
       .then((text) => {
         if (!cancelled && text) setMessageText(text);
       })
@@ -193,10 +202,8 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
     return () => {
       cancelled = true;
     };
-  }, [sessionId, messageClientId]);
+  }, [sessionId, messageClientId, targetDeviceId, messageSourceIdentity, sourceKnown]);
 
-  const remoteSession = remoteSessions.find((s) =>
-    s.id === sessionId && (!targetDeviceId || s.deviceLinkDeviceId === targetDeviceId)) ?? null;
   const remoteTitle = fetchedTitle ? null : remoteSession?.title?.trim() || null;
   const handleMouseDown = (event: MouseEvent<HTMLElement>) => {
     if (event.button === 0 && event.shiftKey) event.preventDefault();

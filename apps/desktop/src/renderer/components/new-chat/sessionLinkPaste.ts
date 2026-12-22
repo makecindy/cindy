@@ -53,9 +53,10 @@ export function serializeSessionChipText(attrs: MentionChipAttrs): string {
 export async function resolvePastedSessionMessageText(
   sessionId: string,
   clientId: string,
+  deviceId?: string | null,
 ): Promise<string | null> {
   const { resolveSessionMessageText } = await import('@/lib/sessionMessageText');
-  return resolveSessionMessageText(sessionId, clientId);
+  return resolveSessionMessageText(sessionId, clientId, deviceId);
 }
 
 export async function resolveSerializedSessionMessageReferencesForSend(
@@ -63,13 +64,18 @@ export async function resolveSerializedSessionMessageReferencesForSend(
   resolveMessageText: (
     sessionId: string,
     clientId: string,
+    deviceId?: string | null,
   ) => Promise<string | null> = resolvePastedSessionMessageText,
 ): Promise<AgentInputReference[]> {
   return Promise.all(
     references.map(async (reference): Promise<AgentInputReference> => {
       if (reference.kind !== 'message' || reference.text) return reference;
       try {
-        const value = await resolveMessageText(reference.sessionId, reference.messageClientId);
+        const value = await resolveMessageText(
+          reference.sessionId,
+          reference.messageClientId,
+          parseSessionDeepLinkHref(reference.href)?.deviceId,
+        );
         if (!value) return reference;
         const bounded = boundAgentReferenceText(value);
         return {
@@ -142,7 +148,7 @@ function resolveMessageChip(
   editor: Editor,
   path: string,
   target: NonNullable<ReturnType<typeof parseSessionDeepLinkHref>>,
-  resolveMessageText: (sessionId: string, clientId: string) => Promise<string | null>,
+  resolveMessageText: (sessionId: string, clientId: string, deviceId?: string | null) => Promise<string | null>,
 ): Promise<void> {
   let editorPending = pendingMessageResolutions.get(editor);
   if (!editorPending) {
@@ -152,7 +158,7 @@ function resolveMessageChip(
   const existing = editorPending.get(path);
   if (existing) return existing;
 
-  const pending = resolveMessageText(target.sessionId, target.messageClientId!)
+  const pending = resolveMessageText(target.sessionId, target.messageClientId!, target.deviceId)
     .then((value) => {
       if (value) patchResolvedMessageChip(editor, path, value);
     })
@@ -171,6 +177,7 @@ export async function resolveSessionMessageReferencesForSend(
   resolveMessageText: (
     sessionId: string,
     clientId: string,
+    deviceId?: string | null,
   ) => Promise<string | null> = resolvePastedSessionMessageText,
 ): Promise<void> {
   const pendingTargets = new Map<
@@ -197,6 +204,7 @@ export function resolveSessionChipTitles(
   resolveMessageText: (
     sessionId: string,
     clientId: string,
+    deviceId?: string | null,
   ) => Promise<string | null> = resolvePastedSessionMessageText,
 ): void {
   void resolveSessionMessageReferencesForSend(editor, resolveMessageText);
