@@ -34,11 +34,23 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { withPluginWindowOpens } from '../assembly/wave4-plugin-confirmations-window.js';
+import { issueHostPickedDirectory, type HostPluginPickPlatform } from '../agent/wave4/pluginPickDialogsCore.js';
+import type { HostPluginWorkspacePlatform } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
+import { getDirDepositVault } from '../../../desktop/src/main/cindy-brain/dirDeposit.js';
+import { getGhostPickedDirectory, isGhostPickedDir } from '../../../desktop/src/main/cindy-brain/pickGrantsStore.js';
 import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
 import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
+import { createHostPluginCindyImagePorts } from '../assembly/plugin-cindy-images.js';
 import { createHostPluginOneshotTextPorts } from '../assembly/plugin-oneshot-text.js';
 import type { HostPluginOneshotAgent } from './pluginOneshotTextCore.js';
+import type { HostPluginEvaluation } from './pluginCindyEvaluateCore.js';
+import {
+  setPluginEventSink,
+  setPluginEventSubscriptions,
+} from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
+import { HOST_ROUTINE_EVENTS_NOT_READY } from './pluginRoutineEventsCore.js';
+import type { HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
 
@@ -57,6 +69,7 @@ const silentLog = {
 
 interface SubstitutePage {
   isClosed(): boolean;
+  simulateGone(reason: 'close' | 'crash'): void;
   send(kind: 'ping' | 'send', payload?: unknown): Promise<unknown>;
 }
 
@@ -95,9 +108,14 @@ function installSandboxSubstitute(t: TestContext) {
             let scriptCalls = 0;
             let entryLoaded = false;
             const frame = { url: () => loadUrl };
+            const listeners = new Map<string, () => void>();
             const page = {
-              on() {},
+              on(event: string, listener: () => void) { listeners.set(event, listener); },
               isClosed: () => closed,
+              simulateGone(reason: 'close' | 'crash') {
+                if (reason === 'close') closed = true;
+                listeners.get(reason)?.();
+              },
               mainFrame: () => frame,
               route() {},
               async close() { closed = true; pagesClosed += 1; },
@@ -160,7 +178,14 @@ async function createRuntimeFixture(
     changeChecks?: boolean | 'on-demand';
     windowOpens?: boolean;
     media?: boolean;
+    imageCatalog?: Pick<ReturnType<typeof createHostPluginCindyImagePorts>, 'prepare' | 'config'>;
     oneshot?: HostPluginOneshotAgent['requestUtilityText'];
+    textModels?: { fetch: typeof fetch; evaluate: HostPluginEvaluation['callEvaluate'] };
+    search?: Omit<HostPluginCindySearchPorts, 'claims'>;
+    pickPlatform?: HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>;
+    workspace?: boolean;
+    routineEvents?: boolean;
+    onDemand?: boolean;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -211,7 +236,7 @@ async function createRuntimeFixture(
     kind: 'chip',
     version: '1.0.0',
     entry: 'main.js',
-    launch: 'resident',
+    launch: opts.onDemand ? 'on-demand' : 'resident',
     card: {},
     mail: true,
     notify: true,
@@ -219,11 +244,20 @@ async function createRuntimeFixture(
     panel: { html: 'panel.html' },
     subscribe: { topics: ['session', 'turn'] },
     tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
-    ...(opts.media || opts.oneshot
-      ? { cindy: { ...(opts.media ? { media: ['deposit'] } : {}), ...(opts.oneshot ? { text: ['oneshot'] } : {}) } }
+    ...(opts.media || opts.oneshot || opts.textModels || opts.search || opts.imageCatalog
+      ? { cindy: {
+        ...(opts.imageCatalog ? { image: ['generate'] } : {}),
+        ...(opts.media ? { media: ['deposit'] } : {}),
+        ...(opts.oneshot ? { text: ['oneshot'] } : {}),
+        ...(opts.textModels ? { embed: ['text'], models: ['decisions', 'rerank'] } : {}),
+        ...(opts.search ? { search: ['web'] } : {}),
+      } }
       : {}),
     ...(opts.changeChecks ? { agent: { checks: true } } : {}),
     ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
+    ...(opts.pickPlatform ? { pick: true } : {}),
+    ...(opts.workspace ? { workspace: true } : {}),
+    ...(opts.routineEvents ? { routineEvents: { events: [{ type: 'ticket.created', name: 'New ticket', fields: ['queue'] }] } } : {}),
     ...(opts.requiresCindyAccount ? { network: { hosts: ['example.invalid'], secrets: [{ key: 'tok', label: 'Tok', source: 'login-email', inject: { header: 'X-Email', format: '{value}' } }] } } : {}),
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' });
   const installed = await manager.install(archive, {
@@ -247,6 +281,7 @@ async function createRuntimeFixture(
   }
 
   let desktopHeld = false;
+  const workspaceCreated: string[] = [];
   const pushes: Array<{ channel: string; payload: unknown }> = [];
   const clock = { now: 100_000 };
   const broker = opts.windowOpens ? createHostConfirmations({ current: () => true, onRegistered() {} }) : null;
@@ -260,7 +295,12 @@ async function createRuntimeFixture(
   const pluginWindowPrompts = broker
     ? withPluginWindowOpens(createHostPluginWindowPrompts({
       confirmations: broker, admission, lease: () => null, readOwnerStamp: getActiveDataOwnerPushStamp,
-    }), broker, { readOwnerStamp: getActiveDataOwnerPushStamp, now: () => clock.now })
+    }), broker, { readOwnerStamp: getActiveDataOwnerPushStamp, now: () => clock.now,
+      ...(opts.pickPlatform ? { platform: () => opts.pickPlatform } : {}),
+      ...(opts.workspace ? { admission, drafts: {
+        emitSessionCreated: (sessionId: string) => { workspaceCreated.push(sessionId); },
+        notifyPluginSessionCreated: ({ sessionId }: { sessionId: string }) => { workspaceCreated.push(sessionId); },
+      } } : {}) })
     : undefined;
   const oneshotGraph = opts.oneshot
     ? { maker: { fixture: 'maker' } as never, autoReview: { oneShot: { requestUtilityText: opts.oneshot } } }
@@ -285,12 +325,30 @@ async function createRuntimeFixture(
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish(channel, payload) { pushes.push({ channel, payload }); },
     ...(pluginWindowPrompts ? { pluginWindowPrompts } : {}),
+    ...(opts.textModels ? { cindyTextModels: {
+      embed: {
+        config: () => ({ models: [{ id: 'text-embedding-3-small', label: 'Small', providerId: 'xd', supportsEdit: false }],
+          defaults: { standard: 'text-embedding-3-small', draft: 'text-embedding-3-small', best: 'text-embedding-3-small' } }),
+        gateway: () => ({ endpoint: 'https://gateway.fixture.invalid', credential: 'pipe-key', reportRejected() {} }),
+        isRouteDisabled: () => false,
+        fetch: opts.textModels.fetch,
+        usageRecorder: () => ({ observe: async () => {}, close() {} }),
+        modelAccess: { ready: () => true, transient: () => false },
+        inflightLimit: () => null,
+      },
+      evaluation: { callEvaluate: opts.textModels.evaluate, readEvaluationImageFile: async () => Buffer.alloc(0) },
+    } } : {}),
     ...(opts.oneshot ? { oneshotText: createHostPluginOneshotTextPorts({
       graph: () => oneshotGraph,
       modelAccess: () => null,
       modelGroups: () => ({ localRouteCandidatesInPickOrder: () => [] }),
       auxiliaryModels: () => ({ hasOneshotProviderCredential: () => true }),
     }) } : {}),
+    ...(opts.search ? { cindySearch: opts.search } : {}),
+    ...(opts.imageCatalog ? { cindyImages: {
+      ...createHostPluginCindyImagePorts({ modelAccess: () => null, holdGeneration: () => 0, assertWritable() {} }),
+      ...opts.imageCatalog,
+    } } : {}),
   });
   cleanup.after(() => runtime.close());
   const windowPushes: Array<{ document: string; channel: string; payload: Record<string, unknown> }> = [];
@@ -322,6 +380,7 @@ async function createRuntimeFixture(
     providerId,
     pushes,
     windowPushes,
+    workspaceCreated,
     openWindow,
     clock,
     setHeld(next: boolean) { desktopHeld = next; },
@@ -1584,6 +1643,8 @@ test('plugin schedule, task view and preview requests open once in the original 
   f.runtime.noteDocumentFocus('doc-side', 'sess-archived');
   f.runtime.noteDocumentFocus('doc-main', 'sess-active');
 
+  assert.deepEqual(await bridge.api.liveScreenView({ op: 'screens', deviceId: 'peer' }),
+    { ok: false, errorCode: 'PERMISSION_DENIED' });
   assert.deepEqual(await bridge.api.taskView({ peek: true }), { ok: true, sessionId: 'sess-active' });
   assert.equal(f.windowPushes.length, 0, 'peeking reads the original window focus without opening anything');
   assert.deepEqual(await bridge.api.taskView(), { ok: true, sessionId: 'sess-active' });
@@ -1951,6 +2012,139 @@ test('plugin oneshot text runs once on the Host with the saved plugin model and 
   }
 });
 
+test('plugin text vectors and decisions reach the Host services through the page pipe', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const evaluated: unknown[] = [];
+  const f = await createRuntimeFixture(t, { textModels: {
+    fetch: async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { input: string[] } & Record<string, unknown>;
+      posts.push({ url: String(input), body });
+      return new Response(JSON.stringify({ object: 'list', model: body.model, usage: { total_tokens: 3 },
+        data: body.input.map((_, index) => ({ object: 'embedding', index, embedding: [index, 1] })) }), { status: 200 });
+    },
+    evaluate: async request => { evaluated.push(request); return { ok: true, models: [] }; },
+  } });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+
+  const vectors = await page.send('send', { type: 'cindy-request', kind: 'embed_text', texts: ['a', 'b'] }) as Record<string, unknown>;
+  assert.equal(vectors.ok, true, JSON.stringify(vectors));
+  assert.deepEqual(vectors.embeddings, [[0, 1], [1, 1]]);
+  assert.deepEqual(posts.map(post => post.url), ['https://gateway.fixture.invalid/v1/embeddings']);
+
+  for (const payload of [{ kind: 'decisions', model: 'm', questions: {}, state: 'x' }, { kind: 'list_models', api: 'rerank' }]) {
+    const refused = await page.send('send', { type: 'cindy-request', ...payload }) as Record<string, unknown>;
+    assert.equal(refused.errorCode, 'PERMISSION_DENIED', 'the user has not approved model actions for this plugin');
+  }
+  assert.deepEqual(evaluated, [], 'unapproved model actions never reach the evaluation service');
+  for (const kind of ['gen_image', 'edit_video', 'query_job', 'media_request', 'search_web']) {
+    await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
+      `${kind} is not served by the text model package`);
+  }
+});
+
+function fakeSearchGateway() {
+  const requests: Array<{ query: string; aborted: boolean; answer(): void }> = [];
+  const receipts: unknown[] = [];
+  const state = { writable: true, holds: 0 };
+  const ports: Omit<HostPluginCindySearchPorts, 'claims'> = {
+    gateway: () => ({ endpoint: 'https://gateway.invalid/litellm', credential: 'sk-pipe', reportRejected: () => {} }),
+    fetch: (_input, init) => new Promise<Response>((resolve, reject) => {
+      const query = (JSON.parse(String(init?.body)) as { messages: { content: string }[] }).messages[0]!.content;
+      const request = {
+        query,
+        aborted: false,
+        answer: () => resolve(new Response(JSON.stringify({
+          id: 'msg_pipe', type: 'message', role: 'assistant', model: 'cindy/web-search',
+          content: [
+            { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [
+              { type: 'web_search_result', url: 'https://example.com/pipe', title: 'Pipe', encrypted_content: 'p' },
+            ] },
+            { type: 'text', text: `https://example.com/pipe | ${query}` },
+          ],
+          usage: { input_tokens: 10, output_tokens: 5, server_tool_use: { web_search_requests: 1 } },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })),
+      };
+      const signal = init?.signal;
+      if (signal?.aborted) return reject(new DOMException('aborted', 'AbortError'));
+      signal?.addEventListener('abort', () => { request.aborted = true; reject(new DOMException('aborted', 'AbortError')); }, { once: true });
+      requests.push(request);
+    }),
+    modelAccess: { ready: () => true, transient: () => false },
+    inflightLimit: () => null,
+    captureWriter: () => {
+      if (!state.writable) throw new Error(HOLD_MESSAGE);
+      const holds = state.holds;
+      return () => { if (!state.writable || state.holds !== holds) throw new Error(HOLD_MESSAGE); };
+    },
+    usageRecorder: () => Object.assign(async (...receipt: unknown[]) => { receipts.push(receipt[0]); }, { close() {} }),
+    livenessPollMs: 10,
+  };
+  return { requests, receipts, state, ports };
+}
+
+test('plugin search_web runs through the Host plugin pipe and nothing arrives late after a cancelled call or lost write access', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const gateway = fakeSearchGateway();
+  const f = await createRuntimeFixture(t, {
+    assertWritable: () => { if (!gateway.state.writable) throw new Error(HOLD_MESSAGE); },
+    search: gateway.ports,
+  });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const toolCalls = () => browser.delivered.filter(item => item.type === 'tool-call');
+  const startCall = async (signal?: AbortSignal) => {
+    const before = toolCalls().length;
+    const done = f.runtime.callTool({ ghostId: f.id, tool: 'echo', args: {}, sessionId: 'sess-active', timeoutMs: 20_000,
+      ...(signal ? { signal } : {}) } as never);
+    await waitFor(() => toolCalls().length > before, 'the tool call to reach the plugin');
+    return { callId: toolCalls()[before]!.callId!, done };
+  };
+  const search = (callId: string, query: string) => page.send('send',
+    { type: 'cindy-request', kind: 'search_web', provider: 'cindy', query, callId, callerTool: 'echo' }) as Promise<Record<string, unknown>>;
+
+  const first = await startCall();
+  const found = search(first.callId, 'through the pipe');
+  await waitFor(() => gateway.requests.length === 1, 'the search to reach the gateway');
+  gateway.requests[0]!.answer();
+  assert.deepEqual(await found, { ok: true, provider: 'cindy',
+    results: [{ title: 'Pipe', url: 'https://example.com/pipe', snippet: 'through the pipe' }] });
+  assert.equal(gateway.receipts.length, 1);
+  await page.send('send', { type: 'tool-result', callId: first.callId, ok: true, result: 'done' });
+  await first.done;
+
+  const cancel = new AbortController();
+  const second = await startCall(cancel.signal);
+  const cancelled = search(second.callId, 'cancelled call');
+  await waitFor(() => gateway.requests.length === 2, 'the second search to reach the gateway');
+  cancel.abort();
+  const dropped = await cancelled;
+  assert.equal(gateway.requests[1]!.aborted, true, 'cancelling the tool call aborts the gateway request');
+  assert.equal(dropped.ok, false);
+  assert.match(String(dropped.message), /原工具调用已取消/);
+  const settled = await second.done as { ok: boolean; errorCode?: string };
+  assert.equal(settled.errorCode, 'CANCELLED');
+
+  const third = await startCall();
+  const lost = search(third.callId, 'write lost');
+  await waitFor(() => gateway.requests.length === 3, 'the third search to reach the gateway');
+  gateway.state.writable = false;
+  const refused = await lost;
+  assert.equal(gateway.requests[2]!.aborted, true, 'losing write access aborts the gateway request');
+  assert.equal(refused.ok, false);
+  assert.match(String(refused.message), /本机资料曾交给桌面端处理/);
+  await assert.rejects(search(third.callId, 'while held'), /PLUGIN_PAGE_UNAVAILABLE/,
+    'the pipe refuses a new search while the Host cannot write');
+  assert.equal(gateway.requests.length, 3);
+  assert.equal(gateway.receipts.length, 1, 'only the search that finished records usage');
+  gateway.state.writable = true;
+  await page.send('send', { type: 'tool-result', callId: third.callId, ok: true, result: 'done' });
+  await third.done;
+});
+
 test('plugin oneshot text applies an unmigrated legacy model pin like Desktop without rewriting either preference file', { timeout: 30_000 }, async t => {
   const browser = installSandboxSubstitute(t);
   const chain = fakeModelChain();
@@ -2063,4 +2257,457 @@ test('a Desktop handover aborts an in-flight plugin oneshot so the pause cleanup
   assert.equal(f.runtime.isPluginBusy(f.id), false);
   assert.equal(chain.calls.filter(call => call.dispatched).length, 1);
   assertSlowFsObserved(t);
+});
+
+for (const outcome of ['success', 'failure'] as const) {
+  test(`Desktop handover rejects a pending media preference before late catalog ${outcome}`, async t => {
+    const browser = installSandboxSubstitute(t);
+    const catalogStarted = Promise.withResolvers<void>();
+    const finishCatalog = Promise.withResolvers<void>();
+    const model = { id: 'fixture-image', label: 'Fixture image', providerId: 'xd', supportsEdit: false };
+    let preparations = 0;
+    let configReads = 0;
+    const f = await createRuntimeFixture(t, {
+      requiresCindyAccount: true,
+      imageCatalog: {
+        async prepare() {
+          preparations += 1;
+          if (preparations === 1) {
+            catalogStarted.resolve();
+            return finishCatalog.promise;
+          }
+          if (outcome === 'failure') throw new Error('fixture refresh unavailable');
+        },
+        config() {
+          configReads += 1;
+          return { models: [model], defaults: { standard: model.id, best: model.id, draft: model.id } };
+        },
+      },
+    });
+    const loaded = browser.waitForPage(1);
+    await f.runtime.reconcile();
+    const page = await loaded;
+    const request = { type: 'host-request', kind: 'cindy-preference', capability: 'image.generate' };
+    const inFlight = page.send('send', request);
+    const reply = inFlight.then(() => 'resolved', () => 'rejected');
+    try {
+      await catalogStarted.promise;
+      assert.equal(f.runtime.isPluginBusy(f.id), true);
+
+      f.setHeld(true);
+      f.runtime.pauseForDesktop(HOLD_MESSAGE);
+      const nextTick = new Promise<string>(resolve => setImmediate(() => resolve('still waiting for catalog')));
+      assert.equal(await Promise.race([reply, nextTick]), 'rejected');
+      await assert.rejects(inFlight, { code: 'PERMISSION_DENIED' });
+
+      f.setHeld(false);
+      const resumedPage = browser.waitForPage(2);
+      assert.equal(await f.runtime.resumeAfterDesktop(), true);
+      assert.equal(f.runtime.isPluginBusy(f.id), false);
+      const restarted = await resumedPage;
+      await assert.rejects(page.send('send', request), /PLUGIN_PAGE_UNAVAILABLE/);
+      assert.deepEqual(await restarted.send('send', request),
+        { ok: true, capability: 'image.generate', modelId: model.id, providerId: model.providerId });
+      assert.equal(configReads, 1);
+
+      if (outcome === 'success') finishCatalog.resolve();
+      else finishCatalog.reject(new Error('fixture old catalog read failed'));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(configReads, 1);
+      assert.equal(f.runtime.isPluginBusy(f.id), false);
+    } finally {
+      finishCatalog.resolve();
+      f.setHeld(false);
+      await reply;
+    }
+  });
+}
+
+test('disabling a plugin does not wait for an in-flight media preference catalog', async t => {
+  const browser = installSandboxSubstitute(t);
+  const catalogStarted = Promise.withResolvers<void>();
+  const catalog = Promise.withResolvers<void>();
+  let configReads = 0;
+  const f = await createRuntimeFixture(t, {
+    requiresCindyAccount: true,
+    imageCatalog: {
+      async prepare() {
+        catalogStarted.resolve();
+        return catalog.promise;
+      },
+      config() {
+        configReads += 1;
+        return { models: [], defaults: null };
+      },
+    },
+  });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const request = page.send('send', { type: 'host-request', kind: 'cindy-preference', capability: 'image.generate' });
+  const reply = request.then(() => 'resolved', () => 'rejected');
+  let disabling: ReturnType<typeof f.runtime.setEnabled> | undefined;
+  try {
+    await catalogStarted.promise;
+    const deadline = Promise.withResolvers<string>();
+    // real-wait: bound the test without resolving the catalog required by the old path
+    const timeout = setTimeout(() => deadline.resolve('still waiting for catalog'), 10_000);
+    try {
+      disabling = f.runtime.setEnabled(f.id, false);
+      assert.deepEqual(await Promise.race([disabling, deadline.promise]), { ok: true });
+    } finally {
+      clearTimeout(timeout);
+    }
+    assert.equal(await reply, 'rejected');
+    assert.equal(f.runtime.isPluginBusy(f.id), false);
+  } finally {
+    catalog.resolve();
+    await Promise.allSettled([reply, disabling]);
+  }
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(configReads, 0);
+});
+
+test('retiring a plugin leaves a legacy plugin waiting for the shared media catalog and lets the first plugin restart', async t => {
+  const browser = installSandboxSubstitute(t);
+  const firstCatalog = Promise.withResolvers<void>();
+  const restartedCatalog = Promise.withResolvers<void>();
+  const bothWaiting = Promise.withResolvers<void>();
+  const restartedWaiting = Promise.withResolvers<void>();
+  const sharedModel = { id: 'shared-image', label: 'Shared image', providerId: 'xd', supportsEdit: false };
+  const nextModel = { ...sharedModel, id: 'next-image', label: 'Next image' };
+  let model = sharedModel;
+  let preparations = 0;
+  let configReads = 0;
+  const f = await createRuntimeFixture(t, {
+    requiresCindyAccount: true,
+    imageCatalog: {
+      prepare() {
+        preparations += 1;
+        if (preparations <= 2) {
+          if (preparations === 2) bothWaiting.resolve();
+          return firstCatalog.promise;
+        }
+        restartedWaiting.resolve();
+        return restartedCatalog.promise;
+      },
+      config() {
+        configReads += 1;
+        return { models: [model], defaults: { standard: model.id, best: model.id, draft: model.id } };
+      },
+    },
+  });
+  const firstLoaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const first = await firstLoaded;
+  const legacy = await f.manager.install(await writeTestCindyPackage(path.join(f.profile, 'legacy-media.cindy'), {
+    schemaVersion: 2, slots: ['model'], model: { image: ['generate'] },
+    id: 'legacy-media', name: 'Legacy Media', kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+  }, { 'main.js': '' }), { namespace: 'local', uiCapabilityApproved: true });
+  assert.ok('ghost' in legacy && legacy.ghost, JSON.stringify(legacy));
+  assert.equal(legacy.ghost.manifest.schemaVersion, 2);
+  const legacyId = installedGhostStoragePart(legacy.ghost);
+  const legacyLoaded = browser.waitForPage(2);
+  await f.runtime.reconcile();
+  const other = await legacyLoaded;
+  const request = { type: 'host-request', kind: 'cindy-preference', capability: 'image.generate' };
+  const original = assert.rejects(first.send('send', request), { code: 'PERMISSION_DENIED' });
+  const shared = other.send('send', request);
+  void original.catch(() => {});
+  void shared.catch(() => {});
+  let restarted: Promise<unknown> | undefined;
+  try {
+    await bothWaiting.promise;
+    assert.equal(f.runtime.isPluginBusy(f.id), true);
+    assert.equal(f.runtime.isPluginBusy(legacyId), true);
+    assert.deepEqual(await f.runtime.setEnabled(f.id, false), { ok: true });
+    await original;
+    assert.equal(f.runtime.isPluginBusy(f.id), false);
+    assert.equal(f.runtime.isPluginBusy(legacyId), true);
+    assert.equal(configReads, 0);
+    assert.deepEqual(await other.send('ping'), { ok: true, id: legacyId });
+
+    const restartedLoaded = browser.waitForPage(3);
+    assert.deepEqual(await f.runtime.setEnabled(f.id, true), { ok: true });
+    const fresh = await restartedLoaded;
+    await assert.rejects(first.send('send', request), /PLUGIN_PAGE_UNAVAILABLE/);
+    restarted = fresh.send('send', request);
+    void restarted.catch(() => {});
+    await restartedWaiting.promise;
+
+    firstCatalog.resolve();
+    assert.deepEqual(await shared, {
+      ok: true, capability: 'image.generate', modelId: sharedModel.id, providerId: sharedModel.providerId,
+    });
+    assert.equal(f.runtime.isPluginBusy(legacyId), false);
+    assert.equal(f.runtime.isPluginBusy(f.id), true);
+    assert.equal(configReads, 1);
+
+    model = nextModel;
+    restartedCatalog.resolve();
+    assert.deepEqual(await restarted, {
+      ok: true, capability: 'image.generate', modelId: nextModel.id, providerId: nextModel.providerId,
+    });
+    assert.equal(f.runtime.isPluginBusy(f.id), false);
+    assert.equal(configReads, 2);
+  } finally {
+    firstCatalog.resolve();
+    restartedCatalog.resolve();
+    await Promise.allSettled([original, shared, restarted]);
+  }
+});
+
+for (const reason of ['close', 'crash'] as const) {
+  test(`sandbox page ${reason} releases its pending media preference before the plugin restarts`, async t => {
+    const browser = installSandboxSubstitute(t);
+    const initialRead = Promise.withResolvers<void>();
+    const finishInitialRead = Promise.withResolvers<void>();
+    const model = { id: 'fixture-image', label: 'Fixture image', providerId: 'xd', supportsEdit: false };
+    let prepares = 0;
+    let configReads = 0;
+    const f = await createRuntimeFixture(t, {
+      requiresCindyAccount: true,
+      imageCatalog: {
+        async prepare() {
+          if (++prepares === 1) {
+            initialRead.resolve();
+            return finishInitialRead.promise;
+          }
+        },
+        config() {
+          configReads += 1;
+          return { models: [model], defaults: { standard: model.id, draft: model.id, best: model.id } };
+        },
+      },
+    });
+    const loaded = browser.waitForPage(1);
+    await f.runtime.reconcile();
+    const first = await loaded;
+    const request = { type: 'host-request', kind: 'cindy-preference', capability: 'image.generate' };
+    const oldReply = first.send('send', request).then(() => 'resolved', () => 'rejected');
+    try {
+      await initialRead.promise;
+      assert.equal(f.runtime.isPluginBusy(f.id), true);
+      first.simulateGone(reason);
+      const nextPage = browser.waitForPage(2);
+      assert.deepEqual(await f.runtime.reload(f.id), { state: 'running' });
+      const restarted = await nextPage;
+      const nextTick = new Promise<string>(resolve => setImmediate(() => resolve('still waiting for catalog')));
+      assert.equal(await Promise.race([oldReply, nextTick]), 'rejected');
+      assert.equal(f.runtime.isPluginBusy(f.id), false);
+      assert.deepEqual(await restarted.send('send', request),
+        { ok: true, capability: 'image.generate', modelId: model.id, providerId: model.providerId });
+      finishInitialRead.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(configReads, 1);
+      assert.equal(f.runtime.isPluginBusy(f.id), false);
+    } finally {
+      finishInitialRead.resolve();
+      await oldReply;
+    }
+  });
+}
+
+function pickPlatformFake(target: string) {
+  const requests: Array<Parameters<HostPluginPickPlatform['requestPluginPickDialog']>[0]> = [];
+  const signals: AbortSignal[] = [];
+  const desktop = { supports: true, hang: false, gate: null as null | { entered(): void; release: Promise<void> } };
+  const platform: HostPluginPickPlatform = {
+    canPickPluginDirectory: () => desktop.supports,
+    async requestPluginPickDialog(request, signal) {
+      requests.push(request);
+      signals.push(signal);
+      if (desktop.hang) return new Promise<never>(() => {});
+      if (desktop.gate) {
+        desktop.gate.entered();
+        await desktop.gate.release;
+      }
+      signal.throwIfAborted();
+      return { cancelled: false, directory: target, assertCurrent() { signal.throwIfAborted(); } };
+    },
+  };
+  return { platform, requests, signals, desktop };
+}
+
+async function pickRuntime(t: TestContext) {
+  const browser = installSandboxSubstitute(t);
+  const target = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pick-target-')));
+  t.after(() => fs.rm(target, { recursive: true, force: true }));
+  await fs.writeFile(path.join(target, 'README.md'), 'project\n');
+  const fake = pickPlatformFake(target);
+  const f = await createRuntimeFixture(t, { windowOpens: true, pickPlatform: fake.platform });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const pickSurface = async () =>
+    ((await page.send('send', { type: 'host-request', kind: 'capabilities' })) as { surfaces?: { pick?: unknown } }).surfaces?.pick;
+  const pick = (extra: Record<string, unknown> = {}) => {
+    f.clock.now += 10_000;
+    return page.send('send', { type: 'pick-request', mode: 'directory', deposit: true, ...extra })
+      .then(value => value as { ok?: boolean; errorCode?: string; name?: string; path?: string; dir_deposit?: { token: string } },
+        error => ({ ok: false, error: String(error) }) as { ok?: boolean; errorCode?: string; name?: string; path?: string; dir_deposit?: { token: string } });
+  };
+  return { f, target, ...fake, pickSurface, pick };
+}
+
+test('a plugin pick-request on the Host opens one folder dialog in the original main window and hands over a deposit ticket', async t => {
+  const { f, target, requests, desktop, pickSurface, pick } = await pickRuntime(t);
+  const unavailable = { ok: false, errorCode: 'UNSUPPORTED', message: 'The original Cindy window is unavailable' };
+
+  assert.equal(await pickSurface(), false, 'without an original main window the Host offers no picker');
+  f.openWindow('doc-side', 'secondary');
+  const stamp = getActiveDataOwnerPushStamp();
+  f.openWindow('doc-other-account', 'main', { dataOwnerId: 'someone-else', ownerGeneration: stamp.ownerGeneration });
+  assert.equal(await pickSurface(), false, 'a secondary window or another account main window never stands in');
+  assert.deepEqual(await pick(), unavailable);
+  f.openWindow('doc-main', 'main');
+  assert.equal(await pickSurface(), true);
+
+  const picked = await pick({ title: 'Repo' });
+  assert.equal(picked.ok, true);
+  assert.equal(picked.name, path.basename(target));
+  assert.equal(picked.path, undefined, 'a plugin without node only gets the deposit ticket');
+  assert.ok(picked.dir_deposit && getDirDepositVault().take(f.id, picked.dir_deposit.token));
+  assert.equal(isGhostPickedDir(f.id, target), true, 'the picked folder is recorded for this plugin in the owner store');
+  assert.deepEqual(requests, [{ documentId: 'doc-main', ownerGeneration: stamp.ownerGeneration, ghostName: 'Pipe Plugin',
+    purpose: 'Repo', fileAccess: false }]);
+
+  f.setHeld(true);
+  assert.notEqual((await pick()).ok, true, 'a held profile never opens the picker');
+  f.setHeld(false);
+  desktop.supports = false;
+  assert.equal(await pickSurface(), false);
+  assert.deepEqual(await pick(), unavailable);
+  assert.equal(requests.length, 1, 'every refused request stopped before the Desktop');
+
+  await assert.rejects(issueHostPickedDirectory(f.profile, f.id, f.profile, () => {}), /HOST_STORAGE_PROTECTED/);
+  const ref = await issueHostPickedDirectory(f.profile, f.id, target, () => {});
+  assert.equal(getGhostPickedDirectory(f.id, ref)?.path, target);
+});
+
+test('a plugin workspace-request on the Host asks the original main window and stops at cancel, hold, a missing bridge or disable', async t => {
+  const browser = installSandboxSubstitute(t);
+  const requests: Array<Parameters<HostPluginWorkspacePlatform['requestPluginPickDialog']>[0]> = [];
+  const signals: AbortSignal[] = [];
+  const desktop = { workspace: true, hang: false };
+  const platform: HostPluginPickPlatform & HostPluginWorkspacePlatform = {
+    canPickPluginDirectory: () => true,
+    canOpenPluginWorkspace: () => desktop.workspace,
+    async requestPluginPickDialog(request, signal) {
+      requests.push(request);
+      signals.push(signal);
+      if (desktop.hang) return new Promise<never>(() => {});
+      return { cancelled: true, directory: null, assertCurrent() { signal.throwIfAborted(); } };
+    },
+    async focusPluginTask() { throw new Error('focus is not expected'); },
+  };
+  const f = await createRuntimeFixture(t, { windowOpens: true, pickPlatform: platform, workspace: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const ask = (extra: Record<string, unknown> = {}) => {
+    f.clock.now += 10_000;
+    return page.send('send', { type: 'workspace-request', kind: 'ensure-session', mode: 'pick', ...extra })
+      .then(value => value as { ok?: boolean; errorCode?: string; message?: string },
+        error => ({ ok: false, error: String(error) }) as { ok?: boolean; errorCode?: string; message?: string });
+  };
+  const unavailable = { ok: false, errorCode: 'HOST_NOT_READY', message: 'The original Cindy window is unavailable' };
+
+  assert.deepEqual(await ask(), unavailable, 'without an original main window nothing is asked');
+  f.openWindow('doc-main', 'main');
+  assert.deepEqual(await ask({ title: 'Repo' }), { ok: false, errorCode: 'CANCELLED', message: '用户取消了选择' });
+  assert.deepEqual(requests, [{ documentId: 'doc-main', ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration,
+    ghostName: 'Pipe Plugin', purpose: 'Repo', fileAccess: false, lane: 'workspace' }]);
+  assert.deepEqual(await ask({ mode: 'dir' }), { ok: false, errorCode: 'INVALID_REQUEST',
+    message: 'mode:"dir" 必须携带 1–1024 字符的 dir 绝对路径' });
+
+  f.setHeld(true);
+  assert.notEqual((await ask()).ok, true, 'a held profile never asks the user');
+  f.setHeld(false);
+  desktop.workspace = false;
+  assert.deepEqual(await ask(), unavailable, 'a Desktop without the workspace bridge is never asked');
+  desktop.workspace = true;
+  assert.equal(requests.length, 1, 'every refused request stopped before the Desktop');
+
+  desktop.hang = true;
+  const abandoned = ask();
+  while (signals.length < 2) await new Promise(resolve => setImmediate(resolve));
+  const timer = Promise.withResolvers<'timeout'>();
+  // real-wait: bound the disable so a hang fails the test instead of the run
+  const handle = setTimeout(() => timer.resolve('timeout'), 10_000);
+  const disabled = await Promise.race([f.runtime.setEnabled(f.id, false).then(() => 'done' as const), timer.promise]);
+  clearTimeout(handle);
+  assert.equal(disabled, 'done', 'disabling the plugin finishes while the native dialog is still open');
+  assert.equal(signals[1]!.aborted, true, 'the Desktop request is cancelled when the plugin is retired');
+  assert.notEqual((await abandoned).ok, true);
+  assert.deepEqual(f.workspaceCreated, []);
+});
+
+test('a hold during the pick dialog records nothing, and disabling the plugin never waits for a dialog the Desktop leaves open', async t => {
+  const { f, target, signals, desktop, pick } = await pickRuntime(t);
+  f.openWindow('doc-main', 'main');
+
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  desktop.gate = { entered: entered.resolve, release: release.promise };
+  const held = pick();
+  await entered.promise;
+  f.setHeld(true);
+  release.resolve();
+  const heldResult = await held;
+  assert.equal(heldResult.ok, false, 'a hold that starts while the dialog is open delivers nothing');
+  assert.equal(isGhostPickedDir(f.id, target), false);
+  f.setHeld(false);
+  desktop.gate = null;
+
+  desktop.hang = true;
+  const abandoned = pick();
+  while (signals.length < 2) await new Promise(resolve => setImmediate(resolve));
+  const timer = Promise.withResolvers<'timeout'>();
+  // real-wait: bound the disable so a hang fails the test instead of the run
+  const handle = setTimeout(() => timer.resolve('timeout'), 10_000);
+  const disabled = await Promise.race([f.runtime.setEnabled(f.id, false).then(() => 'done' as const), timer.promise]);
+  clearTimeout(handle);
+  assert.equal(disabled, 'done', 'disabling the plugin finishes while the native dialog is still open');
+  assert.equal(signals[1]!.aborted, true, 'the Desktop request is cancelled when the plugin is retired');
+  assert.equal((await abandoned).ok, false);
+  assert.equal(isGhostPickedDir(f.id, target), false);
+});
+
+test('plugin routine events go through the page pipe to the shared event intake and stop while the profile is held', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { routineEvents: true, onDemand: true });
+  await f.runtime.reconcile();
+  assert.equal(browser.pages.length, 0, 'an on-demand plugin is not started before a routine needs it');
+  const loaded = browser.waitForPage(1);
+  setPluginEventSubscriptions(new Map([[f.id, [{ events: ['ticket.created'] }]]]));
+  t.after(() => setPluginEventSubscriptions(new Map()));
+  const page = await loaded;
+  const send = (payload: Record<string, unknown>) =>
+    page.send('send', { type: 'routine-request', ...payload }) as Promise<Record<string, unknown>>;
+  const publish = (id: string) => send({ action: 'publish', event: { id, type: 'ticket.created', occurredAt: 1, data: { queue: 'billing' } } });
+
+  assert.deepEqual(await send({ action: 'subscriptions' }), { ok: true, subscriptions: [{ events: ['ticket.created'] }] });
+  assert.deepEqual(await publish('evt-0'), { ok: false, message: HOST_ROUTINE_EVENTS_NOT_READY });
+  const seen: Array<[string, unknown]> = [];
+  const release = setPluginEventSink(async (plugin, event) => {
+    seen.push([plugin, event]);
+    return { accepted: 1, duplicate: false };
+  });
+  t.after(release);
+  assert.deepEqual(await publish('evt-1'), { ok: true, accepted: 1, duplicate: false });
+  assert.deepEqual(seen, [[f.id, { id: 'evt-1', type: 'ticket.created', occurredAt: 1, data: { queue: 'billing' } }]]);
+
+  const narrowed = [{ events: ['ticket.created'], filters: [{ field: 'queue', operator: 'equals' as const, value: 'billing' }] }];
+  setPluginEventSubscriptions(new Map([[f.id, narrowed]]));
+  await waitFor(() => browser.delivered.some(message => message.type === 'routine-subscriptions'), 'subscriptions pushed to the plugin');
+  assert.deepEqual(await send({ action: 'subscriptions' }), { ok: true, subscriptions: narrowed });
+
+  f.setHeld(true);
+  const held = await publish('evt-2');
+  assert.equal(held.ok, false);
+  assert.equal(seen.length, 1, 'a held profile takes no plugin event');
+  f.setHeld(false);
+  assert.deepEqual(await publish('evt-2'), { ok: true, accepted: 1, duplicate: false });
+  assert.equal(seen.length, 2);
 });

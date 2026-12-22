@@ -18,7 +18,7 @@ import { findModelGroupRoute, modelGroupRouteEffort } from '../../../shared/mode
 import { isPluginEngineSelectable } from '../../../shared/pluginEngines';
 import { orcaTeamEngineName } from './OrcaTeamEngineMark';
 import {
-  changeWorkerRouteTaskEffort, pickWorkerMergedRoute, selectWorkerModelGroup,
+  changeWorkerRouteTaskEffort, pendingWorkerSourceRoute, pickWorkerMergedRoute, sameWorkerModelGroup, selectWorkerModelGroup,
   WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, workerRuntimeFeatures,
 } from './existingWorkerRuntime';
 import { workerEngineChanged, type ExistingWorkerRuntimeState } from './useExistingWorkerRuntime';
@@ -147,8 +147,12 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
     : draft?.effort ?? '';
   const runtimeBaseline = loaded ? loaded.read.pending ?? loaded.read.effective : null;
   const pending = loaded?.read.pending;
+  const pendingSource = pendingWorkerSourceRoute(loaded?.read, groups);
+  const draftBinding = pendingSource && draft && sameWorkerModelGroup(draft.group, pendingSource.binding.selection)
+    ? { ...pendingSource.binding, deferredEffort: draft.routeTaskEffort ?? undefined } : undefined;
   const pendingModelName = useWorkerModelName(pending ? {
-    agent: pending.agentKind, modelId: pending.model, providerId: pending.providerId ?? undefined,
+    agent: pending.agentKind, modelId: pendingSource ? pendingSource.model : pending.model,
+    providerId: pending.providerId ?? undefined,
     agentDeviceId: pending.agentDeviceId ?? undefined, executionDeviceId: taskDeviceId,
     modelGroupRouteName: pending.group ? loaded?.read.binding?.routeName : undefined,
   } : {});
@@ -172,6 +176,8 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
             unifiedAgents={features.engine ? builtin : [displayAgent]}
             vendorKey={vendorKey} deviceId={catalogDeviceId}
             modelId={draft.model} currentProviderId={draft.providerId}
+            currentSelection={draftBinding && worker && worker.agentKind !== 'acp'
+              ? { ...worker, agentKind: worker.agentKind } : undefined}
             effort={shownEffort} fastMode={draft.fastMode}
             agentDevice={draft.agentDeviceId ? {
               deviceId: draft.agentDeviceId,
@@ -200,6 +206,7 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
             }}
             modelGroups={canReadGroups && groups ? {
               config: groups, active: draft.group,
+              managedMeta: draftBinding,
               taskEffort: {
                 value: draft.routeTaskEffort,
                 onChange: effort => editor.changeRuntime(changeWorkerRouteTaskEffort(draft, effort)),

@@ -18,7 +18,7 @@ export type SetupLink = Pick<ReturnType<typeof createHostDeviceLink>,
 type Plan = { proof: string; planId: string; peer: string; expires: number; check(delivering?: boolean): void };
 type Request = { ticket?: string; deviceId?: string; consume?: string; planId?: string; recheck?: boolean; pendingOnly?: boolean };
 export type SetupHostExecutor = (ports: Omit<SetupHostExecutionPorts, 'service'>,
-  source: { link: SetupLink; peer: string; owner: string }) => Promise<SetupMigrationApplyResponse>;
+  source: { link: SetupLink; peer: string; owner: string; req: HostIpcHandlerContext; grant: Wave4Scope }) => Promise<SetupMigrationApplyResponse>;
 
 function expired(): never {
   return throwIpcError('SETUP_PLAN_EXPIRED', 'Original migration request unavailable');
@@ -59,6 +59,7 @@ export function createSetupMigrationHost(input: {
 }) {
   const running = new WeakMap<object, Plan>();
   const pending = new WeakMap<object, Plan[]>();
+  const continuations = new WeakSet<Plan>();
   const retiring = new Map<string, { retire: SetupWriterRetire; running?: Promise<void> }>();
   const settle = async (root: string, admission: () => void) => {
     const entry = retiring.get(root);
@@ -101,8 +102,10 @@ export function createSetupMigrationHost(input: {
       const execute = input.execute ?? expired();
       const link = input.link?.() ?? expired();
       const list = pending.get(registration) ?? [];
-      const selected = list.find(item => item.planId === body.planId && item.peer === peer) ?? expired();
+      const selected = list.find(item => item.planId === body.planId && item.peer === peer && !continuations.has(item)) ??
+        expired();
       if (!body.ticket || !peer || !req.nativeHostInstance) expired();
+      let continues = false;
       checkSource = () => {
         original();
         selected.check(committed);
@@ -112,17 +115,22 @@ export function createSetupMigrationHost(input: {
       const answer = await execute({
         root, profile: captureProfileDirectory(input.profile).identity, planId: selected.planId, senderId, source: peer, admission: write,
         binding: { owner, profile: root, instance: req.nativeHostInstance, document: registration.document },
-        accept() {
+        accept(next) {
           const index = list.indexOf(selected);
           if (index < 0) expired();
           list.splice(index, 1);
+          continues = next;
         },
         retain(retire) { retiring.set(root, { retire }); },
         window: async op => await bridge.call({ ...op, channel, ticket: body.ticket, document: registration.document,
           deviceId: peer }, grant.signal) as Record<string, unknown>,
-      }, { link, peer, owner });
+      }, { link, peer, owner, req, grant });
       committed = true;
       delivery();
+      if (continues) {
+        continuations.add(selected);
+        pending.set(registration, [...(pending.get(registration) ?? []), selected]);
+      }
       return answer;
     }
     if (!guide && body.consume) {

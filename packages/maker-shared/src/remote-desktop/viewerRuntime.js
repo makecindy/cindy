@@ -187,6 +187,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       copy = track.clone();
       reader = new globalThis.MediaStreamTrackProcessor({
         track: copy,
+        maxBufferSize: 1,
       }).readable.getReader();
     } catch {
       copy?.stop();
@@ -1060,14 +1061,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         post({ type: "scaleMode", mode: scaleMode });
       }
     }
-    const directTouch = mode === "touch" && !nativeTouchpad;
-    const touchFeedback = control && directTouch && touchCursorVisible;
-    const cursorX = directTouch && touchCursor ? touchCursor.x : cx;
-    const cursorY = directTouch && touchCursor ? touchCursor.y : cy;
-    cursor.style.transition =
-      directTouch && !touchFeedback && !reducedMotion.matches
-        ? "opacity 120ms ease-out"
-        : "none";
     for (const el of fastVideo ? [image, video, fastVideo] : [image, video]) {
       const crop = el !== image && portraitWidth >= 64 ? Math.ceil(portraitWidth / 4) * 4 - portraitWidth : 0;
       el.style.width = r.width * (crop ? 1 + crop / portraitWidth : 1) + "px";
@@ -1079,6 +1072,27 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     clipNetworkStatus(r);
     paintBackground();
+    renderCursor(r);
+  }
+  function renderMovement() {
+    if (nativeVideoActive && shown) {
+      const r = layout();
+      if (r.x === shown.x && r.y === shown.y && r.width === shown.width && r.height === shown.height) {
+        renderCursor(r);
+        return;
+      }
+    }
+    render();
+  }
+  function renderCursor(r) {
+    const directTouch = mode === "touch" && !nativeTouchpad;
+    const touchFeedback = control && directTouch && touchCursorVisible;
+    const cursorX = directTouch && touchCursor ? touchCursor.x : cx;
+    const cursorY = directTouch && touchCursor ? touchCursor.y : cy;
+    cursor.style.transition =
+      directTouch && !touchFeedback && !reducedMotion.matches
+        ? "opacity 120ms ease-out"
+        : "none";
     if (remoteCursor) {
       cursor.style.width = remoteCursor.width + "px";
       cursor.style.height = remoteCursor.height + "px";
@@ -1216,13 +1230,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       )
     );
   }
+  function moveChannelReady() {
+    return moveDc?.readyState === "open" && moveDc.bufferedAmount < 16384;
+  }
   function directChannelReady() {
     return (
       !pasteOnHost &&
       pc?.connectionState === "connected" &&
       dc &&
       dc.readyState === "open" &&
-      dc.bufferedAmount < 16384
+      (dc.bufferedAmount < 16384 ||
+        (config.desktop && pending.length === 1 && pending[0].kind === "move" && moveChannelReady()))
     );
   }
   function scheduleDirectFlush(immediate) {
@@ -1351,20 +1369,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       else post({ type: "clipboardIntent", action: "paste", pasteId: hostPaste.id });
       return;
     }
-    if (!pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
+    const direct = directChannelReady();
+    if (!direct && !pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open") return;
     const events = takeInputBatch(pasteAt);
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
-    if (directChannelReady()) {
+    if (direct) {
       clearTimeout(dcFlushTimer);
       dcFlushTimer = null;
       lastDcFlush = performance.now();
       const useMoveChannel =
-        !fieldTap &&
-        isUnorderedMoveBatch(events) &&
-        moveDc &&
-        moveDc.readyState === "open" &&
-        moveDc.bufferedAmount < 16384;
+        !fieldTap && isUnorderedMoveBatch(events) && moveChannelReady();
       try {
         if (useMoveChannel) {
           const sequence = ++moveSeq;
@@ -1892,7 +1907,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     cx = p.x;
     cy = p.y;
     queue({ kind: "move", x: cx, y: cy });
-    render();
+    renderMovement();
   }
   listen(stage, "pointerdown", (e) => {
     if (deviceTouch) return deviceTouchInput(e);
@@ -2031,7 +2046,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       cy = p.y;
     }
     queue({ kind: "move", x: cx, y: cy });
-    render();
+    renderMovement();
   });
   function up(e) {
     if (deviceTouch) return deviceTouchInput(e);
@@ -3293,7 +3308,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         nativeTouchpad ??= { down: false };
         moveTouchpad(message.dx, message.dy);
         queue({ kind: "move", x: cx, y: cy });
-        render();
+        renderMovement();
         break;
       }
       case "nativeMouse": {

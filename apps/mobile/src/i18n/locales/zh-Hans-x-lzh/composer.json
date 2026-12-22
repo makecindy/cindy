@@ -144,7 +144,6 @@
     "preparing": "正备语音之辨…",
     "accessibilityAction": "按住而言",
     "notice": {
-      "notHeard": "未闻其详，请复言之",
       "micDenied": "须先许用麦克风",
       "unsupported": "此器暂不能于本机辨语音",
       "failed": "未能始听，请复按住"

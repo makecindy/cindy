@@ -1622,6 +1622,8 @@
     "standbyControlPurpose": "Izinkan penggunaan papan ketik dan tetikus jarak jauh di Aksesibilitas.",
     "standbyFullControl": "Perlu akses untuk mengontrol seluruh Mac. Jika hanya app tertentu yang diizinkan, macOS memblokir input jarak jauh.",
     "standbyDragHint": "Izinkan {{app}} di Pengaturan Sistem. Jika tidak ada dalam daftar, seret app berbingkai dari jendela mengambang ke daftar, lalu beri izin.",
+    "standbyPickerHint": "Izinkan {{app}} di Pengaturan Sistem. Jika tidak ada di Perekaman Layar, klik + di bawah daftar, seret app dari jendela mengambang ke pemilih file, lalu klik Buka.",
+    "standbyControlHint": "Klik + dan pilih {{app}}. Jika sudah tercantum, klik ⓘ di sebelah app untuk memeriksa izinnya.",
     "standbyAutoCheck": "Cindy memeriksa izin secara otomatis.",
     "standbySteps": "Lihat langkah terperinci",
     "revealCurrentApp": "Tampilkan {{app}} di Finder",
@@ -3578,6 +3580,7 @@
         "dbSlimmingBackupDirectoryFailed": "Tidak dapat memilih direktori cadangan. Coba lagi.",
         "dbSlimmingScanFailed": "Tidak dapat memindai basis data. Coba lagi.",
         "dbSlimmingScheduleFailed": "Tidak dapat menjadwalkan pembersihan basis data. Pindai ulang lalu coba lagi.",
+        "dbSlimmingRestartRefused": "Cindy tidak dapat dimulai ulang untuk membersihkan database. Tidak ada yang diubah. Coba lagi nanti",
         "dbSlimmingBackupMissing": "Cadangan pembersihan terakhir tidak ditemukan.",
         "dbSlimmingBackupOpenFailed": "Tidak dapat membuka lokasi cadangan pembersihan. Coba lagi.",
         "dbSlimmingReportTasks": "Akan membersihkan {{deleted}} tugas yang dihapus lunak dan {{archived}} tugas yang diarsipkan",
@@ -3618,6 +3621,11 @@
         "cancelButton": "Batal",
         "confirmCleanup": "Bersihkan {{size}}",
         "confirmCleanupNoSize": "Bersihkan",
+        "cleanupProtectionUnavailable": "Cindy tidak dapat memeriksa file yang masih digunakan. Coba bersihkan lagi nanti.",
+        "cleanupInterrupted": "Pembersihan dihentikan karena Cindy tidak dapat memeriksa file yang masih digunakan. Ruang yang dikosongkan {{size}}, {{skipped}} item dilewati. Coba lagi nanti.",
+        "cleanupTmpDone": "File sementara yang dihapus: {{removed}}.",
+        "cleanupTmpIncomplete": "File sementara yang dihapus: {{removed}}. Gagal dihapus: {{skipped}}. Coba lagi nanti.",
+        "cleanupPartial": "Ruang yang dikosongkan: {{size}}. Item yang gagal dibersihkan: {{skipped}}. Coba lagi nanti.",
         "cleanupDoneToast": "{{size}} dibebaskan",
         "cleanupFailed": "Pembersihan gagal",
         "cleanupResult": "Pembersihan selesai, {{size}} dibebaskan; {{skipped}} item dilewati dengan aman karena statusnya berubah",
@@ -5578,6 +5586,8 @@
         "codexResetCredits": "{{count}} kredit reset batas"
       },
       "localAccount": {
+        "usePi": "Gunakan login Pi lokal",
+        "piUnavailable": "Login Pi lokal tidak lagi tersedia. Masuk dengan Google untuk menyambungkan akun.",
         "useClaude": "Masuk dengan Claude Code",
         "unavailable": "Claude Code bawaan belum siap. Coba lagi sebentar lagi."
       },
@@ -14104,6 +14114,7 @@
         "cancel": "Batal",
         "dismissFailed": "Tutup",
         "scheduledToast": "Pemindahan ruang kerja dijadwalkan saat mulai ulang berikutnya",
+        "restartRefused": "Cindy tidak dapat dimulai ulang kali ini. Pemindahan tetap dijadwalkan. Coba mulai ulang lagi nanti",
         "cancelledToast": "Pemindahan ruang kerja dibatalkan",
         "previewTitle": "Siap memindahkan ruang kerja",
         "previewSummary": "Ukuran berkas: {{size}}",
@@ -15581,6 +15592,7 @@
       "generate": "Buat Rekan",
       "modelRequired": "Pilih model yang tersedia di atas untuk melanjutkan.",
       "remoteDefaultModelRequired": "Atur model default yang tersedia untuk rekan di {{device}}, lalu coba lagi.",
+      "remoteModelSyncRequired": "Pengaturan model di {{device}} belum disinkronkan. Hubungkan aplikasi desktop dan coba lagi setelah sinkronisasi selesai.",
       "remoteCreateUnconfirmed": "Pembuatan di {{device}} belum terkonfirmasi. Coba lagi untuk membuka rekan yang sama.",
       "modelFollowsDefault": "Mengikuti model bawaan Rekan.",
       "modelForThisBot": "Pilihan ini hanya berlaku untuk Rekan ini.",
@@ -17899,7 +17911,10 @@
         "customTitle": "Sebelum menggunakan model ini",
         "customHint": "Ajukan permohonan sebelum menggunakan model ini. Klik untuk melihat detail.",
         "provider": "Penyedia: {{provider}}",
-        "destination": "Membuka {{domain}}"
+        "destination": "Membuka {{domain}}",
+        "pluginPreparation": "Setelah akses dikonfirmasi, Cindy akan menyiapkan plugin yang diperlukan. Saat pertama kali menggunakan, kamu mungkin perlu mengunduh alat dan masuk.",
+        "pluginPreparationMixed": "Setelah akses dikonfirmasi, Cindy akan menyiapkan plugin yang diperlukan jika kamu menggunakannya. Saat pertama kali menggunakan, kamu mungkin perlu mengunduh alat dan masuk.",
+        "pluginSettingsLocked": "Dapatkan akses sebelum menyiapkan plugin yang diperlukan."
       },
       "hidden": "Disembunyikan",
       "modelListAria": "Daftar model",
@@ -19605,6 +19620,7 @@
       "revealImage": "Tampilkan gambar di direktori",
       "revealImageSidebar": "Tampilkan di penjelajah berkas",
       "openInBrowser": "Buka di browser",
+      "openWithPlugin": "Buka dengan {{name}}",
       "openWithApp": "Buka dengan aplikasi bawaan",
       "openWithAppFailed": "Gagal membuka",
       "saveAs": "Simpan sebagai…",
@@ -21025,10 +21041,10 @@
       "savedModel": {
         "loading": "Menghubungkan ke model pilihan…",
         "checkFailed": "Tidak dapat memeriksa model pilihan",
-        "engine": "Mesin pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "source": "Sumber pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "model": "Model pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "thisTaskOnly": "Model dipilih hanya untuk tugas ini"
+        "engine": "Mesin pilihan tidak tersedia. Pilih model lain.",
+        "source": "Sumber pilihan tidak tersedia. Pilih model lain.",
+        "model": "Model pilihan tidak tersedia. Pilih model lain.",
+        "recentEffortOnly": "Tingkat penalaran sebelumnya hanya berlaku untuk tugas ini"
       },
       "deviceStillLoading": "Perangkat jarak jauh masih dimuat. Tunggu sebentar.",
       "remoteDefaultsLoadFailed": "Gagal memuat pengaturan perangkat jarak jauh. Periksa koneksi; Cindy sedang mencoba lagi.",
@@ -23346,6 +23362,7 @@
       }
     },
     "deadline": {
+      "retention": "Otomatisasi ini dan riwayatnya dihapus 7 hari setelah kedaluwarsa. Kegagalan yang belum dibaca menunda penghapusan. Tugas terkait tetap disimpan.",
       "label": "Batas waktu",
       "clear": "Hapus",
       "hint": "Kosongkan bila tanpa batas. Waktu ditampilkan menurut {{timezone}}; setelah lewat batas, tidak ada proses otomatis baru, dan proses yang sudah mulai akan berlanjut hingga selesai.",
@@ -29196,7 +29213,8 @@
       "markDone": "Tandai selesai",
       "markOpen": "Tandai belum ditangani",
       "openTask": "Buka tugas",
-      "recalled": "Pengirim menarik pesan ini."
+      "recalled": "Pengirim menarik pesan ini.",
+      "handleHere": "Tangani di komputer ini"
     },
     "note": {
       "person": "Cindy akan menanganinya di tugas untuk {{name}}.",
@@ -29221,7 +29239,7 @@
       "minutes": "{{n}} menit",
       "cap": "Batas otomatis per orang",
       "capValue": "{{n}} per jam",
-      "hint": "Hanya komputer ini yang menangani pesan, dan hanya berubah jika Anda menggantinya. Anda dapat mengatur tindakan saat pesan tiba untuk tiap orang."
+      "hint": "Balasan otomatis kembali ke komputer dan tugas yang mengirim pesan."
     },
     "mode": {
       "person": "Satu tugas per orang",
@@ -29267,6 +29285,7 @@
       "request": "Kirim permintaan",
       "requested": "Permintaan terkirim. Menunggu diterima",
       "already": "Anda sudah bisa saling berkirim pesan",
+      "incoming": "Mereka telah mengirim permintaan. Terima di Pesan.",
       "self": "Ini kode kartu Anda sendiri",
       "notFound": "Tidak ada yang memiliki kode kartu ini",
       "hint": "Kirim kode ini ke seseorang. Setelah ia mengirim permintaan, terima di Pesan."

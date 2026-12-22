@@ -21,6 +21,7 @@ import {
   type ConversationSearchProjectSelection,
 } from '@/session/conversationSearch';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import type { RemoteSessionListItem } from '@/session/sessionList';
 import { useStableValue } from '@/utils/useStableValue';
 import type { ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
 import type {
@@ -63,6 +64,7 @@ export function useConversationSearch({
   status: ConversationSearchStatus;
   poolCapped: boolean;
   results: ConversationSearchListItem[];
+  canOpenSession: (item: RemoteSessionListItem) => boolean;
   sortBy: ConversationSearchSortBy;
   setSortBy: (value: ConversationSearchSortBy) => void;
   statusFilter: ConversationSearchStatusFilter;
@@ -134,6 +136,17 @@ export function useConversationSearch({
     ),
     (a, b) => JSON.stringify(a) === JSON.stringify(b),
   );
+  const inDeviceScope = useMemo(() => {
+    const deviceIds = new Set(scopedOrigins.map(origin => origin.deviceId));
+    return (item: RemoteSessionListItem) => deviceIds.has(item.session.deviceLinkDeviceId ?? '');
+  }, [scopedOrigins]);
+  const visibleResults = useMemo(() => results.filter(inDeviceScope), [results, inDeviceScope]);
+  const currentScope = useRef(inDeviceScope);
+  useLayoutEffect(() => {
+    currentScope.current = inDeviceScope;
+  }, [inDeviceScope]);
+  const canOpenSession = useCallback((item: RemoteSessionListItem) =>
+    !('searchLocallyCached' in item) || currentScope.current(item), []);
 
   useEffect(() => {
     if (!projects || !projectsReady) return;
@@ -170,7 +183,6 @@ export function useConversationSearch({
     }
 
     setStatus('searching');
-    setResults([]);
     const seq = ++requestSeq.current;
     const isCurrent = () => seq === requestSeq.current;
     const publishResults = (page: ConversationSearchResponse) => {
@@ -209,6 +221,7 @@ export function useConversationSearch({
           isCurrent,
           onProgress: publishResults,
           getCachedSessions: () => remoteSessionStore.getSessions(),
+          listKnownSessions: deviceId => remoteSessionStore.getDeviceSessions(deviceId),
           projectAliases,
           isDeviceUnresponsive: (deviceId) => unresponsiveDevicesStore.has(deviceId),
         },
@@ -247,7 +260,8 @@ export function useConversationSearch({
     setQuery,
     status,
     poolCapped,
-    results,
+    results: visibleResults,
+    canOpenSession,
     sortBy,
     setSortBy,
     statusFilter,

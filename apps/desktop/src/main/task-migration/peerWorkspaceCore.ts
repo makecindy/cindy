@@ -15,6 +15,15 @@ import type { PortableWorkspace } from './workspace.js';
 
 function invalid(): never { throw new Error('MIGRATION_INVALID_MANIFEST'); }
 
+function readMove(move: unknown, allowMove: boolean) {
+  if (move === undefined) return;
+  if (!allowMove || !move || typeof move !== 'object' || Array.isArray(move) ||
+      typeof (move as { autoContinue?: unknown }).autoContinue !== 'boolean') invalid();
+  const { autoContinue, ...unknown } = move as { autoContinue: boolean };
+  if (Object.keys(unknown).length) throw new Error('MIGRATION_UNSUPPORTED');
+  return { autoContinue };
+}
+
 export function readPeerWorkspace(bytes: Buffer, allowMove = false, handoff?: string) {
   const workspace = JSON.parse(bytes.toString('utf8')) as PortableWorkspace & {
     move?: { autoContinue: boolean }; workers?: unknown; additionalWorkspaces?: unknown; transcripts?: unknown[];
@@ -24,9 +33,9 @@ export function readPeerWorkspace(bytes: Buffer, allowMove = false, handoff?: st
     if (!allowMove || !workspace.move || !handoff || !workspace.git) invalid();
     checkGitDescription(workspace.git, handoff);
   }
-  if (workspace?.version !== 1 || workspace.gitMove ||
-      (workspace.move !== undefined && (!allowMove || !['{"autoContinue":false}', '{"autoContinue":true}'].includes(JSON.stringify(workspace.move)))) ||
-      workspace.workers || workspace.additionalWorkspaces || workspace.transcripts?.length ||
+  if (workspace?.version !== 1) invalid();
+  const move = readMove(workspace.move, allowMove);
+  if (workspace.gitMove || workspace.workers || workspace.additionalWorkspaces || workspace.transcripts?.length ||
       typeof archive?.file !== 'string' || !/^[a-f0-9-]{1,128}\.tar\.gz\.enc$/.test(archive.file) ||
       typeof workspace.key !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(workspace.key) ||
       typeof archive.iv !== 'string' || Buffer.from(archive.iv, 'base64').length !== 12 ||
@@ -37,7 +46,7 @@ export function readPeerWorkspace(bytes: Buffer, allowMove = false, handoff?: st
   const entries = Object.entries(archive.files);
   if (entries.length > 4096 || entries.some(([name, entry]) => name.split('/').some(reservedTaskPath) || entry?.kind === 'link') ||
       selectPortableEntries(archive.files, [], '/').skipped.length) invalid();
-  return workspace;
+  return { ...workspace, move };
 }
 
 export async function restorePeerWorkspace(

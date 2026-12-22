@@ -101,7 +101,7 @@ async function fixture(t: TestContext) {
   });
   const file = join(picked, 'note.txt'), staged = join(picked, 'snapshot');
   fs.writeFileSync(file, 'test');
-  const sent: Array<{ clickId: string; userActionToken: string; mailAttachment?: { path: string } }> = [];
+  const sent: Array<{ clickId: string; spawnCallId: string; userActionToken: string; mailAttachment?: { path: string } }> = [];
   let notice = Promise.withResolvers<void>(), now = 100;
   const timers = new Map<Hook, number>();
   function tick(ms: number) {
@@ -262,6 +262,22 @@ test('reopen persisted card, share pending, account once on ACK and finish on up
   assert.equal(f.state.activities, 1);
   f.api.updated(id, f.state.run, 'call', 'updated');
   assert.deepEqual((await b.snapshot()).result, {});
+  assert.equal(f.state.activities, 0);
+  assert.equal(f.timers.size, 0);
+});
+
+for (const scenario of ['original', 'timeout', 'stale', 'hold', 'labeled']) test('a card update cannot confirm an unmatched action: ' + scenario, async t => {
+  const f = await fixture(t), win = await f.window();
+  if (scenario !== 'labeled') await f.save('<button data-ghost-action="go">Go</button>');
+  const action = win.call(), { spawnCallId } = await f.wait(action);
+  assert.notEqual(spawnCallId, 'call');
+  if (scenario === 'hold') f.hold();
+  if (scenario !== 'timeout') {
+    f.api.updated(id, scenario === 'stale' ? {} : f.state.run, scenario === 'original' ? 'call' : spawnCallId, '<p>Result</p>');
+  }
+  f.tick(8000);
+  assert.deepEqual((await action).result, { ok: false });
+  assert.equal(f.state.used, 0);
   assert.equal(f.state.activities, 0);
   assert.equal(f.timers.size, 0);
 });

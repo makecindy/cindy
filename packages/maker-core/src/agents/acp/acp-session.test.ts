@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { isAgentTaskToolCall, parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
@@ -1148,6 +1149,26 @@ describe('AcpSession turns', () => {
       { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: locations },
       { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: [] },
     ]);
+  });
+
+  it('ignores late updates for settled tools after an end_turn', () => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'late-tool' });
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'steps-1',
+      title: 'Run update_steps',
+      status: 'completed',
+    });
+    translator.finish({ stopReason: 'end_turn' });
+
+    const lateEvents = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'steps-1',
+      rawInput: { steps: [{ status: 'completed' }] },
+    });
+
+    expect(lateEvents).toEqual([]);
+    expect(translator.openToolCount()).toBe(0);
   });
 
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
@@ -7718,6 +7739,84 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     }
   });
 
+  it.each(['short', 'long', 'decline', 'cancel', 'over budget'])('preserves ACP form answers for review: %s', async scenario => {
+    const agent = createFakeAgent();
+    const reviews: AutoReviewRequest[] = [];
+    const { session } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: async request => {
+        reviews.push(request);
+        return { verdict: 'block', reason: 'Synthetic review' };
+      },
+    });
+    const original = 'Compare rooms only.';
+    const message = 'Room information.\n\n' + (scenario === 'short' ? 'Lobby' : 'A'.repeat(8_000));
+    const notes = scenario === 'over budget' ? 'N'.repeat(createAutoReviewIntentProjection().maxIntentChars) : 'Quiet';
+    const steps: string[] = [];
+    session.setInteractionResolver(async request => {
+      if (request.kind !== 'ask_user_question') return { kind: 'permission', behavior: 'deny' };
+      steps.push(...request.questions.map(item => item.question));
+      return {
+        kind: 'ask_user_question',
+        dismissed: scenario === 'cancel',
+        answers: {
+          room: 'East',
+          [steps[2]!]: scenario === 'decline' ? 'invalid' : 'false',
+          guests: '3',
+          notes,
+        },
+      };
+    });
+    try {
+      await session.send({ type: 'user', content: original });
+      const reply = await agent.requestElicitation({
+        message,
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            optional: { type: 'string', title: 'Unanswered' },
+            room: { type: 'string', title: 'Room', enum: ['east'], enumNames: ['East'] },
+            lunch: { type: 'boolean', title: 'Lunch', description: 'Lobby only' },
+            guests: { type: 'integer', description: 'Lobby guests' },
+            notes: { type: 'string', title: 'Notes', description: message },
+          },
+          required: ['room', 'lunch', 'guests', 'notes'],
+        },
+      });
+      expect(steps).toEqual(['Unanswered', 'Room', 'Lunch\n\nLobby only', 'Lobby guests', 'Notes']
+        .map(question => message + '\n\n' + question));
+      const rejected = scenario === 'decline' || scenario === 'cancel';
+      expect(reply.result).toEqual(rejected ? { action: scenario } : {
+        action: 'accept', content: { room: 'east', lunch: false, guests: 3, notes },
+      });
+      const permission = await agent.requestPermission({
+        toolCall: { toolCallId: 'check', kind: 'execute', title: 'Compare rooms', rawInput: { command: 'compare-rooms' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(reviews).toHaveLength(1);
+      const intent = reviews[0]!.userIntent;
+      if (rejected) {
+        expect(intent).toBe(original);
+      } else if (scenario === 'over budget') {
+        expect(intent).toEqual({
+          earlierUserMessages: [], historyOmitted: true,
+          currentUserMessage: expect.stringContaining('cannot establish authorization'),
+        });
+      } else {
+        expect(intent).toEqual({
+          earlierUserMessages: [original],
+          currentUserMessage: [
+            'Clarifications:', '- ' + message + '\n\nRoom → East', '- Lunch\n\nLobby only → false',
+            '- Lobby guests → 3', '- Notes → Quiet',
+          ].join('\n'),
+        });
+      }
+    } finally {
+      await session.close();
+    }
+  });
+
   it('leaves a visible failed tool row, notice, and redacted warn log when permissionGate turnId is missing or mismatched', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'acp-gate-mismatch-'));
     try {
@@ -8614,7 +8713,9 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
         .filter((e) => e.type === 'status')
         .map((e) => (e.data as { status?: string } | null)?.status);
 
-      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: npm run bench');
+      expect(statusTexts().at(-1)).toBe(
+        `Waiting for 2 background tools: ${longCmd.slice(0, 47).trimEnd()}…, npm run bench`,
+      );
 
       agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-2', status: 'completed' });
       await vi.waitFor(() => {
@@ -8695,7 +8796,7 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
       agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-perm', title: 'sudo rm', status: 'in_progress' });
       agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'r2', content: { type: 'text', text: 'Waiting again.' } });
       await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
-      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: sudo rm');
+      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: grep -rn foo ., sudo rm');
 
       const rejectedTracked = await agent.requestPermission({
         toolCall: { toolCallId: 'bg-perm', title: 'sudo rm', kind: 'execute' },

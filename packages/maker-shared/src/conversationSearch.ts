@@ -1,3 +1,4 @@
+import { isSearchableSession } from './sessionIdentity.js';
 import { matchesPluginSessionSource } from './mcpApps.js';
 import type { TaskTag } from './taskTags.js';
 import { projectDraftSessionTitle } from './sessionTitle.js';
@@ -99,6 +100,14 @@ export interface ConversationSearchRequest {
 export type ConversationSearchSortBy = 'relevance' | 'activityDesc' | 'activityAsc';
 export type ConversationSearchSemanticMode = 'hybrid' | 'keyword';
 export type ConversationSearchStatusFilter = 'active' | 'archived' | 'all';
+
+export function conversationSearchStatusScope(
+  request: Pick<ConversationSearchRequest, 'filters' | 'includeArchived'>,
+): ConversationSearchStatusFilter {
+  const status = request.filters?.status;
+  if (status === 'active' || status === 'archived' || status === 'all') return status;
+  return request.includeArchived === false ? 'active' : 'all';
+}
 export type ConversationSearchAgentFilter = 'all' | ConversationSearchAgentKind;
 export type ConversationSearchLastActivityFilter = 'all' | '1d' | '3d' | '7d' | '30d';
 
@@ -329,10 +338,11 @@ export function filterResultsByWorkingDirs(
 
 export function filterResultsByRequestFilters(
   response: ConversationSearchResponse,
-  request: Pick<ConversationSearchRequest, 'filters'>,
+  request: Pick<ConversationSearchRequest, 'filters' | 'includeArchived'>,
 ): ConversationSearchResponse {
-  const matches = createConversationSearchSessionFilter(request.filters);
-  return { ...response, results: response.results.filter((item) => matches(item.session)) };
+  const status = conversationSearchStatusScope(request);
+  const matches = createConversationSearchSessionFilter({ ...request.filters, status });
+  return { ...response, results: response.results.filter((item) => matches(item.session) && isSearchableSession(item.session, status)) };
 }
 
 export function createConversationSearchSessionFilter(

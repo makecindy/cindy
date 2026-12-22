@@ -1163,7 +1163,7 @@ it('flushes discrete inputs immediately and coalesces motion on a short 8ms wind
     { kind: 'key', code: 'Enter', down: true },
   ]);
 });
-it('routes pure pointer moves over unordered input-move-v1 while keeping discrete clicks on input-v1', async () => {
+async function connectInputChannels() {
   const channel = () => ({
     readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn(),
     onclose: null as (() => void) | null,
@@ -1196,6 +1196,44 @@ it('routes pure pointer moves over unordered input-move-v1 while keeping discret
     iceServers: [],
   });
   await vi.advanceTimersByTimeAsync(0);
+  return { reliable, unordered, configs, config };
+}
+
+it('keeps dragging through a busy reliable channel without passing unsent button edges', async () => {
+  const { reliable, unordered } = await connectInputChannels();
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown', 200, 352);
+  const press = JSON.parse(reliable.send.mock.calls[0][0]);
+  reliable.bufferedAmount = 16384;
+  pointer('pointermove', 300, 352);
+  pointer('pointermove', 400, 352);
+  vi.advanceTimersByTime(4);
+  expect(unordered.send).toHaveBeenCalledOnce();
+  expect(JSON.parse(unordered.send.mock.calls[0][0])).toMatchObject({
+    after: press.sequence, events: [{ kind: 'move', x: 0.4, y: 0.5 }],
+  });
+  unordered.bufferedAmount = 16384;
+  pointer('pointermove', 500, 352);
+  vi.advanceTimersByTime(40);
+  expect(unordered.send).toHaveBeenCalledOnce();
+  pointer('pointerup', 600, 352);
+  unordered.bufferedAmount = 0;
+  pointer('pointermove', 700, 352);
+  vi.advanceTimersByTime(40);
+  expect(unordered.send).toHaveBeenCalledOnce();
+  expect(reliable.send).toHaveBeenCalledOnce();
+  expect(events()).toEqual([]);
+  reliable.bufferedAmount = 0;
+  vi.advanceTimersByTime(33);
+  expect(JSON.parse(reliable.send.mock.calls[1][0]).events).toEqual([
+    { kind: 'move', x: 0.5, y: 0.5 },
+    { kind: 'button', button: 0, down: false, x: 0.6, y: 0.5 },
+    { kind: 'move', x: 0.7, y: 0.5 },
+  ]);
+});
+
+it('routes pure pointer moves over unordered input-move-v1 while keeping discrete clicks on input-v1', async () => {
+  const { reliable, unordered, configs, config } = await connectInputChannels();
   expect(configs).toContainEqual({ label: 'input-v1', init: { protocol: 'portrait-crop-v1' } });
   expect(configs).toContainEqual({
     label: 'input-move-v1',

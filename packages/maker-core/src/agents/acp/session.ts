@@ -165,6 +165,7 @@ export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
 const COMPACTING_STATUS = 'Compacting context…';
 const MAX_WAITING_TOOL_LABEL_CHARS = 48;
+const MAX_WAITING_TOOL_LABEL_LIST_CHARS = 160;
 
 function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
   const raw = acpToolDisplayName(tool).replace(/\s+/g, ' ').trim();
@@ -175,7 +176,11 @@ function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
 
 function formatAcpAwaitingOpenToolsStatus(openTools: readonly AcpToolCallFields[]): string | null {
   if (openTools.length === 0) return null;
-  const label = formatAcpWaitingToolLabel(openTools[openTools.length - 1]!);
+  const labels = [...new Set(openTools.map(formatAcpWaitingToolLabel))];
+  const rawLabel = labels.join(', ');
+  const label = rawLabel.length <= MAX_WAITING_TOOL_LABEL_LIST_CHARS
+    ? rawLabel
+    : rawLabel.slice(0, MAX_WAITING_TOOL_LABEL_LIST_CHARS - 1).trimEnd() + '…';
   if (openTools.length === 1) return `Waiting for background tool: ${label}`;
   return `Waiting for ${openTools.length} background tools: ${label}`;
 }
@@ -3668,12 +3673,15 @@ export class AcpSession {
       if (decision === ABORTED || controller.signal.aborted) return { action: 'cancel' };
       const encoded = encodeAcpElicitationResponse(form, decision);
       if (encoded.action === 'accept' && decision.kind === 'ask_user_question') {
-        const clarifications = form.fields.flatMap((field) => {
+        const clarifications: { question: string; answer: string }[] = [];
+        for (const field of form.fields) {
           const answer = decision.answers[field.id] ?? decision.answers[field.questionText];
-          return typeof answer === 'string' && answer.trim()
-            ? [{ question: field.questionText, answer }]
-            : [];
-        });
+          if (typeof answer !== 'string' || !answer.trim()) continue;
+          const question = clarifications.length === 0
+            ? field.questionText
+            : field.questionWithoutMessage ?? field.questionText;
+          clarifications.push({ question, answer });
+        }
         if (clarifications.length > 0) {
           this.setAutoReviewIntent(
             composeAutoReviewIntentWithClarification(this.currentAutoReviewIntent, clarifications),

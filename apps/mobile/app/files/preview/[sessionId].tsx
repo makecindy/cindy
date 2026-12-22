@@ -960,6 +960,7 @@ function FilePreviewPage({
   } else if (item.previewKind === 'pdf' ||
     /\.(glb|gltf)$/i.test(item.relPath)
   ) {
+    if (Platform.OS === 'android' && !retainPlayer) return null;
     content = (
       <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
@@ -1546,6 +1547,9 @@ function TextPreviewPage({
     ssh: sshMediaContext,
   });
 
+  const previewLines = state.status === 'ready' ? state.lines : null;
+  const previewText = useMemo(() => (previewLines ? previewLines.join('\n') : ''), [previewLines]);
+
   if (website) return visible ? (
       <HtmlWebsiteBrowser
     visit={website}
@@ -1645,7 +1649,8 @@ function TextPreviewPage({
             }}
           >
             <TextDocumentPreview
-              text={state.lines.join("\n")}
+              text={previewText}
+              lines={state.lines}
               initialLine={targetLine}
               testID={visible ? 'filePreview.sourceReady' : undefined}
             />

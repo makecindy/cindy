@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import type { PluginEngineView } from '../../../../shared/pluginEngines';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, parseModelsListResponse, resolveModelMetadata } from '@cindy/model-providers';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
 const mocks = vi.hoisted(() => ({
@@ -616,6 +616,23 @@ describe('model advanced editor', () => {
       expect(config.runtimes.codex!.models).toEqual([{ id: 'k3.1-pro', name: 'K3.1', interfaceId }]);
       expect(buildUserProvider(config).models.codex![0].selectedInterface?.api).toBe('openai-responses');
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+  });
+
+  it('displays upstream context and output from the OpenCode Go inventory', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'opencode-go')!;
+    const [model] = parseModelsListResponse({ data: [{
+      id: 'deepseek-v4-pro', limit: { context: 1_000_000, output: 384_000 },
+      capabilities: { tools: { supported: true } },
+    }] }, 'https://opencode.ai/zen/go/v1/models')!;
+    const source = { ...buildUserProvider({ id: 'opencode-go', name: 'OpenCode Go', runtimes: {
+      codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [model] },
+    } }), connected: true };
+    const projected = source.models.codex![0];
+    const result = render(drawer(projected, projected.defaultEffort, projected.efforts, source));
+    const context = screen.getByText('settings.providers.models.advanced.contextWindow').parentElement!;
+    expect(within(context).getByText('1,000,000')).toBeTruthy();
+    expect(screen.getByText('384,000')).toBeTruthy();
+    result.unmount();
   });
 
   it('does not display metered model specs or prices for a Kimi Code connection', () => {
@@ -1928,14 +1945,18 @@ describe('Claude 400K default context hint and quick presets', () => {
 });
 
 describe('enterprise BYOK engine support', () => {
-  it.each(['mixed', 'plugin-only', 'unbound'] as const)('shows the engine list for %s', async (kind) => {
+  it.each(['mixed', 'plugin-only', 'unbound', 'locked-plugin-only', 'locked-mixed'] as const)('shows the engine list for %s', async (kind) => {
+    const pluginOnly = kind === 'plugin-only' || kind === 'locked-plugin-only';
+    const locked = kind === 'locked-plugin-only' || kind === 'locked-mixed';
     const instanceId = '_ns__acme__droid';
     const modelId = 'sonnet';
-    const selected: CatalogModel = { id: modelId, name: 'Acme Sonnet', contextWindow: 200_000, efforts: [], defaultEffort: null };
+    const selected: CatalogModel = { id: modelId, name: 'Acme Sonnet', contextWindow: 200_000, efforts: [], defaultEffort: null,
+      ...(locked ? { availability: 'requires_payment', upstreamAccess: { state: 'requires_application', reason: 'revoked' } } : {}),
+    };
     const view: ProviderView = {
       id: 'byok-acme', source: 'organization', name: 'Acme BYOK', connected: true, auth: { method: 'apiKey' },
-      agents: kind === 'plugin-only' ? [] : ['claude-code'],
-      models: kind === 'plugin-only' ? {} : { 'claude-code': [selected] },
+      agents: pluginOnly ? [] : ['claude-code'],
+      models: pluginOnly ? {} : { 'claude-code': [selected] },
       routing: { 'claude-code': { wireProtocol: 'anthropic-messages', upstream: 'https://fixture.invalid', authStrategy: 'api-key-header' } },
       byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
       byokPluginModels: [{ ...selected, ...(kind === 'unbound' ? { id: 'different-model', name: 'Other model' } : {}),
@@ -1966,7 +1987,7 @@ describe('enterprise BYOK engine support', () => {
       return <output aria-label="Location">{location.pathname + location.search}</output>;
     }
     const row = buildUnionRows(view).find(candidate => candidate.id === modelId)!;
-    expect(row.avail).toEqual(kind === 'plugin-only' ? [] : ['claude-code']);
+    expect(row.avail).toEqual(pluginOnly ? [] : ['claude-code']);
     const onDisable = vi.fn();
     const mounted = render(<MemoryRouter>
       <ModelAdvancedDrawer provider={view} row={row} open onOpenChange={vi.fn()}
@@ -1984,6 +2005,13 @@ describe('enterprise BYOK engine support', () => {
       const plugin = within(drawer.getByRole('group', { name: 'Factory Droid' }));
       expect(plugin.getByText('newChat.pluginEngines.byokEnterpriseManaged')).toBeTruthy();
       expect(plugin.queryByRole('switch')).toBeNull();
+      if (locked) {
+        expect(plugin.getByText('newChat.modelSelector.upstreamApplication.pluginSettingsLocked')).toBeTruthy();
+        await waitFor(() => expect(listPluginEngines).toHaveBeenCalled());
+        expect(plugin.queryByRole('button', { name: 'pluginUi.settings' })).toBeNull();
+        expect(plugin.queryByText(message.slice(0, 200))).toBeNull();
+        return;
+      }
       if (kind === 'mixed') {
         await waitFor(() => expect(drawer.getByRole('group', { name: 'Factory Droid' }).querySelector('img')?.getAttribute('src')).toBe(engine.iconDataUrl));
         expect(plugin.queryByText('newChat.pluginEngines.unavailable')).toBeNull();

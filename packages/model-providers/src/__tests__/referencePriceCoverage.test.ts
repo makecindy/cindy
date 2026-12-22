@@ -43,7 +43,6 @@ describe("November 12 merged catalog prices", () => {
     ["gemini-3.1-pro-preview", 2, 12, 0.2],
     ["gemini-3-flash-preview", 0.5, 3, 0.05],
     ["gemini-4-hydrogen", 1.5, 7.5, 0.075],
-    ["gemini-helium", 1.5, 7.5, 0.075],
   ] as const)("resolves the explicit public alias %s", (model, input, output, read) => {
     expect(resolveBaseModelReferencePrice(registry, model, options)?.price).toMatchObject({ currency: "USD", inputPerMtok: input, outputPerMtok: output, cacheReadPerMtok: read });
     expect(resolveBaseModelReferencePrice(registry, `private/${model}`, options)).toBeUndefined();
@@ -55,6 +54,21 @@ describe("November 12 merged catalog prices", () => {
     for (const [variant, inputTokens, input, output] of [["fast", 272000, 2, 10], ["fast", 272001, 4, 15], ["batch", 272000, 0.5, 2.5], ["batch", 272001, 1, 3.75]] as const) {
       expect(resolveModelReferencePrice(registry, "openai", "gpt-6.1-terra", { ...options, variant, inputTokens })?.price).toMatchObject({ inputPerMtok: input, outputPerMtok: output });
     }
+  });
+});
+
+describe("Gemini Helium reference prices from December 18", () => {
+  it.each([
+    ["standard", 1.5, 7.5, 0.075],
+    ["batch", 0.75, 3.75, 0.0375],
+    ["priority", 2.7, 13.5, 0.135],
+  ] as const)("resolves the direct route and exact public alias for %s", (variant, input, output, read) => {
+    const options = { at: "2026-12-18", officialOnly: true, variant };
+    const price = resolveBaseModelReferencePrice(registry, "gemini-helium", options)?.price;
+    expect(price).toMatchObject({ currency: "USD", variant, inputPerMtok: input, outputPerMtok: output, cacheReadPerMtok: read });
+    expect(resolveModelReferencePrice(registry, "google-gemini-api", "gemini-helium", options)?.price).toEqual(price);
+    expect(resolveBaseModelReferencePrice(registry, "gemini-helium", { ...options, at: "2026-12-17" })).toBeUndefined();
+    expect(resolveBaseModelReferencePrice(registry, "private/gemini-helium", options)).toBeUndefined();
   });
 });
 

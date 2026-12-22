@@ -90,9 +90,9 @@ object CrashDiagnosticsLogic {
   private val HOME_PATH_PATTERN = Regex("(?:(?:/Users/|/home/|/data/user/\\d+/|/storage/emulated/\\d+/)[^\\s\"'<>|;,)]+)")
   private val JAVA_DESCRIPTION_CLASS = Regex("^([A-Za-z][A-Za-z0-9_.$]{1,119})(?::.*)?$")
   private val NATIVE_SIGNAL_TOKEN = Regex("\\b(?:SIG[A-Z0-9_]{2,16}|SEGV_[A-Z0-9_]+|BUS_[A-Z0-9_]+|ABRT_[A-Z0-9_]+|FPE_[A-Z0-9_]+|ILL_[A-Z0-9_]+|SI_[A-Z0-9_]+)\\b")
-  private val NATIVE_LIBRARY_TOKEN = Regex("([A-Za-z0-9_.\\-]+\\.so)\\b")
-  private val NATIVE_PRIORITY_LIBRARY = Regex("(?i)^lib(?:hermes|react|jsi|fabric|turbomodule|reanimated|worklets|cindy|onnx|webrtc|yoga|fbjni)[A-Za-z0-9_.\\-]*\\.so$")
-  private val SYSTEM_LIBRARY = Regex("""lib(?:c|art|android_runtime|log|utils|hwui|GLESv2|EGL|binder|m|dl)\.so""")
+  private val NATIVE_LIBRARY_TOKEN = Regex("([A-Za-z0-9_+.\\-]+\\.so)\\b")
+  internal val NATIVE_PRIORITY_LIBRARY = Regex("""lib(?:hermes|react|jsi|fabric|turbomodule|reanimated|worklets|cindy|onnx|webrtc|yoga|fbjni)[\w.-]{0,48}\.so|lib(?:appmodules|expo-modules-(?:core|jsi|v2|worklets)|expo-updates|gesturehandler|rnscreens)\.so""")
+  internal val SYSTEM_LIBRARY = Regex("""lib(?:c|art|android_runtime|log|utils|c\+\+_shared|hwui|GLESv[23]|EGL|binder|m|dl|vulkan|gui|ui|webviewchromium|monochrome(?:_64|_32|_64_32|_32_64|_trichrome)?|skia|android|nativewindow|surfaceflinger|renderengine)\.so""")
   private val NATIVE_SYMBOL_TOKEN = Regex("(_Z[A-Za-z0-9_$.]{4,120}|Java_[A-Za-z0-9_]{4,120})")
 
   fun classifyExitReason(reasonCode: Int): String? = when (reasonCode) {
@@ -237,7 +237,7 @@ object CrashDiagnosticsLogic {
     return replacementCount * 20 <= maxOf(1, decoded.length)
   }
 
-  private fun extractNativeBinaryTokens(bytes: ByteArray): String? {
+  internal fun extractNativeBinaryTokens(bytes: ByteArray): String? {
     val signals = LinkedHashSet<String>()
     val priorityLibraries = LinkedHashSet<String>()
     val symbols = LinkedHashSet<String>()
