@@ -4163,13 +4163,23 @@ describe('remoteSessionStore', () => {
     it.each([
       ['a complete list of active tasks', { format: 'active-sessions-v2', sessions: [] }],
       ['the older partial list', [{ sessionId: 's1', isTurnRunning: true }]],
-      ['no list at all', null],
+      ['an older list with nothing active', []],
     ])('is dropped for that computer only once it answers with %s', (_answer, response) => {
       const notify = vi.fn();
       const unsubscribe = remoteSessionStore.subscribeHomeStatus(notify);
       remoteSessionStore.setActiveSessionSnapshots('dev-1', response);
       expect(remembered()).toEqual(['s3']);
       expect(notify).toHaveBeenCalled();
+      unsubscribe();
+    });
+
+    it('is kept when the computer is reachable but its active tasks could not be read', () => {
+      const notify = vi.fn();
+      const unsubscribe = remoteSessionStore.subscribeHomeStatus(notify);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', null);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', { format: 'unreadable' });
+      expect(remembered()).toEqual(['s1', 's2', 's3']);
+      expect(notify).not.toHaveBeenCalled();
       unsubscribe();
     });
 

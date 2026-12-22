@@ -95,7 +95,7 @@ import { classifySessionRetention, type SessionRetentionKind } from '@/session/s
 import {
   createOfflineInboxSignalHold,
   mergeOfflineInboxSignals,
-  projectOrcaLeadInboxSignals,
+  projectUncachedOrcaWorkerInboxSignals,
   readTaskInboxSignals,
   readWorkerInboxSignals,
   type OfflineInboxSignalIndex,
@@ -5925,8 +5925,10 @@ export const remoteSessionStore = {
         }) || changed;
       }
     }
-    changed = releaseInboxSignalsWhere((sessionId) => sessionStateWriteAllowed(sessionId, deviceId)
-      && (!scope || scope.sessionIds.has(sessionId))) || changed;
+    if (completeResponse || Array.isArray(response)) {
+      changed = releaseInboxSignalsWhere((sessionId) => sessionStateWriteAllowed(sessionId, deviceId)
+        && (!scope || scope.sessionIds.has(sessionId))) || changed;
+    }
     if (changed) emit();
   },
 
@@ -7306,7 +7308,7 @@ export const remoteSessionStore = {
       const seen = mergeOfflineInboxSignals(signals.get(sessionId), readLiveInboxSignals(sessionId, deviceId));
       if (seen) signals.set(sessionId, seen);
     }
-    return projectOrcaLeadInboxSignals(visibleSessions, signals);
+    return projectUncachedOrcaWorkerInboxSignals(visibleSessions, signals);
   },
 
   isCurrentReplyStreaming(sessionId: string, since?: number): boolean {

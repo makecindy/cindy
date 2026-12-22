@@ -264,13 +264,42 @@ it('does not wait again for an approval answered on this phone just before the c
   expect(readInbox().working).toContain('approval-lead');
 });
 
+it('keeps every task in its section when the computer is back but its active tasks could not be read', () => {
+  disconnect();
+  remoteSessionStore.setDeviceSessions(MAC, 'Mac', TASKS);
+  remoteSessionStore.setActiveSessionSnapshots(MAC, null);
+  expectSectionsUnchanged();
+  expect(remoteSessionStore.getOfflineInboxSignals().size).toBeGreaterThan(0);
+
+  remoteSessionStore.setActiveSessionSnapshots(MAC, { format: 'active-sessions-v2', sessions: LIVE });
+  expect(remoteSessionStore.getOfflineInboxSignals().size).toBe(0);
+});
+
 describe('a lead whose worker runs on another computer', () => {
-  beforeEach(() => remoteSessionStore.setDeviceSessions(MINI, 'Mac mini', [task('remote-worker', {
+  const remoteWorker = task('remote-worker', {
     orcaHasPendingQuestion: false,
     orcaRemoteLead: {
       leadDeviceId: MAC, leadDeviceName: 'Mac', leadSessionId: 'followed-lead', leadTitle: 'Lead', workerLabel: 'developer',
     },
-  })]));
+  });
+
+  beforeEach(() => remoteSessionStore.setDeviceSessions(MINI, 'Mac mini', [remoteWorker]));
+
+  it('forgets what the worker made it wait for once that computer answers after a reopen without a network', async () => {
+    remoteSessionStore.applySessionActivity(MINI, {
+      sessionId: 'remote-worker', phase: 'needs-interaction', interactionKind: 'ask_user_question', attention: false,
+    });
+    expect(readInbox().inbox).toContain('followed-lead');
+
+    disconnect();
+    remoteSessionStore.markDevicesOffline([MINI]);
+    await reopenWithoutNetwork();
+    expect(readInbox().inbox).toContain('followed-lead');
+
+    remoteSessionStore.setDeviceSessions(MINI, 'Mac mini', [remoteWorker]);
+    remoteSessionStore.setActiveSessionSnapshots(MINI, { format: 'active-sessions-v2', sessions: [] });
+    expect(readInbox().working).toContain('followed-lead');
+  });
 
   it('keeps waiting for the worker until that computer is back', () => {
     remoteSessionStore.applySessionActivity(MINI, {

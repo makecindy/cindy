@@ -66,6 +66,8 @@ const readScheduleIndex = () => getHomeViewSession().read<ScheduleIndex>(HOME_SC
 const noop = () => {};
 const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
+const ACTIVE_NONE = { format: 'active-sessions-v2', sessions: [] };
+
 async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapshot> = {}) {
   vi.useFakeTimers();
   const read = Promise.withResolvers<string | null>();
@@ -90,7 +92,8 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
   const rosterVersionRef = ref(0);
   const directoryBudgetRef = ref({ expired: false, wallUntil: Infinity, monoUntil: Infinity });
   const readDeviceList = vi.fn(async () => directory);
-  const invoke = vi.fn(async (_device: string, method: string) => method === 'local-db:sessions:list' ? list.promise : null);
+  const invoke = vi.fn(async (_device: string, method: string) =>
+    method === 'local-db:sessions:list' ? list.promise : method === 'maker:list-active' ? ACTIVE_NONE : null);
   const setDisplayOrderSeed = vi.fn();
   const hydrateRemoteProjectAliases = vi.fn();
   const loadHomeRef = ref<() => void>(noop);

@@ -1501,11 +1501,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           nextSessions,
           { status: requestedListFilter, subscription: listSubscription },
         );
-        remoteSessionStore.setActiveSessionSnapshots(
-          device.deviceId,
-          activeSessions,
-          activeSessionSnapshotEpoch,
-        );
+        if (activeSessions !== null) {
+          remoteSessionStore.setActiveSessionSnapshots(
+            device.deviceId,
+            activeSessions,
+            activeSessionSnapshotEpoch,
+          );
+        }
       });
       markHomeScheduleIndexDirty(device.deviceId);
       scheduleIndexDeferRegistryRef.current.schedule(device.deviceId, () => {

@@ -1,5 +1,6 @@
 import { parseTurnInboxPolicy, type TurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { getActiveOrcaWorkersForLead, indexActiveOrcaWorkersByLead } from '@cindy/maker-shared/orca-team';
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
 import { createOrcaWorkerRunningReader, type OrcaWorkerRunStateReader } from './orcaLeadRunning';
 import { projectOrcaQuestionRows, type OrcaQuestionSignals } from './orcaQuestionRows';
@@ -98,6 +99,16 @@ export function projectOrcaLeadInboxSignals(
     if (lead) projected.set(session.id, lead);
   }
   return projected;
+}
+
+export function projectUncachedOrcaWorkerInboxSignals(
+  sessions: readonly RemoteSession[],
+  signals: OfflineInboxSignalIndex,
+): OfflineInboxSignalIndex {
+  return projectOrcaLeadInboxSignals(
+    sessions.filter(session => isTaskListSession(session) || (session.orcaRole === 'worker' && session.orcaRemoteLead == null)),
+    signals,
+  );
 }
 
 export function createOfflineInboxSignalHold() {
