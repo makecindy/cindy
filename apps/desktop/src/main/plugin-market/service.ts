@@ -1344,12 +1344,6 @@ export class PluginMarketService {
     const previous = this.deferredManualUpgrades.get(entry.key);
     if (previous) this.removeDeferredManualUpgrade(previous);
     this.deferredManualUpgrades.set(entry.key, entry);
-    const holdKey = this.automaticUpgradeRetryKey(
-      entry.owner,
-      entry.kind,
-      entry.pluginId,
-    );
-    this.automaticUpgradeConsentHolds.delete(holdKey);
     this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === entry.pluginId);
     this.ensureDeferredManualUpgradeTimer();
     this.consentHoldsChangedListener?.();
@@ -1462,15 +1456,6 @@ export class PluginMarketService {
       } catch (error) {
         if (error instanceof DeferredManualUpgradeBusyError) continue;
         if (this.removeDeferredManualUpgrade(entry)) {
-          if (entry.kind === 'server') {
-            this.holdAutomaticUpgradeForConsent(
-              this.automaticUpgradeRetryKey(entry.owner, 'server', entry.pluginId),
-              entry.releaseId,
-              entry.releaseId,
-              entry.owner.generation,
-              entry.runtimeId,
-            );
-          }
           entry.progress?.reportDeferredFailure(entry.pluginName);
           this.consentHoldsChangedListener?.();
           log.warn('deferred manual Plugin update cancelled due to state change or error', {

@@ -9496,6 +9496,34 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it('retries an auto-approvable update after a deferred manual commit fails', async () => {
+    const { item, h } = upgradeFixture({});
+    const untrack = trackPluginEngineSession(item.ghostId, { isTurnRunning: () => true });
+    const deferPrompt = Object.assign(vi.fn(async () => true), {
+      requestOutcome: vi.fn(async () => 'defer' as const),
+    });
+    const install = runtime.install.getMockImplementation()!;
+    try {
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      const result = await h.service.install(item.id,
+        { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+        { consent: { prompt: deferPrompt, initiator: 'user' } });
+      expect(result.deferred).toBe(true);
+      runtime.install.mockRejectedValueOnce(new Error('temporary failure'));
+      untrack();
+      await h.service.drainDeferredManualUpgrades(item.ghostId);
+      expect(h.service.pendingManualUpgradeCount()).toBe(0);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      runtime.install.mockImplementation(install);
+      await h.service.snapshot();
+      expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-2' });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      untrack();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it.each(['market', 'local'] as const)('clears a deferred manual upgrade after %s removal despite ledger publication failure', async source => {
     const { item, h } = upgradeFixture({});
     const ghost = runtime.ghosts[0]!;
