@@ -203,6 +203,64 @@ describe('HistoryViewController scoped fresh-key coalescing', () => {
     }
   });
 
+  it('re-fetches instead of returning stale snapshot when remote change arrives after freshKey callers already joined in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const trigger of ['cold-start-note', 'invalidate', 'work-patch'] as const) {
+        const first = deferred<HistoryViewPage<HistoryMessageSource>>();
+        const second = deferred<HistoryViewPage<HistoryMessageSource>>();
+        const page = vi.fn<(_before?: string) => Promise<HistoryViewPage<HistoryMessageSource>>>()
+          .mockImplementationOnce(() => first.promise)
+          .mockImplementationOnce(() => second.promise);
+        const view = new HistoryViewController({
+          page,
+          details: vi.fn(),
+          expanded: vi.fn(async () => undefined),
+          refreshOnResume: false,
+        });
+        const key = 'owner:1:d1:s1:epoch1:sub10';
+
+        expect(view.getSnapshot().ready).toBe(false);
+        const readOne = view.refresh(false, key);
+        const readTwo = view.refreshLatest(key);
+        const readThree = view.refreshLatest(key);
+        expect(page).toHaveBeenCalledTimes(1);
+
+        if (trigger === 'cold-start-note') {
+          view.noteRemoteChange();
+        } else if (trigger === 'invalidate') {
+          view.invalidate();
+        } else {
+          const patch: HistoryWorkPatch = {
+            sessionId: 's1',
+            baseRevision: 'rev-old',
+            item: makeWorkPage(1, 'rev-new').items[0] as HistoryWorkPatch['item'],
+          };
+          view.applyWorkPatch(patch);
+        }
+
+        let readTwoSettled = false;
+        void readTwo.then(() => { readTwoSettled = true; });
+        first.resolve(makeMessagePage([1]));
+        await readOne;
+        await Promise.resolve();
+        expect(readTwoSettled).toBe(false);
+        expect(page).toHaveBeenCalledTimes(2);
+
+        second.resolve(makeMessagePage([1, 2]));
+        const [receiptTwo, receiptThree] = await Promise.all([readTwo, readThree]);
+        expect(receiptTwo).toBe(view.getSnapshot().readReceipt);
+        expect(receiptThree).toBe(view.getSnapshot().readReceipt);
+        expect(view.getSnapshot().items.map((item) => item.key)).toEqual(['m-1', 'm-2']);
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(page).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('never reuses an in-flight or committed read after reset', async () => {
     const first = deferred<HistoryViewPage<HistoryMessageSource>>();
     const second = deferred<HistoryViewPage<HistoryMessageSource>>();

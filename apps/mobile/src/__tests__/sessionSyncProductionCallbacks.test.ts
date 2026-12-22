@@ -986,4 +986,105 @@ describe('destructive remote history pushes', () => {
     if (operation === 'clear') expect(store.invalidateSessionMessageWindow).toHaveBeenCalledWith('s', 'device-a');
     view.setActive(false);
   });
+
+  it('re-fetches instead of swallowing cold-start messages:created after in-flight coalescing and stays idle when dormant', async () => {
+    vi.useFakeTimers();
+    try {
+      const context = readFileSync(resolve(process.cwd(), 'src/device-link/DeviceLinkContext.tsx'), 'utf8');
+      const parsed = ts.createSourceFile('context.tsx', context, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const routeFunction = parsed.statements.find((node): node is ts.FunctionDeclaration =>
+        ts.isFunctionDeclaration(node) && node.name?.text === 'routeFrame');
+      if (!routeFunction?.body) throw new Error('Missing production routeFrame body');
+      const routeBody = routeFunction.body.getText(parsed).slice(1, -1);
+      const historyStart = routeBody.indexOf('  const historySessionId =');
+      if (historyStart < 0) throw new Error('Missing production history routing');
+      const compiled = ts.transpileModule(routeBody.slice(historyStart), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+      const route = new Function(
+        'push',
+        'env',
+        'findRemoteHistoryView',
+        'remoteSessionStore',
+        'BOT_DM_THREAD_ANCHOR_PREFIX',
+        'remoteBotChangedListeners',
+        compiled,
+      );
+      const invokeRoute = (view: HistoryViewController<typeof oldMsg>) => route(
+        createdPush,
+        { src: 'device-a' },
+        (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined,
+        store,
+        'bot-dm-thread:',
+        [],
+      );
+
+      const oldMsg = { id: 'm1', clientId: 'm1', role: 'user', content: 'old', createdAt: '2026-09-08T00:00:00Z' };
+      const liveMsg = { id: 'm2', clientId: 'm2', role: 'assistant', content: 'live', createdAt: '2026-09-08T00:00:05Z' };
+      const oldPage = { version: 1 as const, items: projectHistoryView([oldMsg], false), hasMore: false, nextCursor: null };
+      const freshPage = { version: 1 as const, items: projectHistoryView([oldMsg, liveMsg], false), hasMore: false, nextCursor: null };
+      const createdPush = { channel: 'local-db:messages:created', payload: { sessionId: 's', message: liveMsg } };
+      const store = { applyRemotePush: vi.fn(), invalidateSessionMessageWindow: vi.fn() };
+      const freshKey = 'owner:1:device-a:s:1:10';
+      const idsOf = (v: HistoryViewController<typeof oldMsg>) =>
+        v.getSnapshot().items.flatMap((item) => item.type === 'messages' ? item.messages.map((m) => m.id) : []);
+
+      const firstJoined = deferred<typeof oldPage>();
+      const secondJoined = deferred<typeof freshPage>();
+      const joinedPage = vi.fn()
+        .mockImplementationOnce(() => firstJoined.promise)
+        .mockImplementationOnce(() => secondJoined.promise);
+      const joinedView = new HistoryViewController({
+        page: joinedPage,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      const readOne = joinedView.refresh(false, freshKey);
+      const readTwo = joinedView.refreshLatest(freshKey);
+      expect(joinedView.getSnapshot().ready).toBe(false);
+      expect(joinedPage).toHaveBeenCalledTimes(1);
+      invokeRoute(joinedView);
+      firstJoined.resolve(oldPage);
+      await readOne;
+      await Promise.resolve();
+      expect(joinedPage).toHaveBeenCalledTimes(2);
+      secondJoined.resolve(freshPage);
+      const joinedReceipt = await readTwo;
+      expect(joinedReceipt).toBe(joinedView.getSnapshot().readReceipt);
+      expect(idsOf(joinedView)).toEqual(['m1', 'm2']);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(joinedPage).toHaveBeenCalledTimes(2);
+      joinedView.setActive(false);
+
+      const firstSingle = deferred<typeof oldPage>();
+      const singlePage = vi.fn()
+        .mockImplementationOnce(() => firstSingle.promise)
+        .mockResolvedValueOnce(freshPage);
+      const singleView = new HistoryViewController({
+        page: singlePage,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      const singleRead = singleView.refresh(false, freshKey);
+      expect(singleView.getSnapshot().ready).toBe(false);
+      invokeRoute(singleView);
+      firstSingle.resolve(oldPage);
+      await singleRead;
+      await vi.advanceTimersByTimeAsync(600);
+      expect(singlePage).toHaveBeenCalledTimes(2);
+      expect(idsOf(singleView)).toEqual(['m1', 'm2']);
+      singleView.setActive(false);
+
+      const dormantPage = vi.fn().mockResolvedValue(freshPage);
+      const dormantView = new HistoryViewController({
+        page: dormantPage,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      invokeRoute(dormantView);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(dormantPage).not.toHaveBeenCalled();
+      dormantView.setActive(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

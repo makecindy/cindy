@@ -325,6 +325,21 @@ export class HistoryViewController<T extends HistoryMessageSource> {
           )
         );
       if (canJoinInFlight) {
+        if (freshKey !== null) {
+          const joinedGeneration = this.generation;
+          const joinedInvalidationEpoch = this.pageInvalidationEpoch;
+          const joinedResult = this.pageResult;
+          return this.pagePromise.then(() => {
+            if (
+              this.isActive()
+              && joinedGeneration === this.generation
+              && this.invalidationEpoch !== joinedInvalidationEpoch
+            ) {
+              return this.requestPage(older, freshKey, capture);
+            }
+            capture?.(joinedResult);
+          });
+        }
         capture?.(this.pageResult);
         return this.pagePromise;
       }
@@ -351,6 +366,10 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       return Promise.resolve();
     }
     const invalidationEpoch = this.invalidationEpoch;
+    if (!older && this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
+    }
     this.pageOlder = older;
     this.pageGeneration = this.generation;
     this.pageFreshKey = freshKey;

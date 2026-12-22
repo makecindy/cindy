@@ -3623,7 +3623,7 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
       && ('decision' in push.payload
         || (push.payload as { reason?: unknown }).reason === 'question_withdrawn'))
   )) {
-    if (historyView.getSnapshot().ready) historyView.invalidate();
+    if (historyView.getSnapshot().ready || historyView.isReadingLatest()) historyView.invalidate();
     else historyView.noteRemoteChange();
   } else if (historyView && push.channel === 'local-db:session:error-persisted') {
     historyView.noteRemoteChange();
