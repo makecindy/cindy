@@ -237,6 +237,8 @@
     "statusStopped": "停止",
     "toolUseCount": "ツール呼び出し {{n}} 回",
     "subagentTaskTitle": "サブエージェントタスク",
+    "subagentRequestedCount_one": "依頼 {{count}} 件",
+    "subagentRequestedCount_other": "依頼 {{count}} 件",
     "subagentStarted": "サブエージェント {{name}} を起動しました",
     "recentTool": "最近のツール：{{name}}",
     "outputFile": "出力：{{file}}",

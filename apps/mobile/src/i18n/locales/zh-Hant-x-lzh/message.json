@@ -237,6 +237,8 @@
     "statusStopped": "已止",
     "toolUseCount": "{{n}} 次喚工具",
     "subagentTaskTitle": "Subagent 差事",
+    "subagentRequestedCount_one": "所請 {{count}} 事",
+    "subagentRequestedCount_other": "所請 {{count}} 事",
     "subagentStarted": "Subagent {{name}} 已啟",
     "recentTool": "近用工具：{{name}}",
     "outputFile": "所出：{{file}}",
