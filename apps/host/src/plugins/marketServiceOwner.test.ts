@@ -1189,7 +1189,7 @@ test('successful Host market uninstall clears its consent hold and publishes the
 });
 
 test('reconcileServerRemovals keeps consent holds until the manual market install completes', async t => {
-  const { commands, state, published, listUpdateAttention } = await heldUpdateFixture(t);
+  const { commands, state, published, listUpdateAttention, ledger } = await heldUpdateFixture(t);
   state.active = false;
   assert.deepEqual(listUpdateAttention(), []);
   state.active = true;
@@ -1201,6 +1201,9 @@ test('reconcileServerRemovals keeps consent holds until the manual market instal
     assert.equal(listUpdateAttention().length, 1);
     assert.equal(eventCount(), before);
 
+    const installed = ledger.installationForPlugin({ ghostId, namespace: null });
+    assert.ok(installed);
+    ledger.upsertInstallation({ ...installed, releaseId: 'c' + '2'.repeat(24), version: '2.0.0' });
     commands.settleManualMarketInstall(id, false);
     assert.deepEqual(listUpdateAttention(), []);
     assert.equal(eventCount(), before + 1);

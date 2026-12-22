@@ -8713,6 +8713,51 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it('keeps a newer consent hold when an older install settles or an older discovery returns', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-2' })]);
+      let observedRelease = 'release-2';
+      const entered = deferred();
+      const releaseDiscovery = deferred();
+      const firstRead = h.api.read.getMockImplementation()!;
+      h.api.read.mockImplementation(async () => {
+        const state = await firstRead();
+        entered.resolve();
+        await releaseDiscovery.promise;
+        return {
+          ...state,
+          plugins: state.plugins.map(plugin => plugin.id === item.id
+            ? { ...plugin, currentRelease: { ...plugin.currentRelease, id: observedRelease, version: observedRelease === 'release-3' ? '3.0.0' : '2.0.0' } }
+            : plugin),
+        };
+      });
+      const discovery = h.service.snapshot({ discoveryOnly: true });
+      await entered.promise;
+      const nextManifest = manifest(item.ghostId, '3.0.0', ['notify', 'fs']);
+      item.currentRelease = { ...item.currentRelease, id: 'release-3', version: '3.0.0' };
+      h.api.detail.mockImplementation(async () => {
+        runtime.inspectedManifest = nextManifest;
+        return { ...item, currentRelease: { ...item.currentRelease, manifest: nextManifest } };
+      });
+      observedRelease = 'release-3';
+      const newer = h.service.snapshot();
+      releaseDiscovery.resolve();
+      await newer;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+      h.service.settleManualMarketInstall(item.id, false, item.ghostId);
+      expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-1' });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+      await discovery;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+      await h.service.snapshot({ discoveryOnly: true });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('clears a replaced source hold only after the matching runtime install completes', async () => {
     const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     try {

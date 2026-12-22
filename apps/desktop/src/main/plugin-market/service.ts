@@ -1152,9 +1152,10 @@ export class PluginMarketService {
     string,
     { releaseKey: string; failures: number; retryAfter: number }
   >();
+  private attentionDiscoveryGeneration = 0;
   private readonly automaticUpgradeConsentHolds = new Map<
     string,
-    { releaseKey: string; contentKey: string; ownerGeneration: number; runtimeId?: string; organization: boolean }
+    { releaseKey: string; contentKey: string; ownerGeneration: number; runtimeId?: string; organization: boolean; discoveryGeneration: number }
   >();
   private consentHoldsChangedListener: (() => void) | null = null;
   private attentionAvailabilityOwnerKey: string | null = null;
@@ -1299,15 +1300,25 @@ export class PluginMarketService {
     await this.idleUpgradeCoordinator?.tick();
   }
 
-  private settleCompletedInstallAttention(pluginId: string, runtimeId?: string): void {
-    this.clearAutomaticUpgradeConsentHoldsForPlugin(pluginId);
-    if (runtimeId) this.clearUninstalledPluginAttention(runtimeId);
+  private completedInstallReleaseId(pluginId: string): string | undefined {
+    if (!canCaptureMarketOwner()) return undefined;
+    const owner = getActiveAppSession();
+    const record = Object.values(this.ledgerForOwner(owner).read().installations)
+      .find(item => item.pluginId === pluginId && item.installed);
+    return record?.installed ? record.releaseId : undefined;
   }
 
-  settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string): void {
+  private settleCompletedInstallAttention(pluginId: string, runtimeId?: string, releaseId?: string): void {
+    const completedReleaseId = releaseId ?? this.completedInstallReleaseId(pluginId);
+    if (completedReleaseId || runtimeId) {
+      this.clearCompletedAutomaticUpgradeConsentHolds(pluginId, completedReleaseId, runtimeId);
+    }
+  }
+
+  settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string, releaseId?: string): void {
     if (!deferred) {
       this.clearDeferredManualUpgradeForPlugin(pluginId);
-      this.settleCompletedInstallAttention(pluginId, runtimeId);
+      this.settleCompletedInstallAttention(pluginId, runtimeId, releaseId);
     }
     this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === pluginId);
   }
@@ -1618,6 +1629,7 @@ export class PluginMarketService {
       contentKey,
       ownerGeneration,
       organization,
+      discoveryGeneration: this.attentionDiscoveryGeneration,
       ...(runtimeId ? { runtimeId } : {}),
     });
     this.syncAttentionBusyWatcher();
@@ -1628,6 +1640,28 @@ export class PluginMarketService {
     let removed = false;
     for (const [key, hold] of this.automaticUpgradeConsentHolds) {
       if (hold.runtimeId === runtimeId) {
+        this.automaticUpgradeConsentHolds.delete(key);
+        removed = true;
+      }
+    }
+    if (removed) {
+      this.syncAttentionBusyWatcher();
+      this.consentHoldsChangedListener?.();
+    }
+  }
+
+  private clearCompletedAutomaticUpgradeConsentHolds(pluginId: string, releaseId?: string, runtimeId?: string): void {
+    let removed = false;
+    for (const [key, held] of this.automaticUpgradeConsentHolds) {
+      const parts = key.split('\u0000');
+      const source = parts[2];
+      const heldPluginId = parts.slice(3).join('\u0000');
+      const sameRoute = (source === 'server' || source === 'custom' || source === 'organization-default' || source === 'byok-binding')
+        && heldPluginId === pluginId
+        && releaseId !== undefined
+        && held.releaseKey === releaseId;
+      const replacedRoute = runtimeId !== undefined && held.runtimeId === runtimeId && heldPluginId !== pluginId;
+      if (sameRoute || replacedRoute) {
         this.automaticUpgradeConsentHolds.delete(key);
         removed = true;
       }
@@ -1842,6 +1876,11 @@ export class PluginMarketService {
     return holds;
   }
 
+  private beginAttentionDiscovery(): number {
+    this.attentionDiscoveryGeneration += 1;
+    return this.attentionDiscoveryGeneration;
+  }
+
   noteAttentionAvailability(
     owner: ActiveAppSession | null,
     input: {
@@ -1850,6 +1889,7 @@ export class PluginMarketService {
       serverUnavailable?: boolean;
       organizationUnavailable?: boolean;
       discoveredServerPlugins?: readonly VisiblePluginSummary[];
+      discoveryGeneration?: number;
     },
   ): void {
     if (!owner) return;
@@ -1901,6 +1941,8 @@ export class PluginMarketService {
         const marketName = parseCustomMarketPluginId(pluginId)?.marketName;
         if (marketName !== undefined && unavailableSet.has(marketName)) continue;
         const current = discoveredCustom.get(pluginId);
+        const observedGeneration = input.discoveryGeneration;
+        if (observedGeneration !== undefined && held.discoveryGeneration > observedGeneration) continue;
         if (
           current === undefined
           || current.releaseKey !== held.releaseKey
@@ -1921,6 +1963,8 @@ export class PluginMarketService {
         if (!key.startsWith(serverPrefix) || held.ownerGeneration !== owner.generation) continue;
         if (nextOrganization && held.organization) continue;
         const pluginId = key.slice(serverPrefix.length);
+        const observedGeneration = input.discoveryGeneration;
+        if (observedGeneration !== undefined && held.discoveryGeneration > observedGeneration) continue;
         const currentReleaseId = discoveredServer.get(pluginId);
         if (
           currentReleaseId === undefined
@@ -2128,6 +2172,7 @@ export class PluginMarketService {
     const customSourceNames = owner ? this.customSourceNamesSafe(owner) : [];
     const includeCounts = !input.cursor && input.counts !== false;
     if (scope === 'custom' && !includeCounts) state.serverDone = true;
+    const discoveryGeneration = this.beginAttentionDiscovery();
     const serverPage = state.serverDone ? null : runWithPluginMarketRateLimitHooks(
       this.rateLimitHooks(owner, false),
       () => this.api.catalog({ scope: scope === 'custom' ? 'all' : scope,
@@ -2242,6 +2287,7 @@ export class PluginMarketService {
     const customCounts = new Map<string, number>();
     for (const item of custom) if (item.sourceMarketName) customCounts.set(item.sourceMarketName, (customCounts.get(item.sourceMarketName) ?? 0) + 1);
     this.noteAttentionAvailability(owner, {
+      discoveryGeneration,
       ...(discovered || (owner && customSourceNames.length === 0) ? { customDiscovery: discovery } : {}),
       ...(serverPage !== null ? { serverUnavailable: unavailableReason != null } : {}),
       ...(organizationAccessError || (serverPage && !unavailableReason && (scope === 'all' || scope === 'organization'))
@@ -2320,6 +2366,7 @@ export class PluginMarketService {
     const items: PluginMarketItem[] = [];
     let organizationAccessError: string | null = null;
     let unavailableReason: string | null = null;
+    const discoveryGeneration = this.beginAttentionDiscovery();
     if (this.ports.endpoint()) {
       try {
       for (let offset = 0; offset < targets.length;) {
@@ -2350,6 +2397,7 @@ export class PluginMarketService {
     check();
     items.push(...this.projectCustomItems(custom.entries, local).filter(item => ghostIds.includes(item.ghostId)));
     this.noteAttentionAvailability(owner, {
+      discoveryGeneration,
       ...(owner ? { customDiscovery: custom } : {}),
       ...(this.ports.endpoint() && targets.length ? {
         serverUnavailable: unavailableReason != null,
@@ -2367,6 +2415,7 @@ export class PluginMarketService {
     if (!endpoint) return 'completed';
     const key = marketOwnerKey(this.ports, owner);
     let catalog: MarketCatalog;
+    const discoveryGeneration = this.beginAttentionDiscovery();
     try {
       catalog = await this.loadCatalog(owner, false, undefined, true);
     } catch (error) {
@@ -2378,7 +2427,7 @@ export class PluginMarketService {
           && current.generation === owner.generation
           && marketOwnerKey(this.ports, current) === key
         ) {
-          this.noteAttentionAvailability(owner, { serverUnavailable: true });
+          this.noteAttentionAvailability(owner, { serverUnavailable: true, discoveryGeneration });
         }
       }
       const rateLimit = this.recordCaughtRateLimit(owner, error, endpoint);
@@ -2404,6 +2453,7 @@ export class PluginMarketService {
     }
     const organizationAccessError = organizationAccessErrorCode(catalog.organizationAccessError);
     this.noteAttentionAvailability(owner, {
+      discoveryGeneration,
       serverUnavailable: false,
       organizationUnavailable: organizationAccessError !== null,
       discoveredServerPlugins: visiblePluginsForOwner(owner, catalog.plugins),
@@ -2497,6 +2547,7 @@ export class PluginMarketService {
     };
     const iconProjectionGeneration = this.nextCustomIconProjectionGeneration();
     const customSourceNames = this.customSourceNamesSafe(owner);
+    const discoveryGeneration = this.beginAttentionDiscovery();
     const customDiscoveryPromise = this.discoverCustomEntriesBounded(
       owner,
       iconProjectionGeneration,
@@ -2546,6 +2597,7 @@ export class PluginMarketService {
         unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
       };
       this.noteAttentionAvailability(owner, {
+        discoveryGeneration,
         customDiscovery,
         ...(!options.customSourcesOnly ? { serverUnavailable: unavailableReason != null } : {}),
       });
@@ -2759,6 +2811,7 @@ export class PluginMarketService {
       organizationAccessError,
     };
     this.noteAttentionAvailability(owner, {
+      discoveryGeneration,
       customDiscovery,
       serverUnavailable: false,
       organizationUnavailable: organizationAccessError !== null,
@@ -3602,7 +3655,7 @@ export class PluginMarketService {
           const installedRows = matchesIdentity(detail.ghostId);
           if (installedRows.length) {
             this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
-            this.settleCompletedInstallAttention(detail.id, detail.ghostId);
+            this.settleCompletedInstallAttention(detail.id, detail.ghostId, detail.currentRelease.id);
             setByokPluginInstallState(installedRows, 'installed');
           }
         };
