@@ -20,7 +20,7 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   let waiting = 'online';
   const calls: unknown[] = [];
   const client = DeviceLinkClient.prototype;
-  context.mock.method(client, 'start', () => { connected = true; });
+  const start = context.mock.method(client, 'start', () => { connected = true; });
   let epoch = 0;
   context.mock.method(client, 'stop', () => { connected = false; epoch++; });
   context.mock.method(client, 'getConnectionEpoch', () => epoch);
@@ -38,7 +38,13 @@ test('setup reads from a fresh receiver without enabling inbound control', async
     return { ok: true, result: {} };
   });
   const noWrite = (): never => assert.fail('unexpected side effect');
+  const maintenance = {
+    closed: false,
+    assertAccepting() { if (maintenance.closed) throw new Error('MAINTENANCE_RETRY'); },
+    invalidate: noWrite,
+  };
   const host = createHostDeviceLink({
+    maintenance,
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'fixture', settingsAuthority: 'desktop',
     getWsUrl: noWrite, getToken: noWrite, canRegister: () => registered, createWebSocket: noWrite,
     invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
@@ -59,6 +65,10 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   const read = (action: string) => host.invokeRemoteWorker('peer', SETUP_SNAPSHOT_CHANNEL, [{ action }],
     host.captureRemoteAgentAccess('peer', true), true, window.signal);
   assert.equal(connected, false);
+  maintenance.closed = true;
+  await assert.rejects(read('caps'), /MAINTENANCE_RETRY/);
+  assert.equal(start.mock.callCount(), 0);
+  maintenance.closed = false;
   await read('caps');
   await read('snapshot');
   assert.equal(host.state().enabled, false);

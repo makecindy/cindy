@@ -3531,6 +3531,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void,
       noResultCache?: boolean, setupWindow?: AbortSignal) {
       if (channel === SETUP_SNAPSHOT_CHANNEL && setupWindow && assertRequestCurrent) {
+        deps.maintenance?.assertAccepting();
         const generation = access.remoteControlAccessGeneration();
         const check = () => {
           setupWindow.throwIfAborted();
