@@ -6,6 +6,9 @@ struct UsageEntry: TimelineEntry {
   let date: Date
   let state: WidgetState
   var pinnedCount = 0
+  var scope = ""
+  var path: [String] = []
+  var parent: WidgetSource? = nil
 }
 
 struct UsageProvider<Configuration: UsageWidgetConfiguration>: AppIntentTimelineProvider {
@@ -23,12 +26,18 @@ struct UsageProvider<Configuration: UsageWidgetConfiguration>: AppIntentTimeline
     if let id = configuration.computerID, id != ComputerEntity.autoID { WidgetStore.recordPin(id) }
     let now = Date()
     let resolved = Self.resolveState(configuration)
-    let entries = (0..<24).map {
-      UsageEntry(
-        date: now.addingTimeInterval(Double($0) * 15 * 60),
-        state: resolved.state,
-        pinnedCount: resolved.pinnedCount
-      )
+    let scope = WidgetExpansion.scope(computer: configuration.computerID ?? ComputerEntity.autoID, family: "\(context.family)",
+                                      pinned: configuration.pinnedAccounts, hidden: configuration.hiddenAccounts)
+    let interactive = [WidgetFamily.systemSmall, .systemMedium, .systemLarge].contains(context.family)
+    let expansion = interactive ? WidgetExpansion.current(scope: scope, now: now) : nil
+    let expanded = expansion.flatMap { resolved.state.expanded(path: $0.path) }
+    var dates = (0..<24).map { now.addingTimeInterval(Double($0) * 15 * 60) }
+    if let expansion, expanded != nil { dates = (dates + [expansion.until]).sorted() }
+    let entries = dates.map { date in
+      if let expansion, let expanded, date < expansion.until {
+        return UsageEntry(date: date, state: expanded.state, scope: scope, path: expansion.path, parent: expanded.parent)
+      }
+      return UsageEntry(date: date, state: resolved.state, pinnedCount: resolved.pinnedCount, scope: scope)
     }
     return Timeline(entries: entries, policy: .atEnd)
   }
@@ -107,7 +116,8 @@ struct UsageWidgetRoot: View {
           .privacySensitive()
         #endif
       } else if quota {
-        QuotaWidgetView(state: entry.state, now: entry.date, pinnedCount: entry.pinnedCount)
+        QuotaWidgetView(state: entry.state, now: entry.date, pinnedCount: entry.pinnedCount,
+                        scope: entry.scope, path: entry.path, parent: entry.parent)
       } else {
         UsageWidgetView(state: entry.state, now: entry.date)
       }

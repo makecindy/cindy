@@ -271,6 +271,37 @@ describe('scan(清理预检:三个暂存区保护贯通)', () => {
 });
 
 describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
+  it.each([1, 2])('counts a failed removal among %i stale temporary files and retries only the remainder', async count => {
+    const handlers = makeHandlers();
+    const bucket = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
+    fs.mkdirSync(bucket, { recursive: true });
+    const past = new Date(Date.now() - OLD_MS);
+    const files = Array.from({ length: count }, (_, i) => path.join(bucket, `.tmp-old-${i}`));
+    for (const file of files) {
+      fs.writeFileSync(file, 'stale');
+      fs.utimesSync(file, past, past);
+    }
+    const fresh = path.join(bucket, '.tmp-writing');
+    fs.writeFileSync(fresh, 'fresh');
+    const params = { draftUrls: [], zeroRefHashes: [], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: true };
+    expect(await handlers.scan({ draftUrls: [] })).toMatchObject({ success: true, tmpFileCount: count });
+    const rm = vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('busy'));
+    try {
+      expect(await handlers.cleanup(params)).toMatchObject({
+        protectionComplete: true, tmpFilesRemoved: count - 1, tmpFilesSkipped: 1,
+      });
+      expect(files.filter(file => fs.existsSync(file))).toEqual([rm.mock.calls[0][0]]);
+    } finally {
+      rm.mockRestore();
+    }
+    expect(await handlers.scan({ draftUrls: [] })).toMatchObject({ success: true, tmpFileCount: 1 });
+    expect(await handlers.cleanup(params)).toMatchObject({
+      protectionComplete: true, tmpFilesRemoved: 1, tmpFilesSkipped: 0,
+    });
+    expect(files.some(file => fs.existsSync(file))).toBe(false);
+    expect(fs.readFileSync(fresh, 'utf8')).toBe('fresh');
+  });
+
   it('withholds legacy directories and tmp files while protection is incomplete', async () => {
     const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
     const outboxDir = path.join(tmpUserData, 'owners', 'queued-owner');

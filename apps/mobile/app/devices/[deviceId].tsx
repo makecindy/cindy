@@ -43,6 +43,7 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useRemoteSyncTask } from '@/device-link/remoteSyncTask';
+import { useDeviceSessionListVersionSync } from '@/session/useDeviceSessionListVersionSync';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { resolveMobileProjectRouteTitle } from '@/session/projectAliasPresentation';
 import {
@@ -190,7 +191,11 @@ function DeviceDetailScreenContent() {
   const allSessions = useRemoteSessions();
   const projectAliases = useRemoteProjectAliases();
   const homeStatusVersion = useRemoteHomeStatusVersion();
-  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } = useOrcaQuestionRows(allSessions, homeStatusVersion);
+  const isOrcaLeadVisible = useCallback((row: RemoteSession) =>
+    (row.canonicalDeviceId ?? row.deviceLinkDeviceId) === deviceId
+    && (!projectWorkingDir || sessionMatchesProjectDir(row, projectWorkingDir)), [deviceId, projectWorkingDir]);
+  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } =
+    useOrcaQuestionRows(allSessions, homeStatusVersion, isOrcaLeadVisible);
   const sessions = useMemo(
     () => selectVisibleDeviceSessions(allSessions, deviceId, projectWorkingDir, visibleWorkerIds),
     [allSessions, deviceId, projectWorkingDir, visibleWorkerIds],
@@ -407,9 +412,12 @@ function DeviceDetailScreenContent() {
     void loadSessions();
   }, [loadSessions, listQueryScope]);
 
-  useEffect(() => {
-    if (screenFocused && appStateActive && scheduleEventSnapshot.sessionListVersion > 0) void loadSessions();
-  }, [appStateActive, loadSessions, scheduleEventSnapshot.sessionListVersion, screenFocused]);
+  useDeviceSessionListVersionSync({
+    loadSessions,
+    screenFocused,
+    appStateActive,
+    sessionListVersion: scheduleEventSnapshot.sessionListVersion,
+  });
 
   useEffect(() => {
     if (!screenFocused || !appStateActive) return;
@@ -499,8 +507,12 @@ function DeviceDetailScreenContent() {
     failed: !!effectiveError,
   });
 
-  const openSession = useCallback((targetSessionId: string, focusClientId?: string) => {
+  const { canOpenSession } = indexedSearch;
+  const openSession = useCallback((item: RemoteSessionListItem) => {
+    if (!canOpenSession(item)) return;
     if (swipeRegistry.closeOpenRow()) return;
+    const targetSessionId = item.session.id;
+    const focusClientId = 'searchFocusClientId' in item ? (item as { searchFocusClientId?: string }).searchFocusClientId : undefined;
     const worker = !focusClientId ? workerTargets.current.get(targetSessionId) : undefined;
     guardedPush({
       pathname: '/sessions/[sessionId]',
@@ -511,7 +523,7 @@ function DeviceDetailScreenContent() {
         ...(focusClientId ? { focusClientId } : {}),
       },
     });
-  }, [deviceId, deviceName, guardedPush, swipeRegistry, workerTargets]);
+  }, [canOpenSession, deviceId, deviceName, guardedPush, swipeRegistry, workerTargets]);
 
   const toggleAutomationGroup = useCallback((key: string) => {
     runDisclosure(() => setExpandedAutomationGroups((prev) =>
@@ -623,10 +635,7 @@ function DeviceDetailScreenContent() {
           renderItem={({ item }) => (
             <DeviceDetailSessionRow
               item={item}
-              onOpenSession={(it) => openSession(
-                it.session.id,
-                'searchFocusClientId' in it ? (it as { searchFocusClientId?: string }).searchFocusClientId : undefined,
-              )}
+              onOpenSession={openSession}
               swipe={sessionSwipeControls}
               testID={`deviceDetail.automationRunRow.${item.session.id}`}
             />
@@ -762,10 +771,7 @@ function DeviceDetailScreenContent() {
                 hideDivider={!!section.data[index + 1]?.automationGroup}
                 item={item}
                 onOpenAutomationGroup={openAutomationGroup}
-                onOpenSession={(it) => openSession(
-                  it.session.id,
-                  'searchFocusClientId' in it ? (it as { searchFocusClientId?: string }).searchFocusClientId : undefined,
-                )}
+                onOpenSession={openSession}
                 onToggleAutomationGroup={toggleAutomationGroup}
                 suppressBlockTopBorder={!!section.data[index - 1]?.automationGroup}
                 swipe={sessionSwipeControls}

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { and, eq } from 'drizzle-orm';
 
+import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getSelfDeviceId } from '../device-link/index.js';
 import { findReceivedShare, parseProviderShareAgentDeviceId } from '../device-link/providerShareGuest.js';
 import { isPlaceholderDeviceName, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
@@ -18,8 +19,9 @@ import { markProviderGroupReleased, readProviderGroupBinding } from '../provider
 import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
 import { localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundScheduleModelGroup, resolver } from './desktopResolver.js';
-import { bindModelGroupSession } from './sessionBindings.js';
+import { bindModelGroupSession, peekModelGroupSessionBinding } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
+import { recordRouteSourceFailure } from './sourceCooldown.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
 
 const log = createLogger('model-groups:session-start');
@@ -67,7 +69,8 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
 }
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
-  resolve: (request) => resolver.resolve(request),
+  resolve: (request, limits) => resolver.resolve(request, limits),
+  discardDecision: id => resolver.discard(id),
   commit: (decisionId) => {
     try {
       resolver.commit(decisionId);
@@ -76,6 +79,22 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
     }
   },
   bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
+  isBound: (sessionId, groupId) => {
+    const binding = peekModelGroupSessionBinding(sessionId);
+    return Boolean(binding && (!groupId || (binding.selection.type === 'route' && binding.selection.id === groupId)));
+  },
+  recordFailure: (target, options) => {
+    const scope = activeOwnerScopeKey();
+    if (options?.unavailableDeviceId) {
+      recordRouteSourceFailure(scope, { agentDeviceId: options.unavailableDeviceId }, 'device');
+    } else if (options?.connectionUnreachable) {
+      recordRouteSourceFailure(scope, target, 'connection', { providerWide: true });
+    } else if (options?.accountUnavailable) {
+      recordRouteSourceFailure(scope, target, 'connection');
+    } else {
+      recordRouteSourceFailure(scope, target, 'model');
+    }
+  },
   pinLocalSource: async (sessionId, { providerId, accountId }) => {
     if (accountId) {
       if (pluginEngineKeyFromProviderId(providerId)) {
@@ -124,6 +143,10 @@ registerModelGroupStartBridge({
   commit: (decisionId) => resolver.commit(decisionId),
   refresh: () => refreshAutoModelGroupRoutes(),
   prepare: modelGroupSessionStart.prepare,
+  discard: modelGroupSessionStart.discard,
+  retrySharedAcp: modelGroupSessionStart.retrySharedAcp,
+  retryNext: modelGroupSessionStart.retryNext,
+  isBound: modelGroupSessionStart.isBound,
   attach: modelGroupSessionStart.attach,
   dispatched: modelGroupSessionStart.dispatched,
 });

@@ -147,7 +147,7 @@ import { isMobileAgentNetActive, openMobileAgentNetSocket, mobileAgentNetShouldU
   connectMobileAgentNetSessionPeer, mobileAgentNetPeerConnectedAt, mobileAgentNetPeerRoute, mobileAgentNetPeerState, mobileAgentNetRelayStalled, mobileAgentNetDirectStalled,
   mobileAgentNetSession, notifyMobileAgentNetNetworkChanged, resetMobileAgentNetAfterSuspend, useMobileAgentNetSessions,
   clearMobileAgentNetIdentityRefusal, isMobileAgentNetDirectoryPending, subscribeMobileAgentNetDirectory } from './agentNetRuntime';
-import { AgentNetSessionLinks, agentNetSessionLane, isIpv4Literal, isUsableIpv6Candidate, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
+import { AgentNetSessionLinks, agentNetSessionLane, isIpv4Literal, isUsableIpv6Candidate, isDeviceLinkDrainedForHandoff, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
 import { installPeerStreamTransport } from './peerFileRegistry';
 import { mobileAgentNetTransportProof } from './agentNetMode';
 import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
@@ -1805,7 +1805,19 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         return handlers;
       },
     } : null);
+    const eligibleForSession = (peer: string): boolean => !disposed
+      && client === clientRef.current
+      && scopeCurrent()
+      && !isScopedPeer(peer)
+      && isMobileAgentNetActive()
+      && !revokedDevicesStore.has(peer)
+      && !unresponsiveDevicesStore.has(peer)
+      && !rehydrateSuppressedDeviceIds.has(peer)
+      && !client.isOutboundExplicitlyClosed(peer)
+      && presenceAvailableByDeviceRef.current.get(peer) !== false;
     const client: PeerLinks = sessionLinks ? (facade = routeSessionPeers(routed, sessionLinks, mobileDeviceLinkLogger, {
+      canRecoverPendingOpen: peer => getEffectiveAppState() === 'active'
+        && !backgroundReleaseInFlightRef.current && eligibleForSession(peer),
       onSessionHandoff: (peer) => {
         sessionUpgrade?.noteUpgraded(peer);
         mobileDebugLog('info', 'device-link', 'agent-net session handoff complete', {
@@ -1824,20 +1836,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     if (sessionLinks) {
       sessionUpgrade = createMobileAgentNetSessionUpgradeController({
         isForeground: () => getEffectiveAppState() === 'active' && !backgroundReleaseInFlightRef.current,
-        isEligiblePeer: (peer) => !disposed
-          && client === clientRef.current
-          && scopeCurrent()
-          && !isScopedPeer(peer)
-          && isMobileAgentNetActive()
-          && !revokedDevicesStore.has(peer)
-          && !unresponsiveDevicesStore.has(peer)
-          && !rehydrateSuppressedDeviceIds.has(peer)
-          && !client.isOutboundExplicitlyClosed(peer)
-          && presenceAvailableByDeviceRef.current.get(peer) !== false,
+        isEligiblePeer: eligibleForSession,
         isOnSession: (peer) => sessionLinks.ownsOutbound(peer),
         isSessionAvailable: (peer) => sessionLinks.available(peer),
         hasOldDeviceLink: (peer) => routed.isLinkReady(peer) || routed.needsLinkRecovery(peer),
-        isOldDeviceLinkDrained: (peer) => routed.getReliableSendQueueDepth(peer) === 0 && !routed.hasPendingRequestsTo(peer),
+        isOldDeviceLinkDrained: (peer) => isDeviceLinkDrainedForHandoff(routed, peer),
         getCloseEpoch: (peer) => userCloseEpochsRef.current.get(peer) ?? 0,
         upgradeLink: (peer) => sendOpenLinkOnce(client, peer, false, true).request.then(() => undefined),
         log: mobileDeviceLinkLogger,
@@ -1879,23 +1882,31 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       id => mobileAgentNetPeerRoute(id, 'passive'),
     );
     const stopSharing = bindMobileAgentNetSharing(routed, connectionOptions, { deviceId: auth.deviceId ?? '', apiFetch: auth.apiFetch });
+    const canRefreshCatalog = (deviceId: string) => client === clientRef.current
+      && scopeCurrent()
+      && canUsePeerData(client, deviceId)
+      && !client.needsLinkRecovery(deviceId)
+      && (!routed.needsLinkRecovery(deviceId) || client.isLinkReady(deviceId))
+      && !backgroundReleaseInFlightRef.current
+      && !unresponsiveDevicesStore.has(deviceId)
+      && !revokedDevicesStore.has(deviceId)
+      && !client.isOutboundExplicitlyClosed(deviceId)
+      && !rehydrateSuppressedDeviceIds.has(deviceId)
+      && presenceAvailableByDeviceRef.current.get(deviceId) !== false;
+    const catalogReadGuard = (deviceId: string) => ({
+      preSend: () => {
+        if (!canRefreshCatalog(deviceId)) throw new DeviceLinkError('LINK_NOT_OPEN', 'catalog refresh deferred');
+      },
+    });
     const catalogRefresh = createDeviceCatalogRefresh({
       connectionEpoch: connectionEpochFor,
-      canRead: (deviceId) => client === clientRef.current
-        && scopeCurrent()
-        && canUsePeerData(client, deviceId)
-        && !backgroundReleaseInFlightRef.current
-        && !unresponsiveDevicesStore.has(deviceId)
-        && !revokedDevicesStore.has(deviceId)
-        && !client.isOutboundExplicitlyClosed(deviceId)
-        && !rehydrateSuppressedDeviceIds.has(deviceId)
-        && presenceAvailableByDeviceRef.current.get(deviceId) !== false,
+      canRead: canRefreshCatalog,
       readProviders: (deviceId) => sendInvokeWithAccessHandling<DeviceProvidersPayload>(
         client, deviceId, 'maker:provider:list',
-        mobileProviderPickerListArgs(deviceId),
+        mobileProviderPickerListArgs(deviceId), catalogReadGuard(deviceId),
       ),
       readCapabilities: (deviceId, agent) => sendInvokeWithAccessHandling<unknown>(
-        client, deviceId, 'maker:get-capabilities', [agent],
+        client, deviceId, 'maker:get-capabilities', [agent], catalogReadGuard(deviceId),
       ),
     });
     const rehydrate = (deviceId?: string) => {
@@ -2503,6 +2514,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         )
       ));
       if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
+      catalogRefresh.wake(deviceId);
       if (!reconciled) {
         return;
       }

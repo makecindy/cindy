@@ -53,6 +53,7 @@
     "expandPrompt": "Ver completo",
     "collapsePrompt": "Ver menos",
     "loadMoreRuns": "Cargar más ejecuciones",
+    "runsCapped": "Solo las últimas {{count}} ejecuciones",
     "loadConfigError": "No se pudo cargar la configuración completa. Inténtalo de nuevo.",
     "groupDelivery": "Enviar al grupo",
     "groupSenderAssistant": "@{{appName}}",

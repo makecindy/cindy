@@ -673,6 +673,7 @@ export function SchedulerPage() {
           formState.editingItem.deviceId,
           formState.editingItem.schedule.id,
           input,
+          formState.editingItem.schedule,
         );
         toast.success(t('scheduler.toast.updated'));
         void refreshDevice(formState.editingItem.deviceId);

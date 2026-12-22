@@ -144,7 +144,6 @@
     "preparing": "Menyiapkan pengenalan suara…",
     "accessibilityAction": "Tahan untuk bicara",
     "notice": {
-      "notHeard": "Kurang jelas. Coba lagi",
       "micDenied": "Izinkan akses mikrofon dulu",
       "unsupported": "Pengenalan suara di perangkat tidak tersedia di sini",
       "failed": "Tidak bisa mulai mendengarkan. Tahan lagi"

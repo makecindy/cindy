@@ -9,6 +9,7 @@ use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 mod clipboard;
 mod desktop;
+mod display_modes;
 mod mute;
 mod editable;
 mod scroll;
@@ -212,6 +213,39 @@ fn main() {
         }
         Some("--privacy-screen-check") => return standby::run(true),
         Some("--privacy-screen") => return standby::run(false),
+        Some("--display-modes-available") => {
+            if !display_modes::check_available() {
+                std::process::exit(2);
+            }
+            let _ = write_line("available");
+            return;
+        }
+        Some("--display-modes") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            match display_modes::list_modes_for_rect(&args) {
+                Ok(json) => {
+                    let _ = write_line(&json);
+                }
+                Err(_) => std::process::exit(2),
+            }
+            return;
+        }
+        Some("--display-mode") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            if display_modes::apply_mode_args(&args).is_err() {
+                std::process::exit(3);
+            }
+            let _ = write_line("ready");
+            return;
+        }
+        Some("--display-mode-restore") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            if display_modes::restore_mode_args(&args).is_err() {
+                std::process::exit(3);
+            }
+            let _ = write_line("ready");
+            return;
+        }
         Some("--clipboard-probe") => { let _ = write_line("clipboard-v1"); return; }
         Some("--clipboard-transfer") => { clipboard::run(); return; }
         Some("--lock-screen") => {
