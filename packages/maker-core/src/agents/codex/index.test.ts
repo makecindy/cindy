@@ -35738,7 +35738,10 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     }
   });
 
-  it.each(['upload', 'compaction'] as const)('holds a deferred %s timeout until awake and accepts recovery while held', async phase => {
+  it.each([
+    ['upload', false, false], ['compaction', false, true],
+    ['upload', true, false], ['compaction', true, false], ['compaction', true, true],
+  ] as const)('holds a deferred %s timeout until awake (held at expiry: %s, recovery: %s)', async (phase, holdAtExpiry, recovery) => {
     vi.useFakeTimers();
     let held = false;
     let onAwake: (() => void) | undefined;
@@ -35759,29 +35762,34 @@ describe('CodexAgent reconnect-stall watchdog', () => {
       } else {
         emitReconnect(handlers, 2);
       }
-      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS - 1);
+      held = holdAtExpiry;
+      await vi.advanceTimersByTimeAsync(2);
       held = true;
       emitReconnect(handlers, 3);
       emitReconnect(handlers, 4);
       await vi.advanceTimersByTimeAsync(0);
       expect(host.request.mock.calls.map(([method]) => method)).not.toContain(Method.TurnInterrupt);
       expect(onAwake).toBeDefined();
-      if (phase === 'compaction') handlers.itemCompleted?.(compact);
+      if (recovery) handlers.itemCompleted?.(compact);
       held = false;
       onAwake?.();
       await vi.advanceTimersByTimeAsync(1);
       expect(onAwake).toBeUndefined();
-      const expected = phase === 'upload' ? 1 : 0;
+      const expected = recovery ? 0 : 1;
       expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(expected);
       expect(seen.filter(event => event.type === 'error' && (event.data as { reason?: string }).reason === 'codex_reconnect_stalled')).toHaveLength(expected);
-      expect(handle.isTurnRunning?.()).toBe(phase === 'compaction');
+      expect(handle.isTurnRunning?.()).toBe(recovery);
     } finally {
       await handle.close();
       vi.useRealTimers();
     }
   });
 
-  it.each(['rejected', 'timed out', 'no retry'] as const)('restores only an already triggered wake timeout after Stop: %s', async scenario => {
+  it.each([
+    ['rejected', false], ['timed out', false], ['no retry', false],
+    ['rejected', true], ['timed out', true],
+  ] as const)('restores only an already triggered wake timeout after Stop: %s, retry during Stop: %s', async (scenario, duringStop) => {
     vi.useFakeTimers();
     let held = false;
     let onAwake: (() => void) | undefined;
@@ -35801,11 +35809,12 @@ describe('CodexAgent reconnect-stall watchdog', () => {
       handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
       await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
       held = true;
-      if (scenario !== 'no retry') emitReconnect(handlers, 2);
+      if (!duringStop && scenario !== 'no retry') emitReconnect(handlers, 2);
       host.request.mockImplementationOnce(() => ack.promise);
       const controller = new AbortController();
       const stop = handle.requestGracefulStop?.({ signal: controller.signal });
       expect(onAwake).toBeUndefined();
+      if (duringStop) emitReconnect(handlers, 2);
       if (scenario === 'timed out') {
         held = false;
         controller.abort();
