@@ -490,22 +490,36 @@ export async function getMessagesForHistory(
 
   if (roomOrder) {
     const cursor = params.cursor;
-    const ids = [...roomOrder.positions]
+    const copies = [...roomOrder.positions]
       .filter(([, position]) => !cursor || compareHistoryMessageOrder(position, cursor, params.order) > 0)
-      .sort((a, b) => compareHistoryMessageOrder(a[1], b[1], params.order))
-      .map(([id]) => id);
-    if (ids.length) {
-      const projected = await selectMessages().where(and(...conds,
-        sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(ids.slice(0, fetchLimit))}))`,
-      ));
-      const remainingIds = ids.slice(fetchLimit);
-      if (projected.length < fetchLimit && remainingIds.length) {
-        const nextVisibleIds = db.select({ id: messages.id })
-          .from(sql`json_each(${JSON.stringify(remainingIds)}) AS room_positions`)
+      .sort((a, b) => compareHistoryMessageOrder(a[1], b[1], params.order));
+    const sourceCopies = new Map<string, string[]>();
+    for (const [id, position] of copies) {
+      const ids = sourceCopies.get(position.id);
+      if (ids) ids.push(id);
+      else sourceCopies.set(position.id, [id]);
+    }
+    const groups = [...sourceCopies.values()];
+    if (groups.length) {
+      const visibleCopies = await selectMessages().where(and(...conds,
+        sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(groups.slice(0, fetchLimit).flat())}))`,
+      )).orderBy(asc(messages.id));
+      const visibleSources = new Map<string, typeof rows[number]>();
+      for (const row of visibleCopies) {
+        const sourceId = roomOrder.positions.get(row.m.id)!.id;
+        if (!visibleSources.has(sourceId)) visibleSources.set(sourceId, row);
+      }
+      const projected = [...visibleSources.values()];
+      const remainingCopies = groups.slice(fetchLimit).flatMap((ids, group) => ids.map((id) => [id, group]));
+      if (projected.length < fetchLimit && remainingCopies.length) {
+        const sourceGroup = sql`json_extract(room_positions.value, '$[1]')`;
+        const nextVisibleIds = db.select({ id: sql<string>`min(${messages.id})` })
+          .from(sql`json_each(${JSON.stringify(remainingCopies)}) AS room_positions`)
           .crossJoin(messages)
           .innerJoin(sessions, eq(messages.sessionId, sessions.id))
-          .where(and(eq(messages.id, sql`room_positions.value`), ...conds))
-          .orderBy(sql`room_positions.key`)
+          .where(and(eq(messages.id, sql`json_extract(room_positions.value, '$[0]')`), ...conds))
+          .groupBy(sourceGroup)
+          .orderBy(sourceGroup)
           .limit(fetchLimit - projected.length);
         projected.push(...await selectMessages().where(inArray(messages.id, nextVisibleIds)));
       }
