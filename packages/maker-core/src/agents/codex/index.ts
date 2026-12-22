@@ -219,6 +219,7 @@ import {
   isAuthRelatedErrorMessage,
   isCodexAccessRejectedError,
   classifyCodexError,
+  codexErrorHttpStatus,
   translateErrorNotification,
   translateItemNotification,
   translateOmittedItem,
@@ -13089,6 +13090,7 @@ assertRouteCurrent();
             armReconnectStall(reconnectTurnId);
             if (params.turnId && reconnectStallTurnId === params.turnId) {
               reconnectStallSawServerError ||= observedUpstreamServerError(params.threadId, params.turnId);
+              if (codexErrorHttpStatus(params.error?.codexErrorInfo) === 524) reconnectStallErrorStatus = 524;
             }
           }
         }
