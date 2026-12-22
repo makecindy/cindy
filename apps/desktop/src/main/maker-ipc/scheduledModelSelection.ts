@@ -99,6 +99,7 @@ export function createScheduledModelScope(deps: {
     baseline: string | null;
     profileRevision?: string | null;
     pendingModelChoice?: string | null;
+    sdkSessionId?: string | null;
   } | null>;
   write: (sessionId: string, baseline: ScheduledModelBaseline | null, profileRevision?: string | null, expectedBaseline?: string | null, restoredProfile?: ScheduledModelSelection) => Promise<void | boolean>;
   clearNoop?: (sessionId: string, raw: string, baseline: ScheduledModelBaseline) => Promise<boolean>;
@@ -117,6 +118,7 @@ export function createScheduledModelScope(deps: {
     baseline: ScheduledModelBaseline,
     rawBaseline: string,
     profile: { agentKind: string; providerId: string | null; model: string; agentDeviceId?: string | null },
+    sdkSessionId?: string | null,
   ) => void | boolean | Promise<void | boolean>;
   isBusy: (sessionId: string) => boolean;
   apply: (sessionId: string, profile: ScheduledModelSelection) => Promise<void | ScheduledModelSelection>;
@@ -204,7 +206,7 @@ export function createScheduledModelScope(deps: {
       if (baseline.pendingBotProfileVersion) return;
       const pendingChoice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
       if (row && !pendingChoice && deps.recoverCommittedBinding) {
-        const recovered = await deps.recoverCommittedBinding(sessionId, baseline, row.baseline!, row.profile);
+        const recovered = await deps.recoverCommittedBinding(sessionId, baseline, row.baseline!, row.profile, row.sdkSessionId);
         assertOwner(owner);
         if (recovered === true) return;
       }

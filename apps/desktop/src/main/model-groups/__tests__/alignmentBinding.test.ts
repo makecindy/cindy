@@ -2138,4 +2138,102 @@ describe('persisted alignment', () => {
       markSpy.mockRestore();
     }
   });
+
+  it('blocks recovery when saving the recovered binding fails', async () => {
+    const sessionId = 'recover-bind-fail';
+    prepare(sessionId);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    expect(clearModelGroupAlignments(selection.id, alignment.id, sessionId)).toBe(1);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const originalBind = sessionBindings.bindModelGroupSession;
+    const bindSpy = vi.spyOn(sessionBindings, 'bindModelGroupSession').mockImplementation((...args) =>
+      args[0] === sessionId ? false : originalBind(...args));
+    try {
+      await expect(runModelGroupBeforeSend({
+        readSession: async () => ({
+          ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+          scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+        }),
+        evaluateTurnRouting: vi.fn(),
+        applySameEngineRoute: vi.fn(),
+        performCrossSwitch: vi.fn(),
+        commitRoutePick: vi.fn(),
+        retireScheduledBaseline,
+        assertRouteCurrent: vi.fn(),
+      }, sessionId, { scheduled: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
+        pickedKey: fromKey, recoveryTargetKey: targetKey,
+      });
+    } finally {
+      bindSpy.mockRestore();
+    }
+  });
+
+  it('recovers the committed explicit account when an accountless peer is also configured', async () => {
+    const sessionId = 'recover-explicit-mixed';
+    const sameBase = { agentKind: 'codex' as const, providerId: to.providerId, model: to.model };
+    const fromKeyAcct = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-a' });
+    const targetKeyAcct = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-b' });
+    expect(bindModelGroupSession(sessionId, selection, fromKeyAcct, now - 10)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
+      agentDeviceId: null, accountId: 'acct-b', effort: null, fastMode: false,
+    });
+    vi.mocked(readModelGroupsConfigForSelected).mockReturnValueOnce({
+      routes: [{ ...config.routes[0], candidates: [{ ...to, accountId: 'acct-b' }, to] }],
+    });
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-b',
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKeyAcct);
+  });
+
+  it('does not recover an account marker while the native session still belongs to the source account', async () => {
+    const sessionId = 'recover-native-source';
+    const sameBase = { agentKind: 'codex' as const, providerId: from.providerId, model: from.model };
+    const fromAccountKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-a' });
+    const toAccountKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-b' });
+    expect(bindModelGroupSession(sessionId, selection, fromAccountKey, now - 10)).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, toAccountKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, accountId: 'acct-a', effort: null, fastMode: false,
+    });
+    const retire = vi.fn(async () => true);
+    const bind = vi.fn(bindModelGroupSession);
+    await expect(recoverScheduledCommittedBinding({
+      sessionId,
+      rawBaseline,
+      profile: { agentKind: 'codex', providerId: from.providerId, model: from.model, agentDeviceId: null },
+      binding: readModelGroupSessionBinding(sessionId),
+      nativeSessionId: 'sdk-a',
+      readTaskAccount: (_providerId, nativeSessionId) => nativeSessionId === 'sdk-a' ? 'acct-a' : 'acct-b',
+      retire,
+      bind,
+      captureOwner: () => 'owner-a',
+      ownerMatches: () => true,
+      logWarn: vi.fn(),
+    })).resolves.toBe(false);
+    expect(retire).not.toHaveBeenCalled();
+    expect(bind).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
+      pickedKey: fromAccountKey, recoveryTargetKey: toAccountKey,
+    });
+  });
 });

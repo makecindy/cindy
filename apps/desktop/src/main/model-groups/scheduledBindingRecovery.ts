@@ -15,7 +15,8 @@ export interface ScheduledBindingRecoveryPorts {
     agentDeviceId?: string | null;
   };
   binding: ModelGroupSessionBinding | null;
-  readTaskAccount: (providerId: string) => string | undefined;
+  nativeSessionId?: string | null;
+  readTaskAccount: (providerId: string, nativeSessionId?: string | null) => string | undefined;
   retire: (
     sessionId: string,
     expectedBaseline: string,
@@ -46,7 +47,7 @@ export async function recoverScheduledCommittedBinding(
   if (!binding || !marked) return false;
   const markedAccountId = modelGroupCandidateAccountId(marked);
   if (markedAccountId && (profile.agentDeviceId || !profile.providerId
-    || ports.readTaskAccount(profile.providerId) !== markedAccountId)) return false;
+    || ports.readTaskAccount(profile.providerId, ports.nativeSessionId) !== markedAccountId)) return false;
   if (!targetMatchesPickedKey(marked, {
     agentKind: profile.agentKind,
     providerId: profile.providerId,
@@ -57,7 +58,7 @@ export async function recoverScheduledCommittedBinding(
   if (!markedAccountId && profile.providerId) {
     const rawKind = profile.agentKind === 'claude-code' ? 'cc' : profile.agentKind;
     const kind = rawKind === 'cc' || rawKind === 'codex' || rawKind === 'pi' || rawKind === 'acp' ? rawKind : null;
-    const liveAccountId = ports.readTaskAccount(profile.providerId);
+    const liveAccountId = ports.readTaskAccount(profile.providerId, ports.nativeSessionId);
     if (kind && modelGroupCandidateKey({
       agentKind: kind,
       providerId: profile.providerId,

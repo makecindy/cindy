@@ -248,6 +248,7 @@ function configuredBaselineKey(
   selection: ModelGroupSelection,
   agentKind: ModelGroupAgentKind,
   rowDeviceId: string | null | undefined,
+  currentPickedKey?: string,
 ): string {
   const deviceId = baseline.agentDeviceId !== undefined ? baseline.agentDeviceId : rowDeviceId;
   const canonical = modelGroupCandidateKey({
@@ -264,7 +265,7 @@ function configuredBaselineKey(
     modelGroupCandidateBaseKey(modelGroupCandidateKey(candidate)) === modelGroupCandidateBaseKey(canonical));
   const explicitAccount = matches.some(candidate => candidate.accountId === baseline.accountId);
   const accountless = matches.some(candidate => !candidate.accountId);
-  if (explicitAccount && !accountless) {
+  if (explicitAccount && (!accountless || currentPickedKey !== canonical)) {
     return modelGroupCandidateKey({
       agentKind,
       providerId: baseline.providerId ?? '',
@@ -433,9 +434,13 @@ export async function runModelGroupBeforeSend(
         }
         if (options.signal?.aborted) return { switched: false };
         ports.assertRouteCurrent?.();
-        bindModelGroupSession(sessionId, binding.selection, markedKey!, Date.now(), {
+        const saved = bindModelGroupSession(sessionId, binding.selection, markedKey!, Date.now(), {
           ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
         });
+        if (!saved) {
+          bindingBlocked = true;
+          throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
+        }
         return { switched: false };
       }
       if (liveKey && baselineRetargeted) {
@@ -450,6 +455,7 @@ export async function runModelGroupBeforeSend(
               binding.selection,
               asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind)) ?? agentKind,
               row.agentDeviceId,
+              binding.pickedKey,
             )
           : baselineKey;
         const recoveredKey = savedScheduledBaseline
@@ -463,10 +469,14 @@ export async function runModelGroupBeforeSend(
           && (recoveredKey !== binding.pickedKey || (alignedMatchesLive && aligned))) {
           if (options.signal?.aborted) return { switched: false };
           ports.assertRouteCurrent?.();
-          bindModelGroupSession(sessionId, binding.selection, recoveredKey, Date.now(), {
+          const saved = bindModelGroupSession(sessionId, binding.selection, recoveredKey, Date.now(), {
             ...(alignedMatchesLive ? { completeAlignment: aligned! } : {}),
             ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
           });
+          if (!saved) {
+            bindingBlocked = true;
+            throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
+          }
           return { switched: false };
         }
       }
