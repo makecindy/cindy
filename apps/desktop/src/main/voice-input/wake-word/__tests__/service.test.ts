@@ -256,17 +256,28 @@ describe('WakeWordService', () => {
     });
   });
 
-  it('treats a not-ready database query as pending instead of no hotwords', async () => {
+  it('treats a not-ready database query as pending and resumes listening once it recovers', async () => {
     const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus()).toMatchObject({ listening: true, phraseCount: 1 });
+    const engineStopsBefore = m.engineStops.length;
+
     m.dbClient = fakeDbClient(async () => {
       throw new Error('DbClient not ready');
     });
-
     service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
     await vi.advanceTimersByTimeAsync(250);
 
-    expect(service.getStatus()).toMatchObject({ enabled: false, error: null });
-    expect(m.engineStarts).toHaveLength(0);
+    expect(service.getStatus()).toMatchObject({ enabled: true, listening: false, error: null });
+    expect(m.engineStops.length).toBe(engineStopsBefore);
+
+    m.dbClient = fakeDbClient(async () => botRows);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(service.getStatus()).toMatchObject({ enabled: true, listening: true, phraseCount: 1 });
+    expect(m.engineStarts.length).toBe(1);
   });
 
   it('publishes unresolved phrases and zero phrase count before reporting no hotwords', async () => {

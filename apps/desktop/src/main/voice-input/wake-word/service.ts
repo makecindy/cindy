@@ -40,6 +40,7 @@ import { resolveWakeWordModelSpec, wakeWordModelDir } from './model.js';
 const log = createLogger('voice-wake-word');
 const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64']);
 const REFRESH_DEBOUNCE_MS = 250;
+const DB_NOT_READY_RETRY_MS = 2_000;
 const DETECTION_COOLDOWN_MS = 3000;
 const MAX_AUDIO_BYTES = 32_000;
 const MAX_DIAGNOSTIC_CHARS = 200;
@@ -228,7 +229,7 @@ export class WakeWordService {
     this.refreshTimer = null;
   }
 
-  private scheduleRefresh(resumeAccount = false): void {
+  private scheduleRefresh(resumeAccount = false, delayMs = REFRESH_DEBOUNCE_MS): void {
     this.clearRefreshTimer();
     if (this.stopped) return;
     this.generation += 1;
@@ -244,7 +245,7 @@ export class WakeWordService {
           this.fail('engine', describeErrorChain(error));
         }
       });
-    }, REFRESH_DEBOUNCE_MS);
+    }, delayMs);
     this.refreshTimer.unref?.();
   }
 
@@ -277,12 +278,11 @@ export class WakeWordService {
     const sources = await this.readTargets();
     if (generation !== this.generation) return;
     if (sources === null) {
-      this.invalidateDetections();
       this.revokeWakeResume();
-      this.engine.stop('db_not_ready');
+      this.paused.add('db-not-ready');
       this.targets.clear();
       this.updateStatus({
-        enabled: false,
+        enabled: true,
         listening: false,
         phraseCount: 0,
         unresolved: [],
@@ -290,6 +290,7 @@ export class WakeWordService {
       });
       this.sendCapture(false);
       this.finishAccountResume(generation);
+      this.scheduleRefresh(false, DB_NOT_READY_RETRY_MS);
       return;
     }
     if (!this.lexicon || this.lexiconDir !== wakeWordModelDir()) {
@@ -344,6 +345,7 @@ export class WakeWordService {
       return;
     }
     if (generation !== this.generation) return;
+    this.paused.delete('db-not-ready');
     this.updateStatus({
       enabled: true,
       phraseCount: keywords.lines.length,
@@ -355,6 +357,7 @@ export class WakeWordService {
   }
 
   private stopDisabled(): void {
+    this.paused.delete('db-not-ready');
     this.engine.stop('disabled');
     this.targets.clear();
     this.updateStatus({
