@@ -35416,18 +35416,28 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('bounds repeated compaction retries without timing out silent summarization', async () => {
+  it.each(['ordinary', 'before', 'armed', 'repeated', 'tagged'] as const)('bounds repeated compaction retries without timing out silent summarization: %s', async phase => {
     vi.useFakeTimers();
     try {
       const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'compact-retries');
       handlers.itemStarted?.({ threadId: 'start-thread-id', turnId: 'turn-1',
         item: { id: 'compact', type: 'contextCompaction' } } as never);
+      const capacity = (message = 'Selected model is at capacity. Please try a different model.') =>
+        handlers.error?.({ threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+          error: { message, codexErrorInfo: 'serverOverloaded' } } as never);
+      if (phase === 'before') capacity();
       emitReconnect(handlers, 1);
       await vi.advanceTimersByTimeAsync(10_000);
-      emitReconnect(handlers, 2);
+      if (phase === 'tagged') capacity('Reconnecting... 2/5');
+      else emitReconnect(handlers, 2);
+      if (phase === 'armed') capacity();
+      if (phase === 'repeated') {
+        for (let index = 0; index < 6; index += 1) capacity();
+      }
       await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
       expect(handle.isTurnRunning?.()).toBe(true);
-      emitReconnect(handlers, 3);
+      if (phase === 'tagged') capacity('Reconnecting... 3/5');
+      else emitReconnect(handlers, 3);
       await vi.advanceTimersByTimeAsync(10);
       expect(handle.isTurnRunning?.()).toBe(false);
       expect(seen).toContainEqual(expect.objectContaining({
@@ -35493,6 +35503,7 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     ['multiple retries', 'rejected'],
     ['expired', 'rejected'],
     ['expired', 'timed out'],
+    ['capacity', 'rejected'],
     ['expired', 'accepted'],
     ['expired', 'progress'],
   ] as const)('keeps the compaction deadline when a retry races Stop: %s, %s', async (phase, outcome) => {
@@ -35510,6 +35521,11 @@ describe('CodexAgent reconnect-stall watchdog', () => {
       host.request.mockImplementationOnce(() => ack.promise);
       const controller = new AbortController();
       const stop = handle.requestGracefulStop?.({ signal: controller.signal });
+      if (phase === 'capacity') {
+        handlers.error?.({ threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+          error: { message: 'Selected model is at capacity.', codexErrorInfo: 'serverOverloaded' } } as never);
+        await vi.advanceTimersByTimeAsync(30_001);
+      }
       if (phase === 'expired') await vi.advanceTimersByTimeAsync(10_001);
       emitReconnect(handlers, phase === 'first retry' ? 2 : 3);
       if (phase === 'multiple retries') emitReconnect(handlers, 4);
@@ -35530,7 +35546,7 @@ describe('CodexAgent reconnect-stall watchdog', () => {
         ack.reject(new Error('interrupt rejected'));
         await expect(stop).rejects.toThrow('interrupt rejected');
       }
-      if (phase !== 'expired') {
+      if (phase !== 'expired' && phase !== 'capacity') {
         await vi.advanceTimersByTimeAsync(phase === 'first retry' ? RECONNECT_STALL_MS : 10_000);
         expect(handle.isTurnRunning?.()).toBe(true);
         emitReconnect(handlers, phase === 'first retry' ? 3 : phase === 'armed' ? 4 : 5);

@@ -9600,6 +9600,7 @@ assertRouteCurrent();
         isNonTerminalRetryError && message !== null ? parseReconnectAttemptMessage(message) : null;
       const isCapacityNotice =
         isNonTerminalRetryError &&
+        !compactingTurnIds.has(currentTurnId ?? '') &&
         (data?.reason === UPSTREAM_OVERLOAD_REASON || data?.codexErrorInfo === 'serverOverloaded');
       if (reconnectAttempt || isCapacityNotice) {
         if (isCapacityNotice && !reconnectStallCapacitySignal) {
@@ -13294,12 +13295,11 @@ assertRouteCurrent();
           });
           return;
         }
-        if (
-          !isTerminalError &&
-          targetsCurrentTurn &&
-          parseReconnectAttemptMessage(params.error?.message ?? '') !== null
-        ) {
-          const reconnectTurnId = params.turnId || currentTurnId;
+        const reconnectTurnId = params.turnId || currentTurnId;
+        const isCompacting = compactingTurnIds.has(reconnectTurnId ?? '');
+        const isReconnect = !isTerminalError && targetsCurrentTurn &&
+          parseReconnectAttemptMessage(params.error?.message ?? '') !== null;
+        if (isReconnect) {
           const turnStartedAt = reconnectTurnId ? turnOriginByTurnId.get(reconnectTurnId)?.startedAtMs ?? 0 : 0;
           const observedCapacity =
             reconnectStallCapacitySignal
@@ -13317,7 +13317,7 @@ assertRouteCurrent();
             )?.kind === 'capacity'
               ? { code: 'server_is_overloaded' as const, observedAt: Date.now() }
               : null);
-          if (observedCapacity) {
+          if (observedCapacity && !isCompacting) {
             reconnectStallCapacityNoticeEmitted = true;
             handleObservedUpstreamCapacity(observedCapacity, {
               turnId: reconnectTurnId,
@@ -13331,7 +13331,7 @@ assertRouteCurrent();
               },
             };
           } else {
-            if (reconnectTurnId && compactingTurnIds.has(reconnectTurnId)) compactionReconnectCount += 1;
+            if (isCompacting) compactionReconnectCount += 1;
             if (reconnectStallTurnId === reconnectTurnId && isReconnectStallCurrent()) {
               reconnectUploadPending = false;
               triggersDeferredTimeout = !!finishOnNextReconnect;
@@ -13359,13 +13359,15 @@ assertRouteCurrent();
           const rawMessage = params.error?.message ?? '';
           const retrySignals = extractNonSecretErrorSignals(rawMessage);
           const isRateLimitBackoff = retrySignals.errorStatus === 429 || retrySignals.usageLimit;
-          const isCompactionReconnect =
-            compactingTurnIds.has(params.turnId || currentTurnId || '') &&
-            parseReconnectAttemptMessage(rawMessage) !== null;
+          const isCompactionRetry = isCompacting && (
+            isReconnect || parseOverloadError(
+              rawMessage, retrySignals.errorStatus, codexErrorInfoTag(params.error?.codexErrorInfo),
+            )?.kind === 'capacity'
+          );
           if (
             !isAuthRelatedErrorMessage(rawMessage)
             && !isRateLimitBackoff
-            && !isCompactionReconnect
+            && !isCompactionRetry
             && !reconnectStallCapacitySignal
           ) {
             const decision = turnRetryTracker.track(
