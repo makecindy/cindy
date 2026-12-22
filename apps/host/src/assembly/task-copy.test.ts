@@ -42,6 +42,7 @@ function fakePeer() {
   const state = {
     calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[],
     onUpload: undefined as ((signal: AbortSignal) => void | Promise<void>) | undefined,
+    onInvoke: undefined as ((action: TaskMigrationRequest['action']) => void) | undefined,
     onReceive: undefined as (() => Promise<void>) | undefined, received: undefined as Receive | undefined,
     bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true, discardBlocked: false,
   };
@@ -59,6 +60,7 @@ function fakePeer() {
       assert.equal(channel, TASK_MIGRATION_CHANNEL);
       options.preSend();
       state.calls.push(request.action);
+      state.onInvoke?.(request.action);
       if (request.action === 'caps') {
         return ok({ copyEstimate: true, agents: ['acp'], acpProviders: state.providers, projects: state.projects, taskMove: true });
       }
@@ -367,26 +369,32 @@ test('Host refuses every unsupported copy before writing a record or uploading a
   assert.equal((await call(null, f.start)).stage, 'complete');
 });
 
+async function pauseUpload(t: TestContext, move: boolean, stopAt: number) {
+  const f = await copyFixture(t);
+  f.remote.plan = { peerCopy: 1, peerMove: 1 };
+  const paused = Promise.withResolvers<AbortSignal>();
+  const resume = Promise.withResolvers<void>();
+  f.remote.onUpload = signal => {
+    if (f.remote.uploads !== stopAt) return;
+    signal.addEventListener('abort', () => resume.resolve(), { once: true });
+    paused.resolve(signal);
+    return resume.promise;
+  };
+  setSessionRouteLockImplementation((id, work, stage, signal) => {
+    if (f.remote.uploads === stopAt) resume.resolve();
+    return withSendToSessionLock(id, work, stage, signal);
+  });
+  t.after(() => setSessionRouteLockImplementation(null));
+  const request = { ...f.start, ...(move && { move: { autoContinue: false } }) };
+  const sending = f.open()(null, request);
+  const signal = await Promise.race([paused.promise, sending.then(() => assert.fail('upload did not pause'))]);
+  return { f, request, signal, sending, resume };
+}
+
 for (const move of [false, true]) {
   test('Host cancels an in-flight ' + (move ? 'move' : 'copy') + ' before the peer can import it', async t => {
-    const f = await copyFixture(t);
-    f.remote.plan = { peerCopy: 1, peerMove: 1 };
-    const paused = Promise.withResolvers<AbortSignal>();
-    const resume = Promise.withResolvers<void>();
     const stopAt = move ? 2 : 1;
-    f.remote.onUpload = signal => {
-      if (f.remote.uploads !== stopAt) return;
-      signal.addEventListener('abort', () => resume.resolve(), { once: true });
-      paused.resolve(signal);
-      return resume.promise;
-    };
-    setSessionRouteLockImplementation((id, work, stage, signal) => {
-      if (f.remote.uploads === stopAt) resume.resolve();
-      return withSendToSessionLock(id, work, stage, signal);
-    });
-    t.after(() => setSessionRouteLockImplementation(null));
-    const sending = f.open()(null, { ...f.start, ...(move && { move: { autoContinue: false } }) });
-    const signal = await Promise.race([paused.promise, sending.then(() => assert.fail('upload did not pause'))]);
+    const { f, signal, sending, resume } = await pauseUpload(t, move, stopAt);
     const call = f.open();
     try {
       const status = await call(null, { action: 'status', sessionId: 'task' });
@@ -401,6 +409,45 @@ for (const move of [false, true]) {
       assert.deepEqual([f.remote.uploads, f.remote.received, f.stored.size], [stopAt, undefined, 0]);
       assert.equal(f.record()?.finalized, undefined);
       if (move) assert.deepEqual(f.remote.calls.slice(-3), ['receipt', 'cancel-receive', 'discard']);
+    } finally {
+      resume.resolve();
+      await sending.catch(() => {});
+    }
+  });
+}
+
+for (const [mode, timeout, held] of [
+  ['copy', 'receipt', false], ['move', 'cancel-receive', false], ['move', 'receipt', true],
+] as const) {
+  const outcome = held ? 'preserves the pending record while held' : 'cancels the upload locally and allows a fresh start';
+  test('Host ' + outcome + ' when ' + timeout + ' times out during ' + mode + ' cancellation', async t => {
+    const { f, request, signal, sending, resume } = await pauseUpload(t, mode === 'move', 2);
+    f.remote.onInvoke = action => {
+      if (action !== timeout) return;
+      if (held) f.hold();
+      throw Object.assign(new Error('peer timed out'), { code: 'INVOKE_TIMEOUT' });
+    };
+    try {
+      const pending = f.record()!;
+      assert.equal(Array.isArray(pending.peerCleanup?.files), true);
+      const call = f.open();
+      assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+      const cancel = call(null, { action: 'cancel', sessionId: 'task' });
+      if (held) {
+        await Promise.all([assert.rejects(sending), assert.rejects(cancel)]);
+        assert.deepEqual(f.record(), pending);
+      } else {
+        const [sent, cancelled] = await Promise.all([sending, cancel]);
+        assert.deepEqual([sent.stage, cancelled.stage, f.record()?.stage], ['cancelled', 'cancelled', 'cancelled']);
+        assert.equal(f.record()?.peerCleanup, undefined);
+      }
+      assert.equal(signal.aborted, true);
+      assert.equal(f.remote.calls.at(-1), timeout);
+      assert.equal(f.remote.calls.includes('receive'), false);
+      assert.equal(f.stored.size, 1);
+      if (held) return;
+      f.remote.onInvoke = undefined;
+      assert.equal((await f.open()(null, request)).stage, 'complete');
     } finally {
       resume.resolve();
       await sending.catch(() => {});

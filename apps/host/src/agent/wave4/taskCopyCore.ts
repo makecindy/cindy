@@ -57,6 +57,11 @@ function sentReceive(record: OutgoingCopy & Pick<PendingCopy, 'peerCleanup'>) {
   return !!record.move && (!record.peerCleanup || !Array.isArray(record.peerCleanup.files));
 }
 
+function localCancellation(record: PendingCopy): OutgoingCopy {
+  const { peerCleanup, error: _error, errorPath: _path, errorSize: _size, ...rest } = record;
+  return { ...rest, stage: peerCleanup?.outcome ?? 'cancelled' };
+}
+
 function directory(dir: string) {
   const info = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
   if (!info) return;
@@ -342,6 +347,9 @@ export function createTaskCopySource(input: {
         };
         const settle = (pending: PendingCopy, cancel: boolean) => settleTaskCopy({
           owner, record: pending, settlement: authority, cancel, signal: grant.signal, check: exact, publish, finishMove,
+        }).catch((error: unknown) => {
+          if (!cancel || !Array.isArray(pending.peerCleanup?.files) || !peerUnavailable(error)) throw error;
+          return localCancellation(pending);
         });
         let result: OutgoingCopy;
         try {
@@ -601,8 +609,7 @@ export function createTaskCopySource(input: {
             settlement = undefined;
             const local = () => { pending(); check(); };
             local();
-            const { peerCleanup, error: _error, errorPath: _path, errorSize: _size, ...rest } = pending();
-            const settled: OutgoingCopy = { ...rest, stage: peerCleanup?.outcome ?? 'cancelled' };
+            const settled = localCancellation(pending());
             journal.save(settled, local);
             delivery();
             return snapshot(source.device, settled);
