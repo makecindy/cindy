@@ -19,11 +19,6 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/**
- * Low-latency streaming PCM16 voice-call playback on Android using AudioTrack
- * in USAGE_VOICE_COMMUNICATION mode so the hardware HAL feeds acoustic echo
- * cancellation on the paired VOICE_COMMUNICATION AudioRecord.
- */
 internal class XdtAudioPlayer(
   private val onLevel: (itemId: String, level: Double, playedMs: Double) -> Unit,
   private val onFinished: (itemId: String, playedMs: Double) -> Unit,
@@ -87,8 +82,8 @@ internal class XdtAudioPlayer(
     return mapOf("itemId" to itemId, "playedMs" to floor(playedMs))
   }
 
-  fun playCue(kind: String) {
-    if (!running.get()) return
+  fun playCue(kind: String, canPlay: (() -> Boolean)? = null) {
+    if (!(canPlay?.invoke() ?: running.get())) return
     val rate = trackSampleRate
     val isDisconnect = kind == "disconnect"
     val totalSec = if (isDisconnect) 0.36 else 0.16
@@ -125,6 +120,7 @@ internal class XdtAudioPlayer(
           .build()
         try {
           cueTrack.write(pcm, 0, pcm.size)
+          if (canPlay?.invoke() == false) return@runCatching
           cueTrack.play()
           Thread.sleep((totalSec * 1000).toLong() + 40L)
         } finally {
@@ -197,7 +193,6 @@ internal class XdtAudioPlayer(
 
       if (chunk.done && running.get() && chunk.generation == generation.get()) {
         val totalMs = activeItemQueuedMs
-        // Wait briefly for the final audio tail in the HAL buffer to play out.
         val waitDeadline = System.currentTimeMillis() + 600L
         while (running.get() && chunk.generation == generation.get() && currentPlayedMs() + 25.0 < totalMs) {
           if (System.currentTimeMillis() >= waitDeadline) break

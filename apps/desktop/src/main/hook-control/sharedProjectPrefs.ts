@@ -1,58 +1,57 @@
-/**
- * hook-control/sharedProjectPrefs.ts
- * ---------------------------------------------------------------------------
- * 所有官方 IM 机器人(飞书 / Telegram / Slack / X)共用一套「项目 -> Agent / 模型 /
- * 思考强度 / 权限档 / 模型来源」。同一个项目在哪个渠道里被用到, 都按这一份跑。
- *
- * 数据放在原有的两份本机文件里(hook-workspace-prefs.json 与
- * hook-workspace-provider-source.json), 渠道键是 `shared`:
- *   - 派发(session-runner)与设置页只读写 `shared` 这一份;
- *   - 各渠道自己的行不再是正本, 只是给各自服务端 /model、/settings 卡看的镜像:
- *     共享那份变了就投影到各渠道行(projectSharedOntoChannel), 再由原有的镜像流程
- *     (workspacePrefsMirror)推给服务端;
- *   - 在 IM 里用 /model 卡改了某个渠道的行, 改动并回共享那份(absorbChannelChange),
- *     再投影到其它渠道 —— 在哪个机器人里改都一样。
- *
- * 升级: 各渠道原有的按渠道偏好一次性并入(adoptChannelPrefs), 顺序固定为
- * 飞书 -> Telegram -> Slack -> X: 一个项目的 Agent / 模型 / 思考强度 / 来源取第一个配置过
- * 它的渠道(与哪个机器人先连上无关); 权限档取各渠道显式填过的里面最严的一档 —— 合并不会把
- * 任何项目放宽。
- */
-
-import type { HookPrefsPatch, HookWorkspacePrefs } from '../../shared/hookControlIpc.js';
+import { createHash } from 'node:crypto';
+import {
+  HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES,
+  type HookPrefsPatch,
+  type HookWorkspacePrefs,
+} from '../../shared/hookControlIpc.js';
+import {
+  OverrideSettingsError,
+  type OverrideSettingsCommitOptions,
+  type OverrideSettingsMutation,
+  type OverrideSettingsState,
+} from '../maker-host/override-settings-file.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   SHARED_PREFS_CHANNEL,
   SHARED_PREF_EDITED,
+  applyWorkspacePrefPatchInStore,
+  applyWorkspacePrefsBatchInStore,
+  getHostWorkspacePrefsStore,
   getSharedPrefOrigin,
   getWorkspacePref,
+  getWorkspacePrefFromStore,
   isLegacyGlobalDefaultsCleared,
   isSharedPrefsAdopted,
   isWorkspacePrefsMigrated,
   listReleasedProjectNames,
   listWorkspacePrefs,
+  listWorkspacePrefsFromStore,
   markLegacyGlobalDefaultsCleared,
   markSharedPrefsAdopted,
+  markSharedPrefsAdoptedInStore,
   setSharedPrefOrigin,
   setWorkspacePref,
   setWorkspacePrefsBatch,
+  withSharedPrefOriginInStore,
   type HookPrefsChannel,
+  type SharedPrefOrigin,
+  type WorkspacePrefsStoreFile,
 } from './workspacePrefsStore.js';
 import {
+  applyWorkspaceProviderSourceEntry,
+  findWorkspaceProviderRoute,
+  getHostWorkspaceProviderSourceStore,
   getWorkspaceProviderRoute,
   listWorkspaceProviderSources,
   setWorkspaceProviderSource,
+  type WorkspaceProviderSourceEntry,
+  type WorkspaceProviderSourceStoreFile,
 } from './workspaceProviderSourceStore.js';
 
-/** 并入共享那一份时的固定顺序。 */
 export const OFFICIAL_PREFS_CHANNELS: readonly HookPrefsChannel[] = ['feishu', 'telegram', 'slack', 'x'];
 
 const FIELDS = ['agentKind', 'model', 'effort', 'permissionMode'] as const;
 
-/**
- * 权限档从严到宽。与各 Agent capabilities 声明的顺序一致(claude-code:
- * ask/acceptEdits/auto/bypassPermissions; codex: ask/auto/bypassPermissions)。
- * 不认识的档按最严算: 合并只能更严, 不能因为一个没见过的名字而放宽。
- */
 const PERMISSION_ORDER = ['ask', 'default', 'plan', 'acceptEdits', 'auto', 'bypassPermissions'];
 
 function permissionRank(mode: string): number {
@@ -60,7 +59,6 @@ function permissionRank(mode: string): number {
   return index === -1 ? -1 : index;
 }
 
-/** 两个显式权限档里更严的那个; 没填(null)等于跟随默认(无人值守默认完全访问), 算最宽。 */
 export function stricterPermission(a: string | null, b: string | null): string | null {
   if (a === null) return b;
   if (b === null) return a;
@@ -91,13 +89,8 @@ function channelRank(channel: HookPrefsChannel): number {
   return OFFICIAL_PREFS_CHANNELS.indexOf(channel);
 }
 
-/**
- * 共享那一份里这个项目的配置现在「归谁」: 没配置过 -> 谁都可以拿(Infinity); 用户或 IM 里
- * 改过 -> 谁也不能顶替(-1); 否则是原样并入它的那个渠道的顺位。
- */
 function sharedOwnerRank(workspace: string): number {
   const origin = getSharedPrefOrigin(workspace);
-  // 用户动过(哪怕是清空, 此时共享那份里已经没有这个项目的行): 谁也不能把旧值带回来。
   if (origin === SHARED_PREF_EDITED) return -1;
   const configured =
     !isBlank(getSharedProjectPref(workspace)) ||
@@ -106,27 +99,13 @@ function sharedOwnerRank(workspace: string): number {
   return origin === null ? -1 : channelRank(origin);
 }
 
-/**
- * 把一个渠道原有的按渠道偏好并入共享那一份(每个渠道只做一次)。返回是否并入过。
- *
- * 一个项目的 Agent / 模型 / 思考强度 / 来源是一组, 整组取自固定顺序里第一个配置过它的渠道
- * (只选过来源、没填别的也算配置过):
- * - 共享那份还没有这个项目 -> 整组拿过来, 并记下是从哪个渠道来的;
- * - 已经有了, 而且是排在后面的渠道原样并入的(那个渠道先连上了, 之后没人改过) -> 整组顶替,
- *   这样结果不取决于哪个机器人先连上; 用户或 IM 里改过的不带标记, 不会被顶替;
- * - 其余情况只把权限档收紧到两者里更严的一档。
- * 权限档在任何情况下都取更严的, 合并不放宽任何项目。
- */
 export function adoptChannelPrefs(channel: HookPrefsChannel): boolean {
   if (isSharedPrefsAdopted(channel)) return false;
   const rows = listWorkspacePrefs(channel).filter((row) => !isBlank(row));
   const sources = listWorkspaceProviderSources().filter((entry) => entry.channel === channel);
-  // 同一个项目可能有多行(Slack 多 team): 不带 team 的在前, 其余按原顺序; 第一行代表这个渠道。
   rows.sort((a, b) => Number((a.teamId ?? null) !== null) - Number((b.teamId ?? null) !== null));
   sources.sort((a, b) => Number(a.teamId !== null) - Number(b.teamId !== null));
   const workspaces = new Set([...rows.map((row) => row.workspace), ...sources.map((entry) => entry.workspace)]);
-  // 这个渠道并入之前就让出来的名称(项目已移除, 或名称转给了别的目录): 它带来的是上一个项目的
-  // 配置, 不并入 —— 连权限档也不参与收紧。渠道行随后由投影清掉, 推给服务端。
   const released = new Set(listReleasedProjectNames());
   for (const workspace of workspaces) {
     if (released.has(workspace)) continue;
@@ -151,7 +130,6 @@ export function adoptChannelPrefs(channel: HookPrefsChannel): boolean {
       effort: row?.effort ?? null,
       permissionMode: stricterPermission(shared.permissionMode, permissionMode),
     });
-    // 来源与 (Agent, 模型) 是一组: 一起换, 这个渠道没配来源就清掉原来的。
     if (route !== null || getWorkspaceProviderRoute(SHARED_PREFS_CHANNEL, null, workspace) !== null) {
       setWorkspaceProviderSource(
         SHARED_PREFS_CHANNEL,
@@ -168,7 +146,6 @@ export function adoptChannelPrefs(channel: HookPrefsChannel): boolean {
   return true;
 }
 
-/** 把共享那份的权限档收紧到与 `permissionMode` 相比更严的一档; 不动「从哪个渠道并入」的标记。 */
 function tightenSharedPermission(workspace: string, permissionMode: string | null): void {
   const shared = getSharedProjectPref(workspace);
   const next = stricterPermission(shared.permissionMode, permissionMode);
@@ -178,11 +155,6 @@ function tightenSharedPermission(workspace: string, permissionMode: string | nul
   setSharedPrefOrigin(workspace, origin);
 }
 
-/**
- * 按固定顺序并入所有已经可以并入的渠道。「可以」= 该渠道的偏好正本已经在本机
- * (isWorkspacePrefsMigrated); 还没连过服务端的渠道, 它的偏好还在服务端, 等它第一次连上、
- * 把服务端那份导入本机之后再并入。
- */
 export function adoptReadyChannels(): HookPrefsChannel[] {
   const adopted: HookPrefsChannel[] = [];
   for (const channel of OFFICIAL_PREFS_CHANNELS) {
@@ -191,7 +163,6 @@ export function adoptReadyChannels(): HookPrefsChannel[] {
   return adopted;
 }
 
-/** Fold the first mirror, or a later server edit, into the current owner's shared preferences. */
 export function settleSharedProjectPrefs(
   channel: HookPrefsChannel,
   snapshot: { before: HookWorkspacePrefs[]; server: HookWorkspacePrefs[] } | null,
@@ -202,19 +173,14 @@ export function settleSharedProjectPrefs(
   return absorbChannelChange(snapshot.before, rows).length > 0;
 }
 
-/**
- * 让一个渠道的镜像行与共享那一份一致; 返回是否改过(改过就需要重新镜像到它的服务端)。
- * `teamIds`: 这个渠道要写哪些 team 的行(Slack 多 team 时每个 team 一行, 其余渠道是 [null])。
- */
-export function projectSharedOntoChannel(
+function computeSharedChannelProjectionUpdates(
+  store: WorkspacePrefsStoreFile,
   channel: HookPrefsChannel,
   teamIds: ReadonlyArray<string | null>,
-): boolean {
-  const shared = listSharedProjectPrefs();
-  const channelRows = listWorkspacePrefs(channel);
-  // 同步投影内复用一次渠道快照; 记下变更后更新索引, 重复 teamId 也不会重复写。
+): Array<{ teamId: string | null; workspace: string; patch: HookPrefsPatch }> {
+  const shared = listWorkspacePrefsFromStore(store, SHARED_PREFS_CHANNEL).filter((row) => !isBlank(row));
+  const channelRows = listWorkspacePrefsFromStore(store, channel);
   const currentByKey = new Map<string, HookWorkspacePrefs>();
-  // teamId 和项目名都可能包含分隔符, 用完整二元组避免串键。
   const rowKey = (teamId: string | null, workspace: string): string => JSON.stringify([teamId, workspace]);
   for (const row of channelRows) {
     const key = rowKey(row.teamId ?? null, row.workspace);
@@ -230,7 +196,52 @@ export function projectSharedOntoChannel(
     currentByKey.set(rowKey(teamId, workspace), { teamId, workspace, ...patch });
   };
   const sharedNames = new Set(shared.map((row) => row.workspace));
-  // 先清: 共享那份里已经清空的项目, 渠道行也清空(写成全空行, 镜像后服务端随之删除)。
+  for (const row of channelRows) {
+    if (sharedNames.has(row.workspace) || isBlank(row)) continue;
+    write(row.teamId ?? null, row.workspace, {
+      agentKind: null,
+      model: null,
+      effort: null,
+      permissionMode: null,
+    });
+  }
+  for (const teamId of teamIds) {
+    for (const row of shared) {
+      const current = currentByKey.get(rowKey(teamId, row.workspace));
+      if (current !== undefined && sameValues(current, row)) continue;
+      write(teamId, row.workspace, {
+        agentKind: row.agentKind,
+        model: row.model,
+        effort: row.effort,
+        permissionMode: row.permissionMode,
+      });
+    }
+  }
+  return updates;
+}
+
+export function projectSharedOntoChannel(
+  channel: HookPrefsChannel,
+  teamIds: ReadonlyArray<string | null>,
+): boolean {
+  const shared = listSharedProjectPrefs();
+  const channelRows = listWorkspacePrefs(channel);
+  const currentByKey = new Map<string, HookWorkspacePrefs>();
+  const rowKey = (teamId: string | null, workspace: string): string => JSON.stringify([teamId, workspace]);
+  for (const row of channelRows) {
+    const key = rowKey(row.teamId ?? null, row.workspace);
+    if (!currentByKey.has(key)) currentByKey.set(key, row);
+  }
+  const updates: Array<{ teamId: string | null; workspace: string; patch: HookPrefsPatch }> = [];
+  const write = (
+    teamId: string | null,
+    workspace: string,
+    patch: Pick<HookWorkspacePrefs, (typeof FIELDS)[number]>,
+  ): void => {
+    updates.push({ teamId, workspace, patch });
+    currentByKey.set(rowKey(teamId, workspace), { teamId, workspace, ...patch });
+  };
+  const sharedNames = new Set(shared.map((row) => row.workspace));
   for (const row of channelRows) {
     if (sharedNames.has(row.workspace) || isBlank(row)) continue;
     write(row.teamId ?? null, row.workspace, {
@@ -255,16 +266,628 @@ export function projectSharedOntoChannel(
   return setWorkspacePrefsBatch(channel, updates);
 }
 
+function sharedOwnerRankInStore(
+  store: WorkspacePrefsStoreFile,
+  entries: readonly WorkspaceProviderSourceEntry[],
+  workspace: string,
+): number {
+  const origin = store.sharedOrigin?.[workspace] ?? null;
+  if (origin === SHARED_PREF_EDITED) return -1;
+  const configured =
+    !isBlank(getWorkspacePrefFromStore(store, SHARED_PREFS_CHANNEL, null, workspace)) ||
+    findWorkspaceProviderRoute(entries, SHARED_PREFS_CHANNEL, null, workspace) !== null;
+  if (!configured) return Number.POSITIVE_INFINITY;
+  return origin === null ? -1 : channelRank(origin);
+}
+
+function tightenSharedPermissionInStore(
+  store: WorkspacePrefsStoreFile,
+  workspace: string,
+  permissionMode: string | null,
+): WorkspacePrefsStoreFile {
+  const shared = getWorkspacePrefFromStore(store, SHARED_PREFS_CHANNEL, null, workspace);
+  const next = stricterPermission(shared.permissionMode, permissionMode);
+  if (next === shared.permissionMode) return store;
+  const origin = store.sharedOrigin?.[workspace] ?? null;
+  const updated = applyWorkspacePrefPatchInStore(store, SHARED_PREFS_CHANNEL, null, workspace, { permissionMode: next }).store;
+  return withSharedPrefOriginInStore(updated, workspace, origin);
+}
+
+function adoptionPendingInStore(store: WorkspacePrefsStoreFile): boolean {
+  return OFFICIAL_PREFS_CHANNELS.some((channel) => store.sharedAdopted?.[channel] !== true);
+}
+
+function editedOriginInStore(store: WorkspacePrefsStoreFile): SharedPrefOrigin | null {
+  return adoptionPendingInStore(store) ? SHARED_PREF_EDITED : null;
+}
+
+function projectionProof(channel: HookPrefsChannel, row: WorkspaceProviderSourceEntry): string {
+  return createHash('sha256').update(JSON.stringify([
+    channel, row.workspace, row.providerId, row.agentDeviceId ?? null, row.modelGroup ?? null,
+  ])).digest('hex');
+}
+
+function sharedEditProof(workspace: string, route: WorkspaceProviderSourceEntry | null): string {
+  return createHash('sha256').update(JSON.stringify([
+    SHARED_PREF_EDITED,
+    workspace,
+    route?.providerId ?? null,
+    route?.agentDeviceId ?? null,
+    route?.modelGroup ?? null,
+  ])).digest('hex');
+}
+
+export function needsHostSharedAdoption(store: WorkspacePrefsStoreFile): boolean {
+  return OFFICIAL_PREFS_CHANNELS.some(
+    (channel) => store.migrated?.[channel] === true && store.sharedAdopted?.[channel] !== true,
+  );
+}
+
+export function hasPendingHostSharedSourceProofs(
+  prefs: WorkspacePrefsStoreFile,
+  sources: WorkspaceProviderSourceStoreFile,
+): boolean {
+  if (!adoptionPendingInStore(prefs)) return false;
+  const pending = OFFICIAL_PREFS_CHANNELS.filter(
+    (channel) => prefs.migrated?.[channel] === true && prefs.sharedAdopted?.[channel] !== true,
+  );
+  if (
+    pending.length > 0 &&
+    sources.entries.some(
+      (row) =>
+        row.channel === SHARED_PREFS_CHANNEL &&
+        row.teamId === null &&
+        prefs.sharedOrigin?.[row.workspace] !== SHARED_PREF_EDITED &&
+        Boolean(row.adoptionProof) &&
+        pending.some((channel) => row.adoptionProof === projectionProof(channel, row)),
+    )
+  ) {
+    return true;
+  }
+  const editedProofs = sources.editedProofs;
+  if (!editedProofs) return false;
+  return Object.entries(editedProofs).some(
+    ([workspace, proof]) =>
+      prefs.sharedOrigin?.[workspace] !== SHARED_PREF_EDITED &&
+      proof === sharedEditProof(workspace, findWorkspaceProviderRoute(sources.entries, SHARED_PREFS_CHANNEL, null, workspace)),
+  );
+}
+
+function recoverEditedProofsInStore(
+  initialPrefs: WorkspacePrefsStoreFile,
+  initialSources: readonly WorkspaceProviderSourceEntry[],
+  initialEditedProofs: Record<string, string> | undefined,
+): {
+  prefs: WorkspacePrefsStoreFile;
+  prefsChanged: boolean;
+  editedProofs: Record<string, string>;
+  proofsChanged: boolean;
+} {
+  let store = initialPrefs;
+  let prefsChanged = false;
+  const nextProofs: Record<string, string> = {};
+  let proofsChanged = false;
+  const pendingAdoption = adoptionPendingInStore(initialPrefs);
+  for (const [workspace, proof] of Object.entries(initialEditedProofs ?? {})) {
+    const currentOrigin = initialPrefs.sharedOrigin?.[workspace] ?? null;
+    if (!pendingAdoption || currentOrigin === SHARED_PREF_EDITED) {
+      proofsChanged = true;
+      continue;
+    }
+    const route = findWorkspaceProviderRoute(initialSources, SHARED_PREFS_CHANNEL, null, workspace);
+    if (proof === sharedEditProof(workspace, route)) {
+      store = withSharedPrefOriginInStore(store, workspace, SHARED_PREF_EDITED);
+      prefsChanged = true;
+      nextProofs[workspace] = proof;
+    } else {
+      proofsChanged = true;
+    }
+  }
+  return { prefs: store, prefsChanged, editedProofs: nextProofs, proofsChanged };
+}
+
+function computeAdoptReadyChannels(
+  initialPrefs: WorkspacePrefsStoreFile,
+  initialSources: readonly WorkspaceProviderSourceEntry[],
+  initialEditedProofs?: Record<string, string>,
+): {
+  adopted: HookPrefsChannel[];
+  prefs: WorkspacePrefsStoreFile;
+  prefsChanged: boolean;
+  sources: WorkspaceProviderSourceEntry[];
+  sourcesChanged: boolean;
+  editedProofs: Record<string, string>;
+  proofsChanged: boolean;
+} {
+  const recovered = recoverEditedProofsInStore(initialPrefs, initialSources, initialEditedProofs);
+  let store = recovered.prefs;
+  const pending = OFFICIAL_PREFS_CHANNELS.filter(
+    channel => store.migrated[channel] && !store.sharedAdopted?.[channel],
+  );
+  let entries = initialSources.filter(row =>
+    row.channel !== SHARED_PREFS_CHANNEL || row.teamId !== null ||
+    store.sharedOrigin?.[row.workspace] === SHARED_PREF_EDITED ||
+    !row.adoptionProof || !pending.some(channel => row.adoptionProof === projectionProof(channel, row)),
+  );
+  const adopted: HookPrefsChannel[] = [];
+  for (const channel of OFFICIAL_PREFS_CHANNELS) {
+    if (store.migrated?.[channel] !== true || store.sharedAdopted?.[channel] === true) continue;
+    const rows = listWorkspacePrefsFromStore(store, channel).filter((row) => !isBlank(row));
+    const sources = entries.filter((entry) => entry.channel === channel);
+    rows.sort((a, b) => Number((a.teamId ?? null) !== null) - Number((b.teamId ?? null) !== null));
+    sources.sort((a, b) => Number(a.teamId !== null) - Number(b.teamId !== null));
+    const workspaces = new Set([...rows.map((row) => row.workspace), ...sources.map((entry) => entry.workspace)]);
+    const released = new Set(store.releasedNames ?? []);
+    for (const workspace of workspaces) {
+      if (released.has(workspace)) continue;
+      const projectRows = rows.filter((row) => row.workspace === workspace);
+      const row = projectRows[0];
+      const route =
+        row !== undefined
+          ? findWorkspaceProviderRoute(entries, channel, row.teamId ?? null, workspace)
+          : (sources.find((entry) => entry.workspace === workspace) ?? null);
+      const permissionMode = projectRows.reduce<string | null>(
+        (strictest, entry) => stricterPermission(strictest, entry.permissionMode),
+        null,
+      );
+      if (channelRank(channel) >= sharedOwnerRankInStore(store, entries, workspace)) {
+        store = tightenSharedPermissionInStore(store, workspace, permissionMode);
+        continue;
+      }
+      const shared = getWorkspacePrefFromStore(store, SHARED_PREFS_CHANNEL, null, workspace);
+      store = applyWorkspacePrefPatchInStore(store, SHARED_PREFS_CHANNEL, null, workspace, {
+        agentKind: row?.agentKind ?? null,
+        model: row?.model ?? null,
+        effort: row?.effort ?? null,
+        permissionMode: stricterPermission(shared.permissionMode, permissionMode),
+      }).store;
+      if (route !== null || findWorkspaceProviderRoute(entries, SHARED_PREFS_CHANNEL, null, workspace) !== null) {
+        entries = applyWorkspaceProviderSourceEntry(
+          entries,
+          SHARED_PREFS_CHANNEL,
+          null,
+          workspace,
+          route?.providerId ?? null,
+          route?.agentDeviceId ?? null,
+          route?.modelGroup ?? null,
+        );
+        if (route) {
+          const projected = entries[entries.length - 1];
+          projected.adoptionProof = projectionProof(channel, projected);
+        }
+      }
+      store = withSharedPrefOriginInStore(store, workspace, channel);
+    }
+    store = markSharedPrefsAdoptedInStore(store, channel);
+    adopted.push(channel);
+  }
+  const sourcesChanged = JSON.stringify(entries) !== JSON.stringify(initialSources);
+  return {
+    adopted,
+    prefs: store,
+    prefsChanged: recovered.prefsChanged || adopted.length > 0,
+    sources: entries,
+    sourcesChanged,
+    editedProofs: recovered.editedProofs,
+    proofsChanged: recovered.proofsChanged,
+  };
+}
+
+const MAX_ADOPTION_SOURCE_CONFLICT_RETRIES = 3;
+
+interface PendingSourceCommit {
+  expectedRevision: string;
+  set?: Partial<WorkspaceProviderSourceStoreFile>;
+  clear?: Array<keyof WorkspaceProviderSourceStoreFile>;
+}
+
+function buildSourceCommit(
+  expectedRevision: string,
+  entries: WorkspaceProviderSourceEntry[],
+  editedProofs: Record<string, string>,
+  hadEditedProofs: boolean,
+): PendingSourceCommit {
+  const hasProofs = Object.keys(editedProofs).length > 0;
+  const set: Partial<WorkspaceProviderSourceStoreFile> = {
+    entries,
+    ...(hasProofs ? { editedProofs } : {}),
+  };
+  const clear: Array<keyof WorkspaceProviderSourceStoreFile> =
+    !hasProofs && hadEditedProofs ? ['editedProofs'] : [];
+  return clear.length > 0 ? { expectedRevision, set, clear } : { expectedRevision, set };
+}
+
+async function commitHostPrefsWithSources<T>(
+  plan: (
+    current: OverrideSettingsState<WorkspacePrefsStoreFile>,
+    sourceStore: ReturnType<typeof getHostWorkspaceProviderSourceStore>,
+  ) => {
+    prefsChange: OverrideSettingsMutation<WorkspacePrefsStoreFile>;
+    sourceCommit: PendingSourceCommit | null;
+    result: T;
+  },
+  options: OverrideSettingsCommitOptions = {},
+): Promise<{
+  prefs: WorkspacePrefsStoreFile;
+  sources: WorkspaceProviderSourceStoreFile | null;
+  result: T;
+}> {
+  const prefsStore = getHostWorkspacePrefsStore();
+  const sourceStore = getHostWorkspaceProviderSourceStore();
+  for (let attempt = 0; attempt < MAX_ADOPTION_SOURCE_CONFLICT_RETRIES; attempt += 1) {
+    options.assertWritable?.();
+    options.assertCurrent?.();
+    let pendingSourceCommit: PendingSourceCommit | null = null;
+    let savedSources: WorkspaceProviderSourceStoreFile | null = null;
+    let planResult!: T;
+    let lockedRevision: string | undefined;
+    let sourceConflict = false;
+    try {
+      const savedPrefs = await prefsStore.commitAtomic(
+        (current) => {
+          pendingSourceCommit = null;
+          savedSources = null;
+          const planned = plan(current, sourceStore);
+          pendingSourceCommit = planned.sourceCommit;
+          planResult = planned.result;
+          return planned.prefsChange;
+        },
+        {
+          ...options,
+          assertCurrent: () => {
+            options.assertCurrent?.();
+            if (lockedRevision !== undefined && sourceStore.inspect().revision !== lockedRevision) {
+              throw new OverrideSettingsError('CONFLICT');
+            }
+          },
+          coordinatePublish: async (publishPrefs) => {
+            if (!pendingSourceCommit) {
+              publishPrefs();
+              return;
+            }
+            const { expectedRevision, set, clear } = pendingSourceCommit;
+            const mutation: OverrideSettingsMutation<WorkspaceProviderSourceStoreFile> = {
+              ...(set ? { set } : {}),
+              ...(clear && clear.length > 0 ? { clear } : {}),
+            };
+            try {
+              const saved = await sourceStore.commitAtomic(mutation, {
+                expectedRevision,
+                assertWritable: options.assertWritable,
+                assertCurrent: options.assertCurrent,
+                coordinatePublish: async (publishSources) => {
+                  lockedRevision = publishSources();
+                  publishPrefs();
+                },
+              });
+              savedSources = saved.value;
+            } catch (error) {
+              if (error instanceof OverrideSettingsError && error.code === 'CONFLICT') sourceConflict = true;
+              throw error;
+            }
+          },
+        },
+      );
+      return { prefs: savedPrefs.value, sources: savedSources, result: planResult };
+    } catch (error) {
+      if (sourceConflict && attempt < MAX_ADOPTION_SOURCE_CONFLICT_RETRIES - 1) continue;
+      throw error;
+    }
+  }
+  throw new OverrideSettingsError('CONFLICT');
+}
+
+export async function commitHostSharedProjectPrefs(
+  update: { workspace: string; patch: HookPrefsPatch } | null,
+  options: OverrideSettingsCommitOptions = {},
+): Promise<{ adopted: HookPrefsChannel[]; prefs: HookWorkspacePrefs[] }> {
+  const committed = await commitHostPrefsWithSources<HookPrefsChannel[]>(
+    (current, sourceStore) => {
+      let next = current.value;
+      let adopted: HookPrefsChannel[] = [];
+      let recoveredPrefs = false;
+      let sourceCommit: PendingSourceCommit | null = null;
+      const needsAdoption = needsHostSharedAdoption(next);
+      const adoptionPending = adoptionPendingInStore(next);
+      if (needsAdoption || adoptionPending) {
+        const sourceSnap = sourceStore.inspect();
+        if (sourceSnap.status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
+        if (needsAdoption) {
+          const plan = computeAdoptReadyChannels(next, sourceSnap.value.entries, sourceSnap.value.editedProofs);
+          adopted = plan.adopted;
+          next = plan.prefs;
+          recoveredPrefs = plan.prefsChanged;
+          sourceCommit =
+            plan.sourcesChanged || plan.proofsChanged
+              ? buildSourceCommit(
+                  sourceSnap.revision,
+                  plan.sources,
+                  plan.editedProofs,
+                  sourceSnap.value.editedProofs !== undefined,
+                )
+              : { expectedRevision: sourceSnap.revision };
+        } else {
+          const recovered = recoverEditedProofsInStore(next, sourceSnap.value.entries, sourceSnap.value.editedProofs);
+          if (recovered.prefsChanged) {
+            next = recovered.prefs;
+            recoveredPrefs = true;
+            sourceCommit = { expectedRevision: sourceSnap.revision };
+          }
+        }
+      }
+      if (update !== null) {
+        next = applyWorkspacePrefPatchInStore(next, SHARED_PREFS_CHANNEL, null, update.workspace, update.patch).store;
+      }
+      if (adopted.length === 0 && !recoveredPrefs && update === null) {
+        return { prefsChange: {}, sourceCommit: null, result: [] };
+      }
+      const set: Partial<WorkspacePrefsStoreFile> = { entries: next.entries };
+      const clear: Array<keyof WorkspacePrefsStoreFile> = [];
+      if (next.sharedAdopted && Object.keys(next.sharedAdopted).length > 0) set.sharedAdopted = next.sharedAdopted;
+      if (next.sharedOrigin && Object.keys(next.sharedOrigin).length > 0) set.sharedOrigin = next.sharedOrigin;
+      else clear.push('sharedOrigin');
+      if (next.releasedNames && next.releasedNames.length > 0) set.releasedNames = next.releasedNames;
+      else if (current.value.releasedNames !== undefined) clear.push('releasedNames');
+      return {
+        prefsChange: clear.length > 0 ? { set, clear } : { set },
+        sourceCommit,
+        result: adopted,
+      };
+    },
+    options,
+  );
+  return {
+    adopted: committed.result,
+    prefs: listWorkspacePrefsFromStore(committed.prefs, SHARED_PREFS_CHANNEL).filter((row) => !isBlank(row)),
+  };
+}
+
+export interface HostSharedProviderSourceInput {
+  teamId: string | null;
+  workspace: string;
+  providerId: string | null;
+  agentDeviceId?: string | null;
+  modelGroup?: string | null;
+}
+
+export async function commitHostSharedProviderSource(
+  input: HostSharedProviderSourceInput,
+  options: OverrideSettingsCommitOptions = {},
+): Promise<WorkspaceProviderSourceEntry[]> {
+  const committed = await commitHostPrefsWithSources<void>(
+    (current, sourceStore) => {
+      const sourceSnap = sourceStore.inspect();
+      if (sourceSnap.status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
+      const rest = sourceSnap.value.entries.filter(
+        (row) =>
+          row.channel !== SHARED_PREFS_CHANNEL ||
+          row.workspace !== input.workspace ||
+          row.teamId !== input.teamId,
+      );
+      if (input.providerId !== null && rest.length >= HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES) {
+        throwIpcError('INVALID_PARAMS', 'Too many Hook routes');
+      }
+      const nextEntries = applyWorkspaceProviderSourceEntry(
+        sourceSnap.value.entries,
+        SHARED_PREFS_CHANNEL,
+        input.teamId,
+        input.workspace,
+        input.providerId,
+        input.agentDeviceId,
+        input.modelGroup,
+      );
+      const recovered = recoverEditedProofsInStore(
+        current.value,
+        sourceSnap.value.entries,
+        sourceSnap.value.editedProofs,
+      );
+      let nextPrefs = recovered.prefs;
+      const nextProofs = { ...recovered.editedProofs };
+      const targetOrigin = editedOriginInStore(nextPrefs);
+      const originChanged = (nextPrefs.sharedOrigin?.[input.workspace] ?? null) !== targetOrigin;
+      if (originChanged) {
+        nextPrefs = withSharedPrefOriginInStore(nextPrefs, input.workspace, targetOrigin);
+      }
+      if (adoptionPendingInStore(nextPrefs)) {
+        const persistedOrigin = current.value.sharedOrigin?.[input.workspace] ?? null;
+        if (persistedOrigin !== SHARED_PREF_EDITED) {
+          const route = findWorkspaceProviderRoute(nextEntries, SHARED_PREFS_CHANNEL, null, input.workspace);
+          nextProofs[input.workspace] = sharedEditProof(input.workspace, route);
+        } else {
+          delete nextProofs[input.workspace];
+        }
+      }
+      const sourceCommit = buildSourceCommit(
+        sourceSnap.revision,
+        nextEntries,
+        nextProofs,
+        sourceSnap.value.editedProofs !== undefined,
+      );
+      const prefsChange: OverrideSettingsMutation<WorkspacePrefsStoreFile> =
+        !recovered.prefsChanged && !originChanged
+          ? {}
+          : nextPrefs.sharedOrigin
+            ? { set: { sharedOrigin: nextPrefs.sharedOrigin } }
+            : { clear: ['sharedOrigin'] };
+      return { prefsChange, sourceCommit, result: undefined };
+    },
+    options,
+  );
+  return committed.sources?.entries ?? [];
+}
+
+export interface HostSharedSettleSnapshot {
+  before: readonly HookWorkspacePrefs[];
+  after?: readonly HookWorkspacePrefs[];
+  server: readonly HookWorkspacePrefs[];
+}
+
+function computeAbsorbChannelPlan(
+  store: WorkspacePrefsStoreFile,
+  channel: HookPrefsChannel,
+  snapshot: HostSharedSettleSnapshot,
+): {
+  next: WorkspacePrefsStoreFile;
+  clearedWorkspaces: Set<string>;
+  touched: string[];
+} {
+  const beforeByKey = new Map(snapshot.before.map((row) => [keyOf(row), row] as const));
+  const stored = snapshot.after ?? listWorkspacePrefsFromStore(store, channel);
+  const afterRows = rowsAfterServerSnapshot(stored, snapshot.server);
+  let next = store;
+  const clearedWorkspaces = new Set<string>();
+  const touched = new Set<string>();
+  for (const row of afterRows) {
+    const previous = beforeByKey.get(keyOf(row));
+    const shared = getWorkspacePrefFromStore(next, SHARED_PREFS_CHANNEL, null, row.workspace);
+    const patch: HookPrefsPatch = {};
+    for (const field of FIELDS) {
+      const from = previous?.[field] ?? null;
+      const to = row[field];
+      if (from !== to && to !== shared[field]) patch[field] = to;
+    }
+    if (Object.keys(patch).length === 0) continue;
+    next = applyWorkspacePrefPatchInStore(next, SHARED_PREFS_CHANNEL, null, row.workspace, patch).store;
+    if (patch.agentKind !== undefined || patch.model !== undefined) {
+      clearedWorkspaces.add(row.workspace);
+    }
+    touched.add(row.workspace);
+  }
+  return { next, clearedWorkspaces, touched: [...touched] };
+}
+
+export function hasHostSharedAbsorbChanges(
+  store: WorkspacePrefsStoreFile,
+  channel: HookPrefsChannel,
+  snapshot: HostSharedSettleSnapshot,
+): boolean {
+  return computeAbsorbChannelPlan(store, channel, snapshot).touched.length > 0;
+}
+
+export async function settleHostSharedProjectPrefs(
+  channel: HookPrefsChannel,
+  snapshot: HostSharedSettleSnapshot | null,
+  options: OverrideSettingsCommitOptions = {},
+): Promise<{ adopted: HookPrefsChannel[]; absorbed: string[]; adoptedReady: boolean }> {
+  const prefsStore = getHostWorkspacePrefsStore();
+  const sourceStore = getHostWorkspaceProviderSourceStore();
+  options.assertWritable?.();
+  options.assertCurrent?.();
+  const prefsSnap = prefsStore.inspect();
+  const sourceSnap = sourceStore.inspect();
+  if (prefsSnap.status !== 'ready' || sourceSnap.status !== 'ready') {
+    throw new OverrideSettingsError('UNREADABLE');
+  }
+  const wasChannelAdopted = prefsSnap.value.sharedAdopted?.[channel] === true;
+  let adopted: HookPrefsChannel[] = [];
+  if (
+    !wasChannelAdopted ||
+    needsHostSharedAdoption(prefsSnap.value) ||
+    hasPendingHostSharedSourceProofs(prefsSnap.value, sourceSnap.value)
+  ) {
+    adopted = (await commitHostSharedProjectPrefs(null, options)).adopted;
+  }
+  const afterAdoption = prefsStore.inspect();
+  if (afterAdoption.status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
+  const adoptedReady = afterAdoption.value.sharedAdopted?.[channel] === true;
+  if (!wasChannelAdopted || !adoptedReady || !snapshot) {
+    return { adopted, absorbed: [], adoptedReady };
+  }
+  if (computeAbsorbChannelPlan(afterAdoption.value, channel, snapshot).touched.length === 0) {
+    return { adopted, absorbed: [], adoptedReady };
+  }
+  const committed = await commitHostPrefsWithSources<string[]>(
+    (current, currentSourceStore) => {
+      if (current.value.sharedAdopted?.[channel] !== true) {
+        return { prefsChange: {}, sourceCommit: null, result: [] };
+      }
+      const plan = computeAbsorbChannelPlan(current.value, channel, snapshot);
+      if (plan.touched.length === 0) {
+        return { prefsChange: {}, sourceCommit: null, result: [] };
+      }
+      let sourceCommit: PendingSourceCommit | null = null;
+      if (plan.clearedWorkspaces.size > 0) {
+        const currentSources = currentSourceStore.inspect();
+        if (currentSources.status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
+        let nextEntries = currentSources.value.entries;
+        const nextProofs = { ...currentSources.value.editedProofs };
+        let sourcesChanged = false;
+        for (const workspace of plan.clearedWorkspaces) {
+          if (findWorkspaceProviderRoute(nextEntries, SHARED_PREFS_CHANNEL, null, workspace) !== null) {
+            nextEntries = applyWorkspaceProviderSourceEntry(
+              nextEntries,
+              SHARED_PREFS_CHANNEL,
+              null,
+              workspace,
+              null,
+            );
+            sourcesChanged = true;
+            if (adoptionPendingInStore(plan.next)) {
+              nextProofs[workspace] = sharedEditProof(workspace, null);
+            }
+          }
+        }
+        if (sourcesChanged) {
+          sourceCommit = buildSourceCommit(
+            currentSources.revision,
+            nextEntries,
+            nextProofs,
+            currentSources.value.editedProofs !== undefined,
+          );
+        }
+      }
+      const set: Partial<WorkspacePrefsStoreFile> = { entries: plan.next.entries };
+      const clear: Array<keyof WorkspacePrefsStoreFile> = [];
+      if (plan.next.sharedOrigin && Object.keys(plan.next.sharedOrigin).length > 0) set.sharedOrigin = plan.next.sharedOrigin;
+      else if (current.value.sharedOrigin !== undefined) clear.push('sharedOrigin');
+      return {
+        prefsChange: clear.length > 0 ? { set, clear } : { set },
+        sourceCommit,
+        result: plan.touched,
+      };
+    },
+    options,
+  );
+  return { adopted, absorbed: committed.result, adoptedReady };
+}
+
+export function hasSharedChannelProjectionChanges(
+  store: WorkspacePrefsStoreFile,
+  channel: HookPrefsChannel,
+  teamIds: ReadonlyArray<string | null>,
+): boolean {
+  return computeSharedChannelProjectionUpdates(store, channel, teamIds).length > 0;
+}
+
+export async function projectHostSharedOntoChannel(
+  channel: HookPrefsChannel,
+  teamIds: ReadonlyArray<string | null>,
+  options: OverrideSettingsCommitOptions & { requireAdopted?: boolean } = {},
+): Promise<boolean> {
+  const { requireAdopted, ...commitOptions } = options;
+  let changed = false;
+  await getHostWorkspacePrefsStore().commitAtomic((current) => {
+    if (requireAdopted && current.value.sharedAdopted?.[channel] !== true) {
+      changed = false;
+      return {};
+    }
+    const updates = computeSharedChannelProjectionUpdates(current.value, channel, teamIds);
+    if (updates.length === 0) {
+      changed = false;
+      return {};
+    }
+    const result = applyWorkspacePrefsBatchInStore(current.value, channel, updates);
+    changed = result.changed;
+    if (!result.changed) return {};
+    return { set: { entries: result.store.entries } };
+  }, commitOptions);
+  return changed;
+}
+
 function keyOf(row: HookWorkspacePrefs): string {
   return `${row.teamId ?? ''}::${row.workspace}`;
 }
 
-/**
- * 落完服务端快照之后, 这个渠道「现在的行」: 本机存着的行, 加上快照里明确带着、但因为全空
- * 而没有存下来的行。后者是用户在 IM 里把这个项目的设置清回默认, 和「快照里根本没有这一行」
- * 不是一回事 —— 只有前者要并回共用那份。本机还有没推上去的改动时, 那一行仍存着(本机优先),
- * 不会被当成清空。
- */
 export function rowsAfterServerSnapshot(
   stored: readonly HookWorkspacePrefs[],
   serverRows: readonly HookWorkspacePrefs[],
@@ -273,17 +896,6 @@ export function rowsAfterServerSnapshot(
   return [...stored, ...serverRows.filter((row) => isBlank(row) && !storedKeys.has(keyOf(row)))];
 }
 
-/**
- * 某个渠道的行被服务端改了(用户在 IM 里用 /model 卡改的): 把变化并回共享那一份。
- * `before` / `after` 是这个渠道落服务端快照前后的行。返回被改动的项目名。
- *
- * - 只并入「变了、且与共享那份不一样」的字段: 没变的行不动共享那份, 一份过期的快照不会把
- *   它整体冲回去; 本机刚写下去的值(已经和共享那份一致)也不会被当成远端改动。
- * - 快照里整行消失不算改动: 换绑到一个还没有偏好的机器人、或服务端丢了数据时也是这个样子,
- *   照着清空会把所有项目的配置抹掉。行还在、字段变成空才算「在 IM 里改回了默认」。
- * - 改了 Agent 或模型时, 原先配的模型来源一并作废 —— 来源只能在本机的模型面板里和
- *   (Agent, 模型) 一起选, 留着会拼出「新模型 + 旧来源」。
- */
 export function absorbChannelChange(
   before: readonly HookWorkspacePrefs[],
   after: readonly HookWorkspacePrefs[],
@@ -312,16 +924,6 @@ export function absorbChannelChange(
   return [...touched];
 }
 
-/**
- * 升级时一次性清掉旧版官方机器人「新对话配置」(IM 默认设置里全局那一份, 以及官方 Slack
- * 以前另读的那一份; 具体清哪些由调用方注入)。
- *
- * 那个设置区块早已从界面上拿掉, 但改过的值还留在盘上, 继续充当没单独配置过的项目的兜底值 ——
- * 用户看不到也改不了。以前靠设置页里一条提示让用户自己点「恢复默认」; 现在项目的模型统一在
- * 「项目与模型」里设置, 升级时直接替用户清掉(2026-11-13 用户裁决), 提示随之移除。清掉之后
- * 没单独配置过的项目按内置默认跑。只做一次: 做过就记下, 之后不再碰这份设置。
- * 返回这次是否真的清了。
- */
 export function clearLegacyGlobalDefaultsOnce(deps: {
   isCustomized: () => boolean;
   reset: () => void;

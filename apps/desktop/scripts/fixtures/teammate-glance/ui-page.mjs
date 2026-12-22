@@ -4,7 +4,6 @@ import { chatActionsInContent, checkChatActionPlacement, checkHeaderIconStates, 
 const data = 'window.__uiPage.ctx';
 const now = Date.now();
 
-/** 伙伴近况浮层（docs/product-rules/cindy-bots-runtime.md 6.3.4）。 */
 export default {
   name: 'teammate-glance',
   entry: './glance-fixture.tsx',
@@ -13,25 +12,25 @@ export default {
   notCovered:
     'Stored background-task data, cloud companion home switching, remote teammates over device-link, opening files',
   stubs: {
-    'src/renderer/features/device-link/refreshRemoteSessions': `export const refreshRemoteDeviceSessions=async()=> 'done';`,
-    'src/renderer/hooks/useCCSessions': `const tasks=[{id:'task-1',title:'整理项目反馈',status:'active',updatedAt:'2026-10-28T10:00:00Z'}, {id:'task-2',title:'完善手机任务入口',status:'active',updatedAt:'2026-10-28T09:00:00Z'}];export const useCCSessions=()=>({sessions:${data}.case==='new'?[]:tasks});`,
+    'src/renderer/features/device-link/refreshRemoteSessions': { partial: `export const refreshRemoteDeviceSessions=async()=> 'done';` },
+    'src/renderer/hooks/useCCSessions': { partial: `const tasks=[{id:'task-1',title:'整理项目反馈',status:'active',updatedAt:'2026-10-28T10:00:00Z'}, {id:'task-2',title:'完善手机任务入口',status:'active',updatedAt:'2026-10-28T09:00:00Z'}];export const useCCSessions=()=>({sessions:${data}.case==='new'?[]:tasks});export const useCCSessionById=id=>useCCSessions().sessions.find(task=>task.id===id);` },
     'src/renderer/features/bots/botFollowScopes': { partial: `export const useTaskCreatorIndex=()=>new Map(['task-1','task-2'].map(id=>[JSON.stringify([null,id]),new Set([JSON.stringify(['teammate','cindy'])])]));` },
     'src/renderer/contexts/PrRefsContext': { partial: `export const usePrRefsForSession=()=>[]; export const usePrRefsForSessions=ids=>ids.length?[{sessionId:'task-1',owner:'example',repo:'app',prNumber:42,lastSeenAt:${now + 1}}]:[]; export const usePrStatuses=()=>({statuses:new Map([['example/app#42',{ok:true,status:'merged',title:'修复伙伴任务的跨设备入口'}]]),successfulStatuses:new Map()}); export const usePrActions=()=>({registerPrConsumer:()=>()=>{}});` },
     'src/renderer/lib/sessionAttentionStore': { partial: `export const useSessionAttentionKind=id=>id==='task-1'?'done':undefined;` },
     'src/renderer/features/bots/botStore': {
       partial: `export const useBotProfiles=()=>${data}.case==='new'?[]:[{id:'cindy-default',name:'Cindy',templateId:'cindy',status:'active',sessionId:'chat-1'}];export const useBotUnreadCounts=()=>({});`,
     },
-    'src/renderer/features/bots/useRemoteBots': `export const useRemoteCindyIds=()=>new Set(); export const useRemoteBots=()=>${data}.case==='new'?[]:[
+    'src/renderer/features/bots/useRemoteBots': { partial: `export const useRemoteCindyIds=()=>new Set(); export const useRemoteBots=()=>${data}.case==='new'?[]:[
       {id:'cindy-default',name:'Cindy',deviceId:'mini',deviceName:'Mac-mini',online:true,sessionId:'r1',avatar:'',status:'active',lastReplyAt:20,readAt:10},
       {id:'cindy-default',name:'Cindy',deviceId:'mbp',deviceName:'Chris-MBP-M5',online:false,sessionId:'r2',avatar:'',status:'active'},
-      {id:'cindy-default',name:'Cindy',deviceId:'imac',deviceName:'Office iMac',online:false,sessionId:'r3',avatar:'',status:'active'}];`,
+      {id:'cindy-default',name:'Cindy',deviceId:'imac',deviceName:'Office iMac',online:false,sessionId:'r3',avatar:'',status:'active'}];` },
     'src/renderer/features/device-link/useDeviceLinkDeviceList':
-      "export const useDeviceLinkDeviceList=()=>[{deviceId:'self',name:'Mac-Studio',isSelf:true}];",
+      { partial: "export const useDeviceLinkDeviceList=()=>[{deviceId:'self',name:'Mac-Studio',isSelf:true}];" },
     'src/renderer/features/bots/botDelegationHistory': `export const useBotDelegationRecords=()=>${data}.case==='new'?[]:[
       {id:'d1',requestingBotId:'cindy-default',status:'completed',title:'October growth report',childSessionId:'c1',completedAt:${now},updatedAt:${now},
        artifacts:[{path:'reports/October growth report.docx',absolutePath:'/w/reports/October growth report.docx',status:'added'},{path:'src/app.ts',status:'modified'}]},
       {id:'d2',requestingBotId:'cindy-default',status:'completed',title:'Studio local capabilities',childSessionId:'c2',completedAt:${now - 86_400_000},updatedAt:${now - 86_400_000},
-       artifacts:[{path:'Studio capabilities.pdf',absolutePath:'/w/Studio capabilities.pdf',status:'added'},{path:'feedback.xlsx',absolutePath:'/w/feedback.xlsx',status:'added'},{path:'tray.png',absolutePath:'/w/tray.png',status:'added'}]}];`,
+       artifacts:[{path:'Studio capabilities.pdf',absolutePath:'/w/Studio capabilities.pdf',status:'added'},{path:'feedback.xlsx',absolutePath:'/w/feedback.xlsx',status:'added'},{path:'tray.png',absolutePath:'/w/tray.png',status:'added'}]}]; export const useBotDelegationRecord=(sessionId,delegationId)=>({row:sessionId?useBotDelegationRecords().find(record=>record.id===delegationId)??null:null,resolved:Boolean(sessionId),stale:false});`,
   },
   cases: {
     default: { about: 'Cindy on several computers, finished deliverables' },
@@ -48,8 +47,6 @@ export default {
   async check(page, ui) {
     if (ui.case.startsWith('header-')) {
       const header = page.getByTestId(chatActionsInContent(ui) ? 'bot-chat-content-actions' : 'bot-session-content-header');
-      // The modal menu aria-hides the surrounding page while open. Measure its
-      // same native trigger through that intentional accessibility boundary.
       const add = page.getByRole('button', { name: await ui.t('bots.groupChat.addFromChat.triggerFor', { name: 'Cindy' }), exact: true, includeHidden: true });
       const glance = page.getByTestId('bot-glance-button');
       const settings = page.getByRole('button', { name: await ui.t('bots.settings'), exact: true });
@@ -99,7 +96,6 @@ export default {
         assert.equal((await readHeaderIconStyle(glance)).color, states.hover[0].color, 'open glance keeps its selected foreground');
         await ui.capture('header-glance-open', { locator: header });
         await page.keyboard.press('Escape');
-        // Radix restores focus when the exit animation unmounts its content.
         await page.waitForFunction(element => element === document.activeElement, await glance.elementHandle());
         assert.equal(await glance.evaluate(element => element === document.activeElement), true, 'closing returns focus to the same trigger');
       }

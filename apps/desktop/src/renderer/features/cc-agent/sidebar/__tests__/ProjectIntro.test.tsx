@@ -1,15 +1,5 @@
 // @vitest-environment jsdom
 
-// 测试价值
-// - 生产入口与可观察结果：新建项目表单用来决定「先出介绍还是直接出表单」的 useProjectIntro 与
-//   真实的 ProjectIntro，读取真实的本机项目列表；断言介绍是否出现、关闭后是否让位给表单、
-//   是否只对还没有项目的人出现一次。
-// - 规则依据：docs/product-rules/project-settings.md「第一次新建项目的介绍」、
-//   docs/design-rules/feature-introduction.md「每台电脑只出现一次」。
-// - 现有覆盖缺口：ProjectSettingsDialog 没有单测，界面检查页不在 CI 里运行。
-// - 最小失败输入：本机为空但远端发现／任务读取未完成或失败；已有项目；再次新建；编辑项目。
-// - tier：unit（jsdom，进程内，无真实资源）。
-
 import { act, fireEvent, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,7 +11,6 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-/** Stands where ProjectSettingsDialog stands: the introduction first, then the form. */
 function NewProjectEntrance({ create }: { create: boolean }) {
   const [intro, closeIntro] = useProjectIntro(create);
   return intro ? <ProjectIntro open onClose={closeIntro} /> : <form data-project-form="" />;
@@ -30,7 +19,6 @@ function NewProjectEntrance({ create }: { create: boolean }) {
 const intro = () => document.querySelector('[data-feature-intro]');
 const form = () => document.querySelector('[data-project-form]');
 
-/** This computer's project list as the sidebar has loaded it. */
 async function loadProjects(projects: RecentWorkdirEntry[]) {
   Object.assign(window, { electronAPI: { localDb: { recentWorkdirs: { list: async () => projects } } } });
   await recentWorkdirsStore.forceRefresh();
@@ -42,7 +30,6 @@ describe('project introduction', () => {
     remoteProjectsStore.clear();
   });
 
-  // Runs first: nothing has loaded the list yet.
   it('does not treat a project list that has not loaded as empty, and keeps its turn', async () => {
     const early = render(<NewProjectEntrance create />);
     expect(intro()).toBeNull();
@@ -69,7 +56,6 @@ describe('project introduction', () => {
       expect(localStorage.getItem('featureIntro.project.seen')).toBeNull();
       early.unmount();
 
-      // A later opening can introduce projects once discovery and snapshots are known.
       if (settleDiscovery) settleDiscovery();
       else remoteProjectsStore.setDeviceSessions('remote-computer', 'Remote computer', []);
       render(<NewProjectEntrance create />);
@@ -83,7 +69,6 @@ describe('project introduction', () => {
     expect(intro()).not.toBeNull();
     expect(form()).toBeNull();
     act(() => { fireEvent.keyDown(intro()!, { key: 'Escape' }); });
-    // Closing it any way leads on to the form the person asked for.
     expect(intro()).toBeNull();
     expect(form()).not.toBeNull();
     first.unmount();

@@ -2,8 +2,6 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
 type OrcaReportMembers = NonNullable<NonNullable<AgentInputQueuedMessage['orcaReportDelivery']>['members']>;
 
-/** A restored report must still point to the same active Workers, including every
- * member of a coalesced delivery. Its queue snapshot alone conveys no authority. */
 export function readOrcaReportMembers(item: AgentInputQueuedMessage): OrcaReportMembers | undefined {
   if (!item.orcaReportDelivery || item.origin?.kind !== 'orca' || !item.origin.senderSessionId) return undefined;
   const evidence = item.orcaReportDelivery.members ?? [{ clientId: item.clientId,

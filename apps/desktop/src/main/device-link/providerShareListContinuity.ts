@@ -1,13 +1,15 @@
 import { PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareListing, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
 import { createLogger } from '../logger.js';
+import { providerListElapsed, providerListTime, remainingAuthorityGraceMs, type ProviderListTime } from './providerShareListAuthority.js';
 
-interface ConfirmedAt { wall: number; mono: number; }
+type ConfirmedAt = ProviderListTime;
 interface AuthorityObservation {
   received: boolean;
   incomplete: boolean;
   unavailableAll?: true;
   retainedShareIds?: ReadonlySet<string>;
-  receivedList?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareReceived[]; confirmedAt?: ConfirmedAt };
+  receivedList?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareReceived[];
+    confirmedAt?: ConfirmedAt; previousConfirmation?: ConfirmedAt; previouslyListedShareIds?: ReadonlySet<string> };
   shareIds: ReadonlySet<string>;
   unavailableSources?: ReadonlySet<string>;
   isCurrent(): boolean;
@@ -16,9 +18,6 @@ interface AuthorityObservation {
 const authorityListeners = new Set<(event: AuthorityObservation) => void>();
 const log = createLogger('provider-share:authority');
 
-/** Every list reader, including roster export, observes the same authority.
- * Publish revocation synchronously before returning a partial view or throwing;
- * callers may discard that view but cannot discard completed refusal evidence. */
 export function publishProviderShareAuthorityObservation(event: AuthorityObservation): void {
   if ((!event.shareIds.size && !event.unavailableSources?.size && !event.incomplete && !event.owned && !event.receivedList) || !event.isCurrent()) return;
   for (const listener of authorityListeners) {
@@ -31,7 +30,6 @@ export function onProviderShareAuthorityObservation(listener: (event: AuthorityO
   return () => { authorityListeners.delete(listener); };
 }
 
-/** Carries only bounded local identifiers when aggregate validation fails. */
 export class ProviderShareListUnavailableError extends Error {
   constructor(readonly unavailableShareIds: readonly string[], readonly authorityCurrent?: () => boolean,
     message = 'Provider share authority response could not be validated') {
@@ -39,22 +37,20 @@ export class ProviderShareListUnavailableError extends Error {
   }
 }
 
-/** A local, owner-runtime lease. Both clocks close it; reads and failed polls do
- * not extend it. The timer withdraws idle access even while REST is hanging. */
 export class ProviderShareListContinuity {
   private budgets = new Map<string, number>();
-  private wall = 0;
-  private mono = 0;
+  private budgetStart?: ProviderListTime;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly expired: () => void) {}
+  constructor(private readonly expired: () => void, private readonly now = providerListTime) {}
 
-  update(list: ProviderShareListing<unknown>, wall: number, mono: number): void {
-    const previousElapsed = this.latchExpired();
+  update(list: ProviderShareListing<unknown>, wall: number, mono: number, suspendedMs?: number): void {
+    const previousElapsed = this.latchExpired(), now = this.now();
+    const requestElapsed = providerListElapsed({ wall, mono, suspendedMs }, now);
     const retained = new Set(list.retainedShareIds);
     const next = new Map<string, number>();
     for (const item of list.shareBudgets ?? []) {
-      const incoming = Math.max(0, Math.min(PROVIDER_SHARE_AUTHORITY_GRACE_MS, item.remainingMs));
+      const incoming = Math.max(0, Math.min(PROVIDER_SHARE_AUTHORITY_GRACE_MS, item.remainingMs) - requestElapsed);
       const previous = this.budgets.get(item.shareId);
       const bounded = retained.has(item.shareId) && previous !== undefined
         ? Math.min(Math.max(0, previous - previousElapsed), incoming)
@@ -65,33 +61,25 @@ export class ProviderShareListContinuity {
       if (this.budgets.get(id) === 0 && !next.has(id)) next.set(id, 0);
     }
     this.budgets = next;
-    this.wall = wall;
-    this.mono = mono;
+    this.budgetStart = now;
     this.latchExpired();
     this.schedule();
   }
 
-  /** A completed source renews only its own verified rows, before other sources
-   * finish. Rebase every other budget without adding any time to it. */
   confirm(shareIds: readonly string[], confirmedAt: ConfirmedAt): void {
     if (!shareIds.length) return;
-    const elapsed = this.latchExpired(), wall = Date.now(), mono = performance.now();
+    const elapsed = this.latchExpired(), now = this.now();
     this.budgets = new Map([...this.budgets].map(([id, budget]) => [id, Math.max(0, budget - elapsed)]));
-    this.wall = wall;
-    this.mono = mono;
-    const remaining = Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
-      - Math.max(0, wall - confirmedAt.wall, mono - confirmedAt.mono));
+    this.budgetStart = now;
+    const remaining = remainingAuthorityGraceMs({ ...confirmedAt }, now);
     for (const id of shareIds) this.budgets.set(id, remaining);
     this.schedule();
-    // A wall-clock jump or delayed event loop may have exhausted another
-    // source before its old timer ran. Replacing that timer must deliver the
-    // withdrawal now, even though only positive budgets have a next deadline.
     if (this.unavailable().size) this.expired();
   }
 
   private schedule(): void {
     this.stop();
-    const nextExpiry = this.nextExpiry();
+    const nextExpiry = this.nextExpiryMs();
     if (nextExpiry !== undefined) {
       let withdrawn = this.unavailable();
       const expire = () => {
@@ -101,22 +89,19 @@ export class ProviderShareListContinuity {
           withdrawn = unavailable;
           this.expired();
         }
-        const remaining = this.nextExpiry();
+        const remaining = this.nextExpiryMs();
         if (remaining !== undefined) this.timer = setTimeout(expire, Math.min(1_000, Math.max(1, Math.ceil(remaining))));
         this.timer?.unref?.();
       };
-      // Reuse the one local timer to notice wall/monotonic clock divergence,
-      // including resume. This does not poll REST or extend either deadline.
       this.timer = setTimeout(expire, Math.min(1_000, Math.max(1, Math.ceil(nextExpiry))));
       this.timer.unref?.();
     }
   }
 
   private elapsed(): number {
-    return Math.max(0, Date.now() - this.wall, performance.now() - this.mono);
+    return this.budgetStart ? providerListElapsed(this.budgetStart, this.now()) : 0;
   }
 
-  /** Once either clock closes a budget, zero it so a later wall rollback cannot reopen it. */
   private latchExpired(): number {
     const elapsed = this.elapsed();
     for (const [id, budget] of this.budgets) {
@@ -125,10 +110,17 @@ export class ProviderShareListContinuity {
     return elapsed;
   }
 
-  private nextExpiry(): number | undefined {
+  nextExpiryMs(exclude?: ReadonlySet<string>): number | undefined {
     const elapsed = this.latchExpired();
-    const remaining = [...this.budgets.values()].map(budget => budget - elapsed).filter(value => value > 0);
-    return remaining.length ? Math.min(...remaining) : undefined;
+    let min: number | undefined;
+    for (const [id, budget] of this.budgets) {
+      if (exclude?.has(id)) continue;
+      const remaining = budget - elapsed;
+      if (remaining > 0 && (min === undefined || remaining < min)) {
+        min = remaining;
+      }
+    }
+    return min;
   }
 
   unavailable(): ReadonlySet<string> {

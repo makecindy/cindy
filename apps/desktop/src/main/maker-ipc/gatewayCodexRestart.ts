@@ -9,7 +9,6 @@ export interface GatewayCodexRestartDeps {
   logger?: DeferredCodexRestartDeps['logger'];
 }
 
-/** Reuse idle retry per gateway host so one busy host cannot delay other consumers. */
 export class GatewayCodexRestartService {
   private readonly hosts = new Map<string, DeferredCodexRestartService>();
 
@@ -33,8 +32,6 @@ export class GatewayCodexRestartService {
       }
       service.schedule('Cindy AI key changed');
     }
-    // Keep credential persistence independent of host coordination. The caller
-    // commits the matching endpoint before the guarded asynchronous refresh.
     queueMicrotask(() => this.onSessionSettled());
   }
 
@@ -42,8 +39,11 @@ export class GatewayCodexRestartService {
     for (const service of this.hosts.values()) service.onSessionSettled();
   }
 
-  async flushBeforeLocalCodexSessionStart(): Promise<void> {
-    await Promise.all([...this.hosts.values()].map(service => service.flushBeforeLocalCodexSessionStart()));
+  async flushBeforeLocalCodexSessionStart(): Promise<boolean> {
+    const hadPendingRestarts = await Promise.all(
+      [...this.hosts.values()].map(service => service.flushBeforeLocalCodexSessionStart()),
+    );
+    return hadPendingRestarts.includes(true);
   }
 
   isSessionRestarting(sessionId: string): boolean {

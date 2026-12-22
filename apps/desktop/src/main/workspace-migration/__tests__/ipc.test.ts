@@ -1,16 +1,9 @@
-/**
- * Test value (#10568): verifies desktop IPC grant boundary, candidate target derivation,
- * schedule/relaunch, cancel, and personal-preview guard against the real workspace migration service.
- * Previous tests only covered MCP/service layers without folder-picker grant enforcement.
- * Minimum failures: invalid/expired grant, overlapping target error projection, owner switch,
- * and restart delegation. Unit tier; isolated temp dirs, no Electron window.
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createWorkspaceMigrationIpcHandlers } from '../ipc.js';
+import { createWorkspaceMigrationCommands } from '../ipc.js';
 import { provisionDecoupledWorkspace } from '../service.js';
 import * as processIdentity from '../../desktopProcessIdentity.js';
 
@@ -38,12 +31,12 @@ afterEach(async () => {
   await fs.rm(temporary, { recursive: true, force: true });
 });
 
-function createHarness(overrides: Partial<Parameters<typeof createWorkspaceMigrationIpcHandlers>[0]> = {}) {
+function createHarness(overrides: Partial<Parameters<typeof createWorkspaceMigrationCommands>[0]> = {}) {
   let ownerCurrent = true;
   let currentNow = 1_700_000_000_000;
   const relaunch = vi.fn();
   const selectTargetParentDirectory = vi.fn(async () => targetParent);
-  const handlers = createWorkspaceMigrationIpcHandlers({
+  const handlers = createWorkspaceMigrationCommands({
     captureOwner: () => ({ ownerId: 'owner-1', scopeKey: 'scope-1', ownerRoot }),
     isOwnerCurrent: () => ownerCurrent,
     canSchedule: () => true,
@@ -82,7 +75,6 @@ describe('workspace migration desktop IPC handlers', () => {
   });
   it('derives a fresh target subfolder, mints a grant, schedules, and supports cancel & restart', async () => {
     const { handlers, relaunch } = createHarness();
-    // Pre-create first candidate so collision suffix -2 is exercised.
     await fs.mkdir(path.join(targetParent, `${botId}-workspace`));
 
     const chosen = await handlers.chooseTarget(botId);

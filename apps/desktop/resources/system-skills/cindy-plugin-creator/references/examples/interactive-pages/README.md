@@ -1,4 +1,4 @@
-# 交互页面示例
+# 插件交互视图示例
 
 先读[编写指南 §4.23](../../plugin-interactive-pages.md)，需要字段或方法时查[参考](REFERENCE.md)。
 这些都是作者源码，不会自动安装或发布。使用标准 SDK 导入，不需要构建 SDK。
@@ -11,7 +11,7 @@
 | `loader/` | 后端或 Cindy AI 生成完整页面；页面脚本查询 JSON、保存记录、切换内容 |
 | `static/` | 包内静态表单，打开后编辑并保存 |
 | `files/` | 按需裁剪的文件、进度、导出、消息及显示能力示例 |
-| `PAGE-GENERATION.md` | 《Cindy MCP Apps 页面生成手册》，交给生成页面的 LLM；宿主用 `ghost_forge_guide({section:"pages"})` 提供同一份，loader 的 show_page 说明指向它 |
+| `PAGE-GENERATION.md` | 《Cindy 交互视图生成手册》，交给生成页面的 LLM；宿主用 `ghost_forge_guide({section:"pages"})` 提供同一份，loader 的 show_page 说明指向它 |
 
 每个目录的 ghost.json、main.js、ui/page.html 构成独立插件。files 另有 settings.html
 和 settings.js，用来配置自己的后端凭证；其中网络和文件操作不是默认自动执行的。
@@ -120,3 +120,7 @@ upload_files。工具检查它确实来自本次插件运行期间的选择，�
 
 本地文件操作在手机和远程查看端可能不可用，应提示回执行电脑操作，不伪装成功。
 详细限额见[参考](REFERENCE.md#文件)。
+
+### 将单文件示例拆成本机页面
+
+例如保留 `static/ui/page.html`，把入口样式和脚本拆成同目录下的 `style.css` 和 `page.js`，在该资源的 `file: "ui/page.html"` 旁加 `assetRoot: "ui"`。HTML 使用 `<link rel="stylesheet" href="./style.css">` 和 `<script type="module" src="./page.js"></script>`。模块可以继续相对导入其它模块。需要在远程电脑或手机展示时，沿用这里的单文件构建，并省略该资源的 `assetRoot`。

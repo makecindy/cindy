@@ -1,25 +1,9 @@
-/**
- * usageDeviceRows — 用量历史跨设备合并的 wire 契约与被控端读取。
- *
- * 设置 → 用量历史默认合并同账号所有电脑的用量。每台电脑的真相只在它自己的
- * daily_spend / daily_model_usage 里,控制端经 device-link 调用
- * `maker:usage:device-rows` 拉取**原始行**(不是聚合后的 payload),在本机与
- * 自己的行合并后重新聚合 —— streak / 订阅估算 / 币种折叠全部沿用本机同一条链路,
- * 不需要拼接两份已聚合的结果。
- *
- * 请求:`[{ sinceDay?: 'YYYY-MM-DD' }]`。给出 sinceDay 时只回该日(含)之后的行,
- * 控制端据此增量同步;缺省回全部历史。
- * 响应:`{ format: 'usage-device-rows-v1', todayKey, sinceDay, rowsGz }`,
- * rowsGz = gzip(JSON({ spendDays, modelRows })) 的 base64 —— 新 channel 两端同代次,
- * 控制端恒可解 gzip(同 git-review:remote-op 的超帧预判口径);压缩后仍超预算回
- * `{ format, oversize: true }`,不裸炸 FRAME_TOO_LARGE。
- * 老被控端没有该 channel → CHANNEL_NOT_ALLOWED,控制端标记「版本过旧」。
- */
-
+import { parseProviderYears, type ProviderYears } from '@cindy/maker-shared/recap-connections';
 import { randomUUID } from 'node:crypto';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
 
+import { providerYears } from './recapProviderYears.js';
 import { normalizeRegionalMoney, type RegionalMoney } from '../../shared/regionalMoney.js';
 import type { DailyModelUsageRow } from '../localDb/dailyModelUsage.js';
 import type { DailySessionUsageRow, UsageTaskMeta } from '../localDb/dailySessionUsage.js';
@@ -28,9 +12,7 @@ const gzipAsync = promisify(gzipCb);
 const gunzipAsync = promisify(gunzipCb);
 
 export const USAGE_DEVICE_ROWS_FORMAT = 'usage-device-rows-v1';
-/** relay 单帧 2MiB;留出信封与 base64 膨胀余量。 */
 const MAX_ROWS_GZ_BASE64_BYTES = 1_500_000;
-/** 解压后上限:防止损坏或恶意回复在控制端撑爆内存。 */
 const MAX_ROWS_JSON_BYTES = 32 * 1024 * 1024;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -40,11 +22,10 @@ export interface UsageSpendDayRow {
 }
 
 export interface UsageDeviceRows {
+  providerYears?: ProviderYears;
   spendDays: UsageSpendDayRow[];
   modelRows: DailyModelUsageRow[];
-  /** 每日 × 任务 token(「最耗 token 的任务」按范围统计用)。 */
   sessionRows: DailySessionUsageRow[];
-  /** sessionRows 涉及任务的元数据(标题 / 模型等取任务当前值)。 */
   tasks: UsageTaskMeta[];
 }
 
@@ -76,15 +57,12 @@ export type UsageDeviceRowsResponse =
   | { format: typeof USAGE_DEVICE_ROWS_FORMAT; oversize: true };
 
 export interface UsageDeviceRowsReaderDeps {
+  getProviderYears?(): ProviderYears | undefined;
   getAllSpendDays(): Promise<UsageSpendDayRow[]>;
   getModelUsageSince(sinceDayKey: string): Promise<DailyModelUsageRow[]>;
   getSessionUsageSince(
     sinceDayKey: string,
   ): Promise<{ rows: DailySessionUsageRow[]; tasks: UsageTaskMeta[] }>;
-  /**
-   * 远端可见的任务 id。任务标题等元数据要离开本机,必须经过与会话列表相同的
-   * 远端 Bot 可见性边界(隐藏 / 已停用伙伴的任务不外发)。
-   */
   remoteVisibleTaskIds(sessionIds: readonly string[]): Promise<ReadonlySet<string>>;
   todayKey(): string;
   taskDeltaCache?: UsageTaskDeltaCache;
@@ -97,11 +75,6 @@ function isTaskBaseToken(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 128;
 }
 
-/**
- * 被控端任务元数据增量基准缓存(按账号 scope 严格隔离,有界 LRU):
- * 新控制端带 `tasksBase` 时只回变更/新增的任务元数据与已移除 id,避免每分钟增量同步重传数千条未改动的历史任务元数据;
- * 旧控制端不带 `tasksBase`,或重启/淘汰未命中时回完整集合,保持双向无损兼容。
- */
 export function createUsageTaskDeltaCache(maxSnapshots = MAX_TASK_DELTA_SNAPSHOTS): UsageTaskDeltaCache {
   const limit = Math.max(1, maxSnapshots);
   const entries = new Map<string, { scopeKey: string; token: string; byId: Map<string, string> }>();
@@ -161,51 +134,62 @@ export function isDayKey(value: unknown): value is string {
 export interface UsageDeviceRowsRequest {
   sinceDay: string | null;
   tasksBase?: string | null;
+  modelsOnly?: boolean;
 }
 
-/** 解析被控端请求参数;非法时返回 null(由 IPC handler 转成 INVALID_PARAMS)。 */
 export function parseUsageDeviceRowsRequest(arg: unknown): UsageDeviceRowsRequest | null {
   if (arg === undefined || arg === null) return { sinceDay: null };
   if (typeof arg !== 'object' || Array.isArray(arg)) return null;
-  const raw = arg as { sinceDay?: unknown; tasksBase?: unknown };
+  const raw = arg as { sinceDay?: unknown; tasksBase?: unknown; modelsOnly?: unknown };
   const sinceDay = raw.sinceDay;
   if (sinceDay !== undefined && sinceDay !== null && !isDayKey(sinceDay)) return null;
   const tasksBase = isTaskBaseToken(raw.tasksBase) ? raw.tasksBase : undefined;
   return {
     sinceDay: sinceDay ?? null,
     ...(tasksBase ? { tasksBase } : {}),
+    ...(raw.modelsOnly === true ? { modelsOnly: true } : {}),
   };
 }
 
-/** 被控端:读本机原始用量行并编码成 wire 响应。 */
 export async function readUsageDeviceRows(
   deps: UsageDeviceRowsReaderDeps,
   request: UsageDeviceRowsRequest,
 ): Promise<UsageDeviceRowsResponse> {
   const todayKey = deps.todayKey();
+  const recorded = deps.getProviderYears?.();
   const sinceDay = request.sinceDay;
   const [spendDays, modelRows, sessionUsage] = await Promise.all([
-    deps.getAllSpendDays(),
+    request.modelsOnly ? [] : deps.getAllSpendDays(),
     deps.getModelUsageSince(sinceDay ?? '0000-01-01'),
-    deps.getSessionUsageSince(sinceDay ?? '0000-01-01'),
+    request.modelsOnly ? { tasks: [], rows: [] } : deps.getSessionUsageSince(sinceDay ?? '0000-01-01'),
   ]);
-  const visible = await deps.remoteVisibleTaskIds(sessionUsage.tasks.map((task) => task.sessionId));
+  const visible = request.modelsOnly ? new Set<string>() : await deps.remoteVisibleTaskIds(sessionUsage.tasks.map((task) => task.sessionId));
   const visibleTasks = sessionUsage.tasks.filter((task) => visible.has(task.sessionId));
-  const encodedTasks = deps.taskDeltaCache
+  const encodedTasks = !request.modelsOnly && deps.taskDeltaCache
     ? deps.taskDeltaCache.encode(
         deps.scopeKey?.() ?? 'default',
         sinceDay ? request.tasksBase : null,
         visibleTasks,
       )
     : { tasks: visibleTasks, tasksToken: undefined, tasksDelta: undefined };
-  const rows: UsageDeviceRows = {
+  const rows = {
     spendDays: sinceDay ? spendDays.filter((row) => row.day >= sinceDay) : spendDays,
-    modelRows,
+    modelRows: request.modelsOnly
+      ? modelRows.map(({ day, agentKind, model, inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens }) =>
+          ({ day, agentKind, model, inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens }))
+      : modelRows,
     sessionRows: sessionUsage.rows.filter((row) => visible.has(row.sessionId)),
     tasks: encodedTasks.tasks,
   };
-  const rowsGz = (await gzipAsync(Buffer.from(JSON.stringify(rows), 'utf8'))).toString('base64');
-  if (Buffer.byteLength(rowsGz, 'utf8') > MAX_ROWS_GZ_BASE64_BYTES) {
+  const years = parseProviderYears(request.modelsOnly ? providerYears(modelRows, todayKey, recorded) : recorded);
+  const encode = async (summary?: ProviderYears) => {
+    const json = Buffer.from(JSON.stringify({ ...rows, providerYears: summary }), 'utf8');
+    if (json.length > MAX_ROWS_JSON_BYTES) return null;
+    const compressed = (await gzipAsync(json)).toString('base64');
+    return compressed.length <= MAX_ROWS_GZ_BASE64_BYTES ? compressed : null;
+  };
+  const rowsGz = (years ? await encode(years) : null) ?? await encode();
+  if (!rowsGz) {
     return { format: USAGE_DEVICE_ROWS_FORMAT, oversize: true };
   }
   return {
@@ -218,10 +202,8 @@ export async function readUsageDeviceRows(
   };
 }
 
-/** JavaScript Date 能表示的最大 Unix 毫秒;超出时 toISOString / Intl 格式化会抛 RangeError。 */
 const MAX_DATE_MS = 8.64e15;
 
-/** 跨设备 / 磁盘来的时间戳:只接受 Date 能表示的正 Unix 毫秒。 */
 export function isUnixMs(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= MAX_DATE_MS;
 }
@@ -241,10 +223,10 @@ function isAgentKind(value: unknown): value is DailyModelUsageRow['agentKind'] {
   );
 }
 
-/** 控制端和缓存共用的逐行校验:远端 / 磁盘数据一律当不可信输入。 */
 export function sanitizeUsageDeviceRows(value: unknown): UsageDeviceRows | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as {
+    providerYears?: unknown;
     spendDays?: unknown;
     modelRows?: unknown;
     sessionRows?: unknown;
@@ -273,6 +255,7 @@ export function sanitizeUsageDeviceRows(value: unknown): UsageDeviceRows | null 
         : {}),
       ...(isShortString(row.source) ? { source: row.source } : {}),
       ...(isShortString(row.providerId) ? { providerId: row.providerId } : {}),
+      ...(row.agentKind === 'acp' && isShortString(row.engineName) ? { engineName: row.engineName } : {}),
       ...(row.agentKind === 'acp' && row.acpMissingPrice === true ? { acpMissingPrice: true } : {}),
       model: row.model,
       money,
@@ -306,14 +289,14 @@ export function sanitizeUsageDeviceRows(value: unknown): UsageDeviceRows | null 
       lastActiveAt: isUnixMs(task.lastActiveAt) ? task.lastActiveAt : 0,
     });
   }
-  return { spendDays, modelRows, sessionRows, tasks };
+  const providerYears = parseProviderYears(raw.providerYears);
+  return { spendDays, modelRows, sessionRows, tasks, ...(providerYears ? { providerYears } : {}) };
 }
 
 function isShortString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 256;
 }
 
-/** 控制端:解码并校验 wire 响应。oversize 返回 'oversize';格式不对返回 null。 */
 export async function decodeUsageDeviceRowsResponse(
   value: unknown,
 ): Promise<

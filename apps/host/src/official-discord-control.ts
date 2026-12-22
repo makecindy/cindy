@@ -1,31 +1,28 @@
-import type { HookControlManager } from '../../desktop/src/main/hook-control/manager.js';
 import type { HookIdentityRejection } from '../../desktop/src/main/hook-control/transport.js';
 import type { ProviderHookView } from '../../desktop/src/shared/hookControlIpc.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import { createOfficialBindingControl, officialBindingDeadlineMs, type OfficialBindingControlPorts } from './official-binding-control.js';
 
 type Rejection = HookIdentityRejection
   | { stage: 'negotiation'; code: 'DISCORD_CAPABILITY_UNAVAILABLE' }
   | { stage: 'binding'; code: 'DISCORD_BINDING_REJECTED' | 'DISCORD_DEVICE_IDENTITY_REJECTED' };
 
-interface Ports {
-  manager: HookControlManager;
-  assertCurrent(): void;
-  isListening(): boolean;
+interface Ports extends OfficialBindingControlPorts {
   getUrl(): string;
   report(rejection: Rejection): void;
 }
 
 const provider = 'discord' as const;
-const deadlineMs = 30_000;
 
-export function createHostOfficialDiscordControl({ manager, assertCurrent, isListening, getUrl, report }: Ports) {
-  const snapshot = () => manager.snapshot().discord;
-  const isAuthoritative = () => manager.providerBindingIsCurrent(provider);
-  const observers = new Set<() => void>();
+export function createHostOfficialDiscordControl(ports: Ports) {
+  const { manager, assertCurrent, isListening, getUrl, report } = ports;
+  const binding = createOfficialBindingControl(ports, {
+    provider, label: 'Official Discord', statusAdvice: 'query local status', reconcile,
+  });
+  const { snapshot, isAuthoritative } = binding;
   let attempt: { id: string | null } | null = null;
   let rejection: Rejection | null = null;
   let busy = false;
-  let reconcileQueued = false;
 
   function recordRejection(failure: Rejection) {
     rejection = failure;
@@ -33,80 +30,37 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
   }
 
   function cancel() {
-    const row = snapshot().binding;
-    if (!attempt?.id || row?.attemptId !== attempt.id) return false;
-    if (!manager.providerBindCancel(provider)) return false;
+    if (!binding.cancelAttempt(attempt?.id)) return false;
     attempt = null;
     return true;
   }
 
   function disableUnused(view = snapshot()) {
-    // A code can be claimed on the server while this Host is disconnected.
     if (!busy && !attempt && view.enabled && view.binding?.state !== 'confirmed' && isAuthoritative()) {
       manager.setProviderEnabled(provider, false);
     }
   }
 
-  function notify(view?: ProviderHookView) {
-    for (const check of observers) check();
-    if (reconcileQueued || !isListening() ||
-        (view && !attempt && (!view.enabled || view.binding?.state === 'confirmed'))) return;
-    reconcileQueued = true;
-    queueMicrotask(() => {
-      reconcileQueued = false;
-      try {
-        assertCurrent();
-        if (!isListening()) return;
-        const view = snapshot();
-        const row = view.binding;
-        const matchesAttempt = attempt?.id != null && row?.attemptId === attempt.id;
-        if (matchesAttempt && row.state === 'awaiting_confirmation') {
-          // The server still requires confirmation in Discord. This CLI never authorizes replacement.
-          cancel();
-        }
-        const stillActive = matchesAttempt && (row.state === 'pending' || row.state === 'awaiting_confirmation');
-        // The manager clears the code on disconnect. Keep the ID for a replacement notice on the next connection.
-        const reconnecting = row?.state === 'failed' && row.reason === 'connection-changed' && !isAuthoritative();
-        if (attempt && !busy && !stillActive && !reconnecting) {
-          if (matchesAttempt && (row.state === 'denied' ||
-              (row.state === 'failed' && row.reason !== 'cancelled' && row.reason !== 'connection-changed'))) {
-            recordRejection({ stage: 'binding', code: 'DISCORD_BINDING_REJECTED' });
-          }
-          attempt = null;
-        }
-        disableUnused(view);
-      } catch { /* The owner boundary owns shutdown. */ }
-    });
+  function reconcile(view: ProviderHookView) {
+    const row = view.binding;
+    const matchesAttempt = attempt?.id != null && row?.attemptId === attempt.id;
+    if (matchesAttempt && row.state === 'awaiting_confirmation') {
+      cancel();
+    }
+    const stillActive = matchesAttempt && (row.state === 'pending' || row.state === 'awaiting_confirmation');
+    const reconnecting = row?.state === 'failed' && row.reason === 'connection-changed' && !isAuthoritative();
+    if (attempt && !busy && !stillActive && !reconnecting) {
+      if (matchesAttempt && (row.state === 'denied' ||
+          (row.state === 'failed' && row.reason !== 'cancelled' && row.reason !== 'connection-changed'))) {
+        recordRejection({ stage: 'binding', code: 'DISCORD_BINDING_REJECTED' });
+      }
+      attempt = null;
+    }
+    disableUnused(view);
   }
 
-  function waitFor(signal: AbortSignal, ready: (view: ProviderHookView) => boolean) {
-    return new Promise<ProviderHookView>((resolve, rejectWait) => {
-      function cleanup() {
-        observers.delete(check);
-        signal.removeEventListener('abort', check);
-      }
-      function check() {
-        try {
-          assertCurrent();
-          if (!isListening() || signal.aborted) {
-            throwIpcError('PRECONDITION_FAILED', 'Official Discord result unknown; query local status');
-          }
-          const view = snapshot();
-          if (view.status === 'error' || view.status === 'standby') {
-            throwIpcError('PRECONDITION_FAILED', 'Official Discord connection unavailable');
-          }
-          if (!ready(view)) return;
-          cleanup();
-          resolve(view);
-        } catch (error) {
-          cleanup();
-          rejectWait(error);
-        }
-      }
-      observers.add(check);
-      signal.addEventListener('abort', check, { once: true });
-      check();
-    });
+  function notify(view?: ProviderHookView) {
+    binding.notify(isListening() && (!view || !!attempt || (view.enabled && view.binding?.state !== 'confirmed')));
   }
 
   function list() {
@@ -130,13 +84,12 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
     }
     busy = true;
     rejection = null;
-    const signal = AbortSignal.timeout(deadlineMs);
+    const signal = AbortSignal.timeout(officialBindingDeadlineMs);
     const current = { id: null as string | null };
     let startSent = false;
     try {
       if (!initialView.enabled) manager.setProviderEnabled(provider, true);
-      const view = await waitFor(signal, next => isAuthoritative() ||
-        (next.status === 'connected' && !next.available && !next.capabilityPending));
+      const view = await binding.waitForAdmission(signal);
       assertCurrent();
       if (!isAuthoritative()) {
         recordRejection({ stage: 'negotiation', code: 'DISCORD_CAPABILITY_UNAVAILABLE' });
@@ -147,7 +100,7 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
       }
       startSent = true;
       attempt = current;
-      const next = await waitFor(signal, ({ binding }) =>
+      const next = await binding.waitFor(signal, ({ binding }) =>
         Boolean(binding?.attemptId || binding?.state === 'confirmed' || binding?.state === 'failed'));
       assertCurrent();
       const row = next.binding;
@@ -171,10 +124,8 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
       try {
         assertCurrent();
         cancel();
-        // Failed initial admission can leave an enabled lane with no snapshot.
-        // Only undo a connection opened here that never sent a binding request.
         if (!initialView.enabled && !startSent && isListening()) manager.setProviderEnabled(provider, false);
-      } catch { /* The owner boundary owns shutdown. */ }
+      } catch { }
       attempt = null;
       throw error;
     } finally {
@@ -190,8 +141,8 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
     }
     busy = true;
     try {
-      await waitFor(AbortSignal.timeout(deadlineMs), next =>
-        isAuthoritative() && (next.binding?.state !== 'confirmed' || next.binding.bindingId !== bindingId));
+      await binding.waitForAuthoritative(AbortSignal.timeout(officialBindingDeadlineMs), next =>
+        next.binding?.state !== 'confirmed' || next.binding.bindingId !== bindingId);
       assertCurrent();
     } finally {
       busy = false;

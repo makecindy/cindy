@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 远程 Agent 的收藏(model-selector-unified §1.5「远程收藏按被控电脑共享」):浏览另一台电脑的目录时,
- * 收藏仍读写任务所在电脑那一份列表,运行位置编进 providerId。锁住:
- *   1. 只投影编码成那台电脑的条目,并还原成那台的真实 providerId;
- *   2. 新增编码后写进 home,编辑 / 删除只认属于那台的锚点;
- *   3. 编码成任务所在电脑自己的条目按普通收藏用;分享的设备 id 不认;
- *   4. 编码后的 providerId 仍能经既有收藏同步协议(≤512)发给远程控制端。
- */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -75,7 +67,6 @@ describe('favorites of another computer live in the home list', () => {
       agentDeviceFavoriteSource({ deviceId: 'device-c', providerId: 'anthropic' }),
     );
     expect(studio.result.current.items).toEqual([{ ...config, uid: stored[1]!.uid }]);
-    // 另一台电脑看不到 device-c 的收藏;同配置在本机与 device-c 是两条。
     const office = mountLocal('device-d');
     expect(office.result.current.items).toEqual([]);
     act(() => {
@@ -104,7 +95,6 @@ describe('favorites of another computer live in the home list', () => {
       providerId: 'anthropic',
       effort: 'low',
     });
-    // 本机那条的锚点不能经那台电脑的视图改动或删除。
     expect(() => studio.result.current.store.remove(localUid)).toThrow();
     expect(() => studio.result.current.store.update(localUid, { effort: 'low' })).toThrow();
     act(() => {
@@ -129,7 +119,6 @@ describe('favorites of another computer live in the home list', () => {
       'openai',
       'anthropic',
     ]);
-    // 浏览任务所在电脑自己 = home 视图,不当作另一台电脑。
     home.rerender({ deviceId: 'home-pc' });
     expect(home.result.current.items.map((item) => item.providerId)[1]).toBe('openai');
     expect(agentDeviceOfFavorite(listModelFavorites()[1]!.providerId, 'home-pc')).toBeNull();
@@ -138,7 +127,6 @@ describe('favorites of another computer live in the home list', () => {
       providerId: 'anthropic',
     });
     expect(agentDeviceOfFavorite('anthropic', null)).toBeNull();
-    // 分享的设备 id 有自己的收藏存储,不认这种编码。
     expect(
       agentDeviceOfFavorite(
         agentDeviceFavoriteSource({ deviceId: 'share:abc', providerId: 'p' }),

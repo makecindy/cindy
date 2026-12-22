@@ -5,8 +5,6 @@ import { newSessionAttachment, newSessionDraft } from './fixtures/newSession';
 import type { NewSessionDraft } from '@/session/newSession';
 import type { RemoteSerializedAttachment } from '@/session/types';
 
-// Unit: a share may finish uploading before the first computer is selected.
-// Preserve those bytes on initial/same-host selection, discard only on a real switch.
 const discard = vi.hoisted(() => vi.fn());
 vi.mock('@/session/mobileAttachmentUpload', () => ({ discardMobileUploadedAttachment: discard }));
 

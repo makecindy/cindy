@@ -12,7 +12,6 @@ import type { MobileHomePresentation } from "@/session/mobileHome";
 import type { RemoteSessionListItem } from "@/session/sessionList";
 import { deviceDisplayName } from "@/device-link/deviceName";
 
-// Source-fragment assertions must also work with Windows CRLF checkouts.
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, "\n");
 
@@ -46,11 +45,6 @@ describe("remote task suggestions visibility", () => {
         }),
       ),
     ).toEqual(["footer", "footer", "footer", null, null, "footer"]);
-  });
-  // Unit: the saved footer override must not suppress the zero-task welcome.
-  it("applies a saved dismissal only to the footer", () => {
-    expect([0, 1, 2, 3, 4].map((count) => mode(count, { footerDismissed: true })))
-      .toEqual(["empty", null, null, null, null]);
   });
   it("does not offer tasks on an unavailable or unsettled device", () => {
     for (const count of [0, 1, 3, 4])
@@ -146,7 +140,6 @@ describe("home recommendation connection readiness", () => {
       expect(mode(count, { ready: ready("stopped") })).toBeNull();
       expect(mode(count, { ready: ready("connecting") })).toBeNull();
       expect(mode(count, { ready: ready("online", { kind: "unstable" }) })).toBeNull();
-      // All-devices and explicitly selected-device views share the target recovery gate.
       for (const selected of [null, "computer"]) {
         expect(mode(count, { ready: ready("online", null, ["computer"], selected) })).toBeNull();
         expect(mode(count, { ready: ready("online", null, ["another-computer"], selected) })).toBe(count === 0 ? "empty" : "footer");

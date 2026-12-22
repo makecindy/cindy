@@ -30,6 +30,7 @@ import {
 import {
   countUnreadRuns,
   displayRunsForMobile,
+  showsExpiredScheduleRetention,
   summarizeRun,
   summarizeSchedule,
 } from '@cindy/maker-shared/schedule-model';
@@ -63,6 +64,7 @@ import {
 } from '@/theme';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import { automationStatusTone, type HostedAutomationItem } from './automationsModel';
+import { MAX_RUNS_LIMIT } from './useAutomationsData';
 
 const PROMPT_COLLAPSED_LINES = 4;
 const PROMPT_COLLAPSE_CHAR_THRESHOLD = 120;
@@ -106,6 +108,7 @@ export interface AutomationDetailProps {
   runsLoadingMore?: boolean;
   hasMoreRuns?: boolean;
   runsError: string | null;
+  runNotice?: string;
   busy: boolean;
   hideHeaderTitle?: boolean;
   onRunNow(): void;
@@ -236,13 +239,6 @@ type DetailScrollContainerProps = Pick<
   'style' | 'contentContainerStyle' | 'keyboardShouldPersistTaps' | 'testID'
 >;
 
-/**
- * Virtualized detail list shared by Android/non-iOS bottom-sheet modal and wide-screen side pane,
- * aligned with iOS section architecture:
- * Hero summary -> Prominent Run Now CTA -> Grouped Pause/Edit rows -> Linked task ->
- * Configuration -> Virtualized Recent Runs (swipe-to-delete + pull-up pagination) ->
- * Separate bottom Delete danger section.
- */
 function AutomationDetailList({
   item,
   detailLoading = false,
@@ -252,6 +248,7 @@ function AutomationDetailList({
   runsLoadingMore = false,
   hasMoreRuns = false,
   runsError,
+  runNotice,
   busy,
   hideHeaderTitle,
   onRunNow,
@@ -277,7 +274,6 @@ function AutomationDetailList({
 
   const { schedule, deviceName, online } = item;
 
-  // Collapse prompt again whenever switching to a different automation.
   useEffect(() => {
     setPromptExpanded(false);
     openRunSwipeRef.current?.close();
@@ -334,6 +330,7 @@ function AutomationDetailList({
   const unreadLabel = t('automations.detail.unread');
   const deleteFallbackLabel = t('automations.actions.delete');
   const hasFooterSlice = Boolean(hasMoreRuns && online && onLoadMoreRuns);
+  const runsCapped = !hasMoreRuns && runs.length >= MAX_RUNS_LIMIT;
 
   const renderRunItem = useCallback(
     ({ item: run, index }: ListRenderItemInfo<RemoteScheduleRun>) => (
@@ -389,10 +386,13 @@ function AutomationDetailList({
               </Text>
             </View>
             <Text style={styles.summaryText}>{summary.subtitle}</Text>
+            {runNotice ? <Text accessibilityLiveRegion="polite" style={styles.summaryText}>{runNotice}</Text> : null}
             {summary.detail ? <Text style={styles.metaText}>{summary.detail}</Text> : null}
           </View>
           {isProjectManaged ? (
             <Text style={styles.footnote}>{t('automations.projectManagedHint')}</Text>
+          ) : showsExpiredScheduleRetention(schedule) ? (
+            <Text style={styles.footnote}>{t('automations.expiredRetention')}</Text>
           ) : null}
         </View>
 
@@ -574,6 +574,23 @@ function AutomationDetailList({
                 </View>
               </>
             ) : null}
+            {schedule.groupDelivery ? (
+              <>
+                {schedule.timezone || schedule.workingDir || schedule.prompt || (schedule.summaryOnly && (detailLoading || detailError)) ? (
+                  <View style={styles.divider} />
+                ) : null}
+                <View style={styles.labeledRow}>
+                  <Text style={styles.labeledTitle}>{t('automations.detail.groupDelivery')}</Text>
+                  <Text style={styles.labeledValue} numberOfLines={1}>
+                    {`${schedule.groupDelivery.groupName || schedule.groupDelivery.groupId.slice(0, 8)} · ${t(
+                      schedule.groupDelivery.sender === 'assistant'
+                        ? 'automations.detail.groupSenderAssistant'
+                        : 'automations.detail.groupSenderBot',
+                    )}`}
+                  </Text>
+                </View>
+              </>
+            ) : null}
           </View>
         </View>
 
@@ -634,6 +651,8 @@ function AutomationDetailList({
       promptExpanded,
       runNowDisabled,
       runsError,
+      runNotice,
+      schedule.groupDelivery,
       schedule.prompt,
       schedule.status,
       schedule.summaryOnly,
@@ -666,7 +685,13 @@ function AutomationDetailList({
 
   const listFooter = useMemo(() => {
     const showLoadMore = visibleRuns.length > 0 && hasMoreRuns && online && Boolean(onLoadMoreRuns);
-    if (!showLoadMore) return undefined;
+    if (!showLoadMore) {
+      return runsCapped ? (
+        <Text style={[styles.footnote, styles.runsCappedNote]} testID="automations.detail.runsCapped">
+          {t('automations.detail.runsCapped', { count: runs.length })}
+        </Text>
+      ) : undefined;
+    }
     return (
       <View style={styles.footerContainer}>
         <View style={[styles.runCardSlice, styles.runCardSliceLast]}>
@@ -692,6 +717,8 @@ function AutomationDetailList({
     hasMoreRuns,
     onLoadMoreRuns,
     online,
+    runs.length,
+    runsCapped,
     runsLoadingMore,
     styles,
     t,
@@ -728,7 +755,6 @@ export function AutomationDetailBody(props: AutomationDetailProps) {
   return <AutomationDetailList {...props} />;
 }
 
-/** Non-iOS SheetModal does not require deferring follow-up modal presentation to native onDismiss. */
 export const defersFollowupModalUntilDetailClosed = false;
 
 export function AutomationDetailModal({
@@ -857,6 +883,9 @@ const makeStyles = (c: ThemeColors) =>
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
       paddingHorizontal: spacing.xs,
+    },
+    runsCappedNote: {
+      paddingVertical: spacing.sm,
     },
     runNowCta: {
       alignItems: 'center',

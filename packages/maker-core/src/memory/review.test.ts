@@ -1,14 +1,4 @@
-/**
- * MakerMemoryManager.runReview 的 reviewOneShot 注入与回退语义回归。
- *
- * 背景: review agent (claude-code) 的默认模型 claude-haiku-4-5 在部分供应商网关上
- * 不在账号可用清单内(403 user_model_access_denied), 硬编码默认路由会让 memory_review
- * 对这些账号 100% 失败。manager 新增可选 reviewOneShot 注入点: host(desktop)走共享
- * 辅助模型链; 注入后链上没产出(null/空串)必须 fail-closed 成可读原因, 不得回退
- * 默认路由。未注入的宿主保持既有默认路由行为不变。
- */
-
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -62,6 +52,87 @@ async function makeManager(
   return manager;
 }
 
+async function reviewDump(...bodies: string[]) {
+  const workdir = path.join(root, 'project');
+  const memoryDir = path.join(workdir, '.cindy', 'memory');
+  await mkdir(memoryDir, { recursive: true });
+  const reviewOneShot = vi.fn(async (_prompt: string) => 'ok');
+  const manager = new MakerMemoryManager({
+    basePath: root, sqliteFactory, agents: {}, logger: noopLogger, initialEnabled: true,
+    resolveStorageDir: scope => scope === workdir ? memoryDir : null,
+    reviewOneShot,
+  });
+  try {
+    const store = await manager.getStore(workdir);
+    for (const [i, body] of bodies.entries()) {
+      const updatedAt = new Date(Date.UTC(2026, 0, 31 - i)).toISOString();
+      const metadata = ['---', 'type: project', 'title: Note', 'description: Test', `updatedAt: "${updatedAt}"`, '---'];
+      await store.writeRaw(`project_${i}.md`, [...metadata, body].join('\n'));
+    }
+    await manager.runReview(workdir);
+    const prompt = reviewOneShot.mock.calls[0]![0];
+    const header = prompt.match(/Memory dump \(\d+\/\d+ entries\):\n\n/)![0];
+    return { header, dump: prompt.slice(prompt.indexOf(header) + header.length) };
+  } finally {
+    manager.dispose();
+  }
+}
+
+describe('MakerMemoryManager.runReview · record budget', () => {
+  it('preserves the full dump when everything fits', async () => {
+    const { header, dump } = await reviewDump('first', 'second');
+    expect(header).toBe('Memory dump (2/2 entries):\n\n');
+    expect(dump).toBe([
+      '### project_0.md (scope: project)\n- title: Note\n- description: Test\n- updatedAt: 2026-01-31T00:00:00.000Z\n\nfirst',
+      '### project_1.md (scope: project)\n- title: Note\n- description: Test\n- updatedAt: 2026-01-30T00:00:00.000Z\n\nsecond',
+    ].join('\n\n---\n\n'));
+  });
+
+  it('keeps both records whole when their metadata and separator fit exactly', async () => {
+    const { dump } = await reviewDump('x'.repeat(23_000), 'y'.repeat(24_779));
+    expect(dump.length).toBe(48_000);
+    expect(dump).not.toContain('truncated');
+    expect(dump.endsWith('y'.repeat(24_779))).toBe(true);
+  });
+
+  it('shows the newest preview and complete short records even after a skipped record', async () => {
+    const { header, dump } = await reviewDump('start' + 'x'.repeat(54_000), 'y'.repeat(50_000), 'longer note', 'end');
+    expect(dump.length).toBeLessThanOrEqual(48_000);
+    expect(header).toBe('Memory dump (3/4 entries):\n\n');
+    expect(dump.match(/^### .+$/gm)).toEqual([
+      '### project_0.md (scope: project)', '### project_2.md (scope: project)', '### project_3.md (scope: project)',
+    ]);
+    expect(dump).toContain('start' + 'x'.repeat(512));
+    expect(dump).toContain('entry truncated due to review size budget');
+    expect(dump).toContain('longer note\n\n---');
+    expect(dump).toContain('end\n\n---');
+    expect(dump).toContain('1 entry omitted due to review size budget');
+  });
+
+  it('continues past the first overflow after a short recent record', async () => {
+    const { header, dump } = await reviewDump('new', 'x'.repeat(54_000), 'old');
+    expect(header).toBe('Memory dump (3/3 entries):\n\n');
+    expect(dump.length).toBeLessThanOrEqual(48_000);
+    expect(dump).toContain('entry truncated due to review size budget');
+    expect(dump.endsWith('old')).toBe(true);
+  });
+
+  it('does not split a surrogate pair when truncating a lone record', async () => {
+    const { dump } = await reviewDump('x'.repeat(45_001) + '🐳'.repeat(2_500));
+    expect(dump.length).toBeLessThanOrEqual(48_000);
+    expect(dump).toContain('entry truncated due to review size budget');
+    expect(Buffer.from(dump).toString().includes('\uFFFD')).toBe(false);
+  });
+
+  it('retains a complete recent note even if many older notes are slightly shorter', async () => {
+    const { dump } = await reviewDump('newest' + 'a'.repeat(1_800), ...Array(27).fill('b'.repeat(1_750)));
+    expect(dump.length).toBeLessThanOrEqual(48_000);
+    expect(dump.startsWith('### project_0.md (scope: project)')).toBe(true);
+    expect(dump.includes('newest' + 'a'.repeat(1_800))).toBe(true);
+    expect(dump.includes('entry truncated')).toBe(false);
+  });
+});
+
 describe('MakerMemoryManager.runReview · reviewOneShot 注入与回退', () => {
   it('uses the injected reviewOneShot and does not touch the default agent route', async () => {
     const agent = fakeAgent('default-route suggestion');
@@ -71,7 +142,6 @@ describe('MakerMemoryManager.runReview · reviewOneShot 注入与回退', () => 
       const result = await manager.runReview(WORKDIR);
       expect(result.suggestions).toBe('utility-chain suggestion');
       expect(reviewOneShot).toHaveBeenCalledTimes(1);
-      // 注入生效时默认路由一次都不该被调用(它正是 403 的那条)。
       expect(agent.oneShot).not.toHaveBeenCalled();
     } finally {
       manager.dispose();
@@ -93,8 +163,6 @@ describe('MakerMemoryManager.runReview · reviewOneShot 注入与回退', () => 
     const agent = fakeAgent('default-route suggestion');
     const manager = await makeManager({ 'claude-code': agent }, async () => null);
     try {
-      // 回退默认路由只会落到硬编码 claude-haiku-4-5, 对无 Anthropic 权限的账号
-      // 必然 403(2026-10-14 实测) — 不得回退, 必须点名真实原因。
       await expect(manager.runReview(WORKDIR)).rejects.toThrow(/auxiliary model chain produced no text/);
       expect(agent.oneShot).not.toHaveBeenCalled();
     } finally {
@@ -159,9 +227,6 @@ describe('MakerMemoryManager.runReview · reviewOneShot 注入与回退', () => 
   });
 
   it('fails closed when the account switches during the injected call (no cross-account send)', async () => {
-    // Greptile P1 回归: 辅助链 await 横跨账号边界时链会中止并返回 null, 若此时
-    // 直接回落默认路由, 旧 owner 的 dump 会经新账号凭据发出且不可撤回。任一分支
-    // 出发前必须复核 scope 并抛出, 默认路由一次都不被调用。
     const agent = fakeAgent('default-route suggestion');
     let scope = 'test:owner:1';
     const manager = new MakerMemoryManager({
@@ -172,7 +237,7 @@ describe('MakerMemoryManager.runReview · reviewOneShot 注入与回退', () => 
       initialEnabled: true,
       ownerScopeKey: () => scope,
       reviewOneShot: async () => {
-        scope = 'test:owner:2'; // 链等待期间用户切换账号
+        scope = 'test:owner:2';
         return null;
       },
     });

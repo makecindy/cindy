@@ -177,7 +177,6 @@ function combineSignal(
   };
 }
 
-/** Stateless JSON/HTTP client. Tokens and cursor persistence remain host-owned. */
 export class IlinkApiClient {
   private readonly fetchImpl: FetchLike;
   private readonly baseUrl: URL;
@@ -319,8 +318,6 @@ export class IlinkApiClient {
   }
 
   getUpdates(cursor: string, signal: AbortSignal) {
-    // A long-poll timeout is an unknown transport outcome, not an empty
-    // successful response. Let the caller's retry/reconnect policy observe it.
     return this.request(
       "ilink/bot/getupdates",
       {
@@ -636,6 +633,9 @@ function mediaItemFor(ref: WechatMediaRef, fileName: string): IlinkMessageItem {
         video_item: {
           media,
           video_size: ref.encryptedByteLength ?? ref.byteLength,
+          ...(ref.durationMs && Number.isSafeInteger(ref.durationMs) && ref.durationMs > 0
+            ? { play_length: ref.durationMs }
+            : {}),
         },
       };
     case "file":

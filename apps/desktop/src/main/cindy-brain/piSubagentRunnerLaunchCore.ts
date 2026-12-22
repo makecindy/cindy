@@ -4,12 +4,6 @@ import path from 'node:path';
 
 import type { PiSubagentRunnerLaunchRequest } from '@cindy/maker-core';
 
-/**
- * The parts of the PI Subagent runner launcher that do not depend on the process type: the launch
- * path checks and stopping a runner by its pid. Moved verbatim from piSubagentRunnerHost.ts, which
- * forks through Electron's utilityProcess; the Node Host forks through child_process
- * (apps/host/src/agent/pi-subagent-runner.ts).
- */
 function resolveLaunchPath(file: string): string {
   const resolved = path.resolve(file);
   try {
@@ -32,7 +26,6 @@ function isContainedRunnerLayout(
     && path.basename(runDir) === runId;
 }
 
-/** Validate a launch request's layout; returns the requested (not realpath-resolved) runner and config paths. */
 export function resolvePiSubagentRunnerLaunchPaths(
   request: PiSubagentRunnerLaunchRequest,
 ): { requestedRunnerFile: string; requestedConfigFile: string } {
@@ -51,7 +44,6 @@ export function resolvePiSubagentRunnerLaunchPaths(
   return { requestedRunnerFile, requestedConfigFile };
 }
 
-/** Stop a runner by its recorded pid (on Windows its process tree); false when neither path applied. */
 export function killPiSubagentRunnerPid(pid: number | undefined, signal?: NodeJS.Signals): boolean {
   if (pid !== undefined && process.platform === 'win32') {
     const args = ['/PID', String(pid), '/T'];
@@ -68,7 +60,6 @@ export function killPiSubagentRunnerPid(pid: number | undefined, signal?: NodeJS
       process.kill(pid, signal ?? 'SIGTERM');
       return true;
     } catch {
-      // The process may already be gone or the platform may not support the signal.
     }
   }
   return false;

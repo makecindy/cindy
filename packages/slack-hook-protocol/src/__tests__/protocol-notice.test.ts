@@ -2,7 +2,6 @@ import { makeInteractionRequest, HOOK_FEATURE_IM_QUESTIONS } from '../index.js';
 import { describe, expect, it } from 'vitest';
 import { HOOK_FEATURE_TELEGRAM_QUESTION_OPS, makeMessageOp, makeInteractionDecision, parseHookMessage } from '../index';
 
-// Matching client/server wire: durable question cards have no arbitrary placement or approval semantics.
 const frame = () => makeMessageOp({ opId: 'notice', requestId: 'request-1',
   purpose: 'turn-notice', questionMode: 'async', interactionId: 'question',
   scope: { externalKey: 'telegram:group:123456789:-100:101:g1' },

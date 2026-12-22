@@ -1,4 +1,3 @@
-/** Development-only interactive trial client. Never connected to a real owner or disk. */
 import { createTrialMcpAuthorization } from './trialMcpAuthorization';
 import { createTrialAuthorization } from './trialAuthorization';
 import type { CloudSettingsClient } from './client';
@@ -54,6 +53,7 @@ export function createTrialCloudSettingsClient(): CloudSettingsClient &
     },
     collaboration: { workerSoftLimit: 4, workerHardLimit: 8, workerIdleReleaseMinutes: 10 },
     gitSafety: { autoSnapshotEnabled: true },
+    gitSafetyMode: { mode: 'existing-git' },
     personalization: { userPrompt: '' },
     desktopGeneral: {
       themeFamilyId: 'default',
@@ -68,6 +68,7 @@ export function createTrialCloudSettingsClient(): CloudSettingsClient &
     auxiliaryModel: { models: [] },
     browserBackend: { kind: 'external' },
     memory: { maker: true, claudeCode: false, codex: false, pi: true },
+    codexCompaction: { serverEnabled: true },
     chatEmbedding: { enabled: true },
     silentEncryptedRetry: { enabled: true },
     terminal: { defaultShellPref: 'auto' },
@@ -82,6 +83,7 @@ export function createTrialCloudSettingsClient(): CloudSettingsClient &
     lsp: { enabled: true },
     browserTools: { browser: true },
     computerTools: { computer: true },
+    androidTools: { android: true },
     databaseWarning: { thresholdGiB: 10, disabled: false },
     diagnostics: { crashAutoUploadEnabled: true },
   };

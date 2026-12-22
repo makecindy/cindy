@@ -1,7 +1,6 @@
 import type { LayoutRect } from "@/platform/windowGeometry";
 import type { RetroDesktopSkin } from "./FoldDesktopSkin";
 
-// Measured floors of the keyboard wells in the 1536×1024 deck sources.
 const DECK_WELLS: Record<
   "classic" | "macii" | "powerbook" | "thinkpad" | "iceblue",
   LayoutRect
@@ -58,8 +57,6 @@ function controlImageSize(
   const sourceAspect = CONTROL_ASPECT[deck];
   const available = Math.max(0, palmHeight - (deck === "iceblue" ? 16 : 8));
   if (deck === "classic" || deck === "macii") {
-    // Aim for one third of the keyboard. A short palmrest may widen the
-    // inset surface to 2:1, with its rim still scaled by height.
     const width = Math.min(wellWidth / 3, available * 2);
     return {
       width,
@@ -77,10 +74,6 @@ function controlImageSize(
   return { width: height * sourceAspect, height, sourceAspect };
 }
 
-/**
- * Keys keep their square proportion: the well is as tall as the keys need, and
- * the palm rest takes what is left. Short windows shrink the keys, never the rail.
- */
 export function retroDeckLayout(
   size: { width: number; height: number },
   skin: RetroDesktopSkin,
@@ -99,7 +92,6 @@ export function retroDeckLayout(
   );
   const top = DECK_RAIL + safe.top;
   const width = Math.max(0, size.width - left - right);
-  // Island keys show aluminum between caps; sculpted desktop keys have tighter valleys.
   const keyGap =
     skin === "macbook" ? 3 : deck === "classic" || deck === "macii" ? 2.5 : 2;
   const wellPadding = 4;

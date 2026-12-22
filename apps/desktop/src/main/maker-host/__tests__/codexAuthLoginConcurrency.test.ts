@@ -20,7 +20,6 @@ vi.mock('electron', () => ({
   safeStorage: { isEncryptionAvailable: () => false },
 }));
 
-// Skill discovery is covered separately; keep cold plugin transforms out of login timing.
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [],
   cindyManagedSkillRoots: async () => [],
@@ -28,7 +27,6 @@ vi.mock('../managed-skills.js', () => ({
 
 vi.mock('@cindy/maker-core', () => ({}));
 
-// Load the production adapter once during collection, outside each login deadline.
 import { DesktopCodexAuthAdapter } from '../auth-adapters.js';
 
 describe('DesktopCodexAuthAdapter login single-flight', () => {

@@ -65,8 +65,6 @@ describe('isolated Review PDF extraction', () => {
   });
 });
 
-// inspect 与 extract 共用同一个一次性进程(同一个 forge entry,pdfjs 只打包一份),
-// 所以超时/崩溃/kill 的语义必须完全一致 —— 这组用例守住这一点。
 describe('isolated PDF structure inspection', () => {
   it('把页码与上限透传给子进程,并接收结构结果', async () => {
     const child = new FakePdfUtility();
@@ -93,7 +91,6 @@ describe('isolated PDF structure inspection', () => {
                 imageOps: 0,
                 blank: false,
                 visibilityUnverified: true,
-                // 单页文字提取失败的原因要穿过进程边界交给 inspect_pdf,否则无法区分空文字与解析失败。
                 textError: "Cannot read properties of null (reading 'name')",
               },
             ],
@@ -130,7 +127,6 @@ describe('isolated PDF structure inspection', () => {
           kind: 'result',
           id: request.id,
           ok: true,
-          // pagesInspected 与 pages.length 对不上 —— 校验必须拦下来。
           result: { numPages: 2, pagesInspected: 2, pages: [] },
         });
       });

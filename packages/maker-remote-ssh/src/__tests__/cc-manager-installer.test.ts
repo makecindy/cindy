@@ -1,11 +1,3 @@
-/**
- * Phase 4.1 unit tests — parser logic for cc-manager probe output.
- *
- * Full install flow (SSH upload + verify) requires a live SSH host, so it's
- * verified manually + via integration tests in the desktop app. Here we just
- * test the pure parser against representative probe stdout shapes.
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { buildUploadScript, parseProbeOutput } from '../bootstrap/cc-manager-installer.js';

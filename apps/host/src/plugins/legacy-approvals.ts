@@ -36,10 +36,6 @@ async function directoryExists(dir: string): Promise<boolean> {
   return kind === 'directory';
 }
 
-/** Offline migration gate. Inspect every owner plus the two unclaimed content roots.
- * The desktop's one-time backfill applies to bare install directories, not `_ns` entries.
- * Read receipt facts without constructing GhostManager, whose listing can repair its index.
- */
 async function checkLegacyPluginMigration(profile: string) {
   if (!path.isAbsolute(profile)) throw new Error('Pass the absolute path of the desktop profile');
   const root = await fs.realpath(profile);

@@ -1,12 +1,3 @@
-/**
- * slack-hook-protocol 阶段 20(msg.op 消息操作动词)测试:
- *   1. 六种动作的构造 → 序列化 → 解析 round-trip
- *   2. 幂等键 opId 与授权锚点 scope.externalKey 缺失即拒收
- *   3. msg.op.result 的 messageId 契约(客户端后续 edit/delete/react 的唯一依据)
- *   4. 能力标识常量 msg-op-v1
- *   5. 老端兼容: 不认识 msg.op 的端按未知类型拒收(丢帧不断连语义)
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -76,8 +67,6 @@ describe('msg.op 动词集', () => {
   });
 
   it('scope 携带 chatId / threadId 一律拒收(寻址权不在客户端)', () => {
-    // 目标 chat 必须由服务端从 lane 记录里取。允许客户端指定, 一台被攻陷或有
-    // bug 的桌面就能越过自己 lane 的边界往任意聊天发消息。
     for (const extra of [{ chatId: '-100999' }, { threadId: '7' }]) {
       const frame = JSON.parse(serializeHookMessage(op({ kind: 'typing' }))) as Record<
         string,
@@ -91,8 +80,6 @@ describe('msg.op 动词集', () => {
   });
 
   it('缺 opId 或 scope.externalKey 一律拒收', () => {
-    // opId 是断连重发下不产生重复消息的唯一依据(Telegram 无发送端幂等键),
-    // externalKey 是多租户授权锚点 —— 两者都不能让服务端"尽力而为"地猜。
     const base = op({ kind: 'typing' });
     const noOpId = JSON.parse(serializeHookMessage(base)) as Record<string, unknown>;
     (noOpId.payload as Record<string, unknown>).opId = '';
@@ -120,7 +107,6 @@ describe('msg.op 动词集', () => {
     const failed = roundTrip(
       makeMessageOpResult({ opId: 'op-2', ok: false, error: 'flood', retryAfterMs: 26_000 }),
     );
-    // retry_after 全值透传, 不在协议层设上限 —— 固定 clamp 会让重试落回 flood 窗口。
     expect(failed.payload).toMatchObject({ ok: false, retryAfterMs: 26_000 });
   });
 
@@ -136,7 +122,6 @@ describe('msg.op 动词集', () => {
   });
 });
 
-/** 拿一帧合法信封换掉 payload(只让 payload 本身决定解析结果)。 */
 function withPayload(message: HookMessage, payload: Record<string, unknown>): string {
   const frame = JSON.parse(serializeHookMessage(message)) as Record<string, unknown>;
   frame.payload = payload;
@@ -165,7 +150,6 @@ describe('telegram-progress-ops-v1: 进度消息由客户端渲染、经 msg.op 
       { opId: 'a', scope: SCOPE, purpose: 'turn-progress', action: { kind: 'send', text: 'x' } },
       { opId: 'a', requestId: 'r', scope: SCOPE, purpose: 'turn-progress', action: { kind: 'react', targetMessageId: '1', emoji: '' } },
       { opId: 'a', requestId: 'r', scope: SCOPE, purpose: 'final', action: { kind: 'send', text: 'x' } },
-      // 继承属性名不能当成合法 purpose(查表只认自有键), 也不能让解析器抛异常。
       ...['constructor', '__proto__', 'toString', 'hasOwnProperty'].map((purpose) => ({
         opId: 'a',
         requestId: 'r',

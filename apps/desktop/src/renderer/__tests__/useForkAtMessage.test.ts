@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * useForkAtMessage.test.ts — fork action gating.
- * Running sessions may still fork from stable history; only the target message
- * itself being unstable should block the action.
- */
 import { act, renderHook } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -98,11 +93,6 @@ describe('useForkAtMessage', () => {
     confirmThree.mockResolvedValue('cancel');
   });
 
-  // Lost replies previously left callers with only a failure toast and an unsafe
-  // second fork. These unit cases mount the real hook and observe creation IDs,
-  // explicit selection, navigation and stale-result rejection.
-  // Review 6108147671: unit, real action hook. A terminal receipt followed by
-  // cancel/reopen was absent from the pending/unknown navigation cases.
   it.each(['failed', 'not-sent'])('forgets %s before cancel so the anchor can fork again', async state => {
     getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
     requestFork.mockResolvedValueOnce({ state }).mockResolvedValueOnce({ state: 'complete', session: { id: 'fresh' } });
@@ -191,7 +181,6 @@ describe('useForkAtMessage', () => {
   });
 
   it('keeps the committed request when remote navigation preparation fails', async () => {
-    // The host already committed; a list-read failure is not a second create.
     getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1 });
     getSessionDeviceId.mockReturnValue('task-computer');
     requestFork.mockResolvedValue({ state: 'complete', session: { id: 'existing-child' }, outcome: 'native' });
@@ -230,10 +219,6 @@ describe('useForkAtMessage', () => {
     expect(requestFork.mock.calls[1]![0].action).toBe('status');
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/found-after-reopen');
   });
-  // Review 6112060686 (P1-1, P1-3): real Desktop hook + storage, unit tier.
-  // Existing cases did not cover local v1 Codex rejection localization/retry,
-  // a deleted completed child returning NOT_FOUND on status, or immediate fresh
-  // retry after an offline remote refusal.
   it('shows localized Codex preparation error on v1 and releases the request for native retry', async () => {
     getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
     requestFork
@@ -482,10 +467,6 @@ describe('useForkAtMessage', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  // Unit: shared-task capacity/rate recovery errors wrap [REMOTE_AGENT_BUSY] for
-  // wire compatibility; useForkAtMessage must surface sharedTaskRecovery copy
-  // rather than telling guests to end tasks on another computer, while preserving
-  // plain single-host REMOTE_AGENT_BUSY and DEVICE_LIMIT/TOTAL_LIMIT copy.
   it.each([
     [
       '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
@@ -524,8 +505,6 @@ describe('useForkAtMessage', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  // Unit: v1 create and legacy forkAtMessage catch blocks must also surface
-  // sharedTaskRecovery / limit copy instead of generic unavailable or update prompts.
   it.each([
     [
       '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',

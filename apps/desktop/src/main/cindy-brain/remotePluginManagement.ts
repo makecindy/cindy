@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isSharedTaskPeer, isProviderSharePeer, type RemoteActionInvokeRequest, type RemoteActionInvokeResponse } from '@cindy/device-link';
 import { parseLocalPluginShareSnapshot, type LocalPluginShareSnapshot, type PluginRecommendationPublishers } from '@cindy/plugin-protocol';
 import {
+  GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS,
   GHOST_PIPE_CALL_MAX_TOTAL_MS,
   isGhostInstallApprovalToken,
   ghostInstallApprovalToken,
@@ -19,12 +20,13 @@ import type {
   PluginMarketPage,
   PluginMarketItem,
 } from '../../shared/pluginMarket.js';
-import { projectInstalledOperationAttribution, type InstalledInstanceFacts } from '../../shared/pluginMarket.js';
+import { isPluginMarketInstallEntry, projectInstalledOperationAttribution, type InstalledInstanceFacts } from '../../shared/pluginMarket.js';
 import {
   AGENT_PLUGIN_OPERATION_TIMEOUT_MS,
   type PluginManagementProject,
   type PluginManagementProjectState,
   type PluginManagementReceipt,
+  type PluginUninstallConfirmation,
   type RemotePluginPublicationStatus,
 } from '../../shared/pluginManagement.js';
 import type {
@@ -34,9 +36,14 @@ import type {
 } from '../../shared/pluginContributions.js';
 import type { GhostInstallConsentPrompt } from './ghostInstallConsent.js';
 import { RemoteResourceRegistryError } from '../device-link/remoteResourceRegistry.js';
+import { isDesktopPlatform, isMobilePlatform } from '../device-link/controllerPlatform.js';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import type { PluginMarketInstallContext, PluginMarketInstallReporter } from '../plugin-market/service.js';
 import type { RemotePluginPreferences } from './remotePluginPreferences.js';
 import type { RemotePluginProject } from './remotePluginProjects.js';
 import { agentPluginOperationSchema, isAgentWrite, type AgentPluginOperation } from './agentPluginManagement.js';
+import { agentPluginUninstallRequestSchema, type PrepareAgentPluginUninstall } from './agentPluginUninstall.js';
+import { compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 
 interface Operation {
   peer: string;
@@ -62,15 +69,16 @@ function publicationStatus(transfer: ContributionTransferView): RemotePluginPubl
   if (transfer.operation?.status === 'succeeded' && transfer.operation.receipt) return { stage: 'submitted' };
   return { stage: 'failed', errorCode: transfer.operation?.failure?.code ?? transfer.errorCode ?? 'INTERNAL' };
 }
+export interface RemotePublicationCaller {
+  readonly peer: string;
+  current(): boolean;
+  visible(): boolean;
+}
 export interface RemotePluginManagementDeps {
   list(): InstalledGhost[];
   listForRead?(): Promise<InstalledGhost[]>;
   find?(id: string): InstalledGhost | undefined;
   exposeLocation?: false;
-  /**
-   * 契约 V2.10：按实例键读当前实例（不重扫全部安装）。只用于目录、推荐、详情对本控制端 `'self'` 候选的复核；
-   * 读不到（含实例注册表答不了）返回 undefined，调用方按未证实处理，不回退到整份列表。
-   */
   instance?(instanceKey: string): InstalledInstanceFacts | undefined;
   preferences?: RemotePluginPreferences;
   settingsPage?: true;
@@ -91,15 +99,19 @@ export interface RemotePluginManagementDeps {
     ): void;
   };
   publication?: {
-    prepare(instanceId: string, expected: ContributionInstallationBinding): Promise<PreparedPluginContribution>;
-    submit(preparedId: string, assertCaller: () => Promise<void>): Promise<ContributionTransferView>;
-    status(transferId: string): Promise<ContributionTransferView> | ContributionTransferView;
-    discard(preparedId: string): Promise<void>;
+    prepare(instanceId: string, expected: ContributionInstallationBinding, caller: RemotePublicationCaller): Promise<PreparedPluginContribution>;
+    submit(preparedId: string, assertCaller: () => Promise<void>, caller: RemotePublicationCaller): Promise<ContributionTransferView>;
+    status(transferId: string, caller: RemotePublicationCaller): Promise<ContributionTransferView> | ContributionTransferView;
+    discard(preparedId: string, caller: RemotePublicationCaller): Promise<void>;
   };
+  publicationOffered?(): boolean;
   capture(peer: string): () => boolean;
   captureReceipt(peer: string): () => boolean;
   agentOperation?(ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean): Promise<Record<string, unknown>>;
+  prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   market?: {
+    installSource?: true;
+    captureInstallationReporter?(): PluginMarketInstallReporter | null;
     snapshot(legacyCatalog?: boolean): Promise<PluginMarketSnapshot>;
     query?(input: PluginMarketQuery): Promise<PluginMarketPage>;
     recommendations?(publishers: PluginRecommendationPublishers): Promise<PluginMarketItem[]>;
@@ -110,17 +122,12 @@ export interface RemotePluginManagementDeps {
       prompt: GhostInstallConsentPrompt,
       assertCurrent: () => void,
       assertScope: () => void,
-      /** 契约 V2.9：发起这次安装的远程操作与控制端（设备身份），提交成功时记作操作级证据。 */
       remoteOperation?: { operationId: string; controller: string },
+      statistics?: Pick<PluginMarketInstallContext, 'installInitiator' | 'installReporter'>,
     ): Promise<PluginMarketInstallResult>;
-    /**
-     * 契约 V2.9／V2.10：按 `controller` 给已装条目定归属：它自己那次操作装的给 `'self'` + `installedOperationId`，
-     * 其余 `'unattributed'`。缺省时远程响应里的已装条目一律 `'unattributed'`。
-     */
     installedOperations?<T extends PluginMarketItem>(
       items: readonly T[],
       controller: string,
-      /** 契约 V2.10：复核用的实例列表（最后一个 await 之后同步读取，出口原样放进同一响应）与换装回调。 */
       live?: {
         ghosts?(): readonly InstalledGhost[];
         instance?(instanceKey: string): InstalledInstanceFacts | undefined;
@@ -134,8 +141,7 @@ export interface RemotePluginManagementDeps {
     approval: string,
     assertCurrent: () => void,
   ): Promise<void>;
-  uninstall(id: string, approval: string, assertCurrent: () => void): Promise<void>;
-  /** Advertise an explicit false when this target cannot receive package files. */
+  uninstall(id: string, approval: string, assertCurrent: () => void, fingerprint?: string): Promise<void>;
   advertiseFileInstall?: boolean;
   installShare?(
     snapshot: LocalPluginShareSnapshot,
@@ -148,7 +154,6 @@ export interface RemotePluginManagementDeps {
     target: string | undefined,
     approval: string | undefined,
     prompt: GhostInstallConsentPrompt,
-    /** Owner/peer/cancellation only; the installer binds approval under its lock. */
     assertScope: () => void,
   ): Promise<void>;
 }
@@ -165,6 +170,20 @@ const str = (v: unknown, max = 256): string =>
   typeof v === 'string' && v.length > 0 && v.length <= max ? v : invalid();
 const approval = (v: unknown): string =>
   isGhostInstallApprovalToken(v) ? (v as string) : invalid();
+const damagedApproval = /^invalid:([a-f0-9]{64})$/;
+function parseInstalledApproval(value: unknown): { approval: string; fingerprint?: string } {
+  const match = typeof value === 'string' ? damagedApproval.exec(value) : null;
+  return match ? { approval: 'invalid', fingerprint: match[1] } : { approval: approval(value) };
+}
+function projectedApprovalToken(ghost: InstalledGhost): string {
+  return ghost.approval.state === 'invalid' && ghost.approval.fingerprint
+    ? 'invalid:' + ghost.approval.fingerprint : ghostInstallApprovalToken(ghost.approval);
+}
+function approvalMatches(ghost: InstalledGhost, expected: { approval: string; fingerprint?: string }): boolean {
+  return expected.fingerprint !== undefined
+    ? projectedApprovalToken(ghost) === 'invalid:' + expected.fingerprint
+    : ghostInstallApprovalToken(ghost.approval) === expected.approval;
+}
 const unavailableMarket: PluginMarketSnapshot = {
   items: [],
   unavailableReason: 'UNSUPPORTED_CAPABILITY',
@@ -172,7 +191,6 @@ const unavailableMarket: PluginMarketSnapshot = {
   unavailableCustomSourceNames: [],
 };
 
-/** Project display metadata; mutations use Host-owned instance identity, never the displayed path. */
 export function projectManagedGhost(g: InstalledGhost, exposeLocation = true): InstalledGhost {
   return {
     manifest: g.manifest,
@@ -181,12 +199,15 @@ export function projectManagedGhost(g: InstalledGhost, exposeLocation = true): I
     namespace: g.namespace,
     namespaceState: g.namespaceState,
     enabled: g.enabled,
-    approval: g.approval,
+    approval: g.approval.state === 'invalid'
+      ? { state: 'invalid', ...(g.approval.fingerprint ? { fingerprint: g.approval.fingerprint } : {}) }
+      : g.approval,
     trust: g.trust,
     installationSource: g.installationSource,
     iconDataUrl: g.iconDataUrl,
     builtin: g.builtin,
     retirement: g.retirement,
+    ...(g.organizationAdopted === true ? { organizationAdopted: true as const } : {}),
     ...(g.uiCapabilityApproved === true ? { uiCapabilityApproved: true as const } : {}),
     taskCapabilityApproved: g.taskCapabilityApproved,
     targetCapabilityApproved: g.targetCapabilityApproved,
@@ -199,16 +220,17 @@ export function projectManagedGhost(g: InstalledGhost, exposeLocation = true): I
   };
 }
 
-/** Per-controller receipts reuse the installer; permission prompts wait outside its lock. */
 export class RemotePluginManagement {
   private readonly operations = new Map<string, Operation>();
   private readonly publicationPreviews = new Map<string, PublicationPreview>();
-  // A browsed directory is a transient scope, like the local picker. Do not add a task or recent project.
   private readonly browsedProjects = new Map<string, { project: RemotePluginProject; current(): boolean }>();
   private readonly inFlight = new Set<Promise<void>>();
   constructor(private readonly deps: RemotePluginManagementDeps) {}
   private listForRead() {
     return this.deps.listForRead?.() ?? this.deps.list();
+  }
+  activeCount(): number {
+    return this.inFlight.size;
   }
   async drain(): Promise<void> {
     await Promise.allSettled(this.inFlight);
@@ -225,6 +247,18 @@ export class RemotePluginManagement {
   }
   private assertScope(op: Operation): void {
     if (!op.current() || op.abort.signal.aborted) return unavailable();
+  }
+  private async confirmAgentWrite(op: Operation, uninstallTarget?: PluginUninstallConfirmation) {
+    const confirmation = new Promise<boolean>(resolve => {
+      op.receipt = {
+        operationId: op.receipt.operationId, phase: 'confirmation', writeConfirmationId: randomUUID(),
+        ...(uninstallTarget ? { uninstallTarget } : {}),
+      };
+      op.answer = resolve;
+    });
+    const timeout = setTimeout(() => op.answer?.(false), AGENT_PLUGIN_OPERATION_TIMEOUT_MS);
+    timeout.unref?.();
+    return confirmation.finally(() => clearTimeout(timeout));
   }
   private async project(id: string, peer: string): Promise<RemotePluginProject> {
     const browsed = this.browsedProjects.get(peer);
@@ -246,13 +280,17 @@ export class RemotePluginManagement {
       disabled: disabled.filter((id) => visible.has(id)),
     };
   }
+  private publicationOffered(): boolean {
+    return !!this.deps.publication && this.deps.publicationOffered?.() !== false;
+  }
   private async publish(peer: string, request: RemoteActionInvokeRequest): Promise<unknown> {
-    const publication = this.deps.publication;
+    const preparing = request.actionId === 'management:publish-prepare';
+    const publication = !preparing || this.publicationOffered() ? this.deps.publication : undefined;
     if (!publication) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the target computer');
     const input = request.input ?? {};
     const target = request.resourceRef?.id;
 
-    if (request.actionId === 'management:publish-prepare') {
+    if (preparing) {
       if (!target || Object.keys(input).some(key => key !== 'expectedInstalledApproval' && key !== 'expectedVersion'))
         return invalid();
       const current = this.deps.capture(peer);
@@ -264,15 +302,16 @@ export class RemotePluginManagement {
       if (installed.publishingSource?.kind !== 'local' ||
         ghostInstallApprovalToken(installed.approval) !== expectedApproval || installed.manifest.version !== expectedVersion)
         return { errorCode: 'CONTRIBUTION_PACKAGE_CHANGED' };
-      const preview = await publication.prepare(target, { directory: installed.dir, approvalToken: expectedApproval })
+      const caller: RemotePublicationCaller = { peer, current, visible };
+      const preview = await publication.prepare(target, { directory: installed.dir, approvalToken: expectedApproval }, caller)
         .catch((error: unknown) => ({ errorCode: extractIpcError(error)?.code ?? 'INTERNAL' }));
       if ('errorCode' in preview) return preview;
       if (!current() || !visible() || this.publicationPreviews.size >= 128) {
-        await publication.discard(preview.preparedId).catch(() => undefined);
+        await publication.discard(preview.preparedId, caller).catch(() => undefined);
         return unavailable();
       }
       if (preview.instanceId !== target || preview.version !== expectedVersion) {
-        await publication.discard(preview.preparedId).catch(() => undefined);
+        await publication.discard(preview.preparedId, caller).catch(() => undefined);
         return { errorCode: 'CONTRIBUTION_PACKAGE_CHANGED' };
       }
       this.publicationPreviews.set(preview.preparedId, { peer, current, visible, expiresAt: Date.parse(preview.expiresAt) });
@@ -283,6 +322,7 @@ export class RemotePluginManagement {
     const id = str(input.preparedId);
     const preview = this.publicationPreviews.get(id);
     if (!preview || preview.peer !== peer || !preview.visible()) return unavailable();
+    const caller: RemotePublicationCaller = { peer, current: preview.current, visible: preview.visible };
 
     const action = request.actionId;
     if (action !== 'management:publish-submit' && action !== 'management:publish-status' && action !== 'management:publish-discard')
@@ -290,15 +330,14 @@ export class RemotePluginManagement {
     if (preview.submission) {
       if (action === 'management:publish-discard') return { discarded: false };
       const status = preview.transferId
-        ? publicationStatus(await publication.status(preview.transferId))
+        ? publicationStatus(await publication.status(preview.transferId, caller))
         : await preview.submission;
       return preview.visible() ? status : unavailable();
     }
     if (action !== 'management:publish-submit') {
-      // Reconcile a lost submit response without leaving an unclaimed preview writable.
       if (!preview.discarded) {
         preview.discarded = true;
-        await publication.discard(id).catch(() => undefined);
+        await publication.discard(id, caller).catch(() => undefined);
       }
       return action === 'management:publish-status'
         ? { stage: 'failed', errorCode: 'MUTATION_CANCELLED' }
@@ -311,7 +350,7 @@ export class RemotePluginManagement {
     };
     if (!preview.current() || !preview.visible()) return unavailable();
     preview.expiresAt = Date.now() + 30 * 60_000;
-    preview.submission = publication.submit(id, assertCaller).then(transfer => {
+    preview.submission = publication.submit(id, assertCaller, caller).then(transfer => {
       preview.transferId = transfer.localId;
       return publicationStatus(transfer);
     }).catch((error: unknown) => ({ stage: 'failed', errorCode: extractIpcError(error)?.code ?? 'INTERNAL' }));
@@ -323,7 +362,8 @@ export class RemotePluginManagement {
     for (const [id, preview] of this.publicationPreviews) {
       if (preview.expiresAt > Date.now() && preview.visible()) continue;
       this.publicationPreviews.delete(id);
-      if (!preview.submission && !preview.discarded) void this.deps.publication?.discard(id).catch(() => undefined);
+      if (!preview.submission && !preview.discarded)
+        void this.deps.publication?.discard(id, { peer: preview.peer, current: preview.current, visible: preview.visible }).catch(() => undefined);
     }
     for (const [peer, selection] of this.browsedProjects) {
       if (!selection.current()) this.browsedProjects.delete(peer);
@@ -335,8 +375,6 @@ export class RemotePluginManagement {
         clearTimeout(op.timer);
         this.operations.delete(id);
       } else if (!op.current() && ['running', 'confirmation'].includes(op.receipt.phase)) {
-        // A lost connection invalidates further writes, but a reconnect must still
-        // be able to query whether the original request actually committed.
         op.abort.abort();
         op.answer?.(false);
       }
@@ -345,16 +383,6 @@ export class RemotePluginManagement {
   invalidate(): void {
     this.prune();
   }
-  /**
-   * 契约 V2.9／V2.10：远程响应里「当前安装归属」的出口。
-   * - 服务层按请求方给出结论，并在最后一个 await 之后同步复核：`'self'` 只给仍是当前安装的那次安装。
-   *   - `withGhosts`（返回 `ghosts[]` 的快照）：整份列表在复核那一刻读一次，出口随后原样放进同一响应，中间没有 await。
-   *   - 其它出口（目录、推荐、详情）不读整份列表：只对本控制端的 `'self'` 候选按实例读（deps.instance），
-   *     没有候选时零额外读取；读不到即降为 `'unattributed'`。
-   * - 这里再经同一个 projectInstalledOperationAttribution 收口：只有 `'self'` 且带合法操作号的才保留，已装条目
-   *   其余一律 `'unattributed'`。服务层不支持归属时同样得到 `'unattributed'`。
-   * - `changed` 表示复核时发现换装、已降级，由调用方决定是否整次重读一次。
-   */
   private async withOperations<T extends PluginMarketItem>(
     peer: string,
     items: readonly T[],
@@ -374,16 +402,11 @@ export class RemotePluginManagement {
         item,
         item.installedOperationAttribution === 'self' ? item.installedOperationId : null,
       )),
-      // 快照出口要返回整份列表：服务层已在复核时读过就用那一份（同步读，紧接复核）；否则交给出口按 listForRead 读。
       ghosts: withGhosts ? ghosts : undefined,
       changed,
     };
   }
 
-  /**
-   * 读市场数据并投影归属。复核发现换装时整次重读一次；第二次仍发现换装就用已降级的结果（宁可不给「打开」）。
-   * 重读最多一次，频繁换装时也不会循环。`current()` 失效返回 null。
-   */
   private async readAttributed<V>(
     peer: string,
     current: () => boolean,
@@ -402,6 +425,7 @@ export class RemotePluginManagement {
   async invoke(
     peer: string,
     request: RemoteActionInvokeRequest,
+    controllerPlatform = getDeviceLinkInvokeContext()?.controllerPlatform,
   ): Promise<RemoteActionInvokeResponse> {
     if (isSharedTaskPeer(peer) || isProviderSharePeer(peer)) return unavailable();
     this.prune();
@@ -425,8 +449,11 @@ export class RemotePluginManagement {
       if (!current()) return unavailable();
       const marketService = this.deps.market;
       if (read === 'capabilities') return result({
+        ...(this.deps.ui ? { composerPetConsent: true } : {}),
         catalogPaging: !!marketService?.query && !!marketService.recommendations,
+        ...(marketService?.installSource ? { installSource: true } : {}),
         ...(this.deps.agentOperation ? { agentPluginManagement: true, agentPluginWriteReceipts: true } : {}),
+        ...(this.deps.prepareAgentPluginUninstall ? { agentPluginUninstall: true } : {}),
       });
       if (read === 'catalog' || read === 'recommendations') {
         const publishers = (input.query as { publishers?: unknown } | undefined)?.publishers;
@@ -441,33 +468,58 @@ export class RemotePluginManagement {
         const { value, items } = attributed;
         return result(!value ? value : Array.isArray(value) ? items : { ...value, items });
       }
-      const attributed = await this.readAttributed(peer, current,
+      const readSnapshot = () => this.readAttributed(peer, current,
         () => Promise.all([marketService?.snapshot(read === undefined) ?? unavailableMarket, this.deps.projects?.list()]),
         ([snapshot]) => snapshot.items, true);
+      let attributed = await readSnapshot();
       if (!attributed) return unavailable();
-      const { value: [snapshot, projects] } = attributed;
-      // 归属复核读过整份列表就用那一份（同一响应内一致）；没有市场归属时（如 Node Host 无市场）按 listForRead 读。
-      const ghosts = attributed.ghosts ?? await this.listForRead();
+      let ghosts = attributed.ghosts ?? await this.listForRead();
       if (!current()) return unavailable();
+      const oversizedIcons = new Set(ghosts.flatMap(({ iconDataUrl }) =>
+        iconDataUrl && iconDataUrl.length > GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS ? [iconDataUrl] : []));
+      const compactedIcons = new Map<string, string | undefined>();
+      const offered = this.publicationOffered();
+      if (oversizedIcons.size) {
+        await Promise.all([...oversizedIcons].map(async (icon) => {
+          compactedIcons.set(icon, await compactIconDataUrlForRemote(icon));
+        }));
+        if (!current()) return unavailable();
+        attributed = await readSnapshot();
+        if (!attributed) return unavailable();
+        ghosts = attributed.ghosts ?? await this.listForRead();
+        if (!current()) return unavailable();
+      }
+      const { value: [snapshot, projects] } = attributed;
       const market = { ...snapshot, items: attributed.items };
       const browsed = this.browsedProjects.get(peer)?.project;
       const scopeProjects = browsed && projects
         ? [browsed, ...projects.filter((project) => project.id !== browsed.id)]
         : projects;
+      const projectedGhosts = ghosts.map((ghost) => {
+        const iconDataUrl = ghost.iconDataUrl
+          ? compactedIcons.get(ghost.iconDataUrl) ?? ghost.iconDataUrl
+          : undefined;
+        const projected = projectManagedGhost(
+          iconDataUrl === ghost.iconDataUrl ? ghost : { ...ghost, iconDataUrl },
+          this.deps.exposeLocation,
+        );
+        return {
+          ...projected,
+          ...(offered && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
+          ...(this.deps.ui?.suppressed(ghost) ? { uiPromptSuppressed: true } : {}),
+        };
+      });
       return result({
         version: 1,
-        // 与上面归属复核时是同一份实例列表（契约 V2.10：带 'self' 的条目与这里的对应实例出自同一次安装）。
-        ghosts: ghosts.map(ghost => ({ ...projectManagedGhost(ghost, this.deps.exposeLocation),
-          ...(this.deps.publication && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
-          ...(this.deps.ui?.suppressed(ghost) ? { uiPromptSuppressed: true } : {}),
-        })),
-        ...(this.deps.ui ? { uiCapabilityApproval: true } : {}),
+        ghosts: projectedGhosts,
+        ...(this.deps.ui ? { uiCapabilityApproval: true, composerPetConsent: true } : {}),
         market,
+        ...(marketService?.installSource ? { installSource: true } : {}),
         ...(this.deps.preferences ? { hostPreferences: true } : {}),
         ...(this.deps.settingsPage ? { settingsPage: true } : {}),
         ...(this.deps.advertiseFileInstall ? { installFile: !!this.deps.installFile } : {}),
         ...(this.deps.installShare ? { localShares: true } : {}),
-        ...(this.deps.publication ? { communityPublication: true } : {}),
+        ...(offered ? { communityPublication: true } : {}),
         ...(scopeProjects ? { projects: scopeProjects.map(({ id, name, path }) => ({ id, name, ...(path ? { path } : {}) })) } : {}),
         ...(this.deps.projects?.resolve ? { projectBrowse: true } : {}),
       });
@@ -566,25 +618,27 @@ export class RemotePluginManagement {
     }
     if (request.actionId === 'management:answer') {
       if (
-        Object.keys(input).some((k) => !['operationId', 'requestId', 'confirmed'].includes(k)) ||
-        typeof input.confirmed !== 'boolean'
+        Object.keys(input).some((k) => !['operationId', 'requestId', 'confirmed', 'interruptEngineTurns'].includes(k)) ||
+        typeof input.confirmed !== 'boolean' ||
+        (input.interruptEngineTurns !== undefined && input.interruptEngineTurns !== true)
       )
         return invalid();
       const op = this.operation(peer, str(input.operationId));
       if (!op.answer || (op.receipt.consent?.requestId ?? op.receipt.writeConfirmationId) !== input.requestId) return unavailable();
       this.assertScope(op);
+      const requiresInterruption = (op.receipt.consent?.runningEngineTurnCount ?? 0) > 0;
       const answer = op.answer;
       delete op.answer;
       delete op.receipt.consent;
       delete op.receipt.writeConfirmationId;
+      delete op.receipt.uninstallTarget;
       op.receipt.phase = 'running';
-      answer(input.confirmed);
+      answer(input.confirmed && (!requiresInterruption || input.interruptEngineTurns === true));
       return result(op.receipt);
     }
     if (request.actionId === 'management:cancel') {
       if (Object.keys(input).some((k) => k !== 'operationId')) return invalid();
       const op = this.operation(peer, str(input.operationId));
-      // A committed result stays committed; cancellation cannot undo an installation.
       if (op.receipt.phase === 'running' || op.receipt.phase === 'confirmation') {
         op.abort.abort();
         op.answer?.(false);
@@ -608,6 +662,7 @@ export class RemotePluginManagement {
             'projectId',
             'expectedProjectRevision',
             'agentRequest',
+            'installSource',
           ].includes(k),
       )
     )
@@ -617,12 +672,21 @@ export class RemotePluginManagement {
     const market = this.deps.market;
     if (!['install', 'enable', 'disable', 'uninstall', 'install-file', 'install-share', 'approve-ui', 'defer-ui', 'agent-write'].includes(kind))
       return invalid();
-    const agentRequest = kind === 'agent-write' ? agentPluginOperationSchema.safeParse(input.agentRequest) : undefined;
+    const agentUninstall = kind === 'agent-write' ? agentPluginUninstallRequestSchema.safeParse(input.agentRequest).data : undefined;
+    const agentRequest = kind === 'agent-write' && !agentUninstall ? agentPluginOperationSchema.safeParse(input.agentRequest) : undefined;
     if (kind === 'agent-write' ?
-      (!this.deps.agentOperation || !agentRequest?.success || !isAgentWrite(agentRequest.data)) :
+      (agentUninstall
+        ? (!this.deps.prepareAgentPluginUninstall || request.resourceRef !== undefined ||
+            Object.keys(input).some(key => !['operationId', 'kind', 'agentRequest'].includes(key)))
+        : (!this.deps.agentOperation || !agentRequest?.success || !isAgentWrite(agentRequest.data))) :
       input.agentRequest !== undefined) return invalid();
     if (kind === 'install' && !market) return unavailable();
-    if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1) return invalid();
+    const installSource = input.installSource;
+    if (installSource !== undefined && (
+      kind !== 'install' || !market?.installSource || !isPluginMarketInstallEntry(installSource)
+    )) return invalid();
+    const petConsent = input.uiConsentVersion === 2 && !!this.deps.ui && ['install', 'install-file', 'install-share'].includes(kind);
+    if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1 && !petConsent) return invalid();
     if (['approve-ui', 'defer-ui'].includes(kind) && (!this.deps.ui || input.uiConsentVersion !== 1)) return invalid();
     const projectId = input.projectId === undefined ? undefined : str(input.projectId);
     const projectRevision =
@@ -648,15 +712,14 @@ export class RemotePluginManagement {
         return unavailable();
       return result(previous.receipt);
     }
-    const installedApproval =
-      input.expectedInstalledApproval === undefined
-        ? undefined
-        : approval(input.expectedInstalledApproval);
+    const installedExpectation = input.expectedInstalledApproval === undefined
+      ? undefined : parseInstalledApproval(input.expectedInstalledApproval);
+    const installedApproval = installedExpectation?.approval;
     let ghost: InstalledGhost | undefined;
     if (target) {
       ghost = this.find(target);
-      if (installedApproval !== ghostInstallApprovalToken(ghost.approval)) return unavailable();
-    } else if (!['install', 'install-file', 'install-share'].includes(kind)) return invalid();
+      if (!installedExpectation || !approvalMatches(ghost, installedExpectation)) return unavailable();
+    } else if (!agentUninstall && !['install', 'install-file', 'install-share'].includes(kind)) return invalid();
     const pluginId = kind === 'install' ? str(input.pluginId, 1024) : undefined;
     const releaseId = kind === 'install' ? str(input.expectedReleaseId, 1024) : undefined;
     if (kind === 'install-file' && (!this.deps.installFile || typeof input.attachment !== 'string'))
@@ -670,6 +733,9 @@ export class RemotePluginManagement {
       return unavailable();
     const current = this.deps.capture(peer);
     if (!current()) return unavailable();
+    const installReporter = kind === 'install' ? market?.captureInstallationReporter?.() ?? null : null;
+    const statistics = { installReporter, ...(installReporter ? { installInitiator: isMobilePlatform(controllerPlatform)
+      ? 'mobile' as const : isDesktopPlatform(controllerPlatform) ? 'desktop' as const : 'unknown' as const } : {}) };
     const op: Operation = {
       peer,
       fingerprint,
@@ -677,9 +743,6 @@ export class RemotePluginManagement {
       visible: this.deps.captureReceipt(peer),
       abort: new AbortController(),
       receipt: { operationId: id, phase: 'running' },
-      // Agent writes may use the normal tool lifetime, including progress/hold
-      // extensions. Retain the receipt beyond that lifetime without changing
-      // expiry for the existing install/enable/disable operations.
       timer: setTimeout(() => {
         op.abort.abort();
         op.answer?.(false);
@@ -690,7 +753,7 @@ export class RemotePluginManagement {
     this.operations.set(id, op);
     const assertCurrent = () => {
       this.assertScope(op);
-      if (target && ghostInstallApprovalToken(this.find(target).approval) !== installedApproval)
+      if (target && (!installedExpectation || !approvalMatches(this.find(target), installedExpectation)))
         return unavailable();
     };
     const prompt: GhostInstallConsentPrompt = (facts) => {
@@ -711,21 +774,31 @@ export class RemotePluginManagement {
         };
       });
     };
-    prompt.uiCapabilityApproval = input.uiConsentVersion === 1;
+    prompt.uiCapabilityApproval = input.uiConsentVersion === 1 || petConsent;
+    prompt.composerPetApproval = petConsent;
     const work = (async () => {
       try {
         assertCurrent();
         switch (kind) {
           case 'agent-write': {
+            if (agentUninstall) {
+              const prepared = this.deps.prepareAgentPluginUninstall!(agentUninstall.target, assertCurrent);
+              if (!prepared.ok) {
+                op.receipt = { operationId: id, phase: 'failed', value: prepared };
+                return;
+              }
+              if (!await this.confirmAgentWrite(op, prepared.target)) {
+                throw Object.assign(new Error('Uninstall cancelled'), { code: 'MUTATION_CANCELLED' });
+              }
+              await prepared.commit(assertCurrent);
+              op.receipt = { operationId: id, phase: 'succeeded', value: {
+                status: 'uninstalled', ...prepared.target,
+              } };
+              return;
+            }
             const request = agentRequest!.data!;
             if (request.kind === 'automation-host') {
-              const pendingConfirmation = new Promise<boolean>(resolve => {
-                op.receipt = { operationId: id, phase: 'confirmation', writeConfirmationId: randomUUID() };
-                op.answer = resolve;
-              });
-              const timeout = setTimeout(() => op.answer?.(false), AGENT_PLUGIN_OPERATION_TIMEOUT_MS);
-              timeout.unref?.();
-              const confirmed = await pendingConfirmation.finally(() => clearTimeout(timeout));
+              const confirmed = await this.confirmAgentWrite(op);
               assertCurrent();
               if (!confirmed) throw Object.assign(new Error('Selection cancelled'), { code: 'MUTATION_CANCELLED' });
             }
@@ -740,7 +813,6 @@ export class RemotePluginManagement {
             break;
           case 'approve-ui':
             if (!await this.deps.ui!.approve(target!, prompt, assertCurrent)) {
-              // A stale install is not a user cancellation. Retain its failed receipt.
               assertCurrent();
               throw Object.assign(new Error('Page approval cancelled'), { code: 'MUTATION_CANCELLED' });
             }
@@ -755,6 +827,7 @@ export class RemotePluginManagement {
               {
                 expectedReleaseId: releaseId!,
                 allowSourceReplacement: false,
+                ...(installSource !== undefined ? { installSource } : {}),
                 ...(installedApproval ? { expectedInstalledApproval: installedApproval } : {}),
                 ...(input.expectedManifest
                   ? { expectedManifest: input.expectedManifest as PluginMarketDetail['manifest'] }
@@ -762,14 +835,12 @@ export class RemotePluginManagement {
               },
               prompt,
               assertCurrent,
-              // The installer owns approval checks; this guard survives its directory swap.
               () => this.assertScope(op),
-              // 契约 V2.9：提交成功时把这次操作号记作安装证据，只对本控制端（peer）投影。
               { operationId: id, controller: peer },
+              statistics,
             );
             if (previousVersion !== undefined) {
               const installedVersion = installed.manifest.version;
-              // Inspect the exact committed installation. Runtime observation is best effort after commit.
               const observed = await this.deps.agentOperation?.(
                 installed, { kind: 'inspect', observeRuntime: true },
                 () => op.current() && !op.abort.signal.aborted,
@@ -794,10 +865,6 @@ export class RemotePluginManagement {
               target,
               installedApproval,
               prompt,
-              // The native update transaction checks the old approval itself. Its
-              // commit hook runs after the directory swap, when that receipt no
-              // longer describes the staged package; re-reading it would roll
-              // back our own update. Keep owner/peer/cancellation fencing active.
               () => this.assertScope(op),
             );
             break;
@@ -809,7 +876,6 @@ export class RemotePluginManagement {
                 assertCurrent();
                 if (this.projectState(projectId, project.workdir).revision !== projectRevision)
                   return unavailable();
-                // Project exceptions can never enable a globally disabled plugin.
                 if (kind === 'enable' && !this.find(target!).enabled) return unavailable();
               };
               assertProjectCurrent();
@@ -829,10 +895,9 @@ export class RemotePluginManagement {
             }
             break;
           case 'uninstall':
-            await this.deps.uninstall(target!, installedApproval!, assertCurrent);
+            await this.deps.uninstall(target!, installedApproval!, assertCurrent, installedExpectation?.fingerprint);
             break;
         }
-        // The authoritative result wins after commit, even if the view was cancelled meanwhile.
         op.receipt = { operationId: id, phase: 'succeeded' };
       } catch (error) {
         const code =

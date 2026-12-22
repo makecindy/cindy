@@ -150,4 +150,22 @@ describe('VoiceSpeakerFilterCard', () => {
     const toggle = screen.getByRole('switch', { name: 'settings.voiceInput.speakerFilter.ariaLabel' });
     expect((toggle as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('renders and downloads speaker models on Linux when main reports supported', async () => {
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { platform: 'linux', voiceInput: { speakerFilter: api } },
+    });
+    mockStatus(baseStatus);
+    const { onEnabledChange } = renderCard();
+    const toggle = await screen.findByRole('switch', { name: 'settings.voiceInput.speakerFilter.ariaLabel' });
+    await vi.waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
+
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+
+    expect(onEnabledChange).toHaveBeenCalledWith(true);
+    expect(api.downloadModels).toHaveBeenCalledTimes(1);
+  });
 });

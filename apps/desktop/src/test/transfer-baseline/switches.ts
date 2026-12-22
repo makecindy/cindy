@@ -1,22 +1,5 @@
-/**
- * Capability switches for measuring changes one at a time. The baseline does not
- * interpret capability names; it only adds them to, or removes them from, what each
- * controller profile declares.
- *
- *   TRANSFER_BASELINE_EXTRA_CAPS=a,b        add to link-open + device-link:subscribe capabilities
- *   TRANSFER_BASELINE_DROP_CAPS=c           remove from them
- *   TRANSFER_BASELINE_EXTRA_HELLO_CAPS=…    add to hello capabilities
- *   TRANSFER_BASELINE_DROP_HELLO_CAPS=…     remove from them
- *   TRANSFER_BASELINE_DROP_TRANSFER=delta   strip per-request `transfer.<field>` the client adds
- *                                           to outgoing invokes (e.g. a list `transfer.delta`)
- *
- * Each variable also exists with a `_PHONE` / `_DESKTOP` suffix for one profile only; both
- * apply. Removal only covers what the profile declares: transport capabilities the client
- * appends itself in openLink (reliable-transport-v1 …) are unchanged. Per-request fields can
- * only be stripped, because adding one the client cannot decode would break it.
- */
 import { parseTransportPayload, type Envelope } from '@cindy/device-link';
-import type { ControllerProfile } from './profiles';
+import { resolveNetworkProfile, type ControllerProfile, type NetworkProfileId } from './profiles';
 
 export interface CapabilitySwitches {
   extraCaps: string[];
@@ -62,10 +45,6 @@ export function applyCapabilitySwitches(profile: ControllerProfile, switches: Ca
   };
 }
 
-/**
- * Remove `transfer.<field>` from an outgoing invoke frame. Requests are small and never
- * segmented in practice; a segmented one is sent unchanged.
- */
 export function stripTransferFields(text: string, fields: readonly string[]): string {
   if (!fields.length || !text.includes('"invoke"')) return text;
   let env: Envelope;
@@ -90,23 +69,23 @@ export function stripTransferFields(text: string, fields: readonly string[]): st
   return JSON.stringify(env);
 }
 
-/**
- * Harness-wide switches (not per profile). All default to production behaviour.
- *
- *   TRANSFER_BASELINE_PHONE_STOP_RETAIN=0  the backgrounded phone calls client.stop() without keeping its result
- *                                          cache (production keeps it: stop({ retainResultCache: true }))
- *   TRANSFER_BASELINE_PMD_HOST=0           the host's ws client does not offer permessage-deflate
- *   TRANSFER_BASELINE_PMD_CONTROLLER=0     the controllers' ws clients do not offer it (e.g. an iPhone socket)
- *   TRANSFER_BASELINE_REALISTIC_ROWS=1     task-list rows fill every sessions column with per-row values
- *                                          and carry tags (fixture.ts), instead of the sparse default rows
- *
- * Unset PMD variables pass no option, so the ws default applies exactly as in production.
- */
 export interface HarnessSwitches {
   phoneStopRetainResultCache: boolean;
   pmdHost: 'default' | 'off';
   pmdController: 'default' | 'off';
   realisticRows: boolean;
+  network: NetworkProfileId;
+  networkTimeScale: number | null;
+  richFixtures: boolean;
+}
+
+function readOptionalTimeScale(raw: string | undefined): number | null {
+  if (!raw || !raw.trim()) return null;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 1) {
+    throw new Error(`TRANSFER_BASELINE_NETWORK_TIME_SCALE must be in (0, 1], got "${raw}"`);
+  }
+  return parsed;
 }
 
 export function readHarnessSwitches(env: NodeJS.ProcessEnv = process.env): HarnessSwitches {
@@ -115,10 +94,12 @@ export function readHarnessSwitches(env: NodeJS.ProcessEnv = process.env): Harne
     pmdHost: env.TRANSFER_BASELINE_PMD_HOST === '0' ? 'off' : 'default',
     pmdController: env.TRANSFER_BASELINE_PMD_CONTROLLER === '0' ? 'off' : 'default',
     realisticRows: env.TRANSFER_BASELINE_REALISTIC_ROWS === '1',
+    network: resolveNetworkProfile(env.TRANSFER_BASELINE_NETWORK?.trim() || undefined).id,
+    networkTimeScale: readOptionalTimeScale(env.TRANSFER_BASELINE_NETWORK_TIME_SCALE),
+    richFixtures: env.TRANSFER_BASELINE_RICH_FIXTURES === '1',
   };
 }
 
-/** ws client options for one side: `off` declines permessage-deflate, `default` passes nothing. */
 export function pmdOption(mode: HarnessSwitches['pmdHost']): { perMessageDeflate?: false } {
   return mode === 'off' ? { perMessageDeflate: false } : {};
 }

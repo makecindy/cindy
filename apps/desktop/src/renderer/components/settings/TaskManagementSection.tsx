@@ -13,7 +13,7 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { toast } from '@/lib/toast';
-import type { TaskArchiveSettings } from '../../../shared/taskManagement';
+import { DEFAULT_TASK_ARCHIVE_SETTINGS, type TaskArchiveSettings } from '../../../shared/taskManagement';
 import { taskManagementSettings } from './TaskManagement.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
 import { ResetGroupButton } from '@/components/ui/reset-buttons';
@@ -78,8 +78,6 @@ export function TaskManagementSection() {
         setDaysText(String(result.days));
         setCustom(false);
       }
-      // The host broadcasts the committed rule change to this window too.
-      // Its onChanged handler reloads settings without scanning task counts.
     } catch {
       if (owner === generation.current) toast.error(t('taskManagement.saveFailed'));
     } finally {
@@ -89,6 +87,11 @@ export function TaskManagementSection() {
       }
     }
   };
+  const isCustomized = Boolean(
+    settings &&
+      (settings.enabled !== DEFAULT_TASK_ARCHIVE_SETTINGS.enabled ||
+        settings.days !== DEFAULT_TASK_ARCHIVE_SETTINGS.days),
+  );
   return (
     <SettingsSection
       id={taskManagementSettings.page.targetId}
@@ -96,12 +99,14 @@ export function TaskManagementSection() {
       title={t(taskManagementSettings.page.titleKey)}
       description={t(taskManagementSettings.page.descriptionKey)}
       action={
-        <ResetGroupButton
-          disabled={saving || !settings}
-          data-settings-search-action="Reset task archive preferences to defaults"
-          onClick={() => void save(null)}
-          label={t('taskManagement.reset')}
-        />
+        isCustomized ? (
+          <ResetGroupButton
+            disabled={saving || !settings}
+            data-settings-search-action="Reset task archive preferences to defaults"
+            onClick={() => void save(null)}
+            label={t('taskManagement.reset')}
+          />
+        ) : undefined
       }
     >
       {error && <ErrorNotice message={t('taskManagement.loadFailed')} />}

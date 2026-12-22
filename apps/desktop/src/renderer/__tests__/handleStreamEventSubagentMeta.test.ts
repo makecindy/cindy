@@ -1,12 +1,3 @@
-/**
- * handleStreamEventSubagentMeta.test.ts
- * ---------------------------------------------------------------------------
- * subagent-model-chip(A 补全):锁住 handleStreamEvent 把 SDK 事件携带的
- * model / parentUuid 投影到 streaming 阶段的 assistant / thinking 消息上,
- * 使纯文本(零工具)子代理在运行时(尚未重载)也能被 buildSubagentModelMap
- * 命中、显示模型 chip。纯 reducer,node env。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { handleStreamEvent, EMPTY_SESSION_STATE, makerChatStore } from '@/lib/makerChatStore';
@@ -15,9 +6,34 @@ import { buildRenderItems, buildSubagentModelMap, selectVisibleMessages } from '
 
 const SUBAGENT_META = { parentUuid: 'toolu_AGENT', model: 'claude-haiku-4-5-20251001' };
 
+describe('ACP tool calls in the message stream', () => {
+  it.each(['Task', 'Agent'])('keeps an unannounced ACP %s and its result in the tool segment', (toolName) => {
+    const sessionId = 's1';
+    const toolUseId = 'call-1';
+    const data = { toolUseId, toolName, acpKind: 'think', input: { description: 'Check files' } };
+    const result = '<tool_use_error>example output</tool_use_error>';
+    const live = handleStreamEvent(EMPTY_SESSION_STATE, {
+      sessionId, type: 'tool_use', persistId: 'call', data,
+    });
+    const settled = handleStreamEvent(live, {
+      sessionId, type: 'tool_result_full', persistId: 'result', data: { toolUseId }, resolvedContent: result,
+    });
+    const row = { sessionId, toolUseId, createdAt: '2026-12-01T00:00:00.000Z', agentMeta: null };
+    const history = makerChatStore.__mapServerMessagesForTest([
+      { ...row, id: 'call', clientId: 'call', role: 'tool_use', content: data },
+      { ...row, id: 'result', clientId: 'result', role: 'tool_result', content: result },
+    ]);
+    for (const messages of [live.messages, settled.messages, history]) {
+      const { items } = buildRenderItems(messages);
+      expect(items).toMatchObject([{ type: 'tool_segment', toolCalls: [{ toolName, toolInput: data.input }] }]);
+      const segment = items[0];
+      if (segment.type !== 'tool_segment') throw new Error('Missing tool segment');
+      expect(segment.resultMap.get('call')).toBe(messages === live.messages ? undefined : result);
+    }
+  });
+});
+
 describe('handleStreamEvent — subagent model/parentToolUseId projection', () => {
-  // HY4 的 chatcmpl-tool-* 父调用曾漏过主流过滤；原用例只有 toolu_*，
-  // 未覆盖真实 stream → render 和 DB 历史投影 → render 的兼容 ID 分支。
   it.each(['live', 'history'] as const)(
     'hides HY4 child progress while preserving parent and legacy prose (%s)', (mode) => {
       const parentUuid = 'chatcmpl-tool-a1b2c3d4e5f60718';
@@ -56,7 +72,6 @@ describe('handleStreamEvent — subagent model/parentToolUseId projection', () =
     const msg = next.messages.find((m) => m.role === 'assistant');
     expect(msg?.model).toBe('claude-haiku-4-5-20251001');
     expect(msg?.parentToolUseId).toBe('toolu_AGENT');
-    // end-to-end: the live message feeds the map the chip reads from.
     expect(buildSubagentModelMap(next.messages).get('toolu_AGENT')).toBe(
       'claude-haiku-4-5-20251001',
     );
@@ -88,7 +103,6 @@ describe('handleStreamEvent — subagent model/parentToolUseId projection', () =
   });
 
   it('patches the in-flight streaming message when subagent meta only arrives at isFinal', () => {
-    // 真实链路:stream-start 的 delta 事件不带 agentMeta(常见),meta 只在 isFinal 这条到达。
     let s = handleStreamEvent(EMPTY_SESSION_STATE, {
       sessionId: 's1',
       type: 'text',
@@ -112,7 +126,6 @@ describe('handleStreamEvent — subagent model/parentToolUseId projection', () =
   });
 
   it('patches the thinking message when subagent meta only arrives at thinking final', () => {
-    // 纯 thinking(无 text/tool)子代理:start 的 delta 不带 meta,final 这条才带。
     let s = handleStreamEvent(EMPTY_SESSION_STATE, {
       sessionId: 's1',
       type: 'thinking',

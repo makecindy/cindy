@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createPeerFileResumeStore } from '@/device-link/peerFileResume';
+import { createPeerDownloadResumeStore, createPeerFileResumeStore } from '@/device-link/peerFileResume';
 
 describe('createPeerFileResumeStore', () => {
   it('saves and hands off a partial download scoped by owner, device, and url', () => {
@@ -21,7 +21,6 @@ describe('createPeerFileResumeStore', () => {
     expect(store.size()).toBe(1);
     expect(store.bytes()).toBe(2_000_000);
 
-    // Different account owner cannot take another account's partial staging file.
     expect(store.take('["cn","u2"]', 'mac-1', '/tmp/report.pdf')).toBeNull();
 
     const taken = store.take('["cn","u1"]', 'mac-1', '/tmp/report.pdf');
@@ -29,7 +28,6 @@ describe('createPeerFileResumeStore', () => {
     expect(dispose).not.toHaveBeenCalled();
     expect(store.size()).toBe(0);
     expect(store.bytes()).toBe(0);
-    // Taking transfers ownership; a second take sees nothing.
     expect(store.take('["cn","u1"]', 'mac-1', '/tmp/report.pdf')).toBeNull();
   });
 
@@ -42,7 +40,6 @@ describe('createPeerFileResumeStore', () => {
 
     expect(store.save({ owner: 'o', device: 'd', url: '/a', uri: 'u-a', received: 600, totalSize: 1200, mimeType: 'application/pdf', version: 'v1', dispose: disposeA })).toBe(true);
     now += 10;
-    // Exceeds maxBytes (600 + 500 > 1000) -> evicts /a and disposes it.
     expect(store.save({ owner: 'o', device: 'd', url: '/b', uri: 'u-b', received: 500, totalSize: 1200, mimeType: 'application/pdf', version: 'v1', dispose: disposeB })).toBe(true);
     expect(disposeA).toHaveBeenCalledTimes(1);
     expect(store.bytes()).toBe(500);
@@ -52,7 +49,6 @@ describe('createPeerFileResumeStore', () => {
     expect(store.size()).toBe(2);
     expect(store.bytes()).toBe(900);
 
-    // Exceeds maxEntries -> evicts /b.
     const disposeD = vi.fn();
     expect(store.save({ owner: 'o', device: 'd', url: '/d', uri: 'u-d', received: 100, totalSize: 1200, mimeType: 'application/pdf', version: 'v1', dispose: disposeD })).toBe(true);
     expect(disposeB).toHaveBeenCalledTimes(1);
@@ -95,8 +91,6 @@ describe('createPeerFileResumeStore', () => {
     expect(store.size()).toBe(0);
   });
 
-  // Review regression: no later file access occurs, yet an abandoned staging file
-  // must be removed at TTL; previous tests expired entries only on take(). Unit.
   it('disposes an abandoned partial at expiry and cancels the timer when cleared', () => {
     vi.useFakeTimers();
     try {
@@ -118,4 +112,30 @@ describe('createPeerFileResumeStore', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('keeps larger interrupted videos longer without changing ordinary files and drops them on sign-out', () => {
+  vi.useFakeTimers();
+  const store = createPeerDownloadResumeStore();
+  try {
+    const video = { owner: 'o', device: 'mac', url: 'movie', uri: 'file:///movie', received: 90 * 1024 ** 2,
+      totalSize: 200 * 1024 ** 2, version: 'v1', mimeType: 'video/mp4', dispose: vi.fn() };
+    const doc = { ...video, url: 'doc', mimeType: 'application/pdf', dispose: vi.fn() };
+    expect(store.save(video)).toBe(true);
+    expect(store.save(doc)).toBe(false);
+    expect(store.save({ ...doc, received: 300 })).toBe(true);
+    vi.advanceTimersByTime(30 * 60_000);
+    expect(doc.dispose).toHaveBeenCalledOnce();
+    expect(video.dispose).not.toHaveBeenCalled();
+    expect(store.take('o', 'mac', 'movie')?.received).toBe(video.received);
+    store.save(video);
+    vi.advanceTimersByTime(6 * 60 * 60_000);
+    expect(video.dispose).toHaveBeenCalledOnce();
+    store.save(video);
+    store.clearAll();
+    expect(video.dispose).toHaveBeenCalledTimes(2);
+  } finally {
+    store.clearAll();
+    vi.useRealTimers();
+  }
 });

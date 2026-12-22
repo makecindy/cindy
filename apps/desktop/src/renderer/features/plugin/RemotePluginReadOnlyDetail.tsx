@@ -35,7 +35,6 @@ export function RemotePluginReadOnlyDetail({
     blocks: { description: Boolean(detail.description), permissions: Boolean(detail.permissions?.length), facts: true },
   });
   const facts = [
-    // Older Hosts can send a top-level version alongside a partial fact list.
     ...(detail.version && !detail.details?.some(fact => fact.key === 'version')
       ? [{ key: 'version', label: t('settings.ghosts.detail.infoVersion'), value: `v${detail.version}` }]
       : []),

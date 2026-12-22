@@ -79,6 +79,18 @@ private final class CindyWatchSessionRelay: NSObject, WCSessionDelegate {
     }
   }
 
+  func transferUserInfo(_ payload: [String: Any]) -> Bool {
+    guard WCSession.isSupported() else { return false }
+    let session = WCSession.default
+    guard session.activationState == .activated,
+          session.isPaired,
+          session.isWatchAppInstalled else {
+      return false
+    }
+    session.transferUserInfo(CindyWatchControlPayload.propertyList(payload))
+    return true
+  }
+
   func sendAudioFrame(base64Frame: String) -> Bool {
     guard WCSession.isSupported(),
           let data = Data(base64Encoded: base64Frame),
@@ -104,8 +116,6 @@ private final class CindyWatchSessionRelay: NSObject, WCSessionDelegate {
     }
   }
 
-  // MARK: - WCSessionDelegate
-
   func session(
     _ session: WCSession,
     activationDidCompleteWith activationState: WCSessionActivationState,
@@ -119,7 +129,6 @@ private final class CindyWatchSessionRelay: NSObject, WCSessionDelegate {
   }
 
   func sessionDidDeactivate(_ session: WCSession) {
-    // Required by Apple WatchConnectivity to handle switching between multiple paired Watches.
     if isActivated {
       session.activate()
     }
@@ -184,9 +193,7 @@ public class CindyWatchVoiceModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyWatchVoice")
 
-    Constants {
-      ["supported": WCSession.isSupported()]
-    }
+    Constant("supported") { WCSession.isSupported() }
 
     Events("reachability", "command", "audioFrame")
 
@@ -223,6 +230,10 @@ public class CindyWatchVoiceModule: Module {
 
     AsyncFunction("updateApplicationContext") { (payload: [String: Any]) -> Bool in
       self.relay.updateApplicationContext(payload)
+    }
+
+    AsyncFunction("transferUserInfo") { (payload: [String: Any]) -> Bool in
+      self.relay.transferUserInfo(payload)
     }
 
     AsyncFunction("sendAudioFrame") { (base64Frame: String) -> Bool in

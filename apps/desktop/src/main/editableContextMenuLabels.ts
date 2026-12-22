@@ -1,13 +1,3 @@
-/**
- * 可编辑控件（输入框、文本域、contenteditable）原生右键菜单的四语标签。
- *
- * 和 applicationMenuLabels.ts 同样是**影子 catalog**:属于用户可见文案,但不走
- * i18next,`check-i18n-glossary.mjs` 只读 renderer 的 locale JSON 扫不到它。覆盖它的
- * 是 __tests__/editableContextMenuLabels.test.ts,判定逻辑与根门禁同源。
- *
- * 措辞取各平台系统级编辑命令的既有译法(macOS 菜单栏 / Chromium 右键菜单),不自造:
- * 用户对这几个词的预期由操作系统而非 Cindy 建立。
- */
 import type { SupportedLocale } from '../shared/locale.js';
 
 export interface EditableContextMenuLabels {

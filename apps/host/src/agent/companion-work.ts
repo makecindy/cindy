@@ -97,13 +97,10 @@ async function readWork<T>(read: () => Promise<T>): Promise<T> {
 }
 
 function belongsToRoom(execution: RoomExecution, room: CompanionRoom) {
-  // The list's room scope is in the URL; the claim includes conversation_id.
   return isId(execution.id) && isId(execution.source_message_id)
     && execution.bot_id === room.actorId && !execution.plan_id && !execution.trigger_type;
 }
 
-/** Pushes wake the owner's known direct rooms. Each room keeps its oldest unresolved
- * operation at the head. A wake or another room cannot bypass that operation. */
 export function createHostCompanionWork(ports: DirectWorkPorts) {
   const executorId = `desktop:${randomUUID()}`;
   const pending = new Map<string, PendingRoomWork>();
@@ -148,7 +145,7 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
     try {
       assertHome(claim.home);
       if (!refreshProof || claim.home.isFresh()) return;
-    } catch { /* A new registry may confirm the same home. */ }
+    } catch { }
     if (!ports.current()) throw new Error('OWNER_CHANGED');
     const home = await readWork(() => ports.captureHome(room.botId));
     assertLease(claim);
@@ -222,7 +219,6 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
       if (claim.settlement) {
         result = claim.settlement;
       } else if (await readWork(() => ports.readDelivery(room.botId, clientId))) {
-        // Durable client IDs cover restart and re-claim without re-entering the queue.
         result = { action: 'complete' };
       } else {
         await deliverDirectRoomMessage({
@@ -252,8 +248,6 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
       if (!queueCalled && error instanceof WorkRequestDeferred && !claim.retired) {
         const retryAt = Math.max(error.retryAt, ports.retryNotBefore());
         if (retryAt >= claim.leaseUntil) {
-          // There is no queue side effect to settle. Leave the old lease to
-          // expire and recover this same execution ahead of newer work.
           remember(room, execution, claim.settlement ? 'settlement' : 'claim', claim.leaseUntil, claim.settlement);
           retireClaim(claim);
           work.claim = undefined;
@@ -301,8 +295,6 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
       } else {
         if (!observed || observed.status !== 'queued' || Date.now() < recovery.leaseUntil) throw new WorkRequestDeferred(0);
         if (recovery.stage === 'delivery') {
-          // An expired Chat Server lease says nothing about whether SQLite accepted
-          // the input. Only the original local receipt can make this safe to settle.
           if (!(await readWork(() => ports.readDelivery(room.botId, recovery!.clientId)))) throw new WorkRequestDeferred(0);
           recovery.details = { action: 'complete' };
         }
@@ -314,8 +306,6 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
       if (!home?.isFresh()) home = await readWork(() => ports.captureHome(room.botId));
       if (!home || home.actorId !== room.actorId || !current()) return;
       if (row.requester_id !== home.humanActorId) continue;
-      // An older entry may be leased elsewhere or on a previous process. Do not
-      // move a newer entry ahead of it even if we were restarted.
       if (row.status !== 'queued') throw new WorkRequestDeferred(0);
       assertHome(home);
       const leaseUntil = Date.now() + CLAIM_LEASE_MS;
@@ -340,8 +330,6 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
       }
       const claim = work.claim = { execution, home, leaseUntil, renewalFailures: 0, retired: false, settlement: recovery?.details };
       scheduleHeartbeat(room, claim, Date.now() + RENEW_LEASE_MS);
-      // Keep the prior outcome while an already-accepted new lease is waiting
-      // on a temporary read. Never let that retry re-enter a lost delivery.
       await deliver(work, claim);
       work.claim = undefined;
       work.failures = 0;

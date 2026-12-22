@@ -17,7 +17,6 @@ export function isRemoteTaskSuggestionId(
   );
 }
 
-/** Count sessions before project, pinned and automation rows are collapsed. */
 export function countHomeSuggestionSessions(
   home: Pick<MobileHomePresentation, "pinned" | "chats" | "projects">,
   searchResults?: readonly RemoteSessionListItem[],
@@ -40,15 +39,13 @@ export function remoteTaskSuggestionsMode({
   totalSessionCount,
   ready,
   hasSearchOrFilter,
-  footerDismissed,
 }: {
   sessionCount: number;
   totalSessionCount: number;
   ready: boolean;
   hasSearchOrFilter: boolean;
-  footerDismissed?: boolean;
 }): RemoteTaskSuggestionsMode {
   if (!ready || sessionCount > 3) return null;
-  if (sessionCount > 0) return footerDismissed ? null : "footer";
+  if (sessionCount > 0) return "footer";
   return totalSessionCount === 0 && !hasSearchOrFilter ? "empty" : null;
 }

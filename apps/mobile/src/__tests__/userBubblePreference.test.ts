@@ -15,6 +15,7 @@ vi.mock("@/theme/ThemeProvider", () => ({
   useTheme: () => ({ mode: "light" }),
 }));
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { setQuestionFilterPreference } from "@/session/questionFilterPreference";
 import { saveUserBubblePreference } from "@/theme/userBubblePreference";
 describe("mobile bubble appearance persistence", () => {
   it("serializes rapid choices and removes the override on reset", async () => {
@@ -36,4 +37,15 @@ describe("mobile bubble appearance persistence", () => {
     await saveUserBubblePreference("sage");
     expect([...store.values()]).toEqual(["sage"]);
   });
+});
+
+it("stores the device question filter override and removes it for all", async () => {
+  const key = "cindy.mobile.question-filter.v1";
+  vi.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error("disk full"));
+  await setQuestionFilterPreference(true);
+  expect(store.has(key)).toBe(false);
+  await setQuestionFilterPreference(true);
+  expect(store.get(key)).toBe("mine");
+  await Promise.all([setQuestionFilterPreference(true), setQuestionFilterPreference(false)]);
+  expect(store.has(key)).toBe(false);
 });

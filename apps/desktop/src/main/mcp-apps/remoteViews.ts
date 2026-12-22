@@ -2,15 +2,25 @@ import { confirmsMcpAppViewGone, isMcpAppOpenRejectedBeforeAllocation, McpAppWin
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { MCP_APP_FILE_BLOCK_BYTES, MCP_APP_FILE_MAX_BYTES, MCP_APP_VIEW_PACKAGE_MAX_BYTES, mcpAppFileUrlPrefix, rewriteMcpAppFileUrls } from '@cindy/maker-shared/mcp-apps';
 import { MCP_APP_CINDY_LINKS, McpAppSdkCache } from '../../shared/mcpApps.js';
 import type { McpAppSandboxView } from '../../shared/mcpApps.js';
 import { isMcpAppLinkAuthorizationCurrent } from '../../shared/mcpApps.js';
 import { MCP_APPS_MAX_BYTES, MCP_APPS_MAX_REMOTE_BYTES, safeAppLink } from './protocol.js';
 import { mcpAppOperationSchema } from './operations.js';
-import { assertMcpAppDocumentCaller, mountRemoteAppDocument, unmountRemoteAppDocument } from './sandboxProtocol.js';
+import { assertMcpAppCarrierLive, assertMcpAppDocumentCaller, mountRemoteAppDocument, unmountRemoteAppDocument, type McpAppDisplayOptions } from './sandboxProtocol.js';
 import type { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
+import { RemoteViewPackageCache } from './remoteViewPackage.js';
+import { assetPrefix, createPageAssets } from './pluginAssets.js';
 
 const id = z.string().min(1).max(256);
+const fileBlockSchema = z.object({
+  offset: z.number().int().nonnegative(),
+  size: z.number().int().nonnegative().max(MCP_APP_FILE_MAX_BYTES),
+  mimeType: z.string().max(128),
+  data: z.string().max(Math.ceil(MCP_APP_FILE_BLOCK_BYTES / 3) * 4),
+});
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const documentSchema = z.object({
   sdkRef: z.string().regex(/^[a-f0-9]{64}$/).optional().catch('invalid'),
   sdk: z.object({
@@ -22,31 +32,47 @@ const documentSchema = z.object({
     }).optional().catch(undefined),
   }).optional().catch(undefined),
   viewId: id, html: z.string(), csp: z.string(), prefersBorder: z.boolean(),
+  viewPackage: z.object({ format: z.literal('tar+gzip'), ticket: id, entry: id,
+    size: z.number().int().min(1).max(MCP_APP_VIEW_PACKAGE_MAX_BYTES), sha256: digest, installSha256: digest }).strict().optional(),
   readyWhen: z.literal('document-load').optional().catch(undefined),
+  files: z.literal(1).optional().catch(undefined),
   policy: z.object({
     connectDomains: z.array(z.string()).optional(), resourceDomains: z.array(z.string()).optional(),
     frameDomains: z.array(z.string()).optional(), baseUriDomains: z.array(z.string()).optional(),
   }).optional(),
 });
+interface RemoteInvokeOptions {
+  noResultCache?: boolean;
+  requestTimeoutMs?: number;
+  cancelBeforeWrite?: AbortSignal;
+}
 interface RemoteViewDeps {
   released?(owner: object, caller: string, peer: string | undefined, window?: 'mounted' | 'pending'): void;
   owner(): object | null | undefined;
   closeEpoch(deviceId: string): number;
-  invoke(deviceId: string, sessionId: string, input: Record<string, unknown>, preSend: () => void, options?: { noResultCache?: boolean }): Promise<unknown>;
+  invoke(deviceId: string, sessionId: string, input: Record<string, unknown>, preSend: () => void, options?: RemoteInvokeOptions): Promise<unknown>;
+  viewPackages?: {
+    prepare(deviceId: string, preSend: () => void): Promise<boolean>;
+    readable(deviceId: string): boolean;
+    onClose(deviceId: string, listener: () => void): () => void;
+  };
   openLink(url: string): Promise<void>;
   cindyLinks?: { parse: typeof parseMcpAppCindyLink; open: typeof openMcpAppCindyLink };
 }
 interface Opening {
   owner: object; caller: string; deviceId: string; sessionId: string; openId?: string;
   remoteOpenId: string; cancelled: boolean; closeEpoch: number;
+  packageAbort: AbortController;
 }
 interface RemoteView extends Opening {
   localId: string; remoteId: string; links: Map<string, string>; linkEpoch: number; closing?: Promise<void>;
+  stopPackageWatch?: () => void;
+  files?: true;
 }
 
-/** Main binds a remote View to its local owner/window/frame; Renderer IDs never grant App RPC access. */
 export class RemoteMcpAppViews {
   private readonly sdkCache = new McpAppSdkCache(text => createHash('sha256').update(text).digest('hex'));
+  private readonly packageCache = new RemoteViewPackageCache();
   private readonly opening = new Set<Opening>();
   private readonly views = new Map<string, RemoteView>();
   constructor(private readonly deps: RemoteViewDeps) {}
@@ -55,16 +81,16 @@ export class RemoteMcpAppViews {
     if (this.deps.closeEpoch(entry.deviceId) !== entry.closeEpoch) throw new Error('MCP_APP_LINK_CLOSED');
   }
 
-  private async call(entry: Opening, input: Record<string, unknown>, assertCurrent = () => {}): Promise<unknown> {
+  private async call(entry: Opening, input: Record<string, unknown>, assertCurrent = () => {}, options?: RemoteInvokeOptions): Promise<unknown> {
     const preSend = () => {
       if (this.deps.owner() !== entry.owner) throw new Error('MCP_APP_OWNER_CHANGED');
       this.assertLink(entry);
       assertCurrent();
     };
     preSend();
-    if (input.op === 'open' || input.op === 'open-session' || input.op === 'poll')
+    if (input.op === 'open' || input.op === 'open-session' || input.op === 'poll' || input.op === 'file-read')
       return this.deps.invoke(entry.deviceId, entry.sessionId, input, preSend, { noResultCache: true });
-    return this.deps.invoke(entry.deviceId, entry.sessionId, input, preSend);
+    return this.deps.invoke(entry.deviceId, entry.sessionId, input, preSend, options);
   }
   private assertView(view: RemoteView): void {
     this.assertLink(view);
@@ -72,28 +98,35 @@ export class RemoteMcpAppViews {
       throw new Error('MCP_APP_VIEW_UNAVAILABLE');
     assertMcpAppDocumentCaller(view.localId, view.caller);
   }
-  private forward(view: RemoteView, input: Record<string, unknown>): Promise<unknown> {
+  private async forward(view: RemoteView, input: Record<string, unknown>, assertDisplayCurrent?: () => void): Promise<unknown> {
     this.assertView(view);
-    return this.call(view, { ...input, viewId: view.remoteId }, () => this.assertView(view));
+    try { return await this.call(view, { ...input, viewId: view.remoteId }, () => {
+      this.assertView(view);
+      assertDisplayCurrent?.();
+    }); }
+    catch (error) {
+      if (view.stopPackageWatch && /\b(?:ACCESS_REVOKED|PERMISSION_DENIED|MCP_PLUGIN_UNAVAILABLE|MCP_APP_(?:VIEW_UNAVAILABLE|SERVER_CHANGED|CARD_UNAVAILABLE|DOCUMENT_CHANGED))\b/.test(String(error)) &&
+          this.views.get(view.localId) === view) unmountRemoteAppDocument(view.localId, view.caller);
+      throw error;
+    }
   }
-  private async poll(view: RemoteView, input: Record<string, unknown>): Promise<unknown> {
+  private async poll(view: RemoteView, input: Record<string, unknown>, assertDisplayCurrent?: () => void): Promise<unknown> {
     let failedAt: number | undefined;
     let delay = 500;
     while (true) {
-      try { return await this.forward(view, input); }
+      try { return await this.forward(view, input, assertDisplayCurrent); }
       catch (error) {
         this.assertView(view);
         failedAt ??= Date.now();
         if (view.closing || /MCP_APP_|MCP_PLUGIN_UNAVAILABLE|CHANNEL_NOT_ALLOWED|NOT_FOUND|ACCESS_REVOKED|PERMISSION_DENIED/.test(String(error)) ||
             Date.now() - failedAt >= 30_000) throw error;
-        // Only this View's read is retried. Never reset a peer/relay or replay App writes.
         await new Promise((resolve) => setTimeout(resolve, delay));
         delay = Math.min(5_000, delay * 2);
       }
     }
   }
 
-  async control(caller: string, deviceId: unknown, sessionId: string, raw: unknown, allocated?: (limit?: 'pending') => void): Promise<unknown> {
+  async control(caller: string, deviceId: unknown, sessionId: string, raw: unknown, allocated?: (limit?: 'pending') => void, display?: McpAppDisplayOptions): Promise<unknown> {
     if (!id.safeParse(deviceId).success || !id.safeParse(sessionId).success ||
         !raw || Buffer.byteLength(JSON.stringify(raw)) > MCP_APPS_MAX_BYTES)
       throw new Error('MCP_APP_INVALID_REQUEST');
@@ -104,7 +137,7 @@ export class RemoteMcpAppViews {
     const input = parsed.data;
     if (isSharedTaskPeer(device) && ['open', 'open-resource'].includes(input.op)) throw new Error('MCP_APP_OWNER_ONLY');
     if (input.op === 'open' || input.op === 'open-session')
-      return this.open(caller, device, sessionId, input, allocated);
+      return this.open(caller, device, sessionId, input, allocated, display);
     if (input.op === 'cancel-open') {
       await Promise.all([...this.opening].filter((entry) => entry.caller === caller &&
         entry.deviceId === device && entry.sessionId === sessionId && entry.openId === input.openId &&
@@ -130,25 +163,39 @@ export class RemoteMcpAppViews {
   private async open(
     caller: string, deviceId: string, sessionId: string,
     input: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open' | 'open-session' }>,
-    allocated?: (limit?: 'pending') => void,
+    allocated?: (limit?: 'pending') => void, display?: McpAppDisplayOptions,
   ): Promise<McpAppSandboxView> {
     const owner = this.deps.owner();
     if (!owner) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
     const count = [...this.opening, ...this.views.values()].filter((entry) => entry.caller === caller && entry.owner === owner).length;
     if (count >= 16) throw new McpAppWindowLimitError('pending');
     const entry: Opening = { owner, caller, deviceId, sessionId, openId: input.openId,
-      remoteOpenId: randomUUID(), cancelled: false, closeEpoch: this.deps.closeEpoch(deviceId) };
+      remoteOpenId: randomUUID(), cancelled: false, closeEpoch: this.deps.closeEpoch(deviceId), packageAbort: new AbortController() };
     this.opening.add(entry);
     allocated?.('pending');
     let remoteId: string | undefined;
     let releasedRemote = false;
+    let mounted: RemoteView | undefined;
+    let stopPackageWatch: (() => void) | undefined;
     try {
       const assertCurrent = () => {
         this.assertLink(entry);
         if (entry.cancelled || this.deps.owner() !== owner) throw new Error('MCP_APP_OPEN_CANCELLED');
+        entry.packageAbort.signal.throwIfAborted();
+        if (display?.carrier) assertMcpAppCarrierLive(display.carrier);
       };
+      const packages = this.deps.viewPackages;
+      const usePackage = packages && !isSharedTaskPeer(deviceId) && await packages.prepare(deviceId, assertCurrent);
+      if (usePackage) stopPackageWatch = packages.onClose(deviceId, () => {
+        entry.packageAbort.abort(new Error('MCP_APP_LINK_CLOSED'));
+        if (mounted && this.views.get(mounted.localId) === mounted)
+          unmountRemoteAppDocument(mounted.localId, caller);
+      });
       const context = { ...input.context, [MCP_APP_CINDY_LINKS]: this.deps.cindyLinks && !isSharedTaskPeer(deviceId) ? true : undefined };
-      const document = await this.sdkCache.open(owner, deviceId, { ...input, context, openId: entry.remoteOpenId }, async request => {
+      const { viewPackage: _offer, ...openInput } = input;
+      const document = await this.sdkCache.open(owner, deviceId, { ...openInput, context, openId: entry.remoteOpenId,
+        ...(usePackage ? { viewPackage: 1 } : {}),
+        ...(openInput.op === 'open' && !isSharedTaskPeer(deviceId) ? { files: 1 } : {}) }, async request => {
         const opening = request.op === 'open' || request.op === 'open-session';
         const raw = await this.call(entry, request, opening ? assertCurrent : undefined);
         if (!opening) {
@@ -162,40 +209,62 @@ export class RemoteMcpAppViews {
           throw new Error('MCP_APP_DOCUMENT_TOO_LARGE');
         return parsed;
       }, assertCurrent, () => {
-        // A rejected document which already allocated a replacement is closed below.
         releasedRemote = !remoteId;
       });
       assertCurrent();
       remoteId = document.viewId;
-      // Only Main's remote result is supplied. There is no Renderer-controlled HTML/RPC rebinding.
-      const view: RemoteView = { ...entry, localId: '', remoteId, links: new Map(), linkEpoch: 0 };
+      const view: RemoteView = { ...entry, localId: '', remoteId, links: new Map(), linkEpoch: 0,
+        ...(document.files === 1 && openInput.op === 'open' && !isSharedTaskPeer(deviceId) ? { files: true as const } : {}) };
       const readyWhen = input.op === 'open-session' ? document.readyWhen : undefined;
-      view.localId = mountRemoteAppDocument({ ...document, readyWhen }, caller, (raw) => this.frame(view, raw),
-        () => this.dispose(view), input.context);
+      const descriptor = document.viewPackage;
+      if (descriptor) {
+        if (!usePackage || document.html) throw new Error('MCP_APP_INVALID_VIEW_PACKAGE');
+        const fields = { viewId: remoteId, ticket: descriptor.ticket };
+        const content = await this.packageCache.get(owner, deviceId, descriptor, entry.packageAbort.signal,
+          (offset, timeoutMs, signal) => this.call(entry, { op: 'package-read', ...fields, offset }, assertCurrent,
+            { noResultCache: true, cancelBeforeWrite: signal, requestTimeoutMs: timeoutMs }));
+        const result = await this.call(entry, { op: 'package-ready', ...fields }, assertCurrent,
+          { noResultCache: true, cancelBeforeWrite: entry.packageAbort.signal, requestTimeoutMs: 2_600 });
+        if ((result as { ok?: unknown } | null)?.ok !== true) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+        assertCurrent();
+        view.stopPackageWatch = stopPackageWatch;
+        const assets = createPageAssets(assetPrefix + descriptor.entry.split('/').map(encodeURIComponent).join('/'),
+          Buffer.byteLength(content.html), () => {
+            this.assertView(view);
+            if (view.closing || !packages.readable(deviceId)) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+          }, (relative, reserve) => {
+            const bytes = content.files.get(relative);
+            if (bytes) reserve(bytes.length);
+            return bytes;
+          });
+        view.localId = mountRemoteAppDocument({ ...document, html: content.html, readyWhen }, caller, (raw, assertDisplayCurrent) => this.frame(view, raw, assertDisplayCurrent),
+          () => this.dispose(view), input.context, assets, display);
+      } else {
+        view.localId = mountRemoteAppDocument({ ...document, readyWhen }, caller, (raw, assertDisplayCurrent) => this.frame(view, raw, assertDisplayCurrent),
+          () => this.dispose(view), input.context, undefined, display, view.files);
+      }
       this.views.set(view.localId, view);
+      mounted = view;
       this.opening.delete(entry);
       return { viewId: view.localId, transport: 'sandbox', prefersBorder: document.prefersBorder,
         ...(readyWhen ? { readyWhen } : {}) };
     } catch (error) {
       if (remoteId) {
-        // The remote open succeeded. Retire that actual page once, including
-        // the local reservation, even if mounting its document failed.
         releasedRemote = await this.call(entry, { op: 'teardown', viewId: remoteId }).then(() => true, confirmsMcpAppViewGone);
       } else if (!/\bMCP_APP_VIEW_LIMIT\b/.test(String(error))) {
         const cancel = this.call(entry, { op: 'cancel-open', openId: entry.remoteOpenId }).catch(() => {});
-        // Only an unknown outcome can still hide a live page. A definitive refusal
-        // returns its error and local slot even if best-effort cancellation never replies.
         if (!releasedRemote && !isMcpAppOpenRejectedBeforeAllocation(error)) await cancel;
       }
       const freedLocal = this.opening.delete(entry);
       if (freedLocal || releasedRemote)
         this.deps.released?.(owner, caller, releasedRemote ? deviceId : undefined, freedLocal ? 'pending' : undefined);
       throw error;
+    } finally {
+      if (!mounted?.stopPackageWatch) stopPackageWatch?.();
     }
   }
 
-  /** Called exclusively by the protocol after verifying Chromium's actual sandbox frame. */
-  private async frame(view: RemoteView, raw: unknown): Promise<unknown> {
+  private async frame(view: RemoteView, raw: unknown, assertDisplayCurrent: () => void): Promise<unknown> {
     this.assertView(view);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
         Buffer.byteLength(JSON.stringify(raw)) > MCP_APPS_MAX_BYTES) throw new Error('MCP_APP_INVALID_REQUEST');
@@ -210,8 +279,9 @@ export class RemoteMcpAppViews {
       view.links.delete(value.linkId);
       const linkEpoch = view.linkEpoch;
       const requestedAt = performance.now();
-      const authorization = await this.forward(view, { op: 'authorize-link', linkId: value.linkId });
+      const authorization = await this.forward(view, { op: 'authorize-link', linkId: value.linkId }, assertDisplayCurrent);
       this.assertView(view);
+      assertDisplayCurrent();
       if (view.closing) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
       if (view.linkEpoch !== linkEpoch) throw new Error('MCP_APP_DOCUMENT_CHANGED');
       if (!isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt))
@@ -226,13 +296,12 @@ export class RemoteMcpAppViews {
     const input = parsed.data;
     const message = input.op === 'message' ? input.message as { method?: unknown } | null : null;
     if (message?.method === 'ui/initialize') {
-      // Local frame boundary: revoke pending browser effects before awaiting the
-      // execution computer. This epoch is not part of the remote wire protocol.
       view.linkEpoch++;
       view.links.clear();
     }
-    const result = await (input.op === 'poll' ? this.poll(view, input) : this.forward(view, input));
+    const result = await (input.op === 'poll' ? this.poll(view, input, assertDisplayCurrent) : this.forward(view, input, assertDisplayCurrent));
     this.assertView(view);
+    assertDisplayCurrent();
     if (input.op === 'poll') {
       if (!Array.isArray(result) || result.length > 256 || Buffer.byteLength(JSON.stringify(result)) > MCP_APPS_MAX_REMOTE_BYTES)
         throw new Error('MCP_APP_INVALID_POLL');
@@ -244,11 +313,76 @@ export class RemoteMcpAppViews {
       }
     }
     if (input.op === 'link-result') view.links.delete(input.linkId);
+    if (input.op === 'poll' && view.files)
+      return rewriteMcpAppFileUrls(result, (_url, token) => mcpAppFileUrlPrefix(view.localId) + token, view.remoteId);
     return result;
+  }
+
+  hasFiles(localId: string): boolean {
+    return this.views.get(localId)?.files === true;
+  }
+
+  async readFile(localId: string, token: string, request: Request): Promise<Response> {
+    const view = this.views.get(localId);
+    if (!view?.files || view.closing || !['GET', 'HEAD'].includes(request.method) || !/^[0-9a-f-]{36}$/.test(token))
+      return new Response(null, { status: 404 });
+    let known: { size: number; mimeType: string } | undefined;
+    const read = async (offset: number) => {
+      const block = fileBlockSchema.parse(await this.forward(view, { op: 'file-read', token, offset }));
+      const bytes = Buffer.from(block.data, 'base64');
+      const mimeType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(block.mimeType) ? block.mimeType : 'application/octet-stream';
+      if (block.offset !== offset || offset >= Math.max(block.size, 1) ||
+          bytes.length !== Math.min(MCP_APP_FILE_BLOCK_BYTES, block.size - offset) ||
+          (known && (known.size !== block.size || known.mimeType !== mimeType)))
+        throw new Error('MCP_APP_INVALID_FILE_BLOCK');
+      known = { size: block.size, mimeType };
+      return bytes;
+    };
+    try {
+      const range = parseByteRange(request.headers.get('range'));
+      if (range === null) return new Response(null, { status: 416 });
+      const blockOf = (position: number) => Math.floor(position / MCP_APP_FILE_BLOCK_BYTES) * MCP_APP_FILE_BLOCK_BYTES;
+      const probeOffset = range && 'start' in range ? blockOf(range.start) : 0;
+      const probe = await read(probeOffset).catch(async (error: unknown) => {
+        if (probeOffset === 0) throw error;
+        await read(0);
+        if (known!.size > probeOffset) throw error;
+        return undefined;
+      });
+      const { size, mimeType } = known!;
+      const start = !range ? 0 : 'start' in range ? range.start : Math.max(0, size - range.suffix);
+      const end = Math.min(size - 1, range && 'end' in range && range.end !== undefined ? range.end : size - 1);
+      if (range && (start >= size || end < start))
+        return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+      const headers: Record<string, string> = {
+        'Content-Type': mimeType, 'Accept-Ranges': 'bytes', 'Content-Length': String(size ? end - start + 1 : 0),
+        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
+      };
+      if (request.method === 'HEAD' || size === 0) return new Response(null, { status: range ? 206 : 200, headers });
+      let next = blockOf(start);
+      let pending: Buffer | undefined = next === probeOffset ? probe : undefined;
+      const body = new ReadableStream<Uint8Array>({
+        pull: async controller => {
+          if (next > end) { controller.close(); return; }
+          const bytes = pending ?? await read(next);
+          pending = undefined;
+          const from = Math.max(start, next) - next;
+          const to = Math.min(end + 1, next + bytes.length) - next;
+          controller.enqueue(bytes.subarray(from, to));
+          next += MCP_APP_FILE_BLOCK_BYTES;
+          if (next > end) controller.close();
+        },
+      });
+      return new Response(body, { status: range ? 206 : 200, headers });
+    } catch {
+      return new Response(null, { status: 404 });
+    }
   }
 
   private cancel(entry: Opening): Promise<unknown> {
     entry.cancelled = true;
+    entry.packageAbort.abort(new Error('MCP_APP_OPEN_CANCELLED'));
     if (this.opening.delete(entry)) this.deps.released?.(entry.owner, entry.caller, undefined, 'pending');
     return this.call(entry, { op: 'cancel-open', openId: entry.remoteOpenId });
   }
@@ -266,10 +400,12 @@ export class RemoteMcpAppViews {
         this.deps.released?.(view.owner, view.caller, peer, 'mounted');
       }
     })();
+    if (view.stopPackageWatch && this.views.get(view.localId) === view) unmountRemoteAppDocument(view.localId, view.caller);
     return view.closing;
   }
   private dispose(view: RemoteView): void {
     this.views.delete(view.localId);
+    view.stopPackageWatch?.();
     view.links.clear();
     if (!view.closing) void this.call(view, { op: 'teardown', viewId: view.remoteId })
       .then(() => view.deviceId, error => confirmsMcpAppViewGone(error) ? view.deviceId : undefined)
@@ -280,4 +416,15 @@ export class RemoteMcpAppViews {
     for (const view of this.views.values()) if (view.caller === caller) unmountRemoteAppDocument(view.localId, caller);
     await Promise.allSettled(pending);
   }
+}
+
+function parseByteRange(header: string | null): { start: number; end?: number } | { suffix: number } | undefined | null {
+  if (!header) return undefined;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match || (!match[1] && !match[2])) return null;
+  if (!match[1]) return { suffix: Number(match[2]) };
+  const start = Number(match[1]);
+  const end = match[2] ? Number(match[2]) : undefined;
+  if (!Number.isSafeInteger(start) || (end !== undefined && (!Number.isSafeInteger(end) || end < start))) return null;
+  return end === undefined ? { start } : { start, end };
 }

@@ -8,14 +8,12 @@ export interface FunctionCallRepairSchema {
   parameters?: Record<string, unknown>;
 }
 
-/** Keys are canonical original identities, never a bare-name fallback for a namespace. */
 export type FunctionCallRepairSchemas = ReadonlyMap<string, FunctionCallRepairSchema>;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** JSON object member order is immaterial; array elements retain their exact order. */
 function sameSchemaValue(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (Array.isArray(left) || Array.isArray(right)) {
@@ -50,7 +48,6 @@ function selectorAllows(
   return isObject(lowered) && lowered.type === "function" && lowered.name === wireName;
 }
 
-/** Caller supplies currentTurnWireToolCatalogBody BEFORE provider schema lowering. */
 export function collectFunctionCallRepairSchemas(body: unknown): Map<string, FunctionCallRepairSchema> {
   const schemas = new Map<string, FunctionCallRepairSchema>();
   if (!isObject(body)) return schemas;
@@ -60,9 +57,6 @@ export function collectFunctionCallRepairSchemas(body: unknown): Map<string, Fun
       if (isObject(entry) && entry.type === "tool_search_output" && Array.isArray(entry.tools)) groups.push(entry.tools);
     }
   }
-  // Reuse namespace selector resolution, retaining schemas from the original objects below.
-  // This local catalog view includes loaded definitions without revisiting replay history or
-  // teaching the shared tool-group collector a new transport-wide interpretation.
   const namespacePlan = rewriteRoutedNamespaceToolsForUpstream({ ...body, tools: groups.flat(), input: [] }, undefined, true);
   const lowered = namespacePlan.body;
   const choice = body.tool_choice;
@@ -78,7 +72,6 @@ export function collectFunctionCallRepairSchemas(body: unknown): Map<string, Fun
     const key = schemaKey(namespace, tool.name);
     if (occupied.has(key)) {
       const previous = occupied.get(key);
-      // Conflicting duplicate declarations cannot choose a schema by insertion order.
       if (!previous || previous.kind !== tool.type
         || previous.identity.namespace !== namespace
         || previous.identity.name !== tool.name
@@ -123,7 +116,6 @@ function repairItem(item: unknown, schemas: FunctionCallRepairSchemas, completed
   const namespace = namespaceOf(item.namespace);
   const schema = schemas.get(schemaKey(namespace, item.name));
   if (!schema) return item;
-  // An explicit namespace is an identity coordinate, not another spelling to guess at.
   if ("namespace" in item && (schema.namespace !== namespace || schema.name !== item.name)) return item;
   const raw = item.arguments;
   if (raw !== "") {
@@ -134,7 +126,6 @@ function repairItem(item: unknown, schemas: FunctionCallRepairSchemas, completed
           || (Number.isInteger(value) && !Number.isSafeInteger(value)))) unsafe = true;
         return value;
       });
-      // Re-stringifying another repaired field must not round an unsafe sibling number.
       if (unsafe) return item;
     } catch { return item; }
   }
@@ -142,7 +133,6 @@ function repairItem(item: unknown, schemas: FunctionCallRepairSchemas, completed
   return argumentsText === raw ? item : { ...item, arguments: argumentsText };
 }
 
-/** Only executable completion slots are visited; metadata and custom input are opaque. */
 export function repairFunctionCalls(
   value: unknown,
   schemas: FunctionCallRepairSchemas,

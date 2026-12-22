@@ -24,11 +24,6 @@ function run(command, args, options = {}) {
   });
 }
 
-/**
- * 进程表可以很大：`ps -eo …` 在这台机器上已经输出 1.6 MB（约 930 行），而
- * spawnSync 默认 maxBuffer 只有 1 MiB。溢出时 status 变成 null、stdout 只剩半截，
- * 旧实现把这种失败当成「系统里一个进程都没有」，于是基于进程归属的结论全部失真。
- */
 export const PROCESS_TABLE_MAX_BYTES = 64 * 1024 * 1024;
 
 function processScanFailure(result, message) {
@@ -52,10 +47,6 @@ export function parsePosixProcessTable(text) {
     .filter(Boolean);
 }
 
-/**
- * 读全量进程表。失败时返回 error 而不是空数组：调用方必须能区分
- * 「确实没有相关进程」和「进程表根本读不到」，后者不能拿来下任何结论。
- */
 export function scanProcessTable({ platform = process.platform, runCommand = run } = {}) {
   if (platform === 'win32') {
     const script = `
@@ -142,7 +133,6 @@ function repositoryWorktrees(cwd = rootDir) {
 }
 
 function extractArgumentPath(command, name) {
-  // Windows Crashpad puts /prefetch:N between the profile path and --switches.
   const match = command.match(new RegExp(`--${name}=(.*?)(?=\\s--[A-Za-z0-9-]+=|\\s--[A-Za-z0-9-]+\\s|\\s/prefetch:\\d+(?:\\s|$)|$)`));
   return match?.[1]?.replace(/^['"]|['"]$/g, '') ?? null;
 }
@@ -190,7 +180,6 @@ function inferPassive(commands) {
     /(?:^|\s)--passive(?:\s|$)/.test(command));
 }
 
-/** Identify Electron main processes and renderer readiness without trusting stale marker files. */
 export function identifyDesktopProcesses(processes, worktrees) {
   const byPid = new Map(processes.map((item) => [item.pid, item]));
   const result = [];
@@ -315,8 +304,6 @@ export function mergeDesktopInstanceRecords(scanned, records, worktrees) {
       rootDir: path.resolve(record.rootDir),
       branch: branchByRoot.get(normalize(record.rootDir)) ?? null,
       state: record.state,
-      // A marker alone is never proof of a live UI: require the matching Electron
-      // main + renderer process scan as a second, independent signal.
       ready: record.state === 'ready' && scannedItem?.ready === true,
       mode: record.mode,
       region: record.region ?? null,
@@ -369,8 +356,6 @@ function printText(report) {
   }
 }
 
-/** Linux sandboxed renderers can retain their zygote argv. Require a PID from
- * the main-window readiness report AND a live descendant from the same binary. */
 export function applyLinuxRendererEvidence(scanned, records, processes, platform = process.platform) {
   if (platform !== 'linux') return scanned;
   return scanned.map((instance) => {
@@ -415,8 +400,6 @@ export function collectDesktopWhoamiReport(options = {}) {
   return {
     schemaVersion: 1,
     expected: { rootDir: expectedRoot, commit: expectedCommit },
-    // 进程表读不到时 match 一定是 false；把原因带出去，让 verdict 能区分
-    // 「没起」和「查不了」，而不是都塌成 WHOAMI_MISMATCH。
     processScan: scan.error
       ? { ok: false, code: scan.error.code, message: scan.error.message }
       : { ok: true },

@@ -2,7 +2,6 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { CompanionImportError } from './types.js';
 
-/** One portable asset identity for selection, dependency matching and execution. */
 export function importedScriptName(sourceRoot: string, value: string, paths: typeof path = path): string {
   const root = paths.join(sourceRoot, 'scripts');
   const relative = paths.relative(root, paths.resolve(root, value));
@@ -11,8 +10,6 @@ export function importedScriptName(sourceRoot: string, value: string, paths: typ
   return `scripts/${relative.split(paths.sep).join('/')}`;
 }
 
-/** Keep the entry's directory subtree intact: sibling modules and resources are
- * dependencies too. Names are portable snapshot identities, not host paths. */
 export function isImportedScriptDependency(name: string, scripts: readonly string[]): boolean {
   return scripts.some(script => name.startsWith(`${path.posix.dirname(script)}/`));
 }

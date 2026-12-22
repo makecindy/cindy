@@ -43,19 +43,16 @@ export function RemoteTaskSuggestions({
   mode,
   onNewSession,
   onSelect,
-  onHideFooterSuggestions,
 }: {
   mode: "empty" | "footer";
   onNewSession(): void;
   onSelect(id: RemoteTaskSuggestionId): void;
-  onHideFooterSuggestions?(): void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [batch, setBatch] = useState(0);
   const empty = mode === "empty";
-  const dismiss = empty ? undefined : onHideFooterSuggestions;
   return (
     <View style={styles.root} testID={`home.taskSuggestions.${mode}`}>
       {empty ? (
@@ -83,42 +80,30 @@ export function RemoteTaskSuggestions({
           style={styles.newTask}
         />
       ) : null}
-      <View style={[styles.heading, dismiss && styles.dismissibleHeading]}>
+      <View style={styles.heading}>
         <Text style={styles.caption}>
           {t("devices.list.taskSuggestions.tryThese")}
         </Text>
-        <View style={styles.headingActions}>
-          <MainWindowRowButton
-            accessibilityLabel={t("devices.list.taskSuggestions.shuffle")}
-            onPress={() =>
-              setBatch(
-                (current) =>
-                  (current + 1) % REMOTE_TASK_SUGGESTION_BATCHES.length,
-              )
-            }
-            style={styles.shuffle}
-            testID="home.taskSuggestions.shuffle"
-          >
-            <Shuffle
-              color={colors.textSecondary}
-              size={iconSize.sm}
-              strokeWidth={iconStroke.regular}
-            />
-            <Text style={styles.caption}>
-              {t("devices.list.taskSuggestions.shuffle")}
-            </Text>
-          </MainWindowRowButton>
-          {dismiss ? (
-            <MainWindowRowButton
-              accessibilityLabel={t("devices.list.taskSuggestions.dismiss")}
-              onPress={dismiss}
-              style={styles.shuffle}
-              testID="home.taskSuggestions.dismiss"
-            >
-              <Text style={styles.caption}>{t("devices.list.taskSuggestions.dismiss")}</Text>
-            </MainWindowRowButton>
-          ) : null}
-        </View>
+        <MainWindowRowButton
+          accessibilityLabel={t("devices.list.taskSuggestions.shuffle")}
+          onPress={() =>
+            setBatch(
+              (current) =>
+                (current + 1) % REMOTE_TASK_SUGGESTION_BATCHES.length,
+            )
+          }
+          style={styles.shuffle}
+          testID="home.taskSuggestions.shuffle"
+        >
+          <Shuffle
+            color={colors.textSecondary}
+            size={iconSize.sm}
+            strokeWidth={iconStroke.regular}
+          />
+          <Text style={styles.caption}>
+            {t("devices.list.taskSuggestions.shuffle")}
+          </Text>
+        </MainWindowRowButton>
       </View>
       {REMOTE_TASK_SUGGESTION_BATCHES[batch].map((id) => {
         const Icon = ICONS[id];
@@ -199,15 +184,6 @@ const makeStyles = (colors: ThemeColors) =>
       alignItems: "center",
       justifyContent: "space-between",
       marginTop: spacing.lg,
-    },
-    dismissibleHeading: {
-      flexWrap: "wrap",
-    },
-    headingActions: {
-      flexDirection: "row",
-      flexWrap: "wrap",
-      justifyContent: "flex-end",
-      marginLeft: "auto",
     },
     shuffle: {
       width: "auto",

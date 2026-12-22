@@ -1,13 +1,4 @@
-import { expandedRegistryEntries } from "../modelMetadataLayers.js";
-/**
- * buildUserProvider —— 用户自定义配置（per-runtime）→ 标准 Provider 的映射。
- *
- * 核心不变量：
- *   - source='user'、auth.method 与 access 元数据匹配；
- *   - 只为**已配置的 runtime** 生成 api-key-header 路由 + per-agent 模型清单（各自 baseUrl/models）；
- *   - **API key 绝不出现在产出的 Provider 里**（密钥在 host resolve 时按 (id,agent) 注入）；
- *   - 模型补保守默认（contextWindow / 无 effort / group=custom:<id> / defaultEnabled）。
- */
+import { expandedRegistryEntries, mergeDiscoveredRuntimeModels } from "../modelMetadataLayers.js";
 
 import { describe, it, expect } from "vitest";
 
@@ -20,10 +11,41 @@ import {
   xaiApiOfficialRuntimeAgents,
   XAI_API_CUSTOM_PROVIDER_ID,
 } from "../user-provider.js";
-import type { CustomProviderConfig } from "../types.js";
+import type { CustomProviderConfig, ProviderRuntimeModelConfig } from "../types.js";
 import type { ModelRegistry } from "../modelAccessBean.js";
 import { BUNDLED_CATALOG } from "../catalog.js";
+import { parseModelsListResponse } from "../modelDiscovery.js";
+import { isModelVisible, visibleModelUnion } from "../sections.js";
+import { orderEffortsForDisplay, reconcileInvocationEffort } from "../effortResolution.js";
 import { providerCatalogId } from "../provider-identity.js";
+
+it('projects registered and declared capabilities on a Responses relay without changing its upstream IDs', () => {
+  const models = [
+    { id: 'gpt-6.2-sol', name: 'Registered alias' },
+    { id: 'openai/gpt-6.2-sol', name: 'Registered base' },
+    { id: 'cpa-private', name: 'Opaque alias' },
+    { id: 'cpa-declared', name: 'Declared', discoveredMetadata: {
+      efforts: ['low', 'high'] as ('low' | 'high')[], supportsFastMode: true,
+    } },
+    { id: 'cpa-disabled', name: 'Disabled', discoveredMetadata: { efforts: [], supportsFastMode: false } },
+  ];
+  const runtime = { baseUrl: 'https://relay.invalid/v1', wireProtocol: 'openai-responses' as const, models };
+  const view = buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'none' },
+    runtimes: { codex: runtime, pi: runtime, 'claude-code': runtime },
+  }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  for (const agent of ['codex', 'claude-code', 'pi'] as const) {
+    const rows = view.models[agent]!;
+    expect(rows.map(model => model.id)).toEqual(models.map(model => model.id));
+    for (const model of rows.slice(0, 2)) {
+      expect(model.efforts).toContain('xhigh');
+      expect(model.supportsFastMode).not.toBe(true);
+    }
+    expect(rows[2].efforts).toEqual([]);
+    expect(rows[2].supportsFastMode).toBeUndefined();
+    expect(rows[3]).toMatchObject({ efforts: ['low', 'high'], supportsFastMode: true });
+    expect(rows[4]).toMatchObject({ efforts: [], supportsFastMode: false });
+  }
+});
 
 describe('native subscription instances', () => {
   it('retired independent Claude accounts stay listed but serve no agent', () => {
@@ -63,13 +85,24 @@ describe('native subscription instances', () => {
   });
 });
 
-// Preserve the pre-V4 contract explicitly; layered V4 behavior has independent cases below.
 const LEGACY_REGISTRY: ModelRegistry = {
   ...BUNDLED_CATALOG.modelRegistry!,
   schemaVersion: 3,
   baseModels: undefined,
   models: expandedRegistryEntries(BUNDLED_CATALOG.modelRegistry!),
 };
+
+it('projects deferred tools only for explicitly compatible Messages connections', () => {
+  const runtime = { baseUrl: 'https://example.test', models: [{ id: 'local', name: 'Local' }] };
+  const route = (overrides: Partial<NonNullable<CustomProviderConfig['runtimes']['claude-code']>>) =>
+    buildUserProvider({ id: 'test', name: 'Test', runtimes: { 'claude-code': { ...runtime, ...overrides } } }).routing['claude-code'];
+  expect(route({})?.supportsDeferredTools).toBeUndefined();
+  expect(route({ supportsDeferredTools: true })?.supportsDeferredTools).toBe(true);
+  expect(route({ supportsDeferredTools: true, wireProtocol: 'openai-chat' })?.supportsDeferredTools).toBeUndefined();
+  expect(route({ supportsDeferredTools: true, models: [...runtime.models, {
+    id: 'chat', name: 'Chat', route: { baseUrl: runtime.baseUrl, wireProtocol: 'openai-chat' },
+  }] })?.supportsDeferredTools).toBeUndefined();
+});
 
 const codexOnly: CustomProviderConfig = {
   id: "openrouter",
@@ -85,6 +118,58 @@ const codexOnly: CustomProviderConfig = {
   },
 };
 
+describe("provider effort display order", () => {
+  it("orders a Sub2API manifest for display while preserving its original request fallback", () => {
+    const models = parseModelsListResponse({ models: [{
+      slug: "test/sub2api",
+      supported_reasoning_levels: [{ effort: "max" }, { effort: "low" }],
+    }] })!;
+    const provider = buildUserProvider({
+      id: "sub2api-test",
+      name: "Sub2API",
+      runtimes: { codex: { baseUrl: "https://relay.example/v1", models } },
+    });
+    const [model] = provider.models.codex!;
+    expect(orderEffortsForDisplay(model.efforts)).toEqual(["low", "max"]);
+    expect(reconcileInvocationEffort({ requested: undefined, model, noEffortFallback: null })).toBe("max");
+  });
+
+  it.each(["claude-code", "codex", "pi"] as const)(
+    "projects discovered and saved %s tiers from fast to smart",
+    (agent) => {
+      const baseUrl = "https://openrouter.ai/api/v1";
+      const [discovered] = parseModelsListResponse({ data: [{
+        id: "test/discovered",
+        reasoning: { supported_efforts: ["xhigh", "medium", "low"], default_effort: "medium" },
+      }] }, `${baseUrl}/models`)!;
+      const saved = {
+        id: "test/saved",
+        name: "Saved",
+        reasoning: true,
+        reasoningEfforts: ["high", "minimal", "medium"],
+        reasoningDefaultEffort: "high",
+      } satisfies NonNullable<CustomProviderConfig["runtimes"]["pi"]>["models"][number];
+      const provider = buildUserProvider({
+        id: "openrouter-test",
+        name: "OpenRouter",
+        runtimes: { [agent]: { baseUrl, models: [discovered, saved] } },
+      });
+      const [discoveredModel, savedModel] = provider.models[agent]!;
+      expect(orderEffortsForDisplay(discoveredModel.efforts)).toEqual(["low", "medium", "xhigh"]);
+      expect(discoveredModel.defaultEffort).toBe("medium");
+      expect(orderEffortsForDisplay(savedModel.efforts)).toEqual(["minimal", "medium", "high"]);
+      expect(savedModel.defaultEffort).toBe("high");
+      expect(savedModel.userModelConfig?.reasoningEfforts).toEqual(["high", "minimal", "medium"]);
+      expect(discoveredModel.efforts).toEqual(["xhigh", "medium", "low"]);
+      expect(savedModel.efforts).toEqual(["high", "minimal", "medium"]);
+      expect(discovered.discoveredMetadata?.efforts).toEqual(["xhigh", "medium", "low"]);
+      expect(reconcileInvocationEffort({
+        requested: "xhigh", model: discoveredModel, noEffortFallback: null,
+      })).toBe("xhigh");
+    },
+  );
+});
+
 describe("buildUserProvider (per-runtime)", () => {
   it("keeps native Codex accounts distinct while preserving bearer passthrough", () => {
     const account: CustomProviderConfig = { id: 'openai-a', name: 'Personal', auth: { method: 'oauth', native: 'codex' },
@@ -95,7 +180,7 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(a.agents).toEqual(['codex', 'claude-code', 'pi']);
     expect(a.titleModel).toBeTruthy();
     expect(a.models.pi?.length).toBeGreaterThan(0);
-    expect(a.imageModels).toBeUndefined(); // bound from the current public catalog by the host
+    expect(a.imageModels).toBeUndefined();
     expect(a.imageDefaults).toBeUndefined();
     expect(a.routing.codex?.authStrategy).toBe('oauth-passthrough');
     expect(a.routing.codex?.supportsResponsesCustomTools).not.toBe(false);
@@ -169,8 +254,6 @@ describe("buildUserProvider (per-runtime)", () => {
   });
 
   it("binds image credentials to runtimes routed at the official endpoint", () => {
-    // 官方 codex 路由 + 代理 pi 路由:只有 codex 可作为凭证来源,防止把
-    // 代理密钥发往官方图片端点(PR #3875 review P1)。
     const mixed = buildUserProvider({
       id: XAI_API_CUSTOM_PROVIDER_ID,
       name: "xAI API",
@@ -188,7 +271,6 @@ describe("buildUserProvider (per-runtime)", () => {
     });
     expect(xaiApiOfficialRuntimeAgents(mixed)).toEqual(["codex"]);
 
-    // 只有 pi 命中官方端点:凭证来源是 pi,而不是固定顺序里的 codex 代理。
     const piOfficial = buildUserProvider({
       id: XAI_API_CUSTOM_PROVIDER_ID,
       name: "xAI API",
@@ -205,7 +287,6 @@ describe("buildUserProvider (per-runtime)", () => {
     });
     expect(xaiApiOfficialRuntimeAgents(piOfficial)).toEqual(["pi"]);
 
-    // 无任何官方路由:没有可用凭证来源。
     const proxyOnly = buildUserProvider({
       id: XAI_API_CUSTOM_PROVIDER_ID,
       name: "xAI-compatible proxy",
@@ -298,11 +379,9 @@ describe("buildUserProvider (per-runtime)", () => {
       id: "meta/llama-4-405b",
       name: "Llama 4 405B",
       contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW,
-      // 未声明能力时不指定推理档位，让供应商使用默认行为。
       efforts: [],
       defaultEffort: null,
       group: "custom:openrouter",
-      // Codex sends Responses to the supplier's own endpoint: enabled without local conversion.
       defaultEnabled: true,
     });
   });
@@ -329,24 +408,22 @@ describe("buildUserProvider (per-runtime)", () => {
         oldRegistry.models = oldRegistry.models.filter(
           (model) => !["openai/gpt-6-sol", "openai/gpt-6-luna"].includes(model.modelRef ?? model.id),
         );
-        // Without current-generation catalog data, compatible Responses routes now
-        // inherit the previous generation; Messages/Chat do not borrow its protocol.
         expect(buildUserProvider(config, { modelRegistry: oldRegistry }).models[agent]?.[0])
           .toMatchObject(agent === 'codex'
-            ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' }
+            ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' }
             : { efforts: [], defaultEffort: null });
         const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
         expect(provider.models[agent]?.[0]).toMatchObject({
           id,
           efforts: ["low", "medium", "high", "xhigh", "max"],
-          defaultEffort: "medium",
+          defaultEffort: "high",
         });
         expect(provider.routing[agent]?.upstream).toBe("https://custom.example/v1");
         expect(config).toEqual(before);
         const stored = config.runtimes[agent]!.models[0];
         stored.discoveredMetadata = { efforts: ["low", "high"] };
         expect(buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models[agent]?.[0])
-          .toMatchObject({ efforts: ["low", "high"], defaultEffort: "low" });
+          .toMatchObject({ efforts: ["low", "high"], defaultEffort: "high" });
         stored.reasoning = false;
         expect(buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models[agent]?.[0])
           .toMatchObject({ efforts: [], defaultEffort: null });
@@ -428,14 +505,11 @@ describe("buildUserProvider (per-runtime)", () => {
         expect(provider.models[agent]?.[0].userModelConfig).not.toHaveProperty(
           "reasoning",
         );
-        // 没有任何来源声明过档位:[] 只是占位,准入不得当成明确无档位(#5535)。
-        // Pi 例外:Pi 运行时按 efforts 物化 reasoning,放行的档位不会生效,所以不标「未知」。
         if (agent === "pi") {
           expect(provider.models[agent]?.[0]).not.toHaveProperty("effortsUnknown");
         } else {
           expect(provider.models[agent]?.[0]).toMatchObject({ effortsUnknown: true });
         }
-        // 发现元数据、显式 reasoning:true 与 reasoning:false 都算已声明,不带「未知」标记。
         for (const index of [1, 2, 3]) {
           expect(provider.models[agent]?.[index]).not.toHaveProperty(
             "effortsUnknown",
@@ -502,12 +576,12 @@ describe("buildUserProvider (per-runtime)", () => {
       expect.objectContaining({
         id: "gpt-5.6-sol",
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       }),
       expect.objectContaining({
         id: "chatgpt/gpt-5.6-sol",
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       }),
       expect.objectContaining({
         id: "unregistered-model",
@@ -570,14 +644,10 @@ describe("buildUserProvider (per-runtime)", () => {
       },
       { modelRegistry: LEGACY_REGISTRY },
     );
-    // xd/codex/gpt-5.6-sol → strips to codex/gpt-5.6-sol → no exact match
-    // → further strips? no, only openai/xd/chatgpt/ are stripped.
-    // Actually xd/codex/gpt-5.6-sol starts with xd/ → stripped to codex/gpt-5.6-sol
-    // which matches route.modelId for codex agent.
     expect(p.models.codex?.[0]).toMatchObject({
       id: "xd/codex/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -595,11 +665,10 @@ describe("buildUserProvider (per-runtime)", () => {
       },
       { modelRegistry: LEGACY_REGISTRY },
     );
-    // xd/gpt-5.6-sol → strips to gpt-5.6-sol → matches registry entry
     expect(p.models.codex?.[0]).toMatchObject({
       id: "xd/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -617,12 +686,10 @@ describe("buildUserProvider (per-runtime)", () => {
       },
       { modelRegistry: LEGACY_REGISTRY },
     );
-    // openai/gpt-5.6-sol → strips to gpt-5.6-sol → matches registry entry
-    // entry.id = 'gpt-5.6-sol' ≠ custom id 'openai/gpt-5.6-sol'
     expect(p.models.codex?.[0]).toMatchObject({
       id: "openai/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -640,7 +707,6 @@ describe("buildUserProvider (per-runtime)", () => {
       },
       { modelRegistry: LEGACY_REGISTRY },
     );
-    // custom/my-model has no matching capability declaration.
     expect(p.models.codex?.[0]).toMatchObject({
       id: "custom/my-model",
       efforts: [],
@@ -679,7 +745,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
       expect(provider.models.codex?.[0]).toMatchObject({
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       });
     },
   );
@@ -718,7 +784,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
       expect(provider.models.codex?.[0]).toMatchObject({
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       });
     },
   );
@@ -900,16 +966,12 @@ describe("buildUserProvider (per-runtime)", () => {
       ["long-context", 1_000_000],
       ["default-context", DEFAULT_CUSTOM_CONTEXT_WINDOW],
     ]);
-    // 只有用户自己填的窗口算「已核实」,可以拿去收敛运行期上报值;走兜底的那条
-    // 不标记 —— 否则真实 1M 的端点会被这个展示用默认值压低。
     expect(p.models.codex?.map((m) => [m.id, m.contextWindowVerified])).toEqual(
       [
         ["long-context", true],
         ["default-context", undefined],
       ],
     );
-    // 显式配置打标、缺省物化不打标:编辑表单靠它区分显式值与默认值,
-    // 不能靠与默认等值推断(显式覆盖必须在默认升级后原样保留)。
     expect(
       p.models.codex?.map((m) => [m.id, m.contextWindowExplicit ?? null]),
     ).toEqual([
@@ -1043,7 +1105,6 @@ describe("buildUserProvider (per-runtime)", () => {
         },
       },
     });
-    // 固定顺序 claude-code 先于 codex（与 AGENT_ORDER 一致）。
     expect(p.agents).toEqual(["claude-code", "codex"]);
     expect(p.routing["claude-code"]?.upstream).toBe(
       "https://vendor.ai/anthropic",
@@ -1087,8 +1148,6 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.routing.pi?.wireProtocol).toBe("openai-chat");
   });
 
-  // Unit: media declarations must retain real connection candidates without a
-  // protocol opt-in; otherwise identical IDs silently borrow the first key.
   it("retains all declared media connections and exposes ambiguous ownership", () => {
     const p = buildUserProvider({ id: 'media-relay', name: 'Relay', runtimes: {
       codex: { baseUrl: 'https://one.example/api', models: [{ id: 'new-image', name: 'Image', mode: 'image_generation', modalities: { input: ['text'], output: ['image'] } }] },
@@ -1233,9 +1292,6 @@ describe("buildUserProvider (per-runtime)", () => {
       },
       { modelRegistry: LEGACY_REGISTRY },
     );
-    // xd/codex/gpt-5.6-sol → strips xd/ → codex/gpt-5.6-sol → matches route for claude-code
-    // without prefix-stripping, the model ID wouldn't match any registry entry
-    // and efforts would remain empty.
     const model = p.models["claude-code"]?.[0];
     expect(model?.efforts?.length).toBeGreaterThan(0);
     expect(model?.efforts).toContain("xhigh");
@@ -1261,9 +1317,6 @@ describe("buildUserProvider (per-runtime)", () => {
   });
 
   it("synthetic registry: prefix stripping is required for openai/xd/chatgpt/ prefixes", () => {
-    // Synthetic registry where entry id = 'synthetic-gpt' with 'ultra' effort.
-    // Custom model id = 'openai/synthetic-gpt' can only match via prefix stripping.
-    // If strip-prefix code is removed, efforts would remain empty.
     const syntheticRegistry: ModelRegistry = {
       updatedAt: "2026-01-01T00:00:00Z",
       schemaVersion: 2,
@@ -1284,7 +1337,6 @@ describe("buildUserProvider (per-runtime)", () => {
       ],
     };
 
-    // openai/ prefix: should strip and match synthetic-gpt
     const pOpenai = buildUserProvider(
       {
         id: "relay",
@@ -1300,7 +1352,6 @@ describe("buildUserProvider (per-runtime)", () => {
     );
     expect(pOpenai.models["claude-code"]?.[0]?.efforts).toContain("ultra");
 
-    // xd/ prefix: should strip and match
     const pXd = buildUserProvider(
       {
         id: "relay",
@@ -1316,7 +1367,6 @@ describe("buildUserProvider (per-runtime)", () => {
     );
     expect(pXd.models.codex?.[0]?.efforts).toContain("ultra");
 
-    // chatgpt/ prefix: should strip and match
     const pChatgpt = buildUserProvider(
       {
         id: "relay",
@@ -1332,7 +1382,6 @@ describe("buildUserProvider (per-runtime)", () => {
     );
     expect(pChatgpt.models["claude-code"]?.[0]?.efforts).toContain("ultra");
 
-    // Unknown prefix must not borrow capability declarations.
     const pUnknown = buildUserProvider(
       {
         id: "relay",
@@ -1348,7 +1397,6 @@ describe("buildUserProvider (per-runtime)", () => {
     );
     expect(pUnknown.models["claude-code"]?.[0]?.efforts).not.toContain("ultra");
 
-    // no prefix: should match directly
     const pDirect = buildUserProvider(
       {
         id: "relay",
@@ -1366,12 +1414,6 @@ describe("buildUserProvider (per-runtime)", () => {
   });
 
   it("Case A: exact match takes priority over prefix-stripped match (no ambiguity)", () => {
-    // Registry has two entries:
-    //   A: id='openai/foo', route.modelId='openai/foo', efforts=['ultra']
-    //   B: id='other', route.modelId='foo', efforts=['low']
-    // Custom model: openai/foo
-    // Stage 1 exact: matches A (entry.id='openai/foo') → unique → use A's efforts
-    // Without two-stage: both A and B match → ambiguous → fallback
     const reg: ModelRegistry = {
       updatedAt: "2026-01-01T00:00:00Z",
       schemaVersion: 2,
@@ -1407,14 +1449,11 @@ describe("buildUserProvider (per-runtime)", () => {
       },
       { modelRegistry: reg },
     );
-    // Must select entry A (exact match), not ambiguous fallback
     expect(p.models.codex?.[0]?.efforts).toContain("ultra");
     expect(p.models.codex?.[0]?.defaultEffort).toBe("high");
   });
 
   it("Case B: no exact match → prefix fallback finds unique entry", () => {
-    // No entry with id='openai/bar' or route.modelId='openai/bar'
-    // But route.modelId='bar' exists → strip openai/ to find it
     const reg: ModelRegistry = {
       updatedAt: "2026-01-01T00:00:00Z",
       schemaVersion: 2,
@@ -1443,14 +1482,11 @@ describe("buildUserProvider (per-runtime)", () => {
       },
       { modelRegistry: reg },
     );
-    // Stage 1: no exact match for 'openai/bar'
-    // Stage 2: strip openai/ → 'bar' → matches route.modelId → unique
     expect(p.models["claude-code"]?.[0]?.efforts).toContain("ultra");
     expect(p.models["claude-code"]?.[0]?.defaultEffort).toBe("max");
   });
 
   it("Case C: no exact match → prefix fallback yields ambiguity → no declared efforts", () => {
-    // Two entries both have route.modelId='baz' after stripping openai/
     const reg: ModelRegistry = {
       updatedAt: "2026-01-01T00:00:00Z",
       schemaVersion: 2,
@@ -1482,7 +1518,6 @@ describe("buildUserProvider (per-runtime)", () => {
       },
       { modelRegistry: reg },
     );
-    // Ambiguous declarations must not invent capabilities.
     expect(p.models.codex?.[0]?.efforts).not.toContain("ultra");
   });
 
@@ -1568,7 +1603,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
 describe("custom model defaults with partial registry metadata", () => {
   it.each([
-    [undefined, "medium"],
+    [undefined, "high"],
     [null, null],
     ["max", "high"],
   ] as const)(
@@ -1623,6 +1658,35 @@ describe("custom model defaults with partial registry metadata", () => {
 });
 
 describe("live preset defaults and discovery provenance", () => {
+  it.each(["claude-code", "codex", "pi"] as const)("keeps the preset window when %s selects an interface automatically", (agent) => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === "volcengine-agent-plan")!;
+    const { baseUrl, wireProtocol } = preset.runtimes[agent]!;
+    const model = { id: "deepseek-v4.1-flash-economy", name: "Flash Economy" };
+    const runtime = { baseUrl, wireProtocol, models: [{ ...model, contextWindow: 1048576, supportsImageInput: true }] };
+    const project = (overrides: Partial<ProviderRuntimeModelConfig> = {}, requestPath?: string) =>
+      buildUserProvider({
+        id: "my-plan", name: "My Plan",
+        runtimes: {
+          [agent]: { baseUrl, wireProtocol, catalogPresetId: preset.id, requestPath, models: [{ ...model, ...overrides }] },
+        },
+      }, {
+        presets: [{ id: preset.id, name: preset.name, runtimes: { [agent]: runtime } }],
+        modelRegistry: BUNDLED_CATALOG.modelRegistry,
+      }).models[agent]![0];
+    const automatic = project();
+    expect(automatic.route).toBeDefined();
+    expect(automatic.contextWindow).toBe(1048576);
+    expect(automatic.contextWindowExplicit).toBeUndefined();
+    expect(automatic.supportsImageInput).toBeUndefined();
+    expect(project({ interfaceId: "auto" }).contextWindow).toBe(1048576);
+    expect(project({ interfaceId: automatic.selectedInterface!.profileId }).contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    expect(project({ interfaceId: "auto", discoveredMetadata: { contextWindow: 320000 } }).contextWindow).toBe(320000);
+    expect(project({ contextWindow: 128000 }).contextWindow).toBe(128000);
+    expect(project({ route: automatic.route }).contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    expect(project({ route: { ...automatic.route!, requestPath: "/private" } }).contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    expect(project({}, "/private").contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+  });
+
   it("follows changed preset defaults, lets discovery/user values win and detaches on endpoint edits", () => {
     const config: CustomProviderConfig = {
       id: "my-connection",
@@ -1704,7 +1768,6 @@ describe("official Pi catalog defaults for preset-marked sources (#4295)", () =>
     baseUrl: "https://api.kimi.com/coding",
     wireProtocol: "anthropic-messages" as const,
     models: [
-      // 2026-09-09 之前从预设创建的存量来源:没有 catalogPresetId,模型也没有 reasoning 字段。
       { id: "k3-256k", name: "Kimi K3-256K", contextWindow: 262144 },
       { id: "kimi-for-coding", name: "Kimi K2.7 Code", contextWindow: 262144 },
     ],
@@ -1722,7 +1785,6 @@ describe("official Pi catalog defaults for preset-marked sources (#4295)", () =>
       supportsImageInput: true,
       maxOutput: 131072,
     });
-    // 旧连接缺少档位时，继承 K2.8 官方目录的三档和 max 默认值。
     expect(models.find((m) => m.id === "kimi-for-coding")).toMatchObject({
       efforts: ["low", "high", "max"],
       defaultEffort: "max",
@@ -1740,9 +1802,7 @@ describe("official Pi catalog defaults for preset-marked sources (#4295)", () =>
             wireProtocol: "anthropic-messages" as const,
             piCatalogProviderId: "kimi-coding",
             models: [
-              // 预设显式声明档位:预设优先于官方目录。
               { id: "k3-256k", name: "Kimi K3-256K", contextWindow: 262144, reasoning: true, reasoningEfforts: ["low", "high"], reasoningDefaultEffort: "low" },
-              // 预设只声明 context/image:reasoning 由官方目录补齐,不被短路。
               { id: "kimi-for-coding", name: "Kimi K2.7 Code", contextWindow: 262144, supportsImageInput: true },
             ],
           },
@@ -1790,6 +1850,47 @@ describe("official Pi catalog defaults for preset-marked sources (#4295)", () =>
 
 describe('imported model native engine defaults', () => {
   it.each([
+    { setting: 'implicit', enabled: undefined, chatDefaults: [false, false, true] },
+    { setting: 'on', enabled: true, chatDefaults: [true, true, true] },
+    { setting: 'off', enabled: false, chatDefaults: [false, false, false] },
+  ])('keeps $setting engine and image defaults when a saved OpenRouter chat model gains image output',
+    ({ enabled, chatDefaults }) => {
+      const agents = ['claude-code', 'codex', 'pi'] as const;
+      const mixed = { id: 'vendor/mixed', name: 'Mixed', ...(enabled !== undefined && { defaultEnabled: enabled }) };
+      const pure = { ...mixed, id: 'vendor/image', name: 'Image' };
+      const build = (models: ProviderRuntimeModelConfig[]) => buildUserProvider({
+        id: 'custom-router', name: 'Custom Router',
+        runtimes: Object.fromEntries(agents.map(agent => [agent, {
+          baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat', models,
+        }])),
+      });
+      const original = build([mixed]);
+      expect(agents.map(agent => original.models[agent]?.[0]?.defaultEnabled)).toEqual(chatDefaults);
+      const saved = mergeDiscoveredRuntimeModels([mixed, pure], [
+        { ...mixed, discoveredMetadata: { mode: 'image_generation', modalities: { input: ['text'], output: ['text', 'image'] } } },
+        { ...pure, discoveredMetadata: { mode: 'image_generation', modalities: { input: ['text'], output: ['image'] } } },
+      ], true, true);
+      const provider = build(saved);
+      expect(provider.imageModels?.map(model => [model.id, model.defaultEnabled])).toEqual([
+        [mixed.id, enabled ?? true], [pure.id, enabled ?? true],
+      ]);
+      expect(agents.map(agent => provider.models[agent]?.[0]?.defaultEnabled)).toEqual(chatDefaults);
+      const connected = { ...provider, connected: true };
+      for (const [index, agent] of agents.entries()) {
+        const visible = (override?: boolean) => visibleModelUnion([connected], agent,
+          (_providerId, model) => isModelVisible(override, model.defaultEnabled)).map(model => model.id);
+        expect(visible()).toEqual(chatDefaults[index] ? [mixed.id] : []);
+        expect(visible(true)).toEqual([mixed.id]);
+        expect(visible(false)).toEqual([]);
+        const [chat, image] = provider.models[agent]!;
+        expect(chat.supportsChatOutput).toBe(true);
+        expect(image.supportsChatOutput).toBeUndefined();
+        expect(image.defaultEnabled).toBe(enabled ?? true);
+      }
+      expect(saved.map(model => model.defaultEnabled)).toEqual([enabled, enabled]);
+    });
+
+  it.each([
     ['anthropic-messages', [true, false, true]],
     ['openai-responses', [false, true, true]],
     ['openai-completions', [false, false, true]],
@@ -1813,8 +1914,6 @@ describe('imported model native engine defaults', () => {
   });
 
   it.each([
-    // Each engine already sends its own API to this endpoint, so all three stay enabled
-    // whatever the manufacturer declaration says (Chris 2026-10-30).
     [null, 'openai-responses', null, [true, true, true]],
     ['anthropic-messages', 'openai-responses', 'anthropic-messages', [true, true, true]],
     ['openai-responses', 'anthropic-messages', 'openai-responses', [true, true, true]],

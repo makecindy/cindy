@@ -17,7 +17,6 @@ beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
 });
 
-// #7631: phone history must identify the same application as Desktop and the model note.
 it('shows the local application name and app ID in visible task history', () => {
   const sourcePlugin = { pluginId: 'local-app:com.taptap.pc', name: 'TapTap' };
   expect(sourcePluginLabel(sourcePlugin)).toBe('由本机应用「TapTap」发送');
@@ -58,7 +57,6 @@ describe("device source label", () => {
     expect(sourceDeviceLabel(phone, directory)).toBe(
       "从手机「iPhone (3f2a91)」发送",
     );
-    // 已删除设备用快照名,与仍在清单里的同名设备同样要消歧。
     expect(
       sourceDeviceLabel({ ...phone, name: "iPhone" }, [
         { deviceId: "ffff-0000", name: "iPhone" },

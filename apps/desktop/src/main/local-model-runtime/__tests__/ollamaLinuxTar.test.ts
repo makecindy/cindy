@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-// Extraction must only run the system tar at a fixed path, never a PATH lookup.
 const access = vi.hoisted(() => vi.fn());
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof import('node:fs/promises')>()),

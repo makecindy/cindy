@@ -78,8 +78,6 @@ def read_lock(text):
 
 
 def preferences(rows):
-    # Priority above 1000 selects exactly this version for every package that
-    # apt touches, including dependencies, and never a newer snapshot entry.
     blocks = []
     for (name, _arch), (version, _mark) in sorted(rows.items()):
         blocks.append(f"Package: {name}\nPin: version {version}\nPin-Priority: 1001\n")

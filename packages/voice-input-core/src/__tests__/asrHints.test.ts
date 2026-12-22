@@ -69,14 +69,15 @@ describe('asrHints', () => {
     const hints = buildAsrRecognitionHints({
       dictionaryEntries: [
         ...manyEntries,
-        { text: 'x'.repeat(65), source: 'manual' }, // >50 chars excluded
+        { text: 'x'.repeat(65), source: 'manual' },
       ],
       recentHistory: longHistory,
     });
 
     const qwen = buildQwenAsrCorpusText(hints)!;
-    expect(qwen.length).toBeLessThanOrEqual(800);
+    expect(qwen.length).toBeLessThanOrEqual(500);
     expect(qwen).toContain('CustomTerm_000');
+    expect(qwen).not.toContain('历史记录');
 
     const openai = buildOpenAiTranscriptionPrompt(hints)!;
     expect(openai.length).toBeLessThanOrEqual(600);
@@ -90,7 +91,7 @@ describe('asrHints', () => {
     expect(keyterms[0]).toBe('CustomTerm_000');
   });
 
-  it('passes only dictionary hotwords to OpenAI prompt and excludes full recentContext sentences', () => {
+  it('passes only dictionary hotwords to Qwen corpus and OpenAI prompt and excludes full recentContext sentences', () => {
     const withBoth = buildAsrRecognitionHints({
       dictionaryEntries: [
         { text: 'OpenClaw', source: 'manual' },
@@ -98,13 +99,14 @@ describe('asrHints', () => {
       ],
       recentHistory: ['今天重点看 OpenClaw 和 Claude Code 的接入。'],
     });
+    expect(buildQwenAsrCorpusText(withBoth)).toBe('OpenClaw, TipTap');
     expect(buildOpenAiTranscriptionPrompt(withBoth)).toBe('OpenClaw, TipTap');
 
     const historyOnly = buildAsrRecognitionHints({
       recentHistory: ['今天重点看 OpenClaw 和 Claude Code 的接入。'],
     });
+    expect(buildQwenAsrCorpusText(historyOnly)).toBeUndefined();
     expect(buildOpenAiTranscriptionPrompt(historyOnly)).toBeUndefined();
-    // Volcengine SAUC keeps recentContext in its dedicated dialog_ctx channel.
     expect(JSON.parse(buildVolcengineSaucCorpusContext(historyOnly)!)).toEqual({
       context_type: 'dialog_ctx',
       context_data: [{ text: '今天重点看 OpenClaw 和 Claude Code 的接入。' }],

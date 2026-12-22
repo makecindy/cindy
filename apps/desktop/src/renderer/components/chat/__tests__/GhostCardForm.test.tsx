@@ -6,7 +6,6 @@ import { GhostCardForm } from '../GhostCardForm';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 afterEach(cleanup);
-// Sent mail must lose empty add-recipient affordances, while existing Bcc stays viewable.
 it('removes empty recipient fields after sending without hiding existing addresses', () => {
   let width = 500;
   let resize = () => {};
@@ -80,8 +79,6 @@ it('keeps recipient and multiline edits through re-renders and disables both whi
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).disabled).toBe(true);
 });
 
-// User requirement: names fill the available width, and expanding must replace
-// the summary while retaining every address in the editable/submitted value.
 it('reflows recipients on resize and edits the full header without duplicate labels', () => {
   let width = 500;
   let resize = () => {};

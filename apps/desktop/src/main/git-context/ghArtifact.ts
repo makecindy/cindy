@@ -1,7 +1,5 @@
 import type { ToolArtifact } from '../managed-tools/types.js';
 
-// Official cli/cli v2.101.0 release asset SHA-256 digests. Update version,
-// digests and archive layouts together; Renderer cannot select an executable.
 export const GH_VERSION = '2.101.0';
 const hashes: Record<string, string> = {
   'darwin-arm64': 'e4303e39d8f07141c4bad4b99b01079f05029c59b27076e8fbc825c985ecdd8b',

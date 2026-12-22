@@ -1,12 +1,3 @@
-/**
- * gitSafetySettingsStore — renderer mirror for Git safety settings.
- *
- * Source of truth is main's <userData>/git-safety-settings.json. localStorage
- * is only a synchronous renderer mirror for settings UI and compatibility
- * consumers; rewind visibility is determined by agent capabilities and its
- * preview explains when file restoration is unavailable.
- */
-
 export type GitSafetyMode = 'off' | 'existing-git' | 'all-projects';
 const STORAGE_KEY = 'gitSafety.mode';
 const LEGACY_STORAGE_KEY = 'gitSafety.autoSnapshotEnabled';
@@ -41,13 +32,17 @@ export function setGitSafetyAutoSnapshotEnabled(next: boolean): void {
 }
 
 export function setGitSafetyMode(next: GitSafetyMode): void {
+  mirrorGitSafetyMode(next, { notifySameMode: true });
+}
+
+export function mirrorGitSafetyMode(next: GitSafetyMode, { notifySameMode = false } = {}): void {
   try {
-    localStorage.setItem(STORAGE_KEY, next);
-    // Same-mode writes still need a storage event so other Settings windows
-    // refresh isCustomized. Bump an unrelated key instead of adding a bus.
-    localStorage.setItem(SYNC_KEY, String(Date.now()));
+    if (localStorage.getItem(STORAGE_KEY) !== next) {
+      localStorage.setItem(STORAGE_KEY, next);
+    } else if (notifySameMode) {
+      localStorage.setItem(SYNC_KEY, crypto.randomUUID());
+    }
   } catch {
-    // localStorage unavailable — ignore; callers still get main IPC errors.
   }
   subscribers.forEach((cb) => cb(next !== 'off'));
   modeSubscribers.forEach((cb) => cb(next, 'local'));
@@ -91,12 +86,6 @@ function hasExplicitLegacyOptOut(): boolean {
   }
 }
 
-/**
- * Old `writePatch({ autoSnapshotEnabled: false })` deleted the main override,
- * so explicit opt-out looks like "never configured" on disk. The renderer
- * legacy key is the remaining durable marker; persist it to main *before*
- * any GET can overwrite the mirror with the new default.
- */
 export async function persistLegacyGitSafetyOptOut(): Promise<boolean> {
   if (!hasExplicitLegacyOptOut()) return false;
   await window.electronAPI.maker.gitSafetySet('off');
@@ -110,7 +99,6 @@ export async function bootstrapGitSafetySettingsFromMain(): Promise<void> {
       try {
         await persistLegacyGitSafetyOptOut();
       } catch {
-        // Keep the legacy opt-out marker; do not GET the new default.
       }
       return;
     }
@@ -121,8 +109,7 @@ export async function bootstrapGitSafetySettingsFromMain(): Promise<void> {
         : settings.autoSnapshotEnabled
           ? 'all-projects'
           : 'off';
-    setGitSafetyMode(mode);
+    mirrorGitSafetyMode(mode);
   } catch {
-    // preload unavailable / IPC failed — keep local fallback.
   }
 }
