@@ -435,4 +435,129 @@ describe('message link source', () => {
     expect(view.container.textContent).toBe(PLACEHOLDER);
     expect(mocks.remote.mock.calls.every(([deviceId]) => deviceId === 'target')).toBe(true);
   });
+
+  it.each([
+    ['this device', 'self', mocks.local],
+    ['a matching remote', 'target', mocks.remote],
+  ])('reads %s again when the same account advances while the first read is pending', async (_name, deviceId, mock) => {
+    if (deviceId === 'target') mirror('target');
+    const requests = sequence(mock);
+    const view = render(<SessionLinkChip href={link(deviceId)} />);
+    await settle();
+    act(() => setDataOwnerGeneration('owner', 2));
+    await settle();
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[0]!.release(rows('Previous body')));
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    await reply(() => requests[1]!.release(rows('Current body')));
+    expect(view.container.textContent).toBe('Current body');
+    expect(requests).toHaveLength(2);
+  });
+
+  it('merges reads across repeated generations of the same account', async () => {
+    const requests = sequence(mocks.local);
+    const view = render(<SessionLinkChip href={link('self')} />);
+    await settle();
+    for (let generation = 2; generation < 7; generation++) {
+      act(() => setDataOwnerGeneration('owner', generation));
+      await settle();
+    }
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[0]!.release(rows('First body')));
+    expect(requests).toHaveLength(3);
+    await reply(() => requests[1]!.release(rows('Second body')));
+    expect(requests).toHaveLength(3);
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    await reply(() => requests[2]!.release(rows('Current body')));
+    expect(view.container.textContent).toBe('Current body');
+    expect(requests).toHaveLength(3);
+  });
+
+  it('keeps a confirmed body without reading again when the same account advances', async () => {
+    const view = render(<SessionLinkChip href={link('self')} />);
+    await settle();
+    expect(view.container.textContent).toBe('Local body');
+    for (const [ownerId, generation] of [['owner', 2], [null, 3], ['owner', 4]] as const) {
+      act(() => setDataOwnerGeneration(ownerId, generation));
+      expect(view.container.textContent).toBe('Local body');
+      await settle();
+    }
+    expect(view.container.textContent).toBe('Local body');
+    expect(mocks.local).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['no account', null],
+    ['another account', 'another-owner'],
+  ])('reads again once the account returns after %s was active', async (_name, between) => {
+    const requests = sequence(mocks.local);
+    const view = render(<SessionLinkChip href={link('self')} />);
+    await settle();
+    act(() => setDataOwnerGeneration(between, 2));
+    await settle();
+    expect(requests).toHaveLength(1);
+    act(() => setDataOwnerGeneration('owner', 3));
+    await settle();
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[0]!.release(rows('Previous body')));
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    await reply(() => requests[1]!.release(rows('Current body')));
+    expect(view.container.textContent).toBe('Current body');
+  });
+
+  it('does not carry a body confirmed for another account back to the first one', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    act(() => setDataOwnerGeneration('another-owner', 2));
+    await flap('target', 1);
+    await reply(() => requests[1]!.release(rows('Another body')));
+    expect(view.container.textContent).toBe('Another body');
+    act(() => setDataOwnerGeneration('owner', 3));
+    await settle();
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    await reply(() => requests[0]!.release(rows('Previous body')));
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    await reply(() => requests[2]!.release(rows('Owner body')));
+    expect(view.container.textContent).toBe('Owner body');
+  });
+
+  it('does not run a merged read for an account that is no longer active', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    await flap('target', 3);
+    act(() => setDataOwnerGeneration(null, 2));
+    await reply(() => requests[0]!.release(rows('Previous body')));
+    expect(requests).toHaveLength(2);
+    act(() => setDataOwnerGeneration('owner', 3));
+    await settle();
+    expect(requests).toHaveLength(3);
+    await reply(() => requests[2]!.release(rows('Current body')));
+    await reply(() => requests[1]!.release(rows('Previous body')));
+    expect(view.container.textContent).toBe('Current body');
+  });
+
+  it('leaves a link without a device alone when the same account advances', async () => {
+    const requests = sequence(mocks.local);
+    const view = render(<SessionLinkChip href={link()} />);
+    await settle();
+    act(() => setDataOwnerGeneration('owner', 2));
+    await settle();
+    expect(requests).toHaveLength(1);
+    await reply(() => requests[0]!.release(rows('Local body')));
+    expect(view.container.textContent).toBe('Local body');
+  });
+
+  it('stops following the account after unmount', async () => {
+    const requests = sequence(mocks.local);
+    const view = render(<SessionLinkChip href={link('self')} />);
+    await settle();
+    view.unmount();
+    act(() => setDataOwnerGeneration('owner', 2));
+    await settle();
+    expect(requests).toHaveLength(1);
+  });
 });

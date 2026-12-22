@@ -7,7 +7,12 @@ import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { parseSessionDeepLinkHref } from '@/lib/deepLink';
@@ -199,6 +204,18 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
   const messageSourceIdentity = targetDeviceId ? localDeviceId : null;
   const messageReadsRef = useRef<MessageReads | null>(null);
   const messageResolvedRef = useRef(false);
+  const messageOwnerIdRef = useRef<string | null>(null);
+  const [messageOwner, setMessageOwner] = useState(getDataOwnerGeneration);
+
+  useEffect(() => {
+    if (!messageClientId || !targetDeviceId) return;
+    messageOwnerIdRef.current ??= getDataOwnerGeneration().dataOwnerId;
+    return subscribeDataOwnerGeneration(() => {
+      const owner = getDataOwnerGeneration();
+      messageOwnerIdRef.current ??= owner.dataOwnerId;
+      if (owner.dataOwnerId !== null && owner.dataOwnerId === messageOwnerIdRef.current) setMessageOwner(owner);
+    });
+  }, [messageClientId, targetDeviceId]);
 
   useEffect(() => {
     messageResolvedRef.current = false;
@@ -209,10 +226,18 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
   }, [sessionId, messageClientId, targetDeviceId, messageSourceIdentity]);
 
   useEffect(() => {
-    if (!sessionId || !messageClientId || !messageSourceReady || messageResolvedRef.current) return;
+    const owner = getDataOwnerGeneration();
     let reads = messageReadsRef.current;
-    if (!reads || !isDataOwnerGenerationCurrent(reads.owner)) {
-      reads = { owner: getDataOwnerGeneration(), started: 0, pending: 0, acceptedRead: 0, readAgain: false };
+    if (targetDeviceId && reads && !isDataOwnerIdCurrent(reads.owner)) {
+      if (owner.dataOwnerId === null) return;
+      messageReadsRef.current = null;
+      reads = null;
+      messageResolvedRef.current = false;
+      setMessageText(null);
+    }
+    if (!sessionId || !messageClientId || !messageSourceReady || messageResolvedRef.current) return;
+    if (!reads) {
+      reads = { owner, started: 0, pending: 0, acceptedRead: 0, readAgain: false };
       messageReadsRef.current = reads;
     }
     const current = reads;
@@ -231,7 +256,7 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
             current.acceptedRead = readNumber;
             messageResolvedRef.current = true;
             setMessageText(text);
-          } else if (current.readAgain && !messageResolvedRef.current) {
+          } else if (current.readAgain && !messageResolvedRef.current && isDataOwnerIdCurrent(current.owner)) {
             read();
           }
         });
@@ -241,7 +266,7 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
     return () => {
       current.readAgain = false;
     };
-  }, [sessionId, messageClientId, targetDeviceId, messageSourceIdentity, messageSourceReady]);
+  }, [sessionId, messageClientId, targetDeviceId, messageSourceIdentity, messageSourceReady, messageOwner]);
 
   const remoteTitle = fetchedTitle ? null : remoteSession?.title?.trim() || null;
   const handleMouseDown = (event: MouseEvent<HTMLElement>) => {
