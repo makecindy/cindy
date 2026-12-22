@@ -102,8 +102,8 @@
     "remoteProvider": "{{provider}} · {{device}}",
     "remoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
     "providerGroup": "{{provider}} · {{group}}",
-    "groupBadge_one": "Grup penyedia · {{count}} komputer",
-    "groupBadge_other": "Grup penyedia · {{count}} komputer",
+    "groupBadge_one": "Grup komputer · {{count}} komputer",
+    "groupBadge_other": "Grup komputer · {{count}} komputer",
     "harness": "Harness",
     "restoreRecommended": "Kembalikan ke yang disarankan",
     "saveFailed": "Gagal menyimpan. Coba lagi.",
@@ -158,17 +158,17 @@
   },
   "modelGroups": {
     "title": "Model cerdas",
-    "routing": "Perutean cerdas",
+    "routing": "Perutean pintar",
     "sourceCount_one": "{{count}} sumber",
     "sourceCount_other": "{{count}} sumber",
     "strategy": {
-      "expiring": "Kedaluwarsa lebih dulu",
+      "expiring": "Otomatis",
       "order": "Sesuai urutan",
       "rotate": "Bergiliran",
       "cheapest": "Paling murah",
-      "drain": "Pakai sampai habis",
+      "drain": "Pakai satu sampai habis",
       "headroom": "Sisa kuota terbanyak",
-      "weighted": "Berdasarkan bobot"
+      "weighted": "Bagi menurut rasio"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
@@ -194,7 +194,7 @@
       "drainNext": "Sumber sebelumnya habis atau tidak tersedia, jadi pindah ke yang ini",
       "headroom": "Sisa kuota terbanyak",
       "headroomQuota": "{{left}}% kuotanya tersisa, lebih banyak dari sumber lain",
-      "weighted": "Gilirannya berdasarkan bobot",
+      "weighted": "Gilirannya menurut rasio",
       "exceptionImage": "Pesan berisi gambar, jadi hanya dipilih dari sumber yang bisa membaca gambar",
       "exceptionImageFallback": "Pesan berisi gambar, tetapi tidak ada sumber yang bisa membaca gambar; tetap dipilih seperti biasa",
       "exceptionHours": "Pada jam ini dialihkan ke “{{name}}”",

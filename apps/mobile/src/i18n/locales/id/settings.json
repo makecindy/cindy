@@ -318,7 +318,7 @@
     "openUserAgreement": "Buka perjanjian pengguna",
     "appFilingNumber": "Nomor pendaftaran App",
     "analytics": "Statistik penggunaan",
-    "analyticsHint": "Untuk memahami peluncuran dan retensi. Melaporkan info seperti model perangkat, versi sistem dan aplikasi, serta pengenal perangkat, ditambah ID akun setelah masuk; tidak berisi obrolan, berkas, atau prompt.",
+    "analyticsHint": "Jika diaktifkan, kami memakai alias sebagai pengganti ID akunmu, bersama pengenal perangkat, untuk memahami peluncuran aplikasi dan kunjungan ulang. Ini membantu kami menyempurnakan produk. Pembayaran memakai alias terpisah. Statistik ini tidak memuat obrolan, berkas, atau prompt-mu.\nCatatan lama memuat ID akun asli. Orang yang dapat mengakses catatan itu mungkin bisa mengaitkan alias baru dengan sebuah akun melalui pengenal perangkat yang sama.",
     "analyticsSaveFailed": "Pengaturan gagal disimpan; nilai lama mungkin kembali setelah mulai ulang.",
     "analyticsReset": "Pulihkan default",
     "analyticsResetAction": "Pulihkan"
@@ -339,7 +339,7 @@
   "voiceDictionary": {
     "sectionTitle": "Kamus suara",
     "label": "Lihat kamus",
-    "hint": "Kamus diedit di komputer dan disinkronkan otomatis; di ponsel hanya bisa dilihat.",
+    "hint": "Saat online, kamu bisa menambah, mengubah, atau menghapus istilah. Perubahannya otomatis disinkronkan dua arah dengan komputer. Saat offline, entri yang tersimpan tetap bisa dilihat.",
     "openAccessibility": "Lihat kamus suara",
     "screenTitle": "Kamus suara",
     "entryCount": "{{count}} entri",
@@ -379,7 +379,7 @@
     "title": "Kenali suaramu",
     "sectionTitle": "Filter sidik suara",
     "label": "Kenali suaramu",
-    "entryHint": "Membisukan suara orang lain saat input suara. Sidik suaramu hanya disimpan di ponsel ini.",
+    "entryHint": "Membisukan suara orang lain saat percakapan suara dan input suara. Sidik suaramu hanya disimpan di ponsel ini.",
     "openAccessibility": "Buka pengaturan “Kenali suaramu”",
     "on": "Aktif",
     "off": "Nonaktif",

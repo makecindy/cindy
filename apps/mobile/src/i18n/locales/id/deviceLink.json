@@ -42,7 +42,7 @@
   "retryAccess": "Coba akses lagi",
   "recheck": "Periksa ulang",
   "deviceRemovedTitle": "Perangkat dihapus",
-  "deviceRemovedHint": "Keluar lalu masuk lagi untuk bergabung kembali ke daftar perangkat.",
+  "deviceRemovedHint": "Ponsel ini telah dihapus dari akunmu. Ketuk “Gabung lagi” untuk kembali.",
   "rejoin": {
     "action": "Gabung lagi",
     "busy": "Sedang bergabung lagi",
