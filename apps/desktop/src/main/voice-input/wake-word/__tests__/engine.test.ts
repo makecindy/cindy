@@ -149,7 +149,10 @@ describe('WakeWordEngine', () => {
   it('surfaces a failed fire-and-forget audio request through onError', async () => {
     const onError = vi.fn();
     const engine = new WakeWordEngine(vi.fn(), onError);
-    const started = engine.start(spec, '/tmp/keywords.txt', 0.25);
+    const keywordsPath = path.join(dir, 'keywords.txt');
+    fs.writeFileSync(keywordsPath, 'HH AY1 @wake_bot
+');
+    const started = engine.start(spec, keywordsPath, 0.25);
     await vi.waitFor(() => expect(m.workers).toHaveLength(1));
     const init = m.workers[0].posted[0];
     m.workers[0].emit('message', { id: init.id, ok: true });
