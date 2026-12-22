@@ -8,6 +8,7 @@ import { asNonEmptyString, asRecord, type AcpRecord } from './protocol.js';
 type Entry = Omit<SubagentTranscriptEntry, 'sequence'>;
 type Message = { id: string; content: string; occurredAt: number; role: 'parent' | 'subagent' | 'peer' };
 interface PendingWireSpawn {
+  callerId: string;
   toolCallId: string;
   title?: string;
   description?: string;
@@ -197,8 +198,8 @@ function extractSpawnedChildId(update: AcpRecord, root: string): string | undefi
 export class AcpSubagents {
   private readonly children = new Map<string, Child>();
   private readonly pendingSpawns = new Map<string, PendingWireSpawn>();
-  private readonly claimedSpawnToolIds = new Set<string>();
-  private readonly observedManageKills = new Map<string, { action: 'kill' | 'kill_all'; ids: string[] }>();
+  private readonly claimedSpawnChildren = new Map<string, string>();
+  private readonly observedManageKills = new Map<string, { callerId: string; action: 'kill' | 'kill_all'; ids: string[] }>();
   private inTurn = false;
   constructor(
     private readonly emit: (events: AgentEvent[]) => void,
@@ -236,7 +237,7 @@ export class AcpSubagents {
         && typeof toolCallId === 'string'
         && !direct.translator.getToolCall(toolCallId)
       ) {
-        this.announce(root, root, {
+        this.announce(root, direct.parent, {
           sessionUpdate: 'subagent_update',
           sessionId: direct.id,
           state: { state: 'running' },
@@ -268,6 +269,31 @@ export class AcpSubagents {
 
   get hasRunningChild(): boolean {
     return Array.from(this.children.values()).some((child) => child.confirmedRunning);
+  }
+
+  get hasOpenWireWork(): boolean {
+    for (const child of this.children.values()) {
+      if (child.wireBridged && child.confirmedRunning) return true;
+    }
+    return false;
+  }
+
+  settleWireChildren(root: string, stopReason: 'end_turn' | 'cancelled' | 'error') {
+    const toolResult = stopReason === 'end_turn' ? 'done' : 'interrupted';
+    for (const child of this.children.values()) {
+      if (!child.wireBridged || !child.confirmedRunning) continue;
+      child.finishPendingAfterTurn = false;
+      if (child.translator.openToolCount() > 0) {
+        this.tools(root, child, child.translator.settleOpenTools(toolResult));
+      }
+      if (child.confirmedRunning) {
+        this.announce(root, child.parent, {
+          sessionUpdate: 'subagent_update',
+          sessionId: child.id,
+          state: { state: 'idle', stopReason },
+        });
+      }
+    }
   }
 
   beginTurn() {
@@ -444,39 +470,52 @@ export class AcpSubagents {
       ]);
   }
 
-  private backfillChildMetadata(root: string, child: Child, spawn: PendingWireSpawn) {
+  private backfillChildMetadata(root: string, child: Child, spawn: PendingWireSpawn, authoritative = false) {
     const patch: AcpRecord = {
       sessionUpdate: 'subagent_update',
       sessionId: child.id,
     };
     let changed = false;
-    if (spawn.title && (!child.title || child.title === 'Subagent' || child.wireMetadataUncorrelated)) {
+    if (
+      spawn.title
+      && (authoritative ? child.title !== spawn.title : (!child.title || child.title === 'Subagent' || child.wireMetadataUncorrelated))
+    ) {
       patch.title = spawn.title;
       changed = true;
     }
-    if (spawn.description && (!child.description || child.wireMetadataUncorrelated)) {
+    if (
+      spawn.description
+      && (authoritative ? child.description !== spawn.description : (!child.description || child.wireMetadataUncorrelated))
+    ) {
       patch.description = spawn.description;
       changed = true;
     }
-    if (spawn.model && (!child.model || child.wireMetadataUncorrelated)) {
+    if (
+      spawn.model
+      && (authoritative ? child.model !== spawn.model : (!child.model || child.wireMetadataUncorrelated))
+    ) {
       patch.model = spawn.model;
       changed = true;
     }
     child.wireMetadataUncorrelated = false;
     if (changed) {
-      this.announce(root, root, patch);
+      this.announce(root, child.parent, patch);
     }
   }
 
-  private claimPendingSpawn(): PendingWireSpawn | undefined {
+  private rememberClaimedSpawn(spawnKey: string, childId: string) {
+    if (!this.claimedSpawnChildren.has(spawnKey) && this.claimedSpawnChildren.size >= MAX_PENDING_WIRE_SPAWNS) {
+      const oldest = this.claimedSpawnChildren.keys().next().value;
+      if (oldest !== undefined) this.claimedSpawnChildren.delete(oldest);
+    }
+    this.claimedSpawnChildren.set(spawnKey, childId);
+  }
+
+  private claimPendingSpawn(childId: string): PendingWireSpawn | undefined {
     if (this.pendingSpawns.size !== 1) return undefined;
     const [key, spawn] = this.pendingSpawns.entries().next().value!;
     this.pendingSpawns.delete(key);
-    if (this.claimedSpawnToolIds.size >= MAX_PENDING_WIRE_SPAWNS) {
-      const oldest = this.claimedSpawnToolIds.values().next().value;
-      if (oldest !== undefined) this.claimedSpawnToolIds.delete(oldest);
-    }
-    this.claimedSpawnToolIds.add(key);
+    this.rememberClaimedSpawn(key, childId);
     return spawn;
   }
 
@@ -485,18 +524,33 @@ export class AcpSubagents {
     childId: string,
     replay = false,
     metadata?: PendingWireSpawn,
+    parentId = root,
   ): Child | undefined {
     const existing = this.findChildById(childId);
     if (existing) {
+      if (
+        existing.wireBridged
+        && existing.parent === root
+        && parentId !== root
+        && this.children.has(parentId)
+        && !this.isAncestor(existing.id, parentId)
+      ) {
+        existing.parent = parentId;
+      }
       if (!replay && metadata && existing.wireBridged) {
-        this.backfillChildMetadata(root, existing, metadata);
+        this.backfillChildMetadata(root, existing, metadata, true);
       }
       return existing;
     }
-    const claimed = metadata ?? (replay ? undefined : this.claimPendingSpawn());
+    const claimed = metadata ?? (replay ? undefined : this.claimPendingSpawn(childId));
+    const candidateParent = parentId !== root ? parentId : (claimed?.callerId ?? root);
+    const effectiveParent =
+      candidateParent !== root && this.children.has(candidateParent) && !this.isAncestor(childId, candidateParent)
+        ? candidateParent
+        : root;
     this.announce(
       root,
-      root,
+      effectiveParent,
       {
         sessionUpdate: 'subagent_update',
         sessionId: childId,
@@ -516,6 +570,130 @@ export class AcpSubagents {
     return created;
   }
 
+  private settleIdleZeroToolWireChild(root: string, child: Child | undefined, stopReason: 'end_turn' | 'error') {
+    if (!child?.wireBridged || !child.confirmedRunning || child.translator.openToolCount() > 0) return;
+    child.finishPendingAfterTurn = false;
+    this.announce(root, child.parent, {
+      sessionUpdate: 'subagent_update',
+      sessionId: child.id,
+      state: { state: 'idle', stopReason },
+    });
+  }
+
+  private observeInvokeSubagent(root: string, callerId: string, update: AcpRecord, replay: boolean): void {
+    const toolCallId = asNonEmptyString(update.toolCallId);
+    if (!toolCallId) return;
+    const spawnKey = `${callerId}:${toolCallId}`;
+    if (!isInvokeSubagentTool(update) && !this.pendingSpawns.has(spawnKey) && !this.claimedSpawnChildren.has(spawnKey)) {
+      return;
+    }
+    const status = asNonEmptyString(update.status);
+    if (status === 'failed') {
+      this.pendingSpawns.delete(spawnKey);
+      const claimedId = this.claimedSpawnChildren.get(spawnKey);
+      this.claimedSpawnChildren.delete(spawnKey);
+      const targetId = extractSpawnedChildId(update, root) ?? claimedId;
+      if (!replay && targetId) {
+        this.settleIdleZeroToolWireChild(root, this.findChildById(targetId), 'error');
+      }
+      return;
+    }
+    const existing = this.pendingSpawns.get(spawnKey);
+    const rawInput = asRecord(update.rawInput);
+    const role = asNonEmptyString(rawInput.Role) ?? asNonEmptyString(rawInput.role);
+    const typeName = asNonEmptyString(rawInput.TypeName) ?? asNonEmptyString(rawInput.typeName);
+    const prompt = asNonEmptyString(rawInput.Prompt) ?? asNonEmptyString(rawInput.prompt);
+    const rawModel = asNonEmptyString(rawInput.Model) ?? asNonEmptyString(rawInput.model);
+    const model = rawModel && rawModel.toLowerCase() !== 'inherit' ? rawModel : undefined;
+    const entry: PendingWireSpawn = {
+      callerId,
+      toolCallId,
+      title: role ?? typeName ?? existing?.title,
+      description: prompt ?? existing?.description,
+      model: model ?? existing?.model,
+    };
+    const spawnedChildId = extractSpawnedChildId(update, root);
+    if (spawnedChildId) {
+      this.pendingSpawns.delete(spawnKey);
+      const parentForChild = callerId === root || this.children.has(callerId) ? callerId : root;
+      const child = this.ensureWireChild(root, spawnedChildId, replay, entry, parentForChild);
+      if (status === 'completed') {
+        this.claimedSpawnChildren.delete(spawnKey);
+        if (!replay && !this.inTurn) {
+          this.settleIdleZeroToolWireChild(root, child, 'end_turn');
+        }
+      } else if (!replay && child) {
+        this.rememberClaimedSpawn(spawnKey, child.id);
+      }
+      return;
+    }
+    const claimedId = this.claimedSpawnChildren.get(spawnKey);
+    if (claimedId) {
+      const claimedChild = this.findChildById(claimedId);
+      if (!replay && claimedChild?.wireBridged) {
+        this.backfillChildMetadata(root, claimedChild, entry, true);
+      }
+      if (status === 'completed') {
+        this.claimedSpawnChildren.delete(spawnKey);
+        if (!replay && !this.inTurn) {
+          this.settleIdleZeroToolWireChild(root, claimedChild, 'end_turn');
+        }
+      }
+      return;
+    }
+    if (!replay) {
+      if (!existing && this.pendingSpawns.size >= MAX_PENDING_WIRE_SPAWNS) {
+        const oldest = this.pendingSpawns.keys().next().value;
+        if (oldest !== undefined) this.pendingSpawns.delete(oldest);
+      }
+      this.pendingSpawns.set(spawnKey, entry);
+    }
+  }
+
+  private observeManageSubagents(root: string, callerId: string, update: AcpRecord, replay: boolean): void {
+    if (replay) return;
+    const toolCallId = asNonEmptyString(update.toolCallId);
+    if (!toolCallId) return;
+    const killKey = `${callerId}:${toolCallId}`;
+    if (!isManageSubagentsTool(update) && !this.observedManageKills.has(killKey)) return;
+    const status = asNonEmptyString(update.status);
+    const rawInput = asRecord(update.rawInput);
+    const action = asNonEmptyString(rawInput.Action) ?? asNonEmptyString(rawInput.action);
+    if (action === 'kill' || action === 'kill_all') {
+      const ids = Array.isArray(rawInput.ConversationIds)
+        ? rawInput.ConversationIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
+        : [];
+      if (!this.observedManageKills.has(killKey) && this.observedManageKills.size >= MAX_PENDING_WIRE_SPAWNS) {
+        const oldest = this.observedManageKills.keys().next().value;
+        if (oldest !== undefined) this.observedManageKills.delete(oldest);
+      }
+      this.observedManageKills.set(killKey, { callerId, action, ids });
+    }
+    const pendingKill = this.observedManageKills.get(killKey);
+    if (pendingKill && (status === 'completed' || status === 'failed')) {
+      this.observedManageKills.delete(killKey);
+      if (status === 'completed') {
+        for (const child of this.children.values()) {
+          if (!child.wireBridged || child.status !== 'running' || child.id === pendingKill.callerId) continue;
+          const matched =
+            pendingKill.action === 'kill_all'
+              ? pendingKill.callerId === root
+                || child.parent === pendingKill.callerId
+                || this.isAncestor(pendingKill.callerId, child.id)
+              : pendingKill.ids.some((id) => id.toLowerCase() === child.id.toLowerCase());
+          if (matched) {
+            child.finishPendingAfterTurn = false;
+            this.announce(root, child.parent, {
+              sessionUpdate: 'subagent_update',
+              sessionId: child.id,
+              state: { state: 'idle', stopReason: 'cancelled' },
+            });
+          }
+        }
+      }
+    }
+  }
+
   private handleParentToolUpdate(root: string, update: AcpRecord, replay: boolean): boolean {
     const kind = update.sessionUpdate;
     if (kind !== 'tool_call' && kind !== 'tool_call_update') return false;
@@ -531,7 +709,7 @@ export class AcpSubagents {
         const isExistingTool = Boolean(toolCallId && child.translator.getToolCall(toolCallId));
         const isTerminalStatus = status === 'completed' || status === 'failed';
         if (!isExistingTool && !isTerminalStatus) {
-          this.announce(root, root, {
+          this.announce(root, child.parent, {
             sessionUpdate: 'subagent_update',
             sessionId: child.id,
             state: { state: 'running' },
@@ -544,77 +722,8 @@ export class AcpSubagents {
       return this.handle(root, child.id, update, false);
     }
 
-    if (isInvokeSubagentTool(update) || (toolCallId && this.pendingSpawns.has(toolCallId))) {
-      if (!toolCallId) return false;
-      if (status === 'failed') {
-        this.pendingSpawns.delete(toolCallId);
-        this.claimedSpawnToolIds.delete(toolCallId);
-        return false;
-      }
-      const existing = this.pendingSpawns.get(toolCallId);
-      const rawInput = asRecord(update.rawInput);
-      const role = asNonEmptyString(rawInput.Role) ?? asNonEmptyString(rawInput.role);
-      const typeName = asNonEmptyString(rawInput.TypeName) ?? asNonEmptyString(rawInput.typeName);
-      const prompt = asNonEmptyString(rawInput.Prompt) ?? asNonEmptyString(rawInput.prompt);
-      const rawModel = asNonEmptyString(rawInput.Model) ?? asNonEmptyString(rawInput.model);
-      const model = rawModel && rawModel.toLowerCase() !== 'inherit' ? rawModel : undefined;
-      const entry: PendingWireSpawn = {
-        toolCallId,
-        title: role ?? typeName ?? existing?.title,
-        description: prompt ?? existing?.description,
-        model: model ?? existing?.model,
-      };
-      const spawnedChildId = extractSpawnedChildId(update, root);
-      if (spawnedChildId) {
-        this.pendingSpawns.delete(toolCallId);
-        this.claimedSpawnToolIds.delete(toolCallId);
-        this.ensureWireChild(root, spawnedChildId, replay, entry);
-      } else if (this.claimedSpawnToolIds.has(toolCallId)) {
-        if (status === 'completed') this.claimedSpawnToolIds.delete(toolCallId);
-      } else if (!replay) {
-        if (!existing && this.pendingSpawns.size >= MAX_PENDING_WIRE_SPAWNS) {
-          const oldest = this.pendingSpawns.keys().next().value;
-          if (oldest !== undefined) this.pendingSpawns.delete(oldest);
-        }
-        this.pendingSpawns.set(toolCallId, entry);
-      }
-      return false;
-    }
-
-    if (!replay && (isManageSubagentsTool(update) || (toolCallId && this.observedManageKills.has(toolCallId)))) {
-      if (toolCallId) {
-        const rawInput = asRecord(update.rawInput);
-        const action = asNonEmptyString(rawInput.Action) ?? asNonEmptyString(rawInput.action);
-        if (action === 'kill' || action === 'kill_all') {
-          const ids = Array.isArray(rawInput.ConversationIds)
-            ? rawInput.ConversationIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
-            : [];
-          this.observedManageKills.set(toolCallId, { action, ids });
-        }
-        const pendingKill = this.observedManageKills.get(toolCallId);
-        if (pendingKill && (status === 'completed' || status === 'failed')) {
-          this.observedManageKills.delete(toolCallId);
-          if (status === 'completed') {
-            for (const child of this.children.values()) {
-              if (!child.wireBridged || child.status !== 'running') continue;
-              const matched =
-                pendingKill.action === 'kill_all'
-                || pendingKill.ids.some((id) => id.toLowerCase() === child.id.toLowerCase());
-              if (matched) {
-                child.finishPendingAfterTurn = false;
-                this.announce(root, root, {
-                  sessionUpdate: 'subagent_update',
-                  sessionId: child.id,
-                  state: { state: 'idle', stopReason: 'cancelled' },
-                });
-              }
-            }
-          }
-        }
-      }
-      return false;
-    }
-
+    this.observeInvokeSubagent(root, root, update, replay);
+    this.observeManageSubagents(root, root, update, replay);
     return false;
   }
 
@@ -636,8 +745,7 @@ export class AcpSubagents {
         if (
           validOwner
           && existing.wireBridged
-          && existing.parent === root
-          && owner !== root
+          && existing.parent !== owner
           && !this.isAncestor(existing.id, owner)
         ) {
           existing.parent = owner;
@@ -706,13 +814,28 @@ export class AcpSubagents {
       if (child.translator.isRejectedToolUpdate(update)) return true;
       this.flush(child);
       child.segment = undefined;
-      this.tools(child, child.translator.handleUpdate(update));
+      this.tools(root, child, child.translator.handleUpdate(update));
+      if (kind === 'tool_call' || kind === 'tool_call_update') {
+        const toolCallId = asNonEmptyString(update.toolCallId);
+        const tracked = toolCallId ? child.translator.getToolCall(toolCallId) : undefined;
+        const observedUpdate = tracked
+          ? {
+              ...update,
+              ...(update.name === undefined && tracked.name !== undefined ? { name: tracked.name } : {}),
+              ...(update.title === undefined && tracked.title !== undefined ? { title: tracked.title } : {}),
+              ...(update.rawInput === undefined && tracked.rawInput !== undefined ? { rawInput: tracked.rawInput } : {}),
+            }
+          : update;
+        this.observeInvokeSubagent(root, child.id, observedUpdate, replay);
+        this.observeManageSubagents(root, child.id, observedUpdate, replay);
+      }
     }
     return true;
   }
 
-  tools(child: Child, events: AgentEvent[]) {
+  tools(root: string, child: Child, events: AgentEvent[]) {
     const entries: Entry[] = [];
+    const mediaEvents: AgentEvent[] = [];
     for (const event of events) {
       const data = asRecord(event.data);
       if (typeof data.toolUseId !== 'string') continue;
@@ -776,9 +899,39 @@ export class AcpSubagents {
           content: String(data.fullText ?? ''),
           isError: data.isError === true,
         });
+        if (Array.isArray(data.processMedia) && data.processMedia.length > 0) {
+          const call = child.translator.getToolCall(data.toolUseId);
+          const toolName = asNonEmptyString(call?.name) ?? asNonEmptyString(call?.title) ?? child.lastToolName ?? 'tool';
+          const mediaToolUseId = `${child.taskId}:media:${identity(data.toolUseId)}`;
+          const parentMeta = { parentToolUseId: child.taskId, parentUuid: child.taskId };
+          mediaEvents.push(
+            {
+              type: 'tool_use',
+              agentMeta: parentMeta,
+              data: {
+                toolUseId: mediaToolUseId,
+                toolName,
+                input: call?.rawInput ?? {},
+              },
+            },
+            {
+              type: 'tool_result_full',
+              agentMeta: parentMeta,
+              data: {
+                toolUseId: mediaToolUseId,
+                fullText: String(data.fullText ?? ''),
+                isError: data.isError === true,
+                processMedia: data.processMedia,
+              },
+            },
+          );
+        }
       }
     }
     this.write(child, entries);
+    if (mediaEvents.length > 0) {
+      this.emit(mediaEvents);
+    }
     if (
       child.wireBridged
       && child.finishPendingAfterTurn
@@ -786,7 +939,8 @@ export class AcpSubagents {
       && child.translator.openToolCount() === 0
       && events.some((event) => event.type === 'tool_result_full')
     ) {
-      this.announce(child.parent, child.parent, {
+      child.finishPendingAfterTurn = false;
+      this.announce(root, child.parent, {
         sessionUpdate: 'subagent_update',
         sessionId: child.id,
         state: { state: 'idle', stopReason: 'end_turn' },
@@ -808,9 +962,9 @@ export class AcpSubagents {
       }
       child.finishPendingAfterTurn = false;
       if (stopReason !== 'end_turn' && child.translator.openToolCount() > 0) {
-        this.tools(child, child.translator.settleOpenTools('interrupted'));
+        this.tools(root, child, child.translator.settleOpenTools('interrupted'));
       }
-      this.announce(root, root, {
+      this.announce(root, child.parent, {
         sessionUpdate: 'subagent_update',
         sessionId: child.id,
         state: { state: 'idle', stopReason },
@@ -818,6 +972,8 @@ export class AcpSubagents {
     }
     if (stopReason !== 'end_turn') {
       this.pendingSpawns.clear();
+      this.claimedSpawnChildren.clear();
+      this.observedManageKills.clear();
     } else {
       for (const child of uncorrelatedWireChildren) {
         const oldest = this.pendingSpawns.keys().next().value;
@@ -826,7 +982,6 @@ export class AcpSubagents {
         child.wireMetadataUncorrelated = false;
       }
     }
-    this.observedManageKills.clear();
   }
 
   close() {
@@ -841,7 +996,7 @@ export class AcpSubagents {
     }
     this.children.clear();
     this.pendingSpawns.clear();
-    this.claimedSpawnToolIds.clear();
+    this.claimedSpawnChildren.clear();
     this.observedManageKills.clear();
   }
 }

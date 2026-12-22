@@ -2085,6 +2085,10 @@ export class AcpSession {
           this.captureFromToolCallUpdate({ ...merged, toolCallId: captureId });
         }
       }
+      if (!replay && !this.turn) {
+        this.lastBackgroundAt = this.now();
+        this.armOpenToolCap();
+      }
       return;
     }
     switch (update.sessionUpdate) {
@@ -2667,15 +2671,17 @@ export class AcpSession {
 
   private armOpenToolCap(): void {
     this.clearOpenToolCap();
-    if (this.ended || this.turn || this.translator.openToolCount() === 0) return;
+    if (this.ended || this.turn || (this.translator.openToolCount() === 0 && !this.subagents.hasOpenWireWork)) return;
     this.openToolCapTimer = setTimeout(() => {
       this.openToolCapTimer = null;
-      if (this.ended || this.turn || this.translator.openToolCount() === 0) return;
+      if (this.ended || this.turn || (this.translator.openToolCount() === 0 && !this.subagents.hasOpenWireWork)) return;
       this.logger?.warn('acp: agent sent nothing for open tool calls between turns; settling them', {
         open: this.translator.openToolCount(),
+        openWireChildren: this.subagents.hasOpenWireWork,
         quietMs: this.openToolQuietCapMs,
       });
-      this.emit(this.translator.settleOpenTools('done'));
+      if (this.translator.openToolCount() > 0) this.emit(this.translator.settleOpenTools('done'));
+      if (this.subagents.hasOpenWireWork) this.subagents.settleWireChildren(this.id, 'end_turn');
     }, this.openToolQuietCapMs);
     this.openToolCapTimer.unref?.();
   }
@@ -3238,7 +3244,7 @@ export class AcpSession {
       const translator = child?.translator ?? this.translator;
       if (!translator.getToolCall(fields.toolCallId)) return;
       const settled = translator.rejectToolCall(fields.toolCallId, denialText);
-      if (child) this.subagents.tools(child, settled);
+      if (child) this.subagents.tools(this.id, child, settled);
       else this.emit(settled);
       const scopedId = child ? child.taskId + '/' + fields.toolCallId : fields.toolCallId;
       this.notePermissionRejected(scopedId);
@@ -3256,7 +3262,7 @@ export class AcpSession {
         .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
       const settled = translator.rejectToolCall(nativeCall.toolCallId, denialText);
       const combined = [...events, ...settled];
-      if (activeChild) this.subagents.tools(activeChild, combined);
+      if (activeChild) this.subagents.tools(this.id, activeChild, combined);
       else this.emit(combined);
       const scopedId = activeChild ? activeChild.taskId + '/' + nativeCall.toolCallId : nativeCall.toolCallId;
       this.notePermissionRejected(scopedId);
@@ -3327,7 +3333,7 @@ export class AcpSession {
     );
     const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
       .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
-    if (child) this.subagents.tools(child, events);
+    if (child) this.subagents.tools(this.id, child, events);
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
     if (!child && this.turn) {
@@ -3344,7 +3350,7 @@ export class AcpSession {
     const rejectDecision = (denialText: string): AcpPermissionOutcome => {
       this.notePermissionRejected(toolCall.toolCallId);
       const settled = (child?.translator ?? this.translator).rejectToolCall(nativeCall.toolCallId, denialText);
-      if (child) this.subagents.tools(child, settled);
+      if (child) this.subagents.tools(this.id, child, settled);
       else this.emit(settled);
       if (!child && this.turn) {
         const speedChanged = this.generationTiming.observeToolCall(toolCall.toolCallId, 'failed', this.now());
@@ -4156,6 +4162,10 @@ export class AcpSession {
     } else {
       this.emit(this.translator.flushPending());
       this.emit(this.translator.settleOpenTools('interrupted'));
+      this.subagents.settleWireChildren(
+        this.id,
+        info.reason === 'closed-by-client' && !relayRevoked ? 'cancelled' : 'error',
+      );
     }
     if (relayRevoked && (!turn || turn.compaction)) {
       this.queue.push({ type: 'error', turnScope: 'background', data: {

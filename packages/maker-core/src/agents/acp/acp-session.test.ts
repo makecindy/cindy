@@ -1314,6 +1314,226 @@ describe('openAcpSession handshake', () => {
     await ended;
   });
 
+  it('finalizes late zero-tool wire children after end_turn and bounds silent open wire tools via quiet cap and exit', async () => {
+    vi.useFakeTimers();
+    try {
+      const lateAgent = createFakeAgent();
+      const late = await open(lateAgent, { openToolQuietCapMs: 60_000 });
+      const lateUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111';
+
+      late.session.send({ type: 'user', content: 'spawn late zero-tool child' });
+      await vi.waitFor(() => expect(lateAgent.prompts).toHaveLength(1));
+      lateAgent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_late_zero',
+        title: 'invoke_subagent',
+        rawInput: { TypeName: 'research', Role: 'Late Analyst', Prompt: 'Summarize quickly' },
+        status: 'in_progress',
+      });
+      lateAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(late.events.some((event) => event.type === 'done')).toBe(true));
+
+      lateAgent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_late_zero',
+        status: 'completed',
+        rawOutput: { conversationId: lateUuid },
+      });
+      await vi.waitFor(() => {
+        const updates = late.events
+          .filter((event) => event.type === 'agent_task_update')
+          .map((event) => event.data as AcpRecord)
+          .filter((u) => u.title === 'Late Analyst');
+        expect(updates.at(-1)?.status).toBe('completed');
+      });
+      await vi.advanceTimersByTimeAsync(ACP_BACKGROUND_QUIET_MS + 1);
+      expect(late.session.hasActiveBackgroundWork()).toBe(false);
+      await late.session.close();
+      await late.ended;
+
+      const quietAgent = createFakeAgent();
+      const quiet = await open(quietAgent, { openToolQuietCapMs: 60_000 });
+      const quietUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-222222222222';
+      quiet.session.send({ type: 'user', content: 'run silent child tool' });
+      await vi.waitFor(() => expect(quietAgent.prompts).toHaveLength(1));
+      quietAgent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: `${quietUuid}:call_hung`,
+        title: 'run_command',
+        kind: 'execute',
+        status: 'in_progress',
+      });
+      quietAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(quiet.events.some((event) => event.type === 'done')).toBe(true));
+
+      await vi.advanceTimersByTimeAsync(40_000);
+      quietAgent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: `${quietUuid}:call_hung`,
+        status: 'in_progress',
+      });
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(quiet.session.hasActiveBackgroundWork()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.waitFor(() => {
+        const updates = quiet.events
+          .filter((event) => event.type === 'agent_task_update')
+          .map((event) => event.data as AcpRecord);
+        expect(updates.at(-1)?.status).toBe('completed');
+      });
+      await vi.advanceTimersByTimeAsync(ACP_BACKGROUND_QUIET_MS + 1);
+      expect(quiet.session.hasActiveBackgroundWork()).toBe(false);
+      await quiet.session.close();
+      await quiet.ended;
+
+      const exitingAgent = createFakeAgent();
+      const exiting = await open(exitingAgent, { openToolQuietCapMs: 60_000 });
+      const exitingUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-333333333333';
+      exiting.session.send({ type: 'user', content: 'run child tool before exit' });
+      await vi.waitFor(() => expect(exitingAgent.prompts).toHaveLength(1));
+      exitingAgent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: `${exitingUuid}:call_exit`,
+        title: 'run_command',
+        kind: 'execute',
+        status: 'in_progress',
+      });
+      exitingAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(exiting.events.some((event) => event.type === 'done')).toBe(true));
+      exitingAgent.exit();
+      await exiting.ended;
+      const exitUpdates = exiting.events
+        .filter((event) => event.type === 'agent_task_update')
+        .map((event) => event.data as AcpRecord);
+      expect(exitUpdates.at(-1)?.status).toBe('failed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves processMedia, observes nested child kills, and backfills late metadata onto claimed spawns', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { permissionMode: 'bypassPermissions' });
+    const outerUuid = 'bbbbbbbb-cccc-4ddd-8eee-111111111111';
+    const targetUuid = 'bbbbbbbb-cccc-4ddd-8eee-222222222222';
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII=';
+
+    session.send({ type: 'user', content: 'exercise media, nested kill, and claimed spawn backfill' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_inputless',
+      title: 'invoke_subagent',
+      rawInput: {},
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${outerUuid}:call_shot`,
+      title: 'screenshot',
+      kind: 'other',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_inputless',
+      rawInput: {
+        TypeName: 'self',
+        Role: 'Visual Verifier',
+        Prompt: 'Capture screenshot and clean up target worker',
+        Model: 'Gemini Neon (High)',
+      },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${outerUuid}:call_shot`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'image', data: pngBase64, mimeType: 'image/png' } }],
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${targetUuid}:call_work`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    await agent.requestPermission({
+      toolCall: {
+        toolCallId: `${outerUuid}:call_nested_kill`,
+        name: 'manage_subagents',
+        title: 'manage_subagents',
+        rawInput: { Action: 'kill', ConversationIds: [targetUuid] },
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${outerUuid}:call_nested_kill`,
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+
+    const outerUpdates = events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .filter((u) => u.title === 'Visual Verifier');
+    expect(outerUpdates.length).toBeGreaterThan(0);
+    expect(outerUpdates.at(-1)).toMatchObject({
+      title: 'Visual Verifier',
+      description: 'Capture screenshot and clean up target worker',
+      model: 'Gemini Neon (High)',
+      status: 'completed',
+    });
+
+    const outerTaskId = String(outerUpdates.at(-1)!.taskId);
+    const mediaResult = events.find(
+      (event) =>
+        event.type === 'tool_result_full'
+        && Array.isArray((event.data as AcpRecord).processMedia),
+    );
+    expect(mediaResult).toMatchObject({
+      type: 'tool_result_full',
+      agentMeta: { parentToolUseId: outerTaskId, parentUuid: outerTaskId },
+      data: {
+        processMedia: [{ kind: 'image', data: pngBase64, mimeType: 'image/png' }],
+      },
+    });
+    const mediaToolUseId = String((mediaResult!.data as AcpRecord).toolUseId);
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'tool_use'
+          && (event.data as AcpRecord).toolUseId === mediaToolUseId
+          && event.agentMeta?.parentToolUseId === outerTaskId,
+      ),
+    ).toBe(true);
+
+    const targetTaskId = (
+      events
+        .filter((event) => event.type === 'agent_task_update')
+        .map((event) => event.data as AcpRecord)
+        .find((u) => {
+          const obs = u.subagentObservation as { providerRunIds?: string[] } | undefined;
+          return obs?.providerRunIds?.includes(targetUuid);
+        })?.taskId
+    );
+    expect(targetTaskId).toBeTruthy();
+    const targetUpdates = events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .filter((u) => u.taskId === targetTaskId);
+    expect(targetUpdates.at(-1)?.status).toBe('stopped');
+
+    await session.close();
+    await ended;
+  });
+
   it('settles nested child invoke_subagent permissions, surfaces ID-less zero-tool answers, and kills pre-tool children', async () => {
     let now = 1_000;
     const agent = createFakeAgent();
