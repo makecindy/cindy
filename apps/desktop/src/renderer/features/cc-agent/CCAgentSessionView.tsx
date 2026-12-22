@@ -2574,8 +2574,13 @@ function CCAgentSessionContent({
       : taskAccountDeviceId === pluginEngineDeviceId ? remotePluginCatalogue.engines : null)
     : hostedForDeviceId ? thisComputerPluginEngines : localPluginEngines;
   const usageEngine = pluginUsageKey ? usageCatalogue?.find(engine => engine.key === pluginUsageKey) : undefined;
+  const pluginEngineShareCatalogSkipped =
+    pluginEngineTask && !agentSwitchIntent && isProviderShareAgentDeviceId(controlledAgentDeviceId ?? agentDeviceId);
   const catalogDeviceId = modelCatalogKey(
-    controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId, controlledModelRoute.catalogHostDeviceId,
+    pluginEngineShareCatalogSkipped
+      ? remoteDeviceId
+      : (controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId),
+    controlledModelRoute.catalogHostDeviceId,
   );
   const { providers: deviceProviders } = useDeviceProviders(catalogDeviceId);
   const providers = catalogDeviceId ? deviceProviders : localProviders;
