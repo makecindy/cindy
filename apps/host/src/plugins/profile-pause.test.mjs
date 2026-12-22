@@ -14,6 +14,7 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { pluginInstanceRegistryPath } from '../../../desktop/src/main/cindy-brain/pluginInstanceRegistry.ts';
+import { PROVISIONING_STATE_FILE, readBuiltinTombstones } from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.ts';
@@ -22,7 +23,8 @@ import { markGhostRecommendationInstalled, readGhostRecommendationEntries } from
 import { markGhostUnread, readGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.ts';
 import { LibraryVault, libraryOrphanStateFile, readLibraryOverviewCold } from '../../../desktop/src/main/cindy-brain/libraryVault.ts';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
-import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { installedGhostStoragePart, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { createForgeInstallAutoConsentStore, isApprovedForgeInstallReceiver } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createHostToolService } from '../agent/host-tools.ts';
 import { makerScheduleIpcBindings } from '../ipc-bindings/maker-schedule.ts';
@@ -89,7 +91,7 @@ const nodeWorker = String.raw`
   });
 `;
 
-async function fixture(t, { executable, resident = true, node = false, services = false, restartWithJournal = false, retainedBuiltin = false, badge = false, ghostId = 'pause-fixture', onCleaned } = {}) {
+async function fixture(t, { executable, resident = true, node = false, services = false, restartWithJournal = false, retainedBuiltin = false, badge = false, ghostId = 'pause-fixture', forge = false, onCleaned } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-pause-'));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -129,7 +131,9 @@ async function fixture(t, { executable, resident = true, node = false, services 
   if (node) zip.file('worker.cjs', nodeWorker);
   const archive = path.join(profile, 'pause.cindy');
   await fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
-  const installed = await manager.install(archive, { namespace: null, uiCapabilityApproved: true });
+  const installed = await manager.install(archive, {
+    namespace: null, uiCapabilityApproved: true, ...(forge ? { installOrigin: 'agent-forge' } : {}),
+  });
   assert.ok(installed.ghost, JSON.stringify(installed));
   const id = installedGhostStoragePart(installed.ghost);
   let retiredPlugin;
@@ -143,6 +147,7 @@ async function fixture(t, { executable, resident = true, node = false, services 
     retiredPlugin = ghost;
     const receipts = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
     await receipts.writePendingMutation(installedGhostPhysicalRelId(ghost), { kind: 'uninstall', builtinTombstone: true });
+    await fs.writeFile(root('cindy-brain', PROVISIONING_STATE_FILE), '{broken', { flag: 'wx' });
   }
   if (restartWithJournal) {
     const removal = await manager.uninstall(installedGhostPhysicalRelId(installed.ghost));
@@ -515,6 +520,19 @@ test('stopping a still-loading logic page rejects its startup waiter', async t =
   assert.equal(runtime.stateOf(f.id), 'off');
 });
 
+test('a logic page refused while maintenance is closing leaves no pending sandbox work behind', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  const sandbox = createHeadlessPluginSandbox({
+    ownerKey: () => 'fixture', isCurrent: () => true, bridgeSource: '', maintenanceClosed: () => true,
+    send: async () => ({ ok: true }), pageHandler: () => () => new Response(),
+  });
+  t.after(() => sandbox.close());
+  const runtime = new GhostRuntime({ adapter: sandbox.adapter, onStateChanged() {} });
+  assert.equal((await runtime.spawn(f.runtime.getGhost(f.id))).ok, false);
+  assert.equal(sandbox.inFlightCount(), 0);
+});
+
 test('plugin runtime closes the browser even when a logic-page binding never settles', { timeout: 5_000 }, async t => {
   const installing = Promise.withResolvers();
   const cleanupBinding = Promise.withResolvers();
@@ -824,6 +842,15 @@ test('a retained built-in uninstall leaves other approved residents available', 
   const denied = await f.runtime.callTool({ ghostId: quarantined, tool: 'echo', args: {} });
   assert.equal(denied.ok, false);
   assert.notEqual(denied.errorCode, 'PRECONDITION_FAILED');
+  const stateFile = f.root('cindy-brain', PROVISIONING_STATE_FILE);
+  assert.equal(await fs.readFile(stateFile, 'utf8'), '{broken');
+  assert.deepEqual(f.cleaned, []);
+  await fs.unlink(stateFile);
+  await f.manager.retryInterruptedMutationsAfterDbReady();
+  assert.equal(store.readPendingMutationSync(physical).state, 'missing');
+  assert.deepEqual(readBuiltinTombstones(f.root('cindy-brain')), [f.retiredPlugin.manifest.id]);
+  assert.deepEqual(f.cleaned, [quarantined]);
+  assert.equal((await f.call({ node: true })).result?.ok, true);
 });
 
 test('a resident whose approval was revoked during the hold stays off', realPage, async t => {
@@ -877,21 +904,52 @@ test('recommendations cannot write during either a profile lease hold or a runti
   assert.equal(f.pushes.filter(push => push.channel === 'ghosts:recommendations-changed').length, 1);
 });
 
-for (const leaseOnly of [false, true]) test(
-  `uninstall defers post-commit cleanup during a ${leaseOnly ? 'lease-only hold' : 'runtime hold'} and finishes after resume`, async t => {
-  installBrowserSubstitute(t);
-  const f = await fixture(t, { resident: false });
-  await f.runtime.reconcile();
-  markGhostRecentlyUsed(f.id);
-  markGhostUnread(f.id, 'summary', 1);
-  assert.equal(loadGhostRecentIds().includes(f.id), true);
+async function allowForgeSource(f) {
+  const store = () => createForgeInstallAutoConsentStore(() => f.root('plugin-forge-auto-consent.json'));
+  const source = { ghostId: f.installed.manifest.id, namespace: f.installed.namespace ?? null, sourceDir: f.root('source') };
+  const logical = pluginStoragePart(source);
+  const parts = [...new Set([f.id, logical])];
+  for (const part of parts) await store().grant(part, source);
+  const grants = () => parts.filter(part => store().has(part, source.sourceDir));
+  assert.deepEqual(grants(), parts);
+  return { store, source, grants };
+}
 
+function bindUninstallTestDb(t) {
   const db = { drizzle: {
     select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
     update: () => ({ set: () => ({ where: async () => undefined }) }),
   } };
   setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
   t.after(() => clearCurrentDbClient(db));
+}
+
+test('uninstall keeps the installed plugin when Forge consent cannot be read', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false, forge: true });
+  await f.runtime.reconcile();
+  bindUninstallTestDb(t);
+  const file = f.root('plugin-forge-auto-consent.json');
+  await fs.writeFile(file, '{');
+  const approval = ghostInstallApprovalToken(f.installed.approval);
+  await assert.rejects(f.runtime.uninstall(f.id, approval, () => {}), { code: 'UNREADABLE' });
+  assert.equal(ghostInstallApprovalToken(f.manager.findInstalledInstance(f.id).approval), approval);
+  assert.equal(await fs.readFile(file, 'utf8'), '{');
+  assert.deepEqual(f.cleaned, []);
+  assert.deepEqual(f.terminalCleanup, []);
+});
+
+for (const leaseOnly of [false, true]) test(
+  `uninstall defers post-commit cleanup during a ${leaseOnly ? 'lease-only hold' : 'runtime hold'} and finishes after resume`, async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  const forge = await allowForgeSource(f);
+  markGhostRecentlyUsed(f.id);
+  markGhostUnread(f.id, 'summary', 1);
+  assert.equal(loadGhostRecentIds().includes(f.id), true);
+
+  bindUninstallTestDb(t);
 
   const realRunExclusive = f.manager.runExclusiveMutation.bind(f.manager);
   t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
@@ -904,6 +962,7 @@ for (const leaseOnly of [false, true]) test(
   await f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
 
   assert.equal(f.manager.findInstalledInstance(f.id) ?? null, null);
+  assert.deepEqual(forge.grants(), [], 'the removed installation must leave no Forge consent during a hold');
   assert.equal(loadGhostRecentIds().includes(f.id), true);
   assert.equal(readGhostUnread(f.id)?.at, 1);
   assert.deepEqual(f.pushes.filter((push) =>
@@ -1120,10 +1179,12 @@ for (const { recovering, leaseStaysHeld } of [
   assert.deepEqual(cleanupPushes(), ['ghosts:recent-usage-changed', 'ghosts:recommendations-changed', 'ghosts:badge']);
 });
 
-test('deferred uninstall cleanup aborts immediately when the same plugin is reinstalled mid-flush', async t => {
+for (const forgeInstall of [false, true]) test(
+  `deferred uninstall cleanup aborts immediately when the same plugin is reinstalled mid-flush by ${forgeInstall ? 'Forge' : 'manual installation'}`, async t => {
   installBrowserSubstitute(t);
-  const f = await fixture(t, { resident: false, badge: true });
+  const f = await fixture(t, { resident: false, badge: true, forge: forgeInstall });
   await f.runtime.reconcile();
+  const forge = await allowForgeSource(f);
 
   const ledgerEntered = Promise.withResolvers();
   const releaseLedger = Promise.withResolvers();
@@ -1157,8 +1218,14 @@ test('deferred uninstall cleanup aborts immediately when the same plugin is rein
   const resuming = f.runtime.resumeAfterDesktop();
   await ledgerEntered.promise;
   try {
-    const reinstalled = await f.manager.install(f.archive, { namespace: null, uiCapabilityApproved: true });
+    const reinstalled = await f.manager.install(f.archive, {
+      namespace: null, uiCapabilityApproved: true, ...(forgeInstall ? { installOrigin: 'agent-forge' } : {}),
+    });
     assert.ok(reinstalled.ghost);
+    assert.equal(isApprovedForgeInstallReceiver(f.manager.readApprovedInstallReceipt.bind(f.manager), reinstalled.ghost), forgeInstall);
+    assert.equal(installedGhostStoragePart(reinstalled.ghost), f.id);
+    assert.deepEqual(forge.grants(), [], 'a replacement cannot reuse the earlier Forge consent');
+    if (forgeInstall) await forge.store().grant(f.id, forge.source);
     markGhostRecentlyUsed(f.id);
     markGhostRecommendationInstalled(f.id);
     markGhostUnread(f.id, 'fresh unread', 99);
@@ -1169,6 +1236,7 @@ test('deferred uninstall cleanup aborts immediately when the same plugin is rein
   }
   assert.equal(await resuming, true);
 
+  assert.equal(forge.store().has(f.id, forge.source.sourceDir), forgeInstall, 'cleanup must preserve the new consent choice');
   assert.equal(loadGhostRecentIds().includes(f.id), true, 'fresh recent usage must survive');
   assert.equal(readGhostRecommendationEntries().some((entry) => entry.id === f.id), true, 'fresh recommendations must survive');
   assert.equal(readGhostUnread(f.id)?.at, 99, 'fresh unread must survive');

@@ -35,7 +35,7 @@ import type {
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
 import { NotSupportedError } from '../types/capabilities.js';
-import type { AgentCredentialMode, AuthLoginOptions } from '../interfaces/auth-adapter.js';
+import type { AgentCredentialMode, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 import type {
   MemoryStatus,
@@ -229,6 +229,7 @@ export type PiGatewayModelSpec = Pick<
 >;
 
 export interface PiNativeProviderSpec {
+  nativeAuth?: { file: string; assertCurrent(): void; persistSessionAuth?(sessionFile: string): void };
   adapterProvider?: string;
   id: string;
   sourceProviderId?: string;
@@ -630,6 +631,7 @@ export interface AgentDeps {
   resolvePiManagedPackageResources?: (options?: {
     snapshotRoot?: string;
     startupTraceId?: string;
+    palettePreview?: boolean;
   }) => Promise<{
     extensions: string[];
     skills: Array<{ path: string; name: string; description?: string }>;
@@ -925,6 +927,9 @@ export interface AgentDeps {
   getMcpToolApprovalEvidence?: (context: McpToolApprovalContext) => unknown;
 
   prepareCodexResumeSession?: (threadId: string, context?: { codexHome: string; providerId?: string; sourceCodexHome?: string }) => Promise<string | void>;
+  isCurrentCodexImport?: (input: {
+    sessionId: string; threadId: string; providerId: string; rolloutPath: string;
+  }) => Promise<boolean>;
   getCodexServerCompactionPreference?: () => boolean | null;
   recordCodexThreadLocation?: (threadId: string, codexHome: string, rolloutPath?: string) => Promise<void>;
   resolveCodexThreadStorage?: (threadId: string, options?: { readOnly?: boolean; skipLegacyDiscovery?: boolean }) => Promise<{ historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined>;
@@ -1436,7 +1441,7 @@ export type TurnPermissionOrigin =
   | { kind: 'desktop' }
   | {
       kind: 'im';
-      channel: 'feishu' | 'discord' | 'slack' | 'wechat' | 'telegram' | 'dingtalk' | 'wecom' | 'imessage';
+      channel: 'feishu' | 'discord' | 'slack' | 'wechat' | 'telegram' | 'dingtalk' | 'wecom' | 'imessage' | 'cindy';
       taskId?: string;
     }
   | { kind: 'scheduler' }
@@ -1551,6 +1556,7 @@ export type AgentMcpSyncResult =
   | { status: 'unsupported' };
 
 export interface AgentSessionHandle {
+  revalidateCodexAccountReadRetry?(identity: CodexAccountReadRetryIdentity): Promise<() => void>;
   setSubscriptionTurnGuard?(admit: () => AbortSignal | undefined): void;
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
@@ -1690,9 +1696,11 @@ export interface AgentSessionHandle {
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
+  readonly navigationDispatchGuard?: boolean;
   navigateSessionTree?(
     entryId: string,
     options?: NavigateSessionTreeOptions,
+    beforeDispatch?: () => void,
   ): Promise<NavigateSessionTreeResult>;
 
   setFastMode?(enabled: boolean | 'ultrafast'): Promise<void>;

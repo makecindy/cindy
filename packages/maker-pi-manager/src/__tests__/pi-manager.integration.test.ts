@@ -1,12 +1,16 @@
+import { execFileSync } from "node:child_process";
 import * as net from "node:net";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as fs from "node:fs";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ManagerServer } from "../server.js";
 import { PiSessionRegistry } from "../session-registry.js";
 import {
+  PI_MANAGER_BUNDLE_VERSION,
   PROTOCOL_VERSION,
   METHODS,
   NOTIFICATIONS,
@@ -193,6 +197,38 @@ function waitForPidDeath(pid: number, timeoutMs = 3000): Promise<boolean> {
     check();
   });
 }
+
+it("runs the version probe from URL-sensitive paths and symlinks but stays silent on import", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-manager-cli-"));
+  try {
+    const dir = path.join(root, "team #1 %20");
+    const entry = path.join(dir, "pi-manager.mjs");
+    await build({
+      entryPoints: [fileURLToPath(new URL("../bin/pi-manager.ts", import.meta.url))],
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      target: "node20",
+      outfile: entry,
+    });
+    const link = path.join(root, "alias");
+    fs.symlinkSync(dir, link, "junction");
+    const run = (file: string) => execFileSync(process.execPath, [file, "--version"], {
+      encoding: "utf8", timeout: 5000,
+    });
+    for (const file of [entry, path.join(link, "pi-manager.mjs")]) {
+      expect(JSON.parse(run(file))).toEqual({
+        managerVersion: PI_MANAGER_BUNDLE_VERSION,
+        protocolVersion: PROTOCOL_VERSION,
+      });
+    }
+    const importer = path.join(dir, "importer.mjs");
+    fs.writeFileSync(importer, 'import "./pi-manager.mjs";');
+    expect(run(importer)).toBe("");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 describe.skipIf(process.platform === "win32")(
   "pi-manager integration (real sockets + real processes)",

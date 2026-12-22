@@ -95,6 +95,21 @@ describe('mobileHomeListCache', () => {
     expect(cached.sessions[0]).toMatchObject({ companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3), archivedAt: isoAt(6) });
   });
 
+  it('retains the last turn inbox policy so a cold start offline keeps silent tasks out of Pending', async () => {
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('silent', 'mac', { lastTurnInboxPolicy: 'silent' }),
+      makeSession('ordinary', 'mac', { lastTurnInboxPolicy: null }),
+      makeSession('older-host', 'mac'),
+      makeSession('corrupt', 'mac', { lastTurnInboxPolicy: 'loud' as never }),
+    ]);
+    const [{ sessions }] = await getCachedHomeListSnapshot(USER_ID);
+    const byId = new Map(sessions.map(row => [row.id, row]));
+    expect(byId.get('silent')?.lastTurnInboxPolicy).toBe('silent');
+    expect(byId.get('ordinary')?.lastTurnInboxPolicy).toBeNull();
+    expect(byId.get('older-host')).not.toHaveProperty('lastTurnInboxPolicy');
+    expect(byId.get('corrupt')).not.toHaveProperty('lastTurnInboxPolicy');
+  });
+
   it('retains linked follow-up history metadata in cached task rows', async () => {
     await cacheHomeListSnapshot(USER_ID, [
       makeSession('follow-up', 'mac', { source: 'desktop', sideChatPromoted: true }),
@@ -155,7 +170,7 @@ describe('mobileHomeListCache', () => {
     await expect(getCachedHomeListSnapshot(USER_ID)).resolves.toEqual([]);
 
     store.set(__testing.storageKeyForUser(USER_ID), JSON.stringify({
-      version: 1,
+      version: 2,
       updatedAt: Date.now(),
       devices: [
         null,
@@ -166,6 +181,19 @@ describe('mobileHomeListCache', () => {
     const snapshot = await getCachedHomeListSnapshot(USER_ID);
     expect(snapshot.map((d) => d.deviceId)).toEqual(['dev-ok']);
     expect(snapshot[0].sessions.map((s) => s.id)).toEqual(['s-ok']);
+  });
+
+  it('ignores old snapshots without Worker identity and preserves the v2 release marker', async () => {
+    const { __testing } = await import('@/session/mobileHomeListCache');
+    const key = __testing.storageKeyForUser(USER_ID);
+    const lead = { leadDeviceId: 'lead-dev', leadDeviceName: 'Lead', leadSessionId: 'lead',
+      leadTitle: 'Lead task', workerLabel: 'developer', releasedAt: 25 };
+    const worker = makeSession('entity', 'exec', { orcaRole: null, orcaRemoteLead: lead });
+    store.set(key, JSON.stringify({ version: 1, devices: [{ deviceId: 'exec', sessions: [worker] }] }));
+    await expect(getCachedHomeListSnapshot(USER_ID)).resolves.toEqual([]);
+    await cacheHomeListSnapshot(USER_ID, [worker]);
+    expect(JSON.parse(store.get(key)!).version).toBe(2);
+    expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0].orcaRemoteLead).toEqual(lead);
   });
 
   it('keeps only the whitelisted slim fields and drops live-only / heavy fields', async () => {

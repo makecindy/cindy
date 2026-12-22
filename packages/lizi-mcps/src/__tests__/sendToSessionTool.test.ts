@@ -316,6 +316,7 @@ describe('send_to_session tool', () => {
       dispatcherSessionId: 'disp-1',
       title: 'issue #1',
       useWorktree: undefined,
+      onLocalSessionAllocationChanged: expect.any(Function),
     });
     expect(res.isError).toBeUndefined();
     expect(parse(res)).toEqual({
@@ -522,6 +523,7 @@ describe('send_to_session tool', () => {
       model: 'gpt-5.6-sol',
       effort: 'xhigh',
       fast: false,
+      onLocalSessionAllocationChanged: expect.any(Function),
     });
     expect(parse(res)).toMatchObject({
       ok: true,

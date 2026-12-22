@@ -20,6 +20,13 @@ describe('Headless CLI defaults', () => {
     );
   });
 
+  it('accepts the largest Node timer delay and rejects overflow before a run', () => {
+    expect(resolveHeadlessTimeout(undefined, '2147483647').timeoutMs).toBe(2_147_483_647);
+    expect(() => resolveHeadlessTimeout('headless', '2147483648')).toThrow(
+      '--timeout-ms must not exceed 2147483647',
+    );
+  });
+
   it('validates owner and explicit Headless deadlines', () => {
     expect(resolveHeadlessTimeout('headless', '2500')).toEqual({
       owner: 'headless',

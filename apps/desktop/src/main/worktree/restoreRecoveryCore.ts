@@ -219,12 +219,12 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   return true;
 }
 
-export type RecordedWorktreeRestoreResult = boolean | null | 'references-unverified';
+export type RecordedWorktreeRestoreResult = boolean | null | 'references-unverified' | 'in-use';
 
-async function checkRestoreReferences(meta: WorktreeMeta, sessionId: string) {
-  const paths = await loadLiveSessionPathKeys({ excludeSessionId: sessionId });
+async function checkRestoreReferences(meta: WorktreeMeta, sessionId: string): Promise<true | 'references-unverified' | 'in-use'> {
+  const paths = await loadLiveSessionPathKeys({ excludeSessionId: sessionId, excludeOwnRuntimeLeases: true });
   if (!hasLiveSessionReference(meta, paths)) return true;
-  return paths === null ? 'references-unverified' : false;
+  return paths === null ? 'references-unverified' : 'in-use';
 }
 
 export async function restoreRecordedWorktreeWith(

@@ -361,6 +361,7 @@ export function AgentActivityBridge() {
         const { row, state } = projected;
         return {
           json: JSON.stringify({ accountId: scope, state }),
+          status: state.status,
           identity: {
             scopeKey,
             row: { id: row.id, deviceLinkDeviceId: row.deviceLinkDeviceId },

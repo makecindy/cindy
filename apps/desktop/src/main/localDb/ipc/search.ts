@@ -1,4 +1,5 @@
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { activeCompanionCloud } from '../../companion-cloud/runtime.js';
 
 import { searchConversations } from '../conversationSearch.js';
 import type {
@@ -16,6 +17,8 @@ const SEMANTIC_MODE_VALUES = ['hybrid', 'keyword'] as const;
 const STATUS_VALUES = ['active', 'archived', 'all'] as const;
 const AGENT_VALUES = ['all', 'cc', 'codex', 'pi', 'acp'] as const;
 const LAST_ACTIVITY_VALUES = ['all', '1d', '3d', '7d', '30d'] as const;
+
+const CLOUD_GLOBAL_SEARCH_TIMEOUT_MS = 2_500;
 
 export async function executeConversationSearch(payload: unknown) {
     const body = requireObject(payload, 'payload');
@@ -44,8 +47,20 @@ export async function executeConversationSearch(payload: unknown) {
       filters,
       unnamedLabel,
     };
-    return isDeviceLinkInvoke()
-      ? searchConversations(request, { remoteVisibleOnly: true })
+    if (isDeviceLinkInvoke()) {
+      return searchConversations(request, { remoteVisibleOnly: true });
+    }
+    const runtime = activeCompanionCloud();
+    return runtime
+      ? searchConversations(request, {
+        searchCloudCompanions: async (botIds, searchQuery) => {
+          if (botIds.length === 0) return [];
+          const result = await runtime.searchLocalRooms(botIds, searchQuery, {
+            timeoutMs: CLOUD_GLOBAL_SEARCH_TIMEOUT_MS,
+          });
+          return result.hits;
+        },
+      })
       : searchConversations(request);
 }
 

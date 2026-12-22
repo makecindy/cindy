@@ -54,7 +54,7 @@ export interface IMHost {
 
 export interface IMHostFileStaging {
   stage(params: {
-    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom' | 'dingtalk';
     buffer: Uint8Array;
     fileName: string;
   }): Promise<{ absPath: string; discard: () => Promise<void> }>;

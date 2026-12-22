@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(),
   materialize: vi.fn(async (files: readonly AttachedFile[]) => [...files]),
   protectedUrls: [] as string[],
+  protectedFiles: [] as readonly AttachedFile[],
   cleanupStaged: vi.fn(),
   getBotGroup: vi.fn(),
   list: { groups: [] as Array<{ id: string }>, loaded: false },
@@ -87,7 +88,8 @@ vi.mock('@/lib/annotationBurnIn', () => ({
   materializeAnnotatedAttachmentsForSend: (files: readonly AttachedFile[]) => mocks.materialize(files),
 }));
 vi.mock('@/lib/composerDraftStore', () => ({
-  setBotGroupOutboxAttachmentUrls: (urls: readonly string[]) => {
+  setBotGroupOutboxAttachmentUrls: (urls: readonly string[], files: readonly AttachedFile[]) => {
+    mocks.protectedFiles = files;
     mocks.protectedUrls = [...new Set(urls)].sort();
   },
 }));
@@ -609,7 +611,8 @@ describe('botGroupOutbox', () => {
     it('protects the media of messages still held from storage cleanup until they are settled', async () => {
       const pending = deferred();
       mocks.send.mockReturnValueOnce(pending.promise);
-      enqueueBotGroupSend(draft({ text: '' }, { files: [file] }));
+      enqueueBotGroupSend(draft({ text: '' }, { files: [{ ...file, path: '/cache/msg.bin' }] }));
+      expect(mocks.protectedFiles.some(item => item.path === '/cache/msg.bin')).toBe(true);
       await flush();
       expect(mocks.protectedUrls).toEqual(['cindy-media://blobs/shot.png']);
       pending.resolve({ ok: true, messageId: 'm1' });
@@ -619,6 +622,7 @@ describe('botGroupOutbox', () => {
         { id: 's1', name: 'shot.png', category: 'image', mimeType: 'image/png', size: 1, url: 'cindy-media://blobs/server.png', path: null },
       ] })], beginBotGroupTimelineRead());
       expect(mocks.protectedUrls).toEqual([]);
+      expect(mocks.protectedFiles).toEqual([]);
     });
 
     it('cleans up staged copies of unsent messages when the group is deleted, never of sent ones', async () => {
@@ -1308,6 +1312,45 @@ it('keeps a single optimistic message during a 429 cooldown and hands it off to 
   }
 });
 
+it('resumes queued group texts behind a rejected text after restart without retrying it', async () => {
+  vi.useFakeTimers();
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-group-text-'));
+  tempRoots.push(root);
+  const owner = { dataOwnerId: 'account-1', generation: 0 };
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const open = () => createBotGroupOutboxStorage({ currentOwner: () => owner, boundaryPending: () => false,
+    ownerRoot: () => root, retain: async () => async () => {}, release: async () => {} });
+  let main = open();
+  mocks.storage = request => main.access(request);
+  mocks.command = request => main.command(sender, request);
+  mocks.mainSend = (input, execution) => main.send(sender, input, execution, mocks.send);
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+  mocks.send.mockResolvedValueOnce({ ok: false, errorCode: 'INVALID_PARAMS', message: 'refused' })
+    .mockImplementation(async input => ({ ok: true, messageId: input.clientId }));
+  await enqueueBotGroupSend(draft({ clientId: 'rejected-text' }));
+  await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: false }));
+  for (const clientId of ['first-text', 'second-text']) {
+    await main.command(sender, { action: 'enqueue', owner, enqueueOperationId: clientId,
+      entry: { ...draft({ clientId }), createdAt: 1, status: 'sending', attachments: [], after: 0 } });
+  }
+  resetBotGroupOutboxForTests();
+  main = open();
+  await main.command(sender, { action: 'snapshot', owner });
+  vi.stubGlobal('window', new EventTarget());
+  const stop = startBotGroupOutbox();
+  try {
+    await enqueueBotGroupSend(draft({ groupId: 'g2', clientId: 'control-text' }));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(visible('g2', [])).toEqual(['control-text:sent']);
+    expect(visible('g1', [])).toEqual(['rejected-text:failed', 'first-text:sent', 'second-text:sent']);
+    expect(mocks.send.mock.calls.filter(([input]) => input.groupId === 'g1').map(([input]) => input.clientId))
+      .toEqual(['rejected-text', 'first-text', 'second-text']);
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each(['group', 'direct'] as const)('durably restores %s sends and reconciles both receipt pages without deleting pending entries', async kind => {
   vi.useFakeTimers();
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-renderer-outbox-'));
@@ -1382,6 +1425,35 @@ it('rejects a failed durable enqueue instead of sending or deleting another save
   expect(mocks.send).not.toHaveBeenCalled();
   expect(mocks.materialize).not.toHaveBeenCalled();
   expect(mocks.cleanupStaged).not.toHaveBeenCalled();
+});
+
+it('retries caching a clipboard image before admitting a group send', async () => {
+  const bridge = coordinatedBridge();
+  const url = 'cindy-media://blobs/recovered.png';
+  const cacheImageFromBuffer = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ url });
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { electronAPI: { cacheImageFromBuffer } }));
+  try {
+    mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'm-clip' });
+    const file: AttachedFile = { id: 'clip', name: 'clip.png', path: 'clipboard://paste-1', ext: '.png',
+      size: 4, category: 'image', mimeType: 'image/png', base64: 'iVBORw==' };
+    await enqueueBotGroupSend(draft({ text: '' }, { files: [file] }));
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({
+      status: 'failed', retryable: true, attachments: [{ path: null, url: null }],
+    }));
+    expect(mocks.send).not.toHaveBeenCalled();
+    retryBotGroupSend('g1', 'c1');
+    await vi.waitFor(async () => expect((await bridge.snapshot()).entries[0]).toMatchObject({ status: 'sent' }));
+    expect(cacheImageFromBuffer).toHaveBeenCalledTimes(2);
+    expect(cacheImageFromBuffer).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 'bot-group:g1', buffer: new Uint8Array([137, 80, 78, 71]),
+    }));
+    expect(mocks.send).toHaveBeenCalledOnce();
+    const sent = mocks.send.mock.calls[0]![0].attachments?.[0];
+    expect(sent).toMatchObject({ url });
+    expect(sent).not.toHaveProperty('base64');
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('keeps the existing attachment serializer shape through Main claim, prepared save and real send admission', async () => {

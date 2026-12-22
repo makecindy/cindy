@@ -1,3 +1,4 @@
+import { observeDiskWrite } from '../debug/androidCrashWork';
 import { Directory, File, Paths } from 'expo-file-system';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -146,14 +147,17 @@ export function createHistoryDiskIO(
       targetDirectory.create({ intermediates: true, idempotent: true });
       const temporary = new File(targetDirectory, `${name}.tmp`);
       const temporaryUri = temporary.uri;
+      const observed = observeDiskWrite();
       try {
         const fs = await import('expo-file-system/legacy');
         await fs.writeAsStringAsync(temporary.uri, text);
         temporary.moveSync(targetFile, { overwrite: true });
+        observed?.();
         if (digest !== null) {
           writtenDigests.set(name, { dirUri: targetDirectory.uri, digest });
         }
       } catch (error) {
+        observed?.(error);
         writtenDigests.delete(name);
         throw error;
       } finally {

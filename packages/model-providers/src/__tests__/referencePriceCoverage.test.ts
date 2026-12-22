@@ -57,6 +57,21 @@ describe("November 12 merged catalog prices", () => {
   });
 });
 
+describe("Gemini Helium reference prices from December 18", () => {
+  it.each([
+    ["standard", 1.5, 7.5, 0.075],
+    ["batch", 0.75, 3.75, 0.0375],
+    ["priority", 2.7, 13.5, 0.135],
+  ] as const)("resolves the direct route and exact public alias for %s", (variant, input, output, read) => {
+    const options = { at: "2026-12-18", officialOnly: true, variant };
+    const price = resolveBaseModelReferencePrice(registry, "gemini-helium", options)?.price;
+    expect(price).toMatchObject({ currency: "USD", variant, inputPerMtok: input, outputPerMtok: output, cacheReadPerMtok: read });
+    expect(resolveModelReferencePrice(registry, "google-gemini-api", "gemini-helium", options)?.price).toEqual(price);
+    expect(resolveBaseModelReferencePrice(registry, "gemini-helium", { ...options, at: "2026-12-17" })).toBeUndefined();
+    expect(resolveBaseModelReferencePrice(registry, "private/gemini-helium", options)).toBeUndefined();
+  });
+});
+
 describe("Kimi K3 Batch tariffs adopted on November 7", () => {
   it.each([
     ["moonshot-kimi-cn", "kimi-k3", "kimi-k3", "cn", "CNY", 12, 60, 1.2, 24, 20],

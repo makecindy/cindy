@@ -66,6 +66,34 @@ it.each<[string, AgentIslandSessionSnapshot['phase'], boolean, Partial<SessionIn
   const full = facts && ({ status: 'active', kind: 'task', ...facts } as SessionInboxFacts);
   expect(keepInboxCountedTasks([row('t', phase, attention)], () => full, now)).toHaveLength(counted ? 1 : 0);
 });
+it('publishes a short task result after the push throttle window without waiting for the next heartbeat', async () => {
+  vi.useFakeTimers();
+  let lastUploadAt: number | undefined;
+  let latest = row('quick', 'running');
+  const uploads: string[] = [];
+  const publisher = createTaskActivityPublisher(async () => {
+    uploads.push(projectHostTaskActivity([latest]).selected?.status ?? 'empty');
+    lastUploadAt = Date.now();
+  }, () => lastUploadAt);
+  try {
+    publisher.setOnline(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(uploads).toEqual(['running']);
+    latest = row('quick', 'needs-interaction');
+    publisher.changed();
+    await vi.advanceTimersByTimeAsync(500);
+    latest = row('quick', 'completed', true);
+    publisher.changed();
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(uploads).toEqual(['running']);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(uploads).toEqual(['running', 'completed']);
+    publisher.changed();
+    publisher.setOnline(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(uploads).toEqual(['running', 'completed']);
+  } finally { publisher.dispose(); }
+});
 it('coalesces bursts, uploads the latest state and aborts the previous connection', async () => {
   vi.useFakeTimers();
   let resolve!: () => void;

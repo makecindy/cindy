@@ -14,6 +14,10 @@ import { WebSocketServer } from 'ws';
 import { createPluginControlPipe } from '../../desktop/src/main/cindy-brain/nodeRuntimePipe.ts';
 import { createGhostExecutionPipe } from '../../desktop/src/main/cindy-brain/executionPipe.ts';
 import { createCardDelivery } from './agent/wave4/plugin43/cardDelivery.ts';
+import { createPluginTaskOrigins } from './plugins/pluginTaskOriginCore.ts';
+import { createContributionSessionGatewayPorts } from './agent/wave4/plugin43/contributionSessionGatewayCore.ts';
+import { liveSessionContribution } from './assembly/wave4-contribution-live.ts';
+import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './plugins/pluginPipeCore.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { ConnectionTokenProvider, connectionTokenRequestFor } from '../../desktop/src/main/cindy-brain/connectionTokenProvider.ts';
 import { GhostOauthAccountManager } from '../../desktop/src/main/cindy-brain/ghostOauthAccounts.ts';
@@ -78,20 +82,34 @@ test('closing the actual task Session ends its managed child process', async t =
   } finally { terminal.disposeScoped(); await exited; }
 });
 
+const routineEventsStub = () => ({
+  start() {}, close() {}, stateChanged() {}, isSubscribed: () => false,
+  handle: async () => ({ ok: false, message: 'Routine events are not part of this fixture' }),
+});
+
 const credentialAssembly = await Promise.all(['authorization', 'runtime'].map(async name => {
   const output = await build({ entryPoints: [fileURLToPath(new URL(`./plugins/${name}.ts`, import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'silent' });
   return new Function('require', 'module', 'exports', output.outputFiles[0].text);
 }));
 
+const agentRequestsStub = () => ({ invalidatePlugin() {}, userActionIssued() {}, busy: () => false, close() {} });
+
 test('headless plugin capabilities distinguish scheduler support from PR trigger support', async () => {
   const ghost = { enabled: true, manifest: { id: 'test-scheduler', agent: { hostTools: ['scheduler'] } } };
   let send;
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     buildGhostHostCapabilities, createCardDelivery, createGhostExecutionPipe, installedGhostStoragePart,
+    createHostPluginAuthorization: () => ({ i18n: { t: key => key } }),
+    createHostPluginPipeCore, createHostPluginSessionStateReader,
+    createHostPluginPipeQueries: () => undefined,
+    PluginRetirement: class { admit() { return null; } },
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: options => {
       send = options.send;
       return { adapter: {}, deliver: noop };
@@ -132,12 +150,15 @@ test('Host assembly injects an existing saved credential and rejects its revoked
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (_url, init) => {
       requests.push(init); return Response.json({ accepted: true });
@@ -232,12 +253,15 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, heldCredentialError, holdCredentialFetch,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (url, init) => {
       requests.push(String(url));
@@ -285,7 +309,7 @@ test('page tools accept a null task without changing task-bound context', async 
   let held = false;
   let answerStep;
   let completeTool = async () => ({ ok: true, result: { content: [{ type: 'text', text: 'delivered' }] } });
-  const contexts = [], restored = [];
+  const contexts = [], restored = [], grantDeps = [];
   const session = { id: 'task', instanceId: 'instance', agentKind: 'codex', workDir: '/workspace' };
   const boundaries = {
     createMcpAppsRuntime: () => ({ setMcpAppsHost() {} }),
@@ -303,11 +327,19 @@ test('page tools accept a null task without changing task-bound context', async 
     createPluginAppPublisher: () => () => undefined,
     createGhostAttachmentResolver: () => () => undefined,
     createImageCacheStore: () => ({}), hostChatAttachments: {},
-    createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context) {
+    createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context, hostDeps) {
+      grantDeps.push(hostDeps);
       contexts.push(context);
       return { callGhostTool: (...args) => completeTool(...args) };
     } }),
     pluginAppResult: value => value,
+    createContributionSessionGatewayPorts, liveSessionContribution,
+    createCindyGhostsMcpServer: () => ({}),
+    permissionModeOrAsk: mode => mode,
+    resolveGhostFsSessionSnapshot: (getSession, id, instance) => {
+      const live = getSession(id);
+      return live && live.instanceId === instance ? { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true } : null;
+    },
   };
   const built = await build({ entryPoints: [fileURLToPath(new URL('./plugins/gateway.ts', import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22' });
@@ -371,6 +403,34 @@ test('page tools accept a null task without changing task-bound context', async 
     await assert.rejects(gateway.answerPluginCall('device:test', session.id, {}, guard), {
       code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] Plugin profile changed',
     });
+  });
+
+  await t.test('the Host gateway grants a task its contribution account check only through the live executor', async () => {
+    const checks = [];
+    let executor = null;
+    const options = {
+      runtime: { current: () => true, assertCurrent() {}, assertPluginAvailable() {}, authorization: { i18n: {} } },
+      profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
+      restoreSession: async () => session,
+      getSession: id => (id === session.id ? session : undefined),
+      contribution: () => executor,
+    };
+    const contributing = gatewayModule.exports.createHostPluginGateway(options);
+    contributing.provider.toClaudeSdkConfig({ sessionId: session.id, sessionInstanceId: session.instanceId });
+    const hostDeps = grantDeps.at(-1);
+    assert.equal(hostDeps.getLiveSessionGrantState(session.id, session.instanceId).contributionAccountAllowed, undefined,
+      'without a live executor the task has no contribution account check and stays refused');
+    executor = {
+      accountAllowed(id, instance) {
+        checks.push([id, instance]);
+        return async accepted => accepted === true;
+      },
+    };
+    const granted = hostDeps.getLiveSessionGrantState(session.id, session.instanceId);
+    assert.equal(await granted.contributionAccountAllowed(true), true);
+    assert.equal(await granted.contributionAccountAllowed(false), false);
+    assert.deepEqual(checks, [[session.id, session.instanceId]]);
+    assert.equal(hostDeps.getLiveSessionGrantState(session.id, 'other-instance'), null);
   });
 });
 

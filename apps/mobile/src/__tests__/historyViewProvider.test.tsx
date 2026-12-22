@@ -1852,6 +1852,42 @@ describe('Provider pre-send link recovery', () => {
 });
 
 describe('pending catalog recovery', () => {
+  it('keeps catalog refresh off a recovering peer and resumes it once after control returns', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = transport.clients[0];
+      const peer = 'catalog-recovery';
+      let recovering = true;
+      client.needsLinkRecovery = id => id === peer && recovering;
+      client.openLink.mockImplementation(async () => { recovering = false; return accepted(supported); });
+      client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+      });
+      const refresh = (src: string) => client.frame({ v: 1, kind: 'push', src, dst: 'mobile',
+        payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+      const channels = (id: string) => client.invoke.mock.calls.filter(([dst]) => dst === id).map(([, payload]) => payload.channel);
+      await act(async () => {
+        refresh(peer);
+        refresh('catalog-neighbor');
+        await vi.advanceTimersByTimeAsync(10_050);
+        refresh(peer);
+        await vi.advanceTimersByTimeAsync(10_050);
+      });
+      expect(channels(peer)).toEqual([]);
+      expect(channels('catalog-neighbor')).toHaveLength(4);
+      expect(client.openLink).not.toHaveBeenCalled();
+      await act(async () => { await context.invoke(peer, 'maker:send', []); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+      expect(channels(peer).filter(channel => channel === 'maker:send')).toHaveLength(1);
+      expect(channels(peer).filter(channel => channel === 'maker:provider:list')).toHaveLength(1);
+      expect(channels(peer).filter(channel => channel === 'maker:get-capabilities')).toHaveLength(3);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(channels(peer)).toHaveLength(5);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['relay reconnect', 'peer timeout'] as const)('refreshes mounted model groups after %s without clearing them', async (recovery) => {
     vi.useFakeTimers();
     const deviceId = 'model-groups-' + recovery.replace(' ', '-');
@@ -2765,8 +2801,10 @@ describe('Provider history handshake lifetime', () => {
 
       await act(async () => {
         if (event === 'presence') {
-          client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
-            appVersion: 'test', online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+          for (const online of [false, true]) {
+            client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
+              appVersion: 'test', online, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+          }
         } else if (event === 'reconnect') {
           client.status = 'stopped'; client.statusChanged('stopped');
           client.status = 'online'; client.statusChanged('online');
@@ -2796,6 +2834,22 @@ describe('Provider history handshake lifetime', () => {
       expect(currentClient.openLink).toHaveBeenCalledTimes(currentClient === client ? 2 : 1);
     },
   );
+
+  it('keeps the in-flight handshake when the first online roster entry arrives', async () => {
+    const client = transport.clients[0];
+    const open = deferredAccept();
+    client.openLink.mockReturnValueOnce(open.promise);
+    const pending = await readHistory();
+    await act(async () => {
+      client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
+        appVersion: 'test', online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+    });
+    await readHistory();
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+    await act(async () => open.resolve(accepted(supported)));
+    expect(await pending.result).toBe('history page');
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+  });
 
   it('does not send a stale supported invocation or invalidate another peer', async () => {
     const client = transport.clients[0];
@@ -2927,6 +2981,35 @@ describe('Provider Agent-Net peer redial window', () => {
     await act(async () => { client.presenceChanged(hostOnline); });
     expect(client.openLink).not.toHaveBeenCalled();
     expect(sends(client)).toHaveLength(0);
+  });
+
+  it.each([false, true])('rechecks user close before a directory change releases a shared handshake (close=%s)', async close => {
+    const client = transport.clients[0];
+    const legacy = new transport.Client();
+    legacy.status = 'connecting';
+    legacy.waitUntilOnline.mockImplementation(() => new Promise<never>(() => {}));
+    client.separate = legacy;
+    client.scopedPeers.add('host');
+    client.openLink.mockResolvedValue(accepted());
+    let requests!: Promise<unknown>[];
+    await act(async () => {
+      requests = [context.openLink('host'), context.openLink('host')].map(request => request.catch(error => error));
+    });
+    expect(legacy.waitUntilOnline).toHaveBeenCalledOnce();
+    expect(client.openLink).not.toHaveBeenCalled();
+    await act(async () => {
+      client.scopedPeers.delete('host');
+      for (const listener of agentNetDirectoryListeners) listener();
+      if (close) context.closeLink('host');
+    });
+    const results = await Promise.all(requests);
+    if (close) {
+      expect(results).toMatchObject([{ code: 'LINK_NOT_OPEN' }, { code: 'LINK_NOT_OPEN' }]);
+      expect(client.openLink).not.toHaveBeenCalled();
+    } else {
+      expect(results).toEqual([accepted(), accepted()]);
+      expect(client.openLink).toHaveBeenCalledOnce();
+    }
   });
 
   it('does not send a link-open if the user closes during connection readiness after redial', async () => {

@@ -1298,12 +1298,17 @@ export const PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE = {
   destination: 'localSettings',
 } as const;
 
+export const PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE = {
+  type: 'pluginInstallAlwaysAllowForge',
+  destination: 'localSettings',
+} as const;
+
 export interface SharedProviderCredentialTrustInfo {
   ownerName: string;
   providerLabel?: string;
 }
 
-function isExactProviderShareCredentialUpdate(
+function isExactScopedConsentUpdate(
   value: unknown,
   expected: { type: string; destination: string },
 ): boolean {
@@ -1316,23 +1321,34 @@ function isExactProviderShareCredentialUpdate(
 export function isProviderShareCredentialSessionApproval(updates: unknown): boolean {
   return Array.isArray(updates)
     && updates.length === 1
-    && isExactProviderShareCredentialUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL);
+    && isExactScopedConsentUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL);
 }
 
 export function isProviderShareCredentialTrustShare(updates: unknown): boolean {
   return Array.isArray(updates)
     && updates.length === 1
-    && isExactProviderShareCredentialUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE);
+    && isExactScopedConsentUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE);
 }
 
 export function hasProviderShareCredentialSessionApproval(suggestions: unknown): boolean {
   return Array.isArray(suggestions)
-    && suggestions.some((item) => isExactProviderShareCredentialUpdate(item, PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL));
+    && suggestions.some((item) => isExactScopedConsentUpdate(item, PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL));
 }
 
 export function hasProviderShareCredentialTrustShare(suggestions: unknown): boolean {
   return Array.isArray(suggestions)
-    && suggestions.some((item) => isExactProviderShareCredentialUpdate(item, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE));
+    && suggestions.some((item) => isExactScopedConsentUpdate(item, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE));
+}
+
+export function isPluginInstallAlwaysAllowForge(updates: unknown): boolean {
+  return Array.isArray(updates)
+    && updates.length === 1
+    && isExactScopedConsentUpdate(updates[0], PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE);
+}
+
+export function hasPluginInstallAlwaysAllowForge(suggestions: unknown): boolean {
+  return Array.isArray(suggestions)
+    && suggestions.some((item) => isExactScopedConsentUpdate(item, PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE));
 }
 
 export function sharedProviderCredentialTrustInfo(

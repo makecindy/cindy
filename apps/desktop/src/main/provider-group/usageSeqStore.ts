@@ -1,3 +1,4 @@
+import { runDesktopProviderWork } from './writeBarrierCore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
@@ -28,7 +29,7 @@ export function readProviderGroupUsageSeq(): number {
 }
 
 export function writeProviderGroupUsageSeq(seq: number): void {
-  void store.updateAtomic((current) => ({ seq: Math.max(current.value.seq, seq) })).catch((error: unknown) => {
+  void runDesktopProviderWork(() => store.updateAtomic((current) => ({ seq: Math.max(current.value.seq, seq) }))).catch((error: unknown) => {
     log.warn('provider group: saving usage report sequence failed', { error: error instanceof Error ? error.message : String(error) });
   });
 }
