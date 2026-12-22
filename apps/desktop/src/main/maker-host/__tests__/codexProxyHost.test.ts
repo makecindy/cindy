@@ -1177,6 +1177,22 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     }
   });
 
+  it.each(['low', 'high', 'max'])('sends the discovered Kimi Code level %s for an uncatalogued model', async (effort) => {
+    const { chatBridgeCapabilitiesForRoute } = await freshCodexProxyHost();
+    const { buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse } = await import('@cindy/model-providers');
+    const upstream = 'https://api.kimi.com/coding/v1';
+    const id = 'k3.2-flash';
+    const discovered = parseModelsListResponse({ data: [{ id, reasoning: {
+      type: 'only', effort: { valid: ['low', 'high', 'max'], default: 'high' },
+    } }] }, `${upstream}/models`)!;
+    const model = buildUserProvider({ id: 'kimi', name: 'Kimi', runtimes: { codex: {
+      catalogPresetId: 'moonshot-kimi-code', baseUrl: upstream, wireProtocol: 'openai-chat',
+      models: mergeDiscoveredRuntimeModels([], discovered),
+    } } }).models.codex![0];
+    const capabilities = chatBridgeCapabilitiesForRoute(upstream, id, undefined, undefined, model);
+    expect(translateResponsesRequest({ model: id, input: 'hi', reasoning: { effort } }, { capabilities }).reasoning_effort).toBe(effort);
+  });
+
   it.each(['empty', 'retired'] as const)('honors %s V6 declarations instead of restoring bundled image support', async (state) => {
     const { chatBridgeCapabilitiesForRoute } = await freshCodexProxyHost();
     const { BUNDLED_CATALOG } = await import('@cindy/model-providers');

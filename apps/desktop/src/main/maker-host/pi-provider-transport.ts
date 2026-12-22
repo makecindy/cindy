@@ -218,6 +218,17 @@ function cloudflareGatewayHeaders(
   };
 }
 
+export function usesKimiCodeAdaptiveThinking(baseUrl: string, api: string | undefined): boolean {
+  if (api !== 'anthropic-messages') return false;
+  try {
+    const endpoint = new URL(baseUrl);
+    return (endpoint.origin === 'https://api.kimi.com' || endpoint.origin === 'https://api.kimi.ai') &&
+      ['/coding', '/coding/v1'].includes(endpoint.pathname.replace(/\/+$/, ''));
+  } catch {
+    return false;
+  }
+}
+
 function nativeThinkingLevel(requested: unknown, row: ProviderModelRecord, model: Model<Api>): ThinkingLevel | undefined {
   const efforts = row.efforts ?? [];
   const effort = reconcileOutboundReasoningEffort(requested, efforts);
@@ -242,7 +253,8 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
       cacheRead: row.cost?.cacheRead ?? 0, cacheWrite: row.cost?.cacheWrite ?? 0 },
     thinkingLevelMap: { ...row.execution.pi.thinkingLevelMap, ...Object.fromEntries(PI_REASONING_EFFORTS.map(level =>
       [level, row.efforts?.includes(level) ? row.execution.pi.thinkingLevelMap?.[level] ?? level : null])) },
-    compat: row.execution.pi.compat,
+    compat: usesKimiCodeAdaptiveThinking(destination, api)
+      ? { ...row.execution.pi.compat, forceAdaptiveThinking: true } : row.execution.pi.compat,
     samplingParams: row.execution.pi.samplingParams,
     headers: (copilot && api === 'openai-responses') || copilotChat
       ? withCopilotInferenceHeaders(destination, headers)
