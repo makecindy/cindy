@@ -150,7 +150,13 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     let result = await attempt();
     if (!result.ok && contentRefusal(action, result.error) && pending.autoQuote && Array.isArray(payload.content)
       && payload.content.includes(pending.autoQuote)) {
-      reportRefusal(run, action, result.error, payload.content, 1);
+      if (run.replyQuote?.accepts) {
+        deps.log?.warn('Group reply quote refused', {
+          action, downgrade: 'drop-quote', ...chatErrorDiagnostic(result.error), blocks: contentShapes(payload.content),
+        });
+      } else {
+        reportRefusal(run, action, result.error, payload.content, 1);
+      }
       payload.content = payload.content.filter(block => block !== pending.autoQuote);
       result = await attempt();
     }
@@ -444,8 +450,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               ...(ports.singleSpeaker || run.execution.mask_owner_id ? {} : { continueDiscussion: !run.plan && !noReplyText }) };
           const blocks = pending.payload.content;
           if (!pending.cancelled && run.replyQuote && Array.isArray(blocks) && !readBotGroupQuote(blocks)) {
-            const { messageId, members, multiple } = run.replyQuote;
-            const quote = await quoteSnapshot(run.execution.conversation_id, messageId, Promise.resolve(members), false).catch(() => undefined);
+            const { messageId, members, multiple, accepts } = run.replyQuote;
+            const quote = await quoteSnapshot(run.execution.conversation_id, messageId, Promise.resolve(members),
+              false, undefined, accepts).catch(() => undefined);
             if (quote) {
               if (multiple) {
                 const body = blocks.find(block => block.type === 'text');
