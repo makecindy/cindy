@@ -34,11 +34,12 @@ async function setup(options: { guarded?: boolean; beforeInit?: (seed: (id: stri
     CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER);
     INSERT INTO sessions(id) VALUES('main'),('other');`);
   sql.exec(fs.readFileSync(path.resolve(process.cwd(), 'drizzle/0082_daffy_calypso.sql'), 'utf8').replaceAll('--> statement-breakpoint', ''));
-  const faults: Array<{ operation: Operation; when: 'before' | 'after'; times: number; error?: unknown }> = [];
+  const faults: Array<{ operation: Operation; when: 'before' | 'after'; times: number; skip?: number; error?: unknown }> = [];
   const leases: number[] = [];
   const calls: string[] = [];
   const starts: number[] = [];
   let hold: Promise<void> | undefined;
+  let countHold: Promise<void> | undefined;
   let sequence = 0;
   let injected = 0;
   let openGate!: () => void;
@@ -46,6 +47,10 @@ async function setup(options: { guarded?: boolean; beforeInit?: (seed: (id: stri
   const fail = async (operation: string, when: 'before' | 'after') => {
     const fault = faults.find(item => item.operation === operation && item.when === when && item.times > 0);
     if (!fault) return;
+    if (fault.skip) {
+      fault.skip -= 1;
+      return;
+    }
     if (injected >= MAX_INJECTED_FAILURES) {
       await gate;
       return;
@@ -60,7 +65,10 @@ async function setup(options: { guarded?: boolean; beforeInit?: (seed: (id: stri
   const db = fakeDb({
     query: (async (query: string, params: unknown[] = []) => sql.prepare(query).all(...params)) as DbClient['query'],
     queryOne: (async (query: string, params: unknown[] = []) => {
-      if (query.includes('COUNT(*)')) await fail('count', 'before');
+      if (query.includes('COUNT(*)')) {
+        if (countHold) await countHold;
+        await fail('count', 'before');
+      }
       return sql.prepare(query).get(...params);
     }) as DbClient['queryOne'],
     exec: (async (query: string, params: unknown[] = []) => sql.prepare(query).run(...params)) as DbClient['exec'],
@@ -134,6 +142,7 @@ async function setup(options: { guarded?: boolean; beforeInit?: (seed: (id: stri
   return {
     sql, im, faults, leases, calls, starts, provider, scope, warn,
     holdLeases(until: Promise<void>) { hold = until; },
+    holdCounts(until: Promise<void>) { countHold = until; },
     failGuarded(times: number) { guardedFailures = times; },
     seed,
     status: (id: string) => sql.prepare('SELECT status FROM wechat_inbox WHERE id = ?').pluck().get(id),
@@ -228,6 +237,86 @@ it.each([
     await vi.advanceTimersByTimeAsync(5_000);
     expect(f.provider).toEqual(['first', 'second']);
     expect(f.im.getState()).toMatchObject({ phase: 'connected', queuedTasks: 0 });
+  } finally { await f.close(); }
+});
+
+it.each([
+  { name: 'a known code', error: Object.assign(new Error('synthetic failure'), { code: 'SQLITE_BUSY' }), code: 'SQLITE_BUSY' },
+  { name: 'an unknown code', error: Object.assign(new Error('synthetic failure'), { code: 'PRIVATE_DETAIL' }), code: 'UNKNOWN' },
+  { name: 'an unknown database code', error: Object.assign(new Error('synthetic failure'), { code: 'SQLITE_PRIVATE_DETAIL' }), code: 'UNKNOWN' },
+  { name: 'a known code only in its message', error: new Error('SQLITE_BUSY'), code: 'UNKNOWN' },
+])('logs only a controlled code when leasing or settling fails with $name', async ({ error, code }) => {
+  const f = await setup();
+  const logged = () => f.warn.mock.calls.filter(([message]) =>
+    message === 'WeChat task storage unavailable' || message === 'WeChat task settlement abandoned');
+  try {
+    f.warn.mockClear();
+    f.faults.push({ operation: 'wechatLeaseNextTask', when: 'before', times: 5, error });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(logged()).toEqual(Array.from({ length: 5 }, () => ['WeChat task storage unavailable', { stage: 'lease', code }]));
+    f.warn.mockClear();
+    f.faults.push({ operation: 'wechatCommitInterrupted', when: 'before', times: Infinity, error });
+    f.seed('first');
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    expect(f.provider).toEqual(['first']);
+    expect(logged()).toEqual([
+      ...Array.from({ length: 5 }, () => ['WeChat task storage unavailable', { stage: 'settle', code }]),
+      ['WeChat task settlement abandoned', { task: expect.stringMatching(/^[0-9a-f]{8}$/), code }],
+    ]);
+  } finally { await f.close(); }
+});
+
+it('bounds recount warnings while messages keep arriving and reports again after a success or a reconnect', async () => {
+  const f = await setup();
+  const recountWarnings = () => f.warn.mock.calls.filter(([message]) => message === 'WeChat queued task recount failed').length;
+  const receive = async (prefix: string) => {
+    for (let index = 0; index < 12; index += 1) {
+      f.seed(`${prefix}-${index}`);
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+  };
+  try {
+    f.warn.mockClear();
+    f.faults.push({ operation: 'count', when: 'before', times: Infinity });
+    await receive('outage');
+    expect(f.provider).toHaveLength(12);
+    expect(recountWarnings()).toBe(5);
+
+    f.faults.length = 0;
+    f.seed('recovered');
+    await vi.advanceTimersByTimeAsync(2_000);
+    f.warn.mockClear();
+    f.faults.push({ operation: 'count', when: 'before', times: Infinity });
+    await receive('second outage');
+    expect(recountWarnings()).toBe(5);
+
+    await f.im.setCompatibilityDisabled(true);
+    f.faults.length = 0;
+    f.warn.mockClear();
+    f.faults.push({ operation: 'count', when: 'before', times: Infinity, skip: 1 });
+    await f.im.setCompatibilityDisabled(false);
+    await f.im.init();
+    await receive('reconnected');
+    expect(f.im.getState().phase).toBe('connected');
+    expect(f.provider).toHaveLength(37);
+    expect(recountWarnings()).toBe(5);
+  } finally { await f.close(); }
+});
+
+it('does not report a recount that fails after the account changed', async () => {
+  const f = await setup();
+  try {
+    let settle!: () => void;
+    f.holdCounts(new Promise<void>(resolve => { settle = resolve; }));
+    f.faults.push({ operation: 'count', when: 'before', times: Infinity });
+    f.seed('first');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.provider).toEqual(['first']);
+    f.warn.mockClear();
+    f.scope.account = false;
+    settle();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(f.warn).not.toHaveBeenCalled();
   } finally { await f.close(); }
 });
 

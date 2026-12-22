@@ -224,6 +224,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   #authorizationScope?: DomesticImScope;
   #nextExpiryCheckAt = 0;
   #recountAttempts = 0;
+  #recountFailures = new WeakMap<AbortSignal, number>();
   #pollBarrier: Promise<void> = Promise.resolve();
   #compatibilityDisabled = false;
   #compatibilityRevision = 0;
@@ -1961,11 +1962,16 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       queuedTasks = await store.countQueuedTasks(bindingEpoch);
     } catch (error) {
       scope?.assertCurrent();
-      if (!signal.aborted) {
-        this.log.warn('WeChat queued task recount failed', { code: recountErrorCode(error) });
+      if (!signal.aborted && this.#isGenerationCurrent(generation)) {
+        const failures = this.#recountFailures.get(signal) ?? 0;
+        this.#recountFailures.set(signal, failures + 1);
+        if (failures < RECONNECT_DELAYS_MS.length) {
+          this.log.warn('WeChat queued task recount failed', { code: storageErrorCode(error) });
+        }
       }
       return false;
     }
+    this.#recountFailures.delete(signal);
     scope?.assertCurrent();
     if (
       !signal.aborted && this.#epoch?.signal === signal && this.#isGenerationCurrent(generation) &&
@@ -2556,12 +2562,7 @@ function taskStorageBackoff(failures: number): number {
   return RECONNECT_DELAYS_MS[Math.min(failures, RECONNECT_DELAYS_MS.length - 1)]!;
 }
 
-function storageErrorCode(error: unknown): string {
-  const code = error instanceof Error ? (error as Error & { code?: unknown }).code : undefined;
-  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'UNKNOWN';
-}
-
-const RECOUNT_ERROR_CODES: ReadonlySet<string> = new Set([
+const STORAGE_ERROR_CODES: ReadonlySet<string> = new Set([
   'DB_TRANSPORT_NOT_SENT', 'DB_TRANSPORT_OUTCOME_UNKNOWN', 'DB_RPC_CANCELLED', 'WORKER_RPC_ERROR',
   'SQLITE_ERROR', 'SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_LOCKED',
   'SQLITE_INTERRUPT', 'SQLITE_NOMEM', 'SQLITE_FULL', 'SQLITE_READONLY', 'SQLITE_CANTOPEN',
@@ -2569,9 +2570,9 @@ const RECOUNT_ERROR_CODES: ReadonlySet<string> = new Set([
   'SQLITE_CORRUPT', 'SQLITE_CORRUPT_INDEX', 'SQLITE_SCHEMA',
 ]);
 
-function recountErrorCode(error: unknown): string {
-  const code = storageErrorCode(error);
-  return RECOUNT_ERROR_CODES.has(code) ? code : 'UNKNOWN';
+function storageErrorCode(error: unknown): string {
+  const code = error instanceof Error ? (error as Error & { code?: unknown }).code : undefined;
+  return typeof code === 'string' && STORAGE_ERROR_CODES.has(code) ? code : 'UNKNOWN';
 }
 
 function shortId(value: string): string {
