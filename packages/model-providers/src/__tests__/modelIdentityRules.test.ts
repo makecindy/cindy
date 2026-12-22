@@ -30,7 +30,9 @@ describe('isGeminiModel', () => {
     expect(isGeminiModel({ id: 'unknown', displayName: 'Gemini 3 Pro' })).toBe(true);
     expect(isGeminiModel({ id: '', displayName: 'Gemma 3' })).toBe(false);
     expect(isGeminiModel({ id: 'custom/gemini-2.5-pro' })).toBe(false);
-    expect(isGeminiModel({ id: 'custom/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' })).toBe(false);
+    expect(isGeminiModel({ id: 'custom/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' })).toBe(true);
+    expect(isGeminiModel({ id: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' })).toBe(true);
+    expect(isGeminiModel({ id: 'custom/gemini-2.5-pro', displayName: 'Gemma 3' })).toBe(false);
   });
 
   it('rejects other Google-family models', () => {
