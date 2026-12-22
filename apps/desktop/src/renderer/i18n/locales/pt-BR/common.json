@@ -12413,7 +12413,39 @@
     "title": "Não foi possível abrir os dados locais",
     "description": "Tente novamente ou volte às opções de login e selecione um modo novamente.",
     "retry": "Tentar novamente",
-    "backToLogin": "Voltar ao login"
+    "backToLogin": "Voltar ao login",
+    "guestAdoption": {
+      "title": "Trazer o conteúdo criado sem login?",
+      "description": "Uma cópia vai para esta conta. Nada é removido do estado sem login.",
+      "items": {
+        "tasks": "Tarefas",
+        "projects": "Projetos",
+        "schedules": "Tarefas agendadas",
+        "memory": "Memória",
+        "partners": "Amigos",
+        "customProviders": "Provedores personalizados",
+        "nativeSubscriptions": "Assinaturas Claude / Codex"
+      },
+      "transferNote": "Passa para esta conta",
+      "hint": "Plugins, conexões MCP, conversas em grupo com amigos e conversas entre amigos não são trazidos · Se escolher “Agora não”, não perguntaremos de novo",
+      "accept": "Trazer",
+      "decline": "Agora não",
+      "adoptingTitle": "Trazendo conteúdo…",
+      "resumingTitle": "Retomando…",
+      "adoptingDescription": "Pode levar alguns minutos. Se você sair, nada se perde; continua na próxima vez.",
+      "progressLabel": "Progresso",
+      "phase": {
+        "copying": "Copiando dados",
+        "pruning": "Preparando a seleção",
+        "files": "Copiando projetos e memória",
+        "finishing": "Finalizando"
+      },
+      "failedTitle": "Não foi possível concluir",
+      "failedDescription": "O conteúdo sem login não mudou. Você pode tentar novamente.",
+      "skip": "Não trazer",
+      "retry": "Tentar novamente",
+      "done": "Conteúdo criado sem login trazido"
+    }
   },
   "login": {
     "networkResponseHint": "O serviço de login retornou uma resposta inesperada. Um intermediário de rede ou proxy pode estar bloqueando a solicitação. Verifique as configurações de rede e proxy.",
@@ -14103,6 +14135,15 @@
       "runningTaskTitle": "Parar as tarefas em execução e trocar de conta?",
       "runningTaskDescription": "Há tarefas em execução. A troca de conta vai interrompê-las primeiro, e o trabalho não concluído não continuará.",
       "runningTaskConfirm": "Parar tarefas e trocar",
+      "scheduleTitle": "Trocar de conta?",
+      "scheduleDescription_one": "{{count}} tarefa agendada desta conta será pausada e continuará quando você voltar.",
+      "scheduleDescription_other": "{{count}} tarefas agendadas desta conta serão pausadas e continuarão quando você voltar.",
+      "scheduleDescription_many": "{{count}} tarefas agendadas desta conta serão pausadas e continuarão quando você voltar.",
+      "scheduleConfirm": "Trocar",
+      "scheduleContinue": "Continuar",
+      "runningTaskWithSchedulesDescription_one": "Há tarefas em execução. Trocar vai interrompê-las, e {{count}} tarefa agendada ficará pausada até você voltar.",
+      "runningTaskWithSchedulesDescription_other": "Há tarefas em execução. Trocar vai interrompê-las, e {{count}} tarefas agendadas ficarão pausadas até você voltar.",
+      "runningTaskWithSchedulesDescription_many": "Há tarefas em execução. Trocar vai interrompê-las, e {{count}} tarefas agendadas ficarão pausadas até você voltar.",
       "startFailed": "Não foi possível abrir a página de login. Tente novamente mais tarde",
       "addAccount": "Entrar em outra conta",
       "back": "Voltar",
@@ -25134,6 +25175,9 @@
     "confirm": {
       "logoutTitle": "Sair",
       "logoutDescription": "Sair da conta atual?",
+      "logoutScheduleDescription_one": "{{count}} tarefa agendada será pausada e continuará quando você entrar de novo.",
+      "logoutScheduleDescription_other": "{{count}} tarefas agendadas serão pausadas e continuarão quando você entrar de novo.",
+      "logoutScheduleDescription_many": "{{count}} tarefas agendadas serão pausadas e continuarão quando você entrar de novo.",
       "logoutConfirm": "Sair",
       "cancel": "Cancelar",
       "sessionExpiredTitle": "Login expirado",

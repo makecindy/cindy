@@ -12246,7 +12246,39 @@
     "title": "本地数据暂时无法打开",
     "description": "可以重试，或返回登录方式后重新选择使用模式。",
     "retry": "重试",
-    "backToLogin": "返回登录方式"
+    "backToLogin": "返回登录方式",
+    "guestAdoption": {
+      "title": "带入未登录时的内容？",
+      "description": "复制一份到这个账号，未登录时的内容会保留。",
+      "items": {
+        "tasks": "任务",
+        "projects": "项目",
+        "schedules": "定时任务",
+        "memory": "记忆",
+        "partners": "伙伴",
+        "customProviders": "自定义供应商",
+        "nativeSubscriptions": "Claude / Codex 订阅"
+      },
+      "transferNote": "转到此账号",
+      "hint": "插件、MCP 连接、伙伴群聊和伙伴之间的私聊不会带过去 · 选「暂不」后不再询问",
+      "accept": "带入",
+      "decline": "暂不",
+      "adoptingTitle": "正在带入…",
+      "resumingTitle": "继续带入…",
+      "adoptingDescription": "内容多时要几分钟，中途退出不会丢，下次打开继续。",
+      "progressLabel": "带入进度",
+      "phase": {
+        "copying": "复制数据",
+        "pruning": "整理所选内容",
+        "files": "复制项目和记忆",
+        "finishing": "收尾"
+      },
+      "failedTitle": "带入没有完成",
+      "failedDescription": "未登录时的内容没有变化，可以重试。",
+      "skip": "暂不带入",
+      "retry": "重试",
+      "done": "已带入未登录时的内容"
+    }
   },
   "login": {
     "networkResponseHint": "登录服务返回了异常响应，请求可能被中间网络或 Proxy 拦截。请检查网络和 Proxy 设置。",
@@ -13918,6 +13950,13 @@
       "runningTaskTitle": "中断任务并切换账号？",
       "runningTaskDescription": "当前有任务正在运行。切换账号会先中断这些任务，未完成的执行不会继续。",
       "runningTaskConfirm": "中断任务并切换",
+      "scheduleTitle": "切换账号？",
+      "scheduleDescription_one": "当前账号的 {{count}} 个定时任务会暂停，切回后继续。",
+      "scheduleDescription_other": "当前账号的 {{count}} 个定时任务会暂停，切回后继续。",
+      "scheduleConfirm": "切换",
+      "scheduleContinue": "继续",
+      "runningTaskWithSchedulesDescription_one": "当前有任务正在运行，切换会中断它们；{{count}} 个定时任务会暂停，切回后继续。",
+      "runningTaskWithSchedulesDescription_other": "当前有任务正在运行，切换会中断它们；{{count}} 个定时任务会暂停，切回后继续。",
       "startFailed": "无法打开登录页面，请稍后重试",
       "addAccount": "登录更多账号",
       "back": "返回",
@@ -24715,6 +24754,8 @@
     "confirm": {
       "logoutTitle": "退出登录",
       "logoutDescription": "确定要退出当前账号吗？",
+      "logoutScheduleDescription_one": "{{count}} 个定时任务会暂停，重新登录后继续。",
+      "logoutScheduleDescription_other": "{{count}} 个定时任务会暂停，重新登录后继续。",
       "logoutConfirm": "退出",
       "cancel": "取消",
       "sessionExpiredTitle": "登录已过期",

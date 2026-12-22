@@ -12246,7 +12246,39 @@
     "title": "本地資料暫時無法開啟",
     "description": "可以重試，或返回登入方式後重新選擇使用模式。",
     "retry": "重試",
-    "backToLogin": "返回登入方式"
+    "backToLogin": "返回登入方式",
+    "guestAdoption": {
+      "title": "帶入未登入時的內容？",
+      "description": "複製一份到這個帳號，未登入時的內容會保留。",
+      "items": {
+        "tasks": "任務",
+        "projects": "專案",
+        "schedules": "定時任務",
+        "memory": "記憶",
+        "partners": "夥伴",
+        "customProviders": "自訂供應商",
+        "nativeSubscriptions": "Claude / Codex 訂閱"
+      },
+      "transferNote": "轉到此帳號",
+      "hint": "插件、MCP 連線、夥伴群聊和夥伴之間的私聊不會帶過去 · 選「暫不」後不再詢問",
+      "accept": "帶入",
+      "decline": "暫不",
+      "adoptingTitle": "正在帶入…",
+      "resumingTitle": "繼續帶入…",
+      "adoptingDescription": "內容多時要幾分鐘，中途退出不會遺失，下次開啟繼續。",
+      "progressLabel": "帶入進度",
+      "phase": {
+        "copying": "複製資料",
+        "pruning": "整理所選內容",
+        "files": "複製專案和記憶",
+        "finishing": "收尾"
+      },
+      "failedTitle": "帶入沒有完成",
+      "failedDescription": "未登入時的內容沒有變化，可以重試。",
+      "skip": "暫不帶入",
+      "retry": "重試",
+      "done": "已帶入未登入時的內容"
+    }
   },
   "login": {
     "networkResponseHint": "登入服務傳回異常回應，請求可能被中間網路或 Proxy 攔截。請檢查網路和 Proxy 設定。",
@@ -13918,6 +13950,13 @@
       "runningTaskTitle": "中斷任務並切換帳號？",
       "runningTaskDescription": "目前有任務正在執行。切換帳號會先中斷這些任務，未完成的執行不會繼續。",
       "runningTaskConfirm": "中斷任務並切換",
+      "scheduleTitle": "切換帳號？",
+      "scheduleDescription_one": "目前帳號的 {{count}} 個定時任務會暫停，切回後繼續。",
+      "scheduleDescription_other": "目前帳號的 {{count}} 個定時任務會暫停，切回後繼續。",
+      "scheduleConfirm": "切換",
+      "scheduleContinue": "繼續",
+      "runningTaskWithSchedulesDescription_one": "目前有任務正在執行，切換會中斷它們；{{count}} 個定時任務會暫停，切回後繼續。",
+      "runningTaskWithSchedulesDescription_other": "目前有任務正在執行，切換會中斷它們；{{count}} 個定時任務會暫停，切回後繼續。",
       "startFailed": "無法開啟登入頁面，請稍後再試",
       "addAccount": "登入更多帳號",
       "back": "返回",
@@ -24715,6 +24754,8 @@
     "confirm": {
       "logoutTitle": "登出",
       "logoutDescription": "確定要登出目前帳號嗎？",
+      "logoutScheduleDescription_one": "{{count}} 個定時任務會暫停，重新登入後繼續。",
+      "logoutScheduleDescription_other": "{{count}} 個定時任務會暫停，重新登入後繼續。",
       "logoutConfirm": "登出",
       "cancel": "取消",
       "sessionExpiredTitle": "登入已過期",

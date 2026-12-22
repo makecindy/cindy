@@ -12310,7 +12310,39 @@
     "title": "Lokale Daten konnten nicht geöffnet werden",
     "description": "Versuche es erneut oder kehre zu den Anmeldeoptionen zurück und wähle erneut einen Modus.",
     "retry": "Erneut versuchen",
-    "backToLogin": "Zurück zur Anmeldung"
+    "backToLogin": "Zurück zur Anmeldung",
+    "guestAdoption": {
+      "title": "Inhalte aus der Zeit vor der Anmeldung übernehmen?",
+      "description": "Eine Kopie geht an dieses Konto. Im Status „Nicht angemeldet“ wird nichts entfernt.",
+      "items": {
+        "tasks": "Aufgaben",
+        "projects": "Projekte",
+        "schedules": "Geplante Aufgaben",
+        "memory": "Gedächtnis",
+        "partners": "Freunde",
+        "customProviders": "Benutzerdefinierte Anbieter",
+        "nativeSubscriptions": "Claude-/Codex-Abos"
+      },
+      "transferNote": "Wechselt zu diesem Konto",
+      "hint": "Plugins, MCP-Verbindungen, Gruppenchats mit Freunden und Chats zwischen Freunden werden nicht übernommen · Nach „Nicht jetzt“ fragen wir nicht mehr",
+      "accept": "Übernehmen",
+      "decline": "Nicht jetzt",
+      "adoptingTitle": "Inhalte werden übernommen…",
+      "resumingTitle": "Wird fortgesetzt…",
+      "adoptingDescription": "Bei vielen Inhalten dauert das einige Minuten. Beim Beenden geht nichts verloren, es geht beim nächsten Start weiter.",
+      "progressLabel": "Fortschritt",
+      "phase": {
+        "copying": "Daten werden kopiert",
+        "pruning": "Auswahl wird vorbereitet",
+        "files": "Projekte und Gedächtnis werden kopiert",
+        "finishing": "Wird abgeschlossen"
+      },
+      "failedTitle": "Übernahme nicht abgeschlossen",
+      "failedDescription": "Die Inhalte im Status „Nicht angemeldet“ sind unverändert. Du kannst es erneut versuchen.",
+      "skip": "Nicht übernehmen",
+      "retry": "Erneut versuchen",
+      "done": "Inhalte aus der Zeit vor der Anmeldung übernommen"
+    }
   },
   "login": {
     "networkResponseHint": "Der Anmeldedienst hat eine unerwartete Antwort zurückgegeben. Ein Netzwerkzwischengerät oder Proxy blockiert möglicherweise die Anfrage. Prüfe die Netzwerk- und Proxy-Einstellungen.",
@@ -13986,6 +14018,13 @@
       "runningTaskTitle": "Laufende Aufgaben stoppen und Konto wechseln?",
       "runningTaskDescription": "Es laufen gerade Aufgaben. Beim Kontowechsel werden sie zuerst gestoppt. Unfertige Arbeit wird nicht fortgesetzt.",
       "runningTaskConfirm": "Aufgaben stoppen und wechseln",
+      "scheduleTitle": "Konto wechseln?",
+      "scheduleDescription_one": "{{count}} geplante Aufgabe dieses Kontos wird pausiert und läuft weiter, wenn du zurückwechselst.",
+      "scheduleDescription_other": "{{count}} geplante Aufgaben dieses Kontos werden pausiert und laufen weiter, wenn du zurückwechselst.",
+      "scheduleConfirm": "Wechseln",
+      "scheduleContinue": "Weiter",
+      "runningTaskWithSchedulesDescription_one": "Es laufen gerade Aufgaben. Beim Wechseln werden sie beendet, und {{count}} geplante Aufgabe wird bis zum Zurückwechseln pausiert.",
+      "runningTaskWithSchedulesDescription_other": "Es laufen gerade Aufgaben. Beim Wechseln werden sie beendet, und {{count}} geplante Aufgaben werden bis zum Zurückwechseln pausiert.",
       "startFailed": "Die Anmeldeseite konnte nicht geöffnet werden. Versuche es später erneut",
       "addAccount": "Bei einem anderen Konto anmelden",
       "back": "Zurück",
@@ -24857,6 +24896,8 @@
     "confirm": {
       "logoutTitle": "Abmelden",
       "logoutDescription": "Vom aktuellen Konto abmelden?",
+      "logoutScheduleDescription_one": "{{count}} geplante Aufgabe wird pausiert und läuft nach der nächsten Anmeldung weiter.",
+      "logoutScheduleDescription_other": "{{count}} geplante Aufgaben werden pausiert und laufen nach der nächsten Anmeldung weiter.",
       "logoutConfirm": "Abmelden",
       "cancel": "Abbrechen",
       "sessionExpiredTitle": "Anmeldung abgelaufen",

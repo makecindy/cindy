@@ -469,6 +469,29 @@ test('an object whose alias is missing but whose share has an Agent-Net host rou
   assert.ok(healed.calls.includes('route:member:share-1:m1:pause'), healed.calls.join());
 });
 
+test('with the list source wired, an unaliased object falls back to the legacy server only when its share was listed by the legacy server', async () => {
+  for (const [raw, key] of [
+    [{ action: 'set-member', memberId: 'm1', status: 'pause' }, 'members:m1'],
+    [{ action: 'approve', requestId: 'r1' }, 'requests:r1'],
+    [{ action: 'reject', requestId: 'r1' }, 'requests:r1'],
+    [{ action: 'revoke-link', linkId }, `invitations:${linkId}`],
+  ] as Array<[Record<string, unknown>, string]>) {
+    for (const source of ['agent-net', 'unknown'] as const) {
+      const f = harness({ listSource: shareId => shareId === 'share-1' ? source : 'legacy' });
+      f.state.owned.set(key, 'share-1');
+      await assert.rejects(commit(f.local, raw), code('UNSUPPORTED_CAPABILITY'), `${source} ${JSON.stringify(raw)}`);
+      assert.ok(!f.calls.some(call => call.startsWith('api:') || call.startsWith('route:')), f.calls.join());
+    }
+    const legacy = harness({ listSource: () => 'legacy' });
+    legacy.state.owned.set(key, 'share-1');
+    await commit(legacy.local, raw);
+    assert.ok(legacy.calls.some(call => call.startsWith('api:')), legacy.calls.join());
+    const unlisted = harness({ listSource: () => 'unknown' });
+    await commit(unlisted.local, raw);
+    assert.ok(unlisted.calls.some(call => call.startsWith('api:')), unlisted.calls.join());
+  }
+});
+
 test('revoking an unaliased link refreshes a missing owner list first and never treats an unknown list as a legacy share', async () => {
   const route = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.example', networkId: 'n', rootPublicKey: 'k' } as AgentNetSharingRoute;
   const key = `invitations:${linkId}`;
