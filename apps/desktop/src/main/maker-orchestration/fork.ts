@@ -574,12 +574,10 @@ async function resolveForkNativeSource(
       LIMIT 1`,
     positionParams,
   );
-  // An ACP rewind marker (whatever the engine is now) may have hidden an engine switch between
-  // the target and the marker; the engine that produced the target is then unknown. Only switches
-  // before the first marker matter: later ones are beyond the copied prefix.
-  if (!historyTarget && invalidated && rebuildBoundary?.rewound &&
-      (source.agentKind === 'acp' || rebuildBoundary.sourceAgentKind === 'acp')) {
-    const hiddenSwitch = await client.queryOne<{ id: string }>(
+  const rewoundAcpHistory = !historyTarget && invalidated && rebuildBoundary?.rewound &&
+    (source.agentKind === 'acp' || rebuildBoundary.sourceAgentKind === 'acp');
+  if (rewoundAcpHistory) {
+    const switchHiddenBeforeFirstMarker = await client.queryOne<{ id: string }>(
       `SELECT id FROM messages
         WHERE session_id = ?
           AND role = 'agent_switch'
@@ -589,7 +587,7 @@ async function resolveForkNativeSource(
         LIMIT 1`,
       [...positionParams, invalidated.created_at, invalidated.created_at, invalidated.rowid],
     );
-    if (hiddenSwitch || (source.agentKind === 'acp' && !canRecoverLocalAcpRewind(source, invalidated))) {
+    if (switchHiddenBeforeFirstMarker || (source.agentKind === 'acp' && !canRecoverLocalAcpRewind(source, invalidated))) {
       throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
     }
   }
