@@ -2202,6 +2202,17 @@ export async function retryUnsubscribeAfterWindowGone(
   log.debug(`unsubscribe after window-gone gave up: ${deviceId} topics=${topics.join(',')}`);
 }
 
+export function isCrossDocumentMainFrameNavigation(
+  detailsOrEvent: unknown,
+  inPlace?: unknown,
+  isMainFrame?: unknown,
+): boolean {
+  const details = detailsOrEvent as { isMainFrame?: unknown; isSameDocument?: unknown } | null | undefined;
+  const mainFrame = typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : isMainFrame;
+  const sameDocument = typeof details?.isSameDocument === 'boolean' ? details.isSameDocument : inPlace;
+  return Boolean(mainFrame) && !sameDocument;
+}
+
 export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), viewerRelay?: ViewerRelay): void {
   registerSshAccessIpc();
   registerRemoteControlConsentIpc();
@@ -2543,12 +2554,12 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
       }
     };
     const offNavigation = onWebContentsEvent(sender, 'did-start-navigation', (
-      _event: unknown,
+      detailsOrEvent: unknown,
       _url: string,
       inPlace: boolean,
       isMainFrame: boolean,
     ) => {
-      if (isMainFrame && !inPlace) retireWindowSubscriptions();
+      if (isCrossDocumentMainFrameNavigation(detailsOrEvent, inPlace, isMainFrame)) retireWindowSubscriptions();
     });
     const offRenderProcessGone = onWebContentsEvent(sender, 'render-process-gone', retireWindowSubscriptions);
     onceWebContentsEvent(sender, 'destroyed', () => {
