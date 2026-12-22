@@ -5244,35 +5244,23 @@ export default async function cindyBridge(piApi: any) {
   const pi = guestToolGate ? guestToolGate.pi : piApi;
   if (process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED && !localHostToolsOnly
     && !currentPermissionState().reviewOnly) {
-    let currentTurn: { messageTimestamp: number; localTime: string } | undefined;
-    pi.on('before_agent_start', () => { currentTurn = undefined; });
-    pi.on('message_start', (event: any) => {
-      if (event.message.role !== 'user') return;
-      const now = new Date();
-      const offsetMinutes = -now.getTimezoneOffset();
-      const offset = Math.abs(offsetMinutes);
-      const hours = String(Math.floor(offset / 60)).padStart(2, '0');
-      const minutes = String(offset % 60).padStart(2, '0');
-      const localTime = new Date(now.getTime() + offsetMinutes * 60_000).toISOString().slice(0, 19);
-      currentTurn = {
-        messageTimestamp: event.message.timestamp,
-        localTime: localTime + (offsetMinutes < 0 ? '-' : '+') + hours + ':' + minutes,
-      };
-    });
-    pi.on('agent_settled', () => { currentTurn = undefined; });
     pi.on('context_with_system', (event: any) => {
-      if (!currentTurn) return;
-      const index = event.messages.findLastIndex((message: any) => message.role === 'user');
-      const user = event.messages[index];
-      if (!user || user.timestamp !== currentTurn.messageTimestamp) return;
-      // Add the live time to the provider's copy only. Pi can resume or replay
-      // the original transcript without carrying a stale "current" timestamp.
-      const messages = [...event.messages];
-      const content = typeof user.content === 'string' ? [{ type: 'text', text: user.content }] : user.content;
-      messages[index] = {
-        ...user,
-        content: [...content, { type: 'text', text: 'Current local time at the start of this turn: ' + currentTurn.localTime }],
-      };
+      const messages = event.messages.map((message: any) => {
+        if (message.role !== 'user' || !Number.isFinite(message.timestamp)) return message;
+        const start = new Date(message.timestamp);
+        const offset = -start.getTimezoneOffset();
+        const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
+        const minutes = String(Math.abs(offset) % 60).padStart(2, '0');
+        const wallTime = new Date(start.getTime() + offset * 60_000);
+        if (!Number.isFinite(wallTime.getTime())) return message;
+        const local = wallTime.toISOString().slice(0, 19);
+        const time = local + (offset < 0 ? '-' : '+') + hours + ':' + minutes;
+        const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content;
+        return {
+          ...message,
+          content: [...content, { type: 'text', text: 'Current local time at the start of this turn: ' + time }],
+        };
+      });
       return { messages };
     });
   }
