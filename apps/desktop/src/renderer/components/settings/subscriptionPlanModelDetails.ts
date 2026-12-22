@@ -3,7 +3,7 @@ import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-provide
 import { resolveSubscriptionPlanPreset } from '../../../shared/subscriptionPlanRoute';
 
 const kimiCodeMaxContext = new Map([
-  ['k3.1-pro', 1_048_576], ['k3.1-pro-highspeed', 1_048_576], ['k3', 1_048_576],
+  ['k3.2-flash', 1_048_576], ['k3.1-pro', 1_048_576], ['k3.1-pro-highspeed', 1_048_576], ['k3', 1_048_576],
   ['k3-256k', 262_144], ['kimi-for-coding', 1_048_576], ['kimi-for-coding-highspeed', 262_144],
 ]);
 

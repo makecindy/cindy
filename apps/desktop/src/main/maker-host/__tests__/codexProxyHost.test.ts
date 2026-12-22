@@ -1152,6 +1152,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     ['https://api.moonshot.cn/v1', 'kimi-k2.6'],
     ['https://api.moonshot.cn/v1', 'kimi-k3.1-pro'],
     ['https://api.moonshot.ai/v1', 'kimi-k3.1-pro-highspeed'],
+    ['https://api.kimi.com/coding/v1', 'k3.2-flash'],
     ['https://api.kimi.com/coding/v1', 'k3.1-pro'],
     ['https://api.kimi.com/coding/v1', 'k3.1-pro-highspeed'],
     ['https://api.kimi.com/coding/v1', 'k3'],
@@ -1394,7 +1395,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
   });
 
   it.each<{ model: string; upstream: string; role: string; oauth?: boolean }>([
-    ...['k3', 'k3-256k', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']
+    ...['k3', 'k3-256k', 'k3.2-flash', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']
       .map(model => ({ model, upstream: 'https://api.kimi.com/coding/v1', role: 'system' })),
     { model: 'k3', upstream: 'https://api.kimi.com/coding/v1', role: 'system', oauth: true },
     { model: 'k3', upstream: 'https://api.kimi.com.evil.example/coding/v1', role: 'developer' },
