@@ -29,7 +29,7 @@ export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   route: '来宾换到新路由登记时，同一分享在旧路由下的其他来宾随之移除，也调用 invalidate 让它们之前捕获的授权失效。',
   admission: '准入记活跃时落盘若发现存储已被改过而退场旧状态，这次准入改用重新读出的存储再判一次（不再记活跃），不凭旧状态放行。',
   stale: '向服务器发解绑前重读存储密文：桌面在上次失败后改过存储（例如重新登记了这个分享并存回来宾双钥）就退场旧状态，按新读出的存储重来一次，只解绑新存储里仍是待解绑的分享，不凭内存里过时的待解绑删掉桌面刚恢复的服务器链接；没有待解绑时不重读，读不出就等下次重试。',
-  provisional: '重开存储时由解绑墓碑套成待解绑的分享先算暂定：拒绝来访，但 reconcile 用属主列表确认前，其他写入（登记、活动、撤权、加入方提交与退出）都按存储里原来的样子（去掉已撤权来宾）写回，墓碑留着；属主仍不拥有才由 reconcile 确认写成待解绑。这样桌面重新登记后的任何先到写入都不会把待解绑写进文件、再引出 remove。暂定分享的来宾被撤权时也记墓碑并按原样去掉。',
+  provisional: '重开存储时由解绑墓碑套成待解绑的分享先算暂定：拒绝来访，但 reconcile 用属主列表确认前，其他写入（登记、活动、撤权、加入方提交与退出）都按存储里原来的样子（去掉已撤权来宾）写回，墓碑留着；属主仍不拥有才由 reconcile 确认写成待解绑。这样桌面重新登记后的任何先到写入都不会把待解绑写进文件、再引出 remove。内存里已待解绑、存储里还没记下的分享（暂定的，或本次 reconcile 刚标记还没存上的），其来宾被撤权时也按存储那份记墓碑、撤回授权，属主重新拥有后重读存储也不会让它回来。',
   reowned: 'reconcile 先清掉属主重新拥有的分享的解绑墓碑：开关关再开或换代次期间桌面重新登记了同一分享时，重开存储不再把它改回待解绑、也不向服务器发 remove；当前内存里它已因墓碑或本次未存上的解绑成了待解绑，就退场按存储重读。撤权与退出加入的墓碑不受影响；只清当前代次所在存储的墓碑，其他存储不受这次属主列表影响。',
   joiner: '加入方（L2）与属主侧共用同一份存储、写权和墓碑：退出加入按 [shareId, seed] 记墓碑，落盘失败或重开存储后仍保持退出。',
   member: '属主客户端必须是官方服务、账号网络、本机设备的直连成员客户端；supportsLinked 缺省视为不支持，返回 relay-unsupported。',
@@ -397,7 +397,8 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     if (!s) return;
     const hit = (ref: LinkedGuestRef) => match(providerShareGuestPeer(ref.shareId, ref.memberId, ref.deviceId));
     const { hosted, removed } = withoutHostedGuests(s.vault, hit);
-    const held = withoutHostedGuests({ ...s.saved, hosted: s.saved.hosted.filter(h => s.provisional.has(h.shareId)) }, hit).removed;
+    const held = withoutHostedGuests({ ...s.saved, hosted: s.saved.hosted.filter(h => !h.pendingUnlink
+      && s.vault.hosted.some(v => v.shareId === h.shareId && v.pendingUnlink)) }, hit).removed;
     removed.push(...held.filter(ref => !removed.some(r => hostedGuestKey(r.shareId, r) === hostedGuestKey(ref.shareId, ref))));
     if (!removed.length) return;
     const marks = tombstonesFor(s.store.id);
