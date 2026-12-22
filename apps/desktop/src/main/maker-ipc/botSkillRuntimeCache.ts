@@ -11,12 +11,18 @@ type Projection = {
   artifacts?: string[];
   skills: { name: string; description: string; path: string; filePath: string; updatedAt?: string }[];
 };
+type SkillDirectories = {
+  pending: Set<string>;
+  indirect: Set<string>;
+  files: Map<string, { inode?: string; watcher: FSWatcher }>;
+  watchFile: (folder: string, file: string, inode: string) => void;
+};
 type Entry = {
   revision: number;
   loadedRevision: number;
   stamp: string;
   watchers: FSWatcher[];
-  directories?: { pending: Set<string>; indirect: Set<string> };
+  directories?: SkillDirectories;
   value?: Projection;
   loading?: Promise<Projection>;
 };
@@ -31,8 +37,12 @@ export function invalidateBotSkillRuntime(root: string): void {
   }
 }
 
+function openWatchers(entry: Entry): FSWatcher[] {
+  return [...entry.watchers, ...[...(entry.directories?.files.values() ?? [])].map(file => file.watcher)];
+}
+
 function closeWatchers(entry: Entry) {
-  const watchers = entry.watchers;
+  const watchers = openWatchers(entry);
   entry.watchers = [];
   entry.directories = undefined;
   for (const watcher of watchers) watcher.close();
@@ -61,7 +71,7 @@ function waitForWatcherClose(watcher: FSWatcher): Promise<boolean> {
 export async function disposeBotSkillRuntimeCache(): Promise<number> {
   const closures: Promise<boolean>[] = [];
   for (const [root, entry] of entries) {
-    for (const watcher of entry.watchers) {
+    for (const watcher of openWatchers(entry)) {
       closures.push(waitForWatcherClose(watcher));
     }
     discard(root, entry);
@@ -97,7 +107,23 @@ async function watchSkillSource(entry: Entry, root: string, shelves: string[]) {
   };
   const pending = new Set<string>();
   const indirect = new Set<string>();
-  entry.directories = native ? undefined : { pending, indirect };
+  const files: SkillDirectories['files'] = new Map();
+  const watchFile = (folder: string, file: string, inode: string) => {
+    const previous = files.get(file);
+    if (previous?.inode === inode) return;
+    const watcher = watch(file, { persistent: false }, event => {
+      const current = files.get(file);
+      if (current?.watcher !== watcher) return;
+      if (event === 'rename') current.inode = undefined;
+      pending.add(folder);
+      invalidate();
+    });
+    files.set(file, { inode, watcher: watcher.on('error', () => {
+      if (files.get(file)?.watcher === watcher) reset();
+    }) });
+    previous?.watcher.close();
+  };
+  entry.directories = native ? undefined : { pending, indirect, files, watchFile };
   try {
     listen(root, false, name => {
       if (!name || shelves.includes(name)) invalidate();
@@ -122,12 +148,17 @@ async function watchSkillSource(entry: Entry, root: string, shelves: string[]) {
         if (!live()) return;
         if (!child.isDirectory() || child.name.startsWith('.')) continue;
         const source = path.join(folder, child.name);
-        pending.add(source);
-        listen(source, false, name => {
-          if (name && !/^skill\.md$/i.test(name)) return;
+        try {
+          listen(source, false, name => {
+            if (name && !/^skill\.md$/i.test(name)) return;
+            pending.add(source);
+            invalidate();
+          });
           pending.add(source);
-          invalidate();
-        });
+        } catch (error) {
+          if (!['ENOSPC', 'EMFILE'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+          indirect.add(source);
+        }
       }
     }
   } catch {
@@ -135,26 +166,39 @@ async function watchSkillSource(entry: Entry, root: string, shelves: string[]) {
   }
 }
 
-async function checkSkillLinks(state: NonNullable<Entry['directories']>) {
+async function checkSkillLinks(entry: Entry, state: SkillDirectories) {
   const dirty = [...state.pending];
   state.pending.clear();
+  const unwatch = (file: string) => {
+    const watched = state.files.get(file);
+    state.files.delete(file);
+    watched?.watcher.close();
+  };
   for (let i = 0; i < dirty.length; i += 32) {
     await Promise.all(dirty.slice(i, i + 32).map(async folder => {
+      let indirect = false;
+      let watched = '';
       for (const name of ['SKILL.md', 'skill.md']) {
+        const file = path.join(folder, name);
         try {
-          const meta = await fs.lstat(path.join(folder, name), { bigint: true });
-          if (meta.isSymbolicLink() || (meta.isFile() && meta.nlink > 1n)) {
-            state.indirect.add(folder);
-            return;
-          }
+          const meta = await fs.lstat(file, { bigint: true });
+          if (entry.directories !== state) return;
+          if (meta.isSymbolicLink() || (meta.isFile() && meta.nlink > 1n)) indirect = true;
+          const inode = `${meta.dev}:${meta.ino}`;
+          if (meta.isFile() && inode !== watched) {
+            watched = inode;
+            state.watchFile(folder, file, inode);
+          } else unwatch(file);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-          state.indirect.add(folder);
-          return;
+          if (entry.directories !== state) return;
+          unwatch(file);
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') indirect = true;
         }
       }
-      state.indirect.delete(folder);
+      if (indirect) state.indirect.add(folder);
+      else state.indirect.delete(folder);
     }));
+    if (entry.directories !== state) return;
   }
 }
 
@@ -200,7 +244,7 @@ export async function cachedBotSkillRuntime(root: string, build: () => Promise<P
     let revision: number;
     do {
       revision = current.revision;
-      if (current.directories?.pending.size) await checkSkillLinks(current.directories);
+      if (current.directories?.pending.size) await checkSkillLinks(current, current.directories);
       value = await build();
     } while (revision !== current.revision && entries.get(key) === current);
     current.value = value;
