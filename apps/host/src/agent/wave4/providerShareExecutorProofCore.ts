@@ -54,7 +54,7 @@ export interface ExecutorProofInputs {
 
 export const EXECUTOR_PROOF_CONTRACT = {
   epoch: '同一份冻结对象只属于一个分享的一次授权。属主、设备、运行时、路由、名单或任一执行者来源变化时替换对象，恢复旧值也不可复用。',
-  coverage: '只读已核实的同代本地快照。私有与关联需分别证明覆盖完整，单次 proof 没有命中不能算空集。委托来源取实际授予路径，不能按没有 proofId 推断。换代目录独立列出全部现任与交接中的执行者。',
+  coverage: '只读已核实的同代本地快照。私有与关联需分别证明覆盖完整，单次 proof 没有命中不能算空集。委托来源取实际授予路径，不能按没有 proofId 推断。换代目录独立列出全部现任与交接中的执行者。只有四份清单同代、完整且均为空，才能确认没有执行者。',
   deadline: '调用方在验证租约时一次性固定两个截止点，不随重读延长。未确认、超时和不完整均不可用。',
 } as const;
 
@@ -92,7 +92,6 @@ export interface LegacyExecution {
   readonly signature: string;
   readonly expiresAt: number;
   readonly monotonicUntil: number;
-  includes(target: ExecutorTarget): boolean;
 }
 
 type Decision = { source: 'legacy'; execution: LegacyExecution } | { source: 'agent-net' | 'unknown' };
@@ -121,7 +120,7 @@ export function createExecutorProof(inputs: ExecutorProofInputs) {
     if (grants?.rows.some(row => (row.source === 'private' || row.source === 'linked') && valid(row))) return encrypted;
     if (changes?.rows.some(row => row.source === 'agent-net' && targetKey(epoch, row))) return encrypted;
     if (!direct?.complete || !linked?.complete || direct.rows.length || linked.rows.length ||
-      !grants?.complete || !changes?.complete || !grants.rows.length ||
+      !grants?.complete || !changes?.complete ||
       changes.rows.length !== grants.rows.length) return unknown;
 
     const current = new Set<string>();
@@ -152,10 +151,6 @@ export function createExecutorProof(inputs: ExecutorProofInputs) {
     }
     return { source: 'legacy', execution: {
       epoch, members, expiresAt, monotonicUntil, signature: JSON.stringify(signatures.sort()),
-      includes(target) {
-        const key = targetKey(epoch, target);
-        return !!key && targets.has(key);
-      },
     } };
   }
 

@@ -9,7 +9,7 @@ import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import {
   type ExecutorEpoch, type ExecutorProofInputs, type ExecutorTransition, type DelegatedExecutor,
 } from '../agent/wave4/providerShareExecutorProofCore.js';
-import type { PendingUsage, ShareDispatch } from '../agent/wave4/providerShareProofDispatchCore.js';
+import type { ShareDispatch } from '../agent/wave4/providerShareProofDispatchCore.js';
 import { createShareWriteAuthority } from '../agent/wave4/providerShareWriteAuthorityCore.js';
 import { createHostShareExecutorProof, type HostShareExecutorProofInputs } from './provider-share-executor-proof.js';
 
@@ -17,13 +17,11 @@ const shareId = 'share-a';
 const deviceId = 'owner-device';
 const scope = 'runtime-a';
 const target = {
-  memberId: 'member-a', guestDeviceId: 'guest-a', executorDeviceId: deviceId, generation: 'generation-a',
+  memberId: 'member-a', guestDeviceId: 'guest-a', executorDeviceId: 'worker-device', generation: 'generation-a',
 };
-const usage: PendingUsage = { ...target, shareId, entryKey: 'entry-a', sessionId: 'session-a', sequence: 3 };
 const publish = { kind: 'publish', shareId } as const;
-const report = { kind: 'report', shareId, usage } as const;
 const page = { kind: 'import', shareId, cursor: 'page-two' } as const;
-const jobs = [publish, report, page];
+const jobs = [publish, page];
 
 function owned(id = shareId): ProviderShareOwned {
   return {
@@ -40,7 +38,7 @@ function fixture() {
   const state = {
     owner: 'owner-a', ownerGeneration: 1, hold: 0, policy: 0, held: false, authenticated: true, boundary: false,
     scope: scope as string | null, device: deviceId as string | null, writer: true, delivery: true,
-    rows: [owned()] as ProviderShareOwned[] | null, pending: { ...usage } as PendingUsage | null,
+    rows: [owned()] as ProviderShareOwned[] | null,
     legacy: true, route: null as unknown, source: 'legacy' as ReturnType<HostShareExecutorProofInputs['lifecycle']['listSource']>,
     now: 100, mono: 100,
     epoch: Object.freeze({ shareId, deviceId, scope, revision: 1 }) as ExecutorEpoch,
@@ -80,7 +78,6 @@ function fixture() {
     routes: () => ({ allowsLegacy: () => state.legacy, route: () => state.route }),
     deviceId: () => state.device,
     complete: () => state.rows,
-    pending: key => key === state.pending?.entryKey ? state.pending : null,
   };
   const api = createHostShareExecutorProof(inputs);
   const calls: ShareDispatch[] = [];
@@ -181,7 +178,7 @@ const changes: Record<string, Change> = {
 };
 
 for (const [name, change] of Object.entries(changes)) {
-  test(name + ' refuses fresh and already queued work of all three kinds', async () => {
+  test(name + ' refuses fresh and already queued publishes and imports', async () => {
     const h = fixture();
     const queued = jobs.map(h.ticket);
     change(h);
@@ -231,54 +228,19 @@ test('a different share can still send when its sibling is encrypted', async () 
   assert.deepEqual(h.calls, [publish]);
 });
 
-test('usage is bound to the precise pending entry, active executor and sequence', async () => {
-  for (const patch of [
-    { shareId: 'different' }, { memberId: 'other' }, { guestDeviceId: 'other' }, { executorDeviceId: 'other' },
-    { sessionId: 'other' }, { entryKey: 'other' }, { sequence: 4 }, { generation: 'next' },
-  ]) {
-    const h = fixture();
-    const ticket = h.ticket(report);
-    h.state.pending = { ...usage, ...patch };
-    assert.equal((await ticket.send(h.start)).status, 'denied');
-    assert.equal(h.api.prepare(report), null);
-    assert.deepEqual(h.calls, []);
-  }
-});
-
-test('self-consistent outbox data cannot authorize a different executor or guest', () => {
-  for (const patch of [
-    { executorDeviceId: 'different' }, { guestDeviceId: 'guest-b' }, { generation: 'next' },
-    { memberId: 'member-b' }, { sequence: 0 }, { sessionId: '' }, { entryKey: '' },
-  ]) {
-    const h = fixture();
-    h.state.pending = { ...usage, ...patch };
-    assert.equal(h.api.prepare({ ...report, usage: h.state.pending }), null);
-  }
-});
-
-test('removing a pending item affects only that report', async () => {
-  const h = fixture();
-  const first = h.ticket(report);
-  const second = h.ticket(page);
-  h.state.pending = null;
-  assert.equal((await first.send(h.start)).status, 'denied');
-  assert.equal((await second.send(h.start)).status, 'delivered');
-  assert.deepEqual(h.calls, [page]);
-});
-
 test('a mutable caller cannot swap a queued item or its cursor', async () => {
   const h = fixture();
-  const item = { ...report, usage: { ...usage } };
+  const item: { kind: 'publish'; shareId: string } = { ...publish };
   const next = { ...page, cursor: 'two' };
   const a = h.ticket(item);
   const b = h.ticket(next);
-  item.usage.sequence++;
+  item.shareId = 'other';
   next.cursor = 'three';
   await a.send(h.start);
   await b.send(h.start);
-  assert.deepEqual(h.calls, [report, { ...page, cursor: 'two' }]);
+  assert.deepEqual(h.calls, [publish, { ...page, cursor: 'two' }]);
   assert.ok(Object.isFrozen(h.calls[0]));
-  assert.ok(Object.isFrozen((h.calls[0] as typeof report).usage));
+  assert.ok(Object.isFrozen(h.calls[1]));
 });
 
 test('a grant lost inside the final source read blocks the synchronous transport boundary', async () => {
@@ -294,7 +256,7 @@ test('a grant lost inside the final source read blocks the synchronous transport
 
 test('a deadline reached during the final route read prevents the call', async () => {
   const h = fixture();
-  const ticket = h.ticket(report);
+  const ticket = h.ticket(page);
   h.inputs.routes = () => ({
     allowsLegacy: () => true,
     route() { h.state.mono = 500; return null; },
@@ -334,7 +296,7 @@ test('a successful send followed by authority retirement hides the late response
 
 test('hold alone does not discard the receipt of an already started operation', async () => {
   const h = fixture();
-  const result = await h.ticket(report).send(async () => {
+  const result = await h.ticket(page).send(async () => {
     h.state.held = true;
     h.state.hold++;
     return 'ack';
@@ -357,28 +319,27 @@ test('an import page cannot authorize the next page or publish on a new route', 
   assert.equal(h.calls.length, 0);
 });
 
-test('delayed dispatch after outbox restore rechecks each job, including writer handoff', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'share-proof-outbox-'));
+test('delayed dispatch after roster restore rechecks each job, including writer handoff', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'share-proof-roster-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const file = path.join(dir, 'pending.json');
+  const file = path.join(dir, 'owned.json');
   const h = fixture();
   const queued = jobs.map(h.ticket);
-  const writing = fs.promises.writeFile(file, JSON.stringify(usage));
+  const writing = fs.promises.writeFile(file, JSON.stringify(h.state.rows));
   h.authority.invalidate();
   await writing;
-  h.state.pending = JSON.parse(await fs.promises.readFile(file, 'utf8')) as PendingUsage;
+  h.state.rows = JSON.parse(await fs.promises.readFile(file, 'utf8')) as ProviderShareOwned[];
   for (const ticket of queued) assert.equal((await ticket.send(h.start)).status, 'denied');
   assert.deepEqual(h.calls, []);
-  assert.equal((await h.ticket(report).send(h.start)).status, 'delivered');
+  assert.equal((await h.ticket(page).send(h.start)).status, 'delivered');
 });
 
-test('revocation during a slow publish drops its receipt and prevents the pending report and import', async t => {
+test('revocation during a slow publish drops its receipt and prevents a queued import', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'share-proof-revoke-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const h = fixture();
   const a = h.ticket(publish);
-  const b = h.ticket(report);
-  const c = h.ticket(page);
+  const b = h.ticket(page);
   const sent = a.send(async request => {
     await fs.promises.writeFile(path.join(dir, 'published.json'), JSON.stringify(request));
     return 'ack';
@@ -386,7 +347,6 @@ test('revocation during a slow publish drops its receipt and prevents the pendin
   h.state.grants = [];
   assert.deepEqual(await sent, { status: 'stale' });
   assert.equal((await b.send(h.start)).status, 'denied');
-  assert.equal((await c.send(h.start)).status, 'denied');
   assert.deepEqual(h.calls, []);
 });
 
@@ -415,6 +375,68 @@ test('expiry or replacement inside the last write check refuses the actual send'
       return 'legacy';
     };
     assert.equal((await ticket.send(h.start)).status, 'denied');
+    assert.deepEqual(h.calls, []);
+  }
+});
+
+function idle() {
+  const h = fixture();
+  h.state.grants = [];
+  h.state.changes = [];
+  return h;
+}
+
+test('an idle share can publish before any delegation and import after the last one is gone', async () => {
+  const h = idle();
+  h.state.rows![0]!.members = [];
+  assert.deepEqual(await h.ticket(publish).send(h.start), { status: 'delivered', value: 'ack' });
+  assert.deepEqual(h.calls, [publish]);
+  const active = fixture();
+  const oldPage = active.ticket(page);
+  active.state.grants = [];
+  active.state.changes = [];
+  active.state.epoch = Object.freeze({ ...active.state.epoch, revision: 2 });
+  assert.equal((await oldPage.send(active.start)).status, 'denied');
+  assert.equal((await active.ticket(page).send(active.start)).status, 'delivered');
+  assert.deepEqual(active.calls, [page]);
+});
+
+for (const lane of ['private', 'linked', 'delegations', 'transitions'] as const) {
+  test('idle dispatch needs a complete current ' + lane + ' inventory', async () => {
+    const h = idle();
+    const tickets = jobs.map(h.ticket);
+    h.inputs.executors[lane] = epoch => ({ epoch, complete: false, rows: [] });
+    for (const ticket of tickets) assert.equal((await ticket.send(h.start)).status, 'denied');
+    for (const job of jobs) assert.equal(h.api.prepare(job), null);
+    assert.deepEqual(h.calls, []);
+  });
+}
+
+test('idle tickets reject new encrypted evidence, a new delegation, a new epoch or a changed gate', async () => {
+  const updates: Change[] = [
+    h => { h.state.epoch = Object.freeze({ ...h.state.epoch }); },
+    h => { h.state.route = { encrypted: true }; },
+    h => { h.state.source = 'unknown'; },
+    h => { h.state.rows = null; },
+    h => { h.state.writer = false; },
+    h => { h.state.changes = [{ ...target, state: 'granting', source: 'legacy' }]; },
+    h => {
+      const next = fixture();
+      h.state.grants = next.state.grants;
+      h.state.changes = next.state.changes;
+    },
+  ];
+  for (const lane of ['private', 'linked'] as const) {
+    updates.push(h => {
+      const proof = { ...fixture().state.grants[0]!, proofId: 'new' };
+      h.inputs.executors[lane] = epoch => ({ epoch, complete: true, rows: [proof] });
+    });
+  }
+  for (const update of updates) {
+    const h = idle();
+    const tickets = jobs.map(h.ticket);
+    update(h);
+    for (const ticket of tickets) assert.equal((await ticket.send(h.start)).status, 'denied');
     assert.deepEqual(h.calls, []);
   }
 });

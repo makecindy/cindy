@@ -15,7 +15,6 @@ export interface HostShareExecutorProofInputs {
   executors: ExecutorProofInputs;
   deviceId: ShareDispatchInputs['deviceId'];
   complete: ShareDispatchInputs['complete'];
-  pending: ShareDispatchInputs['pending'];
 }
 
 export function createHostShareExecutorProof(inputs: HostShareExecutorProofInputs) {
@@ -25,7 +24,6 @@ export function createHostShareExecutorProof(inputs: HostShareExecutorProofInput
     runtimeKey: () => inputs.lifecycle.runtimeKey(),
     deviceId: () => inputs.deviceId(),
     complete: () => inputs.complete(),
-    pending: key => inputs.pending(key),
   }, {
     proof,
     legacy(shareId, execution) {

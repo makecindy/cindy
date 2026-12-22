@@ -65,8 +65,6 @@ test('explicit legacy evidence joins every current executor without relying on o
   state.transitions.unshift(current('b'));
   const decision = api.inspect('share-a');
   assert.equal(decision.source, 'legacy');
-  assert.equal(decision.execution.includes(target('b')), true);
-  assert.equal(decision.execution.includes({ ...target('b'), generation: 'old' }), false);
   assert.deepEqual([...decision.execution.members].sort(), ['member-a', 'member-b']);
   state.delegations.reverse();
   const next = api.inspect('share-a');
@@ -75,16 +73,30 @@ test('explicit legacy evidence joins every current executor without relying on o
   assert.equal(api.executorProof('share-b'), 'unknown');
 });
 
-test('all four affirmative empty inventories still do not constitute a legacy proof', () => {
+test('all four complete current empty inventories prove an idle legacy share', () => {
   const { state, source } = fixture();
   state.transitions = [];
   state.delegations = [];
-  assert.equal(source(), 'unknown');
+  assert.equal(source(), 'legacy');
   state.private.push(proof());
   assert.equal(source(), 'agent-net');
 });
 
 for (const lane of ['private', 'linked', 'delegations', 'transitions'] as const) {
+  test(lane + ' cannot be assumed empty when an idle inventory is unavailable or stale', () => {
+    const { ports, state, source } = fixture();
+    state.transitions = [];
+    state.delegations = [];
+    ports[lane] = () => null;
+    assert.equal(source(), 'unknown');
+    ports[lane] = () => { throw new Error('timeout'); };
+    assert.equal(source(), 'unknown');
+    ports[lane] = epoch => ({ epoch, complete: false, rows: [] });
+    assert.equal(source(), 'unknown');
+    ports[lane] = () => ({ epoch: stamp(), complete: true, rows: [] });
+    assert.equal(source(), 'unknown');
+  });
+
   test(lane + ' missing, unavailable, partial or from another epoch cannot grant legacy', () => {
     const { ports, source } = fixture();
     const read = ports[lane];

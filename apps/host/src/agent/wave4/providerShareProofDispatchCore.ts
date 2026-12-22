@@ -1,17 +1,9 @@
 import type { ProviderShareOwned } from '@cindy/device-link';
 import { PLUGIN_ENGINE_PROVIDER_PREFIX } from '../../../../desktop/src/shared/pluginEngines.js';
-import type { createExecutorProof, ExecutorEpoch, ExecutorTarget, LegacyExecution } from './providerShareExecutorProofCore.js';
-
-export interface PendingUsage extends ExecutorTarget {
-  readonly shareId: string;
-  readonly entryKey: string;
-  readonly sessionId: string;
-  readonly sequence: number;
-}
+import type { createExecutorProof, ExecutorEpoch, LegacyExecution } from './providerShareExecutorProofCore.js';
 
 export type ShareDispatch =
   | { readonly kind: 'publish'; readonly shareId: string }
-  | { readonly kind: 'report'; readonly shareId: string; readonly usage: PendingUsage }
   | { readonly kind: 'import'; readonly shareId: string; readonly cursor: string };
 
 interface Grant {
@@ -25,7 +17,6 @@ export interface ShareDispatchInputs {
   runtimeKey(): string | null;
   deviceId(): string | null;
   complete(): readonly ProviderShareOwned[] | null;
-  pending(entryKey: string): PendingUsage | null;
 }
 
 interface DispatchEvidence {
@@ -43,9 +34,9 @@ export interface ShareDispatchTicket {
 }
 
 export const SHARE_DISPATCH_CONTRACT = {
-  plan: '在首次分类时为每项发布、每条待报用量和每页导入各捕获一次。不得在等待后为旧数据重建凭证。名单必须来自当前属主的 complete()，不能拿 loaded() 替代。',
+  plan: '在首次分类时为属主机的每项发布和每页导入各捕获一次。不得在等待后为旧数据重建凭证。名单必须来自当前属主的 complete()，不能拿 loaded() 替代。',
   send: '队列、退避、载荷准备均在 send 前完成。start 在同一个同步段启动单次传输，不自行排队、重试或遍历。重试与下一页需重新分类。传输异常原样上抛。',
-  delivery: 'denied 表示没有发出。stale 表示已经发出但回包失效，不能据此落盘、清出队列或判断未送达。落盘仍需写者自己的提交准入。',
+  delivery: 'denied 表示没有发出。stale 表示已经发出但回包失效，不能据此落盘或判断未送达。落盘仍需写者自己的提交准入。',
 } as const;
 
 function text(value: string) {
@@ -57,18 +48,7 @@ function snapshot(item: ShareDispatch): ShareDispatch | null {
   if (!text(shareId)) return null;
   if (kind === 'publish') return Object.freeze({ kind, shareId });
   if (kind === 'import') return typeof item.cursor === 'string' ? Object.freeze({ kind, shareId, cursor: item.cursor }) : null;
-  if (kind !== 'report') return null;
-  const { shareId: id, entryKey, memberId, guestDeviceId, executorDeviceId, generation, sequence, sessionId } = item.usage;
-  if (id !== shareId || !text(entryKey) || !text(sessionId) || !Number.isSafeInteger(sequence) || sequence < 1) return null;
-  const usage = Object.freeze({ shareId, entryKey, memberId, guestDeviceId, executorDeviceId, generation, sequence, sessionId });
-  return Object.freeze({ kind, shareId, usage });
-}
-
-function matchesPending(usage: PendingUsage, row: PendingUsage | null) {
-  return !!row && row.shareId === usage.shareId && row.entryKey === usage.entryKey &&
-    row.memberId === usage.memberId && row.guestDeviceId === usage.guestDeviceId &&
-    row.executorDeviceId === usage.executorDeviceId && row.generation === usage.generation &&
-    row.sessionId === usage.sessionId && row.sequence === usage.sequence;
+  return null;
 }
 
 function ownerSnapshot(shares: readonly ProviderShareOwned[] | null, execution: LegacyExecution) {
@@ -105,11 +85,6 @@ export function createShareProofDispatch(inputs: ShareDispatchInputs, evidence: 
     const execution = result.execution;
     const { epoch, signature } = execution;
     if (epoch.scope !== grant.scope || epoch.scope !== inputs.runtimeKey() || epoch.deviceId !== inputs.deviceId()) return null;
-    if (item.kind === 'report') {
-      const { usage } = item;
-      if (usage.executorDeviceId !== epoch.deviceId || !execution.includes(usage) ||
-        !matchesPending(usage, inputs.pending(usage.entryKey))) return null;
-    }
     const roster = ownerSnapshot(inputs.complete(), execution);
     if (!roster || !evidence.legacy(item.shareId, execution)) return null;
     if (inputs.runtimeKey() !== epoch.scope || inputs.deviceId() !== epoch.deviceId || !evidence.proof.current(execution)) return null;
