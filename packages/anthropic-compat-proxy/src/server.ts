@@ -3122,7 +3122,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     };
     const recoverSizeFromSource = async (body: Buffer, error: RequestSizeError, signal: AbortSignal): Promise<Buffer | null> => {
       if (!requestSizeController) return null;
-      const source = (await replayStore.read(signal)) ?? body;
+      const replaySource = await replayStore.read(signal);
+      const source = replaySource ?? body;
       const parsed = requestModelHint(source);
       const format = sizeIdentity?.format ?? requestSizeController.format?.(requestCtx, parsed);
       if (!format) return null;
@@ -3136,6 +3137,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       try {
         if (opts.requestSizeRetry) recovered = await opts.requestSizeRetry(body, error, signal);
         else {
+          if (!replaySource && decodedAtIngress) return null;
           const controlled = await requestSizeController.control(source, format, {
             route: imageRoute, signal, context: requestCtx, ...proposed, reason: `retry:${error.kind}`, allowRemoval: true,
           });

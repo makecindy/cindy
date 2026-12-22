@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { constants, createZstdCompress, zstdCompressSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCodexResponsesCompatibilityAdapter, type RequestTransform } from '@cindy/model-compat';
 
 const runtime = vi.hoisted(() => ({ zstd: true }));
 vi.mock('node:zlib', async importOriginal => {
@@ -400,5 +401,102 @@ describe('oversized zstd requests', () => {
     resume.open();
     expect((await retried).status).toBe(200);
     expect((await post(proxy.url, good(), zstd)).status).toBe(200);
+  });
+
+  async function customToolHarness(options: {
+    failedSpool: boolean;
+    rejection?: number;
+    limit?: number;
+    requestSizeRetry?: ProxyOptions['requestSizeRetry'];
+  }) {
+    const limit = options.limit ?? 4 * 1024 * 1024;
+    const received: Buffer[] = [];
+    const sources: Buffer[] = [];
+    const upstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk);
+      received.push(Buffer.concat(chunks));
+      const rejected = received.length === 1;
+      res.writeHead(rejected ? options.rejection ?? 413 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(rejected
+        ? { error: { type: 'request_too_large', message: 'request body too large' } }
+        : { output: [{ type: 'function_call', id: 'fc_reply', call_id: 'call_reply', name: 'exec', arguments: '{"input":"synthetic command"}' }] }));
+    });
+    const port = await listenOnAvailableLoopbackPort(upstream);
+    cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const adaptTools: RequestTransform = (body, ctx) => adapter.adaptRequest(body, ctx.reqId);
+    adaptTools.onRequestSettled = reqId => adapter.releaseResponse(reqId);
+    const proxyOptions: ProxyOptions = {
+      upstream: `http://127.0.0.1:${port}`, maxRequestBodyBytes: limit, transformRequest: [adaptTools],
+      transformResponse: ctx => adapter.createResponseTransform(ctx.reqId, {
+        contentType: ctx.responseHeaders['content-type'] ?? '', contentEncoding: ctx.responseHeaders['content-encoding'] ?? '',
+      }),
+      requestSizeRetry: options.requestSizeRetry,
+      requestSizeController: {
+        format: () => 'responses',
+        control: async (body, format, policy) => {
+          sources.push(Buffer.from(body));
+          return controlRequestSize(body, format, {
+            ...policy, triggerBytes: policy.triggerBytes ?? limit, targetBytes: policy.targetBytes ?? Math.floor(limit * 0.6),
+          }, async () => '/tmp/synthetic.png');
+        },
+      },
+    };
+    const proxy = await withReplaySpoolRoot(proxyOptions,
+      options.failedSpool ? join(temporaryRoot, 'missing-spool-root', 'none') : temporaryRoot,
+      () => createAnthropicCompatProxy(proxyOptions));
+    cleanup.push(() => proxy.dispose());
+    return { proxy, received, sources };
+  }
+
+  function customToolPayload(model: string, images = 6, size = 1_300_000) {
+    const body = JSON.parse(payload(images, size).toString());
+    return Buffer.from(JSON.stringify({ ...body, model, tools: [{ type: 'custom', name: 'exec', description: 'synthetic tool' }] }));
+  }
+
+  const replyTypes = (text: string) => (JSON.parse(text).output as Array<{ type: string }> | undefined)?.map(item => item.type);
+
+  it.each([413, 400])('returns the upstream %s when the decoded source was discarded', async rejection => {
+    const { proxy, received, sources } = await customToolHarness({ failedSpool: true, rejection });
+    const plain = customToolPayload(`discarded-${rejection}`);
+    expect(plain.length).toBeGreaterThan(8 * 1024 * 1024);
+    const result = await post(proxy.url, zstdCompressSync(plain), zstd);
+    expect({ status: result.status, reply: replyTypes(result.text), attempts: received.length, controls: sources.length })
+      .toEqual({ status: rejection, reply: undefined, attempts: 1, controls: 1 });
+    expect(result.text).toContain('request_too_large');
+    expect(sources[0]!.equals(plain)).toBe(true);
+    await vi.waitFor(async () => expect(await spools()).toEqual([]));
+    const next = await post(proxy.url, zstdCompressSync(plain), zstd);
+    expect(next.status).toBe(200);
+    expect(replyTypes(next.text)).toEqual(['custom_tool_call']);
+  });
+
+  it.each([
+    ['a decoded source in memory', true, true, 20_000],
+    ['a decoded source on disk', true, false, 4 * 1024 * 1024],
+    ['a plain source kept in memory after a failed spool', false, true, 4 * 1024 * 1024],
+    ['a plain source on disk', false, false, 4 * 1024 * 1024],
+  ] as const)('retries from %s and restores custom tool calls', async (name, encoded, failedSpool, limit) => {
+    const { proxy, received, sources } = await customToolHarness({ failedSpool, limit });
+    const plain = limit === 20_000 ? customToolPayload(name, 8, 6000) : customToolPayload(name);
+    const result = await post(proxy.url, encoded ? zstdCompressSync(plain) : plain, encoded ? zstd : {});
+    expect({ status: result.status, reply: replyTypes(result.text), attempts: received.length })
+      .toEqual({ status: 200, reply: ['custom_tool_call'], attempts: 2 });
+    expect(sources).toHaveLength(2);
+    expect(sources[1]!.equals(plain)).toBe(true);
+    expect(received[1]!.length).toBeLessThan(received[0]!.length);
+    await vi.waitFor(async () => expect(await spools()).toEqual([]));
+  });
+
+  it('keeps a size retry that works on the outbound body when the decoded source was discarded', async () => {
+    const requestSizeRetry = vi.fn(async (body: Buffer) => Buffer.from(JSON.stringify({ ...JSON.parse(body.toString()), input: [] })));
+    const { proxy, received, sources } = await customToolHarness({ failedSpool: true, requestSizeRetry });
+    const result = await post(proxy.url, zstdCompressSync(customToolPayload('outbound-retry')), zstd);
+    expect(result.status).toBe(200);
+    expect(replyTypes(result.text)).toEqual(['custom_tool_call']);
+    expect(requestSizeRetry).toHaveBeenCalledOnce();
+    expect(requestSizeRetry.mock.calls[0]![0].equals(received[0]!)).toBe(true);
+    expect(received).toHaveLength(2);
+    expect(sources).toHaveLength(1);
   });
 });
