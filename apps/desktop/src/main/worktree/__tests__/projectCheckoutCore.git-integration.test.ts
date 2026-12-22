@@ -536,57 +536,6 @@ it('preserves a registered checkout and moved branch when recovery runs after th
   expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
 }, 30_000);
 
-async function withOwnedWorkerReceiver<T>(
-  run: (receiver: ReturnType<typeof createOwnedWorkerReceiverHandler>, db: Database.Database, isRunning: () => boolean,
-    setRuntime: (id: string, running: boolean) => void) => Promise<T>,
-  beforeStart?: () => void,
-): Promise<T> {
-  const sqlite = new Database(':memory:');
-  for (const table of [schema.sessions, schema.orcaTeams, schema.orcaWorkers]) {
-    const columns = Object.values(getTableColumns(table)).map(({ name }) =>
-      name === 'id' ? 'id TEXT PRIMARY KEY' : '"' + name + '"',
-    );
-    sqlite.exec('CREATE TABLE ' + getTableName(table) + ' (' + columns.join(', ') + ')');
-  }
-  const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
-  setCurrentDbClient(client, owner);
-
-  try {
-    const controllerId = 'lead-desktop';
-    const running = new Map<string, object>();
-    const receiver = createOwnedWorkerReceiverHandler({
-      caller: () => ({ controllerDeviceId: controllerId, assertAccess: guard, assertProject: async () => {} }),
-      admitWrite: () => guard,
-      readPreference: async () => null,
-      recycle: (meta, options, check) => createScopedDesktopRecycler(check).recycleManagedWorktree(meta, options),
-      async start(request, checkout, check, insert) {
-        check();
-        beforeStart?.();
-        const row = sessionCreateToRow(request.sessionId, {
-          title: request.title, agentKind: 'codex', model: 'test-model',
-          workingDir: checkout.path, workspaceKind: 'project',
-          orcaRemoteLead: { ownedWorktree: 1, leadDeviceId: controllerId, leadDeviceName: 'Lead',
-            leadSessionId: 'lead', leadTitle: request.title, workerLabel: 'developer' },
-        }, Date.now());
-        insert({ ...row, model: 'test-model' });
-        running.set(request.sessionId, {});
-        return { sessionId: request.sessionId, workingDir: checkout.path, agentKind: 'codex', model: 'test-model' };
-      },
-      async stop(id, check) { check(); running.delete(id); },
-      runtimeIdentity: id => running.get(id),
-      isRuntimeAlive: id => running.has(id),
-      publishArchive: () => {},
-    });
-    return await run(receiver, sqlite, () => running.size > 0, (id, alive) => {
-      if (alive) running.set(id, {});
-      else running.delete(id);
-    });
-  } finally {
-    clearCurrentDbClient(client);
-    sqlite.close();
-  }
-}
-
 it('keeps a failed creation recoverable when its branch is checked out in another worktree', async () => {
   const { repo, head, options } = await reserve();
   const sessionId = randomUUID();
@@ -685,6 +634,80 @@ it('preserves a precreated branch checked out in another worktree when discardin
   expect(fsSync.existsSync(worktreePath)).toBe(false);
   expect(git(other, 'rev-parse', 'HEAD')).toBe(head);
 }, 30_000);
+
+it('preserves a reservation branch claimed by another worktree during activation rollback', async () => {
+  const { id, repo, meta, head } = await reserve();
+  const other = path.join(root, 'activation-other');
+  failure.onAdd = (_args, repoDir) => {
+    git(repoDir, 'worktree', 'add', '--no-checkout', '-b', meta.branch, meta.path, head);
+    fsSync.writeFileSync(path.join(meta.path, 'project.txt'), 'original');
+    throw new Error('simulated mid-checkout failure');
+  };
+  failure.onRemove = () => { git(repo, 'worktree', 'add', '--force', '--no-checkout', other, meta.branch); };
+  try {
+    const result = await createWorktree({
+      sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+      recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+    }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+    expect(result).toMatchObject({ ok: false, recoverable: true });
+    expect(git(other, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${meta.branch}`);
+    expect(git(other, 'rev-parse', 'HEAD')).toBe(head);
+  } finally {
+    failure.onAdd = null;
+    failure.onRemove = null;
+  }
+}, 30_000);
+
+async function withOwnedWorkerReceiver<T>(
+  run: (receiver: ReturnType<typeof createOwnedWorkerReceiverHandler>, db: Database.Database, isRunning: () => boolean,
+    setRuntime: (id: string, running: boolean) => void) => Promise<T>,
+  beforeStart?: () => void,
+): Promise<T> {
+  const sqlite = new Database(':memory:');
+  for (const table of [schema.sessions, schema.orcaTeams, schema.orcaWorkers]) {
+    const columns = Object.values(getTableColumns(table)).map(({ name }) =>
+      name === 'id' ? 'id TEXT PRIMARY KEY' : '"' + name + '"',
+    );
+    sqlite.exec('CREATE TABLE ' + getTableName(table) + ' (' + columns.join(', ') + ')');
+  }
+  const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+  setCurrentDbClient(client, owner);
+
+  try {
+    const controllerId = 'lead-desktop';
+    const running = new Map<string, object>();
+    const receiver = createOwnedWorkerReceiverHandler({
+      caller: () => ({ controllerDeviceId: controllerId, assertAccess: guard, assertProject: async () => {} }),
+      admitWrite: () => guard,
+      readPreference: async () => null,
+      recycle: (meta, options, check) => createScopedDesktopRecycler(check).recycleManagedWorktree(meta, options),
+      async start(request, checkout, check, insert) {
+        check();
+        beforeStart?.();
+        const row = sessionCreateToRow(request.sessionId, {
+          title: request.title, agentKind: 'codex', model: 'test-model',
+          workingDir: checkout.path, workspaceKind: 'project',
+          orcaRemoteLead: { ownedWorktree: 1, leadDeviceId: controllerId, leadDeviceName: 'Lead',
+            leadSessionId: 'lead', leadTitle: request.title, workerLabel: 'developer' },
+        }, Date.now());
+        insert({ ...row, model: 'test-model' });
+        running.set(request.sessionId, {});
+        return { sessionId: request.sessionId, workingDir: checkout.path, agentKind: 'codex', model: 'test-model' };
+      },
+      async stop(id, check) { check(); running.delete(id); },
+      runtimeIdentity: id => running.get(id),
+      isRuntimeAlive: id => running.has(id),
+      publishArchive: () => {},
+    });
+    return await run(receiver, sqlite, () => running.size > 0, (id, alive) => {
+      if (alive) running.set(id, {});
+      else running.delete(id);
+    });
+  } finally {
+    clearCurrentDbClient(client);
+    sqlite.close();
+  }
+}
 
 it('Desktop worktree:create runs post-checkout through Git checkout', async () => {
   const source = await reserve();

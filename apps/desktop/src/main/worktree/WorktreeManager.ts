@@ -935,6 +935,23 @@ async function readRecoverableCreatedBranchTip(
   return { safe: tip === origin.sourceCommit, tip };
 }
 
+async function deleteUnclaimedBranch(baseRepo: string, branch: string, expectedTip: string): Promise<boolean> {
+  const ref = `refs/heads/${branch}`;
+  const { stdout } = await gitExec([
+    'for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref,
+  ], baseRepo);
+  if (stdout.trimEnd() !== `${ref}\0${expectedTip}\0\0`) return false;
+  await gitExec(['update-ref', '-d', ref, expectedTip, '--no-deref'], baseRepo);
+  return true;
+}
+
+async function withdrawUnclaimedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
+  if (!tip || origin.preexisted) return true;
+  if (!safe || !(await deleteUnclaimedBranch(origin.baseRepo, origin.branch, tip))) return false;
+  return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
+}
+
 async function assertActivationBranchRecoverable(current: WorktreeMeta): Promise<void> {
   const { safe, tip } = await readRecoverableCreatedBranchTip(activationBranchOrigin(current));
   if (!tip) return;
@@ -972,23 +989,15 @@ interface CreatedBranchOrigin {
   branch: string;
   preexisted: boolean;
   sourceCommit: string | null;
-}
-
-async function deleteUnclaimedBranch(baseRepo: string, branch: string, expectedTip: string): Promise<boolean> {
-  const ref = `refs/heads/${branch}`;
-  const { stdout } = await gitExec([
-    'for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref,
-  ], baseRepo);
-  if (stdout.trimEnd() !== `${ref}\0${expectedTip}\0\0`) return false;
-  await gitExec(['update-ref', '-d', ref, expectedTip, '--no-deref'], baseRepo);
-  return true;
+  sourceRef?: string;
 }
 
 async function withdrawCreatedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  if (!origin.sourceRef) return withdrawUnclaimedBranch(origin);
   const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
   if (!tip || origin.preexisted) return true;
   if (!safe) return false;
-  if (!(await deleteUnclaimedBranch(origin.baseRepo, origin.branch, tip))) return false;
+  await gitExec(['update-ref', '-d', `refs/heads/${origin.branch}`, tip], origin.baseRepo);
   return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
 }
 
