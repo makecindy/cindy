@@ -12,12 +12,14 @@ const mock = vi.hoisted(() => ({
   runningSessions: new Set<string>(),
   preferredDevice: null as { deviceId: string; name: string } | null,
   prevent: false, onRemove: undefined as ((event: { data: { action: object }; repeat: () => void }) => void) | undefined,
-  acknowledge: vi.fn(), readDevices: vi.fn(), invoke: vi.fn(async () => [] as any[]),
+  acknowledge: vi.fn(), readDevices: vi.fn(), invoke: vi.fn(async (_deviceId: string, ..._args: unknown[]) => [] as any[]),
   readPreferences: vi.fn(async () => ({ device: mock.preferredDevice })),
   openLink: vi.fn(async () => undefined), owner: { generation: 1 },
   revoked: new Set<string>(),
   roster: { items: [] as any[], groupTargets: [] as any[], loading: false, error: null, refresh: vi.fn() },
   groups: { items: [] as any[], loading: false, error: null, supported: true, isOnline: (_host: any) => true, refresh: vi.fn() },
+  presenceVersion: 0, listData: [] as unknown[], translate: (s: string) => s,
+  statusVersion: 0, statusListeners: new Set<() => void>(), focused: true,
 }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' }, StyleSheet: { create: (x: unknown) => x, hairlineWidth: 1 },
@@ -34,8 +36,11 @@ vi.mock('react-native', () => ({
     'data-testid': testID,
     'aria-label': accessibilityLabel,
   }, typeof children === 'function' ? children({ pressed: false }) : children),
-  FlatList: ({ data, renderItem, ListHeaderComponent }: any) => el('div', { 'data-testid': 'destination-list' },
-    ListHeaderComponent, data.map((item: any) => el('div', { key: item.key }, renderItem({ item })))),
+  FlatList: ({ data, renderItem, ListHeaderComponent }: any) => {
+    mock.listData.push(data);
+    return el('div', { 'data-testid': 'destination-list' },
+      ListHeaderComponent, data.map((item: any) => el('div', { key: item.key }, renderItem({ item }))));
+  },
 }));
 vi.mock('lucide-react-native', () => ({
   ChevronDown: () => null,
@@ -50,7 +55,7 @@ vi.mock('lucide-react-native', () => ({
 }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: any) => el('div', null, children) }));
 vi.mock('expo-router', () => ({
-  useIsFocused: () => true,
+  useIsFocused: () => mock.focused,
   useRouter: () => ({ dismissTo: mock.dismissTo, back: mock.back, canGoBack: mock.canGoBack, replace: mock.replace }),
   useNavigation: () => ({ isFocused: () => true, dispatch: mock.dispatch, getState: () => ({ routes: mock.routes, index: mock.routeIndex ?? mock.routes.length - 1 }) }),
 }));
@@ -59,7 +64,7 @@ vi.mock('expo-router/react-navigation', () => ({
     mock.prevent = prevent; mock.onRemove = callback;
   },
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mock.translate, i18n: { language: 'en' } }) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (s: string) => s } }));
 vi.mock('@/i18n/presentationLocalizer', () => ({ mobilePresentationLocalizer: undefined }));
 vi.mock('@/components/AppText', () => ({
@@ -79,7 +84,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     openLink: mock.openLink,
     invoke: mock.invoke,
     status: 'online',
-    presenceVersion: 0,
+    presenceVersion: mock.presenceVersion,
   }),
 }));
 vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => mock.revoked }));
@@ -94,13 +99,20 @@ vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45 }));
 vi.mock('@/session/newSessionPreferenceStore', () => ({
   readNewSessionPreferences: mock.readPreferences,
 }));
-vi.mock('@/session/remoteSessionStore', () => ({
-  remoteSessionStore: {
-    getSessions: () => mock.cachedSessions,
-    getSessionLiveActivity: (sessionId: string) => mock.liveActivity[sessionId],
-    isSessionRunning: (sessionId: string) => mock.runningSessions.has(sessionId),
-  },
-}));
+vi.mock('@/session/remoteSessionStore', async () => {
+  const { useCallback, useSyncExternalStore } = await import('react');
+  return {
+    remoteSessionStore: {
+      getSessions: () => mock.cachedSessions,
+      getSessionLiveActivity: (sessionId: string) => mock.liveActivity[sessionId],
+      isSessionRunning: (sessionId: string) => mock.runningSessions.has(sessionId),
+    },
+    useRemoteHomeStatusVersion: () => useSyncExternalStore(
+      useCallback((listener: () => void) => { mock.statusListeners.add(listener); return () => { mock.statusListeners.delete(listener); }; }, []),
+      () => mock.statusVersion,
+    ),
+  };
+});
 vi.mock('expo-file-system/legacy', () => ({ deleteAsync: vi.fn(async () => undefined) }));
 vi.mock('@/session/incomingShare', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/session/incomingShare')>();
@@ -151,6 +163,11 @@ beforeEach(() => {
   mock.roster.items = [];
   mock.groups.items = [];
   mock.groups.isOnline = () => true;
+  mock.presenceVersion = 0;
+  mock.listData = [];
+  mock.statusVersion = 0;
+  mock.statusListeners = new Set();
+  mock.focused = true;
   __resetIncomingShareForTest();
   Object.assign(mock.owner, { accountKey: 'global:account-a', accountId: 'account-a' });
   mock.acknowledge.mockReset();
@@ -430,6 +447,216 @@ it('sorts pinned tasks first, then awaiting and running tasks ahead of idle task
     'Running Task',
     'Idle Newest',
   ]);
+});
+
+it('collapses presence ticks into one trailing directory reload per window', async () => {
+  vi.useFakeTimers();
+  try {
+    mock.readDevices.mockResolvedValue({ devices: [desktop('first'), desktop('second')] });
+    await act(async () => root.render(el(IncomingShareScreen)));
+    expect(mock.readDevices).toHaveBeenCalledOnce();
+    expect(mock.invoke).toHaveBeenCalledTimes(2);
+    for (const presenceVersion of [1, 2, 3]) {
+      mock.presenceVersion = presenceVersion;
+      await act(async () => root.render(el(IncomingShareScreen)));
+      expect(mock.readDevices).toHaveBeenCalledOnce();
+      expect(mock.invoke).toHaveBeenCalledTimes(2);
+    }
+    await act(async () => { vi.advanceTimersByTime(1_499); });
+    expect(mock.readDevices).toHaveBeenCalledOnce();
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(mock.readDevices).toHaveBeenCalledTimes(2);
+    expect(mock.invoke.mock.calls.map((call) => call[0])).toEqual(['first', 'second', 'first', 'second']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reloads the directory immediately when a presence tick arrives after the window', async () => {
+  vi.useFakeTimers();
+  try {
+    mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+    await act(async () => root.render(el(IncomingShareScreen)));
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    expect(mock.readDevices).toHaveBeenCalledOnce();
+    mock.presenceVersion = 1;
+    await act(async () => root.render(el(IncomingShareScreen)));
+    expect(mock.readDevices).toHaveBeenCalledTimes(2);
+    expect(mock.invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('picks up a computer that comes online inside the window on the trailing reload', async () => {
+  vi.useFakeTimers();
+  try {
+    mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+    await act(async () => root.render(el(IncomingShareScreen)));
+    expect(mock.invoke.mock.calls.map((call) => call[0])).toEqual(['first']);
+    mock.readDevices.mockResolvedValue({ devices: [desktop('first'), desktop('second')] });
+    mock.presenceVersion = 1;
+    await act(async () => root.render(el(IncomingShareScreen)));
+    expect(mock.readDevices).toHaveBeenCalledOnce();
+    expect(mock.invoke.mock.calls.map((call) => call[0])).toEqual(['first']);
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    expect(mock.invoke.mock.calls.map((call) => call[0])).toEqual(['first', 'first', 'second']);
+    const deviceChip = container.querySelector('[data-testid="incomingShare.newTaskDevice"]') as HTMLButtonElement;
+    expect(deviceChip.textContent).toContain('first');
+    await act(() => deviceChip.click());
+    expect(deviceChip.textContent).toContain('second');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('makes no directory call when unmounted before the trailing reload fires', async () => {
+  vi.useFakeTimers();
+  try {
+    mock.readDevices.mockResolvedValue({ devices: [desktop('first'), desktop('second')] });
+    await act(async () => root.render(el(IncomingShareScreen)));
+    mock.presenceVersion = 1;
+    await act(async () => root.render(el(IncomingShareScreen)));
+    await act(() => root.unmount());
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    expect(mock.readDevices).toHaveBeenCalledOnce();
+    expect(mock.invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps the first load alive when a presence tick arrives before it answers', async () => {
+  vi.useFakeTimers();
+  try {
+    let answerFirstLoad!: (value: { devices: unknown[] }) => void;
+    mock.readDevices.mockResolvedValue({ devices: [] });
+    mock.readDevices.mockReturnValueOnce(new Promise((resolve) => { answerFirstLoad = resolve; }));
+    await act(async () => root.render(el(IncomingShareScreen)));
+    mock.presenceVersion = 1;
+    await act(async () => root.render(el(IncomingShareScreen)));
+    expect(mock.readDevices).toHaveBeenCalledOnce();
+    await act(async () => { answerFirstLoad({ devices: [desktop('first'), desktop('second')] }); });
+    expect(mock.invoke.mock.calls.map((call) => call[0])).toEqual(['first', 'second']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reloads the directory immediately when the chooser is focused again inside the window', async () => {
+  vi.useFakeTimers();
+  try {
+    mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+    await act(async () => root.render(el(IncomingShareScreen)));
+    mock.focused = false;
+    await act(async () => root.render(el(IncomingShareScreen)));
+    mock.focused = true;
+    await act(async () => root.render(el(IncomingShareScreen)));
+    expect(mock.readDevices).toHaveBeenCalledTimes(2);
+    expect(mock.invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reloads the directory immediately on an explicit retry inside the window', async () => {
+  vi.useFakeTimers();
+  try {
+    mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+    mock.invoke.mockRejectedValueOnce(new Error('INCOMING_SHARE_LIST_FAILED'));
+    await act(async () => root.render(el(IncomingShareScreen)));
+    const retry = [...container.querySelectorAll('button')].find((btn) => btn.textContent === 'composer.incomingShare.retry');
+    expect(retry).toBeTruthy();
+    await act(() => retry!.click());
+    expect(mock.readDevices).toHaveBeenCalledTimes(2);
+    expect(mock.invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps the destination rows identity across unrelated state changes', async () => {
+  __resetIncomingShareForTest();
+  const text = 'Long paragraph…\n\n'.repeat(30) + 'End of the share';
+  stageIncomingShareBatch([{ value: text, shareType: 'text' } as any], vi.fn(), 'long-text');
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first'), desktop('second')] });
+  mock.invoke.mockImplementation(async (deviceId: string) => (
+    deviceId === 'first' ? ['task-a', 'task-b', 'task-c'].map((id) => ({ id, title: id, status: 'active' })) : []
+  ));
+  await act(async () => root.render(el(IncomingShareScreen)));
+  const rowsBefore = mock.listData.at(-1) as Array<{ kind: string }>;
+  expect(rowsBefore.filter((row) => row.kind === 'task')).toHaveLength(3);
+  const preview = container.querySelector<HTMLButtonElement>('[data-testid="incomingShare.previewText"]')!;
+  expect(preview.textContent).not.toContain(text);
+  await act(() => preview.click());
+  expect(preview.textContent).toContain(text);
+  expect(mock.listData.at(-1)).toBe(rowsBefore);
+});
+
+it('orders pinned tasks by pin time and idle tasks by latest activity', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  mock.invoke.mockResolvedValue([
+    { id: 'idle-older', title: 'Idle Older', status: 'active', updatedAt: '2026-12-04T01:00:00Z' },
+    { id: 'idle-newer', title: 'Idle Newer', status: 'active', updatedAt: '2026-12-03T00:00:00Z', lastActivityAt: '2026-12-04T05:00:00Z' },
+    { id: 'pinned-older', title: 'Pinned Older', status: 'active', pinnedAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-04T00:00:00Z' },
+    { id: 'pinned-newer', title: 'Pinned Newer', status: 'active', pinnedAt: '2026-12-02T00:00:00Z', updatedAt: '2026-12-03T00:00:00Z' },
+  ]);
+  await act(async () => root.render(el(IncomingShareScreen)));
+  const taskTitles = [...container.querySelectorAll('button')]
+    .map((btn) => btn.textContent ?? '')
+    .filter((text) => ['Pinned Newer', 'Pinned Older', 'Idle Newer', 'Idle Older'].some((title) => text.includes(title)));
+  expect(taskTitles.map((text) => text.match(/Pinned Newer|Pinned Older|Idle Newer|Idle Older/)?.[0])).toEqual([
+    'Pinned Newer',
+    'Pinned Older',
+    'Idle Newer',
+    'Idle Older',
+  ]);
+});
+
+it('refreshes the task status from the session store without a directory reload', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  mock.invoke.mockResolvedValue([
+    { id: 'idle-task', title: 'Idle Task', status: 'active' },
+    { id: 'running-task', title: 'Running Task', status: 'active' },
+  ]);
+  mock.runningSessions = new Set(['running-task']);
+  await act(async () => root.render(el(IncomingShareScreen)));
+  const order = () => [...container.querySelectorAll('button')]
+    .map((btn) => btn.textContent ?? '')
+    .map((text) => text.match(/Idle Task|Running Task/)?.[0])
+    .filter(Boolean);
+  expect(order()).toEqual(['Running Task', 'Idle Task']);
+  mock.liveActivity = { 'idle-task': { phase: 'needs-interaction' } };
+  mock.statusVersion += 1;
+  await act(async () => { mock.statusListeners.forEach((listener) => listener()); });
+  expect(order()).toEqual(['Idle Task', 'Running Task']);
+  expect(mock.readDevices).toHaveBeenCalledOnce();
+});
+
+it('parses task timestamps once per row instead of twice per sort comparison', async () => {
+  const taskCount = 200;
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  mock.invoke.mockResolvedValue(Array.from({ length: taskCount }, (_, index) => ({
+    id: `task-${index}`, title: `Task ${index}`, status: 'active',
+    updatedAt: new Date(Date.UTC(2026, 11, 22, 0, (index * 79) % taskCount)).toISOString(),
+  })));
+  await act(async () => root.render(el(IncomingShareScreen)));
+  const parse = vi.spyOn(Date, 'parse');
+  try {
+    mock.roster.items = [{
+      key: 'companion',
+      host: { deviceId: 'first', deviceName: 'first' },
+      item: {
+        ref: { collectionId: 'bots', kind: 'bot', id: 'bot-a' },
+        display: { title: 'companion' },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-task' } }],
+      },
+    }];
+    await act(async () => root.render(el(IncomingShareScreen)));
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(2 * taskCount);
+  } finally {
+    parse.mockRestore();
+  }
 });
 
 it('explicitly cancels via header action and dismisses without trapping even when native discard fails', async () => {

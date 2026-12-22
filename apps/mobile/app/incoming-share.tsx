@@ -58,7 +58,7 @@ import { OFFLINE_AVATAR_OPACITY } from '@/session/BotGroupList';
 import { botGroupMemberLinks, orderedBotGroups } from '@/session/botGroupRemote';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { orderedTeammates, teammateResourceRoute } from '@/session/teammateNavigation';
-import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { remoteSessionStore, useRemoteHomeStatusVersion } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 import { readNewSessionPreferences } from '@/session/newSessionPreferenceStore';
 import { serializeNewSessionDeviceOptions, type NewSessionDeviceOption } from '@/session/newSession';
@@ -97,6 +97,7 @@ type Row = { key: string } & (
 
 const REMOVE_BADGE_HIT_SLOP = { top: 11, right: 11, bottom: 11, left: 11 } as const;
 const DEVICE_CHIP_HIT_SLOP = { top: 8, right: 8, bottom: 8, left: 8 } as const;
+const DIRECTORY_REFRESH_COALESCE_MS = 1_500;
 
 function resolveTaskStatus(sessionId: string, deviceId: string): TaskStatus {
   const phase = remoteSessionStore.getSessionLiveActivity?.(sessionId, deviceId)?.phase;
@@ -185,8 +186,8 @@ export default function IncomingShareScreen() {
   const roster = sharedHomeRoster?.roster ?? fallbackRoster;
   const groups = sharedHomeRoster?.groups ?? fallbackGroups;
   const [directory, setDirectory] = useState<{ owner: number; devices: NewSessionDeviceOption[]; tasks: Task[] } | null>(null);
-  const tasks = directory?.owner === accountGeneration ? directory.tasks.filter((item) => !revoked.has(item.deviceId)) : [];
-  const devices = directory?.owner === accountGeneration ? directory.devices.filter((item) => !revoked.has(item.deviceId)) : [];
+  const tasks = useMemo(() => (directory?.owner === accountGeneration ? directory.tasks.filter((item) => !revoked.has(item.deviceId)) : []), [directory, accountGeneration, revoked]);
+  const devices = useMemo(() => (directory?.owner === accountGeneration ? directory.devices.filter((item) => !revoked.has(item.deviceId)) : []), [directory, accountGeneration, revoked]);
   const [preferredDeviceId, setPreferredDeviceId] = useState<string | null>(null);
   const [pickedDeviceId, setPickedDeviceId] = useState<string | null>(null);
   const [textExpanded, setTextExpanded] = useState(false);
@@ -194,6 +195,7 @@ export default function IncomingShareScreen() {
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const loadedDirectoryRef = useRef<{ owner: number; attempt: number } | null>(null);
+  const directoryRunRef = useRef<{ owner: number; attempt: number; startedAt: number; disposed: boolean } | null>(null);
 
   useEffect(() => {
     setTextExpanded(false);
@@ -213,11 +215,26 @@ export default function IncomingShareScreen() {
     return () => { disposed = true; };
   }, [focused, hasActiveBatch, accountGeneration]);
 
-  useEffect(() => {
-    if (!focused || !hasActiveBatch) return;
+  useEffect(() => () => {
+    if (directoryRunRef.current) directoryRunRef.current.disposed = true;
+  }, []);
+
+  useEffect(function loadDirectory(trailing = false) {
+    if (!focused || !hasActiveBatch) {
+      if (directoryRunRef.current) directoryRunRef.current.disposed = true;
+      return;
+    }
+    const previousRun = directoryRunRef.current;
+    if (!trailing && previousRun && !previousRun.disposed && previousRun.owner === accountGeneration
+      && previousRun.attempt === attempt && Date.now() - previousRun.startedAt < DIRECTORY_REFRESH_COALESCE_MS) {
+      const timer = setTimeout(() => loadDirectory(true), previousRun.startedAt + DIRECTORY_REFRESH_COALESCE_MS - Date.now());
+      return () => { clearTimeout(timer); };
+    }
     const owner = getMobileAuthOwner();
-    let disposed = false;
-    const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
+    if (previousRun) previousRun.disposed = true;
+    const state = { owner: accountGeneration, attempt, startedAt: Date.now(), disposed: false };
+    directoryRunRef.current = state;
+    const current = () => !state.disposed && isMobileAuthOwnerCurrent(owner);
     const shouldShowLoading = loadedDirectoryRef.current?.owner !== accountGeneration
       || loadedDirectoryRef.current.attempt !== attempt;
     if (shouldShowLoading) setLoading(true);
@@ -261,7 +278,6 @@ export default function IncomingShareScreen() {
       }
     }).catch(() => { if (current()) setError(true); })
       .finally(() => { if (current()) setLoading(false); });
-    return () => { disposed = true; };
   }, [focused, hasActiveBatch, accountGeneration, readDeviceList, openLink, invoke, status, presenceVersion, attempt, revoked]);
 
   const selectedDevice = useMemo(() => (
@@ -271,7 +287,10 @@ export default function IncomingShareScreen() {
     ?? null
   ), [devices, pickedDeviceId, preferredDeviceId]);
 
+  const statusVersion = useRemoteHomeStatusVersion();
+
   const rows = useMemo<Row[]>(() => {
+    void statusVersion;
     const bots = orderedTeammates(roster.items, '', i18n.language)
       .map((row): PeopleEntry => ({ kind: 'bot', row }));
     const groupItems = orderedBotGroups(groups.items, '', i18n.language)
@@ -281,18 +300,22 @@ export default function IncomingShareScreen() {
       || a.row.key.localeCompare(b.row.key),
     );
     const rankedTasks = tasks
-      .map((item) => ({ item, status: resolveTaskStatus(item.session.id, item.deviceId) }))
+      .map((item) => ({
+        item,
+        status: resolveTaskStatus(item.session.id, item.deviceId),
+        pinnedAt: item.session.pinnedAt ? Date.parse(item.session.pinnedAt) || 0 : 0,
+        activityAt: Date.parse(getSessionListActivityAt(item.session)) || 0,
+      }))
       .sort((a, b) => {
         const pinnedDiff = Number(Boolean(b.item.session.pinnedAt)) - Number(Boolean(a.item.session.pinnedAt));
         if (pinnedDiff !== 0) return pinnedDiff;
         if (a.item.session.pinnedAt && b.item.session.pinnedAt) {
-          const pinTimeDiff = (Date.parse(b.item.session.pinnedAt) || 0) - (Date.parse(a.item.session.pinnedAt) || 0);
+          const pinTimeDiff = b.pinnedAt - a.pinnedAt;
           if (pinTimeDiff !== 0) return pinTimeDiff;
         }
         const statusDiff = taskStatusRank(b.status) - taskStatusRank(a.status);
         if (statusDiff !== 0) return statusDiff;
-        return (Date.parse(getSessionListActivityAt(b.item.session)) || 0)
-          - (Date.parse(getSessionListActivityAt(a.item.session)) || 0);
+        return b.activityAt - a.activityAt;
       });
 
     const peopleHeading = groupItems.length
@@ -321,7 +344,7 @@ export default function IncomingShareScreen() {
     else if (!rankedTasks.length) result.push({ key: 'tasks-empty', kind: 'status', label: t('composer.incomingShare.noTasks') });
     if (error) result.push({ key: 'tasks-retry', kind: 'status', retry: 'tasks', label: t('composer.incomingShare.retry') });
     return result;
-  }, [i18n.language, t, roster.items, roster.loading, roster.error, groups.items, groups.loading, groups.error, tasks, loading, error]);
+  }, [i18n.language, t, roster.items, roster.loading, roster.error, groups.items, groups.loading, groups.error, tasks, loading, error, statusVersion]);
 
   const text = activeBatch ? incomingShareText(activeBatch.payloads) : '';
   const hasUrlPayload = Boolean(
