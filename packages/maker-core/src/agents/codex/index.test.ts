@@ -35669,14 +35669,16 @@ describe('CodexAgent reconnect-stall watchdog', () => {
         subscribeAwake: listener => { onAwake = listener; return () => { onAwake = undefined; }; },
       }),
     }));
-    const { host, handle, handlers, seen } = await startReconnectTurn(agent, 'stop-during-wake');
+    const ack = deferred<unknown>();
+    let turn: Awaited<ReturnType<typeof startReconnectTurn>> | undefined;
     try {
+      turn = await startReconnectTurn(agent, 'stop-during-wake');
+      const { host, handle, handlers, seen } = turn;
       emitReconnect(handlers, 1);
       handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
       await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
       held = true;
       if (scenario !== 'no retry') emitReconnect(handlers, 2);
-      const ack = deferred<unknown>();
       host.request.mockImplementationOnce(() => ack.promise);
       const controller = new AbortController();
       const stop = handle.requestGracefulStop?.({ signal: controller.signal });
@@ -35700,8 +35702,12 @@ describe('CodexAgent reconnect-stall watchdog', () => {
       expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(stalled ? 2 : 1);
       expect(seen.filter(event => event.type === 'error' && (event.data as { reason?: string }).reason === 'codex_reconnect_stalled')).toHaveLength(stalled ? 1 : 0);
     } finally {
-      await handle.close();
-      vi.useRealTimers();
+      ack.resolve({});
+      try {
+        await turn?.handle.close();
+      } finally {
+        vi.useRealTimers();
+      }
     }
   });
 
