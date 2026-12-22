@@ -132,7 +132,9 @@ import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.
 import { attachTaskCopyReceiver, type TaskCopyReceiverLink } from '../../assembly/task-copy-receiver.js';
 import { assembleTaskCopySource } from '../../assembly/task-copy.js';
 import type { TaskArrival } from './taskArrivalCore.js';
+import type { TaskTurns } from './taskWaitingCore.js';
 import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
+import { taskCopyWindowFailure } from './taskCopyWindowCore.js';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
 
@@ -924,6 +926,10 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       if (!input.market) return Promise.resolve(null);
       return market().onWriteAuthorityResumed();
     },
+    setupMarketLifecycle(runtime: unknown) {
+      verify();
+      return input.market ? marketInstall().setupLifecycle(runtime) : null;
+    },
     pendingMarketIdleUpgradeCount() {
       if (!input.market) return 0;
       return market().pendingIdleUpgradeCount();
@@ -976,6 +982,7 @@ export interface BatchTwoPorts {
   taskVersion?(): string | undefined;
   drainTaskHistories?(): Promise<void>;
   taskArrival?: TaskArrival;
+  taskTurns?: TaskTurns;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
   history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
@@ -1488,7 +1495,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     }
     if (area === 'deviceOps') {
       switch (name) {
-        case TASK_MIGRATION_LOCAL_CHANNEL: return remote ? null : value => copyTask(args(value), req, grant);
+        case TASK_MIGRATION_LOCAL_CHANNEL: return remote ? null : value => copyTask(args(value), req, grant).catch(taskCopyWindowFailure);
         case 'cindy-files:open': return value => openSelectedCindyFile(req, grant, args(value)[0]);
         case 'maker:android:status': return () => device().status(req);
         case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
@@ -2597,6 +2604,12 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         if (!inputs?.market || !batch) return Promise.resolve(null);
         return batch.onMarketWriteAuthorityResumed();
       },
+      setupMarketLifecycle(runtime: unknown) {
+        verify();
+        if (!inputs?.market) return null;
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        return batch.setupMarketLifecycle(runtime);
+      },
       pendingMarketIdleUpgradeCount() {
         if (!inputs?.market || !batch) return 0;
         return batch.pendingMarketIdleUpgradeCount();
@@ -2729,6 +2742,9 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     onMarketWriteAuthorityResumed() {
       return active?.onMarketWriteAuthorityResumed() ?? Promise.resolve(null);
+    },
+    setupMarketLifecycle(runtime: unknown) {
+      return active?.setupMarketLifecycle(runtime) ?? null;
     },
     pendingMarketIdleUpgradeCount() {
       return active?.pendingMarketIdleUpgradeCount() ?? 0;

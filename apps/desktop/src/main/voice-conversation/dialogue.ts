@@ -639,7 +639,7 @@ export class CompanionCallDialogue {
               AND hidden_at IS NULL
               AND id != ?
               AND source IN ('desktop', 'scheduler', 'learn', 'plugin', 'shared')
-              AND (orca_role IS NULL OR orca_role != 'worker')
+              AND (orca_role IS NULL OR orca_role != 'worker') AND orca_remote_lead IS NULL
             ORDER BY COALESCE(last_activity_at, user_send_at, created_at) DESC
             LIMIT 20`,
           [this.input.sessionId],
@@ -1232,7 +1232,7 @@ export class CompanionCallDialogue {
           workspace_kind AS workspaceKind, cleared_at AS clearedAt
          FROM sessions
          WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL
-           AND (orca_role IS NULL OR orca_role != 'worker')
+           AND (orca_role IS NULL OR orca_role != 'worker') AND orca_remote_lead IS NULL
            AND ${remoteVisibleSessionSql('sessions')}`,
         [targetSessionId],
       );

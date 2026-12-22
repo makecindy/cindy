@@ -73,7 +73,7 @@ import { shouldShowMachineSwitcher, useSwitcherDevices } from '@/features/device
 import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
 import { searchDevicesFromSwitcher } from '@/lib/conversationSearchFanout';
 import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
-import { isOrcaWorkerSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTitle';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
@@ -691,7 +691,7 @@ function CommandPaletteContent({
     if (commandsOnly) return [];
     const merged = new Map<string, Session>();
     const add = (session: Session) => {
-      if (session.status === 'deleted' || isOrcaWorkerSession(session)) return;
+      if (session.status === 'deleted' || !isTaskListSession(session)) return;
       if (!merged.has(session.id)) merged.set(session.id, session);
     };
     for (const session of localSessions) add(session);

@@ -166,6 +166,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
   return explicitPorts<HostCoordinatorDeps>({
     now: Date.now,
     assertNewInputAccepted: deps.maintenance?.assertAccepting,
+    remoteAutoBridgeWake: undefined,
     mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');

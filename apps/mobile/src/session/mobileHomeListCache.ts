@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { utf8ByteLength } from './utf8ByteLength';
 export { utf8ByteLength } from './utf8ByteLength';
 import { registerBackgroundCacheFlusher } from './backgroundCacheFlushRegistry';
@@ -35,7 +36,7 @@ export interface CachedHomeDeviceSnapshot {
 }
 
 type StoredHomeListCache = {
-  version: 1;
+  version: 2;
   updatedAt: number;
   devices: CachedHomeDeviceSnapshot[];
   displayOrder?: HomeDisplayOrder | null;
@@ -68,7 +69,7 @@ async function readCachedHomeListStateFromStorage(userId: string): Promise<Cache
   if (!raw) return empty;
   try {
     const parsed = JSON.parse(raw) as unknown;
-    const devices = isRecord(parsed) && Array.isArray((parsed as StoredHomeListCache).devices)
+    const devices = isRecord(parsed) && parsed.version === 2 && Array.isArray((parsed as StoredHomeListCache).devices)
       ? (parsed as StoredHomeListCache).devices
       : [];
     return {
@@ -124,7 +125,7 @@ export function removeMissingHomeSession(userId: string, deviceId: string, sessi
     const raw = await AsyncStorage.getItem(key);
     if (!raw || !isCurrent()) return;
     const saved: StoredHomeListCache = JSON.parse(raw);
-    if (saved?.version !== 1 || !Array.isArray(saved.devices)) return;
+    if (saved?.version !== 2 || !Array.isArray(saved.devices)) return;
     const device = saved.devices.find(item => item?.deviceId === deviceId);
     if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return;
     device.sessions = device.sessions.filter(row => row?.id !== sessionId);
@@ -151,7 +152,7 @@ export function cacheConfirmedHomeSessionStatus(
     const raw = await AsyncStorage.getItem(key);
     if (!raw || epoch !== writeEpoch || !isCurrent()) return;
     const saved: StoredHomeListCache = JSON.parse(raw);
-    if (saved?.version !== 1 || !Array.isArray(saved.devices)) return;
+    if (saved?.version !== 2 || !Array.isArray(saved.devices)) return;
     const device = saved.devices.find(item => item?.deviceId === deviceId);
     const row = Array.isArray(device?.sessions) ? device.sessions.find(item => item?.id === sessionId) : undefined;
     if (!row) return;
@@ -194,7 +195,7 @@ async function writeHomeListSnapshot(userId: string, sessions: readonly RemoteSe
       return;
     }
     const contentPayload = {
-      version: 1 as const,
+      version: 2 as const,
       devices,
       displayOrder: displayOrderOwner === userId ? displayOrder : null,
     };
@@ -336,7 +337,8 @@ function normalizeSnapshotDevices(
       if (session) byId.set(session.id, session);
     }
     const sessions = [...byId.values()]
-      .sort((a, b) => lastActivityTime(b).localeCompare(lastActivityTime(a)))
+      .sort((a, b) => Number(isTaskListSession(b)) - Number(isTaskListSession(a))
+        || lastActivityTime(b).localeCompare(lastActivityTime(a)))
       .slice(0, perDeviceLimit);
     if (sessions.length === 0) continue;
     const deviceName = typeof item.deviceName === 'string' && item.deviceName.trim()
@@ -406,6 +408,22 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   session.companion = parseTaskCompanion(item.companion);
   session.taskTeammate = parseTaskTeammate(item.taskTeammate);
   if (orcaRole) session.orcaRole = orcaRole;
+  const remote = item.orcaRemoteLead;
+  if (remote != null) {
+    if (!isRecord(remote) || typeof remote.leadDeviceId !== 'string' || !remote.leadDeviceId
+      || typeof remote.leadSessionId !== 'string' || !remote.leadSessionId
+      || typeof remote.leadDeviceName !== 'string' || typeof remote.leadTitle !== 'string'
+      || typeof remote.workerLabel !== 'string'
+      || (remote.releasedAt != null && (typeof remote.releasedAt !== 'number' || !Number.isFinite(remote.releasedAt)))) return null;
+    session.orcaRemoteLead = {
+      leadDeviceId: remote.leadDeviceId,
+      leadDeviceName: truncateText(remote.leadDeviceName),
+      leadSessionId: remote.leadSessionId,
+      leadTitle: truncateText(remote.leadTitle),
+      workerLabel: truncateText(remote.workerLabel),
+      ...(typeof remote.releasedAt === 'number' ? { releasedAt: remote.releasedAt } : {}),
+    };
+  }
   if (typeof item.pinnedAt === 'string') session.pinnedAt = item.pinnedAt;
   for (const field of ['snoozedUntil', 'snoozedAt', 'archivedAt'] as const) {
     session[field] = typeof item[field] === 'string' && Number.isFinite(Date.parse(item[field]))

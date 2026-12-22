@@ -914,7 +914,7 @@ function normalizedEffort(effort: string | undefined, model: string): string | n
     case 'low': return 'low';
     case 'medium': return 'medium';
     case 'high': return 'high';
-    case 'xhigh': return isOpus55(model) ? 'xhigh' : 'max';
+    case 'xhigh': return supportsXhighEffort(model) ? 'xhigh' : 'max';
     case 'max':
     case 'ultra':
     case 'persistent': return 'max';
@@ -922,8 +922,12 @@ function normalizedEffort(effort: string | undefined, model: string): string | n
   }
 }
 
+function normalizeClaudeModelId(model: string): string {
+  return model.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').replace(/[._]/g, '-');
+}
+
 function supportsAdaptiveThinkingByModel(model: string): boolean {
-  const normalized = model.trim().toLowerCase().replace(/[._]/g, '-');
+  const normalized = normalizeClaudeModelId(model);
   return thinkingCannotBeDisabled(model) || ['fable-5', 'mythos-5', 'mythos-preview', 'sonnet-5']
     .some((needle) => normalized.includes(needle))
     || /claude-opus-4-(?:7|8)(?:-|$)/.test(normalized)
@@ -931,19 +935,28 @@ function supportsAdaptiveThinkingByModel(model: string): boolean {
 }
 
 function adaptiveThinkingByDefault(model: string): boolean {
-  const normalized = model.trim().toLowerCase().replace(/[._]/g, '-');
+  const normalized = normalizeClaudeModelId(model);
   return thinkingCannotBeDisabled(model) || ['fable-5', 'mythos-5', 'mythos-preview', 'sonnet-5']
     .some((needle) => normalized.includes(needle));
 }
 
 function thinkingCannotBeDisabled(model: string): boolean {
-  const normalized = model.trim().toLowerCase().replace(/[._]/g, '-');
+  const normalized = normalizeClaudeModelId(model);
   return normalized.includes('fable-5') || normalized.includes('mythos-5')
-    || isOpus55(model);
+    || isOpus55(model)
+    || isClaude56(model);
+}
+
+function supportsXhighEffort(model: string): boolean {
+  return isOpus55(model) || isClaude56(model);
 }
 
 function isOpus55(model: string): boolean {
-  return /claude-opus-5-5(?:-|$)/.test(model.trim().toLowerCase().replace(/[._]/g, '-'));
+  return /claude-opus-5-5(?:-|$)/.test(normalizeClaudeModelId(model));
+}
+
+function isClaude56(model: string): boolean {
+  return /claude-(?:opus|sonnet)-5-6(?:-|$)/.test(normalizeClaudeModelId(model));
 }
 
 function mapToolChoice(value: unknown, context: ToolContext, oauth: boolean): unknown {
