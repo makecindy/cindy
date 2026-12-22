@@ -61,19 +61,22 @@ async function findAffectedGitInputPath(
   inputPath: string,
   repoRoot: string,
   paths: readonly string[],
+  mayRelocatePaths = false,
 ): Promise<string | undefined> {
   const affected = paths.map((filePath) => ({ filePath, absolute: path.resolve(repoRoot, filePath) }));
   const { root, parts } = splitGitInputPath(inputPath);
-  const changed = await walkGitInputPath(root || repoRoot, parts, affected);
+  const relocationRoot = mayRelocatePaths ? repoRoot : undefined;
+  const changed = await walkGitInputPath(root || repoRoot, parts, affected, relocationRoot);
   if (changed || process.platform !== 'win32' || !parts.includes('..')) return changed;
   const normalized = splitGitInputPath(path.resolve(repoRoot, inputPath));
-  return walkGitInputPath(normalized.root, normalized.parts, affected);
+  return walkGitInputPath(normalized.root, normalized.parts, affected, relocationRoot);
 }
 
 async function walkGitInputPath(
   current: string,
   parts: string[],
   affected: readonly { filePath: string; absolute: string }[],
+  relocationRoot: string | undefined,
 ): Promise<string | undefined> {
   let links = 0;
   for (let i = 0; i < parts.length; i += 1) {
@@ -86,6 +89,13 @@ async function walkGitInputPath(
     const next = path.join(current, segment);
     const changed = affected.find(({ absolute }) => isSameOrDescendant(absolute, next));
     if (changed) return changed.filePath;
+    if (
+      relocationRoot && isSameOrDescendant(relocationRoot, next)
+      && !isSameOrDescendant(next, relocationRoot)
+      && !isSameOrDescendant(path.join(relocationRoot, '.git'), next)
+    ) {
+      throw new Error('Codex 文件 rewind 无法确认目录重命名后的 Git 主配置文件路径，已在写入前中止');
+    }
     const stat = await fs.lstat(next).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
       throw error;
@@ -132,6 +142,7 @@ async function assertStablePrimaryGitConfig(
   repoRoot: string,
   paths: readonly string[],
   gitExec: SnapshotCheckoutGitExec,
+  mayRelocatePaths: boolean,
 ): Promise<void> {
   const realRoot = await fs.realpath(repoRoot);
   const gitDir = async (option: '--git-common-dir' | '--git-dir'): Promise<string> => {
@@ -148,7 +159,7 @@ async function assertStablePrimaryGitConfig(
     ...globalGitConfigPaths(),
     ...await systemGitConfigPaths(repoRoot, gitExec),
   ]) {
-    const changed = await findAffectedGitInputPath(configFile, realRoot, paths);
+    const changed = await findAffectedGitInputPath(configFile, realRoot, paths, mayRelocatePaths);
     if (changed) throw checkoutFenceError(changed, '本次操作会改变 Git 主配置文件');
   }
 }
@@ -215,6 +226,20 @@ async function assertStableFilterAttributes(
 
   const realRoot = await fs.realpath(repoRoot);
   const attributesFiles = [infoAttributesPath];
+  try {
+    const { stdout: systemOutput } = await gitExec(['var', 'GIT_ATTR_SYSTEM'], repoRoot);
+    const systemPath = systemOutput.replace(/\r?\n$/, '');
+    if (!systemPath || /[\0\r\n\uFFFD]/.test(systemPath)) throw new Error('无法确认 Git 系统属性文件路径');
+    attributesFiles.push(systemPath);
+  } catch (error) {
+    if (error instanceof GitExecError && error.exitCode === 129) {
+      if (!/^(?:true|yes|on|1)$/i.test(process.env.GIT_ATTR_NOSYSTEM ?? '')) {
+        throw new Error('当前 Git 版本无法确认系统属性文件路径，已在写入前中止', { cause: error });
+      }
+    } else if (!isMissingGitConfig(error)) {
+      throw error;
+    }
+  }
   if (stdout === undefined) {
     attributesFiles.push(xdgGitFile('attributes'));
   } else {
@@ -320,7 +345,7 @@ export async function assertSafeMaterializedCheckout(
   }
   if (allPaths.size === 0) return;
 
-  await assertStablePrimaryGitConfig(repoRoot, [...allPaths], gitExec);
+  await assertStablePrimaryGitConfig(repoRoot, [...allPaths], gitExec, mayRelocatePaths);
   await assertStableConfigIncludes(repoRoot, [...allPaths], gitExec, mayRelocatePaths);
   const activeFilters = configuredFilters ?? await readConfiguredFilterDrivers(repoRoot);
   if (activeFilters.size > 0) {

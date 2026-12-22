@@ -607,6 +607,64 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await refExists('refs/xdt/pre-rollback/rb-renamed')).toBe(false);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('protects the linked system attributes file even when it is currently empty', async () => {
+    const rules = 'settings/rules';
+    await writeFile(rules, '*.txt text\n');
+    await commitFile('app.txt', 'original\n', 'seed rules');
+    await writeFile('app.txt', 'edited\n');
+    const older = await snapshot();
+    await writeFile(rules, '');
+    const newer = await snapshot();
+    const link = await gitInternalPath('system-attributes');
+    await fs.symlink(path.relative(path.dirname(link), path.join(repoPath, rules)), link, 'file');
+    await gitExec(['config', 'filter.fixture.required', 'true'], repoPath);
+    await gitExec(['config', 'core.attributesFile', 'settings/other'], repoPath);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+    const observeGit = vi.fn(async (...params: Parameters<typeof isolatedGitExec>) => {
+      const [args] = params;
+      if (args[0] === 'var' && args[1] === 'GIT_ATTR_SYSTEM') return { stdout: `${link}\n`, stderr: '' };
+      return isolatedGitExec(...params);
+    });
+    await expect(executeCodexFileRewindPlanWithThreadRollback(
+      await planFor([newer, older]), 'sess-1', { commitThreadRollback }, { gitExec: observeGit },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining(rules) });
+    expect(observeGit.mock.calls.some(([args]) => ['revert', 'update-ref'].includes(args[0]))).toBe(false);
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await head()).toBe(newer);
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await readFile(rules)).toBe('');
+    expect(await readFile('app.txt')).toBe('edited\n');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.each(['0', '1'])('honors GIT_ATTR_NOSYSTEM=%s when Git cannot report the system attributes path', async (disabled) => {
+    const savepoint = await editedSavepoint('edited\n');
+    await gitExec(['config', 'filter.fixture.required', 'true'], repoPath);
+    const rewind = await plan(savepoint);
+    const legacyGit = async (...params: Parameters<typeof isolatedGitExec>) => {
+      const [args] = params;
+      if (args[0] === 'var' && args[1] === 'GIT_ATTR_SYSTEM') {
+        throw new GitExecError({ args, exitCode: 129, stdout: '', stderr: 'usage: git var' });
+      }
+      return isolatedGitExec(...params);
+    };
+    vi.stubEnv('GIT_ATTR_NOSYSTEM', disabled);
+    try {
+      if (disabled === '1') {
+        await executeCodexFileRewindPlan(rewind, { gitExec: legacyGit });
+        expect(await readFile('app.txt')).toBe('base\n');
+      } else {
+        await expect(executeCodexFileRewindPlan(rewind, { gitExec: legacyGit })).rejects.toMatchObject({
+          code: 'REWIND_GIT_FAILED', message: expect.stringContaining('系统属性文件路径'),
+        });
+        expect(await head()).toBe(savepoint);
+        expect(await readFile('app.txt')).toBe('edited\n');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('checks earlier affected paths against every selected rewind attribute tree', async () => {
     await commitFile('document.dat', 'baseline\n', 'seed document');
     const earlier = await commitFile('document.dat', 'edited\n', 'edit document');
@@ -795,6 +853,46 @@ describe('executeCodexFileRewindPlan', () => {
     },
     REAL_GIT_TEST_TIMEOUT_MS,
   );
+
+  it.each(['system', 'linked global', 'outside'] as const)('checks %s config during directory relocation without filters', async (source) => {
+    await writeFile('docs/preferences', '[fixture]\n\tvalue = before\n');
+    await commitFile('docs/guide.txt', 'guide\n', 'seed documents');
+    await fs.unlink(path.join(repoPath, 'docs', 'preferences'));
+    const deleted = await snapshot();
+    await gitExec(['mv', 'docs', 'manual'], repoPath);
+    await gitExec(['commit', '-m', 'move documents'], repoPath);
+    await gitExec(['config', 'merge.directoryRenames', 'true'], repoPath);
+    const currentHead = await head();
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const globalConfig = await gitInternalPath('test-global');
+    const destination = 'manual/preferences';
+    if (source === 'linked global') {
+      await fs.symlink(path.relative(path.dirname(globalConfig), path.join(repoPath, destination)), globalConfig, 'file');
+    }
+    vi.stubEnv('GIT_CONFIG_GLOBAL', globalConfig);
+    vi.stubEnv('GIT_CONFIG_SYSTEM', source === 'system' ? destination : await gitInternalPath('test-system'));
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
+    try {
+      const rewind = await plan(deleted);
+      if (source === 'outside') {
+        await executeCodexFileRewindPlan(rewind);
+        expect(await readFile(destination)).toBe('[fixture]\n\tvalue = before\n');
+        return;
+      }
+      const commitThreadRollback = vi.fn();
+      const observeGit = vi.fn(isolatedGitExec);
+      await expect(executeCodexFileRewindPlanWithThreadRollback(
+        rewind, 'sess-1', { commitThreadRollback }, { gitExec: observeGit },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('目录重命名') });
+      expect(observeGit.mock.calls.some(([args]) => ['revert', 'update-ref'].includes(args[0]))).toBe(false);
+      expect(commitThreadRollback).not.toHaveBeenCalled();
+      expect(await head()).toBe(currentHead);
+      expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+      await expect(readFile(destination)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
 
   it.each(['current', 'revert'] as const)(
     'stops before mutation when the %s side can relocate a path and filters are configured',

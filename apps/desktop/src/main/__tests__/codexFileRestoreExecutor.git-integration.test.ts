@@ -707,14 +707,14 @@ describe('executeCodexFileRestorePlan', () => {
     }
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
-  it('rejects restoring a tracked implicit attribute source through the info attributes symlink', async () => {
+  it.each(['info', 'system'] as const)('rejects restoring a tracked implicit attribute source through the %s attributes symlink', async (source) => {
     const attributesFile = 'config/attributes';
     await writeFile(attributesFile, '*.dat filter=fixture\n');
     await writeFile('asset.dat', 'baseline\n');
     await commitAll('seed implicit attributes');
-    const infoAttributes = await gitInternalPath('info/attributes');
-    await fs.mkdir(path.dirname(infoAttributes), { recursive: true });
-    await fs.symlink(path.relative(path.dirname(infoAttributes), path.join(repoPath, attributesFile)), infoAttributes);
+    const link = await gitInternalPath(source === 'info' ? 'info/attributes' : 'system-attributes');
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink(path.relative(path.dirname(link), path.join(repoPath, attributesFile)), link);
     const baselineCommit = await shadowSavepoint('turn-start');
     await writeFile(attributesFile, '# cleared\n');
     await writeFile('asset.dat', 'edited\n');
@@ -724,7 +724,10 @@ describe('executeCodexFileRestorePlan', () => {
     const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
     const commitThreadRollback = vi.fn();
     const restoreCalls: string[][] = [];
-    const observeGitExec = (...args: Parameters<typeof isolatedGitExec>) => {
+    const observeGitExec = async (...args: Parameters<typeof isolatedGitExec>) => {
+      if (source === 'system' && args[0][0] === 'var' && args[0][1] === 'GIT_ATTR_SYSTEM') {
+        return { stdout: `${link}\n`, stderr: '' };
+      }
       if (args[0][0] === 'restore') restoreCalls.push([...args[0]]);
       return isolatedGitExec(...args);
     };
