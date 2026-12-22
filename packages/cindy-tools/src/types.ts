@@ -1,4 +1,5 @@
 import type { NavIconResult, NavIconWarning } from '@cindy/plugin-protocol/nav-icon';
+import type { PluginAgentSource } from '@cindy/plugin-protocol';
 import type { z } from 'zod';
 import type { ForgeSimulationScenario } from './ghost/forgeSimulationSchema.js';
 
@@ -394,7 +395,7 @@ export type PluginAutomationHostAction = { action: 'read' } | { action: 'select'
 
 export interface CindyGhostsMcpDeps {
   searchMarket?(query: string, device?: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
-  installMarket?(request: { pluginId: string; releaseId: string }, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  installMarket?(request: { pluginId: string; releaseId: string; source?: PluginAgentSource }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   updateMarket?(request: {
     pluginId: string; releaseId: string; ghostId: string; namespace: string | null; device?: string;
   }, signal?: AbortSignal): Promise<Record<string, unknown>>;

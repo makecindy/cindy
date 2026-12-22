@@ -37,6 +37,7 @@ import {
   REVIEW_LIVE_DELIVERY,
   ASYNC_QUESTION_ANSWER,
   MAIN_OWNED_SEND_CONTEXT,
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -66,7 +67,7 @@ import {
   botRuntimeSkillPolicy,
   isolatedBotProfile,
 } from '../base-agent.js';
-import { skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
+import { canonicalSkillPathAsync, skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
 import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
@@ -7012,8 +7013,9 @@ assertRouteCurrent();
 
     const toTurnInput = async (
       content: UserMessage['content'],
+      action: 'send' | 'steer',
+      sendOpts?: SendOptions,
       pinnedSkill?: PinnedSkillInvocation,
-      sourceContent?: UserMessage['content'],
     ): Promise<UserInput[]> => {
       const inputOptions: ToAppServerInputOptions = {
         supportsLocalAudio: supportsLocalAudioInput(),
@@ -7041,10 +7043,10 @@ assertRouteCurrent();
         return toAppServerInput(content, opts.workingDir, inputOptions);
       }
 
-      const slash = parseLeadingSlashToken(
-        (pinnedSkill && typeof sourceContent === 'string' ? sourceContent : content).trim(),
-      );
+      const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT];
+      const wireSlash = parseLeadingSlashToken(content.trim());
       if (pinnedSkill) {
+        const slash = typeof sourceContent === 'string' ? parseLeadingSlashToken(sourceContent.trim()) : wireSlash;
         const normalizedSlashName = slash?.name.toLowerCase();
         const normalizedSkillName = pinnedSkill.name.toLowerCase();
         if (
@@ -7059,33 +7061,60 @@ assertRouteCurrent();
           name: pinnedSkill.name,
           path: pinnedSkill.path,
         }];
-        const wireSlash = parseLeadingSlashToken(content.trim());
         const prompt = (wireSlash?.name.toLowerCase() === normalizedSlashName
           ? wireSlash.rest
           : content).trim();
         if (prompt) inputs.push({ type: 'text', text: prompt });
         return inputs;
       }
+
+      const context = sendOpts?.[MAIN_OWNED_SEND_CONTEXT];
+      const localSource = context?.origin.kind === 'desktop'
+        && !opts.remoteHostId && !hosted && !isolatedBotProfile(opts.botRuntimeProfile)
+        && (!sendOpts?.origin || sendOpts.origin.kind === 'user' && !sendOpts.origin.surface)
+        && !sendOpts?.[ASYNC_QUESTION_ANSWER] && !sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]
+        ? context.rawChannelText
+        : undefined;
+      const slash = localSource === undefined ? wireSlash : parseLeadingSlashToken(localSource.trim());
       if (!slash) return toAppServerInput(content, opts.workingDir);
 
+      const timeout = localSource === undefined ? undefined : new AbortController();
+      const lookupSignal = timeout && sendOpts?.signal
+        ? AbortSignal.any([timeout.signal, sendOpts.signal])
+        : timeout?.signal;
+      const timer = timeout && setTimeout(() => timeout.abort(), CRITICAL_THREAD_RPC_TIMEOUT_MS);
       try {
-        const { skills } = await listSessionSkills();
+        rejectIfCancelled(sendOpts, action);
+        const { skills } = localSource === undefined
+          ? await listSessionSkills()
+          : await awaitCodexRouteSelection(listSessionSkills(CRITICAL_THREAD_RPC_TIMEOUT_MS), lookupSignal);
         const skill = selectInvocableCodexSkill(
           guestSkillAllowed ? skills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope)) : skills,
           slash.name,
         );
         if (!skill) return toAppServerInput(content, opts.workingDir);
+        if (localSource !== undefined && disabledSkillSnapshot.length > 0) {
+          rejectIfCancelled(sendOpts, action);
+          const identity = await awaitCodexRouteSelection(canonicalSkillPathAsync(skill.path), lookupSignal);
+          if (disabledSkillSnapshot.includes(identity)) return toAppServerInput(content, opts.workingDir);
+        }
 
         const inputs: UserInput[] = [{ type: 'skill', name: skill.name, path: skill.path }];
-        const prompt = slash.rest.trim() || skill.interface?.defaultPrompt?.trim() || '';
+        const defaultPrompt = skill.interface?.defaultPrompt?.trim();
+        const prompt = wireSlash?.name.toLowerCase() === slash.name.toLowerCase()
+          ? wireSlash.rest.trim() || defaultPrompt
+          : content;
         if (prompt) inputs.push({ type: 'text', text: prompt });
         return inputs;
       } catch (err) {
+        rejectIfCancelled(sendOpts, action);
         log.warn('failed to resolve leading slash as Codex skill, sending literal text', {
           name: slash.name,
           error: String(err),
         });
         return toAppServerInput(content, opts.workingDir);
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     };
 
@@ -13556,19 +13585,20 @@ assertRouteCurrent();
         try {
           turnInput = await toTurnInput(
             withLibraryNativeReadContext(message.content, mutableLibraryRoot, mutableExtraDirs),
+            'send',
+            sendOpts,
             sendOpts?.[PINNED_SKILL_INVOCATION],
-            sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT],
           );
+          if (rejectClosedOrCancelledSend(sendOpts, 'after input preparation')) {
+            isTurnStartPending = false;
+            abandonBufferedTurns('send cancelled after input preparation');
+            flushDeferredTerminalTurnCompletionsIfIdle();
+            return;
+          }
         } catch (e) {
           isTurnStartPending = false;
           flushDeferredTerminalTurnCompletionsIfIdle();
           throw e;
-        }
-        if (rejectClosedOrCancelledSend(sendOpts, 'after input preparation')) {
-          isTurnStartPending = false;
-          abandonBufferedTurns('send cancelled after input preparation');
-          flushDeferredTerminalTurnCompletionsIfIdle();
-          return;
         }
         const autoReviewIntent = (sendOpts as CodexInternalSendOptions | undefined)?.[
           CODEX_AUTO_REVIEW_INTENT
@@ -14080,7 +14110,7 @@ assertRouteCurrent();
           yieldCapacityBackoffToDesktopSteer(sendOpts);
           throw new Error('No active Codex turn to steer');
         }
-        const input = await toTurnInput(message.content);
+        const input = await toTurnInput(message.content, 'steer', sendOpts);
         rejectIfCancelled(sendOpts, 'steer');
         if (closed) {
           throw new Error('No active Codex turn to steer: session is closed');

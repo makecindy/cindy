@@ -9979,12 +9979,13 @@ export function registerGhostIpc(
     },
     market: {
       installSource: true,
+      captureInstallationReporter: () => requireRemotePluginManagementServices().market.captureInstallationReporter?.() ?? null,
       snapshot: legacy => requireRemotePluginManagementServices().market.snapshot(legacy),
       query: input => requireRemotePluginManagementServices().market.query!(input),
       recommendations: publishers => requireRemotePluginManagementServices().market.recommendations!(publishers),
       detail: id => requireRemotePluginManagementServices().market.detail(id),
-      install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
-        requireRemotePluginManagementServices().market.install(id, options, prompt, assertCurrent, assertScope, remoteOperation),
+      install: (id, options, prompt, assertCurrent, assertScope, remoteOperation, statistics) =>
+        requireRemotePluginManagementServices().market.install(id, options, prompt, assertCurrent, assertScope, remoteOperation, statistics),
       installedOperations: (items, controller, live) => {
         const services = requireRemotePluginManagementServices();
         return services.market.installedOperations ? services.market.installedOperations(items, controller, live)
