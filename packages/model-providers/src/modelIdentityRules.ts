@@ -37,8 +37,13 @@ const HYPHEN_CLAUDE_VERSION = /^((?:[^/]*\/)?claude-(?:opus|sonnet|haiku|fable|m
 export function matchAllowedModelId(raw: string, allowed: ReadonlySet<string>): string | undefined {
   const matched = matchAllowedModel(raw, allowed, prefixes);
   if (matched) return matched;
-  const dotted = raw.trim().replace(HYPHEN_CLAUDE_VERSION, '$1$2.$3');
-  return dotted === raw.trim() ? undefined : matchAllowedModel(dotted, allowed, prefixes);
+  for (const candidate of modelCandidates(raw).primary) {
+    const dotted = candidate.replace(HYPHEN_CLAUDE_VERSION, '$1$2.$3');
+    if (dotted === candidate) continue;
+    const hit = matchAllowedModel(dotted, allowed, prefixes);
+    if (hit) return hit;
+  }
+  return undefined;
 }
 
 const GEMINI_TOKEN = /(?:^|[/._\s-])gemini(?:$|[/._\s\d-])/i;
@@ -46,7 +51,8 @@ const GEMINI_TOKEN = /(?:^|[/._\s-])gemini(?:$|[/._\s\d-])/i;
 export function isGeminiModel(model: { id?: string | null; displayName?: string | null }): boolean {
   const id = model.id?.trim() ?? '';
   const displayName = model.displayName ?? '';
-  return modelFamily({ id, displayName }) === 'google' && (GEMINI_TOKEN.test(id) || GEMINI_TOKEN.test(displayName));
+  const named = identity.family(id) === 'other' ? displayName : id;
+  return modelFamily({ id, displayName }) === 'google' && GEMINI_TOKEN.test(named);
 }
 
 export function sameModelKey(id: string): string {

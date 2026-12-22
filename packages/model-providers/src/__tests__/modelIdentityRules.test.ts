@@ -10,6 +10,11 @@ describe('matchAllowedModelId', () => {
     expect(matchAllowedModelId('claude-sonnet-4.6', new Set(['claude-sonnet-4-6']))).toBe('claude-sonnet-4-6');
   });
 
+  it('matches region and Bedrock forms against dotted policy ids', () => {
+    expect(matchAllowedModelId('us.anthropic.claude-opus-4-5', new Set(['claude-opus-4.5']))).toBe('claude-opus-4.5');
+    expect(matchAllowedModelId('global.anthropic.claude-sonnet-4-6-v1:0', new Set(['claude-sonnet-4.6']))).toBe('claude-sonnet-4.6');
+  });
+
   it('does not match a different version', () => {
     expect(matchAllowedModelId('claude-sonnet-4-5', new Set(['claude-sonnet-4.6']))).toBeUndefined();
   });
@@ -28,6 +33,7 @@ describe('isGeminiModel', () => {
     expect(isGeminiModel({ id: 'lyria-2' })).toBe(false);
     expect(isGeminiModel({ id: 'gemma-3', displayName: 'Gemma 3' })).toBe(false);
     expect(isGeminiModel({ id: 'claude-sonnet-4-6', displayName: 'Gemini' })).toBe(false);
+    expect(isGeminiModel({ id: 'gemma-3-27b', displayName: 'Gemini Gemma' })).toBe(false);
   });
 });
 
