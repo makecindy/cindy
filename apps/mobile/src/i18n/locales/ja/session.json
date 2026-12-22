@@ -613,6 +613,7 @@
     "worktreeBranchSyncFailed": "保存済みのソースブランチを確認できません。ブランチを再選択してください",
     "worktreeSettingsSyncFailed": "worktree の既定設定を保存できませんでした。現在の選択で続行できます。",
     "worktreeBranchesRetry": "ブランチを読み込めません。タップして再試行",
+    "worktreeBranchesEmpty": "選択できるブランチがありません。タップして更新",
     "worktreeDetecting": "環境を検出中…",
     "worktreeRecovering": "接続を復旧中です。自動的に再試行しています…",
     "worktreeGitMissing": "git が検出されません。先にインストールしてください",

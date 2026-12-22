@@ -613,6 +613,7 @@
     "worktreeBranchSyncFailed": "Branch sumber yang tersimpan tidak bisa dipastikan — pilih ulang branch",
     "worktreeSettingsSyncFailed": "Pengaturan bawaan worktree gagal disimpan. Pilihan saat ini tetap bisa dipakai.",
     "worktreeBranchesRetry": "Branch tidak bisa dimuat. Ketuk untuk coba lagi",
+    "worktreeBranchesEmpty": "Tidak ada branch yang tersedia. Ketuk untuk memuat ulang",
     "worktreeDetecting": "Mendeteksi lingkungan…",
     "worktreeRecovering": "Menyambungkan ulang; mencoba lagi otomatis…",
     "worktreeGitMissing": "Git tidak terdeteksi. Pasang dulu.",
