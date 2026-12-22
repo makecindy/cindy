@@ -76,14 +76,7 @@ export function createBranchSyncHandlers<Event>(deps: {
   }
 
   async function wait(operationId: string): Promise<BranchSyncReply> {
-    const operation = operations.get(operationId)!;
-    const ready = deps.resultReady?.(operationId, operation.outcome);
-    const result = ready
-      ? operation.outcome.then(async (outcome) => {
-          await ready;
-          return outcome;
-        })
-      : operation.outcome;
+    const result = operations.get(operationId)!.outcome;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const pending = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), 10_000);
@@ -169,8 +162,12 @@ export function createBranchSyncHandlers<Event>(deps: {
             (result) => ({ result }),
             (error: unknown) => ({ error }),
           );
-        operations.set(id, { scope, req, outcome });
-        void outcome.then(() => {
+        const ready = deps.resultReady?.(id, outcome);
+        const deliverable: Promise<Outcome> = ready
+          ? Promise.all([outcome, ready]).then(([settled]) => settled, (error: unknown) => ({ error }))
+          : outcome;
+        operations.set(id, { scope, req, outcome: deliverable });
+        void deliverable.then(() => {
           activeOperations -= 1;
           const timer = setTimeout(() => forgetCompleted(id), 5 * 60_000);
           timer.unref?.();
