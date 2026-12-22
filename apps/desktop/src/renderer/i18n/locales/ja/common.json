@@ -13925,6 +13925,7 @@
     "backToSessions": "タスクに戻る",
     "taskAttentionCount": "確認が必要なタスク：{{count}}",
     "teammateUnreadCount": "未読のチャット：{{count}}",
+    "teammateUnreadMessageCount_other": "未読メッセージ {{count}} 件",
     "vendorReadiness": {
       "loading": "利用可否を確認中",
       "ready": "準備完了",
