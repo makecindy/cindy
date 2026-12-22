@@ -4,6 +4,7 @@ import {
   canStagePeerMedia,
   installPeerFileDownload,
   peerMediaUri,
+  protectPeerMedia,
   recordPeerMedia,
   releasePeerMedia,
   tryMobilePeerFile,
@@ -78,6 +79,24 @@ describe("peer file staging ownership", () => {
     await tryMobilePeerFile('device', 'url', undefined, 43, metadata);
     expect(peer).toHaveBeenLastCalledWith('device', 'url', undefined, 43, metadata, undefined);
     remove();
+  });
+  it("pauses staging TTL while protected and disposes immediately on close when requested", () => {
+    vi.useFakeTimers();
+    const dispose = vi.fn();
+    recordPeerMedia(
+      { ossKey: "", size: 128, mimeType: "audio/mpeg" },
+      "file:///staging/long-track.mp3",
+      dispose,
+    );
+    const release = protectPeerMedia("file:///staging/long-track.mp3", true);
+    expect(release).not.toBeNull();
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(dispose).not.toHaveBeenCalled();
+    releasePeerMedia("file:///staging/long-track.mp3");
+    expect(dispose).not.toHaveBeenCalled();
+    release!();
+    release!();
+    expect(dispose).toHaveBeenCalledTimes(1);
   });
 });
 

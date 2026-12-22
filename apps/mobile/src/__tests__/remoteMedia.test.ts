@@ -580,3 +580,165 @@ it('keeps a leased file player alive across native idle expiry, then closes on r
     expect(destroy).toHaveBeenCalledOnce();
   } finally { release?.(); vi.useRealTimers(); }
 });
+
+describe('managed local audio loopback bridging', () => {
+  it('streams staged peer audio files over a controlled loopback URL and disposes the staging file on release', async () => {
+    const { clearPeerMedia, recordPeerMedia } = await import('@/device-link/peerFileRegistry');
+    const { resolveMediaPlayerBaseUrl } = await import('@/session/mediaPlayerWebViewHtml');
+    vi.useFakeTimers();
+    const staged = { ossKey: '', size: 128_000, mimeType: 'audio/mpeg' };
+    const dispose = vi.fn();
+    const stagedUri = 'file:///staging/file-peer/desktop-note.mp3';
+    recordPeerMedia(staged, stagedUri, dispose);
+    const loopbackUrl = `http://127.0.0.1:41234/${'a'.repeat(43)}`;
+    let open = true;
+    let releaseFile: (() => void) | null | undefined;
+    const close = vi.fn(async () => {
+      if (!open) return;
+      open = false;
+      releaseFile?.();
+    });
+    const openLocalAudioStream = vi.fn(async (options) => {
+      releaseFile = options.protectLocalFile?.();
+      return {
+        url: loopbackUrl,
+        size: options.size ?? staged.size,
+        isOpen: () => open,
+        retain: () => () => undefined,
+        close,
+      };
+    });
+    try {
+      const resolved = await resolveMobileRemoteMedia(
+        { kind: 'audio', url: 'xdt-file://open?path=C%3A%5Caudio%5Cdesktop-note.mp3' },
+        { fetchRemoteMedia: async () => staged, presignGet: vi.fn(), openLocalAudioStream },
+      );
+      expect(resolved.url).toBe(loopbackUrl);
+      expect(resolveMediaPlayerBaseUrl(resolved.url)).toBe('http://127.0.0.1:41234/');
+      expect(resolved.previewable).toBe(true);
+      expect(openLocalAudioStream).toHaveBeenCalledWith(expect.objectContaining({
+        uri: stagedUri,
+        mimeType: 'audio/mpeg',
+        size: staged.size,
+      }));
+      const releasePlayback = resolved.protectLocalFile!();
+      vi.advanceTimersByTime(10 * 60_000);
+      expect(dispose).not.toHaveBeenCalled();
+      expect(isResolvedRemoteMediaFresh(resolved, Date.now() - 10 * 60_000)).toBe(true);
+      releasePlayback();
+      expect(close).toHaveBeenCalledOnce();
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(isResolvedRemoteMediaFresh(resolved)).toBe(false);
+    } finally {
+      clearPeerMedia();
+      vi.useRealTimers();
+    }
+  });
+
+  it('streams local Agent-Net cached audio receipts over loopback HTTP and releases disk cache protection on close', async () => {
+    const releaseCache = vi.fn();
+    const loopbackUrl = `http://127.0.0.1:41235/${'b'.repeat(43)}`;
+    let open = true;
+    let releaseProtected: (() => void) | null | undefined;
+    const close = vi.fn(async () => {
+      open = false;
+      releaseProtected?.();
+    });
+    const openLocalAudioStream = vi.fn(async (options) => {
+      releaseProtected = options.protectLocalFile?.();
+      return { url: loopbackUrl, size: 65_536, isOpen: () => open, close };
+    });
+    const presignGet = vi.fn(async () => localAgentNetMediaReceipt({
+      getUrl: 'file:///cache/agent-net-1/recording.bin',
+      expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      protectLocalFile: () => releaseCache,
+    }));
+    const resolved = await resolveMobileRemoteMedia(
+      { kind: 'audio', url: 'xdt-file://open?path=C%3A%5Caudio%5Crecording.flac' },
+      {
+        fetchRemoteMedia: async () => ({ ossKey: 'agent-net:key', size: 65_536, mimeType: 'application/octet-stream' }),
+        presignGet,
+        openLocalAudioStream,
+      },
+    );
+    expect(resolved.url).toBe(loopbackUrl);
+    expect(resolved.mimeType).toBe('audio/flac');
+    expect(resolved.previewable).toBe(true);
+    const release = resolved.protectLocalFile!();
+    expect(releaseCache).not.toHaveBeenCalled();
+    release();
+    expect(close).toHaveBeenCalledOnce();
+    expect(releaseCache).toHaveBeenCalledOnce();
+  });
+
+  it('releases staged audio and throws when loopback streaming is unavailable, while falling back to HTTPS for cacheDownload', async () => {
+    const { clearPeerMedia, recordPeerMedia } = await import('@/device-link/peerFileRegistry');
+    const disposePeer = vi.fn();
+    const stagedPeer = { ossKey: '', size: 4096, mimeType: 'audio/wav' };
+    recordPeerMedia(stagedPeer, 'file:///staging/unplayable.wav', disposePeer);
+    try {
+      await expect(resolveMobileRemoteMedia(
+        { kind: 'audio', url: 'xdt-file://open?path=%2Ftmp%2Funplayable.wav' },
+        {
+          fetchRemoteMedia: async () => stagedPeer,
+          presignGet: vi.fn(),
+          openLocalAudioStream: async () => null,
+        },
+      )).rejects.toThrow('LOCAL_AUDIO_STREAM_UNAVAILABLE');
+      expect(disposePeer).toHaveBeenCalledOnce();
+
+      const disposeDownload = vi.fn();
+      const downloaded = { ossKey: '', size: 4096, mimeType: 'audio/mpeg' };
+      recordPeerMedia(downloaded, 'file:///staging/downloaded.mp3', disposeDownload);
+      const fallback = await resolveMobileRemoteMedia(
+        { kind: 'audio', url: 'xdt-file://open?path=%2Ftmp%2Fdownloaded.mp3' },
+        {
+          fetchRemoteMedia: async () => ({
+            ossKey: 'oss/audio',
+            size: 4096,
+            mimeType: 'audio/mpeg',
+            cacheDownload: async () => downloaded,
+          }),
+          presignGet: async () => ({
+            getUrl: 'https://oss.example/downloaded.mp3',
+            expiresAt: '2099-01-01T00:00:00.000Z',
+          }),
+          openLocalAudioStream: async () => null,
+        },
+      );
+      expect(fallback.url).toBe('https://oss.example/downloaded.mp3');
+      expect(disposeDownload).toHaveBeenCalledOnce();
+    } finally {
+      clearPeerMedia();
+    }
+  });
+
+  it('leaves HTTPS and existing loopback Agent-Net audio streams untouched', async () => {
+    const openLocalAudioStream = vi.fn();
+    const httpsAudio = await resolveMobileRemoteMedia(
+      { kind: 'audio', url: 'xdt-file://open?path=%2Ftmp%2Fclip.mp3' },
+      {
+        fetchRemoteMedia: async () => ({ ossKey: 'oss/clip', size: 1024, mimeType: 'audio/mpeg' }),
+        presignGet: async () => ({ getUrl: 'https://oss.example/clip.mp3', expiresAt: '2099-01-01T00:00:00.000Z' }),
+        openLocalAudioStream,
+      },
+    );
+    expect(httpsAudio.url).toBe('https://oss.example/clip.mp3');
+
+    const loopbackUrl = `http://127.0.0.1:41236/${'c'.repeat(43)}`;
+    const loopbackAudio = await resolveMobileRemoteMedia(
+      { kind: 'audio', url: 'xdt-file://open?path=%2Ftmp%2Fstream.mp3' },
+      {
+        fetchRemoteMedia: async () => ({ ossKey: 'agent-net/clip', size: 1024, mimeType: 'audio/mpeg' }),
+        presignGet: async () => localAgentNetMediaReceipt({
+          getUrl: loopbackUrl,
+          expiresAt: '2099-01-01T00:00:00.000Z',
+          protectLocalFile: () => () => undefined,
+        }),
+        openLocalAudioStream,
+      },
+    );
+    expect(loopbackAudio.url).toBe(loopbackUrl);
+    expect(openLocalAudioStream).not.toHaveBeenCalled();
+  });
+});

@@ -364,4 +364,34 @@ describe('full-screen audio attachment controls', () => {
     expect(runtime.share).toHaveBeenCalledWith('file:///tmp/clip.webm', { mimeType: 'video/webm' });
     expect(releaseOriginal).toHaveBeenCalledTimes(1);
   });
+
+  it('closes an unused audio stream when unmounted before resolution settles and releases on retry and close', async () => {
+    runtime.os = 'android';
+    const closeUnused = vi.fn();
+    let resolvePending!: (value: { url: string; mimeType: string; closeUnusedStream: () => void }) => void;
+    const pendingResolve = vi.fn(() => new Promise<{ url: string; mimeType: string; closeUnusedStream: () => void }>((res) => {
+      resolvePending = res;
+    }));
+    act(() => root.render(<RemoteAttachmentPreview name="Pending.mp3" mediaKind="audio" resolve={pendingResolve} onClose={vi.fn()} />));
+    act(() => root.render(null));
+    await act(async () => {
+      resolvePending({ url: `http://127.0.0.1:41238/${'e'.repeat(43)}`, mimeType: 'audio/mpeg', closeUnusedStream: closeUnused });
+    });
+    expect(closeUnused).toHaveBeenCalledOnce();
+
+    const releaseFirst = vi.fn();
+    const releaseSecond = vi.fn();
+    const resolveLoopback = vi.fn(async (_signal: AbortSignal, force?: boolean) => force
+      ? { url: `http://127.0.0.1:41239/${'f'.repeat(43)}`, mimeType: 'audio/mpeg', protectLocalFile: () => releaseSecond }
+      : { url: `http://127.0.0.1:41238/${'e'.repeat(43)}`, mimeType: 'audio/mpeg', protectLocalFile: () => releaseFirst });
+    await act(async () => root.render(<RemoteAttachmentPreview name="Desktop.mp3" mediaKind="audio" resolve={resolveLoopback} onClose={vi.fn()} />));
+    emit('error');
+    await act(async () => node('attachmentPreviewRetry').onPress());
+    expect(releaseFirst).toHaveBeenCalledOnce();
+    expect(releaseSecond).not.toHaveBeenCalled();
+    emit('ready', { duration: 12, canSeek: true });
+    expect(node('audioToggle').disabled).toBe(false);
+    await act(async () => root.render(null));
+    expect(releaseSecond).toHaveBeenCalledOnce();
+  });
 });

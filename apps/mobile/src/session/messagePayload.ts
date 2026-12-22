@@ -67,8 +67,8 @@ export async function resolveAttachmentPreviewSource(
   forceRefresh = false,
   videoCompat?: FilePeerVideoCompat,
 ) {
-  const audio = payload.kind === 'media' && payload.media.kind === 'audio';
-  if (payload.kind === 'media' && (audio
+  const directAudio = payload.kind === 'media' && payload.media.kind === 'audio';
+  if (payload.kind === 'media' && (directAudio
     ? isDirectPreviewableMediaUrl(payload.media.url)
     : payload.media.previewable && isPayloadDirectPreviewableUrl(payload.media.url))) {
     return { url: payload.media.url, mimeType: payload.media.mimeType };
@@ -76,6 +76,9 @@ export async function resolveAttachmentPreviewSource(
   if (!resolve) throw new Error('MEDIA_SOURCE_MISSING');
   const source = payload.kind === 'file' ? payload.sourcePath! : payload.media.url;
   const url = toRemoteAttachmentUrl(source);
+  const audio = payload.kind === 'media'
+    ? payload.media.kind === 'audio'
+    : attachmentPreviewKind(payload.title) === 'audio' || attachmentPreviewKind(previewSourceName(url, '')) === 'audio';
   const video = payload.kind === 'media'
     ? payload.media.kind === 'video'
     : attachmentPreviewKind(payload.title) === 'video' || attachmentPreviewKind(previewSourceName(url, '')) === 'video';
