@@ -560,29 +560,38 @@ async function resolveForkNativeSource(
   if (!historyTarget && invalidated && !rebuildBoundary) {
     throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
   }
-  const acpRewindMarker = !historyTarget && source.agentKind === 'acp' && rebuildBoundary?.rewound
-    ? invalidated
-    : undefined;
   const nextSwitch = await client.queryOne<{
     content: string;
-    rewind_at: number | null;
     created_at: number;
     rowid: number;
   }>(
-    `SELECT content, rewind_at, created_at, rowid FROM messages
+    `SELECT content, created_at, rowid FROM messages
       WHERE session_id = ?
         AND role = 'agent_switch'
         AND (created_at > ? OR (created_at = ? AND rowid > ?))
-        AND (rewind_at IS NULL OR ? = 1)
+        AND rewind_at IS NULL
       ORDER BY created_at ASC, rowid ASC
       LIMIT 1`,
-    [...positionParams, acpRewindMarker ? 1 : 0],
+    positionParams,
   );
-  if (
-    acpRewindMarker &&
-    (nextSwitch ? nextSwitch.rewind_at != null : !canRecoverLocalAcpRewind(source, acpRewindMarker))
-  ) {
-    throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
+  // An ACP rewind marker (whatever the engine is now) may have hidden an engine switch between
+  // the target and the marker; the engine that produced the target is then unknown. Only switches
+  // before the first marker matter: later ones are beyond the copied prefix.
+  if (!historyTarget && invalidated && rebuildBoundary?.rewound &&
+      (source.agentKind === 'acp' || rebuildBoundary.sourceAgentKind === 'acp')) {
+    const hiddenSwitch = await client.queryOne<{ id: string }>(
+      `SELECT id FROM messages
+        WHERE session_id = ?
+          AND role = 'agent_switch'
+          AND rewind_at IS NOT NULL
+          AND (created_at > ? OR (created_at = ? AND rowid > ?))
+          AND (created_at < ? OR (created_at = ? AND rowid < ?))
+        LIMIT 1`,
+      [...positionParams, invalidated.created_at, invalidated.created_at, invalidated.rowid],
+    );
+    if (hiddenSwitch || (source.agentKind === 'acp' && !canRecoverLocalAcpRewind(source, invalidated))) {
+      throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
+    }
   }
   const rewindMarker = !invalidated || rebuildBoundary?.rewound
     ? invalidated
