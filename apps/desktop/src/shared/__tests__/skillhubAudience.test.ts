@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { parseSkillAudience, skillAudienceFromServer, skillAudienceRequest } from '../skillhubAudience';
+import { isMissingSkillAudienceRoute, parseSkillAudience, skillAudienceFromServer, skillAudienceRequest } from '../skillhubAudience';
 
 describe('Skill team visibility', () => {
+  it.each([
+    [404, 'HTTP_404', 'Not Found', true],
+    [404, 'ROUTE_NOT_FOUND', 'Not Found', true],
+    [404, 'NOT_FOUND', '资源不存在', true],
+    [404, 'NOT_FOUND', '版本不存在', false],
+    [404, 'SKILL_NOT_FOUND', '资源不存在', false],
+    [403, 'NOT_FOUND', '资源不存在', false],
+  ] as const)('classifies missing audience routes by status and envelope (%i, %s, %s)', (statusCode, code, message, missing) => {
+    expect(isMissingSkillAudienceRoute({ statusCode, code, message })).toBe(missing);
+  });
+
   it('rejects empty, mixed and unsupported rules without widening to all', () => {
     for (const value of [
       { type: 'all', emails: ['a@example.com'] },

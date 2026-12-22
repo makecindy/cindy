@@ -597,6 +597,7 @@ describe('SkillPublishService', () => {
   it.each([
     [undefined, undefined],
     ['HTTP_404', 'AUDIENCE_UNSUPPORTED'],
+    ['NOT_FOUND', 'AUDIENCE_UNSUPPORTED'],
     ['SKILL_NOT_FOUND', 'REQUEST_REJECTED'],
     ['SKILL_DELETED', 'SKILL_DELETED'],
   ] as const)('sends a team identity audience once and handles v3 result %s', async (failure, expectedCode) => {
@@ -649,7 +650,7 @@ describe('SkillPublishService', () => {
           };
         }
         if (apiPath === '/api/skills-hub/v3/skills/publish/commit') {
-          if (failure) throw new ServerApiError(failure, 404, 'Skill not found');
+          if (failure) throw new ServerApiError(failure, 404, failure === 'NOT_FOUND' ? '资源不存在' : 'Skill not found');
           return {
             slug: 'lark-task',
             version: (opts?.body as { version: string }).version,

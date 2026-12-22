@@ -464,6 +464,22 @@ describe('SkillhubMarketService', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it.each([
+    { type: 'matchAny' as const, departmentIds: ['dept'] },
+    { type: 'matchAny' as const, membershipIds: ['member'] },
+  ])('stops a versioned write on the legacy missing-route response for %o', async (audience) => {
+    const { fetch, calls } = makeFetch([new ServerApiError('NOT_FOUND', 404, '资源不存在')]);
+    const service = new SkillhubMarketService({
+      fetch,
+      assertWriteAllowed: vi.fn(),
+      assertVisibilityAllowed: vi.fn(),
+      updateRegistryCatalogScope: vi.fn(async () => undefined),
+    });
+    await expect(service.setPublishedVisibility({ name: 'demo', visibility: 'shared', audience, expectedUpdatedAt: 'v' }))
+      .rejects.toMatchObject({ code: 'AUDIENCE_UNSUPPORTED' });
+    expect(calls).toHaveLength(1);
+  });
+
   it('updates installed scope for immediate moves and public-review transitions', async () => {
     const updateRegistryCatalogScope = vi.fn(async () => undefined);
     const { fetch } = makeFetch([
