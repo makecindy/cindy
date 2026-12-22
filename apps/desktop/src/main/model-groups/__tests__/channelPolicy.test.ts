@@ -9,6 +9,40 @@ const fact = (left: number): ModelGroupCandidateFacts => ({
 });
 
 describe('multi-channel upstream policy', () => {
+  it('applies each remote channel reserve independently while keeping the outer floor', () => {
+    const route: ModelGroupRoute = {
+      id: 'src:remote', name: 'GPT', strategy: 'order', reservePercent: 10,
+      parent: { id: 'sources', name: 'Sources' },
+      candidates: ['first/gpt', 'second/gpt'].map((model, index) => ({
+        agentKind: 'codex', providerId: 'relay', agentDeviceId: 'desk', model, reservePercent: index === 0 ? 30 : 5,
+      })),
+    };
+    const picked = pickModelGroupCandidate(route, [fact(20), fact(20)], { now: 0 });
+    expect(picked.index).toBe(1);
+    expect(picked.trace[0]).toMatchObject({ why: 'belowReserve', reservePercent: 30 });
+    expect(pickModelGroupCandidate(route, [fact(20), fact(9)], { now: 0 }).index).toBeNull();
+  });
+
+  it('keeps an ordinary remote channel eligible when its previously used standby sibling is inactive', () => {
+    const route: ModelGroupRoute = {
+      id: 'src:standby', name: 'GPT', strategy: 'rotate', parent: { id: 'sources', name: 'Sources' },
+      candidates: [
+        { agentKind: 'codex', providerId: 'relay', model: 'first/gpt' },
+        { agentKind: 'codex', providerId: 'relay', agentDeviceId: 'desk', model: 'second/gpt' },
+        { agentKind: 'codex', providerId: 'relay', agentDeviceId: 'desk', model: 'first/gpt', tier: 'fallback' },
+      ],
+    };
+    const local = modelGroupCandidateKey(route.candidates[0]);
+    const standby = modelGroupCandidateKey(route.candidates[2]);
+    const facts = [fact(40), fact(40), { ...fact(40), sameAccountFailoverFor: [local] }];
+    const picked = pickModelGroupCandidate(route, facts, { now: 0, keepKey: standby, lastPickedKey: local });
+    expect(picked.index).toBe(1);
+    expect(picked.trace[2]).toMatchObject({ state: 'standby', why: 'standby' });
+    expect(pickModelGroupCandidate(route, [{ ...fact(40), coolingUntilMs: 100 }, ...facts.slice(1)], {
+      now: 0, keepKey: standby,
+    }).index).toBe(2);
+  });
+
   it.each([
     ['order', false], ['order', true], ['weighted', false], ['weighted', true],
   ] as const)('keeps the effective reserve floor while picking a channel (%s, nested: %s)', (strategy, nested) => {

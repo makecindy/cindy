@@ -17,6 +17,7 @@ import {
 import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 import { nextCodexBucketStaleAtMs } from '@cindy/maker-shared/codex-usage-buckets';
 import { parsePluginQuotaWindowLabel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
+import { sharedQuotaMembers, type SharedQuotaAccounts } from './mobileSharedQuota';
 import { modelBrand } from '@cindy/model-providers/model-brand';
 import {
   MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX,
@@ -64,6 +65,7 @@ export interface MixedBalanceInput {
   localPickedAccounts?: ReadonlyMap<string, ReadonlyMap<string, boolean>>;
   model?: PluginQuotaModelRef | null;
   poolOf(deviceId: string | null, providerId: string): BalancePool | undefined;
+  sharedQuotaAccounts?: SharedQuotaAccounts;
   routeLeftOf(deviceId: string | null, providerId: string, accountId?: string, modelId?: string): number | null;
   expandedRouteId?: string;
   isShare(deviceId: string): boolean;
@@ -202,6 +204,13 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
       });
     };
     if (deviceId && input.isShare(deviceId)) {
+      const accounts = input.sharedQuotaAccounts?.get(deviceId);
+      if (accounts) {
+        const poolMembers = sharedQuotaMembers(
+          accounts, deviceId, providerId, input.memberName(deviceId, providerId), model, nowMs, onRefreshAt,
+        );
+        return { left: computeWeightedQuotaPool(poolMembers, nowMs).usableNowPercent, expiring: [], accounts: [], poolMembers };
+      }
       const fb = fallback();
       return {
         left: fb,

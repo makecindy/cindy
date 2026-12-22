@@ -67,6 +67,23 @@ struct TubeView: View {
       RoundedRectangle(cornerRadius: radius, style: .circular)
         .strokeBorder(source.emphasized ? WidgetPalette.ink2 : WidgetPalette.ink4, lineWidth: source.emphasized ? 1 : 0.5)
     }
+    .background {
+      let layers = min(2, max(0, (source.accountCount ?? 1) - 1))
+      ForEach((0..<layers).reversed(), id: \.self) { index in
+        let layer = CGFloat(index + 1)
+        RoundedRectangle(cornerRadius: radius, style: .circular)
+          .fill(WidgetPalette.wellBottom)
+          .overlay(RoundedRectangle(cornerRadius: radius, style: .circular)
+            .strokeBorder(WidgetPalette.ink4, lineWidth: 0.8))
+          .scaleEffect(1 - 0.08 * layer)
+          .offset(x: (width < 25 ? 3 : 4) * layer)
+          .clipShape(Path { path in
+            let rect = CGRect(x: 0, y: 0, width: width, height: height)
+            path.addRect(rect.insetBy(dx: -12, dy: 0))
+            path.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius))
+          }, style: FillStyle(eoFill: true))
+      }
+    }
     .background(alignment: .bottom) {
       if let tint, fraction > 0 {
         Ellipse()
@@ -166,6 +183,21 @@ struct SourceColumn: View {
   var stacked = false
   var coarseWhen = false
   var creditHeader = false
+  var expandable = false
+
+  @ViewBuilder private var chevron: some View {
+    if expandable {
+      Image(systemName: "chevron.right").font(.system(size: max(7, nameSize - 3), weight: .semibold))
+        .foregroundStyle(WidgetPalette.ink3)
+    }
+  }
+
+  @ViewBuilder private var count: some View {
+    if let label = source.countLabel {
+      Text(label).font(.system(size: 10, weight: .medium)).monospacedDigit()
+        .foregroundStyle(WidgetPalette.ink2).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+    }
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -176,13 +208,22 @@ struct SourceColumn: View {
       Group {
         if stacked {
           VStack(spacing: 4) {
-            LogoMark(source: source, size: nameSize + 1.5).foregroundStyle(WidgetPalette.ink)
-            Text(source.name).lineLimit(1).truncationMode(.tail)
+            HStack(spacing: 2) {
+              LogoMark(source: source, size: nameSize + 1.5).foregroundStyle(WidgetPalette.ink)
+              count
+            }
+            HStack(spacing: 2) {
+              Text(source.name).lineLimit(1).minimumScaleFactor(0.75).truncationMode(.tail)
+              chevron
+            }
+            .frame(height: nameSize + 2)
           }
         } else {
           HStack(spacing: 3) {
             LogoMark(source: source, size: 10).foregroundStyle(WidgetPalette.ink)
-            Text(source.name).lineLimit(1).truncationMode(.tail)
+            Text(source.name).lineLimit(1).minimumScaleFactor(0.8).truncationMode(.tail)
+            count
+            chevron
           }
         }
       }
@@ -227,7 +268,53 @@ struct QuotaWidgetView: View {
   let state: WidgetState
   let now: Date
   var pinnedCount = 0
+  var scope = ""
+  var path: [String] = []
+  var parent: WidgetSource? = nil
   @Environment(\.widgetFamily) private var family
+
+  @ViewBuilder
+  private func column(_ source: WidgetSource, _ build: (Bool) -> SourceColumn) -> some View {
+    if source.expandable {
+      Button(intent: ToggleQuotaGroupIntent(scope: scope, path: path + [source.id])) {
+        build(true).contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    } else {
+      build(false)
+    }
+  }
+
+  @ViewBuilder
+  private func header(_ parent: WidgetSource, trailing: String?, warn: Bool) -> some View {
+    HStack(spacing: 6) {
+      Button(intent: ToggleQuotaGroupIntent(scope: scope, path: Array(path.dropLast()))) {
+        HStack(spacing: 4) {
+          Image(systemName: "chevron.left").font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(WidgetPalette.ink3)
+          LogoMark(source: parent, size: 11).foregroundStyle(WidgetPalette.ink)
+          Text(parent.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(WidgetPalette.ink)
+            .lineLimit(1).minimumScaleFactor(0.8)
+          if let value = parent.value {
+            Text(value + (parent.unit ?? "")).font(.system(size: 11, weight: .medium)).monospacedDigit()
+              .foregroundStyle(WidgetPalette.ink3).lineLimit(1)
+          }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 20)
+        .background(Capsule().fill(WidgetPalette.tile))
+        .overlay(Capsule().strokeBorder(WidgetPalette.line, lineWidth: 0.5))
+        .contentShape(Capsule())
+      }
+      .buttonStyle(.plain)
+      Spacer(minLength: 4)
+      if let trailing {
+        Text(trailing).font(.system(size: 10.5, weight: warn ? .medium : .regular))
+          .foregroundStyle(warn ? WidgetPalette.warn : WidgetPalette.ink3).lineLimit(1)
+      }
+    }
+    .frame(height: 20)
+  }
 
   var body: some View {
     let format = WidgetFormat(snapshot: state.snapshot, now: now)
@@ -260,29 +347,45 @@ struct QuotaWidgetView: View {
       let subscriptions = rest.filter { $0.kind == "subscription" }
       let list = Array((sources.prefix(pinnedCount) + (subscriptions.isEmpty ? rest : subscriptions)).prefix(4))
       let stale = format.staleLabel(minimumHours: 6)
+      let credit = list.contains { $0.reserve && $0.value != nil && $0.unit != nil }
       VStack(spacing: 0) {
-        if let stale { StaleLine(text: stale).padding(.bottom, 4) }
+        if let parent {
+          header(parent, trailing: stale, warn: stale != nil).padding(.bottom, 4)
+        } else if let stale {
+          StaleLine(text: stale).padding(.bottom, 4)
+        }
         Spacer(minLength: 0)
         HStack(alignment: .top, spacing: 0) {
           ForEach(list) { source in
-            SourceColumn(source: source, format: format, tubeWidth: 22, tubeHeight: stale == nil ? 62 : 44,
-                         valueSize: 16, unitSize: 9.5, nameSize: 10, whenSize: 10, stacked: true, coarseWhen: true, creditHeader: list.contains { $0.reserve && $0.value != nil && $0.unit != nil })
+            column(source) { expandable in
+              SourceColumn(source: source, format: format, tubeWidth: 22, tubeHeight: stale == nil && parent == nil ? 62 : 44,
+                           valueSize: 16, unitSize: 9.5, nameSize: 10, whenSize: 10, stacked: true, coarseWhen: true,
+                           creditHeader: credit, expandable: expandable)
+            }
           }
         }
       }
       .padding(EdgeInsets(top: 13, leading: 8, bottom: 12, trailing: 8))
     case .systemLarge:
       let list = Array(sources.prefix(7))
+      let credit = list.contains { $0.reserve && $0.value != nil && $0.unit != nil }
       VStack(spacing: 0) {
         let stale = format.staleLabel(minimumHours: 6) != nil
-        Text(format.updatedLabel())
-          .font(.system(size: 11, weight: stale ? .medium : .regular))
-          .foregroundStyle(stale ? WidgetPalette.warn : WidgetPalette.ink3)
-          .frame(maxWidth: .infinity, alignment: .trailing)
+        if let parent {
+          header(parent, trailing: format.updatedLabel(), warn: stale)
+        } else {
+          Text(format.updatedLabel())
+            .font(.system(size: 11, weight: stale ? .medium : .regular))
+            .foregroundStyle(stale ? WidgetPalette.warn : WidgetPalette.ink3)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
         HStack(alignment: .top, spacing: list.count > 6 ? 2 : 4) {
           ForEach(list) { source in
-            SourceColumn(source: source, format: format, tubeWidth: 38, tubeHeight: 140,
-                         valueSize: 20, unitSize: 12, nameSize: 10.5, whenSize: 10.5, stacked: true, creditHeader: list.contains { $0.reserve && $0.value != nil && $0.unit != nil })
+            column(source) { expandable in
+              SourceColumn(source: source, format: format, tubeWidth: 38, tubeHeight: parent == nil ? 140 : 130,
+                           valueSize: 20, unitSize: 12, nameSize: 10.5, whenSize: 10.5, stacked: true,
+                           creditHeader: credit, expandable: expandable)
+            }
           }
         }
         .padding(.top, 10)
@@ -292,14 +395,23 @@ struct QuotaWidgetView: View {
       .padding(EdgeInsets(top: 16, leading: 14, bottom: 14, trailing: 14))
     default:
       let list = Array(sources.prefix(6))
+      let stacked = list.count > 4 && list.contains { $0.countLabel != nil || $0.expandable }
       let stale = format.staleLabel(minimumHours: 6)
+      let credit = list.contains { $0.reserve && $0.value != nil && $0.unit != nil }
       VStack(spacing: 0) {
-        if let stale { StaleLine(text: stale).padding(.horizontal, 4).padding(.bottom, 4) }
+        if let parent {
+          header(parent, trailing: stale, warn: true).padding(.horizontal, 2).padding(.bottom, 4)
+        } else if let stale {
+          StaleLine(text: stale).padding(.horizontal, 4).padding(.bottom, 4)
+        }
         Spacer(minLength: 0)
         HStack(alignment: .top, spacing: 0) {
           ForEach(list) { source in
-            SourceColumn(source: source, format: format, tubeWidth: 28, tubeHeight: stale == nil ? 72 : 54,
-                         valueSize: 18, unitSize: 11, creditHeader: list.contains { $0.reserve && $0.value != nil && $0.unit != nil })
+            column(source) { expandable in
+              SourceColumn(source: source, format: format, tubeWidth: 28,
+                           tubeHeight: (stale == nil && parent == nil ? 72 : 54) - (stacked ? 20 : 0),
+                           valueSize: 18, unitSize: 11, stacked: stacked, creditHeader: credit, expandable: expandable)
+            }
           }
         }
       }

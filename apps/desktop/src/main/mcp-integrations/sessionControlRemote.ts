@@ -575,7 +575,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       sessionId: string;
       expectedGeneration?: number;
       patch: {
-        harness?: AgentKind;
+        harness?: EngineKind;
         agentDeviceId?: string | null;
         model?: string;
         modelGroup?: string | null;
@@ -591,7 +591,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         effectiveBoundary?: 'next_send';
         generation: number;
         effectiveProfile: NonNullable<SessionRuntimeSnapshot<EngineKind>['effectiveProfile']>;
-        pendingMutation: SessionRuntimeSnapshot['pendingMutation'];
+        pendingMutation: SessionRuntimeSnapshot<EngineKind>['pendingMutation'];
         permissionMode?: PermissionMode;
         modelGroup?: string;
         detached?: boolean;
@@ -623,7 +623,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
                 ...(raw.effectiveBoundary === 'next_send' ? { effectiveBoundary: 'next_send' as const } : {}),
                 generation: raw.generation,
                 effectiveProfile: raw.effectiveProfile as NonNullable<SessionRuntimeSnapshot<EngineKind>['effectiveProfile']>,
-                pendingMutation: (raw.pendingMutation ?? null) as SessionRuntimeSnapshot['pendingMutation'],
+                pendingMutation: (raw.pendingMutation ?? null) as SessionRuntimeSnapshot<EngineKind>['pendingMutation'],
                 ...(typeof raw.permissionMode === 'string'
                   ? { permissionMode: raw.permissionMode as PermissionMode }
                   : {}),

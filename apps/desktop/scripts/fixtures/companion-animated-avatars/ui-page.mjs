@@ -16,7 +16,7 @@ export default {
   async check(page, ui) {
     await page.waitForFunction((expected) => {
       const hosts = [...globalThis.document.querySelectorAll('[data-companion-portrait-state]')];
-      return hosts.length === expected && hosts.every((host) => host.childElementCount > 0);
+      return hosts.length === expected && hosts.every((host) => host.shadowRoot?.querySelector('svg')?.getBoundingClientRect().width > 0);
     }, PARTNERS * STATES.length);
     assert.equal(await page.locator('[data-partner]').count(), PARTNERS);
     const states = await page

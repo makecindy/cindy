@@ -4,9 +4,12 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  evaluateColdStartCredentialReadFailure,
   evaluateExplicitLoginVaultRecovery,
+  isUndecryptableCredentialError,
   probeSafeStorageRoundTrip,
   readAtomicSafeRecord,
+  UndecryptableCredentialError,
 } from '../authSafeStorageHealth';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile';
 
@@ -240,6 +243,78 @@ describe('authSafeStorageHealth', () => {
 
       atomicWriteFileSync(filepath, decision.previousCiphertext);
       expect(fs.readFileSync(filepath, 'utf8')).toBe(oldCiphertext);
+    });
+  });
+
+  describe('evaluateColdStartCredentialReadFailure', () => {
+    it('abandons cold-start recovery only when primary and backup fail to decrypt and the live probe passes', () => {
+      const decryptErr = new Error('decrypt failed');
+      const probe = vi.fn(() => ({ ok: true as const }));
+      expect(
+        evaluateColdStartCredentialReadFailure(
+          [{ status: 'decrypt-failed', ciphertext: 'OLD', error: decryptErr }, { status: 'absent' }],
+          probe,
+        ),
+      ).toEqual({
+        action: 'abandon-recovery',
+        stage: 'decrypt-mismatch',
+        probeOk: true,
+        error: decryptErr,
+      });
+      expect(probe).toHaveBeenCalledOnce();
+    });
+
+    it('treats decrypt-failed with a failing backend probe as backend-unavailable', () => {
+      const probeErr = new Error('keychain locked');
+      expect(
+        evaluateColdStartCredentialReadFailure(
+          [{ status: 'decrypt-failed', ciphertext: 'OLD', error: new Error('decrypt') }],
+          () => ({ ok: false, reason: 'round-trip-failed', error: probeErr }),
+        ),
+      ).toEqual({
+        action: 'backend-unavailable',
+        stage: 'backend',
+        probeOk: false,
+        error: probeErr,
+      });
+    });
+
+    it('preserves retry or backend-unavailable semantics without probing on io-error, backend-unavailable, or valid decryption', () => {
+      const probe = vi.fn(() => ({ ok: true as const }));
+      const ioErr = Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+
+      expect(
+        evaluateColdStartCredentialReadFailure(
+          [
+            { status: 'decrypt-failed', ciphertext: 'OLD', error: new Error('decrypt') },
+            { status: 'io-error', error: ioErr },
+          ],
+          probe,
+        ),
+      ).toEqual({ action: 'retry', stage: 'io' });
+
+      expect(
+        evaluateColdStartCredentialReadFailure(
+          [{ status: 'backend-unavailable' }, { status: 'absent' }],
+          probe,
+        ),
+      ).toEqual({ action: 'backend-unavailable', stage: 'backend', probeOk: false });
+
+      expect(
+        evaluateColdStartCredentialReadFailure(
+          [{ status: 'ok', value: 'corrupt-json' }, { status: 'absent' }],
+          probe,
+        ),
+      ).toEqual({ action: 'retry', stage: 'transient' });
+
+      expect(probe).not.toHaveBeenCalled();
+    });
+
+    it('recognizes UndecryptableCredentialError distinctly from ordinary errors', () => {
+      const err = new UndecryptableCredentialError();
+      expect(err.code).toBe('CREDENTIAL_STORE_UNDECRYPTABLE');
+      expect(isUndecryptableCredentialError(err)).toBe(true);
+      expect(isUndecryptableCredentialError(new Error('CREDENTIAL_STORE_UNAVAILABLE'))).toBe(false);
     });
   });
 });

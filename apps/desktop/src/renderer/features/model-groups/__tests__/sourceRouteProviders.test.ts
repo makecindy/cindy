@@ -73,7 +73,7 @@ describe('provider routes in the model picker', () => {
       }],
     };
     const listed = withSourceRouteProviders([relay, backup], merged);
-    expect(listed.providers[0].models.codex?.map((model) => model.name)).toEqual(['gpt-6.1-sol']);
+    expect(listed.providers[0].models.codex?.map((model) => model.name)).toEqual(['GPT-6.1 Sol']);
     const representative = { providerId: 'sroute:multi', modelId: 'codex-only/gpt-6.1-sol' };
     expect(listed.isModelVisible(representative.providerId, representative.modelId, 'codex',
       (member) => member.model.id.startsWith('coding/'))).toBe(true);

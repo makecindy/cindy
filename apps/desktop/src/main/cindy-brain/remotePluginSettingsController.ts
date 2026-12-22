@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { randomUUID } from 'node:crypto';
 import {
   BrowserWindow,
@@ -501,7 +502,7 @@ export async function openRemotePluginSettings(
       clearTimeout(keepAlive);
       clearTimeout(attachDeadline);
       views.delete(partition);
-      host.removeListener('destroyed', view.close);
+      offDestroyed();
       ses.protocol.unhandle('cindy-ghost');
       if (guest && !guest.isDestroyed()) guest.close();
       void ses.clearStorageData().catch(() => {});
@@ -548,7 +549,7 @@ export async function openRemotePluginSettings(
     },
   };
   views.set(partition, view);
-  host.once('destroyed', view.close);
+  const offDestroyed = onceWebContentsEvent(host, 'destroyed', view.close);
   scheduleKeepAlive();
   return { id, partition, src };
 }

@@ -13,8 +13,9 @@ it('checks literal directory names, regular files and missing paths with the pla
   try {
     await mkdir(dir);
     await writeFile(file, 'fixture');
-    expect(await Promise.all([dir, file, path.join(dir, 'gone')].map(cwd => checkImportDirectory(cwd, signal))))
-      .toEqual([true, false, false]);
+    expect(await checkImportDirectory(dir, signal)).toBe(true);
+    expect(await checkImportDirectory(file, signal)).toBe(false);
+    expect(await checkImportDirectory(path.join(dir, 'gone'), signal)).toBe(false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

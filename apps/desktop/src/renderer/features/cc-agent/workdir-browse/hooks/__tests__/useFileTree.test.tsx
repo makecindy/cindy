@@ -61,7 +61,7 @@ vi.mock('../../lib/expandedStore', () => ({
   saveExpandedSet: mocks.saveExpandedSet,
 }));
 
-import { useFileTree, type DirEntry } from '../useFileTree';
+import { fileTreeEventPaths, hasFileTreeWatcher, useFileTree, type DirEntry } from '../useFileTree';
 import { useFileContent } from '../useFileContent';
 
 function deferred<T>(): Deferred<T> {
@@ -184,6 +184,84 @@ describe('useFileTree refresh scheduling', () => {
     view.rerender({ file: 'other.txt', visible: true });
     await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: 'other.txt', content: 'new' }));
     view.unmount();
+  });
+
+  it.each(['rejected', 'pending', 'confirmed after reads'])('rechecks cached previews when watch startup is %s', async (startup) => {
+    const workdir = '/watch-start-' + startup;
+    const pending = deferred<undefined>();
+    if (startup === 'rejected') mocks.startWatchFor.mockRejectedValueOnce(new Error('ENOSPC'));
+    else mocks.startWatchFor.mockReturnValueOnce(pending.promise);
+    let version = 'old';
+    mocks.listDir.mockResolvedValue([]);
+    mocks.readFile.mockImplementation(async ({ relPath }) => ({ ok: true,
+      data: { relPath, content: version, size: 3, mtimeMs: 1, truncated: false } }));
+    const tree = renderHook(() => useFileTree({ workdir }));
+    const view = renderHook(({ file, visible }) => useFileContent(workdir, file, null, null, visible),
+      { initialProps: { file: 'other.txt', visible: true } });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ content: 'old' }));
+    view.rerender({ file: 'open.txt', visible: true });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: 'open.txt', content: 'old' }));
+    expect(hasFileTreeWatcher(workdir, null, null)).toBe(false);
+    if (startup === 'confirmed after reads') {
+      version = 'new';
+      await act(async () => { pending.resolve(undefined); });
+      expect(hasFileTreeWatcher(workdir, null, null)).toBe(true);
+    }
+    view.rerender({ file: 'open.txt', visible: false });
+    version = 'new';
+    await act(async () => {
+      if (startup === 'pending') pending.resolve(undefined);
+      await tree.result.current.refresh();
+    });
+    expect(mocks.readFile).toHaveBeenCalledTimes(2);
+    view.rerender({ file: 'open.txt', visible: true });
+    expect(view.result.current.autosaveReady).toBe(false);
+    expect(view.result.current.content).toMatchObject({ relPath: 'open.txt', content: 'old' });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ content: 'new' }));
+    expect(view.result.current.autosaveReady).toBe(true);
+    view.rerender({ file: 'other.txt', visible: true });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: 'other.txt', content: 'new' }));
+    expect(mocks.readFile).toHaveBeenCalledTimes(4);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(1);
+    view.unmount();
+    tree.unmount();
+  });
+
+  it.each(['rejected', 'ready'])('reuses text across visible file switches only with a confirmed watch (%s)', async (startup) => {
+    const workdir = '/visible-switch-' + startup;
+    if (startup === 'rejected') mocks.startWatchFor.mockRejectedValueOnce(new Error('ENOSPC'));
+    mocks.listDir.mockResolvedValue([]);
+    let version = 'old';
+    mocks.readFile.mockImplementation(async ({ relPath }) => ({ ok: true,
+      data: { relPath, content: version, size: 3, mtimeMs: 1, truncated: false } }));
+    const view = renderHook(({ file }) => {
+      useFileTree({ workdir });
+      return useFileContent(workdir, file);
+    }, { initialProps: { file: 'a.txt' } });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: 'a.txt', content: 'old' }));
+    await act(async () => { view.rerender({ file: 'b.txt' }); });
+    expect(view.result.current.content).toMatchObject({ relPath: 'b.txt', content: 'old' });
+    if (startup === 'rejected') version = 'new';
+    await act(async () => { view.rerender({ file: 'a.txt' }); });
+    expect(view.result.current.content).toMatchObject({ relPath: 'a.txt', content: version });
+    expect(mocks.readFile).toHaveBeenCalledTimes(startup === 'rejected' ? 3 : 2);
+    view.unmount();
+  });
+
+  it('ignores a late watch acknowledgement after a failed remount and isolates other devices', async () => {
+    const workdir = '/watch-remount';
+    const previous = deferred<undefined>();
+    mocks.startWatchFor.mockReturnValueOnce(previous.promise).mockRejectedValueOnce(new Error('ENOSPC'));
+    mocks.listDir.mockResolvedValue([]);
+    const first = renderHook(() => useFileTree({ workdir }));
+    first.unmount();
+    const current = renderHook(() => useFileTree({ workdir }));
+    const other = renderHook(() => useFileTree({ workdir, deviceId: 'other' }));
+    await act(async () => { previous.resolve(undefined); });
+    expect(hasFileTreeWatcher(workdir, null, null)).toBe(false);
+    expect(hasFileTreeWatcher(workdir, null, 'other')).toBe(true);
+    current.unmount();
+    other.unmount();
   });
 
   it.each(['parent event', 'missing path'])('drops stale directory listings after a %s', async (signal) => {
@@ -381,6 +459,34 @@ describe('useFileTree refresh scheduling', () => {
     await waitFor(() => expect(view.result.current.loadingPaths.size).toBe(0));
     expect(mocks.listDir).toHaveBeenCalledTimes(3);
 
+    view.unmount();
+  });
+
+  it('joins repeated file events to aliases without revisiting ordinary entries in an unchanged listing', async () => {
+    const workdir = '/repeated-alias-projection';
+    const readOrdinaryType = vi.fn(() => 'file' as const);
+    const plain: DirEntry = {
+      name: 'ordinary.md', relPath: 'ordinary.md', size: 1, mtimeMs: 1, symlinkTarget: 'first',
+      get type() { return readOrdinaryType(); },
+    };
+    const alias: DirEntry = {
+      name: 'alias', relPath: 'alias', type: 'directory', size: 0, mtimeMs: 1, symlinkTarget: 'first',
+    };
+    mocks.listDir.mockResolvedValue([plain, alias]);
+    const view = renderHook(() => useFileTree({ workdir }));
+    await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
+
+    const resolve = (event: string) => [...fileTreeEventPaths(workdir, event, null, null)];
+    expect(resolve('first/note.md')).toEqual(['first/note.md', 'alias/note.md']);
+    readOrdinaryType.mockClear();
+    expect(resolve('first/second.md')).toEqual(['first/second.md', 'alias/second.md']);
+    expect(resolve('unrelated/note.md')).toEqual(['unrelated/note.md']);
+    expect(readOrdinaryType).not.toHaveBeenCalled();
+
+    mocks.listDir.mockResolvedValue([plain, { ...alias, symlinkTarget: 'second' }]);
+    await act(() => view.result.current.refresh());
+    expect(resolve('first/note.md')).toEqual(['first/note.md']);
+    expect(resolve('second/note.md')).toEqual(['second/note.md', 'alias/note.md']);
     view.unmount();
   });
 

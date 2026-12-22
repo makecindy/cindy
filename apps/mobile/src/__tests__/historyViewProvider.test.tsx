@@ -25,6 +25,7 @@ import {
   type PresenceSnapshot,
 } from '@cindy/device-link';
 import { HISTORY_VIEW_VERSION, isHistoryViewUnavailable, type HistoryViewPage } from '@cindy/maker-shared/message-window';
+import { clearDeviceDirectoryCache, getCachedDeviceDirectory } from '../device-link/deviceDirectoryCache';
 import { DeviceLinkProvider, isLocalIpRouteReplaced, normalizeLocalIpSignature, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { createPluginManagementClient, type PluginManagementInvoke } from '../plugins/pluginManagementClient';
 import { createPluginManagementController } from '../plugins/pluginManagementController';
@@ -967,6 +968,20 @@ describe('Provider device roster reads', () => {
     });
   });
 
+  it('persists a complete roster but never lets a partial roster overwrite the stored device directory', async () => {
+    const device = (deviceId: string): DeviceView => ({ deviceId, name: deviceId, platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: null, isSelf: false });
+    setMobileAuthOwner('owner');
+    clearDeviceDirectoryCache();
+    await act(async () => { render(); });
+    auth.apiFetch.mockResolvedValueOnce({ devices: [device('one'), device('two')] });
+    await act(async () => { await context.readDeviceList({ fresh: true }); });
+    expect(getCachedDeviceDirectory()?.map(row => row.deviceId)).toEqual(['one', 'two']);
+    auth.apiFetch.mockResolvedValueOnce({ devices: [device('one')], partial: true });
+    await act(async () => { await context.readDeviceList({ fresh: true }); });
+    expect(getCachedDeviceDirectory()?.map(row => row.deviceId)).toEqual(['one', 'two']);
+  });
+
   it('keeps a complete private relay snapshot outside the account roster', async () => {
     await act(async () => { render(); });
     const relay = vi.spyOn(relayRouting, 'getActiveSelfHostedRelay').mockReturnValue({
@@ -1837,6 +1852,42 @@ describe('Provider pre-send link recovery', () => {
 });
 
 describe('pending catalog recovery', () => {
+  it('keeps catalog refresh off a recovering peer and resumes it once after control returns', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = transport.clients[0];
+      const peer = 'catalog-recovery';
+      let recovering = true;
+      client.needsLinkRecovery = id => id === peer && recovering;
+      client.openLink.mockImplementation(async () => { recovering = false; return accepted(supported); });
+      client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+      });
+      const refresh = (src: string) => client.frame({ v: 1, kind: 'push', src, dst: 'mobile',
+        payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+      const channels = (id: string) => client.invoke.mock.calls.filter(([dst]) => dst === id).map(([, payload]) => payload.channel);
+      await act(async () => {
+        refresh(peer);
+        refresh('catalog-neighbor');
+        await vi.advanceTimersByTimeAsync(10_050);
+        refresh(peer);
+        await vi.advanceTimersByTimeAsync(10_050);
+      });
+      expect(channels(peer)).toEqual([]);
+      expect(channels('catalog-neighbor')).toHaveLength(4);
+      expect(client.openLink).not.toHaveBeenCalled();
+      await act(async () => { await context.invoke(peer, 'maker:send', []); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+      expect(channels(peer).filter(channel => channel === 'maker:send')).toHaveLength(1);
+      expect(channels(peer).filter(channel => channel === 'maker:provider:list')).toHaveLength(1);
+      expect(channels(peer).filter(channel => channel === 'maker:get-capabilities')).toHaveLength(3);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(channels(peer)).toHaveLength(5);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['relay reconnect', 'peer timeout'] as const)('refreshes mounted model groups after %s without clearing them', async (recovery) => {
     vi.useFakeTimers();
     const deviceId = 'model-groups-' + recovery.replace(' ', '-');
@@ -2324,22 +2375,42 @@ describe('Provider network recovery priority', () => {
     }
   });
 
-  it.each([true, false])('keeps an Agent-Net main connection on a physical route change (Agent-Net=%s)', async (agentNet) => {
+  it.each([
+    { enabled: true, encrypted: true, change: 'outage' },
+    { enabled: false, encrypted: false, change: 'outage' },
+    { enabled: false, encrypted: true, change: 'cellular' },
+    { enabled: false, encrypted: true, change: 'background' },
+  ])('recovers the actual primary on $change (enabled=$enabled, encrypted=$encrypted)', async ({ enabled, encrypted, change }) => {
     auth.deviceId = 'phone';
-    agentNetPrimary.socket = agentNet ? {} : null;
+    agentNetPrimary.socket = encrypted ? {} : null;
     agentNetNetworkChanged.mockClear();
     try {
-      await act(async () => { await setMobileAgentNetPreferences({ enabled: agentNet }); });
+      await act(async () => { await setMobileAgentNetPreferences({ enabled }); });
       const client = transport.clients.at(-1)!;
       const { createWebSocket } = client.options as { createWebSocket: (url: string, headers: Record<string, string>) => Promise<unknown> };
-      if (agentNet) await expect(createWebSocket('wss://relay.example/ws', {})).resolves.toBe(agentNetPrimary.socket);
+      if (encrypted) await expect(createWebSocket('wss://relay.example/ws', {})).resolves.toBe(agentNetPrimary.socket);
+      const next = change === 'outage' ? wifi : { ...wifi, type: 'CELLULAR' };
       await act(async () => {
         networkEvents.network(wifi);
-        networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
-        networkEvents.network(wifi);
+        if (change === 'background') {
+          networkEvents.state = 'background';
+          networkEvents.app('background');
+        }
+        if (change === 'outage') networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
+        networkEvents.network(next);
       });
-      expect(client.restartConnections).toHaveBeenCalledExactlyOnceWith('network-path-changed', { keepPrimary: agentNet });
-      if (agentNet) expect(agentNetNetworkChanged).toHaveBeenLastCalledWith({ routeChanged: true });
+      if (change === 'background') {
+        expect(agentNetNetworkChanged).not.toHaveBeenCalled();
+        expect(client.restartConnections).not.toHaveBeenCalled();
+        networkEvents.read.mockResolvedValueOnce(next);
+        await act(async () => {
+          networkEvents.state = 'active';
+          networkEvents.app('active');
+        });
+      }
+      await act(async () => networkEvents.network(next));
+      expect(client.restartConnections).toHaveBeenCalledExactlyOnceWith('network-path-changed', { keepPrimary: encrypted });
+      if (encrypted) expect(agentNetNetworkChanged).toHaveBeenCalledExactlyOnceWith({ routeChanged: true });
       else expect(agentNetNetworkChanged).not.toHaveBeenCalled();
     } finally {
       agentNetPrimary.socket = null;
@@ -2730,8 +2801,10 @@ describe('Provider history handshake lifetime', () => {
 
       await act(async () => {
         if (event === 'presence') {
-          client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
-            appVersion: 'test', online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+          for (const online of [false, true]) {
+            client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
+              appVersion: 'test', online, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+          }
         } else if (event === 'reconnect') {
           client.status = 'stopped'; client.statusChanged('stopped');
           client.status = 'online'; client.statusChanged('online');
@@ -2761,6 +2834,22 @@ describe('Provider history handshake lifetime', () => {
       expect(currentClient.openLink).toHaveBeenCalledTimes(currentClient === client ? 2 : 1);
     },
   );
+
+  it('keeps the in-flight handshake when the first online roster entry arrives', async () => {
+    const client = transport.clients[0];
+    const open = deferredAccept();
+    client.openLink.mockReturnValueOnce(open.promise);
+    const pending = await readHistory();
+    await act(async () => {
+      client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
+        appVersion: 'test', online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+    });
+    await readHistory();
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+    await act(async () => open.resolve(accepted(supported)));
+    expect(await pending.result).toBe('history page');
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+  });
 
   it('does not send a stale supported invocation or invalidate another peer', async () => {
     const client = transport.clients[0];
@@ -2892,6 +2981,35 @@ describe('Provider Agent-Net peer redial window', () => {
     await act(async () => { client.presenceChanged(hostOnline); });
     expect(client.openLink).not.toHaveBeenCalled();
     expect(sends(client)).toHaveLength(0);
+  });
+
+  it.each([false, true])('rechecks user close before a directory change releases a shared handshake (close=%s)', async close => {
+    const client = transport.clients[0];
+    const legacy = new transport.Client();
+    legacy.status = 'connecting';
+    legacy.waitUntilOnline.mockImplementation(() => new Promise<never>(() => {}));
+    client.separate = legacy;
+    client.scopedPeers.add('host');
+    client.openLink.mockResolvedValue(accepted());
+    let requests!: Promise<unknown>[];
+    await act(async () => {
+      requests = [context.openLink('host'), context.openLink('host')].map(request => request.catch(error => error));
+    });
+    expect(legacy.waitUntilOnline).toHaveBeenCalledOnce();
+    expect(client.openLink).not.toHaveBeenCalled();
+    await act(async () => {
+      client.scopedPeers.delete('host');
+      for (const listener of agentNetDirectoryListeners) listener();
+      if (close) context.closeLink('host');
+    });
+    const results = await Promise.all(requests);
+    if (close) {
+      expect(results).toMatchObject([{ code: 'LINK_NOT_OPEN' }, { code: 'LINK_NOT_OPEN' }]);
+      expect(client.openLink).not.toHaveBeenCalled();
+    } else {
+      expect(results).toEqual([accepted(), accepted()]);
+      expect(client.openLink).toHaveBeenCalledOnce();
+    }
   });
 
   it('does not send a link-open if the user closes during connection readiness after redial', async () => {
@@ -3111,5 +3229,68 @@ describe('Provider Agent-Net peer redial window', () => {
     auth.accountGeneration += 1;
     await act(async () => render());
     expect(context.getPresenceSnapshots?.()).toEqual([]);
+  });
+
+  it('fast-fails non-probe openLink with DEVICE_UNRESPONSIVE while an unresponsive probe openLink is in flight', async () => {
+    const client = transport.clients[0]!;
+    const peerId = 'stale-peer';
+    try {
+      await act(async () => {
+        client.presenceChanged({
+          deviceId: peerId,
+          deviceName: 'Stale Peer',
+          platform: 'darwin',
+          app: 'cindy',
+          appVersion: '0.1.300',
+          online: false,
+          remoteControlEnabled: true,
+          busy: false,
+          lastSeenAt: 1000,
+        });
+      });
+      await act(async () => {
+        for (let i = 0; i < 3; i += 1) {
+          const slot = acquireDeviceSendSlot(peerId);
+          settleDeviceSend(peerId, slot, 'timeout');
+        }
+      });
+      expect(unresponsiveDevicesStore.has(peerId)).toBe(true);
+
+      const probeGate = deferredAccept();
+      client.openLink.mockImplementationOnce(() => probeGate.promise);
+      client.invoke.mockResolvedValue({ ok: true, result: [] });
+
+      await act(async () => {
+        client.presenceChanged({
+          deviceId: peerId,
+          deviceName: 'Stale Peer',
+          platform: 'darwin',
+          app: 'cindy',
+          appVersion: '0.1.300',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          lastSeenAt: 2000,
+        });
+      });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+
+      let callerError: unknown;
+      await act(async () => {
+        callerError = await context.openLink(peerId).catch((error) => error);
+      });
+      expect(callerError).toMatchObject({ code: 'DEVICE_UNRESPONSIVE' });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        probeGate.resolve(accepted());
+        for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      });
+      expect(unresponsiveDevicesStore.has(peerId)).toBe(false);
+    } finally {
+      await act(async () => {
+        resetDeviceResponsivenessTracking();
+      });
+    }
   });
 });

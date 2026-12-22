@@ -301,6 +301,10 @@ export function isLinuxX11GlobalVoiceSupported(
   if (sessionType === 'wayland') return false;
   const waylandDisplay = typeof env.WAYLAND_DISPLAY === 'string' ? env.WAYLAND_DISPLAY.trim() : '';
   if (waylandDisplay) return false;
+  const waylandSocket = typeof env.WAYLAND_SOCKET === 'string' ? env.WAYLAND_SOCKET.trim() : '';
+  if (waylandSocket) return false;
+  const xwaylandDisplay = typeof env.XWAYLAND_DISPLAY === 'string' ? env.XWAYLAND_DISPLAY.trim() : '';
+  if (xwaylandDisplay) return false;
   return true;
 }
 
@@ -506,6 +510,17 @@ export function voiceInputShortcutNeedsWindowsNativeListener(
   platform: string,
 ): boolean {
   return platform === 'win32' && isVoiceInputBareFunctionKeyShortcut(shortcut);
+}
+
+export function voiceInputShortcutNeedsLinuxX11NativeListener(
+  shortcut: VoiceInputShortcut | null | undefined,
+  platform: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+  return (
+    isLinuxX11GlobalVoiceSupported(platform, env) &&
+    isVoiceInputBareFunctionKeyShortcut(shortcut)
+  );
 }
 
 export function createVoiceInputShortcutFromMacNativeKeys(keys: readonly string[]): VoiceInputShortcut | null {

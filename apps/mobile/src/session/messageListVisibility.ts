@@ -14,11 +14,28 @@ export class MessageListVisibility {
     for (const listener of this.viewportListeners) listener();
   }
 
-  private visibleKeys = new Set<string>();
+  private readonly oversized = new Set<string>();
+
+  updateOversized(key: string, onScreen: boolean): void {
+    if (onScreen === this.oversized.has(key)) return;
+    if (onScreen) this.oversized.add(key);
+    else this.oversized.delete(key);
+    for (const listener of this.listeners.get(key) ?? []) listener();
+  }
+
+  isOnScreen(key: string): boolean {
+    return this.isVisible(key) || this.oversized.has(key);
+  }
+
+  private visibleKeys: Set<string> | undefined;
   private listeners = new Map<string, Set<() => void>>();
 
+  visibilityOf(key: string): boolean | undefined {
+    return this.visibleKeys?.has(key);
+  }
+
   isVisible(key: string): boolean {
-    return this.visibleKeys.has(key);
+    return this.visibilityOf(key) ?? false;
   }
 
   subscribe(key: string, listener: () => void): () => void {
@@ -36,9 +53,9 @@ export class MessageListVisibility {
 
   update(viewableItems: readonly { key: string; isViewable: boolean }[]): void {
     const next = new Set(viewableItems.filter(item => item.isViewable).map(item => item.key));
-    const changed = new Set([...this.visibleKeys, ...next]);
+    const changed = new Set(this.visibleKeys ? [...this.visibleKeys, ...next] : this.listeners.keys());
     for (const key of changed) {
-      if (this.visibleKeys.has(key) === next.has(key)) changed.delete(key);
+      if (this.visibleKeys?.has(key) === next.has(key)) changed.delete(key);
     }
     this.visibleKeys = next;
     for (const key of changed) {
@@ -49,12 +66,16 @@ export class MessageListVisibility {
 
 export const MessageListVisibilityContext = createContext<MessageListVisibility | null>(null);
 export const MessageListItemViewableContext = createContext<boolean | null>(null);
+export const MessageListItemInViewportContext = createContext<boolean | null>(null);
 
 export function useMessageListItemVisible(key: string, override?: MessageListVisibility | null): boolean {
   const parent = useContext(MessageListVisibilityContext);
-  const store = override ?? parent;
+  return useRowVisibilitySnapshot(override ?? parent, key, false) === true;
+}
+
+export function useRowVisibilitySnapshot(store: MessageListVisibility | null, key: string, initial?: boolean): boolean | undefined {
   const subscribe = useCallback((listener: () => void) => store?.subscribe(key, listener) ?? (() => {}), [store, key]);
-  const getSnapshot = useCallback(() => store?.isVisible(key) ?? false, [store, key]);
+  const getSnapshot = useCallback(() => store?.visibilityOf(key) ?? initial, [store, key, initial]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 

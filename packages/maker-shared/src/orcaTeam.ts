@@ -165,7 +165,35 @@ function executionDevice(value: unknown): OrcaWorkerExecutionDevice | undefined 
   };
 }
 
+const remoteWorkerEfforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
+
+export type OrcaRemoteWorkerDefault = {
+  model: string;
+  effort?: typeof remoteWorkerEfforts[number];
+} & (
+  | { agent: OrcaWorkerAgentKind; providerId?: never }
+  | { agent: 'acp'; providerId: string }
+);
+
+export function parseRemoteWorkerDefault(value: unknown): OrcaRemoteWorkerDefault | undefined {
+  const row = record(value);
+  if (!row || Object.keys(row).some(key => !['agent', 'model', 'effort', 'providerId'].includes(key))) return;
+  const { agent, model, providerId } = row;
+  if (typeof model !== 'string' || !model || model !== model.trim() || model.length > 512 || /[\x00-\x1f\x7f]/.test(model)) return;
+  const effort = remoteWorkerEfforts.find(item => item === row.effort);
+  if (row.effort !== undefined && !effort) return;
+  const choice = { model, ...(effort ? { effort } : {}) };
+  if (agent === 'acp') {
+    if (typeof providerId !== 'string' || providerId.length > 512 || !/^acp-plugin:[^\s:]+:[^\s]+$/.test(providerId)
+      || effort === 'ultra' || effort === 'persistent') return;
+    return { agent, providerId, ...choice };
+  }
+  if (providerId !== undefined || (agent !== 'codex' && agent !== 'claude-code' && agent !== 'pi')) return;
+  return { agent, ...choice };
+}
+
 export interface OrcaCollaborationSettings {
+  remoteWorkerModel?: OrcaRemoteWorkerDefault;
   workerSoftLimit: number;
   workerHardLimit: number;
   workerIdleReleaseMinutes: number;
@@ -174,7 +202,7 @@ export interface OrcaCollaborationSettings {
 export const DEFAULT_ORCA_COLLABORATION_SETTINGS: OrcaCollaborationSettings = {
   workerSoftLimit: 5,
   workerHardLimit: 8,
-  workerIdleReleaseMinutes: 0,
+  workerIdleReleaseMinutes: 30,
 };
 
 export const DEFAULT_ORCA_WORKER_PERMISSION_MODE: OrcaWorkerPermissionMode = 'bypassPermissions';
@@ -250,7 +278,9 @@ export function parseOrcaCollaborationSettings(value: unknown): OrcaCollaboratio
   const row = record(value);
   if (!row) return DEFAULT_ORCA_COLLABORATION_SETTINGS;
   const defaults = DEFAULT_ORCA_COLLABORATION_SETTINGS;
+  const remoteWorkerModel = parseRemoteWorkerDefault(row.remoteWorkerModel);
   return {
+    ...(remoteWorkerModel ? { remoteWorkerModel } : {}),
     workerSoftLimit: positiveInt(row.workerSoftLimit, defaults.workerSoftLimit),
     workerHardLimit: positiveInt(row.workerHardLimit, defaults.workerHardLimit),
     workerIdleReleaseMinutes: positiveInt(row.workerIdleReleaseMinutes, defaults.workerIdleReleaseMinutes),

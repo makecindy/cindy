@@ -295,6 +295,7 @@ export interface MenubarRoutingHost {
     backed: boolean;
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
+    sharedPoolMembers?: QuotaPoolMemberInput[];
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
     detailGroupId?: string;
   };
@@ -430,6 +431,16 @@ export function antigravityGeminiModels(
   return models.length ? models : [{ id: 'gemini', name: 'Gemini' }];
 }
 
+export function quotaOverview(routing: MenubarRouting | undefined) {
+  const scopes = routing?.scopes.flatMap(({ id, label, nodeIds }) => {
+    const nodes = nodeIds.map(key => routing.nodes[key]!).filter(node => node.cell.fill !== null);
+    return nodes.some(node => node.cell.kind === 'subscription') ? [{ id, label, nodes }] : [];
+  }) ?? [];
+  const selected = routing?.defaultScope === 'all' ? undefined
+    : scopes.find(scope => scope.id === routing?.defaultScope) ?? scopes[0];
+  return { scopes, selected };
+}
+
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
   const routable = new Set(host.routable);
   const visibleRoutable = host.visible.filter(source => routable.has(source));
@@ -468,6 +479,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       backed,
       shortWindowBlocked,
       poolMember,
+      sharedPoolMembers,
       cycleExpiring,
       detailGroupId: readDetailGroupId,
     } = host.read(source, models);
@@ -529,8 +541,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       detailId: source.id,
       ...(nodeDetailGroupId ? { detailGroupId: nodeDetailGroupId } : {}),
     };
-    const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
-    const poolMembers = poolMember ? [poolMember] : [];
+    const accountIds = new Set<string>(sharedPoolMembers?.map(member => member.id)
+      ?? (value !== null && source.kind === 'subscription' ? [source.id] : []));
+    const poolMembers = sharedPoolMembers ?? (poolMember ? [poolMember] : []);
     const ownPoolMembers = poolMember && !isShared ? [poolMember] : [];
     return keep({ node, value, backed, ...(shortWindowBlocked ? { shortWindowBlocked: true } : {}), accountIds, poolMembers, ownPoolMembers, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
   };

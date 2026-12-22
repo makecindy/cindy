@@ -175,14 +175,16 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     }, LOCK_SCREEN_SETTLE_MS);
     settleTimer.unref?.();
   };
+  const finishSettling = () => {
+    if (!settleTimer) return;
+    clearTimeout(settleTimer);
+    settleTimer = null;
+    masks.stop();
+  };
   const stopUnlockScreen = onPowerMonitorEvent('unlock-screen', () => {
     lockScreenUp = false;
     releaseHeld();
-    if (settleTimer) {
-      clearTimeout(settleTimer);
-      settleTimer = null;
-      masks.stop();
-    }
+    finishSettling();
     restoreFront();
   });
   if (process.platform === 'darwin') {
@@ -285,8 +287,10 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   const masks = new PrivacyScreen(
     deps.excludedWindows,
     async (): Promise<false | void> => {
+      const current = generation;
       const transition = coverLockTransition;
       const locked = helperLocked || transition !== lockTransition || (await lockNow());
+      if (current !== generation) return false;
       controller?.masksEnded();
       if (transition !== lockTransition && !lockScreenUp) return;
       if (locked) {
@@ -301,9 +305,10 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       helperLocked = false;
       const watched = await watchAwayGuardInput(
         (locked, failure) => {
+          if (monitor !== watched) return;
           helperLocked = locked;
           if (failure) log.warn('away guard helper lock not confirmed', { reason: failure });
-          if (monitor === watched) monitor = null;
+          monitor = null;
           failed(!locked && !failure);
         },
         (reason) => log.info('away guard locking', { reason }),
@@ -361,6 +366,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         if (!deps.screenLocked()) throw new Error('DESKTOP_LOCK_PENDING');
         releaseHeld();
       }
+      finishSettling();
       const current = ++generation;
       coverLockTransition = lockTransition;
       restoreWindow = BrowserWindow.getFocusedWindow();

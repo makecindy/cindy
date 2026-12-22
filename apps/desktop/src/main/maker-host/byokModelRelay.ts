@@ -289,6 +289,7 @@ interface ByokModelRelayPorts {
   metadata: HostModelProxyLimits & { modelId: string; protocol: 'anthropic-messages' };
   current(): boolean;
   bindingRemoved?(): boolean;
+  readEffort?(): import('@cindy/maker-core').Effort | null;
   resolveUpstream(): { url: string; key: string } | null;
   outboundFetch(url: string, init: RequestInit, beforeDispatch: () => void): Promise<Response>;
   beginUsage(): (usage: Usage, at: number) => void;
@@ -382,6 +383,11 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
         if (pending >= MAX_PENDING) {
           fail(res, 529, 'overloaded_error', 'The enterprise BYOK model relay is busy.');
           return;
+        }
+        const effort = ports.readEffort?.();
+        const outputConfig = object(request.output_config);
+        if (effort && (request.output_config === undefined || (outputConfig && !Object.hasOwn(outputConfig, 'effort')))) {
+          request.output_config = { ...outputConfig, effort };
         }
         const payload = JSON.stringify({ ...request, model: ports.metadata.modelId });
         const queryStart = ctx.url.indexOf('?');

@@ -805,7 +805,7 @@ export function classifyCodexError(
   if (observedRequestBudgetExceeded) {
     const message = 'This request exceeds the available budget.';
     const reason = REQUEST_BUDGET_EXCEEDED_REASON;
-    return { message, reason, usageLimit: false, isCapacityError: false, data: { message, reason, willRetry: false } };
+    return { message, reason, usageLimit: false, isCapacityError: false, data: { message, reason, errorStatus: 429, willRetry: false } };
   }
   const errorInfoTag = codexErrorInfoTag(error?.codexErrorInfo);
   if (observedUpstreamServerError && (!errorInfoTag || errorInfoTag === 'other')
@@ -1858,7 +1858,9 @@ function handleMcpToolCall(
   ctx.rt.emittedToolUse.delete(item.id);
   const isError = item.status === 'failed' || !!item.error;
   let fullText = '';
-  if (item.error?.message) {
+  if (isError && ctx.approvalDenialReason) {
+    fullText = ctx.approvalDenialReason;
+  } else if (item.error?.message) {
     fullText = item.error.message;
   } else if (item.result) {
     fullText = mcpToolCallResultToFullText(item.result);

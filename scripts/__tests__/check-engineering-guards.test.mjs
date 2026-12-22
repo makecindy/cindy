@@ -351,3 +351,27 @@ test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlis
   );
   assert.equal(syncCall.filter((h) => h.rule === 'noUnapprovedNativeMessageBox').length, 0);
 });
+
+test('noSignedBigintInodeComparison blocks relational comparisons of bigint inodes against 0n', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/main/inodeCheck.ts',
+    `import fs from 'node:fs';
+    export function badChecks(p: string) {
+      const stat = fs.lstatSync(p, { bigint: true });
+      const ino = stat.ino;
+      const file_inode = stat.ino;
+      return stat.ino > 0n && stat.ino <= 0n && 0n < stat?.ino && ino < 0n && file_inode >= 0n;
+    }`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'noSignedBigintInodeComparison').length, 5);
+
+  const good = scanFileSource(
+    'apps/desktop/src/main/inodeCheck.ts',
+    `import fs from 'node:fs';
+    export function goodChecks(p: string) {
+      const stat = fs.lstatSync(p, { bigint: true });
+      return stat.ino !== 0n && stat.ino === 0n && stat.size > 0n && stat.dev >= 0n;
+    }`,
+  );
+  assert.equal(good.filter((h) => h.rule === 'noSignedBigintInodeComparison').length, 0);
+});

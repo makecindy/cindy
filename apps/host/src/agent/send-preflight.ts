@@ -56,7 +56,7 @@ export function createHostProviderExecutionCheck({ hostProviderBindings, hostPro
   };
 }
 
-function isMixedOpenAiPoolRoute(id: string, providerId?: string | null, nativeId?: string | null): boolean {
+export function isMixedOpenAiPoolRoute(id: string, providerId?: string | null, nativeId?: string | null): boolean {
   const config = readPool('openai');
   if (providerId) {
     const own = apiKeyMemberForConnection(providerId);

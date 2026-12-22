@@ -198,6 +198,7 @@ export type CindyGhostCallResult =
       result: unknown;
       setup?: CindyGhostSetupAssessment;
       producedMedia?: string[];
+      xdt_saved_files?: { url: string; size: number }[];
       images?: Array<{ data: string; mimeType: string }>;
       imagesOmitted?: number;
     }
@@ -220,6 +221,19 @@ export type CindyForgePackErrorCode =
   | 'TOO_LARGE'
   | 'INTERNAL';
 
+export interface CindyForgeAuthoringReview {
+  pluginIcon: { source: 'default' | 'bundled' | 'generated'; file?: string };
+  composerButtons?: Array<{
+    id: string;
+    placement: 'toolbar-start' | 'toolbar-middle' | 'above-composer';
+    label: 'icon' | 'text' | 'dynamic';
+    opens: 'inline' | 'popover' | 'sidebar' | 'tool';
+    initiallyVisible?: boolean;
+  }>;
+  omittedComposerButtons?: number;
+  notes?: string[];
+}
+
 export type CindyForgePackResult =
   | {
       ok: true;
@@ -230,6 +244,16 @@ export type CindyForgePackResult =
       navIcon?: { changes: string[]; warnings: NavIconWarning[] };
       publishToken?: string;
       publishTargets?: Array<'organization' | 'public'> | null;
+      authoring?: CindyForgeAuthoringReview;
+      note: string;
+    }
+  | {
+      ok: true;
+      checked: true;
+      id: string;
+      name: string;
+      version: string;
+      authoring: CindyForgeAuthoringReview;
       note: string;
     }
   | { ok: false; errorCode: CindyForgePackErrorCode; message: string; navIcon?: Extract<NavIconResult, { ok: false }> & { file: string } };
@@ -245,6 +269,7 @@ export type CindyForgeInstallResult =
       instanceId?: string;
       namespace?: string | null;
       publishTargets?: Array<'organization' | 'public'> | null;
+      authoring?: CindyForgeAuthoringReview;
       note: string;
     }
   | {
@@ -379,6 +404,7 @@ export interface CindyGhostsMcpDeps {
   pluginAutomationHost?(target: PluginManagementTarget, operation: PluginAutomationHostAction, signal?: AbortSignal): Promise<Record<string, unknown>>;
   connectAccount?(target: { kind: 'plugin'; id: string; namespace?: string | null; reauthorize?: boolean; organization?: string } | { kind: 'host'; id: CindyHostConnectionId; reauthorize?: boolean }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   callEvaluate?(request: CindyEvaluateToolRequest, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  deliverFiles?(files: { path: string; title?: string }[]): Promise<Record<string, unknown>>;
   callMedia?(request: CindyMediaToolRequest): Promise<Record<string, unknown>>;
   onGhostToolResult?(receipt: {
     ghostId: string;
@@ -425,11 +451,12 @@ export interface CindyGhostsMcpDeps {
     id: string;
     name: string;
     description?: string;
+    whenToUse?: string;
     minCindyVersion?: string;
   }): Promise<CindyForgeScaffoldResult>;
   forgePack(request: {
     dir: string;
-    intent?: 'publish';
+    intent?: 'check' | 'publish';
     iconSource?: string;
   }): Promise<CindyForgePackResult>;
   forgeInstall(request: { dir: string; iconSource?: string; targetInstanceId?: string; installCopy?: boolean; namespace?: string | null }): Promise<CindyForgeInstallResult>;

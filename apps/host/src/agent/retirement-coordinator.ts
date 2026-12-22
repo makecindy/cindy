@@ -8,7 +8,8 @@ import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/local
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
-import type { ProfileCutover, RetirementEvidence } from './handover-admission.js';
+import { readManagedSkillLinks } from './managedSkillLinksCore.js';
+import type { LockedWalIndex, ProfileCutover, RetirementEvidence } from './handover-admission.js';
 
 export interface WriterBoot {
   machine: string;
@@ -85,6 +86,19 @@ function isReleasedDailyLog(name: string, today: string) {
 }
 
 export async function sharedProfileFingerprint(root: string, fencedRegistry?: string) {
+  return (await scanSharedProfile(root, fencedRegistry)).fingerprint;
+}
+
+function encodeFields(path: string, stat: BigIntStats) {
+  const fields = [stat.dev, stat.ino, stat.birthtimeNs, stat.mode];
+  if (stat.isFile()) fields.push(stat.size, stat.mtimeNs, stat.ctimeNs);
+  return JSON.stringify([path, ...fields.map(String)]);
+}
+type ShmFields = Map<string, string>;
+
+async function scanSharedProfile(root: string, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex) {
+  const managedLinks = await readManagedSkillLinks(root);
+  const shm = new Map<string, string>();
   const hash = createHash('sha256').update('shared-profile-business-state-v3\0');
   const logs = join(root, 'logs');
   const today = localLogDate(new Date());
@@ -113,7 +127,7 @@ export async function sharedProfileFingerprint(root: string, fencedRegistry?: st
     return true;
   }
   async function visit(directory: string) {
-    const names = (await readdir(directory)).sort();
+    const names = new Set((await readdir(directory)).sort());
     for (const name of names) {
       const path = join(directory, name);
       if (path === fencedRegistry && directory === root && name === '.dev-instances') continue;
@@ -140,10 +154,16 @@ export async function sharedProfileFingerprint(root: string, fencedRegistry?: st
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       if (directory === join(root, 'cindy-versions', 'launches') && /^[a-f0-9-]{36}\.json$/i.test(name))
         throw new AdmissionError('HANDOVER_UNVERIFIED');
+      const managedTarget = path !== logs ? await managedLinks.verify(path, stat) : null;
+      if (managedTarget !== null) {
+        hash.update(encodeFields(path, stat));
+        hash.update(JSON.stringify(['managed-skill-link', path, managedTarget]));
+        continue;
+      }
       if ((path === logs && !stat.isDirectory()) || (!stat.isDirectory() && !stat.isFile())) throw new AdmissionError('HANDOVER_UNVERIFIED');
       if (directory === root && stat.isFile() && stat.nlink === 1n) {
         const databaseName = name.replace(/-(?:journal|wal|shm)$/, '');
-        if (isHostLeaseDatabaseName(databaseName) && (name === databaseName || names.includes(databaseName))) {
+        if (isHostLeaseDatabaseName(databaseName) && (name === databaseName || names.has(databaseName))) {
           const databasePath = join(root, databaseName);
           const databaseStat = name === databaseName ? stat : await lstat(databasePath, { bigint: true });
           if (knownHostLeaseFileState(databasePath, databaseStat) === 'held') continue;
@@ -154,9 +174,22 @@ export async function sharedProfileFingerprint(root: string, fencedRegistry?: st
         continue;
       }
       if (directory === root && /^cindy-.+\.db-(?:wal|journal)$/.test(name) && stat.isFile() && stat.size === 0n) continue;
-      const fields = [stat.dev, stat.ino, stat.birthtimeNs, stat.mode];
-      if (stat.isFile()) fields.push(stat.size, stat.mtimeNs, stat.ctimeNs);
-      hash.update(JSON.stringify([path, ...fields.map(String)]));
+      if (original && directory === root && /^cindy-.+\.db$/.test(name) && !names.has(name + '-shm') && lockedWalIndex?.(path))
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      const encoded = encodeFields(path, stat);
+      if (directory === root && /^cindy-.+\.db-shm$/.test(name) && stat.isFile()) {
+        const locked = original && lockedWalIndex?.(path.slice(0, -4));
+        if (original && locked) {
+          if (stat.nlink !== 1n || stat.dev !== locked.after.dev || stat.ino !== locked.after.ino ||
+              stat.birthtimeNs !== locked.after.birthtimeNs) throw new AdmissionError('HANDOVER_UNVERIFIED');
+          const before = original.get(path);
+          if (before !== (locked.before && encodeFields(path, locked.before))) throw new AdmissionError('WRITER_RESTART_REQUIRED');
+          if (before !== undefined) hash.update(before);
+          continue;
+        }
+        if (stat.nlink === 1n) shm.set(path, encoded);
+      }
+      hash.update(encoded);
       if (stat.isDirectory()) {
         if (await realpath(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
         await visit(path);
@@ -164,7 +197,7 @@ export async function sharedProfileFingerprint(root: string, fencedRegistry?: st
     }
   }
   await visit(root);
-  return hash.digest('hex');
+  return { fingerprint: hash.digest('hex'), shm };
 }
 
 export async function prepareRetirementCutover(input: {
@@ -183,6 +216,7 @@ export async function prepareRetirementCutover(input: {
     await directoryIdentity(root), source ? await directoryIdentity(source) : null,
   ])).digest('hex');
   const fingerprintProfile = () => source ? writerStateFingerprint(source) : sharedProfileFingerprint(root);
+  const verified = new WeakMap<LockedWalIndex, Awaited<ReturnType<typeof scanSharedProfile>>>();
   const scope = await identity();
   const boot = await (input.readBoot ?? localWriterBoot)();
   if (!boot.machine || !boot.boot) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -198,30 +232,35 @@ export async function prepareRetirementCutover(input: {
     target: root, importSource: source, assertCurrent: () => barrier.assertCurrent(),
     prepareProfile: process.platform === 'linux' && source
       ? target => importLinuxProfileOnce(source, target, () => barrier.assertCurrent()) : undefined,
-    async verifyRetirement(profile) {
+    async verifyRetirement(profile, lockedWalIndex) {
       assertUnsealed();
       if (profile !== root || await identity() !== scope) throw new AdmissionError('HANDOVER_UNVERIFIED');
       const observed = await barrier.observedTreeExited();
       const inventory = await barrier.writers(source || root);
       const record = witness.read();
       const newBoot = record?.scope === scope && record.machine === boot.machine && record.boot !== boot.boot;
-      const fingerprint = await fingerprintProfile();
+      const original = lockedWalIndex && verified.get(lockedWalIndex);
+      const scan = () => scanSharedProfile(root, undefined, original?.shm, lockedWalIndex);
+      const shared = source ? undefined : await scan();
+      const fingerprint = shared?.fingerprint ?? await fingerprintProfile();
+      if (original && original.fingerprint !== fingerprint) throw new AdmissionError('WRITER_RESTART_REQUIRED');
       const cleanRestart = await input.cleanRestart?.(fingerprint) === true;
       const changed = newBoot && record.fingerprint !== fingerprint;
       if (!inventory.complete || inventory.pids.length || changed || (!observed && !newBoot && !cleanRestart)) {
         barrier.assertCurrent();
-        witness.remember({ scope, ...boot, fingerprint });
+        if (!original) witness.remember({ scope, ...boot, fingerprint });
         if (inventory.pids.length) throw new AdmissionError('WRITER_STILL_RUNNING');
         throw new AdmissionError('WRITER_RESTART_REQUIRED');
       }
       if (newBoot && !observed) await barrier.assertRebootWindowCovered(source || root, boot);
       const states = await barrier.transports(source || root);
-      if ((newBoot || cleanRestart) && await fingerprintProfile() !== fingerprint)
+      if ((newBoot || cleanRestart) && (shared ? (await scan()).fingerprint : await fingerprintProfile()) !== fingerprint)
         throw new AdmissionError('WRITER_RESTART_REQUIRED');
       barrier.assertCurrent();
       if (Object.values(states).some(state => state === 'active')) throw new AdmissionError('WRITER_STILL_RUNNING');
       if (![states.telegram, states.discord, states.feishu].every(state => state === 'closed' || state === 'unused'))
         throw new AdmissionError('HANDOVER_UNVERIFIED');
+      if (shared && lockedWalIndex && !original && (newBoot || cleanRestart)) verified.set(lockedWalIndex, shared);
       return { profile, inventory: 'complete', writerPids: inventory.pids, ...states };
     },
     async rememberShutdown() {

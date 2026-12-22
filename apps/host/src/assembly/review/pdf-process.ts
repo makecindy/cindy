@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 export type PdfParserIdentity = { pid: number; creationId: string };
-export type PdfParserState = { creationId: string; stopped: boolean } | 'gone' | undefined;
+export type PdfParserState = { creationId: string; stopped: boolean; exiting?: boolean } | 'gone' | undefined;
 export type ReadPdfParserState = (pid: number) => Promise<PdfParserState>;
 export type WindowsPdfParserSample =
   | { creationId: string; workingSetBytes: number }
@@ -42,6 +42,7 @@ interface WindowsPdfProcessApi {
 }
 
 const exec = promisify(execFile);
+const LINUX_PF_EXITING = 0x00000004;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 const ERROR_INVALID_PARAMETER = 87;
 const STILL_ACTIVE = 259;
@@ -200,7 +201,10 @@ export const readPdfParserState: ReadPdfParserState = async pid => {
       const stat = await readFile('/proc/' + pid + '/stat', 'utf8');
       const fields = stat.slice(stat.lastIndexOf(') ') + 2).trim().split(/\s+/);
       const creationId = fields[19];
-      if (creationId && /^\d+$/.test(creationId)) return { creationId, stopped: fields[0] === 'Z' || fields[0] === 'X' };
+      if (creationId && /^\d+$/.test(creationId)) {
+        const exiting = (Number(fields[6]) & LINUX_PF_EXITING) !== 0;
+        return { creationId, stopped: fields[0] === 'Z' || fields[0] === 'X', exiting };
+      }
     } else if (process.platform === 'win32') {
       const nativeState = readWindowsPdfParserStateNative(pid);
       if (nativeState !== 'unavailable') return nativeState;

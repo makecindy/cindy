@@ -111,13 +111,27 @@ const PERMISSION_MODES = new Set<ImDefaultPermissionMode>([
 
 export const WECHAT_UNSUPPORTED_PERMISSION_MODES: readonly ImDefaultPermissionMode[] = [
   'acceptEdits',
-  'bypassPermissions',
 ];
 
-export const UNCONDITIONAL_TURN_POLICY_CHANNELS: readonly ImDefaultSettingsChannel[] = ['wechat'];
+export const UNCONDITIONAL_TURN_POLICY_CHANNELS: readonly ImDefaultSettingsChannel[] = [];
+
+export const OWNER_BYPASS_OPTIONAL_TURN_POLICY_CHANNELS: readonly ImDefaultSettingsChannel[] = [
+  'wechat',
+];
 
 export function isUnconditionalTurnPolicyChannel(channel: ImDefaultSettingsChannel): boolean {
   return UNCONDITIONAL_TURN_POLICY_CHANNELS.includes(channel);
+}
+
+export function channelEnforcesTurnPolicyForMode(
+  channel: ImDefaultSettingsChannel,
+  permissionMode?: ImDefaultPermissionMode,
+): boolean {
+  if (isUnconditionalTurnPolicyChannel(channel)) return true;
+  return (
+    OWNER_BYPASS_OPTIONAL_TURN_POLICY_CHANNELS.includes(channel) &&
+    permissionMode !== 'bypassPermissions'
+  );
 }
 
 export function isImDefaultBuiltinAgentKind(value: unknown): value is ImDefaultBuiltinAgentKind {

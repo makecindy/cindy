@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -55,6 +55,7 @@ const catalogs = vi.hoisted(() => {
   return {
     shareError: null as string | null,
     shareLoading: false,
+    shareRetained: false,
     local: [provider('a-local', 'A Local', 'a-model')] as unknown[],
     byDevice: {
       'device-b': [provider('b-main', 'B Main', 'b-model')],
@@ -97,6 +98,7 @@ vi.mock('@/hooks/useDevicesProviders', () => ({
       deviceIds.map((key) => {
         const deviceId = modelSource(key)!;
         return [key, {
+          retained: deviceId === 'share:abc' && catalogs.shareRetained,
           providers: deviceId === 'share:abc' && (catalogs.shareError || catalogs.shareLoading) ? [] : catalogs.byDevice[deviceId] ?? [],
           loading: deviceId === 'share:abc' && catalogs.shareLoading,
           error: deviceId === 'share:abc' ? catalogs.shareError : null,
@@ -164,6 +166,7 @@ async function browse(name: string) {
 beforeEach(() => {
   catalogs.shareError = null;
   catalogs.shareLoading = false;
+  catalogs.shareRetained = false;
   catalogs.byDevice['share:abc'] = [{ ...(catalogs.byDevice['share:abc'][0] as object), connected: true, hidden: false }];
   shareState.received = [];
   vi.clearAllMocks();
@@ -177,6 +180,20 @@ afterEach(() => {
 });
 
 describe('模型面板底部「配置模型」', () => {
+  it.each([undefined, 'device-b'])('仅在共享目录可用时向对应主机补读，保留展示时不抢先请求 (%s)', async (catalogHostDeviceId) => {
+    catalogs.shareRetained = true;
+    const panel = renderPanel({ catalogHostDeviceId });
+    await browse(SHARE_CELL);
+    expect(prefetchDeviceProviders).not.toHaveBeenCalled();
+
+    catalogs.shareRetained = false;
+    panel.refresh();
+    await browse(SHARE_CELL);
+    expect(prefetchDeviceProviders).toHaveBeenCalledExactlyOnceWith(
+      modelCatalogKey(share.deviceId, catalogHostDeviceId), { revalidate: true },
+    );
+  });
+
   it.each([undefined, 'device-b'])('keeps a first-load failed share browsable and retries on its catalog host (%s)', async (catalogHostDeviceId) => {
     catalogs.shareError = 'share catalog unavailable';
     const membership = Promise.withResolvers<{ ok: true }>();
@@ -210,6 +227,34 @@ describe('模型面板底部「配置模型」', () => {
       providerId: 's-shared', modelId: 's-model', agentDevice: share,
     }));
   });
+  it.each([
+    ['[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_authorization] [SHARED_TASK_STAGE_owner]', 'chat.remoteError.MODEL_CATALOG_UNCONFIRMED'],
+    ['[DEVICE_LINK_DEVICE_OFFLINE] offline', 'providerShare.received.offlineNote'],
+    ['[REMOTE_AGENT_SHARE_REMOVED] removed', 'chat.remoteError.REMOTE_AGENT_SHARE_REMOVED'],
+    ['[DEVICE_LINK_TIMEOUT] timed out', 'newChat.modelSelector.remoteLoadFailed'],
+  ])('explains the catalog failure without exposing the raw error: %s', async (error, message) => {
+    catalogs.shareError = error;
+    renderPanel();
+    await browse(share.name);
+    expect(screen.getByRole('alert').textContent).toContain(message);
+    expect(screen.getByRole('alert').textContent).not.toContain(error);
+  });
+
+  it('keeps the shared source reachable when the host returns an empty provider list', async () => {
+    const original = catalogs.byDevice['share:abc'];
+    catalogs.byDevice['share:abc'] = [];
+    try {
+      const panel = renderPanel();
+      await browse(share.name);
+      expect(screen.getByRole('alert').textContent).toContain('newChat.modelSelector.remoteEmpty');
+      expect(screen.getByRole('button', { name: 'newChat.modelSelector.retryRemoteModels' })).toBeTruthy();
+      expect(prefetchDeviceProviders).not.toHaveBeenCalled();
+      expect(panel.onUnifiedSelect).not.toHaveBeenCalled();
+    } finally {
+      catalogs.byDevice['share:abc'] = original;
+    }
+  });
+
   it('keeps a share whose owner computer is offline in the rail and explains it instead of an empty list', async () => {
     catalogs.byDevice['share:abc'] = [{ ...(catalogs.byDevice['share:abc'][0] as object), connected: false }];
     shareState.received = [{ shareId: 'abc', memberId: 'm', providerId: 's-shared', providerLabel: 'S Shared',

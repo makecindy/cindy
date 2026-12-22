@@ -109,6 +109,31 @@ it("mute success cannot clear a privacy failure", async () => {
   expect(latest.safetyNotice).toBe("privacyFailed");
 });
 
+it("distinguishes accessibility permission errors from generic privacy failures", async () => {
+  caps.privacyScreen = true;
+  h.privacy = true;
+  h.request.mockImplementation(async (message) => {
+    if (message.op === "privacyScreen")
+      throw Object.assign(new Error("DESKTOP_ACCESSIBILITY_REQUIRED"), {
+        code: "IPC_ERROR",
+      });
+    return { enabled: message.enabled };
+  });
+  await act(async () => root.render(createElement(Probe)));
+  expect(latest.safetyNotice).toBe("privacyPermissionRequired");
+
+  h.request.mockImplementation(async (message) => {
+    if (message.op === "privacyScreen")
+      throw Object.assign(new Error("DESKTOP_VIDEO_UNAVAILABLE"), {
+        code: "IPC_ERROR",
+      });
+    return { enabled: message.enabled };
+  });
+  h.privacy = false;
+  await act(async () => root.render(createElement(Probe)));
+  expect(latest.safetyNotice).toBe("privacyFailed");
+});
+
 it.each(["clipboardSyncTooLarge", "clipboardSyncPermission"])(
   "keeps protection failures visible ahead of %s and preserves the lower-priority notice",
   async (notice) => {

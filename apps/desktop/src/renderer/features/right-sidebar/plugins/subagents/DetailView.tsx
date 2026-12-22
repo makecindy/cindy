@@ -518,6 +518,7 @@ function TranscriptDetailView({
               allowPrivilegedLinks={allowPrivilegedLinks}
               content={assignment}
               createdAt={new Date(detail.startedAt).toISOString()}
+              ownBubble={false}
             />
           ) : null}
 

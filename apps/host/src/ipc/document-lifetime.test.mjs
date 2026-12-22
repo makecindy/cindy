@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { createEventHub } from '../events.mjs';
+import { createHostConfirmations } from '../host-confirmations.ts';
 import test from 'node:test';
 import { createHostServer } from '../server.mjs';
 import { createWebAuth } from '../web-auth.mjs';
@@ -7,7 +11,7 @@ import { mkdtemp, mkdir, rename, rm, symlink } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcDocumentPolicy, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { getHostDocumentLifetime, captureWritableGrant } from './document-lifetime.ts';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
@@ -170,7 +174,7 @@ test('native HTTP forwards the picker proof while browser-origin HTTP cannot sub
   const posts = [];
   const retired = Promise.withResolvers();
   const proxy = createHostIpcProxy({ baseUrl, instanceId: 'host', token: 'picker-fixture',
-    readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {},
+    readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {}, documentPolicy: createHostIpcDocumentPolicy(f.entries),
     fetch(url, init) {
       if (String(url).endsWith(encodeURIComponent(writable))) posts.push(init);
       const response = fetch(url, init);
@@ -199,6 +203,7 @@ test('navigation still retires a Host lock after renewal replies are dropped pas
   const retired = Promise.withResolvers();
   const proxy = createHostIpcProxy({ baseUrl: 'http://localhost', instanceId: 'host', token: 'picker-fixture',
     readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {},
+    documentPolicy: createHostIpcDocumentPolicy(f.entries),
     async fetch(url, init) {
       const pathname = decodeURIComponent(new URL(String(url)).pathname);
       if (pathname.endsWith('ipc-manifest')) {
@@ -242,4 +247,146 @@ test('navigation still retires a Host lock after renewal replies are dropped pas
   const lateWrite = await f.use(doc.id, openedTicket, selection, [directory]);
   assert.equal(lateWrite.status, 403);
   assert.equal(f.effects.length, 0);
+});
+
+test('native document tickets, confirmations and queued writes stay on their original stream', { timeout: 15000 }, async t => {
+  let active = owner, offset = 0, writes = 0, calls = 0, registrations = 0, pause;
+  const controllers = createHostConfirmations({ current: () => true });
+  const channel = 'maker:apply-new-maker-worktree-branch-pref';
+  const entry = { channel, sender: 'trusted-app-renderer', contractVersion: 1, audience: ['local'],
+    access: 'write', params: [], result: { type: 'boolean' } };
+  const route = createHostIpcRoute({ instanceId: 'host', entries: [entry], readOwnerStamp: () => active, now: () => Date.now() + offset,
+    assertWritable() {}, bindings: { async [channel](_, ctx) {
+      calls++;
+      const scope = controllers.captureDocument(ctx, () => active, { assertCurrent() {} });
+      assert.ok(scope);
+      assert.equal(controllers.captureDocument(ctx, () => active, { assertCurrent() {} }), null);
+      if (pause) {
+        pause.entered.resolve(scope.registration);
+        await pause.resume.promise;
+      } else if (!await controllers.confirmDocument(scope, { ghostId: 'fixture', ghostName: 'test', body: 'OK?', danger: false })) return false;
+      scope.assertCurrent();
+      writes++;
+      return true;
+    } } });
+  const token = randomUUID(), streams = [], handles = new Map(), frames = [];
+  const server = createHostServer({ instanceId: 'host', token, ipcRoute: route, events: createEventHub(),
+    readSessionOwnerStamp: () => active, isOwnerReady: () => true,
+    connectController(caller, send) {
+      const disconnect = controllers.connect(caller, send);
+      return Object.assign(() => disconnect(), { registerDocument(doc, deliver) {
+        registrations++;
+        const handle = disconnect.registerDocument(doc, active, deliver);
+        handles.set(doc, handle);
+        return handle;
+      } });
+    } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const stream of streams) stream.stop();
+    controllers.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  async function subscribe() {
+    const id = randomUUID(), ready = Promise.withResolvers();
+    const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': 'host', 'x-cindy-model-connection': id,
+      'x-cindy-host-owner': active.dataOwnerId, 'x-cindy-host-owner-generation': String(active.ownerGeneration) };
+    let signal;
+    const client = startHostEventStream({ confirmations: true, open(query, s) {
+      signal = s;
+      return fetch(baseUrl + '/events' + query, { headers, signal });
+    }, onState(state) { if (state.status === 'connected') ready.resolve(); }, onError: ready.reject,
+    onEvent({ channel, payload }) {
+      if (channel !== 'ghosts:confirm-request') return;
+      frames.push([id, payload.streamId, payload.document, payload.ownerStamp]);
+      handles.get(payload.document)?.resolve('confirm', payload.requestId, true);
+    } });
+    streams.push(client);
+    await ready.promise;
+    return { id, signal, owner: active, instance: 'host', headers, stop: client.stop };
+  }
+  let a = await subscribe();
+  const b = await subscribe();
+  assert.equal((await fetch(baseUrl + '/events?protocol=2&confirmations=1', { headers: b.headers })).status, 409);
+  let sent, lost = false;
+  const retired = Promise.withResolvers();
+  const proxy = createHostIpcProxy({ baseUrl, token, instanceId: 'host', modelConnection: () => a,
+    readOwner: () => ({ ...active, canEnterApp: true }), applyAuthState() {},
+    async fetch(url, init) {
+      const response = await fetch(url, init);
+      if (url.endsWith(encodeURIComponent(channel))) {
+        sent = { url, init };
+        if (lost) { await response.text(); throw Error('reply lost'); }
+      }
+      if (JSON.parse(init.body)?.operation === 'retire') retired.resolve(response.status);
+      return response;
+    } });
+  const invoke = id => proxy.invoke(entry, [], { id, signal: new AbortController().signal });
+  assert.equal(await invoke('a'), true);
+  assert.deepEqual(frames, [[a.id, a.id, 'a', owner]]);
+  const request = sent;
+  const replay = (headers, body = {}, target = channel) => fetch(baseUrl + '/api/ipc/' + encodeURIComponent(target), {
+    ...request.init, headers: { ...request.init.headers, ...headers }, body: JSON.stringify({ ...JSON.parse(request.init.body), ...body }),
+  }).then(r => r.status);
+  const foreign = { 'x-cindy-model-connection': b.id };
+  const second = await fetch(baseUrl + '/api/ipc/' + encodeURIComponent(DOCUMENT_LIFETIME_CONTROL), {
+    ...request.init, headers: { ...request.init.headers, ...foreign, 'x-cindy-ipc-document': 'b' },
+    body: JSON.stringify({ owner, operation: 'open', born: Date.now() }),
+  });
+  assert.equal(second.status, 200);
+  const { result: otherTicket } = await second.json();
+  assert.equal(typeof otherTicket, 'string');
+  assert.equal(await replay({}, { documentTicket: otherTicket }), 403);
+  assert.equal(await replay({ ...foreign, 'x-cindy-ipc-document': 'b' }), 403);
+  for (const change of [foreign, { 'x-cindy-ipc-document': 'b' }, { cookie: 'present' }, { origin: baseUrl }])
+    assert.equal(await replay(change), 403);
+  const { documentTicket } = JSON.parse(request.init.body);
+  for (const operation of ['renew', 'release', 'retire'])
+    assert.equal(await replay(foreign, { operation, ticket: documentTicket, sent: Date.now() }, DOCUMENT_LIFETIME_CONTROL), 403);
+  assert.equal(await replay({}, { writableSelections: [] }), 403);
+  assert.equal(await replay({}, { documentTicket: randomUUID() }), 403);
+  assert.equal(calls, 1);
+  assert.equal(frames.length, 1);
+  assert.equal(await invoke('a'), true);
+  assert.equal(registrations, 1);
+  for (const reason of ['navigate', 'expire', 'disconnect', 'switch']) {
+    pause = { entered: Promise.withResolvers(), resume: Promise.withResolvers() };
+    const pending = invoke(reason);
+    const registration = await Promise.race([pause.entered.promise, pending]);
+    const original = writes;
+    if (reason === 'navigate') {
+      proxy.retireDocument(reason);
+      assert.equal(await retired.promise, 200);
+      assert.ok(registration.signal.aborted);
+    } else if (reason === 'expire') offset += DOCUMENT_LIFETIME_MS + 1;
+    else if (reason === 'disconnect') {
+      const closed = Promise.withResolvers();
+      registration.signal.addEventListener('abort', closed.resolve, { once: true });
+      a.stop();
+      await closed.promise;
+      a = await subscribe();
+    } else {
+      active = { dataOwnerId: 'two', ownerGeneration: 3 };
+      active = { ...owner, ownerGeneration: 4 };
+    }
+    pause.resume.resolve();
+    await assert.rejects(pending);
+    assert.equal(writes, original);
+    pause = undefined;
+    offset = 0;
+    if (reason === 'switch') {
+      const prior = { 'x-cindy-model-connection': a.id };
+      assert.notEqual(await replay(prior, { owner: active }), 200);
+      assert.equal(await replay({ ...prior, 'x-cindy-ipc-document': 'new-owner' },
+        { owner: active, operation: 'open', born: Date.now() }, DOCUMENT_LIFETIME_CONTROL), 403);
+      a = await subscribe();
+    }
+    assert.equal(await invoke(reason === 'disconnect' ? reason : randomUUID()), true);
+  }
+  const before = calls;
+  lost = true;
+  await assert.rejects(invoke('unknown'), /RESULT_UNKNOWN/);
+  assert.equal(calls, before + 1);
 });

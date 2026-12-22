@@ -60,6 +60,7 @@ function makeHost(
     pluginEngines?: Parameters<typeof createRemoteAgentHost>[0]['pluginEngines'];
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
     decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
+    readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
   } = {},
 ) {
   const bindGuestProviderRoute = options.bindGuestProviderRoute === false
@@ -69,6 +70,7 @@ function makeHost(
     forkHosted: options.forkHosted,
     directGuestExecution: options.directGuestExecution,
     isAgentAvailable: () => true,
+    ...(options.readLimits ? { readLimits: options.readLimits } : {}),
     startHosted: async (input) => {
       const record: Started = { input, sends: [], calls: [] };
       started.push(record);
@@ -1189,6 +1191,18 @@ describe('guest provider access and usage', () => {
     } finally { releaseDone(); host.dispose(); tunnel.mockRestore(); }
   });
 
+  it('uses the owner-specific capacity instead of the shared global capacity', async () => {
+    const started: Started[] = [];
+    const host = makeHost(started, { readLimits: () => ({ perDevice: 1, total: 1, ownerPerDevice: 2, ownerTotal: 2 }) });
+    try {
+      await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('owner-1') } });
+      await host.handle(OWNER, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload('owner-2') } });
+      await vi.waitFor(() => expect(started).toHaveLength(2), { timeout: 2_000 });
+    } finally {
+      host.dispose();
+    }
+  });
+
   it('meters guest turns into the guest ledger and same-account turns into the owner ledger', async () => {
     const done = {
       type: 'done',
@@ -1578,4 +1592,48 @@ describe('#6479 bounded resume projection', () => {
       }
     });
   }
+});
+
+describe('guest run closed while its session registration is pending', () => {
+  it('does not start event delivery for a handle closed during guest session registration', async () => {
+    const started: Started[] = [];
+    let eventStreams = 0;
+    const host = makeHost(started, {
+      events: () => {
+        eventStreams += 1;
+        return { async *[Symbol.asyncIterator](): AsyncIterator<AgentEvent> {} };
+      },
+    });
+    const guestIndex = path.join(runsRoot, 'guest-sessions.json');
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => { resolve = done; });
+      return { promise, resolve };
+    };
+    const registrationBlocked = deferred();
+    const releaseRegistration = deferred();
+    const rename = fsp.rename.bind(fsp);
+    let blocked = false;
+    const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === guestIndex && started.length > 0 && !blocked) {
+        blocked = true;
+        registrationBlocked.resolve();
+        await releaseRegistration.promise;
+      }
+      return rename(from, to);
+    });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('closing-registration') } });
+      await registrationBlocked.promise;
+      expect(started).toHaveLength(1);
+      await host.handle(GUEST, { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+      releaseRegistration.resolve();
+      await host.dispose();
+      expect(eventStreams).toBe(0);
+    } finally {
+      releaseRegistration.resolve();
+      renameSpy.mockRestore();
+      await host.dispose();
+    }
+  });
 });

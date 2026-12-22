@@ -50,7 +50,7 @@ import {
 } from '@/features/device-link/cloudComputerEntry';
 import { DeviceIdentityConflictRow, useDeviceIdentityConflict } from '@/features/device-link/DeviceIdentityConflict';
 import { DeviceIcon } from './DeviceIcon';
-import { NetworkProtocolCard } from '@/features/remote-connection-v2/NetworkProtocolCard';
+import { NetworkProtocolCard, networkProtocolErrorMessage } from '@/features/remote-connection-v2/NetworkProtocolCard';
 import { RemoteConnectionV2Section } from '@/features/remote-connection-v2/RemoteConnectionV2Section';
 import { usePeerLinks } from '@/features/remote-connection-v2/usePeerLinks';
 import { useRecentPresence } from '@/features/remote-connection-v2/useRecentPresence';
@@ -60,6 +60,8 @@ import type { RemoteDevicesDeepLink } from '@/components/settings/useRemoteDevic
 import type { AgentNetSwitchRejoin } from '../../../shared/selfHostedRelay';
 
 import { DeviceManagementCards } from './DeviceManagementCards';
+import { DeviceInstanceLabel } from './DeviceInstanceLabel';
+import { deviceInstanceSuffixes, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
 import { acknowledgeNewDevices, forgetSeenDevice, useNewDeviceArrival } from './deviceSeenRegistry';
 import {
   closeDeviceStatusModal,
@@ -104,11 +106,7 @@ export function DeviceStatusModal() {
   useEffect(() => {
     if (!active || location.pathname.startsWith('/settings')) return;
     const report = (event: Event) => {
-      const code = (event as CustomEvent<{ code: string }>).detail?.code;
-      const known = ['NOT_SIGNED_IN', 'SECURE_STORAGE_UNAVAILABLE', 'PORT_IN_USE', 'START_FAILED', 'FAILED'].includes(code)
-        ? code
-        : 'FAILED';
-      toast.error(t(`settings.remoteControl.relay.errors.${known}`));
+      toast.error(networkProtocolErrorMessage(event, t));
     };
     const rejoined = (event: Event) => {
       const result = (event as CustomEvent<{ result: AgentNetSwitchRejoin }>).detail?.result;
@@ -148,6 +146,8 @@ export function DeviceStatusModal() {
 
   const self = (s.devices ?? []).find((d) => d.isSelf) ?? null;
   const selfName = self ? selfDeviceName(self) : t('settings.devices.thisDevice');
+  const selfSuffix = useMemo(() => self ? deviceInstanceSuffixes(s.devices ?? []).get(self.deviceId) : undefined, [s.devices, self]);
+  const selfDevelopment = self ? isDevelopmentDevice(self) : false;
   const others = useMemo(() => (s.devices ?? []).filter((d) => !d.isSelf), [s.devices]);
   const onlineOtherCount = useMemo(() => others.filter((d) => d.online).length, [others]);
 
@@ -363,9 +363,7 @@ export function DeviceStatusModal() {
                     app={self?.app}
                     size={12}
                   />
-                  <span className="truncate">
-                    {t('remoteDevice.statusModal.selfBadge', { name: selfName })}
-                  </span>
+                  <DeviceInstanceLabel name={t('remoteDevice.statusModal.selfBadge', { name: selfName })} suffix={selfSuffix} development={selfDevelopment} />
                 </button>
 
                 <button
@@ -479,9 +477,7 @@ export function DeviceStatusModal() {
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-13 font-medium text-[var(--text-primary)]">
-                              {selfName}
-                            </span>
+                            <DeviceInstanceLabel name={selfName} suffix={selfSuffix} development={selfDevelopment} className="text-13 font-medium text-[var(--text-primary)]" />
                             <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 text-[var(--text-secondary)]">
                               {t('settings.devices.thisDevice')}
                             </span>

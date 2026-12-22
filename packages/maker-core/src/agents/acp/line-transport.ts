@@ -1,3 +1,10 @@
+import type { Effort } from '../../types/common.js';
+
+export interface AcpByokModelEffort {
+  read(): { efforts: readonly Effort[]; effort: Effort | null };
+  set(effort: Effort): boolean;
+}
+
 export interface AcpTransportClosed {
   reason: 'peer-exited' | 'closed-by-client' | 'protocol-error';
   detail?: string;
@@ -7,6 +14,7 @@ export interface AcpTransportClosed {
 }
 
 export interface AcpLineTransport {
+  byokModelEffort?: AcpByokModelEffort;
   write(line: string): void;
   onLine(listener: (line: string) => void): () => void;
   onClose(listener: (info: AcpTransportClosed) => void): () => void;

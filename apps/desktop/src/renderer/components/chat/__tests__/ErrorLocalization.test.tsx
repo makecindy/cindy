@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
-import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
@@ -43,6 +43,69 @@ const raw = JSON.stringify({ error: {
   type: 'invalid_request_error', code: 'unsupported_value', param: 'parallel_tool_calls',
 } });
 afterEach(cleanup);
+
+it('shows how to unblock a reserved workspace in the live and saved error and keeps retry available', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const reason = 'worktree-reservation-conflict';
+  const message = 'Unable to continue in an isolated checkout.';
+  const retry = vi.fn();
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} errorReason={reason} agentKind="codex" retryText="original" onRetry={retry} />
+  </I18nextProvider>);
+  expect(screen.getByText(/已全部保留.*仍未检出.*隐藏.*保留 \.git.*移出.*重试/)).toBeTruthy();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('original');
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={message} reason={reason} />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.logic.errors.worktreeReservationConflict)).toBeTruthy();
+});
+
+it.each([
+  'API Error: 400 Invalid input: maximum of 32 items allowed in input.',
+  JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }),
+])('explains an input item limit across live and saved errors without offering an empty retry (%#)', async message => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const hint = zhCN.chat.errorBanner.inputItemLimit;
+  const retry = vi.fn();
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} agentKind="pi" onRetry={vi.fn()} onContinueAfterError={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner errorText={message} onContinue={vi.fn()} onDismiss={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}><ErrorMessageCard message={message} /></I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} errorReason="invalid_request" retryText="draft" onRetry={retry} />
+  </I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('draft');
+});
+
+it.each([
+  'API Error: 400 Invalid request',
+  'Invalid input: maximum of 12 items allowed in tools.',
+  'Invalid input: maximum of 8 items allowed in input.images.',
+  JSON.stringify({ error: { message: 'Invalid request' }, debug: 'Invalid input: maximum of 91 items allowed in input.' }),
+])('keeps other invalid requests distinct from an input item limit (%s)', async message => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const resume = vi.fn();
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner errorText={message} onContinue={resume} onDismiss={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.queryByText(zhCN.chat.errorBanner.inputItemLimit)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(resume).toHaveBeenCalledOnce();
+});
 
 it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {
   const i18n = createInstance();
@@ -121,26 +184,33 @@ it.each([
   }
 });
 
-it('offers model selection until the refused window is reselected', async () => {
+it.each([
+  'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', 'MODEL_CONTEXT_USAGE_UNKNOWN',
+] as const)('offers model selection and localized guidance for %s', async code => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
-  const error = '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] The target context window cannot be verified; choose the model again';
+  const error = `[${code}] The context cannot be verified`;
   const retry = vi.fn();
   const choose = vi.fn();
   const banner = (onReselectFailedModel?: () => void) => <I18nextProvider i18n={i18n}>
-    <ErrorBanner error={error} agentKind="pi" retryText="original" onRetry={retry} onReselectFailedModel={onReselectFailedModel} />
+    <ErrorBanner error={error} agentKind="pi" inputNotDispatched queuedSendRecovery retryText="original" onRetry={retry} onReselectFailedModel={onReselectFailedModel} />
   </I18nextProvider>;
   const { rerender } = render(banner(choose));
-  expect(screen.getByText(zhCN.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN)).toBeTruthy();
-  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  expect(screen.getByText(zhCN.ipcError[code])).toBeTruthy();
+  if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') {
+    expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  } else {
+    expect(screen.getByTitle(zhCN.chat.errorBanner.retryTitle)).toBeTruthy();
+  }
   fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
   expect(choose).toHaveBeenCalledOnce();
   expect(retry).not.toHaveBeenCalled();
-  rerender(banner());
+  if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') rerender(banner());
   fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
   expect(retry).toHaveBeenCalledWith('original');
+  rerender(<I18nextProvider i18n={i18n}><ErrorMessageCard message={error} /></I18nextProvider>);
+  expect(screen.getByText(zhCN.ipcError[code])).toBeTruthy();
 });
-
 
 it.each([
   [undefined, zhCN.chat.errorBanner.upstreamServerError],
@@ -348,6 +418,17 @@ it.each(['live', 'history'] as const)('explains a refused Pi history read in %s'
     ? <ErrorMessageCard message={message} />
     : <ErrorBanner error={message} agentKind="pi" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
   expect(screen.getByText(zhCN.chat.errorBanner.piRetryHistoryUnavailable)).toBeTruthy();
+});
+
+it.each(['live', 'history'] as const)('explains a Pi retry refused for unavailable context in %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_UNAVAILABLE] Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the task or continue in a new task.';
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} />
+    : <ErrorBanner error={message} agentKind="pi" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.piRetryContextUnavailable)).toBeTruthy();
 });
 
 it.each([
@@ -719,6 +800,21 @@ it.each(['live', 'tail', 'history'] as const)('localizes quota exhaustion on %s 
       : <ErrorMessageCard message={message} />}</I18nextProvider>);
   expect(screen.getByText(zhCN.chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA)).toBeTruthy();
   expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY|完全访问/)).toBeNull();
+});
+
+it('distinguishes a refused response from the unavailable fallback in live and saved errors', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE;
+  render(
+    <I18nextProvider i18n={i18n}>
+      <ErrorBanner error={message} errorReason="provider-safety-refusal" onRetry={vi.fn()} />
+      <ErrorTailErrorBanner errorText={message} onContinue={vi.fn()} onDismiss={vi.fn()} />
+      <ErrorMessageCard message={message} reason="provider-safety-refusal" />
+    </I18nextProvider>,
+  );
+  expect(screen.getAllByText(zhCN.chat.errorBanner.claudeRefusalFallbackUnavailable)).toHaveLength(3);
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
 });
 
 it.each(['live', 'tail', 'history'] as const)(

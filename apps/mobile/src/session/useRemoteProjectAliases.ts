@@ -5,10 +5,9 @@ import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
 } from '@/auth/authOwnerGeneration';
-import {
-  useDeviceLink,
-  subscribeRemoteProjectAliasesChanged,
-} from '@/device-link/DeviceLinkContext';
+import { subscribeRemoteProjectAliasesChanged } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { isHostProjectOrderChannelMissing } from '@cindy/maker-shared/project-order-sync';
@@ -24,24 +23,18 @@ export function useRemoteProjectAliases(
   deviceIds: readonly string[],
 ): RemoteProjectAliasIndex {
   const { accountGeneration } = useAuth();
-  const {
-    invoke,
-    status,
-    connectionEpoch,
-    subscribe,
-    unsubscribe,
-    recoveringDeviceIds,
-    getPresenceAvailability,
-  } = useDeviceLink();
+  const { invoke, subscribe, unsubscribe } = useDeviceLinkActions();
+  const sortedIds = useMemo(() => [...new Set(deviceIds.filter(Boolean))].sort(), [deviceIds]);
+  const idsKey = JSON.stringify(sortedIds);
+  const { status, connectionEpoch, availabilityKey } = useDeviceLinkTargetsAvailability(sortedIds, { includeRecovering: true });
   const unresponsive = useUnresponsiveDevices();
-  const idsKey = JSON.stringify([...new Set(deviceIds.filter(Boolean))].sort());
   const reachableKey = JSON.stringify(
-    (JSON.parse(idsKey) as string[]).filter(
-      (id) =>
-        !unresponsive.has(id) &&
-        !recoveringDeviceIds.has(id) &&
-        getPresenceAvailability?.(id) !== false,
-    ),
+    sortedIds.filter((id, index) => {
+      if (unresponsive.has(id)) return false;
+      const entry = availabilityKey.split('|')[index] ?? '';
+      const parts = entry.split(':');
+      return parts.at(-2) !== 'false' && parts.at(-1) !== '1';
+    }),
   );
   const binding = JSON.stringify([
     accountGeneration,

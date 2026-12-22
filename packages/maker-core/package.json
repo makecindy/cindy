@@ -20,6 +20,7 @@
     "./pi-subagent-runs": "./src/agents/pi/pi-subagent-runs.ts",
     "./skill-scan-limits": "./src/agents/shared/skill-scan-limits.ts",
     "./handover-gate": "./src/handover-gate.ts",
+    "./handover-error": "./src/handover-error.ts",
     "./runtime-owner-lock": {
       "types": "./src/runtime-owner-lock.d.ts",
       "import": "./src/runtime-owner-lock.js",

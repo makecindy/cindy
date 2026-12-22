@@ -22,6 +22,7 @@ export function mimoPresetName(
 }
 
 export function isMimoTokenPlanUrl(value: string): boolean {
+  if (!value.toLowerCase().includes("xiaomimimo.com")) return false;
   try {
     const url = new URL(value);
     return (

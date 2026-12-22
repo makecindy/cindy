@@ -1,4 +1,5 @@
-import { BrowserWindow, webContents } from 'electron';
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
+import { pluginViewControllerWindow } from './pluginWindowContext.desktop.js';
 import { MCP_APP_COMPOSER_ATTACHMENT_EVENT } from '../../shared/mcpApps.js';
 import { randomUUID } from 'node:crypto';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -25,10 +26,8 @@ export function finishPluginUiAction(caller: string, id: string, result: unknown
 }
 
 function callerWindow(caller: string) {
-  const match = /^renderer:(\d+)$/.exec(caller);
-  const contents = match ? webContents.fromId(Number(match[1])) : undefined;
-  const window = contents && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
-  if (!window || window.isDestroyed()) throw new Error('MCP_APP_OWNER_ONLY');
+  const window = pluginViewControllerWindow(caller);
+  if (!window) throw new Error('MCP_APP_OWNER_ONLY');
   return window;
 }
 
@@ -41,6 +40,7 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
   const window = !composerQuery && (input.kind === 'open' || isRsbWindowWebContentsId(source.webContents.id))
     ? getDeepLinkMainWindow() : source;
   if (!window || window.isDestroyed()) throw new Error('MCP_APP_ACTION_UNAVAILABLE');
+  const contents = window.webContents;
   const requestId = randomUUID();
   const ownerStamp = getSafeDataOwnerPushStamp();
   const result = await new Promise<unknown>((resolve, reject) => {
@@ -48,12 +48,12 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
     const cleanup = () => {
       if (!active) return;
       active = false;
+      replies.delete(requestId);
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
-      window.webContents.removeListener('destroyed', abort);
-      replies.delete(requestId);
-      if (observe && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-        try { window.webContents.send('plugin-ui:action', { kind: 'draft-unwatch', requestId, ownerStamp }); } catch { }
+      offDestroyed();
+      if (observe && !window.isDestroyed() && !contents.isDestroyed()) {
+        try { contents.send('plugin-ui:action', { kind: 'draft-unwatch', requestId, ownerStamp }); } catch { }
       }
     };
     const finish = (value: unknown, error?: string) => {
@@ -67,10 +67,10 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
     const abort = () => finish(undefined, 'MCP_APP_ACTION_CANCELLED');
     const timer = setTimeout(() => finish(undefined, 'MCP_APP_ACTION_TIMEOUT'), 30_000);
     timer.unref();
-    replies.set(requestId, { caller: `renderer:${window.webContents.id}`, finish });
+    replies.set(requestId, { caller: `renderer:${contents.id}`, finish });
     signal.addEventListener('abort', abort, { once: true });
-    window.webContents.once('destroyed', abort);
-    try { window.webContents.send(composerQuery ? MCP_APP_COMPOSER_ATTACHMENT_EVENT : 'plugin-ui:action', { ...input, requestId, ownerStamp }); }
+    const offDestroyed = onceWebContentsEvent(contents, 'destroyed', abort);
+    try { contents.send(composerQuery ? MCP_APP_COMPOSER_ATTACHMENT_EVENT : 'plugin-ui:action', { ...input, requestId, ownerStamp }); }
     catch (failure) { cleanup(); reject(failure); }
   });
   await assertCurrent();

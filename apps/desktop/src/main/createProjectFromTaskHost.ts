@@ -60,20 +60,25 @@ export function createLocalProjectFromTaskHandlers(deps: {
     },
     isManagedDialogueWorkspace,
     validateProjectDirectory: validateExistingLocalProjectDirectory,
-    registerProject: (sessionId, workingDir, guard) => guard
-      ? withLocalProjectContext<{ workingDir: string }>(sessionId, async ({ client, owner, assertCurrent }) => {
+    async registerProject(sessionId, workingDir, guard) {
+      if (!guard) return createProject({ callerSessionId: sessionId, workingDir });
+      let writeDispatched = false;
+      const result = await withLocalProjectContext<{ workingDir: string }>(sessionId, async ({ client, owner, assertCurrent }) => {
         const recipient = captureDataOwnerBroadcastScope();
         const check = () => { assertCurrent(); guard(); };
         check();
-        if (!await upsertRecentWorkdir(workingDir, Date.now(), process.platform, client, check))
-          return { ok: false, errorCode: 'INTERNAL', message: 'Project registration failed' };
+        const registered = await upsertRecentWorkdir(workingDir, Date.now(), process.platform, client, check, () => {
+          writeDispatched = true;
+        });
         check();
+        if (!registered) return { ok: false, errorCode: 'INTERNAL', message: 'Project registration failed' };
         await setProjectHidden({ ...owner, projectKey: workingDir, hidden: false }, { assertWritable: check });
         check();
         broadcastProjectAliasesChanged(recipient);
         return { ok: true, workingDir };
-      })
-      : createProject({ callerSessionId: sessionId, workingDir }),
+      });
+      return { ...result, writeDispatched };
+    },
     hideProject: async (directory, check) => {
       const owner = getActiveDataOwnerPushStamp();
       if (check) await setProjectHidden({ ...owner, projectKey: directory, hidden: true }, { assertWritable: check });

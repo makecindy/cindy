@@ -10,6 +10,7 @@ import {
   createSessionBindingLifecycle,
   createSessionCloseTeardown,
   finalizeSessionClose,
+  persistedLocalAcpSessionId,
   runSessionCloseCleanup,
   type SessionBindingLifecycleDeps,
   type SessionCloseCleanupActions,
@@ -27,6 +28,21 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({ touchUserSendInDb: vi.fn(async
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
+
+it('publishes only a valid local ACP session ID after binding', () => {
+  const local = { id: 'task', agentKind: 'acp', sdkSessionId: 'native-id', remoteHostId: null, agentDeviceId: null } as const;
+  expect(persistedLocalAcpSessionId(local)).toEqual({
+    sessionId: 'task', event: { type: 'session_id', data: 'native-id' }, sdkSessionIdPersisted: true,
+  });
+  for (const agentKind of ['claude-code', 'codex', 'pi'] as const) {
+    expect(persistedLocalAcpSessionId({ ...local, agentKind })).toBeNull();
+  }
+  expect(persistedLocalAcpSessionId({ ...local, agentDeviceId: 'other' })).toBeNull();
+  expect(persistedLocalAcpSessionId({ ...local, remoteHostId: 'host' })).toBeNull();
+  for (const sdkSessionId of ['', '<pending>', '<failed>', 'bad\nid', 'bad\rid', 'bad\0id', 'x'.repeat(4097)]) {
+    expect(persistedLocalAcpSessionId({ ...local, sdkSessionId })).toBeNull();
+  }
+});
 
 function deferred() {
   let resolve!: () => void;
@@ -342,6 +358,7 @@ describe('close/rebuild input policy', () => {
       const h = harness<TestSession>();
       const session = new TestSession();
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: vi.fn(),
         steerToAgent: vi.fn(),
         abortSession: vi.fn(),
@@ -461,6 +478,7 @@ describe('binding with the real maker-core Session', () => {
         },
       );
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent,
         steerToAgent: vi.fn(),
         abortSession: vi.fn(),
@@ -544,6 +562,7 @@ describe('binding with the real maker-core Session', () => {
       return { kind: 'session-dispatch', source: 'owner-boundary-test', dispatched: true };
     });
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent, steerToAgent: vi.fn(), abortSession: () => abort.promise,
       isTurnRunning: () => tracker.isSessionTurnDispatchBoundaryBusy('task'),
       hasPendingInteraction: () => false, getAgentKind: () => 'codex',

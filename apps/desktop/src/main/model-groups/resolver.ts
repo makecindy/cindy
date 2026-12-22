@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import {
+  hasResolvedPluginWindowModels,
+  labelHasModelScope,
+  pluginWindowScopeAppliesToModel,
+  scopedLabelAppliesToModel,
+} from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
@@ -13,6 +18,7 @@ import {
   MODEL_GROUP_TIERS,
   MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT,
   expandMergedSources,
+  modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
   modelGroupSourceKey,
@@ -37,7 +43,7 @@ import {
   formatPluginEngineAccountLabel,
   formatProviderAccountLabel,
 } from '../../shared/subscriptionProviderName.js';
-import { isPayAsYouGoRoute, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
+import { isPayAsYouGoRoute, isSameAccountRemoteOpenAiSubscription, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
@@ -45,6 +51,7 @@ import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/sc
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
 import {
   candidateReservePercent,
+  modelGroupCandidateHasQuota,
   modelGroupChannelSourceKey,
   pickModelGroupCandidate,
   type ModelGroupCandidateFacts,
@@ -52,6 +59,8 @@ import {
   type ModelGroupInnerQuota,
 } from './pick.js';
 import { routeQualityPenalty } from './routeQuality.js';
+import { routeSourceCooldownUntil } from './sourceCooldown.js';
+import type { SameAccountFailoverExpansion } from './sourceRoutes.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupStatefulPick, ModelGroupStatefulPickInput } from './turnRouting.js';
 
@@ -83,6 +92,7 @@ export interface ModelGroupPoolQuotaFact {
   windows: readonly ModelGroupTraceQuota[] | null;
   inner?: ModelGroupInnerQuota | null;
   payAsYouGo?: boolean;
+  credits?: true;
 }
 
 export interface ModelGroupLocalSubscriptionQuota {
@@ -150,12 +160,14 @@ export interface ModelGroupResolverDeps {
   sshFilter?(sshHostId: string, candidate: ModelGroupCandidate, view: ProviderView | undefined): Promise<boolean> | boolean;
   sshCodexViews?(sshHostId: string): Promise<ProviderView[] | null>;
   pricing?(): Promise<{ gateway: ModelPricingCatalog | null; reference: ModelPricingCatalog | null }>;
+  augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): SameAccountFailoverExpansion;
 }
 
 const builtinAgentOf = (kind: Exclude<ModelGroupCandidate['agentKind'], 'acp'>): AgentKind =>
   (kind === 'cc' ? 'claude-code' : kind);
 
 export interface ModelGroupResolveLimits {
+  autoSwitchCandidate?: (candidate: ModelGroupCandidate) => boolean;
   readOnlyLocal?: boolean;
   acceptLocalModel?: NonNullable<ModelGroupResolverDeps['localCandidateAvailable']>;
 }
@@ -216,10 +228,11 @@ export function filterAcpQuotaWindowsForModel(
 ): ModelGroupTraceQuota[] {
   const modelRef = { id: source.model, displayName: source.modelName };
   const legacyAntigravity = isAntigravityProviderId(source.providerId, source.sourceName);
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(windows);
   return windows
     .filter(window => {
       if (window.resetAtMs !== null && window.resetAtMs <= now) return false;
-      if (window.models !== undefined) return window.models.includes(source.model);
+      if (window.models !== undefined) return pluginWindowScopeAppliesToModel(window, modelRef, hasResolvedModelScopes);
       return !legacyAntigravity || !labelHasModelScope(window.label)
         || scopedLabelAppliesToModel(window.label, modelRef);
     })
@@ -328,19 +341,28 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     return true;
   }
 
-  function remoteReads(route: ModelGroupRoute) {
-    const builtinIds = [...new Set(route.candidates.flatMap((candidate) =>
-      (candidate.agentDeviceId && !candidate.off && candidate.agentKind !== 'acp' ? [candidate.agentDeviceId] : [])))];
-    const pluginIds = [...new Set(route.candidates.flatMap((candidate) =>
-      (candidate.agentDeviceId && !candidate.off && candidate.agentKind === 'acp' ? [candidate.agentDeviceId] : [])))];
+  function remoteReads(
+    route: ModelGroupRoute,
+    continuingSourceKey?: string,
+    skipKeys?: ReadonlySet<string>,
+  ) {
+    const candidates = route.candidates.filter(candidate => {
+      const key = modelGroupCandidateKey(candidate);
+      if (skipKeys?.has(key)) return false;
+      return !candidate.off || key === continuingSourceKey;
+    });
+    const builtinIds = [...new Set(candidates.flatMap((candidate) =>
+      (candidate.agentDeviceId && candidate.agentKind !== 'acp' ? [candidate.agentDeviceId] : [])))];
+    const pluginIds = [...new Set(candidates.flatMap((candidate) =>
+      (candidate.agentDeviceId && candidate.agentKind === 'acp' ? [candidate.agentDeviceId] : [])))];
     if (builtinIds.length === 0 && pluginIds.length === 0) return null;
     const wait = deps.remoteWaitMs ?? MODEL_GROUP_REMOTE_WAIT_MS;
     const read = <T>(start: (() => Promise<T>) | null): Promise<T | null> =>
       (start ? within(Promise.resolve().then(start), wait).catch(() => null) : Promise.resolve(null));
     const { locations, remoteViews, remotePluginEngines } = deps;
     const harness = new Map<string, Promise<boolean>>();
-    for (const candidate of route.candidates) {
-      if (!candidate.agentDeviceId || candidate.off || candidate.agentKind === 'acp') continue;
+    for (const candidate of candidates) {
+      if (!candidate.agentDeviceId || candidate.agentKind === 'acp') continue;
       const agent = builtinAgentOf(candidate.agentKind);
       const key = remoteHarnessKey(candidate.agentDeviceId, agent);
       const agentDeviceId = candidate.agentDeviceId;
@@ -372,10 +394,35 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     continuingSourceKey?: string,
     freshQuota = false,
     boundQuotaSource?: ModelGroupCandidateFactsOptions['boundQuotaSource'],
+    failoverCovers?: ReadonlyMap<string, readonly string[]>,
   ) {
     const now = deps.now();
     const agents = deps.agents();
-    const remote = remoteReads(route);
+    const qualityScope = deps.scope();
+    const candidateIndexByKey = new Map<string, number>();
+    for (let i = 0; i < route.candidates.length; i += 1) {
+      candidateIndexByKey.set(modelGroupCandidateKey(route.candidates[i]), i);
+    }
+    const localViewsById = new Map(views.map((view) => [view.id, view]));
+    const deferredFailoverKeys = new Set<string>();
+    if (failoverCovers && failoverCovers.size > 0) {
+      for (const candidate of route.candidates) {
+        const key = modelGroupCandidateKey(candidate);
+        const covered = failoverCovers.get(key);
+        if (!covered?.length || key === continuingSourceKey || candidate.off) continue;
+        const anyLocalLooksHealthy = covered.some((localKey) => {
+          const localIdx = candidateIndexByKey.get(localKey);
+          if (localIdx === undefined) return false;
+          const localCandidate = route.candidates[localIdx];
+          if (localCandidate.off) return false;
+          if (routeSourceCooldownUntil(qualityScope, localCandidate, now) !== null) return false;
+          const localView = localViewsById.get(localCandidate.providerId);
+          return Boolean(localView && localView.connected && !localView.suspended && !localView.removed);
+        });
+        if (anyLocalLooksHealthy) deferredFailoverKeys.add(key);
+      }
+    }
+    const remote = remoteReads(route, continuingSourceKey, deferredFailoverKeys);
     const hasRemote = remote !== null;
     const hasSshCodex = Boolean(
       sshHostId && deps.sshCodexViews && route.candidates.some(
@@ -447,110 +494,25 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         !candidate.off && !candidate.agentDeviceId && candidate.agentKind !== 'acp').map(candidate => candidate.providerId));
       for (const id of localProviders) if (deps.billingUnavailable(id)) heldProviders.add(id);
     }
-    const qualityScope = deps.scope();
     const runningSourceCounts = usesStrategy(route, 'expiring') && !sshHostId ? deps.runningSourceCounts?.() : undefined;
-    const facts = await Promise.all(route.candidates.map(async (candidate, index) => {
+    const inspectBuiltinCandidate = async (
+      candidate: ModelGroupCandidate,
+      remoteSource: ReturnType<typeof remoteReads>,
+      resolvedLocations: Awaited<NonNullable<ReturnType<typeof remoteReads>>['locations']> | null,
+      coveredFailover: readonly string[] | undefined,
+    ): Promise<ModelGroupCandidateFacts> => {
       const { agentDeviceId } = candidate;
       const qualityPenalty = !sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring')
         ? routeQualityPenalty(qualityScope, candidate, now) : 0;
+      const coolingUntilMs = !sshHostId ? routeSourceCooldownUntil(qualityScope, candidate, now) : null;
       const needsPrice = route.strategy === 'cheapest' || candidate.via?.strategy === 'cheapest';
       const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
       const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!sshHostId
         || (deps.remoteInvocable
           ? deps.remoteInvocable(candidate.providerId, candidate.model)
           : views.some(view => view.id === candidate.providerId && view.remoteInvocationEnabled === true));
-      if (candidate.agentKind === 'acp') {
-        const key = pluginEngineKeyFromProviderId(candidate.providerId);
-        const remoteEngines = agentDeviceId ? (await remote?.pluginEngines.get(agentDeviceId)) ?? null : null;
-        const engineList = agentDeviceId ? remoteEngines : localPluginEngines;
-        const engine = key && engineList ? engineList.find((item) => item.key === key) : undefined;
-        const modelEntry = engine?.models.find((item) => item.id === candidate.model);
-        const modelName = modelEntry?.displayName ?? candidate.model;
-        const accountFact = !agentDeviceId && candidate.accountId && deps.localAccount
-          ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
-          : null;
-        const baseSourceName = engine?.name ?? candidate.providerId;
-        const sourceName = accountFact?.label
-          ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, accountFact.label)
-          : baseSourceName;
-        const rawWindows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId));
-        const windows = rawWindows
-          ? filterAcpQuotaWindowsForModel(rawWindows, {
-              providerId: candidate.providerId,
-              sourceName: baseSourceName,
-              model: candidate.model,
-              modelName,
-            }, now)
-          : undefined;
-        const locationAllowed = !agentDeviceId
-          || (!!locations && locations.locations.some((item) => item.agentDeviceId === agentDeviceId));
-        const engineAvailable = !!engine
-          && !engine.suspended
-          && engine.availability.state !== 'unavailable'
-          && (!agentDeviceId || isPluginEngineOfferedRemotely(engine))
-          && (!remoteInvocableOnly || !!agentDeviceId || isPluginEngineOfferedRemotely(engine));
-        const modelDisabled = !!engine?.disabledModels?.some((item) => item.id === candidate.model);
-        const modelAllowed = !!engine
-          && !modelDisabled
-          && !(engine.defaultModelAllowed === false
-            && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
-          && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const baseEligible = !candidate.off
-          && remoteAllowed
-          && !(context?.scheduled && isDisallowedPluginEngineDeviceId(agentDeviceId))
-          && !sshHostId
-          && locationAllowed
-          && engineAvailable
-          && modelAllowed;
-        const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
-        const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
-        const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
-        const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
-          const poolFact = baseEligible && !candidate.accountId && deps.poolQuota
-            ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, sourceName: baseSourceName, model: candidate.model, modelName, agentKind: 'acp', reservePercent: candidateReservePercent(route, candidate) }, now, quota)
-            : null;
-          const available = baseEligible && (poolFact?.available ?? true)
-            && (probeAvailable || (!agentDeviceId && poolFact?.inner?.limited === true));
-          const refreshedAccountFact = !agentDeviceId && candidate.accountId && deps.localAccount
-            ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
-            : accountFact;
-          const effectiveAccountFact = refreshedAccountFact ?? accountFact;
-          const finalSourceName = effectiveAccountFact?.label
-            ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, effectiveAccountFact.label)
-            : sourceName;
-          const sourceRunning = candidate.accountId
-            ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? effectiveAccountFact?.running ?? 0 : 0)
-            : running;
-          const effort = available
-            ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
-            : undefined;
-          return {
-            available,
-            ...(effort ? { effort } : {}),
-            modelName,
-            sourceName: finalSourceName,
-            windows: poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null),
-            ...(poolFact?.inner ? { inner: poolFact.inner } : {}),
-            ...(needsPrice ? { price: null } : {}),
-            ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
-            ...(qualityPenalty > 0 ? { qualityPenalty } : {}),
-            ...(acceptsImage !== undefined ? { acceptsImage } : {}),
-          };
-        };
-        if (!baseEligible) return buildFact(false);
-        if (agentDeviceId) return buildFact(!candidate.accountId);
-        const initialProbe = await checkLocalPluginEngine(candidate.providerId, candidate.model, candidate.accountId, 'cached');
-        if (initialProbe.pending) {
-          pendingLocalAcp.set(index, {
-            candidate,
-            optimisticEffort: resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context),
-            buildFact,
-          });
-        }
-        return buildFact(initialProbe.available);
-      }
-      const agent = builtinAgentOf(candidate.agentKind);
-      const remoteViews = agentDeviceId ? (await remote?.views.get(agentDeviceId)) ?? null : null;
+      const agent = builtinAgentOf(candidate.agentKind as Exclude<ModelGroupCandidate['agentKind'], 'acp'>);
+      const remoteViews = agentDeviceId ? (await remoteSource?.views.get(agentDeviceId)) ?? null : null;
       const useSshCodex = Boolean(
         sshHostId && !agentDeviceId && candidate.agentKind === 'codex' && candidate.providerId === 'openai' && deps.sshCodexViews,
       );
@@ -597,12 +559,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         && (inner?.providerGroupMemberAvailable || !view || !!agentDeviceId || useSshCodex || !!candidate.accountId || deps.localCandidateAvailable?.(view, agent, candidate.model) !== false)
         && (poolFact === null || poolFact.available)
         && (!!agentDeviceId || !heldProviders.has(candidate.providerId)) && (agentDeviceId
-        ? !!locations && !!remoteViews && await isGhostCardModelRouteAvailable({ ...exact, agentDeviceId }, {
+        ? !!resolvedLocations && !!remoteViews && await isGhostCardModelRouteAvailable({ ...exact, agentDeviceId }, {
             localViews: async () => views,
             localAgents: () => agents,
-            locations: async () => locations,
+            locations: async () => resolvedLocations,
             remoteViews: async () => remoteViews,
-          }) && (await remote?.harness.get(remoteHarnessKey(agentDeviceId, agent))) !== false
+          }) && (await remoteSource?.harness.get(remoteHarnessKey(agentDeviceId, agent))) !== false
         : useSshCodex
           ? !!sshCodex && isPluginModelPickerRouteAvailable(exact, sshCodex, ['codex'])
           : installed.get(agent) === true && isPluginModelPickerRouteAvailable(exact, views, agents));
@@ -625,6 +587,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ? await deps.localSubscriptionQuota?.(view, quotaAccountId, now, quota, candidate.model, reservePercent)
         : null;
       const available = structurallyAvailable && subscriptionQuota?.available !== false;
+      const ownRemoteSubscription = isSameAccountRemoteOpenAiSubscription(agentDeviceId, view);
+      const credits = !payAsYouGo && (ownRemoteSubscription
+        ? (view?.subscriptionAccountKeys?.length ?? 0) < 2 && poolFact?.credits === true
+        : !agentDeviceId && !sshHostId && (subscriptionQuota?.credits === true || accountFact?.credits === true));
       const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null));
       return {
         available,
@@ -646,11 +612,11 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         sourceName,
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
+        ...(ownRemoteSubscription ? { excludeLimitedFallback: true as const } : {}),
+        ...(coolingUntilMs !== null ? { coolingUntilMs } : {}),
+        ...(coveredFailover?.length ? { sameAccountFailoverFor: coveredFailover } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        ...(!payAsYouGo && !agentDeviceId && !sshHostId
-          && (subscriptionQuota?.credits === true || accountFact?.credits === true)
-          ? { credits: true as const }
-          : {}),
+        ...(credits ? { credits: true as const } : {}),
         ...(subscriptionQuota?.soleAccount || (accountFact?.soleAccount && (view?.subscriptionAccountKeys?.length ?? 0) < 2)
           ? { soleSubscriptionAccount: true as const }
           : {}),
@@ -663,7 +629,155 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         contextWindow: typeof model?.contextWindow === 'number' && Number.isFinite(model.contextWindow) ? model.contextWindow : null,
         providerType: view?.subscriptionPool ?? view?.id ?? null,
       };
+    };
+    const facts = await Promise.all(route.candidates.map(async (candidate, index) => {
+      const candidateKey = modelGroupCandidateKey(candidate);
+      const coveredFailover = failoverCovers?.get(candidateKey);
+      if (deferredFailoverKeys.has(candidateKey)) {
+        return {
+          available: false,
+          modelName: candidate.model,
+          sourceName: candidate.providerId,
+          windows: null,
+          ...(coveredFailover?.length ? { sameAccountFailoverFor: coveredFailover } : {}),
+        };
+      }
+      const { agentDeviceId } = candidate;
+      const qualityPenalty = !sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring')
+        ? routeQualityPenalty(qualityScope, candidate, now) : 0;
+      const coolingUntilMs = !sshHostId ? routeSourceCooldownUntil(qualityScope, candidate, now) : null;
+      const needsPrice = route.strategy === 'cheapest' || candidate.via?.strategy === 'cheapest';
+      const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
+      const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!sshHostId
+        || (deps.remoteInvocable
+          ? deps.remoteInvocable(candidate.providerId, candidate.model)
+          : views.some(view => view.id === candidate.providerId && view.remoteInvocationEnabled === true));
+      if (candidate.agentKind === 'acp') {
+        const key = pluginEngineKeyFromProviderId(candidate.providerId);
+        const remoteEngines = agentDeviceId ? (await remote?.pluginEngines.get(agentDeviceId)) ?? null : null;
+        const engineList = agentDeviceId ? remoteEngines : localPluginEngines;
+        const engine = key && engineList ? engineList.find((item) => item.key === key) : undefined;
+        const modelEntry = engine?.models.find((item) => item.id === candidate.model);
+        const modelName = modelEntry?.displayName ?? candidate.model;
+        const accountFact = !agentDeviceId && candidate.accountId && deps.localAccount
+          ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
+          : null;
+        const baseSourceName = engine?.name ?? candidate.providerId;
+        const sourceName = accountFact?.label
+          ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, accountFact.label)
+          : baseSourceName;
+        const rawWindows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId));
+        const windows = rawWindows
+          ? filterAcpQuotaWindowsForModel(rawWindows, {
+              providerId: candidate.providerId,
+              sourceName: baseSourceName,
+              model: candidate.model,
+              modelName,
+            }, now)
+          : undefined;
+        const locationAllowed = !agentDeviceId
+          || (!!locations && locations.locations.some((item) => item.agentDeviceId === agentDeviceId));
+        const engineAvailable = !!engine
+          && !engine.suspended
+          && engine.availability.state !== 'unavailable'
+          && (!agentDeviceId || isPluginEngineOfferedRemotely(engine))
+          && (!remoteInvocableOnly || !!agentDeviceId || isPluginEngineOfferedRemotely(engine));
+        const modelDisabled = !!engine?.disabledModels?.some((item) => item.id === candidate.model);
+        const modelAllowed = !!engine
+          && !modelDisabled
+          && !(engine.defaultModelAllowed === false
+            && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
+          && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
+        const baseEligible = (!candidate.off || candidateKey === continuingSourceKey)
+          && remoteAllowed
+          && !(context?.scheduled && isDisallowedPluginEngineDeviceId(agentDeviceId))
+          && !sshHostId
+          && locationAllowed
+          && engineAvailable
+          && modelAllowed;
+        const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
+        const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
+        const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
+        const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
+          const poolFact = baseEligible && !candidate.accountId && deps.poolQuota
+            ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, sourceName: baseSourceName, model: candidate.model, modelName, agentKind: 'acp', reservePercent: candidateReservePercent(route, candidate) }, now, quota)
+            : null;
+          const available = baseEligible && (poolFact?.available ?? true)
+            && (probeAvailable || (!agentDeviceId && poolFact?.inner?.limited === true));
+          const refreshedAccountFact = !agentDeviceId && candidate.accountId && deps.localAccount
+            ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
+            : accountFact;
+          const effectiveAccountFact = refreshedAccountFact ?? accountFact;
+          const finalSourceName = effectiveAccountFact?.label
+            ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, effectiveAccountFact.label)
+            : sourceName;
+          const sourceRunning = candidate.accountId
+            ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? effectiveAccountFact?.running ?? 0 : 0)
+            : running;
+          const effort = available
+            ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
+            : undefined;
+          return {
+            available,
+            ...(effort ? { effort } : {}),
+            modelName,
+            sourceName: finalSourceName,
+            windows: poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null),
+            ...(poolFact?.inner ? { inner: poolFact.inner } : {}),
+            ...(coolingUntilMs !== null ? { coolingUntilMs } : {}),
+            ...(needsPrice ? { price: null } : {}),
+            ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
+            ...(qualityPenalty > 0 ? { qualityPenalty } : {}),
+            ...(acceptsImage !== undefined ? { acceptsImage } : {}),
+          };
+        };
+        if (!baseEligible) return buildFact(false);
+        if (agentDeviceId) return buildFact(!candidate.accountId);
+        const initialProbe = await checkLocalPluginEngine(candidate.providerId, candidate.model, candidate.accountId, 'cached');
+        if (initialProbe.pending) {
+          pendingLocalAcp.set(index, {
+            candidate,
+            optimisticEffort: resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context),
+            buildFact,
+          });
+        }
+        return buildFact(initialProbe.available);
+      }
+      return inspectBuiltinCandidate(candidate, remote, locations, coveredFailover);
     }));
+
+    if (deferredFailoverKeys.size > 0) {
+      const neededDeferredIndices: number[] = [];
+      for (let i = 0; i < route.candidates.length; i += 1) {
+        const candidateKey = modelGroupCandidateKey(route.candidates[i]);
+        if (!deferredFailoverKeys.has(candidateKey)) continue;
+        const covered = failoverCovers?.get(candidateKey);
+        if (!covered?.length) continue;
+        const anyCoveredHealthy = covered.some((localKey) => {
+          const localIdx = candidateIndexByKey.get(localKey);
+          if (localIdx === undefined) return false;
+          const localFact = facts[localIdx];
+          return Boolean(
+            modelGroupCandidateHasQuota(route.candidates[localIdx], localFact, now, route)
+            && !(typeof localFact?.coolingUntilMs === 'number' && localFact.coolingUntilMs > now),
+          );
+        });
+        if (!anyCoveredHealthy) neededDeferredIndices.push(i);
+      }
+      if (neededDeferredIndices.length > 0) {
+        const neededRoute: ModelGroupRoute = {
+          ...route,
+          candidates: neededDeferredIndices.map((idx) => route.candidates[idx]),
+        };
+        const failoverRemote = remoteReads(neededRoute, continuingSourceKey);
+        const failoverLocations = failoverRemote ? await failoverRemote.locations : locations;
+        await Promise.all(neededDeferredIndices.map(async (idx) => {
+          const candidate = route.candidates[idx];
+          const coveredFailover = failoverCovers?.get(modelGroupCandidateKey(candidate));
+          facts[idx] = await inspectBuiltinCandidate(candidate, failoverRemote, failoverLocations, coveredFailover);
+        }));
+      }
+    }
 
     const settlePending = async (
       pickOpts: Parameters<typeof pickModelGroupCandidate>[2],
@@ -772,16 +886,25 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const scope = deps.scope();
     const now = deps.now();
     const allViews = await deps.views();
-    const target = modelGroupRouteFor(deps.config(), request.selection, now);
+    const config = deps.config();
+    const target = modelGroupRouteFor(config, request.selection, now);
     if (target.outcome === 'missing') return prepare(request, scope, { outcome: 'missing', groupName: target.groupName, trace: [] });
     const { groupName, via } = target;
     const location = request.sshHostId || limits?.readOnlyLocal ? { agentDeviceId: null } : request.location;
     const acceptLocalModel = limits?.acceptLocalModel;
-    const route = location || acceptLocalModel
+    const autoSwitchCandidate = limits?.autoSwitchCandidate;
+    if (autoSwitchCandidate && !modelGroupAutoSwitchFor(config, request.selection)) {
+      return { outcome: 'unavailable', groupName, trace: [] };
+    }
+    const augmented = !request.sshHostId && !limits?.readOnlyLocal && !request.remoteInvocableOnly && deps.augmentFailoverRoute
+      ? deps.augmentFailoverRoute(target.route, config)
+      : { route: target.route, failoverCovers: undefined };
+    const route = location || acceptLocalModel || autoSwitchCandidate
       ? {
-          ...target.route,
-          candidates: target.route.candidates.map(candidate => {
-            if ((location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId)
+          ...augmented.route,
+          candidates: augmented.route.candidates.map(candidate => {
+            if ((autoSwitchCandidate && !autoSwitchCandidate(candidate))
+              || (location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId)
               || (limits?.readOnlyLocal && candidate.agentKind === 'acp')) return { ...candidate, off: true };
             if (!acceptLocalModel || candidate.agentDeviceId || candidate.agentKind === 'acp') return candidate;
             const view = allViews.find(provider => provider.id === candidate.providerId);
@@ -789,7 +912,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
               ? candidate : { ...candidate, off: true };
           }),
         }
-      : target.route;
+      : augmented.route;
     const needsImage = request.context?.hasImages === true && (route.strategy === 'expiring' || !!route.exceptions?.some((item) => item.when.type === 'image'));
     const views = request.remoteInvocableOnly ? allViews.filter(view =>
       deps.remoteInvocable ? deps.remoteInvocable(view.id) : view.remoteInvocationEnabled === true,
@@ -804,6 +927,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         request.sshHostId,
         request.dryRun === true,
         request.passiveQuota === true,
+        undefined,
+        false,
+        undefined,
+        augmented.failoverCovers,
       ),
       usesStrategy(route, 'expiring') && deps.usageProfile
         ? Promise.resolve(deps.usageProfile({ dryRun: request.dryRun === true })).catch(() => null)
@@ -941,6 +1068,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       options?.continuingSourceKey,
       options?.freshQuota === true,
       options?.boundQuotaSource,
+      options?.failoverCovers,
     );
     const needsImage = context?.hasImages === true && (route.strategy === 'expiring' || !!route.exceptions?.some((item) => item.when.type === 'image'));
     const continuingIdx = options?.continuingSourceKey
@@ -963,5 +1091,5 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     weightCounters.clear();
   }
 
-  return { resolve, commit, candidateFacts, pickWithRouteState, dispose };
+  return { resolve, commit, discard: (decisionId: string) => pending.delete(decisionId), candidateFacts, pickWithRouteState, dispose };
 }

@@ -2,7 +2,7 @@ import { receivedWindowImages } from '../shared/receivedImageHistory';
 import fs from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
-import type { DingTalkIM, RichChannelIM } from '@cindy/im';
+import type { DingTalkIM } from '@cindy/im';
 import { decodeDingTalkLaneUserId } from '@cindy/im';
 
 import { captureImContext } from '../../../shared/imMessageSource';
@@ -10,8 +10,7 @@ import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { DINGTALK_PERSONAL_GROUP_WINDOW } from '../shared/channelGroupWindow';
 import { createLogger } from '../../logger';
 import { imChannelNoteSourceFromEvent } from '../shared/channelNote';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
-import { handleDingTalkTextInteraction } from './interaction';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import { createDingTalkTurnPermissionPolicy } from './permissionPolicy';
 import { ui } from './uiText';
 
@@ -58,9 +57,9 @@ export function buildDingTalkAdapter(
   );
   return {
     channel: 'dingtalk',
-    im: dingtalkIm as RichChannelIM,
+    im: dingtalkIm,
     output: {
-      kind: 'chunked-text',
+      kind: 'rich-card',
       im: dingtalkIm,
       commitFinal: async (output) => {
         await dingtalkIm.commitFinal(output);
@@ -106,8 +105,6 @@ export function buildDingTalkAdapter(
       const owner = dingtalkIm.getOwnerUserId();
       return owner && userId === owner ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
     },
-    handleTextInteraction: (userId, request, options) =>
-      handleDingTalkTextInteraction(dingtalkIm, userId, request, options),
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
       if (isCompanion() && event.speaker.isOwner) return undefined;

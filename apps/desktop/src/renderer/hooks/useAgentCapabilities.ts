@@ -1,9 +1,24 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
+import {
+  canProbeModelCatalogTransport,
+  invokeModelCatalog,
+  isModelCatalogTargetDisconnected,
+  MODEL_CATALOG_TARGET_OFFLINE,
+  modelCatalogTransportErrorMessage,
+  probeModelCatalogTransportReady,
+  type ModelCatalogLinkShape,
+} from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { MetadataSnapshotExpiry } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { cancelCatalogRecovery, trackCatalogRecovery } from '@/lib/catalogRecovery';
+import {
+  captureRoutedCatalogReadTicket,
+  noteRoutedCatalogRefusal,
+  noteRoutedCatalogSuccess,
+  retainRoutedCatalogConsumer,
+} from '@/lib/routedCatalogAvailability';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { createLogger } from '@/lib/logger';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
@@ -195,7 +210,7 @@ function isNamedDescriptor(value: unknown): boolean {
   );
 }
 
-function parseAgentCapabilities(value: unknown): AgentCapabilities {
+export function parseAgentCapabilities(value: unknown): AgentCapabilities {
   if (!isRecord(value)) {
     throw new Error('Invalid agent capabilities response');
   }
@@ -236,9 +251,7 @@ interface MakerApiShape {
   listAvailableAgents: () => Promise<readonly AgentKind[]>;
 }
 
-interface DeviceLinkShape {
-  invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-}
+type DeviceLinkShape = ModelCatalogLinkShape;
 
 function getMakerApi(): MakerApiShape | null {
   const api = (
@@ -284,7 +297,7 @@ export type DeviceCapabilitiesEvent =
   | { status: 'loading'; retainDisplaySnapshot?: boolean }
   | { status: 'stale' }
   | { status: 'ready'; capabilities: AgentCapabilities }
-  | { status: 'error'; error: string };
+  | { status: 'error'; error: string; clearDisplay?: true };
 const remoteListeners = new Map<CacheKey, Set<(event: DeviceCapabilitiesEvent) => void>>();
 const EXPIRY_REREAD_MIN_INTERVAL_MS = 5_000;
 const expiryRereadAt = new Map<CacheKey, number>();
@@ -310,7 +323,12 @@ function notifyRemoteCapabilities(
   agentKind: AgentKind,
   event: DeviceCapabilitiesEvent,
 ): void {
-  for (const listener of remoteListeners.get(cacheKey(agentKind, deviceId)) ?? []) listener(event);
+  const bucket = remoteListeners.get(cacheKey(agentKind, deviceId));
+  if (!bucket) return;
+  const generation = getDeviceCapabilitiesGeneration(deviceId);
+  trackCatalogRecovery(bucket, event, deviceId, () => getDeviceCapabilitiesGeneration(deviceId) === generation,
+    () => fetchCapabilities(agentKind, deviceId));
+  for (const listener of bucket) listener(event);
 }
 
 export function hasDeviceCapabilitiesInterest(deviceId: string): boolean {
@@ -339,9 +357,17 @@ export function subscribeDeviceCapabilities(
   const bucket = remoteListeners.get(key) ?? new Set<(event: DeviceCapabilitiesEvent) => void>();
   bucket.add(listener);
   remoteListeners.set(key, bucket);
+  const releaseConsumer = retainRoutedCatalogConsumer(deviceId);
+  let active = true;
   return () => {
+    if (!active) return;
+    active = false;
     bucket.delete(listener);
-    if (bucket.size === 0) remoteListeners.delete(key);
+    if (bucket.size === 0) {
+      cancelCatalogRecovery(bucket);
+      remoteListeners.delete(key);
+    }
+    releaseConsumer();
   };
 }
 
@@ -368,10 +394,31 @@ async function fetchCapabilities(
       : localGen === startGen && localSnapshotRevision === startLocalSnapshotRevision;
 
   const requestedAt = deviceId ? { wall: Date.now(), mono: performance.now() } : null;
+  let availabilityTicket: ReturnType<typeof captureRoutedCatalogReadTicket> = null;
   let raw: Promise<AgentCapabilities>;
   if (deviceId) {
     const dl = getDeviceLink();
     if (!dl) throw new Error('device-link IPC not available');
+    if (canProbeModelCatalogTransport(dl, deviceId)) {
+      const startOwner = getDataOwnerGeneration();
+      const status = await probeModelCatalogTransportReady(dl, deviceId);
+      if (!isDataOwnerGenerationCurrent(startOwner)) {
+        return null;
+      }
+      const refreshedCache = expiry.valid(key) ? cache.get(key) : undefined;
+      if (refreshedCache) return refreshedCache;
+      const activeInflight = inflight.get(key);
+      if (activeInflight) return activeInflight;
+      if ((deviceGen.get(deviceId) ?? 0) !== startGen) {
+        return null;
+      }
+      if (status !== 'ready') {
+        const message = modelCatalogTransportErrorMessage(status);
+        notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: message });
+        throw new Error(message);
+      }
+    }
+    availabilityTicket = captureRoutedCatalogReadTicket(deviceId);
     raw = invokeModelCatalog(dl, deviceId, 'maker:get-capabilities', [agentKind]) as Promise<AgentCapabilities>;
   } else {
     const api = getMakerApi();
@@ -408,6 +455,7 @@ async function fetchCapabilities(
           displayCache.delete(key);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Agent capabilities snapshot expired');
         }
+        noteRoutedCatalogSuccess(availabilityTicket);
         cache.set(key, caps);
         if (deviceId) displayCache.set(key, caps);
         inflight.delete(key);
@@ -429,6 +477,7 @@ async function fetchCapabilities(
       return caps;
     })
     .catch((e) => {
+      if (deviceId) noteRoutedCatalogRefusal(availabilityTicket, e);
       if (isCurrent()) {
         inflight.delete(key);
         if (deviceId) {
@@ -489,22 +538,15 @@ export function useAgentCapabilities(
     if (!agentKind) return undefined;
     const key = cacheKey(agentKind, deviceId);
     let cancelled = false;
-    let retryOwner = getDataOwnerGeneration();
-    let retryGeneration: number | undefined;
-    const retryCurrent = () => !!deviceId && !cancelled && isDataOwnerGenerationCurrent(retryOwner)
-      && retryGeneration !== undefined && retryGeneration === (deviceGen.get(deviceId) ?? 0);
     const applyRemoteEvent = (event: DeviceCapabilitiesEvent): void => {
       if (cancelled) return;
       if (event.status === 'stale') {
-        retryOwner = getDataOwnerGeneration();
-        retryGeneration = deviceId ? (deviceGen.get(deviceId) ?? 0) : undefined;
         setOwnerKey(key);
         setLoading(false);
         setError(null);
         return;
       }
       if (event.status === 'loading') {
-        retryGeneration = undefined;
         if (!event.retainDisplaySnapshot) setCapabilities(null);
         setOwnerKey(key);
         setLoading(true);
@@ -512,32 +554,22 @@ export function useAgentCapabilities(
         return;
       }
       if (event.status === 'error') {
-        retryOwner = getDataOwnerGeneration();
         const recoverable = isTemporaryCatalogFailure(event.error);
-        retryGeneration = deviceId && recoverable ? (deviceGen.get(deviceId) ?? 0) : undefined;
         setOwnerKey(key);
-        if (!recoverable) setCapabilities(null);
+        if (event.clearDisplay || !recoverable) setCapabilities(null);
         setLoading(false);
         setError(event.error);
         return;
       }
-      retryGeneration = undefined;
       setOwnerKey(key);
       setCapabilities(event.capabilities);
       setLoading(false);
       setError(null);
     };
     if (deviceId) {
-      const onVisibility = () => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible' && retryCurrent()) {
-          void fetchCapabilities(agentKind, deviceId).catch(() => undefined);
-        }
-      };
-      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
       const unsubscribe = subscribeDeviceCapabilities(deviceId, agentKind, applyRemoteEvent);
       return () => {
         cancelled = true;
-        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
         unsubscribe();
       };
     }
@@ -667,9 +699,22 @@ export function getCachedControlledDeviceCapabilityTargets(taskDeviceId: string)
   return [...devices];
 }
 
+export function hasDeviceCapabilitiesCachedOrInflight(deviceId: string): boolean {
+  return ALL_AGENT_KINDS.some((agentKind) => {
+    const k = cacheKey(agentKind, deviceId);
+    return inflight.has(k) || cache.has(k) || displayCache.has(k);
+  });
+}
+
 export function evictDeviceCapabilities(
   deviceId: string,
-  options?: { retainDisplaySnapshot?: boolean; directOnly?: boolean; keepIdle?: boolean },
+  options?: {
+    retainDisplaySnapshot?: boolean;
+    directOnly?: boolean;
+    keepIdle?: boolean;
+    skipRoutedKeys?: ReadonlySet<string>;
+    error?: string;
+  },
 ): void {
   if (!options?.directOnly) {
     if (!parseModelCatalogKey(deviceId)) {
@@ -684,6 +729,7 @@ export function evictDeviceCapabilities(
     for (const key of scopedDevices) {
       const route = parseModelCatalogKey(key);
       if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) {
+        if (options?.skipRoutedKeys?.has(key)) continue;
         evictDeviceCapabilities(key, options);
       }
     }
@@ -706,7 +752,11 @@ export function evictDeviceCapabilities(
     const event: DeviceCapabilitiesEvent = options?.keepIdle
       ? retainedKinds.has(agentKind)
         ? { status: 'stale' }
-        : { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE }
+        : {
+            status: 'error',
+            error: options.error ?? MODEL_CATALOG_TARGET_OFFLINE,
+            ...(!options.retainDisplaySnapshot ? { clearDisplay: true as const } : {}),
+          }
       : {
           status: 'loading',
           ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),
@@ -721,13 +771,13 @@ export function getRoutedCapabilityGeneration(deviceId: string): number {
   return routedCapabilityGenerations.get(deviceId) ?? 0;
 }
 
-export function evictAllRemoteCapabilities(): void {
+export function evictAllRemoteCapabilities(options?: { keepIdle?: boolean }): void {
   const devices = new Set(deviceGen.keys());
   for (const key of [...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...remoteListeners.keys()]) {
     const deviceId = key.slice(0, key.lastIndexOf(':'));
     if (deviceId !== 'local') devices.add(deviceId);
   }
-  for (const deviceId of devices) evictDeviceCapabilities(deviceId);
+  for (const deviceId of devices) evictDeviceCapabilities(deviceId, options);
 }
 
 export type LocalCapabilitiesSnapshot = ReadonlyArray<readonly [AgentKind, AgentCapabilities]>;

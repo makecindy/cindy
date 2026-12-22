@@ -21,6 +21,22 @@ const MAX_MARKDOWN_BYTES = 4_000;
 const TEST_MESSAGE_INVALID = 'WECOM_GROUP_TEST_MESSAGE_INVALID';
 const preferenceRevisionKey = randomBytes(32);
 
+export interface NotificationAccount {
+  capture(): number | null;
+  isCurrent(token: number): boolean;
+  track<T>(operation: Promise<T>): Promise<T>;
+  drain(): Promise<void>;
+  revision?(): string;
+  withConfigLock?<T>(commit: () => T): T;
+}
+
+const desktopAccount = {
+  capture: captureImAccountGeneration,
+  isCurrent: isImAccountGenerationCurrent,
+};
+
+export type NotificationGuard = Pick<DomesticImScope, 'assertCurrent' | 'assertDelivery' | 'signal'>;
+
 interface WebhookBinding {
   webhook: string | null;
   override: string | null;
@@ -137,7 +153,15 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
     private readonly fetchImpl: FetchLike,
     private readonly secrets: SecretStore,
     private readonly removeStrict?: (name: string) => void,
+    private readonly account?: NotificationAccount,
   ) {}
+
+  private get boundary() { return this.account ?? desktopAccount; }
+
+  async drain() {
+    await this.publishTail.catch(() => {});
+    await this.account?.drain();
+  }
 
   private readPreferenceSecret(name: string): string | null {
     if (!this.secrets.readResult) return this.secrets.read(name);
@@ -147,11 +171,20 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
   }
 
   private binding(): WebhookBinding {
+    const revision = this.account?.revision?.();
+    const result = this.readBinding();
+    if (revision !== this.account?.revision?.()) throw new OverrideSettingsError('CONFLICT');
+    return result;
+  }
+
+  private readBinding(): WebhookBinding {
     const stored = this.readPreferenceSecret(WEBHOOK_SECRET_NAME);
     const marker = this.readPreferenceSecret(ENABLED_SETTING_NAME);
     if (marker !== null && marker !== 'true' && marker !== 'false') throw new OverrideSettingsError('UNREADABLE');
     if (!stored?.startsWith('{')) return { webhook: stored, override: marker, staged: false };
-    const record = JSON.parse(stored) as Record<string, unknown> | null;
+    let record: Record<string, unknown> | null;
+    try { record = JSON.parse(stored); }
+    catch { throw new OverrideSettingsError('UNREADABLE'); }
     if (record?.version !== 1 || typeof record.next !== 'string' ||
         (record.previous !== null && typeof record.previous !== 'string') ||
         (record.marker !== null && record.marker !== 'false')) throw new OverrideSettingsError('UNREADABLE');
@@ -181,13 +214,15 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
     if (!webhook) return { status: 'unavailable' as const, revision: null };
     try { parseWebhookUrl(webhook); } catch { return { status: 'unreadable' as const, revision: null }; }
     if (override !== null && override !== 'true' && override !== 'false') return { status: 'unreadable' as const, revision: null };
+    const fields = [this.configGeneration, webhook, override];
+    if (this.account?.revision) fields.push(this.account.revision());
     return { status: 'ready' as const,
-      revision: createHmac('sha256', preferenceRevisionKey).update(JSON.stringify([this.configGeneration, webhook, override])).digest('base64url'),
+      revision: createHmac('sha256', preferenceRevisionKey).update(JSON.stringify(fields)).digest('base64url'),
       value: { enabled: override !== 'false' }, defaults: { enabled: true }, customizedKeys: override === null ? [] : ['enabled'], isCustomized: override !== null };
   }
 
   inspectEnabledPreference() {
-    if (captureImAccountGeneration() === null) return { status: 'unavailable' as const, revision: null };
+    if (this.boundary.capture() === null) return { status: 'unavailable' as const, revision: null };
     try {
       const { webhook, override } = this.binding();
       return this.enabledSnapshot(webhook, override);
@@ -195,7 +230,7 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
   }
 
   commitEnabledPreference(value: boolean | null, options: OverrideSettingsCommitOptions) {
-    const owner = captureImAccountGeneration();
+    const owner = this.boundary.capture();
     if (owner === null) throw new ImAccountScopeClosedError();
     options.assertCurrent?.();
     const binding = this.binding();
@@ -205,7 +240,7 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
     if (before.revision !== options.expectedRevision) throw new OverrideSettingsError('CONFLICT');
     const check = () => {
       options.assertCurrent?.();
-      if (!isImAccountGenerationCurrent(owner)) throw new ImAccountScopeClosedError();
+      if (!this.boundary.isCurrent(owner)) throw new ImAccountScopeClosedError();
     };
     check();
     this.configGeneration++;
@@ -216,22 +251,28 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
     return this.enabledSnapshot(webhook, value === null ? null : String(value)) as ReturnType<typeof this.enabledSnapshot> & { status: 'ready' };
   }
 
+  readState(): WecomGroupNotificationState {
+    if (!this.secrets.readResult) throw new OverrideSettingsError('UNREADABLE');
+    return this.projectState();
+  }
+
+  private projectState(): WecomGroupNotificationState {
+    const { webhook, override } = this.binding();
+    if (webhook === null) return { configured: false, enabled: false };
+    return { configured: true, enabled: override !== 'false', maskedKey: maskWebhookKey(parseWebhookUrl(webhook)) };
+  }
+
   getState(): WecomGroupNotificationState {
+    if (this.account) return this.readState();
     try {
-      const { webhook: stored, override } = this.binding();
-      if (!stored) return { configured: false, enabled: false };
-      return {
-        configured: true,
-        enabled: override !== 'false',
-        maskedKey: maskWebhookKey(parseWebhookUrl(stored)),
-      };
+      return this.projectState();
     } catch {
       log.warn('stored webhook URL is invalid; treating it as unconfigured');
       return { configured: false, enabled: false };
     }
   }
 
-  setEnabled(enabled: boolean, scope?: DomesticImScope): WecomGroupNotificationState {
+  setEnabled(enabled: boolean, scope?: NotificationGuard): WecomGroupNotificationState {
     this.configGeneration += 1;
     const binding = this.binding();
     if (!binding.webhook) throw new Error('WECOM_GROUP_WEBHOOK_NOT_CONFIGURED');
@@ -248,25 +289,26 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
     rawUrl: string,
     testMessage: string,
     isAccountCurrent: () => boolean = () => true,
-    scope?: DomesticImScope,
+    scope?: NotificationGuard,
   ): Promise<WecomGroupNotificationState> {
     const url = parseWebhookUrl(rawUrl);
     const message = parseTestMessage(testMessage);
     scope?.assertCurrent();
     const configGeneration = (this.configGeneration += 1);
-    await this.enqueue(() => {
-      scope?.assertCurrent();
-      if (!isAccountCurrent()) throw new ImAccountScopeClosedError();
-      if (configGeneration !== this.configGeneration) {
-        throw new Error('WECOM_GROUP_CONFIG_CHANGED');
-      }
-      return this.send(url, message, scope);
-    });
     const check = () => {
       scope?.assertCurrent();
       if (!isAccountCurrent()) throw new ImAccountScopeClosedError();
       if (configGeneration !== this.configGeneration) throw new Error('WECOM_GROUP_CONFIG_CHANGED');
     };
+    await this.enqueue(() => {
+      check();
+      return this.send(url, message, scope, check);
+    });
+    const commit = () => this.commitBinding(url, check);
+    return this.account?.withConfigLock ? this.account.withConfigLock(commit) : commit();
+  }
+
+  private commitBinding(url: URL, check: () => void): WecomGroupNotificationState {
     check();
     const { webhook: previous, override: marker } = this.binding();
     const next = url.toString();
@@ -280,21 +322,22 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
     return { configured: true, enabled: true, maskedKey: maskWebhookKey(url) };
   }
 
-  async test(testMessage: string, isAccountCurrent: () => boolean = () => true, scope?: DomesticImScope): Promise<void> {
+  async test(testMessage: string, isAccountCurrent: () => boolean = () => true, scope?: NotificationGuard): Promise<void> {
     const url = this.requireStoredUrl();
     const message = parseTestMessage(testMessage);
     const configGeneration = this.configGeneration;
-    await this.enqueue(() => {
+    const check = () => {
       scope?.assertCurrent();
       if (!isAccountCurrent()) throw new ImAccountScopeClosedError();
-      if (configGeneration !== this.configGeneration) {
-        throw new Error('WECOM_GROUP_CONFIG_CHANGED');
-      }
-      return this.send(url, message, scope);
+      if (configGeneration !== this.configGeneration) throw new Error('WECOM_GROUP_CONFIG_CHANGED');
+    };
+    await this.enqueue(() => {
+      check();
+      return this.send(url, message, scope, check);
     });
   }
 
-  clear(scope?: DomesticImScope): WecomGroupNotificationState {
+  clear(scope?: NotificationGuard): WecomGroupNotificationState {
     scope?.assertCurrent();
     this.configGeneration += 1;
     this.removeSecret(WEBHOOK_SECRET_NAME);
@@ -303,22 +346,25 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
     return { configured: false, enabled: false };
   }
 
-  async publishMarkdown(markdown: string): Promise<void> {
+  async publishMarkdown(markdown: string, scope?: NotificationGuard): Promise<void> {
+    if (this.account && !scope) throw new Error('Missing IM write admission');
+    scope?.assertCurrent();
+    const generation = this.configGeneration;
     if (!this.getState().enabled) {
       throw new Error('WECOM_GROUP_NOTIFICATIONS_DISABLED');
     }
-    const accountGeneration = captureImAccountGeneration();
+    const accountGeneration = this.boundary.capture();
     if (accountGeneration === null) throw new ImAccountScopeClosedError();
+    const check = () => {
+      scope?.assertCurrent();
+      if (!this.boundary.isCurrent(accountGeneration)) throw new ImAccountScopeClosedError();
+      if (scope && generation !== this.configGeneration) throw new Error('WECOM_GROUP_CONFIG_CHANGED');
+    };
     return this.enqueue(async () => {
-      const chunks = splitUtf8(markdown.trim() || 'Cindy 通知');
-      for (const chunk of chunks) {
-        if (!isImAccountGenerationCurrent(accountGeneration)) {
-          throw new ImAccountScopeClosedError();
-        }
-        if (!this.getState().enabled) {
-          throw new Error('WECOM_GROUP_NOTIFICATIONS_DISABLED');
-        }
-        await this.send(this.requireStoredUrl(), chunk);
+      for (const chunk of splitUtf8(markdown.trim() || 'Cindy 通知')) {
+        check();
+        if (!this.getState().enabled) throw new Error('WECOM_GROUP_NOTIFICATIONS_DISABLED');
+        await this.send(this.requireStoredUrl(), chunk, scope, check);
       }
     });
   }
@@ -329,7 +375,7 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
       })
       .then(operation);
     this.publishTail = queued;
-    return queued;
+    return this.account ? this.account.track(queued) : queued;
   }
 
   private requireStoredUrl(): URL {
@@ -338,21 +384,23 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
     return parseWebhookUrl(stored);
   }
 
-  private async send(url: URL, markdown: string, scope?: DomesticImScope): Promise<void> {
+  private async send(url: URL, markdown: string, scope: NotificationGuard | undefined, check: () => void): Promise<void> {
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const init: RequestInit = {
       method: 'POST',
       headers: { 'content-type': 'application/json; charset=utf-8' },
       body: JSON.stringify({ msgtype: 'markdown', markdown: { content: markdown } }),
       redirect: 'manual',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: scope ? AbortSignal.any([timeout, scope.signal]) : timeout,
     };
-    scope?.assertCurrent();
-    const response = scope ? await this.fetchImpl(url.toString(), init, scope.assertCurrent) : await this.fetchImpl(url.toString(), init);
+    check();
+    const response = scope ? await this.fetchImpl(url.toString(), init, check) : await this.fetchImpl(url.toString(), init);
     if (response.status >= 300 && response.status < 400) {
       throw new Error('WECOM_GROUP_REDIRECT_REJECTED');
     }
 
     const responseText = await readResponseText(response);
+    if (scope) (scope.assertDelivery ?? scope.assertCurrent).call(scope);
     let result: { errcode?: unknown; errmsg?: unknown } = {};
     try {
       result = JSON.parse(responseText) as typeof result;

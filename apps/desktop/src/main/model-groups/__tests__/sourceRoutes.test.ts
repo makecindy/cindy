@@ -14,7 +14,7 @@ import {
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
-import { effectiveModelGroupsConfig } from '../sourceRoutes.js';
+import { augmentRouteWithSameAccountRemoteFailovers, effectiveModelGroupsConfig } from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer } from '../switchOffer.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
@@ -39,6 +39,51 @@ const childrenOf = (config: ModelGroupsConfig, parentId: string) => config.route
 const sources = (candidates: readonly ModelGroupCandidate[]) => candidates.map((item) => `${item.providerId}:${item.model}`);
 
 describe('provider routes', () => {
+  it.each([false, true])('can switch to the second same-account remote channel when the first is unavailable (nested: %s)', async nested => {
+    const attrs = { subscriptionAccountKeys: ['account'] };
+    const local = view('relay', 'Local', 'codex', ['local/gpt'], attrs);
+    const remote = view('relay', 'Remote', 'codex', ['first/gpt', 'second/gpt'], attrs);
+    const catalog = { views: [local], agents: AGENTS, remote: new Map([['desk', [remote]]]), available: () => true };
+    const config = effectiveModelGroupsConfig({
+      sourceRoutes: [{ id: 'many', name: 'Many', strategy: 'order', reservePercent: 20, sources: [{ providerId: 'relay' }] }],
+      routes: [{ id: 'outer', name: 'Outer', strategy: 'order', candidates: [
+        { agentKind: 'codex', providerId: 'sroute:many', model: 'gpt', merged: { id: 'many', model: 'gpt' } },
+      ] }],
+    }, catalog);
+    const child = childrenOf(config, 'many')[0];
+    const current = child.candidates[0];
+    const selection = { type: 'route' as const, id: nested ? 'outer' : child.id };
+    const deps = {
+      readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey(current), at: 0 }),
+      readSession: async () => ({ source: 'desktop', ...current }), isShared: () => false, hasGoal: async () => false,
+      config: () => config, now: () => 0,
+      augmentFailoverRoute: (route: ModelGroupRoute) => augmentRouteWithSameAccountRemoteFailovers(route, catalog, config),
+      candidateFacts: async (route: ModelGroupRoute) => route.candidates.map(candidate => ({
+        available: candidate.model !== 'first/gpt', windows: null, modelName: candidate.model, sourceName: candidate.providerId,
+      })),
+    };
+    const recovery = {
+      current, visited: new Set<string>(), accountUnavailable: false, connectionUnreachable: true as const,
+      recordUnavailable: () => {},
+    };
+    expect(await computeModelGroupSwitchOffer(deps, 's', recovery)).toMatchObject({
+      providerId: 'relay', agentDeviceId: 'desk', model: 'second/gpt',
+    });
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...recovery, unavailableDeviceId: 'desk' })).toBeNull();
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...recovery, excludeCurrentModel: true })).toBeNull();
+    const route = nested ? expandMergedSources(config.routes.find(item => item.id === 'outer')!, config) : child;
+    const expanded = deps.augmentFailoverRoute(route);
+    const backups = expanded.route.candidates.filter(candidate => candidate.agentDeviceId === 'desk');
+    expect(backups.map(candidate => candidate.model)).toEqual(['first/gpt', 'second/gpt']);
+    for (const backup of backups) {
+      expect(expanded.failoverCovers.get(modelGroupCandidateKey(backup))).toEqual([modelGroupCandidateKey(current)]);
+      if (nested) expect(backup.reservePercent).toBe(20);
+    }
+    const off = { autoSources: { many: [{ providerId: 'relay', agentDeviceId: 'desk', off: true as const }] } };
+    expect(augmentRouteWithSameAccountRemoteFailovers(route, catalog, off).failoverCovers.size).toBe(0);
+    expect(augmentRouteWithSameAccountRemoteFailovers({ ...child, parent: undefined }, catalog).failoverCovers.size).toBe(1);
+  });
+
   it('preserves all channels from nine providers through the remote config round trip', () => {
     const providers = Array.from({ length: 9 }, (_, i) => view(`p${i}`, `P${i}`, 'codex', ['first/gpt', 'second/gpt']));
     const config = effective({ routes: [], sourceRoutes: [{ id: 'many', name: 'Many', strategy: 'order',
@@ -1609,4 +1654,42 @@ it('propagates autoReservePercent and manual source route reservePercent onto ex
   expect(childrenOf(out, 'auto:openai').every((child) => child.reservePercent === 15)).toBe(true);
   expect(childrenOf(out, 'sr-manual').every((child) => child.reservePercent === 20)).toBe(true);
   expect(modelGroupsConfigForRemote(out, { includeSourceRoutes: true }).sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
+});
+
+it('skips disabled local candidates when expanding same-account remote failovers', () => {
+  const localOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], {
+    auth: { method: 'oauth' },
+    subscriptionAccountPool: 'openai',
+    subscriptionAccountKeys: ['acct-1'],
+  });
+  const remoteOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], {
+    auth: { method: 'oauth' },
+    subscriptionAccountPool: 'openai',
+    subscriptionAccountKeys: ['acct-1'],
+    remoteInvocationEnabled: true,
+  });
+  const catalog = {
+    views: [localOpenAi],
+    agents: AGENTS,
+    remote: new Map([['studio', [remoteOpenAi]]]),
+    localAccounts: new Map([['openai', [{ id: 'a1', label: 'a1', accountKey: 'acct-1', usable: true }]]]),
+    available: () => true,
+  };
+  const disabledOnly = augmentRouteWithSameAccountRemoteFailovers({
+    id: 'manual-off',
+    name: 'Manual Off',
+    strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6-luna', off: true }],
+  }, catalog);
+  expect(disabledOnly.route.candidates).toHaveLength(1);
+  expect(disabledOnly.failoverCovers.size).toBe(0);
+
+  const enabled = augmentRouteWithSameAccountRemoteFailovers({
+    id: 'manual-on',
+    name: 'Manual On',
+    strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6-luna' }],
+  }, catalog);
+  expect(enabled.route.candidates).toHaveLength(2);
+  expect(enabled.route.candidates[1]).toMatchObject({ agentDeviceId: 'studio', providerId: 'openai', tier: 'fallback' });
 });

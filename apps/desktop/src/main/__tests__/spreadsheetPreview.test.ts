@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { isIpcError } from '../../shared/ipc-errors';
@@ -106,6 +107,29 @@ describe('readSpreadsheetPreview', () => {
     const clamped = await readSpreadsheetPreview({ filePath: ABS, sheetIndex: 99 }, deps);
     expect(clamped.sheetIndex).toBe(1);
     expect(clamped.sheetName).toBe('二月');
+  });
+
+  it('skips data validation parsing even on sheets outside the requested preview', async () => {
+    const workbook = new ExcelJS.Workbook();
+    workbook.addWorksheet('Summary').getCell('A1').value = 'ready';
+    const cell = workbook.addWorksheet('Details').getCell('B2');
+    cell.value = 'yes';
+    cell.dataValidation = { type: 'list', formulae: ['"yes,no"'] };
+    const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+    const path = 'xl/worksheets/sheet2.xml';
+    const xml = await zip.file(path)!.async('string');
+    zip.file(path, xml.replace('sqref="B2"', ''));
+    const archive = await zip.generateAsync({ type: 'arraybuffer' });
+    await expect(new ExcelJS.Workbook().xlsx.load(archive)).rejects.toThrow();
+    const buffer = Buffer.from(archive);
+
+    const summary = await readSpreadsheetPreview(
+      { filePath: ABS, maxRows: 1, maxColumns: 1 },
+      makeDeps(buffer),
+    );
+    expect(summary.rows).toEqual([['ready']]);
+    const details = await readSpreadsheetPreview({ filePath: ABS, sheetIndex: 1 }, makeDeps(buffer));
+    expect(details.rows[1][1]).toBe('yes');
   });
 
   it('renders a translated shared formula when there is no cached result', async () => {

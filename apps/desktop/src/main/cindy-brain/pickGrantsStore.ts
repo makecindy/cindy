@@ -49,7 +49,7 @@ function normalize(raw: unknown): GhostPickGrants {
     if (!Array.isArray(entries)) continue;
     const valid = entries.filter(entry => entry && typeof entry.ref === 'string' && /^[a-f0-9-]{36}$/.test(entry.ref) &&
       typeof entry.path === 'string' && grants[id]?.includes(normalizeWorkingDirForStorage(entry.path) ?? '') &&
-      typeof entry.dev === 'string' && /^\d+$/.test(entry.dev) && typeof entry.ino === 'string' && /^\d+$/.test(entry.ino));
+      typeof entry.dev === 'string' && /^-?\d+$/.test(entry.dev) && typeof entry.ino === 'string' && /^-?\d+$/.test(entry.ino));
     if (valid.length) roots[id] = valid.slice(0, GRANTS_PER_GHOST);
   }
   return { grants, ...(Object.keys(roots).length ? { roots } : {}) };

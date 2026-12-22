@@ -1385,6 +1385,9 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     }
     const ownedIds = store instanceof ClusterStore ? store.networkIds().filter(owns) : undefined;
     const swept = ownedIds ? ownedIds.flatMap(id => store.network(id) ?? []) : store.networks();
+    const hasExpiredState = () => swept.some(n => hasExpiredEntries(n, at))
+      || store.tenantInvites().some(invite => invite.expiresAt <= at)
+      || store.tenantRequests().some(request => request.expiresAt <= at);
     for (const n of swept) for (const [id, upload] of Object.entries(n.media)) if (upload.expiresAt + retainExpiredMs <= at) {
       void mediaOperation(n.id, id, async () => {
         const current = store.network(n.id)?.media[id];
@@ -1402,11 +1405,14 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
             if (current) expiredEntries(current, at);
           });
         })()
-        : store.transaction((state) => {
-          for (const n of Object.values(state.networks)) expiredEntries(n, at);
-          for (const [id, invite] of Object.entries(state.tenantInvites ?? {})) if (invite.expiresAt <= at) delete state.tenantInvites![id];
-          for (const [id, r] of Object.entries(state.tenantRequests ?? {})) if (r.expiresAt <= at) delete state.tenantRequests![id];
-        });
+        : (async () => {
+          if (!hasExpiredState()) return;
+          await store.transaction((state) => {
+            for (const n of Object.values(state.networks)) expiredEntries(n, at);
+            for (const [id, invite] of Object.entries(state.tenantInvites ?? {})) if (invite.expiresAt <= at) delete state.tenantInvites![id];
+            for (const [id, r] of Object.entries(state.tenantRequests ?? {})) if (r.expiresAt <= at) delete state.tenantRequests![id];
+          });
+        })();
       void cleanup.catch(() => logger.error({}, 'agent-net state cleanup failed')).finally(() => { sweeping = false; });
     }
   }, 30_000);

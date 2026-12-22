@@ -44,7 +44,7 @@ async function authorizedChatRequest<T>(checkAccess: Check, beforeSend: Check, s
   }
 }
 
-type Projection = 'mask' | 'mentions' | 'thread' | 'listThreads' | 'readers';
+type Projection = 'mask' | 'mentions' | 'thread' | 'listThreads' | 'readers' | 'reactorsPage';
 type Projections = { [K in Projection]: (input: Input<K>, effects: RoomEffects) => Promise<Reply<K>> };
 export interface ChatRoomPorts {
   projections: Projections;
@@ -67,7 +67,7 @@ export interface ChatRoomPorts {
   shareInvite(room: string, token: string, actor: string, beforeSend: Check, operationId?: string): Promise<string>;
   resolveToken(link: string, check: Check): Promise<string>;
   preview(target: { address: string } | { token: string }, check: Check): Promise<Reply<'previewInvite'>>;
-  accept(target: { address: string } | { token: string }, operationId: string, beforeSend: Check): Promise<{ groupId: string }>;
+  accept(target: { address: string } | { token: string }, operationId: string, beforeSend: Check, options?: { mode?: 'accept' | 'request'; note?: string }): Promise<Reply<'acceptInvite'>>;
   revoke(room: string, token: string, operationId: string, actor: string, beforeSend: Check): Promise<{ revoked: true }>;
   notifyRevoke(shareId: string, beforeSend: Check): Promise<void>;
   changed(room: string): void;
@@ -211,7 +211,7 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
     async thread(i: Input<'thread'>) {
       const e = effects('thread', i, i.groupId);
       const page = await deliver(e, ports.projections.thread({ ...i, markRead: false }, e));
-      const readBefore = !i.before && i.markRead ? await deliver(e, ports.markThread(i, page, e)) : undefined;
+      const readBefore = !i.before && !i.cacheOnly && i.markRead ? await deliver(e, ports.markThread(i, page, e)) : undefined;
       return readBefore === undefined ? page : { ...page, readBefore };
     },
     async listThreads(i: Input<'listThreads'>) {
@@ -240,6 +240,10 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
       e.read();
       return { reactors: [...ids].map(project) };
     },
+    async reactorsPage(i: Input<'reactorsPage'>) {
+      const e = effects('reactors-page', i, i.groupId);
+      return deliver(e, ports.projections.reactorsPage(i, e));
+    },
     async react(i: Input<'react'>) {
       const e = effects('react', i, i.groupId);
       await e.once('reaction', check => ports.react(i, auth.requestId, check), {
@@ -250,6 +254,9 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
     },
     async manage(i: Input<'manage'>) {
       const e = effects('manage', i, i.groupId);
+      if (i.action.type === 'listJoinRequests') {
+        return deliver(e, ports.manage(i, auth.requestId, e.read, e));
+      }
       await deliver(e, ports.prepareManage?.(i, e));
       return e.once('action', check => ports.manage(i, auth.requestId, check, e), {
         subject: i, lookup: lookup && (check => lookup.manage(i, auth.requestId, check, e)),
@@ -289,10 +296,14 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
     async acceptInvite(i: Input<'acceptInvite'>) {
       const e = effects('acceptInvite', i, undefined, i.clientId);
       const invite = await target(i.link, e);
-      const room = await e.once('join', check => ports.accept(invite, i.clientId, check), {
-        subject: invite, lookup: lookup && (check => lookup.accept(invite, i.clientId, check)),
+      const options = i.mode || i.note !== undefined ? { ...(i.mode ? { mode: i.mode } : {}), ...(i.note !== undefined ? { note: i.note } : {}) } : undefined;
+      const room = await e.once('join', check => ports.accept(invite, i.clientId, check, options), {
+        subject: options ? [invite, options] : invite,
+        lookup: lookup && (check => lookup.accept(invite, i.clientId, check, options)),
       });
-      await afterCommit(e, room.groupId, 'subscribe', async check => { check(); ports.joined(room.groupId); });
+      if (room.status !== 'pending') {
+        await afterCommit(e, room.groupId, 'subscribe', async check => { check(); ports.joined(room.groupId); });
+      }
       return room;
     },
     async previewInvite(i: Input<'previewInvite'>) {

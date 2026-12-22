@@ -527,18 +527,30 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   const host = workflow.jobs['host-regressions'];
   assert.equal(host.needs, 'changes');
   assert.equal(host.if, "needs.changes.outputs.host == 'true'");
-  assert.deepEqual(host.strategy.matrix.os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
+  const hostMatrix = host.strategy.matrix;
+  assert.deepEqual(hostMatrix.os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
   assert.equal(host['continue-on-error'], undefined);
-  assert.deepEqual(host.strategy.matrix.shard, [1, 2, 3, 4]);
-  assert.equal(host.name, 'Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/4)');
+  assert.equal(host.strategy['fail-fast'], false);
+  assert.deepEqual(hostMatrix.shard, hostMatrix.shard.map((_, index) => index + 1));
+  for (const entry of hostMatrix.include) assert.deepEqual(Object.keys(entry).sort(), ['count', 'os']);
+  const hostShardCounts = Object.fromEntries(hostMatrix.include.map(entry => [entry.os, entry.count]));
+  assert.deepEqual(Object.keys(hostShardCounts).sort(), [...hostMatrix.os].sort());
+  const hostLegs = hostMatrix.os.flatMap(os => hostMatrix.shard.map(shard => ({ os, shard })))
+    .filter(leg => !hostMatrix.exclude.some(rule => Object.entries(rule).every(([key, value]) => leg[key] === value)));
+  for (const os of hostMatrix.os) {
+    const count = hostShardCounts[os];
+    assert.ok(Number.isInteger(count) && count >= 6, `${os} needs shards 1-6 for the acceptance steps`);
+    assert.deepEqual(hostLegs.filter(leg => leg.os === os).map(leg => leg.shard), Array.from({ length: count }, (_, index) => index + 1), os);
+  }
+  assert.equal(host.name, 'Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.count }})');
   assert.equal(host['timeout-minutes'], 20);
   assert.equal(host.steps.find(s => s.name === 'Run Host regressions')?.run,
-    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/4');
+    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/${{ matrix.count }}');
   const hostAcceptanceShards = {
-    'pnpm --filter @cindy/host test:companion-integration': 'matrix.shard == 2',
-    'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 4",
+    'pnpm --filter @cindy/host test:companion-integration': 'matrix.shard == 5',
+    'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 6",
     'node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs': 'matrix.shard == 3',
-    'pnpm --filter @cindy/host test:scheduler': 'matrix.shard == 3',
+    'pnpm --filter @cindy/host test:scheduler': 'matrix.shard == 6',
     'pnpm --filter @cindy/host test:ipc-route': 'matrix.shard == 4',
     'pnpm --filter @cindy/host test:lifecycle': "matrix.os != 'windows-latest' && matrix.shard == 1",
     'pnpm --filter @cindy/host typecheck': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",

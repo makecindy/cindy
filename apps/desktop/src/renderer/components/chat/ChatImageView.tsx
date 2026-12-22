@@ -26,7 +26,11 @@ import { ImageMissingPlaceholder } from './ImageMissingPlaceholder';
 import { ChatLoadingImage } from './ChatLoadingImage';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
-import { isRemoteMediaUrl, toRemoteMediaPreviewUrl } from '../../../shared/remoteMediaUrl';
+import {
+  isRemoteMediaUrl,
+  toRemoteMediaManualRetryUrl,
+  toRemoteMediaPreviewUrl,
+} from '../../../shared/remoteMediaUrl';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import type { ToolMediaModelFile } from './AgentActionRow';
 
@@ -126,7 +130,7 @@ export function ChatImageView({
     previewTriggerRef.current?.focus({ preventScroll: true });
   };
   const remote = isRemoteMediaUrl(displaySrc);
-  const { errored, onLoadError, retry: retryRemote } = useRemoteMediaErrorRetry(displaySrc);
+  const { errored, onLoadError, retry: retryRemote, manualRetryToken } = useRemoteMediaErrorRetry(displaySrc);
   const localFailure = useImageLoadFailure(remote ? undefined : displaySrc);
   const recoveryAttempted = useRef(false);
   const recoveryInFlight = useRef(false);
@@ -159,7 +163,11 @@ export function ChatImageView({
   }
 
   const { style, className } = VARIANT_STYLES[variant];
-  const inlineSrc = remote ? toRemoteMediaPreviewUrl(displaySrc) : displaySrc;
+  const previewSrc = remote ? toRemoteMediaPreviewUrl(displaySrc) : displaySrc;
+  const inlineSrc =
+    remote && manualRetryToken
+      ? toRemoteMediaManualRetryUrl(previewSrc, manualRetryToken)
+      : previewSrc;
   const tileImageStyle: React.CSSProperties | undefined = tileGeometry
     ? {
         position: 'absolute', inset: 0, width: '100%', height: '100%',

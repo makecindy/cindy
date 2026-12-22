@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Compartilhar / Salvar tudo",
+    "showAll": "Ver todos os arquivos",
     "titleFallback": "Arquivos remotos",
     "workdirSuffix": " · Diretório de trabalho",
     "footerOnline": "Conectado · Sincronização em tempo real",
@@ -53,9 +55,13 @@
       "today": "Hoje {{time}}",
       "yesterday": "Ontem {{time}}",
       "empty": "A pasta está vazia",
-      "summaryMixed": "{{dirs}} pastas, {{files}} arquivos",
-      "summaryDirs": "{{count}} pastas",
-      "summaryFiles": "{{count}} arquivos",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "{{count}} pasta",
+      "summaryDirs_many": "{{count}} pastas",
+      "summaryDirs_other": "{{count}} pastas",
+      "summaryFiles_one": "{{count}} arquivo",
+      "summaryFiles_many": "{{count}} arquivos",
+      "summaryFiles_other": "{{count}} arquivos",
       "workdir": "Diretório de trabalho"
     },
     "preview": {
@@ -99,6 +105,9 @@
     "downloadFailed": "Falha no download",
     "fetchingVideo": "Buscando vídeo no seu computador…",
     "fetchingAudio": "Buscando áudio no seu computador…",
+    "pauseVideo": "Pausar vídeo",
+    "fullscreenVideo": "Tela cheia",
+    "videoControls": "Mostrar ou ocultar controles de reprodução",
     "videoBuffering": "Carregando…",
     "videoBufferingPercent": "Carregando {{percent}}%",
     "fetchAvFailed": "Falha ao buscar: {{detail}}",
@@ -114,6 +123,7 @@
     "readFailed": "Falha na leitura",
     "truncated2mb": "O arquivo excede 2 MB; exibindo apenas os primeiros 2 MB",
     "truncatedLines": "Exibindo apenas as primeiras {{lines}} linhas",
+    "truncatedLongLines": "Linhas longas exibidas apenas até {{limit}} caracteres",
     "htmlUpdateMobile": "Atualize o Cindy neste celular para visualizar páginas web. Você ainda pode ver o código-fonte.",
     "htmlUpdateDesktop": "Atualize o Cindy no computador conectado para visualizar esta página web.",
     "htmlSnapshotTooLarge": "Esta pasta é grande demais para visualizar. Mova a página web e seus recursos para uma pasta menor.",

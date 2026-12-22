@@ -6,6 +6,7 @@ import {
   TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX,
   capImportedToolResultContent,
   capToolResultTextForPersist,
+  compactToolCardResult,
 } from '../toolResultPersistCap';
 
 describe('capToolResultTextForPersist', () => {
@@ -21,6 +22,14 @@ describe('capToolResultTextForPersist', () => {
     expect(capped.length).toBeLessThanOrEqual(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
     expect(capped.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX)).toBe(true);
     expect(capped.startsWith('aaa')).toBe(true);
+  });
+
+  it('preserves the exact UTF-16 prefix of large tool output', () => {
+    const prefix = '日志😀\u0000\ud800终'.repeat(1500);
+    const limit = TOOL_RESULT_PERSIST_CONTENT_LIMIT;
+    const cut = limit - TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length;
+    const text = prefix + 'x'.repeat(512 * 1024);
+    expect(capToolResultTextForPersist(text)).toBe(prefix.slice(0, cut) + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
   });
 
   it('retains only bounded diagnostic fields before truncation', () => {
@@ -127,5 +136,21 @@ describe('capImportedToolResultContent', () => {
     expect((capped as string).length).toBeLessThanOrEqual(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
     expect(capImportedToolResultContent('assistant', huge)).toBe(huge);
     expect(capImportedToolResultContent('tool_result', { text: huge })).toEqual({ text: huge });
+  });
+
+  it('refuses lossless projection when process media or file links would be dropped', () => {
+    const withProcessMedia = JSON.stringify({
+      ok: true,
+      xdt_card_id: 'card-1',
+      cindy_process_media: [{ kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' }],
+      body: 'x'.repeat(10_000),
+    });
+    const withFileLink = JSON.stringify({
+      ok: true,
+      xdt_card_id: 'card-2',
+      text: `xdt-file:///tmp/deliverable.pdf ${'x'.repeat(10_000)}`,
+    });
+    expect(compactToolCardResult(withProcessMedia, TOOL_RESULT_PERSIST_CONTENT_LIMIT, undefined, true)).toBeNull();
+    expect(compactToolCardResult(withFileLink, TOOL_RESULT_PERSIST_CONTENT_LIMIT, undefined, true)).toBeNull();
   });
 });

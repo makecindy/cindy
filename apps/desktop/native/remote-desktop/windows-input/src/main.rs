@@ -7,9 +7,15 @@ use std::{
 };
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+mod clipboard;
 mod desktop;
+mod display_modes;
+mod mute;
+mod editable;
+mod scroll;
 mod selection;
 mod privacy;
+mod standby;
 mod verify;
 
 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -188,6 +194,60 @@ fn counter_session() {
 }
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("--host-mute") => {
+            if !mute::run() {
+                std::process::exit(2);
+            }
+            return;
+        }
+        Some(flag @ ("--editable-check" | "--editable-at")) => {
+            let check = flag == "--editable-check";
+            let answer = match (check, editable::run(check)) {
+                (true, Ok(true)) => "editable-v1",
+                (false, Ok(true)) => "editable",
+                (false, Err(())) => std::process::exit(2),
+                _ => "other",
+            };
+            let _ = write_line(answer);
+            return;
+        }
+        Some("--privacy-screen-check") => return standby::run(true),
+        Some("--privacy-screen") => return standby::run(false),
+        Some("--display-modes-available") => {
+            if !display_modes::check_available() {
+                std::process::exit(2);
+            }
+            let _ = write_line("available");
+            return;
+        }
+        Some("--display-modes") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            match display_modes::list_modes_for_rect(&args) {
+                Ok(json) => {
+                    let _ = write_line(&json);
+                }
+                Err(_) => std::process::exit(2),
+            }
+            return;
+        }
+        Some("--display-mode") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            if display_modes::apply_mode_args(&args).is_err() {
+                std::process::exit(3);
+            }
+            let _ = write_line("ready");
+            return;
+        }
+        Some("--display-mode-restore") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            if display_modes::restore_mode_args(&args).is_err() {
+                std::process::exit(3);
+            }
+            let _ = write_line("ready");
+            return;
+        }
+        Some("--clipboard-probe") => { let _ = write_line("clipboard-v1"); return; }
+        Some("--clipboard-transfer") => { clipboard::run(); return; }
         Some("--lock-screen") => {
             if !desktop::lock() { std::process::exit(2); }
             let _ = write_line("locked");
@@ -263,6 +323,8 @@ fn main() {
     });
     let mut keys = HashSet::new();
     let mut buttons = HashSet::new();
+    let mut scroll = scroll::ScrollAccumulator::new();
+    let report_desktop = std::env::args().nth(1).as_deref() == Some("--editable-input");
     let mut desktop = desktop::InputDesktop::new();
     if let Err(status) = desktop.bind() {
         let _ = write_line(&format!("error input_desktop {status}"));
@@ -288,17 +350,27 @@ fn main() {
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
-        for e in events {
-            if desktop.bind() != Ok(false) {
+        if desktop_changed {
+            scroll.reset();
+        }
+        let probe_button = report_desktop
+            && events.iter().any(|e| e["kind"] == "button" && e["button"] == 0);
+        let normal_before = probe_button && selection::require_normal_desktop().is_ok();
+        for (index, e) in events.into_iter().enumerate() {
+            if (index > 0 || probe_button) && desktop.bind() != Ok(false) {
                 break 'input;
             }
             if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
                 release(&mut keys, &mut buttons);
+                scroll.reset();
                 break;
             }
             let kind = e["kind"].as_str().unwrap_or("");
             match kind {
-                "release" => release(&mut keys, &mut buttons),
+                "release" => {
+                    release(&mut keys, &mut buttons);
+                    scroll.reset();
+                }
                 "move" | "button" => {
                     if let (Some(x), Some(y)) = (e["x"].as_f64(), e["y"].as_f64()) {
                         unsafe {
@@ -351,8 +423,10 @@ fn main() {
                     }
                 }
                 "scroll" => {
-                    let dy = e["dy"].as_f64().unwrap_or(0.0).clamp(-2000.0, 2000.0) as i32;
-                    let dx = e["dx"].as_f64().unwrap_or(0.0).clamp(-2000.0, 2000.0) as i32;
+                    let (dx, dy) = scroll.step(
+                        e["dx"].as_f64().unwrap_or(0.0),
+                        e["dy"].as_f64().unwrap_or(0.0),
+                    );
                     if dy != 0 {
                         mouse(MOUSEEVENTF_WHEEL, 0, 0, (-dy) as u32);
                     }
@@ -366,7 +440,12 @@ fn main() {
         if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
             break;
         }
-        if !write_line("ok") {
+        let reply = if normal_before && selection::require_normal_desktop().is_ok() {
+            "ok normal-desktop"
+        } else {
+            "ok"
+        };
+        if !write_line(reply) {
             break;
         }
     }

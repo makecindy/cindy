@@ -54,6 +54,8 @@ import { extraDirBasename, extraDirDisplayLabel, isLibraryExtraDirSlot } from '.
 
 const TOOLTIP_FALLBACK_H = 120;
 const VIEWPORT_PAD = 8;
+const SUGGESTION_ROW_LAYOUT = 'flex h-[36px] w-full shrink-0 items-center gap-2 px-2.5 text-left';
+const SUGGESTION_ICON_SLOT = 'flex size-5 shrink-0 items-center justify-center';
 
 type TooltipMeasure = {
   key: string | null;
@@ -258,7 +260,7 @@ export function AtMentionPanel({
   const renderSectionHeader = (label: string) => (
     <div
       className={cn(
-        'flex h-[24px] items-center px-2.5',
+        'flex h-[24px] shrink-0 items-center px-2.5',
         'text-12 font-medium text-[var(--cmd-palette-item-meta)]',
       )}
     >
@@ -296,14 +298,16 @@ export function AtMentionPanel({
         {...menuRowAttrs({ checked: action.checked === true, current: focused, disabled: action.disabled })}
         className={cn(
           COMPOSER_MENU_ROW,
-          'flex w-full shrink-0 items-center gap-2 px-3 py-2 text-left',
+          SUGGESTION_ROW_LAYOUT,
           emphasized && 'text-[var(--warning-accent)]',
           action.disabled && 'cursor-not-allowed opacity-50',
         )}
       >
+        <span className={SUGGESTION_ICON_SLOT}>
+          <Icon size={16} />
+        </span>
         {withMenuLabels(
           <>
-            <Icon size={14} className="shrink-0" />
             <span className="min-w-0 flex-1 truncate">{action.label}</span>
             {isCheckbox && action.checked && (
               <Check size={13} className="ml-auto shrink-0 text-[var(--model-item-check)]" />
@@ -393,8 +397,7 @@ export function AtMentionPanel({
         {...menuRowAttrs({ current: focused, disabled })}
         className={cn(
           COMPOSER_MENU_ROW,
-          'flex w-full shrink-0 items-center gap-2',
-          'h-[44px] px-2.5 text-left',
+          SUGGESTION_ROW_LAYOUT,
           disabled && 'cursor-not-allowed opacity-45',
         )}
       >
@@ -406,7 +409,9 @@ export function AtMentionPanel({
             size="menu"
           />
         ) : (
-          <Icon size={16} className="shrink-0 text-[var(--cmd-palette-item-icon)]" />
+          <span className={SUGGESTION_ICON_SLOT}>
+            <Icon size={16} className="text-[var(--cmd-palette-item-icon)]" />
+          </span>
         )}
         {withMenuLabels(<span className="min-w-0 truncate">{displayName}</span>)}
         {disabled && entry.disabledReason ? (
@@ -524,7 +529,7 @@ export function AtMentionPanel({
             {[0, 1, 2].map((i) => (
               <div
                 key={i}
-                className="h-[44px] rounded-lg bg-[var(--cmd-palette-item-hover)] opacity-40 animate-pulse"
+                className="h-[36px] rounded-lg bg-[var(--cmd-palette-item-hover)] opacity-40 animate-pulse"
               />
             ))}
           </div>
@@ -574,10 +579,13 @@ export function AtMentionPanel({
               <>
                 {addSectionVisible && renderSectionHeader(t('newChat.atMention.add'))}
                 {addEntries.map(renderEntryRow)}
+                {pluginSectionVisible && addSectionVisible && (
+                  <div role="separator" className="my-1.5 shrink-0 border-t border-[var(--cmd-palette-border)]" />
+                )}
                 {pluginSectionVisible && renderSectionHeader(t('extraDirs.pluginsTitle'))}
                 {pluginEntries.map(renderEntryRow)}
                 {directoriesVisible && (addSectionVisible || pluginSectionVisible) && (
-                  <div role="separator" className="my-2 border-t border-[var(--cmd-palette-border)]" />
+                  <div role="separator" className="my-1.5 shrink-0 border-t border-[var(--cmd-palette-border)]" />
                 )}
                 {directoriesVisible && (
                   <>
@@ -588,12 +596,14 @@ export function AtMentionPanel({
                           <div
                             key={p}
                             {...menuRowAttrs()}
-                            className={cn(COMPOSER_MENU_ROW, 'group flex h-[44px] shrink-0 items-center gap-2 px-2.5')}
+                            className={cn(COMPOSER_MENU_ROW, 'group', SUGGESTION_ROW_LAYOUT)}
                           >
-                            <FolderPlus
-                              size={16}
-                              className="shrink-0 text-[var(--text-tertiary)]"
-                            />
+                            <span className={SUGGESTION_ICON_SLOT}>
+                              <FolderPlus
+                                size={16}
+                                className="text-[var(--text-tertiary)]"
+                              />
+                            </span>
                             <Tip
                               text={isLibraryExtraDirSlot(p) ? extraDirDisplayLabel(p, libraryReadOnlyLabel) : p}
                               mono={!isLibraryExtraDirSlot(p)}
