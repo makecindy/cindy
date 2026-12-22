@@ -91,7 +91,7 @@ const MODEL_PRICE_OVERRIDE_TIME_OF_USE: HostIpcSchema = {
   },
 };
 
-const MODEL_PRICE_QUOTE: HostIpcSchema = {
+const modelPriceQuote = (withTimeOfUse: boolean): HostIpcSchema => ({
   type: 'object',
   nullable: true,
   properties: {
@@ -121,13 +121,13 @@ const MODEL_PRICE_QUOTE: HostIpcSchema = {
       },
     },
     inputTokenPriceBands: { type: 'array', items: INPUT_TOKEN_PRICE_BAND, optional: true },
-    timeOfUse: MODEL_PRICE_TIME_OF_USE,
+    ...(withTimeOfUse ? { timeOfUse: MODEL_PRICE_TIME_OF_USE } : {}),
     costDiscount: { type: 'number', optional: true },
     currencyInferred: { type: 'boolean', optional: true },
   },
-};
+});
 
-const MODEL_PRICE_OVERRIDE_VALUES: HostIpcSchema = {
+const modelPriceOverrideValues = (withTimeOfUse: boolean): HostIpcSchema => ({
   type: 'object',
   nullable: true,
   properties: {
@@ -136,11 +136,11 @@ const MODEL_PRICE_OVERRIDE_VALUES: HostIpcSchema = {
     outputPerMtok: { type: 'number', optional: true },
     cacheReadPerMtok: { type: 'number', optional: true, nullable: true },
     cacheCreatePerMtok: { type: 'number', optional: true, nullable: true },
-    timeOfUse: MODEL_PRICE_OVERRIDE_TIME_OF_USE,
+    ...(withTimeOfUse ? { timeOfUse: MODEL_PRICE_OVERRIDE_TIME_OF_USE } : {}),
   },
-};
+});
 
-const MODEL_PRICE_OVERRIDE_DESIRED: HostIpcSchema = {
+const modelPriceOverrideDesired = (withTimeOfUse: boolean): HostIpcSchema => ({
   type: 'object',
   properties: {
     currency: MONEY_CURRENCY,
@@ -148,24 +148,29 @@ const MODEL_PRICE_OVERRIDE_DESIRED: HostIpcSchema = {
     outputPerMtok: { type: 'number' },
     cacheReadPerMtok: { type: 'number', optional: true, nullable: true },
     cacheCreatePerMtok: { type: 'number', optional: true, nullable: true },
-    timeOfUse: { ...MODEL_PRICE_OVERRIDE_TIME_OF_USE, nullable: true },
+    ...(withTimeOfUse ? { timeOfUse: { ...MODEL_PRICE_OVERRIDE_TIME_OF_USE, nullable: true } } : {}),
   },
-};
+});
 
-const MODEL_PRICE_OVERRIDE_VIEW: HostIpcSchema = {
+const modelPriceOverrideView = (withTimeOfUse: boolean): HostIpcSchema => ({
   type: 'object',
   properties: {
     target: MODEL_TARGET,
     editable: { type: 'boolean' },
-    reference: MODEL_PRICE_QUOTE,
-    effective: MODEL_PRICE_QUOTE,
-    override: MODEL_PRICE_OVERRIDE_VALUES,
+    reference: modelPriceQuote(withTimeOfUse),
+    effective: modelPriceQuote(withTimeOfUse),
+    override: modelPriceOverrideValues(withTimeOfUse),
     conflict: { type: 'boolean' },
     registryUpdatedAt: { type: 'string', nullable: true },
     allowedCurrencies: { type: 'array', items: MONEY_CURRENCY },
-    timeOfUseSchedule: { ...TIME_OF_USE_SCHEDULE, optional: true },
+    ...(withTimeOfUse ? { timeOfUseSchedule: { ...TIME_OF_USE_SCHEDULE, optional: true } } : {}),
   },
-};
+});
+
+const MODEL_PRICE_OVERRIDE_DESIRED = modelPriceOverrideDesired(false);
+const MODEL_PRICE_OVERRIDE_DESIRED_V2 = modelPriceOverrideDesired(true);
+const MODEL_PRICE_OVERRIDE_VIEW = modelPriceOverrideView(false);
+const MODEL_PRICE_OVERRIDE_VIEW_V2 = modelPriceOverrideView(true);
 
 const MODEL_DISABLE_INPUT: HostIpcSchema = {
   type: 'oneOf',
@@ -314,6 +319,15 @@ export const MAKER_MODEL_SETTINGS_IPC: readonly HostIpcEntry[] = [
     result: MODEL_PRICE_OVERRIDE_VIEW,
   },
   {
+    channel: 'maker:model-price-override:get:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [MODEL_TARGET],
+    result: MODEL_PRICE_OVERRIDE_VIEW_V2,
+  },
+  {
     channel: 'maker:model-price-override:reset',
     contractVersion: 1,
     audience: ['local'],
@@ -323,6 +337,15 @@ export const MAKER_MODEL_SETTINGS_IPC: readonly HostIpcEntry[] = [
     result: MODEL_PRICE_OVERRIDE_VIEW,
   },
   {
+    channel: 'maker:model-price-override:reset:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [MODEL_TARGET],
+    result: MODEL_PRICE_OVERRIDE_VIEW_V2,
+  },
+  {
     channel: 'maker:model-price-override:set',
     contractVersion: 1,
     audience: ['local'],
@@ -330,6 +353,15 @@ export const MAKER_MODEL_SETTINGS_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [MODEL_TARGET, MODEL_PRICE_OVERRIDE_DESIRED],
     result: MODEL_PRICE_OVERRIDE_VIEW,
+  },
+  {
+    channel: 'maker:model-price-override:set:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [MODEL_TARGET, MODEL_PRICE_OVERRIDE_DESIRED_V2],
+    result: MODEL_PRICE_OVERRIDE_VIEW_V2,
   },
   {
     channel: 'maker:model-reasoning:set',

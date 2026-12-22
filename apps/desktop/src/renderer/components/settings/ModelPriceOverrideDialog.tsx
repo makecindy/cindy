@@ -444,6 +444,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
         {supportsTimeOfUse && <div className="mt-2 flex min-h-[34px] items-center justify-between gap-4 border-b border-[var(--settings-theme-card-border)] py-2 text-13 text-[var(--text-secondary)]">
           <span>{t('settings.providers.models.priceOverride.timeOfUse')}</span>
           <Switch
+            {...pricingSetting.controlProps}
             checked={form.timeOfUseEnabled}
             disabled={unavailable || saving || !canWriteCurrency}
             onCheckedChange={toggleTimeOfUse}
@@ -611,6 +612,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
                     {t('settings.providers.models.priceOverride.timeOfUse')}
                   </span>
                   <Switch
+                    {...pricingSetting.controlProps}
                     checked={form.timeOfUseEnabled}
                     disabled={loading || saving || !canWriteCurrency}
                     onCheckedChange={toggleTimeOfUse}
