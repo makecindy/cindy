@@ -107,7 +107,8 @@ function retireAfterFailure(capturedScope: MetadataContinuityScope, error: unkno
 }
 
 const reader = new MetadataContinuityReader({
-  retryable: error => !isProviderMetadataBudgetExpired(error) && isTemporaryProviderMetadataFailure(error),
+  retryable: error => error instanceof ProviderMetadataReconnectedError
+    || (!isProviderMetadataBudgetExpired(error) && isTemporaryProviderMetadataFailure(error)),
 });
 const directoryDenialListeners = new Set<() => void>();
 let directoryDenialGeneration = 0;
@@ -396,6 +397,12 @@ class ProviderMetadataBudgetExpiredError extends Error {
     this.name = 'ProviderMetadataBudgetExpiredError';
   }
 }
+class ProviderMetadataReconnectedError extends Error {
+  constructor() {
+    super('Metadata scope changed');
+    this.name = 'ProviderMetadataReconnectedError';
+  }
+}
 function isProviderMetadataBudgetExpired(error: unknown): boolean {
   return error instanceof ProviderMetadataBudgetExpiredError;
 }
@@ -682,6 +689,9 @@ async function readProviderMetadataOnce(
         const forwarded = readProviderMetadataContinuity(result.result);
         if (forwarded && forwarded.remainingMs <= 0) {
           throw new ProviderMetadataBudgetExpiredError();
+        }
+        if (forwarded && authorizationScope.current() && !capturedScope.current()) {
+          throw new ProviderMetadataReconnectedError();
         }
         return result.result;
       } catch (error) {

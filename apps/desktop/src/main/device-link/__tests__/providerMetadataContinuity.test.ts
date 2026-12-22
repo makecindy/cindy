@@ -195,6 +195,99 @@ describe('shared catalog fresh window', () => {
       await expect(read('S', channel, [], failed)).rejects.toThrow('unavailable');
     });
 
+  describe('an older success that arrives after a reconnect and before the new check', () => {
+    const list = 'maker:provider:list';
+    const routed = [{ op: 'read', agentDeviceId: 'S', channel: list, args: [] }];
+    const answer = (id: string, remainingMs = 30 * 60_000) => ({ ok: true as const, result: {
+      providers: [{ id }], providerContinuity: { stale: false, remainingMs } } });
+    const offline = async () => { throw failure(); };
+    const start = async (next: () => Promise<InvokeResultPayload>, target = 'S', channel: string = list,
+      args: readonly unknown[] = [], allowed: () => boolean = () => true) => {
+      await read(target, channel, [...args], async () => answer('kept'), allowed);
+      await pastFreshWindow();
+      let finish!: (value: InvokeResultPayload) => void;
+      const request = vi.fn(next).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const outcome = read(target, channel, [...args], request, allowed).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      return { request, settle: (value: InvokeResultPayload) => { finish(value); return outcome; } };
+    };
+
+    it.each([
+      ['S', 'S', list, []], ['host', 'host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed],
+      ['S', 'host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed],
+    ] as const)('keeps the unexpired catalog when %s reconnects and the check of %s %s fails', async (reconnected, target, channel, args) => {
+      const { request, settle } = await start(offline, target, channel, args);
+      expireProviderMetadataFreshness(reconnected);
+      const kept = { ok: true, result: { providers: [{ id: 'kept' }],
+        providerContinuity: { stale: true, remainingMs: 30 * 60_000 - REMOTE_CATALOG_FRESH_MS } } };
+      expect(await settle(answer('late'))).toMatchObject(kept);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(await read(target, channel, [...args], offline)).toMatchObject(kept);
+      await vi.advanceTimersByTimeAsync(30 * 60_000 - REMOTE_CATALOG_FRESH_MS - 1);
+      expect(await read(target, channel, [...args], offline)).toMatchObject({ ok: true, result: { providerContinuity: { remainingMs: 1 } } });
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(read(target, channel, [...args], offline)).rejects.toThrow('unavailable');
+    });
+
+    it('still checks again when every retained slot is busy', async () => {
+      for (let i = 0; i < 256; i++) void read('N', list, [{ slot: i }], () => new Promise(() => undefined));
+      let finish!: (value: InvokeResultPayload) => void;
+      const request = vi.fn(async (): Promise<InvokeResultPayload> => answer('renewed'))
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const pending = read('S', list, [], request);
+      await vi.advanceTimersByTimeAsync(0);
+      expireProviderMetadataFreshness('S');
+      finish(answer('late'));
+      await expect(pending).resolves.toMatchObject({ ok: true, result: { providers: [{ id: 'renewed' }] } });
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+
+    it('replaces the kept catalog once the new check succeeds', async () => {
+      const { request, settle } = await start(async () => answer('renewed'));
+      expireProviderMetadataFreshness('S');
+      const renewed = { ok: true, result: { providers: [{ id: 'renewed' }] } };
+      expect(await settle(answer('late'))).toMatchObject(renewed);
+      expect(request).toHaveBeenCalledTimes(2);
+      await pastFreshWindow();
+      expect(await read('S', list, [], offline)).toMatchObject(renewed);
+    });
+
+    it('drops the kept catalog when the new check is refused', async () => {
+      const { settle } = await start(async () => { throw failure('ACCESS_REVOKED'); });
+      expireProviderMetadataFreshness('S');
+      expect(await settle(answer('late'))).toMatchObject({ code: 'ACCESS_REVOKED' });
+      await expect(read('S', list, [], offline)).rejects.toThrow('unavailable');
+    });
+
+    it.each(['refused', 'expired', 'unstamped'] as const)('drops the catalog when the late answer is %s', async kind => {
+      const { settle } = await start(offline);
+      expireProviderMetadataFreshness('S');
+      await settle(kind === 'refused' ? { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } }
+        : kind === 'expired' ? answer('late', 0) : await oldHostCatalog());
+      await expect(read('S', list, [], offline)).rejects.toThrow('unavailable');
+    });
+
+    it.each(['permission', 'session', 'account', 'endpoint', 'grant', 'source', 'retirement'] as const)(
+      'does not bring the catalog back when the %s changed as well, even if it is restored', async change => {
+        let permitted = true;
+        const allowed = () => permitted;
+        const { settle } = await start(offline, 'S', list, [], allowed);
+        expireProviderMetadataFreshness('S');
+        if (change === 'permission') permitted = false;
+        if (change === 'session') identity.pending = true;
+        if (change === 'account') identity.owner = 'owner-b:2';
+        if (change === 'endpoint') identity.endpoint = 'https://b.invalid';
+        if (change === 'grant') invalidate('S');
+        if (change === 'source' || change === 'retirement') handleProviderMetadataSourcePush({ v: 1, kind: 'push', src: 'S',
+          payload: { channel: 'maker:provider:changed',
+            ...(change === 'retirement' ? { payload: { providerContinuity: { stale: true, remainingMs: 0 } } } : {}) } });
+        expect(await settle(answer('late'))).toBeInstanceOf(Error);
+        permitted = true;
+        identity.pending = false; identity.owner = 'owner-a:1'; identity.endpoint = 'https://a.invalid';
+        await expect(read('S', list, [], offline, allowed)).rejects.toThrow('unavailable');
+      });
+  });
+
   it('waits for a slow catalog after a reconnect instead of presenting the old one as checked', async () => {
     await read('S', 'maker:provider:list', [], catalog);
     expireProviderMetadataFreshness('S');
