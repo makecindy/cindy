@@ -31,6 +31,7 @@ import type { HostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginPipeQueries } from './pluginPipeQueryCore.js';
 import type { HostPluginRoutineEvents } from './pluginRoutineEventsCore.js';
+import type { HostPluginDeviceSync } from './pluginDeviceSyncCore.js';
 
 export interface HostPluginPipeCardRecord {
   ghostId: string;
@@ -59,7 +60,7 @@ export interface HostPluginPipePorts {
   mailCards: {
     restore(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
     handleRecords(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-    handle(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
+    handle(ghost: InstalledGhost, payload: unknown, current: () => boolean): Promise<unknown>;
   };
   cards: {
     callInfoOf(callId: string): HostPluginPipeCardRecord | null | undefined;
@@ -97,6 +98,7 @@ export interface HostPluginPipePorts {
   cindyRequests?: HostPluginCindyRequests;
   agentRequests?: Pick<HostPluginAgentRequests, 'handleAgentRequest' | 'handleErrandRequest'>;
   routineEvents?: Pick<HostPluginRoutineEvents, 'handle'>;
+  deviceSync?: Pick<HostPluginDeviceSync, 'handle'>;
   focusedSessionOf?(document: string): string | null;
   nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
   changeChecks?: Pick<HostPluginChangeChecks, 'request' | 'result'>;
@@ -193,7 +195,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: typeof ports.hasModelRegistry === 'function'
           ? ports.hasModelRegistry()
           : ports.hasModelRegistry === true,
-        'tasks.hiddenTasks': false,
+        'tasks.hiddenTasks': true,
         'tasks.pluginDefaultModel': false,
         'card.liveSlots': true,
         'card.taskArchive': true,
@@ -327,7 +329,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
           ? await ports.mailCards.restore(id, payload, isMailCurrent)
           : type === 'mail-draft-records'
             ? await ports.mailCards.handleRecords(id, payload, isMailCurrent)
-            : await ports.mailCards.handle(id, payload, isMailCurrent);
+            : await ports.mailCards.handle(ghost, payload, isMailCurrent);
       }
       if (type === 'context-usage-request') {
         if (!isLive() || !ports.isDbOwnerCurrent()) {
@@ -349,7 +351,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         return buildCapabilities(ghost);
       }
       if (type === 'host-request' && ports.queries) {
-        return ports.queries.handleHostRequest(id, payload, queryCtx);
+        return ports.queries.handleHostRequest(id, payload, queryCtx, signal);
       }
       if (type === 'observe-request' && ports.queries) {
         return await ports.queries.handleObserveRequest(id, payload, queryCtx);
@@ -424,6 +426,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         if (updated.ok) ports.publishRecommendationsChanged();
         return updated;
       }
+      if (type === 'device-sync-request' && ports.deviceSync) return await ports.deviceSync.handle(id, payload);
       if (type === 'routine-request' && ports.routineEvents) {
         return await ports.routineEvents.handle(ghost, payload, () => isLive() && isWritable());
       }

@@ -6,7 +6,12 @@ import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
-import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
+import {
+  BotCapabilityRefreshDeferredError,
+  createBotCompactRuntimeRefreshCoordinator,
+  prepareBotCapabilityEpochBeforeSend,
+} from '../botCompactRuntimeRefresh.js';
+import { createSessionActivityReader } from '../sessionActivityReader.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
 import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
@@ -113,7 +118,7 @@ import type { AgentEvent } from '../../../../../../packages/maker-core/src/types
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger.js';
 import {
   InterruptedTurnAutoResumeGuard, INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
-  isInterruptedTurnError,
+  codexReconnectRecoveryNote, isInterruptedTurnError,
 } from '../interruptedTurnAutoResume.js';
 import { createQueuedDispatchReceipts } from '../queuedDispatchReceipts.js';
 import { discardQueuedInvitationWelcomes } from '../queuedInvitationWelcome.js';
@@ -4701,6 +4706,82 @@ describe('AgentInputCoordinator send transaction', () => {
     }
   });
 
+  it.each(['task', 'continuation'])('resumes a deferred companion input when only a background %s remains', async kind => {
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const queue = harness.coordinator;
+      const sid = 'companion-background';
+      let turnActive = true;
+      const session = {
+        id: sid, instanceId: 'current',
+        isTurnRunning: () => false,
+        getTurnControlSnapshot: () => ({ active: turnActive }),
+        listBackgroundTasks: () => kind === 'task' ? [{}] : [],
+        countPendingWakeContinuations: () => kind === 'continuation' ? 1 : 0,
+      };
+      harness.setTurnSessionIdentity(session);
+      const refresh = vi.fn(async () => 'refreshed' as const);
+      const coordinator = createBotCompactRuntimeRefreshCoordinator({
+        hasPendingInteraction: () => false, refresh,
+        onReady: id => queue.onBotCapabilityRefreshReady(id),
+      });
+      const accepting = deferred<void>();
+      const dispatch = harness.sendToAgent.getMockImplementation()!;
+      harness.sendToAgent.mockImplementation(async (...args) => {
+        const outcome = await prepareBotCapabilityEpochBeforeSend(session, {
+          readSession: async () => ({ role: 'canonical', source: 'bot', status: 'active', workingDir: '/repo' }),
+          preflight: async () => true, coordinator,
+        });
+        if (outcome === 'deferred') throw new BotCapabilityRefreshDeferredError();
+        await accepting.promise;
+        return dispatch(...args);
+      });
+      await queue.ensureQueueRestored(sid);
+      queue.enqueue(sid, makeItem('original', 'queued before the terminal event'));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(harness.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(harness.onDispatchedUserTurn).not.toHaveBeenCalled();
+
+      turnActive = false;
+      queue.onTurnEvent(sid, 'done');
+      queue.resume(sid);
+      const readActivity = createSessionActivityReader({
+        getLiveSnapshot: () => null,
+        getPersistedFacts: async () => ({ status: 'active', title: null, startedAt: 1, endedAt: 2, clearedAt: null }),
+        getLatestTerminal: async () => undefined,
+        isTurnRunning: session.isTurnRunning,
+      });
+      expect(await readActivity(sid)).toMatchObject({ phase: 'completed', currentTurnActive: false });
+      expect(queue.getProjection(sid)).toMatchObject({ queuePaused: false, error: null, recovery: null });
+      expect(queue.getQueueInspection(sid)).toMatchObject([{ queuedMessageId: 'original', consuming: false }]);
+      expect(queue.getActiveInputClientId(sid)).toBeNull();
+      expect(coordinator.isBlockedOnlyByBackgroundTasks(session)).toBe(true);
+      await Promise.all([coordinator.attempt(session), coordinator.attempt(session)]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queue.getQueueInspection(sid)).toMatchObject([{ queuedMessageId: 'original', consuming: true }]);
+      await coordinator.attempt(session);
+      accepting.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(coordinator.hasPending(sid, session)).toBe(true);
+      expect(harness.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(harness.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+      expect(queue.getActiveInputClientId(sid)).toBe('original');
+      expect(queue.getQueueInspection(sid)).toEqual([]);
+      const snapshot = harness.persistQueueSnapshot.mock.calls.at(-1)![1];
+      expect(snapshot).toEqual([]);
+      const restarted = createHarness();
+      restarted.setLoadQueueSnapshot(async () => snapshot);
+      await restarted.coordinator.ensureQueueRestored(sid);
+      expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+      await flush();
+      expect(restarted.sendToAgent).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps waiting after an early fallback and dispatches only after the late refresh', async () => {
     vi.useFakeTimers();
     try {
@@ -6971,6 +7052,119 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(persist?.content).toBe(CONTINUE_AFTER_ERROR_PROMPT);
     expect(h.sendToAgent.mock.calls[1]?.[2]?.planMode).toBe(false);
     expect(h.onDispatchedUserTurn.mock.calls[1]?.[1]?.originalSyntheticTrigger).toBe('continue');
+  });
+
+  it('continues a Codex encrypted-content hydration failure without replaying the failed history', async () => {
+    const h = createHarness();
+    const sid = 'retry-codex-invalid-encrypted-content';
+    h.setAgentKind('codex');
+    const original = makeItem('q-first', 'original long task');
+    original.createOpts = { ...original.createOpts, agentKind: 'codex' };
+    h.coordinator.enqueue(sid, original);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'Encrypted content could not be decrypted or parsed. code=invalid_encrypted_content',
+      { errorStatus: 400 },
+    );
+    await flush();
+
+    const failedProjection = latestProjection(h.projections);
+    expect(failedProjection.error).toContain('invalid_encrypted_content');
+    expect(failedProjection.recovery?.kind).toBe('active-turn');
+    expect(failedProjection.recovery?.kind === 'active-turn' && failedProjection.recovery.item.clientId).toBe('q-first');
+    expect(failedProjection.pendingQueue).toEqual([]);
+    expect(failedProjection.turnInProgress).toBe(false);
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({
+      type: 'user',
+      content: CONTINUE_AFTER_ERROR_PROMPT,
+    });
+    expect(h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.content).toBe(CONTINUE_AFTER_ERROR_PROMPT);
+    expect(original.chatMessage.content).toBe('original long task');
+    expect(h.onDispatchedUserTurn.mock.calls[1]?.[1]?.originalSyntheticTrigger).toBe('continue');
+  });
+
+  it.each([undefined, 'codex_reconnect_stalled'])('surfaces a blocked encrypted-content takeover and continues on manual retry with reason %s', async (reason) => {
+    const h = createHarness();
+    const sid = 'auto-retry-codex-invalid-encrypted-content';
+    const encryptedContentError = 'Encrypted content could not be decrypted or parsed. code=invalid_encrypted_content';
+    h.setAgentKind('codex');
+    h.setResumableTurnErrorCandidate(() => true);
+    h.setResumableTurnErrorTakeover({
+      attempt: 1,
+      maxAttempts: 3,
+      sessionTotal: 1,
+      reason,
+      error: encryptedContentError,
+    });
+    const original = makeItem('q-auto', 'original long task');
+    original.createOpts = { ...original.createOpts, agentKind: 'codex' };
+    h.coordinator.enqueue(sid, original);
+    await flush();
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', encryptedContentError, { errorStatus: 400, reason });
+    await flush();
+
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: null,
+      recovery: { kind: 'active-turn' },
+      autoResumePending: { reason, error: encryptedContentError },
+      turnInProgress: false,
+    });
+
+    await expect(h.coordinator.autoRetryLastError(sid, 2)).resolves.toBe('superseded');
+    await expect(h.coordinator.autoRetryLastError(sid, 1)).resolves.toBe('no-progress');
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.coordinator.abandonAutoResume(sid, encryptedContentError, 1);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: encryptedContentError,
+      recovery: { kind: 'active-turn' },
+    });
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    const content = reason
+      ? `${CONTINUE_AFTER_ERROR_PROMPT}\n\n---\n${codexReconnectRecoveryNote({ errorStatus: 400 })}`
+      : CONTINUE_AFTER_ERROR_PROMPT;
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content });
+  });
+
+  it.each([
+    { message: 'Error running remote compact task: { "type": "error", "error": { "code": "invalid_encrypted_content" } }', reason: undefined },
+    { message: 'invalid_encrypted_content', reason: 'remote-compact-encrypted-content' },
+  ])('keeps remote compact encrypted-content recovery on its existing replay path for $message', async ({ message, reason }) => {
+    const h = createHarness();
+    const sid = 'retry-codex-remote-compact-encrypted-content';
+    h.setAgentKind('codex');
+    const original = makeItem('q-compact', 'original long task');
+    original.createOpts = { ...original.createOpts, agentKind: 'codex' };
+    h.coordinator.enqueue(sid, original);
+    await flush();
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      message,
+      { errorStatus: 400, reason },
+    );
+    await flush();
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'original long task' });
   });
 
   it('active-turn retry with snapshot builds a checkpoint continuation', async () => {
@@ -27551,10 +27745,10 @@ describe('queue message hold (single message)', () => {
 });
 
 describe('tail recovery', () => {
-  async function failQueueHead(sid: string) {
+  async function failQueueHead(sid: string, message = 'Could not complete the project operation.') {
     const h = createHarness();
     await h.coordinator.ensureQueueRestored(sid);
-    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', 'Could not complete the project operation.'));
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', message));
     h.coordinator.enqueue(sid, makeItem('head', 'original input'));
     await flush();
     return h;
@@ -27573,6 +27767,12 @@ describe('tail recovery', () => {
     h.coordinator.onTurnEvent('worker', 'done', undefined, undefined, meta);
     return h;
   }
+
+  it('offers only dismissal for an owner token limit even when the failed input is available', async () => {
+    const h = await failQueueHead('owner-limit', '[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.');
+    expect(h.coordinator.getProjection('owner-limit').tailRecovery).toEqual({ id: expect.any(String), action: 'dismiss' });
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
 
   it('names the failed input as the retry target and keeps the id stable across projections', async () => {
     const h = await failQueueHead('tail-retry');

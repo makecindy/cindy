@@ -48,6 +48,7 @@ import { rememberComposerEntry } from './composerMorph';
 import type { ComposerMorphOrigin } from './composerGeometry';
 import { RemoteTaskSuggestions } from '@/session/RemoteTaskSuggestions';
 import { isTaskSuggestionsSyncPending, useRemoteTaskSuggestionsPresentation } from '@/session/useRemoteTaskSuggestionsPresentation';
+import { inboxFooterKind, resolveHomeFooterHints, showsTaskSuggestionsFooter } from '@/session/homeFooterHints';
 import { countHomeSuggestionSessions, remoteTaskSuggestionsMode, type RemoteTaskSuggestionId } from '@/session/remoteTaskSuggestionsModel';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
 import { canBrowseMobileHomeDevice } from '@/session/mobileHome';
@@ -130,6 +131,7 @@ import {
   collectMobileOrcaLeadFollowingKeys,
   groupHomeTeammateTasks,
   mobileSessionIdentityKey,
+  useStableTeammateTaskGrouping,
 } from './teammateWorkspaceTasks';
 import { HomeRosterProvider } from './HomeRosterContext';
 import { createDisclosureListCell, DisclosureGroupView, DisclosureItem, ListDisclosureScope, useDisclosurePrepare, useListDisclosureTransition } from './listDisclosureTransition';
@@ -181,6 +183,7 @@ import {
   homeDisplayActionPatch,
   type HomeDisplayMenuState,
   type HomeDisplayPatch,
+  homeFooterHintActionPatch,
   homeScopeCollections,
   openHomeRemoteCollection,
 } from '@/session/homeChromeMenus';
@@ -978,7 +981,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const { projectFilter, teammateFilter, pluginFilter, vendorFilter, lastActivityFilter, hideAutomations = false, hideIm = false, hideTaskCreated = false,
     viewMode = 'list', taskInfoFields = DEFAULT_HOME_TASK_INFO_FIELDS } =
     { ...DEFAULT_HOME_FILTERS, ...(taskListMode === 'inbox' ? inboxFilters : taskFilters) };
-  const { teammatesViewMode, setTeammatesViewMode, showCollapsedTeammateAvatars, setShowCollapsedTeammateAvatars } = useHomeMode(taskListMode);
+  const { teammatesViewMode, setTeammatesViewMode, showCollapsedTeammateAvatars, setShowCollapsedTeammateAvatars,
+    owner: footerHintOwner, hydrated: footerHintsHydrated, footerHintsReady, taskSuggestionFooterDismissed, inboxClearedHintHidden, setFooterHints } = useHomeMode(taskListMode);
+  const footerHints = useMemo(() => resolveHomeFooterHints({
+    platform: Platform.OS, owner: footerHintOwner, hydrated: footerHintsHydrated, ready: footerHintsReady,
+    preferences: { taskSuggestionFooterDismissed, inboxClearedHintHidden },
+  }), [footerHintOwner, footerHintsHydrated, footerHintsReady, inboxClearedHintHidden, taskSuggestionFooterDismissed]);
   const [hostProjectOrders, setHostProjectOrders] = useState<ReadonlyMap<string, SyncedProjectOrderSnapshot>>(() => new Map());
   const reloadHostProjectOrderRef = useRef<(() => Promise<void>) | null>(null);
   const projectOrderFetchFenceRef = useRef(createProjectOrderFetchFence());
@@ -3166,7 +3174,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [deviceModels]);
-  const teammateTaskGrouping = useMemo(
+  const teammateTaskGroupingRaw = useMemo(
     () => {
       void homeStatusVersion;
       return groupHomeTeammateTasks({
@@ -3207,6 +3215,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       inboxNow,
     ],
   );
+  const teammateTaskGrouping = useStableTeammateTaskGrouping(teammateTaskGroupingRaw);
   const groupAssistantSessionKeys = useStableValue(teammateTaskGrouping.groupAssistantSessionKeys,
     (before, after) => before.size === after.size && [...before].every(key => after.has(key)));
   const isHomeGroupAssistant = useCallback((session: RemoteSession) =>
@@ -4066,7 +4075,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onArchiveProject?: () => void;
   }) => {
     swipeRegistry.closeOpenRow();
-    setProjectOptionsTarget(target);
+    pendingProjectOptionActionRef.current = null;
+    setProjectOptionsTarget({ ...target });
   }, [swipeRegistry]);
   const toggleProjectMuteFromOptions = useCallback(async (input: {
     deviceId: string;
@@ -4115,6 +4125,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, []);
   const openDeviceSectionOptions = useCallback((deviceId: string, title: string) => {
     swipeRegistry.closeOpenRow();
+    pendingDeviceOptionActionRef.current = null;
     setDeviceOptionsTarget({ deviceId, title });
   }, [swipeRegistry]);
   const closeDeviceSectionOptions = useCallback(() => {
@@ -4456,6 +4467,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     [remoteHomeCollections],
   );
   const displayMenuState = useMemo<HomeDisplayMenuState>(() => ({
+    ...footerHints.menu,
     taskListMode,
     hideAutomations,
     hideIm,
@@ -4476,7 +4488,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     taskInfoFields,
     vendorFilter,
     viewMode,
-  }), [taskListMode, groupDevice, hasDeviceGroups, hideAutomations, hideIm, hideTaskCreated, displayedProjectOrder, groupAutomation, groupIm, groupByProject, groupDialogue, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, sortBy, statusFilter, taskInfoFields, vendorFilter, viewMode]);
+  }), [footerHints.menu, taskListMode, groupDevice, hasDeviceGroups, hideAutomations, hideIm, hideTaskCreated, displayedProjectOrder, groupAutomation, groupIm, groupByProject, groupDialogue, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, sortBy, statusFilter, taskInfoFields, vendorFilter, viewMode]);
   const archivedReminder = taskListMode === 'tasks' && statusFilter === 'archived';
   const displayA11y = archivedReminder
     ? t('devices.list.a11y.openDisplaySettingsWithStatus', { status: t('devices.list.search.filter.status.archived') })
@@ -4517,10 +4529,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     [displayMenuState, teammateOptions, pluginSourceOptions, pluginHarnessOptions, projectFilterUniverse.dialogueCount, projectFilterUniverse.projects, selectedDeviceId, t],
   );
   const handleDisplayAction = useCallback((id: string) => {
+    const hintPatch = homeFooterHintActionPatch(id, displayMenuState);
+    if (hintPatch) {
+      void setFooterHints(hintPatch);
+      return;
+    }
     const patch = homeDisplayActionPatch(id, displayMenuState);
     if (!patch) return;
     applyDisplayView(patch);
-  }, [applyDisplayView, displayMenuState]);
+  }, [applyDisplayView, displayMenuState, setFooterHints]);
   const stableDisplayActions = useStableValue(homeDisplayPullDownActions, pullDownActionsEqual);
   const handleDisplayActionRef = useRef(handleDisplayAction);
   handleDisplayActionRef.current = handleDisplayAction;
@@ -4918,8 +4935,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           );
         }}
         renderSectionFooter={({ section }) => {
-          if (section.key === 'inbox-inbox' && !inboxCollapsed.has('inbox-inbox') && section.count === 0 && !initialHomeLoading) {
-            return inboxNarrowFiltered ? (
+          const inboxFooter = section.key === 'inbox-inbox' ? inboxFooterKind({
+            pendingCount: section.count, collapsed: inboxCollapsed.has('inbox-inbox'), loading: initialHomeLoading,
+            narrowFiltered: inboxNarrowFiltered, hints: footerHints,
+          }) : null;
+          if (inboxFooter) {
+            return inboxFooter === 'filterEmpty' ? (
               <View style={styles.inboxEmptyFilterRow} testID="home.inboxFilterEmpty">
                 <Text style={styles.inboxEmptyFilterText}>{t('devices.presentation.sessionList.context.noResults')}</Text>
               </View>
@@ -4988,7 +5009,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             />
           )) ?? undefined
         }
-        ListFooterComponent={(taskSuggestionsMode === 'footer' ? (
+        ListFooterComponent={(showsTaskSuggestionsFooter(taskSuggestionsMode, footerHints) ? (
           <RemoteTaskSuggestions mode="footer" onNewSession={() => openSuggestedSession()}
             onSelect={openSuggestedSession} />
         ) : null) ?? undefined}
@@ -5422,6 +5443,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             title={target?.title ?? ''}
             sections={sections}
             testID="home.projectOptionsSheet"
+            presentationKey={target}
+            closesOnSelect
             onClose={closeProjectOptions}
             onClosed={handleProjectOptionsClosed}
           />
@@ -5498,6 +5521,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             ) : undefined}
             sections={items.length > 0 ? [{ id: 'actions', items }] : []}
             testID="home.deviceOptionsSheet"
+            presentationKey={target}
+            closesOnSelect
             onClose={closeDeviceSectionOptions}
             onClosed={handleDeviceOptionsClosed}
           />
@@ -7133,6 +7158,7 @@ function AutomationGroupChildren({
     [activeSelectionId, group, homeStatusVersion],
   );
   const hasViewAllRow = hiddenCount > 0 && !!onOpenGroup;
+  const viewAllLabel = t('devices.list.viewAllRunsEntry');
   const viewport = useContext(HomeListViewportContext);
   const childrenRef = useAnimatedRef<ViewInstance>();
   const layoutRevision = useSharedValue(0);
@@ -7200,7 +7226,7 @@ function AutomationGroupChildren({
       {range.trailingSpacerHeight > 0 ? <View pointerEvents="none" style={{ height: range.trailingSpacerHeight }} /> : null}
       {hasViewAllRow ? (
         <HomeReadingRow
-          accessibilityLabel={t('devices.list.viewAllRuns', { count: group.sessionCount })}
+          accessibilityLabel={viewAllLabel}
           accessibilityRole="button"
           onPress={() => onOpenGroup?.(group)}
           rowStyle={styles.viewAllRow}
@@ -7211,7 +7237,7 @@ function AutomationGroupChildren({
           testID={`${testID}.automationViewAll`}
         >
           <Text style={styles.projectViewAllText} numberOfLines={1}>
-            {t('devices.list.viewAllRuns', { count: group.sessionCount })}
+            {viewAllLabel}
           </Text>
           <ChevronRight color={colors.textTertiary} size={iconSize.action} strokeWidth={iconStroke.regular} />
         </HomeReadingRow>

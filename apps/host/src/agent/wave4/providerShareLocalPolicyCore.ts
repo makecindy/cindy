@@ -18,7 +18,9 @@ import { pluginEngineKeyFromProviderId } from '../../../../desktop/src/shared/pl
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 import { createProviderShareRunLimitsLocal, type ProviderShareRunLimitsLocalSources } from './providerShareRunLimitsLocalCore.js';
 
-export const PROVIDER_SHARE_TOKEN_LIMIT_ACTIONS = ['get-member-token-limit', 'set-member-token-limit'] as const;
+export const PROVIDER_SHARE_TOKEN_LIMIT_ACTIONS = [
+  'get-member-token-limit', 'set-member-token-limit', 'get-owner-token-limit', 'set-owner-token-limit',
+] as const;
 
 type TokenLimitAction = typeof PROVIDER_SHARE_TOKEN_LIMIT_ACTIONS[number];
 
@@ -119,6 +121,9 @@ export function createProviderShareLocalPolicy(sources: ProviderShareLocalPolicy
         scope.assertCurrent();
         if (isTokenLimitAction(action)) {
           const command = parseMemberTokenLimitCommand({ ...raw });
+          if (command.action === 'get-owner-token-limit' || command.action === 'set-owner-token-limit') {
+            throwIpcError('UNSUPPORTED_CAPABILITY', 'Owner token limits are unavailable on this computer');
+          }
           const member = requireMembers();
           if (command.action === 'get-member-token-limit') {
             return { result: await executeMemberTokenLimitCommand(command, () => scope.assertCurrent(), tokenLimitPorts(member)) };

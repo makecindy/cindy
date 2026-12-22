@@ -923,6 +923,13 @@ export function useDevicesPluginEngines(deviceIds: readonly string[], mode: bool
   return { catalogues, settled, read };
 }
 
+export function useRememberedDevicePluginEngines(deviceId: string | undefined): void {
+  const { read } = useDevicesPluginEngines(deviceId ? [deviceId] : [], true);
+  useEffect(() => {
+    if (deviceId) read(deviceId);
+  }, [deviceId, read]);
+}
+
 export function findPluginEngine(
   list: readonly PluginEngineView[],
   providerId: string | null | undefined,

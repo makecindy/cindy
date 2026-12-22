@@ -185,10 +185,11 @@ export function createNodeMcpAppInvoker(
   host: McpAppsHost,
   assertCurrent: () => void,
   isSameAccount: () => boolean,
+  sessionPage?: (sessionId: string) => Promise<McpAppResourceBinding>,
 ) {
   return async (caller: string, sessionId: string, input: unknown): Promise<unknown> => {
     assertCurrent();
-    const result = await handleMcpAppOperation(host, caller, sessionId, input, undefined, undefined, undefined, isSameAccount());
+    const result = await handleMcpAppOperation(host, caller, sessionId, input, undefined, sessionPage, undefined, isSameAccount());
     assertCurrent();
     return result;
   };

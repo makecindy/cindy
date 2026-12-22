@@ -34,6 +34,7 @@
 #import <CoreImage/CoreImage.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <ImageIO/ImageIO.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -45,11 +46,13 @@
 #import <stdatomic.h>
 #import <stdint.h>
 #import <unistd.h>
+#import "H264StreamLifetime.h"
 
 static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
 static const uint8_t kFlagKeyframe = 0x01;
 static const uint8_t kFlagCursorJson = 0x02;
 static const uint8_t kFlagHardwareUHD = 0x04;
+static const uint8_t kFlagAudioPcm = 0x08;
 static const uintptr_t kForcedKeyframe = 1;
 static const unsigned kMaxFrameRetries = 3;
 
@@ -707,6 +710,7 @@ API_AVAILABLE(macos(12.3))
 @property(nonatomic, strong) CindyVTH264Encoder *encoder;
 @property(nonatomic, strong) dispatch_queue_t encodeQueue;
 @property(nonatomic, copy) void (^onSnapshot)(CVPixelBufferRef pixels);
+@property(nonatomic, copy) void (^onAudioPcm)(NSData *pcmData, uint32_t durationMs);
 @property(nonatomic, copy) void (^onStreamStopped)(void);
 @property(nonatomic, copy) dispatch_block_t onFirstFrame;
 @property(atomic) BOOL retired;
@@ -830,9 +834,149 @@ static int64_t retryDelayNs(int32_t fps, unsigned retries) {
   [self encodePendingFrame];
 }
 
+static float clampAudioSample(float value) {
+  if (!isfinite(value)) return 0.0f;
+  if (value > 1.0f) return 1.0f;
+  if (value < -1.0f) return -1.0f;
+  return value;
+}
+
+static NSData *extractAudioPcm48kStereo(CMSampleBufferRef sampleBuffer) {
+  if (!sampleBuffer || !CMSampleBufferIsValid(sampleBuffer) || !CMSampleBufferDataIsReady(sampleBuffer)) {
+    return nil;
+  }
+  CMItemCount numSamples = CMSampleBufferGetNumSamples(sampleBuffer);
+  if (numSamples <= 0 || numSamples > 48000) return nil;
+  CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
+  const AudioStreamBasicDescription *asbd = fmt ? CMAudioFormatDescriptionGetStreamBasicDescription(fmt) : NULL;
+  if (!asbd || asbd->mFormatID != kAudioFormatLinearPCM ||
+      asbd->mChannelsPerFrame == 0 || asbd->mChannelsPerFrame > 64 ||
+      !isfinite(asbd->mSampleRate) || asbd->mSampleRate < 8000.0 || asbd->mSampleRate > 384000.0 ||
+      (asbd->mFormatFlags & kAudioFormatFlagIsBigEndian) != 0) {
+    return nil;
+  }
+
+  size_t ablSize = 0;
+  OSStatus sizeStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+      sampleBuffer, &ablSize, NULL, 0, NULL, NULL, 0, NULL);
+  if (sizeStatus != noErr || ablSize < sizeof(AudioBufferList) || ablSize > 65536) return nil;
+
+  NSMutableData *ablStorage = [NSMutableData dataWithLength:ablSize];
+  AudioBufferList *abl = (AudioBufferList *)ablStorage.mutableBytes;
+  CMBlockBufferRef blockBuffer = NULL;
+  OSStatus status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+      sampleBuffer, NULL, abl, ablSize, NULL, NULL,
+      kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &blockBuffer);
+  if (status != noErr || !blockBuffer || abl->mNumberBuffers == 0) {
+    if (blockBuffer) CFRelease(blockBuffer);
+    return nil;
+  }
+
+  BOOL isFloat = (asbd->mFormatFlags & kAudioFormatFlagIsFloat) != 0 && asbd->mBitsPerChannel == 32;
+  BOOL isSignedInt16 = (asbd->mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0 && asbd->mBitsPerChannel == 16;
+  BOOL isNonInterleaved = (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+  UInt32 channels = asbd->mChannelsPerFrame;
+  size_t srcFrames = (size_t)numSamples;
+  NSMutableData *stereoData = nil;
+
+  if (isFloat || isSignedInt16) {
+    stereoData = [NSMutableData dataWithLength:srcFrames * 2 * sizeof(float)];
+    float *dst = (float *)stereoData.mutableBytes;
+    if (isNonInterleaved) {
+      if (abl->mNumberBuffers == 0 || !abl->mBuffers[0].mData) {
+        stereoData = nil;
+      } else {
+        const void *ch0 = abl->mBuffers[0].mData;
+        const void *ch1 = (abl->mNumberBuffers > 1 && abl->mBuffers[1].mData) ? abl->mBuffers[1].mData : ch0;
+        size_t bytesNeeded = srcFrames * (isFloat ? sizeof(float) : sizeof(int16_t));
+        if (abl->mBuffers[0].mDataByteSize < bytesNeeded ||
+            (abl->mNumberBuffers > 1 && abl->mBuffers[1].mDataByteSize < bytesNeeded)) {
+          stereoData = nil;
+        } else if (isFloat) {
+          const float *l = (const float *)ch0;
+          const float *r = (const float *)ch1;
+          for (size_t i = 0; i < srcFrames; i++) {
+            dst[i * 2] = clampAudioSample(l[i]);
+            dst[i * 2 + 1] = clampAudioSample(r[i]);
+          }
+        } else {
+          const int16_t *l = (const int16_t *)ch0;
+          const int16_t *r = (const int16_t *)ch1;
+          for (size_t i = 0; i < srcFrames; i++) {
+            dst[i * 2] = clampAudioSample((float)l[i] / 32768.0f);
+            dst[i * 2 + 1] = clampAudioSample((float)r[i] / 32768.0f);
+          }
+        }
+      }
+    } else {
+      const void *buf = abl->mBuffers[0].mData;
+      size_t bytesNeeded = srcFrames * channels * (isFloat ? sizeof(float) : sizeof(int16_t));
+      if (!buf || abl->mBuffers[0].mDataByteSize < bytesNeeded) {
+        stereoData = nil;
+      } else if (isFloat) {
+        const float *src = (const float *)buf;
+        for (size_t i = 0; i < srcFrames; i++) {
+          size_t base = i * channels;
+          dst[i * 2] = clampAudioSample(src[base]);
+          dst[i * 2 + 1] = clampAudioSample(channels > 1 ? src[base + 1] : src[base]);
+        }
+      } else {
+        const int16_t *src = (const int16_t *)buf;
+        for (size_t i = 0; i < srcFrames; i++) {
+          size_t base = i * channels;
+          dst[i * 2] = clampAudioSample((float)src[base] / 32768.0f);
+          dst[i * 2 + 1] = clampAudioSample((float)(channels > 1 ? src[base + 1] : src[base]) / 32768.0f);
+        }
+      }
+    }
+  }
+
+  CFRelease(blockBuffer);
+  if (!stereoData) return nil;
+
+  if (fabs(asbd->mSampleRate - 48000.0) <= 1.0) {
+    return stereoData;
+  }
+
+  long long roundedFrames = llround(((double)srcFrames * 48000.0) / asbd->mSampleRate);
+  if (roundedFrames <= 0) roundedFrames = 1;
+  if (roundedFrames > 96000) return nil;
+  size_t dstFrames = (size_t)roundedFrames;
+  NSMutableData *resampled = [NSMutableData dataWithLength:dstFrames * 2 * sizeof(float)];
+  const float *src = (const float *)stereoData.bytes;
+  float *out = (float *)resampled.mutableBytes;
+  double step = asbd->mSampleRate / 48000.0;
+  for (size_t i = 0; i < dstFrames; i++) {
+    double pos = (double)i * step;
+    size_t idx0 = (size_t)pos;
+    if (idx0 >= srcFrames) idx0 = srcFrames - 1;
+    size_t idx1 = idx0 + 1 < srcFrames ? idx0 + 1 : srcFrames - 1;
+    float frac = (float)(pos - (double)idx0);
+    out[i * 2] = src[idx0 * 2] + (src[idx1 * 2] - src[idx0 * 2]) * frac;
+    out[i * 2 + 1] = src[idx0 * 2 + 1] + (src[idx1 * 2 + 1] - src[idx0 * 2 + 1]) * frac;
+  }
+  return resampled;
+}
+
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
   (void)stream;
-  if (self.retired || type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sampleBuffer)) return;
+  if (self.retired || !CMSampleBufferIsValid(sampleBuffer)) return;
+  if (@available(macOS 13.0, *)) {
+    if (type == SCStreamOutputTypeAudio) {
+      void (^audioCallback)(NSData *, uint32_t) = self.onAudioPcm;
+      if (!audioCallback) return;
+      @autoreleasepool {
+        NSData *pcm = extractAudioPcm48kStereo(sampleBuffer);
+        if (pcm.length >= 8) {
+          uint64_t frames = (uint64_t)(pcm.length / 8);
+          uint32_t durationMs = (uint32_t)MAX((uint64_t)1, (frames * 1000ULL + 24000ULL) / 48000ULL);
+          audioCallback(pcm, durationMs);
+        }
+      }
+      return;
+    }
+  }
+  if (type != SCStreamOutputTypeScreen) return;
   if (self.pausedFlag && atomic_load(self.pausedFlag)) return;
 
   @autoreleasepool {
@@ -1373,6 +1517,55 @@ static int runSelfTest(void) {
     }
   }
 
+  {
+    AudioStreamBasicDescription asbd = {0};
+    asbd.mSampleRate = 48000.0;
+    asbd.mFormatID = kAudioFormatLinearPCM;
+    asbd.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved;
+    asbd.mBitsPerChannel = 32;
+    asbd.mChannelsPerFrame = 2;
+    asbd.mFramesPerPacket = 1;
+    asbd.mBytesPerFrame = 4;
+    asbd.mBytesPerPacket = 4;
+    CMAudioFormatDescriptionRef audioFmt = NULL;
+    if (CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &asbd, 0, NULL, 0, NULL, NULL, &audioFmt) != noErr || !audioFmt) {
+      return 27;
+    }
+    const size_t n = 480;
+    float planar[2 * n];
+    for (size_t i = 0; i < n; i++) {
+      planar[i] = 0.5f;
+      planar[n + i] = -0.25f;
+    }
+    CMBlockBufferRef blockBuf = NULL;
+    OSStatus bbStatus = CMBlockBufferCreateWithMemoryBlock(
+        kCFAllocatorDefault, NULL, sizeof(planar), kCFAllocatorDefault, NULL, 0, sizeof(planar), 0, &blockBuf);
+    if (bbStatus != noErr || !blockBuf ||
+        CMBlockBufferReplaceDataBytes(planar, blockBuf, 0, sizeof(planar)) != noErr) {
+      if (blockBuf) CFRelease(blockBuf);
+      CFRelease(audioFmt);
+      return 28;
+    }
+    CMSampleTimingInfo timing = {CMTimeMake(1, 48000), CMTimeMake(0, 48000), kCMTimeInvalid};
+    CMSampleBufferRef audioSample = NULL;
+    OSStatus sbStatus = CMSampleBufferCreate(
+        kCFAllocatorDefault, blockBuf, YES, NULL, NULL, audioFmt, (CMItemCount)n, 1, &timing, 0, NULL, &audioSample);
+    CFRelease(blockBuf);
+    CFRelease(audioFmt);
+    if (sbStatus != noErr || !audioSample) {
+      if (audioSample) CFRelease(audioSample);
+      return 29;
+    }
+    NSData *pcm = extractAudioPcm48kStereo(audioSample);
+    CFRelease(audioSample);
+    if (!pcm || pcm.length != n * 2 * sizeof(float)) return 30;
+    const float *samples = (const float *)pcm.bytes;
+    if (fabsf(samples[0] - 0.5f) > 1e-5f || fabsf(samples[1] + 0.25f) > 1e-5f ||
+        fabsf(samples[(n - 1) * 2] - 0.5f) > 1e-5f || fabsf(samples[(n - 1) * 2 + 1] + 0.25f) > 1e-5f) {
+      return 31;
+    }
+  }
+
   printf("{\"ok\":true,\"encoder\":\"VideoToolbox\",\"hardware\":%s,\"lowLatency\":%s,\"highProfile\":%s,\"constrainedHighProfile\":%s,\"packets\":%lu,\"keyframes\":%lu,\"cursorCacheEncodes\":%lu,\"dirtyRectSkipVerified\":true}\n",
          enc.hardware ? "true" : "false", enc.lowLatency ? "true" : "false",
          highEnc.highProfile ? "true" : "false",
@@ -1410,6 +1603,10 @@ int main(int argc, const char *argv[]) {
     if (argc == 2 && strcmp(argv[1], "--check") == 0) {
       return CGPreflightScreenCaptureAccess() ? 0 : 3;
     }
+    if (argc == 2 && strcmp(argv[1], "--supports-audio") == 0) {
+      if (@available(macOS 13.0, *)) return 0;
+      return 1;
+    }
     if (argc == 2 && strcmp(argv[1], "--list-displays") == 0) {
       return listDisplays();
     }
@@ -1418,7 +1615,7 @@ int main(int argc, const char *argv[]) {
     }
     BOOL snapshot = argc == 3 && strcmp(argv[1], "--snapshot") == 0;
     if (!snapshot && argc < 5) {
-      fprintf(stderr, "Usage: cindy-macos-h264-capture --snapshot <displayId> | <displayId> <fps> <bitrateBps> <maxEdge> [excludedWindowIds] [--cursor-overlay] [--high-profile|--constrained-high-profile] [--post-unlock-delay-ms <ms>]\n");
+      fprintf(stderr, "Usage: cindy-macos-h264-capture --snapshot <displayId> | <displayId> <fps> <bitrateBps> <maxEdge> [excludedWindowIds] [--cursor-overlay] [--audio] [--high-profile|--constrained-high-profile] [--post-unlock-delay-ms <ms>]\n");
       return 2;
     }
 
@@ -1436,12 +1633,15 @@ int main(int argc, const char *argv[]) {
     int32_t maxEdge = snapshot ? 960 : atoi(argv[4]);
     NSString *excluded = @"";
     BOOL cursorOverlay = NO;
+    BOOL captureAudio = NO;
     CindyH264Profile requestedProfile = CindyH264ProfileBaseline;
     int postUnlockDelayMs = 0;
 
     for (int i = 5; i < argc; i++) {
       if (strcmp(argv[i], "--cursor-overlay") == 0) {
         cursorOverlay = YES;
+      } else if (strcmp(argv[i], "--audio") == 0) {
+        captureAudio = YES;
       } else if (strcmp(argv[i], "--high-profile") == 0) {
         requestedProfile = CindyH264ProfileHigh;
       } else if (strcmp(argv[i], "--constrained-high-profile") == 0) {
@@ -1489,6 +1689,7 @@ int main(int argc, const char *argv[]) {
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0),
         DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
     dispatch_queue_t encodeQueue = dispatch_queue_create("cindy.h264.capture", serialAutoPool);
+    dispatch_queue_t audioQueue = dispatch_queue_create("cindy.h264.audio", serialAutoPool);
     dispatch_queue_t writeQueue = dispatch_queue_create("cindy.h264.stdout", serialAutoPool);
     dispatch_queue_t controlQueue = dispatch_queue_create("cindy.h264.control", DISPATCH_QUEUE_SERIAL);
 
@@ -1501,6 +1702,8 @@ int main(int argc, const char *argv[]) {
     __block int32_t targetFPS = MAX(5, MIN(60, fps));
     static atomic_uint writeBacklog;
     atomic_init(&writeBacklog, 0);
+    static atomic_uint audioBacklog;
+    atomic_init(&audioBacklog, 0);
     __block H264ScreenOutput *activeOutput = nil;
     static H264CaptureRecovery *recovery;
     recovery = [H264CaptureRecovery new];
@@ -1508,6 +1711,16 @@ int main(int argc, const char *argv[]) {
     __block BOOL videoHeld = NO;
     __block CindyVTH264Encoder *encoder = nil;
     __block dispatch_source_t cursorTimer = nil;
+    dispatch_group_t draining = dispatch_group_create();
+    __block dispatch_block_t retireStream = nil;
+    dispatch_block_t retireCapture = ^{
+      activeOutput.retired = YES;
+      activeOutput = nil;
+      activeConfig = nil;
+      activeStream = nil;
+      if (retireStream) retireStream();
+      retireStream = nil;
+    };
 
     void (^shutdown)(int) = ^(int code) {
       if (atomic_exchange(&stopping, true)) return;
@@ -1517,38 +1730,38 @@ int main(int argc, const char *argv[]) {
           cursorTimer = nil;
         }
         [recovery invalidate];
-        activeOutput.retired = YES;
-        SCStream *s = activeStream;
-        activeStream = nil;
-        activeOutput = nil;
-        if (s) {
-          [s stopCaptureWithCompletionHandler:^(NSError *err) {
-            (void)err;
-            dispatch_sync(encodeQueue, ^{
-              [encoder flushAndInvalidate];
-            });
-            _exit(code);
-          }];
-          dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
-                         dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ _exit(code); });
-        } else {
-          dispatch_sync(encodeQueue, ^{
-            [encoder flushAndInvalidate];
-          });
+        retireCapture();
+        dispatch_group_notify(draining, encodeQueue, ^{
+          [encoder flushAndInvalidate];
           _exit(code);
-        }
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
+                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ _exit(code); });
       });
     };
 
     void (^emitPacket)(NSData *, uint8_t, uint32_t) = ^(NSData *data, uint8_t flags, uint32_t durMs) {
-      BOOL video = !(flags & kFlagCursorJson);
-      if (video) atomic_fetch_add(&writeBacklog, 1);
+      BOOL isCursor = (flags & kFlagCursorJson) != 0;
+      BOOL isAudio = (flags & kFlagAudioPcm) != 0;
+      BOOL video = !isCursor && !isAudio;
+      if (isAudio) {
+        if (atomic_load(&audioBacklog) >= 8) return;
+        atomic_fetch_add(&audioBacklog, 1);
+      } else if (video) {
+        atomic_fetch_add(&writeBacklog, 1);
+      }
       dispatch_async(writeQueue, ^{
-        if (atomic_load(&stopping)) return;
+        if (atomic_load(&stopping)) {
+          if (isAudio) atomic_fetch_sub(&audioBacklog, 1);
+          else if (video) atomic_fetch_sub(&writeBacklog, 1);
+          return;
+        }
         if (!writeFramedPacket(STDOUT_FILENO, data, flags, durMs)) {
           shutdown(0);
         }
-        if (video && atomic_fetch_sub(&writeBacklog, 1) == 2) {
+        if (isAudio) {
+          atomic_fetch_sub(&audioBacklog, 1);
+        } else if (video && atomic_fetch_sub(&writeBacklog, 1) == 2) {
           dispatch_async(controlQueue, ^{
             H264ScreenOutput *out = activeOutput;
             dispatch_async(encodeQueue, ^{ [out encodePendingFrame]; });
@@ -1598,13 +1811,8 @@ int main(int argc, const char *argv[]) {
     };
     recovery.exhausted = ^{ shutdown(5); };
     recovery.reset = ^(BOOL startupFailure) {
-      SCStream *failedStream = activeStream;
-      if (startupFailure && failedStream) preferNV12 = NO;
-      activeOutput.retired = YES;
-      activeStream = nil;
-      activeConfig = nil;
-      activeOutput = nil;
-      [failedStream stopCaptureWithCompletionHandler:^(NSError *error) { (void)error; }];
+      if (startupFailure && activeStream) preferNV12 = NO;
+      retireCapture();
       [encoder requestKeyframe];
     };
     recovery.start = ^(uint64_t thisGen, int contentAttempt) {
@@ -1645,6 +1853,14 @@ int main(int argc, const char *argv[]) {
           cfg.minimumFrameInterval = captureInterval(targetFPS);
           cfg.showsCursor = !cursorOverlay;
           cfg.pixelFormat = preferNV12 ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA;
+          if (captureAudio && !snapshot) {
+            if (@available(macOS 13.0, *)) {
+              cfg.capturesAudio = YES;
+              cfg.sampleRate = 48000;
+              cfg.channelCount = 2;
+              cfg.excludesCurrentProcessAudio = YES;
+            }
+          }
           activeConfig = cfg;
           cfg.queueDepth = MAX(width, height) > 2560 ? 4 : 3;
 
@@ -1676,6 +1892,11 @@ int main(int argc, const char *argv[]) {
           };
           out.writeBacklog = &writeBacklog;
           if (snapshot) out.onSnapshot = finishSnapshot;
+          if (captureAudio && !snapshot) {
+            out.onAudioPcm = ^(NSData *pcmData, uint32_t durationMs) {
+              if (!atomic_load(&stopping)) emitPacket(pcmData, kFlagAudioPcm, durationMs);
+            };
+          }
           out.pausedFlag = &gPaused;
           out.held = videoHeld;
           out.onFirstFrame = ^{
@@ -1693,11 +1914,17 @@ int main(int argc, const char *argv[]) {
             [recovery restart:thisGen];
             return;
           }
-          activeStream = stream;
-          activeOutput = out;
-          [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
-            if (startErr) out.onStreamStopped();
-          }];
+          if (captureAudio && !snapshot) {
+            if (@available(macOS 13.0, *)) {
+              NSError *audioErr = nil;
+              [stream addStreamOutput:out type:SCStreamOutputTypeAudio sampleHandlerQueue:audioQueue error:&audioErr];
+            }
+          }
+          if (@available(macOS 12.3, *)) {
+            activeStream = stream;
+            activeOutput = out;
+            retireStream = startH264Stream(stream, controlQueue, draining, out.onStreamStopped);
+          }
         });
       }];
     };

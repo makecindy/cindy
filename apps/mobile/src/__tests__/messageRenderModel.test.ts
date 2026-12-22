@@ -187,6 +187,27 @@ describe('my questions', () => {
 });
 
 describe('messageRenderModel', () => {
+  it('shows one ordered delivery after the final message even when the same document is generated and saved', () => {
+    const receipt = (id: string, result: unknown, second: number) => message({
+      id: 'r' + id, role: 'tool_result', toolUseId: id, content: JSON.stringify(result), createdAt: at(second),
+    });
+    const a = { url: 'xdt-file://open?path=%2Fwork%2Fa%281%29.pdf', size: 50 };
+    const b = { url: 'xdt-file://open?path=%2Fwork%2Fb.xlsx', size: 100 };
+    const items = buildMobileMessageRenderItems([
+      message({ id: 'u', role: 'user', content: 'files', createdAt: at(1) }),
+      toolUse('doc', 'mcp__cindy_docs__render_pdf', {}, 2),
+      receipt('doc', { ok: true, path: '/work/a(1).pdf', bytes: 50 }, 3),
+      toolUse('plugin', 'mcp:cindy:ghost_call', {}, 4),
+      receipt('plugin', { ok: true, xdt_saved_files: [b, { url: 'xdt-file://open?path=%2Fwork%2Fc.zip' }] }, 5),
+      toolUse('delivery', 'mcp__cindy__deliver_files', {}, 6),
+      receipt('delivery', { ok: true, xdt_delivered_files: [{ ...b, title: '表格' }, a] }, 7),
+      message({ id: 'answer', role: 'assistant', content: 'done', agentMeta: { turnCompleted: true }, createdAt: at(8) }),
+    ], { isSessionStreaming: false });
+    expect(items.map(item => item.type)).toEqual(['message', 'work_group', 'message', 'tool_media']);
+    const media = expectType(items[3]!, 'tool_media');
+    expect(media.tools.flatMap(t => t.files ?? []).map(file => file.title)).toEqual(['表格', 'a(1).pdf', 'c.zip']);
+  });
+
   it('folds remote failed samples before success and retains their original records', () => {
     const messages = [
       message({ id: 'u', role: 'user', content: 'Start', createdAt: at(1) }),

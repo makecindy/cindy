@@ -76,6 +76,8 @@ vi.mock('react-native', async () => {
     children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
     accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
   }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
+    'data-native-style-pressed': typeof style === 'function' ? JSON.stringify(style({ pressed: true })) : undefined,
+    'data-native-style-released': typeof style === 'function' ? JSON.stringify(style({ pressed: false })) : undefined,
     'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
   const Text = ({ children, onTextLayout, onPress, onLongPress, testID }: { children?: ReactNode; onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void; onPress?: () => void; onLongPress?: () => void; testID?: string }) => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
@@ -756,7 +758,21 @@ it('reviews and submits feedback on mobile, retaining edits after a failed recei
   await click('interaction.panel.collapsedBar');
   expect(host.querySelector('[data-testid="interaction.issue.title"]')).toBeNull();
   expect(resolveInteraction).not.toHaveBeenCalled();
+  const issueStyle = (id: string, pressed: boolean) => {
+    const attribute = host.querySelector(`[data-testid="${id}"]`)!.getAttribute(pressed ? 'data-native-style-pressed' : 'data-native-style-released')!;
+    return Object.assign({}, ...[JSON.parse(attribute)].flat(Infinity));
+  };
+  const expectPressedFeedback = (...ids: string[]) => {
+    for (const id of ids) {
+      const released = issueStyle(id, false);
+      expect.soft(released, id).not.toHaveProperty('opacity');
+      expect.soft(issueStyle(id, true), id).toEqual({ ...released, opacity: 0.75 });
+    }
+  };
+  expectPressedFeedback('interaction.issue.submit', 'interaction.issue.cancel', 'interaction.issue.edit', 'interaction.panel.collapseButton',
+    'interaction.issue.identity', 'interaction.issue.environment');
   await click('interaction.issue.edit');
+  expectPressedFeedback('interaction.issue.bug', 'interaction.issue.feature', 'interaction.issue.done');
   await click('interaction.issue.feature');
   await type('interaction.issue.title', 'Edited bug');
   await type('interaction.issue.body', 'Edited steps');
@@ -769,6 +785,7 @@ it('reviews and submits feedback on mobile, retaining edits after a failed recei
     publicName: 'Reporter', uiLanguage: 'en' });
   expect(host.textContent).toContain('Edited steps');
   await click('interaction.issue.identity');
+  expectPressedFeedback('interaction.issue.platform', 'interaction.issue.github-user', 'interaction.issue.anonymous');
   await click('interaction.issue.github-user');
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
   await click('interaction.issue.submit');
@@ -840,9 +857,14 @@ it('keeps multiple selections and the free answer when moving back, remounting, 
   expect(readAskUserDraft(requestId)).toBeNull();
 });
 
-it.each(['option-first', 'supplement-first'])('submits an async single-select option with a supplement (%s)', async (order) => {
+it.each([
+  ['async', 'option-first'],
+  ['async', 'supplement-first'],
+  ['blocking', 'option-first'],
+  ['blocking', 'supplement-first'],
+] as const)('submits a %s single-select option with a supplement (%s)', async (delivery, order) => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'ask_user_question', requestId, delivery: 'async',
+    kind: 'ask_user_question', requestId, ...(delivery === 'async' ? { delivery: 'async' } : {}),
     questions: [{ id: 'color', question: 'Color?', options: [{ label: 'Blue' }] }],
   } }]);
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
@@ -861,9 +883,9 @@ it.each(['option-first', 'supplement-first'])('submits an async single-select op
   });
 });
 
-it('restores an async single-select draft after changing questions and lets the user deselect before submitting', async () => {
+it.each(['async', 'blocking'] as const)('restores a %s single-select draft after changing questions and lets the user deselect before submitting', async (delivery) => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'ask_user_question', requestId, delivery: 'async', questions: [
+    kind: 'ask_user_question', requestId, ...(delivery === 'async' ? { delivery: 'async' } : {}), questions: [
       { id: 'color', question: 'Color?', options: [{ label: 'Blue' }] },
       { id: 'shape', question: 'Shape?' },
     ],
@@ -892,13 +914,13 @@ it('restores an async single-select draft after changing questions and lets the 
   });
 });
 
-it.each(['blocking', 'constrained-async'])('keeps single-select options and custom text mutually exclusive (%s)', async (mode) => {
-  const constrained = mode === 'constrained-async';
+it.each(['constrained-blocking', 'constrained-async'] as const)('keeps single-select options and custom text mutually exclusive (%s)', async (mode) => {
+  const isAsync = mode === 'constrained-async';
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'ask_user_question', requestId, ...(constrained ? { delivery: 'async' } : {}),
+    kind: 'ask_user_question', requestId, ...(isAsync ? { delivery: 'async' } : {}),
     questions: [{
       id: 'color', question: 'Color?', options: [{ label: 'Blue' }],
-      ...(constrained ? { answerConstraints: { required: true } } : {}),
+      answerConstraints: { required: true },
     }],
   } }]);
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
@@ -948,6 +970,32 @@ it('reads recommended options without markers and keeps original labels through 
     expect(resolveInteraction).not.toHaveBeenCalled();
     await say(second);
     expect(resolveInteraction.mock.calls[0]?.[1]).toMatchObject({ answers: { one: single, two: JSON.stringify([first, second]) } });
+  } finally {
+    await act(async () => mobileVoiceCallStore.reset());
+  }
+});
+
+it('merges prefilled custom supplement when speaking a single-select option during a voice call', async () => {
+  const single = 'Blue (Recommended)';
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, questions: [
+      { id: 'one', question: 'Color?', options: [{ label: single }, { label: 'Green' }] },
+    ],
+  } }]);
+  mobileVoiceCallStore.setTargetAndSnapshot(
+    { deviceId: 'd1', sessionId: 's1', deviceName: 'Desktop', botId: 'bot', botName: 'Bot' },
+    { ...mobileVoiceCallStore.getState().snapshot, phase: 'listening' },
+  );
+  try {
+    resolveInteraction.mockResolvedValue({ accepted: true });
+    await act(async () => root.render(<Harness />));
+    await click('interaction.ask.showCustomButton');
+    await type('interaction.ask.customInput', '  attach comment link  ');
+    const say = (text: string) => act(async () => { mobileVoiceCallStore.getQuestionTarget('d1', 's1')!.receive(text); });
+    await say('Blue');
+    expect(resolveInteraction.mock.calls[0]?.[1]).toMatchObject({
+      answers: { one: JSON.stringify([single, 'attach comment link']) },
+    });
   } finally {
     await act(async () => mobileVoiceCallStore.reset());
   }

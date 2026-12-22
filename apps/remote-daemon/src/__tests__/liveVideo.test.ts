@@ -37,7 +37,7 @@ it('rejects stale version pointers, changed payloads and media launched outside 
   const win = process.platform === 'win32';
   const contents = 'CindyRemoteDaemon.app/Contents';
   const media = win ? 'cindy-remote-media.exe' : 'cindy-remote-media';
-  const helpers = mac ? [media, 'cindy-macos-h264-capture', 'cindy-macos-desktop-input', 'cindy-recovery-key', 'cindy-remote-desktop-menu']
+  const helpers = mac ? [media, 'cindy-macos-h264-capture', 'cindy-macos-desktop-input', 'cindy-recovery-key', 'cindy-remote-desktop-menu', 'cindy-viewer-display']
     : win ? [media, 'cindy-windows-desktop-input.exe', 'cindy-remote-launcher.exe'] : [media, 'cindy-linux-desktop-capture'];
   const runtime = win ? 'native/node.exe' : 'native/node';
   const tools = mac ? contents + '/Resources/tools/remote-desktop' : 'native';

@@ -95,7 +95,8 @@ export interface ChatExecutionCorePorts {
   hasPlanning: (roomId: string) => boolean;
   replacePlanIntent: (roomId: string) => Promise<unknown>;
   trackAutoContinueRoom?: (roomId: string, active: boolean) => void;
-  quoteSnapshot: (roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean) => Promise<BotGroupQuoteView>;
+  quoteSnapshot: (roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean,
+    rootId?: string, accepts?: (message: Message) => boolean) => Promise<BotGroupQuoteView>;
   projection: Pick<GroupProjection, 'memberName' | 'publicMemberName' | 'agentMemberName' | 'messageView' | 'isAssistant'>;
   workspaces: () => WorkspaceStore;
   projectFolders: Pick<GroupProjectFolders, 'forWork' | 'registered'>;
@@ -170,7 +171,7 @@ export interface ChatExecutionRun {
   laneLookup?: Promise<void>;
   laneLookupFailures?: number;
   laneLookupAfter?: number;
-  replyQuote?: { messageId: string; members: Member[]; multiple: boolean };
+  replyQuote?: { messageId: string; members: Member[]; multiple: boolean; accepts?: (message: Message) => boolean };
   attachmentAfter?: string;
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
@@ -202,7 +203,7 @@ export interface ChatExecutionRun {
   beforeFiles?: Map<string, string>;
   pauseStarted?: number;
   inTask?: boolean;
-  mentionable?: BotGroupMentionMember[];
+  mentionable?: { members: BotGroupMentionMember[]; teammateIds: ReadonlySet<string> };
   assistant?: true;
   unsupportedStartEffort?: 'assistant' | { roomId: string; botId: string; sourceMessageId: string; groupOverride: boolean };
   releaseToolAuthority?: () => void;
@@ -779,12 +780,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   function mentionableTeammates(snapshot: Snapshot, speakerId: string) {
     if (!ports.supportsTeammateMentions) return undefined;
-    const roster = activeRoster(snapshot);
-    const bots = roster.filter(member => member.kind === 'bot' && member.state === 'joined');
-    if (!bots.some(member => member.id !== speakerId)) return undefined;
-    return bots.map(member => ({ botId: member.id, name: agentMemberName(member, roster),
-      displayName: member.displayName, nickname: member.nickname,
-      aliases: [publicMemberName(member, roster), chatGroupQualifiedMemberName(member, roster)] }));
+    const roster = activeRoster(snapshot).filter(member => member.state === 'joined');
+    const teammateIds = new Set(roster.filter(member => member.kind === 'bot' && member.id !== speakerId).map(member => member.id));
+    if (!teammateIds.size) return undefined;
+    const members = roster.map(member => ({ botId: member.id, name: agentMemberName(member, roster),
+      displayName: member.displayName ?? (isAssistant(member) ? undefined : member.name), nickname: member.nickname,
+      aliases: [publicMemberName(member, roster), chatGroupQualifiedMemberName(member, roster),
+        ...(member.kind === 'human' ? [chatGroupHumanDisplayName(member)] : [])] }));
+    return { members, teammateIds };
   }
 
   function selectReplyQuote(run: Running, members: Member[], source: Message, original: Message | undefined, history: Message[], targetThreadRootId: string | null = source.threadRootId) {
@@ -793,6 +796,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       || (e.plan_id && run.plan?.kind !== 'talk')) return;
     const recipient = e.mask_owner_id ?? e.bot_id;
     const quote = readBotGroupQuote(source.content);
+    if (e.mask_kind === 'reply' && e.mask_owner_id === ports.selfId && !run.plan && !e.plan_id && !quote) {
+      const accepts = (message: Message) => message.threadRootId === null && !message.deleted
+        && message.origin === 'user' && message.author.kind === 'human'
+        && (!message.mentionAudience || message.mentionAudience === 'bots')
+        && message.mentions?.includes(recipient) === true
+        && !message.content.some(block => block.namespace === 'cindy.quote');
+      if (accepts(source)) run.replyQuote = { messageId: source.id, members, multiple: false, accepts };
+      return;
+    }
     const notes = new Set(run.plan?.note_message_ids);
     const inputs = notes.size ? [source, ...history.filter(m => notes.has(m.id) && m.id !== source.id && !m.deleted
       && m.threadRootId === null && m.origin === 'user' && BigInt(m.seq) <= BigInt(e.context_seq))] : [source];
@@ -809,11 +821,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
 
   function replyMention(source: Message, run: Running) {
-    if (!run.mentionable || source.authorId === run.execution.bot_id) return undefined;
-    const sender = run.mentionable.find(member => member.botId === source.authorId);
+    const roster = run.mentionable;
+    if (!roster?.teammateIds.has(source.authorId)) return undefined;
+    const sender = roster.members.find(member => member.botId === source.authorId);
     if (!sender) return undefined;
     const mention = `@${sender.name}`;
-    const { botIds } = resolveBotGroupMentions(mention, { members: run.mentionable, allLabels: [] });
+    const { botIds } = resolveBotGroupMentions(mention, { members: roster.members, allLabels: [] });
     return botIds.length === 1 && botIds[0] === sender.botId ? mention : undefined;
   }
 
@@ -878,8 +891,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const words = topicTitle ? (rawWords ? `${topicTitle}\n\n${rawWords}` : topicTitle) : rawWords;
       let message = formatGroupRequest({ words, heading, background });
       run.mentionable = mentionableTeammates(s, execution.bot_id);
-      if (run.mentionable?.length) {
-        const peers = run.mentionable.filter(member => member.botId !== execution.bot_id);
+      if (run.mentionable) {
+        const { members, teammateIds } = run.mentionable;
+        const peers = members.filter(member => teammateIds.has(member.botId));
         const roster = untrustedJsonBlock({ replyToMention: replyMention(source, run),
           teammates: peers.map(member => ({ name: member.name, description: localBot(member.botId)?.description?.slice(0, 300) })) });
         message = formatGroupRequest({ words, heading, background: [...background, GROUP_TEAMMATE_HANDOFF_GUIDANCE, roster] });
@@ -1441,7 +1455,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           : untrustedJsonBlock({ request: workPlanRequest, steps: run.plan.steps, yourStep: execution.plan_step })] : []),
         ...(run.plan && !talk ? ['Earlier step artifacts come as attachments; copy needed files into your working directory before editing.'] : []),
         ...(!run.plan || talk ? ['If you have nothing useful to add, reply with exactly NO_REPLY.'] : []),
-        ...(run.mentionable?.length
+        ...(run.mentionable
           ? ['An @name in your final reply wakes that teammate; use currentRequest.replyToMention when present to return your result or blocker. Keep your reply concise.']
           : ['Keep your reply concise. Do not call another participant just to reply.']),
       ].filter(Boolean).join('\n');

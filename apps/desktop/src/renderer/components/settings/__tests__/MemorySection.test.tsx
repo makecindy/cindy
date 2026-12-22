@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/lib/toast';
 
@@ -48,7 +47,7 @@ describe('MemorySection', () => {
   });
 
   it('shows the Claude Code and Codex rows only while Cindy memory is off', async () => {
-    render(<MemoryRouter><MemorySection /></MemoryRouter>);
+    render(<MemorySection openEntries={vi.fn()} />);
     expect(await screen.findByText('settings.memory.maker.label')).toBeTruthy();
     expect(screen.queryByText(CLAUDE)).toBeNull();
     expect(screen.queryByText(CODEX)).toBeNull();
@@ -74,7 +73,7 @@ describe('MemorySection', () => {
     ['subscription login failure', loginFailure, loginFailure],
   ])('shows the tidy failure for %s', async (_name, summary, expected) => {
     vi.mocked(window.electronAPI.maker.memoryTidyRun).mockResolvedValueOnce({ outcome: 'error', summary, touchedBots: [] });
-    render(<MemoryRouter><MemorySection /></MemoryRouter>);
+    render(<MemorySection openEntries={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'settings.memory.tidy.runNow' }));
 

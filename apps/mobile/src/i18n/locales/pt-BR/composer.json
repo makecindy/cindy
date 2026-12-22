@@ -15,6 +15,10 @@
     "removeFailed": "Remover anexo com falha {{name}}",
     "cancelUpload": "Cancelar envio de {{name}}",
     "uploadFailed": "{{name}} · Falha no envio",
+    "preparing": "Preparando…",
+    "uploadingPercent": "Enviando {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "Processando…",
     "collapsedBadge": "{{count}} anexos, toque para expandir",
     "imageNotAnnotatable": "Não é possível adicionar anotações nem encaminhar esta imagem.",
     "downloadOriginalFailed": "Não foi possível baixar a imagem original. Tente novamente mais tarde (HTTP {{status}}).",
@@ -144,7 +148,6 @@
     "preparing": "Preparando o reconhecimento de voz…",
     "accessibilityAction": "Segurar para falar",
     "notice": {
-      "notHeard": "Não entendi. Tente de novo",
       "micDenied": "Permita o acesso ao microfone primeiro",
       "unsupported": "O reconhecimento de voz no dispositivo não está disponível aqui",
       "failed": "Não foi possível começar a ouvir. Segure de novo"
