@@ -2,18 +2,22 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig, SQLiteSyncDialect, type SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { readMirrorRowsAfter, readMirrorRowsBefore } from '../../companion-cloud/hostCore';
+import { countHumanMessagesSince } from '../../maker-ipc/memoryTidyQueriesCore';
+import { createReviewEvidence } from '../../reviewer/reviewEvidence';
 import { getMessagesForHistory, type HistoryCursor } from '../chatHistoryReader';
 import { searchChatHistoryHybrid } from '../chatHistorySearch';
 import { cjkSeg } from '../cjkSeg';
 import { botProfiles, botSessionLinks, messages, sessions } from '../schema';
 
 const state = vi.hoisted(() => ({ client: null as unknown }));
-vi.mock('../client/current', () => ({ getDbClient: () => state.client }));
+vi.mock('../client/current', () => ({ getDbClient: () => state.client, getCurrentDbClientSnapshot: () => null }));
 vi.mock('../../embedding-host', () => ({ getEmbeddingService: () => null }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info() {}, warn() {} }) }));
 
 const LONG_TASK_ROWS = 3_000;
 const ROWS_PER_TIMESTAMP = 3;
+const SILENT_ROWS = 451;
 let db: Database.Database;
 let statements: Array<{ sql: string; plan: string }>;
 
@@ -46,9 +50,16 @@ beforeAll(() => {
       session.run(`short-${s}`, 'short');
       for (let n = 0; n < 4; n++) insert.run(`s${s}-${n}`, `s${s}-${n}`, `short-${s}`, 'user', '"filler"', timeOf(n));
     }
+    session.run('quiet', 'quiet');
+    for (let n = 0; n < 5 + SILENT_ROWS; n++) {
+      insert.run(`q${idOf(n)}`, `q${idOf(n)}`, 'quiet', 'user', JSON.stringify({ text: n < 5 ? `human ${n}` : '' }), timeOf(n));
+    }
+    db.prepare(`UPDATE messages SET agent_meta = '{"autoResume":true}' WHERE session_id = 'quiet' AND id >= ?`).run(`q${idOf(5)}`);
+    db.prepare("INSERT INTO bot_session_links (bot_id, session_id) VALUES ('teammate', 'quiet')").run();
     db.prepare('INSERT INTO messages_fts (message_id, session_id, role, content) VALUES (?, ?, ?, ?)')
       .run(idOf(1_501), 'long', 'assistant', cjkSeg('needle'));
   })();
+  db.pragma('analysis_limit = 1000');
   db.exec('ANALYZE');
   const explain = (sql: string, params: unknown[]) => statements.push({
     sql,
@@ -67,11 +78,11 @@ beforeAll(() => {
 beforeEach(() => { statements = []; });
 afterAll(() => { state.client = null; db.close(); });
 
-function expectSeek(plans: string[]) {
-  expect(plans.length).toBeGreaterThan(0);
-  for (const plan of plans) {
+function expectSeek(pages: typeof statements, ...bounds: Array<'<' | '>'>) {
+  expect(pages.length).toBeGreaterThan(0);
+  for (const { plan } of pages) {
     expect(plan).not.toContain('MULTI-INDEX OR');
-    expect(plan).toMatch(/session_id=\? AND created_at[<>]\?/);
+    for (const bound of bounds) expect(plan).toMatch(new RegExp(`session_id=\\? AND (created_at>\\? AND )?created_at${bound}\\?`));
   }
 }
 
@@ -83,7 +94,7 @@ it.each([[null], [['user', 'assistant']]] as const)('reads only the neighbours o
   expect(hits.map(hit => hit.context.map(message => message.id))).toEqual([
     Array.from({ length: 9 }, (_, i) => idOf(1_497 + i)),
   ]);
-  expectSeek(statements.filter(({ sql }) => sql.includes('_anchorOrder')).map(({ plan }) => plan));
+  expectSeek(statements.filter(({ sql }) => sql.includes('_anchorOrder')), '<', '>');
 });
 
 it.each(['asc', 'desc'] as const)('pages a long task by time and id without rereading it (%s)', async (order) => {
@@ -98,5 +109,30 @@ it.each(['asc', 'desc'] as const)('pages a long task by time and id without rere
     cursor = result.nextCursor;
   }
   expect(seen).toEqual(Array.from({ length: 15 }, (_, i) => idOf(order === 'asc' ? 1_502 + i : 1_500 - i)));
-  expectSeek(statements.filter(({ sql }) => /"messages"\."created_at" [<>]=/.test(sql) || / or \(/.test(sql)).map(({ plan }) => plan));
+  expectSeek(statements.filter(({ sql }) => /from "messages".* order by /.test(sql)), order === 'asc' ? '>' : '<');
+});
+
+it('mirrors the messages on either side of a cursor without rereading a long task', async () => {
+  const cursor = { createdAt: timeOf(1_501), id: idOf(1_501) };
+  expect((await readMirrorRowsAfter('long', cursor, 5)).map(row => row.id)).toEqual([1_502, 1_503, 1_504, 1_505, 1_506].map(idOf));
+  expectSeek(statements, '>');
+  statements = [];
+  expect((await readMirrorRowsBefore('long', cursor, 5)).map(row => row.id)).toEqual([1_500, 1_499, 1_498, 1_497, 1_496].map(idOf));
+  expectSeek(statements, '<');
+});
+
+it('finds the few visible messages behind many silent ones, reading each page once', async () => {
+  expect(await countHumanMessagesSince('teammate', 0, timeOf(SILENT_ROWS + 5))).toBe(5);
+  expect(statements).toHaveLength(3);
+  expectSeek(statements, '<');
+
+  statements = [];
+  const client = state.client as { drizzle: never };
+  const review = createReviewEvidence({
+    readDb: () => client.drizzle, collectSessionImageUrls: () => [], collectCindyMediaUrls: () => [],
+  } as never);
+  const fingerprint = await review.readReviewContextFingerprint('quiet');
+  expect(statements).toHaveLength(8);
+  expectSeek(statements.slice(1), '<');
+  expect(fingerprint).not.toBe(await review.readReviewContextFingerprint('missing'));
 });

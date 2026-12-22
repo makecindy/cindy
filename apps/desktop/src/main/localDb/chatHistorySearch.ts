@@ -683,16 +683,13 @@ function contextBranchSql(side: 'before' | 'anchor' | 'after', roleCount: number
   if (side === 'anchor') {
     return `SELECT ${projection} FROM messages m WHERE m.id = ? LIMIT 1`;
   }
-  const comparison =
-    side === 'before'
-      ? 'm.created_at <= ? AND (m.created_at < ? OR m.id < ?)'
-      : 'm.created_at >= ? AND (m.created_at > ? OR m.id > ?)';
+  const comparison = `(m.created_at, m.id) ${side === 'before' ? '<' : '>'} (?, ?)`;
   const order = side === 'before' ? 'DESC' : 'ASC';
   const roleClause =
     roleCount > 0
       ? ` AND m.role IN (${Array.from({ length: roleCount }, () => '?').join(',')})`
       : '';
-  return `SELECT ${projection} FROM messages m INDEXED BY idx_messages_session_created
+  return `SELECT ${projection} FROM messages m
     WHERE m.session_id = ? AND m.rewind_at IS NULL${roleClause} AND ${comparison}
     ORDER BY m.created_at ${order}, m.id ${order} LIMIT ?`;
 }
@@ -719,7 +716,6 @@ async function fetchContextWindowsBatched(
           anchor.sessionId,
           ...uniqueRoles,
           anchor.createdAt,
-          anchor.createdAt,
           anchor.anchorId,
           radius,
         );
@@ -732,7 +728,6 @@ async function fetchContextWindowsBatched(
           anchor.pageIndex,
           anchor.sessionId,
           ...uniqueRoles,
-          anchor.createdAt,
           anchor.createdAt,
           anchor.anchorId,
           radius,
