@@ -5692,7 +5692,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
-  it.each(['provider', 'policy'])('switches a claimed queued IM input after a pre-dispatch %s rejection', async failure => {
+  it.each(['provider', 'policy', 'remote-auth'])('switches a claimed queued IM input after a pre-dispatch %s rejection', async failure => {
     vi.useFakeTimers();
     const runtime = readImRuntimePorts();
     runtime.claimQueuedInput = () => () => true;
@@ -5731,7 +5731,16 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       emitMakerEvent({ type: 'session:closed', sessionId: first.session.id, session: first.session, reason: 'agent-switch' });
       return { outcome: 'switched' as const, sourceSwitch: { from: 'Primary', to: 'Backup' } };
     });
-    runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+    const repo = failure === 'remote-auth' ? {
+      ...fakeRepo,
+      peekSessionById: async () => active === first.session
+        ? { ...oldRouteRow, agentDeviceId: 'peer-mac-mini' } : followRouteRow,
+    } : fakeRepo;
+    runner = createTurnRunner(fakeAdapter, repo, fakeCards, {
+      channelDefaultRoute: failure === 'remote-auth' ? {
+        previewSwitchTarget: async () => first.send.mock.calls.length ? followRoute : null,
+        syncBeforeWiring: async () => {},
+      } : undefined,
       canSwitchAccount: vi.fn(async () => false),
       canUseModelGroupOverloadFallback: vi.fn(async () => true),
       tryModelGroupOverloadFallback,
@@ -5739,6 +5748,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     const reject = vi.fn((_reason: string, _notice: string) => false);
     try {
       await runDefaultTurn(vi.fn(), { userMessageId: 'first', text: 'synthetic first' });
+      if (failure === 'remote-auth') {
+        mockFollowProviders();
+        mocks.readRemoteProviderRoute.mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' }));
+      }
       await getRunner().runAgentTurn({
         botContextId: 'cli_test_bot', userId: 'ou_user', attachments: [],
         userMessageId: 'queued', text: 'synthetic queued', onEarlyReject: reject,
@@ -5749,20 +5762,21 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       });
       first.emit({ type: 'done', data: {} });
       await vi.advanceTimersByTimeAsync(3_000);
-      expect(first.send).toHaveBeenCalledTimes(2);
+      expect(first.send).toHaveBeenCalledTimes(failure === 'remote-auth' ? 1 : 2);
       expect(claimId).toBeTruthy();
-      if (failure === 'policy') {
+      if (failure !== 'provider') {
         const inputs = mocks.persistUserMessage.mock.calls.filter(([input]) => input.text === 'synthetic queued');
         expect(inputs).toEqual([[expect.objectContaining({ existingClientId: claimId, claimIsNew: true })]]);
       }
       expect(tryModelGroupOverloadFallback).toHaveBeenCalledExactlyOnceWith(
         first.session.id,
-        expect.objectContaining({ retryClientId: failure === 'policy' ? claimId : 'queued-row' }),
+        expect.objectContaining({ retryClientId: failure === 'provider' ? 'queued-row' : claimId }),
       );
       expect(fallback.send).toHaveBeenCalledTimes(1);
       expect(reject).not.toHaveBeenCalled();
       expect(dispatch).toHaveBeenCalledTimes(1);
     } finally {
+      if (failure === 'remote-auth') mocks.readRemoteProviderRoute.mockReset();
       await getRunner().disposeAllSessions();
       delete runtime.claimQueuedInput;
       delete runtime.persistQueuedClaim;
@@ -10401,7 +10415,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         createSession: options => getMaker().createSession(options),
         sessionControl: control,
         listProviders: mocks.listProviders,
+        persistDispatchError: mocks.persistDispatchError,
         persistUserMessage,
+        recordStartupError,
         readGatewayKey: readXdGatewayApiKey,
         interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
         pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -10692,13 +10708,16 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             onTurnComplete: stopTurnComplete,
             beforeProviderStart: async () => {},
           });
-          await refreshEntered;
-          expect(await companionRunner.stopActiveTurn({ botContextId: 'bot-comp', userId: 'ou_comp' })).toEqual({
-            stopped: true,
-            droppedQueued: 0,
-          });
-          refreshGate.release?.();
-          await turn3Promise;
+          try {
+            await refreshEntered;
+            expect(await companionRunner.stopActiveTurn({ botContextId: 'bot-comp', userId: 'ou_comp' })).toEqual({
+              stopped: true,
+              droppedQueued: 0,
+            });
+          } finally {
+            refreshGate.release?.();
+            await turn3Promise;
+          }
           expect(companionHarness2.send).toHaveBeenCalledTimes(1);
           expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith('msg-comp-3-stop', 'rx-comp-3-stop');
           expect(stopTurnComplete).toHaveBeenCalledTimes(1);
@@ -10948,7 +10967,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           createSession: options => getMaker().createSession(options),
           sessionControl: control,
           listProviders: mocks.listProviders,
+          persistDispatchError: mocks.persistDispatchError,
           persistUserMessage,
+          recordStartupError,
           readGatewayKey: readXdGatewayApiKey,
           interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
           pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -10965,7 +10986,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         createSession: options => getMaker().createSession(options),
         sessionControl: control,
         listProviders: mocks.listProviders,
+        persistDispatchError: mocks.persistDispatchError,
         persistUserMessage,
+        recordStartupError,
         readGatewayKey: readXdGatewayApiKey,
         interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
         pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -11021,7 +11044,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         const internalRecoveryHandle = makeStreamHandle('msg-recovery-internal');
         const externalRecoveryHandle = makeStreamHandle('msg-recovery-external');
         const lateRecoveryHandle = makeStreamHandle('msg-recovery-late');
-        const lateDeferred: { resolve?: (handle: ReturnType<typeof makeStreamHandle>) => void } = {};
+        const lateDeferred = deferred<ReturnType<typeof makeStreamHandle>>();
         const tryFallback = vi.fn(async () => ({ outcome: 'exhausted' as const }));
         const companionAdapter = {
           ...fakeAdapter,
@@ -11094,12 +11117,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           await vi.advanceTimersByTimeAsync(15_000);
           expect(externalRecoveryHandle.replace).toHaveBeenCalledTimes(externalReplaceCount);
 
-          mocks.feishuIm.startStreamingText.mockImplementationOnce(
-            () =>
-              new Promise<ReturnType<typeof makeStreamHandle>>((resolve) => {
-                lateDeferred.resolve = resolve;
-              }),
-          );
+          mocks.feishuIm.startStreamingText.mockClear().mockReturnValueOnce(lateDeferred.promise);
           const turn4Promise = runner.dispatchAgentTurn({
             botContextId: 'bot-comp-settle',
             userId: 'ou_comp_settle',
@@ -11109,11 +11127,13 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             queueMode: 'external',
             beforeProviderStart: async () => {},
           });
-          await vi.advanceTimersByTimeAsync(0);
-          expect(lateDeferred.resolve).toBeDefined();
-          lateDeferred.resolve?.(lateRecoveryHandle);
-          const turn4 = await turn4Promise;
-          expect(turn4.kind).toBe('rejected');
+          try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(mocks.feishuIm.startStreamingText).toHaveBeenCalledOnce();
+          } finally {
+            lateDeferred.resolve(lateRecoveryHandle);
+            await expect(turn4Promise).resolves.toMatchObject({ kind: 'rejected' });
+          }
           expect(lateRecoveryHandle.replace).not.toHaveBeenCalled();
           expect(lateRecoveryHandle.finalize).toHaveBeenCalledTimes(1);
           expect(lateRecoveryHandle.finalize).toHaveBeenCalledWith('');
@@ -11130,7 +11150,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           createSession: options => getMaker().createSession(options),
           sessionControl: control,
           listProviders: mocks.listProviders,
+          persistDispatchError: mocks.persistDispatchError,
           persistUserMessage,
+          recordStartupError,
           readGatewayKey: readXdGatewayApiKey,
           interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
           pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },

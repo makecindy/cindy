@@ -2118,7 +2118,9 @@ export function createTurnRunner(
     let failureSource = 'session.prepare';
 
     let releaseAgentSwitchLock = (): void => {};
-    const switchBeforeDispatch = async (decision: {
+    const isTurnStillCurrent = () =>
+      sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent;
+    const switchStartupSource = async (decision: {
       cause: ModelGroupSwitchCause;
       accountUnavailable: boolean;
       locationUnavailable?: boolean;
@@ -2126,8 +2128,7 @@ export function createTurnRunner(
       allowBotFallback: boolean;
       turnPolicyUnsupported?: true;
     }): Promise<boolean> => {
-      if (!deps.tryModelGroupOverloadFallback || item.turn.stopRequested || state.disposalIntent
-        || sessionStates.get(rowId) !== state) return false;
+      if (!deps.tryModelGroupOverloadFallback || !isTurnStillCurrent()) return false;
       releaseAgentSwitchLock();
       releaseAgentSwitchLock = (): void => {};
       const hasImages =
@@ -2149,8 +2150,7 @@ export function createTurnRunner(
           fallbackReason: decision.cause,
           ...(decision.turnPolicyUnsupported ? { turnPolicyUnsupported: true } : {}),
           allowBotFallback: decision.allowBotFallback,
-          isCurrent: () =>
-            sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent,
+          isCurrent: isTurnStillCurrent,
         });
       } catch (fallbackErr) {
         log.warn(
@@ -2160,14 +2160,7 @@ export function createTurnRunner(
       } finally {
         expectedSessionCloses.delete(rowId);
       }
-      if (
-        fallbackResult.outcome !== 'switched' ||
-        sessionStates.get(rowId) !== state ||
-        item.turn.stopRequested ||
-        state.disposalIntent
-      ) {
-        return false;
-      }
+      if (fallbackResult.outcome !== 'switched' || !isTurnStillCurrent()) return false;
       item.turn.overloadRetryCount += 1;
       item.turn.sameSourceOverloadRetryCount = 0;
       releaseTurnInteractionRoute(item.turn, 'overload_retry');
@@ -2176,6 +2169,10 @@ export function createTurnRunner(
       updateStartupSourceSwitchNotice(item.turn, formatChannelSourceSwitchNotice(
         decision.turnPolicyUnsupported ? undefined : fallbackResult.sourceSwitch, decision.cause,
       ));
+      return true;
+    };
+    const switchBeforeDispatch = async (decision: Parameters<typeof switchStartupSource>[0]): Promise<boolean> => {
+      if (!await switchStartupSource(decision) || !isTurnStillCurrent()) return false;
       const idx = state.queue.indexOf(item.turn);
       if (idx >= 0) state.queue.splice(idx, 1);
       await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
@@ -2295,8 +2292,6 @@ export function createTurnRunner(
           const auth = await checkImRouteAuthDetailed(landedAuthRow, undefined, authCheckDeps());
           if (!auth.ok) {
             if (auth.remoteError) {
-              const isTurnStillCurrent = () =>
-                sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent;
               const abortQueuedTurn = async (): Promise<{ kind: 'rejected'; reason: string }> => {
                 await handleSendPreDispatchFailure(state, userId, {
                   turn: item.turn,
@@ -2333,47 +2328,11 @@ export function createTurnRunner(
                   fromStartupFailure: true,
                 });
                 if (decision.action === 'switch-model-group') {
-                  showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, auth.remoteError));
-                  releaseAgentSwitchLock();
-                  releaseAgentSwitchLock = (): void => {};
-                  const hasImages =
-                    item.attachments.some((att) => att.kind === 'image') ||
-                    (Array.isArray(item.userMessage.content) &&
-                      item.userMessage.content.some((block) => block.type === 'image'));
-                  const suppression = { expectedSession: state.makerSession, anyForSession: true };
-                  expectedSessionCloses.set(rowId, suppression);
-                  let fallbackResult: ChannelModelGroupOverloadFallbackResult | null = null;
-                  try {
-                    fallbackResult = await deps.tryModelGroupOverloadFallback(rowId, {
-                      hasImages,
-                      ...(item.prePersistedUserMessage?.clientId
-                        ? { retryClientId: item.prePersistedUserMessage.clientId }
-                        : {}),
-                      accountUnavailable: decision.accountUnavailable,
-                      ...(decision.locationUnavailable ? { locationUnavailable: true } : {}),
-                      providerGroupExhausted: decision.providerGroupExhausted,
-                      fallbackReason: decision.cause,
-                      allowBotFallback: decision.allowBotFallback,
-                      isCurrent: isTurnStillCurrent,
-                    });
-                  } catch (fallbackErr) {
-                    log.warn(
-                      `[${channel}/turn] post-sync remote-auth fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
-                    );
-                  } finally {
-                    expectedSessionCloses.delete(rowId);
+                  if (!item.turn.preWireSourceSwitchNotice) {
+                    showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, auth.remoteError), isTurnStillCurrent);
                   }
-                  if (!isTurnStillCurrent()) return await abortQueuedTurn();
-                  if (fallbackResult?.outcome === 'switched') {
-                    item.turn.overloadRetryCount += 1;
-                    item.turn.sameSourceOverloadRetryCount = 0;
-                    releaseTurnInteractionRoute(item.turn, 'overload_retry');
-                    item.turn.releaseHeadlessSetupTurn?.();
-                    item.turn.releaseHeadlessSetupTurn = null;
-                    showRecoveryNotice(
-                      item.turn,
-                      formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause),
-                    );
+                  if (await switchStartupSource(decision)) {
+                    if (!isTurnStillCurrent()) return await abortQueuedTurn();
                     try {
                       await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
                     } catch (refreshErr) {
