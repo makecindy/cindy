@@ -5,6 +5,7 @@ export const TRACE_OPERATIONS = new Set([
   'local-db:sessions:get',
   'local-db:messages:list',
   'local-db:messages:view',
+  'local-db:messages:view-after',
   'local-db:messages:import',
   'local-db:messages:query',
   'local-db:messages:images',

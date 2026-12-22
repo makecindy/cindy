@@ -28,7 +28,7 @@ describe('restored history indicator', () => {
     let following = true;
     function Fixture() {
       const restoringRef = useRef(restoring);
-      const bindings = { useRef, useState, restoringRef, sessionId: 'history',
+      const bindings = { useRef, useState, restoringRef, section: null, sessionId: 'history',
         useCallback: (callback: () => void) => callback, bumpSendFollowCancelGeneration: vi.fn() };
       const state = new Function(...Object.keys(bindings), code)(...Object.values(bindings));
       following = state.isNearBottomRef.current;

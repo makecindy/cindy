@@ -177,6 +177,7 @@ export function bypassInvokeScheduling(payload: InvokePayload): boolean {
 export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
   'local-db:messages:list': 30_000,
   'local-db:messages:view': 30_000,
+  'local-db:messages:view-after': 30_000,
   'local-db:messages:work-details': 30_000,
   'device-link:media:fetch': 30_000,
   'device-link:voice:dictionary-learning': 30_000,
@@ -293,6 +294,7 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
   'local-db:history:messages',
   'local-db:messages:list',
   'local-db:messages:view',
+  'local-db:messages:view-after',
   'local-db:messages:work-details',
   'local-db:messages:around',
   'local-db:messages:around-client-id',

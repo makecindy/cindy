@@ -63,7 +63,7 @@ export async function refreshSharedTaskPeer(source: string): Promise<void> {
 }
 
 const sessionReads = new Set([
-  'local-db:sessions:get', 'local-db:messages:list', 'local-db:messages:view',
+  'local-db:sessions:get', 'local-db:messages:list', 'local-db:messages:view', 'local-db:messages:view-after',
   'local-db:messages:view-intent', 'local-db:messages:work-details',
   'local-db:messages:around', 'local-db:messages:around-client-id',
   'local-db:messages:nav-index',

@@ -1,12 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { throwIpcError } from '../../utils/ipcValidate';
+import { requireObject, requireString, throwIpcError } from '../../utils/ipcValidate';
 import { measureTraceOperation } from '../../performance-trace/measure';
-import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
+import { isDeliveryProseText, isSteerUserRow } from '@cindy/maker-shared/message-render';
+import { isContinuationMessage, isSyntheticTriggerContent } from '@cindy/maker-shared/synthetic-trigger';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { isSubagentSpawnToolName } from '@cindy/maker-shared/agent-task';
 import {
   HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
   HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries,
   type HistoryMessageSource, type HistoryWorkLine, type HistoryViewItem, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkReference,
+  type HistoryViewAfterOptions, type HistoryViewForwardPage,
 } from '@cindy/maker-shared/message-window';
 
 export const MAX_HISTORY_SCAN_ROWS = 2000;
@@ -15,7 +18,7 @@ const MAX_HISTORY_SCAN_BYTES = 8 * 1024 * 1024;
 const WORK_LINE_SOURCE_BATCH = 24;
 const MAX_WORK_LINE_SOURCE_ROWS = 384;
 
-interface ReadOptions { limit: number; before?: string; after?: string }
+interface ReadOptions { limit: number; before?: string; after?: string; storedOnly?: true }
 
 export interface HistoryPageShape {
   keys: string[];
@@ -73,10 +76,11 @@ function hasVolatileItem<T extends HistoryMessageSource>(
 export interface HistoryViewReaderDependencies<T extends HistoryMessageSource> {
   list(sessionId: string, opts: ReadOptions, skipImport: boolean): Promise<T[]>;
   outline?(sessionId: string, opts: ReadOptions, skipImport: boolean): Promise<T[]>;
-  hydrate?(sessionId: string, ids: string[]): Promise<T[]>;
+  hydrate?(sessionId: string, ids: string[], storedOnly?: true): Promise<T[]>;
   revision?(sessionId: string): Promise<string>;
-  validate?(sessionId: string, ids: string[]): Promise<void>;
-  anchor(sessionId: string, id: string, outline?: boolean): Promise<T>;
+  validate?(sessionId: string, ids: string[], storedOnly?: true): Promise<void>;
+  anchor(sessionId: string, id: string, outline?: boolean, storedOnly?: true): Promise<T>;
+  anchorByClientId?(sessionId: string, clientId: string, outline?: boolean, storedOnly?: true): Promise<T>;
   running(sessionId: string): boolean;
   live?(sessionId: string): T[];
   shareScope?(): string;
@@ -98,6 +102,19 @@ function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
     && typeof row.content === 'string' && isDeliveryProseText(row.content);
 }
 
+function groupedToolUseIds(value: unknown): string[] {
+  const ids = (value as { toolUseIds?: unknown } | null | undefined)?.toolUseIds;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+}
+
+function historyToolResultIds(row: HistoryMessageSource): string[] {
+  let content = row.content;
+  if (typeof content === 'string' && content.trimStart()[0] === '{' && content.includes('"toolUseIds"')) {
+    try { content = JSON.parse(content); } catch { }
+  }
+  return [...(row.toolUseId ? [row.toolUseId] : []), ...groupedToolUseIds(content), ...groupedToolUseIds(row.agentMeta)];
+}
+
 function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: number, knownScopes?: ReadonlyMap<string, string>): boolean {
   const tools = new Set<string>();
   for (let i = start; i < rows.length; i++) {
@@ -110,12 +127,12 @@ function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: nu
     const parent = knownScopes ? knownScopes.get(row.id)
       : (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
     if (typeof parent === 'string' && parent && !tools.has(parent)) return true;
-    if (!knownScopes && row.role === 'tool_result' && row.toolUseId && !tools.has(row.toolUseId)) return true;
+    if (!knownScopes && row.role === 'tool_result' && historyToolResultIds(row).some((id) => !tools.has(id))) return true;
   }
   return false;
 }
 
-function historyPageSafeStarts(rows: readonly HistoryMessageSource[]): Set<string> {
+function historyPageSafeStarts(rows: readonly HistoryMessageSource[], includeToolResults = false): Set<string> {
   const scopes = historySubagentScopes(rows);
   const headers = new Map<string, number>();
   rows.forEach((row, index) => {
@@ -127,9 +144,13 @@ function historyPageSafeStarts(rows: readonly HistoryMessageSource[]): Set<strin
   const safe = new Set<string>();
   let requiredStart = rows.length;
   for (let index = rows.length - 1; index >= 0; index--) {
-    const parent = scopes.get(rows[index].id);
+    const row = rows[index];
+    const parent = scopes.get(row.id);
     if (parent) requiredStart = Math.min(requiredStart, headers.get(parent) ?? index);
-    if (requiredStart >= index) safe.add(rows[index].id);
+    if (includeToolResults && row.role === 'tool_result') {
+      for (const id of historyToolResultIds(row)) requiredStart = Math.min(requiredStart, headers.get(id) ?? index);
+    }
+    if (requiredStart >= index) safe.add(row.id);
   }
   return safe;
 }
@@ -152,6 +173,107 @@ function historyPageStart<T extends HistoryMessageSource>(
     throwIpcError('UNSUPPORTED_CAPABILITY', 'History page would split tool context');
   }
   return start;
+}
+
+function parseHistoryViewAfterOptions(value: unknown): HistoryViewAfterOptions {
+  const { anchorId, anchorKind, inclusive, lazyDetails } = requireObject(value, 'options');
+  if ((anchorKind !== undefined && anchorKind !== 'id' && anchorKind !== 'clientId')
+    || (inclusive !== undefined && typeof inclusive !== 'boolean')
+    || (lazyDetails !== undefined && typeof lazyDetails !== 'boolean')) {
+    throwIpcError('INVALID_PARAMS', 'Invalid history view options');
+  }
+  return { anchorId: requireString(anchorId, 'anchorId'), anchorKind, inclusive, lazyDetails };
+}
+
+function isSafeTurnStartRow(row: HistoryMessageSource): boolean {
+  return row.role === 'user' && !(row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid
+    && !isSteerUserRow(row) && !isContinuationMessage(row) && !isSyntheticTriggerContent(row.content);
+}
+
+function isCompletedTopLevelAnswer(row: HistoryMessageSource | undefined): boolean {
+  const meta = row?.agentMeta as { parentUuid?: unknown; assistantPhase?: unknown; failedSamplingAttempt?: unknown } | null;
+  return row?.role === 'assistant' && !meta?.parentUuid && meta?.assistantPhase !== 'commentary'
+    && !meta?.failedSamplingAttempt && typeof row.content === 'string' && isDeliveryProseText(row.content)
+    && completesHistoryTurn(row);
+}
+
+function checkHistoryOrder(rows: readonly HistoryMessageSource[], previous?: HistoryMessageSource): void {
+  for (const row of rows) {
+    if (row.id.startsWith('history-live:') || (previous && !(compareRows(row, previous) > 0))) {
+      throwIpcError('INTERNAL', 'History cursor did not advance');
+    }
+    previous = row;
+  }
+}
+
+interface HistoryForwardPageBoundary {
+  end: number;
+  consumedEnd: number;
+  completeTurn: boolean;
+  closedTools: boolean;
+}
+
+function historyForwardPageBoundaries<T extends HistoryMessageSource>(
+  raw: readonly T[], items: readonly HistoryViewItem<T>[], anchor: T | undefined, exhausted: boolean,
+): HistoryForwardPageBoundary[] {
+  const positions = new Map(raw.map((row, index) => [row.id, index]));
+  const anchorIndex = anchor ? positions.get(anchor.id)! : 0;
+  const safeStarts = historyPageSafeStarts(raw, true);
+  const pendingTurnTools = new Set<string>();
+  const pendingCrossTurnTools = new Set<string>();
+  const closedTools = raw.map((row) => {
+    if (row.role === 'tool_use') {
+      const { toolUseId, toolName } = parseMessageToolUse(row);
+      const parent = (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
+      const pending = parent || !toolName || isSubagentSpawnToolName(toolName) ? pendingCrossTurnTools : pendingTurnTools;
+      pending.add(toolUseId ?? row.id);
+    } else if (row.role === 'tool_result') {
+      for (const id of historyToolResultIds(row)) {
+        pendingTurnTools.delete(id);
+        pendingCrossTurnTools.delete(id);
+      }
+    } else if (isCompletedTopLevelAnswer(row)) {
+      pendingTurnTools.clear();
+    }
+    return pendingTurnTools.size === 0 && pendingCrossTurnTools.size === 0;
+  });
+  const boundaries: HistoryForwardPageBoundary[] = [];
+  for (let end = 1; end <= items.length; end++) {
+    const next = items[end];
+    if (!next) {
+      if (exhausted) boundaries.push({ end, consumedEnd: raw.length - 1, completeTurn: true, closedTools: true });
+      break;
+    }
+    const nextId = firstId(next);
+    const nextStart = positions.get(nextId);
+    if (nextStart === undefined || nextStart <= anchorIndex || !safeStarts.has(nextId)) continue;
+    const previous = items[end - 1];
+    const last = previous.type === 'messages' ? previous.messages.at(-1) : undefined;
+    const completeTurn = closedTools[nextStart - 1] && (isSafeTurnStartRow(raw[nextStart])
+      || isCompletedTopLevelAnswer(last));
+    boundaries.push({ end, consumedEnd: nextStart - 1, completeTurn, closedTools: closedTools[nextStart - 1] && previous.type !== 'work' });
+  }
+  return boundaries;
+}
+
+function historyForwardPageEnd<T extends HistoryMessageSource>(
+  items: readonly HistoryViewItem<T>[], boundaries: readonly HistoryForwardPageBoundary[], measureBytes: boolean, cut: boolean,
+): { boundary: HistoryForwardPageBoundary | undefined; overBudget: boolean } {
+  let maxEnd = items.length;
+  let bytes = 1024;
+  if (measureBytes) {
+    for (let index = 0; index < items.length; index++) {
+      bytes += Buffer.byteLength(JSON.stringify(items[index]), 'utf8') + 1;
+      if (bytes > HISTORY_VIEW_PAGE_BYTES) { maxEnd = index; break; }
+    }
+  }
+  const overBudget = maxEnd < items.length;
+  const complete = boundaries.filter((boundary) => boundary.end <= maxEnd && boundary.completeTurn);
+  return {
+    boundary: complete.find(({ end }) => end >= HISTORY_VIEW_PAGE_ITEMS) ?? complete.at(-1)
+      ?? (cut || overBudget ? boundaries.findLast(({ end, closedTools }) => end <= maxEnd && closedTools) : undefined),
+    overBudget,
+  };
 }
 
 export function createHistoryViewReader<T extends HistoryMessageSource>(deps: HistoryViewReaderDependencies<T>) {
@@ -368,6 +490,121 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       }
       return { version: 1, items: selected, hasMore,
         nextCursor: hasMore && selected.length ? firstId(selected[0]) : null };
+    },
+
+    async pageAfter(session: unknown, options: unknown): Promise<HistoryViewForwardPage<T>> {
+      const sessionId = requireString(session, 'sessionId');
+      const { anchorId, anchorKind, inclusive = false, lazyDetails = false } = parseHistoryViewAfterOptions(options);
+      if (anchorId.startsWith('history-live:')) throwIpcError('NOT_FOUND', 'History range changed');
+      const outlined = lazyDetails && !!deps.outline && !!deps.hydrate;
+      const batchSize = outlined ? 1000 : 100;
+      const rowBudget = outlined ? MAX_HISTORY_OUTLINE_SCAN_ROWS : MAX_HISTORY_SCAN_ROWS;
+      const read = outlined ? deps.outline! : deps.list;
+      const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', 'History view has no safe forward page within budget');
+      if (anchorKind === 'clientId' && !deps.anchorByClientId) unavailable();
+      const outlineRevision = outlined ? `${readerEpoch}:${await deps.revision?.(sessionId) ?? ++readRevision}` : undefined;
+      const anchor = await (anchorKind === 'clientId' ? deps.anchorByClientId! : deps.anchor)(sessionId, anchorId, outlined, true);
+      if (anchor.id.startsWith('history-live:')) throwIpcError('NOT_FOUND', 'History range changed');
+      let scannedRows = 0;
+      let scannedBytes = 0;
+      const fits = (row: T) => {
+        scannedRows++;
+        scannedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
+        return scannedRows <= rowBudget && scannedBytes <= MAX_HISTORY_SCAN_BYTES;
+      };
+      let hasMoreOlder = true;
+      let raw: T[] = [];
+      if (inclusive) {
+        if (!fits(anchor)) unavailable();
+        raw = [anchor];
+        if (isSafeTurnStartRow(anchor)) {
+          hasMoreOlder = (await read(sessionId, { limit: 1, before: anchor.id, storedOnly: true }, true)).length > 0;
+        } else {
+          let cursor = anchor;
+          for (;;) {
+            const batch = (await read(sessionId, { limit: batchSize, before: cursor.id, storedOnly: true }, true)).slice().reverse();
+            checkHistoryOrder([...batch, cursor]);
+            let start = batch.length;
+            while (start > 0 && fits(batch[start - 1])) start--;
+            const exhausted = start === 0 && batch.length < batchSize;
+            raw = [...batch.slice(start), ...raw];
+            const boundary = raw.findLastIndex((row, index) => isSafeTurnStartRow(row) && !cutsHistoryToolContext(raw, index));
+            if (boundary >= 0 || exhausted) {
+              hasMoreOlder = boundary > 0 || (!exhausted && (start > 0
+                || (await read(sessionId, { limit: 1, before: raw[0].id, storedOnly: true }, true)).length > 0));
+              raw = raw.slice(Math.max(0, boundary));
+              break;
+            }
+            if (start > 0 || scannedRows >= rowBudget) unavailable();
+            cursor = raw[0];
+          }
+        }
+      }
+      let cursor = anchor;
+      let exhausted = false;
+      let cut = false;
+      let stale = true;
+      let items: HistoryViewItem<T>[] = [];
+      let boundaries: HistoryForwardPageBoundary[] = [];
+      const projectAll = () => {
+        items = measureTraceOperation('local-db:messages:project', () =>
+          projectHistoryView(raw.filter((row) => !(row as T & { historyViewHidden?: boolean }).historyViewHidden), false, lazyDetails));
+        boundaries = historyForwardPageBoundaries(raw, items, inclusive ? anchor : undefined, exhausted);
+        stale = false;
+      };
+      let newBoundaries = 0;
+      while (!exhausted && !cut) {
+        if (scannedRows >= rowBudget) { cut = true; break; }
+        const batch = (await read(sessionId, { limit: batchSize, after: cursor.id, storedOnly: true }, true)).slice().reverse();
+        checkHistoryOrder(batch, cursor);
+        for (const row of batch) {
+          if (!fits(row)) { cut = true; break; }
+          raw.push(row);
+          if (isSafeTurnStartRow(row) || (row.role === 'assistant' && completesHistoryTurn(row))) newBoundaries++;
+        }
+        exhausted = !cut && batch.length < batchSize;
+        stale = true;
+        if (batch.length) cursor = batch[batch.length - 1];
+        if (!outlined || exhausted || newBoundaries > 0) {
+          projectAll();
+          newBoundaries = 0;
+          const { boundary, overBudget } = historyForwardPageEnd(items, boundaries, !outlined, cut);
+          if (boundary && (boundary.end >= HISTORY_VIEW_PAGE_ITEMS || overBudget)) break;
+        }
+      }
+      if (stale) projectAll();
+      let selected: HistoryViewItem<T>[] = [];
+      let consumedEnd = raw.length - 1;
+      if (items.length) {
+        const { boundary } = historyForwardPageEnd(items, boundaries, !outlined, cut);
+        if (!boundary) return unavailable();
+        if (outlined) {
+          const ids = new Set<string>();
+          const candidate = items.slice(0, boundary.end);
+          mapHistoryViewMessages(candidate, (rows) => { rows.forEach((row) => ids.add(row.id)); return rows; });
+          const bodies = await measureTraceOperation('local-db:messages:hydrate', () => deps.hydrate!(sessionId, [...ids], true));
+          const hydrated = new Map(bodies.map((row) => [row.id, row]));
+          if ([...ids].some((id) => !hydrated.has(id))) throwIpcError('NOT_FOUND', 'History range changed');
+          items.splice(0, candidate.length, ...mapHistoryViewMessages(candidate, (rows) => rows.map((row) => hydrated.get(row.id)!)));
+          for (const summary of historyWorkSummaries(items)) summary.revision += `:${outlineRevision}`;
+        }
+        const final = historyForwardPageEnd(items.slice(0, boundary.end), boundaries.filter(({ end }) => end <= boundary.end), true, cut).boundary;
+        if (!final) return unavailable();
+        selected = items.slice(0, final.end);
+        consumedEnd = final.consumedEnd;
+      } else if (!exhausted) {
+        unavailable();
+      }
+      const anchors = [...new Set(raw.length ? [raw[0].id, raw[consumedEnd].id, anchor.id] : [anchor.id])];
+      if (deps.validate) await deps.validate(sessionId, anchors, true);
+      else await Promise.all(anchors.map((id) => deps.anchor(sessionId, id, outlined, true)));
+      const hasMoreNewer = !exhausted || consumedEnd < raw.length - 1;
+      return {
+        version: 1, items: selected, hasMoreOlder,
+        prevCursor: hasMoreOlder ? raw[0]?.id ?? null : null,
+        hasMoreNewer, nextNewerCursor: hasMoreNewer ? raw[consumedEnd].id : null,
+        reachedStoredEnd: !hasMoreNewer,
+      };
     },
 
     async details(sessionId: string, ref: HistoryWorkReference, after?: string): Promise<HistoryDetailPage<T>> {

@@ -44,6 +44,11 @@ export interface LocalHistoryViewReaderPorts extends LocalHistoryReadPorts {
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 
+function storedHistoryVisible(sessionId: string) {
+  return sql`EXISTS (SELECT 1 FROM ${sessions}
+    WHERE ${sessions.id} = ${sessionId} AND (${sessions.clearedAt} IS NULL OR ${messages.createdAt} > ${sessions.clearedAt}))`;
+}
+
 function notAutoResumeAgentMetaSql() {
   return sql`(${messages.agentMeta} IS NULL OR CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.autoResume') END IS NOT 1)`;
 }
@@ -58,10 +63,22 @@ export interface PriorUserRoundCost {
   isFirstUserRound?: boolean;
 }
 
+function isSilentGroupDelivery(row: MessageRow, delivery: ReturnType<typeof readGroupRunDeliveries>): boolean {
+  if (row.role !== 'assistant' || !row.content.includes(BOT_GROUP_NO_REPLY_SENTINEL)) return false;
+  const message = messageToCamel(row);
+  const meta = message.agentMeta;
+  const origin = meta?.origin;
+  return origin?.kind === 'scheduler' && !!origin.runId && !meta?.parentUuid
+    && meta?.assistantPhase !== 'commentary' && !meta?.failedSamplingAttempt
+    && typeof message.content === 'string' && message.content.trim() === BOT_GROUP_NO_REPLY_SENTINEL
+    && delivery(origin.runId)?.text === 'SILENT';
+}
+
 export function createReadMessagesList(ports: LocalHistoryReadPorts) {
-  return async function readMessagesList(sessionId: unknown, opts: unknown, skipImport = false, outline = false) {
+  return async function readMessagesList(sessionId: unknown, opts: unknown, skipImport = false, outline = false, storedOnly = false) {
     const sid = requireString(sessionId, 'sessionId');
-    const limit = outline ? 1000 : clampLimit((opts as { limit?: number } | undefined)?.limit);
+    const readOpts = opts as { limit?: number } | undefined;
+    const limit = outline ? (storedOnly ? readOpts?.limit ?? 1000 : 1000) : clampLimit(readOpts?.limit);
     const before = (opts as { before?: string } | undefined)?.before;
     const beforeTs = (opts as { beforeTs?: number } | undefined)?.beforeTs;
     const after = (opts as { after?: string } | undefined)?.after;
@@ -86,7 +103,7 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
         .limit(1);
       if (beforeRow.length > 0) {
         beforeCursor = beforeRow[0];
-      }
+      } else if (storedOnly) throwIpcError('NOT_FOUND', 'History range changed');
     } else if (typeof beforeTs === 'number' && Number.isFinite(beforeTs)) {
       beforeMs = beforeTs;
     }
@@ -97,6 +114,7 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
         .where(and(eq(messages.id, after), eq(messages.sessionId, sid)))
         .limit(1);
       if (afterRow.length > 0) afterCursor = afterRow[0];
+      else if (storedOnly) throwIpcError('NOT_FOUND', 'History range changed');
     }
 
     const sessionRow = await db
@@ -145,19 +163,16 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       .limit(batchLimit);
     const rows: Awaited<ReturnType<typeof read>> = [];
     let delivery: ReturnType<typeof readGroupRunDeliveries> | undefined;
+    const getDelivery = (runId: string) => (delivery ??= readGroupRunDeliveries())(runId);
+    const hiddenRows = new Set<string>();
     let cursor: SQL | undefined;
     while (rows.length < limit) {
       const batchLimit = cursor ? Math.max(limit - rows.length, DEFAULT_LIMIT) : limit;
       const batch = await measureTraceOperation('local-db:messages:query', async () => read(batchLimit, cursor));
       for (const row of batch) {
-        if (row.role === 'assistant' && row.content.includes(BOT_GROUP_NO_REPLY_SENTINEL)) {
-          const message = messageToCamel(row);
-          const meta = message.agentMeta;
-          const origin = meta?.origin;
-          if (origin?.kind === 'scheduler' && origin.runId && !meta?.parentUuid
-            && meta?.assistantPhase !== 'commentary' && !meta?.failedSamplingAttempt
-            && typeof message.content === 'string' && message.content.trim() === BOT_GROUP_NO_REPLY_SENTINEL
-            && (delivery ??= readGroupRunDeliveries())(origin.runId)?.text === 'SILENT') continue;
+        if (isSilentGroupDelivery(row, getDelivery)) {
+          if (!storedOnly) continue;
+          hiddenRows.add(row.id);
         }
         rows.push(row);
         if (rows.length === limit) break;
@@ -169,15 +184,16 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
         and(eq(messages.createdAt, last.createdAt), compare(messageRowid, last.rowid)));
     }
     const orderedRows = afterCursor ? rows.slice().reverse() : rows;
-    const restoreImages = ports.restoreTaskImages;
+    const restoreImages = storedOnly ? undefined : ports.restoreTaskImages;
     const restored = restoreImages
       ? await measureTraceOperation('local-db:messages:images', () => restoreImages(imageDbClient, orderedRows))
       : orderedRows;
     const listed = await measureTraceOperation('local-db:messages:costs', () =>
       hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid), { clearedAtMs, contiguousWindow: true }));
-    if (!outline) return listed;
+    const visibleMarked = hiddenRows.size ? listed.map((row) => hiddenRows.has(row.id) ? { ...row, historyViewHidden: true } : row) : listed;
+    if (!outline) return visibleMarked;
     const stamps = new Map(orderedRows.map((row) => [row.id, (row as { historyContentStamp?: string }).historyContentStamp]));
-    return listed.map((row) => withHistoryArtifacts({ ...row, historyContentStamp: stamps.get(row.id) ?? undefined }));
+    return visibleMarked.map((row) => withHistoryArtifacts({ ...row, historyContentStamp: stamps.get(row.id) ?? undefined }));
   };
 }
 
@@ -198,13 +214,39 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
   const readMessagesList = createReadMessagesList(ports);
   const readRunning = (sessionId: string) => ports.running(sessionId);
   const readLive = (sessionId: string) => ports.live(sessionId);
+  const readAnchor = async (sessionId: string, id: string, outline: boolean | undefined, byClientId: boolean, storedOnly?: true) => {
+    const imageDbClient = getDbClient();
+    const db = imageDbClient.drizzle;
+    const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions)
+      .where(eq(sessions.id, sessionId)).limit(1);
+    if (!session) throwIpcError('NOT_FOUND', 'History is unavailable');
+    if (!byClientId && id.startsWith('history-live:')) {
+      const live = readLive(sessionId).find((row) => row.id === id);
+      if (live && (session.clearedAt === null || Date.parse(live.createdAt) > session.clearedAt)) return live;
+    }
+    const [row] = await db.select({ ...getMessageSelectFields(), ...(outline ? { content: historyOutlineContent() } : {}),
+      ...(outline && storedOnly ? { historyContentStamp: historyOutlineContentStamp() } : {}),
+      rowid: messageRowid }).from(messages)
+      .where(and(eq(messages.sessionId, sessionId),
+        byClientId ? eq(messages.clientId, id)
+        : id.startsWith('history-live:') ? eq(messages.clientId, id.slice('history-live:'.length)) : eq(messages.id, id),
+        isNull(messages.rewindAt),
+        session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined)).limit(1);
+    if (!row) throwIpcError('NOT_FOUND', 'History range changed');
+    const [restored] = !storedOnly && ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, [row]) : [row];
+    const mapped = messageToCamelWithRowid(restored);
+    const message = storedOnly && isSilentGroupDelivery(row, (runId) => readGroupRunDeliveries()(runId))
+      ? { ...mapped, historyViewHidden: true } : mapped;
+    const stamp = (row as { historyContentStamp?: string }).historyContentStamp;
+    return outline ? withHistoryArtifacts(stamp === undefined ? message : { ...message, historyContentStamp: stamp }) : message;
+  };
   return createHistoryViewReader({
-    list: readMessagesList,
+    list: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, false, opts.storedOnly),
     shareScope: () => (ports.isDeviceLinkCaller?.() ? 'device-link' : 'local'),
     isVolatileItemId: (id: string) => id.startsWith('history-live:'),
     revision: readHistorySessionRevision,
-    outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true),
-    hydrate: async (sid, ids) => {
+    outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true, opts.storedOnly),
+    hydrate: async (sid, ids, storedOnly) => {
       const imageDbClient = getDbClient();
       const db = imageDbClient.drizzle;
       const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions)
@@ -215,18 +257,19 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
         const batch = ids.slice(offset, offset + 100);
         const rows = await db.select({ ...getMessageSelectFields(), rowid: messageRowid }).from(messages)
           .where(and(eq(messages.sessionId, sid), inArray(messages.id, batch), isNull(messages.rewindAt),
-            session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
+            storedOnly ? storedHistoryVisible(sid) : session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
         if (rows.length !== batch.length) throwIpcError('NOT_FOUND', 'History range changed');
-        result.push(...(ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, rows) : rows).map(messageToCamelWithRowid));
+        result.push(...(!storedOnly && ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, rows) : rows).map(messageToCamelWithRowid));
       }
       return hydrateLegacyUserTurnCosts(result, { clearedAtMs: session.clearedAt ?? null });
     },
-    validate: async (sid, ids) => {
+    validate: async (sid, ids, storedOnly) => {
       const db = getDbClient().drizzle;
       const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions)
         .where(eq(sessions.id, sid)).limit(1);
       if (!session) throwIpcError('NOT_FOUND', 'History is unavailable');
-      const valid = new Set(readLive(sid).filter((row) => session.clearedAt === null || Date.parse(row.createdAt) > session.clearedAt)
+      const live = storedOnly ? [] : readLive(sid);
+      const valid = new Set(live.filter((row) => session.clearedAt === null || Date.parse(row.createdAt) > session.clearedAt)
         .map((row) => row.id));
       const pending = ids.filter((id) => !valid.has(id));
       for (let offset = 0; offset < pending.length; offset += 100) {
@@ -237,33 +280,15 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
           .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt),
             or(storedIds.length ? inArray(messages.id, storedIds) : undefined,
               clientIds.length ? inArray(messages.clientId, clientIds) : undefined),
-            session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
+            storedOnly ? storedHistoryVisible(sid) : session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
         for (const row of rows) { valid.add(row.id); valid.add(`history-live:${row.clientId}`); }
       }
       if (ids.some((id) => !valid.has(id))) throwIpcError('NOT_FOUND', 'History range changed');
     },
     running: readRunning,
     live: readLive,
-    anchor: async (sessionId, id, outline) => {
-      const imageDbClient = getDbClient();
-      const db = imageDbClient.drizzle;
-      const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions)
-        .where(eq(sessions.id, sessionId)).limit(1);
-      if (!session) throwIpcError('NOT_FOUND', 'History is unavailable');
-      if (id.startsWith('history-live:')) {
-        const live = readLive(sessionId).find((row) => row.id === id);
-        if (live && (session.clearedAt === null || Date.parse(live.createdAt) > session.clearedAt)) return live;
-      }
-      const [row] = await db.select({ ...getMessageSelectFields(), ...(outline ? { content: historyOutlineContent() } : {}), rowid: messageRowid }).from(messages)
-        .where(and(eq(messages.sessionId, sessionId),
-          id.startsWith('history-live:') ? eq(messages.clientId, id.slice('history-live:'.length)) : eq(messages.id, id),
-          isNull(messages.rewindAt),
-          session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined)).limit(1);
-      if (!row) throwIpcError('NOT_FOUND', 'History range changed');
-      const [restored] = ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, [row]) : [row];
-      const message = messageToCamelWithRowid(restored);
-      return outline ? withHistoryArtifacts(message) : message;
-    },
+    anchor: (sessionId, id, outline, storedOnly) => readAnchor(sessionId, id, outline, false, storedOnly),
+    anchorByClientId: (sessionId, id, outline, storedOnly) => readAnchor(sessionId, id, outline, true, storedOnly),
   });
 }
 

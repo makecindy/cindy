@@ -39,7 +39,7 @@ import * as taskImages from '../../../cindy-media/taskImageDelivery';
 import * as currentDb from '../../client/current';
 import { runDeviceLinkInvokeContext } from '../../../device-link/invoke-context';
 import { MAX_HISTORY_SCAN_ROWS, type HistoryPageShape } from '../historyViewReader';
-import { historyViewLeaves, type HistoryViewPage, type HistoryDetailPage, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { historyViewLeaves, type HistoryViewForwardPage, type HistoryViewPage, type HistoryDetailPage, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import type { DbClient } from '../../client/DbClient';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../usage/mediaTurnCost';
 import { readSessionCostDetails } from '../../../usage/sessionCostDetails';
@@ -4775,4 +4775,40 @@ describe('attachment-only replay receipt', () => {
       expect(handoff).not.toContain('Attachment references:');
     } finally { sqlite.close(); }
   });
+});
+
+it('reads a forward SQLite window by client ID and advances tied timestamps in row order', async () => {
+  const sqlite = createDb();
+  try {
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, ?)').run('s1', 10);
+    const insert = sqlite.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+      VALUES (?, ?, 's1', 'user', ?, ?, ?)`);
+    insert.run('cleared', 'c-cleared', '"cleared"', 10, null);
+    insert.run('rewound', 'c-rewound', '"rewound"', 20, 40);
+    for (let index = 0; index < 25; index++) insert.run(`m${index}`, `c${index}`, JSON.stringify(`question ${index}`), 30, null);
+    registerMessageIpc();
+    const channel = 'local-db:messages:view-after';
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', '');
+    vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
+    try {
+      expect(() => h.handlers.get(channel)!({}, 's1', { anchorId: 'm0' })).toThrow('[PERMISSION_DENIED]');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const invoke = (opts: unknown) => runDeviceLinkInvokeContext({ controllerDeviceId: 'fixture', channel },
+      () => h.handlers.get(channel)!({}, 's1', opts));
+    const first = await invoke({ anchorId: 'c0', anchorKind: 'clientId', inclusive: true, lazyDetails: true });
+    expect(first).toMatchObject({ hasMoreOlder: false, nextNewerCursor: 'm19', reachedStoredEnd: false });
+    const next = await invoke({ anchorId: 'm19' }) as HistoryViewForwardPage<HistoryMessageSource>;
+    expect(next).toMatchObject({ prevCursor: 'm20', nextNewerCursor: null, reachedStoredEnd: true });
+    expect(historyViewLeaves(next.items).flatMap((item) => item.type === 'messages' ? item.messages.map(({ id }) => id) : []))
+      .toEqual(['m20', 'm21', 'm22', 'm23', 'm24']);
+    await expect(invoke({ anchorId: 'c-cleared', anchorKind: 'clientId' })).rejects.toThrow('[NOT_FOUND]');
+    await expect(invoke({ anchorId: 'c-rewound', anchorKind: 'clientId' })).rejects.toThrow('[NOT_FOUND]');
+    for (const opts of [{ anchorId: '' }, { anchorId: 'm1', anchorKind: null }, { anchorId: 'm1', lazyDetails: 1 }]) {
+      await expect(invoke(opts)).rejects.toThrow('[INVALID_PARAMS]');
+    }
+  } finally {
+    sqlite.close();
+  }
 });

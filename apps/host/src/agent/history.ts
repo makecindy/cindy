@@ -167,6 +167,10 @@ export async function readHostHistoryView(
     : page;
 }
 
+export function readHostHistoryViewAfter(reader: HostHistoryReader, sessionId: unknown, opts: unknown) {
+  return reader.pageAfter(sessionId, opts);
+}
+
 export async function readHostWorkDetails(
   reader: HostHistoryReader,
   sessionId: unknown,

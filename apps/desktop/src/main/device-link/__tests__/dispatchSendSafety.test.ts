@@ -357,7 +357,7 @@ it('strips Desktop credential links from authorization history and live metadata
     expect(call[2].result[0].agentMeta.botAuthorization).toBeDefined();
     expect(JSON.stringify(call[2])).not.toContain('externalLink');
   }
-  for (const channel of ['local-db:messages:view', 'local-db:messages:work-details']) {
+  for (const channel of ['local-db:messages:view', 'local-db:messages:view-after', 'local-db:messages:work-details']) {
     __testing.sendInvokeResultSafe(client as never, 'mobile', channel, { ok: true,
       result: { messages: [row], items: [{ type: 'messages', key: 'auth', messages: [row] }] } }, channel);
     const result = client.sendInvokeResult.mock.calls.at(-1)![2].result;
@@ -743,7 +743,7 @@ describe('history detail interest', () => {
 });
 
 describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
-  it.each(['local-db:messages:list', 'local-db:messages:view'])('keeps cached prose exact when %s needs oversized tool fallback', (channel) => {
+  it.each(['local-db:messages:list', 'local-db:messages:view', 'local-db:messages:view-after'])('keeps cached prose exact when %s needs oversized tool fallback', (channel) => {
     const cache = new SessionMessageReuse();
     const prose = { id: 'prose', clientId: 'prose', role: 'assistant', content: '完整正文'.repeat(2000) };
     cache.receive('host', 'local-db:messages:created', { sessionId: 's1', message: versionMessageBody(prose) });

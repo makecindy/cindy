@@ -40,7 +40,7 @@ import { createPluginSecretPresentation, createPluginConnectionPresentation } fr
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT } from '../../shared/toolResultPersistCap';
 import { parsePluginConnectionInput, type InputHandoffSnapshot } from '@cindy/device-link';
 
-import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, historyAfter, historyViewErrorCode, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, historyAfter, historyViewErrorCode, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryViewForwardPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
@@ -9788,6 +9788,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       }
       const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
       remoteOutboxRelayUnavailable = change?.status !== 'online';
+      if (change?.status !== 'online') forwardHistoryUnsupportedUntil.clear();
+      else if (change.dataPathChangedDeviceId) forwardHistoryUnsupportedUntil.delete(change.dataPathChangedDeviceId);
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
         invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
       }
@@ -9821,6 +9823,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const wasOnline = remotePresenceOnlineByDevice.get(presence.deviceId);
       remotePresenceOnlineByDevice.set(presence.deviceId, presence.online === true);
       if (wasOnline !== presence.online) {
+        forwardHistoryUnsupportedUntil.delete(presence.deviceId);
         invalidateRemoteQueueConfirmations(presence.deviceId);
       }
       if (presence.online !== true) return;
@@ -9837,6 +9840,14 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     },
     'device-link-presence-changed-for-outbox',
   );
+
+  const clearForwardHistoryCapability = ({ deviceId }: { deviceId: string }) => {
+    forwardHistoryUnsupportedUntil.delete(deviceId);
+  };
+  const offHistoryPeerReset = window.electronAPI.deviceLink?.onPeerLinkReset?.(clearForwardHistoryCapability);
+  const offHistoryPeerReopened = window.electronAPI.deviceLink?.onPeerLinkReopened?.(clearForwardHistoryCapability);
+  if (offHistoryPeerReset) ipcUnsubscribers.push(offHistoryPeerReset);
+  if (offHistoryPeerReopened) ipcUnsubscribers.push(offHistoryPeerReopened);
 
   const offSessionPatch = window.electronAPI.localDb.sessionsPush?.onPatched?.(({ sessionId, patch }, ownerStamp) => {
     if (!isCurrentLocalLiveIngress(ownerStamp) || typeof patch.clearedAt !== 'string') return;
@@ -12602,6 +12613,23 @@ function reserveEchoedLocalUser(
   next[index] = reserveRemoteUser(row, messages.slice(0, index));
   return next;
 }
+const forwardHistoryUnsupportedUntil = new Map<string, number>();
+const FORWARD_HISTORY_CHANNEL = 'local-db:messages:view-after';
+
+export function isHistoryViewAfterUnsupported(error: unknown): boolean {
+  if (extractRemoteOptionalReadMiss(error, FORWARD_HISTORY_CHANNEL, { allowMissingHandler: false })) return true;
+  if (historyViewErrorCode(error) !== 'UNKNOWN' || extractIpcError(error)) return false;
+  const message = (error instanceof Error ? error.message : String(error))
+    .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '').trim();
+  const handler = /^(?:no handler (?:registered )?for(?: channel)?|handler not registered:)\s+(['"]?)([^'"\s]+)\1$/i.exec(message)
+    ?? /^(?:channel )?(['"]?)([^'"\s]+)\1 (?:is )?not registered$/i.exec(message);
+  return handler?.[2] === FORWARD_HISTORY_CHANNEL;
+}
+
+export function isRemoteHistoryViewAfterUnsupported(sessionId: string, error: unknown): boolean {
+  return !!remoteProjectsStore.getSessionDeviceId(sessionId) && isHistoryViewAfterUnsupported(error);
+}
+
 function createRemoteHistoryView(sessionId: string) {
   const existing = getRemoteHistoryView(sessionId);
   const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
@@ -12657,6 +12685,31 @@ function createRemoteHistoryView(sessionId: string) {
       if (!clear) return { ...page, items };
       const filtered = historyAfter({ ...view.getSnapshot(), ...page, items, details: new Map() }, clear.boundary + 1)!;
       return { version: page.version, items: [...filtered.items], hasMore: filtered.hasMore, nextCursor: filtered.nextCursor };
+    },
+    pageAfter: async (opts) => {
+      if (!isCurrent()) throw new Error('History source changed');
+      if (deviceId) {
+        if ((forwardHistoryUnsupportedUntil.get(deviceId) ?? 0) > Date.now()) {
+          throw new Error(`[CHANNEL_NOT_ALLOWED] channel '${FORWARD_HISTORY_CHANNEL}' not allowed remotely`);
+        }
+        forwardHistoryUnsupportedUntil.delete(deviceId);
+      }
+      const page = await (deviceId
+        ? call<HistoryViewForwardPage<Message>>(FORWARD_HISTORY_CHANNEL, [sessionId, opts])
+        : window.electronAPI.localDb.messages.historyViewAfter(sessionId, opts)
+      ).catch((error) => {
+        if (deviceId && isCurrent() && isHistoryViewAfterUnsupported(error)) {
+          forwardHistoryUnsupportedUntil.set(deviceId, Date.now() + 5 * 60_000);
+        }
+        throw error;
+      });
+      if (!isCurrent()) throw new Error('History source changed');
+      const items = mapHistoryViewMessages(page.items, mapRows);
+      const clear = currentLocalHistoryClear(sessionId);
+      if (!clear) return { ...page, items };
+      const filtered = historyAfter({ ...view.getSnapshot(), items, details: new Map(),
+        hasMore: page.hasMoreOlder, nextCursor: page.prevCursor }, clear.boundary + 1)!;
+      return { ...page, items: [...filtered.items], hasMoreOlder: filtered.hasMore, prevCursor: filtered.nextCursor };
     },
     details: async (ref, after) => {
       const writer = deviceId ? remoteHistoryCacheWriter(deviceId, sessionId) : undefined;

@@ -18,6 +18,7 @@ const code = ts.transpileModule(`return (${callback.getText(source)});`, {
 
 function fixture(windowAtTop: boolean) {
   const bindings = {
+    section: null,
     scrollRef: { current: { scrollTop: 0, scrollHeight: 10000, clientHeight: 600 } },
     contentRef: { current: null },
     scrollbarDragStartTopRef: { current: null }, restoringRef: { current: false },
@@ -52,6 +53,7 @@ it.each([false, true])('only repins a window extended to the tail outside progra
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const bindings = {
+    section: null, readingHandoffSectionRef: { current: null }, pendingReanchorScrollRef: { current: null },
     prevWindowCoversEndRef: { current: false }, windowCoversEnd: true,
     firstVisibleItemKey: 'search-window', isNearBottomRef: { current: false },
     programmaticScrollRef: { current: navigating }, restoringRef: { current: false },

@@ -259,6 +259,13 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     }),
   },
   {
+    desktopChannel: 'local-db:messages:view-after',
+    webPath: 'localDb.messages.historyViewAfter',
+    hostPath: '/api/messages/history-view-after',
+    trustedRenderer: true,
+    body: ([sessionId, opts]) => ({ sessionId, opts }),
+  },
+  {
     desktopChannel: 'local-db:messages:work-details',
     webPath: 'localDb.messages.workDetails',
     hostPath: '/api/messages/work-details',

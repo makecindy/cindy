@@ -206,6 +206,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   DL_HISTORY_QUERY_CHANNEL,
   'local-db:messages:list',
   'local-db:messages:view',
+  'local-db:messages:view-after',
   'local-db:messages:work-details',
   'local-db:messages:view-intent',
   'local-db:messages:around',

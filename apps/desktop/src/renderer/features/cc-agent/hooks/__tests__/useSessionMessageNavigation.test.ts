@@ -66,7 +66,7 @@ it.each([true, false])('only exits history after a failed load if the hit is now
 it('invalidates an earlier history lookup or continuation even on the direct path', async () => {
   const { result, locate, location, consume } = await readingSession();
   const load = vi.spyOn(makerChatStore, 'loadAroundMessage');
-  const extend = vi.spyOn(history, 'extendSessionHistoryLocation').mockResolvedValue('connected');
+  const extend = vi.spyOn(history, 'loadNewerSessionHistoryLocation').mockResolvedValue('connected');
   await act(async () => {
     requestChatTaskFocus(sessionId, 'earlier', 'history-search');
     result.current.jumpToSearchHit(jump, consume);
@@ -77,11 +77,11 @@ it('invalidates an earlier history lookup or continuation even on the direct pat
   locate.mockResolvedValue({ location: { ...location, section: view() } });
   await act(async () => { requestChatTaskFocus(sessionId, 'old', 'history-search'); });
   await act(async () => {
-    const resume = result.current.resumeTimeline({ ...target, clientId: 'anchor', createdAt: new Date(1).toISOString() });
+    const resume = result.current.loadNewerInReadingLocation({ id: 'anchor', clientId: 'anchor', createdAt: new Date(1).toISOString() }, vi.fn());
     result.current.jumpToSearchHit(jump, consume);
     await resume;
   });
-  expect(extend.mock.calls[0][2]()).toBe(false);
+  expect(extend.mock.calls[0][1]()).toBe(false);
   expect(result.current.focusedMessageTarget?.clientId).toBe(target.clientId);
   expect(load).not.toHaveBeenCalled();
 });
@@ -132,7 +132,7 @@ it('exits the reading section without focusing the latest message and invalidate
   expect(location.section.isActive()).toBe(false);
 });
 
-it('jumps directly to cold user and answered ask_user targets via openReadingWindow in 2 requests and shows toast on failure', async () => {
+it('jumps directly to cold user and answered ask_user targets via a single forward read per target and shows toast on failure', async () => {
   const coldSessionId = 'cold-nav-jump-session';
   const coldUser: HistoryChatMessage = {
     id: 'stored-cold-u1',
@@ -173,69 +173,20 @@ it('jumps directly to cold user and answered ask_user targets via openReadingWin
     createdAt: new Date(20_000).toISOString(),
   };
 
-  const pageCalls: Array<string | undefined> = [];
-  const tail = new HistoryViewController<HistoryChatMessage>({
-    page: async (before) => {
-      pageCalls.push(before);
-      if (before === coldUserSuccessor.id) {
-        return {
-          version: 1,
-          items: projectHistoryView([coldUser], false, true),
-          nextCursor: null,
-          hasMore: false,
-        };
-      }
-      if (before === coldAskSuccessor.id) {
-        return {
-          version: 1,
-          items: projectHistoryView([coldAsk], false, true),
-          nextCursor: 'before-ask',
-          hasMore: true,
-        };
-      }
-      return {
-        version: 1,
-        items: projectHistoryView([tailMsg], false, true),
-        nextCursor: 'cursor-page-19',
-        hasMore: true,
-      };
-    },
-    details: vi.fn(),
-    expanded: vi.fn(),
+  const pageAfter = vi.fn(async (opts: import('@cindy/maker-shared/message-window').HistoryViewAfterOptions) => {
+    const rows = opts.anchorId === coldUser.clientId ? [coldUser, coldUserSuccessor]
+      : opts.anchorId === coldAsk.clientId ? [coldAsk, coldAskSuccessor] : null;
+    if (!rows) throw new Error('[NOT_FOUND] Missing anchor');
+    return { version: 1 as const, items: projectHistoryView(rows, false, true),
+      hasMoreNewer: true, nextNewerCursor: rows[1].id,
+      hasMoreOlder: rows[0] === coldAsk, prevCursor: rows[0] === coldAsk ? coldAsk.id : null, reachedStoredEnd: false };
   });
+  const page = vi.fn(async () => ({ version: 1 as const,
+    items: projectHistoryView([tailMsg], false, true), nextCursor: 'cursor-page-19', hasMore: true }));
+  const tail = new HistoryViewController<HistoryChatMessage>({ page, pageAfter, details: vi.fn(), expanded: vi.fn() });
   await tail.refresh();
-  pageCalls.length = 0;
-
   vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
-  const aroundSpy = vi.spyOn(transport, 'aroundMessagesByClientIdFor').mockImplementation(async (_sid, cid) => {
-    if (cid === coldUser.clientId) {
-      return [
-        { ...coldUser, sessionId: coldSessionId, agentMeta: null, toolUseId: null },
-        { ...coldUserSuccessor, sessionId: coldSessionId, agentMeta: null, toolUseId: null },
-      ];
-    }
-    if (cid === coldAsk.clientId) {
-      return [
-        {
-          id: coldAsk.id,
-          clientId: coldAsk.clientId,
-          sessionId: coldSessionId,
-          role: 'ask_user',
-          content: {
-            status: 'answered',
-            requestId: 'req-cold-2',
-            questions: [{ id: 'q1', question: 'Deploy target?' }],
-            answers: { q1: 'prod' },
-          },
-          createdAt: coldAsk.createdAt!,
-          agentMeta: null,
-          toolUseId: null,
-        },
-        { ...coldAskSuccessor, sessionId: coldSessionId, agentMeta: null, toolUseId: null },
-      ];
-    }
-    return [];
-  });
+  const aroundSpy = vi.spyOn(transport, 'aroundMessagesByClientIdFor');
   const toastErrorSpy = vi.spyOn(toast, 'error').mockReturnValue('toast-id');
 
   const { result } = renderHook(() => useSessionMessageNavigation(coldSessionId, null, undefined, false));
@@ -245,9 +196,10 @@ it('jumps directly to cold user and answered ask_user targets via openReadingWin
     userOk = await result.current.locateNavRailTarget(coldUser.clientId);
   });
   expect(userOk).toBe(true);
-  expect(aroundSpy).toHaveBeenCalledTimes(1);
-  expect(aroundSpy).toHaveBeenCalledWith(coldSessionId, coldUser.clientId, { radius: 8 });
-  expect(pageCalls).toEqual([coldUserSuccessor.id]);
+  expect(aroundSpy).not.toHaveBeenCalled();
+  expect(pageAfter).toHaveBeenCalledExactlyOnceWith({
+    anchorId: coldUser.clientId, anchorKind: 'clientId', inclusive: true, lazyDetails: true,
+  });
   expect(result.current.readingLocation?.section).toBeDefined();
 
   let askOk = false;
@@ -255,8 +207,9 @@ it('jumps directly to cold user and answered ask_user targets via openReadingWin
     askOk = await result.current.locateNavRailTarget(coldAsk.clientId);
   });
   expect(askOk).toBe(true);
-  expect(aroundSpy).toHaveBeenCalledTimes(2);
-  expect(pageCalls).toEqual([coldUserSuccessor.id, coldAskSuccessor.id]);
+  expect(aroundSpy).not.toHaveBeenCalled();
+  expect(pageAfter).toHaveBeenCalledTimes(2);
+  expect(page).toHaveBeenCalledOnce();
   expect(result.current.readingLocation?.section).toBeDefined();
 
   let missingOk = true;
@@ -298,4 +251,56 @@ it('falls back to locateCloudMessage for cloud-history search hits missing from 
   expect(result.current.focusedMessageTarget?.clientId).toBe('cloud-history:m-pruned-1');
   expect(toastErrorSpy).not.toHaveBeenCalled();
   expect(consume).toHaveBeenCalledTimes(1);
+});
+
+it('restores the viewport before reconnecting without issuing a new focus request', async () => {
+  const { result, location } = await readingSession();
+  vi.spyOn(history, 'loadNewerSessionHistoryLocation').mockResolvedValue('connected');
+  const focus = result.current.focusedMessageTarget;
+  const beforeConnect = vi.fn(() => expect(location.section.isActive()).toBe(true));
+  await act(async () => { await result.current.loadNewerInReadingLocation(undefined, beforeConnect); });
+  expect(beforeConnect).toHaveBeenCalledOnce();
+  expect(result.current.readingLocation).toBeNull();
+  expect(result.current.focusedMessageTarget).toBe(focus);
+  expect(location.section.isActive()).toBe(false);
+});
+
+it.each(['removal', 'reset'] as const)('drops a section and its pending continuation after a history %s', async (event) => {
+  let remove!: () => void;
+  vi.spyOn(makerChatStore, 'subscribeToMessageRemovals').mockImplementation((_, call) => {
+    remove = () => call(['stored']);
+    return () => {};
+  });
+  const { result, location } = await readingSession();
+  let finish!: (outcome: 'connected') => void;
+  const load = vi.spyOn(history, 'loadNewerSessionHistoryLocation')
+    .mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  const beforeConnect = vi.fn();
+  await act(async () => {
+    const continuation = result.current.loadNewerInReadingLocation(undefined, beforeConnect);
+    if (event === 'removal') remove();
+    else {
+      location.tail.setActive(false);
+      location.tail.reset();
+    }
+    finish('connected');
+    await continuation;
+  });
+  expect(load.mock.calls[0]?.[1]()).toBe(false);
+  expect(beforeConnect).not.toHaveBeenCalled();
+  expect(result.current.readingLocation).toBeNull();
+  expect(location.section.isActive()).toBe(false);
+});
+
+it.each([
+  "[CHANNEL_NOT_ALLOWED] channel 'local-db:messages:view-after' not allowed remotely",
+  "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'local-db:messages:view-after' not allowed remotely",
+  "channel 'local-db:messages:view-after' is not registered",
+  "No handler registered for 'local-db:messages:view-after'",
+])('recognizes a missing forward history channel reported as %s', (message) => {
+  expect(makerChatModule.isHistoryViewAfterUnsupported(new Error(message))).toBe(true);
+});
+
+it.each(['NOT_FOUND', 'UNSUPPORTED_CAPABILITY', 'PERMISSION_DENIED', 'INVOKE_TIMEOUT', 'ABORTED'])('never downgrades a forward history failure with %s', (code) => {
+  expect(makerChatModule.isHistoryViewAfterUnsupported(new Error(`[${code}] No handler registered for 'local-db:messages:view-after'`))).toBe(false);
 });

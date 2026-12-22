@@ -91,6 +91,7 @@ type Body = { id: string; version: string; contentJson: string };
 const readChannels = new Set([
   "local-db:messages:list",
   "local-db:messages:view",
+  "local-db:messages:view-after",
 ]);
 
 export class SessionMessageReuse {

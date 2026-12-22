@@ -1582,6 +1582,7 @@ function CCAgentSessionContent({
     requestFocusMessage,
     readingLocation,
     resumeTimeline,
+    loadNewerInReadingLocation,
     exitReadingLocation,
     locateNavRailTarget,
     jumpToSearchHit,
@@ -7119,6 +7120,7 @@ function CCAgentSessionContent({
         : undefined}
       readingLocation={readingLocation?.sessionId === sessionId ? readingLocation : null}
       onResumeTimeline={resumeTimeline}
+      onLoadNewerInReadingLocation={loadNewerInReadingLocation}
       onExitReadingLocation={exitReadingLocation}
       onLocateNavTarget={locateNavRailTarget}
       liveSessionId={confirmedSessionId}

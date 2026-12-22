@@ -437,6 +437,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:predict-prompt',
   'local-db:messages:list',
   'local-db:messages:view',
+  'local-db:messages:view-after',
   'local-db:messages:work-details',
   'local-db:messages:view-intent',
   'local-db:messages:around',

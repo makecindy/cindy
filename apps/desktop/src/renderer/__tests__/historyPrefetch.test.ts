@@ -15,7 +15,7 @@ const source = readFileSync(
   'utf8',
 ).replace(/\r\n/g, '\n');
 const start = source.indexOf('  const triggerUserIntentFill =');
-const end = source.indexOf('\n  useEffect(', start);
+const end = source.indexOf('\n  const loadNewerInReadingLocation =', start);
 const callback = ts.transpileModule(source.slice(start, end), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -67,6 +67,7 @@ describe('history prefetch', () => {
       );
       const latch = { current: false };
       const bindings = {
+        section: null,
         useCallback: (fn: unknown) => fn,
         scrollRef: { current: { scrollTop: 1200, scrollHeight: 9000, clientHeight: 754 } },
         visibleRenderItems: [{}],
@@ -110,6 +111,7 @@ describe('wheel history intent', () => {
       const unpin = vi.fn();
       let nestedOwnsScroll = false;
       const bindings = {
+        section: null,
         root: { scrollHeight, clientHeight: 754, scrollTop: 0 },
         bookmarkInvalidatedRef: { current: true },
         clearChipJumpSuppression: vi.fn(),
