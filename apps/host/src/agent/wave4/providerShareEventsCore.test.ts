@@ -128,16 +128,33 @@ test('an observation that outlives its generation stops publishing and leaves th
   ]);
 });
 
-test('a failed publish is not counted as seen and the sequence keeps growing within one epoch', () => {
+test('a failed publish does not stop the pass, is not counted as seen and the sequence keeps growing within one epoch', () => {
   const h = harness();
-  h.state.owned = [share('s-1', 'anthropic', [request('r-1')])];
+  const sent = () => h.pushes.splice(0).map(item => [item.channel,
+    (item.push.event as { request?: { requestId: string } } | null)?.request?.requestId ?? null, item.push.epoch, item.push.seq, item.push.v, item.owner]);
+  h.state.owned = [share('s-1', 'anthropic', [request('r-1'), request('r-2')])];
   h.state.failPublish = 1;
   h.events.start();
-  assert.equal(h.pushes.length, 0);
+  assert.deepEqual(sent(), [
+    [PROVIDER_SHARE_IPC.REQUESTED, 'r-2', 'epoch-1', 2, 1, OWNER_A], [PROVIDER_SHARE_IPC.OWNED_CHANGED, null, 'epoch-1', 3, 1, OWNER_A],
+  ], 'later requests and the owned change still go out after one failed publish');
   h.fireOwned();
-  assert.deepEqual(h.pushes.map(item => [item.channel, item.push.epoch, item.push.seq, item.push.v, item.owner]), [
-    [PROVIDER_SHARE_IPC.REQUESTED, 'epoch-1', 2, 1, OWNER_A], [PROVIDER_SHARE_IPC.OWNED_CHANGED, 'epoch-1', 3, 1, OWNER_A],
-  ]);
+  assert.deepEqual(sent(), [[PROVIDER_SHARE_IPC.REQUESTED, 'r-1', 'epoch-1', 4, 1, OWNER_A]], 'the failed request is retried on the next owned change');
+  h.state.owned = [share('s-1', 'anthropic', [request('r-1'), request('r-2')]), share('s-2', 'openai')];
+  h.state.failPublish = 1;
+  h.fireOwned();
+  assert.deepEqual(sent(), []);
+  h.fireOwned();
+  assert.deepEqual(sent(), [[PROVIDER_SHARE_IPC.OWNED_CHANGED, null, 'epoch-1', 6, 1, OWNER_A]], 'a failed owned change is sent again');
+  h.state.windows = { quietUntil: {}, watches: [{ hostDeviceId: 'remote-1', providerId: 'anthropic', until: NOW + 1000 }] };
+  const observe = h.events.watchedObserver();
+  const remote = [{ shareId: 's-9', providerId: 'anthropic', providerLabel: 'Claude', requests: [request('w-1'), request('w-2')] }];
+  h.state.failPublish = 1;
+  observe('remote-1', remote);
+  observe('remote-1', remote);
+  assert.deepEqual(sent().map(([channel, requestId, , seq]) => [channel, requestId, seq]), [
+    [PROVIDER_SHARE_IPC.REQUESTED, 'w-2', 8], [PROVIDER_SHARE_IPC.REQUESTED, 'w-1', 9],
+  ], 'a failed watched request does not hide the next one and is retried on the next remote read');
 });
 
 test('switching accounts drops the previous owner state and stamps events with the new owner', () => {
@@ -210,7 +227,7 @@ test('settled requests reach the windows once and only while the generation and 
   guest.settled(settle('q-5', 'rejected'), preview);
   assert.deepEqual(h.take(), [
     [PROVIDER_SHARE_IPC.SETTLED, { state: settle('q-1', 'approved', 'x-1'), preview }, { kind: 'approved', name: 'Ada', provider: 'Claude' }],
-    [PROVIDER_SHARE_IPC.SETTLED, { state: settle('q-2', 'approved', 'x-2'), preview: null }, null],
+    [PROVIDER_SHARE_IPC.SETTLED, { state: settle('q-2', 'approved', 'x-2'), preview: null }, { kind: 'approved', name: '', provider: '' }],
     [PROVIDER_SHARE_IPC.SETTLED, { state: settle('q-3', 'rejected'), preview }, { kind: 'rejected', name: 'Ada', provider: 'Claude' }],
     [PROVIDER_SHARE_IPC.SETTLED, { state: settle('q-4', 'withdrawn'), preview }, null],
   ]);

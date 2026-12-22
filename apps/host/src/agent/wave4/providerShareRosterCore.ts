@@ -44,10 +44,10 @@ export function createShareRoster(sources: ShareRosterSources) {
       current();
       await settle(owner.refresh('roster-export'));
       current();
-      const shares = owner.complete();
-      if (!shares) unavailable();
       const notes = await settle(sources.notes());
       current();
+      const shares = owner.complete();
+      if (!shares) unavailable();
       const deviceId = sources.selfDeviceId();
       const mine = shares.filter(share => share.providerId === providerId && share.hostDeviceId === deviceId && share.members.length > 0);
       if (!deviceId || !mine.length) throwIpcError('PRECONDITION_FAILED', 'The local member roster is unavailable');

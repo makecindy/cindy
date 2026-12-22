@@ -127,7 +127,7 @@ export function createShareEvents(sources: ShareEventsSources) {
         };
         const notice = quiet ? undefined
           : { kind: 'request' as const, name: request.displayName, provider: share.providerLabel, providerId: share.providerId };
-        if (!send(ctx, PROVIDER_SHARE_IPC.REQUESTED, structuredClone(event), notice)) return;
+        if (!send(ctx, PROVIDER_SHARE_IPC.REQUESTED, structuredClone(event), notice)) continue;
         remember(ctx.state.requests, request.requestId);
         if (quiet) ctx.state.quiet.add(request.requestId);
       }
@@ -159,8 +159,8 @@ export function createShareEvents(sources: ShareEventsSources) {
   function settled(ctx: Context, request: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): boolean {
     const key = JSON.stringify([request.requestId, request.status]);
     if (ctx.state.settled.has(key)) return false;
-    const notice = preview && (request.status === 'approved' || request.status === 'rejected')
-      ? { kind: request.status, name: preview.owner.displayName, provider: preview.providerLabel } : undefined;
+    const notice = request.status === 'approved' || request.status === 'rejected'
+      ? { kind: request.status, name: preview?.owner.displayName ?? '', provider: preview?.providerLabel ?? '' } : undefined;
     if (!send(ctx, PROVIDER_SHARE_IPC.SETTLED, structuredClone({ state: request, preview }), notice)) return false;
     remember(ctx.state.settled, key);
     return true;
@@ -196,7 +196,7 @@ export function createShareEvents(sources: ShareEventsSources) {
           request, share: { shareId: share.shareId, providerId: share.providerId, providerLabel: share.providerLabel }, hostDeviceId,
         };
         const notice = { kind: 'watched-request' as const, name: request.displayName, provider: share.providerLabel };
-        if (!send(ctx, PROVIDER_SHARE_IPC.REQUESTED, structuredClone(item), notice)) return;
+        if (!send(ctx, PROVIDER_SHARE_IPC.REQUESTED, structuredClone(item), notice)) continue;
         remember(ctx.state.watchedSeen, request.requestId);
         ctx.state.watched.set(request.requestId, item);
       }

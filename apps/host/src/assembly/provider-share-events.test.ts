@@ -61,6 +61,7 @@ function setup(t: TestContext) {
     hostOwner: OWNER_A as typeof OWNER_A | null, desktopOwner: OWNER_A as typeof OWNER_A | null,
     live: null as ReturnType<typeof runtime> | null, windows: { quietUntil: {}, watches: [] } as ProviderShareApprovalWindows,
     notes: { 'm-1': 'lead' } as Record<string, string>, published: [] as { channel: string; payload: unknown; ownerStamp: unknown }[],
+    whileNotes: undefined as (() => void) | undefined,
   };
   const runtimeListeners = new Set<() => void>();
   const swap = (next: ReturnType<typeof runtime> | null) => {
@@ -93,7 +94,7 @@ function setup(t: TestContext) {
     ownerStamp: () => world.hostOwner,
     selfDeviceId: () => 'device-self',
     approvalWindows: () => world.windows,
-    memberNotes: { readStrict: async () => ({ ...world.notes }) },
+    memberNotes: { async readStrict() { await Promise.resolve(); world.whileNotes?.(); return { ...world.notes }; } },
     now: () => NOW,
   });
   const captured = () => {
@@ -177,7 +178,9 @@ test('the received list reaches the sidebar once per generation and results sett
   const approved = (requestId: string) => ({ requestId, status: 'approved' as const, pairingCode: '1', expiresAt: '', shareId: 'x-1', memberId: 'me' });
   const guest = f.events.guestEventsFor(() => live.state.current);
   guest.settled(approved('q-1'), preview);
-  assert.deepEqual(f.take('main'), [[PROVIDER_SHARE_IPC.SETTLED, { state: approved('q-1'), preview }]]);
+  guest.settled(approved('q-0'), null);
+  assert.deepEqual(f.take('main'), [[PROVIDER_SHARE_IPC.SETTLED, { state: approved('q-1'), preview }],
+    [PROVIDER_SHARE_IPC.SETTLED, { state: approved('q-0'), preview: null }]]);
   let refreshed!: () => void;
   const late = new Promise<void>(resolve => { refreshed = resolve; }).then(() => guest.settled(approved('q-2'), preview));
   const next = runtime('share-runtime:2');
@@ -198,7 +201,9 @@ test('the received list reaches the sidebar once per generation and results sett
   f.swap(runtime('share-runtime:3'));
   await lateB;
   assert.deepEqual([...f.take('main'), ...f.take('side')], [], 'nothing from the previous account reaches the new account windows');
-  assert.deepEqual(f.notices.map(notice => notice.body), ['providerShare.notification.approvedBody:Ada|GPT']);
+  assert.deepEqual(f.notices.map(notice => notice.body),
+    ['providerShare.notification.approvedBody:Ada|GPT', 'providerShare.notification.approvedBody:|'],
+    'an approval without a preview still notifies with empty names, like the desktop');
 });
 
 test('the roster export writes the Host roster through the desktop save shell and refuses a roster that changed during the dialog', async t => {
@@ -229,8 +234,15 @@ test('the roster export writes the Host roster through the desktop save shell an
       /The member roster changed/],
     ['account switched', () => { f.world.hostOwner = OWNER_B; f.world.desktopOwner = OWNER_B; }, /The account changed/],
     ['disconnected', () => { f.swap(null); }, /The current member roster is unavailable/],
+    ['member left while the final read waited for notes',
+      fresh => { f.world.whileNotes = () => { fresh.state.owned = owned([], ['m-1']); }; }, /The member roster changed/],
+    ['member joined while the final read waited for notes',
+      fresh => { f.world.whileNotes = () => { fresh.state.owned = owned([], ['m-1', 'constructor', 'm-3']); }; }, /The member roster changed/],
+    ['roster invalidated while the final read waited for notes',
+      fresh => { f.world.whileNotes = () => { fresh.state.owned = null; }; }, /The current member roster is unavailable/],
   ];
   for (const [name, change, message] of cases) {
+    f.world.whileNotes = undefined;
     f.world.notes = { 'm-1': 'lead' };
     f.world.hostOwner = OWNER_A;
     f.world.desktopOwner = OWNER_A;
@@ -269,6 +281,17 @@ test('the roster read pins one owner generation across refresh and notes and hid
   await assert.rejects(f.events.roster.read('openai'), /The local member roster is unavailable/);
   live.state.owned = [{ ...owned([])[0], hostDeviceId: 'device-other' }];
   await assert.rejects(f.events.roster.read('anthropic'), /The local member roster is unavailable/);
+  live.state.owned = owned([], ['m-1', 'm-2']);
+  f.world.whileNotes = () => { live.state.owned = owned([], ['m-1', 'm-2', 'm-3']); };
+  assert.deepEqual((await f.events.roster.read('anthropic')).rows.map(row => row.memberId), ['m-1', 'm-2', 'm-3'],
+    'a member who joined while the notes were read is in the roster');
+  f.world.whileNotes = () => { live.state.owned = owned([], ['m-1']); };
+  assert.deepEqual((await f.events.roster.read('anthropic')).rows.map(row => row.memberId), ['m-1'],
+    'a member who left while the notes were read is not in the roster');
+  f.world.whileNotes = () => { live.state.owned = null; };
+  await assert.rejects(f.events.roster.read('anthropic'), /The current member roster is unavailable/,
+    'a roster that became unavailable while the notes were read is refused');
+  f.world.whileNotes = undefined;
   live.state.owned = owned([]);
   let calls = 0;
   await assert.rejects(f.events.roster.read('anthropic', () => { calls += 1; if (calls === 4) throw createIpcError('PERMISSION_DENIED', 'caller'); }),
