@@ -1,727 +1,798 @@
-# File wall time in ms, the maximum over the CI platforms. Regenerate with apps/host/scripts/regression-durations.ts (see its usage).
-# CI test times from client-ci run 50530204215 (cd741099ec1); per-file startup measured locally (darwin, Node v22.23.5, 6 files at a time) and scaled per platform.
-# Platform ratios to local: macos 1.01, windows 2.01, ubuntu 0.95. CI time attributed: macos 99.2%, windows 99.4%, ubuntu 99.2%.
+# Columns: test file, then its wall time in ms on the ubuntu, macos, windows CI runners. Regenerate with apps/host/scripts/regression-durations.ts (see its usage).
+# CI test times: per-file median over client-ci runs 50691335660 (23943ceee2a), 50700959564 (6817e82c10e), 50703961242 (37bdd795bcb), 50711061317 (2ab3b9b05e4), 50727148249 (04e2347c9f2), 50731364946 (bbfd6bb9ccc), 50733402839 (5717eff2463), 50747043337 (986a1bdc57d), 50748082773 (cda72f8fc8a); per-file startup measured locally (darwin, Node v22.23.5, 6 files at a time) and scaled per platform.
+# Platform ratios to local: ubuntu 0.98, macos 1.18, windows 1.60. CI time attributed: ubuntu 99.5%, macos 99.5%, windows 99.5%.
 # New files use a 1000ms estimate.
-src/agent/agent-graph.test.mjs	18912
-src/agent/async-json-settings.test.ts	415
-src/agent/auth-service.test.mjs	2090
-src/agent/auto-review.test.mjs	45031
-src/agent/auto-title.test.mjs	19771
-src/agent/auxiliary-model-cores.test.ts	3838
-src/agent/bot-group-plan-command.test.ts	615
-src/agent/byok-projection.test.ts	11709
-src/agent/byokSyncCore.memory.test.ts	2976
-src/agent/byokSyncCore.test.ts	3085
-src/agent/catalog.test.mjs	12560
-src/agent/claude-auth.test.mjs	528
-src/agent/claude-hooks.test.mjs	16280
-src/agent/claude-image-input.test.mjs	1671
-src/agent/claude-proxy-runtime.test.mjs	7099
-src/agent/codex-auth-boundary.test.mjs	14073
-src/agent/codex-invalidation.test.mjs	13787
-src/agent/codex-proxy-gate.test.mjs	13497
-src/agent/codex-proxy-inbound.test.mjs	346
-src/agent/codex-system-login.test.mjs	19610
-src/agent/codex-thread-routes.test.mjs	13177
-src/agent/codex-token-reader.test.mjs	560
-src/agent/companion-live-read.test.mjs	15623
-src/agent/companion-local-only.test.mjs	17823
-src/agent/companion-merge-local.test.ts	10158
-src/agent/companion-queue-block.integration.test.mjs	29158
-src/agent/companion-set-sync.test.mjs	19128
-src/agent/companion-stream.test.mjs	5659
-src/agent/companion-work.test.mjs	3089
-src/agent/companionMergeCoordinatorCore.test.ts	5242
-src/agent/composer-drafts.test.mjs	7510
-src/agent/cutover-g3-client-writes.test.ts	2267
-src/agent/cutover-g5-windows-paths.test.ts	1515
-src/agent/cutover-recovery-state.test.ts	7213
-src/agent/deviceHistoryQuery.test.ts	11153
-src/agent/diagnostics.test.mjs	14888
-src/agent/engine-deps.test.mjs	14980
-src/agent/fork-request-recovery.test.ts	90777
-src/agent/git-snapshot.test.mjs	5566
-src/agent/goalEditCore.test.ts	10308
-src/agent/goalRecoveryCore.test.ts	11780
-src/agent/group-assistant-session-ids.test.ts	9712
-src/agent/group-changes.test.mjs	387
-src/agent/group-execution.integration.test.mjs	63324
-src/agent/group-handoff-executor.test.ts	1323
-src/agent/group-task-tool.test.ts	4815
-src/agent/groupReactionRevisionsCore.test.ts	360
-src/agent/groupReadReceiptsCore.test.ts	964
-src/agent/groupThreadDecorationsCore.test.ts	956
-src/agent/groupThreadIndexCore.test.ts	1093
-src/agent/handover-admission.test.ts	6262
-src/agent/history-write-isolation.test.ts	1405
-src/agent/host-tools-inbox.test.ts	13248
-src/agent/idle-release.test.mjs	15070
-src/agent/im-domestic-sources.test.ts	7284
-src/agent/im-electron-decoupled-sources.test.ts	7866
-src/agent/im-host-sources.test.mjs	18164
-src/agent/im-official-sources.test.mjs	5622
-src/agent/im-personal-channel-store-process.test.ts	16181
-src/agent/im-registration-sources.test.mjs	7337
-src/agent/im-teammate-runtime.test.ts	1721
-src/agent/im-teammate-sources.test.mjs	6907
-src/agent/input-queue.test.mjs	197219
-src/agent/interactions.test.mjs	4338
-src/agent/learn-capture.test.mjs	16031
-src/agent/learn-cores.test.ts	5137
-src/agent/learn-send.test.mjs	16497
-src/agent/learn-storage.test.ts	5840
-src/agent/learn-turn.test.ts	19894
-src/agent/linux-profile-import.test.ts	2255
-src/agent/linux-source-fence.test.ts	3612
-src/agent/m10/captureTrafficSettlement.test.ts	2649
-src/agent/m10/deviceFileActions.test.ts	1501
-src/agent/m10/deviceOperationOrigin.test.ts	6815
-src/agent/m10/deviceSetupMigration.test.ts	2781
-src/agent/m10/deviceTaskOperations.test.ts	11533
-src/agent/m10/gitReviewWriteSource.test.ts	457361
-src/agent/m10/orcaProjectGrant.test.ts	11316
-src/agent/m10/rewindCommitSource.test.ts	11762
-src/agent/m10/scheduleHookAuthority.test.ts	6844
-src/agent/m10/sessionRestoreAuthority.test.ts	35298
-src/agent/m10/setupExecutionRecovery.test.ts	78089
-src/agent/m10/terminalDocumentHandoff.test.ts	1387
-src/agent/m10/workerRolesIdentity.test.ts	11656
-src/agent/m3/worktreeRecycleSources.test.ts	9887
-src/agent/m4/deletionReceiptSource.test.ts	3449
-src/agent/m6/contributionQuerySource.test.ts	16957
-src/agent/m7/localPreferencesOwner.test.ts	1244
-src/agent/m7/marketReadSources.test.ts	8415
-src/agent/m7/marketShareOwner.test.ts	13071
-src/agent/m7/pluginTaskPlatform.test.ts	7103
-src/agent/m7/pluginTaskRetirementCore.test.ts	1957
-src/agent/m7/providerAccountFlows.test.ts	7216
-src/agent/m7/providerAndPreferenceSources.test.ts	4995
-src/agent/m7/providerDiscoveryImport.test.ts	10767
-src/agent/m7/providerDraftMemory.test.ts	6436
-src/agent/m7/providerFetchSources.test.ts	9808
-src/agent/m7/providerShareOwner.test.ts	4149
-src/agent/m7/taskRecoveryOwner.test.ts	8440
-src/agent/m8/accountLifecycleFlows.test.ts	1752
-src/agent/m8/botLifecycleResources.test.ts	10315
-src/agent/m8/botMemoryAndState.test.ts	24380
-src/agent/m8/chatInviteReceipts.test.ts	1352
-src/agent/m8/chatRoomOwner.test.ts	2085
-src/agent/m8/cloudLoginSessions.test.ts	1981
-src/agent/m8/companionOfficialAssignmentsCore.test.ts	1038
-src/agent/m8/companionRestart.test.ts	875
-src/agent/m8/localModeBridge.test.ts	8635
-src/agent/m8/localModeCutover.test.ts	7185
-src/agent/m9/botDmThreadSource.test.ts	9733
-src/agent/m9/myIssuesSource.test.ts	6050
-src/agent/m9/sessionHistoryForkSources.test.ts	12684
-src/agent/maintenance/m3-electron-decoupled-sources.test.ts	7044
-src/agent/maintenance/maintenance-sources.test.mjs	9822
-src/agent/maintenance/maintenanceActivityCore.test.ts	1823
-src/agent/maintenance/maintenanceCore.test.ts	9075
-src/agent/managed-skills.test.mjs	5332
-src/agent/memory.test.mjs	21736
-src/agent/message-turn.test.ts	19326
-src/agent/model-access-hold.test.mjs	9035
-src/agent/model-access.test.mjs	2201
-src/agent/model-context.test.mjs	2971
-src/agent/native-auth.test.mjs	14980
-src/agent/official-hook-settings.test.ts	8439
-src/agent/orca-remote-worker-release.test.mjs	6625
-src/agent/orca.test.mjs	39821
-src/agent/outbound-path-fact.test.mjs	17396
-src/agent/peer-inbox.test.ts	2283
-src/agent/pi-kernel.test.ts	2260
-src/agent/pi-subagent-runner.test.mjs	18237
-src/agent/presweep/cloudSettingsSessionOwner.test.ts	4447
-src/agent/presweep/pluginWindowReplies.test.ts	11489
-src/agent/presweep/providerShareManagement.test.ts	3526
-src/agent/presweep/sessionHistoryTreeSource.test.ts	14971
-src/agent/private-review-cards.test.ts	408710
-src/agent/private-review-run.test.ts	379986
-src/agent/private-review-settlement.test.ts	159511
-src/agent/product-turn.test.ts	4000
-src/agent/production-cutover-linux.test.ts	463
-src/agent/production-cutover-win32.test.ts	3531
-src/agent/production-cutover-wiring.test.ts	7053
-src/agent/profile-coexistence.test.mjs	1412
-src/agent/project-settlement.test.ts	2416
-src/agent/provider-config-claude-claim.test.ts	11687
-src/agent/provider-credentials.test.mjs	4366
-src/agent/provider-group-cores.test.ts	9958
-src/agent/provider-mutation-core.test.ts	8663
-src/agent/provider-refresh-sources.test.ts	8619
-src/agent/provider-share-directory.test.ts	51001
-src/agent/provider-share-received-boundaries.test.ts	22861
-src/agent/provider-share-received.test.ts	2482
-src/agent/provider-sync.test.ts	9962
-src/agent/queue-edit-restart.test.ts	20435
-src/agent/remote-agent-builtin-hosting.test.ts	5057
-src/agent/remote-daemon-revocation.test.ts	24135
-src/agent/remote-draft-preferences.test.mjs	2831
-src/agent/retirement-coordinator.test.ts	842
-src/agent/review-live-delivery.test.ts	55069
-src/agent/same-account-catalog.test.ts	23070
-src/agent/schedule-pre-run-hook.test.mjs	10435
-src/agent/scheduler-call-context.test.mjs	6286
-src/agent/scheduler-missing-workdir.test.ts	14460
-src/agent/scheduler-quiet-archive.test.mjs	603
-src/agent/scheduler-script-broker.test.ts	8758
-src/agent/session-image-input.test.ts	14140
-src/agent/session-lifecycle.test.ts	27837
-src/agent/session-settings.test.mjs	345
-src/agent/session-status-activity.test.mjs	4891
-src/agent/session-stop.test.ts	833
-src/agent/session-update.test.mjs	47907
-src/agent/shared-task-cutover.test.ts	5511
-src/agent/shared-task-resources.test.ts	5030
-src/agent/shared-task-retirement-proof.test.ts	4989
-src/agent/shared-task-scoped.test.ts	4177
-src/agent/skill-projection-owner.test.mjs	1887
-src/agent/start-options.test.mjs	11621
-src/agent/startupResumeCore.test.ts	22006
-src/agent/startupResumeDispatcher.test.ts	17961
-src/agent/task-summary.test.mjs	28299
-src/agent/usage-pricing.test.mjs	3044
-src/agent/usage-recording.test.mjs	12777
-src/agent/wave4/accountDeletionCommit.test.ts	8896
-src/agent/wave4/accountMarketOwnerBridge.test.ts	8306
-src/agent/wave4/accountRuntime.test.ts	5632
-src/agent/wave4/analyticsOwner.test.ts	12947
-src/agent/wave4/botCommitRuntime.test.ts	16122
-src/agent/wave4/botCreationDraftCore.test.ts	13091
-src/agent/wave4/botGroupGetCore.test.ts	841
-src/agent/wave4/botTopicsRuntime.test.ts	15216
-src/agent/wave4/chatRoomOwnerBridge.test.ts	2163
-src/agent/wave4/chatServerReadsRuntime.test.ts	3457
-src/agent/wave4/cloudChatRoomsCore.test.ts	2859
-src/agent/wave4/cloudLoginHostCore.test.ts	3160
-src/agent/wave4/cloudSshRuntime.test.ts	5376
-src/agent/wave4/companionAvatarCore.test.ts	11480
-src/agent/wave4/credentialsSshBridge.test.ts	18906
-src/agent/wave4/databaseScanGrants.test.ts	28566
-src/agent/wave4/deviceLocalRuntime.test.ts	7184
-src/agent/wave4/deviceOpsBridge.test.ts	68811
-src/agent/wave4/deviceTrafficCore.test.ts	7875
-src/agent/wave4/groupRoomsExecutionRuntime.test.ts	21748
-src/agent/wave4/helpAskRuntime.test.ts	4247
-src/agent/wave4/historyReadRuntime.test.ts	20227
-src/agent/wave4/hostMaintenancePrepareClose.test.ts	8564
-src/agent/wave4/iconPartition.test.ts	2681
-src/agent/wave4/iconRuntime.test.ts	959
-src/agent/wave4/imRegionalControllers.test.ts	8313
-src/agent/wave4/imRegionalHandover.test.ts	6234
-src/agent/wave4/imRegionalLive.test.ts	10316
-src/agent/wave4/imRegionalNotification.test.ts	1835
-src/agent/wave4/imRegionalOffer.test.ts	38154
-src/agent/wave4/imRegionalPersonalOffer.test.ts	27543
-src/agent/wave4/imRegionalPush.test.ts	1692
-src/agent/wave4/imRegionalReadRuntime.test.ts	2348
-src/agent/wave4/imRegionalRuntimeCore.test.ts	20251
-src/agent/wave4/imRegionalTeamOffer.test.ts	84313
-src/agent/wave4/imRegionalWechat.test.ts	16772
-src/agent/wave4/imRegionalWiring.test.ts	31523
-src/agent/wave4/imTeammateTransportBridge.test.mjs	12362
-src/agent/wave4/inputContentEditAdmission.test.ts	18392
-src/agent/wave4/localAgentAccess.test.ts	973
-src/agent/wave4/localAgentReadOwner.test.ts	10201
-src/agent/wave4/localGroupRoomsRuntime.test.ts	44940
-src/agent/wave4/lspWriteOwner.test.ts	24087
-src/agent/wave4/maintenanceRuntime.test.ts	28960
-src/agent/wave4/maintenanceSupervisorProcessCore.test.ts	40291
-src/agent/wave4/maintenanceTreeObserverCore.test.ts	3475
-src/agent/wave4/marketIdleUpgrade.test.ts	21220
-src/agent/wave4/marketRemovalOwner.test.ts	12512
-src/agent/wave4/marketShareRuntimeCore.test.ts	15396
-src/agent/wave4/marketShareSessions.test.ts	16988
-src/agent/wave4/mediaBufferIngress.test.ts	8609
-src/agent/wave4/mediaDraftProtector.test.ts	7314
-src/agent/wave4/mediaFileGrants.test.ts	9165
-src/agent/wave4/mediaProtectionInventory.test.ts	9942
-src/agent/wave4/mediaRemoteCleanup.test.ts	11079
-src/agent/wave4/memberControlRuntime.test.ts	12508
-src/agent/wave4/modelExecutionRuntime.test.ts	13099
-src/agent/wave4/modelProvidersBridge.test.ts	17009
-src/agent/wave4/nativeOAuthSessions.test.ts	15580
-src/agent/wave4/nodeAdaptersRuntime.test.ts	11037
-src/agent/wave4/o2bSharedTasksWiring.test.ts	43134
-src/agent/wave4/plugin43/answers.test.ts	17049
-src/agent/wave4/plugin43/approval.test.ts	34885
-src/agent/wave4/plugin43/cardDelivery.test.ts	14693
-src/agent/wave4/plugin43/cards.test.ts	8515
-src/agent/wave4/plugin43/contributionExecutionCore.test.ts	99654
-src/agent/wave4/plugin43/contributionHandoffReceiptCore.test.ts	1145
-src/agent/wave4/plugin43/deviceAnswer.test.ts	21013
-src/agent/wave4/plugin43/handoff.test.ts	32282
-src/agent/wave4/plugin43/library.test.ts	63416
-src/agent/wave4/plugin43/libraryGrant.test.ts	9368
-src/agent/wave4/plugin43/libraryGrantRevocationCore.test.ts	5979
-src/agent/wave4/plugin43/lifecycle.test.ts	18457
-src/agent/wave4/plugin43/mailRemote.test.ts	9651
-src/agent/wave4/plugin43/marketReceiver.test.ts	18133
-src/agent/wave4/plugin43/marketTicket.test.ts	32939
-src/agent/wave4/plugin43/origin.test.ts	6203
-src/agent/wave4/plugin43/packages.test.ts	17959
-src/agent/wave4/plugin43/reviews.test.ts	7179
-src/agent/wave4/plugin43/taskRoute.test.ts	38746
-src/agent/wave4/plugin43/transfers.test.ts	15315
-src/agent/wave4/plugin43/usage.test.ts	30683
-src/agent/wave4/pluginContribRuntime.test.ts	10793
-src/agent/wave4/pluginCredentialRuntime.test.ts	5640
-src/agent/wave4/pluginOpsBridge.test.mjs	13943
-src/agent/wave4/productionOwnerPorts.test.ts	24443
-src/agent/wave4/projectOperationRuntime.test.ts	63306
-src/agent/wave4/providerGroup/accountActions.test.ts	10621
-src/agent/wave4/providerGroup/commandCore.test.ts	12599
-src/agent/wave4/providerGroup/configWrites.test.ts	8869
-src/agent/wave4/providerGroup/executionCore.test.ts	25383
-src/agent/wave4/providerGroup/openAiAccountSourcesCore.test.ts	7522
-src/agent/wave4/providerGroup/remoteManage.test.ts	6010
-src/agent/wave4/providerGuestCatalog.test.ts	13026
-src/agent/wave4/providerImportCommit.test.ts	24306
-src/agent/wave4/providerOAuthSessions.test.ts	10392
-src/agent/wave4/providerQuotaSessions.test.ts	9614
-src/agent/wave4/providerRouteBindings.test.ts	1206
-src/agent/wave4/providerShareRunLimitsLocalCore.test.ts	731
-src/agent/wave4/recordEffects.test.ts	13216
-src/agent/wave4/recordFinalization.test.ts	29120
-src/agent/wave4/recordRecycle.test.ts	50850
-src/agent/wave4/restoreWorkspace.test.ts	122205
-src/agent/wave4/restoredNoticeOwner.test.ts	9271
-src/agent/wave4/roomGrantSource.test.ts	19451
-src/agent/wave4/runtimeOwners.test.ts	61384
-src/agent/wave4/senderOutboxOwner.test.ts	13364
-src/agent/wave4/sessionHistoryWriteCore.test.ts	28227
-src/agent/wave4/sessionImportAttachments.test.ts	26881
-src/agent/wave4/sessionImportRuntime.test.ts	20247
-src/agent/wave4/sessionRecordExecutionRuntime.test.ts	12764
-src/agent/wave4/sessionRecordsRuntime.test.ts	6926
-src/agent/wave4/sessionToolsBridge.test.mjs	21884
-src/agent/wave4/sessionWriteRuntime.test.ts	18009
-src/agent/wave4/setupMigrationCore.test.ts	1256
-src/agent/wave4/shareImportDrafts.test.ts	10067
-src/agent/wave4/sshAccessOwner.test.ts	8783
-src/agent/wave4/sshCodexStatus.test.ts	9355
-src/agent/wave4/sshDirectoryGrant.test.ts	8062
-src/agent/wave4/sshDraftGrant.test.ts	11787
-src/agent/wave4/sshKeyReadOwner.test.ts	5208
-src/agent/wave4/sshPendingRuntime.test.ts	11025
-src/agent/wave4/taskRepositoryCore.test.ts	13170
-src/agent/wave4/taskSharingCore.test.ts	27887
-src/agent/wave4/taskWorkspaceCore.test.ts	11105
-src/agent/wave4/userIssuesRuntime.test.ts	6444
-src/agent/wave4/wallpaperRuntime.test.ts	8177
-src/agent/wave4/workerCollaborationCore.test.ts	18765
-src/agent/wave4/workerRoleRuntime.test.ts	12768
-src/agent/wave4/workspaceJobOwner.test.ts	10956
-src/agent/wave4/writableDirectoryRuntime.test.ts	8633
-src/agent/windows-cutover-path-identity.test.ts	10397
-src/agent/windows-production-cutover.test.ts	3520
-src/agent/worktree-leases.test.mjs	44665
-src/agent/worktree-registry-write-guard.test.ts	1807
-src/agent/worktree-restore-helper.test.ts	3161
-src/agent/worktree-restore-plan.test.ts	822
-src/agent/worktree-status-read.test.ts	741
-src/api-token.test.mjs	520
-src/app-shortcuts-file.test.ts	3804
-src/archived-input.test.mjs	38043
-src/assembly/account-lifecycle-stage5.test.ts	656
-src/assembly/account-record-operations-stage5.test.ts	14101
-src/assembly/account-restored-notice.test.ts	21333
-src/assembly/agent-termination-executor.test.ts	2287
-src/assembly/analytics-disable.test.mjs	6096
-src/assembly/analytics.test.mjs	5782
-src/assembly/bot-creation-draft.test.ts	26133
-src/assembly/bot-resources-collab-stage5.test.ts	6994
-src/assembly/cloud-instance-directory.test.ts	20697
-src/assembly/cloud-login-chat-operations-stage5.test.ts	1335
-src/assembly/cloud-settings-operations-stage5.test.ts	932
-src/assembly/companion-live.test.ts	24796
-src/assembly/composer-draft-push.test.ts	25469
-src/assembly/composer-drafts-stage5.test.mjs	13756
-src/assembly/context.test.mjs	23294
-src/assembly/credentials-preferences-stage5.test.ts	830
-src/assembly/database-maintenance.test.ts	21924
-src/assembly/device-command-executor.test.ts	1582
-src/assembly/device-file-actions-stage5.test.ts	1836
-src/assembly/device-git-review.test.ts	43005
-src/assembly/device-operations-stage5.test.ts	1387
-src/assembly/device-terminal-executor.test.ts	4895
-src/assembly/family-ports.test.ts	19690
-src/assembly/git-review-commands-stage5.test.ts	249752
-src/assembly/group-rooms-stage5.test.ts	10243
-src/assembly/hook-controls-p1.test.ts	44508
-src/assembly/hook-official-telegram-sync.test.ts	39192
-src/assembly/hook-shared-prefs-storage.test.ts	11701
-src/assembly/im-domain.test.ts	1711
-src/assembly/im-domestic-stage5.test.ts	1177
-src/assembly/im-hook-reads.test.ts	31000
-src/assembly/im-mount.test.ts	22923
-src/assembly/im-regional-close.test.ts	26407
-src/assembly/im-regional.test.ts	26440
-src/assembly/im-teammate-stage5.test.ts	7063
-src/assembly/import-project-operations.test.ts	28501
-src/assembly/llama-cpp-download.test.ts	19783
-src/assembly/llama-cpp-import.test.ts	5920
-src/assembly/llama-cpp-start.test.ts	7066
-src/assembly/llama-cpp.test.ts	11333
-src/assembly/local-agent-production.test.ts	42090
-src/assembly/local-agent.test.ts	33953
-src/assembly/m0a-empty-domains.test.ts	22050
-src/assembly/m0e-ports.test.ts	9768
-src/assembly/maintenance-drain.test.ts	27190
-src/assembly/maintenance-import-stage5.test.mjs	9167
-src/assembly/maintenance-schedule-mount.test.ts	25370
-src/assembly/maintenance-services.test.ts	9323
-src/assembly/maker-provider-auth.test.ts	87692
-src/assembly/market-sharing-stage5.test.ts	3027
-src/assembly/media-maintenance-stage5.test.ts	3189
-src/assembly/migration-progress.test.ts	6461
-src/assembly/models-ssh-mount.test.ts	21905
-src/assembly/native-oauth.test.ts	32733
-src/assembly/native-owner-events.test.ts	18775
-src/assembly/orca-profile-operations.test.mjs	2674
-src/assembly/orca-saved-teams.test.ts	5094
-src/assembly/plugin-author.test.ts	18733
-src/assembly/plugin-contributions-stage5.test.ts	11091
-src/assembly/plugin-handoff-author-stage5.test.ts	2455
-src/assembly/plugin-interactions-stage5.test.ts	2280
-src/assembly/plugin-lifecycle-stage5.test.ts	15055
-src/assembly/plugin-market-cached-icon-stage5.test.ts	25289
-src/assembly/plugin-market-icons-stage5.test.ts	984
-src/assembly/plugin-operations-mount.test.ts	30670
-src/assembly/plugin-publisher-confirm-stage5.test.ts	697
-src/assembly/plugin-ui.test.ts	26562
-src/assembly/plugins-mount.test.ts	25436
-src/assembly/privacy-consent.test.ts	51814
-src/assembly/production-owner-wiring.test.ts	28939
-src/assembly/profile-models-stage5.integration.test.mjs	2629
-src/assembly/project-imports.test.ts	19703
-src/assembly/provider-commands-stage5.test.ts	2275
-src/assembly/provider-directory.test.ts	35554
-src/assembly/remote-ssh-stage5.test.mjs	1873
-src/assembly/reply-scope.test.ts	19994
-src/assembly/request-document.test.ts	747
-src/assembly/review/artifactAssembly.test.ts	4896
-src/assembly/review/pdf-content.test.ts	3987
-src/assembly/review/pdf.test.ts	18868
-src/assembly/safe-storage.test.ts	26794
-src/assembly/saved-settings.test.ts	20001
-src/assembly/schedule-hook-executor.test.ts	2324
-src/assembly/schedule-template-stage5.test.ts	19495
-src/assembly/self-hosted-relay-executor.test.ts	1629
-src/assembly/self-hosted-relay-owner-http.test.ts	63415
-src/assembly/self-hosted-relay-owner.test.ts	10584
-src/assembly/session-branches.test.ts	37405
-src/assembly/session-control.test.ts	6330
-src/assembly/session-history-create.test.ts	67654
-src/assembly/session-history-ops.test.ts	30337
-src/assembly/session-history-restore.test.ts	7981
-src/assembly/session-history-tree.test.ts	10292
-src/assembly/session-model-preference.test.mjs	5114
-src/assembly/session-mutations.test.ts	66551
-src/assembly/session-record-finalization.test.ts	36142
-src/assembly/session-record-writes.test.ts	41954
-src/assembly/session-records-mount.test.ts	18863
-src/assembly/session-share-import.test.ts	40904
-src/assembly/session-tools-stage5.test.ts	7725
-src/assembly/sessions-mount.test.ts	26362
-src/assembly/shared-tasks-stage5.test.ts	10965
-src/assembly/ssh-directory-operations-stage5.test.mjs	5075
-src/assembly/w42-maintenance-m2a-stage5.test.ts	33225
-src/assembly/w42-maintenance-m2b-stage5.test.ts	37751
-src/assembly/wave4-account-safety.test.mjs	10117
-src/assembly/wave4-account-safety.test.ts	25190
-src/assembly/wave4-bot-group-get-history.test.ts	39237
-src/assembly/wave4-bot-group-get-route.test.ts	54775
-src/assembly/wave4-bot-group-get.test.ts	14973
-src/assembly/wave4-bot-lifecycle.test.ts	21748
-src/assembly/wave4-bot-official-assignments.test.ts	10874
-src/assembly/wave4-bot-profiles.test.ts	29623
-src/assembly/wave4-bot-records.test.ts	30036
-src/assembly/wave4-chat-attachments-clear.test.ts	25219
-src/assembly/wave4-cloud-rooms.test.ts	31744
-src/assembly/wave4-cloud-windows.test.ts	27714
-src/assembly/wave4-credentials.test.ts	26911
-src/assembly/wave4-device-ops.test.ts	45155
-src/assembly/wave4-device-traffic.test.ts	26237
-src/assembly/wave4-group-rooms-cloud2.test.ts	33560
-src/assembly/wave4-group-rooms-local.test.ts	53813
-src/assembly/wave4-group-rooms.test.ts	43110
-src/assembly/wave4-im-pairing-personal.test.ts	43493
-src/assembly/wave4-im-pairing.test.ts	35329
-src/assembly/wave4-im-regional.test.ts	33650
-src/assembly/wave4-im-settings.test.ts	38036
-src/assembly/wave4-im-window-registration.test.ts	27865
-src/assembly/wave4-input-queue.test.ts	26855
-src/assembly/wave4-maintenance.test.ts	33003
-src/assembly/wave4-market.test.ts	43226
-src/assembly/wave4-media-appearance.test.ts	26204
-src/assembly/wave4-media.test.ts	29241
-src/assembly/wave4-model-providers.test.mjs	40889
-src/assembly/wave4-plugin-author-review.test.ts	29408
-src/assembly/wave4-plugin-card-action.test.ts	34591
-src/assembly/wave4-plugin-confirmations.test.ts	33641
-src/assembly/wave4-plugin-interaction-d3.test.ts	50842
-src/assembly/wave4-plugin-interaction.test.ts	89232
-src/assembly/wave4-plugin-lifecycle.test.ts	27426
-src/assembly/wave4-plugin-local-packages.test.ts	31855
-src/assembly/wave4-plugin-panels.test.ts	30577
-src/assembly/wave4-plugin-publisher.test.ts	33418
-src/assembly/wave4-plugin-reuse-account.test.ts	31038
-src/assembly/wave4-r0-empty-domains.test.ts	21733
-src/assembly/wave4-result-fields.test.ts	1280
-src/assembly/wave4-session-history.test.ts	32921
-src/assembly/wave4-session-records.test.ts	43987
-src/assembly/wave4-session-tools.test.mjs	23111
-src/assembly/wave4-session-tools.test.ts	34319
-src/assembly/wave4-ssh-directory-lease.test.ts	27823
-src/assembly/wave4-ssh.test.ts	50554
-src/assembly/wave4-task-sharing.test.ts	24848
-src/assembly/wave4-wallpaper.test.ts	29108
-src/assembly/wave4-wiring.test.ts	9053
-src/assembly/wave4-worker-lifecycle.test.ts	81303
-src/assembly/wave4-worktree-recycle-branch-pref.test.ts	38831
-src/assembly/windows-llama-recovery.test.ts	5586
-src/assembly/wiring-services.test.ts	18640
-src/assembly/worker-roles-stage5.test.ts	1119
-src/assembly/workspace-maintenance-prod-wiring.test.ts	58076
-src/assembly/workspace-maintenance-real-host-cold-start-hold.test.ts	105339
-src/assembly/workspace-maintenance-real-host-cold-start-recovery.test.ts	151215
-src/assembly/workspace-maintenance-real-host-handover-recovery.test.ts	158713
-src/assembly/workspace-maintenance-real-host-restart.test.ts	174786
-src/assembly/workspace-maintenance-real-host-unsupervised.test.ts	154044
-src/assembly/workspace-maintenance-writes.test.ts	14916
-src/assembly/workspace-startup-progress.test.ts	8055
-src/assembly/worktree-automation-mount.test.ts	32388
-src/auth-fetch.test.mjs	1481
-src/auth/account-switch.test.mjs	4486
-src/auth/device-identity.test.mjs	592
-src/auth/device-link-registration.test.mjs	1692
-src/auth/local-mode.loopback.test.mjs	6046
-src/auth/local-mode.test.ts	2614
-src/auth/login-flow.test.mjs	6470
-src/auth/login.loopback.test.mjs	7738
-src/auth/login.test.mjs	599
-src/auth/logout.test.mjs	511
-src/auth/refresh.test.mjs	847
-src/auth/startup-owner.test.mjs	3557
-src/boot-cli.test.mjs	96288
-src/boot-env.test.mjs	3547
-src/boot-settings.test.mjs	1299
-src/boundary.test.mjs	9227
-src/browser-backend-native-parity.test.ts	6539
-src/browser-open.test.mjs	277
-src/chat.interactions.test.mjs	13148
-src/chat.test.mjs	3460
-src/chromium-proxy.test.mjs	9522
-src/cli-help.test.ts	382
-src/cloud-guest-commands.test.ts	601
-src/create-session-request.test.mjs	3768
-src/credentials/snapshot-codec.test.ts	675
-src/credentials/store.test.mjs	2098
-src/device-link-abort-session.test.ts	30684
-src/device-link-delivery.test.ts	25311
-src/device-link-usage-plugins.test.mjs	18048
-src/device-link.test.mjs	62272
-src/device-link/desktop-owned-settings.test.ts	16884
-src/device-link/fsDomainKey.test.ts	2050
-src/device-link/guarded-outbound.test.ts	21331
-src/device-link/receivedCatalogTransportCore.test.ts	19000
-src/device-link/selfHostedRelayHostCore.test.ts	23056
-src/device-link/selfHostedRelayReturnWatch.test.ts	393
-src/device-link/selfHostedRelayStateCore.test.ts	1871
-src/discord-rest.test.mjs	4521
-src/events.test.mjs	6419
-src/feishu.test.mjs	8653
-src/ghost-mirrors-readonly.test.mjs	19126
-src/ghost-mirrors-routes.test.mjs	7456
-src/ghost-setup-broker-readonly.test.mjs	17567
-src/git-context/git-watch.test.ts	21804
-src/git-context/github.test.ts	26861
-src/host-confirmations-scoped.test.ts	746
-src/host-package-ascii.test.ts	1070
-src/host-package-ci.test.ts	2245
-src/host-package-prune.test.ts	739
-src/host-package-tree-observer.test.ts	855
-src/host-tools.test.mjs	18960
-src/im-binding-transactions.test.mjs	12367
-src/im-cli-errors.test.mjs	280
-src/im-client-control.test.mjs	10891
-src/im-controller-write-guards.test.mjs	6097
-src/ipc-bindings/batch2-families.test.mjs	22136
-src/ipc-bindings/batch3-families.test.mjs	26651
-src/ipc-bindings/batch4a-families.test.mjs	24916
-src/ipc-bindings/batch4b-ghosts.test.mjs	9904
-src/ipc-bindings/batch4b6-ghost-projections.test.ts	22621
-src/ipc-bindings/batch4c1-plugin-market.test.mjs	2302
-src/ipc-bindings/batch4d1-skillhub.test.mjs	8128
-src/ipc-bindings/batch4d2-skillhub.test.mjs	10967
-src/ipc-bindings/batch4d3-install.test.mjs	14152
-src/ipc-bindings/batch4d3-uninstall.test.mjs	25247
-src/ipc-bindings/batch4d4-convergence-probe.test.mjs	10339
-src/ipc-bindings/batch4d4-regressions.test.mjs	2460
-src/ipc-bindings/batch4d4-round3-publication.test.mjs	22451
-src/ipc-bindings/batch4d4-skillhub.test.mjs	9167
-src/ipc-bindings/batch4d5-publication-commands.test.ts	20441
-src/ipc-bindings/batch4f-goal.test.mjs	58238
-src/ipc-bindings/batch4f2-learn-ipc.test.ts	31920
-src/ipc-bindings/batch4f3-1-background-task-control.test.ts	20117
-src/ipc-bindings/batch4f3-10-chat-embedding.test.ts	19177
-src/ipc-bindings/batch4f3-2-session-stop.test.ts	28142
-src/ipc-bindings/batch4g1b-billing.test.mjs	19246
-src/ipc-bindings/batch4g3-provider-catalog.test.ts	19615
-src/ipc-bindings/batch4g3b2-provider-custom.test.ts	210505
-src/ipc-bindings/batch4g5a-provider-plugin.test.mjs	20707
-src/ipc-bindings/batch4g5b-agent-binaries.test.ts	22234
-src/ipc-bindings/batch4g5c2-auxiliary-models.test.ts	37981
-src/ipc-bindings/batch4g6b-provider-group.test.ts	24527
-src/ipc-bindings/batch4g6c-provider-group-runtime.test.ts	40825
-src/ipc-bindings/batch4g6c2-received-shares.test.ts	22482
-src/ipc-bindings/batch5a-scheduler.test.mjs	14039
-src/ipc-bindings/batch5a3-schedule-reads.test.ts	20555
-src/ipc-bindings/batch5b-bot-im-settings.test.mjs	34812
-src/ipc-bindings/batch5b-hold-provider-migration.test.mjs	26055
-src/ipc-bindings/batch5b-im-backfill.test.mjs	6347
-src/ipc-bindings/batch5b-im-visibility.test.mjs	12106
-src/ipc-bindings/batch5c1b-bot-directory.test.mjs	24754
-src/ipc-bindings/batch5c1c-bot-profiles.test.mjs	30267
-src/ipc-bindings/batch5c1c-provider-projection.test.mjs	36660
-src/ipc-bindings/batch5c2-outbox-review.test.mjs	8021
-src/ipc-bindings/batch5c2-outbox.test.mjs	9175
-src/ipc-bindings/batch5d-subscription-memory.test.mjs	25960
-src/ipc-bindings/batch5e1b-im-binding-reads.test.ts	24143
-src/ipc-bindings/batch5e1c-im-binding-revoke.test.ts	24987
-src/ipc-bindings/batch5f-turn-active.test.mjs	26659
-src/ipc-bindings/batch5g2-bot-resources.test.ts	55393
-src/ipc-bindings/batch5g4a-local-db-records.test.ts	30889
-src/ipc-bindings/batch5g4b3a1-session-reads.test.ts	24722
-src/ipc-bindings/batch6a-git-worktree-guards.test.mjs	26156
-src/ipc-bindings/batch6a-git-worktree.test.mjs	9751
-src/ipc-bindings/batch6b-git-worktree.test.ts	100272
-src/ipc-bindings/batch6c1a-worktree-lifecycle.test.ts	154977
-src/ipc-bindings/batch6f-memory-settings.test.ts	18361
-src/ipc-bindings/batch6ig-cloud-computer.test.mjs	15115
-src/ipc-bindings/batch6j-media.test.ts	23469
-src/ipc-bindings/batch6k2-git-review.test.ts	79937
-src/ipc-bindings/batch6k3-git-review-ssh.test.ts	174080
-src/ipc-bindings/batch6m5-companion-cloud.test.ts	31234
-src/ipc-bindings/batch6p1-owner-location.test.ts	22918
-src/ipc-bindings/batch6p3-profile.test.ts	21565
-src/ipc-bindings/batch6q1-builtin-api-key.test.ts	20572
-src/ipc-bindings/batch6q2-builtin-api-key.test.ts	20917
-src/ipc-bindings/billing-writes.test.ts	21988
-src/ipc-bindings/bot-profiles-get.test.ts	22316
-src/ipc-bindings/companion-profile-recovery.test.ts	20206
-src/ipc-bindings/companion-profile.test.ts	66901
-src/ipc-bindings/hibernate-worktree.test.ts	65093
-src/ipc-bindings/hidden-chat-groups.test.ts	9574
-src/ipc-bindings/input-queue-move.test.ts	19032
-src/ipc-bindings/maker-at-context.test.ts	20769
-src/ipc-bindings/maker-memory-entries.test.ts	16953
-src/ipc-bindings/media-plan.test.ts	20873
-src/ipc-bindings/orca-worker-index.test.ts	25251
-src/ipc-bindings/plugin-background-tasks.test.ts	8626
-src/ipc-bindings/plugin-usage-history.test.ts	20034
-src/ipc-bindings/remote-ssh-preferences.test.ts	24008
-src/ipc-bindings/remote-ssh.test.mjs	134154
-src/ipc-bindings/stage5-wave2-reads.test.ts	21010
-src/ipc-bindings/terminal.test.ts	1801
-src/ipc-bindings/title-prompt.test.ts	23612
-src/ipc-bindings/worktree-restore-status.test.ts	45184
-src/ipc-route.test.mjs	30167
-src/ipc/deletion-reply.test.ts	10476
-src/ipc/deletion-wiring.test.ts	24405
-src/ipc/document-lifetime.test.mjs	7750
-src/ipc/document-scope-contracts.test.mjs	7740
-src/ipc/regional-handover.test.mjs	14948
-src/loaders/raw-hook.test.mjs	1486
-src/loaders/test-slow-fs.test.ts	10167
-src/macos-system-proxy.test.mjs	1120
-src/maintenance-drain.test.ts	1634
-src/maintenance-observer.test.ts	21581
-src/maintenance-restart.test.ts	370
-src/managed-stop.test.ts	7381
-src/official-companion-routing.test.ts	14545
-src/official-settings-file.test.ts	6183
-src/official-telegram-connection.test.mjs	8888
-src/outbound-proxy.test.mjs	925
-src/owner-event-stream.test.mjs	19999
-src/platform/client-handoff.test.mjs	281
-src/platform/im-task-defaults.test.ts	8972
-src/platform/maintenance-directory-picker.test.ts	5963
-src/platform/power.test.mjs	298
-src/platform/tools.test.mjs	11740
-src/plugins-installed.test.mjs	2702
-src/plugins.test.mjs	20446
-src/plugins/app-context.test.ts	1219
-src/plugins/chromium-readiness.test.mjs	879
-src/plugins/chromium-sandbox.test.mjs	1938
-src/plugins/deferred-restart.test.ts	57372
-src/plugins/domain-plugin-status.test.mjs	8312
-src/plugins/forgeInstallCore.test.ts	4941
-src/plugins/gateway-delivery.test.mjs	5711
-src/plugins/ghost-new-task-route.test.ts	4409
-src/plugins/library-maintenance.test.ts	112528
-src/plugins/mail-cards.test.mjs	14574
-src/plugins/managed-skills.test.mjs	45389
-src/plugins/market-deferred-install.test.ts	15679
-src/plugins/market-ledger-concurrency.test.ts	6955
-src/plugins/marketServiceOwner.test.ts	20432
-src/plugins/official-model-pages.test.mjs	53104
-src/plugins/plugin-engines.test.mjs	23121
-src/plugins/plugin-storage-lock.test.ts	8237
-src/plugins/pluginNativeUiCore.test.ts	1306
-src/plugins/pluginPipeCore.test.ts	14617
-src/plugins/pluginPipeQueryCore.test.ts	30973
-src/plugins/pluginTaskQueue.test.ts	13579
-src/plugins/post-uninstall-cleanup.test.mjs	314
-src/plugins/presweep/libraryOperations.test.ts	10900
-src/plugins/presweep/libraryRecovery.test.ts	4905
-src/plugins/profile-pause.test.mjs	16903
-src/plugins/remote-management-classic.test.mjs	15723
-src/plugins/remote-management.test.mjs	24005
-src/plugins/reusable-accounts.test.ts	16731
-src/plugins/roster-refresh-after-record.test.mjs	19315
-src/plugins/view-session.test.ts	3259
-src/profile-path.test.mjs	317
-src/profile-settings.test.mjs	4391
-src/project-icon.test.mjs	6088
-src/project-search-transport.test.ts	10212
-src/project-search.test.ts	1356
-src/providers-cli.test.ts	11098
-src/relaunch-activity.test.mjs	10516
-src/release-dependency-copies.test.mjs	528
-src/release-harnesses.test.mjs	348
-src/release-region-markers.test.ts	5369
-src/release-region.test.mjs	8385
-src/remote-daemon-bridge.test.mjs	3467
-src/runtime-dependency-plugin.test.mjs	335
-src/server-api.test.mjs	2079
-src/server-window-binding.test.mjs	10596
-src/server.test.mjs	10613
-src/service.test.mjs	4538
-src/sessions.test.mjs	21355
-src/shared-tasks.test.ts	6492
-src/sidebar-settings-change.test.ts	3836
-src/skills/learn-apply.test.ts	11859
-src/snapshot-process.test.mjs	2621
-src/ssh/deviceControllerOwner.test.ts	18195
-src/ssh/directory-write-lease.test.mjs	6812
-src/ssh/host-key-store.test.mjs	9792
-src/ssh/owned-managers.test.mjs	5531
-src/ssh/owned-runtime.test.mjs	3045
-src/startup-account.test.mjs	74469
-src/telegram-runtime-regional.test.ts	21480
-src/telegram-runtime-wave4-ports.test.ts	17802
-src/telegram.test.mjs	35769
-src/test-support/cleanup.test.mjs	405
-src/test-support/esm-import-specifier.test.ts	276
-src/test-support/hook-plugin-fixture.test.mjs	2986
-src/typed-error.test.mjs	3482
-src/ui-text.test.mjs	992
-src/unattended/assistant.test.mjs	395
-src/unattended/cli.test.mjs	866
-src/unattended/desktop.test.mjs	2365
-src/unattended/native.test.mjs	25583
-src/web-shim.test.mjs	10688
-src/window-terminal.test.ts	10319
+src/agent/agent-graph.test.mjs	8825	10627	14333
+src/agent/async-json-settings.test.ts	183	213	293
+src/agent/auth-service.test.mjs	992	1200	1626
+src/agent/auto-review.test.mjs	33163	35016	38667
+src/agent/auto-title.test.mjs	9946	11058	16077
+src/agent/auxiliary-model-cores.test.ts	2636	2371	3855
+src/agent/bot-group-plan-command.test.ts	295	328	477
+src/agent/byok-projection.test.ts	10795	10971	11313
+src/agent/byokSyncCore.memory.test.ts	1377	1645	2228
+src/agent/byokSyncCore.test.ts	1397	1662	2294
+src/agent/catalog.test.mjs	5300	6378	8664
+src/agent/claude-auth.test.mjs	217	264	357
+src/agent/claude-hooks.test.mjs	7341	8838	11825
+src/agent/claude-image-input.test.mjs	788	940	1303
+src/agent/claude-proxy-runtime.test.mjs	3291	3942	5276
+src/agent/codex-auth-boundary.test.mjs	6322	7508	10248
+src/agent/codex-invalidation.test.mjs	6137	7435	9987
+src/agent/codex-proxy-gate.test.mjs	5721	6753	9628
+src/agent/codex-proxy-inbound.test.mjs	139	167	228
+src/agent/codex-system-login.test.mjs	8564	10014	13934
+src/agent/codex-thread-routes.test.mjs	5474	6630	9226
+src/agent/codex-token-reader.test.mjs	244	292	399
+src/agent/companion-live-read.test.mjs	8078	8607	12940
+src/agent/companion-local-only.test.mjs	14026	12191	21490
+src/agent/companion-merge-local.test.ts	5171	5318	7879
+src/agent/companion-queue-block.integration.test.mjs	11934	13080	22116
+src/agent/companion-set-sync.test.mjs	9501	9115	14050
+src/agent/companion-stream.test.mjs	2353	2780	3806
+src/agent/companion-work.test.mjs	1335	1631	2191
+src/agent/companionMergeCoordinatorCore.test.ts	3144	2386	3929
+src/agent/composer-drafts.test.mjs	3252	3723	5110
+src/agent/cutover-g3-client-writes.test.ts	662	1586	2046
+src/agent/cutover-g5-windows-paths.test.ts	583	699	987
+src/agent/cutover-recovery-state.test.ts	1199	2840	7859
+src/agent/deviceHistoryQuery.test.ts	4429	5055	7104
+src/agent/diagnostics.test.mjs	8003	9814	11546
+src/agent/engine-deps.test.mjs	6477	7652	10360
+src/agent/fork-request-recovery.test.ts	67428	56698	91863
+src/agent/git-snapshot.test.mjs	1356	2159	6464
+src/agent/goalEditCore.test.ts	5518	5674	8940
+src/agent/goalRecoveryCore.test.ts	6061	6199	9934
+src/agent/group-assistant-session-ids.test.ts	4101	5110	7024
+src/agent/group-changes.test.mjs	214	252	343
+src/agent/group-execution.integration.test.mjs	37185	37832	61287
+src/agent/group-handoff-executor.test.ts	668	749	974
+src/agent/group-task-tool.test.ts	2035	2464	3329
+src/agent/groupReactionRevisionsCore.test.ts	155	184	249
+src/agent/groupReadReceiptsCore.test.ts	399	483	654
+src/agent/groupThreadDecorationsCore.test.ts	399	478	647
+src/agent/groupThreadIndexCore.test.ts	447	532	726
+src/agent/handover-admission.test.ts	2116	6213	2817
+src/agent/history-write-isolation.test.ts	635	718	1010
+src/agent/host-tools-inbox.test.ts	6117	7321	10023
+src/agent/idle-release.test.mjs	7592	8125	13029
+src/agent/im-domestic-sources.test.ts	3614	3858	5447
+src/agent/im-electron-decoupled-sources.test.ts	6153	6290	9264
+src/agent/im-host-sources.test.mjs	9623	11236	15336
+src/agent/im-official-sources.test.mjs	4092	4934	6698
+src/agent/im-personal-channel-store-process.test.ts	12066	10478	13212
+src/agent/im-registration-sources.test.mjs	4511	5458	7373
+src/agent/im-teammate-runtime.test.ts	3195	3866	5261
+src/agent/im-teammate-sources.test.mjs	3733	4511	5945
+src/agent/input-queue.test.mjs	115939	111746	170487
+src/agent/interactions.test.mjs	1969	2383	3223
+src/agent/learn-capture.test.mjs	8072	9806	12796
+src/agent/learn-cores.test.ts	2818	2629	4417
+src/agent/learn-send.test.mjs	7428	8376	11851
+src/agent/learn-storage.test.ts	2446	2952	4027
+src/agent/learn-turn.test.ts	9971	10617	16792
+src/agent/linux-profile-import.test.ts	3443	726	981
+src/agent/linux-source-fence.test.ts	2312	2228	2445
+src/agent/m10/captureTrafficSettlement.test.ts	1545	1369	2275
+src/agent/m10/deviceFileActions.test.ts	664	733	1056
+src/agent/m10/deviceOperationOrigin.test.ts	2987	3482	4838
+src/agent/m10/deviceSetupMigration.test.ts	1702	2058	2745
+src/agent/m10/deviceTaskOperations.test.ts	5527	6062	8666
+src/agent/m10/gitReviewWriteSource.test.ts	10989	16476	373257
+src/agent/m10/orcaProjectGrant.test.ts	4157	4896	7550
+src/agent/m10/rewindCommitSource.test.ts	5194	5541	8781
+src/agent/m10/scheduleHookAuthority.test.ts	2871	3422	4531
+src/agent/m10/sessionRestoreAuthority.test.ts	14682	16146	27828
+src/agent/m10/setupExecutionRecovery.test.ts	81882	77536	162335
+src/agent/m10/setupHostExecution.test.ts	37757	33416	56307
+src/agent/m10/setupWriterHandoff.test.ts	30286	24052	47870
+src/agent/m10/setupWriterRole.test.ts	1109	1340	2195
+src/agent/m10/terminalDocumentHandoff.test.ts	612	715	991
+src/agent/m10/workerRolesIdentity.test.ts	5064	6140	8246
+src/agent/m3/worktreeRecycleSources.test.ts	3346	4929	7583
+src/agent/m4/deletionReceiptSource.test.ts	1859	1892	3007
+src/agent/m6/contributionQuerySource.test.ts	7985	9067	13015
+src/agent/m7/localPreferencesOwner.test.ts	603	736	1057
+src/agent/m7/marketReadSources.test.ts	4179	5056	7505
+src/agent/m7/marketShareOwner.test.ts	5805	6767	9560
+src/agent/m7/pluginTaskPlatform.test.ts	4821	7459	7219
+src/agent/m7/pluginTaskRetirementCore.test.ts	617	1689	986
+src/agent/m7/providerAccountFlows.test.ts	3768	4220	6638
+src/agent/m7/providerAndPreferenceSources.test.ts	2439	2878	3933
+src/agent/m7/providerDiscoveryImport.test.ts	4887	5540	8218
+src/agent/m7/providerDraftMemory.test.ts	2964	3549	4819
+src/agent/m7/providerFetchSources.test.ts	4488	5253	7061
+src/agent/m7/providerShareOwner.test.ts	2061	2377	3303
+src/agent/m7/taskRecoveryOwner.test.ts	4170	4385	5819
+src/agent/m8/accountLifecycleFlows.test.ts	931	973	1644
+src/agent/m8/botLifecycleResources.test.ts	9592	9946	16526
+src/agent/m8/botMemoryAndState.test.ts	12707	14048	19080
+src/agent/m8/chatInviteReceipts.test.ts	644	724	1001
+src/agent/m8/chatRoomOwner.test.ts	1299	1400	1776
+src/agent/m8/cloudLoginSessions.test.ts	974	1109	1427
+src/agent/m8/companionOfficialAssignmentsCore.test.ts	404	465	629
+src/agent/m8/companionRestart.test.ts	322	396	536
+src/agent/m8/localModeBridge.test.ts	4336	5367	7415
+src/agent/m8/localModeCutover.test.ts	3848	4631	6476
+src/agent/m9/botDmThreadSource.test.ts	4536	4923	7466
+src/agent/m9/myIssuesSource.test.ts	2977	3096	4245
+src/agent/m9/sessionHistoryForkSources.test.ts	5490	6260	9201
+src/agent/maintenance/m3-electron-decoupled-sources.test.ts	2489	2956	4592
+src/agent/maintenance/maintenance-sources.test.mjs	3658	4944	7821
+src/agent/maintenance/maintenanceActivityCore.test.ts	1641	1979	2682
+src/agent/maintenance/maintenanceCore.test.ts	3822	4498	6185
+src/agent/managed-skills.test.mjs	2635	2709	4303
+src/agent/media-invocation-runtime.test.ts	15241	13447	19798
+src/agent/memory.test.mjs	8950	9843	13366
+src/agent/message-turn.test.ts	7682	8290	12819
+src/agent/model-access-hold.test.mjs	3413	4145	5585
+src/agent/model-access.test.mjs	844	1015	1378
+src/agent/model-context.test.mjs	1177	1395	1920
+src/agent/native-auth.test.mjs	6173	7437	10015
+src/agent/official-hook-settings.test.ts	3348	3770	5101
+src/agent/orca-remote-worker-release.test.mjs	2479	2956	3958
+src/agent/orca.test.mjs	26867	31026	40862
+src/agent/outbound-path-fact.test.mjs	6781	8185	11650
+src/agent/peer-inbox.test.ts	983	1175	1599
+src/agent/pi-kernel.test.ts	916	1098	1716
+src/agent/pi-subagent-runner.test.mjs	16995	17993	13044
+src/agent/presweep/cloudSettingsSessionOwner.test.ts	2645	2613	3688
+src/agent/presweep/pluginWindowReplies.test.ts	5110	6059	8038
+src/agent/presweep/providerShareManagement.test.ts	1731	1887	2830
+src/agent/presweep/sessionHistoryTreeSource.test.ts	6894	6545	12878
+src/agent/private-review-cards.test.ts	225086	209676	382751
+src/agent/private-review-run.test.ts	195321	168742	346809
+src/agent/private-review-settlement.test.ts	103137	92486	146611
+src/agent/product-turn.test.ts	1766	2132	2881
+src/agent/production-cutover-linux.test.ts	430	189	256
+src/agent/production-cutover-win32.test.ts	676	926	2921
+src/agent/production-cutover-wiring.test.ts	820	7287	1175
+src/agent/profile-coexistence.test.mjs	723	820	1005
+src/agent/project-settlement.test.ts	1958	2200	1496
+src/agent/provider-config-claude-claim.test.ts	6265	7009	9541
+src/agent/provider-credentials.test.mjs	1874	1672	2730
+src/agent/provider-group-cores.test.ts	7218	5237	8751
+src/agent/provider-mutation-core.test.ts	5423	4251	7735
+src/agent/provider-refresh-sources.test.ts	3946	4663	6382
+src/agent/provider-share-directory.test.ts	22676	25522	50385
+src/agent/provider-share-received-boundaries.test.ts	11215	13742	18575
+src/agent/provider-share-received.test.ts	1203	1425	1928
+src/agent/provider-sync.test.ts	3021	15512	4792
+src/agent/queue-edit-restart.test.ts	12664	9374	18829
+src/agent/remote-agent-builtin-hosting.test.ts	2412	2921	3948
+src/agent/remote-daemon-revocation.test.ts	12780	14994	19207
+src/agent/remote-draft-preferences.test.mjs	1183	1456	2009
+src/agent/retirement-coordinator.test.ts	528	545	762
+src/agent/review-live-delivery.test.ts	32437	33412	52427
+src/agent/same-account-catalog.test.ts	8983	10948	21022
+src/agent/schedule-pre-run-hook.test.mjs	3475	4209	6295
+src/agent/scheduler-call-context.test.mjs	2968	3565	4778
+src/agent/scheduler-missing-workdir.test.ts	8213	9460	13012
+src/agent/scheduler-plugin-host.test.ts	11760	14160	19200
+src/agent/scheduler-quiet-archive.test.mjs	363	441	590
+src/agent/scheduler-script-broker.test.ts	4849	5878	7937
+src/agent/session-image-input.test.ts	6652	8061	10883
+src/agent/session-lifecycle.test.ts	15084	17647	25134
+src/agent/session-settings.test.mjs	155	186	252
+src/agent/session-status-activity.test.mjs	2163	2607	3532
+src/agent/session-stop.test.ts	357	430	585
+src/agent/session-update.test.mjs	30018	33893	44142
+src/agent/shared-skills-shutdown-process.test.ts	680	354871	1115
+src/agent/shared-task-cutover.test.ts	2710	3049	4239
+src/agent/shared-task-resources.test.ts	3286	3538	5146
+src/agent/shared-task-retirement-proof.test.ts	4532	5167	1876
+src/agent/shared-task-scoped.test.ts	2073	2563	3300
+src/agent/skill-projection-owner.test.mjs	829	1022	1606
+src/agent/start-options.test.mjs	5586	6742	9091
+src/agent/startupResumeCore.test.ts	14665	14104	22782
+src/agent/startupResumeDispatcher.test.ts	9464	10822	14535
+src/agent/task-migration-core.test.ts	4140	4619	6168
+src/agent/task-summary.test.mjs	15994	15783	24219
+src/agent/usage-pricing.test.mjs	1314	1600	2133
+src/agent/usage-recording.test.mjs	5879	6960	9323
+src/agent/wave4/accountDeletionCommit.test.ts	4634	5692	7610
+src/agent/wave4/accountMarketOwnerBridge.test.ts	3120	3309	4802
+src/agent/wave4/accountRuntime.test.ts	2508	2896	4216
+src/agent/wave4/agentNetShareRoutesCore.test.ts	942	1142	1542
+src/agent/wave4/analyticsOwner.test.ts	7987	8449	13763
+src/agent/wave4/analyticsPreference.test.ts	33956	29741	53775
+src/agent/wave4/botCommitRuntime.test.ts	7908	8628	12939
+src/agent/wave4/botCreationDraftCore.test.ts	6148	7703	10667
+src/agent/wave4/botGroupGetCore.test.ts	348	425	560
+src/agent/wave4/botTopicsRuntime.test.ts	8227	7963	10958
+src/agent/wave4/chatRoomOwnerBridge.test.ts	1242	1401	1891
+src/agent/wave4/chatServerReadsRuntime.test.ts	2823	2643	3556
+src/agent/wave4/cloudChatRoomsCore.test.ts	1448	1759	2354
+src/agent/wave4/cloudLoginHostCore.test.ts	1601	1894	2882
+src/agent/wave4/cloudSshRuntime.test.ts	2503	2887	4040
+src/agent/wave4/companionAvatarCore.test.ts	5457	5955	10144
+src/agent/wave4/credentialsSshBridge.test.ts	19046	15944	21311
+src/agent/wave4/databaseScanGrants.test.ts	13414	13150	20200
+src/agent/wave4/databaseSlimmingStartupCore.test.ts	6295	7631	10301
+src/agent/wave4/dbSlimmingStartupHandoverCore.test.ts	9542	11567	15614
+src/agent/wave4/deviceLocalRuntime.test.ts	3352	4058	5597
+src/agent/wave4/deviceOpsBridge.test.ts	7553	9288	58737
+src/agent/wave4/deviceTrafficCore.test.ts	3656	4106	6107
+src/agent/wave4/groupRoomsExecutionRuntime.test.ts	11178	12793	20105
+src/agent/wave4/helpAskRuntime.test.ts	2191	2526	3652
+src/agent/wave4/historyReadRuntime.test.ts	8570	9451	15043
+src/agent/wave4/hostMaintenancePrepareClose.test.ts	4134	5147	7492
+src/agent/wave4/iconPartition.test.ts	3084	2982	1242
+src/agent/wave4/iconRuntime.test.ts	503	557	678
+src/agent/wave4/imAccountHandoff.test.ts	9425	10461	17798
+src/agent/wave4/imInboundDrainCore.test.ts	156	182	246
+src/agent/wave4/imRegionalControllers.test.ts	3651	4805	6733
+src/agent/wave4/imRegionalHandover.test.ts	4115	4039	5486
+src/agent/wave4/imRegionalLive.test.ts	3403	4110	5535
+src/agent/wave4/imRegionalNotification.test.ts	909	989	1435
+src/agent/wave4/imRegionalOffer.test.ts	16910	20169	29881
+src/agent/wave4/imRegionalPersonalOffer.test.ts	12421	14182	20931
+src/agent/wave4/imRegionalPush.test.ts	1013	1225	1647
+src/agent/wave4/imRegionalReadRuntime.test.ts	1070	1247	1868
+src/agent/wave4/imRegionalRuntimeCore.test.ts	9589	11025	17031
+src/agent/wave4/imRegionalTeamOffer.test.ts	46545	52127	62672
+src/agent/wave4/imRegionalWechat.test.ts	7358	8127	13323
+src/agent/wave4/imRegionalWindowAttachCore.test.ts	9219	11171	15082
+src/agent/wave4/imRegionalWiring.test.ts	13728	16438	25186
+src/agent/wave4/imTeammateTransportBridge.test.mjs	7311	8997	10736
+src/agent/wave4/inputContentEditAdmission.test.ts	8558	9206	12394
+src/agent/wave4/localAgentAccess.test.ts	512	570	811
+src/agent/wave4/localAgentReadOwner.test.ts	4696	4795	6661
+src/agent/wave4/localGroupRoomsRuntime.test.ts	22802	23166	41095
+src/agent/wave4/lspWriteOwner.test.ts	12520	14450	19741
+src/agent/wave4/maintenanceReceiptKindsCore.test.ts	443	537	725
+src/agent/wave4/maintenanceRuntime.test.ts	13339	13877	19887
+src/agent/wave4/maintenanceSupervisorProcessCore.test.ts	36826	50997	1024
+src/agent/wave4/maintenanceTreeObserverCore.test.ts	3299	3470	397
+src/agent/wave4/marketIdleUpgrade.test.ts	9842	11288	16388
+src/agent/wave4/marketRemovalOwner.test.ts	5699	7249	8955
+src/agent/wave4/marketShareRuntimeCore.test.ts	7292	8827	12145
+src/agent/wave4/marketShareSessions.test.ts	6410	8155	12710
+src/agent/wave4/mediaBufferIngress.test.ts	4861	4841	7663
+src/agent/wave4/mediaCleanupParticipantsCore.test.ts	753	997	1111
+src/agent/wave4/mediaCleanupProtectionCore.test.ts	180	214	292
+src/agent/wave4/mediaDraftProtector.test.ts	3949	4483	6159
+src/agent/wave4/mediaFileGrants.test.ts	5816	6352	7712
+src/agent/wave4/mediaProtectionInventory.test.ts	4780	5348	7938
+src/agent/wave4/mediaRemoteCleanup.test.ts	19781	15806	34082
+src/agent/wave4/memberControlRuntime.test.ts	6153	7307	9854
+src/agent/wave4/modelExecutionRuntime.test.ts	6160	6908	10199
+src/agent/wave4/modelProvidersBridge.test.ts	8397	8439	13671
+src/agent/wave4/modelServicesCore.test.ts	5944	7203	9726
+src/agent/wave4/nativeOAuthSessions.test.ts	11905	12604	16279
+src/agent/wave4/nodeAdaptersRuntime.test.ts	5584	6795	9943
+src/agent/wave4/o2bSharedTasksWiring.test.ts	23234	28611	32554
+src/agent/wave4/plugin43/answers.test.ts	8098	9283	13953
+src/agent/wave4/plugin43/approval.test.ts	18803	20234	30539
+src/agent/wave4/plugin43/cardDelivery.test.ts	7315	8734	11918
+src/agent/wave4/plugin43/cards.test.ts	4981	5140	7618
+src/agent/wave4/plugin43/contributionDevicePublication.test.ts	33346	38281	54774
+src/agent/wave4/plugin43/contributionExecutionCore.test.ts	76484	90255	128553
+src/agent/wave4/plugin43/contributionHandoffReceiptCore.test.ts	525	660	829
+src/agent/wave4/plugin43/contributionHandoffSourceCore.test.ts	17439	19492	29583
+src/agent/wave4/plugin43/contributionHostExit.test.ts	2241	1894	3609
+src/agent/wave4/plugin43/contributionPublicEntries.test.ts	18949	23019	28911
+src/agent/wave4/plugin43/contributionSessionPublication.test.ts	37015	39258	58725
+src/agent/wave4/plugin43/contributionSessionQueries.test.ts	36555	39031	62837
+src/agent/wave4/plugin43/deviceAnswer.test.ts	9083	10953	15420
+src/agent/wave4/plugin43/handoff.test.ts	19125	18729	31995
+src/agent/wave4/plugin43/library.test.ts	23859	24857	64334
+src/agent/wave4/plugin43/libraryGrant.test.ts	5172	5696	7497
+src/agent/wave4/plugin43/libraryGrantRevocationCore.test.ts	2844	3412	4625
+src/agent/wave4/plugin43/lifecycle.test.ts	8964	9919	15813
+src/agent/wave4/plugin43/mailRemote.test.ts	4193	5033	7223
+src/agent/wave4/plugin43/marketReceiver.test.ts	8747	10231	14835
+src/agent/wave4/plugin43/marketTicket.test.ts	14353	16664	22628
+src/agent/wave4/plugin43/origin.test.ts	2340	2782	4347
+src/agent/wave4/plugin43/packages.test.ts	7836	9366	12580
+src/agent/wave4/plugin43/reviews.test.ts	2941	3439	4955
+src/agent/wave4/plugin43/taskRoute.test.ts	20455	20317	30850
+src/agent/wave4/plugin43/transfers.test.ts	6410	6685	9087
+src/agent/wave4/plugin43/usage.test.ts	15401	15944	26692
+src/agent/wave4/pluginContribRuntime.test.ts	6520	6902	8971
+src/agent/wave4/pluginCredentialRuntime.test.ts	2575	3028	4346
+src/agent/wave4/pluginOpsBridge.test.mjs	5690	6724	10317
+src/agent/wave4/productionOwnerPorts.test.ts	9651	11454	15780
+src/agent/wave4/projectOperationRuntime.test.ts	10349	17262	29277
+src/agent/wave4/providerGroup/accountActions.test.ts	4142	5017	6982
+src/agent/wave4/providerGroup/commandCore.test.ts	4456	5584	9130
+src/agent/wave4/providerGroup/configWrites.test.ts	3801	4176	7141
+src/agent/wave4/providerGroup/executionCore.test.ts	12300	14930	20836
+src/agent/wave4/providerGroup/openAiAccountSourcesCore.test.ts	3111	3656	4847
+src/agent/wave4/providerGroup/remoteManage.test.ts	2819	3275	4395
+src/agent/wave4/providerGuestCatalog.test.ts	6808	7310	10343
+src/agent/wave4/providerImportCommit.test.ts	14148	12721	22963
+src/agent/wave4/providerOAuthSessions.test.ts	5262	5305	7869
+src/agent/wave4/providerQuotaSessions.test.ts	4450	4800	6961
+src/agent/wave4/providerRouteBindings.test.ts	654	854	977
+src/agent/wave4/providerShareLocalPolicyCore.test.ts	1054	1249	1646
+src/agent/wave4/providerShareOwnerLocalCore.test.ts	1584	1920	2592
+src/agent/wave4/providerShareRunLimitsLocalCore.test.ts	310	373	505
+src/agent/wave4/recordEffects.test.ts	6465	7453	11140
+src/agent/wave4/recordFinalization.test.ts	9428	11548	19800
+src/agent/wave4/recordRecycle.test.ts	10171	12372	60163
+src/agent/wave4/restoreWorkspace.test.ts	17590	24330	90110
+src/agent/wave4/restoredNoticeOwner.test.ts	4877	5749	7763
+src/agent/wave4/roomGrantSource.test.ts	13134	14477	20659
+src/agent/wave4/runtimeOwners.test.ts	34363	35047	52909
+src/agent/wave4/senderOutboxOwner.test.ts	5282	5825	7408
+src/agent/wave4/sessionHistoryWriteCore.test.ts	10604	12283	20920
+src/agent/wave4/sessionImportAttachments.test.ts	11834	11176	21993
+src/agent/wave4/sessionImportRuntime.test.ts	8894	9123	15278
+src/agent/wave4/sessionRecordExecutionRuntime.test.ts	5862	6905	9597
+src/agent/wave4/sessionRecordsRuntime.test.ts	3078	3645	4938
+src/agent/wave4/sessionToolsBridge.test.mjs	9765	11833	15993
+src/agent/wave4/sessionWriteRuntime.test.ts	9239	9237	14560
+src/agent/wave4/setupMigrationCore.test.ts	562	550	1015
+src/agent/wave4/shareImportDrafts.test.ts	5116	5964	8397
+src/agent/wave4/sshAccessOwner.test.ts	4132	4648	6393
+src/agent/wave4/sshCodexStatus.test.ts	4619	5485	7784
+src/agent/wave4/sshDirectoryGrant.test.ts	6325	7902	4739
+src/agent/wave4/sshDraftGrant.test.ts	4578	5624	8988
+src/agent/wave4/sshKeyReadOwner.test.ts	2083	3059	3324
+src/agent/wave4/sshPendingRuntime.test.ts	4507	5452	7350
+src/agent/wave4/taskRepositoryCore.test.ts	1342	3003	7969
+src/agent/wave4/taskSharingCore.test.ts	12302	13397	22160
+src/agent/wave4/taskWorkspaceCore.test.ts	2380	4855	12308
+src/agent/wave4/userIssuesRuntime.test.ts	2868	3433	4683
+src/agent/wave4/wallpaperRuntime.test.ts	4070	4462	6526
+src/agent/wave4/workerCollaborationCore.test.ts	8155	10182	14232
+src/agent/wave4/workerRoleRuntime.test.ts	5286	6395	8563
+src/agent/wave4/workspaceJobOwner.test.ts	6612	5969	8409
+src/agent/wave4/writableDirectoryRuntime.test.ts	3962	4693	6441
+src/agent/windows-cutover-path-identity.test.ts	1490	9925	1521
+src/agent/windows-production-cutover.test.ts	583	1619	2657
+src/agent/worktree-leases.test.mjs	23588	21889	37491
+src/agent/worktree-registry-write-guard.test.ts	732	845	1101
+src/agent/worktree-restore-helper.test.ts	1159	1395	1897
+src/agent/worktree-restore-plan.test.ts	410	462	634
+src/agent/worktree-status-read.test.ts	238	381	642
+src/api-token.test.mjs	210	262	395
+src/app-shortcuts-file.test.ts	1376	1651	2183
+src/archived-input.test.mjs	25599	24389	51788
+src/assembly/account-lifecycle-stage5.test.ts	290	330	445
+src/assembly/account-record-operations-stage5.test.ts	7842	7763	12039
+src/assembly/account-restored-notice.test.ts	9518	11423	15480
+src/assembly/agent-termination-executor.test.ts	510	1040	1736
+src/assembly/analytics-disable.test.mjs	2544	3037	4060
+src/assembly/analytics.test.mjs	2424	2938	3967
+src/assembly/bot-creation-avatar-late-receipt.test.ts	12673	15087	24415
+src/assembly/bot-creation-avatar-production.test.ts	13261	14647	22409
+src/assembly/bot-creation-avatar.test.ts	13636	15361	25681
+src/assembly/bot-creation-draft.test.ts	10998	13267	21359
+src/assembly/bot-resources-collab-stage5.test.ts	2804	3370	4975
+src/assembly/cloud-instance-directory.test.ts	9596	11617	15672
+src/assembly/cloud-login-chat-operations-stage5.test.ts	559	667	908
+src/assembly/cloud-settings-operations-stage5.test.ts	370	432	595
+src/assembly/companion-live.test.ts	15915	16226	26911
+src/assembly/companion-profile-remote-create.test.ts	4599	5574	7526
+src/assembly/composer-draft-push.test.ts	12293	14755	20389
+src/assembly/composer-drafts-stage5.test.mjs	8258	8075	12477
+src/assembly/context.test.mjs	10241	12398	16765
+src/assembly/credentials-preferences-stage5.test.ts	391	464	637
+src/assembly/database-maintenance-executor.test.ts	22148	26848	36241
+src/assembly/database-maintenance.test.ts	9655	11491	15615
+src/assembly/device-command-executor.test.ts	693	820	1147
+src/assembly/device-file-actions-stage5.test.ts	846	981	1314
+src/assembly/device-git-review.test.ts	14819	16063	40151
+src/assembly/device-link-settings-observation.test.ts	8320	10079	13605
+src/assembly/device-operations-stage5.test.ts	594	713	969
+src/assembly/device-terminal-executor.test.ts	733	894	4387
+src/assembly/device-terminal-owner.test.ts	2847	3403	4591
+src/assembly/family-ports.test.ts	9107	11037	14901
+src/assembly/git-review-commands-stage5.test.ts	12898	19378	237893
+src/assembly/group-rooms-stage5.test.ts	4861	4696	7602
+src/assembly/hook-controls-p1.test.ts	26924	30347	46463
+src/assembly/hook-official-telegram-sync.test.ts	22876	24374	40990
+src/assembly/hook-shared-prefs-storage.test.ts	10577	8500	13924
+src/assembly/im-cold-settings.test.ts	15576	17765	26236
+src/assembly/im-domain.test.ts	895	1080	1469
+src/assembly/im-domestic-stage5.test.ts	1363	1650	2229
+src/assembly/im-hook-reads.test.ts	15760	19351	26486
+src/assembly/im-mount.test.ts	13202	15997	21614
+src/assembly/im-regional-close.test.ts	17462	19051	29758
+src/assembly/im-regional-combined.test.ts	15579	19109	26640
+src/assembly/im-regional-handover-recovery-process.test.ts	2222	129531	3636
+src/assembly/im-regional-production-process.test.ts	2300	82494	3763
+src/assembly/im-regional-restart-process.test.ts	2146	308823	3512
+src/assembly/im-regional-wecom-wechat-combined.test.ts	30793	34345	49241
+src/assembly/im-regional.test.ts	13063	15188	22721
+src/assembly/im-teammate-stage5.test.ts	4228	5100	6877
+src/assembly/import-project-operations.test.ts	11325	14013	28845
+src/assembly/llama-cpp-download.test.ts	10165	10004	17697
+src/assembly/llama-cpp-import.test.ts	3338	2490	5126
+src/assembly/llama-cpp-start.test.ts	4441	5184	5520
+src/assembly/llama-cpp.test.ts	6719	7502	10002
+src/assembly/local-agent-production.test.ts	28147	30916	37762
+src/assembly/local-agent.test.ts	19492	20173	28234
+src/assembly/m0a-empty-domains.test.ts	10622	12868	17374
+src/assembly/m0e-ports.test.ts	4185	5026	6634
+src/assembly/maintenance-drain.test.ts	9110	10859	21697
+src/assembly/maintenance-import-stage5.test.mjs	3326	3662	4958
+src/assembly/maintenance-schedule-mount.test.ts	11176	13963	20232
+src/assembly/maintenance-services.test.ts	4257	5146	6967
+src/assembly/maker-provider-auth.test.ts	48264	50036	82382
+src/assembly/market-sharing-stage5.test.ts	1492	1795	2423
+src/assembly/media-maintenance-stage5.test.ts	1639	1965	2631
+src/assembly/migration-progress.test.ts	3288	3963	5374
+src/assembly/models-ssh-mount.test.ts	11344	13741	18565
+src/assembly/native-oauth.test.ts	19421	20772	33846
+src/assembly/native-owner-events.test.ts	9109	11083	14913
+src/assembly/ollama-window.test.ts	9743	10938	14551
+src/assembly/orca-profile-operations.test.mjs	1332	1611	2214
+src/assembly/orca-saved-teams.test.ts	2268	2769	3701
+src/assembly/plugin-author.test.ts	9513	11528	15566
+src/assembly/plugin-automation-account.test.ts	931	1121	1520
+src/assembly/plugin-contributions-stage5.test.ts	4685	5630	8254
+src/assembly/plugin-handoff-author-stage5.test.ts	1093	1324	1784
+src/assembly/plugin-interactions-stage5.test.ts	1015	1222	1644
+src/assembly/plugin-lifecycle-stage5.test.ts	7560	8858	11798
+src/assembly/plugin-market-cached-icon-stage5.test.ts	15360	17156	20266
+src/assembly/plugin-market-icons-stage5.test.ts	564	685	801
+src/assembly/plugin-operations-mount.test.ts	14556	16590	23222
+src/assembly/plugin-publisher-confirm-stage5.test.ts	342	405	556
+src/assembly/plugin-ui.test.ts	11768	14182	19873
+src/assembly/plugins-mount.test.ts	10898	13059	19214
+src/assembly/privacy-consent.test.ts	35999	30672	52237
+src/assembly/production-owner-wiring.test.ts	11994	13725	24241
+src/assembly/profile-models-stage5.integration.test.mjs	1201	1440	1943
+src/assembly/project-imports.test.ts	9000	10899	14719
+src/assembly/provider-commands-stage5.test.ts	1115	1340	1817
+src/assembly/provider-directory.test.ts	12141	14927	26940
+src/assembly/provider-group-command.test.ts	7621	8219	13715
+src/assembly/provider-group-storage.test.ts	1801	1996	3307
+src/assembly/provider-settings-observation-link.test.ts	12480	14700	24188
+src/assembly/provider-share-lifecycle.test.ts	1882	2281	3079
+src/assembly/provider-share-local-policy.test.ts	2289	3111	3741
+src/assembly/provider-share-snapshot.test.ts	963	1166	1573
+src/assembly/remote-ssh-stage5.test.mjs	688	839	1300
+src/assembly/reply-scope.test.ts	8510	10249	13883
+src/assembly/request-document.test.ts	317	383	518
+src/assembly/review/artifactAssembly.test.ts	2627	2552	3661
+src/assembly/review/pdf-content.test.ts	2107	1791	3967
+src/assembly/review/pdf.test.ts	11673	13479	14776
+src/assembly/safe-storage.test.ts	13631	16307	23005
+src/assembly/saved-settings.test.ts	8112	9912	13247
+src/assembly/schedule-hook-executor.test.ts	926	1121	1720
+src/assembly/schedule-template-stage5.test.ts	7875	9332	13427
+src/assembly/self-hosted-relay-command-http.test.ts	7231	7671	12234
+src/assembly/self-hosted-relay-executor.test.ts	731	868	1214
+src/assembly/self-hosted-relay-owner-http.test.ts	39422	37923	62255
+src/assembly/self-hosted-relay-owner.test.ts	5336	5578	9045
+src/assembly/session-branches.test.ts	18041	20544	31723
+src/assembly/session-control.test.ts	2728	3239	4483
+src/assembly/session-history-create.test.ts	32670	33135	41210
+src/assembly/session-history-ops.test.ts	14538	16389	23187
+src/assembly/session-history-restore.test.ts	3567	4300	6131
+src/assembly/session-history-tree.test.ts	5813	6146	9019
+src/assembly/session-model-preference.test.mjs	2147	2602	3511
+src/assembly/session-mutations.test.ts	35338	34827	48071
+src/assembly/session-record-finalization.test.ts	20871	22357	37669
+src/assembly/session-record-writes.test.ts	15884	18540	26727
+src/assembly/session-records-mount.test.ts	6351	7699	10339
+src/assembly/session-share-import.test.ts	15408	16824	23295
+src/assembly/session-tools-stage5.test.ts	2622	3008	4431
+src/assembly/sessions-mount.test.ts	10859	12211	17259
+src/assembly/settings-observation-links.test.ts	16218	18548	36869
+src/assembly/setup-remaining-settings.test.ts	3353	4021	5364
+src/assembly/shared-tasks-stage5.test.ts	7868	7999	9375
+src/assembly/ssh-directory-operations-stage5.test.mjs	2288	2629	3263
+src/assembly/task-copy-receiver.test.ts	11724	14120	21800
+src/assembly/task-copy.test.ts	84476	82182	127050
+src/assembly/w42-maintenance-m2a-stage5.test.ts	13241	16640	24120
+src/assembly/w42-maintenance-m2b-stage5.test.ts	18548	17831	29312
+src/assembly/wave4-account-safety.test.mjs	4444	5340	7160
+src/assembly/wave4-account-safety.test.ts	10109	11874	16551
+src/assembly/wave4-bot-group-get-history.test.ts	28337	28181	35298
+src/assembly/wave4-bot-group-get-route.test.ts	33667	36461	45407
+src/assembly/wave4-bot-group-get.test.ts	7586	6759	11518
+src/assembly/wave4-bot-lifecycle.test.ts	11128	12976	18707
+src/assembly/wave4-bot-official-assignments.test.ts	5051	6112	8257
+src/assembly/wave4-bot-profiles.test.ts	11873	14518	19660
+src/assembly/wave4-bot-records.test.ts	14873	16953	24907
+src/assembly/wave4-chat-attachments-clear.test.ts	16406	19629	26885
+src/assembly/wave4-cloud-rooms.test.ts	17428	20478	29387
+src/assembly/wave4-cloud-windows.test.ts	15941	19258	27238
+src/assembly/wave4-credentials.test.ts	13048	15794	20929
+src/assembly/wave4-device-ops.test.ts	55713	61369	89043
+src/assembly/wave4-device-traffic.test.ts	12174	14500	21624
+src/assembly/wave4-group-rooms-cloud2.test.ts	18870	21047	30918
+src/assembly/wave4-group-rooms-local.test.ts	29016	31350	40151
+src/assembly/wave4-group-rooms.test.ts	23370	25208	38816
+src/assembly/wave4-im-pairing-personal.test.ts	25669	28436	34713
+src/assembly/wave4-im-pairing.test.ts	17633	19190	26050
+src/assembly/wave4-im-regional-production.test.ts	8538	10344	13971
+src/assembly/wave4-im-regional-registration.test.ts	12299	14112	18867
+src/assembly/wave4-im-regional.test.ts	16032	18129	25928
+src/assembly/wave4-im-settings.test.ts	21959	23357	33623
+src/assembly/wave4-im-window-registration.test.ts	12037	14002	19198
+src/assembly/wave4-input-queue.test.ts	11382	12947	19043
+src/assembly/wave4-maintenance.test.ts	16146	18035	27477
+src/assembly/wave4-market.test.ts	19068	22797	30345
+src/assembly/wave4-media-appearance.test.ts	11141	13387	18764
+src/assembly/wave4-media.test.ts	16002	17716	27348
+src/assembly/wave4-model-providers.test.mjs	20618	20976	31601
+src/assembly/wave4-plugin-author-review.test.ts	13774	15930	22217
+src/assembly/wave4-plugin-card-action.test.ts	18874	20224	29910
+src/assembly/wave4-plugin-confirmations.test.ts	20785	21141	30398
+src/assembly/wave4-plugin-interaction-d3.test.ts	23528	26115	44568
+src/assembly/wave4-plugin-interaction.test.ts	36874	45200	80053
+src/assembly/wave4-plugin-lifecycle.test.ts	13223	15368	21996
+src/assembly/wave4-plugin-local-packages.test.ts	15095	16870	23911
+src/assembly/wave4-plugin-panels.test.ts	13969	16058	22669
+src/assembly/wave4-plugin-publisher.test.ts	16371	18080	26784
+src/assembly/wave4-plugin-reuse-account.test.ts	14409	16548	23263
+src/assembly/wave4-r0-empty-domains.test.ts	9640	11683	15773
+src/assembly/wave4-result-fields.test.ts	557	669	912
+src/assembly/wave4-session-history.test.ts	17704	19657	31941
+src/assembly/wave4-session-records.test.ts	21916	21732	34657
+src/assembly/wave4-session-tools.test.mjs	10202	12299	16683
+src/assembly/wave4-session-tools.test.ts	14805	18043	27477
+src/assembly/wave4-ssh-directory-lease.test.ts	12571	30021	21247
+src/assembly/wave4-ssh.test.ts	32941	36833	49014
+src/assembly/wave4-task-sharing.test.ts	12090	15365	20486
+src/assembly/wave4-wallpaper.test.ts	12926	15218	21757
+src/assembly/wave4-wiring.test.ts	4239	5152	6948
+src/assembly/wave4-worker-lifecycle.test.ts	19224	20491	73378
+src/assembly/wave4-worktree-recycle-branch-pref.test.ts	18923	23100	32389
+src/assembly/windows-llama-recovery.test.ts	1429	1632	4610
+src/assembly/wiring-services.test.ts	8613	10421	14054
+src/assembly/worker-roles-stage5.test.ts	600	706	962
+src/assembly/workspace-maintenance-prod-wiring.test.ts	43629	46865	60823
+src/assembly/workspace-maintenance-real-host-cold-start-hold.test.ts	152653	133713	2101
+src/assembly/workspace-maintenance-real-host-cold-start-recovery.test.ts	168538	226676	2188
+src/assembly/workspace-maintenance-real-host-handover-recovery.test.ts	145907	185443	1874
+src/assembly/workspace-maintenance-real-host-restart.test.ts	99355	160855	1892
+src/assembly/workspace-maintenance-real-host-unsupervised.test.ts	108674	91544	149152
+src/assembly/workspace-maintenance-writes.test.ts	10031	9617	14813
+src/assembly/workspace-startup-progress.test.ts	3869	4370	6607
+src/assembly/worktree-automation-mount.test.ts	14834	17791	30972
+src/auth-fetch.test.mjs	815	778	1310
+src/auth/account-switch.test.mjs	2445	3219	4057
+src/auth/device-identity.test.mjs	239	288	392
+src/auth/device-link-registration.test.mjs	724	870	1174
+src/auth/local-mode.loopback.test.mjs	2535	3054	4166
+src/auth/local-mode.test.ts	1086	1440	1836
+src/auth/login-flow.test.mjs	2887	3434	4880
+src/auth/login.loopback.test.mjs	4466	5080	6477
+src/auth/login.test.mjs	271	326	445
+src/auth/logout.test.mjs	221	265	360
+src/auth/refresh.test.mjs	399	478	631
+src/auth/startup-owner.test.mjs	1492	1856	2671
+src/boot-cli.test.mjs	65230	78013	103273
+src/boot-env.test.mjs	2292	2139	3221
+src/boot-settings.test.mjs	890	606	1252
+src/boundary.test.mjs	7172	9478	11753
+src/browser-backend-native-parity.test.ts	2873	3470	4683
+src/browser-open.test.mjs	118	141	193
+src/chat.interactions.test.mjs	5691	6838	9473
+src/chat.test.mjs	1494	1799	2435
+src/chromium-proxy.test.mjs	4376	5164	7026
+src/cli-help.test.ts	152	180	247
+src/cloud-guest-commands.test.ts	212	264	406
+src/create-session-request.test.mjs	1506	1828	2463
+src/credentials/snapshot-codec.test.ts	436	492	838
+src/credentials/store.test.mjs	531	1896	1657
+src/device-link-abort-session.test.ts	12282	15087	27482
+src/device-link-delivery.test.ts	8038	9377	20582
+src/device-link-usage-plugins.test.mjs	7233	8648	11982
+src/device-link.test.mjs	27870	30851	53346
+src/device-link/desktop-owned-settings.test.ts	7166	9470	12447
+src/device-link/fsDomainKey.test.ts	1267	1216	1977
+src/device-link/guarded-outbound.test.ts	7384	8928	18200
+src/device-link/receivedCatalogTransportCore.test.ts	7102	8648	13215
+src/device-link/selfHostedRelayCommandCore.test.ts	274	334	445
+src/device-link/selfHostedRelayHostCore.test.ts	13693	13616	27225
+src/device-link/selfHostedRelayReturnWatch.test.ts	166	210	258
+src/device-link/selfHostedRelayStateCore.test.ts	785	894	1271
+src/device-link/settingsAttestation.test.ts	653	738	996
+src/device-link/settingsObservationCore.test.ts	288	347	473
+src/device-link/settingsOwnershipCore.test.ts	303	361	495
+src/device-link/taskCopyPeerAttachmentCore.test.ts	18258	20108	40618
+src/device-link/taskCopyTransportCore.test.ts	9477	10992	20542
+src/discord-lifecycle.test.mjs	2816	3451	4548
+src/discord-rest.test.mjs	1733	2657	3115
+src/events.test.mjs	2412	2905	3965
+src/feishu.test.mjs	3276	3942	5323
+src/ghost-mirrors-readonly.test.mjs	6328	7301	10770
+src/ghost-mirrors-routes.test.mjs	2889	3516	4740
+src/ghost-setup-broker-readonly.test.mjs	5852	7196	10141
+src/git-context/git-watch.test.ts	8609	10298	13993
+src/git-context/github.test.ts	12657	14175	18267
+src/host-confirmations-scoped.test.ts	280	336	455
+src/host-package-ascii.test.ts	457	540	733
+src/host-package-ci.test.ts	609	3313	697
+src/host-package-prune.test.ts	230	343	577
+src/host-package-tree-observer.test.ts	359	1523	308
+src/host-tools.test.mjs	6689	7910	10808
+src/im-binding-transactions.test.mjs	5784	7290	9669
+src/im-cli-errors.test.mjs	102	123	167
+src/im-client-control.test.mjs	4448	5283	7204
+src/im-controller-write-guards.test.mjs	2321	2868	3683
+src/ipc-bindings/batch2-families.test.mjs	11503	11914	17305
+src/ipc-bindings/batch3-families.test.mjs	11674	12340	17751
+src/ipc-bindings/batch4a-families.test.mjs	12513	13545	19599
+src/ipc-bindings/batch4b-ghosts.test.mjs	4159	4763	6528
+src/ipc-bindings/batch4b6-ghost-projections.test.ts	9176	10825	14522
+src/ipc-bindings/batch4c1-plugin-market.test.mjs	1043	1264	1745
+src/ipc-bindings/batch4d1-skillhub.test.mjs	3827	4377	6915
+src/ipc-bindings/batch4d2-skillhub.test.mjs	4195	4799	7210
+src/ipc-bindings/batch4d3-install.test.mjs	6719	7618	10875
+src/ipc-bindings/batch4d3-uninstall.test.mjs	11020	12107	17236
+src/ipc-bindings/batch4d4-convergence-probe.test.mjs	4160	5191	7216
+src/ipc-bindings/batch4d4-regressions.test.mjs	991	1205	1644
+src/ipc-bindings/batch4d4-round3-publication.test.mjs	11112	12509	19281
+src/ipc-bindings/batch4d4-skillhub.test.mjs	3785	4389	6363
+src/ipc-bindings/batch4d5-publication-commands.test.ts	8427	10123	13856
+src/ipc-bindings/batch4f-goal.test.mjs	31358	31235	44125
+src/ipc-bindings/batch4f2-learn-ipc.test.ts	17595	17865	27488
+src/ipc-bindings/batch4f3-1-background-task-control.test.ts	8270	9728	13854
+src/ipc-bindings/batch4f3-10-chat-embedding.test.ts	7992	9631	13043
+src/ipc-bindings/batch4f3-2-session-stop.test.ts	15884	17441	23152
+src/ipc-bindings/batch4g1b-billing.test.mjs	7627	9184	12415
+src/ipc-bindings/batch4g3-provider-catalog.test.ts	7571	9049	12258
+src/ipc-bindings/batch4g3b2-provider-custom.test.ts	185969	190577	266664
+src/ipc-bindings/batch4g5a-provider-plugin.test.mjs	8335	9871	13583
+src/ipc-bindings/batch4g5b-agent-binaries.test.ts	9263	10966	14771
+src/ipc-bindings/batch4g5c2-auxiliary-models.test.ts	19070	20857	29335
+src/ipc-bindings/batch4g6b-provider-group.test.ts	10821	12741	18449
+src/ipc-bindings/batch4g6c-provider-group-runtime.test.ts	19683	20370	32526
+src/ipc-bindings/batch4g6c2-received-shares.test.ts	10103	11734	16734
+src/ipc-bindings/batch5a-scheduler.test.mjs	7045	7730	10647
+src/ipc-bindings/batch5a3-schedule-reads.test.ts	8391	10147	13718
+src/ipc-bindings/batch5b-bot-im-settings.test.mjs	17639	20103	28907
+src/ipc-bindings/batch5b-hold-provider-migration.test.mjs	11858	12993	18069
+src/ipc-bindings/batch5b-im-backfill.test.mjs	2567	3083	4154
+src/ipc-bindings/batch5b-im-visibility.test.mjs	4674	5664	7646
+src/ipc-bindings/batch5c1b-bot-directory.test.mjs	11562	12665	19002
+src/ipc-bindings/batch5c1c-bot-profiles.test.mjs	14817	16452	25131
+src/ipc-bindings/batch5c1c-provider-projection.test.mjs	18256	18525	29293
+src/ipc-bindings/batch5c2-outbox-review.test.mjs	3632	4331	5932
+src/ipc-bindings/batch5c2-outbox.test.mjs	3318	3912	5467
+src/ipc-bindings/batch5d-subscription-memory.test.mjs	9157	11008	14881
+src/ipc-bindings/batch5e1b-im-binding-reads.test.ts	8279	9817	13316
+src/ipc-bindings/batch5e1c-im-binding-revoke.test.ts	9150	10929	15476
+src/ipc-bindings/batch5f-turn-active.test.mjs	9692	11196	16548
+src/ipc-bindings/batch5g2-bot-resources.test.ts	28649	30173	47910
+src/ipc-bindings/batch5g4a-local-db-records.test.ts	14664	15562	22252
+src/ipc-bindings/batch5g4b3a1-session-reads.test.ts	11049	12052	17535
+src/ipc-bindings/batch6a-git-worktree-guards.test.mjs	9399	13427	23930
+src/ipc-bindings/batch6a-git-worktree.test.mjs	4360	5297	7840
+src/ipc-bindings/batch6b-git-worktree.test.ts	47858	63470	99543
+src/ipc-bindings/batch6c1a-worktree-lifecycle.test.ts	38417	46480	153656
+src/ipc-bindings/batch6f-memory-settings.test.ts	7500	8616	11685
+src/ipc-bindings/batch6ig-cloud-computer.test.mjs	4688	5617	7640
+src/ipc-bindings/batch6j-media.test.ts	8029	9657	12669
+src/ipc-bindings/batch6k2-git-review.test.ts	27777	36858	90386
+src/ipc-bindings/batch6k3-git-review-ssh.test.ts	21158	35452	169552
+src/ipc-bindings/batch6m5-companion-cloud.test.ts	12545	14787	20576
+src/ipc-bindings/batch6p1-owner-location.test.ts	8197	10198	14268
+src/ipc-bindings/batch6p3-profile.test.ts	8917	10523	14451
+src/ipc-bindings/batch6q1-builtin-api-key.test.ts	8026	9695	13150
+src/ipc-bindings/batch6q2-builtin-api-key.test.ts	8117	9874	13392
+src/ipc-bindings/billing-writes.test.ts	7769	9394	12689
+src/ipc-bindings/bot-profiles-get.test.ts	8922	10615	15124
+src/ipc-bindings/companion-profile-recovery.test.ts	13902	14222	17983
+src/ipc-bindings/companion-profile.test.ts	22930	22233	53596
+src/ipc-bindings/hibernate-worktree.test.ts	18713	21087	86627
+src/ipc-bindings/hidden-chat-groups.test.ts	4039	4859	6757
+src/ipc-bindings/input-queue-move.test.ts	7478	9052	12228
+src/ipc-bindings/maker-at-context.test.ts	8722	10788	14716
+src/ipc-bindings/maker-memory-entries.test.ts	7337	8396	11616
+src/ipc-bindings/media-plan.test.ts	8098	9716	13040
+src/ipc-bindings/orca-worker-index.test.ts	11486	13378	20091
+src/ipc-bindings/plugin-background-tasks.test.ts	3524	4199	5646
+src/ipc-bindings/plugin-usage-history.test.ts	7879	9542	12908
+src/ipc-bindings/remote-ssh-preferences.test.ts	11185	12618	17602
+src/ipc-bindings/remote-ssh.test.mjs	136240	40050	47245
+src/ipc-bindings/stage5-wave2-reads.test.ts	10766	12565	18014
+src/ipc-bindings/terminal.test.ts	715	864	1171
+src/ipc-bindings/title-prompt.test.ts	11978	13907	18972
+src/ipc-bindings/worktree-restore-status.test.ts	11051	14513	37191
+src/ipc-route.test.mjs	18344	18919	29773
+src/ipc/deletion-reply.test.ts	5118	6021	8447
+src/ipc/deletion-wiring.test.ts	10048	12278	16661
+src/ipc/document-lifetime.test.mjs	3388	4114	5522
+src/ipc/document-scope-contracts.test.mjs	3484	4186	5693
+src/ipc/regional-handover.test.mjs	7358	8480	12071
+src/loaders/raw-hook.test.mjs	920	801	1142
+src/loaders/test-slow-fs.test.ts	4772	9264	5677
+src/macos-system-proxy.test.mjs	471	531	789
+src/maintenance-drain.test.ts	674	812	1102
+src/maintenance-observer.test.ts	16287	16316	19986
+src/maintenance-restart.test.ts	155	181	250
+src/managed-stop.test.ts	2595	3121	4238
+src/official-companion-routing.test.ts	5839	6957	9893
+src/official-settings-file.test.ts	2466	3167	3998
+src/official-telegram-connection.test.mjs	4839	5329	6860
+src/official-telegram-project-ports.test.ts	4375	5317	7197
+src/outbound-proxy.test.mjs	339	405	556
+src/owner-event-stream.test.mjs	9131	10789	14286
+src/platform/client-handoff.test.mjs	111	131	180
+src/platform/im-task-defaults.test.ts	4069	4941	6637
+src/platform/maintenance-directory-picker.test.ts	2983	3651	5021
+src/platform/plugin-pick-dialog.test.ts	3069	3698	4992
+src/platform/plugin-workspace-request.test.ts	5337	5385	8606
+src/platform/power.test.mjs	129	150	218
+src/platform/tools.test.mjs	4903	5933	7872
+src/plugins-installed.test.mjs	1205	1464	1945
+src/plugins.test.mjs	6510	7926	17296
+src/plugins/app-context.test.ts	482	584	789
+src/plugins/chromium-readiness.test.mjs	358	422	580
+src/plugins/chromium-sandbox.test.mjs	735	888	1204
+src/plugins/deferred-restart.test.ts	29308	33038	44731
+src/plugins/domain-plugin-status.test.mjs	4484	4446	6342
+src/plugins/forgeInstallCore.test.ts	2118	2566	3507
+src/plugins/gateway-delivery.test.mjs	2345	2843	3845
+src/plugins/ghost-new-task-route.test.ts	2231	2676	3627
+src/plugins/library-maintenance.test.ts	22769	27039	122714
+src/plugins/mail-cards.test.mjs	6150	7278	10675
+src/plugins/managed-skills.test.mjs	22992	23122	42682
+src/plugins/market-deferred-install.test.ts	6577	7894	11741
+src/plugins/market-ledger-concurrency.test.ts	5153	5333	8981
+src/plugins/marketServiceOwner.test.ts	9238	10165	16154
+src/plugins/official-model-pages.test.mjs	43832	47428	48024
+src/plugins/plugin-engines.test.mjs	9095	10717	15554
+src/plugins/plugin-storage-lock.test.ts	7074	7304	9678
+src/plugins/pluginCindyImageCore.test.ts	10048	10731	18167
+src/plugins/pluginCindySearchCore.test.ts	10369	11514	15267
+src/plugins/pluginCindyVideoCore.test.ts	13114	15897	21459
+src/plugins/pluginDeviceSync.test.ts	11000	13000	18000
+src/plugins/pluginNativeUiCore.test.ts	550	655	887
+src/plugins/pluginOneshotTextCore.test.ts	483	579	794
+src/plugins/pluginPipeCore.test.ts	12151	15440	20678
+src/plugins/pluginPipeQueryCore.test.ts	175246	240793	256364
+src/plugins/pluginTaskQueue.test.ts	6796	8199	10951
+src/plugins/post-uninstall-cleanup.test.mjs	135	161	220
+src/plugins/presweep/libraryOperations.test.ts	4710	5666	8747
+src/plugins/presweep/libraryRecovery.test.ts	2279	2723	3673
+src/plugins/profile-pause.test.mjs	11533	12619	19126
+src/plugins/remote-management-classic.test.mjs	7626	9289	12852
+src/plugins/remote-management.test.mjs	11683	13647	19010
+src/plugins/reusable-accounts.test.ts	6354	7536	10367
+src/plugins/roster-refresh-after-record.test.mjs	6396	7881	10659
+src/plugins/view-session.test.ts	1104	1325	1802
+src/profile-path.test.mjs	128	155	211
+src/profile-settings.test.mjs	1868	2141	2977
+src/project-icon.test.mjs	2472	3012	3947
+src/project-search-transport.test.ts	3480	4176	5647
+src/project-search.test.ts	1272	1396	412
+src/providers-cli.test.ts	3167	3862	5268
+src/relaunch-activity.test.mjs	3137	3803	5144
+src/release-dependency-copies.test.mjs	123	148	201
+src/release-harnesses.test.mjs	113	136	184
+src/release-region-markers.test.ts	3643	2781	5019
+src/release-region.test.mjs	5591	4782	7646
+src/remote-daemon-bridge.test.mjs	1384	1546	1965
+src/runtime-dependency-plugin.test.mjs	120	144	196
+src/server-api.test.mjs	637	771	1043
+src/server-window-binding.test.mjs	2971	3501	4781
+src/server.test.mjs	2954	3483	4872
+src/service.test.mjs	4749	5757	7770
+src/sessions.test.mjs	5251	6395	8523
+src/shared-tasks.test.ts	1610	1944	2647
+src/sidebar-settings-change.test.ts	1614	1769	2186
+src/skills/learn-apply.test.ts	2851	3496	4814
+src/snapshot-process.test.mjs	1464	1466	2242
+src/ssh/deviceControllerOwner.test.ts	11125	13919	16368
+src/ssh/deviceHostConfigCore.test.ts	1213	1452	2225
+src/ssh/directory-write-lease.test.mjs	3365	3726	5581
+src/ssh/host-key-store.test.mjs	6785	5804	9559
+src/ssh/owned-managers.test.mjs	3791	6118	656
+src/ssh/owned-runtime.test.mjs	1091	1289	1797
+src/startup-account.test.mjs	24357	54570	70035
+src/telegram-runtime-regional.test.ts	6514	7860	10982
+src/telegram-runtime-wave4-ports.test.ts	4890	5930	8043
+src/telegram.test.mjs	15502	18110	23936
+src/test-support/cleanup.test.mjs	129	155	210
+src/test-support/esm-import-specifier.test.ts	135	164	222
+src/test-support/hook-plugin-fixture.test.mjs	758	919	1241
+src/test-support/regional-im-process-boundary.test.ts	956	801	1450
+src/typed-error.test.mjs	1114	1202	1871
+src/ui-text.test.mjs	298	352	480
+src/unattended/assistant.test.mjs	117	140	191
+src/unattended/cli.test.mjs	265	308	424
+src/unattended/desktop.test.mjs	1498	1506	906
+src/unattended/native.test.mjs	362	12529	233
+src/web-shim.test.mjs	2781	3322	4541
+src/window-terminal.test.ts	2719	3164	4545

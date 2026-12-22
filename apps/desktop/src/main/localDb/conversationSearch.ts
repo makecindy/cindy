@@ -1,7 +1,9 @@
+import { isSearchableSession } from '@cindy/maker-shared/session-identity';
+import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { matchesPluginSessionSource, parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_SESSION_SOURCE_SQL } from './sessionQueries.js';
 import { normalizeTaskTags } from '@cindy/maker-shared';
-import { matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
+import { conversationSearchStatusScope, matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
 import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 import { directRoomSourceId } from '../companion-cloud/directRoom.js';
@@ -62,7 +64,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 type SessionRow = Pick<typeof sessions.$inferSelect,
   | 'id' | 'title' | 'workingDir' | 'projectDir' | 'workspaceKind' | 'remoteHostId'
-  | 'agentKind' | 'status' | 'source' | 'orcaRole' | 'parentSessionId'
+  | 'agentKind' | 'status' | 'source' | 'orcaRole' | 'orcaRemoteLead' | 'parentSessionId'
   | 'userSendAt' | 'updatedAt' | 'createdAt' | 'pinnedAt' | 'clearedAt'
 > & {
   companionJson: string | null;
@@ -155,6 +157,9 @@ export async function searchConversations(
       return row.pinnedAt != null || (key != null && pinned.has(key));
     });
   }
+  sessionRows = sessionRows.filter(row => isSearchableSession({
+    ...row, orcaRemoteLead: parseOrcaRemoteLead(row.orcaRemoteLead),
+  }, filters.status));
   if (sessionRows.length === 0) {
     return {
       query,
@@ -498,22 +503,12 @@ interface NormalizedConversationSearchFilters {
 
 function normalizeFilters(request: ConversationSearchRequest): NormalizedConversationSearchFilters {
   const input = request.filters ?? {};
-  const status = normalizeStatusFilter(input.status, request.includeArchived);
+  const status = conversationSearchStatusScope(request);
   const agentKind = normalizeAgentFilter(input.agentKind);
   const lastActivity = normalizeLastActivity(input.lastActivity);
   const sessionIds = normalizeSessionIds(input.sessionIds);
   const workingDirs = normalizeWorkingDirs(input.workingDirs);
   return { status, agentKind, lastActivity, sessionIds, workingDirs, pluginSource: input.pluginSource };
-}
-
-function normalizeStatusFilter(
-  value: ConversationSearchFilters['status'],
-  includeArchived: boolean | undefined,
-): ConversationSearchStatusFilter {
-  if (value === 'active' || value === 'archived' || value === 'all') return value;
-  if (includeArchived === true) return 'all';
-  if (includeArchived === false) return 'active';
-  return 'all';
 }
 
 function normalizeAgentFilter(value: ConversationSearchFilters['agentKind']): ConversationSearchAgentFilter {
@@ -609,6 +604,7 @@ async function listSearchableSessions(
       source: sessions.source,
       pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL,
       orcaRole: sessions.orcaRole,
+      orcaRemoteLead: sessions.orcaRemoteLead,
       parentSessionId: sessions.parentSessionId,
       userSendAt: sessions.userSendAt,
       updatedAt: sessions.updatedAt,

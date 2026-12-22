@@ -186,7 +186,7 @@ import {
 } from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
+import { claudeDoneUsageSnapshot, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -4326,7 +4326,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const settledDoneData = attachUnsettledUsageToSyntheticDone(doneData);
       eventQueue.push({
         type: 'status',
-        data: { status: 'Done', ...usageTracker.snapshot(), isRunning: false },
+        data: { status: 'Done', ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId), isRunning: false },
         source: 'claude-code',
       });
       const doneEvent: AgentEvent = {
@@ -5403,6 +5403,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 modelUsageStartsAtZeroQueries.has(currentQ),
               getLogTitle: () => lastSendTitle,
               tracker: usageTracker,
+              preserveUnmeasuredContext: !!configuredResumeSessionId,
               onSessionId: (sid) => {
                 if (sid && unacceptedForks.has(currentQ)) {
                   sdkSessionId = sid;
@@ -5464,10 +5465,10 @@ export class ClaudeCodeAgent extends BaseAgent {
               ...(autoCompactController
                 ? {
                     onUsageUpdate: (used, window) => {
+                      if (usageTracker.contextPredatesCompact) return;
                       autoCompactController.onUsageUpdate(used, window);
                     },
                     onCompactBoundary: () => {
-                      hostAutoCompactInFlight = false;
                       autoCompactController.onCompactBoundary();
                     },
                   }
@@ -6580,7 +6581,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             type: 'status',
             data: {
               status: 'Done',
-              ...usageTracker.snapshot(),
+              ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId),
               isRunning: false,
               ...steerDoneData,
             },

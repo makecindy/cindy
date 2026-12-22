@@ -169,6 +169,10 @@ export function hostCardDelivery(signal: () => AbortSignal = () => new AbortCont
   });
 }
 
+export function hostAgentRequests() {
+  return { invalidatePlugin() {}, userActionIssued() {}, busy: () => false, close() {} };
+}
+
 export function createGhostProductionCallbacks<Result>(options: {
   source?: URL;
   functions?: string[];

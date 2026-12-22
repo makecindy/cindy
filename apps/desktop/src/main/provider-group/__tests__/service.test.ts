@@ -1922,6 +1922,17 @@ describe('switching accounts between messages to balance quota', () => {
 });
 
 describe('onTurnError — one decision for every failure (failurePolicy)', () => {
+  it('keeps the current route and surfaces a gateway budget rejection', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    const signals = { errorStatus: 429, message: '{"error":{"type":"budget_exceeded","code":"429","budget":{"scope":"user"}}}' };
+    expect(h.service.mayHandleTurnError('s1', signals)).toBe(false);
+    await h.service.onTurnError('s1', signals, 7);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.fallback).toHaveBeenCalledTimes(1);
+  });
+
   it('returns an explicit shared-provider scope refusal without relocating or continuing', async () => {
     const h = harness();
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });

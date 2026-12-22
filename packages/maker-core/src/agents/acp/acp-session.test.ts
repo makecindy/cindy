@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { isAgentTaskToolCall, parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
@@ -351,7 +352,12 @@ describe('openAcpSession handshake', () => {
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
   });
 
-  it.each(['local', 'remote'] as const)('recovers an omitted child MCP result on the %s path', async mode => {
+  it.each([
+    ['local', ''],
+    ['remote', ''],
+    ['local', 'missing key'],
+    ['remote', 'missing key'],
+  ] as const)('recovers child MCP failure on the %s path with body %j', async (mode, content) => {
     const agent = createFakeAgent();
     const bucket = createMcpToolResultBucket();
     const server = 'fixture_tools';
@@ -369,7 +375,8 @@ describe('openAcpSession handshake', () => {
     bucket.record({ serverName: server, toolName: 'read', input: { key: 'sibling-output' },
       fullText: 'sibling receipt', isError: false });
     bucket.record({ serverName: server, toolName: 'read', input, fullText: 'missing key', isError: true });
-    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' }, 'child');
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
+      ...(content ? { content: [{ type: 'content', content: { type: 'text', text: content } }] } : {}) }, 'child');
     agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
       content: [{ type: 'content', content: { type: 'text', text: 'native sibling output' } }] }, 'sibling');
     await session.close();
@@ -383,7 +390,7 @@ describe('openAcpSession handshake', () => {
       childId: 'child', toolPhase: 'end', content: 'missing key', isError: true,
     }));
     expect(entries).toContainEqual(expect.objectContaining({
-      childId: 'sibling', toolPhase: 'end', content: 'native sibling output',
+      childId: 'sibling', toolPhase: 'end', content: 'native sibling output', isError: false,
     }));
     expect(bucket.size()).toBe(0);
   });
@@ -4599,6 +4606,53 @@ describe('AcpAgent (the acp engine)', () => {
     });
   });
 
+  it.each(['local', 'remote'] as const)('keeps complete MCP bodies and requires corroborated failure on the %s path', mode => {
+    const failure = '{"ok":false,"message":"denied"}';
+    const cases = [
+      { id: 'same-json', receipt: failure, receiptError: true,
+        body: '{ "message": "denied", "ok": false }', expected: true },
+      { id: 'near-input', receipt: 'denied', receiptError: true, body: 'denied', otherInput: true, expected: false },
+      { id: 'same-input-different-output', receipt: 'denied', receiptError: true, body: 'Exit code 1', expected: false },
+      { id: 'different-json', receipt: failure, receiptError: true,
+        body: '{"ok":true,"message":"denied"}', expected: false },
+      { id: 'different-text', receipt: 'denied', receiptError: true, body: ' denied ', expected: false },
+      { id: 'printed-exit', receipt: 'Exit code 1', receiptError: false, body: 'Exit code 1', expected: false },
+      { id: 'already-failed', receipt: 'denied', receiptError: false, body: 'native failure', status: 'failed', expected: true },
+      { id: 'interrupted', receipt: 'denied', receiptError: true, body: 'partial output', status: 'interrupted', expected: true },
+    ] as const;
+    for (const fixture of cases) {
+      const bucket = createMcpToolResultBucket();
+      const translator = new AcpUpdateTranslator({
+        blockIdPrefix: 'receipt-status', mcpServerNames: ['fixture'],
+        ...(mode === 'local' ? { takeMcpToolResult: bucket.take } : {}),
+      });
+      const input = { key: 'original' };
+      const started = translator.handleUpdate({
+        sessionUpdate: 'tool_call', toolCallId: fixture.id, name: 'fixture___read', rawInput: input,
+      });
+      bucket.record({
+        serverName: 'fixture', toolName: 'read',
+        input: 'otherInput' in fixture ? { key: 'different' } : input,
+        fullText: fixture.receipt, isError: fixture.receiptError,
+      });
+      const status = 'status' in fixture ? fixture.status : 'completed';
+      const update = translator.handleUpdate({
+        sessionUpdate: 'tool_call_update', toolCallId: fixture.id,
+        status: status === 'interrupted' ? 'in_progress' : status,
+        content: [{ type: 'content', content: { type: 'text', text: fixture.body } }],
+      });
+      const ended = status === 'interrupted' ? translator.settleOpenTools('interrupted') : [];
+      const events = [...started, ...update, ...ended];
+      const delivered = mode === 'local' ? events : events.map(createAcpMcpResultBackfiller({
+        takeMcpToolResult: bucket.take, serverNames: ['fixture'],
+      }));
+      expect(delivered.find(event => event.type === 'tool_result_full')?.data, fixture.id)
+        .toEqual({ toolUseId: fixture.id, fullText: fixture.body, isError: fixture.expected });
+      expect(delivered.find(event => event.type === 'tool_result')?.data, fixture.id)
+        .toEqual({ summary: fixture.expected ? 'failed' : 'done', toolUseIds: [fixture.id] });
+    }
+  });
+
   it('recovers Host presentation tokens when an ACP engine truncates/wraps large MCP output and clips >limit receipts as valid JSON', () => {
     const mailReceipt = JSON.stringify({
       ok: true,
@@ -4786,6 +4840,11 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
     });
+    const files = [{ url: 'xdt-file://open?path=%2Ftask%2Fa.pdf', size: 1024 }];
+    for (const key of ['xdt_delivered_files', 'xdt_saved_files']) {
+      const clippedFiles = clipMcpToolResultText(JSON.stringify({ ok: true, [key]: files, output: 'x'.repeat(5000) }), 2048);
+      expect(JSON.parse(clippedFiles)).toMatchObject({ ok: true, [key]: files });
+    }
     const clipped = clipMcpToolResultText(hugeReceipt, 2048);
     expect(clipped.length).toBeLessThanOrEqual(2048);
     expect(JSON.parse(clipped)).not.toHaveProperty('xdt_image_url');
@@ -7735,6 +7794,84 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       await session.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['short', 'long', 'decline', 'cancel', 'over budget'])('preserves ACP form answers for review: %s', async scenario => {
+    const agent = createFakeAgent();
+    const reviews: AutoReviewRequest[] = [];
+    const { session } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: async request => {
+        reviews.push(request);
+        return { verdict: 'block', reason: 'Synthetic review' };
+      },
+    });
+    const original = 'Compare rooms only.';
+    const message = 'Room information.\n\n' + (scenario === 'short' ? 'Lobby' : 'A'.repeat(8_000));
+    const notes = scenario === 'over budget' ? 'N'.repeat(createAutoReviewIntentProjection().maxIntentChars) : 'Quiet';
+    const steps: string[] = [];
+    session.setInteractionResolver(async request => {
+      if (request.kind !== 'ask_user_question') return { kind: 'permission', behavior: 'deny' };
+      steps.push(...request.questions.map(item => item.question));
+      return {
+        kind: 'ask_user_question',
+        dismissed: scenario === 'cancel',
+        answers: {
+          room: 'East',
+          [steps[2]!]: scenario === 'decline' ? 'invalid' : 'false',
+          guests: '3',
+          notes,
+        },
+      };
+    });
+    try {
+      await session.send({ type: 'user', content: original });
+      const reply = await agent.requestElicitation({
+        message,
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            optional: { type: 'string', title: 'Unanswered' },
+            room: { type: 'string', title: 'Room', enum: ['east'], enumNames: ['East'] },
+            lunch: { type: 'boolean', title: 'Lunch', description: 'Lobby only' },
+            guests: { type: 'integer', description: 'Lobby guests' },
+            notes: { type: 'string', title: 'Notes', description: message },
+          },
+          required: ['room', 'lunch', 'guests', 'notes'],
+        },
+      });
+      expect(steps).toEqual(['Unanswered', 'Room', 'Lunch\n\nLobby only', 'Lobby guests', 'Notes']
+        .map(question => message + '\n\n' + question));
+      const rejected = scenario === 'decline' || scenario === 'cancel';
+      expect(reply.result).toEqual(rejected ? { action: scenario } : {
+        action: 'accept', content: { room: 'east', lunch: false, guests: 3, notes },
+      });
+      const permission = await agent.requestPermission({
+        toolCall: { toolCallId: 'check', kind: 'execute', title: 'Compare rooms', rawInput: { command: 'compare-rooms' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(reviews).toHaveLength(1);
+      const intent = reviews[0]!.userIntent;
+      if (rejected) {
+        expect(intent).toBe(original);
+      } else if (scenario === 'over budget') {
+        expect(intent).toEqual({
+          earlierUserMessages: [], historyOmitted: true,
+          currentUserMessage: expect.stringContaining('cannot establish authorization'),
+        });
+      } else {
+        expect(intent).toEqual({
+          earlierUserMessages: [original],
+          currentUserMessage: [
+            'Clarifications:', '- ' + message + '\n\nRoom → East', '- Lunch\n\nLobby only → false',
+            '- Lobby guests → 3', '- Notes → Quiet',
+          ].join('\n'),
+        });
+      }
+    } finally {
+      await session.close();
     }
   });
 

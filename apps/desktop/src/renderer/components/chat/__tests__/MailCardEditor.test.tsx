@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
@@ -11,6 +11,12 @@ import type { MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { enableGhostCardTaskAutoArchive, isGhostCardTaskAutoArchivePending } from '@/cindy-brain/ghostCardTaskArchive';
 import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
+import { toast } from '@/lib/toast';
+import { GhostCardActionDispatcher } from '../../../../main/cindy-brain/cardActionDispatch';
+import { CardActionPendingTracker } from '../../../../main/cindy-brain/cardActionPending';
+import { localCardActionReply } from '../../../../main/cindy-brain/pluginInteractionCommandsCore';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { InstalledGhost } from '../../../../shared/ghost';
 
 const labels = vi.hoisted(() => ({ t: (key: string) => key }));
 const themeVarsState = vi.hoisted(() => ({ value: '' }));
@@ -661,6 +667,173 @@ it.each(['done', 'rejected', 'unconfirmed'] as const)(
     expect(dispatch).toHaveBeenCalledTimes(2);
   },
 );
+
+function renderSharedCard(form: boolean, prompt: boolean) {
+  vi.useFakeTimers();
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const error = vi.spyOn(toast, 'error').mockReturnValue('');
+  const callId = 'shared-card';
+  const info = { ghostId: 'xd-sites', sessionId: 'shared-task' };
+  const html = (form ? '<div data-ghost-form="[{&quot;name&quot;:&quot;value&quot;,&quot;label&quot;:&quot;Value&quot;,&quot;value&quot;:&quot;A&quot;}]"></div>' : '') +
+    `<button data-ghost-action="save" data-ghost-pending-label="Saving…"${form ? ' data-ghost-submit="true"' : ''}>Save</button>` +
+    `<button data-ghost-action="other" data-ghost-pending-label="Starting…"${prompt ? ' data-ghost-prompt="Details"' : ''}>Start</button>`;
+  const sendToGhost = vi.fn();
+  const host = { enabled: true, publish: false };
+  let sequence = 0;
+  const pending = new CardActionPendingTracker({
+    now: Date.now, newClickId: () => `sharedclick${++sequence}`,
+    setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    onChange: change => { if (host.publish) ingestCardPending(change.callId, change.pending); },
+  });
+  const dispatcher = new GhostCardActionDispatcher({
+    resolveLiveInfo: () => info, resolvePersistedCard: async () => ({ ...info, html }),
+    reopenForAction: vi.fn(), getGhost: () => ({ enabled: host.enabled, manifest: { card: {} } } as InstalledGhost),
+    isRunning: () => true, wake: async () => {}, sendToGhost, pending,
+  });
+  const dispatchCardAction = vi.fn(async (id: string, action: string, prompt?: string, fields?: Record<string, string>) =>
+    localCardActionReply(await dispatcher.dispatch(id, action, prompt, undefined, fields)));
+  const getCardPendingSnapshot = vi.fn(async () => pending.snapshot());
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, dispatchCardAction, getCardPendingSnapshot } });
+  onTestFinished(() => {
+    pending.clear();
+    error.mockRestore();
+    vi.useRealTimers();
+  });
+  const rendered = render(<GhostToolCard {...info} callId={callId} toolName="demo" toolInput={{}} height={80} running={false} html={html} />);
+  const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.srcdoc); doc.close();
+  fireEvent.load(frame);
+  const button = (id: string) => doc.querySelector<HTMLButtonElement>(`[data-ghost-action="${id}"]`)!;
+  return { host, info, callId, html, rendered, pending, dispatcher, dispatchCardAction, getCardPendingSnapshot, sendToGhost, button, error };
+}
+
+it.each(['done', 'rejected', 'unconfirmed', 'disabled-after-refusal'] as const)('handles a second view click with host state %s', async status => {
+  const form = status === 'unconfirmed';
+  const { host, info, callId, pending, dispatcher, dispatchCardAction, sendToGhost, button, error } = renderSharedCard(form, false);
+  expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+  if (status === 'disabled-after-refusal') {
+    pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'rejected', note: 'Previous refusal' });
+    host.enabled = false;
+    await act(async () => { fireEvent.click(button('save')); });
+    expect(sendToGhost).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+    return;
+  }
+  if (form) vi.advanceTimersByTime(4_000);
+  host.publish = true;
+  await act(async () => { fireEvent.click(button(status === 'rejected' ? 'other' : 'save')); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  expect(sendToGhost).toHaveBeenCalledTimes(1);
+  expect(error).not.toHaveBeenCalled();
+  expect(button('save').textContent).toBe('Saving…');
+  expect(button('other').textContent).toBe('Start');
+  expect(button('other').getAttribute('aria-disabled')).toBe('true');
+  if (form) {
+    expect(screen.getByRole('status').textContent).toBe('chat.ghostCall.actionSlow');
+    act(() => { vi.advanceTimersByTime(41_000); });
+  } else {
+    act(() => { pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status, note: 'Declined' }); });
+  }
+  expect(button('save').textContent).toBe('Save');
+  expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+  expect(screen.queryByRole('status')?.textContent).toBe({ done: undefined, rejected: 'Declined', unconfirmed: 'chat.ghostCall.actionUnconfirmed' }[status]);
+  sendToGhost.mockImplementationOnce(() => { throw new Error('offline'); });
+  await act(async () => { fireEvent.click(button('save')); });
+  expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+  expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+});
+
+it.each(['pending', 'slow', 'idle'] as const)('keeps an unsent prompt separate from a %s action in another window', async phase => {
+  const { host, info, callId, pending, dispatcher, dispatchCardAction, sendToGhost, button, error } = renderSharedCard(false, true);
+  const draft = '  details to keep  ';
+  const input = () => screen.getByPlaceholderText<HTMLTextAreaElement>('Details');
+  const submit = () => screen.getByRole<HTMLButtonElement>('button', { name: 'chat.mivoAction.promptSend' });
+  fireEvent.click(button('other'));
+  fireEvent.change(input(), { target: { value: draft } });
+  const locked = phase !== 'idle';
+  host.publish = phase === 'pending';
+  if (locked) {
+    await act(async () => { expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true }); });
+    if (phase === 'slow') vi.advanceTimersByTime(4_000);
+  }
+  host.publish = true;
+  host.enabled = false;
+  await act(async () => { fireEvent.click(submit()); });
+  expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+  expect(input().value).toBe(draft);
+  expect(sendToGhost).toHaveBeenCalledTimes(locked ? 1 : 0);
+  if (locked) {
+    expect(pending.view(callId)).toMatchObject({ clickId: 'sharedclick1', phase });
+    expect(button('save').textContent).toBe('Saving…');
+    expect(button('other').textContent).toBe('Start');
+    expect(button('other').hasAttribute('aria-busy')).toBe(false);
+    expect(submit().disabled).toBe(true);
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+    if (phase === 'slow') expect(screen.getByRole('status').textContent).toBe('chat.ghostCall.actionSlow');
+    act(() => { pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'done' }); });
+  }
+  host.enabled = true;
+  expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+  expect(input().value).toBe(draft);
+  await act(async () => { fireEvent.click(submit()); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenCalledTimes(locked ? 2 : 1);
+  expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'other', prompt: draft.trim() }));
+  expect(screen.queryByPlaceholderText('Details')).toBeNull();
+});
+
+it('reports refusal immediately but waits for a missed lock snapshot before allowing a prompt retry', async () => {
+  const { host, callId, info, pending, dispatcher, dispatchCardAction, getCardPendingSnapshot, button, error, sendToGhost } = renderSharedCard(false, true);
+  fireEvent.click(button('other'));
+  const input = screen.getByPlaceholderText('Details');
+  fireEvent.change(input, { target: { value: 'keep me' } });
+  expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+  const snapshot = pending.snapshot();
+  const read = Promise.withResolvers<typeof snapshot>();
+  getCardPendingSnapshot.mockReturnValueOnce(read.promise);
+  host.publish = true;
+  host.enabled = false;
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+  host.enabled = true;
+  expect(screen.queryByRole('button', { name: 'chat.mivoAction.promptSend' })).toBeNull();
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  act(() => { pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'done' }); });
+  await act(async () => { read.resolve(snapshot); });
+  expect(button('save').hasAttribute('aria-busy')).toBe(false);
+  expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Details').value).toBe('keep me');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'chat.mivoAction.promptSend' })); });
+  expect(sendToGhost).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'other', prompt: 'keep me' }));
+});
+
+it.each(['owner', 'card', 'content'] as const)('discards a late prompt refusal across a change of %s', async boundary => {
+  const { host, info, callId, html, rendered, dispatcher, dispatchCardAction, button, sendToGhost } = renderSharedCard(false, true);
+  const owner = getDataOwnerGeneration();
+  onTestFinished(() => setDataOwnerGeneration(owner.dataOwnerId, owner.generation));
+  const gate = Promise.withResolvers<void>();
+  host.enabled = false;
+  dispatchCardAction.mockImplementationOnce(async (id, action, prompt) => {
+    const result = await dispatcher.dispatch(id, action, prompt);
+    await gate.promise;
+    return localCardActionReply(result);
+  });
+  fireEvent.click(button('other'));
+  const input = screen.getByPlaceholderText('Details');
+  fireEvent.change(input, { target: { value: 'private draft' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  if (boundary === 'owner') act(() => setDataOwnerGeneration('next'));
+  else rendered.rerender(<GhostToolCard {...info} callId={boundary === 'card' ? 'another' : callId}
+    html={boundary === 'content' ? html + '<p>Updated</p>' : html} toolName="demo" toolInput={{}} height={80} running={false} />);
+  await act(async () => { gate.resolve(); });
+  expect(screen.queryByPlaceholderText('Details')).toBeNull();
+  expect(sendToGhost).not.toHaveBeenCalled();
+});
 
 it('keeps a click busy while it is still on its way, and counts the short lock from delivery', async () => {
   vi.useFakeTimers();

@@ -4,6 +4,7 @@ import * as Sharing from "expo-sharing";
 import { AppState } from "react-native";
 import { getEffectiveAppState, subscribeAppForegroundState } from "../platform/appForegroundState";
 import { mobileDebugLog, setMobileDebugSink } from "./mobileDebugLog";
+import { startHoldToTalkDiagnostics } from "./holdToTalkDiagnostics";
 import { serializeMobileDebugRecord } from "./mobileDebugRecord";
 import {
   appendMobileDebugFile,
@@ -451,6 +452,7 @@ export function startLocalDiagnostics(): () => void {
   let lastRenderAt = -Infinity;
   let lastLoopSample = lastTick;
   let loopTimer: ReturnType<typeof setInterval> | undefined;
+  let stopHoldDiagnostics: (() => void) | undefined;
   let uiProbe: ReturnType<typeof createUiThreadProbe> | null = null;
   void hydrateDiagnostics().then(() => {
     if (dirty) void flushDiagnostics().catch(() => {});
@@ -527,12 +529,15 @@ export function startLocalDiagnostics(): () => void {
   const syncProbe = () => {
     setJankMetricsEnabled(enabled && !stopped);
     if (!enabled || stopped) {
+      stopHoldDiagnostics?.();
+      stopHoldDiagnostics = undefined;
       setRuntimeHealthSource(null);
       if (timer !== undefined) clearInterval(timer);
       timer = undefined;
       stopLoopSampler();
       uiProbe = null;
     } else if (timer === undefined) {
+      stopHoldDiagnostics = startHoldToTalkDiagnostics();
       setRuntimeHealthSource(readRuntimeHealthMetrics);
       lastTick = performance.now();
       lastWallTick = Date.now();

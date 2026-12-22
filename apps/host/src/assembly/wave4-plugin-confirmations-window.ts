@@ -7,6 +7,7 @@ import {
   type HostPluginWindowPrompts,
 } from '../agent/wave4/pluginConfirmationsCore.js';
 import { createHostPluginWindowOpens, type HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
+import { createHostPluginTaskFocus, type HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import {
   createHostPluginPickDialogs,
   type HostPluginPickDialogs,
@@ -55,6 +56,7 @@ export interface Wave4ConfirmationsWiring {
     readonly windowOpens: HostPluginWindowOpens;
     readonly pickDialogs: HostPluginPickDialogs;
     readonly workspaceRequests?: HostPluginWorkspaceRequests;
+    readonly taskFocus: HostPluginTaskFocus;
   };
   close(): void;
 }
@@ -74,6 +76,7 @@ export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
   readonly windowOpens: HostPluginWindowOpens;
   readonly pickDialogs: HostPluginPickDialogs;
   readonly workspaceRequests?: HostPluginWorkspaceRequests;
+  readonly taskFocus: HostPluginTaskFocus;
 } {
   const windowOpens = createHostPluginWindowOpens({
     selectMainDocument: () => confirmations.selectMainPromptDocument(),
@@ -87,6 +90,12 @@ export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
     platform: () => ports.platform?.(),
     ...(ports.isRemoteCallActive ? { isRemoteCallActive: ports.isRemoteCallActive } : {}),
     ...(ports.now ? { now: ports.now } : {}),
+    log: ports.log,
+  });
+  const taskFocus = createHostPluginTaskFocus({
+    selectMainDocument: () => confirmations.selectMainPromptDocument(),
+    readOwnerStamp: ports.readOwnerStamp,
+    platform: () => workspacePlatform(ports.platform?.()),
     log: ports.log,
   });
   const drafts = ports.drafts;
@@ -106,6 +115,7 @@ export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
   return Object.assign(prompts, {
     windowOpens,
     pickDialogs,
+    taskFocus,
     ...(workspaceRequests ? { workspaceRequests } : {}),
     invalidatePlugin(id: string) {
       workspaceRequests?.invalidatePlugin(id);
@@ -154,6 +164,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
     pluginWindowPrompts,
     close() {
       pluginWindowPrompts.workspaceRequests?.close();
+      pluginWindowPrompts.taskFocus.close();
       pluginWindowPrompts.pickDialogs.close();
       pluginWindowPrompts.close();
       confirmations.close();

@@ -70,6 +70,16 @@ function identityKey(artwork: string): string {
 const pendingIdentities = new Map<string, Promise<PortraitMatch | null>>();
 const settledIdentities = new Map<string, PortraitMatch | null>();
 const pendingArtworkReads = new Map<string, Promise<Blob | null>>();
+const decodeFailures = new Map<string, DecodeFailureRecord>();
+const DECODE_FAILURE_RECORD_LIMIT = 64;
+const DECODE_FAILURE_RECORD_TTL_MS = 30_000;
+
+interface DecodeFailureRecord {
+  fingerprint: string;
+  count: number;
+  lastFailureAt: number;
+  suppressUntil: number | null;
+}
 
 function readSettledIdentity(key: string): PortraitMatch | null | undefined {
   if (!settledIdentities.has(key)) return undefined;
@@ -109,29 +119,135 @@ function readArtworkBlobShared(artwork: string): Promise<Blob | null> {
   const key = identityKey(artwork);
   const known = pendingArtworkReads.get(key);
   if (known) return known;
-  const pending = readArtworkBlob(artwork)
-    .catch(() => null)
-    .finally(() => {
-      pendingArtworkReads.delete(key);
-    });
+  const pending = readArtworkBlob(artwork).finally(() => {
+    pendingArtworkReads.delete(key);
+  });
   pendingArtworkReads.set(key, pending);
   return pending;
 }
 
-async function readPortraitSample(artwork: string): Promise<Uint8ClampedArray | null> {
-  const blob = await readArtworkBlobShared(artwork);
-  if (!blob) return null;
-  const bitmap = await createImageBitmap(blob, {
-    resizeWidth: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
-    resizeHeight: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
-    resizeQuality: 'high',
-  });
+type ArtworkProcessingResult<T> =
+  | { kind: 'read-failed' }
+  | { kind: 'decode-failed'; fingerprint: string | null; recognizedImageContainer: boolean }
+  | { kind: 'processing-failed' }
+  | { kind: 'no-match' }
+  | { kind: 'success'; value: T };
+
+function hexOf(bytes: Uint8Array): string {
+  let hex = '';
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+}
+
+async function artworkFingerprint(blob: Blob): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  try {
+    const digest = await subtle.digest('SHA-256', await blob.arrayBuffer());
+    return hexOf(new Uint8Array(digest));
+  } catch {
+    return null;
+  }
+}
+
+async function hasRecognizedImageContainer(blob: Blob): Promise<boolean> {
+  try {
+    const bytes = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    const ascii = (offset: number, length: number): string => String.fromCharCode(...bytes.slice(offset, offset + length));
+    return (
+      (bytes.length >= 8 && bytes.subarray(0, 8).every((byte, index) => byte === [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a][index])) ||
+      (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) ||
+      ascii(0, 6) === 'GIF87a' ||
+      ascii(0, 6) === 'GIF89a' ||
+      (ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') ||
+      ascii(0, 2) === 'BM'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function pruneDecodeFailures(now: number): void {
+  for (const [key, record] of decodeFailures) {
+    if (now - record.lastFailureAt >= DECODE_FAILURE_RECORD_TTL_MS) decodeFailures.delete(key);
+  }
+  while (decodeFailures.size > DECODE_FAILURE_RECORD_LIMIT) {
+    const oldest = decodeFailures.keys().next().value;
+    if (oldest === undefined) break;
+    decodeFailures.delete(oldest);
+  }
+}
+
+interface DecodeFailureSuppression {
+  suppressed: boolean;
+  blob?: Blob;
+}
+
+async function isDecodeFailureSuppressed(artwork: string, key: string): Promise<DecodeFailureSuppression> {
+  const now = Date.now();
+  pruneDecodeFailures(now);
+  const record = decodeFailures.get(key);
+  if (!record?.suppressUntil || record.suppressUntil <= now) {
+    if (record?.suppressUntil) decodeFailures.delete(key);
+    return { suppressed: false };
+  }
+  let blob: Blob | null;
+  try {
+    blob = await readArtworkBlobShared(artwork);
+  } catch {
+    decodeFailures.delete(key);
+    return { suppressed: false };
+  }
+  if (!blob) {
+    decodeFailures.delete(key);
+    return { suppressed: false };
+  }
+  const fingerprint = await artworkFingerprint(blob);
+  if (!fingerprint || fingerprint !== record.fingerprint) {
+    decodeFailures.delete(key);
+    return { suppressed: false, blob };
+  }
+  decodeFailures.delete(key);
+  decodeFailures.set(key, record);
+  return { suppressed: true, blob };
+}
+
+async function readPortraitSample(artwork: string, suppliedBlob?: Blob): Promise<ArtworkProcessingResult<Uint8ClampedArray>> {
+  let blob = suppliedBlob ?? null;
+  if (!blob) {
+    try {
+      blob = await readArtworkBlobShared(artwork);
+    } catch {
+      return { kind: 'read-failed' };
+    }
+  }
+  if (!blob) return { kind: 'read-failed' };
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(blob, {
+      resizeWidth: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
+      resizeHeight: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
+      resizeQuality: 'high',
+    });
+  } catch {
+    return {
+      kind: 'decode-failed',
+      fingerprint: await artworkFingerprint(blob),
+      recognizedImageContainer: await hasRecognizedImageContainer(blob),
+    };
+  }
   try {
     const canvas = new OffscreenCanvas(PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE);
     const context = canvas.getContext('2d');
-    if (!context) return null;
+    if (!context) return { kind: 'processing-failed' };
     context.drawImage(bitmap, 0, 0);
-    return context.getImageData(0, 0, PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE).data;
+    return {
+      kind: 'success',
+      value: context.getImageData(0, 0, PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE).data,
+    };
+  } catch {
+    return { kind: 'processing-failed' };
   } finally {
     bitmap.close();
   }
@@ -149,18 +265,35 @@ interface PortraitRead {
 
 async function readArtworkPixels(
   artwork: string,
-): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null> {
-  const blob = await readArtworkBlobShared(artwork);
-  if (!blob) return null;
-  const bitmap = await createImageBitmap(blob);
+): Promise<ArtworkProcessingResult<{ width: number; height: number; rgba: Uint8ClampedArray }>> {
+  let blob: Blob | null;
+  try {
+    blob = await readArtworkBlobShared(artwork);
+  } catch {
+    return { kind: 'read-failed' };
+  }
+  if (!blob) return { kind: 'read-failed' };
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(blob);
+  } catch {
+    return {
+      kind: 'decode-failed',
+      fingerprint: await artworkFingerprint(blob),
+      recognizedImageContainer: await hasRecognizedImageContainer(blob),
+    };
+  }
   try {
     const { width, height } = bitmap;
-    if (width !== PORTRAIT_SIGNATURE_SIZE || height !== PORTRAIT_SIGNATURE_SIZE) return null;
+    if (width !== PORTRAIT_SIGNATURE_SIZE || height !== PORTRAIT_SIGNATURE_SIZE) return { kind: 'no-match' };
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d');
-    if (!context) return null;
+    if (!context) return { kind: 'processing-failed' };
     context.drawImage(bitmap, 0, 0);
-    return { width, height, rgba: context.getImageData(0, 0, width, height).data };
+    return { kind: 'success', value: { width, height, rgba: context.getImageData(0, 0, width, height).data } };
+  } catch {
+    return { kind: 'processing-failed' };
   } finally {
     bitmap.close();
   }
@@ -172,8 +305,8 @@ export async function identifyLegacyPortraitSignature(
   if (!isFingerprintableArtwork(artwork)) return null;
   try {
     const pixels = await readArtworkPixels(artwork);
-    if (!pixels) return null;
-    const signature = await portraitPixelSignature(pixels.width, pixels.height, pixels.rgba);
+    if (pixels.kind !== 'success') return null;
+    const signature = await portraitPixelSignature(pixels.value.width, pixels.value.height, pixels.value.rgba);
     if (!signature) return null;
     const table = await loadPortraitFingerprintTable();
     const entry = findByPortraitSignature(table, signature);
@@ -185,11 +318,45 @@ export async function identifyLegacyPortraitSignature(
 
 async function resolvePortraitIdentity(artwork: string): Promise<PortraitRead> {
   if (!isFingerprintableArtwork(artwork)) return { settled: true, match: null };
-  let sample: Uint8ClampedArray | null;
+  const key = identityKey(artwork);
+  const suppression = await isDecodeFailureSuppressed(artwork, key);
+  if (suppression.suppressed) return { settled: false, match: null };
   let table: PortraitFingerprintTable;
+  const read = await readPortraitSample(artwork, suppression.blob);
+  if (read.kind === 'read-failed') {
+    decodeFailures.delete(key);
+    return { settled: false, match: null };
+  }
+  if (read.kind === 'decode-failed') {
+    const now = Date.now();
+    pruneDecodeFailures(now);
+    const previous = decodeFailures.get(key);
+    const count = previous?.fingerprint === read.fingerprint ? previous.count + 1 : 1;
+    if (read.fingerprint) {
+      decodeFailures.delete(key);
+      decodeFailures.set(key, {
+        fingerprint: read.fingerprint,
+        count,
+        lastFailureAt: now,
+        suppressUntil:
+          !read.recognizedImageContainer && count >= 2 ? now + DECODE_FAILURE_RECORD_TTL_MS : null,
+      });
+      pruneDecodeFailures(now);
+    }
+    else decodeFailures.delete(key);
+    return { settled: false, match: null };
+  }
+  if (read.kind === 'processing-failed') {
+    decodeFailures.delete(key);
+    return { settled: false, match: null };
+  }
+  if (read.kind === 'no-match') {
+    decodeFailures.delete(key);
+    return { settled: true, match: null };
+  }
+  const sample = read.value;
+  decodeFailures.delete(key);
   try {
-    sample = await readPortraitSample(artwork);
-    if (!sample) return { settled: false, match: null };
     table = await loadPortraitFingerprintTable();
   } catch {
     return { settled: false, match: null };
@@ -263,6 +430,7 @@ export function resetCompanionPortraitIdentityForTests(): void {
   pendingIdentities.clear();
   settledIdentities.clear();
   pendingArtworkReads.clear();
+  decodeFailures.clear();
   tableLoader = defaultTableLoader;
   tablePromise = null;
 }
