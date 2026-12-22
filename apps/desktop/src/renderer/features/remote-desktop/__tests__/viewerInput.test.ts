@@ -1858,3 +1858,143 @@ it('forwards native systemKey chords with modifier sync and releases focus on es
   expect(document.activeElement).not.toBe(input);
   expect(messages).toContainEqual({ type: 'releaseFocus', epoch: 'lease' });
 });
+
+it('releases synthesized systemKey modifiers on right-hand keyup, native snapshot change, and subsequent typing or clicks', () => {
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease',
+    width: 1000,
+    height: 600,
+    macKeyboard: true,
+    extendedKeys: true,
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  const input = document.getElementById('stage') as HTMLElement;
+  input.focus();
+  messages = [];
+
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowLeft',
+    down: true,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowLeft',
+    down: false,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlRight', ctrlKey: false, bubbles: true }));
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ArrowLeft', down: true },
+    { kind: 'key', code: 'ArrowLeft', down: false },
+    { kind: 'key', code: 'ControlLeft', down: false },
+  ]);
+
+  messages = [];
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowRight',
+    down: true,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowRight',
+    down: false,
+    ctrl: false,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ArrowRight', down: true },
+    { kind: 'key', code: 'ArrowRight', down: false },
+    { kind: 'key', code: 'ControlLeft', down: false },
+  ]);
+
+  messages = [];
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowUp',
+    down: true,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowUp',
+    down: false,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', ctrlKey: false, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyA', key: 'a', ctrlKey: false, bubbles: true }));
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ArrowUp', down: true },
+    { kind: 'key', code: 'ArrowUp', down: false },
+    { kind: 'key', code: 'ControlLeft', down: false },
+    { kind: 'key', code: 'KeyA', down: true },
+    { kind: 'key', code: 'KeyA', down: false },
+  ]);
+
+  messages = [];
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowDown',
+    down: true,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowDown',
+    down: false,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(40);
+  const keyAndButton = events().filter((e) => e.kind === 'key' || e.kind === 'button');
+  expect(keyAndButton).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ArrowDown', down: true },
+    { kind: 'key', code: 'ArrowDown', down: false },
+    { kind: 'key', code: 'ControlLeft', down: false },
+    { kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 },
+    { kind: 'button', button: 0, down: false, x: 0.5, y: 0.5 },
+  ]);
+});

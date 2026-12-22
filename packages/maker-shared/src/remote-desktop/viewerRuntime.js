@@ -1972,6 +1972,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         stage.setPointerCapture(e.pointerId);
         return;
       }
+      if (control) reconcileSynthesizedModifiers(e, true);
       mouse(e, true);
       return;
     }
@@ -2221,8 +2222,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   const isAllowedKey = (code) =>
     validKeys.has(code) && (extendedKeys || !extendedKeySet.has(code));
   const hardwareKeys = new Map();
+  const synthesizedModifiers = new Set();
   const commandKeys = new Set();
   let deferredCommand = null;
+  const modifierPairs = [
+    ["ControlLeft", "ControlRight", "ctrlKey", "ctrl"],
+    ["AltLeft", "AltRight", "altKey", "alt"],
+    ["ShiftLeft", "ShiftRight", "shiftKey", "shift"],
+    ["MetaLeft", "MetaRight", "metaKey", "meta"],
+  ];
   const isCommandKey = (code) => code === "MetaLeft" || code === "MetaRight";
   const isModifier = (code) =>
     /^(Shift|Control|Alt|Meta)(Left|Right)$/.test(code);
@@ -2259,6 +2267,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         return send;
       }
     }
+    if (
+      !hardwareKeys.has(code) &&
+      /^(Shift|Control|Alt|Meta)Right$/.test(code)
+    ) {
+      const leftCode = code.replace(/Right$/, "Left");
+      if (synthesizedModifiers.has(leftCode)) {
+        return releaseKey(leftCode, send);
+      }
+    }
+    synthesizedModifiers.delete(code);
     commandKeys.delete(code);
     const sent = hardwareKeys.get(code);
     if (!sent) return false;
@@ -2274,8 +2292,23 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (send) queue({ kind: "key", code: sent, down: false });
     return send;
   }
+  function reconcileSynthesizedModifiers(snapshot, send, skipCode = "") {
+    if (!synthesizedModifiers.size) return false;
+    let released = false;
+    for (const [leftCode, rightCode, domKey, nativeKey] of modifierPairs) {
+      if (!synthesizedModifiers.has(leftCode)) continue;
+      if (skipCode === leftCode || skipCode === rightCode) continue;
+      const held =
+        snapshot[domKey] !== undefined
+          ? snapshot[domKey] === true
+          : snapshot[nativeKey] === true;
+      if (!held && releaseKey(leftCode, send)) released = true;
+    }
+    return released;
+  }
   function forgetKeys() {
     deferredCommand = null;
+    synthesizedModifiers.clear();
     hardwareKeys.clear();
     commandKeys.clear();
   }
@@ -2361,6 +2394,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (desktopUsesTextInput() && (e.isComposing || composing)) return;
     }
     if (e.isComposing || (composing && document.activeElement === keyboardInput)) return;
+    const rawCode = normalizedKey(e.code);
+    if (synthesizedModifiers.has(rawCode)) synthesizedModifiers.delete(rawCode);
+    reconcileSynthesizedModifiers(e, control, rawCode);
     if (
       (desktopUsesTextInput() || (!config.desktop && keyboardEnabled)) &&
       document.activeElement === keyboardInput &&
@@ -2420,7 +2456,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       flush();
       return;
     }
-    if (releaseKey(code, control && isAllowedKey(code))) e.preventDefault();
+    let released = releaseKey(code, control && isAllowedKey(code));
+    if (reconcileSynthesizedModifiers(e, control)) released = true;
+    if (released) e.preventDefault();
   });
   if (config.desktop) {
     listen(document, "focusin", () => {
@@ -3396,13 +3434,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (!isAllowedKey(code)) break;
         if (message.down === true) {
           if (!control || uploadingFiles || document.activeElement !== desktopFocusTarget()) break;
-          const mods = [
-            ["ControlLeft", "ControlRight", message.ctrl === true],
-            ["AltLeft", "AltRight", message.alt === true],
-            ["ShiftLeft", "ShiftRight", message.shift === true],
-            ["MetaLeft", "MetaRight", message.meta === true],
-          ];
-          for (const [leftCode, rightCode, pressed] of mods) {
+          reconcileSynthesizedModifiers(message, control, code);
+          for (const [leftCode, rightCode, , nativeKey] of modifierPairs) {
+            const pressed = message[nativeKey] === true;
             if (
               pressed &&
               leftCode !== code &&
@@ -3410,6 +3444,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               !hardwareKeys.has(leftCode) &&
               !hardwareKeys.has(rightCode)
             ) {
+              synthesizedModifiers.add(leftCode);
               pressKey(leftCode);
             }
           }
@@ -3424,8 +3459,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           sendDeferredCommand();
           pressKey(code);
           flush();
-        } else if (releaseKey(code, control)) {
-          flush();
+        } else {
+          let changed = releaseKey(code, control);
+          if (reconcileSynthesizedModifiers(message, control)) changed = true;
+          if (changed) flush();
         }
         break;
       }
