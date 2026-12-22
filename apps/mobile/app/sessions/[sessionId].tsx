@@ -973,6 +973,7 @@ import { findMobileMessageSearchHits, nextMessageSearchIndex } from '@/session/m
 import { useSessionMessageSearchSelection } from '@/session/useSessionMessageSearchSelection';
 import {
   buildSearchLoadEarlierAction,
+  companionInteractionBottomInset,
   findMobileRenderItemKeyByClientId,
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
 } from '@/session/messageScroll';
@@ -13344,6 +13345,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           void (async () => {
             setMessageActionBusy({ clientId, kind: 'delete' });
             setError(null);
+            const deletion = remoteSessionStore.trackMessageDeletion(deviceId, sessionId, clientId);
             try {
               const result = await maker.deleteMessage(sessionId, clientId);
               const returnedClientIds = Array.isArray(result.clientIds)
@@ -13355,6 +13357,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 sessionId,
                 returnedClientIds.length > 0 ? returnedClientIds : [clientId],
                 deviceId,
+                ...(deletion.confirms(result.clientIds) ? [{ keepReadingPosition: true }] : []),
               );
             } catch (err) {
               if (isSessionRunningRemoteError(err)) {
@@ -13363,6 +13366,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 setError(formatRemoteError(err));
               }
             } finally {
+              deletion.release();
               setMessageActionBusy(null);
             }
           })();
@@ -13722,6 +13726,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 detachedReading ? questionReading.position.read() : messageReadingPosition(deviceId, sessionId).read(), detachedReading),
               hasOlder: navIndex.active ? navIndex.hasMore : canLoadEarlierHistory,
               loadingEarlier: navIndex.active ? navIndex.loadingOlder : isLoadingEarlierHistory,
+              loadError: navIndex.error,
               onLoadEarlier: () => void (navIndex.active ? navIndex.loadOlder() : loadEarlierMessages()),
               hasMoreCount: navIndex.active && navIndex.hasMore,
               onJump: clientId => {
@@ -14518,10 +14523,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
                     contentBottomInset={companionInlineInteraction && !inlineFeedbackInteraction && !shareSelectionActive
-                      ? Platform.OS === 'ios' && activePendingKind === 'ask_user_question' && activePendingCollapsed
-                        && sessionOperationLayout.composerSlot === 'editable'
-                        ? (bottomOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + spacing.md
-                        : spacing.md
+                      ? companionInteractionBottomInset({
+                          platform: Platform.OS, kind: activePendingKind, collapsed: activePendingCollapsed,
+                          composerEditable: sessionOperationLayout.composerSlot === 'editable',
+                          bottomOverlayHeight, gap: spacing.md,
+                        })
                       : nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
                       ? bottomOverlayHeight > 0 ? bottomOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING
                                 : undefined}

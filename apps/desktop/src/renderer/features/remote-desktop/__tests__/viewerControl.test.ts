@@ -881,6 +881,8 @@ const syncOn = async (clipboardSync: RemoteDesktopViewerApi['clipboardSync']) =>
         lockOnExit: false,
         connectionRoute: 'auto',
         localIme: false,
+        smartKeyMapping: true,
+        captureSystemShortcuts: true,
       }),
     },
   });
@@ -981,6 +983,8 @@ it('a display switch that drops and regains control without a reconnect drops th
         lockOnExit: false,
         connectionRoute: 'auto',
         localIme: false,
+        smartKeyMapping: true,
+        captureSystemShortcuts: true,
       }),
     },
   });
@@ -1131,6 +1135,77 @@ it.each([
   ['DESKTOP_CLIPBOARD_UNAVAILABLE', 'paste', 'remoteDesktop.viewer.clipboardPasteFailed'],
 ] as const)('explains %s on %s', (code, action, key) => {
   expect(clipboardFailureKey(new Error(code), action)).toBe(key);
+});
+
+it('enables swapCmdCtrl across darwin/non-darwin peers, updates on preference change, and forwards systemKey events', async () => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'darwin' } });
+  const systemKey = {
+    emit: null as
+      | ((event: import('../../../../shared/remoteDesktopViewer').RemoteViewerSystemKeyEvent) => void)
+      | null,
+  };
+  const openShortcutPermission = vi.fn(async () => true);
+  let savedPrefs = { ...DEFAULT_VIEWER_PREFERENCES, privacyScreen: false };
+  try {
+    await fixture(undefined, false, {
+      caps: { platform: 'win32' },
+      api: {
+        onSystemKey: (listener) => {
+          systemKey.emit = listener;
+          return () => {
+            systemKey.emit = null;
+          };
+        },
+        openShortcutPermission,
+        preferences: async (_generation, patch) => {
+          if (patch) savedPrefs = { ...savedPrefs, ...patch };
+          return savedPrefs;
+        },
+      },
+    });
+    present();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      swapCmdCtrl: true,
+    });
+
+    await controller.preference({ smartKeyMapping: false });
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'keyMapping', swapCmdCtrl: false });
+
+    await controller.preference({ smartKeyMapping: true });
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'keyMapping', swapCmdCtrl: true });
+
+    systemKey.emit?.({ kind: 'status', status: 'permission' });
+    expect(snapshot.shortcutCaptureStatus).toBe('permission');
+
+    const keyEvent = {
+      kind: 'key' as const,
+      code: 'Tab',
+      down: true,
+      ctrl: false,
+      alt: false,
+      shift: false,
+      meta: true,
+    };
+    systemKey.emit?.(keyEvent);
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'systemKey', ...keyEvent });
+
+    systemKey.emit?.({ kind: 'escape' });
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'systemKey', kind: 'escape' });
+
+    await controller.openShortcutPermission();
+    expect(openShortcutPermission).toHaveBeenCalledExactlyOnceWith();
+    expect(snapshot.shortcutCaptureStatus).toBe('idle');
+
+    controller.dispose();
+    runtime.receive.mockClear();
+    await fixture(undefined, false, { caps: { platform: 'darwin' } });
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      swapCmdCtrl: false,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it.each([true, false])(
@@ -2258,6 +2333,8 @@ it('syncs localIme preference to runtime, publishes composition updates, and cle
           lockOnExit: false,
           connectionRoute: 'auto',
           localIme: savedLocalIme,
+          smartKeyMapping: true,
+          captureSystemShortcuts: true,
         };
       },
     },
