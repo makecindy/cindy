@@ -22,6 +22,7 @@ import {
 } from '@/session/messagePaging';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { HistoryViewController, historyViewEndMs, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -996,8 +997,8 @@ describe('destructive remote history pushes', () => {
     const push = { channel: 'local-db:sessions:patched', payload: { sessionId: 's', patch: operation === 'clear'
       ? { clearedAt: '2026-09-08T01:00:00Z' } : { status: 'archived' } } };
     const compiled = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const route = new Function('push', 'env', 'findRemoteHistoryView', 'remoteSessionStore', compiled);
-    route(push, { src: 'device-a' }, (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined, store);
+    const route = new Function('push', 'env', 'findRemoteHistoryView', 'remoteSessionStore', 'SESSION_SYNC_CHANNEL', compiled);
+    route(push, { src: 'device-a' }, (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined, store, SESSION_SYNC_CHANNEL);
     expect(raw).toEqual([]);
     expect(view.getSnapshot().items).toEqual([]);
     expect(view.getSnapshot().details.size).toBe(0);
@@ -1027,17 +1028,9 @@ describe('destructive remote history pushes', () => {
         'remoteSessionStore',
         'BOT_DM_THREAD_ANCHOR_PREFIX',
         'remoteBotChangedListeners',
+        'SESSION_SYNC_CHANNEL',
         compiled,
       );
-      const invokeRoute = (view: HistoryViewController<typeof oldMsg>) => route(
-        createdPush,
-        { src: 'device-a' },
-        (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined,
-        store,
-        'bot-dm-thread:',
-        [],
-      );
-
       const oldMsg = { id: 'm1', clientId: 'm1', role: 'user', content: 'old', createdAt: '2026-09-08T00:00:00Z' };
       const liveMsg = { id: 'm2', clientId: 'm2', role: 'assistant', content: 'live', createdAt: '2026-09-08T00:00:05Z' };
       const oldPage = { version: 1 as const, items: projectHistoryView([oldMsg], false), hasMore: false, nextCursor: null };
@@ -1047,6 +1040,18 @@ describe('destructive remote history pushes', () => {
       const freshKey = 'owner:1:device-a:s:1:10';
       const idsOf = (v: HistoryViewController<typeof oldMsg>) =>
         v.getSnapshot().items.flatMap((item) => item.type === 'messages' ? item.messages.map((m) => m.id) : []);
+      const invokeRoute = (
+        view: HistoryViewController<typeof oldMsg>,
+        push: { channel: string; payload: unknown } = createdPush,
+      ) => route(
+        push,
+        { src: 'device-a' },
+        (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined,
+        store,
+        'bot-dm-thread:',
+        [],
+        SESSION_SYNC_CHANNEL,
+      );
 
       const firstJoined = deferred<typeof oldPage>();
       const secondJoined = deferred<typeof freshPage>();
@@ -1104,6 +1109,33 @@ describe('destructive remote history pushes', () => {
       await vi.advanceTimersByTimeAsync(1000);
       expect(dormantPage).not.toHaveBeenCalled();
       dormantView.setActive(false);
+
+      const resyncPage = vi.fn()
+        .mockResolvedValueOnce(oldPage)
+        .mockResolvedValueOnce(freshPage);
+      const resyncView = new HistoryViewController({
+        page: resyncPage,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      await resyncView.refreshLatest(freshKey);
+      expect(resyncPage).toHaveBeenCalledTimes(1);
+      invokeRoute(resyncView, { channel: SESSION_SYNC_CHANNEL, payload: { sessionId: 's', resyncRequired: true } });
+      await resyncView.refreshLatest(freshKey);
+      expect(resyncPage).toHaveBeenCalledTimes(2);
+      expect(idsOf(resyncView)).toEqual(['m1', 'm2']);
+      resyncView.setActive(false);
+
+      const unchangedPage = vi.fn().mockResolvedValue(oldPage);
+      const unchangedView = new HistoryViewController({
+        page: unchangedPage,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      await unchangedView.refreshLatest(freshKey);
+      await unchangedView.refreshLatest(freshKey);
+      expect(unchangedPage).toHaveBeenCalledTimes(1);
+      unchangedView.setActive(false);
     } finally {
       vi.useRealTimers();
     }

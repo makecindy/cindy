@@ -85,6 +85,7 @@ import {
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   COMPOSER_DRAFT_CHANGED_CHANNEL,
+  SESSION_SYNC_CHANNEL,
   parseComposerDraftChangedEvent,
   parseRemoteResourceChangedPayload,
   parseRemoteVoiceCallPushPayload,
@@ -3614,6 +3615,9 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   } else if (historyView && push.channel === 'local-db:sessions:patched' && typeof patch?.clearedAt === 'string') {
     remoteSessionStore.invalidateSessionMessageWindow(historySessionId as string, env.src);
     historyView.reset();
+  } else if (historyView && push.channel === SESSION_SYNC_CHANNEL
+    && (push.payload as { resyncRequired?: unknown } | null)?.resyncRequired === true) {
+    historyView.noteRemoteChange();
   } else if (historyView && (
     push.channel === 'local-db:messages:created'
     || push.channel === 'maker:status-changed'
