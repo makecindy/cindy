@@ -408,6 +408,7 @@ export interface DeviceLinkInvokeOptions {
   legacyHistoryConfirmation?: true;
   onRequestWritten?: () => void;
   onNotSent?: () => void;
+  requestTimeoutMs?: number;
 }
 
 export interface MobileViewPackageLink {
@@ -3022,7 +3023,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
           return sendInvokeWithAccessHandling<T>(client, deviceId, requestChannel, requestArgs, {
             cancelWhileQueued: opts?.cancelWhileQueued, playbackDemand: opts?.playbackDemand, onQueued: tail?.queued,
-            beforeDispatch: tail?.dispatch, preSend: check, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten, viaTransport,
+            beforeDispatch: tail?.dispatch, preSend: check, background: opts?.background, noResultCache: opts?.noResultCache,
+            requestTimeoutMs: opts?.requestTimeoutMs, onRequestWritten, viaTransport,
           }).catch((err) => {
             noteSharedTaskPeerOffline(client, deviceId, err);
             throw err;
