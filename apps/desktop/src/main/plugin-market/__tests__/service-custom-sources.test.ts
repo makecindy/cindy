@@ -2864,6 +2864,33 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
   });
 
+  it('ignores an older custom discovery after a newer discovery retains the hold', async () => {
+    const { h } = await installedAlphaWithUpdate({});
+    const source = h.sourceStore.list()[0]!;
+    const marketDir = source.source.type === 'local' ? source.source.path : '';
+    fs.writeFileSync(path.join(marketDir, 'plugins', 'alpha', 'ghost.json'),
+      JSON.stringify({ ...ghostManifest('alpha', '2.0.0'), agent: { tasks: true } }));
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      const older = h.service.beginAttentionDiscovery();
+      const newer = h.service.beginAttentionDiscovery();
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: newer, customDiscovery: { entries: [], unavailableSourceNames: ['team-lib'] },
+      });
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: older, customDiscovery: { entries: [], unavailableSourceNames: [] },
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: h.service.beginAttentionDiscovery(), customDiscovery: { entries: [], unavailableSourceNames: [] },
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it.each([
     ['an installation recorded before source ids', { source: 'git-market' as const }],
     ['a binding made with an earlier key', {

@@ -8848,6 +8848,60 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it('protects a hold created after an overlapping discovery began', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const entered = deferred();
+    const release = deferred();
+    const detail = h.api.detail.getMockImplementation()!;
+    h.api.detail.mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return detail(...args);
+    });
+    const background = h.service.snapshot();
+    try {
+      await entered.promise;
+      const foregroundGeneration = h.service.beginAttentionDiscovery()!;
+      release.resolve();
+      await background;
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: foregroundGeneration, discoveredServerPlugins: [],
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: h.service.beginAttentionDiscovery(), discoveredServerPlugins: [],
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      release.resolve();
+      await background.catch(() => undefined);
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('does not prune an older hold using a discovery superseded by a newer discovery', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    try {
+      await h.service.snapshot();
+      const older = h.service.beginAttentionDiscovery();
+      const newer = h.service.beginAttentionDiscovery();
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: newer, discoveredServerPlugins: [item],
+      });
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: older, discoveredServerPlugins: [],
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: h.service.beginAttentionDiscovery(), discoveredServerPlugins: [],
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('reconciles a newer foreground catalog instead of joining an older in-flight snapshot', async () => {
     const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     const releaseDetail = deferred();

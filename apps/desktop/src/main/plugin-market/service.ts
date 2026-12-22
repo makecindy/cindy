@@ -1161,6 +1161,7 @@ export class PluginMarketService {
   private consentHoldsChangedListener: (() => void) | null = null;
   private attentionAvailabilityOwnerKey: string | null = null;
   private attentionAvailabilityGenerations = { custom: 0, server: 0, organization: 0 };
+  private attentionDiscoveryAppliedGenerations = { custom: 0, server: 0 };
   private unavailableCustomSourceNames = new Set<string>();
   private serverCatalogUnavailable = false;
   private organizationCatalogUnavailable = false;
@@ -1283,6 +1284,7 @@ export class PluginMarketService {
     }
     this.attentionAvailabilityOwnerKey = null;
     this.attentionAvailabilityGenerations = { custom: 0, server: 0, organization: 0 };
+    this.attentionDiscoveryAppliedGenerations = { custom: 0, server: 0 };
     this.unavailableCustomSourceNames.clear();
     this.serverCatalogUnavailable = false;
     this.organizationCatalogUnavailable = false;
@@ -1626,7 +1628,7 @@ export class PluginMarketService {
       contentKey,
       ownerGeneration,
       organization,
-      discoveryGeneration: this.attentionDiscoveryGeneration,
+      discoveryGeneration: ++this.attentionDiscoveryGeneration,
       ...(runtimeId ? { runtimeId } : {}),
     });
     this.syncAttentionBusyWatcher();
@@ -1907,7 +1909,10 @@ export class PluginMarketService {
     ) return;
     const ownerKey = this.attentionOwnerKey(owner);
     const ownerChanged = this.attentionAvailabilityOwnerKey !== ownerKey;
-    if (ownerChanged) this.attentionAvailabilityGenerations = { custom: 0, server: 0, organization: 0 };
+    if (ownerChanged) {
+      this.attentionAvailabilityGenerations = { custom: 0, server: 0, organization: 0 };
+      this.attentionDiscoveryAppliedGenerations = { custom: 0, server: 0 };
+    }
     const generation = input.discoveryGeneration;
     const accept = (source: 'custom' | 'server' | 'organization', supplied: boolean): boolean => {
       if (!supplied) return false;
@@ -1919,6 +1924,15 @@ export class PluginMarketService {
     const acceptCustom = accept('custom', unavailableCustom !== undefined);
     const acceptServer = accept('server', input.serverUnavailable !== undefined);
     const acceptOrganization = accept('organization', input.organizationUnavailable !== undefined);
+    const acceptDiscovery = (source: 'custom' | 'server', supplied: boolean): boolean => {
+      if (!supplied) return false;
+      if (generation === undefined) return true;
+      if (generation < this.attentionDiscoveryAppliedGenerations[source]) return false;
+      this.attentionDiscoveryAppliedGenerations[source] = generation;
+      return true;
+    };
+    const acceptCustomDiscovery = acceptDiscovery('custom', input.customDiscovery !== undefined);
+    const acceptServerDiscovery = acceptDiscovery('server', input.discoveredServerPlugins !== undefined);
     const prevCustom = ownerChanged ? new Set<string>() : this.unavailableCustomSourceNames;
     const prevServer = ownerChanged ? false : this.serverCatalogUnavailable;
     const prevOrganization = ownerChanged ? false : this.organizationCatalogUnavailable;
@@ -1937,7 +1951,7 @@ export class PluginMarketService {
     this.serverCatalogUnavailable = nextServer;
     this.organizationCatalogUnavailable = nextOrganization;
     let pruned = false;
-    if (input.customDiscovery !== undefined) {
+    if (acceptCustomDiscovery && input.customDiscovery !== undefined) {
       const discoveredCustom = new Map<string, { releaseKey: string; contentKey: string }>();
       for (const entry of input.customDiscovery.entries) {
         const pluginId = customMarketPluginId(entry.config.name, entry.plugin.ghostId);
@@ -1966,7 +1980,7 @@ export class PluginMarketService {
         }
       }
     }
-    if (input.discoveredServerPlugins !== undefined) {
+    if (acceptServerDiscovery && input.discoveredServerPlugins !== undefined) {
       const discoveredServer = new Map<string, string>();
       for (const plugin of input.discoveredServerPlugins) {
         discoveredServer.set(plugin.id, plugin.currentRelease.id);
