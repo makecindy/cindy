@@ -24,6 +24,14 @@ vi.mock('@/theme', async () => {
     useThemedStyles: <T,>(factory: (colors: typeof tokens.lightColors) => T) => factory(tokens.lightColors),
   };
 });
+vi.mock('@/theme/useReadingStyles', async () => {
+  const tokens = await import('../theme/tokens');
+  const { readingLayout } = await import('../theme/readingLayout');
+  return {
+    useReadingThemedStyles: <T,>(factory: (colors: typeof tokens.lightColors, reading: ReturnType<typeof readingLayout>) => T) =>
+      factory(tokens.lightColors, readingLayout(1)),
+  };
+});
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => 0 }));
 vi.mock('@/theme/wallpaper', () => ({ useWallpaper: () => undefined }));
 vi.mock('@/theme/useWallpaperReadingSurface', () => ({ useWallpaperReadingSurface: () => undefined }));

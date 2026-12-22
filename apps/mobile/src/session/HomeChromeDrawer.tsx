@@ -37,7 +37,8 @@ import {
   GestureHandlerRootView,
 } from "@/platform/gestureHandler";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
-import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
+import { useTheme, type ThemeColors } from "@/theme";
+import { useReadingThemedStyles } from "@/theme/useReadingStyles";
 import {
   fontWeight,
   iconSize,
@@ -110,7 +111,7 @@ export function HomeChromeDrawer({
     orgName: string | null;
   } | null;
 }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();

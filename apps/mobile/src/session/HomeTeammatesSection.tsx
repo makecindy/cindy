@@ -32,7 +32,8 @@ import { isRemoteResourceUnread, remoteResourceCacheRevision, subscribeRemoteRes
 import { invokeRemoteResourceAction, type HostedRemoteCollectionItem, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useStableValue } from '@/utils/useStableValue';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useTheme, type ThemeColors } from '@/theme';
+import { useReadingThemedStyles } from '@/theme/useReadingStyles';
 import { useWallpaper } from '@/theme/wallpaper';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
@@ -142,8 +143,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const activeSelection = useHomeActiveSelection();
-  const styles = useThemedStyles(makeStyles);
-  const list = useThemedStyles(homeListStyles);
+  const styles = useReadingThemedStyles(makeStyles);
+  const list = useReadingThemedStyles(homeListStyles);
   const guardedPush = useGuardedPush();
   const push = hostPush ?? guardedPush;
   const navigation = useTeammateNavigation(push);
@@ -957,7 +958,7 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
   const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { user } = useAuth();
   const userId = user?.id ?? '';
   const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(userId);
@@ -995,7 +996,7 @@ function GroupStripCell({ entry, pinned, selected, online, connected, quiet, tas
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
   const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { user } = useAuth();
   const identityFor = useBotGroupIdentities(entry.row.host.deviceId);
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);

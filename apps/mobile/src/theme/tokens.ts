@@ -592,6 +592,7 @@ export const READING_SCALE_VALUES = { xs: 0.88, sm: 0.94, md: 1, lg: 1.12, xl: 1
 export type ReadingScale = keyof typeof READING_SCALE_VALUES;
 export const READING_SCALES = Object.keys(READING_SCALE_VALUES) as ReadingScale[];
 export const DEFAULT_READING_SCALE: ReadingScale = 'md';
+export const MAX_SYSTEM_FONT_SCALE = 1.2;
 
 export const retroKeyboardMaterials = {
   iceblue: {

@@ -17,9 +17,9 @@ import {
   spacing,
   typeScale,
   useTheme,
-  useThemedStyles,
   type ThemeColors,
 } from '@/theme';
+import { useReadingThemedStyles } from '@/theme/useReadingStyles';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useMinuteNow } from '@/utils/useMinuteNow';
@@ -56,7 +56,7 @@ export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   if (status === 'error') {
     return (
       <View style={styles.glyphSlot} testID="mobile.taskGlyph.error">
@@ -122,7 +122,7 @@ export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
 });
 
 const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: number }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { t } = useTranslation();
   const now = useMinuteNow();
   if (!Number.isFinite(timestampMs) || timestampMs <= 0) return null;
@@ -152,7 +152,7 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
 }) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const activeSelection = useHomeActiveSelection();
@@ -252,7 +252,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
 }) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const activeSelection = useHomeActiveSelection();
