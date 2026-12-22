@@ -751,8 +751,9 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
       }
       if (mounted.current) void refresh();
     } catch (err) {
-      log.warn('rejoin failed', err);
       const code = extractIpcError(err)?.code;
+      if (code === 'AGENT_NET_REJOIN_REQUIRES_APPROVAL') return guidance.notify('error');
+      log.warn('rejoin failed', err);
       toast.error(
         t(
           code === 'NOT_FOUND'

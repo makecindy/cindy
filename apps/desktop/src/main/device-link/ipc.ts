@@ -91,7 +91,7 @@ import {
   type WolAccountDirectorySnapshot,
 } from './wolService.desktop';
 import { resolveWolExplicitlyDisabledOnline } from './controllerPresenceDirectory.js';
-import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
+import { AgentNetRejoinError, type AgentNetRejoinOutcome } from './deviceRejoin.js';
 import {
   getDeviceLinkStatus,
   getDirectDataDeviceIds,
@@ -597,6 +597,9 @@ export async function handleRejoin(deps: DeviceLinkIpcDeps): Promise<{ agentNet:
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     if (message === 'DEVICE_REJOIN_UNSUPPORTED') throwIpcError('NOT_FOUND', message);
+    if (error instanceof AgentNetRejoinError && error.outcome === 'requires-approval') {
+      throwIpcError('AGENT_NET_REJOIN_REQUIRES_APPROVAL', message);
+    }
     if (message === 'AGENT_NET_REJOIN_FAILED') throwIpcError('PRECONDITION_FAILED', message);
     log.warn('rejoin failed', error);
     throwIpcError('INTERNAL', 'rejoin failed');

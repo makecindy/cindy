@@ -125,6 +125,11 @@ export function NetworkProtocolCard({
     return result.credentialReset ?? 'reconnecting';
   };
 
+  const showRejoinGuidance = () => {
+    if (guidance) guidance.notify('error');
+    else toast.error(t('settings.remoteControl.v2.refusedRejoinRequiresRemoval'));
+  };
+
   const handleRejoinAgentNet = async () => {
     if (rejoining) return;
     const rejoinApi = window.electronAPI?.deviceLink?.rejoin;
@@ -135,13 +140,13 @@ export function NetworkProtocolCard({
       if (agentNet === 'rejoined') {
         toast.success(t('settings.devices.rejoin.done'));
       } else if (agentNet === 'requires-approval') {
-        if (guidance) guidance.notify('error');
-        else toast.error(t('settings.remoteControl.v2.refusedRejoinRequiresRemoval'));
+        showRejoinGuidance();
       } else {
         toast.error(t('settings.devices.rejoin.doneWithoutAgentNet'));
       }
     } catch (error) {
       const code = extractIpcError(error)?.code;
+      if (code === 'AGENT_NET_REJOIN_REQUIRES_APPROVAL') return showRejoinGuidance();
       toast.error(
         t(
           code === 'NOT_FOUND'

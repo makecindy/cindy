@@ -163,6 +163,7 @@ vi.mock('../appCapabilities.js', () => ({
   }),
 }));
 
+import { rejoinRemovedDevice } from '../device-link/deviceRejoin.js';
 import {
   handleGetState,
   handleSetEnabled,
@@ -360,6 +361,26 @@ describe('device-link IPC handlers', () => {
 
     await expect(handleSetKeepAwake(deps, 'yes')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     await expect(handleSetKeepAwake(deps, undefined)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
+  });
+
+  it.each([
+    ['DEVICE_REENROLLMENT_REQUIRES_APPROVAL', 'AGENT_NET_REJOIN_REQUIRES_APPROVAL'],
+    ['DEVICE_REVOKED', 'PRECONDITION_FAILED'],
+  ])('preserves encrypted-only rejection across IPC for %s', async (reason, code) => {
+    const restartConnection = vi.fn();
+    const deps = makeDeps({
+      rejoin: () => rejoinRemovedDevice({
+        selfHostedRelaySelected: () => false,
+        officialFetch: async () => ({}),
+        rejoinAgentNet: async () => { throw Object.assign(new Error('refused'), { code: reason }); },
+        agentNetRequired: () => true,
+        restartConnection,
+        assertCurrent: vi.fn(),
+        warn: vi.fn(),
+      }),
+    });
+    await expect(handleRejoin(deps)).rejects.toMatchObject({ code, message: `[${code}] AGENT_NET_REJOIN_FAILED` });
+    expect(restartConnection).toHaveBeenCalledTimes(1);
   });
 
   it.each([

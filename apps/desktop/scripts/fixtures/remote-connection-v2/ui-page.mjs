@@ -82,6 +82,11 @@ export default {
       storage: V2_ON,
       viewport: { width: 680, height: 880 },
     },
+    'rejoin-guidance-encrypted': {
+      about: 'Encrypted-only rejoin rejects with a conflicting identity and no account directory',
+      storage: V2_ON,
+      viewport: { width: 680, height: 880 },
+    },
     'removed-rejoin': {
       about: 'This computer was removed from the account on the official network: its card explains it and offers Rejoin, which runs once',
       storage: V2_ON,
@@ -90,14 +95,20 @@ export default {
   async check(page, ui) {
     const protocolControl = page.getByRole('radiogroup', { name: await ui.t('settings.remoteControl.v2.switch.title') });
     if (!ui.case.startsWith('unattended')) await protocolControl.getByRole('radio', { checked: true }).waitFor();
-    if (ui.case === 'rejoin-guidance') {
+    if (ui.case === 'rejoin-guidance' || ui.case === 'rejoin-guidance-encrypted') {
+      const encrypted = ui.case === 'rejoin-guidance-encrypted';
       const card = page.locator('#settings-search-target-remote-v2');
-      const target = 'Notebook'.repeat(8);
+      const target = encrypted ? await ui.t('settings.remoteControl.v2.refusedRejoinRequiresRemoval') : 'Notebook'.repeat(8);
       const guidance = card.getByText(target, { exact: false });
       await guidance.waitFor({ timeout: 5000 });
       await card.scrollIntoViewIfNeeded();
       const message = await guidance.textContent();
-      assert.ok(message.includes('Work PC') && message.includes('iPhone'));
+      if (encrypted) {
+        assert.equal(message, target);
+        assert.equal(await card.getByText(await ui.t('settings.remoteControl.v2.refusedNeedsApproval')).count(), 0);
+      } else {
+        assert.ok(message.includes('Work PC') && message.includes('iPhone'));
+      }
       assert.ok(await guidance.evaluate(el => el.scrollWidth <= el.clientWidth));
       await ui.capture('guidance');
       await card.getByRole('button', { name: await ui.t('settings.remoteControl.v2.refusedRejoin'), exact: true }).click();

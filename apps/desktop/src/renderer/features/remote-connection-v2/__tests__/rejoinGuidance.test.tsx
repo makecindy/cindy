@@ -24,15 +24,20 @@ const directory = {
   displayBudget: { remainingMs: 15000 }, rejoinHints: hints,
 };
 
-function Settings() {
+function Settings({ onlyEncrypted }: { onlyEncrypted: boolean }) {
   const settings = useDeviceLinkSettings();
-  return <NetworkProtocolCard guidance={settings.rejoinGuidance} v2={{
-    enabled: true, setEnabled: vi.fn(), changedBy: null, removed: false,
-    identityRefused: true, identityRefusedReason: 'reenrollment-approval',
-  }} />;
+  return (
+    <>
+      <button onClick={() => void settings.rejoin()}>Retry from devices</button>
+      <NetworkProtocolCard guidance={settings.rejoinGuidance} v2={{
+        enabled: true, onlyEncrypted, setEnabled: vi.fn(), changedBy: null, removed: false,
+        identityRefused: true, identityRefusedReason: 'reenrollment-approval',
+      }} />
+    </>
+  );
 }
 
-function start() {
+function start(onlyEncrypted = false) {
   setDataOwnerGeneration('scope');
   setCurrentAuthDeviceId('local-private');
   const subscribe = () => () => {};
@@ -46,7 +51,7 @@ function start() {
     onControlledState: subscribe, onControlTargetChanged: subscribe,
   };
   Object.assign(window, { electronAPI: { deviceLink: api } });
-  render(<I18nextProvider i18n={i18n}><Settings /></I18nextProvider>);
+  render(<I18nextProvider i18n={i18n}><Settings onlyEncrypted={onlyEncrypted} /></I18nextProvider>);
   return { api, refresh: () => refresh() };
 }
 
@@ -57,6 +62,28 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'electronAPI');
   vi.clearAllMocks();
   vi.useRealTimers();
+});
+
+it.each(['重新加入 Agent-Net', 'Retry from devices'])('keeps encrypted-only approval guidance on %s', async name => {
+  const { api } = start(true);
+  const card = await screen.findByText(/Pocket/);
+  expect(screen.queryByText(/已退回 Device Link/)).toBeNull();
+  api.rejoin.mockRejectedValueOnce(new Error(
+    "Error invoking remote method 'device-link:rejoin': Error: [AGENT_NET_REJOIN_REQUIRES_APPROVAL] AGENT_NET_REJOIN_FAILED",
+  ));
+  fireEvent.click(screen.getByRole('button', { name }));
+  await waitFor(() => expect(alerts.error).toHaveBeenCalledWith(card.textContent, {
+    title: common.settings.remoteControl.v2.rejoinGuide.reason,
+  }));
+  expect(api.rejoin).toHaveBeenCalledTimes(1);
+});
+
+it('does not suggest removal on an ordinary encrypted-only failure', async () => {
+  const { api } = start(true);
+  await screen.findByText(/Pocket/);
+  api.rejoin.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] AGENT_NET_REJOIN_FAILED'));
+  fireEvent.click(screen.getByRole('button', { name: '重新加入 Agent-Net' }));
+  await waitFor(() => expect(alerts.error).toHaveBeenCalledWith(common.settings.devices.rejoin.failed));
 });
 
 it('keeps the persistent message and rejoin error aligned, including after a failed refresh', async () => {

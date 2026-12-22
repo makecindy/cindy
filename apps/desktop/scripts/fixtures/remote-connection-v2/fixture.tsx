@@ -201,7 +201,8 @@ function scenario(name: string): { devices: Device[]; links: Link[]; relayRttMs:
 
 const scene = ctx.case === 'narrow-fleet' ? 'fleet' : ctx.case;
 const data = scenario(scene);
-const refusal = ctx.case === 'rejoin-guidance';
+const encryptedRefusal = ctx.case === 'rejoin-guidance-encrypted';
+const refusal = ctx.case === 'rejoin-guidance' || encryptedRefusal;
 const longName = 'Notebook'.repeat(8);
 if (refusal) {
   setDataOwnerGeneration('fixture');
@@ -300,7 +301,7 @@ void mountPage({
         enabled: true, membershipId: 'member-1', organizationId: 'org-1',
         url: 'https://console.example.test/console/orgs/org-1/personal/cloud', computer: { status: 'linked' }, canAdd: true,
       } : null),
-      listDevices: async () => refusal ? {
+      listDevices: async () => encryptedRefusal ? { devices: [], encryptedOnly: true } : refusal ? {
         devices: data.devices,
         accountDirectory: true,
         displayBudget: { remainingMs: 30000 },
@@ -350,7 +351,10 @@ void mountPage({
         if (index >= 0) data.devices.splice(index, 1);
         return { deviceId, deleted: index >= 0 };
       },
-      rejoin: refusal ? async () => ({ agentNet: 'requires-approval' }) : removed ? async () => {
+      rejoin: refusal ? async () => {
+        if (encryptedRefusal) throw new Error('[AGENT_NET_REJOIN_REQUIRES_APPROVAL] AGENT_NET_REJOIN_FAILED');
+        return { agentNet: 'requires-approval' };
+      } : removed ? async () => {
         (window as unknown as { __rejoinCalls?: number }).__rejoinCalls = ((window as unknown as { __rejoinCalls?: number }).__rejoinCalls ?? 0) + 1;
         return { agentNet: 'rejoined' as const };
       } : forbid('deviceLink.rejoin'),
@@ -362,7 +366,7 @@ void mountPage({
           available: true,
           ...(refusal ? { agentNetIdentityRefused: true, agentNetIdentityRefusedReason: 'reenrollment-approval' } : {}),
           agentNetEnabled: ctx.case !== 'legacy-off' && ctx.case !== 'app-nodes-list',
-          agentNetOnlyEncrypted: ctx.case === 'empty' || ctx.case === 'remote-switch-controller-strict',
+          agentNetOnlyEncrypted: encryptedRefusal || ctx.case === 'empty' || ctx.case === 'remote-switch-controller-strict',
           agentNetChangedBy: ctx.case === 'switched-here'
             ? { deviceId: 'mbp', deviceName: 'MacBook Pro', at: new Date(2026, 10, 12, 10, 32).getTime(), enabled: true }
             : null,
