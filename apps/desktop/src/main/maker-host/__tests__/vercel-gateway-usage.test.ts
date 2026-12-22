@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
-const persisted = vi.hoisted(() => ({ stored: null as { data: unknown; savedAt: number } | null }));
+const persisted = vi.hoisted(() => ({ stored: null as { data: unknown; savedAt: number } | null, write: vi.fn(async () => undefined) }));
 vi.mock('../../usage/usageSnapshotPersistenceCore.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../../usage/usageSnapshotPersistenceCore.js')>()),
   canReadPersistedUsageSnapshots: () => true,
-  writePersistedUsageSnapshot: async () => undefined,
+  writePersistedUsageSnapshot: persisted.write,
   readPersistedUsageSnapshot: async (_key: string, options: { validate: (value: unknown) => unknown }) => {
     const data = persisted.stored && options.validate(persisted.stored.data);
     return data ? { data, savedAt: persisted.stored!.savedAt } : null;
@@ -55,6 +55,7 @@ describe('Vercel AI Gateway credits', () => {
   beforeEach(() => {
     resetProviderAccountUsageForTest();
     persisted.stored = null;
+    persisted.write.mockClear();
     provider = mkProvider();
     setAccountUsageNow(() => NOW);
     setAccountUsageProviderReader(() => provider);
@@ -184,6 +185,106 @@ describe('Vercel AI Gateway credits', () => {
       expect(await read()).toMatchObject({ snapshot: { balance: '95.50' } });
     }
     expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  const saved = (resetsAt: number | null, windowResetsAt: number | null) => ({ kind: 'vercel-gateway-credits', balance: '7', fetchedAt: NOW - 60_000,
+    tokenPass: { remaining: '3', resetsAt, window: { used: '1', limit: '20', resetsAt: windowResetsAt } } });
+
+  it.each([
+    ['pass', NOW - 1000, NOW + 3_600_000],
+    ['window', NOW + 3_600_000, NOW],
+  ])('queries once when the saved %s reset after the last successful read', async (_name, passReset, windowReset) => {
+    persisted.stored = { data: saved(passReset, windowReset), savedAt: NOW - 60_000 };
+    fetcher.mockImplementation(async () => reply({ balance: '8', token_pass: {
+      remaining: '3', resets_at: new Date(passReset).toISOString(),
+      window: { limit: '20', used: '1', resets_at: new Date(windowReset).toISOString() } } }));
+    let now = NOW;
+    setAccountUsageNow(() => now);
+    expect(await read()).toMatchObject({ status: 'ready', stale: false, snapshot: { balance: '8' } });
+    for (let poll = 0; poll < 3; poll++) {
+      now += 60_000;
+      expect(await read()).toMatchObject({ status: 'ready', stale: false });
+    }
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [NOW - 60_000, NOW - 90_000],
+    [null, null],
+    [1, NOW + 1000],
+  ])('does not query again for saved resets %j and %j that were already covered', async (passReset, windowReset) => {
+    persisted.stored = { data: saved(passReset, windowReset), savedAt: NOW - 60_000 };
+    expect(await read()).toMatchObject({ status: 'ready', stale: false, snapshot: { balance: '7' } });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('keeps the expired snapshot stale and paced when the reset query fails', async () => {
+    persisted.stored = { data: saved(NOW - 1000, null), savedAt: NOW - 60_000 };
+    fetcher.mockImplementation(async () => reply({}, 503));
+    for (let poll = 0; poll < 3; poll++) {
+      expect(await read()).toMatchObject({ status: 'ready', stale: true, error: 'server', snapshot: { balance: '7' } });
+    }
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  const limited = () => new Response('{}', { status: 429, headers: { 'retry-after': '60' } });
+
+  it('keeps the same-key amount with the limit reason when a manual refresh is rate limited', async () => {
+    let now = NOW;
+    setAccountUsageNow(() => now);
+    await read('codex');
+    now += 20_000;
+    fetcher.mockImplementation(async () => limited());
+    const kept = { status: 'ready', stale: true, error: 'rate-limited', snapshot: { balance: '95.50', fetchedAt: NOW } };
+    expect(await read('codex', true)).toMatchObject({ ...kept, retryAt: now + 60_000 });
+    expect(await read('codex', true)).toMatchObject(kept);
+    now += 59_999;
+    expect(await read('codex', true)).toMatchObject(kept);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    now += 1;
+    fetcher.mockImplementation(async () => reply({ balance: '90', token_pass: null }));
+    expect(await read('codex', true)).toMatchObject({ status: 'ready', stale: false, snapshot: { balance: '90' } });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([undefined, '1', '60'])('never presents the kept amount as a new reading with Retry-After %s', async retryAfter => {
+    let now = NOW;
+    setAccountUsageNow(() => now);
+    await read('codex');
+    expect(persisted.write).toHaveBeenCalledTimes(1);
+    now += 20_000;
+    fetcher.mockImplementation(async () => new Response('{}', { status: 429, headers: retryAfter ? { 'retry-after': retryAfter } : {} }));
+    await read('codex', true);
+    const kept = { status: 'ready', stale: true, error: 'rate-limited', snapshot: { balance: '95.50', fetchedAt: NOW } };
+    for (const step of [0, 2000, 13_000, 60_000]) {
+      now += step;
+      for (const force of [false, true]) {
+        expect(await read('codex', force)).toMatchObject(kept);
+      }
+    }
+    expect(persisted.write).toHaveBeenCalledTimes(1);
+    now += 60_000;
+    fetcher.mockImplementation(async () => reply(payload));
+    expect(await read('codex')).toMatchObject({ status: 'ready', stale: false, snapshot: { fetchedAt: now } });
+    expect(persisted.write).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['another key', 'another owner', 'a rejected key'])('does not reuse the amount for %s when rate limited', async change => {
+    let now = NOW;
+    setAccountUsageNow(() => now);
+    await read('codex');
+    now += 20_000;
+    if (change === 'another key') setAccountUsageKeyReader(() => 'synthetic-replacement');
+    if (change === 'another owner') setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'other', generation: 2 }));
+    if (change === 'a rejected key') {
+      fetcher.mockImplementation(async () => reply({}, 401));
+      await read('codex', true);
+      now += 20_000;
+    }
+    fetcher.mockImplementation(async () => limited());
+    const result = await read('codex', true);
+    expect(result).toMatchObject({ status: 'unavailable', error: 'throttled', retryAt: now + 60_000 });
+    expect(JSON.stringify(result)).not.toContain('95.50');
   });
 
   it('uses the Host outbound transport for the original window read', async () => {

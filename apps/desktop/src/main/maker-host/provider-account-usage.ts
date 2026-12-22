@@ -430,7 +430,7 @@ function extractSnapshotResetTimes(snapshot: ProviderAccountUsageSnapshot, now: 
     : snapshot.kind === 'copilot-quota' || snapshot.kind === 'mimo-token-plan-quota'
       ? [snapshot.resetsAt].filter(time => time === null || time > now)
     : snapshot.kind === 'vercel-gateway-credits'
-      ? [snapshot.tokenPass?.resetsAt, snapshot.tokenPass?.window?.resetsAt].filter(time => time != null && time > now)
+      ? [snapshot.tokenPass?.resetsAt, snapshot.tokenPass?.window?.resetsAt]
     : snapshot.kind === 'zhipu-coding-plan-quota'
       ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
       : [];
@@ -1097,6 +1097,7 @@ async function readResolvedAccountUsage(
     || resolution.integrationId === 'vercel-gateway-credits-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
   const deepSeek = resolution.integrationId === 'deepseek-balance-v1';
+  const balance = deepSeek || resolution.integrationId === 'vercel-gateway-credits-v1';
   if (record?.lastError && (!afterLimit || record.checkedAfterLimit === true) && !(resolution.integrationId === 'copilot-quota-v1' && record.retryAt > now) && (structuredQuota || ((zhipu || deepSeek) && record.retryAt <= now))
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS) {
     return record.snapshot ? { status: 'ready', snapshot: record.snapshot, stale: true, error: record.lastError, agent: resolution.agent } : { status: 'unavailable', error: record.lastError };
@@ -1224,7 +1225,7 @@ async function readResolvedAccountUsage(
       err instanceof AccountUsageRequestError
       && err.code === 'rate-limited'
       && refresh
-      && !(deepSeek && record?.snapshot)
+      && !(balance && record?.snapshot)
     ) {
       return { status: 'unavailable', error: 'throttled', retryAt: err.retryAt };
     }
@@ -1232,7 +1233,7 @@ async function readResolvedAccountUsage(
     if (fallback) {
       return {
         status: 'ready', snapshot: fallback, stale: true, error: code,
-        ...(deepSeek && retryAt > now ? { retryAt } : {}),
+        ...(balance && retryAt > now ? { retryAt } : {}),
         agent: resolution.agent,
       };
     }
