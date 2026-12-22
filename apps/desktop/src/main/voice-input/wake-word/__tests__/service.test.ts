@@ -779,6 +779,27 @@ describe('WakeWordService', () => {
     expect(service.isWakeResumeAuthorized(epoch)).toBe(false);
   });
 
+  it('delivers an in-flight detection across an unchanged hotword refresh', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.sent = [];
+
+    let releaseSession: (value: { ok: true; sessionId: string }) => void = () => {};
+    m.ensure = () => new Promise((resolve) => { releaseSession = resolve; });
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
+
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    releaseSession({ ok: true, sessionId: 'session-1' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(true);
+  });
+
   it('revokes authorization when an external pause is added and only exempts a lone call pause', async () => {
     const service = new WakeWordService();
     m.dbClient = fakeDbClient(async () => botRows);

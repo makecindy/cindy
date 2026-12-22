@@ -312,15 +312,24 @@ export class WakeWordService {
     }
     fs.mkdirSync(path.dirname(this.keywordsPath), { recursive: true });
     fs.writeFileSync(this.keywordsPath, `${keywords.lines.join('\n')}\n`, 'utf8');
-    this.targets.clear();
+    const nextTargets = new Map<string, WakeWordTarget>();
     for (const [label, botId] of keywords.labels) {
       const match = sources.find(({ target }) => target.bot.id === botId);
-      if (match) this.targets.set(label, match.target);
+      if (match) nextTargets.set(label, match.target);
     }
     const threshold = WAKE_WORD_THRESHOLDS[this.settings.wakeWordSensitivity ?? 'balanced'];
-    if (!this.engine.signatureOf(spec, this.keywordsPath, threshold)) {
+    if (this.engine.signatureOf(spec, this.keywordsPath, threshold)) {
+      for (const [label, target] of nextTargets) {
+        if (!this.targets.has(label)) this.targets.set(label, target);
+      }
+      for (const label of [...this.targets.keys()]) {
+        if (!nextTargets.has(label)) this.targets.delete(label);
+      }
+    } else {
       this.invalidateDetections();
       this.revokeWakeResume();
+      this.targets.clear();
+      for (const [label, target] of nextTargets) this.targets.set(label, target);
     }
     try {
       await this.engine.start(spec, this.keywordsPath, threshold);
