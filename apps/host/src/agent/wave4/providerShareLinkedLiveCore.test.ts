@@ -353,3 +353,130 @@ test('a refusal or an unavailable host seen after the link stopped being current
   }
   assert.deepEqual(g.unavailable, []);
 });
+
+test('a renewal timer that fires after holdOff pushed the cooldown later does not ask for a lease and asks exactly once after it', async () => {
+  const f = fixture();
+  f.live.port.install(link());
+  const t0 = f.state.now;
+  await f.connect(undefined, undefined, t0 + 60 * 60_000);
+  f.fire();
+  await f.tick();
+  f.leases[0]!.acquires.shift()!.reject(new Error('BOOM'));
+  await f.tick(); await f.tick();
+  assert.equal(f.timers.filter(t => t.live).length, 1);
+  const retryAt = t0 + 59 * 60_000 + 40_000;
+  f.live.port.holdOff!('share-1', link(), retryAt);
+  f.fire();
+  await f.tick();
+  assert.equal(f.leases[0]!.acquires.length, 0, 'no lease is requested inside the cooldown');
+  const pending = f.timers.filter(t => t.live);
+  assert.equal(pending.length, 1);
+  assert.ok(pending[0]!.at >= retryAt);
+  f.fire();
+  await f.tick();
+  assert.equal(f.leases[0]!.acquires.length, 1);
+  assert.equal(f.timers.filter(t => t.live).length, 0);
+});
+
+test('without earlier failures a renewal rescheduled for a cooldown waits at least the remaining cooldown', async () => {
+  const f = fixture();
+  f.live.port.install(link());
+  const t0 = f.state.now;
+  await f.connect(undefined, undefined, t0 + 60 * 60_000);
+  assert.equal(f.live.live('share-1')!.transientFailures, 0);
+  const retryAt = t0 + 59 * 60_000 + 30_000;
+  f.live.port.holdOff!('share-1', link(), retryAt);
+  f.fire();
+  await f.tick();
+  assert.equal(f.leases[0]!.acquires.length, 0);
+  const pending = f.timers.filter(t => t.live);
+  assert.equal(pending.length, 1);
+  assert.ok(pending[0]!.at - f.state.now >= retryAt - f.state.now);
+});
+
+test('a renewal held by a cooldown is not woken inside it, can be woken after it, and never leaves two timers', async () => {
+  const f = fixture();
+  f.live.port.install(link());
+  const t0 = f.state.now;
+  await f.connect(undefined, undefined, t0 + 60 * 60_000);
+  const retryAt = t0 + 59 * 60_000 + 30_000;
+  f.live.port.holdOff!('share-1', link(), retryAt);
+  f.fire();
+  await f.tick();
+  assert.equal(f.timers.filter(t => t.live).length, 1);
+  f.state.now = retryAt - 10_000;
+  f.live.wake('network-changed');
+  await f.tick();
+  assert.equal(f.leases[0]!.acquires.length, 0, 'woken inside the cooldown');
+  assert.equal(f.timers.filter(t => t.live).length, 1);
+  f.state.now = retryAt + 1;
+  f.live.wake('network-changed');
+  await f.tick();
+  assert.equal(f.leases[0]!.acquires.length, 1);
+  assert.equal(f.timers.filter(t => t.live).length, 0);
+  f.live.wake('network-changed');
+  await f.tick();
+  assert.equal(f.leases[0]!.acquires.length, 1, 'a second wake while renewing asks for nothing more');
+  f.leases[0]!.acquires.shift()!.resolve(f.delegation(f.state.now + 60 * 60_000));
+  await f.tick(); await f.tick();
+  assert.equal(f.sockets[0]!.replaced.length, 1);
+  assert.equal(f.timers.filter(t => t.live).length, 1);
+});
+
+test('a cooldown pushed later while a lease request is in flight survives that request succeeding', async () => {
+  const f = fixture();
+  f.live.port.install(link());
+  const t0 = f.state.now;
+  const create = f.clients[0]!.options.createWebSocket as () => Promise<unknown>;
+  const failing = create();
+  await f.tick();
+  f.leases[0]!.acquires.shift()!.reject(new AgentNetSharingError(500, 'X'));
+  await assert.rejects(failing);
+  assert.equal(f.live.live('share-1')!.transientFailures, 1);
+  const opening = create();
+  await f.tick();
+  const firstHold = t0 + 20 * 60_000;
+  f.live.port.holdOff!('share-1', link(), firstHold);
+  f.leases[0]!.acquires.shift()!.resolve(f.delegation(t0 + 60 * 60_000));
+  await opening;
+  assert.equal(f.live.live('share-1')!.serverRetryUntil, firstHold, 'first connection');
+  assert.equal(f.live.live('share-1')!.transientFailures, 0);
+  f.fire();
+  await f.tick();
+  assert.equal(f.leases[0]!.acquires.length, 1);
+  const secondHold = f.state.now + 30_000;
+  f.live.port.holdOff!('share-1', link(), secondHold);
+  f.leases[0]!.acquires.shift()!.resolve(f.delegation(f.state.now + 60 * 60_000));
+  await f.tick(); await f.tick();
+  assert.equal(f.sockets[0]!.replaced.length, 1);
+  assert.equal(f.live.live('share-1')!.serverRetryUntil, secondHold, 'renewal');
+});
+
+test('a cooldown longer than the delegation closes the socket when the delegation expires and reconnecting asks for no lease until it ends', async () => {
+  const f = fixture();
+  f.live.port.install(link());
+  const expiresAt = f.state.now + 10 * 60_000;
+  await f.connect(undefined, undefined, expiresAt);
+  const retryAt = f.state.now + 30 * 60_000;
+  f.live.port.holdOff!('share-1', link(), retryAt);
+  f.fire();
+  await f.tick();
+  const pending = f.timers.filter(t => t.live);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]!.at, expiresAt, 'held no longer than the delegation lasts');
+  f.fire();
+  await f.tick();
+  assert.equal(f.sockets[0]!.closed, 1, 'the expired delegation is not used any longer');
+  for (const listener of f.sockets[0]!.closeListeners) listener();
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects((f.clients[0]!.options.createWebSocket as () => Promise<unknown>)(), /AGENT_NET_SHARING_RATE_LIMITED/);
+  }
+  assert.equal(f.leases[0]!.acquires.length, 0);
+  assert.equal(f.timers.filter(t => t.live).length, 0);
+  f.state.now = retryAt + 1;
+  const reopening = (f.clients[0]!.options.createWebSocket as () => Promise<unknown>)();
+  await f.tick();
+  assert.equal(f.leases[0]!.acquires.length, 1);
+  f.leases[0]!.acquires.shift()!.reject(new AgentNetSharingError(500, 'X'));
+  await assert.rejects(reopening);
+});

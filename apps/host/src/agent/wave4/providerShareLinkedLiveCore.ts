@@ -25,7 +25,7 @@ export const PROVIDER_SHARE_LINKED_LIVE_NOTES = {
   ports: '作用域连接参数与宿主上下线事件来自 device-link.ts 的 linkedShareBinding（PORTS §17.4.3，G1 时接）；套接字来自节点视图 openScopedSocket（§17.4.1）；委托客户端的 fetch、createWebSocket 由装配从 deps.agentNet 注入。',
   timers: '续期与退避用注入的 timers 端口，Core 不直接起全局计时器；stop/stopAll 清掉全部计时器、关客户端和租约，并让等待中的调用拿到 null。',
   business: '委托申请用的业务客户端按分享各建一个（种子取存储级种子，与桌面一致，不带成员授权），停掉时一并关闭。',
-  lease: '租约 400/403 立即退回 Device Link；404 连续两次才退回（服务器偶发未同步）；其他失败按阶梯退避并记服务器给的 retryAt，重新登记被限流时加入方经 holdOff 交来的重试时间也记在这里；到点前连接不再申请租约；宿主连续不可用时交给加入方同种子重新登记（重新登记先拿写权，没有写权就跳过）。退回 Device Link 走加入方的退出：此刻没有写权时按 L1 的墓碑先在内存退出、记未保存，套接字照停，写权回来由 reconcile 补存；存储期间被桌面改过而重读也不会把这条链接带回来。',
+  lease: '租约 400/403 立即退回 Device Link；404 连续两次才退回（服务器偶发未同步）；其他失败按阶梯退避并记服务器给的 retryAt，重新登记被限流时加入方经 holdOff 交来的重试时间也记在这里；到点前连接不再申请租约：续期计时器到点也先看这个时间，未到就按剩余时间重排（不超过当前委托的有效期），委托在冷却期内到期就关掉套接字，不再用过期委托，重连由连接闸门挡到冷却结束；申请途中被推后的冷却时间不会因这次申请成功而清掉；宿主连续不可用时交给加入方同种子重新登记（重新登记先拿写权，没有写权就跳过）。退回 Device Link 走加入方的退出：此刻没有写权时按 L1 的墓碑先在内存退出、记未保存，套接字照停，写权回来由 reconcile 补存；存储期间被桌面改过而重读也不会把这条链接带回来。',
   guard: '每个 await 之后都核对链接仍在、种子与成员未变、属主与 Agent-Net 状态未变（current 端口），binding 与节点端口仍可用；守卫一失败（换属主、退出登录、Agent-Net 关闭、加入方不再满足条件、binding 或节点没了）就在微任务里停掉这条连接（仍是当前那条才停），会话路由、等待和连接中查询也先过守卫，旧连接不会再被拿到。租约被拒后退回 Device Link、宿主连续不可用后请求重新登记，也先过这条连接的守卫，并把它的链接交给加入方核对。套接字已打开但随后守卫失败时，先关掉这个套接字再报错，不留给旧属主。条件恢复后由加入方下一轮 install 重装。',
   idempotent: 'install 对已在跑的同一链接（种子、成员、路由都相同）什么都不做；同一分享换了种子或路由会先停旧的再装新的。',
   media: 'Agent-Net 媒体路由（桌面 linkedProviderShareMediaTarget/MediaClient）Host 暂不提供，记为第 7 单之后的已知后续。',
@@ -196,8 +196,9 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
     return 'transient';
   }
 
-  function resetFailures(live: Live) {
-    live.transientFailures = 0; live.notFoundFailures = 0; live.hostUnavailableStreak = 0; live.serverRetryUntil = 0;
+  function resetFailures(live: Live, cooldownBefore: number) {
+    live.transientFailures = 0; live.notFoundFailures = 0; live.hostUnavailableStreak = 0;
+    if (live.serverRetryUntil <= cooldownBefore) live.serverRetryUntil = 0;
   }
 
   function install(link: JoinedLink) {
@@ -249,6 +250,7 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
           guard();
           if (created.serverRetryUntil > now()) throw new Error('AGENT_NET_SHARING_RATE_LIMITED');
           created.connecting = true;
+          const cooldownBefore = created.serverRetryUntil;
           let delegation: Delegation;
           try { delegation = await lease.acquire(); } catch (error) {
             created.connecting = false;
@@ -259,7 +261,7 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
           let api: AgentNetClient, opened: AgentNetAppSocket | undefined;
           try {
             guard();
-            resetFailures(created);
+            resetFailures(created, cooldownBefore);
             api = createApi(route, identity, delegation, sources.transport);
             opened = await node.openScopedSocket(api, guard);
             guard();
@@ -279,20 +281,27 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
             if (ended || !created.api?.delegation) return;
             cancel(created, renewal);
             backingOff = retry;
+            const expiresIn = created.api.delegation.expiresAt - now();
+            const backoff = retry ? jitteredTransientBackoffMs(created.transientFailures, created.serverRetryUntil, now(), sources.random) : 0;
             const delay = retry
-              ? jitteredTransientBackoffMs(created.transientFailures, created.serverRetryUntil, now(), sources.random)
-              : Math.max(PROVIDER_SHARE_LINKED_LIVE_LIMITS.renewFloorMs,
-                created.api.delegation.expiresAt - now() - PROVIDER_SHARE_LINKED_LIVE_LIMITS.renewLeadMs);
+              ? (expiresIn > 0 ? Math.min(backoff, expiresIn) : backoff)
+              : Math.max(PROVIDER_SHARE_LINKED_LIVE_LIMITS.renewFloorMs, expiresIn - PROVIDER_SHARE_LINKED_LIVE_LIMITS.renewLeadMs);
             renewal = later(created, () => { renewal = undefined; backingOff = false; void renew(); }, delay);
           };
           const renew = async () => {
             try {
               guard(); if (ended || created.socket !== socket) return;
+              if (created.serverRetryUntil > now()) {
+                if ((created.api?.delegation?.expiresAt ?? 0) <= now()) socket.close();
+                else schedule(true);
+                return;
+              }
+              const cooldownBefore = created.serverRetryUntil;
               const next = await lease.acquire(); guard(); if (ended || created.socket !== socket) return;
               const nextApi = createApi(route, identity, next, api.transport);
               await socket.replaceClient(nextApi); guard();
               created.api = nextApi;
-              resetFailures(created);
+              resetFailures(created, cooldownBefore);
               schedule(false);
             } catch (error) {
               if (ended || created.socket !== socket || ownerChanged(error)) return;
@@ -432,7 +441,7 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
     },
     live: (shareId: string) => {
       const live = lives.get(shareId);
-      return live ? { connecting: live.connecting, socket: live.socket ?? null, serverRetryUntil: live.serverRetryUntil } : null;
+      return live ? { connecting: live.connecting, socket: live.socket ?? null, serverRetryUntil: live.serverRetryUntil, transientFailures: live.transientFailures } : null;
     },
     stopAll() {
       for (const shareId of [...lives.keys()]) stop(shareId);
