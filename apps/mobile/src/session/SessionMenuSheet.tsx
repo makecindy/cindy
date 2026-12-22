@@ -501,7 +501,8 @@ export function SessionMenuSheet({
   }, [onRegenerateTitle, renamePresentation, setTitleDraft, t]);
 
   const confirmDelete = useCallback(() => {
-    Alert.alert(t('session.menu.deleteConfirmTitle'), t('session.menu.deleteConfirmBody'), [
+    const message = t('session.menu.deleteConfirmBody');
+    Alert.alert(t('session.menu.deleteConfirmTitle'), session.orcaRole === 'lead' ? `${message}\n\n${t('session.menu.deleteCollabHint')}` : message, [
       { style: 'cancel', text: t('session.common.cancel') },
       {
         onPress: () => {
@@ -512,7 +513,7 @@ export function SessionMenuSheet({
         text: t('session.common.delete'),
       },
     ]);
-  }, [onClose, onDelete, t]);
+  }, [onClose, onDelete, session.orcaRole, t]);
 
   const handleAction = useCallback((action: SessionMenuAction) => {
     if (action.disabled) return;

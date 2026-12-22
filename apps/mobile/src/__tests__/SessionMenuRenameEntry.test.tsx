@@ -427,3 +427,27 @@ it('shows the paginated count in the menu and list and delegates loading earlier
     expect(model.onLoadEarlier).toHaveBeenCalledOnce();
   } finally { await act(async () => root.unmount()); }
 });
+
+it.each([['lead', true], ['worker-none', false], [null, false], [undefined, false]] as const)(
+  'detail deletion mentions collaboration only for an explicit lead (%s)', async (orcaRole, hinted) => {
+    const onDelete = vi.fn();
+    const session = { id: 'a', title: 'Task', status: 'active', orcaRole } as SessionMenuSheetProps['session'];
+    const props = baseProps({ initialView: 'menu', onDelete, session: { ...session, orcaRole: null } });
+    const { root, click } = await renderSheet(props);
+    try {
+      await act(async () => root.render(<SessionMenuSheet {...props} session={session} />));
+      vi.mocked(Alert.alert).mockClear();
+      await click('session.deleteButton');
+      const [title, body, buttons] = vi.mocked(Alert.alert).mock.lastCall!;
+      expect(title).toBe('删除任务？');
+      expect(body).toBe(hinted
+        ? '删除后不可恢复。\n\n删除协同任务不会自动结束协同。若协同仍在进行，请先确认是否需要结束协同。'
+        : '删除后不可恢复。');
+      expect(buttons!.map(button => [button.style, button.text])).toEqual([['cancel', '取消'], ['destructive', '删除']]);
+      expect(onDelete).not.toHaveBeenCalled();
+      await act(async () => buttons![1]!.onPress!());
+      expect(onDelete).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });

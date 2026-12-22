@@ -664,7 +664,9 @@ export function useSessionListActions(options?: {
     if (action === 'delete') {
       const title = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')).trim()
         || t('devices.list.untitled');
-      Alert.alert(t('devices.list.alert.deleteTitle'), t('devices.list.alert.deleteMessage', { title }), [
+      const message = t('devices.list.alert.deleteMessage', { title });
+      const { orcaRole } = remoteSessionStore.getSessions().find((row) => row.id === session.id) ?? session;
+      Alert.alert(t('devices.list.alert.deleteTitle'), orcaRole === 'lead' ? `${message}\n\n${t('session.menu.deleteCollabHint')}` : message, [
         { style: 'cancel', text: t('devices.common.cancel') },
         { onPress: () => runSwipeAction(session, 'delete'), style: 'destructive', text: t('devices.common.delete') },
       ]);

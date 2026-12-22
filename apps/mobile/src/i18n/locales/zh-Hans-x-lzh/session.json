@@ -675,6 +675,7 @@
     "copyFailed": "录之未成",
     "deleteConfirmTitle": "删差事？",
     "deleteConfirmBody": "删之则不可复原。",
+    "deleteCollabHint": "删协同之差事，协同不自罢。若协同犹行，请先审是否当罢之。",
     "archiveScheduleConfirmTitle": "封存差事？",
     "archiveScheduleConfirmBody_one": "所系之自运{{names}}仍将运行，并复此差事。",
     "archiveScheduleConfirmBody_other": "所系之自运{{names}}仍将运行，并复此差事。",

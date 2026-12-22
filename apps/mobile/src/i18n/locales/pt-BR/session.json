@@ -679,6 +679,7 @@
     "copyFailed": "Falha ao copiar",
     "deleteConfirmTitle": "Excluir tarefa?",
     "deleteConfirmBody": "Esta ação não pode ser desfeita.",
+    "deleteCollabHint": "Excluir uma tarefa com colaboração não encerra a colaboração automaticamente. Se ela ainda estiver em andamento, verifique antes se é preciso encerrá-la.",
     "archiveScheduleConfirmTitle": "Arquivar tarefa?",
     "archiveScheduleConfirmBody_one": "A automação vinculada {{names}} continuará em execução e restaurará esta tarefa.",
     "archiveScheduleConfirmBody_other": "As automações vinculadas {{names}} continuarão em execução e restaurarão esta tarefa.",

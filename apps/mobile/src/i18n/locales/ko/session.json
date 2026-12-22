@@ -675,6 +675,7 @@
     "copyFailed": "복사 실패",
     "deleteConfirmTitle": "작업을 삭제할까요?",
     "deleteConfirmBody": "삭제하면 되돌릴 수 없습니다.",
+    "deleteCollabHint": "협업 작업을 삭제해도 협업은 자동으로 종료되지 않습니다. 협업이 아직 진행 중이라면 먼저 종료해야 하는지 확인하세요.",
     "archiveScheduleConfirmTitle": "작업을 보관할까요?",
     "archiveScheduleConfirmBody_one": "연결된 자동화 {{names}}은(는) 계속 실행되며 이 작업을 복원합니다.",
     "archiveScheduleConfirmBody_other": "연결된 자동화 {{names}}은(는) 계속 실행되며 이 작업을 복원합니다.",

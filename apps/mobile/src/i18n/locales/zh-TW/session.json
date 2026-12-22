@@ -675,6 +675,7 @@
     "copyFailed": "複製失敗",
     "deleteConfirmTitle": "刪除任務？",
     "deleteConfirmBody": "刪除後不可恢復。",
+    "deleteCollabHint": "刪除協同任務不會自動結束協同。若協同仍在進行，請先確認是否需要結束協同。",
     "archiveScheduleConfirmTitle": "歸檔任務？",
     "archiveScheduleConfirmBody_one": "關聯的自動化{{names}}仍會執行，並恢復此任務。",
     "archiveScheduleConfirmBody_other": "關聯的自動化{{names}}仍會執行，並恢復此任務。",

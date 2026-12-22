@@ -679,6 +679,7 @@
     "copyFailed": "No se pudo copiar",
     "deleteConfirmTitle": "¿Eliminar tarea?",
     "deleteConfirmBody": "Esto no se puede deshacer.",
+    "deleteCollabHint": "Eliminar una tarea con colaboración no finaliza la colaboración automáticamente. Si sigue en curso, comprueba antes si necesitas finalizarla.",
     "archiveScheduleConfirmTitle": "¿Archivar tarea?",
     "archiveScheduleConfirmBody_one": "La automatización vinculada {{names}} seguirá ejecutándose y restaurará esta tarea.",
     "archiveScheduleConfirmBody_other": "Las automatizaciones vinculadas {{names}} seguirán ejecutándose y restaurarán esta tarea.",

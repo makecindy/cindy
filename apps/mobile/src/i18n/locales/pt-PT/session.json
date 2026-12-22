@@ -679,6 +679,7 @@
     "copyFailed": "Falha ao copiar",
     "deleteConfirmTitle": "Eliminar tarefa?",
     "deleteConfirmBody": "Esta ação não pode ser anulada.",
+    "deleteCollabHint": "Eliminar uma tarefa com colaboração não termina a colaboração automaticamente. Se ainda estiver em curso, confirme primeiro se precisa de a terminar.",
     "archiveScheduleConfirmTitle": "Arquivar tarefa?",
     "archiveScheduleConfirmBody_one": "A automatização associada {{names}} continuará em execução e restaurará esta tarefa.",
     "archiveScheduleConfirmBody_other": "As automatizações associadas {{names}} continuarão em execução e restaurarão esta tarefa.",

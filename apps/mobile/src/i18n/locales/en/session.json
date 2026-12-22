@@ -675,6 +675,7 @@
     "copyFailed": "Copy failed",
     "deleteConfirmTitle": "Delete session?",
     "deleteConfirmBody": "This can't be undone.",
+    "deleteCollabHint": "Deleting a collaboration session doesn’t end the collaboration automatically. If it’s still in progress, first check whether you need to end it.",
     "archiveScheduleConfirmTitle": "Archive session?",
     "archiveScheduleConfirmBody_one": "The linked automation {{names}} will keep running and restore this session.",
     "archiveScheduleConfirmBody_other": "The linked automations {{names}} will keep running and restore this session.",
