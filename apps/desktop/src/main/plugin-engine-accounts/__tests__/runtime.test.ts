@@ -156,6 +156,55 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it('revalidates expired account models before writing preferences and rejects revocation or owner changes', async () => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    const update = vi.fn(async () => {});
+    let set!: (patch: object) => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => listener({} as never, { key: ENGINE, ...patch });
+      },
+      assertTrusted: () => {},
+      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
+      broadcast: () => {},
+      settings: { read: () => ({}), update, onChange: () => () => {} },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const disable = { models: { ids: ['extra'], disabled: true } };
+      const effort = { modelEffort: { id: 'extra', effort: 'high' } };
+      const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+      vi.setSystemTime(Date.now() + 60_001);
+      await set(disable);
+      expect(update).toHaveBeenLastCalledWith(ENGINE, disable);
+      vi.setSystemTime(Date.now() + 60_001);
+      expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+      await set({ ...effort, ownerStamp });
+      expect(update).toHaveBeenLastCalledWith(ENGINE, effort);
+      vi.setSystemTime(Date.now() + 60_001);
+      h.status.get(A)!.models = [];
+      await expect(set(disable)).rejects.toThrow('INVALID_PARAMS');
+      vi.setSystemTime(Date.now() + 60_001);
+      h.status.get(A)!.models = ['extra'];
+      const pending = set({ ...effort, ownerStamp });
+      h.lifetime++;
+      await expect(pending).rejects.toThrow('PERMISSION_DENIED');
+      expect(update).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
   it('forgets anonymous account models after the first signed-out status following a restart', async () => {
     const { resetPluginHarnessModelCacheForTests } = await import('../../maker-host/pluginEngineModelCache.js');
     h.status.set(A, { state: 'signed-in' });

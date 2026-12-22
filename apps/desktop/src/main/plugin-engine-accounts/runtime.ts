@@ -345,7 +345,7 @@ function isStatusFresh(snapshot: StatusSnapshot | undefined, now: number): boole
   return !!snapshot && now - snapshot.at < (snapshot.failed ? STATUS_FAILURE_FRESH_MS : STATUS_FRESH_MS);
 }
 
-export function readPluginEnginePoolModels(providerId: string): CachedPluginEngineModel[] {
+export function readPluginEnginePoolModels(providerId: string, pending?: Promise<unknown>[]): CachedPluginEngineModel[] {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || ref.hostProviderId || isAppSessionBoundaryPending()) return [];
   const pool = effectivePluginEnginePool(ref.engineKey);
@@ -359,9 +359,10 @@ export function readPluginEnginePoolModels(providerId: string): CachedPluginEngi
     const key = accountKey(ref.engineKey, account.id);
     const snapshot = state.status.get(key);
     if (!snapshot || !isStatusFresh(snapshot, now)) {
-      if ((legacy.length || hasCachedPluginAccountModels(key)) && !state.statusFlights.has(key)
-        && liveEngine(ref.engineKey)?.availability.state === 'available') {
-        void readStatus(state, ref, account.id).catch(() => undefined);
+      if ((legacy.length || hasCachedPluginAccountModels(key)) && liveEngine(ref.engineKey)?.availability.state === 'available') {
+        const refresh = state.statusFlights.get(key) ?? readStatus(state, ref, account.id);
+        if (pending) pending.push(refresh);
+        else void refresh.catch(() => undefined);
       }
       if (!snapshot && !account.reloginIdentity && legacy.length) return legacy;
       continue;

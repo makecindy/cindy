@@ -35,6 +35,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 
 function engineModels(harness: PluginHarness, key = harness.key): PluginEngineView['models'] {
   if (harness.models?.length) {
@@ -132,7 +133,7 @@ let settingsAccess: PluginEngineSettingsAccess | null = null;
 
 export interface PluginEngineAccountProvidersAccess {
   list(engineKey: string): Array<{ suffix: string; identity?: string }>;
-  models(providerId: string): PluginEngineView['models'];
+  models(providerId: string, pending?: Promise<unknown>[]): PluginEngineView['models'];
   onChange(listener: () => void): () => void;
 }
 let accountProvidersAccess: PluginEngineAccountProvidersAccess | null = null;
@@ -459,7 +460,22 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
     }
     const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
-    const harness = getPluginHarnessRegistry().list().find((item) => item.key === engineKey);
+    const currentHarness = () => getPluginHarnessRegistry().list().find((item) => item.key === engineKey);
+    let harness = currentHarness();
+    if ((patch.models?.disabled || patch.modelEffort?.effort) && harness?.accounts?.methods.length
+      && !harness.models?.length && accountProvidersAccess) {
+      const owner = getDataOwnerLifetime();
+      const pending: Promise<unknown>[] = [];
+      accountProvidersAccess.models(pluginEngineProviderId(key), pending);
+      if (pending.length) {
+        await Promise.all(pending);
+        if (owner !== getDataOwnerLifetime() || isAppSessionBoundaryPending() || settingsAccess !== access
+          || (ownerStamp && !opts.isCurrentOwner?.(ownerStamp))) {
+          throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
+        }
+        harness = currentHarness();
+      }
+    }
     const sets = typeof patch.name === 'string' || patch.hidden === true || patch.suspended === true
       || patch.models?.disabled === true || Boolean(patch.modelEffort?.effort);
     if (sets && !harness) throwIpcError('NOT_FOUND', 'The plugin that provides this engine is disabled or removed');
