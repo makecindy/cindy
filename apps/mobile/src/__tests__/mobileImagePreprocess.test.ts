@@ -430,6 +430,59 @@ describe('detectPngAlphaFromBytes & probePngHasAlpha', () => {
     }
   });
 
+  it('大块 PNG 首段成功但后续块头连续读取失败时仅记录一次诊断，成功恢复后再失败才重新记录', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const largeIccpBytes = buildTestPng(2, [{ type: 'iCCP', length: 8192 }, { type: 'IDAT', length: 4 }]);
+      const makeFailingSeekHandle = () => {
+        const close = vi.fn();
+        let offset = 0;
+        let calls = 0;
+        return {
+          get offset() { return offset; },
+          set offset(next: number | null) { offset = next ?? 0; },
+          readBytes: vi.fn(async (length: number) => {
+            calls += 1;
+            if (calls === 1) return largeIccpBytes.slice(offset, offset + length);
+            throw Object.assign(new Error('seek read EIO /photos/secret.png'), { code: 'EIO' });
+          }),
+          close,
+        };
+      };
+
+      const firstHandle = makeFailingSeekHandle();
+      const secondHandle = makeFailingSeekHandle();
+      await expect(probePngHeader('file:///photos/icc-fail-1.png', { openFile: () => firstHandle })).resolves.toBeNull();
+      await expect(probePngHeader('file:///photos/icc-fail-2.png', { openFile: () => secondHandle })).resolves.toBeNull();
+      expect(firstHandle.close).toHaveBeenCalledOnce();
+      expect(secondHandle.close).toHaveBeenCalledOnce();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith('[mobile-image-preprocess]', {
+        operation: 'probePngHeader',
+        phase: 'read',
+        code: 'EIO',
+      });
+
+      const okHandle = {
+        offset: 0 as number | null,
+        readBytes: vi.fn(async (length: number) => largeIccpBytes.slice(okHandle.offset ?? 0, (okHandle.offset ?? 0) + length)),
+        close: vi.fn(),
+      };
+      await expect(probePngHeader('file:///photos/icc-ok.png', { openFile: () => okHandle })).resolves.toEqual({
+        animated: false,
+        hasAlpha: false,
+      });
+      expect(okHandle.close).toHaveBeenCalledOnce();
+
+      const thirdHandle = makeFailingSeekHandle();
+      await expect(probePngHeader('file:///photos/icc-fail-3.png', { openFile: () => thirdHandle })).resolves.toBeNull();
+      expect(thirdHandle.close).toHaveBeenCalledOnce();
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('含 acTL 的动态 PNG(APNG)在前缀探测与大块寻址探测两条路径均识别为动画并跳过重编码', async () => {
     const rgbApng = buildTestPng(2, [{ type: 'acTL', length: 8 }, { type: 'fcTL', length: 26 }, { type: 'IDAT', length: 4 }]);
     const rgbaApng = buildTestPng(6, [{ type: 'acTL', length: 8 }, { type: 'IDAT', length: 4 }]);

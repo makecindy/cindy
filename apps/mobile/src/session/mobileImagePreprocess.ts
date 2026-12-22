@@ -171,6 +171,7 @@ export async function probePngHeader(
 ): Promise<MobilePngHeaderInfo | null> {
   let phase: 'open' | 'read' | 'readPrefix' = 'open';
   try {
+    let result: MobilePngHeaderInfo | null = null;
     if (!deps.readPrefixBytes && (deps.openFile || uri.startsWith('file://'))) {
       phase = 'open';
       const handle = deps.openFile
@@ -180,44 +181,52 @@ export async function probePngHeader(
         phase = 'read';
         handle.offset = 0;
         const prefix = await handle.readBytes(PNG_HEADER_INITIAL_BYTES);
-        lastPngProbeFailureKey = null;
         const inspected = inspectPngPrefix(prefix);
-        if (inspected.status === 'animated') return { animated: true, hasAlpha: null };
-        if (inspected.status === 'static') return { animated: false, hasAlpha: inspected.hasAlpha };
-        if (inspected.status === 'invalid') return null;
-
-        let offset = inspected.nextOffset;
-        let chunksScanned = inspected.chunksScanned;
-        let hasAlpha = inspected.hasAlpha;
-        while (chunksScanned < PNG_MAX_HEADER_CHUNKS && offset <= PNG_MAX_HEADER_SCAN_BYTES) {
-          handle.offset = offset;
-          const header = await handle.readBytes(8);
-          if (header.byteLength < 8) return null;
-          const length = readUint32BE(header, 0);
-          const type = readUint32BE(header, 4);
-          if (type === CHUNK_ACTL) return { animated: true, hasAlpha: null };
-          if (type === CHUNK_TRNS) hasAlpha = true;
-          if (type === CHUNK_IDAT || type === CHUNK_IEND) return { animated: false, hasAlpha };
-          if (length > PNG_MAX_CHUNK_LENGTH) return null;
-          const nextOffset = offset + 12 + length;
-          if (nextOffset <= offset || nextOffset > PNG_MAX_HEADER_SCAN_BYTES) return null;
-          offset = nextOffset;
-          chunksScanned += 1;
+        if (inspected.status === 'animated') {
+          result = { animated: true, hasAlpha: null };
+        } else if (inspected.status === 'static') {
+          result = { animated: false, hasAlpha: inspected.hasAlpha };
+        } else if (inspected.status === 'continue') {
+          let offset = inspected.nextOffset;
+          let chunksScanned = inspected.chunksScanned;
+          let hasAlpha = inspected.hasAlpha;
+          while (chunksScanned < PNG_MAX_HEADER_CHUNKS && offset <= PNG_MAX_HEADER_SCAN_BYTES) {
+            handle.offset = offset;
+            const header = await handle.readBytes(8);
+            if (header.byteLength < 8) break;
+            const length = readUint32BE(header, 0);
+            const type = readUint32BE(header, 4);
+            if (type === CHUNK_ACTL) {
+              result = { animated: true, hasAlpha: null };
+              break;
+            }
+            if (type === CHUNK_TRNS) hasAlpha = true;
+            if (type === CHUNK_IDAT || type === CHUNK_IEND) {
+              result = { animated: false, hasAlpha };
+              break;
+            }
+            if (length > PNG_MAX_CHUNK_LENGTH) break;
+            const nextOffset = offset + 12 + length;
+            if (nextOffset <= offset || nextOffset > PNG_MAX_HEADER_SCAN_BYTES) break;
+            offset = nextOffset;
+            chunksScanned += 1;
+          }
         }
-        return null;
       } finally {
         try {
           handle.close();
         } catch {
         }
       }
+    } else {
+      phase = 'readPrefix';
+      const bytes = deps.readPrefixBytes
+        ? await deps.readPrefixBytes(uri, PNG_FALLBACK_PREFIX_BYTES)
+        : await readPngPrefixBase64Native(uri, PNG_FALLBACK_PREFIX_BYTES);
+      result = detectPngHeaderFromBytes(bytes);
     }
-    phase = 'readPrefix';
-    const bytes = deps.readPrefixBytes
-      ? await deps.readPrefixBytes(uri, PNG_FALLBACK_PREFIX_BYTES)
-      : await readPngPrefixBase64Native(uri, PNG_FALLBACK_PREFIX_BYTES);
     lastPngProbeFailureKey = null;
-    return detectPngHeaderFromBytes(bytes);
+    return result;
   } catch (error) {
     reportPngProbeDiagnostic(phase, error);
     return null;
