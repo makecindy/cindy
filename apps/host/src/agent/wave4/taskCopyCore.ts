@@ -550,63 +550,6 @@ export function createTaskCopySource(input: {
         return snapshot(source.device, waiting, true);
       }
 
-      if (waitJob || observation?.record.peerWait) {
-        const prior = waitJob?.prior ?? observation ?? denied();
-        if (prior.generation !== generation || prior.db !== db || prior.record.sessionId !== id || !validWait(prior.record)) denied();
-        const waiting = prior.record;
-        const keep = () => {
-          current();
-          const found = read();
-          if (!found?.waiting || found.revision !== prior.revision || !isDeepStrictEqual(found.record, waiting))
-            throw new Error(action.action === 'cancel' ? 'MIGRATION_CANNOT_CANCEL' : 'MIGRATION_ALREADY_STARTED');
-        };
-        if (action.action === 'cancel') {
-          return locked(async () => {
-            keep();
-            const { waitingForTurn: _since, peerWait: _wait, ...rest } = waiting;
-            const cancelled: OutgoingCopy = { ...rest, stage: 'cancelled' };
-            journal.save(cancelled, keep);
-            watches.get(waiting.id)?.stop();
-            delivery();
-            return snapshot(source.device, cancelled);
-          });
-        }
-        if (action.action !== 'retry' || (!waitJob && watches.has(waiting.id))) throw new Error('MIGRATION_ALREADY_STARTED');
-        const member = members[0];
-        const caps = await remoteCaps(waiting.targetDeviceId);
-        check();
-        if (!member.providerId || !caps.acpProviders?.includes(member.providerId)) unsupported();
-        if (waiting.targetProject && !caps.projects?.includes(waiting.targetProject)) throw new Error('MIGRATION_TARGET_UNKNOWN');
-        const authority = captureTaskSettlement(waiting, link);
-        settlement = authority;
-        authority.writable();
-        const rearm: { turn?: Turn } = {};
-        const resumed = locked(async () => {
-          const guard = () => { keep(); authority.writable(); };
-          guard();
-          await source.drain();
-          const inputs = await taskWaitInputs(db.client, id, guard);
-          if (inputs !== waiting.peerWait?.inputs || source.turns?.pending(id)) return keepHere(waiting, guard, 'MIGRATION_KEPT_HERE');
-          if (taskWaitWitness(owner, waiting, directory(member.workingDir) ?? denied(), member.providerId) !== waiting.peerWait?.witness)
-            changed();
-          if (source.busy(id)) {
-            rearm.turn = source.turns?.capture(id, member.workingDir);
-            if (!rearm.turn && waitJob) return keepHere(waiting, guard, 'MIGRATION_TASK_RUNNING');
-            if (!rearm.turn) throw new Error('MIGRATION_TASK_RUNNING');
-            return snapshot(source.device, waiting);
-          }
-          assertCopyableSource(member, source.version);
-          openTaskProject(member.workingDir, source.profile, true, guard);
-          await assertPortableMessages(db.client, id, guard);
-          return transfer({ ...withoutWait(waiting), stage: 'transferring' }, authority, prior.revision, waiting, member);
-        });
-        input.background.track(resumed);
-        const view = await resumed;
-        if (!rearm.turn) return view;
-        watch(waiting, prior.revision, rearm.turn, false, authority);
-        return snapshot(source.device, waiting, true);
-      }
-
       const prior = observation ?? denied();
       if (waitJob || prior.generation !== generation || prior.db !== db || prior.record.sessionId !== id ||
           !isDeepStrictEqual(prior.members, members)) denied();
