@@ -60,7 +60,7 @@ export interface PlatformDirectoryPickResult {
 export interface ActiveMaintenancePickerContext {
   readonly ctx: HostIpcHandlerContext;
   readonly windowRole?: MaintenanceWindowRole;
-  onPicked(pick: PlatformDirectoryPickResult): void;
+  onPicked?(pick: PlatformDirectoryPickResult): void;
 }
 
 const activePickerContext = new AsyncLocalStorage<ActiveMaintenancePickerContext>();

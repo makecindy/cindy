@@ -130,9 +130,9 @@ export async function readHomeSessionList<T extends { id: string; updatedAt?: st
   read: (status: 'active' | 'archived' | 'all') => Promise<T[]>,
 ): Promise<T[]> {
   if (status !== 'all') return read(status);
+  const [activeRows, archivedRows] = await Promise.all([read('active'), read('archived')]);
   const byId = new Map<string, T>();
-  for (const filter of ['active', 'archived'] as const) {
-    const rows = await read(filter);
+  for (const rows of [activeRows, archivedRows]) {
     for (const row of Array.isArray(rows) ? rows : []) byId.set(row.id, row);
   }
   return [...byId.values()].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));

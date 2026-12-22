@@ -170,7 +170,7 @@ describe('mobileHomeListCache', () => {
     await expect(getCachedHomeListSnapshot(USER_ID)).resolves.toEqual([]);
 
     store.set(__testing.storageKeyForUser(USER_ID), JSON.stringify({
-      version: 1,
+      version: 2,
       updatedAt: Date.now(),
       devices: [
         null,
@@ -181,6 +181,19 @@ describe('mobileHomeListCache', () => {
     const snapshot = await getCachedHomeListSnapshot(USER_ID);
     expect(snapshot.map((d) => d.deviceId)).toEqual(['dev-ok']);
     expect(snapshot[0].sessions.map((s) => s.id)).toEqual(['s-ok']);
+  });
+
+  it('ignores old snapshots without Worker identity and preserves the v2 release marker', async () => {
+    const { __testing } = await import('@/session/mobileHomeListCache');
+    const key = __testing.storageKeyForUser(USER_ID);
+    const lead = { leadDeviceId: 'lead-dev', leadDeviceName: 'Lead', leadSessionId: 'lead',
+      leadTitle: 'Lead task', workerLabel: 'developer', releasedAt: 25 };
+    const worker = makeSession('entity', 'exec', { orcaRole: null, orcaRemoteLead: lead });
+    store.set(key, JSON.stringify({ version: 1, devices: [{ deviceId: 'exec', sessions: [worker] }] }));
+    await expect(getCachedHomeListSnapshot(USER_ID)).resolves.toEqual([]);
+    await cacheHomeListSnapshot(USER_ID, [worker]);
+    expect(JSON.parse(store.get(key)!).version).toBe(2);
+    expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0].orcaRemoteLead).toEqual(lead);
   });
 
   it('keeps only the whitelisted slim fields and drops live-only / heavy fields', async () => {

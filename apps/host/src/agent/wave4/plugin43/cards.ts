@@ -8,7 +8,7 @@ import { CardActionPendingTracker, type CardActionPendingTrackerDeps } from '../
 import type { GhostCardService } from '../../../../../desktop/src/main/cindy-brain/cardService.js';
 import { getGhostCard } from '../../../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { prepareMailAttachmentSelection, prepareMailAttachmentUpload, type MailAttachmentUpload } from '../../../../../desktop/src/main/cindy-brain/mailAttachmentUpload.js';
-import { currentPendingSnapshot } from '../../../../../desktop/src/main/cindy-brain/pluginInteractionCommandsCore.js';
+import { currentPendingSnapshot, localCardActionReply } from '../../../../../desktop/src/main/cindy-brain/pluginInteractionCommandsCore.js';
 import { getDeviceLinkInvokeContext } from '../../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
 import type { PluginInvocations } from '../../../../../desktop/src/main/plugin-usage/invocations.js';
@@ -161,6 +161,12 @@ export function createPluginCards(ports: PluginCardPorts) {
   function updated(id: string, generation: object, call: string, html: string) {
     const affected = [...flights, ...notices].filter(([key, f]) => key === call || f.spawn === call);
     if (!affected.length || !affected.every(([, f]) => matches(f, id, generation))) return;
+    for (const [key] of affected) {
+      const flight = flights.get(key);
+      if (!flight || key === call || flight.spawn !== call) continue;
+      const pending = tracker.view(key);
+      if (pending?.clickId === flight.click && !pending.label && valid(flight.write)) flight.resolve(true);
+    }
     tracker.cardUpdated(call, html);
   }
 
@@ -289,7 +295,7 @@ export function createPluginCards(ports: PluginCardPorts) {
     }
     if (sent) deliver();
     else write();
-    return { ok: dispatched.ok && sent };
+    return dispatched.ok ? { ok: sent } : localCardActionReply(dispatched);
   }
 
   return { action, snapshot, isPendingLocked: (callId: string) => tracker.isLocked(callId), acknowledge, updated, retire, close };

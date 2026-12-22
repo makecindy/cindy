@@ -639,7 +639,7 @@ export function buildPiNativeProvidersFromConfigs(
         if (modelApi === 'openai-completions' && resolved?.supportsStore !== undefined) {
           spec.compat = { ...spec.compat, supportsStore: resolved.supportsStore };
         }
-        if (modelApi === 'openai-completions' && resolved?.supportsLongCacheRetention === false) {
+        if ((modelApi === 'openai-completions' || modelApi === 'openai-responses') && resolved?.supportsLongCacheRetention === false) {
           spec.compat = { ...spec.compat, supportsLongCacheRetention: false };
         }
         if (modelApi === 'openai-completions') {
