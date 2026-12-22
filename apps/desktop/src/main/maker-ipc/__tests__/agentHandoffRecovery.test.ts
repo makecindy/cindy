@@ -335,6 +335,43 @@ describe('context overflow recovery', () => {
     }
   });
 
+  it.each([
+    ['run-new.log', 'sequential'], ['run-old.log', 'sequential'], ['run-new.log', 'overlapping'], ['run-new.log', 'adjacent'],
+  ] as const)('keeps both report observations for %s (%s)', (path, order) => {
+    const report = (id: string, file: string) => tool(id, 'Read', { file_path: file }, {
+      isError: false, fullText: '--- FAIL: TestQuantity (0.00s)\n    cart_test.go:4: Negative inventory must be rejected\nFAIL\nFAIL\texample/cart\t0.003s\nFAIL',
+    });
+    const old = report('old', 'run-old.log');
+    const recent = report('new', path);
+    const actions = order === 'adjacent' ? [...verify, ...old, ...recent]
+      : order === 'overlapping' ? [old[0]!, verify[0]!, old[1]!, recent[0]!, verify[1]!, recent[1]!]
+        : [...old, ...verify, ...recent];
+    const rows: HandoffSourceMessage[] = [
+      { role: 'user', content: 'Fix quantity, verify, then document it. Do not publish.', createdAt: 0 },
+      ...tool('write', 'Edit', { file_path: 'cart.ts', old_string: 'const stock=calculateCount(items);'.repeat(8),
+        new_string: 'let stock=calculateCount(items);' }, { fullText: 'Updated cart.ts' }),
+      ...actions,
+      ...Array.from({ length: 14 }, (_, i) => tool('r' + i, 'Read', { file_path: 'docs/' + i + '.md' },
+        { isError: false, fullText: 'g'.repeat(105) })).flat(),
+      { role: 'assistant', content: 'Next I will update cart.md.', createdAt: 0 },
+    ];
+    const result = buildHandoff(rows.map((row, createdAt) => ({ ...row, createdAt })), {
+      ...options, fromLabel: 'Claude Code', toLabel: 'Claude Code', fromAgentKind: 'claude-code', toAgentKind: 'claude-code',
+    });
+    const history = replay(result.handoff);
+    expect(result.handoffTokens).toBeLessThanOrEqual(2400);
+    expect(history).toContain(path);
+    expect(history).toMatch(/id=old;[\s\S]*Negative inventory[\s\S]*id=new;[\s\S]*Negative inventory/);
+    if (order !== 'adjacent') expect(history).toMatch(/Negative inventory[\s\S]*3 passed[\s\S]*Negative inventory/);
+    expect(history).toContain('Updated cart.ts');
+    expect(history).toMatch(/id=r0;[^\n]+\ng{105}/);
+    expect(history).toMatch(/id=r13;[^\n]+\ng{105}/);
+    for (let i = 1; i < 13; i++) {
+      expect(history).toContain(`Read (id=r${i})`);
+      expect(history).toContain(`[Tool result id=r${i}; same output as preceding read]`);
+    }
+  });
+
   it('skips ambiguous or unpaired failures without losing the last matching result', () => {
     const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
     const other = tool('reused', 'Bash', { command: './ci/ambiguous' }, { exitCode: 1, fullText: 'Unrelated failure' });

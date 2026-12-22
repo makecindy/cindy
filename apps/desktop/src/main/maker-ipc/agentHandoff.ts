@@ -1281,7 +1281,11 @@ function recoveryOperation(value: unknown): Pick<ReplayEntry, 'recovery' | 'comm
   return { recovery: isRecoveryCheck(command) ? 'check' : 'command', command };
 }
 
-function overflowRecoveryIndexes(entries: ReplayEntry[], baseline: readonly (SelectedLine | undefined)[]): number[] {
+function overflowRecoveryIndexes(
+  entries: ReplayEntry[],
+  baseline: readonly (SelectedLine | undefined)[],
+  retainedOutcomes: Map<number, string>,
+): number[] {
   const first = entries.findLastIndex(entry => isUserReplayRole(entry.role)) + 1;
   const plan = entries.findLastIndex((entry, i) => i >= first && entry.recovery === 'plan');
   type Pair = { call: number; result: number };
@@ -1350,20 +1354,22 @@ function overflowRecoveryIndexes(entries: ReplayEntry[], baseline: readonly (Sel
   }
   for (const { call, result } of evidence) priority.push(call, result);
   if (!priority.length) return [];
-  const retainedReads = new Set<string>();
+  let previousRead: { index: number; record: ReplayRecord; repeated: boolean } | undefined;
   for (const [i, entry] of entries.entries()) {
     const visible = baseline[i];
     if (!visible || isUserReplayRole(entry.role) || entry.role === 'assistant') continue;
+    priority.push(i);
     const record = entry.record;
     const pair = record?.toolId && pairs.get(record.toolId);
-    if (record && pair && pair.result === i && pair.call >= first && baseline[pair.call] &&
-        entries[pair.call]!.recovery === 'read' && !isFailedOutcome(record.outcome) && record.outcome !== 'compacted' &&
-        record.text.length < visible.line.length && visible.line === replayLine(record)) {
-      const key = (record.outcome ?? '') + '\n' + record.text;
-      if (retainedReads.has(key)) continue;
-      retainedReads.add(key);
+    if (!record || !pair || pair.result !== i || pair.call !== i - 1 || pair.call < first || !baseline[pair.call]) continue;
+    if (entries[pair.call]!.recovery !== 'read' || isFailedOutcome(record.outcome) || record.outcome === 'compacted') continue;
+    if (record.text.length >= visible.line.length || visible.line !== replayLine(record)) continue;
+    const repeated: boolean = previousRead !== undefined && i === previousRead.index + 2 &&
+      previousRead.record.text === record.text && previousRead.record.outcome === record.outcome;
+    if (repeated && previousRead?.repeated) {
+      retainedOutcomes.set(previousRead.index, `[Tool result id=${previousRead.record.toolId}; same output as preceding read]`);
     }
-    priority.push(i);
+    previousRead = { index: i, record, repeated };
   }
   return priority;
 }
@@ -1693,13 +1699,13 @@ function condenseReplay(
     selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority, prioritizeSources, retained);
   const baseline = select(entries, []);
   const agentSwitch = opts.reason === 'agent-switch';
-  const anchors = isOverflowRecovery(opts) ? overflowRecoveryIndexes(entries, baseline.selected) : [];
+  const retainedOutcomes = new Map<number, string>();
+  const anchors = isOverflowRecovery(opts) ? overflowRecoveryIndexes(entries, baseline.selected, retainedOutcomes) : [];
   if (!agentSwitch && !anchors.length) return baseline.lines;
   const priority = [...new Set([...latestHandoffIndexes(entries), ...anchors])];
   const { revised, repeats } = agentSwitch ? abbreviateScheduledRepeats(entries)
     : { revised: entries, repeats: new Map<number, number>() };
   if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
-  const retainedOutcomes = new Map<number, string>();
   if (!agentSwitch) {
     for (const i of priority) {
       const entry = entries[i]!;
@@ -1713,7 +1719,7 @@ function condenseReplay(
   for (const i of priority) {
     const line = candidate.selected[i]?.line;
     if (line === undefined) return baseline.lines;
-    if (line.length < (baseline.selected[i]?.line.length ?? 0) && line !== replayLine(entries[i]!.record!)) {
+    if (line.length < (baseline.selected[i]?.line.length ?? 0) && line !== retainedOutcomes.get(i) && line !== replayLine(entries[i]!.record!)) {
       return baseline.lines;
     }
   }
