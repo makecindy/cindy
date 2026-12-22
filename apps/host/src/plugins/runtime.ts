@@ -837,7 +837,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     getSession: sessionId => options.getSession(sessionId),
     setSessionHidden: input => setSessionHidden(input),
-    sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
+    sendToPlugin: (id, payload) => {
+      try {
+        return sandbox.acceptGatewayDelivery(id, payload);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'PLUGIN_PAGE_UNAVAILABLE') return false;
+        throw error;
+      }
+    },
     pageViews: () => (current() ? pageViews : undefined),
     hostRequests: {
       media: type => (type === 'image' ? options.cindyImages : options.cindyVideos) ?? null,
