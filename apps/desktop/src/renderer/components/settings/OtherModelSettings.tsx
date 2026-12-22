@@ -7,6 +7,7 @@ import { BuddyModelSettings } from './BuddyModelSettings';
 import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
 import { personalizationSettings } from './PersonalizationSettings.settings-search';
 import { SubagentModelSection } from './SubagentModelSection';
+import { TranslationRelaySection } from './TranslationRelaySection';
 
 export function OtherModelSettings({ onOpenBuddyDevice }: { onOpenBuddyDevice?(deviceId: string): void } = {}) {
   const { t } = useTranslation();
@@ -18,6 +19,9 @@ export function OtherModelSettings({ onOpenBuddyDevice }: { onOpenBuddyDevice?(d
       </section>
       <section id={personalizationDetailsSettings.auxiliaryModelsTitle.targetId} aria-label={t(personalizationSettings.auxiliaryModels.titleKey)}>
         <AuxiliaryModelSection key={`auxiliary-models:${mode}:${dataOwnerId ?? 'none'}`} />
+      </section>
+      <section aria-label={t('settings.translationRelay.title')}>
+        <TranslationRelaySection key={`translation-relay:${mode}:${dataOwnerId ?? 'none'}`} />
       </section>
       <BuddyModelSettings key={`buddy-models:${mode}:${dataOwnerId ?? 'none'}`} {...(onOpenBuddyDevice ? { onOpenDevice: onOpenBuddyDevice } : {})} />
     </>

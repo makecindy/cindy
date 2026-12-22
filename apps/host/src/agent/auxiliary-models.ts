@@ -13,6 +13,8 @@ import type { createOneShotCandidates } from '../../../desktop/src/main/utility-
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { APP_SETTINGS_CHANGED } from '../../../desktop/src/shared/appPreferenceControl.js';
 import { AUXILIARY_MODEL_HEALTH_SECTION } from '../../../desktop/src/shared/auxiliaryModelHealth.js';
+import { TRANSLATION_RELAY_SETTINGS_SECTION } from '../../../desktop/src/shared/translationRelaySettings.js';
+import { createTranslationRelaySettingsStore } from '../../../desktop/src/main/utility-model/translationRelaySettingsStoreCore.js';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import { createHostAuxiliaryModelChain } from './auxiliary-model-chain.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
@@ -93,6 +95,7 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     assertWritable,
     onSettingsRead: models => settingsRead?.(models),
   });
+  const translationRelaySettings = createTranslationRelaySettingsStore({ assertWritable });
 
   const routeHealth = createAuxiliaryModelRouteHealth({
     ownerScopeKey: () => options.owner.scopeKey(),
@@ -198,6 +201,7 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
 
   return {
     settings,
+    translationRelaySettings,
     chain,
     hasOneshotProviderCredential: hasCredential,
     oneShotHealth: {
@@ -218,6 +222,17 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
       dismissNotice: (sessionId: unknown, noticeId: unknown) => core.dismissNoticeForWindow(sessionId, noticeId),
       readHealth: () => service.readAuxiliaryModelHealthForWindow(),
       readRouteHealth: (sessionId?: string) => routeHealth.getAuxiliaryModelHealthSnapshot(sessionId),
+      readTranslationRelaySettings: () => translationRelaySettings.readTranslationRelaySettingsState(),
+      saveTranslationRelaySettings: (patch: unknown) => gated(async () => {
+        const next = await translationRelaySettings.writeTranslationRelaySettingsPatch(patch);
+        const run = runGate.getStore();
+        if (run) run.committed = true;
+        options.publish(APP_SETTINGS_CHANGED, {
+          section: TRANSLATION_RELAY_SETTINGS_SECTION,
+          ownerStamp: options.owner.pushStamp(),
+        });
+        return next;
+      }),
     },
     migration: {
       readState: () => settings.readAuxiliaryModelSettingsState(),

@@ -7952,6 +7952,13 @@ interface ElectronAPI {
       callback: (event: import('../shared/auxiliaryModelHealth').AuxiliaryModelHealthEvent) => void,
     ) => () => void;
     auxiliaryModelHealthGet: () => Promise<AuxiliaryModelHealth>;
+    translationRelaySettingsGet: () => Promise<import('../shared/translationRelaySettings').TranslationRelaySettingsState>;
+    translationRelaySettingsSet: (
+      patch: import('../shared/translationRelaySettings').TranslationRelaySettingsPatch,
+    ) => Promise<import('../shared/translationRelaySettings').TranslationRelaySettingsState>;
+    onTranslationRelayUpdated: (
+      callback: (payload: import('../shared/translationRelaySettings').TranslationRelayUpdatePayload) => void,
+    ) => () => void;
 
     /** Agent 资源占用治理(命令并发上限/进程优先级/工具链限核)。 */
     agentResourceSettingsGet: () => Promise<AgentResourceSettingsWire>;

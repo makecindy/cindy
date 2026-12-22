@@ -11992,6 +11992,19 @@
       "cleanFailedFileLocked": "worktree を整理できませんでした。中のファイルが別のアプリで使用中です。閉じてからやり直してください。",
       "cleanFailedBusy": "この worktree はバックグラウンドで整理中です。しばらくしてからやり直してください。",
       "policySaveFailed": "自動整理設定の保存に失敗しました"
+    },
+    "translationRelay": {
+      "title": "デュアル AI 翻訳モード",
+      "description": "軽量なベースモデルが入力を英語に翻訳して作業モデルへ渡し、完了後に応答を指定言語へ翻訳します。",
+      "enableLabel": "デュアル AI 翻訳モードを有効にする",
+      "enableDescription": "作業モデルと英語でやり取りし、非英語環境での推論品質低下を防ぎます。",
+      "targetLanguageLabel": "対象言語",
+      "targetLanguageDescription": "入力および翻訳された応答に使用する言語。",
+      "languageAuto": "表示言語に合わせる",
+      "baseModelLabel": "ベース翻訳モデル",
+      "baseModelDescription": "入力と応答の翻訳に使用するモデル。",
+      "modelFollowAuxiliary": "補助モデルを使用（デフォルト）",
+      "modelCustom": "カスタムモデル"
     }
   },
   "remoteDevice": {
@@ -20694,6 +20707,19 @@
         "action1": "下部のエラーカードで具体的な中断理由を確認し、再試行が必要か判断してください。",
         "action2": "そのまま再試行するか次のメッセージを送信して続けられます。表示中の内容も参考にできます。"
       }
+    },
+    "translationRelay": {
+      "toggleLabel": "デュアル AI 翻訳モードを切り替え",
+      "toggleShort": "デュアル翻訳",
+      "toggleActiveTooltip": "デュアル AI 翻訳モードがオンです：入力を英訳し、応答を自動翻訳します",
+      "toggleInactiveTooltip": "デュアル AI 翻訳モードを有効にする（ベースモデルが翻訳、作業モデルが英語で処理）",
+      "translatingReply": "ベースモデルで応答を翻訳中…",
+      "showEnglishOriginal": "英語の原文を表示",
+      "showTranslated": "翻訳を表示",
+      "translationFailedFallback": "自動翻訳に失敗したため英語の原文を表示しています",
+      "showEnglishSent": "作業モデルへ送った英文を表示",
+      "hideEnglishSent": "英文を隠す",
+      "inputTranslationFailedFallback": "入力の翻訳に失敗したため原文を送信しました"
     }
   },
   "ccAgent": {

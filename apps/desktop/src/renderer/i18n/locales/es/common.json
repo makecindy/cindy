@@ -12159,6 +12159,19 @@
       "cleanFailedFileLocked": "No se pudo limpiar el worktree: otra aplicación está usando archivos de esta carpeta. Ciérrala e inténtalo de nuevo.",
       "cleanFailedBusy": "Este worktree ya se está limpiando en segundo plano. Inténtalo de nuevo en un momento.",
       "policySaveFailed": "No se pudo guardar la política de limpieza automática"
+    },
+    "translationRelay": {
+      "title": "Modo de traducción de doble IA",
+      "description": "Usa un modelo base rápido para traducir tu entrada al inglés para el modelo de trabajo y traducir la respuesta final de vuelta a tu idioma.",
+      "enableLabel": "Activar modo de traducción de doble IA",
+      "enableDescription": "Conecta automáticamente tu idioma con el inglés alrededor del modelo de trabajo para evitar pérdida de calidad en idiomas distintos del inglés.",
+      "targetLanguageLabel": "Idioma de destino",
+      "targetLanguageDescription": "Idioma usado para tus mensajes y las respuestas traducidas.",
+      "languageAuto": "Seguir idioma de la interfaz",
+      "baseModelLabel": "Modelo base de traducción",
+      "baseModelDescription": "Modelo encargado de traducir entradas y respuestas.",
+      "modelFollowAuxiliary": "Usar modelo auxiliar (predeterminado)",
+      "modelCustom": "Modelo personalizado"
     }
   },
   "remoteDevice": {
@@ -21025,6 +21038,19 @@
         "action1": "Revisa la tarjeta de error debajo para conocer la causa exacta y si conviene reintentar.",
         "action2": "Puedes pulsar «Reintentar» o enviar un nuevo mensaje para continuar aprovechando lo ya mostrado."
       }
+    },
+    "translationRelay": {
+      "toggleLabel": "Alternar modo de traducción de doble IA",
+      "toggleShort": "Doble IA",
+      "toggleActiveTooltip": "Modo de traducción de doble IA activado: las entradas se traducen al inglés y las respuestas vuelven a tu idioma",
+      "toggleInactiveTooltip": "Activar modo de traducción de doble IA",
+      "translatingReply": "Traduciendo respuesta con el modelo base…",
+      "showEnglishOriginal": "Ver original en inglés",
+      "showTranslated": "Ver traducción",
+      "translationFailedFallback": "La traducción automática falló; se muestra la respuesta original en inglés",
+      "showEnglishSent": "Ver texto en inglés enviado",
+      "hideEnglishSent": "Ocultar texto en inglés",
+      "inputTranslationFailedFallback": "Falló la traducción de entrada; se envió el mensaje original"
     }
   },
   "ccAgent": {

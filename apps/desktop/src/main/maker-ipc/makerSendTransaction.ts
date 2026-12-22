@@ -155,6 +155,18 @@ import {
 import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { runTaskActionRequest } from './taskActionAuthorization.js';
+import {
+  resolveTranslationRelayTargetLocale,
+  type MessageTranslationRelayMeta,
+  type TranslationRelaySettings,
+  type TranslationRelayUpdatePayload,
+} from '../../shared/translationRelaySettings.js';
+import {
+  buildWorkingAiEnglishModeNote,
+  type TranslateUserInputParams,
+  type TranslationRelayResult,
+} from '../utility-model/translationRelayCore.js';
+import type { ActiveTranslationRelayTurn } from './translationRelayOutputCore.js';
 
 type CreateOpts = MakerSessionCreateOpts;
 
@@ -261,6 +273,7 @@ type MakerSendOptions = {
   [DEVICE_INPUT_ORIGIN]?: DeviceInputOrigin;
   uiLanguage?: string;
   classicalStyle?: string;
+  translationRelayEnabled?: boolean;
   fromDeviceLinkClient?: boolean;
   sourceDevice?: MessageSourceDevice;
   [QUEUED_TURN_BATCH]?: NonNullable<MakerSendOptions['persistUserMessage']>[];
@@ -313,6 +326,29 @@ function readTrustedDesktopQueueReceipt(
 
 function extractIpcUserMessageText(message: IpcUserMessage): string {
   return typeof message === 'string' ? extractPlainText(message) : extractPlainText(message.content);
+}
+
+function extractWireUserMessageText(message: IpcUserMessage): string {
+  if (typeof message === 'string') return message;
+  if (typeof message.content === 'string') return message.content;
+  if (!Array.isArray(message.content)) return '';
+  return message.content
+    .filter((block): block is { type: 'text'; text: string } => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n\n');
+}
+
+function replaceWireUserMessageText(message: IpcUserMessage, translatedText: string): IpcUserMessage {
+  if (typeof message === 'string') return translatedText;
+  if (typeof message.content === 'string') {
+    return { ...message, content: translatedText };
+  }
+  if (!Array.isArray(message.content)) return message;
+  const nonTextBlocks = message.content.filter((block) => block?.type !== 'text');
+  return {
+    ...message,
+    content: [{ type: 'text', text: translatedText }, ...nonTextBlocks],
+  };
 }
 
 function isClosingOrClosedSession(sess: MakerSendTransactionSession | null | undefined): boolean {
@@ -551,6 +587,13 @@ export interface MakerSendTransactionDeps {
     notes: RepeatableWireNotes,
     opts: { force: boolean; confirmedLocal?: boolean },
   ): ReturnType<WireNoteMemory['reserve']>;
+  translationRelay?: {
+    readSettings(): TranslationRelaySettings;
+    translateUserInput(params: TranslateUserInputParams): Promise<TranslationRelayResult>;
+    markTurnActive(sessionId: string, state: ActiveTranslationRelayTurn): void;
+    clearTurnActive(sessionId: string): void;
+    broadcastUserUpdate?(payload: TranslationRelayUpdatePayload): void;
+  };
   log: MakerSendTransactionLog;
   workdirDiagnostics?: WorkdirDiagnosticLogger;
 }
@@ -1911,6 +1954,73 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await cleanupRejectedMaterialization();
         throw err;
       }
+      let userTranslationRelay: MessageTranslationRelayMeta | undefined;
+      let activeTranslationRelayTurn: ActiveTranslationRelayTurn | null = null;
+      const relaySendOpts = (outgoingSendOpts ?? {}) as MakerSendOptions;
+      if (
+        deps.translationRelay &&
+        !recovery &&
+        relaySendOpts.origin === undefined &&
+        relaySendOpts.persistUserMessage?.autoResume !== true &&
+        relaySendOpts.persistUserMessage?.origin === undefined &&
+        relaySendOpts.persistUserMessage?.delivery !== 'steer' &&
+        !isPureControlSlashCommand(normalized as HandoffWireMessage)
+      ) {
+        const relaySettings = deps.translationRelay.readSettings();
+        const relayEnabled = relaySendOpts.translationRelayEnabled !== undefined
+          ? relaySendOpts.translationRelayEnabled
+          : relaySettings.enabled;
+        const relayUiLanguage = turnUiLanguageFromSendOpts(relaySendOpts, deps.getResolvedMainLocale());
+        const targetLocale = relayEnabled
+          ? resolveTranslationRelayTargetLocale(relaySettings.targetLanguage, relayUiLanguage)
+          : null;
+        if (targetLocale) {
+          const originalUserText = extractWireUserMessageText(normalized);
+          const translated = await deps.translationRelay.translateUserInput({
+            sessionId,
+            text: originalUserText,
+            targetLocale,
+            modelRef: relaySettings.model,
+            signal: relaySendOpts.signal,
+          });
+          if (relaySendOpts.signal?.aborted) {
+            await cleanupRejectedMaterialization();
+            return toCompatibleMakerSendResult(toDesktopSessionDispatchOutcome(
+              { accepted: false, reason: 'cancelled-before-dispatch' },
+              { source: 'maker-ipc', context: `SEND/${sessionId}/translation-relay` },
+            ));
+          }
+          if (translated.status === 'translated') {
+            normalized = replaceWireUserMessageText(normalized, translated.text);
+            userTranslationRelay = {
+              direction: 'to-english',
+              status: 'done',
+              targetLanguage: targetLocale,
+              originalText: originalUserText,
+              translatedText: translated.text,
+              ...(translated.model ? { model: translated.model } : {}),
+            };
+            activeTranslationRelayTurn = {
+              targetLocale,
+              modelRef: relaySettings.model,
+            };
+          } else if (translated.status === 'skipped') {
+            activeTranslationRelayTurn = {
+              targetLocale,
+              modelRef: relaySettings.model,
+            };
+          } else {
+            userTranslationRelay = {
+              direction: 'to-english',
+              status: 'failed',
+              targetLanguage: targetLocale,
+              originalText: originalUserText,
+              ...(translated.model ? { model: translated.model } : {}),
+              ...(translated.errorReason ? { errorReason: translated.errorReason } : {}),
+            };
+          }
+        }
+      }
       const workdirRecoveryNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
         ? deps.peekWorkingDirectoryRecoveryNote?.(sessionId, sess.workDir) ?? null
         : null;
@@ -2061,10 +2171,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           : null;
       const uiLanguage = allowsEnvironmentNotes
         ? turnUiLanguageFromSendOpts(so, deps.getResolvedMainLocale()) : null;
-      const uiLanguageNote = allowsEnvironmentNotes && uiLanguage
+      const uiLanguageNote = allowsEnvironmentNotes && uiLanguage && !activeTranslationRelayTurn
         ? buildUiLanguageErrorNote(uiLanguage, {
             classicalStyle: turnClassicalStyleFromSendOpts(so, deps.getMainClassicalStyle()),
           })
+        : null;
+      const translationRelayModeNote = allowsEnvironmentNotes && activeTranslationRelayTurn
+        ? buildWorkingAiEnglishModeNote(activeTranslationRelayTurn.targetLocale)
         : null;
       const botThreadNote = allowsEnvironmentNotes
         ? ((await deps.readBotThreadNote?.(sessionId).catch(() => null)) ?? null)
@@ -2097,6 +2210,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let outgoing = uiLanguageNote
         ? prependNoteToWireUserMessage(withCindyMakeNote as HandoffWireMessage, uiLanguageNote)
         : withCindyMakeNote;
+      if (translationRelayModeNote) {
+        outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, translationRelayModeNote);
+      }
       if (plannedNotes['side-chat']) {
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, plannedNotes['side-chat']);
       }
@@ -2681,6 +2797,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(cindyLearnInvocation && !additionalPersistRows.includes(row)
                           ? { cindyLearnInvocation }
                           : {}),
+                        ...(userTranslationRelay && !additionalPersistRows.includes(row)
+                          ? { translationRelay: userTranslationRelay }
+                          : {}),
                         ...((persistUserMessage.origin ?? so.origin)
                           ? { origin: persistUserMessage.origin ?? so.origin }
                           : {}),
@@ -2701,6 +2820,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         }
                       : undefined,
                   );
+                  if (userTranslationRelay && !additionalPersistRows.includes(row)) {
+                    deps.translationRelay?.broadcastUserUpdate?.({
+                      sessionId,
+                      clientId: persistUserMessage.clientId,
+                      role: 'user',
+                      status: userTranslationRelay.status,
+                      translationRelay: userTranslationRelay,
+                    });
+                  }
                   }
                 } catch (err) {
                   persistUserMessage.onPersistFailed?.();
@@ -2720,6 +2848,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             assertRetryCurrent();
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
+            if (activeTranslationRelayTurn) {
+              deps.translationRelay?.markTurnActive(sessionId, activeTranslationRelayTurn);
+            } else {
+              deps.translationRelay?.clearTurnActive(sessionId);
+            }
             const original = so.directSessionRecovery;
             if (original && (original.permissionMode !== sess.stablePermissionModeState?.mode
               || original.planMode !== sess.stablePlanModeState?.enabled)) {

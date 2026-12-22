@@ -1,4 +1,9 @@
 import { omittedImageName } from './omittedImageName';
+import {
+  readMessageTranslationRelayMeta,
+  type MessageTranslationRelayMeta,
+  type TranslationRelayUpdatePayload,
+} from '../../shared/translationRelaySettings';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
@@ -531,6 +536,7 @@ export interface ChatMessage {
   awaitingPrecedingAssistantIds?: readonly string[];
   blockedByGhost?: { ghostId: string; ghostName: string; reason: string };
   ghostReplyPending?: boolean;
+  translationRelay?: MessageTranslationRelayMeta;
   automationOrigin?: MessageAutomationOrigin;
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
@@ -10000,6 +10006,31 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       }));
     },
     'ghosts-assistant-message-pending',
+  );
+
+  bindOptionalIpc(
+    window.electronAPI.maker?.onTranslationRelayUpdated,
+    window.electronAPI.maker,
+    (raw: unknown, ownerStamp?: unknown) => {
+      if (!isCurrentLocalLiveIngress(ownerStamp)) return;
+      const p = raw as Partial<TranslationRelayUpdatePayload> | null;
+      if (!p?.sessionId || !p.clientId || !p.translationRelay) return;
+      const nextMeta = readMessageTranslationRelayMeta({ translationRelay: p.translationRelay });
+      if (!nextMeta) return;
+      setState(p.sessionId, (s) => ({
+        ...s,
+        messages: s.messages.map((m) =>
+          m.clientId === p.clientId
+            ? {
+                ...m,
+                ...(typeof p.content === 'string' ? { content: p.content } : {}),
+                translationRelay: nextMeta,
+              }
+            : m,
+        ),
+      }));
+    },
+    'maker-translation-relay-updated',
   );
 
   bindOptionalIpc(
@@ -19835,6 +19866,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       const sourceDevice = readMessageSourceDevice(m.agentMeta);
       const sourcePlugin = readMessageSourcePlugin(m.agentMeta);
       const dispatchRoute = readMessageDispatchRoute(m.agentMeta);
+      const translationRelay = readMessageTranslationRelayMeta(m.agentMeta);
       const hookSource = m.agentMeta?.imSource ?? m.agentMeta?.hookSource
         ?? (sourcePlugin?.relay
           ? createPluginRelayImSource(sourcePlugin.relay, splitPluginMessage(parsed.text, parsed.pastedTextRanges))
@@ -19842,6 +19874,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       return {
         sharedAuthorName: sharedTaskAuthorName(m.agentMeta),
         ...(dispatchRoute ? { dispatchRoute } : {}),
+        ...(translationRelay ? { translationRelay } : {}),
         sharedAuthorMemberId: sharedTaskAuthorMemberId(m.agentMeta),
         sharedAuthorAccountId: sharedTaskAuthorAccountId(m.agentMeta),
         clientId: m.clientId,
@@ -19986,10 +20019,12 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             ? true
             : undefined;
     const botStarterOptions = m.role === 'assistant' ? readBotStarterOptions(m.agentMeta?.botStarterOptions) : [];
+    const assistantTranslationRelay = m.role === 'assistant' ? readMessageTranslationRelayMeta(m.agentMeta) : null;
     return {
       clientId: m.clientId,
       role: m.role,
       content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+      ...(assistantTranslationRelay ? { translationRelay: assistantTranslationRelay } : {}),
       ...(m.role === 'assistant' ? { sourceGroup: readMessageSourceGroup(m.agentMeta) } : {}),
       ...(m.role === 'assistant' && typeof m.agentMeta?.assistantPhase === 'string' ? { assistantPhase: m.agentMeta.assistantPhase } : {}),
       ...(m.role === 'assistant' && m.agentMeta?.failedSamplingAttempt ? { failedSamplingAttempt: true } : {}),

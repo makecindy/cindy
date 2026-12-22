@@ -690,6 +690,7 @@ const fanOutGhostMessageBlocked = createIpcFanOut('ghosts:user-message-blocked')
 const fanOutGhostMessageRewritten = createIpcFanOut('ghosts:user-message-rewritten');
 const fanOutGhostAssistantRewritten = createIpcFanOut('ghosts:assistant-message-rewritten');
 const fanOutGhostAssistantPending = createIpcFanOut('ghosts:assistant-message-pending');
+const fanOutMakerTranslationRelayUpdated = createIpcFanOut('maker:translation-relay:updated');
 const fanOutGhostHookFused = createIpcFanOut('ghosts:hook-fused');
 const fanOutGhostNotify = createIpcFanOut('ghosts:notify');
 const fanOutRemoteSettingsDirectory = createIpcFanOut('device-link:plugin-settings:directory');
@@ -8131,6 +8132,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onAuxiliaryModelHealthChanged: fanOutMakerAuxiliaryModelHealthChanged,
     auxiliaryModelHealthGet: (): Promise<AuxiliaryModelHealth> =>
       ipcRenderer.invoke('maker:auxiliary-model-health:get'),
+    translationRelaySettingsGet: (): Promise<import('../shared/translationRelaySettings').TranslationRelaySettingsState> =>
+      ipcRenderer.invoke('maker:translation-relay-settings:get'),
+    translationRelaySettingsSet: (
+      patch: import('../shared/translationRelaySettings').TranslationRelaySettingsPatch,
+    ): Promise<import('../shared/translationRelaySettings').TranslationRelaySettingsState> =>
+      ipcRenderer.invoke('maker:translation-relay-settings:set', patch),
+    onTranslationRelayUpdated: fanOutMakerTranslationRelayUpdated,
 
     agentResourceSettingsGet: (): Promise<unknown> =>
       ipcRenderer.invoke('maker:agent-resource-settings:get'),

@@ -11992,6 +11992,19 @@
       "cleanFailedFileLocked": "清理失敗，目錄中的檔案正被其他程式佔用，關閉後再試",
       "cleanFailedBusy": "此副本正在背景清理中，稍後再試",
       "policySaveFailed": "儲存自動清理設定失敗"
+    },
+    "translationRelay": {
+      "title": "雙 AI 翻譯協作模式",
+      "description": "由輕量基礎模型將輸入自動譯為英文交給工作模型處理，完成後自動將英文產出回譯為指定語言。",
+      "enableLabel": "開啟雙 AI 翻譯協作",
+      "enableDescription": "在工作模型外圍自動完成語言與英文橋接，避免部分模型在非英文語境下的推理降智。",
+      "targetLanguageLabel": "目標語言",
+      "targetLanguageDescription": "用於日常提問與回譯最終回覆的語言。",
+      "languageAuto": "跟隨介面語言",
+      "baseModelLabel": "基礎翻譯模型",
+      "baseModelDescription": "負責輸入英譯與產出回譯的基礎模型。",
+      "modelFollowAuxiliary": "沿用輔助模型（預設）",
+      "modelCustom": "自訂指定模型"
     }
   },
   "remoteDevice": {
@@ -20694,6 +20707,19 @@
         "action1": "查看下方的錯誤提示了解具體中斷原因，並確認是否需要重試。",
         "action2": "可以直接點擊重試或傳送新訊息繼續，已保留的內容仍可作參考，無需從頭說明。"
       }
+    },
+    "translationRelay": {
+      "toggleLabel": "切換雙 AI 翻譯模式",
+      "toggleShort": "雙 AI 翻譯",
+      "toggleActiveTooltip": "雙 AI 翻譯協作已開啟：輸入譯為英文給工作 AI，完成後自動回譯",
+      "toggleInactiveTooltip": "開啟雙 AI 翻譯協作（基礎 AI 翻譯，工作 AI 全程英文執行）",
+      "translatingReply": "正在由基礎 AI 翻譯回覆…",
+      "showEnglishOriginal": "查看英文原文",
+      "showTranslated": "查看譯文",
+      "translationFailedFallback": "自動回譯失敗，目前顯示工作 AI 英文原文",
+      "showEnglishSent": "查看送給工作 AI 的英文",
+      "hideEnglishSent": "收起英文譯文",
+      "inputTranslationFailedFallback": "輸入翻譯失敗，已直接送出原文"
     }
   },
   "ccAgent": {

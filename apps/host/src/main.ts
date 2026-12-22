@@ -2958,6 +2958,14 @@ const inputQueue = createInputQueue({
   readModelGroupAutoSwitchMode: hostModelGroups.readAutoSwitchMode,
   onModelGroupSessionAttached: hostModelGroups.sessionStart.attach,
   onModelGroupDispatched: hostModelGroups.sessionStart.dispatched,
+  translationRelay: {
+    readSettings: () => hostAuxiliaryModels.translationRelaySettings.readTranslationRelaySettings(),
+    requestUtilityText: (maker: Parameters<NonNullable<typeof agentGraph>['autoReview']['oneShot']['requestUtilityText']>[0], prompt: string, opts?: Parameters<NonNullable<typeof agentGraph>['autoReview']['oneShot']['requestUtilityText']>[2]) => {
+      if (!agentGraph) return Promise.resolve({ ok: false as const, reason: 'no_candidate' as const, attempts: [] });
+      return agentGraph.autoReview.oneShot.requestUtilityText(maker, prompt, opts);
+    },
+    expandRouteRef: (routeId: string) => hostModelGroups.expandAuxiliaryRouteRef(routeId),
+  },
   getTaskRuntimePlugins: () => taskRuntimePlugins,
   prepareDeviceLinkAutoTitle: (sessionId: string, queued: any) => hostAutoTitle.prepareDeviceLinkAutoTitle(sessionId, queued),
   getOwner: getCurrentDbClientSnapshot,

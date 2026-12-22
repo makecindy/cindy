@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:translation-relay-settings:set",
+  "row": "| `maker:translation-relay-settings:set` | invoke | contract | — | 0 | `maker-ipc/auxiliary-model-settings.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

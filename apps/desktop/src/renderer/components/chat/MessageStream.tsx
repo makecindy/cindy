@@ -7845,6 +7845,7 @@ const MessageItem = memo(function MessageItem({
             queuedBatchHeadClientId={message.queuedBatchHeadClientId}
             goalBadge={message.goalBadge}
             blockedByGhost={message.blockedByGhost}
+            translationRelay={message.translationRelay}
             inputNotice={message.inputNotice}
             simplifiedBotConversation={simplifiedBotConversation}
             replyQuote={message.replyQuote}
@@ -7927,6 +7928,7 @@ const MessageItem = memo(function MessageItem({
             modelMismatch={message.modelMismatch}
             failedSamplingAttempt={message.failedSamplingAttempt}
             ghostReplyPending={message.ghostReplyPending}
+            translationRelay={message.translationRelay}
             simplifiedBotConversation={simplifiedBotConversation}
             botLearning={simplifiedBotConversation || sessionSource !== 'bot' ? message.botLearning : undefined}
             memoryReads={simplifiedBotConversation || sessionSource !== 'bot' ? message.memoryReads : undefined}

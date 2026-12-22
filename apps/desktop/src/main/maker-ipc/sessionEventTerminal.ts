@@ -162,6 +162,11 @@ export interface FinishSessionTerminalEventDeps {
   ) => void;
   readonly onPresetSilentTurnNotified?: (sessionId: string) => void;
   readonly onSilentTurnSettled?: (sessionId: string, turnToken: string) => void;
+  readonly onCompletedAssistantReplyForTranslation?: (
+    sessionId: string,
+    clientId: string,
+    replyText: string,
+  ) => void;
   readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'handleWorkerTerminalTurn' | 'noteWorkerProductTerminal'> | null;
 }
 
@@ -520,7 +525,9 @@ export function finishSessionTerminalEvent(
       turnAssistantPersistId
     ) {
       const doneResult = (event.data as { result?: unknown } | null)?.result;
-      const replyText = typeof doneResult === 'string' ? doneResult : '';
+      const replyText = typeof doneResult === 'string' && doneResult.length > 0
+        ? doneResult
+        : workerTerminalFinalText;
       if (replyText.length > 0 && hasEnabledGhostAssistantHook()) {
         const turnModel =
           deps.turnModelPromiseBySession.get(session.id) ??
@@ -528,6 +535,12 @@ export function finishSessionTerminalEvent(
         const assistantPersistId = turnAssistantPersistId;
         withGhostAssistantHookModel(turnModel, () => {
           runGhostAssistantReplyHook(session.id, assistantPersistId, replyText);
+        });
+      }
+      if (deps.onCompletedAssistantReplyForTranslation) {
+        const assistantPersistId = turnAssistantPersistId;
+        void drainPersistQueue().then(() => {
+          deps.onCompletedAssistantReplyForTranslation?.(session.id, assistantPersistId, replyText);
         });
       }
     }

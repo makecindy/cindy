@@ -6,6 +6,7 @@ import { safeStringify, serializePersistedAgentMeta } from './mapper.js';
 import { drizzleForWrite } from './client/drizzleProxy.js';
 import { assertMemberFence, memberWriter } from '../device-link/memberWriteFence.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import type { MessageTranslationRelayMeta } from '../../shared/translationRelaySettings.js';
 
 export async function writeWindowMessageAgentMeta(
   client: DbClient,
@@ -269,4 +270,48 @@ export async function readVisiblePiUserEntry(client: DbClient, sessionId: string
     .limit(1);
   const id = row && parseAgentMetaRecord(row.agentMeta)?.piEntryId;
   return typeof id === 'string' && id.length > 0 && id.length <= 128 ? id : undefined;
+}
+
+export async function readMessageContentRow(
+  client: DbClient,
+  sessionId: string,
+  clientId: string,
+): Promise<string | null> {
+  const [row] = await client.drizzle
+    .select({ content: messages.content })
+    .from(messages)
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId), isNull(messages.rewindAt)))
+    .limit(1);
+  return typeof row?.content === 'string' ? row.content : null;
+}
+
+export async function applyMessageTranslationRelayRow(
+  client: DbClient,
+  sessionId: string,
+  clientId: string,
+  update: {
+    content?: string;
+    translationRelay: MessageTranslationRelayMeta;
+  },
+  assertCommit?: () => void,
+): Promise<boolean> {
+  if (update.content !== undefined) {
+    const updated = await writeMessageContentRow(
+      client,
+      sessionId,
+      clientId,
+      update.content,
+      undefined,
+      assertCommit,
+    );
+    if (!updated) return false;
+  }
+  const patched = await patchMessageAgentMetaWithResultRow(
+    client,
+    sessionId,
+    clientId,
+    { translationRelay: update.translationRelay },
+    assertCommit,
+  );
+  return patched !== null;
 }

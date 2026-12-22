@@ -140,6 +140,44 @@ const ROUTE_HEALTH: HostIpcSchema = {
   },
 };
 
+const TRANSLATION_RELAY_TARGET_LANGUAGE: HostIpcSchema = {
+  type: 'string',
+  enum: [
+    'auto', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id',
+    'zh-Hans-x-lzh', 'zh-Hant-x-lzh',
+  ],
+};
+
+const TRANSLATION_RELAY_DEFAULTS: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    enabled: { type: 'boolean' },
+    targetLanguage: TRANSLATION_RELAY_TARGET_LANGUAGE,
+    model: { type: 'string', maxLength: 768 },
+  },
+};
+
+const TRANSLATION_RELAY_STATE: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    enabled: { type: 'boolean' },
+    targetLanguage: TRANSLATION_RELAY_TARGET_LANGUAGE,
+    model: { type: 'string', maxLength: 768 },
+    isCustomized: { type: 'boolean' },
+    customizedKeys: { type: 'array', items: { type: 'string' } },
+    defaults: TRANSLATION_RELAY_DEFAULTS,
+  },
+};
+
+const TRANSLATION_RELAY_PATCH: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    enabled: { type: 'boolean', optional: true },
+    targetLanguage: { ...TRANSLATION_RELAY_TARGET_LANGUAGE, optional: true },
+    model: { type: 'string', maxLength: 768, optional: true },
+  },
+};
+
 const TEST_TIMEOUT_MS = 60_000;
 
 export const MAKER_AUXILIARY_MODELS_IPC: readonly HostIpcEntry[] = [
@@ -200,5 +238,23 @@ export const MAKER_AUXILIARY_MODELS_IPC: readonly HostIpcEntry[] = [
     result: { type: 'oneOf', variants: [TEST_PASSED, TEST_FAILED] },
     timeoutMs: TEST_TIMEOUT_MS,
     awaitsAcceptedWork: true,
+  },
+  {
+    channel: 'maker:translation-relay-settings:get',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: TRANSLATION_RELAY_STATE,
+  },
+  {
+    channel: 'maker:translation-relay-settings:set',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [TRANSLATION_RELAY_PATCH],
+    result: TRANSLATION_RELAY_STATE,
   },
 ];
