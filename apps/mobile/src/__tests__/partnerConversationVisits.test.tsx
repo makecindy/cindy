@@ -2,6 +2,7 @@
 import { act, createElement as el, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { hasUnacknowledgedPartnerTaskDone, partnerTaskRelayReadKey } from '@cindy/maker-shared/teammate-status';
 
 const h = vi.hoisted(() => ({
@@ -172,4 +173,17 @@ it('still lights the dot for a new turn that was running when saved read marks f
   const followUp = summaryOf({ done: [completionKey('report', 6_000)] });
   await showHome(followUp);
   expect(dotShown(followUp)).toBe(true);
+});
+
+it('settles after acknowledging more completions than the saved read marks can hold', async () => {
+  const ids = Array.from({ length: 600 }, (_, index) => `task-${index}`);
+  h.sessions = ids.map((taskId, index) => finishedTask(taskId, 10_000 + index));
+  for (const taskId of ids) h.live.set(taskId, { phase: 'completed', attention: true });
+  const crowded = summaryOf({ done: ids.map((taskId, index) => completionKey(taskId, 10_000 + index)) });
+  await showHome(crowded);
+  await openChat();
+  const writes = vi.mocked(AsyncStorage.setItem).mock.calls.length;
+  await showHome(summaryOf({ done: [...crowded.unreadDoneKeys] }));
+  await homeStatusChanged();
+  expect(vi.mocked(AsyncStorage.setItem).mock.calls.length).toBe(writes);
 });

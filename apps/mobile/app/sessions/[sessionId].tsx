@@ -7122,7 +7122,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, () => { void loadEarlierMessages(); });
   const companionDisplay = useCompanionDisplayResource(deviceId, sessionId, companionResource, companionChat);
   usePartnerConversationVisit({
-    enabled: liveScreensFocused && appStateActive && companionChat && companionResource?.ref.kind === 'bot' && hasRenderedMessages,
+    enabled: liveScreensFocused && appStateActive && companionChat && !isCompanionSubpage && companionResource?.ref.kind === 'bot' && hasRenderedMessages,
     userId: auth.user?.id ?? '',
     deviceId,
     botId: companionResource?.ref.id ?? '',

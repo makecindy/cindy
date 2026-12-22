@@ -14,6 +14,7 @@ import type { RemoteMessage } from './types';
 interface PartnerConversationVisit {
   activeCount: number;
   seenCompletionKeys: Set<string>;
+  acknowledgedKeys: Set<string>;
 }
 
 const visits = new Map<string, PartnerConversationVisit>();
@@ -88,7 +89,7 @@ export function usePartnerConversationVisit(input: {
   useEffect(() => {
     if (!enabled || !deviceId || !botId) return undefined;
     const key = visitKey(deviceId, botId);
-    const visit = visits.get(key) ?? { activeCount: 0, seenCompletionKeys: new Set<string>() };
+    const visit = visits.get(key) ?? { activeCount: 0, seenCompletionKeys: new Set<string>(), acknowledgedKeys: new Set<string>() };
     visit.activeCount += 1;
     visits.set(key, visit);
     const collect = () => {
@@ -143,14 +144,18 @@ export function usePartnerConversationVisitAcknowledgements(input: {
       const key = visitKey(row.host.deviceId, row.item.ref.id);
       const visit = visits.get(key);
       if (!visit) continue;
-      const seen = summary.unreadDoneKeys.filter(completionKey => visit.seenCompletionKeys.has(completionKey));
+      const seen = summary.unreadDoneKeys.filter(completionKey =>
+        visit.seenCompletionKeys.has(completionKey) && !visit.acknowledgedKeys.has(completionKey));
       if (seen.length > 0) acknowledgeMobilePartnerTaskDone(userId, partnerKey, seen);
+      for (const completionKey of seen) visit.acknowledgedKeys.add(completionKey);
       if (visit.activeCount > 0) continue;
       storeUnread ??= new Set(unreadCompletionKeys());
-      for (const completionKey of seen) visit.seenCompletionKeys.delete(completionKey);
       for (const completionKey of visit.seenCompletionKeys) {
-        if (!storeUnread.has(completionKey)) visit.seenCompletionKeys.delete(completionKey);
+        if (visit.acknowledgedKeys.has(completionKey) || !storeUnread.has(completionKey)) {
+          visit.seenCompletionKeys.delete(completionKey);
+        }
       }
+      visit.acknowledgedKeys.clear();
       if (visit.seenCompletionKeys.size === 0) visits.delete(key);
     }
   }, [keyForRow, rows, summaries, taskDoneAck, userId, visitRevision]);
