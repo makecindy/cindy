@@ -662,6 +662,50 @@ test('a timed-out handover round loses its credential at once: a late takeOver c
   assert.equal(await h.writer.handover({ confirmRetired: () => true }), 'refused');
 });
 
+test('when a close deadline passes, the writer closes and every handover credential dies at once, so an older takeOver resuming then cannot install; a close refused inside a transaction never shuts the writer later', async t => {
+  const h = harness(t);
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+  const closeBy = gate();
+  const taking = gate();
+  let installed = false;
+  let refusedAt: string | undefined;
+  const older = h.writer.handover({
+    confirmRetired: () => true,
+    takeOver: async round => {
+      taking.enter();
+      await closeBy.opened;
+      await null;
+      await null;
+      try {
+        round.assertCurrent();
+        installed = true;
+      } catch (error) {
+        refusedAt = h.writer.state().phase;
+        throw error;
+      }
+    },
+  });
+  await taking.entered;
+  const closing = h.writer.close(closeBy.opened);
+  closeBy.open();
+  assert.equal(await older, 'refused');
+  assert.equal(installed, false);
+  assert.equal(refusedAt, 'closed');
+  assert.equal(await closing, 'refused');
+  assert.equal(h.writer.state().phase, 'closed');
+  assert.throws(() => h.writer.openView(), changed);
+
+  const other = harness(t);
+  const later = gate();
+  await other.writer.transact(other.host.usageFile, async () => {
+    await assert.rejects(other.writer.close(later.opened), /inside a transaction/);
+  });
+  later.open();
+  await tick();
+  assert.equal(other.writer.state().phase, 'open');
+  assert.equal((await other.writer.transact(other.host.usageFile, async () => 'still open')).value, 'still open');
+});
+
 test('closing a borrowing document cancels only its borrowed work and timers, frees the file lane, and an outer cancel reaches borrowed work', async t => {
   const h = harness(t);
   const a = h.writer.openView();

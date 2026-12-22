@@ -9,7 +9,7 @@ export const PROVIDER_SHARE_WRITER_NOTES = {
   check: '事务检查依次核对：本事务未退出、写闸未换代、文档视图仍打开、grant.check()（发起方、租约、hold、代次）、profile 准入。退出、失权、hold、换号、端点或策略换代后旧检查全部失效。',
   view: '每个窗口或文档 openView 一份视图；release 只让本视图捕获的授权失效并中止本视图在途事务，不影响其他视图和写者，也不调用 authority.invalidate。',
   receipt: '事务返回回执。工作抛错但已经 committed 时按已提交处理，不重做；reply() 另验写闸代次、视图和 grant.receipt()（真实属主与实际授权，不看 hold）。带 key 的事务按代次、文件、视图、发起时属主和 key 去重：在途时等同一个事务，已完成就原样返回原回执（送达不了由 reply() 报错，绝不重做）；未提交失败后允许重试；换号后属主不同，落到新槽位。key 必须带 issuedAt：回执缓存按条数淘汰或换代清空时记下被丢弃的最大 issuedAt，不晚于它且不在缓存里的请求按「回执已过期」拒绝，不重放。授权必须带 deliveryScope（receiptScoped），否则工厂拒绝构造。',
-  handover: '换代顺序：发起交接时立即关闸并换代（新写和旧回包同时失效），轮到本轮时 → 中止在途事务和登记的计时 → 等旧事务全部退出 → 确认外部旧写者已退出 → 新代取写权 → 开闸。deadline 覆盖排队、等上一轮遗留回调、停止、排空、确认和接管全程，每一步启动前先查本轮是否已超时；任一步超时、无法确认或抛错都保持关闸，不抢接。每轮给 stopOld、confirmRetired、takeOver 传入本轮凭据（signal、assertCurrent），超时、被拒或写闸关闭时立即作废；成功的凭据在下一轮开始或 close 时作废。超时后仍在运行的回调会登记，下一轮先在自己的 deadline 内等它们全部结束再调用 stopOld，等不到就拒绝并保持关闸，任何时候不会有两轮回调重叠。较早的一轮完成时若已有更新的交接请求，不再开闸。close 带 deadline 时按时返回并关闭，同时作废所有轮次的凭据。回退用 retire 按同一顺序把写权交回，最后不开闸。',
+  handover: '换代顺序：发起交接时立即关闸并换代（新写和旧回包同时失效），轮到本轮时 → 中止在途事务和登记的计时 → 等旧事务全部退出 → 确认外部旧写者已退出 → 新代取写权 → 开闸。deadline 覆盖排队、等上一轮遗留回调、停止、排空、确认和接管全程，每一步启动前先查本轮是否已超时；任一步超时、无法确认或抛错都保持关闸，不抢接。每轮给 stopOld、confirmRetired、takeOver 传入本轮凭据（signal、assertCurrent），超时、被拒或写闸关闭时立即作废；成功的凭据在下一轮开始或 close 时作废。超时后仍在运行的回调会登记，下一轮先在自己的 deadline 内等它们全部结束再调用 stopOld，等不到就拒绝并保持关闸，任何时候不会有两轮回调重叠。较早的一轮完成时若已有更新的交接请求，不再开闸。close 带 deadline 时到期即在同一同步步骤里关闭写闸、作废所有轮次的凭据并中止在途事务，不等排队返回；事务内调用 close 被拒绝时不挂这个到期处理。handover、retire 到期只作废本轮凭据：更早的一轮仍按它自己的 deadline 运行，但因已有更新请求不会再开闸。回退用 retire 按同一顺序把写权交回，最后不开闸。',
   takeOver: 'takeOver 装上写权前必须调用 round.assertCurrent()，凭据作废后不得安装；异步取得的资源在作废后由回调自己释放（可监听 round.signal）。stopOld 也只能在 assertCurrent() 通过时停止旧写者。',
 } as const;
 
@@ -359,6 +359,13 @@ export function createShareWriter(sources: ShareWriterSources) {
     };
   }
 
+  function shut() {
+    phase = 'closed';
+    for (const round of rounds) round.abort();
+    rounds.clear();
+    for (const tx of [...active]) stop(tx);
+  }
+
   function sequence(step: ShareHandoverStep, mode: 'handover' | 'retire' | 'close'): Promise<'handed' | 'refused'> {
     if ([...scope.getStore()?.values() ?? []].some(tx => tx.open)) return Promise.reject(new Error('Provider share writer cannot hand over from inside a transaction'));
     const ticket = ++tickets;
@@ -367,7 +374,12 @@ export function createShareWriter(sources: ShareWriterSources) {
     let late = false;
     let finished = false;
     const deadline = step.deadline?.then(() => EXPIRED, () => EXPIRED);
-    void deadline?.then(() => { if (finished) return; late = true; controller.abort(); });
+    void deadline?.then(() => {
+      if (finished) return;
+      late = true;
+      controller.abort();
+      if (mode === 'close') shut();
+    });
     const expire = (): never => { throw new Error('Provider share handover deadline passed'); };
     const wait = async <V>(pending: Promise<V>): Promise<V> => {
       if (late) expire();
@@ -432,10 +444,7 @@ export function createShareWriter(sources: ShareWriterSources) {
     retire: (step: ShareHandoverStep) => sequence(step, 'retire'),
     async close(deadline?: Promise<unknown>) {
       const result = await sequence({ confirmRetired: () => true, deadline }, 'close');
-      phase = 'closed';
-      for (const round of rounds) round.abort();
-      rounds.clear();
-      for (const tx of [...active]) stop(tx);
+      shut();
       for (const view of [...views.keys()]) view.release();
       return result;
     },
