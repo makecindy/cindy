@@ -405,6 +405,21 @@ describe('shared Home drawer host', () => {
     await act(async () => native.popup![1]('shown again'));
     expect(native.popup![0]).toBe('shown again');
   });
+  it.each([false, true])('drops a late popup after a first open is cancelled before it finishes presenting (shared=%s)', async shared => {
+    native.residentAvailable = native.sharedAvailable = true;
+    native.presentationEnabled = shared;
+    const render = (open: boolean) => {
+      const drawer = <SessionListDrawer {...props} open={open} aboveSystemBar retainedHeight={900} />;
+      return root.render(<ResidentHomeListProvider>
+        {shared ? <SharedTaskListProvider>{drawer}</SharedTaskListProvider> : drawer}
+      </ResidentHomeListProvider>);
+    };
+    await act(async () => render(true));
+    await act(async () => render(false));
+    await act(async () => native.modalOnDismiss?.());
+    await act(async () => native.popup![1]('late'));
+    expect(native.popup![0]).toBeNull();
+  });
   it('drops a popup requested in the same frame that closes the drawer', async () => {
     native.reduceMotion = false;
     const render = (open: boolean) => root.render(<ResidentHomeListProvider>

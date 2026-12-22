@@ -540,9 +540,9 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const listActive = mounted && !collapsingColumn
     && (!coordinateIosFloatingModal || persistent || !aboveSystemBar || floatingModalPhase === 'presented');
   const contentInteractive = open && (!sharedList || !retainHome || listActive);
-  const [popupHost, setPopupHost] = useState<'idle' | 'column' | 'drawer' | null>(persistent ? 'column' : 'idle');
+  const [popupHost, setPopupHost] = useState<'idle' | 'presenting' | 'column' | 'drawer' | null>(persistent ? 'column' : 'idle');
   const nextPopupHost = persistent ? 'column'
-    : open ? (contentInteractive ? 'drawer' : popupHost)
+    : open ? (contentInteractive ? 'drawer' : popupHost === 'idle' ? 'presenting' : popupHost)
       : popupHost === 'column' || popupHost === 'idle' ? popupHost : null;
   if (popupHost !== nextPopupHost) setPopupHost(nextPopupHost);
   const popupsDismissed = nextPopupHost === null;
