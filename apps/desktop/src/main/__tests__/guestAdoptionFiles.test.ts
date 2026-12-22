@@ -172,6 +172,71 @@ describe('guest adoption files', () => {
     expect(fs.existsSync(owner('guest-adoption-staging'))).toBe(false);
   });
 
+  it('copies onto drives without hard links, still never overwriting and still undoable', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(guest('model-groups.json'), 'guest-groups');
+    write(guest('provider-order-prefs.json'), 'guest-order');
+    write(guest('user-memory', 'user_role.md'), 'guest-memory');
+    write(owner('model-groups.json'), 'owner-groups');
+    vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('fixture'), { code: 'EPERM' }));
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    expect(fs.readFileSync(owner('model-groups.json'), 'utf8')).toBe('owner-groups');
+    expect(fs.readFileSync(owner('provider-order-prefs.json'), 'utf8')).toBe('guest-order');
+    expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
+
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+    expect(fs.readFileSync(owner('model-groups.json'), 'utf8')).toBe('owner-groups');
+    expect(fs.existsSync(owner('provider-order-prefs.json'))).toBe(false);
+    expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
+    expect(fs.readFileSync(guest('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
+  });
+
+  it('never undoes a file the account wrote itself on drives without hard links', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(guest('user-memory', 'user_role.md'), 'guest-memory');
+    vi.spyOn(fs.promises, 'link').mockImplementation(async (_existing, created) => {
+      write(String(created), 'owner-memory');
+      throw Object.assign(new Error('fixture'), { code: 'EOPNOTSUPP' });
+    });
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+
+    expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('owner-memory');
+  });
+
+  it('redoes a copy a crash left half-written on drives without hard links', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(guest('user-memory', 'user_role.md'), 'guest-memory');
+    vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('fixture'), { code: 'EPERM' }));
+    const copyFile = fs.promises.copyFile.bind(fs.promises);
+    let crashed = false;
+    vi.spyOn(fs.promises, 'copyFile').mockImplementation(async (from, to, mode) => {
+      if (!crashed && String(to) === owner('user-memory', 'user_role.md')) {
+        crashed = true;
+        write(String(to), 'guest-');
+        throw Object.assign(new Error('fixture'), { code: 'EIO' });
+      }
+      return copyFile(from, to, mode);
+    });
+
+    await expect(
+      copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true }),
+    ).rejects.toMatchObject({ code: 'EIO' });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
+
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+    expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
+  });
+
   it('keeps copied files once the adoption finishes', async () => {
     const userData = root();
     const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
