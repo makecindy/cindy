@@ -46,10 +46,11 @@ public static class InputTarget {
     return mask != IntPtr.Zero ? "password" : "ordinary";
   }
 
-  public static IntPtr Resolve(uint pid, IntPtr window) {
+  public static int Resolve(uint pid, IntPtr window, out IntPtr focus) {
+    focus = IntPtr.Zero;
     uint owner;
     uint thread = GetWindowThreadProcessId(window, out owner);
-    if (thread == 0 || owner != pid || GetAncestor(window, 2) != window) return IntPtr.Zero;
+    if (thread == 0 || owner != pid || GetAncestor(window, 2) != window) return -1;
     var threads = new HashSet<uint> { thread };
     EnumChildWindows(window, (child, _) => {
       uint childPid;
@@ -59,18 +60,22 @@ public static class InputTarget {
     IntPtr target = IntPtr.Zero;
     foreach (var id in threads) {
       var info = new GuiThreadInfo { size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
-      if (id == 0 || !GetGUIThreadInfo(id, ref info)) return IntPtr.Zero;
+      if (id == 0 || !GetGUIThreadInfo(id, ref info)) return -1;
       if (info.focus == IntPtr.Zero || GetAncestor(info.focus, 2) != window) continue;
-      if (GetWindowThreadProcessId(info.focus, out owner) == 0 || owner != pid) return IntPtr.Zero;
-      if (target != IntPtr.Zero && target != info.focus) return IntPtr.Zero;
+      if (GetWindowThreadProcessId(info.focus, out owner) == 0 || owner != pid) return -1;
+      if (target != IntPtr.Zero && target != info.focus) return -1;
       target = info.focus;
     }
-    return target;
+    if (target == IntPtr.Zero) return 0;
+    focus = target;
+    return 1;
   }
 }
 '@
-$focus = [InputTarget]::Resolve($targetPid, $window)
-if ($focus -eq [IntPtr]::Zero) { exit 1 }
+$focus = [IntPtr]::Zero
+$state = [InputTarget]::Resolve($targetPid, $window, [ref]$focus)
+if ($state -lt 0) { exit 1 }
+if ($state -eq 0) { 'unfocused'; exit }
 $native = [InputTarget]::NativeEdit($focus)
 if ($native -eq 'password') { 'password'; exit }
 if ($native -eq 'unavailable') { exit 1 }
@@ -83,15 +88,18 @@ if ($native -ne 'ordinary') {
   $type = $element.Current.ControlType
   if ($type -ne [Windows.Automation.ControlType]::Edit -and $type -ne [Windows.Automation.ControlType]::Document) { exit 1 }
 }
-if ([InputTarget]::Resolve($targetPid, $window) -ne $focus) { exit 1 }
+$remaining = [IntPtr]::Zero
+if ([InputTarget]::Resolve($targetPid, $window, [ref]$remaining) -ne 1 -or $remaining -ne $focus) { exit 1 }
 'ordinary'
 `;
+
+export type WindowsInputProbeResult = 'password' | 'ordinary' | 'unfocused' | 'unavailable';
 
 export async function probeWindowsInputTarget(
   pid: number,
   windowId: number,
   signal?: AbortSignal,
-): Promise<'password' | 'ordinary' | 'unavailable'> {
+): Promise<WindowsInputProbeResult> {
   if (![pid, windowId].every(id => Number.isSafeInteger(id) && id > 0 && id <= 0xffff_ffff)) return 'unavailable';
   const powershell = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = `$targetPid = ${pid}\n$window = [IntPtr]${windowId}\n${focusProbe}`;
@@ -100,7 +108,7 @@ export async function probeWindowsInputTarget(
       timeout: 3000, maxBuffer: 4096, windowsHide: true, signal,
     });
     const result = stdout.trim();
-    if (result === 'password' || result === 'ordinary') return result;
+    if (result === 'password' || result === 'ordinary' || result === 'unfocused') return result;
   } catch {
     signal?.throwIfAborted();
   }
