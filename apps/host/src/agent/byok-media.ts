@@ -1,0 +1,77 @@
+import { isModelDisabled, isProviderDisabled, type MediaCapability, type ModelDisableOverrides } from '@cindy/model-providers';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { supportsMediaCapability } from '../../../desktop/src/main/cindy-media/mediaCapabilities.js';
+import { configureProviderMediaRuntime, type ProviderMediaRuntimeModel } from '../../../desktop/src/main/cindy-media/providerMediaRuntime.js';
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
+import { normalizeByokInferenceBase } from '../../../desktop/src/main/model-access/byokCredentials.js';
+import {
+  byokMediaGuideScope,
+  byokMediaRuntimeModels,
+  resolveByokMediaConnection,
+  type ByokMediaSource,
+} from '../../../desktop/src/main/model-access/byokMedia.js';
+import type { HostByokMediaDirectory } from './byok-projection.js';
+
+export interface HostByokMediaPorts {
+  directory(): HostByokMediaDirectory | null;
+  refresh(): Promise<void>;
+  ownerScope?(): string | null;
+  disableOverrides?(): ModelDisableOverrides;
+}
+
+export interface HostEnterpriseMedia {
+  models(capabilities?: readonly MediaCapability[]): ProviderMediaRuntimeModel[];
+  findModel(providerId: string | undefined, modelId: string): ProviderMediaRuntimeModel | undefined;
+}
+
+let installed: HostEnterpriseMedia | null = null;
+
+export function hostEnterpriseMedia(): HostEnterpriseMedia | null {
+  return installed;
+}
+
+export function installHostByokMediaRuntime(ports: HostByokMediaPorts): HostEnterpriseMedia {
+  const ownerScope = () => ports.ownerScope ? ports.ownerScope() : isAppSessionBoundaryPending() ? null : activeOwnerScopeKey();
+  const disableOverrides = () => ports.disableOverrides ? ports.disableOverrides() : readModelDisableOverrides();
+  const connection = (providerId: string) => ports.directory()?.connections.find(entry => entry.provider.id === providerId);
+  const source: ByokMediaSource = {
+    directory: () => {
+      const directory = ports.directory();
+      return { organizationId: directory?.organizationId ?? null, providers: directory?.connections.map(entry => entry.provider) ?? [] };
+    },
+    readyOrganization: providerId => connection(providerId) ? ports.directory()?.organizationId ?? null : null,
+    inferenceBase: providerId => normalizeByokInferenceBase(connection(providerId)?.credential.endpoint ?? null),
+    mediaKey: providerId => {
+      const entry = connection(providerId);
+      return entry && !entry.provider.upstreamAccess && entry.provider.mediaModels?.length ? entry.credential.apiKey : null;
+    },
+    refresh: () => ports.refresh(),
+  };
+  const models = (capabilities: readonly MediaCapability[] = []): ProviderMediaRuntimeModel[] => {
+    const directory = ports.directory();
+    if (!directory || !ownerScope()) return [];
+    const access = disableOverrides();
+    return directory.connections.flatMap(({ provider }) => {
+      if (isProviderDisabled(access, provider.id) || !source.mediaKey(provider.id)) return [];
+      return byokMediaRuntimeModels(provider.id, provider.mediaModels ?? []).filter(model =>
+        !isModelDisabled(access, provider.id, model.id) &&
+        capabilities.every(capability => supportsMediaCapability(model.modalities, capability)));
+    });
+  };
+  const findModel = (providerId: string | undefined, modelId: string) =>
+    models().find(model => (providerId === undefined || model.providerId === providerId) && model.id === modelId);
+  configureProviderMediaRuntime({
+    guideScope: target => findModel(target.providerId, target.modelId) ? byokMediaGuideScope(target.providerId, target.modelId) : null,
+    guideProtocol: target => findModel(target.providerId, target.modelId)?.guideProtocol,
+    guideOfficialOnly: target => findModel(target.providerId, target.modelId) !== undefined,
+    resolveHttpConnection: (providerId, modelId, capability, agent) => findModel(providerId, modelId)
+      ? resolveByokMediaConnection(providerId, modelId, capability, agent, ownerScope, source) : null,
+    listModels: () => [],
+    listExecutableModels: () => [],
+    listGuideModels: capabilities => models(capabilities),
+    listExecutableGuideModels: () => models(),
+    invoke: async () => { throw new Error('Host provider media only runs enterprise models through their official Guide'); },
+  });
+  installed = { models, findModel };
+  return installed;
+}

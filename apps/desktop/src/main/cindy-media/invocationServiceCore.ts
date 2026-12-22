@@ -1770,6 +1770,18 @@ async function requireInvocation(id: string, context?: MediaDownloadContext): Pr
   return invocation;
 }
 
+export async function readMediaInvocationBinding(
+  invocationId: string,
+  context?: MediaDownloadContext,
+): Promise<MediaInvocationBinding | null> {
+  try {
+    return structuredClone((await requireInvocation(invocationId, context)).guide.binding);
+  } catch (error) {
+    if (error instanceof MediaInvocationError && error.code === 'INVOCATION_NOT_FOUND') return null;
+    throw error;
+  }
+}
+
 async function preparePaidReceipt(guide: PreparedMediaInvocationGuide, sourceId: string, scope: MediaAuthScope, db: DbClient): Promise<{ taskId?: string; responseJson: string }> {
   if (activeInvocations.has(`${scope.owner}:${sourceId}`)) throw new MediaInvocationError('MEDIA_INVOCATION_BUSY', '原调用仍在进行，请等待后 prepare');
   const source = await getMediaInvocation(sourceId, scope.owner, db);

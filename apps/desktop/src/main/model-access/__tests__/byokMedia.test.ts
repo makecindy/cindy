@@ -3,7 +3,9 @@ import {
   BYOK_MEDIA_PASSTHROUGH_CAPABILITY, buildUserProvider, BUNDLED_CATALOG,
   parseByokProvidersResponse, type ByokCredential,
 } from '@cindy/model-providers';
-import { byokMediaModels, resolveByokMediaConnection, setByokMediaRefresh } from '../byokMedia.js';
+import {
+  byokMediaGuideScope, byokMediaModels, byokMediaRuntimeModels, resolveByokMediaConnection, setByokMediaRefresh, type ByokMediaSource,
+} from '../byokMedia.js';
 import { createByokCache } from '../byokCache.js';
 import { buildByokProvider } from '../byokProvider.js';
 import { buildByokPricing } from '../byokPricing.js';
@@ -88,6 +90,43 @@ describe('BYOK media connections', () => {
     expect(connection.assertCurrent).toThrow('CONNECTION_CHANGED');
     scope = null;
     expect(read()).toBeNull();
+  });
+
+  it('serves the Host from an injected source with the same models, scope, revision and 401 rules', async () => {
+    const parsed = parseByokProvidersResponse(directory, capabilities);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const provider = parsed.value.providers[0]!;
+    const built = buildByokProvider({ provider, credential });
+    setByokCredentialReader(() => null);
+    setReadyByokOrganizationReader(() => null);
+    expect(byokMediaModels(built)).toEqual([]);
+    expect(byokMediaRuntimeModels(provider.id, provider.mediaModels!)).toMatchObject([{ id: media.id, providerId: provider.id,
+      sourceAgents: ['pi'], guideProtocol: media.nativeApi, guideDriven: true }]);
+    const target = { providerId: provider.id, agent: 'pi' as const, modelId: media.id };
+    expect(byokMediaGuideScope(provider.id, media.id)).toBe(mediaGuideScope(built, target));
+    let key = 'host-fixture';
+    let organization: string | null = 'team';
+    const refresh = vi.fn(async () => { key = 'host-rotated-fixture'; });
+    const source: ByokMediaSource = {
+      directory: () => ({ organizationId: 'team', providers: [provider] }),
+      readyOrganization: () => organization,
+      inferenceBase: () => 'https://host-gateway.example.invalid',
+      mediaKey: () => key,
+      refresh,
+    };
+    const read = (capability: 'video.generate' | 'audio.generate' = 'video.generate') =>
+      resolveByokMediaConnection(provider.id, media.id, capability, 'pi', () => 'host-scope', source);
+    expect(resolveByokMediaConnection(provider.id, media.id, 'video.generate', 'pi', () => 'host-scope')).toBeNull();
+    expect(read('audio.generate')).toBeNull();
+    const connection = read()!;
+    expect(connection.baseUrl).toBe('https://host-gateway.example.invalid');
+    expect(connection.headers.Authorization).toBe('Bearer host-fixture');
+    expect(await connection.onAuthRejected?.({ status: 403, body: '' })).toBe(false);
+    expect(await connection.onAuthRejected?.({ status: 401, body: '' })).toBe(true);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(connection.headers.Authorization).toBe('Bearer host-rotated-fixture');
+    organization = null;
+    expect(connection.assertCurrent).toThrow('CONNECTION_CHANGED');
   });
 });
 
