@@ -433,5 +433,8 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     return reconciling;
   }
 
-  return { queue, restore, reconcile, usage, forgetDirect };
+  const operations = { scope, capture, transaction, rows, allowed, committed, revoke };
+  return { queue, restore, reconcile, usage, forgetDirect, operations };
 }
+
+export type DirectJournal = Omit<ReturnType<typeof createShareDirectJournalCore>, 'usage' | 'forgetDirect'>;
