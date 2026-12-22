@@ -1,5 +1,15 @@
 export const FULL_ACCESS_DISABLED_GUIDANCE = 'Full access is now disabled. Follow the current task permissions.';
 
+export function formatDirectoryGrantNotice(declaration: string, replacesEarlier: boolean, accessReset: string): string {
+  const sections: string[] = [];
+  if (replacesEarlier && accessReset) sections.push(accessReset);
+  if (replacesEarlier && declaration) {
+    sections.push('The following extra directory grants replace all earlier extra directory grants.');
+  }
+  sections.push(declaration || 'No extra reference or writable directories are currently authorized. Disregard all earlier extra directory grants.');
+  return sections.join('\n\n');
+}
+
 export function formatDirectoryGrants(
   readOnlyDirs: readonly string[],
   writableDirs: readonly string[],

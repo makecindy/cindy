@@ -10,7 +10,7 @@ import { canonicalSkillPath, snapshotDisabledSkillLaunch, currentDisabledSkillLa
 
 import { detectSupportedImageMime } from '../shared/image-compressor.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
-import { formatDirectoryGrants as piExtraDirsPrompt, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
+import { formatDirectoryGrantNotice, formatDirectoryGrants as piExtraDirsPrompt, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
 import { LIBRARY_READ_ROOT, libraryNativeReadContext } from '../shared/library-native-read.js';
 import { completedPiResponsesMessage, type PiResponsesCompletion } from './responses-completion.js';
 import { piCacheRouteKey, type PiCacheCompatibility } from './cache-compatibility.js';
@@ -3048,15 +3048,7 @@ export class PiAgent extends BaseAgent {
       if (fingerprint !== deliveredDirectoryFingerprint) {
         const previous = deliveredDirectoryFingerprint ?? startupDirectoryFingerprint;
         const replacesEarlier = (previous && previous !== fingerprint) || generation > 0 || opts.resumeSessionId;
-        if (replacesEarlier && !fullAccess) sections.push(FULL_ACCESS_DISABLED_GUIDANCE);
-        if (declaration) {
-          if (replacesEarlier) {
-            sections.push('The following extra directory grants replace all earlier extra directory grants.');
-          }
-          sections.push(declaration);
-        } else {
-          sections.push('No extra reference or writable directories are currently authorized. Disregard all earlier extra directory grants.');
-        }
+        sections.push(formatDirectoryGrantNotice(declaration, Boolean(replacesEarlier), fullAccess ? '' : FULL_ACCESS_DISABLED_GUIDANCE));
       }
       const library = libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text);
       if (library) sections.push(library);

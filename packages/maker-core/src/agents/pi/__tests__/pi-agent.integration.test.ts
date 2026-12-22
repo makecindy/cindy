@@ -1003,7 +1003,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     return events;
   }
 
-  it('checks a completion claim after Pi prepends the directory grants', { timeout: 30_000 }, async () => {
+  it.each(['initial', 'resume', 'replace', 'revoke'])('checks a completion claim with %s directory grants', { timeout: 30_000 }, async mode => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-verify-'));
     const workingDir = path.join(root, 'project');
     const reference = path.join(root, 'reference');
@@ -1011,10 +1011,25 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     for (const dir of [workingDir, reference, output]) mkdirSync(dir);
     let handle: AgentSessionHandle | undefined;
     try {
-      handle = await new PiAgent(buildDeps()).startSession({
-        sessionId: 'verify-with-directories', workingDir, model: 'pi-test-model',
-        permissionMode: 'ask', extraDirs: [reference], writableDirs: [output],
-      });
+      const agent = new PiAgent(buildDeps());
+      const options = {
+        sessionId: 'verify-' + mode, workingDir, model: 'pi-test-model',
+        permissionMode: 'ask' as const, extraDirs: [reference], writableDirs: [output],
+      };
+      handle = await agent.startSession(options);
+      if (mode !== 'initial') await sendCompletedTurn(handle, 'Describe the workspace.');
+      if (mode === 'resume') {
+        const resumeSessionId = handle.id;
+        await handle.close();
+        handle = await agent.startSession({ ...options, resumeSessionId });
+      } else if (mode === 'replace') {
+        const other = path.join(root, 'other');
+        mkdirSync(other);
+        await handle.setExtraDirs!([other]);
+      } else if (mode === 'revoke') {
+        await handle.setExtraDirs!([]);
+        await handle.setWritableDirs!([]);
+      }
       handle.setInteractionResolver(async request => ({
         kind: 'permission',
         behavior: request.kind === 'permission' && request.toolName === 'write' && request.input.path === 'cart.ts'
@@ -1028,8 +1043,13 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const start = seenRequests.length;
       await sendCompletedTurn(handle, 'Fix the cart and run `pnpm test cart`.');
       const turn = seenRequests.slice(start);
-      expect(turn[0]!.body).toContain('<cindy-extra-reference-directories>');
-      expect(turn[0]!.body).toContain('<cindy-extra-writable-directories>');
+      const latest = JSON.stringify(JSON.parse(turn[0]!.body).messages.at(-1));
+      if (mode !== 'initial') expect(latest).toContain('Full access is now disabled');
+      if (mode === 'revoke') expect(latest).toContain('No extra reference or writable directories');
+      else {
+        expect(latest).toContain('<cindy-extra-reference-directories>');
+        expect(latest).toContain('<cindy-extra-writable-directories>');
+      }
       expect(readFileSync(path.join(workingDir, 'cart.ts'), 'utf8')).toContain('qty = 1');
       expect(turn.map(req => req.body.includes('requested verification'))).toEqual([false, false, true]);
       await sendCompletedTurn(handle, 'Describe the file.');

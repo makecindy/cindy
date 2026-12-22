@@ -1,5 +1,5 @@
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
-import { formatDirectoryGrants } from '../shared/directory-grants.js';
+import { formatDirectoryGrantNotice, formatDirectoryGrants, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
 import { formatLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { isPiPlan } from './plan.js';
 import { installCompletionCheck } from './completion-check.js';
@@ -2138,7 +2138,7 @@ function currentPermissionState(): {
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
     return {
       mode: parsed?.mode === 'bypassPermissions' ? 'bypassPermissions' : 'ask',
-      libraryRoot: typeof parsed?.libraryRoot === 'string' ? parsed.libraryRoot : null,
+      libraryRoot: typeof parsed?.libraryRoot === 'string' || parsed?.libraryRoot === null ? parsed.libraryRoot : undefined,
       readOnlyRoots: Array.isArray(parsed?.readOnlyRoots)
         ? parsed.readOnlyRoots.filter((root: unknown) => typeof root === 'string')
         : [],
@@ -5195,17 +5195,22 @@ export default async function cindyBridge(piApi: any) {
   if (process.env.CINDY_PI_TURN_TOOL_POLICY && process.env.CINDY_PI_SESSION_ID && !guestToolGate && !CINDY_HOSTED &&
       !taskSystemPromptFile && !process.env[SUBAGENT_RUN_DIR_ENV] && process.env.CINDY_PI_REVIEW_ONLY !== '1') {
     const grants = ${formatDirectoryGrants.toString()};
+    const notice = ${formatDirectoryGrantNotice.toString()};
     const libraryMapping = ${formatLibraryNativeReadContext.toString()};
     (${installCompletionCheck.toString()})(pi, (preamble?: string) => {
       if (toolsDisabledForTurn() || modelRequestControlActive || !pi.getActiveTools?.().includes('bash')) return false;
       const state = currentPermissionState();
-      if (state.reviewOnly || preamble === undefined) return !state.reviewOnly;
+      if (state.reviewOnly) return false;
+      if (preamble === undefined) return true;
       if (!preamble) return false;
       const { readOnlyRoots, writableRoots, libraryRoot } = state;
-      const dirs = grants(readOnlyRoots.sort(), writableRoots.sort(), libraryRoot, state.mode === 'bypassPermissions');
-      const library = libraryRoot && path.isAbsolute(libraryRoot) && readOnlyRoots.includes(libraryRoot)
-        ? libraryMapping(libraryRoot, []) : '';
-      return preamble === dirs || preamble === library || preamble === [dirs, library].filter(Boolean).join('\n\n');
+      const fullAccess = state.mode === 'bypassPermissions';
+      const dirs = grants(readOnlyRoots.sort(), writableRoots.sort(), libraryRoot, fullAccess);
+      const reset = fullAccess ? '' : ${JSON.stringify(FULL_ACCESS_DISABLED_GUIDANCE)};
+      const authorized = libraryRoot && path.isAbsolute(libraryRoot) && readOnlyRoots.includes(libraryRoot);
+      const library = libraryRoot === undefined ? '' : libraryMapping(authorized ? libraryRoot : null, []);
+      return preamble === library || [false, true].some(replaced =>
+        preamble === [notice(dirs, replaced, reset), library].filter(Boolean).join('\n\n'));
     }, randomUUID);
   }
   const runtimeRequestModel = runtimeModelRouting.requestModel;
