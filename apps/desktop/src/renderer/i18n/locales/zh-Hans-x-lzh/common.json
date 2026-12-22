@@ -12246,7 +12246,39 @@
     "title": "本地数据暂无从打开",
     "description": "可再试，或归登录方式，重择使用之式。",
     "retry": "再试",
-    "backToLogin": "归登录方式"
+    "backToLogin": "归登录方式",
+    "guestAdoption": {
+      "title": "携未登门时之物入此名籍乎？",
+      "description": "录一副本入此名籍，未登门时之物仍存。",
+      "items": {
+        "tasks": "差事",
+        "projects": "案",
+        "schedules": "定时差事",
+        "memory": "记忆",
+        "partners": "同伴",
+        "customProviders": "自定供方",
+        "nativeSubscriptions": "Claude / Codex 订阅"
+      },
+      "transferNote": "转归此名籍",
+      "hint": "法器、MCP 之联、同伴群谈与同伴相谈皆不随迁 · 择「暂不」则不复问",
+      "accept": "携入",
+      "decline": "暂不",
+      "adoptingTitle": "携入中…",
+      "resumingTitle": "续携入…",
+      "adoptingDescription": "物多则需数分。中途退出无所失，再启则续。",
+      "progressLabel": "携入之进度",
+      "phase": {
+        "copying": "录数据",
+        "pruning": "理所择",
+        "files": "录案与记忆",
+        "finishing": "收尾"
+      },
+      "failedTitle": "携入未竟",
+      "failedDescription": "未登门时之物未改，可再试。",
+      "skip": "暂不携入",
+      "retry": "再试",
+      "done": "未登门时之物已携入"
+    }
   },
   "login": {
     "networkResponseHint": "登入之应异常，或为网络、 Proxy 所阻。请察网络与 Proxy 之设。",
@@ -13918,6 +13950,13 @@
       "runningTaskTitle": "断差事而易名籍？",
       "runningTaskDescription": "今有差事方行。易名籍将先断此等差事，未竟之运行不复继续。",
       "runningTaskConfirm": "断差事并易之",
+      "scheduleTitle": "易名籍乎？",
+      "scheduleDescription_one": "今名籍之 {{count}} 定时差事将暂止，易回则续。",
+      "scheduleDescription_other": "今名籍之 {{count}} 定时差事将暂止，易回则续。",
+      "scheduleConfirm": "易之",
+      "scheduleContinue": "续",
+      "runningTaskWithSchedulesDescription_one": "今有差事方行，易之则断；{{count}} 定时差事将暂止，易回则续。",
+      "runningTaskWithSchedulesDescription_other": "今有差事方行，易之则断；{{count}} 定时差事将暂止，易回则续。",
       "startFailed": "不能启登门之页，请稍后再试",
       "addAccount": "另登一名籍",
       "back": "归",
@@ -24715,6 +24754,8 @@
     "confirm": {
       "logoutTitle": "辞出",
       "logoutDescription": "确欲辞出今之名籍乎？",
+      "logoutScheduleDescription_one": "{{count}} 定时差事将暂止，复登门则续。",
+      "logoutScheduleDescription_other": "{{count}} 定时差事将暂止，复登门则续。",
       "logoutConfirm": "辞出",
       "cancel": "罢",
       "sessionExpiredTitle": "登录已逾时",
