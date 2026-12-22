@@ -136,6 +136,8 @@ function ProviderAccountUsageContent({ provider, reader, showProviderName = fals
   const balanceFetchedAt = snapshot && (snapshot.kind === 'deepseek-balance' || snapshot.kind === 'vercel-gateway-credits') ? new Date(snapshot.fetchedAt) : null;
   const showBalanceRefreshError = balanceCard && usage.result?.status === 'ready'
     && usage.result.stale && usage.result.error !== undefined;
+  const showBalanceRefresh = deepSeek || usage.result?.status === 'unavailable'
+    || (usage.result?.status === 'ready' && usage.result.stale);
   const codingBinding = usage.result?.bailianCodingBinding;
   const codingError = bailianFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
   const qianfanError = qianfanFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
@@ -227,18 +229,20 @@ function ProviderAccountUsageContent({ provider, reader, showProviderName = fals
               <Button data-settings-search-action="Disconnect the Bailian account quota session after a failed read" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
           </>}
         </div>}
-        {balanceCard && usage.supported && (
+        {balanceCard && usage.supported && (deepSeek || usage.result) && (
           <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
-            <Button
-              data-settings-search-action="Refresh the connected DeepSeek or Vercel AI Gateway balance"
-              variant="secondary"
-              tone="quiet"
-              size="sm"
-              disabled={usage.busy}
-              onClick={usage.refresh}
-            >
-              {t('providerAccountUsage.deepSeek.refresh')}
-            </Button>
+            {showBalanceRefresh && (
+              <Button
+                data-settings-search-action="Refresh the connected DeepSeek or Vercel AI Gateway balance"
+                variant="secondary"
+                tone="quiet"
+                size="sm"
+                disabled={usage.busy}
+                onClick={usage.refresh}
+              >
+                {t('providerAccountUsage.deepSeek.refresh')}
+              </Button>
+            )}
             <div role="status" className="text-xs text-muted-foreground">
               {balanceFetchedAt && (
                 <time dateTime={balanceFetchedAt.toISOString()} className="tabular-nums">

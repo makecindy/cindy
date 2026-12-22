@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { ProviderAccountUsageModule } from '../components/settings/ProviderAccountUsageModule';
@@ -31,8 +31,12 @@ beforeEach(() => {
     return () => listeners.delete(listener);
   } } } });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 const card = () => screen.getByTestId('provider-usage-module');
+const retry = () => screen.queryByRole<HTMLButtonElement>('button', { name: 'deepSeek.refresh' });
 
 it('shows only the confirmed amounts, window use and reset times', async () => {
   result = ready({ tokenPass: { remaining: '0', resetsAt: now + 86_400_000,
@@ -45,8 +49,8 @@ it('shows only the confirmed amounts, window use and reset times', async () => {
   expect(screen.getByText(/^vercel\.windowResetsAt /)).toBeTruthy();
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(card().textContent).not.toContain('%');
-  fireEvent.click(screen.getByRole('button', { name: 'deepSeek.refresh' }));
-  await waitFor(() => expect(read.mock.lastCall?.[0].forceRefresh).toBe(true));
+  expect(screen.getByText(/^deepSeek\.lastSuccessfulRead /).getAttribute('datetime')).toBe(new Date(now).toISOString());
+  expect(retry()).toBeNull();
 });
 
 it.each([['0', '$0.00'], ['-0.02', '-$0.02'], ['0.000001', '$0.000001']])('formats balance %s without losing it', async (balance, text) => {
@@ -54,6 +58,7 @@ it.each([['0', '$0.00'], ['-0.02', '-$0.02'], ['0.000001', '$0.000001']])('forma
   render(<ProviderAccountUsageModule provider={mkProvider()} />);
   await screen.findByText(`vercel.balance ${text}`);
   expect(card().textContent).not.toContain('vercel.pass');
+  expect(retry()).toBeNull();
 });
 
 it('marks an unreadable or elapsed pass as unknown rather than zero', async () => {
@@ -61,10 +66,12 @@ it('marks an unreadable or elapsed pass as unknown rather than zero', async () =
   const view = render(<ProviderAccountUsageModule provider={mkProvider()} />);
   await screen.findByText('vercel.passUnreadable');
   expect(card().textContent).not.toContain('$0');
+  expect(retry()).toBeNull();
   result = ready({ tokenPass: { remaining: '3', resetsAt: now - 1000, window: { used: '1', limit: '2', resetsAt: now - 1000 } } });
   view.rerender(<ProviderAccountUsageModule provider={mkProvider()} />);
   await screen.findByText('vercel.passUnreadable');
   expect(card().textContent).not.toMatch(/\$3|vercel\.window|ResetsAt/);
+  expect(retry()).toBeNull();
 });
 
 it('distinguishes a failed first read from a stale amount', async () => {
@@ -95,6 +102,84 @@ it('does not read for remote pages, disconnected accounts or custom connections'
 const pending = () => new Promise<never>(() => {});
 const settle = () => act(async () => { await Promise.resolve(); });
 const providersChanged = () => act(async () => { for (const listener of [...listeners]) listener(); });
+const failed = (error: string, extra: object = {}) => ({ status: 'unavailable', error, usageKind: 'vercel-gateway-credits', ...extra });
+
+it('refreshes a current balance silently without offering a manual refresh', async () => {
+  vi.useFakeTimers();
+  let finish!: (value: unknown) => void;
+  read.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  render(<ProviderAccountUsageModule provider={mkProvider()} />);
+  await settle();
+  expect(read).toHaveBeenCalledOnce();
+  expect(card().textContent).toContain('quotaCard.waiting');
+  expect(screen.queryAllByRole('button')).toEqual([]);
+  await act(async () => finish(ready({ balance: '111' })));
+  expect(card().textContent).toContain('$111.00');
+  expect(screen.queryAllByRole('button')).toEqual([]);
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(read.mock.lastCall?.[0].forceRefresh).toBe(false);
+  expect(card().textContent).toContain('$111.00');
+  expect(screen.queryAllByRole('button')).toEqual([]);
+  await act(async () => finish(ready({ balance: '0' })));
+  expect(card().textContent).toContain('$0.00');
+  expect(screen.queryAllByRole('button')).toEqual([]);
+});
+
+it.each([
+  ['a failed first read', failed('server'), 'error.server', false],
+  ['a rejected key', failed('auth'), 'error.auth', false],
+  ['a first read in cooldown', failed('throttled', { retryAt: now + 60_000 }), 'error.throttled', false],
+  ['an expired amount', ready({}, { stale: true }), 'vercel.balance $95.50', true],
+  ['an amount kept after a failure', ready({}, { stale: true, error: 'server' }), 'deepSeek.refreshFailed', true],
+  ['an amount kept in cooldown', ready({}, { stale: true, error: 'rate-limited', retryAt: now + 60_000 }), 'deepSeek.refreshFailed', true],
+])('offers a retry for %s until a current balance returns', async (_name, state, text, keepsAmount) => {
+  result = state;
+  render(<ProviderAccountUsageModule provider={mkProvider()} />);
+  await screen.findByText(text);
+  let finish!: (value: unknown) => void;
+  read.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  for (const next of [state, ready({ balance: '12' })]) {
+    expect(retry()?.disabled).toBe(false);
+    fireEvent.click(retry()!);
+    expect(read.mock.lastCall?.[0].forceRefresh).toBe(true);
+    expect(retry()?.disabled).toBe(true);
+    expect(card().textContent?.includes('$95.50')).toBe(keepsAmount);
+    await act(async () => finish(next));
+  }
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(card().textContent).toContain('$12.00');
+  expect(card().textContent).not.toContain('refreshFailed');
+  expect(retry()).toBeNull();
+});
+
+it('offers a retry when a silent refresh fails and withdraws it after a silent recovery', async () => {
+  vi.useFakeTimers();
+  result = ready({ balance: '111' });
+  render(<ProviderAccountUsageModule provider={mkProvider()} />);
+  await settle();
+  expect(retry()).toBeNull();
+  read.mockImplementationOnce(async () => { throw new Error('fixture'); });
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(card().textContent).toContain('$111.00');
+  expect(card().textContent).toContain('deepSeek.refreshFailed');
+  expect(retry()?.disabled).toBe(false);
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(card().textContent).not.toContain('deepSeek.refreshFailed');
+  expect(retry()).toBeNull();
+});
+
+it('drops the retry of an earlier key while the new key loads', async () => {
+  result = ready({ balance: '111' }, { stale: true, error: 'server' });
+  render(<ProviderAccountUsageModule provider={mkProvider()} />);
+  await screen.findByText('deepSeek.refreshFailed');
+  expect(retry()).not.toBeNull();
+  read.mockImplementation(pending);
+  await providersChanged();
+  expect(card().textContent).not.toContain('$');
+  expect(retry()).toBeNull();
+});
 
 it.each([
   ['loads', pending],
@@ -137,7 +222,7 @@ it.each([
 });
 
 it('forgets the amount and ignores its late read when the key changes in an open card', async () => {
-  result = ready({ balance: '111' });
+  result = ready({ balance: '111' }, { stale: true, error: 'server' });
   render(<ProviderAccountUsageModule provider={mkProvider()} />);
   await screen.findByText('vercel.balance $111.00');
   let late!: (value: unknown) => void;
