@@ -10,6 +10,7 @@ import { RoomActions } from './roomActions';
 import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, lostRoom } from './groupChats';
 const rowKey = (host, bot) => JSON.stringify([host, bot]);
 const collection = 'teammates';
+const notificationFocusTimeoutMs = 1000;
 const descriptor = locale => ({ protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-link', 'status'], locale });
 function directRoomKey(self, actor) {
   const hash = cryptoFramework.createMd('SHA256');
@@ -311,6 +312,7 @@ export class Companions {
   }
   close() {
     if (this.open) clearTimeout(this.open.readTimer);
+    clearTimeout(this.open?.focusTimer);
     clearTimeout(this.open?.timer);
     if (this.open?.transfer) { this.open.transfer.cancelled = true; this.open.transfer.abort?.(); }
     this.open = null;
@@ -344,6 +346,20 @@ export class Companions {
       await this.thread(root.id);
       room.focus = '';
     } else await this.loadRoom(room);
+    if (!target || room.group || this.open !== room || this.app.companions !== this) return;
+    if (!room.messages.has(target.message)) return this.resumeDirectRoom(room);
+    room.awaitingMessage = target.message;
+    room.focusTimer = setTimeout(() => {
+      room.awaitingMessage = undefined;
+      if (room.readTimer === undefined) this.resumeDirectRoom(room);
+    }, notificationFocusTimeoutMs);
+  }
+  resumeDirectRoom(room) {
+    if (this.open !== room || this.app.companions !== this || room.moving) return;
+    clearTimeout(room.focusTimer);
+    room.focusTimer = undefined;
+    room.waitingForHost = true;
+    this.publish();
   }
   async loadRoom(room) {
     if (room.group) {
@@ -419,12 +435,14 @@ export class Companions {
     const directory = this.groups.rows.get(room.id);
     const threadKey = thread || 'main';
     if (room.group && !directory?.unreadByThread?.get(threadKey)?.some(seq => BigInt(seq) <= BigInt(row.seq))) return;
+    if (id === room.awaitingMessage) room.awaitingMessage = undefined;
     if (!room.seen || BigInt(row.seq) > BigInt(room.seen)) room.seen = row.seq;
     if (room.readTimer || room.reading) return;
     const ack = async () => {
       room.readTimer = undefined;
       if (this.app.companions !== this || this.open !== room) return;
       const seq = room.seen; room.seen = undefined; room.reading = true;
+      if (room.focusTimer !== undefined && !room.awaitingMessage) this.resumeDirectRoom(room);
       try {
         const receipt = await this.api('/conversations/' + room.id + '/read', {
           operationId:'read-' + room.id + ':' + threadKey + ':' + seq, readSeq:seq, ...(thread ? {threadRootId:thread} : {}) });
