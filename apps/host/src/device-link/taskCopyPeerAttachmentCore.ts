@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   DeviceLinkError, FILE_PEER_CHANNEL, FILE_PEER_MAX_CONNECTIONS, FILE_PEER_VERSION,
-  RPC_BODY_MAX_BYTES, buildPeerAttachmentRef, createFileReadQueue, isAttachmentOssRef,
+  RPC_BODY_MAX_BYTES, SNAPSHOT_RETENTION_MS, buildPeerAttachmentRef, chunkTransferCapsFields, createFileReadQueue,
+  isAttachmentOssRef, parseChunkProbeRequest, type ChunkProbePart, type ChunkTransferCapsFields,
   isProviderSharePeer, isScopedPeer, isSharedTaskMediaKey, isSharedTaskPeer,
   parseFilePeerRequest, parsePeerAttachmentRef, peerAttachmentFinishTimeoutMs,
   type FilePeerRequest, type InvokePayload, type InvokeResultPayload, type PeerAttachment,
@@ -97,6 +98,9 @@ export interface TaskCopyPeerAttachmentCaps {
   maxBytes: number;
   taskAttachmentMaxBytes: number;
   idleMs: number;
+  chunkTransfer?: ChunkTransferCapsFields['chunkTransfer'];
+  partProbe?: true;
+  maxParallelParts?: number;
 }
 
 export class TaskCopyPeerUploadError extends Error {
@@ -345,6 +349,7 @@ function extractMigrationCode(error: unknown, fallback: string): string {
     if (error.code === 'ACCESS_REVOKED' || error.code === 'REMOTE_DISABLED') return 'MIGRATION_ACCESS_REVOKED';
     if (error.code === 'INVOKE_TIMEOUT') return 'MIGRATION_TIMEOUT';
     if (error.code === 'CHANNEL_NOT_ALLOWED') return 'MIGRATION_UNSUPPORTED';
+    if (['DEVICE_OFFLINE', 'NOT_CONNECTED', 'LINK_NOT_OPEN', 'PEER_RESET'].includes(error.code)) return 'MIGRATION_TARGET_UNREACHABLE';
     return fallback;
   }
   if (error instanceof Error) {
@@ -357,6 +362,7 @@ function extractMigrationCode(error: unknown, fallback: string): string {
 function isNonRetryableCode(code: string): boolean {
   return code === 'MIGRATION_ACCESS_REVOKED'
     || code === 'MIGRATION_UNSUPPORTED'
+    || code === 'MIGRATION_RELAY_BLOCKED'
     || code === 'MIGRATION_INVALID_REQUEST'
     || code === 'MIGRATION_TARGET_INVALID'
     || code === 'MIGRATION_OWNER_CHANGED'
@@ -407,8 +413,8 @@ function assertPeerAttachmentPolicyAllowed(snapshot: TaskCopyPeerAttachmentPolic
   if (snapshot.allowed) return;
   const map: Record<TaskCopyPeerAttachmentPolicyBlockReason, [string, string]> = {
     'settings-unavailable': ['MIGRATION_HOST_NOT_READY', 'Device Link settings are unavailable for peer attachment policy'],
-    'private-relay-active': ['MIGRATION_UNSUPPORTED', 'Private self-hosted relay is active; official Host relay bypass is blocked'],
-    'private-relay-unreadable': ['MIGRATION_UNSUPPORTED', 'Private self-hosted relay configuration is unreadable; peer attachment is blocked fail-closed'],
+    'private-relay-active': ['MIGRATION_RELAY_BLOCKED', 'Private self-hosted relay is active; official Host relay bypass is blocked'],
+    'private-relay-unreadable': ['MIGRATION_RELAY_BLOCKED', 'Private self-hosted relay configuration is unreadable; peer attachment is blocked fail-closed'],
     'encrypted-only-required': ['MIGRATION_UNSUPPORTED', 'Agent-Net encrypted-only mode is enabled and this peer lacks an active encrypted Agent-Net session'],
     'direct-path-preferred': ['MIGRATION_UNSUPPORTED', 'Peer prefers direct path; Host has no non-plugin WebRTC DataChannel transport and no direct Agent-Net route for this peer'],
   };
@@ -447,6 +453,42 @@ async function readManifestFileStrict(manifestPath: string): Promise<StoredInbox
   } finally {
     await handle?.close().catch(() => {});
   }
+}
+
+export async function probeInboxAttachments(params: {
+  inboxRoot: string;
+  peer: string;
+  parts: ChunkProbePart[];
+  now?: number;
+  assertDelivery: () => void;
+}): Promise<{ present: string[] }> {
+  const { inboxRoot, peer, parts, assertDelivery } = params;
+  const now = params.now ?? Date.now();
+  const present: string[] = [];
+  for (const part of parts) {
+    assertDelivery();
+    const filePath = path.join(inboxRoot, part.ticket);
+    let entry: StoredInboxEntry | null;
+    try {
+      entry = await readManifestFileStrict(`${filePath}.json`);
+    } catch {
+      continue;
+    }
+    if (
+      !entry
+      || !entry.complete
+      || entry.ticket !== part.ticket
+      || entry.peer !== peer
+      || entry.sha256 !== part.sha256
+      || entry.size !== part.size
+      || now - entry.createdAt >= SNAPSHOT_RETENTION_MS
+    ) continue;
+    const stat = await fs.lstat(filePath).catch(() => null);
+    if (!stat || !stat.isFile() || stat.nlink !== 1 || stat.size !== part.size) continue;
+    present.push(part.ticket);
+  }
+  assertDelivery();
+  return { present };
 }
 
 async function completeInboxAttachment(params: {
@@ -884,6 +926,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       maxBytes: maxAttachmentBytes,
       taskAttachmentMaxBytes: maxAttachmentBytes,
       idleMs,
+      ...chunkTransferCapsFields(),
     };
   }
 
@@ -990,6 +1033,15 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       lease.ticketHandoffs.delete(ticket);
       if (lease.uncommittedTickets.size === 0) lease.completedTerminalOp = true;
       return receipt;
+    }
+
+    if (op === 'probe') {
+      return probeInboxAttachments({
+        inboxRoot: lease.inboxRoot,
+        peer: lease.peer,
+        parts: parseChunkProbeRequest(rawRequest),
+        assertDelivery: () => assertLeaseDelivery(lease),
+      });
     }
 
     if (op === 'begin') {
