@@ -18,6 +18,7 @@ const INIT_TIMEOUT_MS = 30_000;
 
 export class WakeWordEngine {
   private worker: UtilityProcess | null = null;
+  private initializing: Promise<void> | null = null;
   private signature = '';
   private nextId = 1;
   private captureEpoch = 0;
@@ -29,24 +30,32 @@ export class WakeWordEngine {
     private readonly workerPath = path.join(__dirname, 'wakeWordWorker.js'),
   ) {}
 
-  async start(spec: WakeWordModelSpec, keywordsPath: string, threshold: number): Promise<void> {
+  start(spec: WakeWordModelSpec, keywordsPath: string, threshold: number): Promise<void> {
     const keywordsText = fs.readFileSync(keywordsPath, 'utf8');
     const signature = `${spec.encoder}|${keywordsPath}|${keywordsText}|${threshold}`;
-    if (this.worker && this.signature === signature) return;
+    if (this.signature === signature && this.initializing) return this.initializing;
+    if (this.worker && this.signature === signature) return Promise.resolve();
     this.stop('restart');
     const worker = this.fork();
     this.signature = signature;
-    try {
-      await this.send({ op: 'init', spec, keywordsPath, threshold }, INIT_TIMEOUT_MS);
-    } catch (error) {
-      if (this.worker === worker) this.stop('init_failed');
-      throw error;
-    }
-    if (this.worker !== worker) throw new Error('wake word engine stopped before initialization');
+    const initializing = (async () => {
+      try {
+        await this.send({ op: 'init', spec, keywordsPath, threshold }, INIT_TIMEOUT_MS);
+      } catch (error) {
+        if (this.worker === worker) this.stop('init_failed');
+        throw error;
+      }
+      if (this.worker !== worker) throw new Error('wake word engine stopped before initialization');
+    })();
+    this.initializing = initializing;
+    void initializing.catch(() => {}).finally(() => {
+      if (this.initializing === initializing) this.initializing = null;
+    });
+    return initializing;
   }
 
   signatureOf(spec: WakeWordModelSpec, keywordsPath: string, threshold: number): string | null {
-    if (!this.worker) return null;
+    if (!this.worker && !this.initializing) return null;
     const keywordsText = fs.readFileSync(keywordsPath, 'utf8');
     const signature = `${spec.encoder}|${keywordsPath}|${keywordsText}|${threshold}`;
     return this.signature === signature ? signature : null;
@@ -79,6 +88,7 @@ export class WakeWordEngine {
   stop(reason = 'stop'): void {
     const worker = this.worker;
     this.worker = null;
+    this.initializing = null;
     this.signature = '';
     this.rejectAll(new Error(`wake word engine ${reason}`));
     if (!worker) return;
