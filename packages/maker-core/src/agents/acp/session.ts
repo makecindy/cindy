@@ -2056,6 +2056,9 @@ export class AcpSession {
           ...(update.rawInput === undefined && rootTrackedTool.rawInput !== undefined
             ? { rawInput: rootTrackedTool.rawInput }
             : {}),
+          ...(update.status === undefined && (rootTrackedTool.status === 'completed' || rootTrackedTool.status === 'failed')
+            ? { status: rootTrackedTool.status }
+            : {}),
         }
       : update;
     if (this.subagents.handle(this.id, params.sessionId, subagentUpdate, replay) || params.sessionId !== this.id) {

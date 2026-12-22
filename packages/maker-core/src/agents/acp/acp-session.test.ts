@@ -2273,6 +2273,109 @@ describe('openAcpSession handshake', () => {
     await ended;
   });
 
+  it('preserves completed invoke_subagent status across output-only patches and applies each manage_subagents kill at most once', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const delayedIdUuid = '77777777-8888-4999-8aaa-111111111111';
+    const killedBeforeUuid = '77777777-8888-4999-8aaa-222222222222';
+    const spawnedAfterKillUuid = '77777777-8888-4999-8aaa-333333333333';
+
+    session.send({ type: 'user', content: 'test monotonic spawn completion and idempotent kill_all' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_old',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Old Worker', Prompt: 'Will be killed' },
+      rawOutput: { conversationId: killedBeforeUuid },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_kill_all_once',
+      name: 'manage_subagents',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill_all' },
+      status: 'completed',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_delayed_id',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Delayed ID Worker', Prompt: 'Inspect briefly' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_delayed_id',
+      rawOutput: { conversationId: delayedIdUuid },
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_new',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'New Worker After Kill', Prompt: 'Must survive duplicate kill' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${spawnedAfterKillUuid}:call_real_work`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_kill_all_once',
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${spawnedAfterKillUuid}:call_real_work`,
+      status: 'completed',
+      rawOutput: 'real work succeeded',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_new',
+      status: 'completed',
+      rawOutput: { conversationId: spawnedAfterKillUuid },
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    const updatesFor = (title: string) =>
+      events
+        .filter(event => event.type === 'agent_task_update')
+        .map(event => event.data as AcpRecord)
+        .filter(u => u.title === title);
+
+    expect(updatesFor('Delayed ID Worker').at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
+    expect(updatesFor('Old Worker').at(-1)).toMatchObject({ provider: 'acp', status: 'stopped' });
+    expect(updatesFor('New Worker After Kill').some(u => u.status === 'stopped')).toBe(false);
+    expect(updatesFor('New Worker After Kill').at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
+    const newWorkerTranscript = updatesFor('New Worker After Kill')
+      .flatMap(u => (u.subagentTranscript as AcpRecord[] | undefined) ?? []);
+    expect(newWorkerTranscript).toContainEqual(
+      expect.objectContaining({
+        toolCallId: `${spawnedAfterKillUuid}:call_real_work`,
+        toolPhase: 'end',
+        content: 'real work succeeded',
+        isError: false,
+      }),
+    );
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+    await session.close();
+    await ended;
+  });
+
   it.each([
     ['local', ''],
     ['remote', ''],

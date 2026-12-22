@@ -203,7 +203,9 @@ export class AcpSubagents {
   private readonly children = new Map<string, Child>();
   private readonly pendingSpawns = new Map<string, PendingWireSpawn>();
   private readonly claimedSpawnChildren = new Map<string, string>();
+  private readonly settledSpawns = new Map<string, 'completed' | 'failed'>();
   private readonly observedManageKills = new Map<string, { callerId: string; action: 'kill' | 'kill_all'; ids: string[] }>();
+  private readonly appliedManageKills = new Set<string>();
   private inTurn = false;
   constructor(
     private readonly emit: (events: AgentEvent[]) => void,
@@ -628,15 +630,38 @@ export class AcpSubagents {
     return created;
   }
 
+  private rememberSettledSpawn(spawnKey: string, status: 'completed' | 'failed') {
+    if (!this.settledSpawns.has(spawnKey) && this.settledSpawns.size >= MAX_PENDING_WIRE_SPAWNS) {
+      const oldest = this.settledSpawns.keys().next().value;
+      if (oldest !== undefined) this.settledSpawns.delete(oldest);
+    }
+    this.settledSpawns.set(spawnKey, status);
+  }
+
+  private rememberAppliedManageKill(killKey: string) {
+    if (!this.appliedManageKills.has(killKey) && this.appliedManageKills.size >= MAX_PENDING_WIRE_SPAWNS) {
+      const oldest = this.appliedManageKills.values().next().value;
+      if (oldest !== undefined) this.appliedManageKills.delete(oldest);
+    }
+    this.appliedManageKills.add(killKey);
+  }
+
   private observeInvokeSubagent(root: string, callerId: string, update: AcpRecord, replay: boolean): void {
     const toolCallId = asNonEmptyString(update.toolCallId);
     if (!toolCallId) return;
     const spawnKey = `${callerId}:${toolCallId}`;
-    if (!isInvokeSubagentTool(update) && !this.pendingSpawns.has(spawnKey) && !this.claimedSpawnChildren.has(spawnKey)) {
+    if (
+      !isInvokeSubagentTool(update)
+      && !this.pendingSpawns.has(spawnKey)
+      && !this.claimedSpawnChildren.has(spawnKey)
+      && !this.settledSpawns.has(spawnKey)
+    ) {
       return;
     }
-    const status = asNonEmptyString(update.status);
+    const rawStatus = asNonEmptyString(update.status);
+    const status = this.settledSpawns.get(spawnKey) ?? rawStatus;
     if (status === 'failed') {
+      if (!replay) this.rememberSettledSpawn(spawnKey, 'failed');
       this.pendingSpawns.delete(spawnKey);
       const claimedId = this.claimedSpawnChildren.get(spawnKey);
       this.claimedSpawnChildren.delete(spawnKey);
@@ -645,6 +670,9 @@ export class AcpSubagents {
         this.terminateWireChild(root, this.findChildById(targetId), 'error');
       }
       return;
+    }
+    if (!replay && status === 'completed') {
+      this.rememberSettledSpawn(spawnKey, 'completed');
     }
     const existing = this.pendingSpawns.get(spawnKey);
     const rawInput = asRecord(update.rawInput);
@@ -666,7 +694,7 @@ export class AcpSubagents {
       this.pendingSpawns.delete(spawnKey);
       const parentForChild = callerId === root || this.children.has(callerId) ? callerId : root;
       const child = this.ensureWireChild(root, spawnedChildId, replay, entry, parentForChild);
-      if (status === 'completed') {
+      if (entry.completed) {
         this.claimedSpawnChildren.delete(spawnKey);
         if (!replay && !this.inTurn && child && !this.hasOpenCorrelatedInvocation(child.id)) {
           this.terminateWireChild(root, child, 'end_turn', true);
@@ -682,7 +710,7 @@ export class AcpSubagents {
       if (!replay && claimedChild?.wireBridged) {
         this.backfillChildMetadata(root, claimedChild, entry, true);
       }
-      if (status === 'completed') {
+      if (entry.completed) {
         this.claimedSpawnChildren.delete(spawnKey);
         if (!replay && !this.inTurn && claimedChild && !this.hasOpenCorrelatedInvocation(claimedChild.id)) {
           this.terminateWireChild(root, claimedChild, 'end_turn', true);
@@ -704,6 +732,7 @@ export class AcpSubagents {
     const toolCallId = asNonEmptyString(update.toolCallId);
     if (!toolCallId) return;
     const killKey = `${callerId}:${toolCallId}`;
+    if (this.appliedManageKills.has(killKey)) return;
     if (!isManageSubagentsTool(update) && !this.observedManageKills.has(killKey)) return;
     const status = asNonEmptyString(update.status);
     const rawInput = asRecord(update.rawInput);
@@ -721,6 +750,7 @@ export class AcpSubagents {
     const pendingKill = this.observedManageKills.get(killKey);
     if (pendingKill && (status === 'completed' || status === 'failed')) {
       this.observedManageKills.delete(killKey);
+      this.rememberAppliedManageKill(killKey);
       if (status === 'completed') {
         for (const child of this.children.values()) {
           if (!child.wireBridged || child.status !== 'running' || child.id === pendingKill.callerId) continue;
@@ -872,6 +902,9 @@ export class AcpSubagents {
               ...(update.name === undefined && tracked.name !== undefined ? { name: tracked.name } : {}),
               ...(update.title === undefined && tracked.title !== undefined ? { title: tracked.title } : {}),
               ...(update.rawInput === undefined && tracked.rawInput !== undefined ? { rawInput: tracked.rawInput } : {}),
+              ...(update.status === undefined && (tracked.status === 'completed' || tracked.status === 'failed')
+                ? { status: tracked.status }
+                : {}),
             }
           : update;
         this.observeInvokeSubagent(root, child.id, observedUpdate, replay);
@@ -1058,6 +1091,8 @@ export class AcpSubagents {
     this.children.clear();
     this.pendingSpawns.clear();
     this.claimedSpawnChildren.clear();
+    this.settledSpawns.clear();
     this.observedManageKills.clear();
+    this.appliedManageKills.clear();
   }
 }
