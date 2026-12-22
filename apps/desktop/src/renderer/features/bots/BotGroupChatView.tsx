@@ -52,6 +52,7 @@ import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/usePr
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
 import { discardDraftTree, getDraftPresence } from '@/lib/composerDraftStore';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type {
   BotGroupAttachment,
@@ -224,6 +225,42 @@ function useStableRows<T extends { id: string }>(rows: T[]): T[] {
   return ref.current;
 }
 
+const TRANSIENT_READ_ERRORS: readonly string[] = ['REQUEST_TIMEOUT', 'SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'INTERNAL'];
+
+class UnreadPageError extends Error {
+  constructor(readonly code: string, readonly group?: BotGroupDetail) {
+    super(code);
+  }
+}
+
+const REFUSED_READ_ERRORS: readonly string[] = ['NOT_FOUND', 'PERMISSION_DENIED', 'FORBIDDEN', 'OWNER_CHANGED',
+  'AUTH_REQUIRED', 'ACCOUNT_REAUTH_REQUIRED', 'INVALID_TOKEN', 'TOKEN_EXPIRED'];
+
+function isRefusedRead(error: unknown): boolean {
+  const code = error instanceof UnreadPageError ? error.code
+    : nonRetryableChatAuthErrorCode(error) ?? extractIpcError(error)?.code ?? (error instanceof Error ? error.message : undefined);
+  return code !== undefined && REFUSED_READ_ERRORS.includes(code);
+}
+
+const refusedReads = new Map<string, number>();
+const refusedReadListeners = new Set<() => void>();
+const subscribeRefusedReads = (listener: () => void) => {
+  refusedReadListeners.add(listener);
+  return () => { refusedReadListeners.delete(listener); };
+};
+const refusedReadScope = (owner: ReturnType<typeof getDataOwnerGeneration>, groupId: string, direct: boolean, revision: string | undefined) =>
+  JSON.stringify([owner.dataOwnerId, groupId, direct, revision ?? null]);
+function refuseRead(scope: string) {
+  refusedReads.set(scope, beginBotGroupTimelineRead());
+  refusedReadListeners.forEach(listener => listener());
+}
+function confirmRead(scope: string, startedAt: number) {
+  const refusedAt = refusedReads.get(scope);
+  if (refusedAt === undefined || startedAt <= refusedAt) return;
+  refusedReads.delete(scope);
+  refusedReadListeners.forEach(listener => listener());
+}
+
 export function BotGroupChatView() {
   const { groupId } = useParams();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -371,6 +408,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const jumpDown = useJumpToBottomVisibility();
   const indicatorBottomOffset = resolveMessageStreamIndicatorBottomOffset({ bottomCenterClearanceOffset: 0 });
   const jumpToBottom = () => {
+    if (accessRefused) return;
     entryScroll.current.settled = true;
     const element = scrollRef.current;
     if (!element) return;
@@ -647,6 +685,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             merged.older = applyBufferedAttachments(applyBotGroupThreadShareUpdates(merged.older, nextGroup), readAttachmentSeq);
             return { kind: 'ready', ...merged, readToken };
           });
+          confirmRead(refusedReadScope(owner, groupId, direct, nextGroup.historyRevision), readToken);
           const refreshedUpdates = new Map<string, BotGroupMessageView>();
           for (const message of nextGroup.messages) refreshedUpdates.set(message.id, message);
           for (const message of nextGroup.messageUpdates ?? []) refreshedUpdates.set(message.id, message);
@@ -706,7 +745,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         } else {
           setServerDetailFailed(true);
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
-          if (['REQUEST_TIMEOUT', 'SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'INTERNAL'].includes(result.errorCode)) {
+          if (TRANSIENT_READ_ERRORS.includes(result.errorCode)) {
             haltedAuthCode = null;
             retryRead(owner, additionalSources, changedIds, result.retryAt);
           } else if (isRecoverableOnAuthStateChange(result.errorCode)) {
@@ -946,16 +985,29 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     : state.group.pageOldestSequence;
   const start = direct || notificationTarget ? null : reading.start(group, group?.readSequence, verified, tailFloor);
   const separate = start !== null && !reading.reachesTail(tailMessages, tailFloor);
+  const refusalScope = refusedReadScope(owner, groupId, direct, historyRevision);
+  const accessRefused = useSyncExternalStore(subscribeRefusedReads, () => refusedReads.has(refusalScope));
   const fetchForward = useCallback(async (afterSequence: string) => {
+      const startedAt = beginBotGroupTimelineRead();
       const readAttachmentSeq = attachmentSeqRef.current;
       const readMessageSeq = messageUpdateSeqRef.current;
-      const result = await botGroupApi()?.getBotGroup(groupId, { afterSequence, limit: GROUP_READING_PAGE_SIZE });
+      const result = await botGroupApi()?.getBotGroup(groupId, { afterSequence, limit: GROUP_READING_PAGE_SIZE }).catch((error: unknown) => {
+        if (isDataOwnerGenerationCurrent(owner) && isRefusedRead(error)) refuseRead(refusalScope);
+        throw error;
+      });
+      if (result && isDataOwnerGenerationCurrent(owner)) {
+        if (!result.ok && REFUSED_READ_ERRORS.includes(result.errorCode)) refuseRead(refusalScope);
+        else if (result.ok && result.group.historyRevision === historyRevision) confirmRead(refusalScope, startedAt);
+      }
       if (result?.ok && result.group.forwardCursor === undefined) {
         reading.showLatest();
         return { messages: [], plans: [], next: null };
       }
       if (!result?.ok || result.group.forwardCursor === undefined || result.group.historyRevision !== historyRevision
-        || !isDataOwnerGenerationCurrent(owner)) throw new Error('STALE_HISTORY');
+        || !isDataOwnerGenerationCurrent(owner)) {
+        throw new UnreadPageError(result?.ok === false ? result.errorCode : 'STALE_HISTORY',
+          result?.ok ? result.group : undefined);
+      }
       const patched = applyBufferedAttachments(
         applyBufferedMessageUpdates(result.group.messages, readMessageSeq, historyRevision),
         readAttachmentSeq,
@@ -966,18 +1018,48 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         executionFailures: result.group.executionFailures,
         next: result.group.forwardCursor,
       };
-  }, [groupId, historyRevision, owner, reading, applyBufferedAttachments, applyBufferedMessageUpdates]);
+  }, [groupId, historyRevision, owner, reading, refusalScope, applyBufferedAttachments, applyBufferedMessageUpdates]);
+  const [tailFallback, setTailFallback] = useState<{ reading: BotGroupUnreadWindow; allowed: boolean } | null>(null);
+  const reloadedHistoryRef = useRef<string | null>(null);
   const loadForward = useCallback(() => {
     if (start === null) return;
-    if (verified) void reading.load(start, fetchForward);
-    else reading.prefetch(start, fetchForward);
-  }, [reading, start, verified, fetchForward]);
+    if (!verified) {
+      reading.prefetch(start, fetchForward);
+      return;
+    }
+    void reading.load(start, async (after) => {
+      try {
+        const next = await fetchForward(after);
+        if (readingRef.current === reading) reloadedHistoryRef.current = null;
+        return next;
+      } catch (error) {
+        if (readingRef.current === reading && isDataOwnerGenerationCurrent(owner)) {
+          const code = error instanceof UnreadPageError ? error.code : nonRetryableChatAuthErrorCode(error);
+          const transient = code !== undefined && TRANSIENT_READ_ERRORS.includes(code);
+          setTailFallback(previous => ({ reading, allowed: isRefusedRead(error)
+            || transient && (previous?.reading !== reading || previous.allowed) }));
+          if (code === 'NOT_FOUND' || code === 'PERMISSION_DENIED') loadRef.current();
+          else if (error instanceof UnreadPageError && error.group && reloadedHistoryRef.current !== groupId) {
+            reloadedHistoryRef.current = groupId;
+            acceptHistoryPage(error.group, historyRevision);
+          }
+        }
+        throw error;
+      }
+    });
+  }, [groupId, historyRevision, owner, reading, start, verified, fetchForward, acceptHistoryPage]);
+  const retryForward = () => {
+    reloadedHistoryRef.current = null;
+    if (accessRefused && (start === null || !verified || page.loaded && page.next === null)) loadRef.current();
+    else loadForward();
+  };
+  const showTail = separate && page.failed && !page.loaded && tailFallback?.reading === reading && tailFallback.allowed;
   useEffect(() => {
     if (separate && !page.failed && !page.messages.length) loadForward();
   }, [separate, page, loadForward]);
-  const realMessages = useMemo(() => separate ? page.messages
+  const realMessages = useMemo(() => accessRefused ? [] : showTail ? tailMessages : separate ? page.messages
     : start !== null ? mergeReadingMessages(page.messages, tailMessages) : tailMessages,
-  [separate, page.messages, start, tailMessages]);
+  [accessRefused, showTail, separate, page.messages, start, tailMessages]);
   const selfActorId = useMemo(
     () => members.find(member => member.isSelf === true)?.actorId ?? members.find(member => member.isSelf === true)?.botId,
     [members],
@@ -1028,8 +1110,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       return local && row.message.isSelf !== false && !row.message.deleted
         ? { ...row.message, attachments: mergeBotGroupLocalAttachments(row.message.attachments, local) }
         : row.message;
-    }), ...(separate ? [] : activePendingShares.map(item => item.row))],
-    [realMessages, pending, localAttachments, activePendingShares, separate],
+    }), ...(separate || accessRefused ? [] : activePendingShares.map(item => item.row))],
+    [realMessages, pending, localAttachments, activePendingShares, separate, accessRefused],
   ));
   const unreadReceipts = pending.flatMap((entry) => entry.status === 'sent' && entry.messageId ? [entry.messageId] : []).join(',');
   useEffect(() => { if (unreadReceipts) loadRef.current(); }, [unreadReceipts]);
@@ -1099,11 +1181,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       : { kind: 'sequence', sequence: cachedReadSequence, throughSequence: BigInt(latestSequence) }, undefined, start !== null && start !== '0'),
     [rows, unreadBoundary, cachedReadSequence, latestSequence, start],
   );
-  const messageNavigationVisible = !sharing && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
+  const messageNavigationVisible = !sharing && !accessRefused && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
   const readRequest = useRef<{ groupId: string; messageId: string } | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
   const acknowledge = useCallback(() => {
-    if (separate || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    if (separate || accessRefused || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const element = scrollRef.current;
     if (!element || element.scrollHeight - element.scrollTop - element.clientHeight >= STICK_TO_BOTTOM_PX) return;
     setSeenThrough(latestSequenceRef.current);
@@ -1133,7 +1215,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           if (readRequest.current === next) readRequest.current = null;
         });
     }
-  }, [groupId, direct, waitingForServerRead, separate]);
+  }, [groupId, direct, waitingForServerRead, separate, accessRefused]);
   const lastAcknowledgeRef = useRef(0);
   const acknowledgeTimerRef = useRef<number | null>(null);
   const acknowledgeSoon = useCallback(() => {
@@ -1671,6 +1753,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     quote: Pick<BotGroupQuoteView, 'messageId' | 'sequence'>,
     personalMention?: { generation: number; readingIntent: number },
   ): Promise<boolean> => {
+    if (accessRefused) {
+      toast.info(t('bots.groupChat.quote.unavailable'));
+      return false;
+    }
     entryScroll.current.settled = true;
     if (!personalMention && locatingRef.current) return false;
     const generation = personalMention?.generation ?? quoteLocateGeneration.current;
@@ -1933,12 +2019,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       handledNotification.current = null;
       return;
     }
+    if (accessRefused) return;
     handledNotification.current = location.key;
     jumpingToBottomRef.current = false;
     stickToBottomRef.current = false;
     if (notificationTarget.threadRootId) onOpenThread(notificationTarget.threadRootId, notificationTarget.messageId);
     else void locateNotification.current({ messageId: notificationTarget.messageId, sequence: null });
-  }, [state.kind, notificationTarget, location.key, location.search, onOpenThread, closeThread]);
+  }, [state.kind, accessRefused, notificationTarget, location.key, location.search, onOpenThread, closeThread]);
 
   const planById = useMemo(() => new Map(plans.map((plan) => [plan.id, plan])), [plans]);
   const { messages: displayRows, joinedNamesByMessageId } = useMemo(
@@ -2007,7 +2094,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     : []), [group, memberById, workTargets, remoteDevices]);
   const speakers = allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId));
   const liveEntries = interleaveBotGroupWork(displayRows.map(row => row.outbox?.messageId
-    ? { ...row, serverMessageId: row.outbox.messageId } : row), !separate && !sharing && !group?.archived && !group?.dissolvedAt ? speakers : []);
+    ? { ...row, serverMessageId: row.outbox.messageId } : row), !separate && !accessRefused && !sharing && !group?.archived && !group?.dissolvedAt ? speakers : []);
   const viewportEntries = liveEntries.map(entry => {
     if (entry.kind === 'work') return { key: `work:${entry.value.executionId ?? `${entry.value.member.botId}:${entry.value.activity}`}`, retain: true };
     const message = entry.value;
@@ -2197,8 +2284,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         className="min-h-0 flex-1 overflow-y-auto pb-4 pt-4 [scrollbar-gutter:stable_both-edges]"
       >
         <div ref={contentRef} className="mx-auto flex w-full max-w-[var(--cindy-message-width)] flex-col">
-          {separate && page.failed ? <Button onClick={loadForward}>{t('bots.retry')}</Button> : null}
-          {(start !== null ? reading.before !== null : hasMoreBefore) ? (
+          {separate && page.failed || accessRefused ? <Button onClick={retryForward}>{t('bots.retry')}</Button> : null}
+          {!accessRefused && (start !== null && !showTail ? reading.before !== null : hasMoreBefore) ? (
             <div className="mb-2 flex justify-center">
               <Button
                 variant="secondary"
@@ -2206,13 +2293,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 compact
                 type="button"
                 loading={loadingOlder || page.loadingBefore}
-                onClick={() => start === null ? void loadOlder() : void loadReadingHistory()}
+                onClick={() => start === null || showTail ? void loadOlder() : void loadReadingHistory()}
               >
                 {t('bots.groupChat.timeline.loadEarlier')}
               </Button>
             </div>
           ) : null}
-          {rows.length === 0 && !running && !separate ? (
+          {rows.length === 0 && !running && !separate && !accessRefused ? (
             <div className={cn('pb-12 text-center', onlySelfAndAssistant ? 'pt-32' : 'pt-12')}>
               <p className="text-13 font-medium text-[var(--text-secondary)]">
                 {t('bots.groupChat.timeline.emptyTitle')}
@@ -2402,8 +2489,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             <NewMessageIndicator visible={!separate && !nearBottom && newMessageCount > 0} count={newMessageCount}
               bottomOffset={indicatorBottomOffset} onClick={jumpToBottom} />
           </div>
-          <div inert={!separate && (nearBottom || newMessageCount > 0 || !jumpDown.visible)}>
-            <JumpToBottomChip visible={separate || !nearBottom && newMessageCount === 0 && jumpDown.visible}
+          <div inert={accessRefused || !separate && (nearBottom || newMessageCount > 0 || !jumpDown.visible)}>
+            <JumpToBottomChip visible={!accessRefused && (separate || !nearBottom && newMessageCount === 0 && jumpDown.visible)}
               bottomOffset={indicatorBottomOffset} onClick={jumpToBottom} />
           </div>
         </div>}

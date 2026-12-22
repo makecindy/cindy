@@ -9892,6 +9892,432 @@ describe('sidebar topic reply navigation', () => {
     expect(screen.queryByText('Latest 1101')).toBeNull();
   });
 
+  describe('when the unread window cannot be read', () => {
+    type ForwardReply = { ok: true; group: BotGroupDetail } | { ok: false; errorCode: string; message: string };
+    const failure = (errorCode: string): ForwardReply => ({ ok: false, errorCode, message: '' });
+    const latest = (overrides: Partial<BotGroupDetail> = {}) => detail({
+      serverBacked: true, historyRevision: 'rev-a', readSequence: '200', hasMoreBefore: true, pageOldestSequence: 1101,
+      serverUnread: { count: 900, mentioned: false },
+      messages: [msg({ id: 'm1101', sequence: 1101, content: 'Latest 1101' }), msg({ id: 'm1200', sequence: 1200, content: 'Latest 1200' })],
+      ...overrides,
+    });
+    const forwardPage = (overrides: Partial<BotGroupDetail> = {}): ForwardReply => ({ ok: true, group: latest({
+      forwardCursor: '250', messages: [msg({ id: 'm201', sequence: 201, content: 'First unread 201' })], ...overrides,
+    }) });
+    const setup = (forward: () => ForwardReply | Promise<ForwardReply>, live: () => ForwardReply = () => ({ ok: true, group: latest() })) => {
+      mocks.cachedGroup = latest({ serverUnread: { count: 0, mentioned: false } });
+      mocks.getBotGroup.mockImplementation(async (_groupId: string, options?: { afterSequence?: string; beforeSequence?: number }) => {
+        if (options?.afterSequence !== undefined) return forward();
+        if (options?.beforeSequence !== undefined) return { ok: true, group: latest({ hasMoreBefore: false, pageOldestSequence: undefined,
+          messages: [msg({ id: 'm1100', sequence: 1100, content: 'Earlier 1100' })] }) };
+        return live();
+      });
+    };
+    const forwardCalls = () => mocks.getBotGroup.mock.calls.filter(call => (call[1] as { afterSequence?: string } | undefined)?.afterSequence !== undefined).length;
+    const settle = () => act(async () => { await Promise.resolve(); });
+
+    it('keeps the verified latest messages and earlier history reachable, then opens the unread window on retry', async () => {
+      let forward = failure('CHAT_UNAVAILABLE');
+      setup(() => forward);
+      renderView();
+      const retry = await screen.findByRole('button', { name: 'bots.retry' });
+      expect(screen.getByText('Latest 1101')).toBeTruthy();
+      expect(screen.getByText('Latest 1200')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
+      expect(await screen.findByText('Earlier 1100')).toBeTruthy();
+      forward = forwardPage();
+      fireEvent.click(retry);
+      expect(await screen.findByText('First unread 201')).toBeTruthy();
+      expect(screen.queryByText('Latest 1101')).toBeNull();
+    });
+
+    it('reloads the group when the unread page belongs to a newer history', async () => {
+      let revision = 'rev-a';
+      setup(() => { revision = 'rev-b'; return forwardPage({ historyRevision: 'rev-b' }); },
+        () => ({ ok: true, group: latest({ historyRevision: revision }) }));
+      renderView();
+      expect(await screen.findByText('First unread 201')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+    });
+
+    it('stops reloading and hides old messages when the history keeps changing', async () => {
+      let revision = 0;
+      setup(() => forwardPage({ historyRevision: `rev-${++revision}` }),
+        () => ({ ok: true, group: latest({ historyRevision: `rev-${revision}` }) }));
+      renderView();
+      expect(await screen.findByRole('button', { name: 'bots.retry' })).toBeTruthy();
+      const calls = forwardCalls();
+      await settle();
+      expect(forwardCalls()).toBe(calls);
+      expect(calls).toBeLessThanOrEqual(3);
+      expect(screen.queryByText('Latest 1101')).toBeNull();
+    });
+
+    it.each(['PERMISSION_DENIED', 'NOT_FOUND'])('does not fall back to old messages after %s and confirms access again', async code => {
+      let denied = false;
+      let finish!: (reply: ForwardReply) => void;
+      mocks.cachedGroup = latest({ serverUnread: { count: 0, mentioned: false } });
+      mocks.getBotGroup.mockImplementation((_groupId: string, options?: { afterSequence?: string }) => {
+        if (options?.afterSequence !== undefined) { denied = true; return Promise.resolve(failure(code)); }
+        if (denied) return new Promise(resolve => { finish = resolve; });
+        return Promise.resolve({ ok: true, group: latest() });
+      });
+      renderView();
+      await waitFor(() => expect(finish).toBeTypeOf('function'));
+      expect(screen.queryByText('Latest 1101')).toBeNull();
+      await act(async () => finish(failure(code)));
+      expect(screen.queryByTestId('bot-group-timeline')).toBeNull();
+      expect(screen.queryByText('Latest 1200')).toBeNull();
+    });
+
+    it.each(['NOT_FOUND', 'OWNER_CHANGED', 'UNCLASSIFIED'])('keeps the tail hidden after a rejected read (%s)', async code => {
+      let unavailable = false;
+      setup(() => {
+        if (!unavailable) return failure('REQUEST_TIMEOUT');
+        throw new Error(code);
+      });
+      renderView();
+      const retry = await screen.findByRole('button', { name: 'bots.retry' });
+      expect(screen.getByText('Latest 1101')).toBeTruthy();
+      unavailable = true;
+      await act(async () => { fireEvent.click(retry); });
+      expect(forwardCalls()).toBe(2);
+      expect(screen.queryByText('Latest 1101')).toBeNull();
+      expect(screen.queryByText('Latest 1200')).toBeNull();
+    });
+
+    it('keeps loaded unread messages when a later page is interrupted', async () => {
+      const replies = [forwardPage(), failure('REQUEST_TIMEOUT')];
+      setup(() => replies.shift() ?? failure('REQUEST_TIMEOUT'));
+      renderView();
+      await screen.findByText('First unread 201');
+      fireEvent.scroll(screen.getByTestId('bot-group-timeline'));
+      expect(await screen.findByRole('button', { name: 'bots.retry' })).toBeTruthy();
+      expect(screen.getByText('First unread 201')).toBeTruthy();
+      expect(screen.queryByText('Latest 1101')).toBeNull();
+    });
+
+    it.each(['group', 'account'] as const)('ignores a late unread failure after switching the %s', async target => {
+      let finish!: (reply: ForwardReply) => void;
+      setup(() => new Promise(resolve => { finish = resolve; }));
+      const view = renderView();
+      await waitFor(() => expect(finish).toBeTypeOf('function'));
+      const next = detail({ id: target === 'group' ? 'g2' : 'g1', serverBacked: true, historyRevision: 'rev-next',
+        messages: [msg({ id: 'next', sequence: 1, content: 'Same name, other history' })] });
+      mocks.cachedGroup = null;
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: next });
+      view.unmount();
+      if (target === 'group') mocks.groupId = 'g2';
+      else mocks.ownerGeneration = { dataOwnerId: 'account-b', generation: 2 };
+      renderView();
+      await screen.findByText('Same name, other history');
+      await act(async () => finish(failure('PERMISSION_DENIED')));
+      expect(screen.getByText('Same name, other history')).toBeTruthy();
+      expect(screen.queryByText('Latest 1101')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+    });
+
+    describe('after access was refused', () => {
+      let forward: () => ForwardReply | Promise<ForwardReply>;
+      let live: () => ForwardReply | Promise<ForwardReply>;
+      let scope = 0;
+      const flush = () => act(async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); });
+      const liveCalls = () => mocks.getBotGroup.mock.calls.length - forwardCalls();
+      const retry = async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.retry' })); await flush(); };
+      const push = async (payload: Partial<BotGroupChangedPayload> = {}) => {
+        await act(async () => mocks.pushes.forEach(cb => cb({ groupId: 'g1', change: 'updated', ...payload } as BotGroupChangedPayload)));
+        await flush();
+      };
+      const expectHidden = () => {
+        for (const text of ['Latest 1101', 'Latest 1200', 'First unread 201']) expect(screen.queryByText(text)).toBeNull();
+      };
+      const open = async (cached: BotGroupDetail | null = latest({ serverUnread: { count: 0, mentioned: false } })) => {
+        mocks.cachedGroup = cached;
+        mocks.getBotGroup.mockImplementation(async (_groupId: string, options?: { afterSequence?: string }) =>
+          options?.afterSequence !== undefined ? forward() : live());
+        const view = renderView();
+        await flush();
+        return view;
+      };
+      const refuse = async (code = 'PERMISSION_DENIED') => {
+        live = () => ({ ok: true, group: latest() });
+        forward = () => { live = () => failure('REQUEST_TIMEOUT'); return failure(code); };
+        const view = await open();
+        expectHidden();
+        return view;
+      };
+      beforeEach(() => { mocks.ownerGeneration = { dataOwnerId: `refused-${++scope}`, generation: 1 }; });
+
+      it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'AUTH_REQUIRED'])('stays hidden when retries time out after %s', async code => {
+        await refuse(code);
+        forward = () => failure('REQUEST_TIMEOUT');
+        await retry();
+        expectHidden();
+        await retry();
+        expectHidden();
+      });
+
+      it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'AUTH_REQUIRED'])('hides a visible fallback after timeout, %s and another timeout', async code => {
+        live = () => ({ ok: true, group: latest() });
+        forward = () => failure('REQUEST_TIMEOUT');
+        await open();
+        expect(screen.getByText('Latest 1101')).toBeTruthy();
+        live = () => failure('REQUEST_TIMEOUT');
+        forward = () => failure(code);
+        await retry();
+        expectHidden();
+        forward = () => failure('REQUEST_TIMEOUT');
+        await retry();
+        expectHidden();
+      });
+
+      it('does not treat an unclassified failure as confirmed access', async () => {
+        await refuse();
+        forward = () => { throw new Error('UNCLASSIFIED'); };
+        await retry();
+        forward = () => failure('REQUEST_TIMEOUT');
+        await retry();
+        expectHidden();
+      });
+
+      it('offers no way to the latest messages until access is confirmed', async () => {
+        await refuse();
+        const calls = mocks.getBotGroup.mock.calls.length;
+        for (const button of screen.queryAllByRole('button', { hidden: true })) {
+          if (/jumpToBottom|scrollToBottom|newMessages|backToBottom|latest/i.test(`${button.getAttribute('aria-label')} ${button.textContent}`)) fireEvent.click(button);
+        }
+        await flush();
+        expectHidden();
+        expect(screen.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
+        expect(mocks.getBotGroup.mock.calls.length).toBe(calls);
+      });
+
+      it('shows the latest messages once a newly started group read succeeds', async () => {
+        live = () => ({ ok: true, group: latest() });
+        forward = () => failure('NOT_FOUND');
+        await open();
+        expect(liveCalls()).toBe(2);
+        expect(forwardCalls()).toBe(1);
+        expect(screen.getByText('Latest 1101')).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
+      });
+
+      it('opens the unread window when a retry succeeds', async () => {
+        await refuse('AUTH_REQUIRED');
+        forward = () => forwardPage();
+        await retry();
+        expect(screen.getByText('First unread 201')).toBeTruthy();
+      });
+
+      it('ignores the success of a group read that started before the refusal', async () => {
+        const reads: Array<(reply: ForwardReply) => void> = [];
+        let refuseNow!: (reply: ForwardReply) => void;
+        live = () => ({ ok: true, group: latest() });
+        forward = () => new Promise(resolve => { refuseNow = resolve; });
+        await open();
+        live = () => new Promise(resolve => { reads.push(resolve); });
+        await push();
+        expect(reads).toHaveLength(1);
+        await act(async () => refuseNow(failure('PERMISSION_DENIED')));
+        await act(async () => reads[0]!({ ok: true, group: latest() }));
+        await flush();
+        expectHidden();
+        expect(reads).toHaveLength(2);
+        await act(async () => reads[1]!({ ok: true, group: latest() }));
+        await flush();
+        expect(screen.getByText('Latest 1101')).toBeTruthy();
+      });
+
+      it('hides loaded unread messages when a later page is refused', async () => {
+        live = () => ({ ok: true, group: latest() });
+        forward = () => forwardPage();
+        await open();
+        expect(screen.getByText('First unread 201')).toBeTruthy();
+        live = () => failure('REQUEST_TIMEOUT');
+        forward = () => failure('PERMISSION_DENIED');
+        fireEvent.scroll(screen.getByTestId('bot-group-timeline'));
+        await flush();
+        expectHidden();
+      });
+
+      it('keeps cached messages hidden after leaving and reopening the group', async () => {
+        const view = await refuse();
+        view.unmount();
+        clearBotGroupDetails();
+        live = () => failure('REQUEST_TIMEOUT');
+        forward = () => failure('REQUEST_TIMEOUT');
+        const reopened = await open();
+        expectHidden();
+        reopened.unmount();
+        live = () => ({ ok: true, group: latest() });
+        await open();
+        expect(screen.getByText('Latest 1101')).toBeTruthy();
+      });
+
+      it('keeps a notification entry hidden until a requested group read succeeds', async () => {
+        const view = await refuse();
+        view.unmount();
+        clearBotGroupDetails();
+        mocks.locationSearch = '?messageId=11111111-1111-4111-8111-111111111111';
+        await open();
+        expectHidden();
+        const calls = forwardCalls();
+        live = () => ({ ok: true, group: latest() });
+        fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+        await flush();
+        expect(screen.getByText('Latest 1101')).toBeTruthy();
+        expect(forwardCalls()).toBe(calls);
+      });
+
+      it('keeps a rejected read hidden across later timeouts', async () => {
+        live = () => ({ ok: true, group: latest() });
+        forward = () => { throw new Error('OWNER_CHANGED'); };
+        await open();
+        expectHidden();
+        forward = () => failure('REQUEST_TIMEOUT');
+        await retry();
+        expectHidden();
+        expect(liveCalls()).toBe(1);
+      });
+
+      it.each(['group', 'account', 'history'] as const)('does not hide another %s', async target => {
+        const view = await refuse();
+        const other = latest({ serverUnread: { count: 0, mentioned: false }, messages: [msg({ id: 'other', sequence: 1101, content: 'Other scope' })],
+          ...(target === 'group' ? { id: 'g2' } : {}), ...(target === 'history' ? { historyRevision: 'rev-b' } : {}) });
+        view.unmount();
+        if (target === 'group') mocks.groupId = 'g2';
+        if (target === 'account') mocks.ownerGeneration = { dataOwnerId: `refused-${++scope}`, generation: 2 };
+        clearBotGroupDetails();
+        live = () => failure('REQUEST_TIMEOUT');
+        await open(other);
+        expect(screen.getByText('Other scope')).toBeTruthy();
+        expectHidden();
+      });
+
+      it('ignores a refusal that arrives after the account changed and came back', async () => {
+        const owner = mocks.ownerGeneration;
+        let finish!: (reply: ForwardReply) => void;
+        live = () => ({ ok: true, group: latest() });
+        forward = () => new Promise(resolve => { finish = resolve; });
+        const view = await open();
+        mocks.ownerGeneration = { ...owner, generation: 3 };
+        view.unmount();
+        forward = () => failure('REQUEST_TIMEOUT');
+        await open();
+        await act(async () => finish(failure('NOT_FOUND')));
+        await flush();
+        expect(screen.getByText('Latest 1101')).toBeTruthy();
+      });
+
+      describe('when the unread window has no further page', () => {
+        const refuseExhausted = async () => {
+          let finish!: (reply: ForwardReply) => void;
+          live = () => ({ ok: true, group: latest() });
+          forward = () => new Promise(resolve => { finish = resolve; });
+          (await open()).unmount();
+          forward = () => forwardPage({ forwardCursor: null });
+          const view = await open();
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+          await act(async () => finish(failure('NOT_FOUND')));
+          await flush();
+          expectHidden();
+          mocks.getBotGroup.mockClear();
+          return view;
+        };
+
+        it('recovers with one group read per retry', async () => {
+          await refuseExhausted();
+          await flush();
+          expect(mocks.getBotGroup).not.toHaveBeenCalled();
+          await retry();
+          expect([liveCalls(), forwardCalls()]).toEqual([1, 0]);
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+          expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+        });
+
+        it.each(['REQUEST_TIMEOUT', 'AUTH_REQUIRED', 'PERMISSION_DENIED', 'NOT_FOUND'])('stays hidden when the retried group read fails with %s', async code => {
+          await refuseExhausted();
+          live = () => failure(code);
+          await retry();
+          expect([liveCalls(), forwardCalls()]).toEqual([1, 0]);
+          expectHidden();
+        });
+
+        it('recovers on a later retry after a timeout', async () => {
+          await refuseExhausted();
+          live = () => failure('REQUEST_TIMEOUT');
+          await retry();
+          expectHidden();
+          live = () => ({ ok: true, group: latest() });
+          await retry();
+          expect([liveCalls(), forwardCalls()]).toEqual([2, 0]);
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+        });
+
+        it('ignores a retried read that finishes after the account changed and came back', async () => {
+          const owner = mocks.ownerGeneration;
+          const view = await refuseExhausted();
+          let finish!: (reply: ForwardReply) => void;
+          live = () => new Promise(resolve => { finish = resolve; });
+          await retry();
+          expect(finish).toBeTypeOf('function');
+          live = () => failure('REQUEST_TIMEOUT');
+          forward = () => failure('REQUEST_TIMEOUT');
+          mocks.ownerGeneration = { dataOwnerId: `refused-${++scope}`, generation: 2 };
+          view.rerender(groupView());
+          await flush();
+          mocks.ownerGeneration = { ...owner, generation: 3 };
+          clearBotGroupDetails();
+          view.rerender(groupView());
+          await flush();
+          await act(async () => finish({ ok: true, group: latest() }));
+          await flush();
+          expectHidden();
+          live = () => ({ ok: true, group: latest() });
+          forward = () => forwardPage();
+          mocks.getBotGroup.mockClear();
+          await retry();
+          expect([liveCalls(), forwardCalls()]).toEqual([1, 1]);
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+        });
+
+        it('does not let a retried read reveal messages after switching to another group and back', async () => {
+          const view = await refuseExhausted();
+          let finish!: (reply: ForwardReply) => void;
+          live = () => new Promise(resolve => { finish = resolve; });
+          await retry();
+          expect(finish).toBeTypeOf('function');
+          live = () => failure('REQUEST_TIMEOUT');
+          forward = () => failure('REQUEST_TIMEOUT');
+          mocks.groupId = 'g2';
+          mocks.cachedGroup = latest({ id: 'g2', serverUnread: { count: 0, mentioned: false }, messages: [msg({ id: 'other', sequence: 1101, content: 'Other scope' })] });
+          view.rerender(groupView());
+          await flush();
+          expect(screen.getByText('Other scope')).toBeTruthy();
+          await act(async () => finish({ ok: true, group: latest() }));
+          await flush();
+          expect(screen.getByText('Other scope')).toBeTruthy();
+          expectHidden();
+          mocks.groupId = 'g1';
+          mocks.cachedGroup = latest({ serverUnread: { count: 0, mentioned: false } });
+          view.rerender(groupView());
+          await flush();
+          expectHidden();
+        });
+      });
+
+      it('does not acknowledge hidden messages as read', async () => {
+        const manage = vi.fn(async () => ({ ok: true }));
+        Object.assign(window.electronAPI.maker.chatServer, { manage });
+        await refuse();
+        fireEvent.scroll(screen.getByTestId('bot-group-timeline'));
+        window.dispatchEvent(new Event('focus'));
+        await flush();
+        expect(manage).not.toHaveBeenCalled();
+      });
+    });
+  });
+
   it('registers and unregisters RightSidebar in useLayoutEffect so switching group <-> companion DM never clobbers the returning sidebar', async () => {
     mocks.getBotGroup.mockResolvedValue({
       ok: true,
