@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type MutableRefObject, type Dispatch, type SetStateAction } from 'react';
 import type { UseDeviceProvidersResult } from '@/device-link/useDeviceProviders';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { isStoredAgentRestorePending, nextStoredAgentRestoreStep, canResolveStoredAgentRuntime, pickAgentDefaultRuntime, defaultPermissionModeForNewSessionAgent, resolvePermissionModeForNewSessionAgent, resolveNewSessionAutoDefault, type NewSessionStoredPreferences, type StoredAgentRestoreState, type NewSessionAgentKind, type NewSessionRuntime, type NewSessionDraft } from './newSession';
+import { isStoredAgentRestorePending, nextStoredAgentRestoreStep, canResolveStoredAgentRuntime, pickAgentDefaultRuntime, defaultPermissionModeForNewSessionAgent, resolvePermissionModeForNewSessionAgent, resolveNewSessionAutoDefault, withStartingPermission, type NewSessionStoredPreferences, type StoredAgentRestoreState, type NewSessionAgentKind, type NewSessionRuntime, type NewSessionDraft } from './newSession';
 import { buildMobileModelSections, flattenProviderSections, isFastRestorable, type ProviderModelRow } from './providerModelSections';
 import type { MobileAgentCapabilities, MobileModelOption } from './agentCapabilities';
 import type { MobileModelMemoryAccessors } from './draftModelMemory';
@@ -22,10 +22,6 @@ function hostDefaultSignatureFor(
     runtime?.providerId ?? null,
     runtime?.effort ?? null,
   ]);
-}
-
-function withStartingPermission(draft: NewSessionDraft, permissionMode: string): NewSessionDraft {
-  return draft.permissionMode === 'plan' || draft.permissionMode === permissionMode ? draft : { ...draft, permissionMode };
 }
 
 type PendingStoredRestoreConfirmation = {

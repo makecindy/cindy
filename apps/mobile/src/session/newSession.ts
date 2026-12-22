@@ -255,6 +255,10 @@ export function startNewTaskWithDefaultPermission(
   return permission ? { ...stored, lastPermissionMode: permission } : stored;
 }
 
+export function withStartingPermission(draft: NewSessionDraft, permissionMode: string): NewSessionDraft {
+  return draft.permissionMode === 'plan' || draft.permissionMode === permissionMode ? draft : { ...draft, permissionMode };
+}
+
 export interface NewSessionDraftSummary {
   agentLabel: string;
   canCreate: boolean;
