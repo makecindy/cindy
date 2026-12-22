@@ -45,6 +45,26 @@ export function llamaContextSizeRejection(message: string): { promptTokens: numb
 
 const CONTEXT_OVERFLOW_SHORT_CODE_RE = /[{,]\s*"(?:code|type)"\s*:\s*"context_length"/i;
 
+export function isInputItemLimitRejection(error: string, provider?: string): boolean {
+  const raw = error.trim();
+  const prefix = provider ? provider + ' API error (400):' : '';
+  const text = prefix && raw.startsWith(prefix) ? 'OpenAI API error (400):' + raw.slice(prefix.length) : raw;
+  const status = /^(?:HTTP\s+)?(\d{3})(?=[\s:])[\s:]*/.exec(text)
+    ?? /^(?:Azure )?OpenAI API error \((400)\):\s*(?:400\s+|(?=\{))/.exec(text);
+  if (status && status[1] !== '400') return false;
+  let detail: unknown = status ? text.slice(status[0].length) : text;
+  if (typeof detail === 'string' && detail.startsWith('{')) {
+    try {
+      const envelope = JSON.parse(detail);
+      detail = (envelope?.error ?? envelope)?.message;
+    } catch {
+      return false;
+    }
+  }
+  return typeof detail === 'string' &&
+    /^(?:InvalidParameter:\s*)?(?:The parameter \x60input\x60 specified in the request (?:are|is) not valid:\s*)?Invalid input: Maximum of \d+ items allowed in input(?:\.(?:\s+Request id:\s*\S+)?)?$/.test(detail.trim());
+}
+
 export function isContextOverflowErrorMessage(message: string): boolean {
   return CONTEXT_OVERFLOW_RE.test(message) || CONTEXT_OVERFLOW_SHORT_CODE_RE.test(message) || llamaContextSizeRejection(message) !== undefined;
 }

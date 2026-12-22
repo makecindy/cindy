@@ -1,4 +1,5 @@
 import { PI_SUBAGENT_TOOL_NAME } from '@cindy/maker-shared/agent-task';
+import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-error';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type {
   SessionTreeEntryKind,
@@ -180,11 +181,12 @@ export function piRetryBranch(data: unknown, entryId: string): {
 } | null {
   const tree = normalizePiSessionTree(data);
   const entries = rawNodeMap(data);
-  return piRetryActiveBranch(tree.activePathIds.map(id => entries.get(id)!), entryId, PI_NATIVE_SUBAGENT_CALL_ENTRY);
+  return piRetryActiveBranch(tree.activePathIds.map(id => entries.get(id)!), entryId, PI_NATIVE_SUBAGENT_CALL_ENTRY, isInputItemLimitRejection);
 }
 
 export function piRetryActiveBranch(
   branch: readonly UnknownRecord[], entryId: string, hiddenCustomType: string,
+  inputItemLimit: (error: string, provider?: string) => boolean,
 ): { parentId: string | null; requestTooLarge: boolean } | null {
   const index = branch.findIndex(entry => entry.id === entryId);
   if (index < 0) return null;
@@ -192,6 +194,7 @@ export function piRetryActiveBranch(
   if (entry?.type !== 'message' || (entry.message as UnknownRecord | null)?.role !== 'user') return null;
   const tail = branch.slice(index + 1).filter(item => item.type !== 'custom' || item.customType !== hiddenCustomType);
   if (!tail.length) return null;
+  const selectedProvider = tail.filter(item => item.type === 'model_change').at(-1)?.provider;
   let requestTooLarge = false;
   let hasFailedResponse = false;
   for (const item of tail) {
@@ -203,9 +206,12 @@ export function piRetryActiveBranch(
       throw new Error('Pi retry would discard output or session state');
     }
     hasFailedResponse = true;
+    const errorMessage = typeof message.errorMessage === 'string' ? message.errorMessage : '';
     requestTooLarge ||= /(?:\b413\b|Failed to buffer the request body:\s*length limit exceeded|BadRequest\.TooLarge|Exceeded limit on max bytes to request body)/i.test(
-      typeof message.errorMessage === 'string' ? message.errorMessage : '',
-    );
+      errorMessage,
+    ) || inputItemLimit(errorMessage,
+      typeof message.provider === 'string' && (selectedProvider ?? message.provider) === message.provider
+        ? message.provider : undefined);
   }
   if (!hasFailedResponse) throw new Error('Pi retry has no failed response');
   return { parentId: typeof entry.parentId === 'string' ? entry.parentId : null, requestTooLarge };

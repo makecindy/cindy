@@ -2434,6 +2434,106 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
   });
 
+  const piItemLimitText = 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1';
+  it.each([
+    '400: ' + JSON.stringify({ code: 'InvalidParameter', message: piItemLimitText, param: '', type: 'BadRequest' }),
+    piItemLimitText,
+    '400 InvalidParameter: ' + piItemLimitText,
+    'OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }),
+    'Azure OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }),
+  ])('hands off a Pi input item limit to the next fresh input once: %s', async sdkError => {
+    const source = [
+      msg('user', 'Continue the dense tool task', 'failed'),
+      msg('error', { sdkError }, 'e1'),
+      msg('user', 'Finish now', 'fresh'),
+    ];
+    const deps = makeDeps(source);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    expect(handoff).toContain('Continue the dense tool task');
+    expect(handoff).not.toContain('Finish now');
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    source.push(msg('context_rebuild', {}, 'rebuilt'));
+    await expect(rollover.prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps finished tool work and attachment references after a Responses item limit without replaying it', async () => {
+    const source = [
+      msg('user', { text: 'Inspect the diagram', images: [{ url: 'cindy-media://synthetic/one.png', name: 'one.png' }] }, 'failed'),
+      msg('tool_use', { id: 't1', name: 'bash', input: { command: 'touch SYNTHETIC_DONE' } }, 't1'),
+      msg('tool_result', { tool_use_id: 't1', content: 'SYNTHETIC_RESULT' }, 'r1'),
+      msg('error', { sdkError: 'OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }) }, 'e1'),
+      msg('user', 'Finish now', 'fresh'),
+    ];
+    const original = JSON.stringify(source);
+    const deps = makeDeps(source);
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'fresh')).resolves.toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    for (const kept of ['touch SYNTHETIC_DONE', 'SYNTHETIC_RESULT', 'one.png']) expect(handoff).toContain(kept);
+    expect(handoff).not.toContain('Finish now');
+    expect(JSON.stringify(source)).toBe(original);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  const providerLimit = (provider: string) => provider + ' API error (400): ' + JSON.stringify({ message: piItemLimitText });
+  it.each([
+    { providerId: 'xd', sdkError: providerLimit('cindy'), rebuilt: true },
+    { providerId: 'cindy', sdkError: providerLimit('cindy'), rebuilt: true },
+    { providerId: 'synthetic-gw', sdkError: providerLimit('synthetic-gw'), rebuilt: true },
+    { providerId: 'xd', sdkError: 'cindy API error (400): 400 Invalid input: Maximum of 1000 items allowed in input.', rebuilt: true },
+    { providerId: null, sdkError: providerLimit('cindy'), rebuilt: false },
+    { providerId: 'synthetic-gw', sdkError: providerLimit('cindy'), rebuilt: false },
+    { providerId: 'xd', sdkError: providerLimit('synthetic-gw'), rebuilt: false },
+    { providerId: 'xd', sdkError: providerLimit('xd'), rebuilt: false },
+    { providerId: 'xd', sdkError: providerLimit('Other'), rebuilt: false },
+    { providerId: 'xd', sdkError: 'cindy API error (400): 400 Invalid input: expected string', rebuilt: false },
+    { providerId: 'xd', sdkError: 'tool failed: ' + providerLimit('cindy'), rebuilt: false },
+  ])('matches the item limit to the current Pi provider: $providerId $sdkError', async ({ providerId, sdkError, rebuilt }) => {
+    const source = [
+      msg('user', 'Inspect', 'failed'),
+      msg('tool_use', { id: 't1', name: 'bash', input: { command: 'touch SYNTHETIC_DONE' } }, 't1'),
+      msg('tool_result', { tool_use_id: 't1', content: 'SYNTHETIC_RESULT' }, 'r1'),
+      msg('error', { sdkError }, 'e1'),
+      msg('user', 'Finish now', 'fresh'),
+    ];
+    const deps = makeDeps(source);
+    const row = await deps.getSessionRow();
+    deps.getSessionRow.mockResolvedValue({ ...row, providerId: providerId as string });
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(rebuilt);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(rebuilt ? 1 : 0);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    if (!rebuilt) return expect(deps.closeSession).not.toHaveBeenCalled();
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1] as string;
+    expect(handoff.split('SYNTHETIC_RESULT')).toHaveLength(2);
+    expect(handoff).not.toContain('Finish now');
+    source.push(msg('context_rebuild', {}, 'rebuilt'));
+    await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { sdkError: 'OpenAI API error (400): ' + JSON.stringify({ message: 'Invalid input: expected string' }) },
+    { sdkError: 'OpenAI API error (429): ' + JSON.stringify({ message: piItemLimitText }) },
+    { sdkError: '400: ' + JSON.stringify({ code: 'InvalidParameter', message: 'The parameter `input` specified in the request are not valid: Invalid input: expected string', type: 'BadRequest' }) },
+    { sdkError: '429: ' + JSON.stringify({ message: piItemLimitText }) },
+    { sdkError: 'tool failed: ' + piItemLimitText },
+    { sdkError: '400 Invalid input: Maximum of 1000 items allowed in input.images.' },
+    { sdkError: 'Invalid input: Maximum of 1000 items allowed in input attachments.' },
+    { message: piItemLimitText },
+    { sdkError: piItemLimitText, diagnosticOnly: true },
+  ])('does not treat other Pi errors as an input item limit: %j', async error => {
+    const deps = makeDeps([msg('user', 'Read', 'u'), msg('error', error, 'e')]);
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+  });
+
   it.each([
     { sdkError: '413' }, { sdkError: 'upload failed: HTTP 413 request_too_large' },
     { sdkError: 'HTTP 413 file upload failed' }, { sdkError: '400 invalid_request_error' },
