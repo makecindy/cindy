@@ -1190,6 +1190,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       node.onRuntimeState(id, state);
       download.onRuntimeState(id, state);
       pipeQueries.onRuntimeState(id, state);
+      agentRequests.onRuntimeState(id, state);
+      cindyRequests.onRuntimeState(id, state);
       publish('ghosts:runtime-changed', { states: runtime.listStates() });
     } });
   const runtimeProbe = (id: string) => {

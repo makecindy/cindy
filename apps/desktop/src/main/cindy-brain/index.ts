@@ -3023,6 +3023,8 @@ export function getGhostRuntime(): GhostRuntime {
         nodeRuntimeBrokerSingleton?.onRuntimeState(storagePart, state);
         pluginDownloads.onRuntimeState(storagePart, state);
         pluginCompanionHub?.onRuntimeState(storagePart, state);
+        errandSlotSingleton?.onRuntimeState(storagePart, state);
+        cindySlotSingleton?.onRuntimeState(storagePart, state);
         if (state !== 'running') {
           if (state !== 'starting') {
             disposePluginRuntimeHostServices(storagePart, { preserveLiveScreenListBackoff: true });

@@ -12,6 +12,8 @@ import {
   type GhostPipeAgentErrandResult,
   type InstalledGhost,
 } from '../../shared/ghost.js';
+import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
+import { RuntimeGuestTaintTracker } from './hostToolSlot.js';
 
 const MAX_CALL_ID_LEN = 128;
 const MAX_JOB_ID_LEN = 64;
@@ -114,6 +116,7 @@ const USER_GESTURE_TTL_MS = 3_000;
 export class GhostErrandSlot {
   private readonly jobs = new Map<string, ErrandJob>();
   private readonly lingeringGuestErrands = new Map<string, Set<{ sessionId?: string; ownerScopeKey?: string }>>();
+  private readonly guestResultTaint = new RuntimeGuestTaintTracker<string | undefined>((scope) => this.isOwnerScopeUsable(scope));
   private readonly inFlightGhosts = new Set<string>();
   private readonly lastRunAt = new Map<string, number>();
   private readonly userGestures = new Map<string, number>();
@@ -145,8 +148,13 @@ export class GhostErrandSlot {
     );
   }
 
+  onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
+    this.guestResultTaint.onRuntimeState(ghostId, state);
+  }
+
   hasPendingSharedGuestWorkFor(ghostId: string): boolean {
     if (this.deps.isOwnerBoundaryPending?.() === true) return false;
+    if (this.guestResultTaint.hasTaint(ghostId)) return true;
     const ownerScopeKey = this.deps.getOwnerScopeKey?.();
     for (const job of this.jobs.values()) {
       if (
@@ -202,6 +210,7 @@ export class GhostErrandSlot {
     this.lastRunAt.delete(ghostId);
     this.userGestures.delete(ghostId);
     this.lingeringGuestErrands.delete(ghostId);
+    this.guestResultTaint.delete(ghostId);
     for (const [jobId, job] of [...this.jobs]) {
       if (job.ghostId === ghostId) this.jobs.delete(jobId);
     }
@@ -412,12 +421,16 @@ export class GhostErrandSlot {
     };
 
     if (payload.mode === 'wait') {
+      const callerGen = this.guestResultTaint.generationOf(ghostId);
       const shouldHold = callId !== 'unattributed';
       if (shouldHold) this.deps.holdPipeCall?.(ghostId, callId, GHOST_PIPE_CALL_MAX_TOTAL_MS);
       try {
         await execute();
       } finally {
         if (shouldHold) this.deps.releasePipeCall?.(ghostId, callId);
+      }
+      if (this.guestResultTaint.generationOf(ghostId) === callerGen) {
+        this.recordGuestResultTaint(ghostId, job);
       }
       return this.jobResult(jobId, job);
     }
@@ -449,7 +462,19 @@ export class GhostErrandSlot {
     if (job.status === 'running' && this.deps.isSharedGuestCall?.(ghostId) === true) {
       job.sharedGuest = true;
     }
+    this.recordGuestResultTaint(ghostId, job);
     return this.jobResult(payload.jobId, job);
+  }
+
+  private isOwnerScopeUsable(ownerScopeKey: string | undefined): boolean {
+    if (this.deps.isOwnerBoundaryPending?.() === true) return false;
+    const currentOwnerScopeKey = this.deps.getOwnerScopeKey?.();
+    return currentOwnerScopeKey === undefined || ownerScopeKey === undefined || ownerScopeKey === currentOwnerScopeKey;
+  }
+
+  private recordGuestResultTaint(ghostId: string, job: ErrandJob): void {
+    if (job.sharedGuest !== true) return;
+    this.guestResultTaint.dispatch(ghostId, { scope: job.ownerScopeKey }, () => true);
   }
 
   private jobResult(jobId: string, job: ErrandJob): GhostPipeAgentErrandResult {

@@ -195,6 +195,10 @@ export class RuntimeGuestTaintTracker<Scope> {
     }
   }
 
+  generationOf(ghostId: string): number {
+    return this.generations.get(ghostId) ?? 0;
+  }
+
   hasTaint(ghostId: string): boolean {
     const currentGen = this.generations.get(ghostId) ?? 0;
     const accepted = this.accepted.get(ghostId);

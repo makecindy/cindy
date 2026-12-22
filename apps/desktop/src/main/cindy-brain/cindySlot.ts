@@ -52,6 +52,8 @@ import { isLibraryBlobRelPath, isLibrarySidecarRelPath } from './librarySlot.js'
 import { assertLibraryEditImageSource } from './imageChannelRegistry.js';
 import type { OneshotRoute } from '../utility-model/textOneshotPinOptions.js';
 import type { AgentKind } from '@cindy/model-providers';
+import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
+import { RuntimeGuestTaintTracker } from './hostToolSlot.js';
 
 export interface CindyMediaConfig {
   models: ReadonlyArray<{ id: string; label: string; providerId?: string }>;
@@ -322,6 +324,9 @@ export class GhostCindySlot {
   private readonly mediaOps = new Map<string, number>();
   private readonly jobs = new Map<string, CindyAsyncJob>();
   private readonly sharedGuestInflight = new Map<string, Set<{ ownerScopeKey: string }>>();
+  private readonly guestResultTaint = new RuntimeGuestTaintTracker<string | undefined>(
+    (scope) => !this.deps.isOwnerBoundaryPending() && (scope === undefined || scope === this.deps.getOwnerScopeKey()),
+  );
   private readonly depositBuckets = new Map<string, { tokens: number; at: number }>();
 
   constructor(private readonly deps: CindySlotDeps) {}
@@ -1038,8 +1043,13 @@ export class GhostCindySlot {
     return (this.inflight.get(ghostId) ?? 0) > 0 || (this.mediaOps.get(ghostId) ?? 0) > 0;
   }
 
+  onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
+    this.guestResultTaint.onRuntimeState(ghostId, state);
+  }
+
   hasPendingSharedGuestWorkFor(ghostId: string): boolean {
     if (this.deps.isOwnerBoundaryPending()) return false;
+    if (this.guestResultTaint.hasTaint(ghostId)) return true;
     const ownerScopeKey = this.deps.getOwnerScopeKey();
     const inflight = this.sharedGuestInflight.get(ghostId);
     if (inflight) {
@@ -1962,8 +1972,13 @@ export class GhostCindySlot {
     if (!job || job.ghostId !== ghostId) {
       return { ok: false, message: '查无此任务(可能已过期清理或应用重启丢失;请重新提交)' };
     }
+    if (job.status === 'running' && sharedGuest) {
+      job.sharedGuest = true;
+    }
+    if (job.sharedGuest === true) {
+      this.guestResultTaint.dispatch(ghostId, { scope: job.ownerScopeKey }, () => true);
+    }
     if (job.status === 'running') {
-      if (sharedGuest) job.sharedGuest = true;
       return {
         ok: true,
         jobId: p.jobId,

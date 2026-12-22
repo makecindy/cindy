@@ -23,6 +23,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/ghostErrandRunner.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 import type { GhostPipeAgentErrandResult, GhostPipeAgentResult, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import type { GhostRuntimeState } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.js';
 import type { RemoteSessionCreation } from '../../../desktop/src/shared/remoteSessionCreation.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import type { CardUserActionPeek } from '../agent/wave4/plugin43/cardDelivery.js';
@@ -109,6 +110,7 @@ export interface HostPluginAgentRequests {
   userActionIssued(id: string, session: string): void;
   busy(id: string): boolean;
   hasPendingSharedGuestWorkFor(id: string): boolean;
+  onRuntimeState(id: string, state: GhostRuntimeState): void;
   invalidatePlugin(id: string): void;
   close(): void;
 }
@@ -599,6 +601,10 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     busy: id => agentCalls.has(id) || errandCalls.has(id) || errandSlot.hasActiveErrandFor(id),
 
     hasPendingSharedGuestWorkFor: id => !closed && (errandSlot.hasPendingSharedGuestWorkFor(id) || agentSlot.hasPendingSharedGuestWorkFor(id)),
+
+    onRuntimeState(id, state) {
+      errandSlot.onRuntimeState(id, state);
+    },
 
     invalidatePlugin(id) {
       epochs.set(id, epochOf(id) + 1);

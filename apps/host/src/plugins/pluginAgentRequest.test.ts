@@ -180,7 +180,7 @@ async function setup(t: TestContext) {
   const occupancy = await acquireHostAdmission(profile, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
   cleanup.after(occupancy.release);
 
-  const pages: { send(message: unknown): Promise<unknown> }[] = [];
+  const pages: { send(message: unknown): Promise<unknown>; crash(): void }[] = [];
   const sent: CardAction[] = [];
   const deliveredTools: Array<{ callId: string; tool: string }> = [];
   const runtime = await createHostPluginRuntime({
@@ -213,8 +213,17 @@ async function setup(t: TestContext) {
       return {
         ...base,
         adapter: { create(source) {
-          pages.push({ send: message => ports.send(source, message) });
-          return { load: async () => {}, destroy() {}, crashForTest() {}, onGone() {} };
+          let onGone: ((details: { reason: string }) => void) | null = null;
+          pages.push({
+            send: message => ports.send(source, message),
+            crash: () => onGone?.({ reason: 'crashed' }),
+          });
+          return {
+            load: async () => {},
+            destroy() {},
+            crashForTest() {},
+            onGone(listener) { onGone = listener; },
+          };
         } },
         deliver(key, message) {
           if (message && typeof message === 'object' && (message as { type?: unknown }).type === 'tool-call') {
@@ -702,7 +711,9 @@ test('Node Host preserves shared-guest provenance across async errands and backg
   await guestErrandCall;
   const errandSession = await f.started(1);
   assert.equal(f.runtime.dispatcher.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
-  f.runtime.dispatcher.onRuntimeState(f.id, 'off');
+  f.pages.at(-1)!.crash();
+  await f.click(source, f.pages.length);
+  const replacementPage = f.pages.length - 1;
   assert.equal(f.runtime.dispatcher.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), false);
   assert.equal(f.runtime.pendingCallLookup.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
   assert.equal(
@@ -711,14 +722,23 @@ test('Node Host preserves shared-guest provenance across async errands and backg
   );
   finish(f.live(errandSession)!, 'Guest errand reply');
   const deadline = Date.now() + 8_000;
-  let done = await f.send({ type: 'agent-errand-request', kind: 'query', jobId: accepted.jobId }) as { status?: string };
+  let done = await f.send({ type: 'agent-errand-request', kind: 'query', jobId: accepted.jobId }, replacementPage) as { status?: string; text?: string };
   while (done.status === 'running') {
     assert.ok(Date.now() < deadline, 'guest errand did not finish');
     // real-wait: the errand runner settles after the executor reports the finished turn.
     await new Promise(resolve => setTimeout(resolve, 10));
-    done = await f.send({ type: 'agent-errand-request', kind: 'query', jobId: accepted.jobId }) as { status?: string };
+    done = await f.send({ type: 'agent-errand-request', kind: 'query', jobId: accepted.jobId }, replacementPage) as { status?: string; text?: string };
   }
   assert.equal(done.status, 'done');
+  assert.equal(done.text, 'Guest errand reply');
+  assert.equal(f.runtime.pendingCallLookup.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
+  assert.equal(
+    isPluginHostToolSharedGuestCaller(f.id, undefined, f.runtime.pendingCallLookup, isSharedGuestTurnActive),
+    true,
+  );
+  f.pages[replacementPage]!.crash();
+  await f.click(source, f.pages.length);
+  const cleanPage = f.pages.length - 1;
   assert.equal(f.runtime.pendingCallLookup.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), false);
   assert.equal(
     isPluginHostToolSharedGuestCaller(f.id, undefined, f.runtime.pendingCallLookup, isSharedGuestTurnActive),
@@ -733,7 +753,10 @@ test('Node Host preserves shared-guest provenance across async errands and backg
     sharedGuest: true,
   });
   while (f.deliveredTools.length < 2) await new Promise<void>(resolve => setImmediate(resolve));
-  const bg = await f.agent({ trigger: 'background', sessionId: source }) as { ok: boolean; sessionId?: string };
+  const bg = await f.send({
+    type: 'agent-request', mode: 'continue', promptTemplate: 'Card says: {{user_message}}', userMessage: 'go',
+    trigger: 'background', sessionId: source,
+  }, cleanPage) as { ok: boolean; sessionId?: string };
   assert.deepEqual([bg.ok, bg.sessionId], [true, source]);
   f.runtime.dispatcher.handleToolResult(f.id, {
     callId: f.deliveredTools[1]!.callId,

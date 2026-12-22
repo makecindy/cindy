@@ -81,9 +81,12 @@ const productionIdentityDeps = {
   nodeRuntimeBrokerSingleton: { onRuntimeState: () => {} },
   pluginDownloads: { onRuntimeState: () => {} },
   pluginCompanionHub: { onRuntimeState: () => {} },
+  errandSlotSingleton: { onRuntimeState: () => {} },
+  cindySlotSingleton: { onRuntimeState: () => {} },
   node: { onRuntimeState: () => {} },
   download: { onRuntimeState: () => {} },
   pipeQueries: { onRuntimeState: () => {}, cancelMediaPreferences: () => {} },
+  cindyRequests: { onRuntimeState: () => {} },
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,
@@ -187,7 +190,7 @@ export function hostCardDelivery(signal: () => AbortSignal = () => new AbortCont
 }
 
 export function hostAgentRequests() {
-  return { invalidatePlugin() {}, userActionIssued() {}, busy: () => false, close() {} };
+  return { invalidatePlugin() {}, userActionIssued() {}, busy: () => false, onRuntimeState() {}, close() {} };
 }
 
 export function createGhostProductionCallbacks<Result>(options: {
