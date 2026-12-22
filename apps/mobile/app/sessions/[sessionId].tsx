@@ -501,6 +501,7 @@ import {
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
+import { useRecentPhotosPrefetch } from '@/session/useRecentPhotosPrefetch';
 import { ContextSheetGoalView, goalStatusLabel } from '@/session/ContextSheetGoalView';
 import { parseGoalLimitsRouteParam } from '@/session/goalLimitsRouteParam';
 import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/session/ComposerAttachmentTray';
@@ -528,10 +529,7 @@ import {
 import { buildMediaPayload } from '@/session/messagePayload';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import { canBrowsePhotoLibraryDirectly } from '@/session/photoLibraryPolicy';
-import {
-  prefetchContextSheetMediaAssets,
-  type ContextSheetMediaAsset,
-} from '@/session/useContextSheetMediaAssets';
+import type { ContextSheetMediaAsset } from '@/session/useContextSheetMediaAssets';
 import { sessionCollaborationLabel } from '@/session/collaboration';
 import {
   agentKindForSession,
@@ -973,9 +971,8 @@ import { findMobileMessageSearchHits, nextMessageSearchIndex } from '@/session/m
 import { useSessionMessageSearchSelection } from '@/session/useSessionMessageSearchSelection';
 import {
   buildSearchLoadEarlierAction,
-  companionInteractionBottomInset,
   findMobileRenderItemKeyByClientId,
-  MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
+  resolveSessionContentBottomInset,
 } from '@/session/messageScroll';
 import {
   buildMobileSessionDeepLink,
@@ -1441,6 +1438,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     readDeviceList,
     holdBackgroundConnection,
     recoverWaitingPeer,
+    beginTaskSync,
     invoke,
     openLink,
     reopenLink,
@@ -4620,6 +4618,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const snapshot = historyView.view.getSnapshot();
         if (snapshot.ready && snapshot.stale && !snapshot.loading && !snapshot.error && historyView.view.isActive()
           && newest > historyViewEndMs(snapshot)) {
+          finishTaskSync?.sending();
           earlyPage = historyView.view.refreshLatest();
         }
       };
@@ -4672,6 +4671,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return { projection, authorityEpochAtStart };
     };
     if (syncRun.isStale()) return;
+    const finishTaskSync = beginTaskSync?.(deviceId, sessionId);
     const operationErrorAtSyncStart = operationErrorRef.current;
     setLoading(true);
     try {
@@ -4687,6 +4687,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const pushRefresh = notificationResponse !== null
         && syncedNotificationResponseRef.current !== notificationResponse;
       let usedHistoryView = false;
+      if (!earlyPage || ackAtReadStart !== null) finishTaskSync?.sending();
       const messageRead = syncSessionMessageWindow({
         historyConfirmation: {
           key: subscriptionIdentityAtStart,
@@ -4694,7 +4695,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           generation: readAckGateGenAtStart,
           generationRef: readAckGateGenRef,
           source: () => usedHistoryView ? 'outline' : 'raw',
-          commit: setMessageHistoryRead,
+          commit: (receipt) => {
+            setMessageHistoryRead(receipt);
+            finishTaskSync?.();
+          },
         },
         readMetadata: () => retryRead(fetchSessionMetadata),
         isReopen,
@@ -4824,12 +4828,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const formatted = formatRemoteError(err);
         setSyncError(formatted);
         latchOutboxTransportHold(formatted);
+        finishTaskSync?.failed();
         throw err;
       }
     } finally {
+      finishTaskSync?.(false);
       if (!syncRun.isStale() && messageAuthorityCurrent()) setLoading(false);
     }
-  }, [deviceId, deviceName, exitQuestionReading, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
+  }, [beginTaskSync, deviceId, deviceName, exitQuestionReading, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
   const remoteSyncContextKey = JSON.stringify([
     deviceId,
     sessionId,
@@ -10455,11 +10461,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     if (contextSheetOpen) mediaTapAcceptedRef.current = false;
   }, [contextSheetOpen]);
-  useEffect(() => {
-    if (contextSheetMediaLibraryEnabled) {
-      void prefetchContextSheetMediaAssets('recent');
-    }
-  }, [contextSheetMediaLibraryEnabled]);
+  useRecentPhotosPrefetch();
 
   const goalStatus = useSessionGoalStatus(sessionId);
   useFocusEffect(useCallback(() => {
@@ -13345,6 +13347,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           void (async () => {
             setMessageActionBusy({ clientId, kind: 'delete' });
             setError(null);
+            const deletion = remoteSessionStore.trackMessageDeletion(deviceId, sessionId, clientId);
             try {
               const result = await maker.deleteMessage(sessionId, clientId);
               const returnedClientIds = Array.isArray(result.clientIds)
@@ -13356,6 +13359,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 sessionId,
                 returnedClientIds.length > 0 ? returnedClientIds : [clientId],
                 deviceId,
+                ...(deletion.confirms(result.clientIds) ? [{ keepReadingPosition: true }] : []),
               );
             } catch (err) {
               if (isSessionRunningRemoteError(err)) {
@@ -13364,6 +13368,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 setError(formatRemoteError(err));
               }
             } finally {
+              deletion.release();
               setMessageActionBusy(null);
             }
           })();
@@ -14519,15 +14524,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     remoteDeviceId={deviceId}
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
-                    contentBottomInset={companionInlineInteraction && !inlineFeedbackInteraction && !shareSelectionActive
-                      ? companionInteractionBottomInset({
-                          platform: Platform.OS, kind: activePendingKind, collapsed: activePendingCollapsed,
-                          composerEditable: sessionOperationLayout.composerSlot === 'editable',
-                          bottomOverlayHeight, gap: spacing.md,
-                        })
-                      : nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
-                      ? bottomOverlayHeight > 0 ? bottomOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING
-                                : undefined}
+                    contentBottomInset={resolveSessionContentBottomInset({
+                      bottomOverlayHeight,
+                      companionInlineInteraction,
+                      inlineFeedbackInteraction,
+                      shareSelectionActive,
+                      composerSlot: sessionOperationLayout.composerSlot,
+                      nativeComposerFrameAvailable,
+                      inlineGap: spacing.md,
+                    })}
                     topOverlayHeight={messageListTopOverlayHeight}
                     busyAction={messageActionBusy?.kind ?? null}
                     busyClientId={messageActionBusy?.clientId ?? null}

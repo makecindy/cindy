@@ -430,8 +430,12 @@
       "MIGRATION_TASK_MOVED": "Diese Aufgabe läuft bereits auf einem anderen Computer weiter.",
       "MIGRATION_FEISHU_TASK": "Aufgaben aus einem Feishu / Lark-Chat lassen sich noch nicht verschieben: Ihre Nachrichten kämen weiter auf diesem Computer an.",
       "MIGRATION_KEPT_HERE": "Du hast vor Ende der Runde eine neue Nachricht gesendet, deshalb bleibt die Aufgabe hier.",
-      "MIGRATION_TARGET_UNREACHABLE": "Der andere Computer ist nicht erreichbar, daher lässt sich nicht bestätigen, ob er die Aufgabe hat. Versuche es erneut, sobald er online ist.",
-      "MIGRATION_HOST_NOT_READY": "Cindy startet noch. Versuche es gleich noch einmal.",
+      "MIGRATION_TARGET_UNREACHABLE": "Der andere Computer ist nicht erreichbar. Versuche es erneut, sobald er online ist.",
+      "MIGRATION_HOST_NOT_READY": "Cindy startet gerade oder wird gewartet. Versuche es gleich noch einmal.",
+      "MIGRATION_ACCESS_REVOKED": "Du darfst den anderen Computer nicht mehr steuern. Stelle den Zugriff wieder her und versuche es erneut.",
+      "MIGRATION_TARGET_UNKNOWN": "Das Ziel konnte nicht überprüft werden. Prüfe, ob der andere Computer verfügbar ist, und versuche es erneut.",
+      "MIGRATION_TASK_BOUND": "Nicht alle Verknüpfungen lassen sich mit der Aufgabe verschieben. Prüfe die Automatisierungen und das Ziel und versuche es erneut.",
+      "MIGRATION_TRANSFER_FAILED": "Der Vorgang wurde unterbrochen. Prüfe die Verbindung beider Computer und versuche es erneut.",
       "MIGRATION_TARGET_NOT_READY": "Die Aufgabe ist auf diesem Computer noch nicht bereit. Versuche es gleich noch einmal."
     },
     "skippedMore_one": "{{count}} weitere nicht aufgeführt.",
@@ -2430,7 +2434,8 @@
         "manageKeysTip": "SSH-Schlüssel ohne bestimmten Host durchsuchen, generieren oder entsperren",
         "pickKey": "Aus lokalen Schlüsseln auswählen",
         "autoConnect": "Automatisch verbinden",
-        "autoConnectTip": "Wenn aktiviert, verbindet sich {{appName}} beim Start mit diesem Host."
+        "autoConnectTip": "Wenn aktiviert, verbindet sich {{appName}} beim Start mit diesem Host.",
+        "autoConnectClientModeTip": "Die automatische Verbindung lässt sich nur in der eigenständig laufenden {{appName}}-Desktop-App einstellen."
       },
       "edit": {
         "title": "{{id}} bearbeiten",
@@ -14748,7 +14753,8 @@
         "sending": "Wird gesendet…",
         "failed": "Nicht gesendet",
         "edit": "Bearbeiten",
-        "editBlocked": "Sende oder leere zuerst die Eingabe, bevor du diese Nachricht bearbeitest."
+        "editBlocked": "Sende oder leere zuerst die Eingabe, bevor du diese Nachricht bearbeitest.",
+        "waitingForFailed": "Eine frühere Nachricht konnte nicht gesendet werden. Diese Nachricht wartet."
       },
       "quote": {
         "replyingTo": "Zitat von {{name}}",
@@ -18930,6 +18936,10 @@
       "onDemandHint": "Starte den Chat direkt. Ein separater Arbeitsbereich entsteht erst, wenn die Aufgabe das Projekt benötigt.",
       "immediateHint": "Ein separater Arbeitsbereich wird vor Aufgabenbeginn eingerichtet.",
       "slowProjectHint": "Dieses Projekt braucht Zeit. Wir empfehlen die Einrichtung bei Bedarf.",
+      "globalDefault": "Globaler Standard",
+      "followsDefault": "Dieses Projekt nutzt den Standard",
+      "projectOverride": "Eigene Projekteinstellung",
+      "followDefault": "Standard verwenden",
       "perProjectScopeHint": "Pro Projekt gespeichert",
       "compareExistingTitle": "Bestehendes Worktree",
       "compareExistingNote": "In bestehender Kopie inkl. uncommitteter Änderungen weiterarbeiten",
@@ -20687,6 +20697,7 @@
       "unsupported": "Der Agent dieser Aufgabe läuft in einer anderen Ausführungsumgebung. Nebenchats sind hier noch nicht verfügbar.",
       "updateHost": "Aktualisiere den Computer, auf dem diese Aufgabe läuft, um einen Nebenchat zu öffnen.",
       "failed": "Der Nebenchat konnte nicht geöffnet werden. Versuch es erneut.",
+      "historyUnavailable": "Der Verlauf dieser Aufgabe ist derzeit nicht verfügbar, daher lässt sich hier kein Nebenchat öffnen. Schließ zuerst eine neue Antwort in der Hauptaufgabe ab oder starte eine neue Aufgabe.",
       "mainTaskOnly": "Öffne einen Nebenchat aus der Hauptaufgabe.",
       "sharedTaskUnavailable": "Nebenchats sind in geteilten Aufgaben nicht verfügbar.",
       "archivedTask": "Hebe die Archivierung dieser Aufgabe auf, um einen Nebenchat zu öffnen.",

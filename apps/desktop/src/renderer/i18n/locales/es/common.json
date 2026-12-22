@@ -435,8 +435,12 @@
       "MIGRATION_TASK_MOVED": "Esta tarea ya continúa en otra computadora.",
       "MIGRATION_FEISHU_TASK": "Las tareas de una conversación de Feishu / Lark aún no se pueden mover: sus mensajes seguirían llegando a esta computadora.",
       "MIGRATION_KEPT_HERE": "Enviaste un mensaje nuevo antes de que terminara el turno, así que la tarea se quedó aquí.",
-      "MIGRATION_TARGET_UNREACHABLE": "No se puede conectar con la otra computadora para confirmar si tiene la tarea. Inténtalo de nuevo cuando esté en línea.",
-      "MIGRATION_HOST_NOT_READY": "Cindy aún se está iniciando. Inténtalo de nuevo en un momento.",
+      "MIGRATION_TARGET_UNREACHABLE": "No se puede conectar con la otra computadora. Inténtalo de nuevo cuando esté en línea.",
+      "MIGRATION_HOST_NOT_READY": "Cindy se está iniciando o está en mantenimiento. Inténtalo de nuevo en un momento.",
+      "MIGRATION_ACCESS_REVOKED": "Ya no tienes permiso para controlar la otra computadora. Restablece el acceso antes de volver a mover la tarea.",
+      "MIGRATION_TARGET_UNKNOWN": "No se pudo verificar el destino. Comprueba que el otro equipo esté disponible y vuelve a intentarlo.",
+      "MIGRATION_TASK_BOUND": "Algunos elementos vinculados a la tarea no se pueden mover con ella. Revisa las automatizaciones y el objetivo e inténtalo de nuevo.",
+      "MIGRATION_TRANSFER_FAILED": "Se interrumpió el traslado. Comprueba la conexión de ambas computadoras e inténtalo de nuevo.",
       "MIGRATION_TARGET_NOT_READY": "La tarea aún no está lista en esa computadora. Inténtalo de nuevo en un momento."
     },
     "skippedMore_one": "{{count}} más sin mostrar.",
@@ -2478,7 +2482,8 @@
         "manageKeysTip": "Explora, genera o desbloquea claves SSH sin necesidad de un host específico",
         "pickKey": "Elegir entre claves locales",
         "autoConnect": "Conexión automática",
-        "autoConnectTip": "Cuando esté habilitado, {{appName}} se conectará a este host al iniciarse."
+        "autoConnectTip": "Cuando esté habilitado, {{appName}} se conectará a este host al iniciarse.",
+        "autoConnectClientModeTip": "La conexión automática solo se puede configurar en la aplicación de escritorio de {{appName}} cuando se ejecuta por su cuenta."
       },
       "edit": {
         "title": "Editar {{id}}",
@@ -14874,7 +14879,8 @@
         "sending": "Enviando…",
         "failed": "No enviado",
         "edit": "Editar",
-        "editBlocked": "Primero envía o borra lo que está en el campo de entrada y luego edita este mensaje."
+        "editBlocked": "Primero envía o borra lo que está en el campo de entrada y luego edita este mensaje.",
+        "waitingForFailed": "No se pudo enviar un mensaje anterior. Este mensaje está en espera."
       },
       "quote": {
         "replyingTo": "Citando a {{name}}",
@@ -19107,6 +19113,10 @@
       "onDemandHint": "Empieza a chatear. Se creará un espacio independiente cuando la tarea necesite el proyecto.",
       "immediateHint": "Se preparará un espacio independiente antes de iniciar la tarea.",
       "slowProjectHint": "Este proyecto tarda en prepararse. Recomendamos crearlo bajo demanda.",
+      "globalDefault": "Opción predeterminada global",
+      "followsDefault": "Este proyecto usa la opción global",
+      "projectOverride": "Ajuste propio del proyecto",
+      "followDefault": "Usar opción global",
       "perProjectScopeHint": "Guardado por proyecto",
       "compareExistingTitle": "worktree existente",
       "compareExistingNote": "Sigue en la copia existente conservando cambios sin confirmar",
@@ -20903,6 +20913,7 @@
       "unsupported": "El Agent de esta tarea se ejecuta en otro entorno. El chat secundario aún no está disponible aquí.",
       "updateHost": "Actualiza la computadora que ejecuta esta tarea para abrir un chat secundario.",
       "failed": "No se pudo abrir el chat secundario. Inténtalo de nuevo.",
+      "historyUnavailable": "El estado del historial de esta tarea no está disponible, por lo que no se puede abrir un chat secundario desde aquí. Completa una nueva respuesta en la tarea principal o inicia una nueva tarea.",
       "mainTaskOnly": "Abre un chat secundario desde la tarea principal.",
       "sharedTaskUnavailable": "Los chats secundarios no están disponibles en tareas compartidas.",
       "archivedTask": "Desarchiva esta tarea para abrir un chat secundario.",

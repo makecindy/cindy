@@ -435,8 +435,12 @@
       "MIGRATION_TASK_MOVED": "Cette tâche se poursuit déjà sur un autre ordinateur.",
       "MIGRATION_FEISHU_TASK": "Les tâches issues d’une conversation Feishu / Lark ne peuvent pas encore être déplacées : leurs messages continueraient d’arriver sur cet ordinateur.",
       "MIGRATION_KEPT_HERE": "Vous avez envoyé un nouveau message avant la fin du tour, la tâche est donc restée ici.",
-      "MIGRATION_TARGET_UNREACHABLE": "L’autre ordinateur est injoignable, impossible de confirmer s’il a reçu la tâche. Réessayez une fois qu’il est en ligne.",
-      "MIGRATION_HOST_NOT_READY": "Cindy est encore en cours de démarrage. Réessayez dans un instant.",
+      "MIGRATION_TARGET_UNREACHABLE": "L’autre ordinateur est injoignable. Réessayez une fois qu’il est en ligne.",
+      "MIGRATION_HOST_NOT_READY": "Cindy est en cours de démarrage ou de maintenance. Réessayez dans un instant.",
+      "MIGRATION_ACCESS_REVOKED": "Vous n’avez plus le droit de contrôler l’autre ordinateur. Rétablissez l’accès avant de déplacer à nouveau la tâche.",
+      "MIGRATION_TARGET_UNKNOWN": "Impossible de vérifier la destination. Vérifiez que l’autre ordinateur est disponible et réessayez.",
+      "MIGRATION_TASK_BOUND": "Certains éléments liés à la tâche ne peuvent pas être déplacés avec elle. Vérifiez les automatisations et l’objectif, puis réessayez.",
+      "MIGRATION_TRANSFER_FAILED": "Le déplacement a été interrompu. Vérifiez la connexion des deux ordinateurs, puis réessayez.",
       "MIGRATION_TARGET_NOT_READY": "La tâche n’est pas encore prête sur cet ordinateur. Réessayez dans un instant."
     },
     "skippedMore_one": "{{count}} autre élément non listé.",
@@ -2478,7 +2482,8 @@
         "manageKeysTip": "Parcourir, générer ou déverrouiller des clés SSH sans passer par un hôte précis",
         "pickKey": "Choisir parmi les clés locales",
         "autoConnect": "Connexion automatique",
-        "autoConnectTip": "Si cette option est activée, {{appName}} se connectera à cet hôte au démarrage."
+        "autoConnectTip": "Si cette option est activée, {{appName}} se connectera à cet hôte au démarrage.",
+        "autoConnectClientModeTip": "La connexion automatique se règle uniquement dans l’application de bureau {{appName}} lorsqu’elle s’exécute seule."
       },
       "edit": {
         "title": "Modifier {{id}}",
@@ -14874,7 +14879,8 @@
         "sending": "Envoi…",
         "failed": "Non envoyé",
         "edit": "Modifier",
-        "editBlocked": "Envoyez ou effacez d'abord le contenu de la zone de saisie, puis modifiez ce message."
+        "editBlocked": "Envoyez ou effacez d'abord le contenu de la zone de saisie, puis modifiez ce message.",
+        "waitingForFailed": "Un message précédent n'a pas pu être envoyé. Ce message est en attente."
       },
       "quote": {
         "replyingTo": "Citation de {{name}}",
@@ -19107,6 +19113,10 @@
       "onDemandHint": "Commencez à discuter. Un espace distinct sera créé dès que la tâche nécessitera le projet.",
       "immediateHint": "Un espace distinct sera préparé avant le début de la tâche.",
       "slowProjectHint": "Ce projet prend du temps à préparer. Privilégiez la création à la demande.",
+      "globalDefault": "Réglage par défaut",
+      "followsDefault": "Ce projet suit le réglage global",
+      "projectOverride": "Réglage propre au projet",
+      "followDefault": "Rétablir le réglage global",
       "perProjectScopeHint": "Mémorisé par projet",
       "compareExistingTitle": "worktree existant",
       "compareExistingNote": "Poursuit dans la copie existante avec vos modifications non validées",
@@ -20903,6 +20913,7 @@
       "unsupported": "L'Agent de cette tâche s'exécute dans un autre environnement d'exécution. La conversation annexe n'est pas encore disponible ici.",
       "updateHost": "Mettez à jour l'ordinateur qui exécute cette tâche pour ouvrir une conversation annexe.",
       "failed": "Impossible d'ouvrir la conversation annexe. Veuillez réessayer.",
+      "historyUnavailable": "L’état de l’historique de cette tâche est indisponible, impossible d’ouvrir une conversation annexe depuis ce point. Attendez une nouvelle réponse terminée dans la tâche principale ou créez une nouvelle tâche.",
       "mainTaskOnly": "Ouvrez une conversation annexe depuis la tâche principale.",
       "sharedTaskUnavailable": "Les conversations annexes ne sont pas disponibles dans les tâches partagées.",
       "archivedTask": "Désarchivez cette tâche pour ouvrir une conversation annexe.",

@@ -430,8 +430,12 @@
       "MIGRATION_TASK_MOVED": "이 작업은 이미 다른 컴퓨터에서 계속되고 있습니다.",
       "MIGRATION_FEISHU_TASK": "Feishu / Lark 대화에서 온 작업은 아직 옮길 수 없습니다. 메시지가 계속 이 컴퓨터로 오기 때문입니다.",
       "MIGRATION_KEPT_HERE": "차례가 끝나기 전에 새 메시지를 보내 작업이 여기에 남았습니다.",
-      "MIGRATION_TARGET_UNREACHABLE": "다른 컴퓨터에 연결할 수 없어 작업을 받았는지 확인할 수 없습니다. 온라인이 되면 다시 시도하세요.",
-      "MIGRATION_HOST_NOT_READY": "Cindy가 아직 시작 중입니다. 잠시 후 다시 시도하세요.",
+      "MIGRATION_TARGET_UNREACHABLE": "다른 컴퓨터에 연결할 수 없습니다. 온라인이 되면 다시 시도하세요.",
+      "MIGRATION_HOST_NOT_READY": "Cindy가 시작 중이거나 점검 중입니다. 잠시 후 다시 시도하세요.",
+      "MIGRATION_ACCESS_REVOKED": "다른 컴퓨터를 제어할 권한이 없습니다. 다시 권한을 받은 후 작업을 이동하세요.",
+      "MIGRATION_TARGET_UNKNOWN": "이동 대상의 상태를 확인할 수 없습니다. 상대 컴퓨터를 사용할 수 있는지 확인한 후 다시 시도하세요.",
+      "MIGRATION_TASK_BOUND": "작업과 함께 이동할 수 없는 연결 항목이 있습니다. 자동화와 목표를 확인한 후 다시 시도하세요.",
+      "MIGRATION_TRANSFER_FAILED": "이동이 중단되었습니다. 두 컴퓨터의 연결을 확인한 후 다시 시도하세요.",
       "MIGRATION_TARGET_NOT_READY": "그 컴퓨터에서 작업이 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요."
     },
     "skippedMore_one": "{{count}}개 항목은 표시되지 않았습니다.",
@@ -2392,7 +2396,8 @@
         "manageKeysTip": "특정 호스트 없이 SSH 키를 탐색·생성·잠금 해제할 수 있습니다",
         "pickKey": "로컬 키에서 선택",
         "autoConnect": "자동 연결",
-        "autoConnectTip": "활성화하면 {{appName}} 시작 시 이 호스트에 자동으로 연결됩니다."
+        "autoConnectTip": "활성화하면 {{appName}} 시작 시 이 호스트에 자동으로 연결됩니다.",
+        "autoConnectClientModeTip": "자동 연결은 단독으로 실행 중인 {{appName}} 데스크톱 앱에서만 설정할 수 있습니다."
       },
       "edit": {
         "title": "{{id}} 편집",
@@ -14678,7 +14683,8 @@
         "sending": "전송 중…",
         "failed": "보내지 못했습니다",
         "edit": "편집",
-        "editBlocked": "입력란에 내용이 있습니다. 먼저 보내거나 지운 다음 이 메시지를 편집하세요"
+        "editBlocked": "입력란에 내용이 있습니다. 먼저 보내거나 지운 다음 이 메시지를 편집하세요",
+        "waitingForFailed": "이전 메시지를 보내지 못해 이 메시지가 대기 중입니다."
       },
       "quote": {
         "replyingTo": "{{name}} 인용",
@@ -18831,6 +18837,10 @@
       "onDemandHint": "대화를 먼저 시작하고 프로젝트 작업이 필요할 때 별도의 작업 공간을 만듭니다.",
       "immediateHint": "작업을 시작하기 전에 별도의 작업 공간을 준비합니다.",
       "slowProjectHint": "준비에 시간이 걸리는 프로젝트입니다. 필요할 때 생성을 권장합니다.",
+      "globalDefault": "전체 기본값",
+      "followsDefault": "이 프로젝트는 기본값 사용 중",
+      "projectOverride": "프로젝트별 설정 사용 중",
+      "followDefault": "기본값 사용",
       "perProjectScopeHint": "프로젝트별로 저장",
       "compareExistingTitle": "기존 worktree",
       "compareExistingNote": "커밋하지 않은 변경을 유지하며 이어서 작업",
@@ -20609,6 +20619,7 @@
       "unsupported": "이 작업의 Agent는 다른 실행 환경에서 실행됩니다. 여기서는 아직 사이드 채팅을 사용할 수 없습니다.",
       "updateHost": "작업을 실행하는 컴퓨터를 업데이트한 후 다시 시도해 주세요.",
       "failed": "사이드 채팅을 열지 못했습니다. 다시 시도해 주세요.",
+      "historyUnavailable": "이 작업의 기록 상태를 사용할 수 없어 여기에서 사이드 채팅을 열 수 없습니다. 메인 작업에서 새 답변을 완료한 뒤 열거나 새 작업을 시작하세요.",
       "mainTaskOnly": "메인 작업에서 사이드 채팅을 열어 주세요.",
       "sharedTaskUnavailable": "공유 작업에서는 사이드 채팅을 사용할 수 없습니다.",
       "archivedTask": "이 작업의 보관을 취소한 후 사이드 채팅을 열어 주세요.",

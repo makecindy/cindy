@@ -430,8 +430,12 @@
       "MIGRATION_TASK_MOVED": "此任務已移到另一台電腦繼續。",
       "MIGRATION_FEISHU_TASK": "來自飛書對話的任務暫時不能移動：飛書訊息仍會傳到這台電腦。",
       "MIGRATION_KEPT_HERE": "這一輪結束前你傳送了新訊息，任務已留在這裡。",
-      "MIGRATION_TARGET_UNREACHABLE": "連不上另一台電腦，無法確認它是否已收到任務。請等它上線後重試。",
-      "MIGRATION_HOST_NOT_READY": "Cindy 還在啟動，請稍後重試。",
+      "MIGRATION_TARGET_UNREACHABLE": "連不上另一台電腦。請等它上線後重試。",
+      "MIGRATION_HOST_NOT_READY": "Cindy 正在啟動或維護中，請稍後重試。",
+      "MIGRATION_ACCESS_REVOKED": "已失去對另一台電腦的控制權限。請重新授權後再移動。",
+      "MIGRATION_TARGET_UNKNOWN": "無法確認移動目的地的狀態。請確認另一台電腦可用後再試。",
+      "MIGRATION_TASK_BOUND": "任務有無法一起移動的繫結。請檢查自動化和目標後重試。",
+      "MIGRATION_TRANSFER_FAILED": "移動中斷了。請檢查兩台電腦的連線後重試。",
       "MIGRATION_TARGET_NOT_READY": "任務在那台電腦上還沒準備好，請稍後重試。"
     },
     "skippedMore_one": "另有 {{count}} 項未列出。",
@@ -2392,7 +2396,8 @@
         "manageKeysTip": "不繫結具體主機就能瀏覽/生成/解鎖本地 SSH 金鑰",
         "pickKey": "從本地金鑰選一把",
         "autoConnect": "自動連線",
-        "autoConnectTip": "勾選後，{{appName}} 啟動時會自動連線此遠端。"
+        "autoConnectTip": "勾選後，{{appName}} 啟動時會自動連線此遠端。",
+        "autoConnectClientModeTip": "自動連線只能在單獨執行的 {{appName}} 電腦端中設定。"
       },
       "edit": {
         "title": "編輯 {{id}}",
@@ -14678,7 +14683,8 @@
         "sending": "傳送中…",
         "failed": "沒有送出",
         "edit": "編輯",
-        "editBlocked": "輸入框裡還有內容，先送出或清空，再編輯這則訊息"
+        "editBlocked": "輸入框裡還有內容，先送出或清空，再編輯這則訊息",
+        "waitingForFailed": "前面的訊息未能送出，這則訊息正在等待。"
       },
       "quote": {
         "replyingTo": "引用 {{name}}",
@@ -18831,6 +18837,10 @@
       "onDemandHint": "先開始對話，需要操作專案時再建立獨立工作區。",
       "immediateHint": "開始任務前先準備好獨立工作區。",
       "slowProjectHint": "這個專案準備較慢，建議按需建立。",
+      "globalDefault": "全域預設",
+      "followsDefault": "此專案跟隨全域設定",
+      "projectOverride": "此專案已單獨設定",
+      "followDefault": "恢復跟隨",
       "perProjectScopeHint": "僅對此專案記住",
       "compareExistingTitle": "已有 worktree",
       "compareExistingNote": "進入原目錄接著改，保留未提交改動",
@@ -20609,6 +20619,7 @@
       "unsupported": "此 Agent 的遠端任務暫不支援側邊追問。",
       "updateHost": "請先更新執行任務的電腦，再開啟側邊追問。",
       "failed": "開啟側邊追問失敗，請稍後重試。",
+      "historyUnavailable": "目前歷史狀態無法使用，無法從這裡開啟側邊追問。可在主任務完成新一輪回答後再開啟，或新建任務繼續。",
       "mainTaskOnly": "請從主任務開啟側邊追問。",
       "sharedTaskUnavailable": "共享任務不支援側邊追問",
       "archivedTask": "請先取消歸檔，再開啟側邊追問",

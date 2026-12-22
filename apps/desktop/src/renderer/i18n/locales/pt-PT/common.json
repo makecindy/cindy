@@ -435,8 +435,12 @@
       "MIGRATION_TASK_MOVED": "Esta tarefa já continua noutro computador.",
       "MIGRATION_FEISHU_TASK": "As tarefas de uma conversa do Feishu / Lark ainda não podem ser movidas: as mensagens continuariam a chegar a este computador.",
       "MIGRATION_KEPT_HERE": "Enviou uma nova mensagem antes de a ronda terminar, por isso a tarefa ficou aqui.",
-      "MIGRATION_TARGET_UNREACHABLE": "Não é possível contactar o outro computador para confirmar se tem a tarefa. Tente novamente quando estiver online.",
-      "MIGRATION_HOST_NOT_READY": "O Cindy ainda está a iniciar. Tente novamente daqui a pouco.",
+      "MIGRATION_TARGET_UNREACHABLE": "Não é possível contactar o outro computador. Tente novamente quando estiver online.",
+      "MIGRATION_HOST_NOT_READY": "O Cindy está a iniciar ou em manutenção. Tente novamente dentro de instantes.",
+      "MIGRATION_ACCESS_REVOKED": "Deixou de ter permissão para controlar o outro computador. Restabeleça o acesso antes de voltar a mover a tarefa.",
+      "MIGRATION_TARGET_UNKNOWN": "Não foi possível verificar o destino. Verifique se o outro computador está disponível e tente novamente.",
+      "MIGRATION_TASK_BOUND": "Alguns itens associados à tarefa não podem ser movidos com ela. Verifique as automatizações e o objetivo e tente novamente.",
+      "MIGRATION_TRANSFER_FAILED": "A transferência foi interrompida. Verifique a ligação dos dois computadores e tente novamente.",
       "MIGRATION_TARGET_NOT_READY": "A tarefa ainda não está pronta nesse computador. Tente novamente daqui a pouco."
     },
     "skippedMore_one": "Mais {{count}} não indicados.",
@@ -2478,7 +2482,8 @@
         "manageKeysTip": "Procurar, gerar ou desbloquear chaves SSH sem precisar de um anfitrião específico",
         "pickKey": "Escolher entre as chaves locais",
         "autoConnect": "Ligação automática",
-        "autoConnectTip": "Quando ativada, {{appName}} liga-se a este anfitrião ao iniciar."
+        "autoConnectTip": "Quando ativada, {{appName}} liga-se a este anfitrião ao iniciar.",
+        "autoConnectClientModeTip": "A ligação automática só pode ser configurada na aplicação de computador da {{appName}} a ser executada sozinha."
       },
       "edit": {
         "title": "Editar {{id}}",
@@ -14874,7 +14879,8 @@
         "sending": "A enviar…",
         "failed": "Não enviado",
         "edit": "Editar",
-        "editBlocked": "Envie ou limpe primeiro o conteúdo do campo de entrada e depois edite esta mensagem."
+        "editBlocked": "Envie ou limpe primeiro o conteúdo do campo de entrada e depois edite esta mensagem.",
+        "waitingForFailed": "Não foi possível enviar uma mensagem anterior. Esta mensagem está em espera."
       },
       "quote": {
         "replyingTo": "A citar {{name}}",
@@ -19107,6 +19113,10 @@
       "onDemandHint": "Comece já a conversar. Será criado um espaço separado quando a tarefa precisar do projeto.",
       "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
       "slowProjectHint": "Este projeto demora a ficar pronto. Recomendamos a criação a pedido.",
+      "globalDefault": "Predefinição global",
+      "followsDefault": "Este projeto usa a predefinição global",
+      "projectOverride": "Configuração do projeto",
+      "followDefault": "Usar predefinição",
       "perProjectScopeHint": "Guardado por projeto",
       "compareExistingTitle": "Worktree existente",
       "compareExistingNote": "Continua na cópia existente mantendo alterações por confirmar",
@@ -20903,6 +20913,7 @@
       "unsupported": "O Agent desta tarefa é executado noutro ambiente de execução. A conversa paralela ainda não está disponível aqui.",
       "updateHost": "Atualize o computador que executa esta tarefa para abrir uma conversa paralela.",
       "failed": "Não foi possível abrir a conversa paralela. Tente novamente.",
+      "historyUnavailable": "O estado do histórico desta tarefa não está disponível, pelo que não é possível abrir uma conversa paralela a partir daqui. Conclua primeiro uma nova resposta na tarefa principal ou inicie uma nova tarefa.",
       "mainTaskOnly": "Abra uma conversa paralela a partir da tarefa principal.",
       "sharedTaskUnavailable": "As conversas paralelas não estão disponíveis em tarefas partilhadas.",
       "archivedTask": "Desarquive esta tarefa para abrir uma conversa paralela.",

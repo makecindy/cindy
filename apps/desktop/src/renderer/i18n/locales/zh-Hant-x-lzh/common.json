@@ -430,8 +430,12 @@
       "MIGRATION_TASK_MOVED": "此差事已移至他機續行。",
       "MIGRATION_FEISHU_TASK": "自飛書言談而來之差事暫不可移：飛書之訊仍至此機。",
       "MIGRATION_KEPT_HERE": "此輪未畢而汝發新訊，差事故留於此。",
-      "MIGRATION_TARGET_UNREACHABLE": "不能達他機，未能確知其已受差事否。請待其上線後再試。",
-      "MIGRATION_HOST_NOT_READY": "Cindy 方啟，請稍後再試。",
+      "MIGRATION_TARGET_UNREACHABLE": "他機未通，待其上線再試。",
+      "MIGRATION_HOST_NOT_READY": "Cindy 方啟或正修護，稍後再試。",
+      "MIGRATION_ACCESS_REVOKED": "已無權操控他機，重獲許可後再移。",
+      "MIGRATION_TARGET_UNKNOWN": "遷往之處，狀態未明。請查彼機可用與否，再試。",
+      "MIGRATION_TASK_BOUND": "差事有所繫，未能同移。請查自動化與目標後再試。",
+      "MIGRATION_TRANSFER_FAILED": "移送中斷，請查兩機之連線後再試。",
       "MIGRATION_TARGET_NOT_READY": "差事於彼機尚未備，請稍後再試。"
     },
     "skippedMore_one": "另有 {{count}} 項未列。",
@@ -2392,7 +2396,8 @@
         "manageKeysTip": "不繫特定主機，亦可瀏覽／生成／解鎖本地 SSH 金鑰",
         "pickKey": "擇本地金鑰",
         "autoConnect": "自連",
-        "autoConnectTip": "勾之，則 {{appName}} 啟動時自連此遠端。"
+        "autoConnectTip": "勾之，則 {{appName}} 啟動時自連此遠端。",
+        "autoConnectClientModeTip": "自連唯可於單獨執行之 {{appName}} 電腦端設之。"
       },
       "edit": {
         "title": "修 {{id}}",
@@ -14678,7 +14683,8 @@
         "sending": "方遣…",
         "failed": "未遣出",
         "edit": "修",
-        "editBlocked": "輸入框中尚有內容，先遣出或清空，再修此訊"
+        "editBlocked": "輸入框中尚有內容，先遣出或清空，再修此訊",
+        "waitingForFailed": "前訊未能遣出，此訊方俟。"
       },
       "quote": {
         "replyingTo": "引 {{name}}",
@@ -18831,6 +18837,10 @@
       "onDemandHint": "先交談，及需用專案，乃建獨立工作區。",
       "immediateHint": "先備獨立工作區，再啟任務。",
       "slowProjectHint": "此專案備之甚久，宜需時乃建。",
+      "globalDefault": "諸案通例",
+      "followsDefault": "本案從通例",
+      "projectOverride": "本案別定",
+      "followDefault": "復從通例",
       "perProjectScopeHint": "僅記於本案",
       "compareExistingTitle": "已有 worktree",
       "compareExistingNote": "入舊副本續改，留未提交改動",
@@ -20601,6 +20611,7 @@
       "unsupported": "此 Agent 之遠端差事暫不支援旁問。",
       "updateHost": "請先更新行差事之機，再開旁問。",
       "failed": "旁問未能開，請稍後再試。",
+      "historyUnavailable": "此間舊錄已不可繼，未可由此開旁問。宜俟主差事再答一回，或新開差事以續。",
       "mainTaskOnly": "請自主差事開旁問。",
       "sharedTaskUnavailable": "共事不可開旁問。",
       "archivedTask": "請先解封存，再開旁問。",

@@ -430,8 +430,12 @@
       "MIGRATION_TASK_MOVED": "Tugas ini sudah berlanjut di komputer lain.",
       "MIGRATION_FEISHU_TASK": "Tugas dari percakapan Feishu / Lark belum bisa dipindahkan: pesannya akan tetap masuk ke komputer ini.",
       "MIGRATION_KEPT_HERE": "Kamu mengirim pesan baru sebelum giliran selesai, jadi tugas tetap di sini.",
-      "MIGRATION_TARGET_UNREACHABLE": "Tidak bisa menghubungi komputer lain untuk memastikan apakah tugas sudah ada di sana. Coba lagi setelah komputer itu online.",
-      "MIGRATION_HOST_NOT_READY": "Cindy masih dimulai. Coba lagi sebentar lagi.",
+      "MIGRATION_TARGET_UNREACHABLE": "Komputer lain tidak dapat dihubungi. Coba lagi setelah komputer itu online.",
+      "MIGRATION_HOST_NOT_READY": "Cindy sedang dimulai atau dalam pemeliharaan. Coba lagi sebentar lagi.",
+      "MIGRATION_ACCESS_REVOKED": "Anda tidak lagi memiliki izin untuk mengontrol komputer lain. Pulihkan akses sebelum memindahkan tugas lagi.",
+      "MIGRATION_TARGET_UNKNOWN": "Tujuan pemindahan tidak dapat diverifikasi. Pastikan komputer lain tersedia, lalu coba lagi.",
+      "MIGRATION_TASK_BOUND": "Beberapa item yang tertaut ke tugas ini tidak bisa ikut dipindahkan. Periksa otomatisasi dan tujuan, lalu coba lagi.",
+      "MIGRATION_TRANSFER_FAILED": "Pemindahan terhenti. Periksa koneksi kedua komputer, lalu coba lagi.",
       "MIGRATION_TARGET_NOT_READY": "Tugas belum siap di komputer itu. Coba lagi sebentar lagi."
     },
     "skippedMore_one": "{{count}} item lainnya tidak ditampilkan.",
@@ -2427,7 +2431,8 @@
         "manageKeysTip": "Jelajahi, buat, atau buka kunci SSH lokal tanpa perlu host tertentu",
         "pickKey": "Pilih dari kunci lokal",
         "autoConnect": "Sambung otomatis",
-        "autoConnectTip": "Jika dicentang, {{appName}} akan menyambung ke remote ini ketika mulai."
+        "autoConnectTip": "Jika dicentang, {{appName}} akan menyambung ke remote ini ketika mulai.",
+        "autoConnectClientModeTip": "Sambung otomatis hanya bisa diatur di aplikasi desktop {{appName}} yang berjalan sendiri."
       },
       "edit": {
         "title": "Ubah {{id}}",
@@ -14731,7 +14736,8 @@
         "sending": "Mengirim…",
         "failed": "Tidak terkirim",
         "edit": "Ubah",
-        "editBlocked": "Masih ada isi di kotak input. Kirim atau kosongkan dulu, lalu ubah pesan ini."
+        "editBlocked": "Masih ada isi di kotak input. Kirim atau kosongkan dulu, lalu ubah pesan ini.",
+        "waitingForFailed": "Pesan sebelumnya tidak dapat dikirim. Pesan ini sedang menunggu."
       },
       "quote": {
         "replyingTo": "Mengutip {{name}}",
@@ -18908,6 +18914,10 @@
       "onDemandHint": "Mulai percakapan sekarang. Ruang kerja terpisah akan dibuat saat tugas memerlukan proyek.",
       "immediateHint": "Siapkan ruang kerja terpisah sebelum tugas dimulai.",
       "slowProjectHint": "Persiapan proyek ini lama. Sebaiknya buat ruang kerja saat diperlukan.",
+      "globalDefault": "Default global",
+      "followsDefault": "Proyek ini mengikuti default global",
+      "projectOverride": "Pengaturan khusus proyek",
+      "followDefault": "Gunakan default",
       "perProjectScopeHint": "Disimpan per proyek",
       "compareExistingTitle": "worktree ada",
       "compareExistingNote": "Lanjutkan di salinan yang ada beserta perubahan belum commit",
@@ -20702,6 +20712,7 @@
       "unsupported": "Agent tugas ini berjalan di lingkungan eksekusi lain; obrolan samping belum didukung di sini.",
       "updateHost": "Perbarui dulu komputer yang menjalankan tugas ini, lalu buka obrolan samping.",
       "failed": "Gagal membuka obrolan samping. Coba lagi nanti.",
+      "historyUnavailable": "Status riwayat tugas ini tidak tersedia, sehingga obrolan samping tidak dapat dibuka dari sini. Selesaikan balasan baru di tugas utama terlebih dahulu, atau mulai tugas baru.",
       "mainTaskOnly": "Buka obrolan samping dari tugas utama.",
       "sharedTaskUnavailable": "Tugas bersama tidak mendukung obrolan samping",
       "archivedTask": "Batalkan pengarsipan dulu, lalu buka obrolan samping",

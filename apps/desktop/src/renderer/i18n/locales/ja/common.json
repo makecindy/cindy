@@ -430,8 +430,12 @@
       "MIGRATION_TASK_MOVED": "このタスクはすでに別のコンピューターで続いています。",
       "MIGRATION_FEISHU_TASK": "Feishu / Lark の会話から来たタスクはまだ移動できません。メッセージが引き続きこのコンピューターに届くためです。",
       "MIGRATION_KEPT_HERE": "ターンが終わる前に新しいメッセージが送られたため、タスクはここに残りました。",
-      "MIGRATION_TARGET_UNREACHABLE": "移動先のコンピューターに接続できず、タスクを受け取ったか確認できません。オンラインになってから再試行してください。",
-      "MIGRATION_HOST_NOT_READY": "Cindy はまだ起動中です。少し待ってから再試行してください。",
+      "MIGRATION_TARGET_UNREACHABLE": "移動先のコンピューターに接続できません。オンラインになってから再試行してください。",
+      "MIGRATION_HOST_NOT_READY": "Cindy は起動中またはメンテナンス中です。しばらくしてから再試行してください。",
+      "MIGRATION_ACCESS_REVOKED": "移動先のコンピューターを操作する権限がありません。再度許可を得てからタスクを移動してください。",
+      "MIGRATION_TARGET_UNKNOWN": "移動先の状態を確認できません。相手のコンピューターが利用できることを確認してから再試行してください。",
+      "MIGRATION_TASK_BOUND": "タスクと一緒に移動できない項目があります。自動化と目標を確認して再試行してください。",
+      "MIGRATION_TRANSFER_FAILED": "移動が中断されました。両方のコンピューターの接続を確認して再試行してください。",
       "MIGRATION_TARGET_NOT_READY": "そのコンピューターではタスクの準備がまだできていません。少し待ってから再試行してください。"
     },
     "skippedMore_one": "ほか {{count}} 件は表示していません。",
@@ -2392,7 +2396,8 @@
         "manageKeysTip": "特定のホストを指定せずに SSH 鍵を参照・生成・アンロックできます",
         "pickKey": "ローカルの鍵から選択",
         "autoConnect": "自動接続",
-        "autoConnectTip": "有効にすると、{{appName}} 起動時に自動接続します。"
+        "autoConnectTip": "有効にすると、{{appName}} 起動時に自動接続します。",
+        "autoConnectClientModeTip": "自動接続は、単独で起動している {{appName}} デスクトップアプリでのみ設定できます。"
       },
       "edit": {
         "title": "{{id}} を編集",
@@ -14678,7 +14683,8 @@
         "sending": "送信中…",
         "failed": "送信できませんでした",
         "edit": "編集",
-        "editBlocked": "入力欄に内容があります。送信するか消してから、このメッセージを編集してください"
+        "editBlocked": "入力欄に内容があります。送信するか消してから、このメッセージを編集してください",
+        "waitingForFailed": "前のメッセージを送信できなかったため、このメッセージは待機中です。"
       },
       "quote": {
         "replyingTo": "{{name}} を引用",
@@ -18831,6 +18837,10 @@
       "onDemandHint": "すぐに会話を始め、プロジェクトの操作が必要になった時点で専用の作業環境を作成します。",
       "immediateHint": "タスク開始前に専用の作業環境を準備します。",
       "slowProjectHint": "準備に時間がかかるため、必要時の作成をおすすめします。",
+      "globalDefault": "全体の既定値",
+      "followsDefault": "このプロジェクトは既定値を使用中",
+      "projectOverride": "プロジェクト固有の設定",
+      "followDefault": "既定値に戻す",
       "perProjectScopeHint": "プロジェクトごとに記憶",
       "compareExistingTitle": "既存 worktree",
       "compareExistingNote": "未コミットの変更を保ったまま続きから作業",
@@ -20609,6 +20619,7 @@
       "unsupported": "この Agent のリモートタスクはサイドチャットに未対応です。",
       "updateHost": "タスクを実行するパソコンを更新してから再度お試しください。",
       "failed": "サイドチャットを開けませんでした。もう一度お試しください。",
+      "historyUnavailable": "この履歴の状態を利用できないため、ここからサイドチャットを開けません。メインタスクで新しい回答を完了してから開くか、新しいタスクを始めてください。",
       "mainTaskOnly": "メインタスクからサイドチャットを開いてください。",
       "sharedTaskUnavailable": "共有タスクではサイドチャットを利用できません。",
       "archivedTask": "このタスクのアーカイブを解除してから、サイドチャットを開いてください。",
