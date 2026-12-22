@@ -39,7 +39,7 @@ export interface GuestAdoptionCoreDeps {
   copyOwnerFiles(fromOwnerId: string, toOwnerId: string, selection: GuestAdoptionFileSelection): Promise<void>;
   discardCopiedOwnerFiles(ownerId: string): Promise<void>;
   forgetCopiedOwnerFiles(ownerId: string): Promise<void>;
-  inspectNativeSubscriptions(ownerId: string): number;
+  inspectNativeSubscriptions(ownerId: string): number | null;
   transferNativeSubscriptions(ownerId: string): boolean;
   keepNativeSubscriptionsWithGuest(ownerId: string): void;
   adoptDatabase(
@@ -181,10 +181,12 @@ function targetHasContent(deps: GuestAdoptionCoreDeps, ownerId: string): boolean
   return deps.countMemoryFiles(ownerId) > 0;
 }
 
-export function inspectGuestAdoptionOffer(
-  deps: GuestAdoptionCoreDeps,
-  ownerId: string,
-): GuestAdoptionOffer | null {
+interface InspectedOffer {
+  offer: GuestAdoptionOffer;
+  subscriptionsUnknown: boolean;
+}
+
+function inspectOffer(deps: GuestAdoptionCoreDeps, ownerId: string): InspectedOffer | null {
   if (!isCloudOwner(deps, ownerId)) return null;
   if (readRecord(deps, ownerId)) return null;
   if (!guestDataBelongsTo(deps, ownerId)) return null;
@@ -193,12 +195,21 @@ export function inspectGuestAdoptionOffer(
   const db = deps.fileExists(guestDb)
     ? deps.readDbSummary(guestDb)
     : { tasks: 0, projects: 0, schedules: 0, partners: 0, customProviders: 0 };
+  const subscriptions = deps.inspectNativeSubscriptions(ownerId);
   const counts: GuestAdoptionCounts = {
     ...db,
     memory: deps.countMemoryFiles(deps.guestOwnerId),
-    nativeSubscriptions: deps.inspectNativeSubscriptions(ownerId),
+    nativeSubscriptions: subscriptions ?? 0,
   };
-  return GUEST_ADOPTION_ITEMS.some((item) => counts[item] > 0) ? { counts } : null;
+  if (!GUEST_ADOPTION_ITEMS.some((item) => counts[item] > 0)) return null;
+  return { offer: { counts }, subscriptionsUnknown: subscriptions === null };
+}
+
+export function inspectGuestAdoptionOffer(
+  deps: GuestAdoptionCoreDeps,
+  ownerId: string,
+): GuestAdoptionOffer | null {
+  return inspectOffer(deps, ownerId)?.offer ?? null;
 }
 
 export function guestAdoptionDefersNativeTransfer(deps: GuestAdoptionCoreDeps, ownerId: string): boolean {
@@ -209,10 +220,11 @@ export function guestAdoptionDefersNativeTransfer(deps: GuestAdoptionCoreDeps, o
 
 function normalizeSelection(
   selection: GuestAdoptionSelection,
-  counts: GuestAdoptionCounts,
+  { offer, subscriptionsUnknown }: InspectedOffer,
 ): GuestAdoptionSelection {
   const normalized = {} as GuestAdoptionSelection;
-  for (const item of GUEST_ADOPTION_ITEMS) normalized[item] = selection[item] && counts[item] > 0;
+  for (const item of GUEST_ADOPTION_ITEMS) normalized[item] = selection[item] && offer.counts[item] > 0;
+  if (subscriptionsUnknown) normalized.nativeSubscriptions = selection.nativeSubscriptions;
   return normalized;
 }
 
@@ -373,16 +385,16 @@ export async function resolveGuestAdoption(
     if (ownsGuestData(deps, ownerId)) deps.keepNativeSubscriptionsWithGuest(ownerId);
     return { kind: 'declined' };
   }
-  let offer: GuestAdoptionOffer | null;
+  let inspected: InspectedOffer | null;
   try {
-    offer = inspectGuestAdoptionOffer(deps, ownerId);
+    inspected = inspectOffer(deps, ownerId);
   } catch (error) {
     if (decision) throw new GuestAdoptionStepError('inspect', guestAdoptionFailureCode(error));
     return { kind: 'not-applicable' };
   }
-  if (!offer) return { kind: 'not-applicable' };
-  if (!decision) return { kind: 'decision-required', offer };
-  const selection = normalizeSelection(decision.selection, offer.counts);
+  if (!inspected) return { kind: 'not-applicable' };
+  if (!decision) return { kind: 'decision-required', offer: inspected.offer };
+  const selection = normalizeSelection(decision.selection, inspected);
   writeRecord(deps, ownerId, 'adopting', selection);
   await applyAdoption(deps, ownerId, selection, false, listener);
   return { kind: 'adopted' };

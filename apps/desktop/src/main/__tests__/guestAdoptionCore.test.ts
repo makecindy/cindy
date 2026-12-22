@@ -384,6 +384,44 @@ describe('resolveGuestAdoption', () => {
     expect(transferNativeSubscriptions).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps the subscription the person picked when the binding file cannot be read on confirm', async () => {
+    const inspectNativeSubscriptions = vi.fn<GuestAdoptionCoreDeps['inspectNativeSubscriptions']>(() => 1);
+    const transferNativeSubscriptions = vi.fn<GuestAdoptionCoreDeps['transferNativeSubscriptions']>(
+      () => false,
+    );
+    const { deps, records } = harness({ inspectNativeSubscriptions, transferNativeSubscriptions });
+    const shown = await resolveGuestAdoption(deps, OWNER, undefined);
+    expect(shown).toMatchObject({ kind: 'decision-required', offer: { counts: { nativeSubscriptions: 1 } } });
+
+    inspectNativeSubscriptions.mockReturnValue(null);
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: true, selection: ALL })).resolves.toEqual({
+      kind: 'adopted',
+    });
+    expect(transferNativeSubscriptions).toHaveBeenCalledWith(OWNER);
+    expect(deps.keepNativeSubscriptionsWithGuest).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)).toMatchObject({
+      status: 'adopted',
+      selection: { nativeSubscriptions: true },
+      nativeTransferPending: true,
+    });
+
+    transferNativeSubscriptions.mockReturnValue(true);
+    await resolveGuestAdoption(deps, OWNER, undefined);
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.nativeTransferPending).toBeUndefined();
+  });
+
+  it('carries no subscription the prompt never showed when the binding file cannot be read', async () => {
+    const { deps, records } = harness({ inspectNativeSubscriptions: () => null });
+    const shown = await resolveGuestAdoption(deps, OWNER, undefined);
+    expect(shown).toMatchObject({ kind: 'decision-required', offer: { counts: { nativeSubscriptions: 0 } } });
+    await resolveGuestAdoption(deps, OWNER, { accept: true, selection: { ...ALL, nativeSubscriptions: false } });
+    expect(deps.transferNativeSubscriptions).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)).toMatchObject({
+      status: 'adopted',
+      selection: { nativeSubscriptions: false },
+    });
+  });
+
   it('never lets a skipped carry strand a subscription that was already moved', async () => {
     const { deps, records } = harness();
     const write = deps.writeRecord;
