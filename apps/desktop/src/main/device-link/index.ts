@@ -1447,6 +1447,7 @@ export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null):
     presenceAvailableByDevice.clear();
     presenceRemoteDesktopByDevice.clear();
   }
+  if (edge?.connected && !wasConnected) expireProviderMetadataFreshness(undefined, getDirectDataDeviceIds());
   broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, {
     status: getDeviceLinkStatus(),
     directDataDeviceIds: getDirectDataDeviceIds(),
