@@ -407,7 +407,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       }
     };
     try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED'); }
-    if (request?.kind === 'open' || answering) {
+    if (unsupported) {
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
     const adapter: PluginCompanionAdapter = {
