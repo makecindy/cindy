@@ -56,6 +56,7 @@ describe('device-link shared contract', () => {
     );
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).not.toContain('maker:companion-cloud:merge-cindy');
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).not.toContain('maker:companion-cloud:merge');
+    expect(isMobileRemoteInvokeChannel('local-db:messages:view-after')).toBe(true);
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain('maker:send');
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain('maker:switch-session-agent');
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain('maker:get-session-agent-switch-intent');

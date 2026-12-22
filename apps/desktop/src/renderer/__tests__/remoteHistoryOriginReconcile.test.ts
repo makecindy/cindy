@@ -350,3 +350,73 @@ describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)'
     makerChatStore.purgeSession(s);
   });
 });
+
+it('caches a missing forward history channel per device and rechecks it after expiry or a peer reconnect', async () => {
+  const firstSession = sid();
+  const sameDeviceSession = sid();
+  const otherDeviceSession = sid();
+  const otherDevice = 'forward-history-device-b';
+  const unsupported = new Set([DEVICE_ID]);
+  let now = Date.now();
+  const time = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  let reset: ((event: { deviceId: string }) => void) | undefined;
+  let reopened: ((event: { deviceId: string }) => void) | undefined;
+  const released = vi.fn();
+  const forwardReads: string[] = [];
+  const remoteInvoke = async (device: string, channel: string, args: unknown[]) => {
+    if (channel === 'local-db:messages:view') return { version: 1, items: [], hasMore: false, nextCursor: null };
+    if (channel !== 'local-db:messages:view-after') return invoke(device, channel, args);
+    forwardReads.push(device);
+    if (unsupported.has(device)) {
+      throw new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'local-db:messages:view-after' not allowed remotely");
+    }
+    return { version: 1, items: [{
+      type: 'messages', key: 'client-target', messages: [dbMessage(String(args[0]), 'target', 'stored text')],
+    }], hasMoreOlder: false, prevCursor: null, hasMoreNewer: false, nextNewerCursor: null, reachedStoredEnd: true };
+  };
+  Object.assign(window.electronAPI, { localDb: { messages: {} } });
+  Object.assign(window.electronAPI.deviceLink, {
+    invoke: remoteInvoke,
+    onPeerLinkReset: (callback: typeof reset) => { reset = callback; return released; },
+    onPeerLinkReopened: (callback: typeof reopened) => { reopened = callback; return released; },
+  });
+  try {
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [firstSession, sameDeviceSession].map((id) => ({ id }) as Session));
+    remoteProjectsStore.setDeviceSessions(otherDevice, 'Mac B', [{ id: otherDeviceSession } as Session]);
+    makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false, ownsRemoteListCache: false });
+    const sessions = [firstSession, sameDeviceSession, otherDeviceSession];
+    for (const session of sessions) makerChatStore.ensureInitialMessages(session);
+    await vi.waitFor(() => {
+      expect(sessions.every((session) => getRemoteHistoryView(session)?.getSnapshot().ready)).toBe(true);
+    });
+    const probe = (session: string) => getRemoteHistoryView(session)!.openReadingWindowFrom(
+      { anchorId: 'target', inclusive: true }, (row) => row.id === 'target', () => true,
+    );
+    await expect(probe(firstSession)).rejects.toThrow('[DEVICE_LINK_CHANNEL_NOT_ALLOWED]');
+    unsupported.delete(DEVICE_ID);
+    now += 5 * 60_000 - 1;
+    await expect(probe(sameDeviceSession)).rejects.toThrow('[CHANNEL_NOT_ALLOWED]');
+    await expect(probe(otherDeviceSession)).resolves.toMatchObject({ reachedStoredEnd: true });
+    expect(forwardReads).toEqual([DEVICE_ID, otherDevice]);
+    now++;
+    await expect(probe(sameDeviceSession)).resolves.toMatchObject({ reachedStoredEnd: true });
+    expect(forwardReads).toEqual([DEVICE_ID, otherDevice, DEVICE_ID]);
+    expect(reset).toBeTypeOf('function');
+    expect(reopened).toBeTypeOf('function');
+    for (const lifecycle of [reset!, reopened!]) {
+      unsupported.add(DEVICE_ID);
+      await expect(probe(firstSession)).rejects.toThrow('[DEVICE_LINK_CHANNEL_NOT_ALLOWED]');
+      unsupported.delete(DEVICE_ID);
+      lifecycle({ deviceId: otherDevice });
+      await expect(probe(sameDeviceSession)).rejects.toThrow('[CHANNEL_NOT_ALLOWED]');
+      lifecycle({ deviceId: DEVICE_ID });
+      await expect(probe(sameDeviceSession)).resolves.toMatchObject({ reachedStoredEnd: true });
+    }
+    expect(forwardReads).toEqual([DEVICE_ID, otherDevice, DEVICE_ID, DEVICE_ID, DEVICE_ID, DEVICE_ID, DEVICE_ID]);
+  } finally {
+    makerChatStore.__teardownGlobalListeners();
+    for (const session of [firstSession, sameDeviceSession, otherDeviceSession]) makerChatStore.purgeSession(session);
+    time.mockRestore();
+  }
+  expect(released).toHaveBeenCalledTimes(2);
+});

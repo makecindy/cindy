@@ -52,7 +52,7 @@ const CONTROL_OPEN_STALL_MS = 4_000;
 const READ_STALL_WINDOW_MS = 4_000;
 const SINGLE_FILE_STALL_MS = 8_000;
 const WATCHED_READ_CHANNELS = new Set([
-  'local-db:sessions:list', 'local-db:sessions:get', 'local-db:messages:view',
+  'local-db:sessions:list', 'local-db:sessions:get', 'local-db:messages:view', 'local-db:messages:view-after',
   'maker:model-catalog:read', 'maker:remote-resources:list', 'maker:session-background-activity',
   'git-context:pr-status', 'git-context:mr-status',
 ]);

@@ -188,3 +188,12 @@ it('maps session runtime-control and around-client-id routes with trustedRendere
     sessionId: 's1', clientId: 'c1', opts: { before: 10, after: 10 },
   });
 });
+
+it('routes forward history separately through trusted Renderer IPC', () => {
+  const channel = HOST_CONTRACT_CHANNELS.find((entry) => entry.desktopChannel === 'local-db:messages:view-after');
+  expect(channel).toMatchObject({
+    webPath: 'localDb.messages.historyViewAfter', hostPath: '/api/messages/history-view-after', trustedRenderer: true,
+  });
+  const opts = { anchorId: 'c1', anchorKind: 'clientId', inclusive: true, lazyDetails: true };
+  expect(channel?.body?.(['s1', opts])).toEqual({ sessionId: 's1', opts });
+});

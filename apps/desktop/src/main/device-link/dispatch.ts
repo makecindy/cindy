@@ -5345,7 +5345,7 @@ function sanitizeMessageInvokeResult(
       }
     }
   }
-  if (result.ok && (channel === 'local-db:messages:view' || channel === 'local-db:messages:work-details')) {
+  if (result.ok && (channel === 'local-db:messages:view' || channel === 'local-db:messages:view-after' || channel === 'local-db:messages:work-details')) {
     const page = result.result as { items?: Array<{ type: string; messages?: unknown[] }>; messages?: unknown[] };
     const sanitize = (message: unknown) => message && typeof message === 'object' && !Array.isArray(message)
       ? sanitizeRow(message as Record<string, unknown>) : message;
@@ -6081,7 +6081,7 @@ function compactInvokeResultForDeviceLink(
       value: mapMessageBodies(compact.result, versionMessageBody) } };
     return fitsInvokeResultFrame(frame, wrapped) ? wrapped : null;
   }
-  if (result.ok && (channel === 'local-db:messages:view' || channel === 'local-db:messages:work-details')
+  if (result.ok && (channel === 'local-db:messages:view' || channel === 'local-db:messages:view-after' || channel === 'local-db:messages:work-details')
     && result.result && typeof result.result === 'object') {
     const page = withoutHistoryViewDeltaToken(result.result as Record<string, unknown>);
     const mapPage = (map: (row: unknown) => unknown): InvokeResultPayload => ({ ok: true, result: {

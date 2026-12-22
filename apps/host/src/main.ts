@@ -362,7 +362,7 @@ import { buildModelsSyncRequest, parseModelsSyncPayload, withModelsSyncOverallDe
 import { applyUsdCnyRate } from '../../desktop/src/shared/usdCnyRate.js';
 import { createHostProviderConfig } from './agent/provider-config.js';
 import { createProviderRouteResolver } from './agent/provider-credentials.mjs';
-import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostSessionActivityMeta, readHostWorkDetails, readMessagesList, readMessagesAroundClientId } from './agent/history.js';
+import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostHistoryViewAfter, readHostSessionActivityMeta, readHostWorkDetails, readMessagesList, readMessagesAroundClientId } from './agent/history.js';
 import { requireString } from '../../desktop/src/main/utils/ipcValidate.js';
 import { reportLoginCommandFailure, runLoginCommand } from './login-cli.mjs';
 import { readOrCreateApiToken } from './api-token.mjs';
@@ -4968,6 +4968,7 @@ const serverDeps = {
     if (!row) throw new Error('session not found');
     return { totalValueUsd: row.totalCostUsd, entries: [] };
   },
+  historyViewAfter: (sessionId: unknown, opts: unknown) => readHostHistoryViewAfter(hostHistoryReader, sessionId, opts),
   historyView: async (sessionId: string, before?: string | null, opts?: unknown) => {
     return readHostHistoryView(hostHistoryReader, sessionId, before, opts);
   },

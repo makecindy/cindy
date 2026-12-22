@@ -129,6 +129,23 @@ export interface HistoryViewPage<TMessage extends HistoryMessageSource> {
   hasMore: boolean;
 }
 
+export interface HistoryViewAfterOptions {
+  anchorId: string;
+  anchorKind?: 'id' | 'clientId';
+  inclusive?: boolean;
+  lazyDetails?: boolean;
+}
+
+export interface HistoryViewForwardPage<TMessage extends HistoryMessageSource> {
+  version: typeof HISTORY_VIEW_VERSION;
+  items: HistoryViewItem<TMessage>[];
+  hasMoreOlder: boolean;
+  prevCursor: string | null;
+  hasMoreNewer: boolean;
+  nextNewerCursor: string | null;
+  reachedStoredEnd: boolean;
+}
+
 function historyPrefixBoundary<T extends HistoryMessageSource>(
   page: HistoryViewPage<T>, previous: readonly HistoryViewItem<T>[],
 ): number {

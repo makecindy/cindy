@@ -20,6 +20,7 @@ import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
 import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
+import { lastSectionAnchor, type SectionAnchor } from '@/features/cc-agent/lib/sessionHistoryLocation';
 import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 
 import {
@@ -449,7 +450,8 @@ type MessageStreamProps = {
   header?: ReactNode;
   footer?: ReactNode;
   readingLocation?: { section: HistoryViewController<HistoryChatMessage>; tail: HistoryViewController<HistoryChatMessage> } | null;
-  onResumeTimeline?: (anchor?: ChatMessage) => Promise<void>;
+  onResumeTimeline?: () => Promise<void>;
+  onLoadNewerInReadingLocation?: (anchor: SectionAnchor | undefined, beforeConnect: () => void) => Promise<void>;
   onExitReadingLocation?: () => void;
   onLocateNavTarget?: (clientId: string, isCurrent?: () => boolean) => Promise<boolean>;
   historyVisibleAfter?: number;
@@ -3075,6 +3077,7 @@ export function MessageStream({
   historyVisibleAfter,
   readingLocation,
   onResumeTimeline,
+  onLoadNewerInReadingLocation,
   onExitReadingLocation,
   onLocateNavTarget,
   sessionId,
@@ -3144,7 +3147,9 @@ export function MessageStream({
   const historyView = section ?? tailView;
   const isSessionStreaming = !section && tailStreaming;
   const isPlanTurnWorking = !section && tailPlanWorking;
-  const [connecting, setConnecting] = useState(false);
+  const [connecting, setConnecting] = useState<HistoryViewController<HistoryChatMessage> | null>(null);
+  const connectingSectionRef = useRef<HistoryViewController<HistoryChatMessage> | null>(null);
+  const jumpAfterReadingRef = useRef(false);
   const pendingMessages = section ? undefined : tailPendingMessages;
   const fullHistorySnapshot = useSyncExternalStore(
     historyView?.subscribe ?? NOOP_HISTORY_VIEW_SUBSCRIBE,
@@ -3261,7 +3266,7 @@ export function MessageStream({
       restoreMountedRef.current = false;
     };
   }, []);
-  const isNearBottomRef = useRef(!restoringRef.current);
+  const isNearBottomRef = useRef(!section && !restoringRef.current);
   const programmaticScrollRef = useRef(false);
   const programmaticScrollGenerationRef = useRef(0);
   const prevScrollHeightRef = useRef(0);
@@ -3271,6 +3276,7 @@ export function MessageStream({
   const prevAllItemsRef = useRef<readonly RenderItem[]>([]);
   const lastViewportTopRef = useRef<ViewportTopSnapshot | null>(null);
   const pendingReanchorScrollRef = useRef<ViewportTopSnapshot | null>(null);
+  const readingHandoffSectionRef = useRef<HistoryViewController<HistoryChatMessage> | null>(null);
   const deferredDeleteCompensationRef = useRef(false);
   const [deleteCompensationReplay, setDeleteCompensationReplay] = useState(0);
   const lastUserMsgIdRef = useRef<string | null>(
@@ -4558,6 +4564,7 @@ export function MessageStream({
   useLayoutEffect(() => {
     const wasCovering = prevWindowCoversEndRef.current;
     prevWindowCoversEndRef.current = windowCoversEnd;
+    if (section || readingHandoffSectionRef.current || pendingReanchorScrollRef.current) return;
 
     const coverageLossAction = resolveWindowCoverageLossAction({
       hasWindowAnchor: firstVisibleItemKey !== null,
@@ -4600,7 +4607,7 @@ export function MessageStream({
         setFirstVisibleItemKey(null);
       }
     }
-  }, [firstVisibleItemKey, windowCoversEnd]);
+  }, [firstVisibleItemKey, windowCoversEnd, section]);
 
   useLayoutEffect(() => {
     if (!restoringRef.current) return;
@@ -4767,6 +4774,7 @@ export function MessageStream({
   const saveScrollSnapshot = useCallback(
     (includeHeights = false) => {
       if (restoringRef.current && restoreLoadRef.current !== 'settled') return;
+      const measured = refreshViewportAnchor(true);
       if (!scrollKey) return;
       const items = itemsRef.current;
       const container = scrollRef.current;
@@ -4777,7 +4785,6 @@ export function MessageStream({
         container.clientHeight > 0 &&
         container.scrollHeight - container.scrollTop - container.clientHeight <= 100;
       const savedIsNearBottom = isNearBottomRef.current || withinBottomToleranceOnLeave;
-      const measured = refreshViewportAnchor(true);
       if (bookmarkInvalidatedRef.current) return;
       if (!measured) {
         if (savedIsNearBottom) resetSessionScrollToLatest(scrollKey);
@@ -4918,7 +4925,7 @@ export function MessageStream({
     if (visibleRenderItems.length === 0) return;
 
     return runWhenViewportHasHeight(el, () => {
-      const action = decideAutoFillAction({
+      const action = section ? 'none' : decideAutoFillAction({
         scrollHeight: el.scrollHeight,
         clientHeight: el.clientHeight,
         windowAtTop,
@@ -4954,6 +4961,7 @@ export function MessageStream({
       }
     });
   }, [
+    section,
     visibleRenderItems.length,
     bottomPadding,
     hasMoreMessages,
@@ -4968,6 +4976,12 @@ export function MessageStream({
   ]);
 
   const [isNearBottom, setIsNearBottom] = useState<boolean>(() => isNearBottomRef.current);
+  useLayoutEffect(() => {
+    if (!section) return;
+    restoringRef.current = false;
+    isNearBottomRef.current = false;
+    setIsNearBottom(false);
+  }, [section]);
   const [unreadKeys, setUnreadKeys] = useState<ReadonlySet<string>>(NO_UNREAD_KEYS);
   const unreadCount = unreadKeys.size;
   useEffect(() => {
@@ -5004,7 +5018,7 @@ export function MessageStream({
 
   const pinAutoFollowForUserDownIntent = useCallback(() => {
     restoringRef.current = false;
-    if (!windowCoversEndRef.current) return;
+    if (section || !windowCoversEndRef.current) return;
     if (contentRef.current?.style.minHeight) {
       contentRef.current.style.minHeight = '';
       if (scrollRef.current) prevScrollTopRef.current = scrollRef.current.scrollTop;
@@ -5023,7 +5037,7 @@ export function MessageStream({
     setIsNearBottom(true);
     setUnreadKeys(NO_UNREAD_KEYS);
     setFirstVisibleItemKey(null);
-  }, []);
+  }, [section]);
 
   const scrollbarDragStartTopRef = useRef<number | null>(null);
   const endScrollbarDrag = useCallback(() => {
@@ -5207,7 +5221,8 @@ export function MessageStream({
     const el = scrollRef.current;
     if (!el) return;
     if (visibleRenderItems.length === 0) return;
-    if (chipJumpInProgressRef.current) return;
+    if (chipJumpInProgressRef.current
+      || (section && (focusJumpRef.current !== null || programmaticScrollRef.current))) return;
 
     const action = decideUserIntentFillAction({
       scrollTop: el.scrollTop,
@@ -5244,6 +5259,7 @@ export function MessageStream({
     }
   }, [
     visibleRenderItems.length,
+    section,
     windowAtTop,
     hasMoreMessages,
     isLoadingMore,
@@ -5251,6 +5267,49 @@ export function MessageStream({
     expandWindow,
     refreshViewportAnchor,
   ]);
+  const loadNewerInReadingLocation = useCallback(async () => {
+    if (!section || !onLoadNewerInReadingLocation || connectingSectionRef.current === section) return;
+    refreshViewportAnchor(true);
+    const snapshot = section.getSnapshot();
+    const anchor = snapshot.legacyForwardOnly ? lastSectionAnchor(historySnapshot?.items ?? []) : undefined;
+    connectingSectionRef.current = section;
+    setConnecting(section);
+    try {
+      await onLoadNewerInReadingLocation(anchor, () => {
+        refreshViewportAnchor(true);
+        const viewportTop = lastViewportTopRef.current;
+        readingHandoffSectionRef.current = section;
+        isNearBottomRef.current = false;
+        setIsNearBottom(false);
+        if (viewportTop) {
+          pendingReanchorScrollRef.current = viewportTop;
+          setFirstVisibleItemKey(viewportTop.viewportTopKey);
+          setAnchoredForwardItems((previous) => Math.max(previous, RENDER_WINDOW_GROWTH_ITEMS));
+        }
+      });
+    } catch {
+      if (section.isActive()) toast.error(t('ccAgent.search.jumpFailed'));
+    } finally {
+      if (connectingSectionRef.current === section) {
+        connectingSectionRef.current = null;
+        setConnecting(null);
+      }
+    }
+  }, [section, onLoadNewerInReadingLocation, historySnapshot, refreshViewportAnchor, t]);
+  const prefetchFollowingHistory = useCallback((el: HTMLElement) => {
+    if (!section || chipJumpInProgressRef.current || focusJumpRef.current !== null
+      || programmaticScrollRef.current || restoringRef.current) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom >= historyPrefetchThreshold(el.clientHeight)) return;
+    if (!windowCoversEnd) {
+      if (distanceFromBottom < 100) setAnchoredForwardItems(anchoredForwardItems + RENDER_WINDOW_GROWTH_ITEMS);
+      return;
+    }
+    const snapshot = section.getSnapshot();
+    if (snapshot.legacyForwardOnly || !snapshot.hasMoreNewer || snapshot.loadingNewer
+      || snapshot.newerError || snapshot.reconnectPending) return;
+    void loadNewerInReadingLocation();
+  }, [section, windowCoversEnd, anchoredForwardItems, loadNewerInReadingLocation]);
   useEffect(() => {
     const root = scrollRef.current;
     if (!root) return;
@@ -5276,6 +5335,10 @@ export function MessageStream({
       if (event.deltaY > 0) {
         if (hasNestedScrollableAncestorThatCanScrollDown(root, event.target)) return;
         bookmarkInvalidatedRef.current = false;
+        if (section) {
+          prefetchFollowingHistory(root);
+          return;
+        }
         const distanceFromBottom = root.scrollHeight - root.scrollTop - root.clientHeight;
         if (
           shouldRepinOnWheel({
@@ -5315,6 +5378,10 @@ export function MessageStream({
         userHistoryTouchStartYRef.current = currentY;
         if (hasNestedScrollableAncestorThatCanScrollDown(root, event.target)) return;
         bookmarkInvalidatedRef.current = false;
+        if (section) {
+          prefetchFollowingHistory(root);
+          return;
+        }
         const distanceFromBottom = root.scrollHeight - root.scrollTop - root.clientHeight;
         if (shouldRepinOnDownIntent({ distanceFromBottom })) {
           pinAutoFollowForUserDownIntent();
@@ -5389,6 +5456,8 @@ export function MessageStream({
   }, [
     clearChipJumpSuppression,
     endScrollbarDrag,
+    section,
+    prefetchFollowingHistory,
     pinAutoFollowForUserDownIntent,
     triggerUserIntentFill,
     unpinAutoFollowForUserUpIntent,
@@ -5453,7 +5522,7 @@ export function MessageStream({
 
   const pinToBottom = useCallback((fromLayout = false) => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || section) return;
     if (scrollbarDragStartTopRef.current != null) return;
 
     const span = latestTurnReplySpanRef.current;
@@ -5594,7 +5663,7 @@ export function MessageStream({
         refreshViewportAnchor();
       }
     });
-  }, [beginProgrammaticScroll, finishProgrammaticScroll, refreshViewportAnchor, reconcileMessageViewport, syncMessageViewport]);
+  }, [section, beginProgrammaticScroll, finishProgrammaticScroll, refreshViewportAnchor, reconcileMessageViewport, syncMessageViewport]);
   pinToBottomRef.current = pinToBottom;
 
   useLayoutEffect(() => {
@@ -5615,7 +5684,10 @@ export function MessageStream({
   useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
-    if (section) void onResumeTimeline?.();
+    if (section) {
+      jumpAfterReadingRef.current = true;
+      void onResumeTimeline?.();
+    }
     explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
       turnTopAnchoredKeyRef.current = null;
@@ -5692,6 +5764,26 @@ export function MessageStream({
     syncMessageViewport,
   ]);
 
+  const jumpToLatestFromReadingLocation = useCallback(() => {
+    if (!onResumeTimeline) return;
+    jumpAfterReadingRef.current = true;
+    readingHandoffSectionRef.current = null;
+    pendingReanchorScrollRef.current = null;
+    setFirstVisibleItemKey(null);
+    void onResumeTimeline();
+  }, [onResumeTimeline]);
+  useLayoutEffect(() => {
+    if (section || !jumpAfterReadingRef.current) return;
+    jumpAfterReadingRef.current = false;
+    if (contentRef.current) contentRef.current.style.minHeight = '';
+    restoringRef.current = false;
+    explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    isNearBottomRef.current = true;
+    setIsNearBottom(true);
+    setUnreadKeys(NO_UNREAD_KEYS);
+    pinToBottom(true);
+  }, [section, pinToBottom]);
+
   const joystickScrollRef = useRef<{ direction: 'up' | 'down'; intensity: number } | null>(null);
   const joystickScrollFrameRef = useRef<number | null>(null);
   const stopJoystickScroll = useCallback(() => {
@@ -5737,7 +5829,8 @@ export function MessageStream({
       }
       if (action.type !== 'command') return false;
       if (action.commandId === 'conversation.scrollBottom') {
-        scrollToBottomSmooth();
+        if (section) jumpToLatestFromReadingLocation();
+        else scrollToBottomSmooth();
         return true;
       }
       if (
@@ -5759,6 +5852,8 @@ export function MessageStream({
     });
   }, [
     ownsHardwareScrollActions,
+    section,
+    jumpToLatestFromReadingLocation,
     scrollToBottomSmooth,
     stopJoystickScroll,
     unpinAutoFollowForUserUpIntent,
@@ -5797,6 +5892,7 @@ export function MessageStream({
 
   const lastKnownUserRenderMetaRef = useRef<RenderItem[] | null>(null);
   useLayoutEffect(() => {
+    if (section || readingHandoffSectionRef.current || pendingReanchorScrollRef.current) return;
     const tailUserMessageId = selectTailUserMessageId({
       windowCoversEnd,
       visibleItems: visibleRenderItems,
@@ -5864,6 +5960,7 @@ export function MessageStream({
     const el = scrollRef.current;
     if (el) prevScrollTopRef.current = el.scrollTop;
   }, [
+    section,
     visibleRenderItems,
     bottomPadding,
     pinToBottom,
@@ -6117,6 +6214,10 @@ export function MessageStream({
     const snapshot = lastViewportTopRef.current;
     const prevSeq = prevAllItems.length > 0 ? prevAllItems : prevVisibleItems;
 
+    if (readingHandoffSectionRef.current) {
+      if (section === readingHandoffSectionRef.current) return;
+      readingHandoffSectionRef.current = null;
+    }
     const pending = pendingReanchorScrollRef.current;
     if (pending) {
       pendingReanchorScrollRef.current = null;
@@ -6282,6 +6383,7 @@ export function MessageStream({
     if (!survivorKey) return;
     restoreViewportSnapshot({ viewportTopKey: survivorKey, offset: 0 });
   }, [
+    section,
     visibleRenderItems,
     allRenderItems,
     firstVisibleItemKey,
@@ -6339,16 +6441,18 @@ export function MessageStream({
         return;
       }
     }
+    const delta = currentScrollTop - prevScrollTopRef.current;
     const draggingUp =
       draggingScrollbar &&
       currentScrollTop < prevScrollTopRef.current - SCROLL_DIRECTION_DEAD_ZONE_PX;
     if (!programmaticScrollRef.current || draggingScrollbar) {
-      const delta = currentScrollTop - prevScrollTopRef.current;
       if (draggingScrollbar && Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX) {
         bookmarkInvalidatedRef.current = false;
       }
       restoringRef.current = false;
-      if (isLoadingMore || prevScrollHeightRef.current > 0) {
+      if (section) {
+        refreshViewportAnchor(true);
+      } else if (isLoadingMore || prevScrollHeightRef.current > 0) {
         if (saveRafRef.current !== null) cancelAnimationFrame(saveRafRef.current);
         saveRafRef.current = null;
         saveScrollSnapshot();
@@ -6376,7 +6480,7 @@ export function MessageStream({
         thresholdPx: threshold,
         directionDeadZonePx: SCROLL_DIRECTION_DEAD_ZONE_PX,
       });
-      const effectiveNearBottom = resolveEffectiveNearBottom({
+      const effectiveNearBottom = !section && resolveEffectiveNearBottom({
         windowCoversEnd,
         nowNearBottom,
         wasNearBottom: isNearBottomRef.current,
@@ -6428,7 +6532,9 @@ export function MessageStream({
       }
       updateJumpDown(delta, effectiveNearBottom);
 
-      if (
+      if (section && delta > 0) {
+        prefetchFollowingHistory(el);
+      } else if (
         !windowCoversEnd &&
         delta > SCROLL_DIRECTION_DEAD_ZONE_PX &&
         distanceFromBottom < threshold
@@ -6451,6 +6557,7 @@ export function MessageStream({
       });
     }
 
+    if (section && (delta >= 0 || programmaticScrollRef.current)) return;
     if (draggingUp) {
       triggerUserIntentFill();
       return;
@@ -6473,6 +6580,8 @@ export function MessageStream({
     prevScrollTopAtLoadRef.current = el.scrollTop;
     onLoadMore();
   }, [
+    section,
+    prefetchFollowingHistory,
     updateJumpDown,
     onLoadMore,
     isLoadingMore,
@@ -6819,7 +6928,7 @@ export function MessageStream({
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
 
   useEffect(() => {
-    if (!navRailEnabled || simplifiedBotConversation || !onLoadMore) return;
+    if (section || !navRailEnabled || simplifiedBotConversation || !onLoadMore) return;
     if (navIndexStatus !== 'unavailable') return;
     if (
       !shouldBackfillForNavRail({
@@ -6847,6 +6956,7 @@ export function MessageStream({
     return () => window.clearTimeout(id);
   }, [
     sessionId,
+    section,
     navRailEnabled,
     simplifiedBotConversation,
     navIndexStatus,
@@ -7612,19 +7722,14 @@ export function MessageStream({
                 </GeneratedImagesShownOutsideContext.Provider>
                 {section && onResumeTimeline && (
                   <div className="flex items-center justify-center gap-2 border-t border-border py-2" data-history-gap>
-                    <Button variant="secondary" tone="quiet" size="sm" loading={connecting} onClick={async () => {
-                      const anchor = messages.at(-1);
-                      if (!anchor) return;
-                      setConnecting(true);
-                      try {
-                        await onResumeTimeline(anchor);
-                      } catch {
-                        toast.error(t('ccAgent.search.jumpFailed'));
-                      } finally {
-                        setConnecting(false);
-                      }
-                    }}>{t('chat.loadFollowingMessages')}</Button>
-                    <Button variant="secondary" tone="quiet" size="sm" onClick={() => void onResumeTimeline()}>
+                    {onLoadNewerInReadingLocation && (
+                      <Button variant="secondary" tone="quiet" size="sm"
+                        loading={connecting === section || historySnapshot?.loadingNewer}
+                        onClick={() => void loadNewerInReadingLocation()}>
+                        {t('chat.loadFollowingMessages')}
+                      </Button>
+                    )}
+                    <Button variant="secondary" tone="quiet" size="sm" onClick={jumpToLatestFromReadingLocation}>
                       {t('chat.jumpToBottom')}
                     </Button>
                   </div>
@@ -7638,13 +7743,13 @@ export function MessageStream({
             <NewMessageIndicator
               visible={!isNearBottom && unreadCount > 0}
               count={unreadCount}
-              onClick={section ? () => void onResumeTimeline?.() : scrollToBottomSmooth}
+              onClick={section ? jumpToLatestFromReadingLocation : scrollToBottomSmooth}
               bottomOffset={indicatorBottomOffset}
             />
 
             <JumpToBottomChip
               visible={(showJumpDown || isTurnTopAnchored) && unreadCount === 0 && !isNearBottom}
-              onClick={section ? () => void onResumeTimeline?.() : scrollToBottomSmooth}
+              onClick={section ? jumpToLatestFromReadingLocation : scrollToBottomSmooth}
               bottomOffset={indicatorBottomOffset}
             />
 

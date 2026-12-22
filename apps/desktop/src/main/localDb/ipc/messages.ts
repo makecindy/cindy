@@ -240,6 +240,10 @@ export function registerMessageIpc(
     importBeforeList: (sessionId, opts) => runMessagesListImportSideEffects(sessionId, {}, opts),
     restoreTaskImages: (client, rows) => restoreTaskImageRows(client, rows),
   });
+  ipcMain.handle('local-db:messages:view-after', (event, sessionId: unknown, opts: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    return historyView.pageAfter(sessionId, opts);
+  });
   ipcMain.handle('local-db:messages:view', async (event, sessionId: unknown, opts: unknown) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
     const sid = requireString(sessionId, 'sessionId');

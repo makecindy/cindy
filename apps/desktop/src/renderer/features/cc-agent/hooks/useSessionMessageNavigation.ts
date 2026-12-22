@@ -3,11 +3,12 @@ import { useTranslation } from 'react-i18next';
 import type { ConversationSearchJump } from '../../../../shared/conversationSearchJump';
 import { hasChatTaskFocusTarget, subscribeChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { createLogger } from '@/lib/logger';
-import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
+import { getRemoteHistoryView, makerChatStore } from '@/lib/makerChatStore';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { toast } from '@/lib/toast';
 import {
-  extendSessionHistoryLocation,
+  loadNewerSessionHistoryLocation,
+  type SectionAnchor,
   locateSessionHistoryHit,
   locateSessionNavTarget,
   type SessionHistoryLocation,
@@ -90,23 +91,30 @@ export function useSessionMessageNavigation(
     },
     [sessionId, searchBoundary, changeReadingLocation, t],
   );
-  const resumeTimeline = useCallback(async (anchor?: ChatMessage) => {
+  const tail = sessionId ? getRemoteHistoryView(sessionId) : undefined;
+  useLayoutEffect(() => {
+    if (!sessionId) return;
+    const unsubscribe = makerChatStore.subscribeToMessageRemovals(sessionId, exitReadingLocation);
+    const unsubscribeReset = (readingLocation?.tail ?? tail)?.subscribeToReset(exitReadingLocation);
+    return () => {
+      unsubscribe();
+      unsubscribeReset?.();
+    };
+  }, [sessionId, tail, readingLocation?.tail, exitReadingLocation]);
+
+  const loadNewerInReadingLocation = useCallback(async (anchor: SectionAnchor | undefined, beforeConnect: () => void) => {
     const reading = readingRef.current;
     if (!reading) return;
-    const generation = ++searchGeneration.current;
+    const generation = searchGeneration.current;
     const current = () => generation === searchGeneration.current && reading === readingRef.current;
-    if (anchor?.createdAt) {
-      const outcome = await extendSessionHistoryLocation(reading, anchor, current);
-      if (!current() || outcome === 'extended') return;
-      if (!outcome) throw new Error('History sections no longer overlap');
-      requestFocusMessage(anchor.clientId);
-    } else {
-      const latest = makerChatStore.getSnapshot(reading.sessionId).messages.at(-1);
-      if (latest) requestFocusMessage(latest.clientId);
-      else setFocusedMessageTarget(null);
-    }
+    const outcome = await loadNewerSessionHistoryLocation(reading, current, anchor);
+    if (!current() || outcome !== 'connected') return;
+    beforeConnect();
     changeReadingLocation(null);
-  }, [changeReadingLocation, requestFocusMessage]);
+  }, [changeReadingLocation]);
+  const resumeTimeline = useCallback(async () => {
+    if (readingRef.current) exitReadingLocation();
+  }, [exitReadingLocation]);
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
@@ -204,6 +212,18 @@ export function useSessionMessageNavigation(
       finish(jump.messageClientId);
       return;
     }
+    if (tail?.getSnapshot().ready && !jump.messageClientId.startsWith('cloud-history:')) {
+      const current = () => !cancelled && generation === searchGeneration.current;
+      void locateSessionHistoryHit(sessionId, jump.messageClientId, searchBoundary, isBotSearch, readingRef.current, current)
+        .then((result) => {
+          if (current() && result) {
+            changeReadingLocation(result.location);
+            requestFocusMessage(jump.messageClientId);
+            consume();
+          } else finish();
+        }, () => finish());
+      return () => { cancelled = true; };
+    }
     const loadAround = jump.messageIdKind === 'clientId'
       ? makerChatStore.loadAroundMessageClientId
       : makerChatStore.loadAroundMessage;
@@ -222,13 +242,14 @@ export function useSessionMessageNavigation(
       },
     );
     return () => { cancelled = true; };
-  }, [sessionId, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
+  }, [sessionId, tail, searchBoundary, isBotSearch, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
 
   return {
     focusedMessageTarget,
     requestFocusMessage,
     readingLocation,
     resumeTimeline,
+    loadNewerInReadingLocation,
     exitReadingLocation,
     locateNavRailTarget,
     jumpToSearchHit,

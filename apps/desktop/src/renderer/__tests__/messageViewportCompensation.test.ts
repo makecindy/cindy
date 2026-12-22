@@ -142,6 +142,7 @@ describe('restored reading position handoff through MessageStream.handleScroll',
       contains: (node: HTMLElement) => node === anchor,
     } as unknown as HTMLElement;
     const bindings = {
+      section: null, prefetchFollowingHistory: vi.fn(),
       isRestoredScrollTakeover,
       resolveNearBottomOnScroll: autoFollow.resolveNearBottomOnScroll,
       resolveEffectiveNearBottom: autoFollow.resolveEffectiveNearBottom,

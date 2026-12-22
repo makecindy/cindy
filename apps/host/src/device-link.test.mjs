@@ -99,7 +99,7 @@ import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
 import { createHostContextRecoveryRollover } from './agent/context-recovery-assembly.ts';
-import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostWorkDetails, readMessagesAroundClientId, readMessagesList } from './agent/history.ts';
+import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostHistoryViewAfter, readHostWorkDetails, readMessagesAroundClientId, readMessagesList } from './agent/history.ts';
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ackSessionTurnEndedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, setOnSessionTurnEndedPersisted } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.ts';
@@ -462,6 +462,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     profileHold: () => held,
     capabilities: async agentKind => ({ agentKind, ...scheduleRuntime.capabilities() }),
     historyView: (id, before, opts) => readHostHistoryView(outboxHistory, id, before, opts),
+    historyViewAfter: (id, opts) => readHostHistoryViewAfter(outboxHistory, id, opts),
     modelPricing: async () => ({ xd: {
       'usd-model': { providerId: 'xd', modelId: 'usd-model', currency: 'USD', source: 'gateway', approximate: false, inputPerMtok: 3, outputPerMtok: 15 },
       'cny-model': { providerId: 'xd', modelId: 'cny-model', currency: 'CNY', source: 'gateway', approximate: false, inputPerMtok: 20, outputPerMtok: 80 },
@@ -3088,6 +3089,18 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const cleared = await invoke(windowChannel, 'window-task', 'window-cleared');
     assert.equal(cleared.ok, false);
     assert.match(cleared.error.message, /^\[NOT_FOUND\]/);
+    const forwardChannel = 'local-db:messages:view-after';
+    const forward = await invoke(forwardChannel, 'window-task', { anchorId: 'window-c1', anchorKind: 'clientId', inclusive: true });
+    assert.equal(forward.ok, true, JSON.stringify(forward));
+    assert.equal(forward.result.reachedStoredEnd, true);
+    assert.equal(forward.result.hasMoreOlder, false);
+    assert.deepEqual(forward.result.items.flatMap(item => item.messages).map(message => message.id), ['window-anchor', 'window-after']);
+    const forwardCleared = await invoke(forwardChannel, 'window-task', { anchorId: 'window-c0', anchorKind: 'clientId', inclusive: true });
+    assert.equal(forwardCleared.ok, false);
+    assert.match(forwardCleared.error.message, /^\[NOT_FOUND\]/);
+    const invalidForward = await invoke(forwardChannel, 'window-task', { anchorId: 'window-anchor', inclusive: 'true' });
+    assert.equal(invalidForward.ok, false);
+    assert.match(invalidForward.error.message, /^\[INVALID_PARAMS\]/);
 
     const now = Date.now();
     await db.drizzle.insert(botDirectMessageThreads).values({ id: 'device-thread', botAId: 'home-bot', botBId: 'away-bot',
@@ -4327,6 +4340,7 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
       return row ? { id: row.id, title: row.title, status: row.status, workingDir: row.workingDir } : null;
     },
     historyView: (id, before, opts) => readHostHistoryView(reader, id, before, opts),
+    historyViewAfter: (id, opts) => readHostHistoryViewAfter(reader, id, opts),
     workDetails: (id, ref, after) => readHostWorkDetails(reader, id, ref, after),
     listRunningSessions: options => {
       const rows = [

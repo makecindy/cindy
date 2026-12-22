@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { throwIpcError } from '../../../utils/ipcValidate';
-import { createHistoryViewReader } from '../historyViewReader';
+import { createHistoryViewReader, MAX_HISTORY_SCAN_ROWS } from '../historyViewReader';
 import { withHistoryArtifacts } from '../historyViewOutline';
 import { historyViewLeaves, projectHistoryView, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
 function row(n: number, role = 'thinking'): HistoryMessageSource {
@@ -823,4 +823,177 @@ it('populates running tool workLines for active-turn folded work before an idle-
     expect(failedWork.summary.lines).toBeUndefined();
     expect(failedWork.summary.preview?.key).toBe(`running-preview-${failedWork.summary.key}`);
   }
+});
+
+describe('forward persisted history', () => {
+  const question = (n: number) => ({ ...row(n, 'user'), content: 'question' });
+  const answer = (n: number) => ({ ...row(n, 'assistant'), content: 'answer', agentMeta: { turnCompleted: true } });
+  const ids = (items: HistoryViewItem<HistoryMessageSource>[]) => historyViewLeaves(items)
+    .flatMap((item) => item.type === 'messages' ? item.messages.map(({ id }) => id) : []);
+  const turns = (offset: number, count: number) => Array.from({ length: count }, (_, index) =>
+    [question(offset + index * 2), answer(offset + index * 2 + 1)]).flat();
+
+  it('opens the first and middle turns with their complete answers and pages by persisted row ID', async () => {
+    const work = { ...row(1), content: 'thinking' };
+    const source = [question(0), work, answer(2), ...turns(3, 60)].map((message) => ({ ...message, createdAt: work.createdAt }));
+    const { api } = reader(source);
+    const first = await api.pageAfter('s', { anchorId: '0', inclusive: true });
+    expect(first).toMatchObject({ hasMoreOlder: false, hasMoreNewer: true, prevCursor: null, reachedStoredEnd: false });
+    expect(first.items.slice(0, 3)).toMatchObject([
+      { type: 'messages', messages: [{ id: '0' }] },
+      { type: 'work', summary: { firstMessageId: '1', lastMessageId: '1' } },
+      { type: 'messages', messages: [{ id: '2' }] },
+    ]);
+    const middle = await api.pageAfter('s', { anchorId: '31', inclusive: true });
+    expect(middle).toMatchObject({ hasMoreOlder: true, hasMoreNewer: true, prevCursor: '31', nextNewerCursor: '50' });
+    expect(ids(middle.items)).toEqual(source.slice(31, 51).map(({ id }) => id));
+    const following = await api.pageAfter('s', { anchorId: middle.nextNewerCursor });
+    expect(ids(following.items)).toEqual(source.slice(51, 71).map(({ id }) => id));
+  });
+
+  it.each(['assistant', 'ask_user', 'system'])('aligns a %s anchor back to a clean user and retains its target', async (role) => {
+    const source = [question(0), { ...question(1), agentMeta: { delivery: 'steer' } },
+      { ...row(2, 'system'), content: 'checkpoint' }, { ...row(3, role), content: 'target' }, answer(4), ...turns(5, 15)];
+    const { list } = reader(source);
+    const api = createHistoryViewReader({ list, running: () => false,
+      anchor: async (_sid, id) => source.find((message) => message.id === id)!,
+      anchorByClientId: async (_sid, clientId) => source.find((message) => message.clientId === clientId)!,
+    });
+    const page = await api.pageAfter('s', { anchorId: 'c3', anchorKind: 'clientId', inclusive: true });
+    expect(ids(page.items)[0]).toBe('0');
+    expect(ids(page.items)).toContain('3');
+    expect(page.hasMoreOlder).toBe(false);
+    expect(page.hasMoreNewer).toBe(true);
+  });
+
+  it('carries a pending tool and nested subagent across read batches and system boundaries', async () => {
+    const tool = { ...row(1, 'tool_use'), toolUseId: 'agent', content: { toolName: 'Agent', toolUseId: 'agent' } };
+    const child = { ...row(2, 'tool_use'), toolUseId: 'nested', agentMeta: { parentUuid: 'agent' },
+      content: { toolName: 'Agent', toolUseId: 'nested' } };
+    const notices = Array.from({ length: 102 }, (_, index) => ({ ...row(index + 3, 'system'), content: 'checkpoint' }));
+    const source = [question(0), tool, child, ...notices, { ...row(105), agentMeta: { parentUuid: 'nested' } },
+      { ...row(106, 'tool_result'), toolUseId: 'nested', agentMeta: { parentUuid: 'agent' } },
+      { ...row(107, 'tool_result'), toolUseId: 'agent' }, answer(108), ...turns(109, 12)];
+    const { api, list } = reader(source);
+    const page = await api.pageAfter('s', { anchorId: '0', inclusive: true, lazyDetails: true });
+    expect(list.mock.calls.map(([, opts]) => opts.after ?? opts.before)).toEqual(['0', '0', '100']);
+    expect(page.nextNewerCursor).toBe('108');
+    expect(ids(page.items)).toContain('108');
+    expect(page.items.length).toBeGreaterThan(20);
+  });
+
+  it('advances through raw rows hidden inside a folded range and ignores live rows', async () => {
+    const source = [...turns(0, 9), question(18),
+      { ...row(19, 'tool_use'), toolUseId: 'agent', content: { toolName: 'Agent', toolUseId: 'agent' } },
+      { ...row(20), agentMeta: { parentUuid: 'agent' } },
+      { ...row(21, 'tool_result'), toolUseId: 'agent', agentMeta: { parentUuid: 'agent' } },
+      ...turns(22, 10)];
+    const { list } = reader(source);
+    const live = vi.fn(() => [{ ...answer(100), id: 'history-live:latest' }]);
+    const validate = vi.fn();
+    const api = createHistoryViewReader({ list, live, validate,
+      running: () => true, anchor: async (_sid, id) => source.find((message) => message.id === id)! });
+    const page = await api.pageAfter('s', { anchorId: '0', inclusive: true, lazyDetails: true });
+    expect(page.nextNewerCursor).toBe('21');
+    expect(ids(page.items)).not.toContain('21');
+    expect(validate).toHaveBeenCalledExactlyOnceWith('s', ['0', '21'], true);
+    expect((await api.pageAfter('s', { anchorId: '21' })).items[0]).toMatchObject({ messages: [{ id: '22' }] });
+    await expect(api.pageAfter('s', { anchorId: 'history-live:latest' })).rejects.toThrow('[NOT_FOUND]');
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it('uses a closed sub-boundary when hydrating an oversized turn and refuses to trim away its inclusive target', async () => {
+    const source = [question(0), { ...row(1, 'system'), content: 'checkpoint' }, answer(2), ...turns(3, 12)];
+    const { list } = reader(source);
+    const api = createHistoryViewReader({ list, outline: list, running: () => false,
+      anchor: async (_sid, id) => source.find((message) => message.id === id)!,
+      hydrate: async (_sid, ids) => source.filter((message) => ids.includes(message.id))
+        .map((message) => message.id === '2' ? { ...message, content: '大'.repeat(360_000) } : message),
+    });
+    const page = await api.pageAfter('s', { anchorId: '0', inclusive: true, lazyDetails: true });
+    expect(ids(page.items)).toEqual(['0', '1']);
+    expect(page.nextNewerCursor).toBe('1');
+    expect(page.reachedStoredEnd).toBe(false);
+    await expect(api.pageAfter('s', { anchorId: '2', inclusive: true, lazyDetails: true })).rejects.toThrow('[UNSUPPORTED_CAPABILITY]');
+  });
+
+  it('rejects non-monotonic reads and does not publish a page after its stored range changes', async () => {
+    const source = turns(0, 5);
+    const { list } = reader(source);
+    const validate = vi.fn().mockRejectedValue(new Error('[NOT_FOUND] History range changed'));
+    const api = createHistoryViewReader({ list, validate, running: () => false,
+      anchor: async (_sid, id) => source.find((message) => message.id === id)! });
+    list.mockResolvedValueOnce([source[1], source[2]]);
+    await expect(api.pageAfter('s', { anchorId: '0' })).rejects.toThrow('[INTERNAL]');
+    expect(validate).not.toHaveBeenCalled();
+    await expect(api.pageAfter('s', { anchorId: '0', inclusive: true })).rejects.toThrow('[NOT_FOUND]');
+    expect(validate).toHaveBeenCalledExactlyOnceWith('s', ['0', '9'], true);
+  });
+});
+
+it('projects the latest outline after hitting the scan cap without a complete turn boundary', async () => {
+  const first = { ...row(0, 'user'), content: 'question' };
+  const system = Array.from({ length: 12_001 }, (_, index) => ({ ...row(index + 1, 'system'), content: 'checkpoint' }));
+  const source = [first, ...system];
+  const { list } = reader(source);
+  const api = createHistoryViewReader({
+    list, outline: list, running: () => false,
+    anchor: async (_sid, id) => source.find((message) => message.id === id)!,
+    hydrate: async (_sid, ids) => {
+      const selected = new Set(ids);
+      return source.filter((message) => selected.has(message.id));
+    },
+  });
+  const page = await api.pageAfter('s', { anchorId: first.id, inclusive: true, lazyDetails: true });
+  expect(page.items[0]).toMatchObject({ messages: [{ id: first.id }] });
+  expect(page.items.length).toBeGreaterThan(20);
+  expect(page.nextNewerCursor).not.toBeNull();
+  expect(page.reachedStoredEnd).toBe(false);
+});
+
+it('rejects a scan-capped window when no boundary can close a pending tool', async () => {
+  const source = [
+    { ...row(0, 'user'), content: 'question' },
+    { ...row(1, 'tool_use'), toolUseId: 'pending', content: { toolName: 'Bash', toolUseId: 'pending' } },
+    ...Array.from({ length: MAX_HISTORY_SCAN_ROWS }, (_, index) => ({ ...row(index + 2, 'system'), content: 'checkpoint' })),
+  ];
+  const { api } = reader(source);
+  await expect(api.pageAfter('s', { anchorId: '1', inclusive: true })).rejects.toThrow('[UNSUPPORTED_CAPABILITY]');
+});
+
+it('returns an empty page only at stored end when an inclusive anchor is hidden', async () => {
+  const hidden = { ...row(0, 'assistant'), historyViewHidden: true };
+  const { api } = reader([hidden]);
+  expect(await api.pageAfter('s', { anchorId: hidden.id, inclusive: true })).toEqual({
+    version: 1, items: [], hasMoreOlder: false, prevCursor: null,
+    hasMoreNewer: false, nextNewerCursor: null, reachedStoredEnd: true,
+  });
+});
+
+it('scans the second outline batch before paging past a user after an unsettled tool call', async () => {
+  const source: HistoryMessageSource[] = Array.from({ length: 1030 }, (_, n) => ({ ...row(n, n <= 18 || n === 20 || n > 1003 ? 'user' : 'thinking'), content: 'turn' }));
+  source[19] = { ...row(19, 'tool_use'), toolUseId: 'agent', content: { toolName: 'Agent', toolUseId: 'agent' } };
+  source[1001] = { ...row(1001), agentMeta: { parentUuid: 'agent' }, content: 'child reply' };
+  source[1002] = { ...row(1002, 'tool_result'), toolUseId: 'agent', content: 'done' };
+  source[1003] = { ...row(1003, 'assistant'), agentMeta: { turnCompleted: true }, content: 'answer' };
+  const { list } = reader(source);
+  const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => {
+    const selected = new Set(ids);
+    return source.filter((entry) => selected.has(entry.id));
+  }, anchor: async (_sid, id) => source[Number(id)], running: () => false });
+  const page = await api.pageAfter('s', { anchorId: '0', inclusive: true, lazyDetails: true });
+  expect(list.mock.calls.map(([, opts]) => opts.after ?? opts.before)).toEqual(['0', '0', '1000']);
+  expect(page.nextNewerCursor).toBe('1003');
+  expect(page.items.at(-1)).toMatchObject({ messages: [{ id: '1003' }] });
+});
+
+it('does not advertise older history when the first user sits exactly a full batch before the target', async () => {
+  const source = [row(0, 'user'), ...Array.from({ length: 99 }, (_, i) => row(i + 1)), row(100, 'assistant')];
+  const { list, api } = reader(source);
+  const page = await api.pageAfter('s', { anchorId: '100', inclusive: true });
+  expect(page.hasMoreOlder).toBe(false);
+  expect(page.prevCursor).toBeNull();
+  expect(list.mock.calls.map(([, opts]) => [opts.before, opts.after, opts.limit])).toEqual([
+    ['100', undefined, 100], ['0', undefined, 1], [undefined, '100', 100],
+  ]);
 });

@@ -28,6 +28,14 @@ import {
 } from '../index.js';
 
 describe('remote invoke policy boundaries', () => {
+  it('schedules forward history as a retryable foreground read', () => {
+    const channel = 'local-db:messages:view-after';
+    const args = ['s', { anchorId: 'm' }];
+    expect(resolveRemoteInvokeTimeoutMs(channel, args, 'mobile')).toBe(30_000);
+    expect(resolveInvokePriority(channel, false, args)).toBe('foreground');
+    expect(isPeerResetRetryableReadChannel(channel)).toBe(true);
+  });
+
   it('demotes only explicit group display reads without changing live routing and mutation semantics', () => {
     for (const request of [
       { action: 'view', display: 'roster' }, { action: 'view', display: { memberKey: 'member', details: true } },

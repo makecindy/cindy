@@ -1609,3 +1609,211 @@ describe('history projection properties from fix history', () => {
     }
   });
 });
+
+describe('bidirectional history sections', () => {
+  const messages = (...ids: number[]) => projectHistoryView(ids.map((id) => row(id, 'user', String(id))), false, true);
+  const older = (ids: number[], before: string | null = null) =>
+    ({ version: 1 as const, items: messages(...ids), hasMore: !!before, nextCursor: before });
+  const forward = (ids: number[], next: string | null, prev: string | null = null) =>
+    ({ version: 1 as const, items: messages(...ids), hasMoreOlder: !!prev, prevCursor: prev,
+      hasMoreNewer: !!next, nextNewerCursor: next, reachedStoredEnd: !next });
+
+  it('single-flights newer reads, skips empty pages, and keeps a concurrently loaded older prefix', async () => {
+    const pageAfter = vi.fn()
+      .mockResolvedValueOnce(forward([5, 6], '6', '5'))
+      .mockResolvedValueOnce(forward([], '7'))
+      .mockResolvedValueOnce(forward([8, 9], '9'));
+    const tail = new HistoryViewController<HistoryMessageSource>({
+      page: async () => older([3, 4], '3'), pageAfter, details: vi.fn(), expanded: vi.fn(),
+    });
+    const opened = await tail.openReadingWindowFrom({ anchorId: '5', inclusive: true }, (message) => message.id === '5', () => true);
+    const section = opened!.section;
+    const newer = section.loadNewer();
+    expect(section.loadNewer()).toBe(newer);
+    await Promise.all([section.refresh(true), expect(newer).resolves.toBe('extended')]);
+    expect(pageAfter.mock.calls.map(([opts]) => opts.anchorId)).toEqual(['5', '6', '7']);
+    expect(section.getSnapshot()).toMatchObject({
+      items: messages(3, 4, 5, 6, 8, 9), nextCursor: '3', nextNewerCursor: '9', hasMore: true, hasMoreNewer: true,
+    });
+  });
+
+  it('stops cursor cycles without claiming history end and retries from the last advancing cursor', async () => {
+    const pageAfter = vi.fn()
+      .mockResolvedValueOnce(forward([5, 6], '6'))
+      .mockResolvedValueOnce(forward([], '7'))
+      .mockResolvedValueOnce(forward([], '6'))
+      .mockResolvedValueOnce(forward([8], null));
+    const tail = new HistoryViewController<HistoryMessageSource>({ page: vi.fn(), pageAfter, details: vi.fn(), expanded: vi.fn() });
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: '5' }, () => true, () => true))!;
+    expect(await section.loadNewer()).toBe('noop');
+    expect(section.getSnapshot()).toMatchObject({ hasMoreNewer: true, nextNewerCursor: '7', newerError: expect.any(Error) });
+    expect(await section.loadNewer()).toBe('history-end');
+    expect(section.getSnapshot()).toMatchObject({ hasMoreNewer: false, nextNewerCursor: null, newerError: null });
+  });
+
+  it('discards an in-flight continuation when the section loses its owner', async () => {
+    let release!: (page: ReturnType<typeof forward>) => void;
+    const pageAfter = vi.fn().mockResolvedValueOnce(forward([5, 6], '6'))
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const tail = new HistoryViewController<HistoryMessageSource>({ page: vi.fn(), pageAfter, details: vi.fn(), expanded: vi.fn() });
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: '5' }, () => true, () => true))!;
+    const pending = section.loadNewer();
+    await Promise.resolve();
+    expect(section.getSnapshot().loadingNewer).toBe(true);
+    section.setActive(false);
+    release(forward([7], null));
+    expect(await pending).toBe('noop');
+    expect(section.getSnapshot()).toMatchObject({ items: messages(5, 6), loadingNewer: false });
+  });
+
+  it.each(['older', 'latest'] as const)('hands off safely with a %s request still in flight', async (direction) => {
+    const olderRead = direction === 'older';
+    let finish!: (value: ReturnType<typeof older>) => void;
+    const reply = new Promise<ReturnType<typeof older>>((resolve) => { finish = resolve; });
+    let initialized = false;
+    const tail = new HistoryViewController<HistoryMessageSource>({
+      page: async (before) => {
+        if (!initialized) {
+          initialized = true;
+          return older([6, 7, 8, 9, 10], '6');
+        }
+        expect(before).toBe(olderRead ? '6' : undefined);
+        return reply;
+      },
+      pageAfter: async () => forward([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], null),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: '0', inclusive: true }, () => true, () => true))!;
+    const pending = tail.refresh(olderRead);
+    expect(tail.getSnapshot().loading).toBe(true);
+    expect(tail.absorbSection(section)).toBe(true);
+    finish(olderRead ? older([3, 4, 5], '3') : older([6, 7, 8, 9, 10, 11, 12], '6'));
+    await pending;
+    expect(tail.getSnapshot()).toMatchObject({
+      items: messages(...Array.from({ length: olderRead ? 11 : 13 }, (_, index) => index)),
+      loading: false, hasMore: false, nextCursor: null,
+    });
+  });
+
+  it('retains a reading section and its forward cursor when older history exceeds the scan budget', async () => {
+    const thought = row(6, 'thinking', 'target within work');
+    const items = projectHistoryView([row(5, 'user', 'question'), thought, row(7, 'assistant', 'answer')], false, true);
+    const summary = historyWorkSummaries(items)[0];
+    const error = new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded');
+    const tail = new HistoryViewController<HistoryMessageSource>({
+      page: async () => { throw error; },
+      pageAfter: async (opts) => opts.inclusive ? { ...forward([], '7', '5'), items } : forward([8], null),
+      details: async () => ({ version: 1, messages: [thought], hasMore: false, nextCursor: null }),
+      expanded: vi.fn(),
+    });
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: '6', inclusive: true },
+      (message) => message.id === '6', () => true))!;
+    const expanded = section.getSnapshot();
+    expect(expanded.expanded.has(summary.key)).toBe(true);
+    expect(expanded.details.get(summary.key)?.complete).toBe(true);
+    await section.refresh(true);
+    expect(section.getSnapshot()).toMatchObject({
+      items: expanded.items, expanded: expanded.expanded, details: expanded.details, ready: true,
+      loading: false, olderError: error, hasMore: false, hasMoreNewer: true, nextNewerCursor: '7',
+    });
+    expect(await section.loadNewer()).toBe('history-end');
+    expect(section.getSnapshot().items.at(-1)?.key).toBe('c8');
+  });
+
+  it('keeps older history available on the tail after absorbing a section that hit its scan budget', async () => {
+    const error = new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded');
+    const page = vi.fn(async (before?: string) => before ? older([1, 2, 3, 4]) : older([7, 8, 9], '7'))
+      .mockImplementationOnce(async () => older([7, 8, 9], '7'))
+      .mockRejectedValueOnce(error);
+    const tail = new HistoryViewController<HistoryMessageSource>({
+      page, pageAfter: async () => forward([5, 6, 7, 8], '8', '5'), details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: '5' }, () => true, () => true))!;
+    await section.refresh(true);
+    expect(section.getSnapshot()).toMatchObject({ olderError: error, hasMore: false, nextCursor: '5' });
+    expect(tail.absorbSection(section)).toBe(true);
+    expect(tail.getSnapshot()).toMatchObject({ items: messages(5, 6, 7, 8, 9), hasMore: true, nextCursor: '5' });
+    await tail.refresh(true);
+    expect(page.mock.calls).toEqual([[undefined], ['5'], ['5']]);
+    expect(tail.getSnapshot()).toMatchObject({ items: messages(1, 2, 3, 4, 5, 6, 7, 8, 9), hasMore: false, nextCursor: null });
+  });
+
+  it.each([
+    { version: 0 }, { nextNewerCursor: null }, { nextNewerCursor: 'history-live:2' },
+    { reachedStoredEnd: true }, { hasMoreNewer: false, reachedStoredEnd: true },
+  ])('rejects an inconsistent first forward page (%j)', async (patch) => {
+    const tail = new HistoryViewController<HistoryMessageSource>({
+      page: async () => older([1, 2]),
+      pageAfter: async () => ({ ...forward([1, 2], '2'), ...patch } as ReturnType<typeof forward>),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await expect(tail.openReadingWindowFrom({ anchorId: '1', inclusive: true },
+      (message) => message.id === '1', () => true)).rejects.toThrow('Invalid forward history page');
+  });
+
+  it('rejects mismatched overlap IDs and prefix IDs reused anywhere in the latest window', async () => {
+    const pageAfter = vi.fn().mockResolvedValueOnce(forward([1, 2, 3], null))
+      .mockResolvedValueOnce({ ...forward([], null), items: [...messages(4), ...messages(2)] })
+      .mockResolvedValueOnce(forward([1, 2], null));
+    const page = vi.fn().mockResolvedValue({ ...older([2, 4]), items: [
+      { ...messages(9)[0], key: 'c2' }, ...messages(4),
+    ] });
+    const tail = new HistoryViewController<HistoryMessageSource>({ page, pageAfter, details: vi.fn(), expanded: vi.fn() });
+    await tail.refresh();
+    const open = async () => (await tail.openReadingWindowFrom({ anchorId: '2' }, () => true, () => true))!.section;
+    const wrongId = await open();
+    expect(tail.absorbSection(wrongId)).toBe(false);
+    tail.reset();
+    page.mockResolvedValue(older([2, 4], '2'));
+    await tail.refresh(false, true);
+    expect(tail.absorbSection(await open())).toBe(false);
+    expect(tail.getSnapshot().items).toEqual(messages(2, 4));
+    expect(tail.absorbSection(await open())).toBe(true);
+    expect(tail.getSnapshot().items).toEqual(messages(1, 2, 4));
+    await tail.refresh();
+    expect(tail.getSnapshot().items).toEqual(messages(1, 2, 4));
+  });
+
+  it('does not absorb across a pending gap even if a section overlaps the latest window', async () => {
+    let release!: (value: ReturnType<typeof older>) => void;
+    const bridge = new Promise<ReturnType<typeof older>>((resolve) => { release = resolve; });
+    const page = vi.fn().mockResolvedValueOnce(older([10, 11], '10')).mockResolvedValueOnce(older([21, 22], '21'))
+      .mockReturnValueOnce(bridge);
+    const tail = new HistoryViewController<HistoryMessageSource>({
+      page, pageAfter: async () => forward([19, 20, 21, 22], null), details: vi.fn(), expanded: vi.fn(),
+      maxGapPages: 2, publishLatestBeforeGap: true,
+    });
+    await tail.refresh();
+    await tail.refresh();
+    expect(tail.isBridgingGap()).toBe(true);
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: '19' }, () => true, () => true))!;
+    expect(tail.absorbSection(section)).toBe(false);
+    expect(tail.getSnapshot().items).toEqual(messages(21, 22));
+    tail.setActive(false);
+    release(older([10, 11, 20]));
+  });
+
+  it.each([false, true])('preserves the folded target details across a matching handoff (contained=%s)', async (contained) => {
+    const thought = row(2, 'thinking', 'target within work');
+    const items = projectHistoryView([row(1, 'user', 'before'), thought, row(3, 'assistant', 'answer')], false, true);
+    const summary = historyWorkSummaries(items)[0];
+    const details = vi.fn(async () => ({ version: 1 as const, messages: [thought], hasMore: false, nextCursor: null }));
+    const tail = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ ...older([]), items: contained ? items : items.slice(1) }),
+      pageAfter: async () => ({ ...forward([], null), items: contained ? items.slice(1) : items }), details, expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const tailItems = tail.getSnapshot().items;
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: 'c2', anchorKind: 'clientId' },
+      (message) => message.clientId === 'c2', () => true, async () => Date.parse(thought.createdAt)))!;
+    expect(details).toHaveBeenCalledOnce();
+    expect(section.getSnapshot().expanded.has(summary.key)).toBe(true);
+    expect(tail.absorbSection(section)).toBe(true);
+    expect(tail.getSnapshot().details.get(summary.key)?.messages).toEqual([thought]);
+    expect(tail.getSnapshot().expanded.has(summary.key)).toBe(true);
+    expect(tail.getSnapshot().items).toEqual(items);
+    if (contained) expect(tail.getSnapshot().items).toBe(tailItems);
+  });
+});
