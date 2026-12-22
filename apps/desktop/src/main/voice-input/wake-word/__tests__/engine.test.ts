@@ -153,12 +153,12 @@ describe('WakeWordEngine', () => {
     fs.writeFileSync(keywordsPath, 'HH AY1 @wake_bot' + String.fromCharCode(10));
     const started = engine.start(spec, keywordsPath, 0.25);
     await vi.waitFor(() => expect(m.workers).toHaveLength(1));
-    const init = m.workers[0].posted[0];
+    const init = m.workers[0].posted[0] as { id: number };
     m.workers[0].emit('message', { id: init.id, ok: true });
     await started;
 
     engine.feed(new ArrayBuffer(4));
-    const audio = m.workers[0].posted.at(-1)!;
+    const audio = m.workers[0].posted.at(-1) as { id: number; op: string };
     expect(audio.op).toBe('audio');
     m.workers[0].emit('message', { id: audio.id, ok: false, error: 'decode failed (EIO)' });
     expect(onError).toHaveBeenCalledWith('decode failed (EIO)');
