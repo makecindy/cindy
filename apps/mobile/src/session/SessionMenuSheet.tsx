@@ -14,7 +14,7 @@ import { TaskTagLabels, TaskTagsPanel } from "./TaskTags";
 import { TaskTagsSheet, useTaskTagsSheet } from "./TaskTagsSheet";
 import type { OpenAiAccountProvider } from "./sessionControls";
 import { formatQuotaResetCountdown } from "./sessionUsagePresentation";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -280,7 +280,10 @@ export function SessionMenuSheet({
   const renameSeqRef = useRef(0);
   const secondaryTranslate = useRef(new Animated.Value(windowHeight)).current;
   const animateSecondary = useReduceMotionEnabled() === false;
-  const secondaryAnimatingRef = useRef(false);
+  const secondaryTransition = useRef<{ direction: 'enter'; androidBackQueued: boolean } | { direction: 'exit' } | null>(null);
+  useLayoutEffect(() => () => {
+    if (Platform.OS === 'android') secondaryTransition.current = null;
+  }, [visible, initialView, session.id]);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const heights = useMemo(
@@ -306,7 +309,7 @@ export function SessionMenuSheet({
     setRenameError(null);
     setCopiedKey(null);
     setExtraDirsNotice(null);
-    secondaryAnimatingRef.current = false;
+    secondaryTransition.current = null;
     secondaryTranslate.setValue(initialView === 'info' ? 0 : windowHeightRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, initialView, secondaryTranslate]);
@@ -333,16 +336,37 @@ export function SessionMenuSheet({
     onRefreshAccountUsage();
   }, [visible, view, session.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const backToMenu = useCallback(() => {
+    if (secondaryTransition.current) return;
+    if (!animateSecondary) {
+      secondaryTranslate.setValue(windowHeight);
+      setView('menu');
+      return;
+    }
+    const exiting = { direction: 'exit' } as const;
+    secondaryTransition.current = exiting;
+    Animated.timing(secondaryTranslate, {
+      duration: motionDuration.exit,
+      easing: Easing.bezier(...motionEasing.in),
+      toValue: Platform.OS === 'android' ? windowHeightRef.current : windowHeight,
+      useNativeDriver: true,
+    }).start(() => {
+      if (Platform.OS === 'android' && secondaryTransition.current !== exiting) return;
+      secondaryTransition.current = null;
+      setView('menu');
+    });
+  }, [animateSecondary, secondaryTranslate, windowHeight]);
+
   const openInfo = useCallback(() => {
-    if (secondaryAnimatingRef.current || view === 'info') return;
-    secondaryAnimatingRef.current = true;
+    if (secondaryTransition.current || view === 'info') return;
     setSecondarySnap('half');
     setView('info');
     if (!animateSecondary) {
       secondaryTranslate.setValue(0);
-      secondaryAnimatingRef.current = false;
       return;
     }
+    const entering = { direction: 'enter' as const, androidBackQueued: false };
+    secondaryTransition.current = entering;
     secondaryTranslate.setValue(windowHeight);
     Animated.timing(secondaryTranslate, {
       duration: motionDuration.enter,
@@ -350,37 +374,27 @@ export function SessionMenuSheet({
       toValue: 0,
       useNativeDriver: true,
     }).start(() => {
-      secondaryAnimatingRef.current = false;
+      if (Platform.OS === 'android' && secondaryTransition.current !== entering) return;
+      secondaryTransition.current = null;
+      if (entering.androidBackQueued) backToMenu();
     });
-  }, [animateSecondary, secondaryTranslate, view, windowHeight]);
-
-  const backToMenu = useCallback(() => {
-    if (secondaryAnimatingRef.current) return;
-    secondaryAnimatingRef.current = true;
-    if (!animateSecondary) {
-      secondaryTranslate.setValue(windowHeight);
-      secondaryAnimatingRef.current = false;
-      setView('menu');
-      return;
-    }
-    Animated.timing(secondaryTranslate, {
-      duration: motionDuration.exit,
-      easing: Easing.bezier(...motionEasing.in),
-      toValue: windowHeight,
-      useNativeDriver: true,
-    }).start(() => {
-      secondaryAnimatingRef.current = false;
-      setView('menu');
-    });
-  }, [animateSecondary, secondaryTranslate, windowHeight]);
+  }, [animateSecondary, backToMenu, secondaryTranslate, view, windowHeight]);
 
   const handleRequestClose = useCallback(() => {
     if (settleSessionMenuBack(view).close) {
       onClose();
       return;
     }
-    if (view === 'questions') setView('menu');
-    else backToMenu();
+    if (view === 'questions') {
+      setView('menu');
+      return;
+    }
+    const current = secondaryTransition.current;
+    if (Platform.OS === 'android' && current?.direction === 'enter') {
+      current.androidBackQueued = true;
+      return;
+    }
+    backToMenu();
   }, [view, onClose, backToMenu]);
 
   const markCopied = useCallback((key: string) => {
