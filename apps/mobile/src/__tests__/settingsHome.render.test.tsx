@@ -72,6 +72,7 @@ vi.mock('@/settings/SettingsSubpage', () => ({
   ),
   SettingsPaneProvider: ({ children }: React.PropsWithChildren) => children,
 }));
+vi.mock('@/settings/NewTaskPermissionSettings', () => ({ NewTaskPermissionSettings: () => <div data-testid="settings.newTaskPermission" /> }));
 vi.mock('@/settings/PromptRecommendationSettings', () => ({ PromptRecommendationSettings: () => null }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
 vi.mock('@/session/SheetSurface', () => ({ SheetSurface: () => null }));
@@ -98,6 +99,7 @@ it.each([false, true])('shows the setting descriptions in their groups (split=%s
   await i18n.changeLanguage('zh-CN');
   const page = render(<SettingsScreen />);
   const list = split ? within(page.getByTestId('settings.sidebar')) : page;
+  expect.soft(list.queryByTestId('settings.newTaskPermission')).not.toBeNull();
   const general = within(list.getByTestId('settings.general'));
   expect.soft(general.queryByText(settings.voice.entryHint, { exact: false })).not.toBeNull();
   expect.soft(general.queryByText(settings.language.hint, { exact: false })).not.toBeNull();

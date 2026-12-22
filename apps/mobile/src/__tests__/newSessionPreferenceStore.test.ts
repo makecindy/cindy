@@ -256,6 +256,39 @@ describe('newSessionPreferenceStore', () => {
     });
   });
 
+  it('keeps a fixed default permission per account without touching the last selection', async () => {
+    const { clearNewSessionPreferences, peekNewSessionPreferences, readNewSessionPreferences, saveNewSessionPreferences, saveNewTaskDefaultPermission } =
+      await import('@/session/newSessionPreferenceStore');
+    await saveNewSessionPreferences({ lastPermissionMode: 'ask' });
+    await saveNewTaskDefaultPermission('bypassPermissions');
+    expect(peekNewSessionPreferences()).toMatchObject({ defaultPermissionMode: 'bypassPermissions', lastPermissionMode: 'ask' });
+    await saveNewSessionPreferences({ lastPermissionMode: 'auto' });
+    expect(peekNewSessionPreferences()).toMatchObject({ defaultPermissionMode: 'bypassPermissions', lastPermissionMode: 'auto' });
+
+    setMobileAuthOwner('account-b');
+    expect((await readNewSessionPreferences()).defaultPermissionMode).toBeUndefined();
+    setMobileAuthOwner('account-a');
+    expect((await readNewSessionPreferences()).defaultPermissionMode).toBe('bypassPermissions');
+
+    await saveNewTaskDefaultPermission(null);
+    expect(peekNewSessionPreferences()?.defaultPermissionMode).toBeUndefined();
+    expect(await readNewSessionPreferences()).toMatchObject({ lastPermissionMode: 'auto' });
+
+    await saveNewTaskDefaultPermission('auto');
+    await clearNewSessionPreferences();
+    expect((await readNewSessionPreferences()).defaultPermissionMode).toBeUndefined();
+  });
+
+  it('rejects a default permission save when signed out or when the account changes first', async () => {
+    const { readNewSessionPreferences, saveNewTaskDefaultPermission } = await import('@/session/newSessionPreferenceStore');
+    const saving = saveNewTaskDefaultPermission('bypassPermissions');
+    setMobileAuthOwner('account-b');
+    await expect(saving).rejects.toThrow('NEW_TASK_DEFAULT_PERMISSION_ACCOUNT_CHANGED');
+    expect((await readNewSessionPreferences()).defaultPermissionMode).toBeUndefined();
+    setMobileAuthOwner(null);
+    await expect(saveNewTaskDefaultPermission('auto')).rejects.toThrow('NEW_TASK_DEFAULT_PERMISSION_ACCOUNT_CHANGED');
+  });
+
   it('remembers the last explicitly chosen project directory per device (#4103)', async () => {
     const {
       __testing,

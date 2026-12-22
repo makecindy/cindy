@@ -35,6 +35,7 @@ import {
   normalizeRemoteDirectoryDrives,
   shouldRetryRemoteBrowseDrives,
   defaultPermissionModeForNewSessionAgent,
+  startNewTaskWithDefaultPermission,
   normalizeCreateSessionResult,
   mergeLiveNewSessionDeviceOptions,
   parseNewSessionDeviceOptions,
@@ -3349,5 +3350,24 @@ describe('xAI Grok fallback-only default selection on mobile', () => {
         explicitModel: null,
       }),
     ).toMatchObject({ model: auto, providerId: 'pool-new' });
+  });
+});
+
+describe('startNewTaskWithDefaultPermission', () => {
+  const stored = {
+    agentKind: null, device: null, workspaceKind: null, lastPermissionMode: 'ask', permissionModeByAgent: {},
+    workingDirByDevice: {}, workspaceKindByDevice: {}, remoteAgentByDevice: {},
+  };
+
+  it('follows the last selection until a fixed default is set', () => {
+    expect(startNewTaskWithDefaultPermission(stored)).toBe(stored);
+    expect(startNewTaskWithDefaultPermission({ ...stored, defaultPermissionMode: 'bypassPermissions' }).lastPermissionMode)
+      .toBe('bypassPermissions');
+  });
+
+  it('keeps a permission already chosen for the open task', () => {
+    const fixed = { ...stored, defaultPermissionMode: 'bypassPermissions' as const };
+    expect(startNewTaskWithDefaultPermission(fixed, 'ask').lastPermissionMode).toBe('ask');
+    expect(startNewTaskWithDefaultPermission(fixed, null).lastPermissionMode).toBe('bypassPermissions');
   });
 });

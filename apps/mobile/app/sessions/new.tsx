@@ -345,6 +345,7 @@ import {
   availableNewSessionAgentOptions,
   defaultPermissionModeForNewSessionAgent,
   resolvePermissionModeForNewSessionAgent,
+  startNewTaskWithDefaultPermission,
   buildRemoteCreateSessionOptions,
   buildNewSessionProjectOptions,
   filterRemoteDirectoryEntries,
@@ -787,7 +788,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const initialNewSessionPreferences = useRef<NewSessionStoredPreferences | null | undefined>(undefined);
   if (initialNewSessionPreferences.current === undefined) {
-    initialNewSessionPreferences.current = peekNewSessionPreferences();
+    const cachedPreferences = peekNewSessionPreferences();
+    initialNewSessionPreferences.current = cachedPreferences && startNewTaskWithDefaultPermission(cachedPreferences);
   }
   const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(
     () => initialNewSessionPreferences.current ?? null,
@@ -796,6 +798,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   newSessionPreferencesRef.current = newSessionPreferences;
   const workingDirPreferenceOverridesRef = useRef<Record<string, string>>({});
   const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
+  const permissionPreferenceOverrideRef = useRef<string | null>(null);
   const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(() => newSessionPreferences !== null);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const defaultDeviceScopeKey = [
@@ -1315,6 +1318,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       plan,
       controlledDeviceId,
     );
+    const restoredPermission = saved.pluginEngine?.permissionMode
+      ?? (saved.permissionMode === 'plan' ? plan?.restorePermissionMode : saved.permissionMode);
+    if (restoredPermission) {
+      permissionPreferenceOverrideRef.current = restoredPermission;
+      setNewSessionPreferences((prev) => prev ? { ...prev, lastPermissionMode: restoredPermission } : prev);
+    }
     noteRestoredVoiceDictation(saved);
   }, [firstMessageStore, noteRestoredVoiceDictation, setFirstMessageSelection]);
   function removeCollabDraft() {
@@ -1797,6 +1806,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setNewSessionPreferencesLoaded,
     workingDirPreferenceOverridesRef,
     workspaceKindPreferenceOverridesRef,
+    permissionPreferenceOverrideRef,
     initialWorkingDir,
     userTouchedWorkspaceRef,
     setDraft,
@@ -3538,6 +3548,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
 
   const selectPermissionMode = useCallback((mode: string) => {
     if (activePluginEngine) {
+      permissionPreferenceOverrideRef.current = mode;
       setPluginEngineChoice((current) => (current ? { ...current, permissionMode: mode } : current));
       const builtinPermission = resolvePermissionModeForNewSessionAgent(draft.agentKind, mode);
       patchDraft({ permissionMode: builtinPermission });
@@ -3561,6 +3572,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     void (async () => {
       patchDraft({ permissionMode: mode });
       if (mode === 'plan') return;
+      permissionPreferenceOverrideRef.current = mode;
       setNewSessionPreferences((prev) => prev
         ? {
             ...prev,

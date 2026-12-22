@@ -8,8 +8,10 @@ import {
   hostDraftRuntimeFromDefaults,
   NEW_SESSION_AGENT_OPTIONS,
   pickAgentDefaultRuntime,
+  resolvePermissionModeForNewSessionAgent,
   serializeNewSessionDeviceOptions,
   type NewSessionAgentKind,
+  type NewTaskDefaultPermission,
 } from '@/session/newSession';
 import { buildMobileModelSections, flattenProviderSections } from '@/session/providerModelSections';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
@@ -51,6 +53,7 @@ export interface ShortcutBackgroundDeps {
   cindyPresetIds: (actors: readonly ChatActor[]) => Promise<readonly string[]>;
   getPreferredDeviceId: () => string | null;
   getPreferredAgentKind?: () => NewSessionAgentKind | null;
+  readDefaultPermission?: () => Promise<NewTaskDefaultPermission | null>;
   uploadAttachment: (
     file: ShortcutStagedAttachment,
     deviceId: string,
@@ -98,6 +101,7 @@ function notYetConnected(error: unknown): boolean {
 async function resolveHeadlessSessionRuntime(
   maker: ShortcutMakerClient,
   preferredAgent: NewSessionAgentKind | null,
+  defaultPermission: NewTaskDefaultPermission | null,
 ): Promise<{
   agentKind: NewSessionAgentKind;
   model: string;
@@ -109,6 +113,10 @@ async function resolveHeadlessSessionRuntime(
     maker.listAvailableAgents().catch(() => null),
     maker.listProviders().catch(() => null),
   ]);
+
+  const permissionFor = (agentKind: NewSessionAgentKind) => defaultPermission
+    ? resolvePermissionModeForNewSessionAgent(agentKind, defaultPermission)
+    : defaultPermissionModeForNewSessionAgent(agentKind);
 
   const orderedAgents: NewSessionAgentKind[] = [];
   if (preferredAgent && DEFAULT_AGENT_ORDER.includes(preferredAgent)) {
@@ -150,7 +158,7 @@ async function resolveHeadlessSessionRuntime(
         model,
         ...(picked.effort ? { effort: picked.effort } : {}),
         ...(picked.providerId ? { providerId: picked.providerId } : {}),
-        permissionMode: defaultPermissionModeForNewSessionAgent(picked.agentKind),
+        permissionMode: permissionFor(picked.agentKind),
       };
     }
   }
@@ -159,7 +167,7 @@ async function resolveHeadlessSessionRuntime(
   return {
     agentKind: fallbackAgent,
     model: 'default',
-    permissionMode: defaultPermissionModeForNewSessionAgent(fallbackAgent),
+    permissionMode: permissionFor(fallbackAgent),
   };
 }
 
@@ -263,6 +271,7 @@ export async function executeShortcutBackgroundRequest(
       const runtime = await resolveHeadlessSessionRuntime(
         maker,
         deps.getPreferredAgentKind?.() ?? null,
+        await deps.readDefaultPermission?.().catch(() => null) ?? null,
       );
 
       const abortController = new AbortController();

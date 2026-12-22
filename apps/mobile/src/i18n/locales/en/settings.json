@@ -47,6 +47,12 @@
     "footer": "Logs stay on this phone for up to 7 days or 8 MB and are never uploaded automatically. Exported logs exclude conversation text and credentials; uploads send only filtered run records and version info."
   },
   "title": "Settings",
+  "newTaskPermission": {
+    "title": "Default Permission for New Sessions",
+    "followLast": "Use last selection",
+    "footer": "New sessions start with this permission. You can still change it for each session. Applies only to this phone.",
+    "saveFailed": "Could not save. Try again."
+  },
   "promptRecommendation": {
     "label": "Input Suggestions",
     "description": "Suggest what to say next after a reply. Applies only to this phone.",

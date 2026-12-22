@@ -212,7 +212,15 @@ export function resolvePermissionModeForNewSessionAgent(
   return resolvePermissionModeForOptions(preferred, options, 'ask');
 }
 
+export const NEW_TASK_DEFAULT_PERMISSIONS = ['auto', 'bypassPermissions'] as const;
+export type NewTaskDefaultPermission = (typeof NEW_TASK_DEFAULT_PERMISSIONS)[number];
+
+export function normalizeNewTaskDefaultPermission(value: unknown): NewTaskDefaultPermission | null {
+  return NEW_TASK_DEFAULT_PERMISSIONS.find((mode) => mode === value) ?? null;
+}
+
 export interface NewSessionStoredPreferences {
+  defaultPermissionMode?: NewTaskDefaultPermission;
   worktreeModeByProject?: Record<string, import('@cindy/maker-shared/worktree-paths').WorktreeMode>;
   agentKind: NewSessionAgentKind | null;
   device: NewSessionDeviceOption | null;
@@ -225,6 +233,14 @@ export interface NewSessionStoredPreferences {
   pluginEngineByDevice?: Record<string, import('./pluginEngines').MobilePluginEngineSelection>;
   runtimeByDevice?: Record<string, NewSessionRuntime & { fastMode?: boolean | 'ultrafast' }>;
   modelGroupByDevice?: Record<string, NewSessionModelGroupSelection>;
+}
+
+export function startNewTaskWithDefaultPermission(
+  stored: NewSessionStoredPreferences,
+  pickedInThisTask?: string | null,
+): NewSessionStoredPreferences {
+  const permission = pickedInThisTask ?? stored.defaultPermissionMode;
+  return permission ? { ...stored, lastPermissionMode: permission } : stored;
 }
 
 export interface NewSessionDraftSummary {

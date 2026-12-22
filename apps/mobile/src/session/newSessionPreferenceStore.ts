@@ -12,6 +12,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import {
   normalizeNewSessionAgentKind,
+  normalizeNewTaskDefaultPermission,
   resolvePermissionModeForNewSessionAgent,
   sanitizeCustomModelGroupId,
   type NewSessionAgentKind,
@@ -21,6 +22,7 @@ import {
   type NewSessionRuntime,
   type NewSessionStoredPreferences,
   type NewSessionWorkspaceKind,
+  type NewTaskDefaultPermission,
 } from '@/session/newSession';
 import {
   isPluginEngineEffort,
@@ -82,8 +84,9 @@ export async function readNewSessionPreferences(): Promise<NewSessionStoredPrefe
     };
     return preferences;
   }
+  const { defaultPermissionMode: _defaultPermissionMode, ...shared } = preferences;
   return {
-    ...preferences,
+    ...shared,
     workingDirByDevice: {},
     worktreeModeByProject: {},
     workspaceKindByDevice: {},
@@ -130,9 +133,13 @@ function modelGroupStorageKey(accountId: string): string {
   return `${STORAGE_KEY}.model-groups.${encodeURIComponent(accountId)}`;
 }
 
+function defaultPermissionStorageKey(accountId: string): string {
+  return `${STORAGE_KEY}.default-permission.${encodeURIComponent(accountId)}`;
+}
+
 async function loadNewSessionPreferences(accountId: string): Promise<NewSessionStoredPreferences> {
   const scope = getColdStartScope();
-  const [raw, directories, workspaceKinds, remoteAgents, pluginEngines, runtimes, modelGroups, worktreeModes] = await Promise.all([
+  const [raw, directories, workspaceKinds, remoteAgents, pluginEngines, runtimes, modelGroups, worktreeModes, defaultPermission] = await Promise.all([
     AsyncStorage.getItem(STORAGE_KEY).catch(() => null),
     accountId ? AsyncStorage.getItem(workingDirStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(workspaceKindStorageKey(accountId)).catch(() => null) : null,
@@ -141,6 +148,7 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
     accountId ? AsyncStorage.getItem(runtimeStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(modelGroupStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(worktreeStorageKey(accountId)).catch(() => null) : null,
+    accountId ? AsyncStorage.getItem(defaultPermissionStorageKey(accountId)).catch(() => null) : null,
   ]);
   let preferences = emptyPreferences();
   try {
@@ -185,10 +193,32 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
     if (worktreeModes) preferences.worktreeModeByProject = normalizeWorktreeModes(JSON.parse(worktreeModes));
   } catch {
   }
+  const defaultPermissionMode = normalizeNewTaskDefaultPermission(defaultPermission);
+  if (defaultPermissionMode) preferences.defaultPermissionMode = defaultPermissionMode;
   return preferences;
 }
 
 let writeChain: Promise<void> = Promise.resolve();
+
+export function saveNewTaskDefaultPermission(mode: NewTaskDefaultPermission | null): Promise<void> {
+  const owner = getMobileAuthOwner();
+  const next = writeChain.then(async () => {
+    if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) {
+      throw new Error('NEW_TASK_DEFAULT_PERMISSION_ACCOUNT_CHANGED');
+    }
+    const key = defaultPermissionStorageKey(owner.accountKey);
+    if (mode) await AsyncStorage.setItem(key, mode);
+    else await AsyncStorage.removeItem(key);
+    if (cachedPreferences?.accountKey !== owner.accountKey) return;
+    const { defaultPermissionMode: _previous, ...preferences } = cachedPreferences.preferences;
+    cachedPreferences = {
+      ...cachedPreferences,
+      preferences: { ...preferences, ...(mode ? { defaultPermissionMode: mode } : {}) },
+    };
+  });
+  writeChain = next.catch(() => undefined);
+  return next;
+}
 
 export function applyNewSessionModelPreferencePatch(
   current: NewSessionStoredPreferences,
@@ -302,6 +332,7 @@ async function writeNewSessionPreferences(
   const workspaceKindByDeviceChanged =
     (workingDirDeviceId && workingDirValue) || (workspaceKindDeviceId && workspaceKindValue);
   const next: NewSessionStoredPreferences = {
+    ...(current.defaultPermissionMode ? { defaultPermissionMode: current.defaultPermissionMode } : {}),
     agentKind: patch.agentKind ?? current.agentKind,
     workspaceKind: patch.workspaceKind ?? current.workspaceKind,
     device: patch.device
@@ -436,6 +467,7 @@ export function clearNewSessionPreferences(): Promise<void> {
       await AsyncStorage.removeItem(pluginEngineStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(runtimeStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(modelGroupStorageKey(owner.accountKey));
+      await AsyncStorage.removeItem(defaultPermissionStorageKey(owner.accountKey));
     }
   });
   writeChain = next.catch(() => undefined);

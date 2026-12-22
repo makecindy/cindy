@@ -47,6 +47,12 @@
     "footer": "日誌存於手機，至多 7 天、8 MB，不自動上呈。所輸之完整日誌不含言談內文與憑證；上呈僅遣篩後之執行記錄與版本資訊。"
   },
   "title": "規制",
+  "newTaskPermission": {
+    "title": "新差事預設權柄",
+    "followLast": "沿用前選",
+    "footer": "新差事以此權柄始，前後皆可另改。唯此機適用。",
+    "saveFailed": "未能存妥，請再試。"
+  },
   "promptRecommendation": {
     "label": "輸入之議",
     "description": "答畢薦續語，唯此機適用。",
