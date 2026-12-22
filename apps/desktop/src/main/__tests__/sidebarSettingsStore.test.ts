@@ -703,6 +703,20 @@ describe('sidebarSettingsStore', () => {
     expect(harness.send).toHaveBeenCalled();
   });
 
+  it('restores only the selected host when project paths match across devices', async () => {
+    const local = 'local:/game/TapTrading';
+    const desktop = 'device:desktop:/game/TapTrading';
+    const air = 'device:air:/game/TapTrading';
+    for (const projectKey of [local, desktop, air]) {
+      await hiddenHandler(request({ projectKey, hidden: true }));
+    }
+    expect(loadSnapshot().hiddenProjectKeys).toEqual([local, desktop, air]);
+    await hiddenHandler(request({ projectKey: desktop, hidden: false }));
+    expect(loadSnapshot().hiddenProjectKeys).toEqual([local, air]);
+    await hiddenHandler(request({ projectKey: local, hidden: false }));
+    expect(loadSnapshot().hiddenProjectKeys).toEqual([air]);
+  });
+
   it('merges sequential hidden intents against the latest main snapshot', async () => {
     await hiddenHandler(request({ projectKey: 'local:/workspace/alpha', hidden: true }));
     await hiddenHandler(request({ projectKey: 'local:/workspace/beta', hidden: true }));

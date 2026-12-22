@@ -1,6 +1,7 @@
 import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
+import { MACHINE_ALL, MACHINE_LOCAL, type MachineSelection } from '@/features/device-link/selectedMachineStore';
 import type { Session } from '@/lib/ccAgent.types';
 
 import {
@@ -143,6 +144,7 @@ export function hiddenSidebarProjects(
   projects: readonly ProjectNode[],
   hiddenProjectKeys: ReadonlySet<string>,
   localPlatform: ProjectKeyComparisonScope,
+  selection: MachineSelection,
 ): ProjectNode[] {
   if (hiddenProjectKeys.size === 0) return [];
   const hiddenProjectComparisonKeys = buildProjectKeyComparisonSet(
@@ -152,6 +154,7 @@ export function hiddenSidebarProjects(
   if (hiddenProjectComparisonKeys.size === 0) return [];
   return projects.filter(
     (project) =>
+      (selection === MACHINE_ALL || selection.includes(project.deviceLinkDeviceId ?? MACHINE_LOCAL)) &&
       projectKeyComparisonSetHas(
         hiddenProjectComparisonKeys,
         project.projectKey,

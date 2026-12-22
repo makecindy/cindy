@@ -1860,8 +1860,8 @@ function ExpandedView({
     [projectUniverse.projects, hiddenProjectKeys, projectKeyScope],
   );
   const hiddenSidebarProjectNodes = useMemo(
-    () => hiddenSidebarProjects(projectUniverse.projects, hiddenProjectKeys, projectKeyScope),
-    [projectUniverse.projects, hiddenProjectKeys, projectKeyScope],
+    () => hiddenSidebarProjects(projectUniverse.projects, hiddenProjectKeys, projectKeyScope, selectedMachineId),
+    [projectUniverse.projects, hiddenProjectKeys, projectKeyScope, selectedMachineId],
   );
   const [restoringHiddenProjectKey, setRestoringHiddenProjectKey] = useState<string | null>(null);
   const handleRestoreHiddenProject = useStableCallback(async (project: ProjectNode) => {

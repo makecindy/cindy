@@ -147,7 +147,10 @@ describe('sidebar display settings menu', () => {
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
   });
 
-  it('keeps an empty project on cancel and hides only the confirmed directory', async () => {
+  it.each([
+    ['local', 'local:/archive/demo'],
+    ['air', 'device:air:/archive/demo'],
+  ])('keeps an empty project on cancel and hides only the confirmed directory on %s', async (machine, key) => {
     const setProjectHidden = vi.fn().mockResolvedValue(true);
     Object.assign(window.electronAPI, { sidebarSettings: { setProjectHidden } });
     const paths = ['/work/demo', '/archive/demo'];
@@ -156,6 +159,12 @@ describe('sidebar display settings menu', () => {
       sessions: [], segments: 1, latestActivityAt: '2026-10-01', remoteHostId: null,
       deviceLinkDeviceId: null, deviceLinkDeviceName: null, deviceLinkConnectionStatus: null,
     }));
+    if (machine === 'air') {
+      projects[1] = {
+        ...projects[1], projectKey: key, scope: 'remote',
+        deviceLinkDeviceId: machine, deviceLinkDeviceName: 'MacAir',
+      };
+    }
     const toggleProject = vi.fn();
     const filter = makeFilter({ toggleProject });
     const openConfirmation = async () => {
@@ -181,7 +190,7 @@ describe('sidebar display settings menu', () => {
     fireEvent.click(within(await openConfirmation()).getByRole('button', { name: '隐藏项目' }));
     await act(async () => {});
     expect(setProjectHidden).toHaveBeenCalledTimes(1);
-    expect(setProjectHidden).toHaveBeenCalledWith('local:/archive/demo', true, expect.objectContaining({
+    expect(setProjectHidden).toHaveBeenCalledWith(key, true, expect.objectContaining({
       ownerGeneration: expect.any(Number),
     }));
     expect(toggleProject).not.toHaveBeenCalled();
