@@ -195,6 +195,25 @@ describe('plugin engine account pool', () => {
       disabledModels.push('other');
       vi.setSystemTime(Date.now() + 60_001);
       await expect(admitLocalPluginEngineSwitchTarget(target)).resolves.toMatchObject({ model: 'extra', effort: 'high' });
+      const { createPluginEngineLearnSession } = await import('../../learn-host/pluginEngineLearnSession.js');
+      const createSession = vi.fn(async () => ({ id: 'learn' }) as never);
+      const setSessionProvider = vi.fn();
+      const learn = () => createPluginEngineLearnSession({
+        maker: { createSession }, setSessionProvider, admitPluginEngine: admitLocalPluginEngineSwitchTarget,
+        assertCurrent: () => {},
+      }, { id: 'learn', workingDir: h.root, title: 'Learn' }, target, PROVIDER);
+      vi.setSystemTime(Date.now() + 60_001);
+      const creation = learn();
+      expect(setSessionProvider).not.toHaveBeenCalled();
+      await creation;
+      expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'extra', effort: 'high' }));
+      vi.setSystemTime(Date.now() + 60_001);
+      const blocked = learn();
+      disabledModels.push('extra');
+      await expect(blocked).rejects.toThrow();
+      expect(setSessionProvider).toHaveBeenCalledTimes(1);
+      expect(createSession).toHaveBeenCalledTimes(1);
+      disabledModels.pop();
       disabledModels.pop();
       vi.setSystemTime(Date.now() + 60_001);
       const pending = admit();
