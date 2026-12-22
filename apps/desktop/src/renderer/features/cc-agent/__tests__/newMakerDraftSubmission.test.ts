@@ -4448,6 +4448,20 @@ describe('plugin engine draft collaboration', () => {
   });
 
   it.each([
+    { remoteHostId: 'ssh-host', workingDir: '/remote/project ', expected: '/remote/project ' },
+    { remoteHostId: 'ssh-host', workingDir: '/remote/project', expected: '/remote/project' },
+    { remoteHostId: 'ssh-host', workingDir: ' /remote/project ', expected: '/remote/project' },
+    { remoteHostId: undefined, workingDir: '/local/project ', expected: '/local/project' },
+  ])('uses the selected directory "$workingDir" for a plugin engine task on $remoteHostId', async ({ expected, ...options }) => {
+    const result = await submit({ activePluginEngine: syntheticPluginEngine, ...options });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp', workspaceKind: 'project', workingDir: expected,
+    }));
+    expect(result.sendMessage.mock.calls[0][5]).toBe(expected);
+  });
+
+  it.each([
     { enabled: true, loading: true }, { enabled: false }, { enabled: true, unavailable: true },
   ])('does not silently submit a solo plugin task when policy blocks collaboration: %j', async collabPolicy => {
     const result = await submit({ activePluginEngine: syntheticPluginEngine,
@@ -6010,7 +6024,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       const render = (loaded = true, activePluginEngine: ActivePluginEngine | null = null) => runInNewContext(workdirCode, {
         ...workdirModelMemory, dataOwnerGeneration, savedDraft: draftStore.getDraft(), localAlternate: null,
         restoredWorkdirModel: workdirModelMemory.getRestoredWorkdirDraftState(dataOwnerGeneration, workingDir),
-        applyAlternateDraftModel, isDeviceLinkDraft: false, effectiveAgentDeviceId: undefined,
+        applyAlternateDraftModel, newTaskTargetWorkingDir, isDeviceLinkDraft: false, effectiveAgentDeviceId: undefined,
         effectiveRemoteHostId: null, effectiveWorkingDir: workingDir, getWorkdirModelChoice,
         activePluginEngine, dlPluginEngine: null, controlledPluginEnginesAllowed: false,
         savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
