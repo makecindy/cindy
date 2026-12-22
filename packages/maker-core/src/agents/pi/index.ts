@@ -27,6 +27,47 @@ import {
   diffMcpFingerprints,
 } from '../../mcp-hot-mount.js';
 
+type PiErrorLayer = { name: string; code?: string };
+
+function controlledPiErrorField(value: unknown, fallback: string): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64 || !/^[A-Za-z0-9_.:-]+$/.test(value)) return fallback;
+  return value;
+}
+
+function summarizePiError(error: unknown): Record<string, unknown> {
+  const layers: PiErrorLayer[] = [];
+  const aggregateErrors: PiErrorLayer[] = [];
+  const seen = new Set<unknown>();
+  const readLayer = (value: unknown): PiErrorLayer => {
+    const record = value && typeof value === 'object' ? value as { name?: unknown; code?: unknown } : undefined;
+    return {
+      name: controlledPiErrorField(record?.name, value instanceof Error ? 'Error' : 'UnknownError'),
+      ...(record?.code !== undefined ? { code: controlledPiErrorField(record.code, 'UNKNOWN') } : {}),
+    };
+  };
+  const visit = (value: unknown, target: PiErrorLayer[]): void => {
+    if (!value || seen.has(value) || target.length >= 8) return;
+    seen.add(value);
+    target.push(readLayer(value));
+    if (value instanceof AggregateError) {
+      for (const entry of value.errors) {
+        if (aggregateErrors.length >= 8) break;
+        visit(entry, aggregateErrors);
+      }
+    }
+    const cause = value && typeof value === 'object' ? (value as { cause?: unknown }).cause : undefined;
+    if (cause !== undefined) visit(cause, layers);
+  };
+  visit(error, layers);
+  const first = layers[0] ?? { name: 'UnknownError' };
+  return {
+    errorName: first.name,
+    ...(first.code ? { errorCode: first.code } : {}),
+    ...(layers.length > 1 ? { causeChain: layers.slice(1) } : {}),
+    ...(aggregateErrors.length ? { aggregateErrors } : {}),
+  };
+}
+
 function joinRemotePosixPath(...parts: string[]): string {
   return path.posix.join(...parts);
 }
@@ -3462,7 +3503,7 @@ export class PiAgent extends BaseAgent {
         if (this.deps.getGhostRosterSnapshot) rosterSnapshot = this.deps.getGhostRosterSnapshot({ workingDir: opts.workingDir });
         else if (this.deps.getGhostRosterPrompt) rosterSnapshot = { prompt: this.deps.getGhostRosterPrompt({ workingDir: opts.workingDir }), visibleCount: null };
       } catch (err) {
-        this.deps.logger.warn('pi ghost roster snapshot failed, continuing with direct ghost calls', { message: err instanceof Error ? err.message : String(err) });
+        this.deps.logger.warn('pi ghost roster snapshot failed, continuing with direct ghost calls', summarizePiError(err));
         rosterSnapshot = { prompt: '', visibleCount: null };
       }
     }

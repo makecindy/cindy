@@ -2089,6 +2089,9 @@ describe('花名册 / ghost_list 过滤', () => {
     expect(snapshot.visibleCount).toBe(2);
     expect(snapshot.prompt).toContain('<ghost-roster>');
     expect(listMock).toHaveBeenCalledTimes(2);
+    setGhostDisabledForWorkdir(`${WORKDIR} `, 'one', true);
+    expect(getGhostRosterSnapshot({ workingDir: `${WORKDIR} ` }).visibleCount).toBe(1);
+    setGhostDisabledForWorkdir(`${WORKDIR} `, 'one', false);
     scanCompleteMock.mockReturnValue(false);
     listMock.mockReturnValue([]);
     expect(getGhostRosterSnapshot({ workingDir: WORKDIR })).toEqual({ prompt: '', visibleCount: null });

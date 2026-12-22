@@ -1742,10 +1742,9 @@ function ghostRosterItem(ghost: InstalledGhost, name = ghost.manifest.name) {
 }
 
 function getGhostRosterSnapshot({ workingDir }: { workingDir?: string }): { prompt: string; visibleCount: number | null } {
-  const trimmed = workingDir?.trim();
-  if (!trimmed) return { prompt: '', visibleCount: null };
+  if (!workingDir?.trim()) return { prompt: '', visibleCount: null };
   const manager = getGhostManager();
-  const ghosts = visibleChipGhosts(trimmed, manager.list());
+  const ghosts = visibleChipGhosts(workingDir, manager.list());
   const scanComplete = typeof manager.isInstallationScanComplete === 'function' && manager.isInstallationScanComplete();
   const items = ghosts.map(ghost => ghostRosterItem(ghost,
     ghost.namespace === 'local'

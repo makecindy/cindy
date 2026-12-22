@@ -1214,11 +1214,22 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
   });
 
   it('fails open to direct ghost_call when roster snapshot throws', { timeout: 120_000 }, async () => {
-    const throwingSpy = vi.fn(() => { throw new Error('simulated scan failure'); });
-    const result = await runOneTurn('ask', async () => ({ kind: 'permission', behavior: 'allow' }), 'plugins', 'call the calendar plugin without the gateway', false, 'direct-ghost-throw', { getGhostRosterSnapshot: throwingSpy });
+    const diagnostics: Array<{ message: string; ctx?: Record<string, unknown> }> = [];
+    const throwingSpy = vi.fn(() => {
+      const cause = Object.assign(new Error('sensitive path C:\\Users\\alice\\private\\project'), { code: 'ENOENT' });
+      throw Object.assign(new AggregateError([cause], 'sensitive aggregate C:\\Users\\alice\\private\\project'), { code: 'EACCES' });
+    });
+    const result = await runOneTurn('ask', async () => ({ kind: 'permission', behavior: 'allow' }), 'plugins', 'call the calendar plugin without the gateway', false, 'direct-ghost-throw', {
+      getGhostRosterSnapshot: throwingSpy,
+      logger: recordingLogger(diagnostics),
+    });
     expect(result.events.some((event) => event.type === 'done')).toBe(true);
     const tools = (result.requests[0]?.tools ?? []) as Array<{ name?: string }>;
     expect(tools.some((tool) => tool.name === 'mcp__cindy__ghost_call')).toBe(true);
+    const warning = diagnostics.find(entry => entry.message.startsWith('pi ghost roster snapshot failed'));
+    expect(warning?.ctx).toMatchObject({ errorName: 'AggregateError', errorCode: 'EACCES' });
+    expect(JSON.stringify(warning?.ctx)).toContain('ENOENT');
+    expect(JSON.stringify(warning?.ctx)).not.toContain('C:\\Users\\alice\\private\\project');
   });
 
   it('fails open to direct ghost_call when installation scan is incomplete', { timeout: 120_000 }, async () => {
