@@ -13,6 +13,7 @@
     "./project-root-identity": "./src/agents/shared/project-root-identity.ts",
     "./events": "./src/types/events.ts",
     "./background-command-kind": "./src/agents/claude-code/background-command-kind.ts",
+    "./macos-pkill-guard": "./src/agents/shared/macos-pkill-guard.ts",
     "./image-compressor": "./src/agents/shared/image-compressor.ts",
     "./tool-lifecycle": "./src/agents/shared/tool-lifecycle.ts",
     "./customization-scanner": "./src/agents/shared/customization-worker-api.ts",
