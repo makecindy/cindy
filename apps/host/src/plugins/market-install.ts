@@ -288,7 +288,7 @@ async function install(runtime: Runtime, owner: ActiveAppSession, admitted: () =
             committed(ghost, prior) {
               const instanceKey = installedGhostStoragePart(ghost);
               try {
-                checkRoute();
+                check();
                 if (prior) recordGhostUpdated(instanceKey);
                 else recordGhostAdded(instanceKey);
               } catch {
