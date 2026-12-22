@@ -6,6 +6,8 @@ export const REMOTE_RESOURCE_COLLECTION_COOLDOWN_TTL_MS = 5 * 60_000;
 const REMOTE_RESOURCE_COLLECTION_COOLDOWN_MAX_ENTRIES = 256;
 const MAX_TRACKED_PEERS = 256;
 
+type PeerResetCause = 'link' | 'invalidate';
+
 export interface RemoteResourceCollectionCooldownScope {
   ownerScope: string;
   deviceId: string;
@@ -45,6 +47,7 @@ export function createRemoteResourceCollectionCooldown(
   const maxEntries = Math.max(1, options?.maxEntries ?? REMOTE_RESOURCE_COLLECTION_COOLDOWN_MAX_ENTRIES);
   const entries = new Map<string, { deviceId: string; epoch: number; until: number }>();
   const cleared = new Map<string, number>();
+  const clearedDeviceSeq = new Map<string, number>();
   let clearSeq = 0;
   let clearedFloor = 0;
 
@@ -68,18 +71,34 @@ export function createRemoteResourceCollectionCooldown(
     }
   };
 
-  return {
-    active(scope: RemoteResourceCollectionCooldownScope, now = Date.now()): boolean {
-      const key = keyOf(scope);
-      const entry = entries.get(key);
-      if (!entry) return false;
-      if (entry.epoch !== scope.epoch || now >= entry.until) {
-        entries.delete(key);
-        return false;
-      }
+  const trimClearedDevices = () => {
+    while (clearedDeviceSeq.size > maxEntries) {
+      const oldest = clearedDeviceSeq.keys().next().value;
+      if (oldest === undefined) break;
+      clearedDeviceSeq.delete(oldest);
+    }
+  };
+
+  const remainingMs = (
+    scope: RemoteResourceCollectionCooldownScope,
+    now = Date.now(),
+  ): number => {
+    const key = keyOf(scope);
+    const entry = entries.get(key);
+    if (!entry) return 0;
+    if (entry.epoch !== scope.epoch || now >= entry.until) {
       entries.delete(key);
-      entries.set(key, entry);
-      return true;
+      return 0;
+    }
+    entries.delete(key);
+    entries.set(key, entry);
+    return entry.until - now;
+  };
+
+  return {
+    remainingMs,
+    active(scope: RemoteResourceCollectionCooldownScope, now = Date.now()): boolean {
+      return remainingMs(scope, now) > 0;
     },
     begin(): number {
       return clearSeq;
@@ -92,7 +111,11 @@ export function createRemoteResourceCollectionCooldown(
     ): boolean {
       if (!extractRemoteResourceCollectionMiss(error, channel, scope.collectionId)) return false;
       const key = keyOf(scope);
-      if (since !== undefined && (cleared.get(key) ?? clearedFloor) > since) return false;
+      const clearedAt = Math.max(
+        cleared.get(key) ?? clearedFloor,
+        clearedDeviceSeq.get(scope.deviceId) ?? clearedFloor,
+      );
+      if (since !== undefined && clearedAt > since) return false;
       entries.delete(key);
       entries.set(key, {
         deviceId: scope.deviceId,
@@ -115,10 +138,33 @@ export function createRemoteResourceCollectionCooldown(
       for (const [key, entry] of entries) {
         if (entry.deviceId === deviceId) entries.delete(key);
       }
+      clearedDeviceSeq.delete(deviceId);
+      clearedDeviceSeq.set(deviceId, ++clearSeq);
+      trimClearedDevices();
+    },
+    rebindDeviceEpoch(deviceId: string, fromEpoch: number, toEpoch: number): void {
+      for (const [key, entry] of entries) {
+        if (entry.deviceId !== deviceId) continue;
+        if (entry.epoch !== fromEpoch) {
+          entries.delete(key);
+        } else {
+          entry.epoch = toEpoch;
+        }
+      }
+    },
+    rebindAllEpochs(expectedEpochOf: (deviceId: string) => number, toEpoch: number): void {
+      for (const [key, entry] of entries) {
+        if (entry.epoch !== expectedEpochOf(entry.deviceId)) {
+          entries.delete(key);
+        } else {
+          entry.epoch = toEpoch;
+        }
+      }
     },
     clear(): void {
       entries.clear();
       cleared.clear();
+      clearedDeviceSeq.clear();
       clearedFloor = ++clearSeq;
     },
   };
@@ -151,9 +197,20 @@ function rememberPeerVersion(deviceId: string, version: string): string | undefi
   return prev;
 }
 
-function bumpPeerEpoch(deviceId: string): void {
+function markPresenceOffline(deviceId: string): void {
+  presenceOfflinePeers.delete(deviceId);
+  presenceOfflinePeers.add(deviceId);
+  while (presenceOfflinePeers.size > MAX_TRACKED_PEERS) {
+    const oldest = presenceOfflinePeers.values().next().value;
+    if (oldest === undefined) break;
+    presenceOfflinePeers.delete(oldest);
+  }
+}
+
+function bumpPeerEpoch(deviceId: string, cause: PeerResetCause = 'invalidate'): void {
   const normalized = deviceId.trim();
   if (!normalized) return;
+  const prevEpoch = getRemoteResourcePeerEpoch(normalized);
   epochCounter += 1;
   peerEpochs.delete(normalized);
   peerEpochs.set(normalized, epochCounter);
@@ -162,13 +219,26 @@ function bumpPeerEpoch(deviceId: string): void {
     if (oldest === undefined) break;
     peerEpochs.delete(oldest);
   }
-  remoteResourceCollectionCooldown.clearDevice(normalized);
+  if (cause === 'link') {
+    remoteResourceCollectionCooldown.rebindDeviceEpoch(normalized, prevEpoch, epochCounter);
+  } else {
+    remoteResourceCollectionCooldown.clearDevice(normalized);
+  }
 }
 
-function resetAllPeers(): void {
+function resetAllPeers(cause: PeerResetCause = 'invalidate'): void {
+  const prevEpochs = cause === 'link' ? new Map(peerEpochs) : null;
+  const prevResetEpochBase = resetEpochBase;
   epochCounter += 1;
   resetEpochBase = epochCounter;
   peerEpochs.clear();
+  if (cause === 'link') {
+    remoteResourceCollectionCooldown.rebindAllEpochs(
+      (deviceId) => prevEpochs!.get(deviceId) ?? prevResetEpochBase,
+      resetEpochBase,
+    );
+    return;
+  }
   knownPeerVersions.clear();
   presenceOfflinePeers.clear();
   remoteResourceCollectionCooldown.clear();
@@ -183,7 +253,7 @@ function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
     detachWatch?.();
     detachWatch = null;
     observedApi = api;
-    resetAllPeers();
+    resetAllPeers('invalidate');
   }
   if (detachWatch) return;
   const offs = [
@@ -192,11 +262,10 @@ function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
       const changedKey = typeof payload?.dataPathChangedDeviceId === 'string'
         ? payload.dataPathChangedDeviceId.trim()
         : '';
-      if (changedKey) {
-        bumpPeerEpoch(changedKey);
-        if (payload?.status !== 'online') resetAllPeers();
-      } else if (payload?.status !== 'online') {
-        resetAllPeers();
+      if (payload?.status !== 'online') {
+        resetAllPeers('link');
+      } else if (changedKey) {
+        bumpPeerEpoch(changedKey, 'link');
       }
       for (const listener of [...statusListeners]) listener(payload);
     }),
@@ -205,32 +274,29 @@ function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
       const id = event?.deviceId?.trim();
       if (!id) return;
       presenceOfflinePeers.delete(id);
-      bumpPeerEpoch(id);
+      bumpPeerEpoch(id, 'link');
       notifyReopen(id);
     }),
     api.onPeerLinkReset?.((event) => {
       if (observedApi !== api) return;
       const id = event?.deviceId?.trim();
       if (!id) return;
-      knownPeerVersions.delete(id);
-      if (event?.offline) presenceOfflinePeers.add(id);
-      bumpPeerEpoch(id);
+      if (event?.offline) markPresenceOffline(id);
+      bumpPeerEpoch(id, 'link');
       if (!event?.offline) notifyReopen(id);
     }),
     api.onAccessRevoked?.((event) => {
       if (observedApi !== api) return;
       const id = event?.deviceId?.trim();
       if (!id) return;
-      knownPeerVersions.delete(id);
       presenceOfflinePeers.delete(id);
-      bumpPeerEpoch(id);
+      bumpPeerEpoch(id, 'invalidate');
     }),
     api.onControlTargetChanged?.((event) => {
       if (observedApi !== api) return;
       const id = event?.deviceId?.trim();
       if (!id) return;
-      knownPeerVersions.delete(id);
-      bumpPeerEpoch(id);
+      bumpPeerEpoch(id, 'invalidate');
       if (event?.enabled === true) {
         presenceOfflinePeers.delete(id);
         notifyReopen(id);
@@ -240,29 +306,25 @@ function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
       if (observedApi !== api) return;
       const id = presence?.deviceId?.trim();
       if (!id) return;
-      if (!presence.online || presence.remoteControlEnabled === false) {
-        knownPeerVersions.delete(id);
-        presenceOfflinePeers.add(id);
-        bumpPeerEpoch(id);
+      if (!presence.online) {
+        markPresenceOffline(id);
+        bumpPeerEpoch(id, 'link');
+        return;
+      }
+      if (presence.remoteControlEnabled === false) {
+        markPresenceOffline(id);
+        bumpPeerEpoch(id, 'invalidate');
         return;
       }
       const recoveredFromBlink = presenceOfflinePeers.delete(id);
-      const nextVersion = normalizeRemotePeerAppVersion(presence.appVersion);
-      let versionChanged = false;
-      if (nextVersion) {
-        const prev = rememberPeerVersion(id, nextVersion);
-        if (prev !== undefined && prev !== nextVersion) {
-          bumpPeerEpoch(id);
-          versionChanged = true;
-        }
-      }
+      const versionChanged = noteRemoteResourcePeerVersion(id, presence.appVersion);
       if (versionChanged || recoveredFromBlink) {
         notifyReopen(id);
       }
     }),
     api.onOwnershipChanged?.((payload) => {
       if (observedApi !== api) return;
-      resetAllPeers();
+      resetAllPeers('invalidate');
       if (payload?.standby === false) {
         for (const listener of [...ownershipResumeListeners]) listener();
       }
@@ -285,7 +347,7 @@ function maybeDetachPeerWatch(): void {
 }
 
 subscribeDataOwnerGeneration(() => {
-  resetAllPeers();
+  resetAllPeers('invalidate');
 });
 
 export function getRemoteResourcePeerEpoch(deviceId: string): number {
@@ -299,9 +361,13 @@ export function noteRemoteResourcePeerVersion(
   const id = deviceId.trim();
   if (!id) return false;
   const nextVersion = normalizeRemotePeerAppVersion(rawVersion);
+  if (!nextVersion) {
+    if (!knownPeerVersions.has(id)) rememberPeerVersion(id, '');
+    return false;
+  }
   const prev = rememberPeerVersion(id, nextVersion);
   if (prev !== undefined && prev !== nextVersion) {
-    bumpPeerEpoch(id);
+    bumpPeerEpoch(id, 'invalidate');
     return true;
   }
   return false;
@@ -310,9 +376,8 @@ export function noteRemoteResourcePeerVersion(
 export function invalidateRemoteResourcePeer(deviceId: string): void {
   const id = deviceId.trim();
   if (!id) return;
-  knownPeerVersions.delete(id);
   presenceOfflinePeers.delete(id);
-  bumpPeerEpoch(id);
+  bumpPeerEpoch(id, 'invalidate');
 }
 
 export function subscribeRemoteResourcePeerEvents(

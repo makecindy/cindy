@@ -196,6 +196,8 @@ export function previewProviderShare(link: string | ProviderShareInvitationInten
   return requests.preview(link);
 }
 
+export const receiveRemoteProviderShare = requests.receiveRemote;
+
 export function sendProviderShareRequest(link: string | ProviderShareInvitationIntent): Promise<ProviderShareRequestState> {
   return requests.send(link);
 }

@@ -295,3 +295,29 @@ test('the shared alias helper merges into the latest stored route', t => {
   addProviderShareAlias(ports, base, 'members', 'member-1');
   assert.deepEqual(f.open().route('provider-share', 'share-1')?.aliases, { invitations: ['inv-1', 'inv-2'], members: ['member-1'] });
 });
+
+test('a per-request send check runs right before the relay fetch, after the client prepared the request', async t => {
+  const log: string[] = [];
+  const f = fixture({ fetch: async () => { log.push('fetch'); throw new Error('network is not part of this fixture'); } });
+  t.after(f.cleanup);
+  const guest: AgentNetSharingRoute = { ...base, v: 3, networkId: 'private:relay-a', guest: true };
+  const routes = f.open();
+  await assert.rejects(routes.request(guest, '/api/device-link/provider-shares/preview', { method: 'POST', body: {} },
+    () => { log.push('check'); throw new Error('CALLER_CHANGED'); }), /CALLER_CHANGED/);
+  assert.deepEqual(log, ['check'], 'a caller change while the request was being prepared sends nothing');
+  await assert.rejects(routes.request(guest, '/api/device-link/provider-shares/preview', { method: 'POST', body: {} },
+    () => { log.push('check'); }), /network is not part of this fixture/);
+  assert.deepEqual(log, ['check', 'check', 'fetch']);
+});
+
+test('an alias written after the relay accepted is merged into a vault another instance changed meanwhile', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const stale = f.open(), other = f.open();
+  stale.remember({ ...base, aliases: { invitations: ['inv-1'] } });
+  const ports = stale.providerShareAliasPorts({} as ProviderShareApi, { failed: error => { throw error; }, identityCard: async () => '' });
+  assert.equal(ports.route('share-1')?.aliases?.invitations?.length, 1);
+  other.remember({ ...other.route('provider-share', 'share-1')!, aliases: { invitations: ['inv-1', 'inv-2'], requests: ['req-0'] } });
+  addProviderShareAlias(ports, base, 'requests', 'req-1');
+  assert.deepEqual(f.open().route('provider-share', 'share-1')?.aliases, { invitations: ['inv-1', 'inv-2'], requests: ['req-0', 'req-1'] });
+});

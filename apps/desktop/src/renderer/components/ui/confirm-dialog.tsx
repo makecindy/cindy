@@ -154,6 +154,7 @@ export function ConfirmDialog({
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay
+          data-confirm-dialog-overlay=""
           className={cn(
             'modal-scrim fixed inset-0 z-modal',
           )}

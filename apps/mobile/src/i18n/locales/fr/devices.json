@@ -1160,6 +1160,7 @@
     "artifacts": "Productions",
     "direct": "Messages entre amis",
     "settings": "Modèles et autorisations",
+    "confirmToggleOff": "Désactiver",
     "search": "Rechercher dans les messages",
     "models": "Chaîne de modèles",
     "permissions": "Autorisations d'opération",

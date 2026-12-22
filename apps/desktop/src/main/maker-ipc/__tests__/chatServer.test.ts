@@ -8815,6 +8815,72 @@ describe('Chat Server result delivery and refresh', () => {
       expect(await unread()).toEqual({ count: after, mentioned: false });
     });
 
+    it.each([
+      { scenario: 'no updates', count: 0, mentioned: false },
+      { scenario: 'older thread mention', count: 1, mentioned: true },
+      { scenario: 'new message', count: 1, mentioned: false },
+      { scenario: 'new mention', count: 1, mentioned: true },
+      { scenario: 'rejected read', count: 1, mentioned: true },
+    ])('does not replay the pre-read list while another room is still loading ($scenario)', async ({ scenario, count, mentioned }) => {
+      const slowRoom = '10000000-0000-4000-8000-000000000002';
+      const mention = msg(shares[0]!.id, 5, aliceId, { mentions: [selfId] });
+      const messages = [mention, root];
+      let readSeq = '1';
+      if (scenario === 'older thread mention') messages.splice(1, 0, msg(aliceReply, 4, aliceId, { threadRootId: rootId, mentions: [selfId] }));
+      const blocked = Promise.withResolvers<void>();
+      const rejection = scenario === 'rejected read' ? Promise.withResolvers<void>() : null;
+      fixture.handle.mockImplementation(async (route, method, body) => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId), room(slowRoom)] };
+        if (route === `/conversations/${slowRoom}/snapshot`) {
+          await blocked.promise;
+          return { body: { room: room(slowRoom), members, messages: [], cursor: '1' } };
+        }
+        if (route.startsWith(`/conversations/${roomId}/messages?`)) return { body: [mention, root] };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages, cursor: messages[0]!.seq,
+          reads: [{ thread_key: 'main', read_seq: readSeq }] } };
+        if (route.endsWith('/read') && method === 'POST') {
+          if (rejection) {
+            await rejection.promise;
+            return { status: 422, body: { error: { code: 'VALIDATION_FAILED' } } };
+          }
+          readSeq = body.readSeq;
+          return { body: { readSeq } };
+        }
+        return threadResponse(route, method, body);
+      });
+      const listed = async () => {
+        const result = await service.listGroups();
+        if (!result.ok) throw new Error('Failed to list groups');
+        return result.groups.find(group => group.id === roomId);
+      };
+      const initial = { count: scenario === 'older thread mention' ? 2 : 1, mentioned: true };
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { serverUnread: initial } });
+      const before = listed();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: mention.id } })).toEqual({ ok: true });
+      const optimistic = rejection ? listed() : null;
+      if (rejection) {
+        await vi.advanceTimersByTimeAsync(0);
+        rejection.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readSeq).toBe(rejection ? '1' : mention.seq);
+      if (scenario === 'new message' || scenario === 'new mention') {
+        messages.unshift(msg(shares[1]!.id, 6, aliceId, { mentions: mentioned ? [selfId] : [] }));
+      }
+      const refresh = listed();
+      const repeated = listed();
+      blocked.resolve();
+      expect((await before)?.serverUnread).toEqual(initial);
+      if (optimistic) expect((await optimistic)?.serverUnread).toEqual({ count: 0, mentioned: false });
+      for (const group of await Promise.all([refresh, repeated])) {
+        expect(group?.serverUnread).toEqual({ count, mentioned });
+        expect(group?.lastMessage?.messageId).toBe(messages[0]!.id);
+      }
+      expect(fixture.handle.mock.calls.filter(([route]) => route === '/conversations?limit=100')).toHaveLength(rejection ? 3 : 2);
+      expect(fixture.handle.mock.calls.filter(([route]) => route.endsWith('/read'))).toHaveLength(1);
+    });
+
     it('excludes muted thread replies and mentionReadIds from desktop serverUnread and ignores peer needs_input/plans in teammateActivity', async () => {
       const readMention = { ...replies[2], mentions: [selfId] };
       const mutedThreadReply = { ...replies[1], mentions: [selfId] };

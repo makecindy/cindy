@@ -352,7 +352,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               if (ordinaryReply) {
                 pending.fileReply ??= await prepareChatReplyFiles(text, run.sessionId, assertCurrent,
                   !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined,
-                  allowFileUploads, allowFileUploads ? run.workingDir : null);
+                  allowFileUploads, allowFileUploads ? run.workingDir : null,
+                  allowFileUploads && terminal.resultMessageClientId
+                    ? { input: run.clientId, reply: terminal.resultMessageClientId } : undefined);
                 const hasReplyFiles = pending.fileReply.attachments.length > 0;
                 if (!pending.reply && hasReplyFiles) await validateUpload();
                 pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.inlineLinkedText ?? pending.fileReply.text, run.sessionId, assertCurrent,

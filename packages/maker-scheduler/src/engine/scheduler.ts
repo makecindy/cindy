@@ -142,6 +142,7 @@ type PreparedDispatch =
   | { kind: 'timed'; plannedFireAt?: number; scheduledIntervalMs?: number; sleepCatchUpPlannedAt?: number }
   | {
       kind: 'requested';
+      persistedLastFiredAt?: number;
       options?: RunNowOptions;
       recovery?: ScheduleRun;
       runner: ScheduleRunner;
@@ -1878,6 +1879,7 @@ export class Scheduler extends EventEmitter {
       type: 'fired',
       scheduleId: schedule.id,
       runId,
+      ...(!timed && dispatch.persistedLastFiredAt !== undefined ? { lastFiredAt: dispatch.persistedLastFiredAt } : {}),
       ...(schedule.silentWhenIdle ? { silent: true } : {}),
     });
 
@@ -2096,6 +2098,8 @@ export class Scheduler extends EventEmitter {
         type: 'deferred',
         scheduleId: schedule.id,
         runId,
+        ...(!timed && updated && updated.lastFiredAt === schedule.lastFiredAt
+          ? { revertedFire: { firedAt, lastFiredAt: updated.lastFiredAt } } : {}),
         ...(deferReason ? { deferReason } : {}),
         ...(deferral ? { consecutiveDeferrals: deferral.count } : {}),
       });
@@ -2741,7 +2745,7 @@ export class Scheduler extends EventEmitter {
       });
       return { runId };
     }
-    const updatedSchedule = !recovery
+    const firedSnapshot = !recovery
       ? await this.storage.update(schedule.id, { lastFiredAt: firedAt })
       : null;
     const hadInMemoryBackoffAtStart = !recovery
@@ -2749,15 +2753,16 @@ export class Scheduler extends EventEmitter {
       : undefined;
     if (!recovery) this.resetPersistentPrecheck(schedule.id);
     const persistentResetGenAtStart = this.currentPersistentPrecheckGeneration(schedule.id);
-    const expectedScheduleRevision = updatedSchedule?.scheduleRevision ?? schedule.scheduleRevision;
-    const expectedUpdatedAt = updatedSchedule?.updatedAt ?? schedule.updatedAt;
+    const expectedScheduleRevision = firedSnapshot?.scheduleRevision ?? schedule.scheduleRevision;
+    const expectedUpdatedAt = firedSnapshot?.updatedAt ?? schedule.updatedAt;
     const cached = this.activeSchedules.get(schedule.id);
-    if (cached && !recovery && updatedSchedule) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
+    if (cached && !recovery) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
     return await this.executePreparedDispatch(schedule, runId, firedAt, {
       kind: 'requested', options, recovery, runner,
+      persistedLastFiredAt: firedSnapshot?.lastFiredAt,
       onTurnAccepted: () => { continuationAccepted = true; },
       isTurnAccepted: () => continuationAccepted,
-      dispatchableAtEntry, deletedMidWindow: updatedSchedule === null,
+      dispatchableAtEntry, deletedMidWindow: firedSnapshot === null,
       onSettled: (wasAborted) => { settledWasAborted = wasAborted; },
       releaseUnownedPausedHolder: (wasAborted) => releaseUnownedPausedHolderFor(schedule, wasAborted),
       expectedScheduleRevision, expectedUpdatedAt, hadInMemoryBackoffAtStart, persistentResetGenAtStart,

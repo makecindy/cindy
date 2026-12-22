@@ -206,6 +206,53 @@ describe('StorageManagementCard media protection', () => {
     expect(screen.queryByText('settings.about.storage.cleanupResult')).toBeNull();
   });
 
+  it.each([false, true])('reports temporary file failures and a successful retry (Host client %s)', async host => {
+    window.electronAPI.hostClientMode = host;
+    const api = window.electronAPI.cindyMediaStorage;
+    const empty = { deleted: 0, skipped: 0, freedBytes: 0 };
+    vi.mocked(api.scan).mockResolvedValue({
+      ...scan, protectionComplete: true, tmpFileCount: 1,
+      zeroRef: { count: 0, bytes: 0, hashes: [], protectedCount: 0 },
+    });
+    const receipt = { ...removed, protectionComplete: true, zeroRef: empty, freedBytes: 0 };
+    vi.mocked(api.cleanup)
+      .mockResolvedValueOnce({ ...receipt, tmpFilesSkipped: 1 })
+      .mockResolvedValueOnce({ ...receipt, tmpFilesRemoved: 1, tmpFilesSkipped: 0 });
+    render(<StorageManagementCard />);
+    const run = async () => {
+      fireEvent.click(button('scanButton'));
+      fireEvent.click(await screen.findByRole('button', { name: 'settings.about.storage.confirmCleanupNoSize' }));
+    };
+    await run();
+    await screen.findByText('settings.about.storage.cleanupTmpIncomplete');
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.cleanupTmpIncomplete', { removed: 0, skipped: 1 });
+    expect(toast.error).toHaveBeenCalledWith('settings.about.storage.cleanupTmpIncomplete');
+    expect(toast.success).not.toHaveBeenCalled();
+    await run();
+    await screen.findByText('settings.about.storage.cleanupTmpDone');
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.cleanupTmpDone', { removed: 1 });
+    expect(toast.success).toHaveBeenCalledWith('settings.about.storage.cleanupTmpDone');
+    expect(screen.queryByText('settings.about.storage.cleanupTmpIncomplete')).toBeNull();
+  });
+
+  it('keeps freed space and all skips visible when temporary files and other items are cleaned together', async () => {
+    const api = window.electronAPI.cindyMediaStorage;
+    vi.mocked(api.scan).mockResolvedValue({ ...scan, protectionComplete: true, tmpFileCount: 2 });
+    vi.mocked(api.cleanup).mockResolvedValue({
+      ...removed, protectionComplete: true, tmpFilesRemoved: 1, tmpFilesSkipped: 1,
+      cacheEvicted: { deleted: 0, skipped: 1, freedBytes: 0 },
+    });
+    render(<StorageManagementCard />);
+    fireEvent.click(button('scanButton'));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.about.storage.confirmCleanup' }));
+    await screen.findByText('settings.about.storage.cleanupPartial');
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.cleanupPartial', {
+      size: formatBytes(12), skipped: 2,
+    });
+    expect(toast.error).toHaveBeenCalledWith('settings.about.storage.cleanupPartial');
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('keeps legacy scan and cleanup receipts without a protection flag usable', async () => {
     const api = window.electronAPI.cindyMediaStorage;
     vi.mocked(api.scan).mockResolvedValue(scan);
