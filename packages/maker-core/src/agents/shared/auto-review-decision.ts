@@ -126,6 +126,8 @@ export const SYSTEM_PERMISSION_DENIAL_REASONS: ReadonlySet<string> = new Set([
   'session_cleanup',
   'session_disposed',
   'session disposed',
+  'session_replaced',
+  'owner_changed',
   'interaction_route_released',
   'hook_turn_terminal',
   'turn_terminal',
