@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { formatPiRunExit } from '../run-exit-message.js';
+
 import {
   PI_RPC_OVERSIZED_FRAME_ERROR,
   PiRpcProcess,
@@ -32,7 +34,8 @@ function makeFakeTransport() {
   const drain = () => {
     for (const w of written.splice(0)) w.resolve();
   };
-  return { transport, emitLine, emitOversized, drain, written };
+  const emitClose: PiCloseHandler = info => closeHandler?.(info);
+  return { transport, emitLine, emitOversized, emitClose, drain, written };
 }
 
 function makeProc(overrides: Partial<PiRpcSpawnOptions> = {}) {
@@ -51,6 +54,21 @@ function makeProc(overrides: Partial<PiRpcSpawnOptions> = {}) {
   });
   return { proc, logger, onEvent, onExit };
 }
+
+it('reports an observed SIGTERM without inferring why the process received it', () => {
+  const { transport, emitLine, emitClose } = makeFakeTransport();
+  const { onExit } = makeProc({ transport });
+  emitLine(JSON.stringify({ type: 'agent_start' }));
+  emitLine(JSON.stringify({ type: 'tool_execution_start', toolName: 'fixture', toolCallId: 'tool-a' }));
+  emitClose({ code: null, signal: 'SIGTERM', reason: 'test termination' });
+
+  expect(onExit).toHaveBeenCalledTimes(1);
+  const message = formatPiRunExit(onExit.mock.calls[0]![0]);
+  expect(message).toContain('received a termination signal');
+  expect(message).toContain('signal=SIGTERM');
+  expect(message).toContain('execution outcome unknown');
+  expect(message).not.toMatch(/system restart|Exit cause unknown/);
+});
 
 describe('PiRpcProcess response envelope validation', () => {
   it('resolves a well-formed response (success boolean + matching command)', async () => {
