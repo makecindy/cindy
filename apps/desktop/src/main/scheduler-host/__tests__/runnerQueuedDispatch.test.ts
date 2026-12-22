@@ -14,6 +14,9 @@ import { DrizzleScheduleStorage } from '../storage';
 import * as scheduleGrants from '../feishuDeliveryStore';
 import { createScheduleReplyOriginFiles } from '../replyOriginFilesCore';
 import { Scheduler, ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
+import { scheduleFailureMessageKey } from '@cindy/maker-shared/schedule-model';
+import type { PluginEngineView } from '../../../shared/pluginEngines';
+import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/cindy-scheduler-test' } }));
@@ -1420,6 +1423,52 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(admitPluginEngine).toHaveBeenLastCalledWith(expect.objectContaining({
       providerId: 'acp-plugin:test:engine', model: 'plugin-model',
     }));
+  });
+
+  it('keeps the bound model through a missing local catalog and only queues the next scheduled run once', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const model = 'model-a';
+    const engine: PluginEngineView = {
+      key: 'test:engine', providerId: 'acp-plugin:test:engine', ghostId: 'test', harnessId: 'engine',
+      name: 'Test engine', availability: { state: 'available' }, permissionModes: [], defaultPermissionMode: 'ask',
+      defaultModelAllowed: false, models: [{ id: model, displayName: 'A' }],
+      disabledModels: [{ id: 'model-b', displayName: 'B' }],
+    };
+    Object.assign(h.session, { agentKind: 'acp', model });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active', agentKind: 'acp', userSendAt: null, providerId: engine.providerId,
+    });
+    mocks.getSessionProvider.mockReturnValue(engine.providerId);
+    const queue = createQueueHarness({ busy: false });
+    let view = engine;
+    const { runner, notifier } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: model,
+      admitPluginEngine: route => admitPluginEngineSwitchTarget(route, [view], undefined,
+        route.boundSession ? () => ({ disabledModels: ['model-b'] }) : undefined),
+    });
+    const schedule = heartbeatSchedule();
+    const fire = (runId: string) => runner.fire(schedule, { ...createFireContext(), runId });
+    const complete = async (runId: string) => {
+      const pending = fire(runId);
+      await vi.waitFor(() => expect(queue.enqueueCalls.at(-1)?.origin.runId).toBe(runId));
+      await queue.acceptRaw();
+      h.emit({ type: 'done', data: {}, turnOrigin: enqueueLast(queue).origin });
+      await expect(pending).resolves.toMatchObject({ sessionId: SESSION_ID });
+    };
+
+    await complete('before');
+    view = { ...engine, models: [], disabledModels: undefined };
+    await expect(fire('missing')).rejects.toMatchObject({ code: 'MODEL_CATALOG_UNCONFIRMED' });
+    expect(queue.enqueueCalls).toHaveLength(1);
+    const failed = latestNotifiedRun(notifier);
+    expect(failed).toMatchObject({ id: 'missing', sessionId: SESSION_ID, status: 'failed' });
+    expect(scheduleFailureMessageKey({ ...failed, runId: failed.id })).toBe('modelCatalogUnconfirmed');
+    expect(failed.errorMsg).not.toMatch(/没有开放|重新选择/);
+    view = engine;
+    await complete('after');
+    expect(queue.enqueueCalls.map(call => call.origin.runId)).toEqual(['before', 'after']);
+    expect(h.session.setModel).not.toHaveBeenCalled();
+    expect(h.session.model).toBe(model);
   });
 
   it.each(['before queueing', 'while queued'] as const)('fails a linked plugin-engine run whose engine was turned off %s', async (when) => {

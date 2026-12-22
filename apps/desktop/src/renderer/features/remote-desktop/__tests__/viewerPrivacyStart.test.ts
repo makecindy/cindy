@@ -396,6 +396,29 @@ it('clears the picture and stops sending after protected control is lost', async
   expect(f.ops().at(-1)).toBe('stop');
 });
 
+it('clears protected video on sustained heartbeat loss and requires protection again before input', async () => {
+  let silent = true;
+  const f = await setup({ heartbeat: () => {
+    if (silent) throw Error('INVOKE_TIMEOUT');
+    return true;
+  } });
+  runtime.post({ type: 'streaming', epoch: 'lease-1' });
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(state).toMatchObject({ status: 'reconnecting', ready: false, controlling: false });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(f.requests.at(-1)).toMatchObject({ op: 'start', resume: true, privacyScreenOnStart: true });
+  runtime.post({ type: 'streaming', epoch: 'lease-1' });
+  expect(state.controlling).toBe(false);
+  runtime.post({ type: 'streaming', epoch: 'lease-2' });
+  expect(state).toMatchObject({ controlling: true, safety: { privacyActive: true } });
+  silent = false;
+  await vi.advanceTimersByTimeAsync(3000);
+  silent = true;
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(state).toMatchObject({ status: 'reconnecting', ready: false, controlling: false });
+});
+
 it('preserves a protected start on transport recovery without retaining a stale frame', async () => {
   const f = await setup({ heartbeat: () => { throw Error('DESKTOP_UNAVAILABLE'); } });
   runtime.post({ type: 'streaming', epoch: 'lease-1' });
