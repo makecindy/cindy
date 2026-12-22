@@ -70,7 +70,7 @@ export function GhostHandoffFilesSection({ ghostId, declared }: { ghostId: strin
     };
   }, [refresh, ghostId, ownerGeneration]);
 
-  if (!declared && (failed || !files?.length)) return null;
+  if (!declared && !files?.length) return null;
   return <HandoffFilesBody ghostId={ghostId} files={files} folder={folder} clearFolder={source => setFolder(current => current === source ? null : current)} failed={failed} refresh={refresh} />;
 }
 
