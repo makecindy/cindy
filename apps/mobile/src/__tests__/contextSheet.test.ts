@@ -3,6 +3,7 @@ import {
   CONTEXT_SHEET_DISMISS_RATIO,
   applyContextSheetDrag,
   computeContextSheetSnapHeights,
+  selectHitClearsThumbCentre,
   settleContextSheetDrag,
 } from '@/session/contextSheetModel';
 
@@ -59,5 +60,12 @@ describe('contextSheet', () => {
     expect(settleContextSheetDrag({ draggedHeight: 470, heights })).toBe('full');
     expect(settleContextSheetDrag({ draggedHeight: 300, heights })).toBe('full');
     expect(settleContextSheetDrag({ draggedHeight: 200, heights })).toBe('dismiss');
+  });
+
+  it('keeps the corner select hit clear of the thumbnail centre on both axes', () => {
+    expect(selectHitClearsThumbCentre(80, 44)).toBe(false);
+    expect(selectHitClearsThumbCentre(96, 44)).toBe(true);
+    expect(selectHitClearsThumbCentre(80, 36)).toBe(false);
+    expect(selectHitClearsThumbCentre(104, 48)).toBe(true);
   });
 });
