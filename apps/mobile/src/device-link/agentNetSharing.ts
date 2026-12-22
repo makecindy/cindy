@@ -3,11 +3,12 @@ import { getRandomBytes } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { DeviceLinkClient, parseSharedTaskPeer, sharedTaskDeviceId, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi, type SharedTaskIdentity } from '@cindy/device-link';
-import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport, AgentNetSocket, NativeTransport, PortableAgentNetClient,
-  encodeAgentNetSharingInvitation, fromBase64Url, parseAgentNetSharingInvitation, syncAgentNetSharingOrigins, toBase64Url, utf8,
+import { AgentNetSharingClient, AgentNetSharingTransport, AgentNetSocket, NativeTransport, PortableAgentNetClient,
+  encodeAgentNetSharingInvitation, parseAgentNetSharingInvitation, syncAgentNetSharingOrigins, toBase64Url, utf8,
   type AgentNetSharingInvitation, type BinarySocket, type SessionConfig, type SessionHandle, type SharingRequestOptions } from '@cindy/agent-net/portable';
 import { agentNetMediaBinding, agentNetSharingSubject, sharingOriginValid, type DeviceCertificate, type SharingOrigin, type Delegation } from '@cindy/agent-net-protocol';
 import type { ApiFetchOptions } from '@/api/client';
+import { AgentNetSharingError, fromBase64Url } from '@cindy/agent-net/portable';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { getSecureItem, setSecureItem } from '@/auth/secureStorage';
 import { AUTH_API_BASE_URL, getActiveMobileSessionRealm } from '@/config/env';
@@ -34,6 +35,7 @@ interface ClosedOrdinaryOwnedTaskSource extends Pick<SharedTaskIdentity, 'ownerA
   origin?: SharingSource;
   sequence: number;
 }
+interface ListLifetime { release?: () => void; }
 interface StoredOfficialRecord {
   version: 2;
   seed: string;
@@ -51,6 +53,7 @@ interface State {
   ordinaryOwnedTaskSources: { sequence: number; tasks: Map<string, OrdinaryOwnedTaskSource> };
   closedOrdinaryOwnedTaskSources: Map<string, ClosedOrdinaryOwnedTaskSource>;
   activeListSequences: Set<number>;
+  ordinaryCloses: Set<{ origin: SharingSource; resource: string }>;
   listSequence: number;
   live: Map<string, Live>; pins: Map<string, () => void>; connections: Map<string, DeviceLinkClient>;
   transportBackoff: Map<string, { failures: number; retryAt: number; parked?: boolean }>;
@@ -196,6 +199,7 @@ function valid(route: Route): boolean {
   } catch { return false; }
 }
 function closeState(state: State): void {
+  state.activeListSequences.clear(); state.closedOrdinaryOwnedTaskSources.clear();
   if (current === state) { current = null; lifecycle++; }
   state.binding = undefined;
   for (const off of state.pins.values()) off();
@@ -203,7 +207,6 @@ function closeState(state: State): void {
   for (const { api, signer } of state.business.values()) { api.close(); void signer.destroy(); }
   for (const live of state.live.values()) { live.lease.close(); live.socket?.close(); void live.signer.destroy(); }
   state.pins.clear(); state.connections.clear(); state.business.clear(); state.live.clear(); state.transportBackoff.clear();
-  state.activeListSequences.clear(); state.closedOrdinaryOwnedTaskSources.clear();
 }
 export function stopMobileAgentNetSharing(): void { lifecycle++; const old = current; current = null; pending = null; if (old) closeState(old); }
 subscribeMobileAuthOwner(stopMobileAgentNetSharing);
@@ -236,8 +239,8 @@ async function stateFor(context: MobileSharingContext): Promise<State> {
     let seed = await getSecureItem(identityKey); guard();
     if (!seed) { seed = toBase64Url(getRandomBytes(32)); await setSecureItem(identityKey, seed, { thisDeviceOnly: true }); guard(); }
     if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) throw new Error('AGENT_NET_SHARING_SEED_UNREADABLE');
-    const state: State = { key, context, book, storage, seed, guard, business: new Map(), ownedPrivateTasks: new Map(),
-      ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, closedOrdinaryOwnedTaskSources: new Map(), activeListSequences: new Set(), listSequence: 0,
+    const state: State = { key, context, book, storage, seed, guard, business: new Map(), ownedPrivateTasks: new Map(), closedOrdinaryOwnedTaskSources: new Map(), activeListSequences: new Set(), ordinaryCloses: new Set(),
+      ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, listSequence: 0,
       live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), unlistedGuestRoutes: new Set(), livePending: new Map(), writes: Promise.resolve() };
     guard(); current = state; return state;
   })();
@@ -250,6 +253,18 @@ function activeMemberAuthority(
   return member && !member.delegation && member.base === route.server && member.certificate.networkId === route.networkId
     && member.rootPublicKey === route.rootPublicKey && (route.v !== 3 || route.privateMember) ? member : null;
 }
+function ordinaryCloseAuthorityAllowed(origin: Pick<SharingSource, 'server' | 'networkId' | 'rootPublicKey'>): boolean {
+  const preferences = getMobileAgentNetPreferences();
+  if (!preferences.ready) return false;
+  if (preferences.enabled) return true;
+  const relay = getActiveSelfHostedRelay(), membership = relay?.signing?.agentNet;
+  return !!relay && isAgentNetOnlyRoute(relay) && relay.baseUrl === origin.server
+    && !!membership?.certificate && origin.networkId === 'private:' + relay.relayId && membership.networkId === origin.networkId
+    && membership.rootPublicKey === origin.rootPublicKey && relay.signing?.ownerPublicKey === origin.rootPublicKey;
+}
+function assertOrdinaryCloseAuthority(origin: Pick<SharingSource, 'server' | 'networkId' | 'rootPublicKey'>): void {
+  if (!ordinaryCloseAuthorityAllowed(origin)) throw new Error('AGENT_NET_SHARING_HOST_REQUIRED');
+}
 async function openStoredMemberAuthority(
   state: State,
   route: Pick<SharingSource, 'server' | 'networkId' | 'rootPublicKey' | 'v'>,
@@ -260,7 +275,6 @@ async function openStoredMemberAuthority(
   if (!owner.accountId || !owner.accountKey) return null;
   let certificate: DeviceCertificate | undefined;
   let native: NativeAgentNetOptions | undefined;
-  let ownerPinnedHttp = false;
   if (route.networkId.startsWith('account:')) {
     const slot = hash(JSON.stringify(['cindy-agent-net/mobile-official-vault/2', owner.accountKey, route.server]));
     let raw: string | null = null;
@@ -287,7 +301,6 @@ async function openStoredMemberAuthority(
       || !verifyMobileAgentNetCertificate(membership.rootPublicKey, membership.certificate)) return null;
     certificate = membership.certificate;
     native = { seed: signing.seed, context: relay.relayId, deviceId: state.context.deviceId, legacySigning: true, udp: false };
-    ownerPinnedHttp = true;
   } else {
     return null;
   }
@@ -298,12 +311,11 @@ async function openStoredMemberAuthority(
     state.guard();
     if (signer.identity.signingKey !== certificate.signingKey || signer.identity.transportKey !== certificate.transportKey) return null;
     const api = new PortableAgentNetClient(route.server, signer, certificate, route.rootPublicKey, {
-      assertCurrent: state.guard,
+      assertCurrent: () => { state.guard(); assertOrdinaryCloseAuthority(route); },
       verifyCertificate: verifyMobileAgentNetCertificate,
       verifyDelegation: verifyMobileAgentNetDelegation,
       sha256: bytes => toBase64Url(sha256(bytes)),
       createWebSocket: binarySocket,
-      ownerPinnedHttp,
     });
     returned = true;
     return { api, destroy: () => signer.destroy().catch(() => undefined) };
@@ -323,7 +335,15 @@ function createBusinessClient(
 ): AgentNetSharingClient {
   return new AgentNetSharingClient({ privateSharing: route.v === 3, base: route.server, networkId: route.networkId,
     rootPublicKey: route.rootPublicKey, signer, hash: sha256, assertCurrent: state.guard,
-    ...(authority ? { ownerPinnedHttp: true, memberAuthorization: (method: string, path: string, body: string) => authority.header(method, path, body) } : {}),
+    fetch: (input, init) => {
+      for (const close of state.ordinaryCloses) {
+        if (init?.method !== 'POST' || originKey(close.origin) !== originKey(route) || !String(input).endsWith(close.resource)) continue;
+        state.guard();
+        assertOrdinaryCloseAuthority(close.origin);
+      }
+      return fetch(input, init);
+    },
+    ...(authority ? { memberAuthorization: (method: string, path: string, body: string) => authority.header(method, path, body) } : {}),
     getIdentityCard: nonce => state.context.apiFetch<{ card: string; expiresAt: string }>('/api/me/identity-card', {
       method: 'POST', baseUrl: AUTH_API_BASE_URL, body: { audience: 'cindy-agent-net-sharing', purpose: 'network-session', nonce },
       cache: 'no-store', timeoutMs: 12_000, assertCurrent: state.guard,
@@ -385,16 +405,24 @@ export async function joinMobileAgentNetSharedTask(input: string, displayName: s
 }
 export async function requestMobileAgentNetSharedTask(path: string, options: SharingRequestOptions, context: MobileSharingContext,
   legacy: () => Promise<unknown>): Promise<unknown | null> {
+  const lifetime: ListLifetime = {};
+  try { return await requestSharedTask(path, options, context, legacy, lifetime); }
+  finally { lifetime.release?.(); }
+}
+async function requestSharedTask(path: string, options: SharingRequestOptions, context: MobileSharingContext,
+  legacy: () => Promise<unknown>, lifetime: ListLifetime): Promise<unknown | null> {
   const state = await stateFor(context);
   if (path === '/api/device-link/shared-tasks' && options.method === 'GET') {
     const sequence = ++state.listSequence;
     state.activeListSequences.add(sequence);
+    lifetime.release = () => { state.activeListSequences.delete(sequence); };
     const ordinaryOwnedTaskSources = new Map<string, OrdinaryOwnedTaskSource>();
+    const closedListRows = new Set<string>();
     const hasOlderActiveList = (watermark: number) => {
       for (const active of state.activeListSequences) if (active <= watermark) return true;
       return false;
     };
-    const applyOrdinaryCloseWatermarks = (rows?: Map<string, unknown>) => {
+    const publishOrdinaryOwnedTaskSources = () => {
       state.guard();
       for (const [closedId, closed] of state.closedOrdinaryOwnedTaskSources) {
         if (sequence > closed.sequence) {
@@ -403,149 +431,144 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
         }
         if (sameClosedOrdinaryOwnedTaskSource(ordinaryOwnedTaskSources.get(closedId), closed)) {
           ordinaryOwnedTaskSources.delete(closedId);
-          rows?.delete(closedId);
+          closedListRows.add(closedId);
         }
       }
-      if (sequence > state.ordinaryOwnedTaskSources.sequence) {
-        state.ordinaryOwnedTaskSources = { sequence, tasks: ordinaryOwnedTaskSources };
-      }
+      if (sequence > state.ordinaryOwnedTaskSources.sequence) state.ordinaryOwnedTaskSources = { sequence, tasks: ordinaryOwnedTaskSources };
     };
-    try {
-      await syncOrigins(state);
-      const member = currentMobileAgentNetIdentity()?.api;
-      const privateMember = mobileAgentNetSharingEnabled() && member && !member.delegation && member.certificate.networkId.startsWith('private:')
-        && privateSharingRelay?.base === member.base && privateSharingRelay.root === member.rootPublicKey ? member : null;
-      const origins = new Map<string, SharingSource>();
-      const unlistedGuestRoutes = new Set<string>();
-      for (const route of state.book.routes) {
-        if (route.v === 3 && privateMember && privateMember.certificate.networkId === route.networkId
-          && privateMember.rootPublicKey === route.rootPublicKey) {
-          const unlistedKey = routeKey(route), backoff = state.transportBackoff.get(unlistedKey);
-          unlistedGuestRoutes.add(unlistedKey);
-          if (backoff?.parked && backoff.retryAt !== Number.MAX_SAFE_INTEGER) {
-            state.transportBackoff.delete(unlistedKey);
-            state.connections.get(unlistedKey)?.stop();
-            state.connections.delete(unlistedKey);
-            state.pins.get(unlistedKey)?.();
-            state.pins.delete(unlistedKey);
-            install(state, route);
-          }
-          continue;
+    await syncOrigins(state);
+    const member = currentMobileAgentNetIdentity()?.api;
+    const privateMember = mobileAgentNetSharingEnabled() && member && !member.delegation && member.certificate.networkId.startsWith('private:')
+      && privateSharingRelay?.base === member.base && privateSharingRelay.root === member.rootPublicKey ? member : null;
+    const origins = new Map<string, SharingSource>();
+    const unlistedGuestRoutes = new Set<string>();
+    for (const route of state.book.routes) {
+      if (route.v === 3 && privateMember && privateMember.certificate.networkId === route.networkId
+        && privateMember.rootPublicKey === route.rootPublicKey) {
+        const unlistedKey = routeKey(route), backoff = state.transportBackoff.get(unlistedKey);
+        unlistedGuestRoutes.add(unlistedKey);
+        if (backoff?.parked && backoff.retryAt !== Number.MAX_SAFE_INTEGER) {
+          state.transportBackoff.delete(unlistedKey);
+          state.connections.get(unlistedKey)?.stop();
+          state.connections.delete(unlistedKey);
+          state.pins.get(unlistedKey)?.();
+          state.pins.delete(unlistedKey);
+          install(state, route);
         }
-        origins.set(originKey(route), route);
+        continue;
       }
-      state.unlistedGuestRoutes = unlistedGuestRoutes;
-      for (const origin of state.book.origins ?? []) origins.set(originKey(origin), origin);
-      if (member) {
-        const route: SharingOrigin = { server: member.base, networkId: member.certificate.networkId,
-          rootPublicKey: member.rootPublicKey, region: getActiveMobileSessionRealm() === 'cn' ? 'cn' : 'global' };
-        origins.set(originKey(route), route);
-        if (privateMember) origins.set(originKey({ ...route, v: 3 }), { ...route, v: 3, privateMember: true });
-      }
-      if (!origins.size) {
-        if (!mobileAgentNetAllowsLegacy()) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
-        applyOrdinaryCloseWatermarks();
-        return null;
-      }
-      const sources: Array<{ route?: SharingSource; read(signal: AbortSignal): Promise<unknown> }> =
-        [...origins.values()].map(route => ({ route, read: async signal => (await business(state, route)).request(path, { ...options, signal }) }));
-      if (mobileAgentNetAllowsLegacy()) sources.push({ read: legacy });
-      const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12_000);
-      const results: PromiseSettledResult<unknown>[] = new Array(sources.length); let cursor = 0;
-      try {
-        await Promise.all(Array.from({ length: Math.min(4, sources.length) }, async () => {
-          for (;;) {
-            const i = cursor++; if (i >= sources.length) break;
-            try { state.guard(); if (controller.signal.aborted) throw new Error('AGENT_NET_DIRECTORY_DEADLINE');
-              results[i] = { status: 'fulfilled', value: await sources[i].read(controller.signal) }; }
-            catch (reason) { results[i] = { status: 'rejected', reason }; }
-          }
-        }));
-      } finally { clearTimeout(timer); controller.abort(); }
-      state.guard();
-      if (results.every(r => r.status === 'rejected')) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
-      const rows = new Map<string, unknown>(), unavailable: string[] = [];
-      const ownedPrivateTasks = new Map<string, OwnedPrivateTask>();
-      for (let i = 0; i < results.length; i++) {
-        const result = results[i], route = sources[i].route;
-        if (result.status === 'rejected') {
-          if (route) unavailable.push(...state.book.routes.filter(r => originKey(r) === originKey(route)).map(r => r.resourceId));
-          continue;
-        }
-        const items = (result.value as { sharedTasks?: unknown })?.sharedTasks;
-        if (!Array.isArray(items) || items.length > 10_000) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');
-        const accountId = getMobileAuthOwner().accountId;
-        const subject = route?.privateMember ? privateMember?.certificate.subject
-          : route?.v === 3 ? 'guest:' + (await business(state, route)).options.signer.identity.signingKey
-          : route ? agentNetSharingSubject(accountId, getActiveMobileSessionRealm() === 'cn' ? 'cn' : 'global', route.region) : accountId;
-        const originIds = new Set<string>();
-        for (const item of items) {
-          const row = item as { sharedTaskId?: unknown; hostDeviceId?: unknown; ownerAccountId?: unknown; sessionId?: unknown }, rid = row?.sharedTaskId;
-          if (!id(rid) || rows.has(rid)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-          originIds.add(rid);
-          if (route?.privateMember && typeof subject === 'string' && row.ownerAccountId === subject && id(row.hostDeviceId)) {
-            ownedPrivateTasks.set(rid, { origin: route, subject, hostDeviceId: row.hostDeviceId });
-            rows.set(rid, { ...row, ownerAccountId: accountId });
-          } else rows.set(rid, item);
-          if (route && route.v !== 3 && row.ownerAccountId === subject && row.ownerAccountId === accountId && id(row.sessionId)) {
-            ordinaryOwnedTaskSources.set(rid, { origin: route, ownerAccountId: accountId,
-              hostDeviceId: sharedTaskDeviceId(row.hostDeviceId), sessionId: row.sessionId });
-          }
-          if (route && !route.privateMember && row.ownerAccountId !== subject && id(row.hostDeviceId)
-            && !state.book.routes.some(r => r.resourceId === rid && !r.retired)) {
-            try {
-              const detail = await (await business(state, route)).request<{ status: string; guests: { accountId: string; memberId: string }[] }>(
-                '/api/device-link/shared-tasks/' + encodeURIComponent(rid), { method: 'GET', signal: AbortSignal.timeout(3000) });
-              const member = detail.status === 'active' && detail.guests?.find(g => g.accountId === subject);
-              if (!member || !id(member.memberId)) throw new Error('AGENT_NET_SHARING_ADMISSION_REQUIRED');
-              await remember(state, { ...route, v: route.v ?? 2, kind: 'shared-task', resourceId: rid, hostDeviceId: row.hostDeviceId,
-                memberId: member.memberId, seedId: toBase64Url(getRandomBytes(18)) }, toBase64Url(getRandomBytes(32)));
-            } catch { unavailable.push(rid); rows.delete(rid); }
-          }
-        }
-        if (route && !route.privateMember) {
-          for (const existing of [...state.book.routes]) {
-            if (existing.kind !== 'shared-task' || existing.retired || originKey(existing) !== originKey(route)) continue;
-            const existingKey = routeKey(existing);
-            if (!originIds.has(existing.resourceId)) {
-              state.transportBackoff.set(existingKey, {
-                failures: MOBILE_SHARING_4XX_BACKOFF_MS.length,
-                retryAt: Number.MAX_SAFE_INTEGER,
-                parked: true,
-              });
-              state.connections.get(existingKey)?.stop();
-              state.connections.delete(existingKey);
-              const live = state.live.get(existingKey);
-              live?.lease.close();
-              live?.socket?.close();
-              if (live) {
-                void live.signer.destroy();
-                state.live.delete(existingKey);
-              }
-            } else if (state.transportBackoff.get(existingKey)?.parked) {
-              state.transportBackoff.delete(existingKey);
-              state.connections.get(existingKey)?.stop();
-              state.connections.delete(existingKey);
-              state.pins.get(existingKey)?.();
-              state.pins.delete(existingKey);
-              install(state, existing);
-            }
-          }
-        }
-      }
-      applyOrdinaryCloseWatermarks(rows);
-      for (const [resourceId, task] of ownedPrivateTasks) {
-        state.ownedPrivateTasks.delete(resourceId);
-        state.ownedPrivateTasks.set(resourceId, task);
-      }
-      for (const resourceId of state.ownedPrivateTasks.keys()) {
-        if (state.ownedPrivateTasks.size <= 10_000) break;
-        state.ownedPrivateTasks.delete(resourceId);
-      }
-      return { sharedTasks: [...rows.values()], unavailableSharedTaskIds: unavailable, ...(results.some(r => r.status === 'rejected') ? { authorityIncomplete: true } : {}) };
-    } finally {
-      state.activeListSequences.delete(sequence);
+      origins.set(originKey(route), route);
     }
+    state.unlistedGuestRoutes = unlistedGuestRoutes;
+    for (const origin of state.book.origins ?? []) origins.set(originKey(origin), origin);
+    if (member) {
+      const route: SharingOrigin = { server: member.base, networkId: member.certificate.networkId,
+        rootPublicKey: member.rootPublicKey, region: getActiveMobileSessionRealm() === 'cn' ? 'cn' : 'global' };
+      origins.set(originKey(route), route);
+      if (privateMember) origins.set(originKey({ ...route, v: 3 }), { ...route, v: 3, privateMember: true });
+    }
+    if (!origins.size) {
+      if (!mobileAgentNetAllowsLegacy()) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+      publishOrdinaryOwnedTaskSources();
+      return null;
+    }
+    const sources: Array<{ route?: SharingSource; read(signal: AbortSignal): Promise<unknown> }> =
+      [...origins.values()].map(route => ({ route, read: async signal => (await business(state, route)).request(path, { ...options, signal }) }));
+    if (mobileAgentNetAllowsLegacy()) sources.push({ read: legacy });
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12_000);
+    const results: PromiseSettledResult<unknown>[] = new Array(sources.length); let cursor = 0;
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, sources.length) }, async () => {
+        for (;;) {
+          const i = cursor++; if (i >= sources.length) break;
+          try { state.guard(); if (controller.signal.aborted) throw new Error('AGENT_NET_DIRECTORY_DEADLINE');
+            results[i] = { status: 'fulfilled', value: await sources[i].read(controller.signal) }; }
+          catch (reason) { results[i] = { status: 'rejected', reason }; }
+        }
+      }));
+    } finally { clearTimeout(timer); controller.abort(); }
+    state.guard();
+    if (results.every(r => r.status === 'rejected')) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+    const rows = new Map<string, unknown>(), unavailable: string[] = [];
+    const ownedPrivateTasks = new Map<string, OwnedPrivateTask>();
+    for (let i = 0; i < results.length; i++) {
+      const result = results[i], route = sources[i].route;
+      if (result.status === 'rejected') {
+        if (route) unavailable.push(...state.book.routes.filter(r => originKey(r) === originKey(route)).map(r => r.resourceId));
+        continue;
+      }
+      const items = (result.value as { sharedTasks?: unknown })?.sharedTasks;
+      if (!Array.isArray(items) || items.length > 10_000) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');
+      const accountId = getMobileAuthOwner().accountId;
+      const subject = route?.privateMember ? privateMember?.certificate.subject
+        : route?.v === 3 ? 'guest:' + (await business(state, route)).options.signer.identity.signingKey
+        : route ? agentNetSharingSubject(accountId, getActiveMobileSessionRealm() === 'cn' ? 'cn' : 'global', route.region) : accountId;
+      const originIds = new Set<string>();
+      for (const item of items) {
+        const row = item as { sharedTaskId?: unknown; hostDeviceId?: unknown; ownerAccountId?: unknown; sessionId?: unknown }, rid = row?.sharedTaskId;
+        if (!id(rid) || rows.has(rid)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+        originIds.add(rid);
+        if (route?.privateMember && typeof subject === 'string' && row.ownerAccountId === subject && id(row.hostDeviceId)) {
+          ownedPrivateTasks.set(rid, { origin: route, subject, hostDeviceId: row.hostDeviceId });
+          rows.set(rid, { ...row, ownerAccountId: accountId });
+        } else rows.set(rid, item);
+        if (route && route.v !== 3 && row.ownerAccountId === subject && row.ownerAccountId === accountId && id(row.sessionId)) {
+          ordinaryOwnedTaskSources.set(rid, { origin: route, ownerAccountId: accountId,
+            hostDeviceId: sharedTaskDeviceId(row.hostDeviceId), sessionId: row.sessionId });
+        }
+        if (route && !route.privateMember && row.ownerAccountId !== subject && id(row.hostDeviceId)
+          && !state.book.routes.some(r => r.resourceId === rid && !r.retired)) {
+          try {
+            const detail = await (await business(state, route)).request<{ status: string; guests: { accountId: string; memberId: string }[] }>(
+              '/api/device-link/shared-tasks/' + encodeURIComponent(rid), { method: 'GET', signal: AbortSignal.timeout(3000) });
+            const member = detail.status === 'active' && detail.guests?.find(g => g.accountId === subject);
+            if (!member || !id(member.memberId)) throw new Error('AGENT_NET_SHARING_ADMISSION_REQUIRED');
+            await remember(state, { ...route, v: route.v ?? 2, kind: 'shared-task', resourceId: rid, hostDeviceId: row.hostDeviceId,
+              memberId: member.memberId, seedId: toBase64Url(getRandomBytes(18)) }, toBase64Url(getRandomBytes(32)));
+          } catch { unavailable.push(rid); rows.delete(rid); }
+        }
+      }
+      if (route && !route.privateMember) {
+        for (const existing of [...state.book.routes]) {
+          if (existing.kind !== 'shared-task' || existing.retired || originKey(existing) !== originKey(route)) continue;
+          const existingKey = routeKey(existing);
+          if (!originIds.has(existing.resourceId)) {
+            state.transportBackoff.set(existingKey, {
+              failures: MOBILE_SHARING_4XX_BACKOFF_MS.length,
+              retryAt: Number.MAX_SAFE_INTEGER,
+              parked: true,
+            });
+            state.connections.get(existingKey)?.stop();
+            state.connections.delete(existingKey);
+            const live = state.live.get(existingKey);
+            live?.lease.close();
+            live?.socket?.close();
+            if (live) {
+              void live.signer.destroy();
+              state.live.delete(existingKey);
+            }
+          } else if (state.transportBackoff.get(existingKey)?.parked) {
+            state.transportBackoff.delete(existingKey);
+            state.connections.get(existingKey)?.stop();
+            state.connections.delete(existingKey);
+            state.pins.get(existingKey)?.();
+            state.pins.delete(existingKey);
+            install(state, existing);
+          }
+        }
+      }
+    }
+    publishOrdinaryOwnedTaskSources();
+    for (const [resourceId, task] of ownedPrivateTasks) {
+      state.ownedPrivateTasks.delete(resourceId);
+      state.ownedPrivateTasks.set(resourceId, task);
+    }
+    for (const closedId of closedListRows) rows.delete(closedId);
+    for (const resourceId of state.ownedPrivateTasks.keys()) {
+      if (state.ownedPrivateTasks.size <= 10_000) break;
+      state.ownedPrivateTasks.delete(resourceId);
+    }
+    return { sharedTasks: [...rows.values()], unavailableSharedTaskIds: unavailable, ...(results.some(r => r.status === 'rejected') ? { authorityIncomplete: true } : {}) };
   }
   const match = /^\/api\/device-link\/shared-tasks\/([^/]+)/.exec(path);
   const resourceId = match && decodeURIComponent(match[1]);
@@ -559,8 +582,10 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
       if (ordinary.ownerAccountId !== getMobileAuthOwner().accountId
         || !sameOrdinaryOwnedTaskSource(state.ordinaryOwnedTaskSources.tasks.get(resourceId), ordinary))
         throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+      assertOrdinaryCloseAuthority(ordinary.origin);
       const activeAuthority = activeMemberAuthority(ordinary.origin);
       const storedAuthority = activeAuthority ? null : await openStoredMemberAuthority(state, ordinary.origin);
+      const closing = { origin: ordinary.origin, resource: path.slice('/api/device-link'.length) };
       let ephemeralClient: AgentNetSharingClient | null = null;
       let ephemeralBusinessSigner: MobileAgentNetEngine | null = null;
       try {
@@ -585,7 +610,9 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
         if (ordinary.ownerAccountId !== getMobileAuthOwner().accountId
           || !sameOrdinaryOwnedTaskSource(state.ordinaryOwnedTaskSources.tasks.get(resourceId), ordinary))
           throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+        assertOrdinaryCloseAuthority(ordinary.origin);
         let closed: { sharedTaskId?: unknown; status?: unknown };
+        state.ordinaryCloses.add(closing);
         try {
           closed = await client.request<{ sharedTaskId?: unknown; status?: unknown }>(path, options);
         } catch (error) {
@@ -604,6 +631,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
         recordOrdinaryOwnedTaskClosed(state, resourceId, ordinary);
         return closed;
       } finally {
+        state.ordinaryCloses.delete(closing);
         ephemeralClient?.close();
         if (ephemeralBusinessSigner) await ephemeralBusinessSigner.destroy().catch(() => undefined);
         if (storedAuthority) await storedAuthority.destroy();
