@@ -729,6 +729,9 @@ async function submit(options: {
     createRemoteSessionSubscription: () => ({ subscribe: async () => {}, release: vi.fn() }),
     setAlternateModel: vi.fn(),
     alternateDraftModelFor,
+    getRestoredWorkdirDraftState: workdirModelMemory.getRestoredWorkdirDraftState,
+    currentWorkdirKey: options.workingDir ?? null,
+    currentWorkdirRemoteHostId: options.remoteHostId ?? null,
     setAlternateDraftModel,
     localAlternate,
     draftModelChosenByUser: !!localAlternate,
@@ -4379,6 +4382,32 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
       setAlternateDraftModel('fixture', null, true);
     }
   });
+  it.each(['model', 'effort', 'other project'] as const)('checks restored project changes during Goal acceptance (%s)', async change => {
+    const workingDir = '/fixture/repo';
+    const original: workdirModelMemory.RestoredWorkdirDraftState = {
+      ownerGeneration: 1, workdirKey: workingDir, remoteHostId: null, kind: 'builtin',
+      builtin: { vendor: 'pi', model: modelId, providerId, effort: 'medium' },
+    };
+    workdirModelMemory.setRestoredWorkdirDraftState(change === 'other project' ? null : original);
+    try {
+      const result = await submit({
+        entry: 'goal', workingDir, leaveDuringGoal: 'accept',
+        onGoalAccept: () => workdirModelMemory.setRestoredWorkdirDraftState({
+          ...original, workdirKey: change === 'other project' ? '/other' : workingDir,
+          builtin: { vendor: 'pi', providerId, model: change === 'model' ? 'other-model' : modelId,
+            effort: change === 'effort' ? 'high' : 'medium' },
+        }),
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.setGoal).toHaveBeenCalledOnce();
+      const clears = change === 'other project' ? 1 : 0;
+      expect(result.clearDraft).toHaveBeenCalledTimes(clears);
+      expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledTimes(clears);
+    } finally {
+      workdirModelMemory.setRestoredWorkdirDraftState(null);
+    }
+  });
+
   it.each(['composer', 'workspace'] as const)('preserves the changed %s while accepting a Goal off page', async editAfterLeaving => {
     const result = await submit({ entry: 'goal', leaveDuringGoal: 'accept', editAfterLeaving });
     expect(result.errors).toEqual([]);

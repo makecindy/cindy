@@ -8749,7 +8749,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           const alternate = alternateDraftModelFor(
             NEW_MAKER_DRAFT_KEY, dataOwnerAtGoal.generation, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
           );
-          return JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft(), alternate]);
+          const restored = getRestoredWorkdirDraftState(
+            dataOwnerAtGoal.generation, currentWorkdirKey, currentWorkdirRemoteHostId,
+          );
+          return JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft(), alternate, restored]);
         };
         const submittedDraftSnapshot = readSourceDraftSnapshot();
         let navigatedToTeamGoal = false;
@@ -9620,6 +9623,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       markSendInFlight,
       isDeviceLinkDraft,
       NEW_MAKER_DRAFT_KEY,
+      currentWorkdirKey,
+      currentWorkdirRemoteHostId,
+      savedDraft.deviceLinkDeviceId,
+      savedDraft.remoteHostId,
       rememberedPluginEngineDeviceId,
       usesDeviceCatalog,
       isAgentDeviceDraft,
