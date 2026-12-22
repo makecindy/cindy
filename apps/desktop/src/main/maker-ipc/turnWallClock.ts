@@ -1,10 +1,3 @@
-/**
- * Tracks the wall-clock duration of one user-visible product turn.
- *
- * A Claude answer may span multiple SDK segments. The tracker therefore starts
- * at the first running boundary and is only consumed by the final product
- * terminal, so continuation gaps remain part of the displayed elapsed time.
- */
 export class ProductTurnWallClockTracker {
   private readonly startedAtBySession = new Map<string, number>();
   private readonly continuationPendingBySession = new Set<string>();
@@ -20,9 +13,6 @@ export class ProductTurnWallClockTracker {
       this.clear(sessionId);
       return false;
     }
-    // Only a confirmed Claude silentStop auto-resume may reuse the existing
-    // product boundary. Any other running boundary starts a genuinely new turn
-    // and overwrites stale state left by an abnormal terminal path.
     if (
       this.continuationPendingBySession.delete(sessionId) &&
       this.startedAtBySession.has(sessionId)
@@ -47,11 +37,6 @@ export class ProductTurnWallClockTracker {
   }
 }
 
-/**
- * Keeps the latest assistant message target across Claude continuation SDK
- * segments. A tokenless final segment can then attach the complete product-turn
- * duration to the last message that actually carried output.
- */
 export class ProductTurnUsageTargetTracker {
   private readonly clientIdBySession = new Map<string, string>();
 

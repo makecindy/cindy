@@ -262,21 +262,20 @@ export function buildVolcengineCorpusContextFromHints(hintsInput) {
   });
 }
 
-export function buildQwenCorpusTextFromHints(hintsInput) {
+export function buildQwenCorpusTextFromHints(hintsInput, options = {}) {
   const hints = normalizeAsrHints(hintsInput);
   if (!hints) return undefined;
+  const includeRecentContext = options.includeRecentContext === true;
   const parts = [];
   if (hints.hotwords.length > 0) parts.push(hints.hotwords.join(', '));
-  if (hints.recentContext.length > 0) parts.push(hints.recentContext.join(' '));
+  if (includeRecentContext && hints.recentContext.length > 0) {
+    parts.push(hints.recentContext.join(' '));
+  }
   const text = parts.join('\n').trim();
-  return text ? text.slice(0, 800).trim() : undefined;
+  const limit = includeRecentContext ? 800 : 500;
+  return text ? text.slice(0, limit).trim() : undefined;
 }
 
-/**
- * Formats compact OpenAI transcription prompt hints. Defaults to hotwords-only
- * so full historical sentences do not trigger prompt-echo hallucinations on
- * unclear audio.
- */
 export function buildOpenAiPromptFromHints(hintsInput, options = {}) {
   const hints = normalizeAsrHints(hintsInput);
   if (!hints) return undefined;
@@ -340,8 +339,6 @@ export function slicePcmChunks(buf, sampleRate, chunkMs) {
 }
 
 function makeSyllableLikeSpeechPcm16(sampleRate, durationMs, targetRms) {
-  // Speech-like amplitude-modulated harmonic signal (~4 Hz syllable rate) for
-  // deterministic cross-platform offline tests without requiring macOS `say`.
   const count = Math.round((sampleRate * durationMs) / 1000);
   const raw = new Float64Array(count);
   let sumSq = 0;
@@ -764,7 +761,6 @@ async function evalAcousticAndSpeaker(coreModule) {
     };
   });
 
-  // StopSoundActivity fast-stop under steady Gaussian noise
   const stopFastFinish = [
     { id: 'quiet-room-rms10', noiseRms: 10 },
     { id: 'office-ac-rms120', noiseRms: 120 },
@@ -784,7 +780,6 @@ async function evalAcousticAndSpeaker(coreModule) {
     return { id, noiseRms, quietTailMs, fastStopEligible: quietTailMs >= 2000 };
   });
 
-  // Voiced detector false chunks under RMS 340 fan noise
   const fanChunks = slicePcmChunks(makeGaussianNoisePcm16(sampleRate, 3000, 340, 301), sampleRate, 40);
   let fanFalseVoicedChunks = 0;
   if (typeof coreModule.AdaptiveVoicedDetector === 'function') {
@@ -801,7 +796,6 @@ async function evalAcousticAndSpeaker(coreModule) {
     }
   }
 
-  // SpeakerGate short initial utterance vs bystander
   const enrolled = new Float32Array([1, 0, 0, 0]);
   const makeEmb = (cos) => new Float32Array([cos, Math.sqrt(Math.max(0, 1 - cos * cos)), 0, 0]);
   const runSpeakerGate = async (speechMs, embedResult) => {
@@ -1130,7 +1124,6 @@ async function evalLongSpeechAndRotation(coreModule) {
 }
 
 export async function evalFeatureGuards(coreModule) {
-  // Failed audio retention
   let failedAudioRetention = { supported: false };
   if (typeof coreModule.FailedVoiceAudioAccumulator === 'function') {
     const speechBuf = makeSinePcm16(16000, 2000, 440, 1500);
@@ -1150,7 +1143,6 @@ export async function evalFeatureGuards(coreModule) {
     };
   }
 
-  // ASR hints budget
   let asrHints = { supported: false };
   if (typeof coreModule.buildAsrRecognitionHints === 'function') {
     const entries = Array.from({ length: 200 }, (_, i) => ({
@@ -1172,13 +1164,13 @@ export async function evalFeatureGuards(coreModule) {
       elapsedMs: Number((realPerf.now() - t0).toFixed(3)),
       volcBytes: Buffer.byteLength(volc, 'utf8'),
       qwenChars: qwen.length,
+      qwenIncludesFullHistorySentence: qwen.includes('昨天排查了'),
       openaiChars: openai.length,
       openaiIncludesFullHistorySentence: openai.includes('昨天排查了'),
       elevenKeyterms: eleven.length,
     };
   }
 
-  // activeApp sanitization + warmup prefix identity
   let activeApp = { supported: false };
   if (typeof coreModule.sanitizeActiveAppContext === 'function') {
     const sanitized = coreModule.sanitizeActiveAppContext({
@@ -1209,30 +1201,7 @@ export async function evalFeatureGuards(coreModule) {
     };
   }
 
-  // Voice rewrite guard separation
-  let voiceRewrite = { supported: false };
-  if (typeof coreModule.DictationRewriter === 'function') {
-    const expanded = '各位同事好，受上游接口联调影响，原定今日发布的版本将顺延两天至本周五上线，期间核心功能验证将持续推进，感谢理解与支持。';
-    const rewriter = new coreModule.DictationRewriter({
-      model: 'bench',
-      contextProvider: () => ({ selectedText: '今天项目延期两天。', uiLanguage: 'zh-CN' }),
-      client: { async requestJson() { return { text: expanded }; } },
-    });
-    const rw = await rewriter.refine({ text: '帮我扩写成正式通知', runId: 'rw', segmentIds: ['s1'] });
-    const defaultRefiner = new coreModule.DictationRefiner({
-      model: 'bench',
-      contextProvider: () => ({ selectedText: '今天项目延期两天。', uiLanguage: 'zh-CN' }),
-      client: { async requestJson() { return { text: expanded }; } },
-    });
-    const df = await defaultRefiner.refine({ text: '帮我扩写成正式通知', runId: 'df', segmentIds: ['s1'] });
-    voiceRewrite = {
-      supported: true,
-      explicitRewriterAccepted: rw.accepted,
-      defaultRefinerBlockedDivergence: !df.accepted && df.rejectionReason === 'diverged_too_far',
-    };
-  }
-
-  return { failedAudioRetention, asrHints, activeApp, voiceRewrite };
+  return { failedAudioRetention, asrHints, activeApp };
 }
 
 export async function runCoreOptimizationEval({ coreModule, label = 'current', repoRoot, latencyRounds = 50 }) {

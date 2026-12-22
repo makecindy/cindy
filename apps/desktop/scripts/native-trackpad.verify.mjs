@@ -1,9 +1,3 @@
-/** Runtime tier: real Electron input through cross-origin + same-origin iframes.
- * Run with node apps/desktop/scripts/native-trackpad.verify.mjs.
- * The AppKit source is substituted with recorded normalized contacts: this does
- * not claim physical-trackpad verification. --headless also substitutes focus
- * and pointer-entry signals, retaining real renderer/CDP delivery for locked
- * desktops; it does not verify OS focus. No Cindy profile is opened. */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,8 +9,6 @@ import { execFileSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// Optional interactive acceptance window, backed by the same production input
-// module and the real addon. The URL file avoids printing viewer credentials.
 const viewerFile =
   !process.versions.electron && process.argv[2] === '--viewer' ? process.argv[3] : undefined;
 if (!process.versions.electron) {
@@ -63,7 +55,7 @@ if (!process.versions.electron) {
       assert.equal(typeof addon.start, 'function');
       assert.equal(typeof addon.position, 'function');
       assert.equal(typeof addon.stop, 'function');
-      addon.stop(0); // Unbound/stale capture cleanup must also be callable.
+      addon.stop(0);
       if (process.argv[3]) {
         const url = fs.readFileSync(process.argv[3], 'utf8').trim(),
           parsed = new URL(url);
@@ -136,8 +128,6 @@ if (!process.versions.electron) {
         win.focus();
         console.log('NATIVE_PREVIEW_READY');
         if (exercise) {
-          // Explicit runtime tier: replay contacts through the actual viewer
-          // and its WebSocket/device transport; never presented as hardware input.
           const find = async (frame, offset = { x: 0, y: 0 }) => {
             const r = await frame.executeJavaScript(
               `(()=>{const e=document.querySelector('[data-cindy-trackpad="contacts"]');if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};})()`,
@@ -218,10 +208,6 @@ if (!process.versions.electron) {
                       ],
               }),
             );
-          // capturePage immediately before playback perturbs video cadence on
-          // macOS (21 vs 104 painted frames in the same ~2 s replay). Capture
-          // evidence only after measuring so the observer does not become the
-          // apparent input/stream bottleneck.
           await target.frame.executeJavaScript(
             '__inputProbe.painted=__inputProbe.decoded=__inputProbe.received=__inputProbe.raf=0',
           );
@@ -307,9 +293,6 @@ if (!process.versions.electron) {
         webPreferences: { sandbox: true, contextIsolation: true },
       });
       const wc = win.webContents;
-      // Explicit DOM/CDP-only tier for a locked/unavailable desktop. The
-      // production focus guards remain unchanged; this mode substitutes their
-      // inputs, so it is not evidence of OS focus or physical AppKit capture.
       const fixtureProxy = (target, overrides) =>
         new Proxy(target, {
           get(object, key) {
@@ -355,7 +338,7 @@ if (!process.versions.electron) {
         window: () => inputWindow,
       });
       await win.loadURL(`http://localhost:${server.address().port}/outer`);
-      await wc.capturePage(); // Wait for the nested frame's first compositor frame.
+      await wc.capturePage();
       if (!headless) {
         app.focus({ steal: true });
         win.show();
@@ -413,8 +396,6 @@ if (!process.versions.electron) {
       assert.deepEqual(moved[0], start[0]);
       assert.equal(Math.round(moved[1].x - start[1].x), 50);
       assert.equal(Math.round(moved[1].y - start[1].y), 35);
-      // Runtime tier: measure sustained input, not just eventual correctness.
-      // Each position identifies its sample across the real renderer boundary.
       const sent = new Map();
       for (let i = 0; i < 120; i++) {
         const x = 0.55 + i / 1000;
@@ -464,8 +445,6 @@ if (!process.versions.electron) {
       emit('end', []);
       await until((e) => e.some((v) => v.type === 'touchend' && v.touches.length === 0));
       if (process.env.CINDY_TRACKPAD_VERIFY_CONTACTS === '1') {
-        // React can replace a surface without navigation or pointer movement.
-        // The old delivery must cancel, release its object and re-hit-test.
         const previous = callback;
         await frame.executeJavaScript('replaceSurface(false)');
         emit('begin', points);

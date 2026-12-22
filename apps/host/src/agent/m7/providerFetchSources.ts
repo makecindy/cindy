@@ -1,0 +1,200 @@
+import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { runtimeCustomProviderId, storedCustomProviderId, type AgentKind } from '@cindy/model-providers';
+import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
+import { createGenericOAuthService, type GenericOAuthStorage } from '../../../../desktop/src/main/maker-host/generic-oauth.js';
+import { bindModelSourceSnapshot } from '../../../../desktop/src/main/maker-host/model-source-snapshots.js';
+import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../../../../desktop/src/main/maker-host/provider-route.js';
+import { createProviderDiagnostics } from '../../../../desktop/src/main/maker-host/providerDiagnosticsCore.js';
+import { createProviderModelFetch, type ProviderModelsFetchSpec } from '../../../../desktop/src/main/maker-host/providerModelFetchCore.js';
+import type { ProviderConnectionTestRequest } from '../../../../desktop/src/shared/providerConnectionTest.js';
+import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { detectProviderForDocument } from '../../assembly/provider-commands-stage5.js';
+import { hostOutbound } from '../../outbound.mjs';
+import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
+
+type Lease = AdmissionLease & { assertDeliveryCurrent(): void };
+type Spec = Omit<ProviderModelsFetchSpec, 'probeGlmFlash' | 'isCurrent'>;
+interface Ports {
+  authority: HostTaskWriteAdmissionDeps;
+  admission(): Lease | null;
+  document(caller: HostIpcHandlerContext): { identity: object; assertCurrent(): void } | null;
+  readKey(id: string, agent: AgentKind): string | null;
+  readHeaders(id: string, agent: AgentKind): Record<string, string> | null;
+  oauthStorage: GenericOAuthStorage;
+  outbound?: typeof hostOutbound.outboundFetch;
+}
+
+function refused(): never { return throwIpcError('PRECONDITION_FAILED', 'Provider request is no longer current'); }
+
+function provider(id: string) {
+  return getActiveCatalog().providers.find(p => p.id === runtimeCustomProviderId(id) && p.source === 'user');
+}
+
+function configuration(id: string) {
+  const row = getCurrentDbClientSnapshot()?.client.withMemberDatabase?.(db =>
+    db.prepare('SELECT rowid, * FROM custom_providers WHERE id = ?').get(storedCustomProviderId(id)));
+  if (!row || isProviderRouteMutationInProgress(id)) refused();
+  return JSON.stringify([row, getProviderRouteCredentialRevision(id)]);
+}
+
+function supportedApi(api: string | undefined) {
+  if (api === 'google-vertex' || api === 'bedrock-converse-stream')
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'This native SDK does not support the Host request transport');
+}
+
+export function createProviderFetchSources(ports: Ports) {
+  type Operation = { id?: string; controller: AbortController };
+  const operations = new WeakMap<object, Map<string, Operation>>();
+  const receipts = new Map<string, { identity: object; id: string; agent: AgentKind; consumed: boolean; verify(): void }>();
+
+  function capture(caller: HostIpcHandlerContext) {
+    const document = ports.document(caller);
+    const lease = ports.admission();
+    const db = getCurrentDbClientSnapshot();
+    const owner = { ...caller.owner };
+    const auth = caller.assertCallerAuthorized;
+    if (!auth || !caller.callerDocument || !lease || !document || !db || db.userId !== owner.dataOwnerId)
+      throwIpcError('PERMISSION_DENIED', 'Original provider document required');
+    const original = () => {
+      document.assertCurrent();
+      assertHostTaskOwner(ports.authority, owner);
+      if (getCurrentDbClientSnapshot() !== db || ports.admission() !== lease || lease.profile !== realpathSync.native(getUserDataDir())) refused();
+      lease.assertDeliveryCurrent();
+    };
+    const reply = () => { caller.signal.throwIfAborted(); auth(); original(); };
+    const write = captureHostTaskWriteAdmission(ports.authority, caller);
+    const admit = () => { reply(); lease.assertCurrent(); write(); };
+    admit();
+    let slots = operations.get(document.identity);
+    if (!slots) { slots = new Map(); operations.set(document.identity, slots); }
+    return { original, identity: document.identity, slots, admit, reply };
+  }
+
+  function begin(caller: HostIpcHandlerContext, slot: string, id?: string, savedId?: string, discoverOpenRouterImages = true) {
+    const doc = capture(caller);
+    const previous = doc.slots.get(slot);
+    if (previous && slot === 'connection') throwIpcError('PRECONDITION_FAILED', 'Connection test already running');
+    previous?.controller.abort();
+    const op = { id, controller: new AbortController() };
+    const signature = savedId && configuration(savedId);
+    const verifyConfig = () => { if (savedId && signature !== configuration(savedId)) refused(); };
+    doc.slots.set(slot, op);
+    const signal = AbortSignal.any([caller.signal, op.controller.signal]);
+    const originals = new Map<string, string | null>();
+    const reply = () => {
+      signal.throwIfAborted();
+      doc.reply();
+      verifyConfig();
+      for (const [key, raw] of originals) if (ports.oauthStorage.readStrict(key) !== raw) refused();
+    };
+    caller.registerReplyCheck?.(() => { try { reply(); return true; } catch { return false; } });
+    const admit = () => {
+      try { reply(); doc.admit(); }
+      catch (error) { op.controller.abort(error); throw error; }
+    };
+    const outbound: typeof fetch = (url, init) => {
+      admit();
+      return (ports.outbound ?? hostOutbound.outboundFetch)(url, { ...init, redirect: 'error',
+        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }, admit);
+    };
+    const oauth = createGenericOAuthService({ fetchImpl: outbound });
+    const read = (key: string) => {
+      admit();
+      const value = ports.oauthStorage.readStrict(key);
+      originals.set(key, value);
+      return value;
+    };
+    oauth.configureGenericOAuth({ storage: { read, readStrict: read, write(key, value) {
+      admit();
+      if (!originals.has(key) || ports.oauthStorage.readStrict(key) !== originals.get(key)) refused();
+      if (!ports.oauthStorage.write(key, value)) refused();
+      originals.set(key, value);
+      return true;
+    }, remove: refused } });
+    const models = createProviderModelFetch({ ...oauth, outboundFetch: outbound }, discoverOpenRouterImages);
+    const release = () => { if (doc.slots.get(slot) === op) doc.slots.delete(slot); };
+    caller.onReplyFinished?.(release);
+    const finish = () => { if (!caller.onReplyFinished) release(); };
+    return { doc, signal, admit, reply, verifyConfig, outbound, oauth, models, finish };
+  }
+
+  return {
+    async detect(caller: HostIpcHandlerContext, input: (Spec & { requestId: string }) | { requestId: string; cancel: true }, discoverOpenRouterImages = true) {
+      if ('cancel' in input) {
+        const previous = capture(caller).slots.get('detect');
+        if (previous?.id === input.requestId) previous.controller.abort();
+        return { candidates: [], reason: 'insufficient_evidence' as const };
+      }
+      if (input.savedProviderId || input.authMethod === 'oauth') throwIpcError('INVALID_PARAMS', 'Expected an unsaved provider endpoint');
+      const request = begin(caller, 'detect', input.requestId, undefined, discoverOpenRouterImages);
+      try {
+        return await detectProviderForDocument(input, request.signal, { outbound: request.outbound, catalog: request.models.fetchProviderModels }, request.admit, request.reply);
+      } finally { request.finish(); }
+    },
+    async modelsFetch(caller: HostIpcHandlerContext, input: Spec, discoverOpenRouterImages = true) {
+      const id = input.savedProviderId;
+      const request = begin(caller, JSON.stringify(['models', id ?? input.baseUrl, input.agent]), undefined, id, discoverOpenRouterImages);
+      try {
+        const saved = id ? provider(id) : undefined;
+        const route = saved?.routing[input.agent];
+        if (id && (!route || route.disabled)) refused();
+        if (input.authMethod === 'oauth' && saved?.auth.method !== 'oauth')
+          throwIpcError('INVALID_PARAMS', 'A saved OAuth provider is required');
+        const headers = id ? { ...ports.readHeaders(id, input.agent), ...input.headers } : input.headers;
+        const spec = route ? { ...input, baseUrl: route.upstream, modelsUrl: route.modelsUrl ?? null,
+          catalogPresetId: route.catalogPresetId, wireProtocol: route.wireProtocol ?? input.wireProtocol,
+          apiKey: input.apiKey ?? (saved?.auth.method === 'apiKey' ? ports.readKey(id!, input.agent) : null),
+          headers, redirect: 'error' as const } : input;
+        const result = saved && id && saved.auth.method === 'oauth'
+          ? await request.models.fetchSavedOAuthProviderModels(saved, input.agent, storedCustomProviderId(id),
+            () => { request.reply(); return true; }, request.outbound, headers)
+          : await request.models.fetchProviderModels(spec);
+        request.reply();
+        if (!result.ok || !id) return result;
+        const verify = () => { request.doc.original(); request.verifyConfig(); };
+        bindModelSourceSnapshot(result.models, storedCustomProviderId(id), () => { try { verify(); return true; } catch { return false; } });
+        const receipt = randomUUID();
+        for (const [key, ticket] of receipts) {
+          if (ticket.identity === request.doc.identity && ticket.id === id && ticket.agent === input.agent) receipts.delete(key);
+        }
+        receipts.set(receipt, { identity: request.doc.identity, id, agent: input.agent, consumed: false, verify });
+        if (receipts.size > 64) receipts.delete(receipts.keys().next().value!);
+        return { ...result, listingReceipt: receipt };
+      } finally { request.finish(); }
+    },
+    consumeListingReceipt(caller: HostIpcHandlerContext, receipt: string, id: string, agent: AgentKind) {
+      const doc = capture(caller);
+      const ticket = receipts.get(receipt);
+      if (!ticket || ticket.consumed || ticket.identity !== doc.identity || ticket.id !== id || ticket.agent !== agent) refused();
+      ticket.verify();
+      ticket.consumed = true;
+      return () => { ticket.consumed = false; };
+    },
+    async testConnection(caller: HostIpcHandlerContext, input: ProviderConnectionTestRequest) {
+      if (input.kind === 'cancel') {
+        const previous = capture(caller).slots.get('connection');
+        if (previous?.id === input.requestId) previous.controller.abort();
+        return { ok: false, latencyMs: 0, decision: 'cancelled' as const };
+      }
+      const request = begin(caller, 'connection', input.requestId, input.kind === 'saved' ? input.providerId : undefined);
+      try {
+        const diagnostics = createProviderDiagnostics({
+          outboundFetch: request.outbound, keyReader: (id, agent) => { request.admit(); return ports.readKey(id, agent); },
+          oauthProbeTokenReader: id => {
+            request.admit();
+            return request.oauth.readGenericOAuthAccessToken(storedCustomProviderId(id), provider(id)?.auth.oauth);
+          },
+          assertProbeApi: supportedApi,
+        });
+        const result = await diagnostics.testProviderConnection(input, request.outbound, request.signal);
+        request.reply();
+        return result;
+      } finally { request.finish(); }
+    },
+  };
+}

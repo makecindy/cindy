@@ -1,0 +1,1 @@
+Before release, we removed the proposed feature-to-version table, automatic increases to the minimum Cindy version during packaging, and the scan of the entry HTML. The example form keeps its runtime upgrade hint when the host SDK or save tool is unavailable. The existing minimum of 0.1.122-beta still applies to interactive pages.

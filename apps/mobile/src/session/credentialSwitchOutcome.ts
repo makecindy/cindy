@@ -4,7 +4,6 @@ export type CredentialSwitchOutcome =
 
 const listeners = new Set<(outcome: CredentialSwitchOutcome) => void>();
 
-/** Live outcome notifications accompany the durable sessions:patched route projection. */
 export function subscribeCredentialSwitchOutcome(listener: (outcome: CredentialSwitchOutcome) => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };

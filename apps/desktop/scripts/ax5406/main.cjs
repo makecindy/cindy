@@ -1,4 +1,3 @@
-// Standalone upstream-engine experiment; never imports Cindy bootstrap/lifecycle or profiles.
 const { app, BrowserWindow, crashReporter, contentTracing } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -28,7 +27,6 @@ async function finish(status) {
     await closed;
   }
   save();
-  // Give Crashpad a bounded opportunity to finish the dump before main exits.
   setTimeout(() => { if (win && !win.isDestroyed()) win.destroy(); app.exit(status === 'completed-no-crash' ? 0 : 2); }, 1200);
 }
 process.on('uncaughtException', err => { report.error = err.stack; void finish('harness-error'); });
@@ -68,7 +66,6 @@ app.whenReady().then(async () => {
     accessibility: config.accessibility || 'off', policy: config.policy, workload: ['scroll-tests', 'stream-tests'].includes(config.workload) ? 'visual' : config.workload } });
   report.rendererPid = win.webContents.getOSProcessId();
   report.webContentsId = win.webContents.id;
-  // Native UIA requires a real HWND. showInactive avoids stealing the user's focus.
   win.showInactive();
   if (config.ax === 'on' && ['native', 'both'].includes(config.query)) {
     const handle = win.getNativeWindowHandle();

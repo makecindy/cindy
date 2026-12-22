@@ -1,4 +1,3 @@
-// Test-only original plugin code: no local persistence, production ID branching, or external fetch.
 (() => {
   const element = (id) => document.getElementById(id);
   const status = (text) => { element('status').textContent = text; };
@@ -60,7 +59,6 @@
     status('Target Host state read.');
   };
   const savePreferences = async (patch) => {
-    // /kv replaces an object. Preserve unrelated keys; concurrent-edit semantics remain the plugin's.
     const preferences = { ...await request('/kv'), ...patch };
     await request('/kv', 'PUT', preferences);
     const confirmed = await request('/kv');

@@ -1,4 +1,3 @@
-// UI-check scene data only; this entry is never imported by the application.
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DropdownMenu, DropdownMenuTrigger } from '../../../src/renderer/components/ui/dropdown-menu';

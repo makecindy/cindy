@@ -6,7 +6,6 @@ import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { getApprovedGhostHostUi } from '../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 
-/** Named resources use existing global/task tab owners and stable identity. */
 export async function openPluginUiView(instanceId: string, viewId: string, sessionId: string | null, input?: Record<string, unknown>, workingDir?: string): Promise<void> {
   const ghost = readInstalledGhostsSnapshot().find(ghost => installedGhostStoragePart(ghost) === instanceId);
   const view = ghost?.enabled && getApprovedGhostHostUi(ghost)?.views?.find(view => view.id === viewId);

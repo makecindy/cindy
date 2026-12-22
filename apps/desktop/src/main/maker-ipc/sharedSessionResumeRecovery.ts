@@ -11,7 +11,7 @@ export interface SharedSessionResumeRecoveryDeps {
   assertCurrent(): void;
   readGeneration(sessionId: string): number;
   getSessionRow(sessionId: string): Promise<RecoveryRow | undefined>;
-  listMessages(sessionId: string): Promise<HandoffSourceMessage[]>;
+  listMessages(sessionId: string): Promise<{ messages: HandoffSourceMessage[]; complete: boolean }>;
   resolveHandoffWindow?(sessionId: string, route: {
     agentKind: MakerSessionCreateOpts['agentKind'];
     agentDeviceId: string;
@@ -24,10 +24,6 @@ export interface SharedSessionResumeRecoveryDeps {
   publish(sessionId: string): void;
 }
 
-/** Only the host's pre-SDK ownership rejection proves that no native turn ran.
- * Do not match the Pi adapter's similar message or generic REMOTE_AGENT_INVALID.
- * The durable handoff and SDK reset commit together before opening a fresh run.
- */
 export async function withSharedSessionResumeRecovery<T>(
   options: MakerSessionCreateOpts,
   start: () => Promise<T>,
@@ -39,7 +35,6 @@ export async function withSharedSessionResumeRecovery<T>(
   try {
     return await start();
   } catch (error) {
-    // Shared-provider devices run built-in engines only; a plugin-engine task never takes this path.
     if (!sessionId || !resumeId || !isProviderShareAgentDeviceId(options.agentDeviceId) || options.remoteHostId ||
       options.agentKind === 'acp' || !(error instanceof Error) ||
       error.message !== '[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer') throw error;
@@ -60,7 +55,8 @@ export async function withSharedSessionResumeRecovery<T>(
       providerId: row.providerId, workingBudget: options.contextWindowBudget,
     });
     assertCurrent();
-    const { handoff, handoffCoverage } = buildHandoff(history, {
+    const { handoff, handoffCoverage } = buildHandoff(history.messages, {
+      sqlTruncated: !history.complete,
       targetContextWindow,
       fromLabel: options.agentKind, toLabel: options.agentKind, sessionId, reason: 'native-session-recovery',
     });
@@ -80,7 +76,6 @@ export async function withSharedSessionResumeRecovery<T>(
     options.vendorOptions = vendorOptions;
     deps.publish(sessionId);
     assertCurrent();
-    // Outside the catch: a fresh-start failure is returned, never retried here.
   }
   return start();
 }

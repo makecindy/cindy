@@ -1,19 +1,10 @@
-/**
- * UsageBreakdownTables — 用量历史页的两张明细表: 按 agent / harness 与按模型。
- *
- * 两张表共用同一套表格样式与分类配色 (usageHistoryColors), 因此放在同一个文件里,
- * 避免为了共享 5 行 class 再拆一层。
- *
- * 缓存命中率与 shared/turnUsageDetails.ts 的逐轮口径一致 (见 usageHistoryStats.cacheHitRate),
- * 但**不着色**: DESIGN.md §2 的 --warning-accent 是 sanctioned-consumers-only, 用量页的
- * 效率指标不在名单内。要给"偏低"一个视觉信号, 得先在规范里登记这个消费者。
- */
+import { usageEngineKey } from '../../../../shared/usagePluginEngine';
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
-import { formatCompactTokens, formatModelShort } from '@/lib/usageFormat';
+import { formatCompactTokens, formatModelShort, formatTurnCostMoney } from '@/lib/usageFormat';
 import { usageRankOf } from '@/components/new-chat/usagePalette';
 import {
   type AgentTokenRow,
@@ -25,18 +16,11 @@ import { formatUsagePercent } from './formatUsagePercent';
 import { Badge } from '@/components/ui/badge';
 
 const UNKNOWN_VALUE = '—';
-// 表格样式、色块与占比格也给「远程与分享」页的用量表复用(provider-groups.md §7)，两处保持同一套。
 export const TH_CLASS =
   'whitespace-nowrap border-b border-[var(--border-default)] pb-2 pl-3 text-right text-12 font-medium text-[var(--text-secondary)]';
 export const TD_CLASS =
   'whitespace-nowrap border-b border-[var(--border-default)] py-2 pl-3 text-right text-13 tabular-nums';
 
-/**
- * 首列 (agent / model) 是唯一可收缩的列, 实现与 UsageTaskTable 的任务列相同:
- * `w-full + max-w-0` 让它先塌到 0 (打破"按最长内容取列宽"的默认行为) 再领走
- * 其余列分完后剩下的空间, 内层的 truncate 由此生效 (见 #3393 的同一段分析)。
- * pl-3 是列间距, 否则相邻两列的数字会贴到一起; 首列自身取 pl-0。
- */
 export const FIRST_COL_CLASS = 'w-full max-w-0 pl-0';
 
 export function Swatch({ color }: { color: string }): React.JSX.Element {
@@ -59,6 +43,12 @@ export function ShareCell({ share, color }: { share: number; color: string }): R
   );
 }
 
+function engineLabel(row: { agentKind: string; engineName?: string }, t: ReturnType<typeof useTranslation>['t']) {
+  if (row.agentKind === 'acp') return row.engineName || t('newChat.pluginEngines.genericName');
+  if (row.agentKind === 'auxiliary') return t('usageHistory.auxiliary.label');
+  return row.agentKind;
+}
+
 export function UsageAgentTable({
   rows,
   rangeLabel,
@@ -75,12 +65,11 @@ export function UsageAgentTable({
 
   return (
     <div>
-      {/* 占比条与各行共用 harness 身份色；尺寸与既有布局一致。 */}
       <div className="mb-3 flex h-2 overflow-hidden rounded-[2px]">
         {rows.map((row) => (
           <div
-            key={row.agentKind}
-            title={`${row.agentKind === 'auxiliary' ? t('usageHistory.auxiliary.label') : row.agentKind} · ${t(
+            key={usageEngineKey(row.agentKind, row.providerId)}
+            title={`${engineLabel(row, t)} · ${t(
               'usageDashboard.tokensOnly',
               {
                 tokens: formatCompactTokens(row.tokens),
@@ -88,7 +77,7 @@ export function UsageAgentTable({
             )}`}
             style={{
               width: `${total > 0 ? (row.tokens / total) * 100 : 0}%`,
-              backgroundColor: usageHistoryAgentColor(row.agentKind),
+              backgroundColor: usageHistoryAgentColor(row.agentKind, row.providerId),
             }}
           />
         ))}
@@ -114,23 +103,19 @@ export function UsageAgentTable({
         </thead>
         <tbody>
           {rows.map((row) => {
-            const color = usageHistoryAgentColor(row.agentKind);
+            const color = usageHistoryAgentColor(row.agentKind, row.providerId);
             return (
-              <tr key={row.agentKind}>
+              <tr key={usageEngineKey(row.agentKind, row.providerId)}>
                 <td className={cn(TD_CLASS, FIRST_COL_CLASS, 'text-left')}>
                   <span className="flex min-w-0 items-center gap-2">
                     <Swatch color={color} />
                     <span
                       className="truncate font-medium"
                       title={
-                        row.agentKind === 'auxiliary'
-                          ? t('usageHistory.auxiliary.label')
-                          : row.agentKind
+                        engineLabel(row, t)
                       }
                     >
-                      {row.agentKind === 'auxiliary'
-                        ? t('usageHistory.auxiliary.label')
-                        : row.agentKind}
+                      {engineLabel(row, t)}
                     </span>
                   </span>
                 </td>
@@ -193,15 +178,21 @@ export function UsageModelTable({
                 <span className="flex min-w-0 items-center gap-2">
                   <Swatch color={color} />
                   <span className="truncate font-medium" title={row.model}>
-                    {formatModelShort(row.model)}
+                    {row.modelLabel ?? formatModelShort(row.model)}
                   </span>
-                  {/* 同一模型 id 可能跨 agent 撞名, 标签让两行区分得开 */}
                   <Badge tone="outline">
-                    {row.agentKind === 'auxiliary'
-                      ? t('usageHistory.auxiliary.label')
-                      : row.agentKind}
+                    {row.agentKind === 'acp' && <Swatch color={usageHistoryAgentColor(row.agentKind, row.providerId)} />}
+                    {engineLabel(row, t)}
                   </Badge>
                 </span>
+                {row.agentKind === 'acp' && (
+                  <div className="mt-1 text-12 text-[var(--text-secondary)]">
+                    {row.estimate
+                      ? [t('usageHistory.referenceValue'), formatTurnCostMoney(row.estimate),
+                          row.acpMissingPrice && t('usageHistory.partialEstimate')].filter(Boolean).join(' ')
+                      : t('usageHistory.estimateUnavailable')}
+                  </div>
+                )}
               </td>
               <td className={TD_CLASS}>{formatCompactTokens(row.tokens)}</td>
               <ShareCell share={row.share} color={color} />

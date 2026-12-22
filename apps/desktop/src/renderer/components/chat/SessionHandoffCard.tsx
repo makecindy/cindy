@@ -39,7 +39,6 @@ export function SessionHandoffCard({
   const navigationRequestVersionRef = useRef(0);
   const { t } = useTranslation();
   const displayTitle = title?.trim() || t('ccAgent.handoff.card.unnamedSession');
-  // created / resumed 用实心强调样式(新建或被唤醒,值得注意);already-active 用描边弱样式。
   const solidBadge = wake === 'created' || wake === 'resumed';
   const badgeLabel =
     wake === 'created'
@@ -126,8 +125,6 @@ export function SessionHandoffCard({
           <span className="min-w-0 truncate text-14 font-medium leading-5 text-[var(--msg-tool-card-text)]">
             {displayTitle}
           </span>
-          {/* Shape and size from Badge; the colours stay on the send button's slots, which some
-              themes tint differently from the CTA accent. */}
           <Badge size="xs"
             tone={solidBadge ? 'neutral' : 'outline'}
             className={

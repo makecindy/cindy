@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { getSystemErrorMap } from 'node:util';
 
 import {
   DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
@@ -8,9 +9,12 @@ import {
   DbSlimmingFailureReason,
   DbSlimmingResult,
 } from '../../shared/localDbMaintenance';
+import { createLogger } from '../logger.js';
 import { isSafeTurnChangeSetSessionId } from '../turn-change-set/storagePaths';
-import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
+import { AtomicBackupUnrecoverableError, atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
+import { describeErrorChain } from '../utils/errorChain.js';
 
+const log = createLogger('localDb:maintenance-store');
 const REQUEST_FILE_NAME = 'db-slimming-request.json';
 const RESULT_FILE_NAME = 'db-slimming-result.json';
 const BACKUP_INDEX_FILE_NAME = 'db-slimming-backups.json';
@@ -23,7 +27,6 @@ export type DbSlimmingRequestPhase =
   | 'rollback-completed'
   | 'committed';
 
-/** Cross-restart request owned by main. It never accepts a database path from Renderer. */
 export interface DbSlimmingRequestRecord {
   version: 1;
   id: string;
@@ -32,10 +35,8 @@ export interface DbSlimmingRequestRecord {
   scannedAt: number;
   archivedBeforeMs: number;
   archiveAgeMonths: DbSlimmingArchiveAge;
-  /** Optional so an update can still finish a cleanup scheduled by an older build. */
   includeActiveTasks?: boolean;
   activeTaskCount?: number;
-  /** Exact committed active-task targets whose external history sidecars must also be removed. */
   activeTaskIds?: string[];
   deletedTaskCount: number;
   archivedTaskCount: number;
@@ -44,11 +45,12 @@ export interface DbSlimmingRequestRecord {
   beforeBytes: number;
   backupEnabled: boolean;
   backupDirectory?: string;
+  backupDirectoryIdentity?: string;
   phase: DbSlimmingRequestPhase;
   rollbackFailureReason?: DbSlimmingFailureReason;
+  displacedRollbackVerified?: true;
 }
 
-/** The marker was readable, but its JSON or validated record shape is invalid. */
 export class InvalidDbSlimmingRequestMarkerError extends Error {
   constructor(cause?: unknown) {
     super('invalid database slimming request marker');
@@ -57,7 +59,13 @@ export class InvalidDbSlimmingRequestMarkerError extends Error {
   }
 }
 
-/** Persisted result keeps the privileged backup path out of the Renderer contract. */
+export function describeDbMaintenanceFileFailure(error: unknown): string {
+  if (error instanceof InvalidDbSlimmingRequestMarkerError) return describeErrorChain(error);
+  if (error instanceof AtomicBackupUnrecoverableError) return error.code;
+  const errno = (error as NodeJS.ErrnoException | null)?.errno;
+  return getSystemErrorMap().get(errno ?? 0)?.[0] ?? 'UNKNOWN';
+}
+
 export type DbSlimmingResultRecord =
   | (Extract<DbSlimmingResult, { status: 'completed' }> & {
       ownerId: string;
@@ -88,8 +96,8 @@ function dbSlimmingBackupIndexPath(userDataDir: string): string {
   return path.join(userDataDir, BACKUP_INDEX_FILE_NAME);
 }
 
-export function readDbSlimmingRequest(userDataDir: string): DbSlimmingRequestRecord | null {
-  const raw = readAtomicFileSync(dbSlimmingRequestPath(userDataDir));
+export function readDbSlimmingRequest(userDataDir: string, repair = true): DbSlimmingRequestRecord | null {
+  const raw = readAtomicFileSync(dbSlimmingRequestPath(userDataDir), { repair });
   if (raw === null) return null;
   let value: unknown;
   try {
@@ -106,16 +114,17 @@ export function readDbSlimmingRequest(userDataDir: string): DbSlimmingRequestRec
 export function writeDbSlimmingRequest(
   userDataDir: string,
   request: DbSlimmingRequestRecord,
+  beforeWrite?: () => void,
 ): void {
-  atomicWriteFileSync(dbSlimmingRequestPath(userDataDir), JSON.stringify(request));
+  atomicWriteFileSync(dbSlimmingRequestPath(userDataDir), JSON.stringify(request), { beforeWrite, durable: !!beforeWrite });
 }
 
 export function clearDbSlimmingRequest(userDataDir: string): boolean {
   return removeAtomicMarker(dbSlimmingRequestPath(userDataDir));
 }
 
-export function readDbSlimmingResult(userDataDir: string): DbSlimmingResultRecord | null {
-  const raw = readAtomicFileSync(dbSlimmingResultPath(userDataDir));
+export function readDbSlimmingResult(userDataDir: string, repair = true): DbSlimmingResultRecord | null {
+  const raw = readAtomicFileSync(dbSlimmingResultPath(userDataDir), { repair });
   if (raw === null) return null;
   const value: unknown = JSON.parse(raw);
   if (!isDbSlimmingResultRecord(value)) {
@@ -128,8 +137,8 @@ export function writeDbSlimmingResult(userDataDir: string, result: DbSlimmingRes
   atomicWriteFileSync(dbSlimmingResultPath(userDataDir), JSON.stringify(result));
 }
 
-export function clearDbSlimmingResult(userDataDir: string): boolean {
-  return removeAtomicMarker(dbSlimmingResultPath(userDataDir));
+export function clearDbSlimmingResult(userDataDir: string, beforeWrite?: () => void): boolean {
+  return removeAtomicMarker(dbSlimmingResultPath(userDataDir), beforeWrite);
 }
 
 export function publicDbSlimmingResult(record: DbSlimmingResultRecord): DbSlimmingResult {
@@ -168,10 +177,8 @@ export function adoptDbSlimmingBackup(
     index.owners[ownerId] = { currentPath: backupPath, stalePaths: remaining };
     try {
       writeDbSlimmingBackupIndex(userDataDir, index);
-    } catch {
-      // The first index write already made the new verified backup authoritative.
-      // Keeping already-removed paths in stalePaths is safe and lets a future
-      // adoption retry the idempotent cleanup without invalidating the backup.
+    } catch (error) {
+      log.warn(`database slimming backup index cleanup write failed: ${describeDbMaintenanceFileFailure(error)}`);
     }
   }
 }
@@ -204,9 +211,10 @@ function removeBackupFamily(filePath: string): boolean {
   }
 }
 
-function removeAtomicMarker(filePath: string): boolean {
+function removeAtomicMarker(filePath: string, beforeWrite?: () => void): boolean {
   for (const candidate of [filePath, `${filePath}.bak`]) {
     for (let attempt = 0; ; attempt += 1) {
+      beforeWrite?.();
       try {
         fs.rmSync(candidate, { force: true });
         break;

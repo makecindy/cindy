@@ -1,7 +1,4 @@
-/**
- * The welcome panel and + menu present the same creation actions.
- * Only their layout differs; labels, order, availability and handlers come from the host.
- */
+import { PluginNavIcon } from '@/cindy-brain/PluginNavIcon';
 import { ChevronRight, LoaderCircle } from 'lucide-react';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -29,8 +26,9 @@ export function EmptyState({ menu, selectionOptions }: { menu: TabCreationMenu; 
           {menu.items.map(item => {
             const Icon = item.icon;
             const label = item.labelText ?? t(item.labelKey);
+            const { shortcut } = item;
             return (
-              <Tip key={item.kind} text={label} side="left">
+              <Tip key={item.kind} text={label} shortcut={shortcut} side="left">
                 <button
                   type="button"
                   onClick={() => selectionOptions ? menu.select(item.kind, selectionOptions) : menu.select(item.kind)}
@@ -40,7 +38,7 @@ export function EmptyState({ menu, selectionOptions }: { menu: TabCreationMenu; 
                   aria-busy={item.busy || undefined}
                   className="group flex w-full items-center gap-2 border-b border-[var(--border-default)] px-1 py-3 text-left transition-colors enabled:hover:bg-[var(--surface-hover)] disabled:opacity-60 [@container(min-width:280px)]:gap-3.5"
                 >
-                  <Icon size={16} className="shrink-0 text-[var(--text-secondary)]" />
+                  <PluginNavIcon fallback={Icon} src={item.navIconDataUrl} staticSrc={item.navIconStaticDataUrl} size={16} className="shrink-0 text-[var(--text-secondary)]" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate text-14 font-medium leading-5 text-[var(--text-primary)]">{label}</span>
                     {item.descriptionKey && (
@@ -49,7 +47,19 @@ export function EmptyState({ menu, selectionOptions }: { menu: TabCreationMenu; 
                       </span>
                     )}
                   </span>
-                  {item.busy ? <LoaderCircle size={14} className="shrink-0 animate-spin text-[var(--text-tertiary)]" />
+                  {shortcut && !item.busy ? (
+                    <span
+                      aria-hidden="true"
+                      className="hidden shrink-0 font-mono text-11 font-normal tracking-wider text-[var(--cmd-palette-item-meta)] [@container(min-width:280px)]:inline"
+                    >
+                      {shortcut}
+                    </span>
+                  ) : null}
+                  {item.busy ? (
+                    <span className="inline-flex shrink-0 animate-spinner text-[var(--text-tertiary)] motion-reduce:animate-none">
+                      <LoaderCircle size={14} />
+                    </span>
+                  )
                     : <ChevronRight size={14} className="hidden shrink-0 text-[var(--text-tertiary)] transition-transform group-hover:translate-x-0.5 [@container(min-width:280px)]:block" />}
                 </button>
               </Tip>

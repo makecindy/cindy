@@ -1,11 +1,3 @@
-/**
- * 「IM 机器人」页的插件入口：声明了 `imEntrance` 的已启用插件。
- *
- * 这些插件读 IM 共用的「项目与模型」（与官方机器人同一份），可按聊天单独覆盖模型与权限；
- * 登录、绑定和按聊天的设置都在插件自己的页面里，这里只负责让用户找到它们。
- * 契约见 docs/dev-rules/protocol-compatibility/plugin-im-projects.md。
- */
-
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -17,7 +9,6 @@ import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
-/** Enabled plugins that declare an IM entrance; the declaration itself grants nothing. */
 export function isImEntrancePlugin(ghost: InstalledGhost): boolean {
   return ghost.enabled && ghost.manifest.imEntrance === true &&
     ghost.manifest.agent?.tasks === true && ghost.manifest.agent?.targets === true;
@@ -26,6 +17,14 @@ export function isImEntrancePlugin(ghost: InstalledGhost): boolean {
 export function useImEntrancePlugins(): InstalledGhost[] {
   const ghosts = useInstalledGhosts();
   return useMemo(() => ghosts.filter(isImEntrancePlugin), [ghosts]);
+}
+
+export function imEntrancePluginName(plugin: InstalledGhost): string {
+  return plugin.manifest.imEntranceMetadata?.name ?? plugin.manifest.name;
+}
+
+export function imEntrancePluginSettingsRoute(pluginId: string): string {
+  return `/plugins?ghost=${encodeURIComponent(pluginId)}`;
 }
 
 export function ImPluginEntrancesCard({ plugins }: { plugins: InstalledGhost[] }) {
@@ -41,14 +40,14 @@ export function ImPluginEntrancesCard({ plugins }: { plugins: InstalledGhost[] }
             media
             wrap
             lead={<GhostPluginIcon iconId={plugin.manifest.id} iconName={plugin.manifest.name} iconDataUrl={plugin.iconDataUrl} size="sm" />}
-            title={plugin.manifest.name}
+            title={imEntrancePluginName(plugin)}
             hint={t('settings.imBot.plugins.rowHint')}
             trailing={
               <Button
                 data-settings-search-action="Open this IM plugin's own page for sign-in, linking and per-chat settings"
                 variant="secondary"
                 size="sm"
-                onClick={() => navigate(`/plugins?ghost=${encodeURIComponent(storagePart)}`)}
+                onClick={() => navigate(imEntrancePluginSettingsRoute(storagePart))}
               >
                 {t('settings.imBot.plugins.open')}
               </Button>

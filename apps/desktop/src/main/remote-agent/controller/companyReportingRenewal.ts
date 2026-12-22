@@ -2,7 +2,6 @@ import { companyExecutionReporting, type CompanyExecutionChallenge } from '../..
 import type { RemoteAgentInvoke } from './poller.js';
 
 export function createCompanyReportingRenewal(invoke: RemoteAgentInvoke) {
-  // A link has one active run. Reconnects get a new id and cannot reuse the old grant.
   let renewal: { runId: string; pending: Promise<void>; freshUntil: number } | undefined;
   return async function syncReporting(runId: string, valid: () => boolean): Promise<void> {
     const service = companyExecutionReporting();

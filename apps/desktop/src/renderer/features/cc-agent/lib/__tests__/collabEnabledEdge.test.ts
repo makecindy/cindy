@@ -8,7 +8,6 @@ import {
 
 type Step = [sessionId: string | null, collabEnabled: boolean | null];
 
-/** 按视图实例复用的顺序依次喂入 (sessionId, 是否 Lead)，返回每一步的边沿。 */
 function run(steps: Step[]): CollabEnabledEdge[] {
   let baseline: CollabEnabledBaseline | null = null;
   return steps.map(([sessionId, collabEnabled]) => {

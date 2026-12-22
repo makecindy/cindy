@@ -1,0 +1,8 @@
+{
+  "maker:get-context-window-bounds": "be91ae223a3e7c65",
+  "maker:model-compaction:set": "3c4e3e30f9b5e184",
+  "maker:model-context-limit:get": "f9a43507a388e86c",
+  "maker:model-context-limit:reset": "6026794afc913e9f",
+  "maker:model-context-limit:set": "3dcf3af413195da2",
+  "maker:set-context-window-budget": "cd012c3c7c83316e"
+}

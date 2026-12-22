@@ -10,8 +10,6 @@ export function createPluginPageLoader(importPage: PluginPageLoader) {
   }));
 
   function preloadPluginPage() {
-    // An intent alone must not show an error. A navigation already waiting on
-    // the same request observes that error through its section boundary.
     if (!pageRequest) void loadPluginPage().catch(() => {});
   }
 

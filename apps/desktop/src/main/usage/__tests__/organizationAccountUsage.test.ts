@@ -11,9 +11,6 @@ describe('organization account usage', () => {
     expect(await readOrganizationAccountUsage()).toMatchObject({ ...valid, todaySpend: null, dailyLimitEnabled: false });
     expect(fetch).toHaveBeenCalledWith('/api/model-access/quota', expect.objectContaining({ redactErrorDetails: true, timeoutMs: 8000 }));
   });
-  // Unit regression: the public reader discarded the server's daily spend. Existing
-  // coverage only used null; todaySpend: 0 is the smallest input exposing the bug.
-  // Missing/invalid daily data must preserve the monthly quota without inventing zero.
   it.each([1.25, 0])('preserves a valid daily spend of %s', async todaySpend => {
     fetch.mockResolvedValue({ ...valid, todaySpend, dailyLimitEnabled: true });
     expect(await readOrganizationAccountUsage()).toMatchObject({ ...valid, todaySpend, dailyLimitEnabled: true });
@@ -24,8 +21,6 @@ describe('organization account usage', () => {
       expect(await readOrganizationAccountUsage()).toMatchObject({ ...valid, todaySpend: null, dailyLimitEnabled: true });
     },
   );
-  // Unit: only an explicit true enables enterprise daily limits. A numeric spend
-  // with a missing switch previously exposed a limit that the organization never enabled.
   it.each([false, null, undefined, 'true', 1, {}])('disables daily limits for switch %s', async dailyLimitEnabled => {
     fetch.mockResolvedValue({ ...valid, todaySpend: 1.25, dailyLimitEnabled });
     expect(await readOrganizationAccountUsage()).toMatchObject({ ...valid, todaySpend: null, dailyLimitEnabled: false });

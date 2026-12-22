@@ -9,11 +9,7 @@ export interface RequestSizeError {
 
 const bytes = (value: string, unit: string): number => Math.floor(Number(value.replace(/,/g, '')) * (unit.toLowerCase().startsWith('m') ? 1024 * 1024 : unit.toLowerCase().startsWith('k') ? 1024 : 1));
 
-/** Classify decoded (possibly nested JSON) upstream text without retaining its payload. */
 export function classifyRequestSizeError(input: string): RequestSizeError {
-  // Limit work before case conversion: 4096 UTF-16 units (about 4 KiB for the
-  // ASCII provider messages). Bound every repetition below as well, so repeated
-  // keywords cannot cause unbounded overlapping scans of non-digit suffixes.
   const text = input.slice(0, 4096).toLowerCase();
   if (/unsupported image format|image format is not supported|invalid image format/.test(text)) return { kind: 'unsupported-image-format' };
   if (/model does not support image|does not support images|only supports text modality|image modality is not supported/.test(text)) return { kind: 'unsupported-image' };

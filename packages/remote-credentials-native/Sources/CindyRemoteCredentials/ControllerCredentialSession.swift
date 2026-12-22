@@ -1,7 +1,5 @@
 import Foundation
 
-/// Native-only credential transaction. A bridge can transport ciphertext and
-/// desktop results, but cannot assert that a password succeeded or should save.
 final class ControllerCredentialSession {
   enum Received {
     case ignored
@@ -29,7 +27,6 @@ final class ControllerCredentialSession {
 
   func ready() throws -> String { try channel.seal(body: Data(), purpose: "ready") }
 
-  /// Called only by native password UI or the actual protected vault read.
   func authenticate(password: Data, remember: Bool) throws -> String {
     try channel.requireConfirmed()
     guard let account, pending == nil, !authorized, !password.isEmpty,
@@ -43,7 +40,6 @@ final class ControllerCredentialSession {
     return packet
   }
 
-  /// A transport retry sends only this query, never the password again.
   func authenticationStatus() throws -> String {
     guard let pending else { throw CredentialError.invalidMessage }
     return try channel.seal(body: JSONSerialization.data(withJSONObject: ["id": pending.id]),
@@ -102,8 +98,6 @@ final class ControllerCredentialSession {
         guard let lease = try JSONSerialization.jsonObject(with: response.payload) as? [String: Any],
           let id = lease["lease"] as? String, !id.isEmpty, id.utf8.count <= 128,
           lease["display"] is [String: Any], lease["controlling"] is Bool else { throw CredentialError.invalidMessage }
-        // Always discard pending secret, including a failed Keychain write. A
-        // storage failure must neither authorize another target nor replay it.
         pending = nil
         if let secret = attempt.secretToSave {
           do { try save(secret, attempt.account); saved = true }

@@ -1,9 +1,3 @@
-/**
- * DESIGN.md §4 Dialog & Modal「Closing affordance」:模态弹窗点遮罩/窗口外部一律不关闭,
- * 只能用自身按钮或 Esc 关闭。Radix Dialog 默认点外部即关闭,所以每个 `Dialog.Content`
- * 都必须无条件 `preventDefault` 外部指针事件；规范明确的侧边抽屉例外除外。
- * AlertDialog 本身不响应外部点击,不在此列。
- */
 import { readFileSync, readdirSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 
@@ -13,11 +7,8 @@ import { describe, expect, it } from 'vitest';
 const RENDERER_ROOT = resolve(__dirname, '..');
 
 const EXEMPT_FILES = new Set([
-  // 点遮罩先弹二次确认(DESIGN.md「Cindy Make preflight exception」)。
   'components/cindy-make/CindyMakePreflightDialog.tsx',
-  // DESIGN.md §4 的侧边抽屉例外；真实点击和保存保护由 botSettingsDrawer.test.tsx 覆盖。
   'features/bots/BotSettingsDrawer.tsx',
-  // 同一侧边抽屉例外；遮罩关闭、路由清理由 BotGroupSettingsDrawer.test.tsx 覆盖。
   'features/bots/BotGroupSettingsDrawer.tsx',
 ]);
 
@@ -35,10 +26,8 @@ function rendererComponentFiles(directory: string): string[] {
     .sort();
 }
 
-// Radix 对 Content 的两个导出名(`Content` 与别名 `DialogContent`)。
 const CONTENT_EXPORTS = new Set(['Content', 'DialogContent']);
 
-/** 本文件里指向 Radix Dialog Content 的 JSX 标签:命名空间 `X.Content` 或具名导入(含 as 别名)。 */
 function dialogContentTags(sourceFile: ts.SourceFile): (tag: string) => boolean {
   const namespaces = new Set<string>();
   const named = new Set<string>();
@@ -64,7 +53,6 @@ function dialogContentTags(sourceFile: ts.SourceFile): (tag: string) => boolean 
   };
 }
 
-/** `(e) => e.preventDefault()` 或只含这一句的函数体。 */
 function alwaysPreventsDefault(attribute: ts.JsxAttribute): boolean {
   const initializer = attribute.initializer;
   if (!initializer || !ts.isJsxExpression(initializer) || !initializer.expression) return false;

@@ -67,8 +67,6 @@ describe('useVoiceInputSettings global shortcut sync', () => {
     renderHook(() => useVoiceInputSettings());
     expect(setGlobalShortcut).toHaveBeenCalledTimes(1);
 
-    // Main clones the snapshot per broadcast (e.g. history append after a
-    // dictation), so the shortcut arrives as a new object with the same value.
     await act(async () => {
       emitDataChanged({
         settings: { ...settings, shortcut: { ...shortcut, modifiers: { ...shortcut.modifiers } } },

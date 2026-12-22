@@ -1,12 +1,9 @@
 import type { TaskDispatchPayload } from '@cindy/slack-hook-protocol';
 
 import { getGroupHistoryImages } from '../im/shared/groupHistorySearch.js';
-import { resolveGroupHistoryImageFile } from '../im/shared/groupHistoryImages.js';
+import type { GroupHistoryImageReadArgs } from '../im/shared/groupHistoryImages.js';
 import type { GroupContextAssembly } from '../im/shared/groupWindowCore.js';
-import { createLogger } from '../logger.js';
 import { groupLaneOf } from './groupWindow.js';
-
-const log = createLogger('hook-group-history-images');
 
 export interface OfficialGroupHistoryImage {
   absPath: string;
@@ -18,12 +15,11 @@ export interface OfficialGroupHistoryImage {
 const OFFICIAL_GROUP_HISTORY_IMAGE_MAX_AGE_MS = 2 * 60 * 1_000;
 const OFFICIAL_GROUP_HISTORY_MAX_IMAGES = 2;
 
-/**
- * 官方 Telegram 群轮次在派发前补齐近期(≤2 分钟、最多 2 张)群历史图片。
- * 只补图片且仅随本轮模型消息发送不落库，覆盖「转发图 + 单独附言」场景，同时不放开
- * Codex 侧对 cindy_group_history 的工具限制。失败静默降级，绝不阻断派发。
- */
 export async function collectOfficialGroupHistoryImages(
+  services: {
+    resolveGroupHistoryImageFile(args: GroupHistoryImageReadArgs): Promise<{ absPath: string; mimeType: string } | null>;
+    warn(message: string): void;
+  },
   payload: TaskDispatchPayload,
   assembly: Pick<GroupContextAssembly, 'imageMessages' | 'triggerAuthor' | 'triggerSentAt'>,
   isCurrent: () => boolean,
@@ -67,7 +63,7 @@ export async function collectOfficialGroupHistoryImages(
     for (const ref of row.imageRefs) {
       if (!isCurrent() || images.length >= OFFICIAL_GROUP_HISTORY_MAX_IMAGES) break;
       try {
-        const resolved = await resolveGroupHistoryImageFile({
+        const resolved = await services.resolveGroupHistoryImageFile({
           lane: msgLane,
           messageId: msg.messageId,
           ref,
@@ -86,7 +82,7 @@ export async function collectOfficialGroupHistoryImages(
         if (error instanceof Error && error.message === 'HISTORY_SCOPE_EXPIRED') {
           return { images: [], unavailable: [] };
         }
-        log.warn(
+        services.warn(
           `official group history image fetch skipped: ${error instanceof Error ? error.message : String(error)}`,
         );
       }

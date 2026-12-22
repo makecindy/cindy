@@ -1,4 +1,4 @@
-import { mkdir, realpath, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, mkdtemp, readdir, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,11 @@ const h = vi.hoisted(() => ({
   dialogueRoot: '',
   historicalRoots: [] as string[],
   inaccessibleRoots: {} as Record<string, string>,
+  duringValidation: undefined as ((directory: string) => Promise<void>) | undefined,
   owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+  ownerRoot: '',
+  profile: '',
+  visibilityReady: true,
   boundary: false,
   ready: true,
   query: vi.fn(),
@@ -35,6 +39,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return {
     ...actual,
     realpath: async (target: Parameters<typeof actual.realpath>[0]) => {
+      await h.duringValidation?.(String(target));
       const code = h.inaccessibleRoots[path.normalize(String(target))];
       if (code) throw Object.assign(new Error('workspace unavailable'), { code });
       return actual.realpath(target);
@@ -54,9 +59,11 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererWindow: (window: { trusted: boolean }) => window.trusted,
 }));
 vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: () => h.owner.dataOwnerId,
   getActiveDataOwnerPushStamp: () => ({ ...h.owner }),
   isAppSessionBoundaryPending: () => h.boundary,
 }));
+vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => h.profile }));
 vi.mock('../../localDb/client/current.js', async () => {
   const { botSessionLinks } = await import('../../localDb/schema.js');
   const client = {
@@ -93,11 +100,14 @@ vi.mock('../../sidebarSettingsStoreCore.js', () => ({
   restoreLocalProjectVisibility: h.restore,
   setLocalProjectHidden: h.visibility,
   loadSidebarSettingsSnapshot: () => ({ ...h.owner, hiddenProjectKeys: h.hiddenKeys }),
+  inspectSidebarHiddenProjectKeys: () => h.visibilityReady ? h.hiddenKeys : null,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../projects-root-settings.js', () => ({ readProjectsRootDirectory: () => h.projectsRoot }));
 
 import { projectForNewTask, validateGroupProjectDir } from '../projectManagementCore.js';
+import { ownerScopedPath } from '../../dataOwnerPath.js';
+import { recoverWorkspaceMovesAtStartup, requestWorkspaceMove, workspaceMoveStatus } from '../../workspace-migration/service.js';
 import { createProject } from '../createProject.js';
 import { listProjects, renameProject, removeProject, resolveSessionProject, readCurrentSessionProject } from '../projectManagement.js';
 
@@ -110,6 +120,10 @@ describe('createProject', () => {
     h.historicalRoots = [];
     h.inaccessibleRoots = {};
     h.owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    h.profile = directory;
+    h.ownerRoot = ownerScopedPath(directory, h.owner.dataOwnerId);
+    h.visibilityReady = true;
+    h.duringValidation = undefined;
     h.boundary = false;
     h.ready = true;
     h.query.mockResolvedValue([{ id: 'caller', remoteHostId: null }]);
@@ -132,7 +146,6 @@ describe('createProject', () => {
   });
   const run = (workingDir: string) => createProject({ callerSessionId: 'caller', workingDir });
 
-  // #13603: the group picker must distinguish a missing catalog entry from a missing directory.
   it('only asks to add a project when the selected folder is unregistered', async () => {
     const folder = path.join(directory, 'selected');
     await mkdir(folder);
@@ -178,8 +191,6 @@ describe('createProject', () => {
     );
   });
 
-  // Unit: project self-inspection must agree with sidebar membership, including
-  // old managed worktrees, and must never leak across an account switch.
   it.each([
     { projectDir: '/repo', workingDir: '/sibling-worktree', workspaceKind: 'project', expected: '/repo', remoteHostId: null },
     { projectDir: null, workingDir: '/repo/.cindy-worktrees/task', workspaceKind: 'project', expected: '/repo', remoteHostId: null },
@@ -202,8 +213,6 @@ describe('createProject', () => {
     await expect(readCurrentSessionProject('caller')).rejects.toThrow('Active account changed');
   });
 
-  // Unit regression: explicit conventional worktree projects are valid catalog
-  // entries; self-inspection must return the same selectable path, not its parent.
   it('round-trips an explicitly registered worktree project through self-inspection', async () => {
     const projectDir = path.join(directory, '.worktrees', 'feature');
     await mkdir(projectDir, { recursive: true });
@@ -221,8 +230,6 @@ describe('createProject', () => {
     expect(h.restore).not.toHaveBeenCalled();
   });
 
-  // Unit: selecting cwd previously registered it implicitly. A project choice
-  // must resolve from the catalog without adding/restoring anything.
   it('resolves an existing visible project without changing the catalog', async () => {
     expect(await resolveSessionProject({ callerSessionId: 'caller', projectDir: directory }))
       .toEqual({ ok: true, projectDir: h.registered[0].path });
@@ -253,8 +260,112 @@ describe('createProject', () => {
     expect(await resolveSessionProject({ callerSessionId: 'caller' })).toEqual({ ok: true, projectDir: null });
   });
 
-  // Unit: omitted membership inherits the persisted source, never the execution
-  // checkout; null explicitly opts out. Previously omission/null was rejected.
+  async function restartAfterMoveRequest() {
+    const journal = path.join(h.ownerRoot, 'workspace-migrations');
+    const file = path.join(journal, (await readdir(journal)).find(name => name.endsWith('.json'))!);
+    const receipt = JSON.parse(await readFile(file, 'utf8'));
+    await writeFile(file, JSON.stringify({ ...receipt, processToken: 'previous-process', pid: 2147483000 }));
+    await recoverWorkspaceMovesAtStartup(h.ownerRoot, true);
+  }
+
+  async function movedBuddy() {
+    const botId = 'bot-1';
+    const home = path.join(h.ownerRoot, 'bots', botId, 'workspace');
+    const destination = path.join(directory, 'moved');
+    await mkdir(home, { recursive: true });
+    await requestWorkspaceMove(h.ownerRoot, botId, destination, () => {});
+    await restartAfterMoveRequest();
+    const target = (await realpath(home)).replaceAll('\\', '/');
+    expect(target).toBe(destination.replaceAll('\\', '/'));
+    const caller = { id: 'caller', source: 'bot', workspaceKind: 'dialogue', workingDir: home };
+    h.query.mockResolvedValue([caller]);
+    h.botLinks.mockResolvedValue([{ botId, role: 'canonical' }]);
+    h.registered = [{ path: target }];
+    return { home, target, caller, botId };
+  }
+
+  it('defaults a private handoff to the registered moved root, preserving explicit choices and the logical root', async () => {
+    const { home, target } = await movedBuddy();
+    const resolve = (options: { projectDir?: string | null; workingDir?: string } = {}) =>
+      resolveSessionProject({ callerSessionId: 'caller', ...options });
+    expect(await resolve()).toEqual({ ok: true, projectDir: target });
+    expect(await resolve({ projectDir: null })).toEqual({ ok: true, projectDir: null });
+    expect(await resolve({ workingDir: home })).toEqual({ ok: true, projectDir: null });
+    h.registered.push({ path: home });
+    expect(await resolve()).toEqual({ ok: true, projectDir: home });
+    expect(await resolve({ projectDir: target })).toEqual({ ok: true, projectDir: target });
+    expect(h.upsert).not.toHaveBeenCalled();
+    expect(h.restore).not.toHaveBeenCalled();
+  });
+
+  it('requires a matching local private caller and a unique visible workspace root', async () => {
+    const { caller, botId, target, home } = await movedBuddy();
+    const resolve = () => resolveSessionProject({ callerSessionId: 'caller' });
+    const independent = { ok: true, projectDir: null };
+    h.botLinks.mockResolvedValue([{ botId, role: 'group' }]);
+    expect(await resolve()).toEqual(independent);
+    h.botLinks.mockResolvedValue([{ botId: 'other', role: 'canonical' }]);
+    expect(await resolve()).toEqual(independent);
+    h.botLinks.mockResolvedValue([{ botId, role: 'canonical' }]);
+    h.query.mockResolvedValue([{ ...caller, source: 'desktop' }]);
+    expect(await resolve()).toEqual(independent);
+    h.query.mockResolvedValue([{ ...caller, remoteHostId: 'ssh' }]);
+    expect(await resolve()).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    h.query.mockResolvedValue([{ ...caller, workingDir: ownerScopedPath(directory, 'owner-b', 'bots', botId, 'workspace') }]);
+    expect(await resolve()).toEqual(independent);
+    h.query.mockResolvedValue([caller]);
+    h.visibilityReady = false;
+    expect(await resolve()).toEqual(independent);
+    h.visibilityReady = true;
+    h.hiddenKeys = [`local:${target}`];
+    expect(await resolve()).toEqual(independent);
+    h.hiddenKeys = [];
+    h.registered.push({ path: target + '/' });
+    expect(await resolve()).toEqual(independent);
+    h.registered = [{ path: path.dirname(target) }, { path: path.dirname(home) }];
+    expect(await resolve()).toEqual(independent);
+    expect(h.restore).not.toHaveBeenCalled();
+    expect(h.upsert).not.toHaveBeenCalled();
+  });
+
+  it.each(['account', 'junction'] as const)('rechecks the %s after validating the registered target', async change => {
+    const { home, target } = await movedBuddy();
+    h.duringValidation = async dir => {
+      if (dir !== target) return;
+      if (change === 'account') h.owner.ownerGeneration++;
+      else await unlink(home);
+    };
+    const result = await resolveSessionProject({ callerSessionId: 'caller' });
+    if (change === 'account') expect(result).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    else expect(result).toEqual({ ok: true, projectDir: null });
+  });
+
+  it('rejects replaced targets, redirected links and an unrecorded junction even when registered', async () => {
+    const { home, target } = await movedBuddy();
+    const resolve = () => resolveSessionProject({ callerSessionId: 'caller' });
+    const other = path.join(directory, 'other');
+    await rename(target, other);
+    await mkdir(target);
+    expect(await resolve()).toEqual({ ok: true, projectDir: null });
+    await unlink(home);
+    await symlink(other, home, process.platform === 'win32' ? 'junction' : 'dir');
+    h.registered.push({ path: other });
+    expect(await resolve()).toEqual({ ok: true, projectDir: null });
+    await rename(path.join(h.ownerRoot, 'workspace-migrations'), path.join(directory, 'saved'));
+    expect(await resolve()).toEqual({ ok: true, projectDir: null });
+  });
+
+  it('does not infer a project from the previous target while another move is pending or failed', async () => {
+    const { botId } = await movedBuddy();
+    const next = path.join(directory, 'next');
+    await requestWorkspaceMove(h.ownerRoot, botId, next, () => {});
+    expect(await resolveSessionProject({ callerSessionId: 'caller' })).toEqual({ ok: true, projectDir: null });
+    await mkdir(next);
+    await restartAfterMoveRequest();
+    expect(await workspaceMoveStatus(h.ownerRoot, botId)).toMatchObject({ phase: 'failed', error: 'TARGET_EXISTS' });
+    expect(await resolveSessionProject({ callerSessionId: 'caller' })).toEqual({ ok: true, projectDir: null });
+  });
+
   it.each(['project', 'legacy', 'dialogue', 'explicit-dialogue'] as const)(
     'resolves inherited or projectless membership: %s', async mode => {
       const projectDir = h.registered[0].path;
@@ -272,10 +383,6 @@ describe('createProject', () => {
     },
   );
 
-  // Unit regression (teammate tasks landing outside projects): a projectless source
-  // has no membership to inherit, so before this rule every task it started was
-  // projectless even when it ran inside a registered project. Only visible catalog
-  // entries may match, and an explicit or inherited choice always wins over cwd.
   it.each([
     { name: 'a subdirectory of the project', workingDir: ['packages', 'app'], expected: 'project' },
     { name: 'a managed worktree of the project', workingDir: ['.cindy-worktrees', 'task'], expected: 'project' },
@@ -294,7 +401,6 @@ describe('createProject', () => {
     await mkdir(path.join(directory, '.worktrees', 'a'), { recursive: true });
     await mkdir(path.join(directory, '.worktrees', 'b'), { recursive: true });
     const catalog = [{ path: project }, { path: inner }, { path: `${project}/gone` }];
-    // Listed first, the sibling worktree is what grouping identity would match before the repository.
     h.registered = 'siblingFirst' in row
       ? [{ path: `${project}/.worktrees/a` }, ...catalog] : [...catalog, { path: `${project}/.worktrees/a` }];
     if ('hideInner' in row) h.hiddenKeys = [`local:${inner}`];
@@ -400,7 +506,7 @@ describe('createProject', () => {
       process.platform,
       expect.any(Object),
     );
-    expect(h.restore).toHaveBeenCalledWith(workingDir, h.owner);
+    expect(h.restore).toHaveBeenCalledWith(workingDir, h.owner, expect.any(Function));
     expect(h.send).toHaveBeenCalledWith(
       'local-db:recent-workdirs:changed',
       { path: workingDir },
@@ -475,7 +581,6 @@ describe('createProject', () => {
       expect(h.restore).not.toHaveBeenCalled();
       await rm(alias);
       await symlink(directory, alias, process.platform === 'win32' ? 'junction' : 'dir');
-      // The task permission decision must name the physical directory.
       expect(await run(alias)).toMatchObject({ ok: false, errorCode: 'WRITABLE_DIRECTORY_TARGET_CHANGED' });
       expect(await run(directory)).toMatchObject({ ok: true, workingDir: directory.replaceAll('\\', '/') });
     },
@@ -574,9 +679,6 @@ describe('createProject', () => {
       projects: [{ directoryName: 'second', alias: null, hidden: false }],
     });
   });
-  // Rule (#8259): "New project…" suggests where new project folders go. Unit via the
-  // list_projects entry: shared parent of visible projects, else ~/Projects; a stored
-  // choice wins. Hidden projects must not steer the suggestion.
   it('suggests the shared parent of visible projects, then ~/Projects, and prefers the stored choice', async () => {
     const parent = path.join(directory, 'code');
     const elsewhere = path.join(directory, 'elsewhere');
@@ -628,7 +730,7 @@ describe('createProject', () => {
         workingDir,
         removed: true,
       });
-      expect(h.visibility).toHaveBeenLastCalledWith(workingDir, true, h.owner);
+      expect(h.visibility).toHaveBeenLastCalledWith(workingDir, true, h.owner, expect.any(Function));
     }
     expect(h.rename).not.toHaveBeenCalled();
     expect(h.upsert).not.toHaveBeenCalled();
@@ -636,7 +738,7 @@ describe('createProject', () => {
       ok: true,
       workingDir,
     });
-    expect(h.restore).toHaveBeenCalledWith(workingDir, h.owner);
+    expect(h.restore).toHaveBeenCalledWith(workingDir, h.owner, expect.any(Function));
   });
   it('rejects metadata edits for unregistered projects', async () => {
     h.registered = [];

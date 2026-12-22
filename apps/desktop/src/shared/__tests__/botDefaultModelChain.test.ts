@@ -10,8 +10,6 @@ const providers = [{ id: 'openai', source: 'builtin', connected: true, agents: [
 }] as unknown as ProviderView[];
 const args = { providers, providersLoading: false, availableAgents: new Set(['codex'] as const), availableAgentsLoaded: true };
 
-// unit: defaults must resolve without a new-task draft. The old contract
-// required the draft and copied its model and tuning into teammate defaults.
 describe('independent teammate defaults', () => {
   it('uses one product recommendation with catalog tuning and no fallback chain', () => {
     expect(defaultBotModelChain(args)).toEqual([{

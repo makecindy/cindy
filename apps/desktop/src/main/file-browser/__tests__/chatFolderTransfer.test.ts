@@ -1,15 +1,24 @@
-/**
- * PR #6551: folder copies use ordinary attachment ownership, not a folder job registry.
- * Production pack/extract + common file store, with native temp files and no network.
- * Existing archive tests do not cover draft discard, rejected sends or task deletion.
- */
-import { promises as fs } from 'node:fs';
+import { promises as fs, type ReadStream } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Header, type HeaderData } from 'tar';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ root: '' }));
+const state = vi.hoisted(() => ({
+  root: '',
+  archiveOpened: undefined as ((stream: ReadStream) => void) | undefined,
+}));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    createReadStream: (...args: Parameters<typeof actual.createReadStream>) => {
+      const stream = actual.createReadStream(...args);
+      if (String(args[0]).endsWith('archive.tar')) state.archiveOpened?.(stream);
+      return stream;
+    },
+  };
+});
 vi.mock('electron', () => ({ app: { getPath: () => state.root } }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }),
@@ -29,6 +38,7 @@ beforeEach(async () => {
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-folder-test-'));
 });
 afterEach(async () => {
+  state.archiveOpened = undefined;
   await fs.rm(state.root, { recursive: true, force: true });
 });
 
@@ -138,8 +148,6 @@ it('removes a partial extraction when the archive is corrupt', async () => {
   await expect(fs.stat(`${archive}.contents`)).rejects.toThrow();
 });
 
-// Write tar headers directly so hostile targets can be tested even when the
-// machine cannot create symlinks (for example an unprivileged Windows runner).
 async function linkArchive(entries: HeaderData[]) {
   const archive = path.join(state.root, 'links.tar');
   const blocks = entries.map((entry) => {
@@ -168,7 +176,6 @@ it('rejects a symlink chain that escapes after resolving an intermediate directo
   const archive = await linkArchive([
     { path: 'sub/', type: 'Directory' },
     { path: 'sub/up', type: 'SymbolicLink', linkpath: '..' },
-    // Lexically inside the attachment; resolving "up" makes it escape.
     { path: 'escape', type: 'SymbolicLink', linkpath: 'sub/up/../private' },
   ]);
   await expect(extractChatFolder(archive)).rejects.toThrow('INCOMPLETE_FOLDER');
@@ -196,4 +203,103 @@ it('keeps in-tree relative symlink chains usable', async (context) => {
   expect(await fs.realpath(path.join(dest, 'file'))).toBe(
     path.join(await fs.realpath(dest), 'Versions', 'A', 'file'),
   );
+});
+
+async function stagingFixture() {
+  const { source, deps } = await fixture();
+  await fs.writeFile(path.join(source, 'large.bin'), Buffer.alloc(4 * 1024 * 1024, 7));
+  const archives: ReadStream[] = [];
+  const onFirstRead = (action: (stream: ReadStream) => void) => {
+    state.archiveOpened = (stream) => {
+      archives.push(stream);
+      const push = stream.push.bind(stream);
+      stream.push = (chunk, encoding) => {
+        const more = push(chunk, encoding);
+        if (chunk && stream.bytesRead <= stream.readableHighWaterMark) action(stream);
+        return more;
+      };
+    };
+  };
+  const finished = vi.fn();
+  const stage = deps.stage;
+  deps.stage = async (params) => {
+    const file = await stage(params);
+    finished(file);
+    return file;
+  };
+  const upload = (signal: AbortSignal) =>
+    uploadChatFolder({ deviceId: 'target', sourcePath: source, requestId: 'r' }, deps, vi.fn(), signal);
+  const leftovers = async () =>
+    (await fs.readdir(state.root, { recursive: true })).filter((name) =>
+      /cindy-folder-upload-|\.bin(\.part)?$/.test(name) && !name.startsWith('source'));
+  return { source, deps, archives, onFirstRead, finished, upload, leftovers };
+}
+
+it('cancelling during staging stops reading, closes the archive and publishes nothing', async () => {
+  const f = await stagingFixture();
+  const controller = new AbortController();
+  f.onFirstRead(() => controller.abort());
+  await expect(f.upload(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(f.archives).toHaveLength(1);
+  expect(f.archives[0]!.bytesRead).toBeLessThanOrEqual(f.archives[0]!.readableHighWaterMark);
+  expect(f.archives[0]!.closed).toBe(true);
+  expect(f.finished).not.toHaveBeenCalled();
+  expect(await f.leftovers()).toEqual([]);
+  expect((await fs.stat(path.join(f.source, 'large.bin'))).size).toBe(4 * 1024 * 1024);
+});
+
+it('cancelling before staging starts creates no cache directory and never opens the archive', async () => {
+  const f = await stagingFixture();
+  const controller = new AbortController();
+  f.onFirstRead(() => {});
+  const stage = f.deps.stage;
+  f.deps.stage = (params) => {
+    controller.abort();
+    return stage(params);
+  };
+  const before = await fs.readdir(state.root);
+  await expect(f.upload(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(f.archives).toEqual([]);
+  expect(f.finished).not.toHaveBeenCalled();
+  expect(await fs.readdir(state.root)).toEqual(before);
+});
+
+it('cancelling after the last byte is copied leaves no staged file behind', async () => {
+  const f = await stagingFixture();
+  const controller = new AbortController();
+  const stage = f.deps.stage;
+  f.deps.stage = (params) => stage({
+    ...params,
+    copyTo: async (handle) => {
+      await params.copyTo(handle);
+      controller.abort();
+    },
+  });
+  await expect(f.upload(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(f.finished).not.toHaveBeenCalled();
+  expect(await f.leftovers()).toEqual([]);
+});
+
+it('cancelling one staging leaves a concurrent one complete', async () => {
+  const f = await stagingFixture();
+  const cancelled = new AbortController();
+  const kept = new AbortController();
+  f.onFirstRead((stream) => { if (stream === f.archives[0]) cancelled.abort(); });
+  const first = expect(f.upload(cancelled.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.waitFor(() => expect(f.archives).toHaveLength(1));
+  const staged = await f.upload(kept.signal);
+  await first;
+  expect((await fs.stat(staged.path)).size).toBe(staged.size);
+  const contents = await extractChatFolder(staged.path);
+  expect((await fs.readFile(path.join(contents, 'large.bin'))).equals(Buffer.alloc(4 * 1024 * 1024, 7))).toBe(true);
+  expect((await f.leftovers()).filter((name) => /\.bin(\.part)?$/.test(name) && !name.includes('.contents'))).toHaveLength(1);
+});
+
+it('reports a read failure during staging unchanged and leaves nothing behind', async () => {
+  const f = await stagingFixture();
+  const failure = Object.assign(new Error('synthetic read failure'), { code: 'EIO' });
+  f.onFirstRead((stream) => stream.destroy(failure));
+  await expect(f.upload(new AbortController().signal)).rejects.toBe(failure);
+  expect(f.finished).not.toHaveBeenCalled();
+  expect(await f.leftovers()).toEqual([]);
 });
