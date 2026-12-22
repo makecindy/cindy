@@ -61,6 +61,23 @@ async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: &
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum H264VideoQueueStatus {
+    Sent,
+    Full,
+    Closed,
+}
+
+fn h264_video_queue_status<T>(
+    result: Result<(), mpsc::error::TrySendError<T>>,
+) -> H264VideoQueueStatus {
+    match result {
+        Ok(()) => H264VideoQueueStatus::Sent,
+        Err(mpsc::error::TrySendError::Full(_)) => H264VideoQueueStatus::Full,
+        Err(mpsc::error::TrySendError::Closed(_)) => H264VideoQueueStatus::Closed,
+    }
+}
+
 const H264_BASELINE_FMTP: &str =
     "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f";
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
@@ -1938,7 +1955,7 @@ impl MediaHost {
                             let interaction_started = input_order.lock().await.interaction_started.clone();
                             let mut tick = tokio::time::interval(Duration::from_millis(16));
                             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                            while !stopped_ref.load(Ordering::SeqCst) {
+                            'capture: while !stopped_ref.load(Ordering::SeqCst) {
                                 let read = tokio::select! {
                                     _ = async {
                                         tokio::select! {
@@ -2002,11 +2019,16 @@ impl MediaHost {
                                                 }
                                             }
                                             let duration = Duration::from_millis(u64::from(pkt.duration_ms));
-                                            if video_tx
-                                                .try_send((pkt.payload, duration, pkt.hardware_uhd))
-                                                .is_err()
-                                            {
-                                                send_h264_child_cmd(&stdin_slot, b"k").await;
+                                            match h264_video_queue_status(video_tx.try_send((
+                                                pkt.payload,
+                                                duration,
+                                                pkt.hardware_uhd,
+                                            ))) {
+                                                H264VideoQueueStatus::Sent => {}
+                                                H264VideoQueueStatus::Full => {
+                                                    send_h264_child_cmd(&stdin_slot, b"k").await;
+                                                }
+                                                H264VideoQueueStatus::Closed => break 'capture,
                                             }
                                         }
                                     }
@@ -2636,6 +2658,24 @@ mod tests {
         writes.record(&FrameOutcome::Sent, false);
         assert_eq!(writes.direct_uhd.load(Ordering::Relaxed), 2);
         assert_eq!(writes.other.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn h264_video_queue_distinguishes_full_from_closed() {
+        let (tx, rx) = mpsc::channel(1);
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(vec![1u8])),
+            H264VideoQueueStatus::Sent
+        );
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(vec![2u8])),
+            H264VideoQueueStatus::Full
+        );
+        drop(rx);
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(vec![3u8])),
+            H264VideoQueueStatus::Closed
+        );
     }
 
     #[tokio::test]
