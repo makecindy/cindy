@@ -22648,7 +22648,7 @@
         "showAll": "檢視全部紀錄"
       },
       "filterEmpty": "此篩選條件下尚無執行紀錄",
-      "skippedGroupSummary": "連續略過 {{count}} 次（{{start}} – {{end}}，條件不符）",
+      "skippedGroupSummary": "連續略過 {{count}} 次（{{start}} – {{end}}）",
       "expandSkippedGroup": "展開",
       "collapseSkippedGroup": "收合"
     },

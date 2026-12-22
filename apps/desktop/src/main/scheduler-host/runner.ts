@@ -8,6 +8,7 @@ import { primaryHostTargetIsRemote, skipPrimaryHostRun } from './pluginAutomatio
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../maker-ipc/channelReplyRequest';
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
 import { throwIpcError } from '../utils/ipcValidate';
+import { isIpcError } from '../../shared/ipc-errors';
 import { beginScheduledGroupOutput, beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput, revealScheduledOutput } from './silent-output.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import { routineInstructionFromPrompt } from '../../shared/botAutonomy.js';
@@ -406,6 +407,7 @@ export interface MakerScheduleRunnerDeps {
     modelId?: string,
   ) => Promise<{ model: string; providerId: string | null; catalogKnown?: boolean } | null>;
   admitPluginEngine?: (route: {
+    boundSession?: true;
     permissionMode?: PermissionMode;
     providerId: string | null;
     model: string;
@@ -810,6 +812,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     try {
       const admitted = await this.deps.admitPluginEngine({
+        boundSession: true,
         ...(route.permissionMode ? { permissionMode: route.permissionMode } : {}),
         providerId: route.providerId,
         model: route.model?.trim() || 'default',
@@ -818,6 +821,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
       return admitted.permissionMode;
     } catch (error) {
+      if (!deviceId && isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') throw error;
       throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -2171,6 +2175,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const refreshedRuntimeOverride = !schedule.model?.trim()
           ? matchingSessionRuntimeOverride(sessionId, meta?.agentKind, row.agentDeviceId, row.providerId)
           : null;
+        inheritedHeartbeatRuntimeOverride = refreshedRuntimeOverride !== null;
         heartbeatRuntime = this.followedCodexRuntime(schedule, row, row.providerId ?? null);
         heartbeatModel = refreshedRuntimeOverride?.model ?? heartbeatRuntime?.model ?? meta?.model;
         heartbeatEffort = refreshedRuntimeOverride?.effort
@@ -4943,10 +4948,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (live.agentKind === 'pi') {
       setSessionFastMode(live.id, queuedFastMode ?? baseline.fastMode ?? false);
     }
+    const inheritedRuntimeOverride = !schedule.model?.trim() && !resolvedSelection
+      ? matchingSessionRuntimeOverride(live.id, live.agentKind, live.agentDeviceId, nextProviderId)
+      : null;
+    const persistEffort = effortChanged && effortApplied && !inheritedRuntimeOverride;
     if (
       resolvedSelection ||
       (modelChanged && modelApplied) ||
-      (effortChanged && effortApplied) ||
+      persistEffort ||
       (queuedFastMode !== undefined && fastModeApplied) ||
       applyProviderId
     ) {
@@ -4956,7 +4965,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         {
           permissionMode: null,
           model: modelChanged && modelApplied ? targetModel : undefined,
-          effort: effortChanged && effortApplied ? reconciledEffort : undefined,
+          effort: persistEffort ? reconciledEffort : undefined,
           fastMode: fastModeApplied ? queuedFastMode : undefined,
           providerId: applyProviderId ?? undefined,
         },

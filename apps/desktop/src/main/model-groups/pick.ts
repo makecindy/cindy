@@ -114,9 +114,9 @@ export function modelGroupHeadroom(
 
 export function candidateReservePercent(
   route: Pick<ModelGroupRoute, 'reservePercent'>,
-  candidate: { via?: { reservePercent?: number } },
+  candidate: { reservePercent?: number; via?: { reservePercent?: number } },
 ): number {
-  return Math.max(route.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
+  return Math.max(route.reservePercent ?? 0, candidate.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
 }
 
 export function quotaBelowReserve(

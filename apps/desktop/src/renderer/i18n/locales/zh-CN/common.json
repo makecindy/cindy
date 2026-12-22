@@ -22648,7 +22648,7 @@
         "showAll": "查看全部记录"
       },
       "filterEmpty": "该筛选条件下暂无运行记录",
-      "skippedGroupSummary": "连续跳过 {{count}} 次（{{start}} – {{end}}，条件不满足）",
+      "skippedGroupSummary": "连续跳过 {{count}} 次（{{start}} – {{end}}）",
       "expandSkippedGroup": "展开",
       "collapseSkippedGroup": "收起"
     },

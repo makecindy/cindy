@@ -351,7 +351,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         return buildCapabilities(ghost);
       }
       if (type === 'host-request' && ports.queries) {
-        return ports.queries.handleHostRequest(id, payload, queryCtx);
+        return ports.queries.handleHostRequest(id, payload, queryCtx, signal);
       }
       if (type === 'observe-request' && ports.queries) {
         return await ports.queries.handleObserveRequest(id, payload, queryCtx);

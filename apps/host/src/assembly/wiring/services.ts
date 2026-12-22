@@ -25,7 +25,7 @@ import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../..
 import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
 import { createHostSessionMovePorts } from '../../agent/session-move.js';
-import { hostPackagedReleaseIdentity, type hostRuntimeLayout } from '../../runtime-layout.mjs';
+import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import path from 'node:path';
 import { HOOK_CONTROL_EVENT } from '../../../../desktop/src/shared/hookControlIpc.js';
 import { companionHomes, inactiveCompanionCopyIds, isCompanionShadowed } from '../../../../desktop/src/main/companion-cloud/homes.js';
@@ -95,13 +95,13 @@ import type { createEventHub } from '../../events.mjs';
 import type { createHostMessageStore } from '../../message-store.js';
 import type { createHostServerApi } from '../../server-api.js';
 import type { createHostSshRuntime } from '../../ssh/runtime.js';
-import { createReleasedSshLaunchFence } from '../../ssh/sshLaunchFenceCore.js';
 import type { HostAssemblySources } from '../context.js';
 import { createSetupHostExecution, hostSetupExecutionSources } from '../setup-host-execution.js';
+import { assertNoSshSessionReferences, releasedSshLaunchFence } from '../ssh-local-references.js';
+import { hostSetupTransfer, type SetupTransferServices } from '../setup-transfer.js';
 import { hostSetupOwnerSettingsGroups } from '../setup-settings-groups.js';
 import type { MakerMemorySettingsDeps } from '../../ipc-bindings/maker-memory-settings.js';
 
-const releasedSshLaunchFence = createReleasedSshLaunchFence(hostPackagedReleaseIdentity);
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
 export interface SharedWiringServices extends LivePorts {
@@ -139,6 +139,9 @@ export interface SharedWiringServices extends LivePorts {
   readonly eventHub: ReturnType<typeof createEventHub>;
   readonly hostLog: ReturnType<typeof createLogger>;
   readonly hostSsh: ReturnType<typeof createHostSshRuntime> | null;
+  readonly broadcastMcpChanged?: (owner: import('@cindy/maker-shared/host-ipc-registry').HostIpcOwnerStamp) => void;
+  readonly refreshMcpHarnesses?: (owner: import('@cindy/maker-shared/host-ipc-registry').HostIpcOwnerStamp) => Promise<void>;
+  readonly setupPluginLifecycle?: (runtime: unknown) => import('../../agent/wave4/marketInstallRuntimeCore.js').SetupMarketLifecycle | null;
   readonly hostWriteRefusal: ReturnType<typeof createHostWriteAdmission>['reason'];
   readonly inputQueue: ReturnType<typeof createInputQueue>;
   readonly insertSessionMessage: ReturnType<typeof createHostMessageStore>;
@@ -703,12 +706,7 @@ export function batchOneSources(s: BatchSource, source: {
         directory: { profileDir: s.profileDir, homeDir: homedir(), captureWriteAdmission() {
           return captureHostTaskWriteAdmission(s.taskWriteAdmission, { owner: s.taskWriteAdmission.readOwnerStamp() });
         }, captureLaunchFence: releasedSshLaunchFence },
-        noSessionReferences(id) {
-          if (!database || database !== getCurrentDbClientSnapshot() || !database.client.withMemberDatabase) missing();
-          const row = database.client.withMemberDatabase(db => db.prepare(
-            "SELECT 1 FROM sessions WHERE remote_host_id=? AND status != 'deleted' LIMIT 1").get(id));
-          if (row) throwIpcError('PRECONDITION_FAILED', 'SSH host still in use');
-        },
+        noSessionReferences: id => assertNoSshSessionReferences(database, id, missing),
         async loadModel() {
           if (!graph || graph !== s.agentGraph) missing();
           return ({ prompt, ...options }) => graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt,
@@ -759,7 +757,7 @@ export function batchOneSources(s: BatchSource, source: {
   };
 }
 
-export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & TaskBindingSources & {
+export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & SetupTransferServices & TaskBindingSources & {
   readonly hostSessionStop?: {
     readonly busy?: {
       readonly forArchive?: (sessionId: string) => boolean;
@@ -831,7 +829,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
         return plugins?.manager.managedRootDirs() ?? [];
       },
       prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
-    }), ownerSettingsGroups: execution => hostSetupOwnerSettingsGroups(execution,
+    }), transfer: hostSetupTransfer(s, () => source.config), ownerSettingsGroups: execution => hostSetupOwnerSettingsGroups(execution,
       { memory: s.hostMemorySettings, auxiliary: source.auxiliary }) }),
     taskLink: source.taskLink, taskVersion: () => s.layout.version,
     drainTaskHistories() { check(); return queue.drainHistories(); },
