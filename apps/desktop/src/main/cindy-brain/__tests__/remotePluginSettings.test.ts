@@ -8,6 +8,7 @@ import { createPluginWebContentsView } from '../pluginWebContentsViewFactory.des
 import { resolvePluginSurfacePolicy } from '../pluginSurfacePolicy.js';
 import { ownerScopedGhostPartitionForInstalledGhost } from '../ghostWebviewPartition.js';
 import { GhostModelPicker } from '../ghostModelPicker.js';
+import { registerGhostWebContents } from '../runtime/electronSandboxAdapter.js';
 import { AuthenticatedOauthHost, OauthHostIdentity } from '../../plugin-oauth/authentication.js';
 import { getRemoteOauthContext, withRemoteOauthContext } from '../../plugin-oauth/context.js';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost.js';
@@ -380,6 +381,7 @@ describe('original remote plugin settings', () => {
     });
     const guest = createGuest(42);
     expect(policy.attach(guest as unknown as WebContents)).toBe(true);
+    expect(registerGhostWebContents).toHaveBeenCalledExactlyOnceWith(guest.id);
     expect(guest.setWindowOpenHandler).toHaveBeenCalledOnce();
     const duplicate = createGuest(43);
     expect(policy.attach(duplicate as unknown as WebContents)).toBe(false);
@@ -456,6 +458,7 @@ describe('original remote plugin settings', () => {
       const native = await createPluginWebContentsView(request);
       try {
         expect(guests[0].loadURL).toHaveBeenCalledExactlyOnceWith(view.src);
+        expect(guests[0].listenerCount('will-navigate')).toBe(2);
         await expect(createPluginWebContentsView(request)).rejects.toThrow('PLUGIN_SURFACE_UNAVAILABLE');
         expect(guests[1].loadURL).not.toHaveBeenCalled();
         expect(guests[1].close).toHaveBeenCalledOnce();
@@ -486,6 +489,10 @@ describe('original remote plugin settings', () => {
           closeRemotePluginSettings(host, view.id);
         }
         expect(native.isCurrent()).toBe(false);
+        expect({
+          registeredIds: vi.mocked(registerGhostWebContents).mock.calls,
+          navigationListeners: guests[0].listenerCount('will-navigate'),
+        }).toEqual({ registeredIds: [], navigationListeners: 0 });
         expect(guests[0].close).toHaveBeenCalledExactlyOnceWith({ waitForBeforeUnload: false });
         expect(remote.clearStorageData).toHaveBeenCalledOnce();
         expect(local.clearStorageData).not.toHaveBeenCalled();

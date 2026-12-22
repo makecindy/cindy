@@ -534,9 +534,9 @@ export async function openRemotePluginSettings(
       guest = attached;
       closeAttachedContents = closeGuest;
       clearTimeout(attachDeadline);
-      registerGhostWebContents(guest.id);
-      guest.setWindowOpenHandler(() => ({ action: 'deny' }));
-      guest.on('will-navigate', (event, url) => {
+      if (!closeGuest) registerGhostWebContents(attached.id);
+      attached.setWindowOpenHandler(() => ({ action: 'deny' }));
+      const onWillNavigate = (event: Electron.Event, url: string) => {
         try {
           assertCurrent();
           const target = new URL(url);
@@ -564,8 +564,12 @@ export async function openRemotePluginSettings(
         } catch {
           event.preventDefault();
         }
+      };
+      attached.on('will-navigate', onWillNavigate);
+      attached.once('destroyed', () => {
+        clean(() => { attached.removeListener('will-navigate', onWillNavigate); });
+        view.close();
       });
-      guest.once('destroyed', view.close);
       return true;
     },
   };

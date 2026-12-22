@@ -112,10 +112,14 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     });
   }
 
-  function finish() {
+  function finishDetach() {
     clearTimeout(closeRetry);
     closeRetry = undefined;
-    clean(() => window.removeListener('closed', close));
+    clean(() => window.removeListener('closed', onWindowClosed));
+  }
+
+  function releaseGuest() {
+    if (record.state() === 'destroyed') return;
     clean(() => navigationCleanup?.());
     navigationCleanup = undefined;
     record.finish();
@@ -133,11 +137,38 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     attached = false;
   }
 
+  function scheduleCloseRetry(retry: () => void, warning: string) {
+    const delay = CLOSE_RETRY_MS[closeAttempt++];
+    if (delay === undefined) {
+      log.warn(warning);
+      return;
+    }
+    closeRetry = setTimeout(retry, delay);
+    closeRetry.unref();
+  }
+
+  function retryDetach() {
+    closeRetry = undefined;
+    clean(detach);
+    if (attached) scheduleCloseRetry(retryDetach, 'Destroyed plugin view remains attached after detach attempts');
+    else finishDetach();
+  }
+
+  function onWindowClosed() {
+    if (record.state() !== 'destroyed') {
+      close();
+      return;
+    }
+    attached = false;
+    finishDetach();
+  }
+
   function closeContents() {
     if (attaching || constructing || cleaning) return;
     const contents = guest;
     if (!contents) {
-      finish();
+      releaseGuest();
+      finishDetach();
       return;
     }
     cleaning = true;
@@ -158,16 +189,13 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
         clean(() => contents.close({ waitForBeforeUnload: false }));
       }
       if (contents.isDestroyed()) {
-        if (!attached) finish();
+        releaseGuest();
+        closeAttempt = 0;
+        if (attached) scheduleCloseRetry(retryDetach, 'Destroyed plugin view remains attached after detach attempts');
+        else finishDetach();
         return;
       }
-      const delay = CLOSE_RETRY_MS[closeAttempt++];
-      if (delay === undefined) {
-        log.warn('Plugin surface guest remains alive after close attempts');
-        return;
-      }
-      closeRetry = setTimeout(closeContents, delay);
-      closeRetry.unref();
+      scheduleCloseRetry(closeContents, 'Plugin surface guest remains alive after close attempts');
     } finally {
       cleaning = false;
     }
@@ -192,7 +220,7 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     openDeadline.unref();
     signal.addEventListener('abort', close, { once: true });
     subscriptions.push(() => signal.removeEventListener('abort', close));
-    window.once('closed', close);
+    window.once('closed', onWindowClosed);
     subscriptions.push(onAppSessionInvalidated(close));
     subscriptions.push(onWebContentsEvent(host, 'destroyed', close));
     subscriptions.push(onWebContentsEvent(host, 'render-process-gone', close));
@@ -247,11 +275,7 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     }
     const contents = guest;
     trackIsolatedRenderer(contents, 'Plugin page');
-    contents.once('destroyed', () => {
-      clearTimeout(closeRetry);
-      close();
-      finish();
-    });
+    contents.once('destroyed', close);
     if (cancellation.signal.aborted) {
       closeContents();
       throw unavailable();
@@ -306,7 +330,10 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     return { view, isCurrent, close };
   } catch (error) {
     if (!cancellation.signal.aborted) close();
-    else if (!guest) finish();
+    else if (!guest) {
+      releaseGuest();
+      finishDetach();
+    }
     throw error;
   }
 }

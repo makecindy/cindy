@@ -456,6 +456,31 @@ it('retries immediately when the parent is destroyed during a failed detach', as
   expectUnfrozen();
 });
 
+it.each([false, true])('cleans up a failed detach after guest destruction (parent closes: %s)', async parentCloses => {
+  vi.useFakeTimers();
+  const f1 = fixture();
+  await createPluginWebContentsView(f1.request);
+  const view = views[0];
+  const remove = f1.window.contentView.removeChildView;
+  remove.mockImplementationOnce(() => { throw Error('detach failed'); });
+  view.webContents.destroy();
+  expect(remove).toHaveBeenCalledExactlyOnceWith(view);
+  expect(f1.release).toHaveBeenCalledOnce();
+  expectUnfrozen();
+  expect(f1.window.listenerCount('closed')).toBe(1);
+  expect(vi.getTimerCount()).toBe(1);
+  if (parentCloses) {
+    f1.window.isDestroyed.mockReturnValue(true);
+    f1.window.emit('closed');
+  }
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(remove).toHaveBeenCalledTimes(parentCloses ? 1 : 2);
+  expect(view.webContents.close).not.toHaveBeenCalled();
+  expect(f1.release).toHaveBeenCalledOnce();
+  expect(f1.window.listenerCount('closed')).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('cancels a stalled load and ignores its later resolution', async () => {
   vi.useFakeTimers();
   const f1 = fixture();
