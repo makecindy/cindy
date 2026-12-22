@@ -4,6 +4,9 @@ import type { StartSchedulerDeps } from '../index.desktop';
 import type { FireContext, Schedule, SchedulerOptions } from '@cindy/maker-scheduler';
 
 const mocks = vi.hoisted(() => ({
+  engines: vi.fn(),
+  sources: vi.fn(),
+  warm: vi.fn(),
   pendingInput: vi.fn<(sessionId: string) => boolean>(),
   restore: vi.fn<(sessionId: string) => Promise<boolean>>(),
   quotaWait: vi.fn<(scheduleId: string) => Promise<string | null>>(),
@@ -19,6 +22,9 @@ const mocks = vi.hoisted(() => ({
   hasSuccessfulRunSince: vi.fn(),
 }));
 
+vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({ listPluginEngineViewsForAdmission: mocks.engines, pluginEngineSettingsOf: () => ({}) }));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({ listPluginEnginePoolSources: mocks.sources, warmPluginEnginePoolAccounts: mocks.warm }));
+vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({}) }));
 vi.mock('../../device-link/pluginAutomationHost.desktop.js', () => ({
   pluginAutomationAccount: () => ({ run: mocks.accountRun }),
 }));
@@ -108,6 +114,33 @@ afterEach(async () => {
 });
 
 describe('scheduler queue wiring', () => {
+  it('refreshes expired reports before checking a saved supplementary model against disabled settings', async () => {
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {},
+    });
+    const route = { providerId: 'acp-plugin:example:ag', model: 'neon' };
+    const engine = { key: 'example:ag', providerId: route.providerId, availability: { state: 'available' },
+      defaultModelAllowed: false, disabledModels: [{ id: 'other' }], permissionModes: [], defaultPermissionMode: 'ask' };
+    const models = [{ id: 'hydrogen' }];
+    mocks.engines.mockImplementation(() => [{ ...engine, models: [...models] }]);
+    mocks.sources.mockReturnValue([{ needsModelRefresh: true, declaredModelIds: new Set(['hydrogen']) }]);
+    const assertOwner = vi.fn();
+    mocks.captureGuard.mockReturnValue(assertOwner);
+    mocks.warm.mockImplementationOnce(async () => { models.push({ id: 'neon' }); });
+    const admit = mocks.runnerDeps!.admitPluginEngine!;
+    await expect(admit({ ...route, model: 'other' })).rejects.toThrow();
+    await expect(admit({ ...route, model: 'default' })).rejects.toThrow('没有开放');
+    expect(mocks.warm).not.toHaveBeenCalled();
+    await expect(admit(route)).resolves.toMatchObject({ model: 'neon' });
+    expect(mocks.warm).toHaveBeenCalledWith(route.providerId);
+    expect(assertOwner).toHaveBeenCalledOnce();
+    mocks.sources.mockReturnValue([]);
+    models.pop();
+    await expect(admit(route)).rejects.toThrow('没有开放');
+    expect(mocks.warm).toHaveBeenCalledOnce();
+  });
+
   it.each(['any', 'review', 'merged', 'ci'] as const)('only explains the non-any timed GitHub PR script skip (%s)', async (change) => {
     const refreshSchedulePr = vi.fn(async () => null);
     const readPrMergedAt = vi.fn(async () => null);

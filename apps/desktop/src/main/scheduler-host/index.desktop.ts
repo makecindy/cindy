@@ -61,6 +61,8 @@ import { runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context
 import { runOutsideTaskActionContext } from '../maker-ipc/taskActionAuthorization.js';
 import { listPluginEngineViewsForAdmission, pluginEngineSettingsOf } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
+import { listPluginEnginePoolSources, warmPluginEnginePoolAccounts } from '../plugin-engine-accounts/runtime.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { MakerScheduleRunner } from './runner.desktop';
 import { captureScheduledOwnerGuard } from '../maker-ipc/scheduledSessionBootstrap.js';
@@ -219,7 +221,18 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
-        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId), readModelDisableOverrides(),
+        let engines = await listPluginEngineViewsForAdmission(target.providerId);
+        const engine = engines.find(item => item.providerId === route.providerId);
+        if (engine?.defaultModelAllowed === false && !engine.suspended && engine.availability.state === 'available'
+          && route.model.trim() && route.model !== PLUGIN_ENGINE_DEFAULT_MODEL
+          && !engine.models.some(item => item.id === route.model) && !engine.disabledModels?.some(item => item.id === route.model)
+          && listPluginEnginePoolSources(engine.providerId)?.some(source => !source.paused && source.needsModelRefresh)) {
+          const assertOwner = captureScheduledOwnerGuard();
+          await warmPluginEnginePoolAccounts(engine.providerId);
+          assertOwner();
+          engines = await listPluginEngineViewsForAdmission(target.providerId);
+        }
+        return admitPluginEngineSwitchTarget(target, engines, readModelDisableOverrides(),
           route.boundSession ? pluginEngineSettingsOf : undefined);
       },
       schedulerQueue: {
