@@ -1,4 +1,4 @@
-import { parseSkillAudience, skillAudienceFromServer, skillAudienceRequest, type SkillAudience } from '../../shared/skillhubAudience.js';
+import { isMissingSkillAudienceRoute, parseSkillAudience, skillAudienceFromServer, skillAudienceRequest, type SkillAudience } from '../../shared/skillhubAudience.js';
 import { ServerApiError, type ApiFetchOptions } from '../serverApiClient';
 import { mapHubSkillInfoToDesktopInfo, type HubSkillInfoForDesktop } from './infoMapping';
 import { buildSkillhubSyncResponse, type SkillhubBatchDetailResponse, type SkillhubSyncRef } from './syncMapping';
@@ -279,7 +279,7 @@ export class SkillhubMarketService {
         },
       },
     ).catch((error: unknown) => {
-      if (request && error instanceof ServerApiError && error.statusCode === 404) {
+      if (request && error instanceof ServerApiError && isMissingSkillAudienceRoute(error)) {
         throw new ServerApiError('AUDIENCE_UNSUPPORTED', 404, 'Skill audience is unavailable');
       }
       throw error;

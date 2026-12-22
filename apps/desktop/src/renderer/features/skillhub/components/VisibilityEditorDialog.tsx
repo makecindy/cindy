@@ -142,9 +142,9 @@ export function VisibilityEditorDialog({
     setSaving(true);
     try {
       const visibility = tier === 'team' ? 'shared' as const : tier;
-      const previousCatalogScope = currentTier === 'public'
+      const previousCatalogScope = listedTier === 'public'
         ? 'market' as const
-        : currentTier === 'team'
+        : listedTier === 'team'
           ? 'team' as const
           : undefined;
       const visRes = await window.electronAPI.skillhub.setPublishedVisibility({

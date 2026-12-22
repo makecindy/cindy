@@ -28,6 +28,7 @@ export function isMarketActionResultUnknown(errorCode?: string): boolean {
 
 export function marketActionErrorKey(error?: string, errorCode?: string): MarketActionErrorKey | null {
   const raw = `${errorCode ?? ''} ${error ?? ''}`.toLowerCase();
+  if (errorCode === 'SKILL_NOT_FOUND' || errorCode === 'NOT_FOUND') return 'skillhub.marketErrors.notFound';
   if (errorCode === 'AUDIENCE_UNSUPPORTED') return 'skillhub.marketErrors.audienceUnsupported';
   if (errorCode === 'INVALID_VISIBILITY') return 'skillhub.marketErrors.invalidVisibility';
   if (errorCode === 'UNSUPPORTED_CAPABILITY') return 'skillhub.marketErrors.unsupportedCapability';

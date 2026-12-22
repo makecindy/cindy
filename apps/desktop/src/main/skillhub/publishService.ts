@@ -1,4 +1,4 @@
-import { parseSkillAudience, skillAudienceRequest, type SkillAudience } from '../../shared/skillhubAudience.js';
+import { isMissingSkillAudienceRoute, parseSkillAudience, skillAudienceRequest, type SkillAudience } from '../../shared/skillhubAudience.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
@@ -622,7 +622,7 @@ export class SkillPublishServiceCore {
               continue;
             }
           }
-          const code = audienceWrite && err instanceof ServerApiError && err.statusCode === 404
+          const code = audienceWrite && err instanceof ServerApiError && isMissingSkillAudienceRoute(err)
             ? 'AUDIENCE_UNSUPPORTED' as const : serverErrorToCode(err);
           const message = publicServerErrorMessage(err, code);
           emitProgress(

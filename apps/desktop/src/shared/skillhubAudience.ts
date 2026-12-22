@@ -27,6 +27,10 @@ export function isDepartmentOnlyAudience(audience: SkillAudience): boolean {
   return audience.type === 'all' || (!audience.membershipIds?.length && !audience.emails?.length);
 }
 
+export function isMissingSkillAudienceRoute(error: { statusCode: number; code: string }): boolean {
+  return error.statusCode === 404 && (error.code === 'HTTP_404' || error.code === 'ROUTE_NOT_FOUND');
+}
+
 export function skillAudienceRequest(audience: SkillAudience, replaceIdentityAudience = false): {
   version: 'v2' | 'v3';
   body: Record<string, unknown>;

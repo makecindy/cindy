@@ -439,6 +439,23 @@ describe('SkillhubMarketService', () => {
     });
   });
 
+  it.each([
+    { type: 'matchAny' as const, departmentIds: ['dept'] },
+    { type: 'matchAny' as const, membershipIds: ['member'] },
+  ])('keeps a business 404 on a versioned visibility write for %o', async (audience) => {
+    const error = new ServerApiError('SKILL_NOT_FOUND', 404, 'Skill not found');
+    const { fetch, calls } = makeFetch([error]);
+    const service = new SkillhubMarketService({
+      fetch,
+      assertWriteAllowed: vi.fn(),
+      assertVisibilityAllowed: vi.fn(),
+      updateRegistryCatalogScope: vi.fn(async () => undefined),
+    });
+    await expect(service.setPublishedVisibility({ name: 'demo', visibility: 'shared', audience, expectedUpdatedAt: 'v' }))
+      .rejects.toBe(error);
+    expect(calls).toHaveLength(1);
+  });
+
   it('updates installed scope for immediate moves and public-review transitions', async () => {
     const updateRegistryCatalogScope = vi.fn(async () => undefined);
     const { fetch } = makeFetch([

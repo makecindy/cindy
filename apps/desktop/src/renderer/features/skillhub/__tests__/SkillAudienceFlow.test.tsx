@@ -99,7 +99,7 @@ it.each(['shared', undefined] as const)('keeps restricted access when the cached
   expect(setPublishedVisibility).not.toHaveBeenCalled();
   fireEvent.click(save);
   await waitFor(() => expect(setPublishedVisibility).toHaveBeenCalledExactlyOnceWith({
-    name: 'demo', previousCatalogScope: 'team', visibility: 'shared', audience,
+    name: 'demo', previousCatalogScope: 'market', visibility: 'shared', audience,
     replaceIdentityAudience: true, expectedUpdatedAt: 'latest',
   }));
 });

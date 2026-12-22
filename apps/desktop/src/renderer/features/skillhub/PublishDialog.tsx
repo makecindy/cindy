@@ -983,6 +983,7 @@ export function PublishDialog({
                   <div className="grid grid-cols-2 gap-2">
                     <div data-visibility-card>
                       <VisibilityCard
+                        disabled={isLocked}
                         value="PUBLIC"
                         label={t('skillhub.publishDialog.visibilityPublicTitle')}
                         description={t('skillhub.publishDialog.visibilityPublicDesc')}
@@ -999,6 +1000,7 @@ export function PublishDialog({
                     {identityPolicy.ownerType === 'organization' ? (
                       <div data-visibility-card>
                         <VisibilityCard
+                          disabled={isLocked}
                           value="DEPARTMENT_SCOPED"
                           label={t('skillhub.publishDialog.visibilityTeamTitle')}
                           description={t('skillhub.publishDialog.visibilityTeamDesc')}
@@ -1010,6 +1012,7 @@ export function PublishDialog({
                     ) : (
                       <div data-visibility-card>
                         <VisibilityCard
+                          disabled={isLocked}
                           value="PRIVATE"
                           label={t('skillhub.publishDialog.visibilityPrivateTitle')}
                           description={t('skillhub.publishDialog.visibilityPrivateDesc')}
@@ -1022,7 +1025,7 @@ export function PublishDialog({
                   </div>
                   {choosesAudience ? (
                     <div className="pt-2">
-                      <SkillAudienceField draft={audienceDraft} onChange={setAudienceDraft} />
+                      <SkillAudienceField draft={audienceDraft} onChange={setAudienceDraft} disabled={isLocked} />
                     </div>
                   ) : null}
                 </div>

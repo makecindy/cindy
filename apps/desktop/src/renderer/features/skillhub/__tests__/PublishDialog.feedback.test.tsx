@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const mocks = vi.hoisted(() => ({
+  user: { membershipKind: 'personal', orgSlug: null as string | null },
   confirm: vi.fn(), refresh: vi.fn(), sync: vi.fn(), publish: vi.fn(), cancelPublish: vi.fn(),
   renameLocal: vi.fn(), listCategories: vi.fn(),
 }));
@@ -12,7 +13,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { membershipKind: 'personal', orgSlug: null } }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user }) }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('../hooks/useSkillhub', () => ({ refresh: mocks.refresh }));
@@ -32,6 +33,7 @@ const feedback: SkillhubPublishProgressEvent = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.user = { membershipKind: 'personal', orgSlug: null };
   setDataOwnerGeneration('owner-a', 1);
   mocks.refresh.mockReset().mockResolvedValue([]);
   mocks.confirm.mockResolvedValue(true);
@@ -80,6 +82,22 @@ async function startPublication(overrides: Partial<PublishDialogProps> = {}) {
 }
 
 describe('PublishDialog result delivery', () => {
+  it('locks the visibility and audience controls during the first team upload', async () => {
+    mocks.user = { membershipKind: 'org', orgSlug: 'example' };
+    const pending = Promise.withResolvers<{ success: boolean; errorCode: string }>();
+    mocks.publish.mockReturnValueOnce(pending.promise);
+    mountPublication({ isFirstPublish: true });
+    fireEvent.click(screen.getByText('skillhub.publishDialog.visibilityTeamTitle'));
+    const specified = screen.getByRole('radio', { name: 'settings.ghosts.audience.specified' });
+    expect(specified.matches(':disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'skillhub.publishDialog.startPublish' }));
+    await waitFor(() => expect(mocks.publish).toHaveBeenCalledOnce());
+    expect(mocks.publish.mock.calls[0][0]).toMatchObject({ audience: { type: 'all' } });
+    expect(specified.matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: /visibilityPublicTitle/ }).matches(':disabled')).toBe(true);
+    await act(async () => pending.resolve({ success: false, errorCode: 'CANCELLED' }));
+  });
+
   it.each([true, false])('lets the user rename after deletion when first publication is %s', async (isFirstPublish) => {
     mocks.publish.mockResolvedValueOnce({ success: false, errorCode: 'SKILL_DELETED', error: '同名技能已删除' });
     await startPublication({ isFirstPublish });

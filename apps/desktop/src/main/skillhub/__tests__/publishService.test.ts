@@ -594,7 +594,12 @@ describe('SkillPublishService', () => {
     });
   });
 
-  it.each([true, false])('sends a team identity audience once even when v3 support is %s', async (supported) => {
+  it.each([
+    [undefined, undefined],
+    ['HTTP_404', 'AUDIENCE_UNSUPPORTED'],
+    ['SKILL_NOT_FOUND', 'REQUEST_REJECTED'],
+    ['SKILL_DELETED', 'SKILL_DELETED'],
+  ] as const)('sends a team identity audience once and handles v3 result %s', async (failure, expectedCode) => {
     const { ServerApiError } = await import('../../serverApiClient');
     serverPolicy.ownerType = 'organization';
     serverPolicy.allowedVisibilities = ['PUBLIC', 'DEPARTMENT_SCOPED'];
@@ -644,7 +649,7 @@ describe('SkillPublishService', () => {
           };
         }
         if (apiPath === '/api/skills-hub/v3/skills/publish/commit') {
-          if (!supported) throw new ServerApiError('HTTP_404', 404, 'Not Found');
+          if (failure) throw new ServerApiError(failure, 404, 'Skill not found');
           return {
             slug: 'lark-task',
             version: (opts?.body as { version: string }).version,
@@ -671,8 +676,9 @@ describe('SkillPublishService', () => {
       () => {},
     );
 
-    expect(result.success).toBe(supported);
-    if (!supported) expect(result).toMatchObject({ errorCode: 'AUDIENCE_UNSUPPORTED' });
+    expect(result.success).toBe(!failure);
+    if (failure) expect(result).toMatchObject({ errorCode: expectedCode });
+    if (failure === 'SKILL_NOT_FOUND') expect(result.error).toBe('Skill not found');
     expect(vi.mocked(serverApiFetch).mock.calls.filter(([url]) => url.endsWith('/publish/commit'))).toHaveLength(1);
     expect(serverApiFetch).toHaveBeenCalledWith('/api/skills-hub/v3/skills/publish/commit', {
       method: 'POST',
