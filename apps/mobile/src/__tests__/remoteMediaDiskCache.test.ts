@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  __testing,
   cacheKeyOf,
   createRemoteMediaDiskCache,
   imageMimeFromUrl,
   type RemoteMediaDiskCacheIO,
 } from '@/session/remoteMediaDiskCache';
+
+async function settle() {
+  for (let i = 0; i < 50; i += 1) await Promise.resolve();
+}
 
 function memoryIO(overrides: Partial<RemoteMediaDiskCacheIO> = {}) {
   const files = new Map<string, number>();
@@ -169,16 +174,180 @@ describe('remoteMediaDiskCache', () => {
     const options = { now: () => time++, persistAccess: true, reserveBytes: 500,
       availableBytes: () => capacity - [...h.files.values()].reduce((sum, n) => sum + n, 0) };
     const cache = createRemoteMediaDiskCache(h.io, options);
-    await cache.store(URL_A, 'file:///a', 'text/html', 1000);
-    await cache.store(URL_B, 'file:///b', 'text/html', 1000);
-    await cache.lookup(URL_A);
-    const restarted = createRemoteMediaDiskCache(h.io, options);
-    expect(await restarted.prune()).toBe(true);
-    expect(h.io.deleteFile).not.toHaveBeenCalled();
-    capacity = 2500;
-    expect(await restarted.prune(1000)).toBe(true);
-    expect(await restarted.lookup(URL_B)).toBeNull();
-    expect(await restarted.lookup(URL_A)).not.toBeNull();
+    vi.useFakeTimers();
+    try {
+      await cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      await cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      await cache.lookup(URL_A);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const restarted = createRemoteMediaDiskCache(h.io, options);
+      expect(await restarted.prune()).toBe(true);
+      expect(h.io.deleteFile).not.toHaveBeenCalled();
+      capacity = 2500;
+      expect(await restarted.prune(1000)).toBe(true);
+      expect(await restarted.lookup(URL_B)).toBeNull();
+      expect(await restarted.lookup(URL_A)).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('coalesces access-order writes across repeated hits and keeps them off the hit path', async () => {
+    const h = memoryIO();
+    let time = 1;
+    const cache = createRemoteMediaDiskCache(h.io, { now: () => time++, persistAccess: true });
+    vi.useFakeTimers();
+    try {
+      await cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      await cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      const writes = vi.mocked(h.io.writeIndexText).mock.calls.length;
+      for (let i = 0; i < 5; i += 1) {
+        expect(await cache.lookup(i % 2 === 0 ? URL_A : URL_B)).not.toBeNull();
+      }
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      let persisted = __testing.parseIndex(h.getIndexText());
+      expect(Object.keys(persisted).sort()).toEqual([cacheKeyOf(URL_A), cacheKeyOf(URL_B)].sort());
+      expect(persisted[cacheKeyOf(URL_A)].lastUsedAt).toBeGreaterThan(persisted[cacheKeyOf(URL_B)].lastUsedAt);
+      expect(await cache.lookup(URL_B)).not.toBeNull();
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 2);
+      persisted = __testing.parseIndex(h.getIndexText());
+      expect(persisted[cacheKeyOf(URL_B)].lastUsedAt).toBeGreaterThan(persisted[cacheKeyOf(URL_A)].lastUsedAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('flushes pending access bumps with the next structural write and drops the deferred one', async () => {
+    const h = memoryIO();
+    let time = 1;
+    const cache = createRemoteMediaDiskCache(h.io, { now: () => time++, persistAccess: true });
+    vi.useFakeTimers();
+    try {
+      await cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      await cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      const writes = vi.mocked(h.io.writeIndexText).mock.calls.length;
+      expect(await cache.lookup(URL_A)).not.toBeNull();
+      const bumpedAt = time - 1;
+      await cache.remove(URL_B);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      let persisted = __testing.parseIndex(h.getIndexText());
+      expect(Object.keys(persisted)).toEqual([cacheKeyOf(URL_A)]);
+      expect(persisted[cacheKeyOf(URL_A)].lastUsedAt).toBe(bumpedAt);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      expect(await cache.lookup(URL_A)).not.toBeNull();
+      const rebumpedAt = time - 1;
+      await cache.store(URL_C, 'file:///c', 'text/html', 1000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 2);
+      persisted = __testing.parseIndex(h.getIndexText());
+      expect(Object.keys(persisted).sort()).toEqual([cacheKeyOf(URL_A), cacheKeyOf(URL_C)].sort());
+      expect(persisted[cacheKeyOf(URL_A)].lastUsedAt).toBe(rebumpedAt);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('keeps a budget eviction decided after a deferred hit durable across a restart', async () => {
+    const h = memoryIO();
+    let time = 1;
+    const options = { maxBytes: 2500, now: () => time++, persistAccess: true };
+    const cache = createRemoteMediaDiskCache(h.io, options);
+    vi.useFakeTimers();
+    try {
+      await cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      await cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      const writes = vi.mocked(h.io.writeIndexText).mock.calls.length;
+      expect(await cache.lookup(URL_A)).not.toBeNull();
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes);
+      expect(await cache.store(URL_C, 'file:///c', 'text/html', 1000)).toBe(true);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      const restarted = createRemoteMediaDiskCache(h.io, options);
+      expect(Object.keys(__testing.parseIndex(h.getIndexText())).sort())
+        .toEqual([cacheKeyOf(URL_A), cacheKeyOf(URL_C)].sort());
+      expect(h.files.has(`${cacheKeyOf(URL_B)}.html`)).toBe(false);
+      expect(await restarted.lookup(URL_B)).toBeNull();
+      expect(await restarted.lookup(URL_A)).not.toBeNull();
+      expect(await restarted.lookup(URL_C)).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('returns a hit while its access flush is in flight and never starts a second index write beside it', async () => {
+    const h = memoryIO();
+    const inFlight: Array<{ text: string; land: () => void }> = [];
+    h.io.writeIndexText = vi.fn((text: string) => new Promise<void>((land) => {
+      inFlight.push({ text, land });
+    }));
+    const cache = createRemoteMediaDiskCache(h.io, { persistAccess: true });
+    const land = async () => {
+      const write = inFlight.shift()!;
+      h.setIndexText(write.text);
+      write.land();
+      await settle();
+    };
+    vi.useFakeTimers();
+    try {
+      const storingA = cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      await settle();
+      expect(inFlight).toHaveLength(1);
+      await land();
+      await expect(storingA).resolves.toBe(true);
+      const hitting = cache.lookup(URL_A);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settle();
+      expect(inFlight).toHaveLength(1);
+      let returned = false;
+      void hitting.then(() => { returned = true; }, () => undefined);
+      await settle();
+      expect(returned).toBe(true);
+      const storingB = cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      await settle();
+      expect(inFlight).toHaveLength(1);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(2);
+      await land();
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(3);
+      await land();
+      expect(inFlight).toHaveLength(0);
+      expect(await Promise.all([hitting, storingB])).toEqual([expect.objectContaining({ size: 1000 }), true]);
+      expect(Object.keys(__testing.parseIndex(h.getIndexText())).sort())
+        .toEqual([cacheKeyOf(URL_A), cacheKeyOf(URL_B)].sort());
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('keeps writing the index after a deferred access write fails', async () => {
+    const h = memoryIO();
+    let time = 1;
+    const cache = createRemoteMediaDiskCache(h.io, { now: () => time++, persistAccess: true });
+    vi.useFakeTimers();
+    try {
+      await cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      const stored = h.getIndexText();
+      expect(await cache.lookup(URL_A)).not.toBeNull();
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(1);
+      const bumpedAt = time - 1;
+      vi.mocked(h.io.writeIndexText).mockRejectedValueOnce(new Error('disk full'));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(2);
+      expect(h.getIndexText()).toBe(stored);
+      await cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(3);
+      const persisted = __testing.parseIndex(h.getIndexText());
+      expect(Object.keys(persisted).sort()).toEqual([cacheKeyOf(URL_A), cacheKeyOf(URL_B)].sort());
+      expect(persisted[cacheKeyOf(URL_A)].lastUsedAt).toBe(bumpedAt);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('treats truncated bytes as a miss and cannot claim space freed when deletion fails', async () => {
     const h = memoryIO();

@@ -46,6 +46,7 @@
 #import <stdatomic.h>
 #import <stdint.h>
 #import <unistd.h>
+#import "H264StreamLifetime.h"
 
 static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
 static const uint8_t kFlagKeyframe = 0x01;
@@ -1710,6 +1711,16 @@ int main(int argc, const char *argv[]) {
     __block BOOL videoHeld = NO;
     __block CindyVTH264Encoder *encoder = nil;
     __block dispatch_source_t cursorTimer = nil;
+    dispatch_group_t draining = dispatch_group_create();
+    __block dispatch_block_t retireStream = nil;
+    dispatch_block_t retireCapture = ^{
+      activeOutput.retired = YES;
+      activeOutput = nil;
+      activeConfig = nil;
+      activeStream = nil;
+      if (retireStream) retireStream();
+      retireStream = nil;
+    };
 
     void (^shutdown)(int) = ^(int code) {
       if (atomic_exchange(&stopping, true)) return;
@@ -1719,26 +1730,13 @@ int main(int argc, const char *argv[]) {
           cursorTimer = nil;
         }
         [recovery invalidate];
-        activeOutput.retired = YES;
-        SCStream *s = activeStream;
-        activeStream = nil;
-        activeOutput = nil;
-        if (s) {
-          [s stopCaptureWithCompletionHandler:^(NSError *err) {
-            (void)err;
-            dispatch_sync(encodeQueue, ^{
-              [encoder flushAndInvalidate];
-            });
-            _exit(code);
-          }];
-          dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
-                         dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ _exit(code); });
-        } else {
-          dispatch_sync(encodeQueue, ^{
-            [encoder flushAndInvalidate];
-          });
+        retireCapture();
+        dispatch_group_notify(draining, encodeQueue, ^{
+          [encoder flushAndInvalidate];
           _exit(code);
-        }
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
+                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ _exit(code); });
       });
     };
 
@@ -1813,13 +1811,8 @@ int main(int argc, const char *argv[]) {
     };
     recovery.exhausted = ^{ shutdown(5); };
     recovery.reset = ^(BOOL startupFailure) {
-      SCStream *failedStream = activeStream;
-      if (startupFailure && failedStream) preferNV12 = NO;
-      activeOutput.retired = YES;
-      activeStream = nil;
-      activeConfig = nil;
-      activeOutput = nil;
-      [failedStream stopCaptureWithCompletionHandler:^(NSError *error) { (void)error; }];
+      if (startupFailure && activeStream) preferNV12 = NO;
+      retireCapture();
       [encoder requestKeyframe];
     };
     recovery.start = ^(uint64_t thisGen, int contentAttempt) {
@@ -1927,11 +1920,11 @@ int main(int argc, const char *argv[]) {
               [stream addStreamOutput:out type:SCStreamOutputTypeAudio sampleHandlerQueue:audioQueue error:&audioErr];
             }
           }
-          activeStream = stream;
-          activeOutput = out;
-          [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
-            if (startErr) out.onStreamStopped();
-          }];
+          if (@available(macOS 12.3, *)) {
+            activeStream = stream;
+            activeOutput = out;
+            retireStream = startH264Stream(stream, controlQueue, draining, out.onStreamStopped);
+          }
         });
       }];
     };

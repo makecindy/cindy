@@ -7,14 +7,13 @@ import {
   DL_REMOTE_TERMINAL_CHANNEL,
   type RemoteTerminalPushPayload,
 } from '@cindy/device-link';
-import { darkColors, fontWeight, lightColors } from '@/theme/tokens';
+import { darkColors, fontWeight, lightColors, radius, spacing } from '@/theme/tokens';
 import {
   AnsiTerminalBuffer,
   TERMINAL_SHORTCUT_SEQUENCES,
   encodeCtrlKey,
 } from '../terminalBuffer';
 import { classifyRemoteTerminalError } from '../errorClassifier';
-import { lightColors, radius, spacing } from '@/theme/tokens';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
