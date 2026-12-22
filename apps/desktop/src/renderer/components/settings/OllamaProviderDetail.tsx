@@ -238,11 +238,12 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
   }, [owner]);
 
   const refresh = useCallback(async (finished?: FinishedCancellation) => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     const generation = ++refreshGeneration.current;
     const since = progressRevision.current;
     const statusSince = statusRevision.current;
     const result = await pageApi.maker.localModelList();
-    if (generation !== refreshGeneration.current) return;
+    if (generation !== refreshGeneration.current || !isDataOwnerGenerationCurrent(owner)) return;
     if (statusSince === statusRevision.current) setStatus(result.status);
     setModels(result.models);
     setCatalog(result.catalog ?? []);
@@ -252,7 +253,9 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     setAppleSilicon(result.appleSilicon === true);
     replaceListedPulls(result.pulls ?? [], since, finished);
     if (result.catalogDirty) onChanged();
-  }, [onChanged, pageApi, replaceListedPulls]);
+  }, [onChanged, owner, pageApi, replaceListedPulls]);
+  const latestRefresh = useRef(refresh);
+  latestRefresh.current = refresh;
 
   const subscribeCancellations = useCallback(
     (notify: () => void) =>
@@ -301,7 +304,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     try {
       const next = await pageApi.maker.localModelStart();
       setStatus(next);
-      await refresh();
+      await latestRefresh.current();
     } catch {
       toast.error(t('settings.providers.local.connectFailed'));
     } finally {

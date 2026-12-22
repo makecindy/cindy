@@ -705,3 +705,94 @@ describe('Ollama download snapshot ordering', () => {
     expect(actual.managedOllamaInstallSizeHint('darwin')).toBe('150MB');
   });
 });
+
+describe('Ollama requests that outlive a generation of the same account', () => {
+  const button = (action: string) =>
+    screen.queryByRole('button', { name: `settings.providers.local.${action}Download` });
+  const paused = { ...progress(25, 'paused'), done: true };
+  const renew = () => setDataOwnerGeneration('account', 2);
+
+  beforeEach(() => setDataOwnerGeneration('account', 1));
+  afterEach(() => {
+    cleanup();
+    setDataOwnerGeneration(null);
+  });
+
+  const expectResumable = () => {
+    expect(screen.getByTestId('progress').textContent).toBe('25');
+    expect(toast.error).not.toHaveBeenCalled();
+    fireEvent.click(button('resume')!);
+    expect(pull).toHaveBeenCalledTimes(1);
+    expect(pull).toHaveBeenCalledWith(model.libraryName);
+  };
+
+  it.each([
+    ['pause', 'resolves', 'before'],
+    ['pause', 'resolves', 'after'],
+    ['pause', 'rejects', 'before'],
+    ['pause', 'rejects', 'after'],
+    ['cancel', 'resolves', 'before'],
+    ['cancel', 'resolves', 'after'],
+    ['cancel', 'rejects', 'before'],
+    ['cancel', 'rejects', 'after'],
+  ])('keeps the paused download when an old %s %s %s the new list arrives', async (action, outcome, order) => {
+    const old = deferred<void>();
+    const next = deferred<ReturnType<typeof snapshot>>();
+    abort.mockReturnValueOnce(old.promise);
+    list.mockResolvedValueOnce(snapshot([progress(25)])).mockReturnValueOnce(next.promise);
+    await mount();
+    fireEvent.click(button(action)!);
+    expect(abort).toHaveBeenCalledWith(action, model.libraryName);
+    await act(async () => renew());
+    const settle = () => act(async () => {
+      if (outcome === 'rejects') old.reject(new Error('offline'));
+      else old.resolve();
+    });
+    list.mockResolvedValue(snapshot([paused]));
+    if (order === 'before') await settle();
+    await act(async () => next.resolve(snapshot([paused])));
+    if (order === 'after') await settle();
+    expectResumable();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores an old list that arrives before the new generation renders', async () => {
+    const old = deferred<ReturnType<typeof snapshot>>();
+    abort.mockResolvedValueOnce(undefined);
+    list.mockResolvedValueOnce(snapshot([progress(25)])).mockReturnValueOnce(old.promise);
+    await mount();
+    await act(async () => { fireEvent.click(button('pause')!); });
+    expect(list).toHaveBeenCalledTimes(2);
+    list.mockResolvedValue(snapshot([paused]));
+    await act(async () => {
+      old.resolve({ ...snapshot(), catalogDirty: true } as ReturnType<typeof snapshot>);
+      renew();
+    });
+    expect(changed).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(3);
+    expectResumable();
+  });
+
+  it('loads the current list once when an old runtime start completes', async () => {
+    const start = deferred<{ kind: 'ready' }>();
+    Object.assign(window.electronAPI.maker, { localModelStart: () => start.promise });
+    const stopped = (pulls: LocalModelPullProgress[] = []) => ({ ...snapshot(pulls), status: { kind: 'stopped' } });
+    list.mockResolvedValueOnce(stopped()).mockResolvedValueOnce(stopped([paused]));
+    await mount();
+    fireEvent.click(screen.getByText('settings.providers.local.start'));
+    await act(async () => renew());
+    const other = { ...model, id: 'other', name: 'Other model', libraryName: 'other:latest' };
+    list.mockResolvedValue({
+      ...snapshot([paused]),
+      catalog: [model, other],
+      featured: [model, other],
+      models: [{ name: other.libraryName }],
+    });
+    await act(async () => start.resolve({ kind: 'ready' }));
+    expect(list).toHaveBeenCalledTimes(3);
+    fireEvent.change(document.getElementById('ollama-model-search')!, { target: { value: 'Other' } });
+    expect(screen.getByText('settings.providers.local.alreadyInstalled')).toBeTruthy();
+    fireEvent.change(document.getElementById('ollama-model-search')!, { target: { value: '' } });
+    expectResumable();
+  });
+});
