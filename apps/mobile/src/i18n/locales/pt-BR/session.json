@@ -4,6 +4,7 @@
     "current": "Em leitura",
     "loadEarlier": "Carregar perguntas anteriores",
     "loading": "Carregando…",
+    "locating": "Localizando…",
     "count_one": "{{count}} pergunta",
     "count_other": "{{count}} perguntas",
     "countMore": "{{count}}+ perguntas",

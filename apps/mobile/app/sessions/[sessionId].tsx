@@ -5609,7 +5609,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const timer = setTimeout(() => setJumpFocusTarget(current => current === jumpFocusTarget ? null : current), 1800);
     return () => clearTimeout(timer);
   }, [jumpFocusedItemKey, jumpFocusTarget]);
-  const jumpToQuestion = useMobileQuestionJump({
+  const { jump: jumpToQuestion, locating: jumpLocating } = useMobileQuestionJump({
     reading: questionReading, deviceId, sessionId, tail: historyView.view, clearedAtMs, sideChatBoundary,
     around: maker.aroundMessagesByClientId,
     isInTimeline: clientId => Boolean(findMobileRenderItemKeyByClientId(timelineItems, clientId)),
@@ -14553,6 +14553,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     pendingSendGroupKeys={pendingSendGroupKeys}
                     getSentImagePreview={getSentImagePreview}
                     loadingEarlier={isLoadingEarlierReading}
+                    jumpLocating={jumpLocating}
                     loadEarlierProgressKey={detachedReading ? renderHistorySnapshot.nextCursor : oldestLoadedMessageCursor}
                     onCopyMessageLink={copyMessageLink}
                     onAddMessageToComposer={canUseComposer ? addMessageToComposer : undefined}

@@ -25,6 +25,7 @@ export function useMobileQuestionReading({
   const [readingLocation, setReadingLocation] = useState<MobileQuestionReadingLocation | null>(null);
   const locationRef = useRef<MobileQuestionReadingLocation | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
+  const [cancelRevision, setCancelRevision] = useState(0);
   const seq = useRef(0);
   const setLocation = useCallback((next: MobileQuestionReadingLocation | null) => {
     if (locationRef.current === next) return;
@@ -32,7 +33,10 @@ export function useMobileQuestionReading({
     locationRef.current = next;
     setReadingLocation(next);
   }, []);
-  const cancelJump = useCallback(() => { seq.current += 1; }, []);
+  const cancelJump = useCallback(() => {
+    seq.current += 1;
+    setCancelRevision(value => value + 1);
+  }, []);
   const exit = useCallback(() => {
     cancelJump();
     setLocation(null);
@@ -99,7 +103,7 @@ export function useMobileQuestionReading({
     }
     onHistoryError(error ?? null);
   }, [section, visibleSnapshot?.hasMore]);
-  return { active, snapshot: visibleSnapshot, position, begin, exit, setLocation, loadOlder, historyRevision };
+  return { active, snapshot: visibleSnapshot, position, begin, exit, setLocation, loadOlder, historyRevision, cancelRevision };
 }
 
 export function useMobileQuestionJump(input: {
@@ -120,14 +124,27 @@ export function useMobileQuestionJump(input: {
   const latest = useRef(input);
   useLayoutEffect(() => { latest.current = input; });
   const logged = useRef<string | null>(null);
-  return useCallback(async (clientId: string) => {
+  const { deviceId, sessionId } = input;
+  const { cancelRevision } = input.reading;
+  const [locating, setLocating] = useState(false);
+  const pendingJump = useRef<{ live: () => boolean } | null>(null);
+  const stopLocating = useCallback(() => {
+    if (!pendingJump.current) return;
+    pendingJump.current = null;
+    setLocating(false);
+  }, []);
+  useLayoutEffect(() => { stopLocating(); }, [deviceId, sessionId, cancelRevision, stopLocating]);
+  const jump = useCallback(async (clientId: string) => {
     const {
       reading, deviceId, sessionId, tail, clearedAtMs, sideChatBoundary, around,
       isInTimeline, captureRawAuthority, syncHistory, onFocus, onNotFound, onError,
     } = latest.current;
     if (!deviceId) return;
+    const inTimeline = isInTimeline(clientId);
+    if (pendingJump.current?.live() && !inTimeline) return;
     const stillSelected = reading.begin();
-    if (isInTimeline(clientId)) {
+    if (inTimeline) {
+      stopLocating();
       onFocus(clientId);
       return;
     }
@@ -139,6 +156,10 @@ export function useMobileQuestionJump(input: {
       logged.current = key;
       mobileDebugLog('warn', 'device-link', '[nav-index]', { stage: 'jump', code });
     };
+    const pending = { live: isCurrent };
+    const settle = () => { if (pendingJump.current === pending) stopLocating(); };
+    pendingJump.current = pending;
+    setLocating(true);
     try {
       const result = await locateMobileQuestion({
         clientId, deviceId, sessionId, tail, clearedAtMs, sideChatBoundary, around, isCurrent,
@@ -154,6 +175,7 @@ export function useMobileQuestionJump(input: {
         return;
       }
       if (result.kind !== 'current') reading.setLocation(result.kind === 'section' ? result.location : null);
+      settle();
       onFocus(clientId);
     } catch (error) {
       if (!isCurrent()) return;
@@ -166,6 +188,9 @@ export function useMobileQuestionJump(input: {
       if (failure.kind === 'aborted') return;
       report(failure.code);
       onError(error);
+    } finally {
+      settle();
     }
-  }, []);
+  }, [stopLocating]);
+  return useMemo(() => ({ jump, locating }), [jump, locating]);
 }
