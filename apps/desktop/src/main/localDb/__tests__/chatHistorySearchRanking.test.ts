@@ -211,4 +211,20 @@ describe('history FTS ranking through production search', () => {
     expect(result.hits.map(hit => hit.messageId)).toContain('visible-and');
     expect(result.hits.some(hit => hit.messageId.startsWith('hidden-phrase-'))).toBe(false);
   });
+
+  it('does not let Porter-stemmed phrase hits starve literal all-token matches', async () => {
+    const filler = ' filler'.repeat(40);
+    for (let i = 0; i < 151; i++) {
+      add(`stemmed-phrase-${i}`, 'a', 'user', 5000 + i, `building targets${filler}`);
+    }
+    add('literal-all-tokens', 'a', 'user', 2000, 'build succeeded after selecting target');
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'build target',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(result.hits[0]?.messageId).toBe('literal-all-tokens');
+  });
 });

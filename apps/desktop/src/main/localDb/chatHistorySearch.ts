@@ -21,6 +21,8 @@ import {
   buildMessagesFtsPhrase,
   extractMessagesFtsTokens,
   extractSqlLowerLiteralUnderscoreTokens,
+  visibleTextContainsLiteralQuery,
+  visibleTextMatchesAllMessagesFtsTokens,
   visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure';
 import {
@@ -296,17 +298,18 @@ async function runFtsArm(
   const phraseMatch = buildMessagesFtsPhrase(args.query);
   const andMatch = buildMessagesFtsMatch(args.query, 'AND');
   const underscoreLiterals = extractSqlLowerLiteralUnderscoreTokens(args.query);
-  const stages: Array<{ match: string; requiredLiterals: readonly string[] }> = [];
-  const pushStage = (match: string | null, requireUnderscore: boolean) => {
-    if (!match) return;
-    const requiredLiterals = requireUnderscore ? underscoreLiterals : [];
-    const key = `${match}\0${requiredLiterals.join('\0')}`;
-    if (stages.some((stage) => `${stage.match}\0${stage.requiredLiterals.join('\0')}` === key)) return;
-    stages.push({ match, requiredLiterals });
-  };
-  pushStage(phraseMatch, underscoreLiterals.length > 0);
-  pushStage(andMatch, underscoreLiterals.length > 0);
-  pushStage(orMatch, underscoreLiterals.length > 0 && queryTokens.length === 1);
+  const stages: Array<{ match: string; requiredLiterals: readonly string[]; tier: 'phrase' | 'and' | 'or' }> = [];
+  if (phraseMatch && phraseMatch !== orMatch) {
+    stages.push({ match: phraseMatch, requiredLiterals: underscoreLiterals, tier: 'phrase' });
+  }
+  if (andMatch && andMatch !== orMatch && andMatch !== phraseMatch) {
+    stages.push({ match: andMatch, requiredLiterals: underscoreLiterals, tier: 'and' });
+  }
+  stages.push({
+    match: orMatch,
+    requiredLiterals: queryTokens.length === 1 ? underscoreLiterals : [],
+    tier: 'or',
+  });
   const { clause, params } = buildFilterClause(args, workdirCandidates);
   const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
   const filterVisible = args.filterVisibleConversationHits === true;
@@ -346,19 +349,21 @@ async function runFtsArm(
       }>(sql, [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...stage.requiredLiterals, limit]);
       for (const r of rows) {
         if (seen.has(r.messageId)) continue;
-        seen.add(r.messageId);
         if (filterVisible && (r.contentLength ?? 0) <= SNIPPET_SOURCE_MAX_CHARS) {
-          const preview = normalizeConversationContentPreview(r.role, r.content, args.query, 180, r.agentMeta);
-          if (
-            !preview.keywordMatchedVisibleText &&
-            !visibleTextMatchesMessagesFtsQuery(
-              visibleMessageTextForConversationSearch(r.role, r.content, r.agentMeta),
-              args.query,
-            )
-          ) {
-            continue;
+          const visibleText = visibleMessageTextForConversationSearch(r.role, r.content, r.agentMeta);
+          if (stage.tier === 'phrase') {
+            if (!visibleTextContainsLiteralQuery(visibleText, args.query)) continue;
+          } else if (stage.tier === 'and') {
+            if (!visibleTextMatchesAllMessagesFtsTokens(visibleText, args.query)) continue;
+          } else {
+            const preview = normalizeConversationContentPreview(r.role, r.content, args.query, 180, r.agentMeta);
+            if (!preview.keywordMatchedVisibleText && !visibleTextMatchesMessagesFtsQuery(visibleText, args.query)) {
+              seen.add(r.messageId);
+              continue;
+            }
           }
         }
+        seen.add(r.messageId);
         collected.push({
           messageId: r.messageId,
           sessionId: r.sessionId,
