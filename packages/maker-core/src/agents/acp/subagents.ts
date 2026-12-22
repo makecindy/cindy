@@ -9,14 +9,9 @@ type Entry = Omit<SubagentTranscriptEntry, 'sequence'>;
 type Message = { id: string; content: string; occurredAt: number; role: 'parent' | 'subagent' | 'peer' };
 interface PendingWireSpawn {
   toolCallId: string;
-  childId?: string;
-  claimedByChildId?: string;
   title?: string;
   description?: string;
   model?: string;
-  settled: boolean;
-  claimed: boolean;
-  createdAt: number;
 }
 interface Child {
   id: string;
@@ -202,6 +197,7 @@ function extractSpawnedChildId(update: AcpRecord, root: string): string | undefi
 export class AcpSubagents {
   private readonly children = new Map<string, Child>();
   private readonly pendingSpawns = new Map<string, PendingWireSpawn>();
+  private readonly claimedSpawnToolIds = new Set<string>();
   private readonly observedManageKills = new Map<string, { action: 'kill' | 'kill_all'; ids: string[] }>();
   private inTurn = false;
   constructor(
@@ -472,40 +468,32 @@ export class AcpSubagents {
     }
   }
 
-  private claimPendingSpawn(childId: string): PendingWireSpawn | undefined {
-    const lowered = childId.toLowerCase();
-    for (const [key, spawn] of this.pendingSpawns) {
-      if (spawn.claimed) continue;
-      if (spawn.childId?.toLowerCase() === lowered) {
-        spawn.claimed = true;
-        spawn.claimedByChildId = childId;
-        if (spawn.settled) this.pendingSpawns.delete(key);
-        return spawn;
-      }
+  private claimPendingSpawn(): PendingWireSpawn | undefined {
+    if (this.pendingSpawns.size !== 1) return undefined;
+    const [key, spawn] = this.pendingSpawns.entries().next().value!;
+    this.pendingSpawns.delete(key);
+    if (this.claimedSpawnToolIds.size >= MAX_PENDING_WIRE_SPAWNS) {
+      const oldest = this.claimedSpawnToolIds.values().next().value;
+      if (oldest !== undefined) this.claimedSpawnToolIds.delete(oldest);
     }
-    let candidateKey: string | undefined;
-    let candidate: PendingWireSpawn | undefined;
-    let uncorrelatedCount = 0;
-    for (const [key, spawn] of this.pendingSpawns) {
-      if (spawn.claimed || spawn.childId) continue;
-      uncorrelatedCount += 1;
-      candidateKey = key;
-      candidate = spawn;
-      if (uncorrelatedCount > 1) return undefined;
-    }
-    if (uncorrelatedCount === 1 && candidate && candidateKey !== undefined) {
-      candidate.claimed = true;
-      candidate.claimedByChildId = childId;
-      if (candidate.settled) this.pendingSpawns.delete(candidateKey);
-      return candidate;
-    }
-    return undefined;
+    this.claimedSpawnToolIds.add(key);
+    return spawn;
   }
 
-  private ensureWireChild(root: string, childId: string, replay = false): Child | undefined {
+  private ensureWireChild(
+    root: string,
+    childId: string,
+    replay = false,
+    metadata?: PendingWireSpawn,
+  ): Child | undefined {
     const existing = this.findChildById(childId);
-    if (existing) return existing;
-    const claimed = replay ? undefined : this.claimPendingSpawn(childId);
+    if (existing) {
+      if (!replay && metadata && existing.wireBridged) {
+        this.backfillChildMetadata(root, existing, metadata);
+      }
+      return existing;
+    }
+    const claimed = metadata ?? (replay ? undefined : this.claimPendingSpawn());
     this.announce(
       root,
       root,
@@ -534,10 +522,33 @@ export class AcpSubagents {
     const toolCallId = asNonEmptyString(update.toolCallId);
     const status = asNonEmptyString(update.status);
 
+    const childId = extractWireChildId(toolCallId, root);
+    if (childId) {
+      let child = this.findChildById(childId);
+      if (!child) {
+        child = this.ensureWireChild(root, childId, replay);
+      } else if (child.wireBridged && !child.confirmedRunning && !replay) {
+        const isExistingTool = Boolean(toolCallId && child.translator.getToolCall(toolCallId));
+        const isTerminalStatus = status === 'completed' || status === 'failed';
+        if (!isExistingTool && !isTerminalStatus) {
+          this.announce(root, root, {
+            sessionUpdate: 'subagent_update',
+            sessionId: child.id,
+            state: { state: 'running' },
+          });
+          child.finishPendingAfterTurn = !this.inTurn;
+        }
+      }
+      if (!child) return false;
+      if (replay) return true;
+      return this.handle(root, child.id, update, false);
+    }
+
     if (isInvokeSubagentTool(update) || (toolCallId && this.pendingSpawns.has(toolCallId))) {
       if (!toolCallId) return false;
       if (status === 'failed') {
         this.pendingSpawns.delete(toolCallId);
+        this.claimedSpawnToolIds.delete(toolCallId);
         return false;
       }
       const existing = this.pendingSpawns.get(toolCallId);
@@ -547,43 +558,27 @@ export class AcpSubagents {
       const prompt = asNonEmptyString(rawInput.Prompt) ?? asNonEmptyString(rawInput.prompt);
       const rawModel = asNonEmptyString(rawInput.Model) ?? asNonEmptyString(rawInput.model);
       const model = rawModel && rawModel.toLowerCase() !== 'inherit' ? rawModel : undefined;
+      const entry: PendingWireSpawn = {
+        toolCallId,
+        title: role ?? typeName ?? existing?.title,
+        description: prompt ?? existing?.description,
+        model: model ?? existing?.model,
+      };
       const spawnedChildId = extractSpawnedChildId(update, root);
-      if (!replay) {
-        const entry: PendingWireSpawn = existing ?? {
-          toolCallId,
-          settled: false,
-          claimed: false,
-          createdAt: Date.now(),
-        };
-        if (role || typeName) entry.title = role ?? typeName;
-        if (prompt) entry.description = prompt;
-        if (model) entry.model = model;
-        if (spawnedChildId) entry.childId = spawnedChildId;
-        if (status === 'completed') entry.settled = true;
-        if (!entry.claimed && entry.childId) {
-          const existingChild = this.findChildById(entry.childId);
-          if (existingChild) {
-            this.backfillChildMetadata(root, existingChild, entry);
-            entry.claimed = true;
-            entry.claimedByChildId = existingChild.id;
-          }
-        } else if (entry.claimed && entry.claimedByChildId) {
-          const claimedChild = this.findChildById(entry.claimedByChildId);
-          if (claimedChild && (!entry.childId || entry.childId.toLowerCase() === claimedChild.id.toLowerCase())) {
-            this.backfillChildMetadata(root, claimedChild, entry);
-          }
+      if (spawnedChildId) {
+        this.pendingSpawns.delete(toolCallId);
+        this.claimedSpawnToolIds.delete(toolCallId);
+        this.ensureWireChild(root, spawnedChildId, replay, entry);
+      } else if (this.claimedSpawnToolIds.has(toolCallId)) {
+        if (status === 'completed') this.claimedSpawnToolIds.delete(toolCallId);
+      } else if (!replay) {
+        if (!existing && this.pendingSpawns.size >= MAX_PENDING_WIRE_SPAWNS) {
+          const oldest = this.pendingSpawns.keys().next().value;
+          if (oldest !== undefined) this.pendingSpawns.delete(oldest);
         }
-        if (entry.claimed && entry.settled) {
-          this.pendingSpawns.delete(toolCallId);
-        } else {
-          if (!existing && this.pendingSpawns.size >= MAX_PENDING_WIRE_SPAWNS) {
-            const oldest = this.pendingSpawns.keys().next().value;
-            if (oldest !== undefined) this.pendingSpawns.delete(oldest);
-          }
-          this.pendingSpawns.set(toolCallId, entry);
-        }
+        this.pendingSpawns.set(toolCallId, entry);
       }
-      return true;
+      return false;
     }
 
     if (!replay && (isManageSubagentsTool(update) || (toolCallId && this.observedManageKills.has(toolCallId)))) {
@@ -602,7 +597,10 @@ export class AcpSubagents {
           if (status === 'completed') {
             for (const child of this.children.values()) {
               if (!child.wireBridged || child.status !== 'running') continue;
-              if (pendingKill.action === 'kill_all' || pendingKill.ids.includes(child.id)) {
+              const matched =
+                pendingKill.action === 'kill_all'
+                || pendingKill.ids.some((id) => id.toLowerCase() === child.id.toLowerCase());
+              if (matched) {
                 child.finishPendingAfterTurn = false;
                 this.announce(root, root, {
                   sessionUpdate: 'subagent_update',
@@ -617,26 +615,7 @@ export class AcpSubagents {
       return false;
     }
 
-    const childId = extractWireChildId(toolCallId, root);
-    if (!childId) return false;
-    let child = this.findChildById(childId);
-    if (!child) {
-      child = this.ensureWireChild(root, childId, replay);
-    } else if (child.wireBridged && !child.confirmedRunning && !replay) {
-      const isExistingTool = Boolean(toolCallId && child.translator.getToolCall(toolCallId));
-      const isTerminalStatus = status === 'completed' || status === 'failed';
-      if (!isExistingTool && !isTerminalStatus) {
-        this.announce(root, root, {
-          sessionUpdate: 'subagent_update',
-          sessionId: child.id,
-          state: { state: 'running' },
-        });
-        child.finishPendingAfterTurn = !this.inTurn;
-      }
-    }
-    if (!child) return false;
-    if (replay) return true;
-    return this.handle(root, child.id, update, false);
+    return false;
   }
 
   handle(root: string, owner: string, update: AcpRecord, replay = false) {
@@ -816,39 +795,14 @@ export class AcpSubagents {
         state: { state: 'idle', stopReason },
       });
     }
-    for (const [key, spawn] of Array.from(this.pendingSpawns.entries())) {
-      if (spawn.claimed) {
-        if (spawn.settled || stopReason !== 'end_turn') this.pendingSpawns.delete(key);
-        continue;
-      }
-      if (!spawn.settled && stopReason === 'end_turn') continue;
-      if (spawn.childId) {
-        this.pendingSpawns.delete(key);
-        const existing = this.findChildById(spawn.childId);
-        if (existing) {
-          this.backfillChildMetadata(root, existing, spawn);
-          continue;
-        }
-        this.announce(root, root, {
-          sessionUpdate: 'subagent_update',
-          sessionId: spawn.childId,
-          title: spawn.title ?? 'Subagent',
-          ...(spawn.description ? { description: spawn.description } : {}),
-          ...(spawn.model ? { model: spawn.model } : {}),
-          state: { state: 'idle', stopReason },
-        });
-        const created = this.children.get(spawn.childId);
-        if (created) created.wireBridged = true;
-        continue;
-      }
-      if (uncorrelatedWireChildren.length > 0) {
-        const matched = uncorrelatedWireChildren.shift()!;
-        matched.wireMetadataUncorrelated = false;
-        this.pendingSpawns.delete(key);
-        continue;
-      }
-      if (stopReason !== 'end_turn') {
-        this.pendingSpawns.delete(key);
+    if (stopReason !== 'end_turn') {
+      this.pendingSpawns.clear();
+    } else {
+      for (const child of uncorrelatedWireChildren) {
+        const oldest = this.pendingSpawns.keys().next().value;
+        if (oldest === undefined) break;
+        this.pendingSpawns.delete(oldest);
+        child.wireMetadataUncorrelated = false;
       }
     }
     this.observedManageKills.clear();
@@ -866,6 +820,7 @@ export class AcpSubagents {
     }
     this.children.clear();
     this.pendingSpawns.clear();
+    this.claimedSpawnToolIds.clear();
     this.observedManageKills.clear();
   }
 }

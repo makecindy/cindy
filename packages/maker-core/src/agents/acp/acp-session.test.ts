@@ -1237,6 +1237,85 @@ describe('openAcpSession handshake', () => {
     await ended;
   });
 
+  it('settles nested child invoke_subagent permissions, surfaces ID-less zero-tool answers, and kills pre-tool children', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      now: () => now,
+      permissionMode: 'bypassPermissions',
+    });
+    const outerUuid = '88888888-aaaa-4bbb-8ccc-888888888888';
+    const killedEarlyUuid = '99999999-aaaa-4bbb-8ccc-999999999999';
+
+    session.send({ type: 'user', content: 'run nested, reasoning-only, and early-killed spawns' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const nestedPerm = await agent.requestPermission({
+      toolCall: {
+        toolCallId: `${outerUuid}:call_nested_spawn`,
+        name: 'invoke_subagent',
+        title: 'invoke_subagent',
+        rawInput: { TypeName: 'research', Role: 'Inner', Prompt: 'Check inner' },
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(nestedPerm).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${outerUuid}:call_nested_spawn`,
+      title: 'invoke_subagent',
+      status: 'completed',
+      rawOutput: 'nested done',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_reasoning_only',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Reasoner', Prompt: 'Answer directly' },
+      status: 'completed',
+      rawOutput: 'Direct reasoning answer',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_killed_early',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Early Killed', Prompt: 'Will be killed before tools' },
+      rawOutput: { conversationId: killedEarlyUuid },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_kill_early_cmd',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill', ConversationIds: [killedEarlyUuid] },
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+
+    expect(events.some(
+      event =>
+        event.type === 'tool_result_full'
+        && (event.data as AcpRecord).toolUseId === 'call_reasoning_only'
+        && String((event.data as AcpRecord).fullText ?? '').includes('Direct reasoning answer'),
+    )).toBe(true);
+    const earlyKilledUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Early Killed');
+    expect(earlyKilledUpdates.at(-1)).toMatchObject({ provider: 'acp', status: 'stopped' });
+    expect(earlyKilledUpdates.some(u => u.status === 'completed')).toBe(false);
+  });
+
   it.each([
     ['local', ''],
     ['remote', ''],

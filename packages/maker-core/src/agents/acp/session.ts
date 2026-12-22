@@ -2059,35 +2059,33 @@ export class AcpSession {
         }
       : update;
     if (this.subagents.handle(this.id, params.sessionId, subagentUpdate, replay) || params.sessionId !== this.id) {
-      if (!rootTrackedTool) {
-        if (
-          !replay
-          && this.turn
-          && !this.turn.compaction
-          && this.turnChangeCapture
-          && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
-        ) {
-          const toolCallId = asNonEmptyString(update.toolCallId);
-          const child = toolCallId ? this.subagents.resolveChild(params.sessionId, toolCallId) : undefined;
-          const merged = child && toolCallId ? child.translator.getToolCall(toolCallId) : undefined;
-          if (child && merged) {
-            const scopedId = child.taskId + '/' + merged.toolCallId;
-            const captureId =
-              this.reliablePathsByTool.has(scopedId)
-              || this.targetsByTool.has(scopedId)
-              || this.rejectedTools.has(scopedId)
-              || !(
-                this.reliablePathsByTool.has(merged.toolCallId)
-                || this.targetsByTool.has(merged.toolCallId)
-                || this.rejectedTools.has(merged.toolCallId)
-              )
-                ? scopedId
-                : merged.toolCallId;
-            this.captureFromToolCallUpdate({ ...merged, toolCallId: captureId });
-          }
+      if (
+        !replay
+        && this.turn
+        && !this.turn.compaction
+        && this.turnChangeCapture
+        && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+      ) {
+        const toolCallId = asNonEmptyString(update.toolCallId);
+        const child = toolCallId ? this.subagents.resolveChild(params.sessionId, toolCallId) : undefined;
+        const merged = child && toolCallId ? child.translator.getToolCall(toolCallId) : undefined;
+        if (child && merged) {
+          const scopedId = child.taskId + '/' + merged.toolCallId;
+          const captureId =
+            this.reliablePathsByTool.has(scopedId)
+            || this.targetsByTool.has(scopedId)
+            || this.rejectedTools.has(scopedId)
+            || !(
+              this.reliablePathsByTool.has(merged.toolCallId)
+              || this.targetsByTool.has(merged.toolCallId)
+              || this.rejectedTools.has(merged.toolCallId)
+            )
+              ? scopedId
+              : merged.toolCallId;
+          this.captureFromToolCallUpdate({ ...merged, toolCallId: captureId });
         }
-        return;
       }
+      return;
     }
     switch (update.sessionUpdate) {
       case 'config_option_update':
