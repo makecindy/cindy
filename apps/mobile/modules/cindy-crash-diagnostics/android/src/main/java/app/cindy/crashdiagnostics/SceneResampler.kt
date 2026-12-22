@@ -21,7 +21,7 @@ internal class SceneResampler(
       if (background) {
         val now = clock()
         val elapsed = CrashScene.reportedBackgroundMs(work, now)
-        val restarted = states != session || (elapsed != null && reported?.let { elapsed < it } == true)
+        val restarted = states != session || (elapsed != null && reported?.let { elapsed <= it } == true)
         since = CrashScene.backgroundSince(since.takeUnless { restarted }, work, now)
         reported = elapsed ?: reported.takeUnless { restarted }
         session = states

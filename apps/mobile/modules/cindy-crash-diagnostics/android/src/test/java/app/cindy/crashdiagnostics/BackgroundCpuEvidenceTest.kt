@@ -279,6 +279,21 @@ class BackgroundCpuEvidenceTest {
   }
 
   @Test
+  fun restartsTheWindowOnEveryFreshBackgroundSessionEvenWhenTheTrailAndReportRepeat() {
+    val clock = FakeScheduler()
+    clock.update("active>background", "2uuuuuuu:0")
+    clock.update("background>active>background", "2uuuuuuu:0")
+    repeat(5) { assertTrue(clock.runNext()) }
+    assertEquals("2uuuuuuu:300000", clock.resampled.last())
+    clock.update("background>active>background", "2uuuuuuu:0")
+    assertTrue(clock.runNext())
+    assertEquals("2uuuuuuu:60000", clock.resampled.last())
+    clock.update("background>active>background", "2uuuuuuu:0")
+    assertTrue(clock.runNext())
+    assertEquals("2uuuuuuu:60000", clock.resampled.last())
+  }
+
+  @Test
   fun measuresBackgroundTimeAndTheLimitAcrossDeepSleep() {
     val clock = FakeScheduler()
     clock.update("background", "2uuuuuuu:0")
