@@ -1406,6 +1406,104 @@ describe('model advanced editor', () => {
     }
   });
 
+  const windowSource = (id: string) => ({ ...provider, id, source: 'user', agents: ['codex', 'pi'], routing: {} }) as ProviderView;
+  const windowDrawer = (codex: Partial<CatalogModel>, pi: Partial<CatalogModel>, id = 'relay') => (
+    <ModelAdvancedDrawer provider={windowSource(id)} row={{ id: model.id, name: model.name, avail: ['codex', 'pi'],
+      byAgent: { codex: { ...model, ...codex }, pi: { ...model, ...pi } } }} open onOpenChange={vi.fn()}
+      pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />
+  );
+  const currentLine = () => screen.getByText(/contextLimitRoute/).textContent;
+
+  it('dashes the current window when saved engine windows differ and keeps each real value', () => {
+    mocks.limit = 1_004_000;
+    mocks.mixed = true;
+    render(windowDrawer({ contextWindowOverride: 1_004_000 }, { contextWindow: 1_000_000 }));
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute —');
+    expect(screen.getByTitle('1,004,000')).toBeTruthy();
+    expect(screen.getByTitle('1M')).toBeTruthy();
+    expect(input.value).toBe('1004000');
+    fireEvent.blur(input);
+    expect(mocks.setLimit).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: 'invalid' } });
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute —');
+    fireEvent.change(input, { target: { value: '600K' } });
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute 600,000');
+    fireEvent.blur(input);
+    expect(mocks.setLimit).toHaveBeenCalledExactlyOnceWith(600_000);
+  });
+
+  it.each([
+    ['a Codex default', 'relay', {}, { contextWindowOverride: 525_000 }],
+    ['equal engine windows', 'relay', { contextWindowOverride: 272_000 }, {}],
+    ['an unknown engine window', 'relay', { contextWindowOverride: 525_000 }, { contextWindow: 0 }],
+    ['a managed llama.cpp source', 'llama-cpp', { contextWindowOverride: 525_000 }, {}],
+    ['a local runtime source', 'ollama', { contextWindowOverride: 525_000 }, {}],
+  ] as const)('keeps the numeric current window for %s', (_name, id, codex, pi) => {
+    mocks.limit = 525_000;
+    mocks.mixed = true;
+    render(windowDrawer(codex, pi, id));
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute 525,000');
+  });
+
+  it('keeps the numeric current window for a subscription plan', () => {
+    mocks.limit = 525_000;
+    mocks.mixed = true;
+    const id = 'zhipu-coding-plan-cn';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+    const source = { ...buildUserProvider({ id: 'glm-plan', name: 'GLM', runtimes: {
+      codex: { ...preset.runtimes.codex!, catalogPresetId: id, models: [{ id: 'glm-test', name: 'GLM' }] },
+      'claude-code': { ...preset.runtimes['claude-code']!, catalogPresetId: id, models: [{ id: 'glm-test', name: 'GLM' }] },
+    } }), connected: true } as ProviderView;
+    render(<ModelAdvancedDrawer provider={source} row={{ id: 'glm-test', name: 'GLM', avail: ['codex', 'claude-code'],
+      byAgent: {
+        codex: { ...source.models.codex![0]!, contextWindowOverride: 525_000 },
+        'claude-code': { ...source.models['claude-code']![0]!, contextWindowOverride: 750_000 },
+      } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false} />);
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute 525,000');
+  });
+
+  it.each([
+    ['dashes conflicting known windows beside a Codex default', 525_000, { contextWindowOverride: 525_000 }, {}, '—', ['272K', '525K', '272K']],
+    ['keeps exact known values beside a Codex default', 1_004_000, { contextWindowOverride: 1_004_000 }, { contextWindow: 1_000_000 }, '—', ['272K', '1,004,000', '1M']],
+    ['keeps the number for equal known windows beside a Codex default', 525_000, { contextWindowOverride: 525_000 }, { contextWindowOverride: 525_000 }, '525,000', ['272K', '525K', '525K']],
+    ['keeps the number without any custom override', 525_000, { contextWindow: 525_000 }, {}, '525,000', ['272K', '525K', '272K']],
+  ] as const)('%s', (_name, limit, claude, pi, current, titles) => {
+    mocks.limit = limit;
+    mocks.mixed = true;
+    const agents: ProviderView['agents'] = ['codex', 'claude-code', 'pi'];
+    const base = { ...model, contextWindow: 272_000 };
+    render(<ModelAdvancedDrawer provider={{ ...provider, id: 'relay', source: 'user', agents, routing: {} }}
+      row={{ id: model.id, name: model.name, avail: agents,
+        byAgent: { codex: base, 'claude-code': { ...base, ...claude }, pi: { ...base, ...pi } } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false} />);
+    expect(currentLine()).toBe(`settings.providers.models.advanced.contextLimitRoute ${current}`);
+    expect([...document.querySelectorAll('span[title]')].map(node => node.getAttribute('title'))).toEqual(titles);
+    expect(mocks.setLimit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['dashes a known conflict beside an unknown window', 0, 1_000_000, '—', ['1,004,000', '1M', '']],
+    ['dashes a known conflict beside an invalid window', Number.NaN, 1_000_000, '—', ['1,004,000', '1M', '']],
+    ['keeps the number for equal known windows beside an unknown window', 0, 1_004_000, '1,004,000', ['1M', '1M', '']],
+  ] as const)('%s', (_name, unknown, known, current, titles) => {
+    mocks.limit = 1_004_000;
+    mocks.mixed = true;
+    const agents: ProviderView['agents'] = ['codex', 'claude-code', 'pi'];
+    render(<ModelAdvancedDrawer provider={{ ...provider, id: 'relay', source: 'user', agents, routing: {} }}
+      row={{ id: model.id, name: model.name, avail: agents, byAgent: {
+        codex: { ...model, contextWindowOverride: 1_004_000 },
+        'claude-code': { ...model, contextWindow: known },
+        pi: { ...model, contextWindow: unknown },
+      } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false} />);
+    expect(currentLine()).toBe(`settings.providers.models.advanced.contextLimitRoute ${current}`);
+    expect([...document.querySelectorAll('span[title]')].map(node => node.getAttribute('title'))).toEqual(titles);
+    expect(mocks.setLimit).not.toHaveBeenCalled();
+  });
+
   it('allows an intentional override above the maximum and rejects invalid input', () => {
     draw();
     const input = screen.getByRole('textbox', {
