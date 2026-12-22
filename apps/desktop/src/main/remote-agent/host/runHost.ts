@@ -371,6 +371,7 @@ function localGroupMember(providerId: string): GroupRelayMember {
 }
 
 export interface GroupRelayLoad {
+  assertOpen?(providerId: string, member: GroupRelayMember, reshareKey?: string): void;
   setRunning(running: boolean): void;
   release(): void;
 }
@@ -3219,7 +3220,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       member = null;
       const trace = run.switchTrace;
       trace?.selectTarget(current.agentDeviceId === run.switchTraceSourceDeviceId ? 'same-device' : 'other-device');
-      const connection = relayDeps.connect(current.agentDeviceId);
+      let connection: ReturnType<RemoteAgentGroupRelayDeps['connect']>;
+      try {
+        connection = relayDeps.connect(current.agentDeviceId);
+      } catch (error) {
+        reserved?.release();
+        throw error;
+      }
       const load = reserved ?? relayDeps.trackRun(groupProviderId, current.memberKey);
       reserved = undefined;
       const backend: RelayBackend = {
@@ -3413,6 +3420,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (run.hostSessionId) await recordRelayDevice(run.controller, run.hostSessionId, current.agentDeviceId);
         if (run.closing) return;
         options.assertRelayResumeCurrent?.();
+        load.assertOpen?.(groupProviderId, current, reshareKeyForGuest(run.controller));
         openSent = true;
         await deps.groupRelay?.bindFastPolicy?.({ group: groupProviderId, deviceId: current.agentDeviceId,
           sessionId: relaySessionIdFor(run.controller, payload.sessionId), relay: relayKeyFor(run.controller) });
@@ -3421,9 +3429,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         relayed.personal = await adaptManagedSkillsForMember(relayed.personal, caps.managedSkills?.digests, run.trust === 'guest');
         if (run.closing) return;
         const assertRelayResumeCurrent = options.assertRelayResumeCurrent;
-        const requireActive = assertRelayResumeCurrent && (() => {
+        const requireActive = (assertRelayResumeCurrent || load.assertOpen) && (() => {
           if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'the task has ended');
-          assertRelayResumeCurrent();
+          assertRelayResumeCurrent?.();
+          load.assertOpen?.(groupProviderId, current, reshareKeyForGuest(run.controller));
         });
         const started = await backend.client.open(run.kind, relayed, requireActive, trace && (() => {
           trace.downstream(backend.client.runId);
@@ -4782,6 +4791,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 return await generate(request, assertRoute, signal);
               }
               const { invoke } = groupRelay.connect(plan.agentDeviceId);
+              const preSend = plan.load?.assertOpen && (() => {
+                assertRoute();
+                plan.load?.assertOpen?.(request.providerId, plan, reshareKey);
+              });
               const supportsImage = await RemoteAgentRunClient.caps(invoke).then(caps =>
                 caps.sharedImageGeneration && (plan.providerId !== 'openai' || caps.sharedBuiltinOpenAiImage), () => false);
               if (!supportsImage) {
@@ -4793,6 +4806,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               assertResultRoute = assertRoute;
               return await generateSharedImage(command => {
                 assertRoute();
+                if (command.action === 'start' && preSend) return invoke([command], { preSend });
                 return invoke([command]);
               }, {
                 ...request, providerId: plan.providerId, model: plan.imageModelId ?? request.model, relay: relayKeyFor(controller),
@@ -4925,6 +4939,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 return await runLocalDecision(assertRoute);
               }
               const { invoke } = groupRelay.connect(plan.agentDeviceId);
+              const preSend = plan.load?.assertOpen && (() => {
+                assertRoute();
+                plan.load?.assertOpen?.(request.providerId, plan, reshareKey);
+              });
               const forwardedRelay = relayKeyFor(controller);
               const supportsDecisions = await RemoteAgentRunClient.caps(invoke).then(caps => caps.decisions === true, () => false);
               const memberModels = supportsDecisions
@@ -4957,6 +4975,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 } else {
                   assertRoute();
                 }
+                if (command.action === 'start' && preSend) return invoke([command], { preSend });
                 return invoke([command]);
               }, {
                 ...request,

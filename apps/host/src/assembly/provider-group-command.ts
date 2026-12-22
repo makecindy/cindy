@@ -40,6 +40,7 @@ export interface HostProviderGroupCommandSources {
   invokeRemoteAgent: GroupFastPolicySyncPorts['invoke'];
   selfDeviceId(): string | null;
   notifyFastPolicyChanged(): Promise<unknown>;
+  shareChanged?(providerId: string): void;
   cutover: HostProviderGroupCutoverPorts;
 }
 
@@ -117,6 +118,7 @@ export function createHostProviderGroupCommand(sources: HostProviderGroupCommand
       fastPolicyPending: providerId => fastPolicy.pending(providerId),
       notifyShareCatalogChanged: cutover.notifyShareCatalogChanged,
       reshare: cutover.reshare,
+      ...(sources.shareChanged ? { onGroupChanged: sources.shareChanged } : {}),
     },
     accounts: {
       probeAccount: (id, agent, control) => sources.accounts.probeAccount(id, agent, control),

@@ -77,7 +77,7 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
   const listKey = (received: boolean, route?: AgentNetSharingRoute | null) =>
     (received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH) + (route ? listIdentityKey(route) : ':legacy:' + deps.endpoint());
 
-  async function aggregate(received: boolean, legacy: () => Promise<unknown>, scope: { isCurrent(): boolean }, onFresh?: () => void) {
+  async function aggregate(received: boolean, legacy: () => Promise<unknown>, scope: { isCurrent(): boolean }, onFresh?: (sources: ReadonlySet<string>) => void) {
     const path = received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH;
     const requested = { wall: Date.now(), mono: performance.now() };
     const current = state();
@@ -315,7 +315,8 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
       }
     }
     assertListScope();
-    if (received && !vaultSkipped && active.length > 0 && active.every(({ i }) => values[i].status === 'fulfilled')) onFresh?.();
+    const fresh = new Set(active.filter(({ i }) => values[i].status === 'fulfilled').map(({ source }) => source.key));
+    if (received && !vaultSkipped && fresh.size > 0) onFresh?.(fresh);
     return { shares: [...rows.values()], unavailableShareIds: [...unavailable], shareBudgets, authorityCurrent,
       authoritySource: (shareId: string) => owners.get(shareId),
       authorityConfirmed: (sourceKey: string) => confirmed.has(sourceKey),
@@ -355,7 +356,16 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
     } : undefined, memberId);
   }
 
-  return { aggregate, invalidate, forgetMember, captureMemberCommit, epoch: (): object | null => live() };
+  function sources(received: boolean): ReadonlyMap<string, string> {
+    const path = received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH, owners = new Map<string, string>();
+    for (const [key, items] of live()?.lists ?? []) {
+      if (key.startsWith(path + '[') || key.startsWith(path + ':')) for (const item of items) if (!owners.has(item.shareId)) owners.set(item.shareId, key);
+    }
+    return owners;
+  }
+  const sourceOf = (received: boolean, shareId: string) => sources(received).get(shareId);
+
+  return { aggregate, invalidate, forgetMember, captureMemberCommit, sources, sourceOf, epoch: (): object | null => live() };
 }
 
 type HostAgentNetShareRoutes = ReturnType<typeof createHostAgentNetShareRoutes>;

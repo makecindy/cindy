@@ -616,6 +616,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     identity: id => { const ghost = getGhost(id); return current() && !pausedReason() && !suspended.has(id) && ghost?.approval.state === 'approved'
       ? { owner, revision: ghost.approval.revision } : null; },
     invalidate: id => {
+      pipeQueries.cancelMediaPreferences(id);
       options.invalidateFileConfirmations(id);
       options.pluginWindowPrompts?.invalidatePlugin(id);
       agentRequests.invalidatePlugin(id);
@@ -1096,7 +1097,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     onStateChanged: (id, state) => {
       cardDelivery.stateChanged(id, state);
-      if (state !== 'running' && state !== 'starting') disposeRuntimeHostServices(id);
+      if (state !== 'running' && state !== 'starting') {
+        pipeQueries.cancelMediaPreferences(id);
+        disposeRuntimeHostServices(id);
+      }
       routineEvents.stateChanged(id, state);
       dispatcher?.onRuntimeState(id, state); publish('ghosts:runtime-changed', { states: runtime.listStates() });
     } });

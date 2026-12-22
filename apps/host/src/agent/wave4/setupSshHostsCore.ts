@@ -1,7 +1,9 @@
 import { hostKeyId, type HostConfig } from '@cindy/maker-remote-ssh';
 import type { SetupSnapshotSshHost } from '@cindy/device-link';
 import { normalizeAddInput } from '../../../../desktop/src/main/remote-ssh/sshDirectoryActionsCore.js';
+import path from 'node:path';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { generateSetupSshKey } from '../../../../desktop/src/main/setup-migration/setupSshKey.js';
 
 export interface SetupSshHostPorts {
   hydrate(): Promise<void>;
@@ -122,4 +124,9 @@ export function createSetupSshHostWriter(ports: SetupSshHostPorts, check: () => 
       }
     },
   };
+}
+
+export function setupSshKeyGenerator(homeDir: string, generate = generateSetupSshKey) {
+  const directory = path.join(homeDir, '.ssh');
+  return (check: () => void) => generate(check, directory);
 }

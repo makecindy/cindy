@@ -130,6 +130,7 @@ vi.mock('../ScheduleChips', async (importOriginal) => ({
 }));
 
 import { ScheduleFormDialog } from '../ScheduleFormDialog';
+import { updateScheduleOnDevice } from '../../lib/schedulerTransport';
 
 function schedule(patch: Partial<Schedule> = {}): Schedule {
   return { id: 'schedule', name: 'Test', prompt: 'Check work', agentKind: 'codex',
@@ -213,6 +214,22 @@ it('saves the selected Worker ID from the owning-task picker', async () => {
   await waitFor(() => expect(h.onSubmit).toHaveBeenCalledWith(
     expect.objectContaining({ targetSessionId: 'worker-b' }), true,
   ));
+});
+
+it('does not send clears for a binding or model group the opened remote automation never had', async () => {
+  const invoke = vi.fn(async () => ({}));
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  const initial = schedule();
+  const h = mount(initial);
+  h.save();
+  await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(1));
+  const submitted = h.onSubmit.mock.calls[0][0] as Record<string, unknown>;
+  expect(Object.prototype.hasOwnProperty.call(submitted, 'targetSessionId')).toBe(true);
+  expect(Object.prototype.hasOwnProperty.call(submitted, 'modelGroup')).toBe(true);
+  await updateScheduleOnDevice('dev-a', initial.id, submitted, initial);
+  const wire = JSON.parse(JSON.stringify(invoke.mock.calls))[0][2][1];
+  expect(wire).not.toHaveProperty('targetSessionId');
+  expect(wire).not.toHaveProperty('modelGroup');
 });
 
 it('keeps the saved sender visible but does not offer an unavailable group sender', async () => {
