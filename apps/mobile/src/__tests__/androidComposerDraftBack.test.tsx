@@ -94,7 +94,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   multiRemove: async (ks: string[]) => { ks.forEach(k => env.storage.delete(k)); },
 } }));
 
-const source = readFileSync('app/sessions/[sessionId].tsx', 'utf8');
+const source = readFileSync('app/sessions/[sessionId].tsx', 'utf8').replace(/\r\n/g, '\n');
 const extract = (start: string, end: string, lead = '') => {
   const a = source.indexOf(start);
   const b = source.indexOf(end, a + start.length);
