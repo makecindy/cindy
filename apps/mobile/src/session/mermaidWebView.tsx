@@ -285,17 +285,33 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   );
 });
 
-export async function writeMermaidExportPngTemp(base64: string): Promise<string | null> {
+export interface MermaidExportTemp {
+  uri: string;
+  release(): void;
+}
+
+export async function writeMermaidExportPngTemp(base64: string): Promise<MermaidExportTemp | null> {
+  let temporary: MermaidExportTemp | undefined;
+  let complete = false;
   try {
     const dir = new Directory(Paths.cache, EXPORT_TMP_DIR_NAME);
     dir.create({ intermediates: true, idempotent: true });
     const unique = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const file = new File(dir, `chart-${unique}.png`);
+    temporary = {
+      uri: file.uri,
+      release() {
+        try { if (file.exists) file.delete(); } catch { }
+      },
+    };
     const FileSystem = await import('expo-file-system/legacy');
     await FileSystem.writeAsStringAsync(file.uri, base64, { encoding: FileSystem.EncodingType.Base64 });
-    return (file.size ?? 0) > 0 ? file.uri : null;
+    complete = (file.size ?? 0) > 0;
+    return complete ? temporary : null;
   } catch {
     return null;
+  } finally {
+    if (!complete) temporary?.release();
   }
 }
 
