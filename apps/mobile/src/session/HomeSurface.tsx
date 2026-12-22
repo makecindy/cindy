@@ -484,6 +484,7 @@ const HOME_SEARCH_PULL_DISTANCE = 48;
 const LIST_LIMIT = 200;
 const HOME_DEVICE_HYDRATE_CONCURRENCY = 2;
 const EMPTY_DEVICES: DeviceView[] = [];
+const EMPTY_SESSIONS: readonly RemoteSession[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 export const PROJECT_PREVIEW_LIMIT = 5;
 const PROJECT_CHILD_WINDOW_THRESHOLD = 20;
@@ -2802,8 +2803,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     liveActivityIndex,
     effectiveScheduleIndex,
   ]);
-  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } =
-    useOrcaQuestionRows(sessions, homeStatusVersion, isOrcaLeadVisible);
+  const displayQuestions = useOrcaQuestionRows(sessions, homeStatusVersion, isOrcaLeadVisible);
   const orcaLeadFollowingKeysRaw = useMemo(
     () => collectMobileOrcaLeadFollowingKeys(sessions, id => scheduleIndex.get(id)?.hasActiveFollowUp === true),
     [sessions, scheduleIndex],
@@ -2813,8 +2813,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     (a, b) => a.size === b.size && [...a].every((key) => b.has(key)),
   );
   orcaLeadFollowingKeysRef.current = orcaLeadFollowingKeys;
-  const homeSessions = useMemo(() => excludeOrcaWorkerSessions(sessions, visibleWorkerIds), [sessions, visibleWorkerIds]);
-  const identity = useMemo(() => homeSearchDeviceIdentity(deviceModels, homeSessions), [deviceModels, homeSessions]);
+  const displaySessions = useMemo(() => excludeOrcaWorkerSessions(sessions, displayQuestions.visibleWorkerIds),
+    [sessions, displayQuestions.visibleWorkerIds]);
+  const identity = useMemo(() => homeSearchDeviceIdentity(deviceModels, displaySessions), [deviceModels, displaySessions]);
   const searchDeviceScope = useMemo(() => ({
     selectedDeviceId, revokedDeviceIds: revokedDevices, identity,
   }), [selectedDeviceId, revokedDevices, identity]);
@@ -2874,6 +2875,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     : undefined,
   [filterWithoutQuery, homeSearchOrigins, indexedSearch.agentFilter,
     indexedSearch.lastActivityFilter, indexedSearch.physicalProjectSelection, sharedSearchOwners, searchProjects, searchDeviceScope, searchStatusFilter, searchFilterTick]);
+  const filteredQuestions = useOrcaQuestionRows(
+    homeSearchSessionFilter ? sessions : EMPTY_SESSIONS, homeStatusVersion, isOrcaLeadVisible, homeSearchSessionFilter,
+  );
+  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } = homeSearchSessionFilter ? filteredQuestions : displayQuestions;
+  const homeSessions = useMemo(() => homeSearchSessionFilter
+    ? excludeOrcaWorkerSessions(sessions, visibleWorkerIds)
+    : displaySessions, [homeSearchSessionFilter, sessions, visibleWorkerIds, displaySessions]);
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
   const searchFilterA11y = t('devices.list.search.filterAria', {
     agent: t(`devices.list.search.filter.agent.${indexedSearch.agentFilter}`),

@@ -3,7 +3,10 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observeDirectoryBudgetExpiry } from '@/device-link/devices';
-import { buildMobileHomePresentation } from '@/session/mobileHome';
+import { buildMobileHomePresentation, excludeOrcaWorkerSessions, mobileHomeSessionItems } from '@/session/mobileHome';
+import type { RemoteSession } from '@/session/types';
+import { useOrcaQuestionRows } from '@/session/orcaQuestionRows';
+import { applyHomeContentFilters, createOrcaLeadHomeVisibilityPredicate } from '@/session/homeContentFilters';
 import { remoteSessionStore as store } from '@/session/remoteSessionStore';
 import { HomeViewSession } from '@/session/homeViewSession';
 import { taskListSessionTarget } from '@/session/sessionDrawerNavigation';
@@ -121,6 +124,75 @@ async function start() {
     await vi.advanceTimersByTimeAsync(250);
   });
 }
+it('keeps one reachable remote question when empty Home filters hide or restore the Lead', async () => {
+  const lead: RemoteSession = {
+    id: 'lead', orcaRole: 'lead', agentKind: 'codex', title: 'Lead', userId: 'u', model: 'x',
+    permissionMode: 'default', fastMode: false, effort: 'medium', workspaceKind: 'project', workingDir: '/repo',
+    status: 'active', userSendAt: null, createdAt: '2026-09-01', updatedAt: '2026-09-01',
+    deviceLinkDeviceId: 'mac', deviceLinkDeviceName: 'Mac',
+  };
+  const worker: RemoteSession = {
+    ...lead, id: 'worker', orcaRole: null, agentKind: 'cc' as const, deviceLinkDeviceId: 'pc', deviceLinkDeviceName: 'PC',
+    orcaRemoteLead: { leadDeviceId: 'mac', leadDeviceName: 'Mac', leadSessionId: lead.id, leadTitle: 'Lead', workerLabel: 'dev' },
+  };
+  const origins = [{ deviceId: 'mac', deviceName: 'Mac', reachable: true }, { deviceId: 'pc', deviceName: 'PC', reachable: true }];
+  const nowMs = Date.now();
+  store.setDeviceSessions('mac', 'Mac', [lead]);
+  store.setDeviceSessions('pc', 'PC', [worker]);
+  const sessions = store.getHomeSessions();
+  store.setPendingInteractions(worker.id, [{ request: { kind: 'ask_user_question', requestId: 'pending' } }], { deviceId: 'pc' });
+  let visible: [string, number | undefined][] = [];
+  let target: ReturnType<typeof taskListSessionTarget> = null;
+  let forwarded: string | undefined;
+  function Home({ ccOnly = false, revoked = '' }) {
+    const filters = { projects: 'all' as const, vendor: ccOnly ? ['cc' as const] : 'all' as const, lastActivity: 'all' as const };
+    search = useConversationSearch({ enabled: true, origins, projects: [] });
+    const sessionFilter = !search.query.trim() && search.activeFilterCount
+      ? createHomeSearchSessionFilter(origins, { agentKind: search.agentFilter }, nowMs, {
+        projects: 'all', deviceScope: { revokedDeviceIds: new Set([revoked]) },
+      }) : undefined;
+    const isVisible = createOrcaLeadHomeVisibilityPredicate({ selectedDeviceId: null, filters, nowMs });
+    const rows = useOrcaQuestionRows(sessions, 1, isVisible, sessionFilter);
+    const home = buildMobileHomePresentation({
+      sessions: excludeOrcaWorkerSessions(sessions, rows.visibleWorkerIds),
+      sessionFilter, pendingInteractionIndex: rows.pendingInteractionIndex, now: nowMs,
+    });
+    const items = mobileHomeSessionItems(applyHomeContentFilters(home, filters, nowMs));
+    visible = items.map(item => [item.session.id, rows.pendingInteractionIndex.get(item.session.id)]);
+    forwarded = rows.workerTargets.current.get(lead.id)?.id;
+    const item = items[0];
+    target = item ? taskListSessionTarget({ ...item, session: rows.workerTargets.current.get(item.session.id) ?? item.session }, () => null) : null;
+    return null;
+  }
+  function check(row: string) {
+    expect(visible).toEqual([[row, 1]]);
+    expect(forwarded).toBe(row === lead.id ? worker.id : undefined);
+    expect(target).toMatchObject({ sessionId: worker.id, deviceId: 'pc' });
+  }
+  try {
+    await act(async () => root.render(<Home />));
+    check(lead.id);
+    act(() => search.setAgentFilter('cc'));
+    check(worker.id);
+    act(() => search.setQuery('needle'));
+    check(lead.id);
+    act(() => search.setQuery('  '));
+    check(worker.id);
+    act(() => search.setAgentFilter('codex'));
+    check(lead.id);
+    act(() => search.setAgentFilter('all'));
+    check(lead.id);
+    await act(async () => root.render(<Home ccOnly />));
+    check(worker.id);
+    act(() => search.setAgentFilter('cc'));
+    await act(async () => root.render(<Home revoked="pc" />));
+    expect(visible).toEqual([]);
+    expect(target).toBeNull();
+  } finally {
+    store.clear();
+  }
+});
+
 it('retains a project selection until the Home directory is ready', async () => {
   const retainedState = new HomeViewSession();
   retainedState.write('search.projectSelection', ['mac:/repo']);
