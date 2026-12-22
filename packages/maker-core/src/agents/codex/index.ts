@@ -246,6 +246,7 @@ import {
   readCodexSubagentSpawnRegistration,
   type CodexRuntimeState,
 } from './translator.js';
+import { createRolloutPlanPoller } from './rollout-plan-poller.js';
 import {
   createSubagentLiveCardTracker,
   type SubagentLiveCardUpdate,
@@ -10923,83 +10924,56 @@ assertRouteCurrent();
       stopActiveRolloutPlanFallback();
       seenRolloutPlanCallIds.clear();
 
-      let stopped = false;
       let timer: ReturnType<typeof setInterval> | null = null;
-      let rolloutPath = '';
-      let offset = 0;
-      let remainder = '';
 
-      const scanText = (text: string, allowFallbackTurnId: boolean): void => {
-        const lines = `${remainder}${text}`.split(/\r?\n/);
-        remainder = lines.pop() ?? '';
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          let entry: unknown;
-          try {
-            entry = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          const parsed = extractRolloutUpdatePlanFunctionCallEvent(
-            entry,
-            allowFallbackTurnId ? turnId : undefined,
-            { requireTurnId: true },
-          );
-          if (!parsed) continue;
-          if (parsed.turnId && shouldIgnoreStaleTurnEvent(parsed.turnId)) continue;
-          if (parsed.turnId && parsed.turnId !== turnId) continue;
-          if (parsed.callId) {
-            if (seenRolloutPlanCallIds.has(parsed.callId)) {
-              continue;
-            }
-            seenRolloutPlanCallIds.add(parsed.callId);
-          }
-          const input = parsed.event.data as { input?: { plan?: unknown } };
-          if (parsed.turnId && Array.isArray(input.input?.plan)) {
-            latestPlanByTurn.set(
-              parsed.turnId,
-              input.input.plan as TurnPlanUpdatedNotification['params']['plan'],
-            );
-          }
-          eventQueue.push(parsed.event);
-        }
-      };
-
-      const poll = async (allowFallbackTurnId: boolean): Promise<void> => {
-        if (stopped || !rolloutPath) return;
-        let stat: Awaited<ReturnType<typeof fs.stat>>;
+      const handleRolloutLine = (line: string, allowFallbackTurnId: boolean): void => {
+        let entry: unknown;
         try {
-          stat = await fs.stat(rolloutPath);
+          entry = JSON.parse(line);
         } catch {
           return;
         }
-        if (stat.size < offset) {
-          offset = 0;
-          remainder = '';
+        const parsed = extractRolloutUpdatePlanFunctionCallEvent(
+          entry,
+          allowFallbackTurnId ? turnId : undefined,
+          { requireTurnId: true },
+        );
+        if (!parsed) return;
+        if (parsed.turnId && shouldIgnoreStaleTurnEvent(parsed.turnId)) return;
+        if (parsed.turnId && parsed.turnId !== turnId) return;
+        if (parsed.callId) {
+          if (seenRolloutPlanCallIds.has(parsed.callId)) {
+            return;
+          }
+          seenRolloutPlanCallIds.add(parsed.callId);
         }
-        if (stat.size === offset) return;
-
-        const length = stat.size - offset;
-        const buffer = Buffer.alloc(length);
-        let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
-        try {
-          handle = await fs.open(rolloutPath, 'r');
-          const read = await handle.read(buffer, 0, length, offset);
-          offset += read.bytesRead;
-          scanText(buffer.subarray(0, read.bytesRead).toString('utf8'), allowFallbackTurnId);
-        } catch (e) {
-          log.debug('rollout plan fallback poll failed', { error: String(e), threadId, turnId });
-        } finally {
-          try { await handle?.close(); } catch { }
+        const input = parsed.event.data as { input?: { plan?: unknown } };
+        if (parsed.turnId && Array.isArray(input.input?.plan)) {
+          latestPlanByTurn.set(
+            parsed.turnId,
+            input.input.plan as TurnPlanUpdatedNotification['params']['plan'],
+          );
         }
+        eventQueue.push(parsed.event);
       };
 
+      const poller = createRolloutPlanPoller({
+        onLine: handleRolloutLine,
+        onError: (e) => {
+          log.debug('rollout plan fallback poll failed', { error: String(e), threadId, turnId });
+        },
+      });
+
       stopRolloutPlanFallback = () => {
-        if (timer) clearInterval(timer);
-        stopped = true;
+        if (timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+        poller.stop();
       };
 
       void (async () => {
+        let rolloutPath: string;
         try {
           rolloutPath = await this.findRolloutPath(threadId, sessionRolloutPath, sessionCodexHome ?? undefined);
         } catch (e) {
@@ -11010,10 +10984,11 @@ assertRouteCurrent();
           });
           return;
         }
-        if (stopped) return;
-        await poll(false);
-        if (stopped) return;
-        timer = setInterval(() => void poll(true), 500);
+        if (poller.isStopped()) return;
+        poller.setPath(rolloutPath);
+        await poller.poll(false);
+        if (poller.isStopped()) return;
+        timer = setInterval(() => void poller.poll(true), 500);
       })();
     };
 
