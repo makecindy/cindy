@@ -111,28 +111,10 @@ const PERSONAL_ALLOWED_PREFIXES = [
   '.codex/skills/',
 ] as const;
 
-function bundleFingerprint(
-  items: readonly InspectedFile[],
-  personal: RemoteAgentWirePersonal,
-): string {
-  const hash = createHash('sha256');
-  for (const item of items) {
-    hash.update(item.scope).update('\0').update(item.path).update('\0').update(item.sha256).update('\0');
-  }
-  if (personal.instructions !== undefined) {
-    hash.update('instructions\0').update(personal.instructions).update('\0');
-  }
-  if (personal.managedSkills !== undefined) {
-    hash.update('managedSkills\0').update(JSON.stringify(personal.managedSkills)).update('\0');
-  }
-  return hash.digest('hex');
-}
-
 export class ControllerPersonalFileCache {
   private bucketId: string | null = null;
   private evictionSeq = 0;
   private readonly knownEntries = new Map<string, number>();
-  private lastFullBundleGzip: { key: string; bytes: number } | null = null;
 
   async prepare(
     personal: RemoteAgentWirePersonal,
@@ -303,17 +285,11 @@ export class ControllerPersonalFileCache {
       const candidateBytes = Buffer.byteLength(candidateJson, 'utf8');
       const extraPayloadBytes = Math.max(0, options?.extraPayloadBytes ?? 0);
       if (candidateBytes + extraPayloadBytes > REMOTE_AGENT_INLINE_PAYLOAD_BYTES) {
-        const bundleKey = bundleFingerprint(allInspected, personal);
-        const [candidateGz, fullGzBytes] = await Promise.all([
+        const [candidateGz, fullGz] = await Promise.all([
           gzipAsync(Buffer.from(candidateJson, 'utf8')),
-          this.lastFullBundleGzip?.key === bundleKey
-            ? Promise.resolve(this.lastFullBundleGzip.bytes)
-            : gzipAsync(Buffer.from(JSON.stringify(fullInlinePersonal), 'utf8')).then((buf) => {
-                this.lastFullBundleGzip = { key: bundleKey, bytes: buf.length };
-                return buf.length;
-              }),
+          gzipAsync(Buffer.from(JSON.stringify(fullInlinePersonal), 'utf8')),
         ]);
-        if (candidateGz.length >= fullGzBytes) {
+        if (candidateGz.length >= fullGz.length) {
           usedRefs = false;
           useFilesRefs = false;
           useManagedRefs = false;

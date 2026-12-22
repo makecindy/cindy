@@ -664,6 +664,60 @@ describe('ControllerPersonalFileCache', () => {
     expect(warmHybrid.usedRefs).toBe(false);
     expect(warmHybrid.personal.files).toEqual(hybridFiles);
   });
+
+  it('remeasures gzip size when only personal.memory or personal.permissions changes between opens', async () => {
+    const cache = new ControllerPersonalFileCache();
+    const capsCold = { version: 1 as const, maxBytes: 20 * 1024 * 1024 };
+    const capsWarm = { version: 1 as const, bucketId: BUCKET_1, evictionSeq: 0, maxBytes: 20 * 1024 * 1024 };
+    const boilerplate = 'Shared skill instructions and repeated boilerplate line.\n'.repeat(10);
+
+    const personalFiles = Array.from({ length: 511 }, (_, index) =>
+      wireFile(`.agents/skills/m${String(index).padStart(3, '0')}/SKILL.md`, `${boilerplate}id=${index}\n`),
+    );
+    const managedFiles = Array.from({ length: 2048 }, (_, index) =>
+      wireFile(`.agents/skills/cindy-mem/ref-${String(index).padStart(4, '0')}.md`, `${boilerplate}ref=${index}\n`),
+    );
+    const incompressibleMemory = Array.from({ length: 4800 }, (_, index) =>
+      createHash('sha256').update(`mem-${index}`).digest('hex'),
+    ).join('');
+    const incompressibleAllow = Array.from({ length: 4800 }, (_, index) =>
+      createHash('sha256').update(`perm-${index}`).digest('hex'),
+    );
+
+    const withLargeMemory: RemoteAgentWirePersonal = {
+      memory: incompressibleMemory,
+      files: personalFiles,
+      managedSkills: [{ command: 'cindy:mem', dir: '.agents/skills/cindy-mem' }],
+      managedFiles,
+    };
+    const coldMem = await cache.prepare(withLargeMemory, capsCold);
+    coldMem.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
+
+    const warmLargeMem = await cache.prepare(withLargeMemory, capsWarm);
+    expect(warmLargeMem.usedRefs).toBe(false);
+
+    const warmShortMem = await cache.prepare({ ...withLargeMemory, memory: 'short' }, capsWarm);
+    expect(warmShortMem.usedRefs).toBe(false);
+    expect(warmShortMem.personal.files).toEqual(personalFiles);
+    expect(warmShortMem.personal.managedFiles).toEqual(managedFiles);
+    expect(gzipSync(Buffer.from(JSON.stringify(warmShortMem.personal), 'utf8')).length).toBeLessThan(64 * 1024);
+
+    const withLargePermissions: RemoteAgentWirePersonal = {
+      permissions: { allow: incompressibleAllow },
+      files: personalFiles,
+      managedSkills: [{ command: 'cindy:mem', dir: '.agents/skills/cindy-mem' }],
+      managedFiles,
+    };
+    const warmLargePerm = await cache.prepare(withLargePermissions, capsWarm);
+    expect(warmLargePerm.usedRefs).toBe(false);
+
+    const warmShortPerm = await cache.prepare(
+      { ...withLargePermissions, permissions: { allow: ['Read'] } },
+      capsWarm,
+    );
+    expect(warmShortPerm.usedRefs).toBe(false);
+    expect(gzipSync(Buffer.from(JSON.stringify(warmShortPerm.personal), 'utf8')).length).toBeLessThan(64 * 1024);
+  });
 });
 
 describe('remote-agent personalFileCache roundtrip', () => {
