@@ -56,8 +56,8 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     sharedTaskTopics: (_id: string, topics: string[]) => topics, replayActiveSubscriptions: vi.fn(), shortDeviceRef: String,
     deviceName: () => 'test', app: { getVersion: () => '1' }, linkOpenCapabilities: () => [], CONTROLLER_CAPABILITIES: [],
     invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} }, linkedShareUpgrade: null,
-    sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, broadcast() {},
-    DEVICE_LINK_PUSH: {}, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
+    sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, broadcast: vi.fn(),
+    DEVICE_LINK_PUSH: { PEER_LINK_REOPENED: 'device-link:peer-link-reopened' }, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
   };
   const api = new Function(...Object.keys(deps), compiled + ';return { remoteBackgroundInvoke, remoteInvoke, remoteSubscribe, openRemoteLink, hasOutboundControlIntent, handleInboundControlFrame };')(...Object.values(deps));
   const read = (id = 'host') => api.remoteBackgroundInvoke(id, 'local-db:sessions:list', []);
@@ -287,4 +287,18 @@ it('does not turn unrelated denials into device revocations', async () => {
   await h.subscribe(providerShareHostPeer('share', 'host'));
   await h.api.remoteInvoke('host', 'maker:remote-agent:v1', []);
   expect(h.revoked.size).toBe(0);
+});
+
+it.each([false, true])('broadcasts peer-link-reopened only when openRemoteLink clears remote revocation (daemon=%s)', async (daemon) => {
+  const h = setup(daemon);
+  await h.api.openRemoteLink('host', { explicit: true });
+  expect(h.deps.broadcast).not.toHaveBeenCalledWith(h.deps.DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'host' });
+
+  h.revoke();
+  expect(h.revoked.has('host')).toBe(true);
+  h.deps.broadcast.mockClear();
+
+  await h.api.openRemoteLink('host', { explicit: true });
+  expect(h.revoked.has('host')).toBe(false);
+  expect(h.deps.broadcast).toHaveBeenCalledWith(h.deps.DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'host' });
 });

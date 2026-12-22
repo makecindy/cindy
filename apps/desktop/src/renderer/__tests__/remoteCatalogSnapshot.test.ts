@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { ensureProviderShareReceivedStarted, resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
 import * as providers from '@/hooks/useDeviceProviders';
+import { MODEL_CATALOG_TARGET_ACCESS_REVOKED } from '@/lib/invokeModelCatalog';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderShareCommand } from '../../shared/providerShare';
 import * as capabilities from '@/hooks/useAgentCapabilities';
@@ -14,6 +16,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   resetProviderShareStoreForTests();
+  revokedDevicesStore.clearAll();
   dataOwnerTesting.reset();
   vi.unstubAllGlobals();
 });
@@ -863,6 +866,75 @@ describe('unavailable routed share negative caching and recovery', () => {
     } finally {
       holdOldRefusal.resolve();
       off();
+    }
+  });
+
+  it('preserves healthy-host routed catalog A@C when direct peer A is revoked while settling A and B@A without invoking deviceLink', async () => {
+    const peerA = 'peer-a';
+    const peerB = 'peer-b';
+    const healthyHost = 'healthy-host';
+    const routeThroughHealthy = modelCatalogKey(peerA, healthyHost)!;
+    const routeThroughRevoked = modelCatalogKey(peerB, peerA)!;
+    const holdRouteRefresh = deferred();
+    let holdFirstHealthyRefresh = false;
+    let healthyReads = 0;
+
+    const invoke = vi.fn(async (device: string, channel: string, args: unknown[]) => {
+      if (device === healthyHost && channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+        healthyReads += 1;
+        if (holdFirstHealthyRefresh && healthyReads <= 8) await holdRouteRefresh.promise;
+        const req = args[0] as { channel?: string };
+        return req?.channel === 'maker:provider:list'
+          ? { providers: [{ id: 'via-healthy', name: 'Via Healthy', models: {}, agents: ['codex'], connected: true }] }
+          : { availableModels: [{ id: 'model-c', displayName: 'Model C', contextWindow: 128000, efforts: [], defaultEffort: null }], hasFastMode: false, effortLevels: [], permissionModes: [] };
+      }
+      if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+        const req = args[0] as { channel?: string };
+        return req?.channel === 'maker:provider:list'
+          ? { providers: [{ id: 'via-a', name: 'Via A', models: {}, agents: ['codex'], connected: true }] }
+          : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+      }
+      return channel === 'maker:provider:list'
+        ? { providers: [{ id: 'direct-a', name: 'Direct A', models: {}, agents: ['codex'], connected: true }] }
+        : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+    });
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+
+    const routedRevokedEvents = vi.fn();
+    const offHealthy = providers.subscribeDeviceProviders(routeThroughHealthy, vi.fn());
+    const offRevoked = providers.subscribeDeviceProviders(routeThroughRevoked, routedRevokedEvents);
+    try {
+      await refreshRemoteCatalogSnapshot(routeThroughHealthy);
+      await refreshRemoteCatalogSnapshot(routeThroughRevoked);
+      expect(providers.getCachedDeviceProviders(routeThroughHealthy)?.providers[0]?.id).toBe('via-healthy');
+      expect(providers.getCachedDeviceProviders(routeThroughRevoked)?.providers[0]?.id).toBe('via-a');
+
+      holdFirstHealthyRefresh = true;
+      const inFlightHealthy = refreshRemoteCatalogSnapshot(routeThroughHealthy);
+      await vi.waitFor(() => expect(healthyReads).toBe(8));
+      const queuedHealthy = refreshRemoteCatalogSnapshot(routeThroughHealthy);
+
+      invoke.mockClear();
+      routedRevokedEvents.mockClear();
+      revokedDevicesStore.markRevoked(peerA);
+      await refreshRemoteCatalogSnapshot(peerA);
+
+      expect(invoke.mock.calls.filter(([device]) => device === peerA)).toHaveLength(0);
+      expect(providers.getCachedDeviceProviders(routeThroughRevoked)).toBeNull();
+      expect(routedRevokedEvents.mock.calls.at(-1)?.[0]).toMatchObject({
+        status: 'error',
+        error: MODEL_CATALOG_TARGET_ACCESS_REVOKED,
+      });
+
+      holdFirstHealthyRefresh = false;
+      holdRouteRefresh.resolve();
+      await Promise.all([inFlightHealthy, queuedHealthy]);
+      expect(providers.getCachedDeviceProviders(routeThroughHealthy)?.providers[0]?.id).toBe('via-healthy');
+      expect(capabilities.getCachedCapabilities('codex', routeThroughHealthy)?.availableModels[0]?.id).toBe('model-c');
+    } finally {
+      holdRouteRefresh.resolve();
+      offHealthy();
+      offRevoked();
     }
   });
 });

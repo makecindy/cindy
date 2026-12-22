@@ -8,6 +8,7 @@ import {
   getDeviceCapabilitiesGeneration,
   getInterestedDeviceCapabilityTargets,
   getMountedControlledDeviceCapabilityTargets,
+  getRoutedAgentCapabilityGeneration,
   getRoutedCapabilityGeneration,
   hasDeviceCapabilitiesCachedOrInflight,
   prefetchDeviceCapabilities,
@@ -19,11 +20,16 @@ import {
   getDeviceProvidersGeneration,
   getInterestedDeviceProviderTargets,
   getMountedControlledDeviceProviderTargets,
+  getRoutedAgentProviderGeneration,
   getRoutedProviderGeneration,
   hasDeviceProvidersCachedOrInflight,
   isDeviceProvidersGenerationCurrent,
   prefetchDeviceProviders,
 } from '@/hooks/useDeviceProviders';
+import {
+  isModelCatalogTargetRevoked,
+  MODEL_CATALOG_TARGET_ACCESS_REVOKED,
+} from '@/lib/invokeModelCatalog';
 import {
   MODEL_CATALOG_SOURCE_UNAVAILABLE,
   clearRoutedCatalogNegativeCache,
@@ -103,14 +109,16 @@ export function retryProviderShareCatalog(deviceId: string): Promise<void> {
 
 function captureRouteEndpoints(deviceId: string): () => boolean {
   const route = parseModelCatalogKey(deviceId);
-  const endpoints = route ? [route.taskDeviceId, route.agentDeviceId].map(key => ({
-    key,
-    providers: getRoutedProviderGeneration(key),
-    capabilities: getRoutedCapabilityGeneration(key),
-  })) : [];
-  return () => endpoints.every(({ key, providers, capabilities }) =>
-    getRoutedProviderGeneration(key) === providers
-    && getRoutedCapabilityGeneration(key) === capabilities);
+  if (!route) return () => true;
+  const taskProviders = getRoutedProviderGeneration(route.taskDeviceId);
+  const taskCapabilities = getRoutedCapabilityGeneration(route.taskDeviceId);
+  const agentProviders = getRoutedAgentProviderGeneration(route.agentDeviceId);
+  const agentCapabilities = getRoutedAgentCapabilityGeneration(route.agentDeviceId);
+  return () =>
+    getRoutedProviderGeneration(route.taskDeviceId) === taskProviders
+    && getRoutedCapabilityGeneration(route.taskDeviceId) === taskCapabilities
+    && getRoutedAgentProviderGeneration(route.agentDeviceId) === agentProviders
+    && getRoutedAgentCapabilityGeneration(route.agentDeviceId) === agentCapabilities;
 }
 
 function getCurrentRefresh(deviceId: string) {
@@ -162,7 +170,10 @@ async function scheduleRefresh(
 }
 
 export function invalidateControlledCatalogRoutes(
-  taskDeviceId: string, catalogChanged: boolean, receivedChangeSequence?: number,
+  taskDeviceId: string,
+  catalogChanged: boolean,
+  receivedChangeSequence?: number,
+  evictOptions?: { keepIdle?: boolean; error?: string },
 ): ReadonlySet<string> {
   clearRoutedCatalogNegativeCacheForTaskDevice(taskDeviceId);
   const recovered = new Set<string>();
@@ -174,8 +185,8 @@ export function invalidateControlledCatalogRoutes(
   const affected = [...refreshes.keys()]
     .filter(key => parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId && !recovered.has(key))
     .map(key => ({ key, refresh: getCurrentRefresh(key) }));
-  evictControlledDeviceProviders(taskDeviceId, recovered);
-  evictControlledDeviceCapabilities(taskDeviceId, recovered);
+  evictControlledDeviceProviders(taskDeviceId, recovered, evictOptions);
+  evictControlledDeviceCapabilities(taskDeviceId, recovered, evictOptions);
   for (const { key, refresh } of affected) {
     if (!catalogChanged) {
       refreshes.delete(key);
@@ -236,6 +247,17 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
   const ignoreRouteSuppression = options?.ignoreRouteSuppression === true;
   let retireOnly = options?.retireOnly === true;
   shareCatalogRecoverySequences.delete(deviceId);
+  if (!retireOnly && isModelCatalogTargetRevoked(deviceId)) {
+    const revokedEvict = {
+      keepIdle: true as const,
+      error: MODEL_CATALOG_TARGET_ACCESS_REVOKED,
+      routedScope: 'task' as const,
+    };
+    evictDeviceProviders(deviceId, revokedEvict);
+    evictDeviceCapabilities(deviceId, revokedEvict);
+    refreshes.delete(deviceId);
+    return;
+  }
   if (!retireOnly && !ignoreRouteSuppression && parseModelCatalogKey(deviceId)
     && isRoutedCatalogBackgroundRefreshSuppressed(deviceId)) {
     settleSuppressedRoutedCatalog(deviceId);
