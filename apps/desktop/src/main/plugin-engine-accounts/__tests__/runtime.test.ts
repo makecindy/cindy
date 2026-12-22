@@ -993,6 +993,8 @@ describe('plugin engine account pool', () => {
       const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
       const options = { providerId: PROVIDER, sessionId, resumeSessionId: nativeId, workingDir: '/w' } as StartSessionOptions;
       const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      const pending = Promise.withResolvers<Awaited<ReturnType<typeof probe>>>();
+      const entered = Promise.withResolvers<void>();
       vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
       try {
         h.status.set(A, { state: 'signed-out' });
@@ -1004,8 +1006,6 @@ describe('plugin engine account pool', () => {
         h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
         await expect(agent.startSession(options)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
         expect(probe).not.toHaveBeenCalled();
-        const pending = Promise.withResolvers<Awaited<ReturnType<typeof probe>>>();
-        const entered = Promise.withResolvers<void>();
         probe.mockImplementationOnce(() => { entered.resolve(); return pending.promise; });
         const checks = Promise.all([check(sessionId), check('recover-peer')]);
         await entered.promise;
@@ -1028,6 +1028,8 @@ describe('plugin engine account pool', () => {
         }
         expect(readPluginEngineBinding(ENGINE, keys[0]!)?.accountId).toBe(A);
       } finally {
+        entered.resolve();
+        pending.resolve(null);
         vi.useRealTimers();
       }
     },
@@ -1057,6 +1059,7 @@ describe('plugin engine account pool', () => {
       lease?.release();
       expect(probe.mock.calls.map(([, dir]) => path.basename(dir!))).toEqual([A, A]);
     } finally {
+      old.resolve(null);
       vi.useRealTimers();
     }
   });
@@ -1170,7 +1173,8 @@ describe('plugin engine account pool', () => {
     const registry = createPluginHarnessRegistry({
       listGhosts: () => [{ manifest: manifest.manifest, dir: '/plugins/dsh', enabled: true,
         approvedHarnesses: ['dsh'], approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' } }],
-      isAvailable: () => true, uiLocale: () => 'en', spawn: vi.fn(),
+      isAvailable: () => true, uiLocale: () => 'en',
+      spawn: () => { throw new Error('Unexpected plugin process during account refresh'); },
       readAvailability: () => ({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] }),
       now: () => now, readUsage: worker,
     });
@@ -2202,26 +2206,27 @@ describe('plugin engine account pool', () => {
     const first = await acquirePluginEngineAccount(providerId, neon, keys, { routedAccountId: A });
     await first!.bind(keys);
     first!.release();
+    const probe = Promise.withResolvers<Awaited<ReturnType<typeof pluginHarnesses.readPluginHarnessAccountStatus>>>();
+    let resumed: ReturnType<typeof acquirePluginEngineAccount> | undefined;
     vi.useFakeTimers();
     try {
       await vi.advanceTimersByTimeAsync(61_000);
-      const probe = Promise.withResolvers<Awaited<ReturnType<typeof pluginHarnesses.readPluginHarnessAccountStatus>>>();
       const read = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear().mockReturnValueOnce(probe.promise);
       const settled = vi.fn();
-      const resumed = acquirePluginEngineAccount(providerId, neon, keys, { resuming: true });
+      resumed = acquirePluginEngineAccount(providerId, neon, keys, { resuming: true });
       void resumed.then(settled, settled);
       await vi.advanceTimersByTimeAsync(2_100);
       expect(settled).not.toHaveBeenCalled();
       probe.resolve(result === 'supported' ? { state: 'signed-in', models: [neon] } : null);
       if (result === 'supported') {
-        const lease = await resumed;
-        expect(lease).toMatchObject({ accountId: A, pinned: true });
-        lease!.release();
+        await expect(resumed).resolves.toMatchObject({ accountId: A, pinned: true });
       } else {
         await expect(resumed).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
       }
       expect(read).toHaveBeenCalledTimes(1);
     } finally {
+      probe.resolve(null);
+      await resumed?.then(lease => lease?.release(), () => undefined);
       vi.useRealTimers();
     }
   });
@@ -2235,11 +2240,12 @@ describe('plugin engine account pool', () => {
     const readSession = async () => ({ status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'old' });
     const rebuild = vi.fn(async () => {});
     const probe = Promise.withResolvers<Awaited<ReturnType<typeof pluginHarnesses.readPluginHarnessAccountStatus>>>();
+    let move: Promise<boolean> | undefined;
     vi.useFakeTimers();
     try {
       await vi.advanceTimersByTimeAsync(61_000);
       vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockReturnValueOnce(probe.promise);
-      const move = preparePluginEngineAccountForSend('slow-live', { readSession, isRunning: () => false, rebuild });
+      move = preparePluginEngineAccountForSend('slow-live', { readSession, isRunning: () => false, rebuild });
       await vi.advanceTimersByTimeAsync(2_100);
       expect(rebuild).not.toHaveBeenCalled();
       probe.resolve({ state: 'signed-in', models: result === 'supported' ? ['neon'] : ['hydrogen'] });
@@ -2248,6 +2254,7 @@ describe('plugin engine account pool', () => {
       expect(readPluginEngineBinding(ENGINE, 'task:slow-live')?.accountId).toBe(result === 'withdrawn' ? B : A);
     } finally {
       probe.resolve(null);
+      await move?.catch(() => undefined);
       vi.useRealTimers();
     }
   });
@@ -3058,9 +3065,13 @@ describe('plugin engine account pool', () => {
   });
 
   it('probes cold/expired non-default plugin accounts on demand (including slow >2s reads and sole-account cooling) without waking paused siblings', async () => {
+    const readStatusSpy = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    type Status = Awaited<ReturnType<typeof readStatusSpy>>;
+    const slowA = Promise.withResolvers<Status>();
+    const slowStalePositiveB = Promise.withResolvers<Status>();
+    const slowDefault = Promise.withResolvers<Status>();
     vi.useFakeTimers();
     try {
-      const readStatusSpy = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
       readStatusSpy.mockClear();
 
       const extractedProvider = `${PROVIDER}~ab12cd34`;
@@ -3073,16 +3084,13 @@ describe('plugin engine account pool', () => {
       resetPluginEngineAccountsRuntimeForTests();
 
       h.cooling = { [ENGINE]: { [A]: { '': Date.now() + 60_000 } } };
-      let resolveSlowA!: (value: { state: 'signed-in'; identity: { email: string }; models: string[] }) => void;
-      readStatusSpy.mockImplementationOnce(
-        () => new Promise(resolve => { resolveSlowA = resolve; }),
-      );
+      readStatusSpy.mockReturnValueOnce(slowA.promise);
 
       await expect(probeLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon', undefined, { mode: 'cached' }))
         .resolves.toEqual({ available: false, pending: true });
       const pendingAvailable = checkLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon');
       await vi.advanceTimersByTimeAsync(2_100);
-      resolveSlowA({ state: 'signed-in', identity: { email: 'a@example.com' }, models: ['gemini-4-neon'] });
+      slowA.resolve({ state: 'signed-in', identity: { email: 'a@example.com' }, models: ['gemini-4-neon'] });
       await expect(pendingAvailable).resolves.toBe(true);
       expect(readStatusSpy).toHaveBeenCalledTimes(1);
       await expect(checkLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon')).resolves.toBe(true);
@@ -3116,14 +3124,11 @@ describe('plugin engine account pool', () => {
       expect(readStatusSpy).toHaveBeenCalledTimes(3);
 
       await vi.advanceTimersByTimeAsync(61_000);
-      let resolveSlowStalePositiveB!: (value: { state: 'signed-in'; identity: { email: string }; models: string[] }) => void;
-      readStatusSpy.mockImplementationOnce(
-        () => new Promise(resolve => { resolveSlowStalePositiveB = resolve; }),
-      );
+      readStatusSpy.mockReturnValueOnce(slowStalePositiveB.promise);
       const slowStalePositiveProbe = probeLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', B, { mode: 'budget' });
       await vi.advanceTimersByTimeAsync(2_050);
       await expect(slowStalePositiveProbe).resolves.toEqual({ available: true, pending: false });
-      resolveSlowStalePositiveB({ state: 'signed-in', identity: { email: 'b@example.com' }, models: ['gemini-4-neon'] });
+      slowStalePositiveB.resolve({ state: 'signed-in', identity: { email: 'b@example.com' }, models: ['gemini-4-neon'] });
       await Promise.resolve();
 
       await updatePluginEnginePool(ENGINE, pool => ({
@@ -3133,16 +3138,16 @@ describe('plugin engine account pool', () => {
         placement: undefined,
       }));
       resetPluginEngineAccountsRuntimeForTests();
-      let resolveSlowDefault!: (value: { state: 'signed-in'; identity: { email: string } }) => void;
-      readStatusSpy.mockImplementationOnce(
-        () => new Promise(resolve => { resolveSlowDefault = resolve; }),
-      );
+      readStatusSpy.mockReturnValueOnce(slowDefault.promise);
       const slowDefaultProbe = probeLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', undefined, { mode: 'budget' });
       await vi.advanceTimersByTimeAsync(2_050);
       await expect(slowDefaultProbe).resolves.toEqual({ available: true, pending: false });
-      resolveSlowDefault({ state: 'signed-in', identity: { email: 'default@example.com' } });
+      slowDefault.resolve({ state: 'signed-in', identity: { email: 'default@example.com' } });
       await Promise.resolve();
     } finally {
+      slowA.resolve(null);
+      slowStalePositiveB.resolve(null);
+      slowDefault.resolve(null);
       vi.useRealTimers();
     }
   });
