@@ -17,7 +17,15 @@ import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { remoteSessionStore, useSessionPendingInteractions } from '@/session/remoteSessionStore';
-import { clearAllInteractionDrafts, readAskUserDraft, readPlanReviewDraft, readPluginPublishDraft, savePluginPublishDraft } from '@/session/interactionDraftStore';
+import {
+  clearAllInteractionDrafts,
+  clearAskFollowUpDraftIfRevision,
+  readAskFollowUpDraft,
+  readAskUserDraft,
+  readPlanReviewDraft,
+  readPluginPublishDraft,
+  savePluginPublishDraft,
+} from '@/session/interactionDraftStore';
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import { ChatFilePathContext, type ChatFilePathContextValue } from '@/session/chatFilePathContext';
 import { QuestionReferenceText } from '@/session/QuestionReferenceText';
@@ -1017,7 +1025,7 @@ const followUpCard = (id: string, multiSelect = false) => {
     ],
     answers: { q1: 'Yes' },
   });
-  return <AskUserHistoryCard requestId={id} classification={classification} onFollowUp={vi.fn(async () => true)} />;
+  return <AskUserHistoryCard sessionId="synthetic-follow-up-session" requestId={id} classification={classification} onFollowUp={vi.fn(async () => true)} />;
 };
 const followUpOptions = () => host.querySelector('[data-testid="message.askUserCard.editor.1"]')!.querySelectorAll<HTMLButtonElement>('button');
 const followUpOptionStyle = (index: number) => followUpOptions()[index]!.firstElementChild!.getAttribute('data-native-style')!;
@@ -1077,7 +1085,9 @@ it('clears the follow-up editor draft with clearAllInteractionDrafts', async () 
   await remount(card);
   await openFollowUpEditor();
   expect(followUpInput().value).toBe('ship it tomorrow');
-  clearAllInteractionDrafts();
+  await act(async () => clearAllInteractionDrafts());
+  expect(followUpInput().value).toBe('');
+  expect(followUpSubmitDisabled()).toBe(true);
   await remount(card);
   await openFollowUpEditor();
   expect(followUpInput().value).toBe('');
@@ -2263,9 +2273,10 @@ it('shows Forge plugin always-allow on owner mobile cards and hides it for share
 
 const delayedSyntheticFollowUp = () => {
   let complete!: (value: boolean) => void;
-  const pending = new Promise<boolean>((resolve) => { complete = resolve; });
+  let reject!: (error: Error) => void;
+  const pending = new Promise<boolean>((resolve, fail) => { complete = resolve; reject = fail; });
   const handler = vi.fn(() => pending);
-  return { handler, complete, pending };
+  return { handler, complete, reject, pending };
 };
 
 function syntheticScopedFollowUp(id: string, sessionId: string, onFollowUp: () => Promise<boolean>) {
@@ -2308,6 +2319,8 @@ it('draft boundary: delayed accepted submission still clears the unchanged draft
   await openFollowUpEditor();
   expect(followUpInput().value).toBe('unchanged synthetic draft');
   await act(async () => { deferred.complete(true); await deferred.pending; });
+  expect(followUpInput().value).toBe('');
+  expect(followUpSubmitDisabled()).toBe(true);
   await remount(card);
   await openFollowUpEditor();
   expect(followUpInput().value).toBe('');
@@ -2315,24 +2328,28 @@ it('draft boundary: delayed accepted submission still clears the unchanged draft
 });
 
 it.each(['declined', 'transport failure'] as const)('draft boundary: leaves a %s follow-up available to retry after remount', async (outcome) => {
-  const fn = vi.fn(async () => {
-    if (outcome === 'transport failure') {
-      try { await Promise.reject(new Error('synthetic transport failure')); }
-      catch { return false; }
-    }
-    return false;
-  });
-  const card = syntheticScopedFollowUp('synthetic-async-failed', 'synthetic-session-a', fn);
+  const deferred = delayedSyntheticFollowUp();
+  const card = syntheticScopedFollowUp('synthetic-async-failed', 'synthetic-session-a', deferred.handler);
   await act(async () => root.render(card));
   await openFollowUpEditor();
   await type('message.askUserCard.input.1', 'synthetic retry text');
   await click('message.askUserCard.followUpSubmit');
-  expect(fn).toHaveBeenCalledOnce();
-  expect(followUpInput().readOnly).toBe(false);
+  expect(deferred.handler).toHaveBeenCalledOnce();
+  expect(followUpInput().readOnly).toBe(true);
   await remount(card);
   await openFollowUpEditor();
   expect(followUpInput().value).toBe('synthetic retry text');
+  await act(async () => {
+    if (outcome === 'transport failure') deferred.reject(new Error('synthetic transport failure'));
+    else deferred.complete(false);
+    await deferred.pending.catch(() => false);
+  });
+  expect(followUpInput().readOnly).toBe(false);
+  expect(followUpInput().value).toBe('synthetic retry text');
   expect(followUpSubmitDisabled()).toBe(false);
+  await remount(card);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('synthetic retry text');
 });
 
 it('draft boundary: an ordinary different request in another session is empty and account/session-store reset erases drafts', async () => {
@@ -2347,8 +2364,156 @@ it('draft boundary: an ordinary different request in another session is empty an
   await remount(one);
   await openFollowUpEditor();
   expect(followUpInput().value).toBe('synthetic session A draft');
-  remoteSessionStore.clear();
+  await act(async () => remoteSessionStore.clear());
+  expect(followUpInput().value).toBe('');
   await remount(one);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('');
+  expect(followUpSubmitDisabled()).toBe(true);
+});
+
+
+it.each(['source', 'fork'] as const)('keeps the same historical request independently editable and clearable when the %s accepts', async (sender) => {
+  const sharedRequest = 'synthetic-fork-request';
+  const sourceSend = vi.fn(async () => sender === 'source');
+  const forkSend = vi.fn(async () => sender === 'fork');
+  const source = syntheticScopedFollowUp(sharedRequest, 'synthetic-fork-origin', sourceSend);
+  const fork = syntheticScopedFollowUp(sharedRequest, 'synthetic-fork-child', forkSend);
+  await act(async () => root.render(source));
+  await openFollowUpEditor();
+  await pickFirstFollowUpOption();
+  await type('message.askUserCard.input.1', 'original conversation draft');
+
+  await remount(fork);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('');
+  expect(followUpOptionStyle(0)).not.toContain(lightColors.cta);
+  expect(followUpSubmitDisabled()).toBe(true);
+  await type('message.askUserCard.input.1', 'fork conversation draft');
+
+  const active = sender === 'source' ? source : fork;
+  const other = sender === 'source' ? fork : source;
+  const expectedActive = sender === 'source' ? 'original conversation draft' : 'fork conversation draft';
+  const expectedOther = sender === 'source' ? 'fork conversation draft' : 'original conversation draft';
+
+  await remount(active);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe(expectedActive);
+  await click('message.askUserCard.followUpSubmit');
+  expect(sourceSend).toHaveBeenCalledTimes(sender === 'source' ? 1 : 0);
+  expect(forkSend).toHaveBeenCalledTimes(sender === 'fork' ? 1 : 0);
+
+  await remount(other);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe(expectedOther);
+  expect(followUpSubmitDisabled()).toBe(false);
+  await remount(active);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('');
+  expect(followUpSubmitDisabled()).toBe(true);
+});
+
+it('reloads the scoped follow-up draft when the same rendered card is reused for another session', async () => {
+  const first = syntheticScopedFollowUp('synthetic-reused-request', 'synthetic-reused-source', async () => false);
+  const second = syntheticScopedFollowUp('synthetic-reused-request', 'synthetic-reused-fork', async () => false);
+  await act(async () => root.render(first));
+  await openFollowUpEditor();
+  await type('message.askUserCard.input.1', 'reused source text');
+  await act(async () => root.render(second));
+  if (!followUpInput()) await openFollowUpEditor();
+  expect(followUpInput().value).toBe('');
+  expect(followUpSubmitDisabled()).toBe(true);
+  await type('message.askUserCard.input.1', 'reused fork text');
+  await act(async () => root.render(first));
+  if (!followUpInput()) await openFollowUpEditor();
+  expect(followUpInput().value).toBe('reused source text');
+});
+
+it('does not resubmit an accepted draft from the replacement editor alongside a new answer', async () => {
+  const deferred = delayedSyntheticFollowUp();
+  const originalQuestion = { id: 'q2', question: 'First unanswered question?' };
+  const laterQuestion = { id: 'q3', question: 'Second unanswered question?' };
+  const classification = classifyAskUserCard({
+    status: 'partial',
+    questions: [{ id: 'q1', question: 'Saved first?' }, originalQuestion, laterQuestion],
+    answers: { q1: 'Yes' },
+  });
+  const card = <AskUserHistoryCard sessionId="synthetic-session-multiple" requestId="synthetic-shared-question"
+    classification={classification} onFollowUp={deferred.handler} />;
+  await act(async () => root.render(card));
+  await openFollowUpEditor();
+  await type('message.askUserCard.input.1', 'accepted original response');
+  await click('message.askUserCard.followUpSubmit');
+  await remount(card);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('accepted original response');
+  await act(async () => { deferred.complete(true); await deferred.pending; });
+  await type('message.askUserCard.input.2', 'new independent response');
+  await click('message.askUserCard.followUpSubmit');
+  expect(deferred.handler).toHaveBeenLastCalledWith({
+    requestId: 'synthetic-shared-question',
+    questions: [laterQuestion],
+    answers: { q3: 'new independent response' },
+  });
+});
+
+
+it('never lets an older accepted send clear the active fork editor after the history row changes scope', async () => {
+  const deferred = delayedSyntheticFollowUp();
+  const source = syntheticScopedFollowUp('synthetic-active-fork', 'synthetic-source', deferred.handler);
+  const fork = syntheticScopedFollowUp('synthetic-active-fork', 'synthetic-fork', async () => false);
+  await act(async () => root.render(source));
+  await openFollowUpEditor();
+  await type('message.askUserCard.input.1', 'source pending answer');
+  await click('message.askUserCard.followUpSubmit');
+  await act(async () => root.render(fork));
+  await openFollowUpEditor();
+  await type('message.askUserCard.input.1', 'active fork answer');
+  await act(async () => { deferred.complete(true); await deferred.pending; });
+  expect(followUpInput().value).toBe('active fork answer');
+  expect(followUpSubmitDisabled()).toBe(false);
+  await remount(source);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('');
+  expect(followUpSubmitDisabled()).toBe(true);
+  await remount(fork);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('active fork answer');
+});
+
+it('does not retain a draft cleared during the replacement render before its subscription is installed', async () => {
+  const sessionId = 'synthetic-layout-session';
+  const id = 'synthetic-layout-request';
+  const key = JSON.stringify([sessionId, id]);
+  const card = syntheticScopedFollowUp(id, sessionId, async () => false);
+  function ClearDuringLayout() {
+    useLayoutEffect(() => {
+      const revision = readAskFollowUpDraft(key)?.revision;
+      expect(revision).toBeDefined();
+      clearAskFollowUpDraftIfRevision(key, revision);
+    }, []);
+    return null;
+  }
+  await act(async () => root.render(card));
+  await openFollowUpEditor();
+  await type('message.askUserCard.input.1', 'accepted during layout');
+  await remount(<><ClearDuringLayout />{card}</>);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('');
+  expect(followUpSubmitDisabled()).toBe(true);
+});
+
+it('allows editing and submitting without a session identity but never caches that draft under a bare request', async () => {
+  const onFollowUp = vi.fn(async () => false);
+  const card = <AskUserHistoryCard {...followUpCard('synthetic-unscoped-request').props}
+    sessionId={undefined} onFollowUp={onFollowUp} />;
+  await act(async () => root.render(card));
+  await openFollowUpEditor();
+  await type('message.askUserCard.input.1', 'no session identity');
+  await click('message.askUserCard.followUpSubmit');
+  expect(onFollowUp).toHaveBeenCalledWith(expect.objectContaining({ answers: { q2: 'no session identity' } }));
+  expect(followUpInput().value).toBe('no session identity');
+  await remount(card);
   await openFollowUpEditor();
   expect(followUpInput().value).toBe('');
   expect(followUpSubmitDisabled()).toBe(true);

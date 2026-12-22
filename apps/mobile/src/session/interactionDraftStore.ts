@@ -112,20 +112,32 @@ interface AskFollowUpDraftRevision extends AskFollowUpDraft {
   revision: symbol;
 }
 
+type AskFollowUpDraftClearListener = (revision: symbol | null) => void;
 const askFollowUpDrafts = new Map<string, AskFollowUpDraftRevision>();
-export function readAskFollowUpDraft(requestId: string): AskFollowUpDraftRevision | null {
-  const saved = askFollowUpDrafts.get(requestId);
+const askFollowUpDraftClearListeners = new Map<string, Set<AskFollowUpDraftClearListener>>();
+
+export function readAskFollowUpDraft(key: string): AskFollowUpDraftRevision | null {
+  const saved = askFollowUpDrafts.get(key);
   return saved ? { ...cloneAskFollowUpDraft(saved), revision: saved.revision } : null;
 }
-export function saveAskFollowUpDraft(requestId: string, draft: AskFollowUpDraft): symbol | undefined {
-  if (!requestId) return undefined;
+export function saveAskFollowUpDraft(key: string, draft: AskFollowUpDraft): symbol {
   const revision = Symbol();
-  setBoundedDraft(askFollowUpDrafts, requestId, { ...cloneAskFollowUpDraft(draft), revision });
+  setBoundedDraft(askFollowUpDrafts, key, { ...cloneAskFollowUpDraft(draft), revision });
   return revision;
 }
-export function clearAskFollowUpDraftIfRevision(requestId: string, revision: symbol | undefined): void {
-  if (revision !== undefined && askFollowUpDrafts.get(requestId)?.revision === revision) {
-    askFollowUpDrafts.delete(requestId);
+export function subscribeAskFollowUpDraftClear(key: string, listener: AskFollowUpDraftClearListener): () => void {
+  const listeners = askFollowUpDraftClearListeners.get(key) ?? new Set<AskFollowUpDraftClearListener>();
+  listeners.add(listener);
+  askFollowUpDraftClearListeners.set(key, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) askFollowUpDraftClearListeners.delete(key);
+  };
+}
+export function clearAskFollowUpDraftIfRevision(key: string, revision: symbol | undefined): void {
+  if (revision !== undefined && askFollowUpDrafts.get(key)?.revision === revision) {
+    askFollowUpDrafts.delete(key);
+    askFollowUpDraftClearListeners.get(key)?.forEach((listener) => listener(revision));
   }
 }
 
@@ -149,6 +161,9 @@ export function clearAllInteractionDrafts(): void {
   planReviewDrafts.clear();
   issueConfirmDrafts.clear();
   publishDrafts.clear();
+  for (const listeners of askFollowUpDraftClearListeners.values()) {
+    listeners.forEach((listener) => listener(null));
+  }
 }
 
 function cloneAskFollowUpDraft(draft: AskFollowUpDraft): AskFollowUpDraft {

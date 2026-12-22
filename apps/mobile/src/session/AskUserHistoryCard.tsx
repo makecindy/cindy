@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react';
+import { useContext, useLayoutEffect, useState } from 'react';
 import { OwnedSharedTasksContext } from './ownedSharedTasks';
 import { isSharedHomeSession } from './sharedHomeGroup';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -19,7 +19,13 @@ import {
 import { questionToolImageRefs } from '@cindy/maker-shared/payload-summary';
 import { Text, TextInput } from '@/components/AppText';
 import { AskOptionTitle } from './AskOptionRecommendation';
-import { clearAskFollowUpDraftIfRevision, readAskFollowUpDraft, saveAskFollowUpDraft, type AskFollowUpDraft } from './interactionDraftStore';
+import {
+  clearAskFollowUpDraftIfRevision,
+  readAskFollowUpDraft,
+  saveAskFollowUpDraft,
+  subscribeAskFollowUpDraftClear,
+  type AskFollowUpDraft,
+} from './interactionDraftStore';
 import type { RemoteMessage } from '@/session/types';
 import {
   fontWeight,
@@ -113,7 +119,15 @@ interface AskUserHistoryCardProps {
   onFollowUp?: (submission: AskUserFollowUpSubmission) => Promise<boolean> | boolean | void;
 }
 
-export function AskUserHistoryCard({
+const emptyFollowUpDraft: AskFollowUpDraft = { draftAnswers: {}, multiSelections: {}, customTexts: {} };
+
+export function AskUserHistoryCard(props: AskUserHistoryCardProps) {
+  const key = JSON.stringify([props.sessionId, props.requestId]);
+  return <AskUserHistoryCardContent {...props} key={key} draftKey={props.sessionId && props.requestId ? key : undefined} />;
+}
+
+function AskUserHistoryCardContent({
+  draftKey,
   sessionId,
   deviceId,
   requestId,
@@ -122,22 +136,30 @@ export function AskUserHistoryCard({
   sourceContextTarget,
   onJumpToMessage,
   onFollowUp,
-}: AskUserHistoryCardProps) {
+}: AskUserHistoryCardProps & { draftKey?: string }) {
   const { sessions } = useContext(OwnedSharedTasksContext);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [followUpOpen, setFollowUpOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [restoredDraft] = useState(() => (requestId ? readAskFollowUpDraft(requestId) : null));
-  const [draftRevision, setDraftRevision] = useState(() => restoredDraft?.revision);
-  const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>(() => restoredDraft?.draftAnswers ?? {});
-  const [multiSelections, setMultiSelections] = useState<Record<string, string[]>>(() => restoredDraft?.multiSelections ?? {});
-  const [customTexts, setCustomTexts] = useState<Record<string, string>>(() => restoredDraft?.customTexts ?? {});
+  const [draft, setDraft] = useState<AskFollowUpDraft & { revision?: symbol }>(() =>
+    (draftKey ? readAskFollowUpDraft(draftKey) : null) ?? emptyFollowUpDraft,
+  );
+  const { draftAnswers, multiSelections, customTexts } = draft;
+  const allowFollowUp = Boolean(onFollowUp) && classification.canFollowUp;
+  useLayoutEffect(() => {
+    if (!draftKey || !allowFollowUp) return;
+    const unsubscribe = subscribeAskFollowUpDraftClear(draftKey, (revision) => {
+      setDraft((current) => revision === null || current.revision === revision ? emptyFollowUpDraft : current);
+    });
+    if (!readAskFollowUpDraft(draftKey)) {
+      setDraft((current) => current.revision === undefined ? current : emptyFollowUpDraft);
+    }
+    return unsubscribe;
+  }, [allowFollowUp, draftKey]);
 
   if (classification.items.length === 0) return null;
-
-  const allowFollowUp = Boolean(onFollowUp) && classification.canFollowUp;
 
   const updateDraft = (next: Partial<AskFollowUpDraft>) => {
     const merged = {
@@ -145,10 +167,7 @@ export function AskUserHistoryCard({
       multiSelections: next.multiSelections ?? multiSelections,
       customTexts: next.customTexts ?? customTexts,
     };
-    setDraftAnswers(merged.draftAnswers);
-    setMultiSelections(merged.multiSelections);
-    setCustomTexts(merged.customTexts);
-    if (requestId) setDraftRevision(saveAskFollowUpDraft(requestId, merged));
+    setDraft(draftKey ? { ...merged, revision: saveAskFollowUpDraft(draftKey, merged) } : merged);
   };
 
   const shared = sessionId && isSharedHomeSession({ id: sessionId, deviceLinkDeviceId: deviceId }, sessions);
@@ -204,12 +223,11 @@ export function AskUserHistoryCard({
       const accepted = await onFollowUp({ requestId, questions: answeredQuestions, answers });
       if (accepted !== false) {
         setFollowUpOpen(false);
-        setDraftAnswers({});
-        setMultiSelections({});
-        setCustomTexts({});
-        setDraftRevision(undefined);
-        if (requestId) clearAskFollowUpDraftIfRevision(requestId, draftRevision);
+        if (draftKey) clearAskFollowUpDraftIfRevision(draftKey, draft.revision);
+        setDraft((current) => current === draft ? emptyFollowUpDraft : current);
       }
+    } catch {
+      return;
     } finally {
       setSubmitting(false);
     }
