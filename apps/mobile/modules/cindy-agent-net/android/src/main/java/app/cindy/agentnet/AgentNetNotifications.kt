@@ -15,7 +15,6 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 import android.net.Uri
 
-/** Background access is limited to an independent notification key and public trust. */
 object AgentNetNotifications {
   init { System.loadLibrary("cindy_agent_net_bridge") }
   private var ticket = UUID.randomUUID().toString()

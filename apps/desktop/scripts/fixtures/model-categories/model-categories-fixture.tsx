@@ -12,7 +12,6 @@ const provider: ProviderView = {
   models: { codex: [
     { id: 'demo/ocr', name: 'Document OCR', mode: 'ocr', efforts: [], defaultEffort: null },
     { id: 'demo/edit', name: 'Image Editor', mode: 'image_edit', efforts: [], defaultEffort: null },
-    // The two-axis case needs chat models too: their switch is picker visibility, not access.
     ...(ctx.case === 'two-axes' ? [
       { id: 'demo/astra', name: 'Astra', group: 'gpt', contextWindow: 400000, efforts: [], defaultEffort: null },
       { id: 'demo/astra-mini', name: 'Astra Mini', group: 'gpt', contextWindow: 400000, efforts: [], defaultEffort: null },
@@ -52,7 +51,6 @@ void mountPage({
     return { maker: {
       onProvidersChanged: subscription('providersChanged'),
       getModelPricing: async () => null,
-      // Function-type models write the access axis; the list keeps its optimistic state.
       setModelDisable: async () => ({ ok: true }),
       syncModelVisibility: async () => undefined,
       claimLegacyModelVisibilityOwner: () => ({ dataOwnerId: 'categories-fixture', ownerGeneration: 1,

@@ -31,7 +31,6 @@ describe('XboxGamepadController', () => {
       const controller = new XboxGamepadController({ isCindyFrontmost: () => true, dispatch });
       controller.applySettings('xbox', enabledSettings());
       controller.handleHostMessage({ kind: 'presence', family: 'xbox', present: true });
-      // Matches native TriggerState's sequence, including main's second parsing pass.
       for (const [pressure, pressed] of [
         [0, false],
         [0.6, true],

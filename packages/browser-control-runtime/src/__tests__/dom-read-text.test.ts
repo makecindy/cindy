@@ -1,8 +1,3 @@
-// The fixed "text" read (2026-11-12). Unit tier: the generated page function runs here against a stand-in
-// document, so no browser is needed.
-// Rules protected: the read returns what a person sees (innerText, blank runs collapsed) together with the
-// page's own address and load state; the spec is data and can never become code; an invalid or unmatched
-// selector is reported, not thrown. No earlier test covered this: the read kind did not exist.
 import { describe, expect, it } from 'vitest';
 import { buildDomReadSource, buildPageTextFnSource, type PageText, type PageTextSpec } from '../dom-read.js';
 

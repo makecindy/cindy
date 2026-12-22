@@ -1,12 +1,3 @@
-/**
- * Markdown rich-preview content reader for git-review.
- *
- * Renderer never reads git or the filesystem directly. This module resolves the
- * "after" side for a Markdown diff and returns guarded UTF-8 content for the
- * review panel rich preview. Unavailable content is returned as structured data
- * so the renderer can fall back to the normal diff body.
- */
-
 import { promises as fs, type Stats } from 'node:fs';
 import path from 'node:path';
 
@@ -102,9 +93,6 @@ async function readCommitOid(repoRoot: string, ref: string, deps: MarkdownPrevie
 async function readBranchHeadOid(repoRoot: string, baseRef: string, deps: MarkdownPreviewReaderDeps): Promise<string> {
   const baseOid = await resolveBranchBaseCommitOid(repoRoot, baseRef, deps.runGit);
   const headOid = await readCommitOid(repoRoot, 'HEAD', deps);
-  // Validate the same comparison context as branch diff. The preview uses HEAD
-  // content only, but a missing merge-base means the branch source itself is not
-  // a valid committed diff view.
   await deps.runGit(['merge-base', baseOid, headOid], { cwd: repoRoot });
   return headOid;
 }

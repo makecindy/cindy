@@ -26,17 +26,20 @@ let runPageTool:
 function setPluginPageToolRunner(runner: NonNullable<typeof runPageTool>): void {
   runPageTool = runner;
 }
-/** Cold-path projection rebuilt by the existing plugin lifecycle, never per message. */
+async function runPluginSurfaceTool(grant: PluginPageCall, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
+  if (!runPageTool) throw new Error('MCP_APP_HOST_NOT_READY');
+  return runPageTool(grant, args, signal);
+}
 const hostEntries = new Map<string, { ghost: InstalledGhost; host: GhostHostUi; config: AppServerConfig; owner: string; fingerprint: string }>();
 function readPluginHostUi(instance: string) { return hostEntries.get(instance); }
 function listPluginHostUi() { return hostEntries.values(); }
-/** Registry belongs only to the App host, never to an Agent's MCP providers. */
 function refreshPluginApps(
   ghosts: InstalledGhost[],
   deps: {
     find(instance: string): InstalledGhost | null;
     evidence(instance: string): { packageSha256: string | null } | null;
     available(): boolean;
+    verify?(instance: string): (InstalledGhost & { packageSha256: string | null }) | null | undefined;
   },
 ): void {
   const configs = new Map<string, () => AppServerConfig>();
@@ -50,23 +53,29 @@ function refreshPluginApps(
     const instance = installedGhostStoragePart(ghost),
       revision = ghost.approval.revision;
     const directory = path.resolve(ghost.dir);
-    const packageSha256 = deps.evidence(instance)?.packageSha256;
+    const initialVerified = deps.verify?.(instance);
+    const packageSha256 = initialVerified !== undefined
+      ? initialVerified?.packageSha256
+      : deps.evidence(instance)?.packageSha256;
     if (!packageSha256) continue;
     const owner = activeOwnerScopeKey();
     const assertCurrent = () => {
-      const latest = deps.find(instance);
+      if (owner !== activeOwnerScopeKey() || !deps.available())
+        throw new Error('MCP_APP_SERVER_CHANGED');
+      const verified = deps.verify?.(instance);
+      const latest = verified !== undefined ? verified : deps.find(instance);
+      const latestSha256 = verified !== undefined ? verified?.packageSha256 : deps.evidence(instance)?.packageSha256;
       if (
-        owner !== activeOwnerScopeKey() ||
-        !deps.available() ||
         !latest ||
         (hasUi ? !hasGhostUiPermission(latest) : !getApprovedGhostHostUi(latest)) ||
         latest.approval.state !== 'approved' ||
         latest.approval.revision !== revision ||
         path.resolve(latest.dir) !== directory ||
-        deps.evidence(instance)?.packageSha256 !== packageSha256
+        latestSha256 !== packageSha256
       )
         throw new Error('MCP_APP_SERVER_CHANGED');
     };
+    const ui = getPluginToolUi(ghost.manifest) ?? { resources: [], tools: {} };
     const config: AppServerConfig = {
       id: pluginAppServerId(ghost),
       url: '',
@@ -81,6 +90,12 @@ function refreshPluginApps(
         title: ghost.manifest.name,
         trust: ghost.trust?.level ?? 'unverified',
         installationSource: ghost.installationSource ?? { kind: 'unknown' },
+        assetPage(uri) {
+          const page = getPluginToolUi(ghost.manifest)?.resources.find(resource => resource.uri === uri);
+          return page?.assetRoot ? { file: page.file, assetRoot: page.assetRoot } : undefined;
+        },
+        isLocalOnly: uri => ui.resources.some(page => page.uri === uri && page.localOnly === true),
+        browserFeatures: uri => ui.resources.find(page => page.uri === uri)?.browserFeatures,
         domains: pluginUiDomains(ghost.manifest),
         assertCurrent,
         createTransport: () =>
@@ -88,7 +103,7 @@ function refreshPluginApps(
             instance,
             revision,
             tools: ghost.manifest.tools ?? [],
-            ui: getPluginToolUi(ghost.manifest) ?? { resources: [], tools: {} },
+            ui,
             hosts: ghost.manifest.network?.hosts,
             assertCurrent,
             readHtml: (html) => {
@@ -127,5 +142,5 @@ function refreshPluginApps(
   replacePluginAppServers(configs);
 }
 
-return { setPluginPageToolRunner, refreshPluginApps, readPluginHostUi, listPluginHostUi };
+return { setPluginPageToolRunner, runPluginSurfaceTool, refreshPluginApps, readPluginHostUi, listPluginHostUi };
 }

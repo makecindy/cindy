@@ -1,14 +1,45 @@
 import { useMemo } from 'react';
-import { buildMainListEntries, type BuildMainListEntriesInput } from '../lib/mainListModel';
+import {
+  buildMainListEntries,
+  type BuildMainListEntriesInput,
+  type MainListPriorityContext,
+} from '../lib/mainListModel';
 
-/** Browsing priority changes cannot invalidate time-based sorting. */
+const EMPTY_ATTENTION_IDS: ReadonlySet<string> = new Set<string>();
+
 export function useMainListEntries(input: BuildMainListEntriesInput) {
-  const { projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, sortBy,
-    projectOrder, manualProjectOrder, notifications, scheduleSessionIndex } = input;
-  const priorityContext = sortBy === 'priority' ? input.priorityContext : undefined;
+  const { projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin,
+    hideEmptyProjects, sortBy, projectOrder, manualProjectOrder, projectKeyScope, notifications,
+    scheduleSessionIndex } = input;
+  const inputPriorityContext = input.priorityContext;
+  const runningSessionIds = inputPriorityContext?.runningSessionIds;
+  const remoteRunningRows = inputPriorityContext?.remoteRunningRows;
+  const remotePriorityByRow = inputPriorityContext?.remotePriorityByRow;
+  const runningActivityAtByRow = inputPriorityContext?.runningActivityAtByRow;
+  const hasRunningActivity = (runningActivityAtByRow?.size ?? 0) > 0;
+  const recencyPriorityContext = useMemo<MainListPriorityContext | undefined>(() => {
+    if (sortBy !== 'recency' || !hasRunningActivity || !runningSessionIds || !runningActivityAtByRow) {
+      return undefined;
+    }
+    return {
+      runningSessionIds,
+      remoteRunningRows,
+      remotePriorityByRow,
+      runningActivityAtByRow,
+      attentionSessionIds: EMPTY_ATTENTION_IDS,
+    };
+  }, [sortBy, hasRunningActivity, runningSessionIds, remoteRunningRows, remotePriorityByRow, runningActivityAtByRow]);
+  const priorityContext =
+    sortBy === 'priority'
+      ? inputPriorityContext
+      : sortBy === 'recency'
+        ? recencyPriorityContext
+        : undefined;
   return useMemo(() => buildMainListEntries({
-    projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, sortBy,
-    projectOrder, manualProjectOrder, notifications, scheduleSessionIndex, priorityContext,
-  }), [projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, sortBy,
-    projectOrder, manualProjectOrder, notifications, scheduleSessionIndex, priorityContext]);
+    projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin,
+    hideEmptyProjects, sortBy, projectOrder, manualProjectOrder, projectKeyScope, notifications,
+    scheduleSessionIndex, priorityContext,
+  }), [projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin,
+    hideEmptyProjects, sortBy, projectOrder, manualProjectOrder, projectKeyScope, notifications,
+    scheduleSessionIndex, priorityContext]);
 }

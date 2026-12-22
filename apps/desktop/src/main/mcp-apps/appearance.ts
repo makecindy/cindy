@@ -30,8 +30,6 @@ export function reconcilePluginAppearanceSources(resolve: typeof resolveSource, 
 async function reconcileAppearance(released?: string): Promise<void> {
   if (service) await service.reconcile(released);
   else if (files && sourcesAvailable()) {
-    // Only explicitly selected resource metadata can require a service on cold startup.
-    // Registry refreshes never read or decode appearance media for an unused capability.
     const [{ customWallpaperStore }, { readAppearanceSettings }] = await Promise.all([
       import('../custom-wallpaper-settings.js'), import('../appearance-settings-store.js'),
     ]);
@@ -44,7 +42,6 @@ async function reconcileAppearance(released?: string): Promise<void> {
   }
 }
 
-/** Heavy resource code is loaded only for selected appearance data or explicit calls. */
 export async function getPluginAppearanceService(): Promise<PluginAppearanceService> {
   if (service) return service;
   if (preparing) return preparing;

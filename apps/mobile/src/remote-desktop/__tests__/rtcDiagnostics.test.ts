@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  createRtcDiagnosticThrottle,
   rtcDiagnosticSummary,
   RTC_DIAGNOSTIC_REVISION,
 } from "../rtcDiagnostics";
@@ -54,6 +55,76 @@ it("keeps candidate types and native gathering failure codes without their URLs 
       stage: "selected-pair",
       localKind: "relay",
       remoteKind: "host",
+      localNetwork: "cellular",
+      protocol: "udp",
+      relayProtocol: "tls",
+      transportPolicy: "relay",
+      local_link_local: 12,
+      local_capped: 0,
+      ip: "100.64.1.2",
     }),
-  ).toMatchObject({ localKind: "relay", remoteKind: "host" });
+  ).toMatchObject({
+    localKind: "relay",
+    remoteKind: "host",
+    localNetwork: "cellular",
+    protocol: "udp",
+    relayProtocol: "tls",
+    transportPolicy: "relay",
+    local_link_local: 12,
+    local_capped: 0,
+  });
+  expect(
+    rtcDiagnosticSummary({
+      stage: "selected-pair",
+      localKind: "relay",
+      remoteKind: "host",
+      localNetwork: "192.168.1.1",
+      protocol: "turn:secret",
+      relayProtocol: "arbitrary",
+      transportPolicy: "custom",
+    }),
+  ).toEqual({
+    revision: RTC_DIAGNOSTIC_REVISION,
+    stage: "selected-pair",
+    localKind: "relay",
+    remoteKind: "host",
+  });
+});
+
+it("collapses bursts of identical ice-error diagnostics per attempt while keeping distinct errors and post-window summaries", () => {
+  let now = 10_000;
+  const filter = createRtcDiagnosticThrottle({ now: () => now, windowMs: 5_000 });
+  const stunError = rtcDiagnosticSummary({
+    stage: "ice-error",
+    attemptId: "ATTEMPT1-AAAA",
+    errorCode: 701,
+    serverKind: "stun",
+    transportKind: "udp",
+  });
+  const turnError = rtcDiagnosticSummary({
+    stage: "ice-error",
+    attemptId: "ATTEMPT1-AAAA",
+    errorCode: 701,
+    serverKind: "turn",
+    transportKind: "tcp",
+  });
+  expect(filter(stunError)).toEqual(stunError);
+  for (let i = 0; i < 59; i += 1) {
+    now += 1;
+    expect(filter(stunError)).toBeNull();
+  }
+  expect(filter(turnError)).toEqual(turnError);
+  now += 5_000;
+  expect(filter(stunError)).toEqual({ ...stunError, suppressed: 59 });
+  const nextAttempt = rtcDiagnosticSummary({
+    stage: "ice-error",
+    attemptId: "ATTEMPT2-BBBB",
+    errorCode: 701,
+    serverKind: "stun",
+    transportKind: "udp",
+  });
+  expect(filter(nextAttempt)).toEqual(nextAttempt);
+  const firstFrame = rtcDiagnosticSummary({ stage: "first-frame", attemptId: "ATTEMPT2-BBBB" });
+  expect(filter(firstFrame)).toEqual(firstFrame);
+  expect(filter(firstFrame)).toEqual(firstFrame);
 });

@@ -1,0 +1,33 @@
+# 卡片点击的处理中状态（`plugin-card-pending`）
+
+> 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件只记录这一项能力的协议约定。
+
+## 约定（2026-12-09，未发布）
+
+网络慢时，卡片按钮不能在插件答复前变回原样。点击状态由电脑宿主统一记录，本机卡片、其他电脑和手机只负责显示：
+
+- 插件在按钮上声明 `data-ghost-pending-label`（纯文字，≤32 字），净化器只在合法的 `data-ghost-action` 按钮上放行。
+  邮件卡片由宿主为「发送」「立即发送」写入，文字来自邮件草稿的可选字段 `sendingLabel`。
+- 宿主派发 `card-action` 时追加 `clickId`（8–64 位 `[A-Za-z0-9_-]`），并在唤醒插件前记下这一下点击。
+  同一张卡上带处理中文字的点击仍在处理时，再次点击返回 `action-pending`，不重复派发。
+- 插件可回 `{ type: 'card-action-ack', clickId, status, note? }`：`accepted` 表示开始处理，此后这张卡的任何更新都算答复；
+  `done` 表示处理完但不改卡；`rejected` 表示不执行，`note` 为纯文字（≤200 字）。只有收到这次点击的插件能答复。
+- 卡片更新在写盘完成后才结束点击，远端读者不会先看到「完成」再看到旧卡。未回 `accepted` 时，仍保留被点按钮
+  （存在、未禁用）的更新视为点击前排队的后台刷新，不算答复；由这张卡长出的新卡总算答复。
+- 时限：4 秒转为 `slow`（保持锁定，提示网络较慢）；45 秒无答复转为 `unconfirmed`（解锁并提示可以重试）；
+  已回 `accepted` 的点击最多等到受理后 5 分钟。没有处理中文字的按钮沿用 8 秒短暂锁定，不提示网络较慢。
+- 本机卡片通过推送通道 `ghosts:card-pending` 与 `ghosts:card:pending-snapshot` 读取记录。远端读者读取 `plugin-results` 时
+  声明 `plugin-card-pending`，宿主在 `plugin-card-actions.data` 中附带 `pending`（无点击时为 `null`），并为动作附带 `pendingLabel`。
+  记录变化时宿主发出与卡片更新相同的资源变更通知。
+
+## 新旧组合
+
+- 旧插件：不声明处理中文字、不回执。按钮沿用短暂锁定，卡片更新照常结束点击。
+- 新插件 + 旧宿主：旧宿主丢弃未知属性，事件不带 `clickId`，插件不发回执，行为与之前一致。
+- 旧手机：不声明 `plugin-card-pending`，收不到 `pending` 和 `pendingLabel`，沿用送达后解锁。
+- 新手机 + 旧宿主：没有 `pending` 字段，按旧规则在送达后或卡片更新后解锁。
+- 新客户端在点击发出途中不按时间解锁；送达后若宿主始终不报告，8 秒后解锁。
+- 不新增权限、握手、服务端接口或数据库字段；官方与自建中转透传既有 remote-resource 请求，不需要升级。
+
+回归入口：`cardActionPending.test.ts`、`cardRemoteResource.test.ts`、`MailCardEditor.test.tsx`、
+`pluginCardActions.test.tsx`、`packages/maker-shared/src/ghostCardAction.test.ts`。

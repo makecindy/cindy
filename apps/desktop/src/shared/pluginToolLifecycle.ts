@@ -1,6 +1,5 @@
 import type { ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
 
-/** Native tool hook answers contain only supported control fields, never approval. */
 export function parseToolLifecycleVerdict(value: unknown): ToolLifecycleVerdict | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const raw = value as Record<string, unknown>;
@@ -11,5 +10,5 @@ export function parseToolLifecycleVerdict(value: unknown): ToolLifecycleVerdict 
   try {
     const json = JSON.stringify(raw);
     if (json.length <= 1_048_576) return JSON.parse(json) as ToolLifecycleVerdict;
-  } catch { /* Only bounded JSON crosses the existing plugin pipe. */ }
+  } catch { }
 }

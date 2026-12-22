@@ -2,12 +2,12 @@ import { Lightbulb } from 'lucide-react';
 import type { ReactNode, Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { Badge } from '@/components/ui/badge';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 
 import type { ImBotSettingsGroup } from './ImBotSection';
 import { imBotSettings } from './ImBotSection.settings-search';
 
-/** Presentation only: each target supplies its own controllers and connection context. */
 export function ImBotSettingsFrame({
   children,
   context,
@@ -22,9 +22,9 @@ export function ImBotSettingsFrame({
     <div className="flex flex-col gap-2">
       <SettingsPageHeader
         title={t(imBotSettings.imBot.sectionKey)}
-        adornment={<span className="rounded-full border border-[var(--settings-badge-border)] bg-[var(--settings-badge-bg)] px-2 py-px text-10 font-medium uppercase leading-[1.5] tracking-wide text-[var(--text-secondary)]">
+        adornment={<Badge tone="outline" size="xs" className="bg-[var(--settings-badge-bg)]">
           {t('settings.imBot.beta')}
-        </span>}
+        </Badge>}
       />
       {context}
       <div key={contentKey} className="mt-4 flex flex-col gap-8">
@@ -40,7 +40,6 @@ export function ImBotGroupSection({
   sectionRef,
   idPrefix = '',
 }: {
-  /** 「插件」分区不是 ?imGroup= 深链目标，但和其他分区同一套标题与 Tips。 */
   group: ImBotSettingsGroup | 'plugins';
   children: ReactNode;
   sectionRef?: Ref<HTMLElement>;

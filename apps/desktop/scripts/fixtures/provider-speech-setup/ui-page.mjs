@@ -37,7 +37,7 @@ export default {
       await page.getByRole('menuitem', { name: await ui.t('bots.voiceMode.realtime.add'), exact: true }).click();
       const model = page.getByRole('checkbox', { name: /qwen-audio-3.0-realtime-plus/ });
       await model.waitFor();
-      assert.equal(await model.getAttribute('aria-checked'), 'false');
+      assert.equal(await model.isChecked(), false);
       await model.click();
       if (ui.case === 'realtime-token-plan') assert.equal(await page.getByRole('checkbox', { name: /qwen-audio-3.1/ }).count(), 0);
       await ui.capture('realtime-models');
@@ -57,7 +57,6 @@ export default {
       await page.getByTestId('speech-visible').filter({ hasText: 'true' }).waitFor({ state: 'attached' });
       assert.equal(await toggle.getAttribute('aria-checked'), 'true');
       await ui.capture('shown-speech');
-      // Function-type models have one enable switch: off is a disable write, not a visibility one.
       await toggle.click();
       await page.waitForFunction(() => window.speechDisableWrites?.some(write => write.kind === 'model' && write.disabled === true));
       assert.equal(await toggle.getAttribute('aria-checked'), 'false');
@@ -113,11 +112,10 @@ export default {
             : 'speech-2.8-turbo';
     const recommended = page.getByRole('checkbox', { name: new RegExp(recommendedId) });
     await recommended.waitFor();
-    assert.equal(await recommended.getAttribute('aria-checked'), 'true');
+    assert.equal(await recommended.isChecked(), true);
     if (ui.case.startsWith('token-plan'))
       assert.equal(await page.getByRole('checkbox', { name: /cosyvoice/ }).count(), 0);
     if (ui.case === 'bailian') {
-      // PR #6768: first-screen discoverability, before any test-induced scrolling.
       const box = await recommended.boundingBox();
       const height = await page.evaluate(() => globalThis.innerHeight);
       assert.ok(box && box.y >= 0 && box.y + box.height < height);

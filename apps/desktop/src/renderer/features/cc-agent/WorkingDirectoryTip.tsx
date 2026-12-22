@@ -14,7 +14,6 @@ interface Props {
 
 export function WorkingDirectoryTip({ path, deviceId, deviceName, remoteHostId, children }: Props) {
   const devices = useDeviceLinkDeviceList();
-  // The directory belongs to the task's computer, even if its Agent runs elsewhere.
   const directoryDeviceName = deviceId
     ? deviceDisplayName(
         deviceId,

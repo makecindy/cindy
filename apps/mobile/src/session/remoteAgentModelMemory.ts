@@ -1,14 +1,3 @@
-/**
- * remoteAgentModelMemory —— 手机上为「另一台电脑」的模型单独记的 effort / Fast。
- *
- * 对位桌面 agentDeviceModelMemory:远程目录的来源 id 和被控电脑自己的不是同一个账号,
- * 写进 draftModelMemory / 会话镜像会串到本机任务,也会在快照里被当成被控电脑的预设。
- * 这里只存在手机上,按账号 + 远程电脑 + agent + 来源 + 模型分桶;没有记录就跟随那台
- * 目录的当前推荐,「恢复推荐」删掉对应键。
- *
- * 读是同步内存缓存(hydrate 之后可用),写是同步改缓存再排队落盘。落盘失败只影响下次
- * 冷启动,这次打开里的选择仍然在。
- */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStore } from 'react';
 
@@ -28,7 +17,6 @@ type MemoryMap = Record<string, Record<string, Slot>>;
 
 interface Bucket {
   data: MemoryMap;
-  /** 尚未灌入磁盘快照时删过的键。hydrate 用它盖掉磁盘上的旧值。 */
   tombstones: Set<string>;
   hydrated: boolean;
 }
@@ -56,7 +44,6 @@ function getVersion(): number {
   return version;
 }
 
-/** 记忆变更时让模型行重算。hydrate 没改变缓存时不通知。 */
 export function useRemoteAgentModelMemoryVersion(): number {
   return useSyncExternalStore(subscribe, getVersion, getVersion);
 }
@@ -142,7 +129,6 @@ function cloneMap(map: MemoryMap): MemoryMap {
   return JSON.parse(JSON.stringify(map)) as MemoryMap;
 }
 
-/** 磁盘快照加上这次打开里已经改过、但还没和磁盘合并的写入与删除。 */
 function overlay(disk: MemoryMap, patch: MemoryMap, deletes: ReadonlySet<string>): MemoryMap {
   const next = cloneMap(disk);
   for (const id of deletes) {
@@ -208,12 +194,10 @@ function persist(account: string): void {
     try {
       await AsyncStorage.setItem(storageKey(account), JSON.stringify(bucketFor(account).data));
     } catch {
-      // 磁盘满等只影响下次冷启动;内存里的选择这次仍然有效。
     }
   });
 }
 
-/** 把已落盘的远程档位灌进当前账号的内存缓存。重复调用安全。 */
 export function hydrateRemoteAgentModelMemory(): Promise<void> {
   const account = accountNow();
   enqueue(async (ticket) => {
@@ -258,7 +242,6 @@ function located(deviceId: string, providerId: string, modelId: string): { accou
   return { account, bucket: bucketFor(account) };
 }
 
-/** 某台远程电脑的档位读写器。空 deviceId 全部忽略。 */
 export function remoteAgentModelMemoryFor(deviceId: string): MobileModelMemoryAccessors {
   let accessors = accessorsByDevice.get(deviceId);
   if (!accessors) {
@@ -324,7 +307,6 @@ function clearField(
   persist(place.account);
 }
 
-/** 测试用:丢掉内存缓存,不清 AsyncStorage。进行中的落盘会被作废。 */
 export function __resetForTest(): void {
   epoch += 1;
   buckets.clear();

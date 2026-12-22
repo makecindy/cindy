@@ -1,5 +1,6 @@
 import { RemoteDesktopActionButton } from "./RemoteDesktopActionButton";
 import type { ReactNode } from "react";
+import { ANDROID_SIDE_TOOLBAR_WIDTH } from "./geometry";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import {
   Keyboard,
@@ -55,12 +56,7 @@ export function RemoteDesktopToolbar({
   onWorkspaceLeft?: () => void;
   onWorkspaceRight?: () => void;
   onOmarchyMenu?: () => void;
-  /** 代输入 window view: no desktop to navigate, so only keyboard and settings. */
   windowOnly?: boolean;
-  /**
-   * A plugin live screen: its device buttons replace desktop navigation, and
-   * the keyboard shows only when the device takes text.
-   */
   device?: { buttons: RemoteDesktopDeviceButton[]; keyboard: boolean };
 }) {
   const { t } = useTranslation();
@@ -110,7 +106,6 @@ export function RemoteDesktopToolbar({
       selected: operations,
     },
   ];
-  // 代输入 window view: no desktop to navigate, so only keyboard and settings.
   const shown: typeof actions = device
     ? [
         ...device.buttons.map((button) => ({ ...button, disabled: !canControl })),
@@ -158,7 +153,6 @@ export function RemoteDesktopToolbar({
   );
 }
 
-/** One button of a plugin live screen, as the toolbar and controls panel show it. */
 export interface RemoteDesktopDeviceButton {
   key: string;
   icon: LucideIcon;
@@ -166,8 +160,6 @@ export interface RemoteDesktopDeviceButton {
   press(): void;
 }
 
-// Keep the panel inside the viewport so it can anchor at the bottom or right
-// without covering the four tools or resizing the remote desktop underneath it.
 export function RemoteDesktopPanel({
   landscape,
   topInset,
@@ -260,7 +252,7 @@ const makeStyles = (colors: ThemeColors) =>
     rail: {
       flexDirection: "column",
       flex: 1,
-      width: 64,
+      width: ANDROID_SIDE_TOOLBAR_WIDTH,
       justifyContent: "space-around",
     },
     tool: {

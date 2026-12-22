@@ -14,9 +14,7 @@ import {
   projectSettingsSnapshotPublicReference, type SettingsSnapshotReportV2, type SettingsSnapshotCollectionsV2,
 } from '../settingsSnapshot.js';
 
-/** The two members maximal() reads, present on Zod 3 and Zod 4 schemas alike. */
 interface MaximalSchema { _def: unknown; safeParse(value: unknown): { success: boolean } }
-/** 只在测试内遍历纯 schema，兼容两仓各自的 Zod 3/4；不是生产逃生口。 */
 function maximal(schema: MaximalSchema): unknown {
   const def = schema._def as { typeName?: string; type?: string | MaximalSchema; innerType?: MaximalSchema;
     schema?: MaximalSchema; checks?: Array<{ kind?: string; value?: number; _zod?: { def: { check?: string; value?: number; maximum?: number } } }>;
@@ -154,7 +152,6 @@ describe('settings snapshot v2 byte budgets and completeness', () => {
     expect(Object.keys(report.fields).sort()).toEqual([...SETTINGS_SNAPSHOT_V2_FIELD_IDS].sort());
     expect(Object.values(report.fields).every(field => field.status === 'value')).toBe(true);
     expect(budget.fixedBytes).toBeLessThanOrEqual(SETTINGS_SNAPSHOT_V2_FIXED_MAX_BYTES);
-    // 每个数字最多再预留 32 bytes；浮点十进制长度变化不能破坏固定预算证明。
     const numericMargin = JSON.stringify(report.fields).match(/: ?-?\d/g)?.length ?? 0;
     expect(budget.fixedBytes + numericMargin * 32).toBeLessThanOrEqual(SETTINGS_SNAPSHOT_V2_FIXED_MAX_BYTES);
     expect(budget.collectionsBytes).toBeLessThanOrEqual(SETTINGS_SNAPSHOT_V2_COLLECTIONS_MAX_BYTES);
@@ -167,7 +164,6 @@ describe('settings snapshot v2 byte budgets and completeness', () => {
       expect(collection.omitted).toBe(32 - collection.entries.length);
       expect(collection.status).toBe(collection.omitted ? 'partial' : 'complete');
     }
-    // 摘要和预算是确定性的；日志不打印设置值。
     expect(createHash('sha256').update(JSON.stringify(maxReport())).digest('hex')).toBe(createHash('sha256').update(JSON.stringify(report)).digest('hex'));
   });
   it('preserves every summary and deterministically bounds large dynamic lists', () => {

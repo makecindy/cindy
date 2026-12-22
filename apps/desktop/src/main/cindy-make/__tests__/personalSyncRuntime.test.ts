@@ -34,8 +34,6 @@ describe('personal sync record', () => {
   });
 
   it('returns the fresh record when the saved one is malformed', () => {
-    // Truncated JSON and JSON that parses to `null` or another non-object are a
-    // fresh start — the parse never throws.
     expect(parseSyncRecord('{"wait')).toEqual({});
     expect(parseSyncRecord('null')).toEqual({});
     expect(parseSyncRecord('5')).toEqual({});

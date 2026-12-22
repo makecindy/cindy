@@ -1,5 +1,3 @@
-//! 临时实验，不进测试：只换端口时三种链路、两种换端口时机、8 个种子的加总。
-//! 放进 `sim/tests/` 后 `cargo test --profile sim -p agent-net-sim --test exp_port -- --nocapture`。
 use agent_net_core::Config;
 use agent_net_sim::LinkProfile;
 use agent_net_sim::migration::{Attack, Move, Scenario, run_moves};

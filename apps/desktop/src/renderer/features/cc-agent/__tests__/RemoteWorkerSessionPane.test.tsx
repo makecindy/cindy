@@ -157,7 +157,6 @@ describe('RemoteWorkerSessionPane', () => {
     );
     await screen.findByTestId('session-view');
     expect(mocks.sessionViewProps).toMatchObject({ sessionIdProp: 'remote-1', readOnly: false });
-    // 本机任务一旦钉成「本机这台设备上的远程任务」，侧栏会多出一条同 id 的远程行，归档也会绕隧道写回本机。
     expect(mocks.store.pinSessionOrigin).not.toHaveBeenCalled();
     expect(mocks.store.mergeDeviceSessions).not.toHaveBeenCalled();
     expect(mocks.invoke).not.toHaveBeenCalled();
@@ -171,7 +170,6 @@ describe('RemoteWorkerSessionPane', () => {
       <RemoteWorkerSessionPane leadSessionId="lead-1" device={offline} viewVisible chatRealtime />,
     );
     expect(screen.getByText('orca.split.remoteWorkerLoading:Mac mini')).toBeTruthy();
-    // 还不知道任务在不在本机时，不能先闪一下「连不上」。
     expect(screen.queryByText('orca.rolePill.deviceUnreachable')).toBeNull();
     expect(mocks.store.pinSessionOrigin).not.toHaveBeenCalled();
     expect(mocks.invoke).not.toHaveBeenCalled();

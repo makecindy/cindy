@@ -5,7 +5,6 @@ import { isLoopbackProviderUrl } from './provider-url.js';
 import { parseModelsListResponse } from './modelDiscovery.js';
 import type { DiscoveredModel, ModelMetadata } from './modelMetadataLayers.js';
 
-/** Compatibility fingerprints, never an assertion about a model's upstream manufacturer. */
 export const DETECTION_RULE_VERSION = '2026-10-21';
 export const DEPLOYMENT_PROVIDERS = ['sub2api', 'litellm', 'lmstudio', 'llamacpp', 'vllm'] as const;
 export type DeploymentProvider = typeof DEPLOYMENT_PROVIDERS[number];
@@ -42,7 +41,6 @@ export function detectDeploymentProviders(e: ProviderEvidence): DeploymentProvid
   return hits;
 }
 
-/** Details enrich account-visible IDs only. Deployment aliases never become new members. */
 export function enrichDetectedModels(models: readonly DiscoveredModel[], system: DeploymentProvider, evidence: ProviderEvidence): DiscoveredModel[] {
   const entries = system === 'litellm' ? list(evidence.liteModels, 'data') : system === 'lmstudio' ? list(evidence.lmModels, 'models') : undefined;
   if (!entries) return [...models];
@@ -56,7 +54,6 @@ export function enrichDetectedModels(models: readonly DiscoveredModel[], system:
         ...(system === 'lmstudio' ? { mode: record.type === 'embedding' ? 'embedding' : 'chat' } : {}),
       }] })?.[0]?.discoveredMetadata ?? {};
     });
-    // Multiple backends sharing an alias: only facts declared identically by every backend.
     const common = Object.fromEntries(Object.entries(metadata[0]).filter(([key, value]) =>
       metadata.every(m => JSON.stringify(m[key as keyof ModelMetadata]) === JSON.stringify(value)))) as ModelMetadata;
     return { ...model, discoveredMetadata: { ...common, ...model.discoveredMetadata } };
@@ -72,14 +69,11 @@ export function detectionUrl(value: string): URL | undefined {
   } catch { return; }
 }
 const clean = (value: string) => value.replace(/\/+$/, '');
-// Documented public aliases only. Do not strip /v1 or rewrite hostnames for
-// arbitrary providers. Each pair is gated on a declared canonical runtime.
 const officialAliases: Record<string, { canonical: string; input: string }> = {
   mistral: { canonical: 'https://api.mistral.ai', input: 'https://api.mistral.ai/v1' },
   together: { canonical: 'https://api.together.ai/v1', input: 'https://api.together.xyz/v1' },
 };
 
-/** Never climb business prefixes or propagate query credentials into diagnostic endpoints. */
 export function providerDeploymentRoot(value: string): string | undefined {
   const url = detectionUrl(value);
   if (!url || url.search || /\/(?:responses|completions|messages|models)$/.test(url.pathname)) return;
@@ -97,7 +91,6 @@ export function classifyProviderAddress(preset: ProviderPreset): ProviderAddress
   return urls.every(url => detectionUrl(url)) ? 'official' : 'manual';
 }
 
-/** Exact official addresses; localhost and arbitrary endpoint templates are not identities. */
 export function matchOfficialProviders(baseUrl: string, presets: readonly ProviderPreset[]): ProviderPreset[] {
   const url = detectionUrl(baseUrl);
   if (!url || url.search || isLoopbackProviderUrl(baseUrl)) return [];
@@ -107,8 +100,6 @@ export function matchOfficialProviders(baseUrl: string, presets: readonly Provid
     return Object.entries(preset.runtimes).some(([agent, rt]) => {
       if (!rt) return false;
       if (rt.baseUrl.includes('{')) {
-        // Account-family templates describe the official default port, not any
-        // service on the same hostname. Leave nonstandard ports in custom setup.
         if (url.port) return false;
         return !!providerEndpointBindings(rt.baseUrl, clean(url.toString()));
       }
@@ -119,8 +110,6 @@ export function matchOfficialProviders(baseUrl: string, presets: readonly Provid
       if (canonical === input) return true;
       const alias = officialAliases[preset.id];
       if (alias?.canonical === canonical && alias.input === input) return true;
-      // Mixed-protocol connections may publish the other protocol's address
-      // only in their maintained contract/model routes, not the default URL.
       const route = providerInterfaceDefaultRoute(preset.id, agent as AgentKind, input);
       const current = providerInterfaceDefaultRoute(preset.id, agent as AgentKind, canonical);
       if (route && current && route.baseUrl === current.baseUrl) return true;
@@ -129,12 +118,9 @@ export function matchOfficialProviders(baseUrl: string, presets: readonly Provid
   });
 }
 
-/** Bind only the selected harness. Do not create sibling accounts or inherit localhost. */
 export function bindDetectedProvider(preset: ProviderPreset, agent: AgentKind, input: string): ProviderPreset | undefined {
   const original = preset.runtimes[agent];
   if (!original) return;
-  // Match and bind the same normalized URL: scheme/host case and default
-  // ports are equivalent, while account IDs and business paths remain exact.
   const normalized = detectionUrl(input);
   if (!normalized || normalized.search) return;
   input = clean(normalized.toString());
@@ -143,7 +129,6 @@ export function bindDetectedProvider(preset: ProviderPreset, agent: AgentKind, i
   if (classifyProviderAddress(preset) === 'deployment') {
     const root = providerDeploymentRoot(input);
     if (!root) return;
-    // Only the verified root / v1 relationship is portable to arbitrary deployments.
     const template = original.baseUrl.replace('https://{endpoint}', 'https://deployment.invalid');
     const base = detectionUrl(template);
     if (!base || !['/', '/v1'].includes(base.pathname)) return;
@@ -159,7 +144,6 @@ export function bindDetectedProvider(preset: ProviderPreset, agent: AgentKind, i
     if (original.modelsUrl && !modelsUrl) return;
     runtime = { ...original, baseUrl: root + (route.pathname === '/' ? '' : route.pathname),
       ...(resolved ? { wireProtocol: resolved.wireProtocol } : {}), modelsUrl,
-      // Discovery/member defaults must not retain deployment-local routes.
       models: original.models.map(m => ({ ...m, ...(m.route ? { route: { ...m.route, baseUrl: rebase(m.route.baseUrl) ?? '' } } : {}) })),
       modelDiscovery: original.modelDiscovery?.map(s => ({ ...s, baseUrl: rebase(s.baseUrl) ?? '', modelsUrl: s.modelsUrl ? rebase(s.modelsUrl) : undefined })),
     };
@@ -168,7 +152,7 @@ export function bindDetectedProvider(preset: ProviderPreset, agent: AgentKind, i
     const source = Object.values(preset.runtimes).find(rt => rt && providerEndpointBindings(rt.baseUrl, input));
     const bindings = source && providerEndpointBindings(source.baseUrl, input);
     const target = original.baseUrl.includes('{') && bindings
-      ? original.baseUrl.replace(/\{([^}]+)\}/g, (token, key: string) => bindings[key] ?? token) : original.baseUrl;
+      ? original.baseUrl.replace(/\{([^{}]+)\}/g, (token, key: string) => bindings[key] ?? token) : original.baseUrl;
     runtime = bindProviderPresetRuntime(original, original.baseUrl.includes('{') && providerEndpointBindings(original.baseUrl, input) ? input : target);
     const resolved = providerInterfaceDefaultRoute(preset.id, agent, input);
     if (resolved) runtime = { ...runtime, ...resolved };

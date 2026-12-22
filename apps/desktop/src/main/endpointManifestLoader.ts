@@ -6,12 +6,12 @@ import {
 } from '@cindy/maker-shared/client-endpoints';
 import { readEndpointManifestCache, writeEndpointManifestCache } from './endpointManifestCache';
 
-/** Keep the legacy build cache readable; each realm now writes its own atomic file. */
 export function resolveDesktopEndpointManifest(
   userDataDir: string,
   region: ClientEndpointRegion,
   baseUrl: string,
   fetchText: ResilientEndpointDeps['fetchText'],
+  cacheMode: 'read-write' | 'read-only' = 'read-write',
 ) {
   const sourceUrl = baseUrl ? `${baseUrl.replace(/\/+$/, '')}/endpoint.json` : '';
   return resolveResilientEndpointManifest({
@@ -23,6 +23,8 @@ export function resolveDesktopEndpointManifest(
       if (readTrustedEndpointCache(scoped, region, sourceUrl)) return scoped;
       return readEndpointManifestCache(userDataDir);
     },
-    writeCache: (entry) => writeEndpointManifestCache(userDataDir, entry, region),
+    writeCache: cacheMode === 'read-write'
+      ? entry => writeEndpointManifestCache(userDataDir, entry, region)
+      : undefined,
   });
 }

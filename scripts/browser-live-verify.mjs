@@ -1,14 +1,3 @@
-/**
- * Live integration check for the two paths only covered by unit tests so far:
- *   1. an interactive Site Recipe (type + submit + extract) on a real site
- *   2. the network primitives (requests → responseBody) reading a JSON XHR
- *
- * Launches a real headless Chrome (like scripts/smoke.mjs) and hits the network.
- * Run: node --import tsx scripts/browser-live-verify.mjs
- *
- * `loadRecipes()` uses Vite's import.meta.glob (only valid in the bundled app /
- * vitest), so here we fs-read the recipe file and feed the PURE parseRecipes().
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,9 +45,6 @@ async function verifyNetwork() {
   console.log(`   requests(filter="/api/quotes"): ok=${reqs.ok}, matched=${apiCount}`);
   if (apiCount > 0) console.log(`     e.g. ${preview(Array.isArray(list) ? list[0] : list, 160)}`);
 
-  // responseBody WAITS for the next matching response — so arm it FIRST, then
-  // trigger the request (here: navigate to the endpoint). Reading "after the
-  // fact" misses it (the response already arrived).
   const bodyPromise = rt.call({ action: 'responseBody', url: 'api/quotes', maxChars: 400 });
   await rt.call({ action: 'navigate', url: 'https://quotes.toscrape.com/api/quotes?page=1' });
   const body = await bodyPromise;
@@ -71,7 +57,6 @@ async function verifyNetwork() {
   return reqOk && bodyOk;
 }
 
-/** Run a seed-site recipe from its bundled file and check the output JSON. */
 async function verifyApiRecipe(label, site, recipeId, inputs, expectRe) {
   console.log(`\n=== ${label} (${site} :: ${recipeId}) ===`);
   const file = path.join(repo, `packages/lizi-mcps/src/browser/recipes/${site}/recipe.json`);
@@ -81,7 +66,6 @@ async function verifyApiRecipe(label, site, recipeId, inputs, expectRe) {
     console.log(`   FAILED at step ${res.failedStep} (${res.failedAction}): ${res.message}`);
     return false;
   }
-  // output is the extract body record(s); pull the JSON text we asked for.
   const recs = res.output?.result?.records ?? res.output?.records ?? res.output;
   const body = Array.isArray(recs) ? recs[0]?.body : recs?.body;
   const text = typeof body === 'string' ? body : JSON.stringify(res.output);
@@ -91,9 +75,6 @@ async function verifyApiRecipe(label, site, recipeId, inputs, expectRe) {
   return ok;
 }
 
-// Public-API recipes: {site dir, recipe id, sample inputs, expected substring}.
-// Best-effort — some public APIs rate-limit / require a UA / block headless; a
-// REVIEW means "verify the recipe in-app", not necessarily a broken recipe.
 const PUBLIC_API_BATCH = [
   { site: 'news.ycombinator.com', id: 'hn-search', inputs: { query: 'javascript' }, expect: /"hits"/ },
   { site: 'npmjs.com', id: 'npm-search', inputs: { query: 'react' }, expect: /"objects"|"package"/ },
@@ -108,7 +89,6 @@ const PUBLIC_API_BATCH = [
   { site: 'dev.to', id: 'devto-articles', inputs: { tag: 'javascript' }, expect: /"title"|"url"/ },
   { site: 'lobste.rs', id: 'lobsters-feed', inputs: { feed: 'hottest' }, expect: /"comments_url"|"short_id"|"title"/ },
   { site: 'pubmed.ncbi.nlm.nih.gov', id: 'pubmed-search', inputs: { query: 'cancer' }, expect: /"esearchresult"/ },
-  // login-wave public recipes (no login) — authored by cross-validation, spot-checked headless here.
   { site: 'store.steampowered.com', id: 'steam-search', inputs: { query: 'portal' }, expect: /"name"|"appid"|"price"/ },
   { site: 'finance.yahoo.com', id: 'yahoo-finance-quote', inputs: { symbol: 'AAPL' }, expect: /"chart"|"result"|"meta"|"regularMarketPrice"|"price"/ },
   { site: 'v2ex.com', id: 'v2ex-hot', inputs: {}, expect: /"title"|"node"/ },
@@ -117,8 +97,6 @@ const PUBLIC_API_BATCH = [
   { site: 'bsky.app', id: 'bluesky-user-posts', inputs: { username: 'bsky.app' }, expect: /"feed"|"post"|"handle"/ },
   { site: '36kr.com', id: '36kr-news', inputs: {}, expect: /<item|<rss|<title/ },
   { site: 'finance.sina.com.cn', id: 'sinafinance-news', inputs: { limit: '10' }, expect: /"feed"|"list"|"rich_text"|"data"/ },
-  // anti-bot / login-gated: expected to REVIEW headless, verify in-app. reddit now
-  // uses navigate-home + in-page evaluate fetch (output.result is the mapped array).
   { site: 'reddit.com', id: 'reddit-listing', inputs: { subreddit: 'programming' }, expect: /"title"|"children"/, antibot: true },
 ];
 
@@ -147,8 +125,6 @@ async function main() {
   console.log(`=== public-API recipes: ${pass.length}/${PUBLIC_API_BATCH.length} PASS ===`);
   console.log(`    PASS:   ${pass.join(', ')}`);
   console.log(`    REVIEW: ${review.join(', ') || '(none)'}  (rate-limit/UA/anti-bot → verify in-app)`);
-  // Gate on engine + at least the always-public ones working; don't fail the run
-  // on flaky external APIs.
   process.exit(results.interactive && results.network && apiResults['hn-search'] ? 0 : 1);
 }
 

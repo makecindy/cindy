@@ -1,9 +1,9 @@
 import { resolveRemoteText } from '@cindy/device-link';
+import { CLOUD_ROW_REVISION } from '@/chat/cloudCompanion';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { LastTeammateIdentity } from './homeViewPreferenceStore';
 import type { RemoteSession } from './types';
 
-/** Presentation skeleton only; cacheSeeded blocks dispatch until host metadata replaces it. */
 export function teammateSessionPreview(hosted: HostedRemoteCollectionItem, userId: string, locale: string): RemoteSession | null {
   const target = hosted.item.links.find(link => link.rel === 'conversation')?.target;
   if (hosted.item.ref.kind !== 'bot' || target?.kind !== 'session' || !target.sessionId) return null;
@@ -21,11 +21,8 @@ export function teammateIdentity(hosted: HostedRemoteCollectionItem): LastTeamma
     resourceKind: 'bot', resourceId: hosted.item.ref.id,
   } : null;
 }
-/** `settings` opens the teammate's own settings on that page once its conversation is shown. */
 export function teammateResourceRoute(hosted: HostedRemoteCollectionItem, locale: string, settings?: 'capabilities') {
   const conversation = hosted.item.links.find(link => link.rel === 'conversation')?.target;
-  // The link is a display/navigation hint only. The destination revalidates the
-  // permanent resource before allowing sends, controls or read receipts.
   if (hosted.item.ref.kind === 'bot' && conversation?.kind === 'session') return {
     pathname: '/sessions/[sessionId]' as const,
     params: {
@@ -47,10 +44,6 @@ export function teammateResourceRoute(hosted: HostedRemoteCollectionItem, locale
   };
 }
 
-/**
- * The read-only cloud view of a companion whose main computer is offline
- * (docs/product-rules/cloud-companions.md §3.1). The row's computer is that main computer.
- */
 export function cloudCompanionRoute(hosted: HostedRemoteCollectionItem, actorId: string, locale: string) {
   return {
     pathname: '/companions/cloud/[actorId]' as const,
@@ -62,10 +55,28 @@ export function cloudCompanionRoute(hosted: HostedRemoteCollectionItem, actorId:
   };
 }
 
-/**
- * Chat screens of one companion on one computer stacked right under the top route, counted from just below it.
- * The cloud view opened from a chat leaves that chat underneath; once the companion runs elsewhere, back must skip it.
- */
+export function hasTeammateConversation(row: HostedRemoteCollectionItem): boolean {
+  return row.item.links.some(
+    link => link.rel === 'conversation' && link.target.kind === 'session' && Boolean(link.target.sessionId),
+  );
+}
+
+export function shouldOpenCloudCompanionRoute(
+  row: HostedRemoteCollectionItem,
+  options: {
+    cloudSupported: boolean;
+    hasCloudActor: boolean;
+    online: boolean;
+    pending?: boolean;
+  },
+): boolean {
+  if (!options.cloudSupported || !options.hasCloudActor) return false;
+  if (row.item.revision === CLOUD_ROW_REVISION) return true;
+  if (options.online) return false;
+  if (!hasTeammateConversation(row)) return true;
+  return options.pending !== true;
+}
+
 export function staleCompanionChatCount(routes: readonly { name: string; params?: unknown }[], botId: string, deviceId: string): number {
   let count = 0;
   for (let index = routes.length - 2; index >= 0; index--) {
@@ -78,7 +89,6 @@ export function staleCompanionChatCount(routes: readonly { name: string; params?
   return count;
 }
 
-/** Reuse the actual home route; retired collection routes are replaced. */
 export function homeDismissCount(routes: readonly { name: string; params?: unknown }[]): number | null {
   for (let index = routes.length - 1; index >= 0; index--) {
     const route = routes[index];
@@ -86,6 +96,40 @@ export function homeDismissCount(routes: readonly { name: string; params?: unkno
   }
   return null;
 }
+export function hostSupportsTeammatePin(row: HostedRemoteCollectionItem): boolean {
+  return row.item.ref.kind === 'bot' && typeof row.item.display.pinned === 'boolean';
+}
+
+export interface TeammatePinState {
+  pinned: boolean;
+  pinnedAt: number;
+}
+
+export function hostTeammatePinState(row: HostedRemoteCollectionItem): TeammatePinState {
+  const pinned = row.item.display.pinned === true;
+  const pinnedAt = pinned && typeof row.item.display.pinnedAt === 'number' && Number.isFinite(row.item.display.pinnedAt) && row.item.display.pinnedAt > 0
+    ? row.item.display.pinnedAt
+    : 0;
+  return { pinned, pinnedAt };
+}
+
+export function comparePinnedTeammateRows<T extends { row: HostedRemoteCollectionItem }>(
+  left: T,
+  right: T,
+  pinOf: (entry: T) => TeammatePinState,
+): number {
+  const leftPin = pinOf(left);
+  const rightPin = pinOf(right);
+  const pinnedDiff = Number(rightPin.pinned) - Number(leftPin.pinned);
+  if (pinnedDiff !== 0) return pinnedDiff;
+  if (leftPin.pinned && rightPin.pinned) {
+    const pinnedAtDiff = rightPin.pinnedAt - leftPin.pinnedAt;
+    if (pinnedAtDiff !== 0) return pinnedAtDiff;
+  }
+  return (right.row.item.display.timestamp ?? 0) - (left.row.item.display.timestamp ?? 0)
+    || left.row.key.localeCompare(right.row.key);
+}
+
 export function orderedTeammates(items: readonly HostedRemoteCollectionItem[], query: string, locale: string) {
   const needle = query.normalize('NFKC').trim().toLocaleLowerCase(locale);
   const unique = new Map<string, HostedRemoteCollectionItem>();
@@ -96,6 +140,5 @@ export function orderedTeammates(items: readonly HostedRemoteCollectionItem[], q
     if (needle && !title.normalize('NFKC').toLocaleLowerCase(locale).includes(needle)) continue;
     unique.set(JSON.stringify(identity), row);
   }
-  return [...unique.values()].sort((a, b) => (b.item.display.timestamp ?? 0) - (a.item.display.timestamp ?? 0)
-    || a.key.localeCompare(b.key));
+  return [...unique.values()].sort((a, b) => comparePinnedTeammateRows({ row: a }, { row: b }, (entry) => hostTeammatePinState(entry.row)));
 }

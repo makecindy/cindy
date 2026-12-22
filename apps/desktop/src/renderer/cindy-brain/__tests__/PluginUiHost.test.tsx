@@ -1,21 +1,37 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from '@testing-library/react';
-import { Editor } from '@tiptap/core';
+import { Editor, Mark } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
+import History from '@tiptap/extension-history';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getDraft, plainTextToTiptapDoc, registerDraftFlush, saveDraft } from '@/lib/composerDraftStore';
+import {
+  clearComposerVoiceDictation,
+  getDraft,
+  hasComposerVoiceDictation,
+  markComposerVoiceDictation,
+  plainTextToTiptapDoc,
+  registerDraftFlush,
+  saveDraft,
+} from '@/lib/composerDraftStore';
 import { createComposerDraftSaveScheduler } from '@/lib/composerDraftSaveScheduler';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { pluginUiDraftSnapshot, subscribePluginUiDraft, registerPluginUiDraftEditor, readPluginUiDraftDocument } from '../pluginUiContext';
+import {
+  pluginUiDraftSnapshot, subscribePluginUiDraft, registerPluginUiDraftEditor, readPluginUiDraftDocument,
+  registerPluginUiComposerAction,
+} from '../pluginUiContext';
 vi.mock('../PluginUiContributions', () => ({ usePluginUiLaunchers: () => [], runPluginUiLauncher: vi.fn() }));
 vi.mock('@/features/right-sidebar/lib/openPluginUiView', () => ({ openPluginUiView: vi.fn() }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async (original) => ({
+  ...await original<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 import { PluginUiHost } from '../PluginUiHost';
 import { InteractionPromptHost } from '@/components/interaction-portal/InteractionPromptHost';
 import { setSlotElement } from '@/components/interaction-portal/store';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
+import { MentionChipNode } from '@/components/new-chat/MentionChipNode';
 import { isPluginUiElementVisible } from '../pluginUiVisibility';
 const appPermission = vi.hoisted(() => ({ respond: vi.fn(), snapshot: { pendingAppPermissions: [{
   requestId: 'app-approval', toolName: 'save', input: {},
@@ -25,9 +41,6 @@ vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: {
   subscribe: () => () => {}, getSnapshot: () => appPermission.snapshot, respondToPermission: appPermission.respond,
 } }));
 
-// 生产入口：实际 PluginUiHost、草稿 store 和原输入调度器，仅替换窗口 IPC。
-// PR review：120ms 未落库的键入会被追加或旧 revision 覆盖；旧 Host 测试只覆盖 Main。
-// 最小输入：先保存旧文档，再排队用户键入，立即收到插件草稿请求。tier: unit。
 let receive: (input: unknown) => void;
 const invoke = vi.fn(async () => ({}));
 const stops: Array<() => void> = [];
@@ -53,6 +66,186 @@ function draftWithPendingTyping(sessionId: string) {
   return { revision, timers };
 }
 
+it.each(['append', 'replace'] as const)('rejects a queued %s from an ended composer action', async mode => {
+  const sessionId = 'ended-composer-action';
+  const original = plainTextToTiptapDoc('Keep this draft');
+  saveDraft(sessionId, { text: original, attachments: [] });
+  stops.push(subscribePluginUiDraft(sessionId, () => {}));
+  const revision = pluginUiDraftSnapshot(sessionId).revision;
+  render(<PluginUiHost />);
+  await act(async () => receive({ requestId: 'queued-write', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+    kind: 'draft', sessionId, mode, text: 'Late result', revision,
+    composerAction: { id: 'closed-action', openId: 'first-open', instanceId: 'planner', contributionId: 'apply' },
+  }));
+  expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ error: 'MCP_APP_ACTION_UNAVAILABLE' }));
+  expect(getDraft(sessionId)?.text).toEqual(original);
+});
+
+it('writes structured drafts through the mounted editor without losing references or history', async () => {
+  const sessionId = 'structured-draft';
+  const bold = Mark.create({ name: 'bold', parseHTML: () => [{ tag: 'strong' }], renderHTML: () => ['strong', 0] });
+  const editor = new Editor({ extensions: [Document, Paragraph, Text, bold, MentionChipNode, History], content: {
+    type: 'doc', content: [{ type: 'paragraph', content: [
+      { type: 'text', text: 'Original ', marks: [{ type: 'bold' }] },
+      { type: 'mentionChip', attrs: { kind: 'file', label: 'notes.txt', path: 'notes.txt' } },
+    ] }],
+  } });
+  const original = editor.getJSON();
+  const attachment = { id: 'keep', name: 'keep.txt', path: '/fixture/keep.txt', ext: '.txt',
+    size: 5, category: 'text' as const, mimeType: 'text/plain' };
+  const saveEditor = () => saveDraft(sessionId, { text: editor.getJSON(), attachments: [attachment] }, { silent: true });
+  editor.on('update', saveEditor); saveEditor();
+  stops.push(() => editor.destroy(), registerPluginUiDraftEditor(sessionId, editor, () => false),
+    subscribePluginUiDraft(sessionId, () => {}));
+  const revision = pluginUiDraftSnapshot(sessionId).revision;
+  const document = structuredClone(original);
+  const firstText = document.content![0].content![0];
+  if (!('text' in firstText)) throw new Error('The fixture must begin with text');
+  firstText.text = 'Improved ';
+  render(<PluginUiHost />);
+  const write = (requestId: string, input: Record<string, unknown>) => act(async () => receive({
+    requestId, ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, kind: 'draft', sessionId, mode: 'replace', ...input,
+  }));
+  await write('structured', { document, revision });
+  expect(editor.getJSON()).toEqual(document);
+  expect(getDraft(sessionId)?.attachments).toEqual([attachment]);
+  editor.commands.undo();
+  expect(editor.getJSON()).toEqual(original);
+  const fragment = { type: 'doc', content: [{ type: 'paragraph', content: [
+    { type: 'text', text: 'Added', marks: [{ type: 'bold' }] },
+  ] }] };
+  await write('append-document', { mode: 'append', document: fragment });
+  expect(editor.getJSON().content).toEqual([...original.content!, ...fragment.content]);
+  editor.commands.undo();
+  expect(editor.getJSON()).toEqual(original);
+  editor.commands.setTextSelection({ from: 1, to: 10 });
+  await write('selection-document', { mode: 'replace-selection', document: fragment,
+    revision: pluginUiDraftSnapshot(sessionId).revision });
+  expect(editor.getText()).toContain('Added');
+  const mentions: unknown[] = [];
+  editor.state.doc.descendants(node => { if (node.type.name === 'mentionChip') mentions.push(node.attrs); });
+  const originalMention = original.content![0].content![1];
+  if (!('attrs' in originalMention)) throw new Error('The fixture must contain a reference');
+  expect(mentions).toEqual([originalMention.attrs]);
+  editor.commands.undo();
+  expect(editor.getJSON()).toEqual(original);
+  const current = pluginUiDraftSnapshot(sessionId).revision;
+  await write('invalid', { document: { type: 'doc', content: [{ type: 'not-a-real-node' }] }, revision: current });
+  expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ error: 'MCP_APP_INVALID_REQUEST' }));
+  expect(editor.getJSON()).toEqual(original);
+  await write('stale', { document, revision });
+  expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ error: 'MCP_APP_DRAFT_CHANGED' }));
+  expect(editor.getJSON()).toEqual(original);
+});
+
+it('saves a large structured document in one editor transaction', async () => {
+  const sessionId = 'structured-large';
+  const editor = new Editor({ extensions: [Document, Paragraph, Text, History], content: '<p>Initial</p>' });
+  const saveEditor = vi.fn(() => saveDraft(sessionId, { text: editor.getJSON(), attachments: [] }, { silent: true }));
+  editor.on('update', saveEditor); saveEditor(); saveEditor.mockClear();
+  stops.push(() => editor.destroy(), registerPluginUiDraftEditor(sessionId, editor, () => false),
+    subscribePluginUiDraft(sessionId, () => {}));
+  const revision = pluginUiDraftSnapshot(sessionId).revision;
+  const document = { type: 'doc', content: Array.from({ length: 400 }, (_, index) => ({ type: 'paragraph',
+    content: [{ type: 'text', text: `${index}: ${'text '.repeat(32)}` }],
+  })) };
+  render(<PluginUiHost />);
+  const started = performance.now();
+  await act(async () => receive({ requestId: 'large', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+    kind: 'draft', sessionId, mode: 'replace', document, revision }));
+  const elapsedMs = performance.now() - started;
+  expect(editor.state.doc.childCount).toBe(400);
+  expect(saveEditor).toHaveBeenCalledOnce();
+  editor.commands.undo();
+  expect(editor.getText()).toBe('Initial');
+  if (process.env.CINDY_COMPOSER_PERF) console.info(JSON.stringify({ benchmark: 'structured-draft', paragraphs: 400,
+    bytes: JSON.stringify(document).length, editorUpdates: 1, elapsedMs: Math.round(elapsedMs * 100) / 100 }));
+});
+
+it('undoes an inline rewrite separately from immediate preceding typing and leaves the latest draft on a revision conflict', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(10_000);
+  const sessionId = 'composer-undo';
+  const editor = new Editor({ extensions: [Document, Paragraph, Text, History], content: '<p>Original</p>' });
+  const attachment = { id: 'keep', name: 'keep.txt', path: '/fixture/keep.txt', ext: '.txt',
+    size: 5, category: 'text' as const, mimeType: 'text/plain' };
+  const saveEditor = () => saveDraft(sessionId, { text: editor.getJSON(), attachments: [attachment] }, { silent: true });
+  editor.on('update', saveEditor);
+  saveEditor();
+  stops.push(() => editor.destroy(), registerPluginUiDraftEditor(sessionId, editor, () => false),
+    subscribePluginUiDraft(sessionId, () => {}));
+  const finished = vi.fn();
+  const entry = { instanceId: 'planner', contributionId: 'apply' };
+  const action = registerPluginUiComposerAction(sessionId, editor, entry, finished)!;
+  stops.push(action.release);
+  const composerAction = { ...entry, id: action.id, openId: 'one' };
+  const receiveAction = (requestId: string, input: Record<string, unknown>) => act(async () => receive({
+    sessionId, ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, requestId, composerAction, ...input,
+  }));
+  const expectReply = (requestId: string, result: unknown, error?: string) => expect(invoke).toHaveBeenLastCalledWith(null,
+    { op: 'host-result', requestId, result, error });
+
+  render(<PluginUiHost />);
+  await receiveAction('early-finish', { kind: 'composer-action-finish', status: 'success' });
+  expectReply('early-finish', undefined, 'MCP_APP_ACTION_UNAVAILABLE');
+  await receiveAction('start', { kind: 'composer-action-start' });
+  expectReply('start', { started: true });
+  await receiveAction('reconnect', { kind: 'composer-action-start', composerAction: { ...composerAction, openId: 'two' } });
+  expectReply('reconnect', undefined, 'MCP_APP_ACTION_UNAVAILABLE');
+
+  const stale = pluginUiDraftSnapshot(sessionId).revision;
+  editor.commands.insertContentAt(9, ' draft');
+  const revision = pluginUiDraftSnapshot(sessionId).revision;
+  await receiveAction('stale', { kind: 'draft', mode: 'replace', text: 'Stale rewrite', revision: stale });
+  expectReply('stale', undefined, 'MCP_APP_DRAFT_CHANGED');
+  expect(editor.getText()).toBe('Original draft');
+  await receiveAction('replace', { kind: 'draft', mode: 'replace', text: 'Rewritten', revision });
+  expect(editor.getText()).toBe('Rewritten');
+  expect(getDraft(sessionId)?.attachments).toEqual([attachment]);
+  editor.commands.undo();
+  expect(editor.getText()).toBe('Original draft');
+  editor.commands.undo();
+  expect(editor.getText()).toBe('Original');
+
+  await receiveAction('finish', { kind: 'composer-action-finish', status: 'error', message: 'No change' });
+  expectReply('finish', { finished: true });
+  expect(finished).toHaveBeenCalledExactlyOnceWith({ status: 'error', message: 'No change' });
+});
+
+it('appends a separate block after an existing mention and undoes the append', async () => {
+  const sessionId = 'composer-append-mentions';
+  const editor = new Editor({ extensions: [Document, Paragraph, Text, MentionChipNode, History], content: {
+    type: 'doc', content: [{ type: 'paragraph', content: [
+      { type: 'text', text: 'See ' },
+      { type: 'mentionChip', attrs: { kind: 'file', label: 'notes.txt', path: 'notes.txt' } },
+    ] }],
+  } });
+  const original = editor.getJSON();
+  const saveEditor = () => saveDraft(sessionId, { text: editor.getJSON(), attachments: [] }, { silent: true });
+  editor.on('update', saveEditor);
+  saveEditor();
+  stops.push(() => editor.destroy(), registerPluginUiDraftEditor(sessionId, editor, () => false),
+    subscribePluginUiDraft(sessionId, () => {}));
+  const entry = { instanceId: 'planner', contributionId: 'quick' };
+  const action = registerPluginUiComposerAction(sessionId, editor, entry, () => {})!;
+  stops.push(action.release);
+  const request = { requestId: 'quick', sessionId, ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+    composerAction: { ...entry, id: action.id, openId: 'one' } };
+  render(<PluginUiHost />);
+  await act(async () => receive({ ...request, kind: 'composer-action-start' }));
+  await act(async () => receive({ ...request, kind: 'draft', mode: 'append', text: 'New paragraph' }));
+  await act(async () => receive({
+    ...request, kind: 'draft', mode: 'append', text: 'New paragraph',
+  }));
+  const paragraph = { type: 'paragraph', content: [{ type: 'text', text: 'New paragraph' }] };
+  expect(getDraft(sessionId)?.text?.content).toEqual([...original.content!, paragraph, paragraph]);
+  editor.commands.undo();
+  expect(getDraft(sessionId)?.text?.content).toEqual([
+    ...original.content!, paragraph,
+  ]);
+  editor.commands.undo();
+  expect(editor.getJSON()).toEqual(original);
+});
+
 it('appends after synchronously flushing the pending editor save', async () => {
   const { timers } = draftWithPendingTyping('append-task');
   render(<PluginUiHost />);
@@ -65,9 +258,6 @@ it('appends after synchronously flushing the pending editor save', async () => {
   expect(invoke).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'host-result', error: undefined }));
 });
 
-// PR #9496: append/replace bypassed the registered composer's send lock.
-// Real Host + store + Tiptap registration; existing selection tests only guarded
-// replace-selection. Minimal input: a locked editor and one draft write. Tier: unit.
 it.each(['append', 'replace'])('rejects %s while the actual composer is locked for sending', async mode => {
   const sessionId = `send-locked-${mode}`;
   const original = plainTextToTiptapDoc('Message chosen by the user');
@@ -75,6 +265,7 @@ it.each(['append', 'replace'])('rejects %s while the actual composer is locked f
   let locked = true;
   const release = registerPluginUiDraftEditor(sessionId, editor, () => locked);
   saveDraft(sessionId, { text: original, attachments: [] });
+  markComposerVoiceDictation(sessionId);
   stops.push(subscribePluginUiDraft(sessionId, () => {}));
   render(<PluginUiHost />);
   const write = () => receive({ requestId: 'send-locked', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
@@ -84,13 +275,15 @@ it.each(['append', 'replace'])('rejects %s while the actual composer is locked f
     expect(getDraft(sessionId)?.text).toEqual(original);
     expect(editor.getText()).toBe('Message chosen by the user');
     expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ error: 'MCP_APP_DRAFT_UNAVAILABLE' }));
+    expect(hasComposerVoiceDictation(sessionId)).toBe(true);
     locked = false;
     await act(async () => write());
     expect(getDraft(sessionId)?.text?.content).toEqual(mode === 'append'
       ? [...original.content!, ...plainTextToTiptapDoc('Plugin text').content!]
       : plainTextToTiptapDoc('Plugin text').content);
     expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ error: undefined }));
-  } finally { release(); editor.destroy(); }
+    expect(hasComposerVoiceDictation(sessionId)).toBe(mode === 'append');
+  } finally { clearComposerVoiceDictation(sessionId); release(); editor.destroy(); }
 });
 
 it('applies and restores layout visibility through the original window command owner', async () => {
@@ -116,8 +309,6 @@ it('keeps approval prompts inline when their preferred tool region is hidden', a
   } finally { await act(async () => setSlotElement(null)); slot.remove(); }
 });
 
-// PR #9496: workspace hiding retained generic prompts but hid the floating App
-// approval. The real prompt must remain visible and answer the original request. tier: unit.
 it('keeps floating MCP Apps approval visible when the workspace is hidden', async () => {
   const view = render(<><PluginUiHost /><div data-plugin-ui-element="workspace"><McpAppPermissionPrompt sessionId="approval-task" floating /></div></>);
   await act(async () => receive({ requestId: 'hide-workspace', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
@@ -128,8 +319,6 @@ it('keeps floating MCP Apps approval visible when the workspace is hidden', asyn
   expect(appPermission.respond).toHaveBeenCalledWith('approval-task', { behavior: 'allow' }, 'app-approval');
 });
 
-// 能力对齐：原版支持替换选区；完整草稿替换不能替代它。真实 Tiptap 编辑器验证文本边界，
-// 并验证无页面需求不监听选区、选区变化撤销旧 revision、关闭后释放。tier: unit。
 it('replaces only the current editor selection and observes selection changes only while a View consumes them', async () => {
   const sessionId = 'selection-task';
   const editor = new Editor({ element: document.createElement('div'), extensions: [Document, Paragraph, Text],
@@ -189,8 +378,6 @@ it('keeps the mounted editor registered across a same-owner projection refresh',
   } finally { release(); editor.destroy(); }
 });
 
-// Opus F1：140 万中文字符的粘贴草稿使上下文超过 4MB；旧覆盖只验证选区更新。
-// 真实草稿 store 与 Host，只替换 IPC，观察订阅载荷预算而不限制原文长度。tier: unit。
 it('keeps a large draft out of subscription notifications', async () => {
   const text = plainTextToTiptapDoc('中'.repeat(1_400_000));
   saveDraft('large-draft', { text, attachments: [] });
@@ -242,8 +429,6 @@ it('notifies draft revisions with one in-flight reply, keeps document reads curr
   expect(invoke).toHaveBeenCalledTimes(2);
 });
 
-// 本轮选区监听回归：原用例只测同步突发合并，未覆盖分散的光标/选区变化。
-// 真实编辑器和 Host 入口、20 万字符输入：空光标移动零 IPC，真实选区仅传小更新；tier: unit。
 it.each([1, 3])('avoids full draft transfers for caret and selection changes with %i visible Views', async consumers => {
   const sessionId = `selection-cost-${consumers}`;
   const text = plainTextToTiptapDoc('x'.repeat(200_000));

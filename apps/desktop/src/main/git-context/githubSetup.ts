@@ -1,93 +1,214 @@
 import { execFile, spawn } from 'node:child_process';
-import type { GithubSetupState } from '../../shared/githubSetup.js';
-import { installTool } from '../managed-tools/installer.js';
-import { ghArtifact, GH_VERSION } from './ghArtifact.js';
-import { exposeManagedGhOnPath, resolveGhBinary } from './ghBinary.js';
+import {
+  normalizeGithubOrganization,
+  type GithubSetupMode,
+  type GithubSetupStartOptions,
+  type GithubSetupState,
+} from '../../shared/githubSetup.js';
+import { resolveGhBinary } from './ghBinary.js';
 import { checkGhAccount, ghAccountEnv } from './ghCliTokenSource.js';
+
+export interface GithubLoginOptions {
+  mode?: GithubSetupMode;
+  organization?: string;
+}
+
+export interface GithubSetupInternalStartOptions extends GithubSetupStartOptions {
+  allowInstall?: boolean;
+}
+
+export type GithubDeviceFlowResult =
+  | { status: 'challenge'; userCode: string }
+  | { status: 'busy' | 'cancelled' | 'connected' | 'failed' | 'missing-cli' | 'timeout' | 'unavailable' };
 
 interface SetupDeps {
   resolveBinary(): Promise<string>;
-  available(binary: string): Promise<boolean>;
-  authenticated(binary: string): Promise<boolean>;
-  install(signal: AbortSignal, update: (state: GithubSetupState) => void): Promise<string>;
+  available(binary: string, signal: AbortSignal): Promise<boolean>;
+  authenticated(binary: string, signal: AbortSignal): Promise<boolean>;
+  install(signal: AbortSignal, update: (state: GithubSetupState) => void, beforeDispatch?: () => void): Promise<string>;
   login(
     binary: string,
     signal: AbortSignal,
     update: (state: GithubSetupState) => void,
+    options?: GithubLoginOptions,
   ): Promise<void>;
   connected(): void;
 }
 
-/** One host-owned operation shared by all local windows. Closing a dialog does
- * not lose the device code or stop an installation. Cancellation waits for the
- * child to exit before another operation may start. */
+const isChallengeReadyOrTerminal = (state: GithubSetupState): boolean =>
+  Boolean(state.userCode)
+  || state.phase === 'idle'
+  || state.phase === 'connected'
+  || state.phase === 'error'
+  || state.phase === 'cancelled';
+
 export class GithubSetup {
   private state: GithubSetupState = { phase: 'idle' };
   private controller?: AbortController;
   private operation?: Promise<void>;
+  private readonly listeners = new Set<(state: GithubSetupState) => void>();
   constructor(private readonly deps: SetupDeps) {}
   snapshot(): GithubSetupState {
+    if (this.controller?.signal.aborted) return { phase: 'cancelled' };
     return { ...this.state };
   }
-  start(): GithubSetupState {
-    if (this.controller) return this.snapshot();
-    const controller = new AbortController();
-    this.controller = controller;
-    this.state = { phase: 'checking' };
-    this.operation = this.run(controller).finally(() => {
-      this.controller = undefined;
-    });
+  private setState(next: GithubSetupState): void {
+    this.state = next;
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(this.snapshot());
+      } catch {
+      }
+    }
+  }
+  start(options?: GithubSetupInternalStartOptions, signal?: AbortSignal, beforeDispatch?: () => void): GithubSetupState {
+    this.begin(options, signal, beforeDispatch);
     return this.snapshot();
+  }
+  private begin(
+    options?: GithubSetupInternalStartOptions, signal?: AbortSignal, beforeDispatch?: () => void,
+  ): AbortController | undefined {
+    if (this.controller || signal?.aborted) return undefined;
+    const mode: GithubSetupMode = options?.mode === 'refresh' ? 'refresh' : 'login';
+    const organization = normalizeGithubOrganization(options?.organization);
+    const allowInstall = options?.allowInstall !== false;
+    const meta: Pick<GithubSetupState, 'mode' | 'organization'> = {
+      ...(mode === 'refresh' ? { mode } : {}),
+      ...(organization ? { organization } : {}),
+    };
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    this.controller = controller;
+    this.setState({ phase: 'checking', ...meta });
+    this.operation = this.run(controller, { mode, organization, allowInstall, meta }, beforeDispatch).finally(() => {
+      signal?.removeEventListener('abort', abort);
+    });
+    return controller;
+  }
+  async startDeviceFlow(options?: GithubSetupStartOptions, signal?: AbortSignal): Promise<GithubDeviceFlowResult> {
+    if (signal?.aborted) return { status: 'cancelled' };
+    const controller = this.begin({ ...options, allowInstall: false }, signal);
+    if (!controller) return { status: 'busy' };
+    const state = await this.waitForChallenge(controller);
+    if (state.error === 'timeout') return { status: 'timeout' };
+    if (controller.signal.aborted || state.phase === 'cancelled') return { status: 'cancelled' };
+    if (state.phase === 'authorizing' && state.userCode) return { status: 'challenge', userCode: state.userCode };
+    if (state.phase === 'connected') return { status: 'connected' };
+    if (state.phase === 'idle') return { status: 'missing-cli' };
+    return { status: 'failed' };
+  }
+  private waitForChallenge(controller: AbortController): Promise<GithubSetupState> {
+    if (controller.signal.aborted) return Promise.resolve({ phase: 'cancelled' });
+    if (isChallengeReadyOrTerminal(this.state)) {
+      return Promise.resolve(this.snapshot());
+    }
+    return new Promise<GithubSetupState>((resolve) => {
+      let settled = false;
+      const done = (state: GithubSetupState) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.listeners.delete(onState);
+        controller.signal.removeEventListener('abort', onAbort);
+        resolve(state);
+      };
+      const onState = (next: GithubSetupState) => {
+        if (isChallengeReadyOrTerminal(next)) done(next);
+      };
+      const onAbort = () => done({ phase: 'cancelled' });
+      const timer = setTimeout(() => {
+        done({ phase: 'error', error: 'timeout' });
+        controller.abort();
+      }, 12_000);
+      timer.unref?.();
+      this.listeners.add(onState);
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+    });
   }
   async cancel(): Promise<GithubSetupState> {
     this.controller?.abort();
     await this.operation;
     return this.snapshot();
   }
-  private async run(controller: AbortController): Promise<void> {
+  private async run(
+    controller: AbortController,
+    opts: {
+      mode: GithubSetupMode;
+      organization?: string;
+      allowInstall: boolean;
+      meta: Pick<GithubSetupState, 'mode' | 'organization'>;
+    },
+    beforeDispatch?: () => void,
+  ): Promise<void> {
     const { signal } = controller;
+    const { mode, organization, allowInstall, meta } = opts;
     let stage: 'install' | 'login' = 'install';
+    const finish = (next: GithubSetupState) => {
+      if (this.controller === controller) this.controller = undefined;
+      this.setState(next);
+    };
     const update = (state: GithubSetupState) => {
-      if (!signal.aborted) this.state = state;
+      if (!signal.aborted) this.setState({ ...meta, ...state });
     };
     try {
       let binary = await this.deps.resolveBinary();
-      if (!(await this.deps.available(binary))) {
+      signal.throwIfAborted();
+      if (!(await this.deps.available(binary, signal))) {
         signal.throwIfAborted();
-        binary = await this.deps.install(signal, update);
+        if (!allowInstall) {
+          finish({ phase: 'idle' });
+          return;
+        }
+        beforeDispatch?.();
+        binary = await this.deps.install(signal, update, beforeDispatch);
       }
       signal.throwIfAborted();
       stage = 'login';
-      this.state = { phase: 'checking' };
-      if (!(await this.deps.authenticated(binary))) {
+      this.setState({ phase: 'checking', ...meta });
+      const alreadyAuthenticated = await this.deps.authenticated(binary, signal);
+      if (mode === 'refresh' || !alreadyAuthenticated) {
         signal.throwIfAborted();
-        this.state = { phase: 'authorizing' };
-        await this.deps.login(binary, signal, update);
+        this.setState({ phase: 'authorizing', ...meta });
+        const loginMode: GithubSetupMode = mode === 'refresh' && alreadyAuthenticated ? 'refresh' : 'login';
+        beforeDispatch?.();
+        await this.deps.login(
+          binary,
+          signal,
+          update,
+          loginMode === 'refresh' || organization
+            ? { mode: loginMode, ...(organization ? { organization } : {}) }
+            : undefined,
+        );
         signal.throwIfAborted();
-        this.state = { phase: 'checking' };
-        if (!(await this.deps.authenticated(binary))) throw new Error('login');
+        this.setState({ phase: 'checking', ...meta });
+        if (!(await this.deps.authenticated(binary, signal))) throw new Error('login');
       }
       signal.throwIfAborted();
+      beforeDispatch?.();
       this.deps.connected();
-      this.state = { phase: 'connected' };
+      finish({ phase: 'connected', ...meta });
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
-      this.state = signal.aborted
-        ? { phase: 'cancelled' }
-        : {
-            phase: 'error',
-            error: code === 'unsupported' || code === 'timeout' || code === 'network' ? code : stage,
-          };
+      finish(
+        signal.aborted
+          ? { phase: 'cancelled', ...meta }
+          : {
+              phase: 'error',
+              error: code === 'unsupported' || code === 'timeout' || code === 'network' ? code : stage,
+              ...meta,
+            },
+      );
     }
   }
 }
 
-function check(binary: string, args: string[], expected?: string): Promise<boolean> {
+export function checkGhBinary(binary: string, expected?: string, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     execFile(
       binary,
-      args,
-      { timeout: 15_000, windowsHide: true, env: ghAccountEnv() },
+      ['--version'],
+      { timeout: 15_000, windowsHide: true, env: ghAccountEnv(), ...(signal ? { signal } : {}) },
       (err, stdout) => {
         resolve(!err && (!expected || stdout.startsWith(`gh version ${expected} `)));
       },
@@ -95,7 +216,6 @@ function check(binary: string, args: string[], expected?: string): Promise<boole
   });
 }
 
-/** Parse only the documented device-code line. Never forward raw CLI output. */
 export function deviceCodeFromOutput(output: string): string | undefined {
   return /(?:one-time code:\s*|One-time code \()([A-Z0-9]{4}-[A-Z0-9]{4})(?=[\s)]|$)/.exec(
     output,
@@ -106,26 +226,27 @@ export function loginWithGh(
   binary: string,
   signal: AbortSignal,
   update: (state: GithubSetupState) => void,
+  options?: GithubLoginOptions,
 ): Promise<void> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    // Pipes make gh noninteractive: it prints the code and URL and polls GitHub,
-    // without opening a browser or prompting for Enter/SSH/git configuration.
+    const args =
+      options?.mode === 'refresh'
+        ? ['auth', 'refresh', '--hostname', 'github.com']
+        : [
+            'auth',
+            'login',
+            '--hostname',
+            'github.com',
+            '--web',
+            '--git-protocol',
+            'https',
+            '--scopes',
+            'workflow,project,notifications,read:packages,write:packages',
+          ];
     const child = spawn(
       binary,
-      // gh's repo/read:org/gist defaults plus everyday workflow, project,
-      // notification and package operations. Approval stays on GitHub's page.
-      [
-        'auth',
-        'login',
-        '--hostname',
-        'github.com',
-        '--web',
-        '--git-protocol',
-        'https',
-        '--scopes',
-        'workflow,project,notifications,read:packages,write:packages',
-      ],
+      args,
       {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
@@ -145,7 +266,6 @@ export function loginWithGh(
         });
     };
     child.stderr.on('data', read);
-    // Drain stdout too, but do not store or expose it (may contain sensitive data).
     child.stdout.resume();
     const stop = () => {
       child.kill();
@@ -174,28 +294,13 @@ export function loginWithGh(
   });
 }
 
-export function createGithubSetup(root: string, connected: () => void): GithubSetup {
+export function createGithubSetup(connected: () => void, install?: SetupDeps['install']): GithubSetup {
   return new GithubSetup({
     resolveBinary: resolveGhBinary,
-    available: (binary) => check(binary, ['--version']),
-    // Token reads use the active account; stale secondary accounts must not block setup.
-    authenticated: checkGhAccount,
+    available: (binary, signal) => checkGhBinary(binary, undefined, signal),
+    authenticated: (binary, signal) => checkGhAccount(binary, undefined, signal),
     login: loginWithGh,
     connected,
-    async install(signal, update) {
-      const artifact = ghArtifact(process.platform, process.arch);
-      if (!artifact) throw new Error('unsupported');
-      const binary = await installTool({
-        root,
-        artifact,
-        signal,
-        onProgress: ({ status, download }) =>
-          update({ phase: status, percent: download.percent ?? undefined, download }),
-        validate: (binary) => check(binary, ['--version'], GH_VERSION),
-      });
-      // Tasks and schedule checks started from now on find it by name too.
-      exposeManagedGhOnPath(root, binary);
-      return binary;
-    },
+    install: install ?? (async () => { throw new Error('unsupported'); }),
   });
 }

@@ -2,11 +2,12 @@
   "schemaVersion": 3,
   "id": "interactive-records",
   "name": "记录表单示例",
+  "description": "在对话表单里编辑并保存记录标题，插件重启后清空。",
   "version": "1.0.0",
   "minCindyVersion": "0.1.122-beta",
   "entry": "main.js",
   "command": "interactive-records",
-  "whenToUse": "需要查看和编辑记录、显示交互表单时使用",
+  "whenToUse": "用户想体验记录表单、编辑标题或测试重复保存时",
   "tools": [
     {
       "name": "open_view",

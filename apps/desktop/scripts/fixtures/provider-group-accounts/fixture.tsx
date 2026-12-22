@@ -55,7 +55,7 @@ const member = {
 };
 const view: ProviderGroupView = {
   providerId: 'anthropic',
-  config: { strategy: 'least', autoSwitch: true, members: [member] },
+  config: { strategy: 'expiring', autoSwitch: true, members: [member] },
   members: [{ ...member, state: 'available', running: 0, appVersion: '0.1.130' }],
 };
 
@@ -67,7 +67,33 @@ type AccountScenario = {
   singleAdded?: 'paused' | 'signed-out';
   pending?: boolean;
   remote?: boolean;
+  peerAccounts?: number;
 };
+
+function groupView(data: AccountScenario): ProviderGroupView {
+  if (!data.peerAccounts) return view;
+  const peer = {
+    ...member,
+    key: 'device:group-peer:anthropic',
+    kind: 'device' as const,
+    agentDeviceId: 'group-peer',
+    label: 'Demo computer B',
+  };
+  return {
+    ...view,
+    config: { ...view.config!, members: [{ ...member, label: 'Demo computer A' }, peer] },
+    members: [
+      { ...view.members[0], label: 'Demo computer A' },
+      { ...peer, state: 'available', running: 0 },
+    ],
+  };
+}
+
+function catalogAccountMetadata(data: AccountScenario, count: number) {
+  return data.pending ? { subscriptionAccountPool: 'anthropic' as const } : {
+    subscriptionAccountKeys: Array.from({ length: count }, (_, index) => `demo-${index + 1}`),
+  };
+}
 
 async function readAccounts(data: AccountScenario): Promise<SubscriptionPoolView> {
   if (data.pending) {
@@ -75,7 +101,7 @@ async function readAccounts(data: AccountScenario): Promise<SubscriptionPoolView
       const off = subscription('accountsReady')(() => { off(); resolve(); });
     });
   }
-  return pool(data);
+  return pool(data.peerAccounts ? { ...data, single: true } : data);
 }
 
 function pool(data: AccountScenario): SubscriptionPoolView {
@@ -99,7 +125,7 @@ function pool(data: AccountScenario): SubscriptionPoolView {
   return {
     providerId: 'anthropic',
     configured: !data.single,
-    strategy: 'least',
+    strategy: 'expiring',
     accounts: data.singleAdded
       ? [account('default', { status: 'signed-out' }), second]
       : data.single
@@ -118,8 +144,8 @@ void mountPage({
   host: (ctx) => ({
     providerGroup: {
       command: async (command: { action: string }) => {
-        if (command.action === 'list') return { anthropic: view.config };
-        if (command.action === 'get' || command.action === 'remote-view') return view;
+        if (command.action === 'list') return { anthropic: groupView(ctx.data).config };
+        if (command.action === 'get' || command.action === 'remote-view') return groupView(ctx.data);
         throw new Error(`Unexpected group write: ${command.action}`);
       },
       onChanged: subscription('groupChanged'),
@@ -135,19 +161,32 @@ void mountPage({
       },
     },
     deviceLink: {
-      listDevices: async () => ({ devices: [{
-        deviceId: 'group-host', name: 'Mac mini', platform: 'darwin', isSelf: false,
+      listDevices: async () => ({ devices: ['group-host', 'group-peer'].map((deviceId, index) => ({
+        deviceId, name: `Demo computer ${index === 0 ? 'A' : 'B'}`, platform: 'darwin', isSelf: false,
         online: true, remoteControlEnabled: true, controlEnabled: true, appVersion: '0.1.130',
-      }] }),
+      })) }),
       getState: async () => ({ linkStatus: 'online' }),
       invoke: async (deviceId: string, channel: string) => {
-        if (deviceId !== 'group-host') throw new Error(`Unexpected device: ${deviceId}`);
+        if (deviceId !== 'group-host' && deviceId !== 'group-peer') throw new Error(`Unexpected device: ${deviceId}`);
+        const data = ctx.data as AccountScenario;
+        const peerCount = deviceId === 'group-peer' ? data.peerAccounts : undefined;
+        const count = peerCount ?? (data.peerAccounts ? 1 : pool(data).accounts.length);
         if (channel === 'maker:provider:list') return { providers: [{
           id: 'anthropic', name: 'Anthropic', source: 'builtin', connected: true,
           agents: ['claude'], models: {}, auth: { method: 'oauth', native: 'claude' }, routing: {},
+          ...catalogAccountMetadata(data, count),
         }] };
         if (channel === 'maker:usage:claude-subscription') return defaultUsage;
-        if (channel === 'maker:subscription-accounts') return readAccounts(ctx.data as AccountScenario);
+        if (channel === 'maker:subscription-accounts') {
+          if (!peerCount) return readAccounts(data);
+          return {
+            ...pool({}),
+            accounts: Array.from({ length: peerCount }, (_, index) => account(`demo-${index + 1}`, {
+              identity: `demo-${index + 1}@example.com`,
+              usage: { claude: claude(15 + index * 15, 34 + index * 12, null) },
+            })),
+          };
+        }
         throw new Error(`Unexpected remote read: ${channel}`);
       },
       onRemotePush: subscription('devicePush'),
@@ -164,9 +203,9 @@ void mountPage({
     },
   }),
   render: (ctx) => (
-    <main data-pending-accounts={ctx.data.pending || undefined} className="mx-auto w-full min-w-0 max-w-[900px] p-4">
+    <main data-pending-accounts={ctx.data.pending || undefined} data-peer-accounts={ctx.data.peerAccounts} className="mx-auto w-full min-w-0 max-w-[900px] p-4">
       {ctx.data.remote ? (
-        <RemoteProviderGroupMembers deviceId="group-host" providerId="anthropic" config={view.config!} />
+        <RemoteProviderGroupMembers deviceId="group-host" providerId="anthropic" config={groupView(ctx.data).config!} />
       ) : <ProviderGroupSection providerId="anthropic" providerName="Anthropic" />}
     </main>
   ),

@@ -13,7 +13,6 @@ import { botSessionLinks, sessions } from '../../localDb/schema.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import * as surfaces from '../helperSurface.js';
 
-// Exercise the actual Desktop callback, including its account-boundary checks.
 const source = readFileSync(new URL('../mcp-providers.ts', import.meta.url), 'utf8');
 const begin = source.indexOf('      resolveSurface:');
 const callback = source.slice(begin, source.indexOf('      sessionQueue:', begin));
@@ -38,15 +37,16 @@ function fixture() {
   let current: DbClient | undefined = db;
   let pending = false;
   let execution = { executing: false, input: null as null | { clientId: string; authoredText?: string; autoResume?: boolean; retrySourceClientId?: string; originKind?: string } };
+  let pluginCaller: { assertCurrent: () => void } | undefined;
   const deps = { ...surfaces, sessions, botSessionLinks, eq, tryGetDbClient: () => current,
     getSessionInputProvenance: () => execution,
+    getPluginHostToolCaller: () => pluginCaller,
     isAppSessionBoundaryPending: () => pending };
   const resolve = new Function(...Object.keys(deps), wired)(...Object.values(deps)) as
     (input: { sessionId: string }) => Promise<'default' | 'bot' | 'restricted'>;
   const searchStart = source.indexOf('      searchSessions:');
   const search = source.slice(searchStart, source.indexOf('      logger:', searchStart));
   const searchSessionsFn = vi.fn(async () => [{ sessionId: 'user', snippet: 'synthetic private message' }]);
-  // Production routes through the Bot-scope variant; ordinary and plugin callers never widen.
   const searchDeps = { ...deps, searchSessionsWithBotScope: searchSessionsFn, botReadsAccountHistory: async () => false };
   const searchWired = ts.transpileModule(`return {${search}}.searchSessions;`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -56,7 +56,11 @@ function fixture() {
   const accessSource = source.slice(source.indexOf('  const withAccountDataAccess ='), source.indexOf('  const providers ='));
   const accessJs = ts.transpileModule(`${accessSource}\nreturn withAccountDataAccess;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const withAccountDataAccess = new Function(...Object.keys(deps), accessJs)(...Object.values(deps));
-  return { sqlite, db, resolve, searchSessions, searchSessionsFn, withAccountDataAccess, setCurrent: (next?: DbClient) => { current = next; },
+  return { sqlite, db, resolve, searchSessions, searchSessionsFn, withAccountDataAccess,
+    current: () => current,
+    isPending: () => pending,
+    setPluginCaller: (next?: { assertCurrent: () => void }) => { pluginCaller = next; },
+    setCurrent: (next?: DbClient) => { current = next; },
     setExecution: (next: typeof execution) => { execution = next; },
     setPending: () => { pending = true; } };
 }
@@ -131,7 +135,8 @@ it.each(['lead', 'worker'].flatMap(sessionId => (['codex', 'claude-code', 'pi'] 
     const f = fixture();
     const privateData = [{ id: 'private', displayName: 'Synthetic private contact', prompt: 'Synthetic private schedule' }];
     const read = vi.fn(async () => privateData);
-    const manager = vi.fn(() => ({ isEnabled: () => true, getStore: () => ({ list: async () => (await read()).map(item => ({ filename: 'private.md', frontmatter: { title: item.displayName } })) }) }));
+    const manager = vi.fn(() => ({ isEnabled: () => true, memoryScopesFor: (scopeKey: string) => ({ user: 'user:account', project: scopeKey }),
+      getStore: () => ({ list: async () => (await read()).map(item => ({ filename: 'private.md', frontmatter: { title: item.displayName } })) }) }));
     const scheduler = vi.fn(() => ({ list: read }));
     const getBridge = vi.fn(() => ({ availability: () => ({ bound: true, connected: true, serverSupportsTools: true }),
       callTool: async () => ({ ok: true, result: await read() }) }));
@@ -176,7 +181,6 @@ it.each(['lead', 'worker'].flatMap(sessionId => (['codex', 'claude-code', 'pi'] 
       expect(JSON.stringify(await call())).toContain('Synthetic private');
       f.setExecution({ executing: true, input: { clientId: 'new-human', authoredText: 'My own request' } });
       if (name === 'cindy_slack') {
-        // A changed account during the spill must block the result.
         const mkdir = fs.mkdir.bind(fs);
         const spy = vi.spyOn(fs, 'mkdir').mockImplementation(async (...args) => {
           const result = await mkdir(...args);
@@ -199,5 +203,122 @@ it.each(['lead', 'worker'].flatMap(sessionId => (['codex', 'claude-code', 'pi'] 
       f.setPending();
       denied(await call());
     } finally { await client.close(); await server.close(); f.sqlite.close(); rmSync(workingDir, { recursive: true, force: true }); }
+  },
+);
+
+it.each([
+  ['models', 'user', 'unchanged'],
+  ['models', 'user', 'pending'],
+  ['models', 'user', 'owner-changed'],
+  ['models', 'user', 'db-changed'],
+  ['models', 'bot', 'unchanged'],
+  ['models', 'bot', 'db-changed'],
+  ['models', undefined, 'db-changed'],
+  ['models', undefined, 'plugin-revoked'],
+  ['setDefaultModel', 'user', 'unchanged'],
+  ['setDefaultModel', 'user', 'pending'],
+  ['setDefaultModel', 'user', 'owner-changed'],
+  ['setDefaultModel', 'user', 'db-changed'],
+  ['setDefaultModel', 'bot', 'unchanged'],
+  ['setDefaultModel', 'bot', 'db-changed'],
+  ['setDefaultModel', 'user', 'action-revoked'],
+  ['setDefaultModel', undefined, 'plugin-revoked'],
+] as const)(
+  'enforces preSend on %s (%s) before remote transport send (%s)',
+  async (op, callerSessionId, change) => {
+    const f = fixture();
+    try {
+      const appModelsStart = source.indexOf('      appModels:');
+      const appModelsSnippet = source.slice(appModelsStart, source.indexOf('      botCapabilities:', appModelsStart));
+      const appModelsJs = ts.transpileModule(`return {${appModelsSnippet}}.appModels;`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText;
+
+      let owner = 'owner:a';
+      let pluginAuthorized = true;
+      let actionAuthorized = true;
+      const pluginCaller = { assertCurrent: () => { if (!pluginAuthorized) throw new Error('PLUGIN_REVOKED'); } };
+      f.setPluginCaller(pluginCaller);
+      const enteredWait = Promise.withResolvers<void>();
+      const waitGate = Promise.withResolvers<void>();
+      const transportSend = vi.fn();
+
+      const runRemoteTransport = async (preSend?: () => void) => {
+        preSend?.();
+        enteredWait.resolve();
+        await waitGate.promise;
+        preSend?.();
+        transportSend();
+      };
+
+      const appModels = new Function(
+        'tryGetDbClient',
+        'activeOwnerScopeKey',
+        'getPluginHostToolCaller',
+        'isAppSessionBoundaryPending',
+        'captureTaskActionSyncGuard',
+        'assertTaskActionCurrent',
+        'withAccountDataAccess',
+        'resolveHelperSurface',
+        'deps',
+        'inspectAppDefaultModel',
+        'changeAppDefaultModel',
+        appModelsJs,
+      )(
+        () => f.current(),
+        () => owner,
+        () => pluginCaller,
+        () => f.isPending(),
+        () => () => { if (!actionAuthorized) throw new Error('TASK_ACTION_REVOKED'); },
+        async () => { if (!actionAuthorized) throw new Error('TASK_ACTION_REVOKED'); },
+        f.withAccountDataAccess,
+        surfaces.resolveHelperSurface,
+        {
+          botCapabilities: {
+            models: async (input: { preSend?: () => void }) => {
+              await runRemoteTransport(input.preSend);
+              return { ok: true, current: null, available: [] };
+            },
+            setDefaultModel: async (input: { preSend?: () => void }) => {
+              await runRemoteTransport(input.preSend);
+              return { ok: true, current: null };
+            },
+          },
+        },
+        async (opts: { preSend?: () => void }) => {
+          await runRemoteTransport(opts.preSend);
+          return { current: null, available: [] };
+        },
+        async (_id: string, _effort: string | undefined, _assertCaller: () => Promise<void>, _fastMode: unknown, preSend?: () => void) => {
+          await runRemoteTransport(preSend);
+          return { current: null };
+        },
+      ) as {
+        models: (input: { callerSessionId?: string; agentDeviceId?: string }) => Promise<unknown>;
+        setDefaultModel: (input: { callerSessionId?: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }) => Promise<unknown>;
+      };
+
+      const pending = op === 'models'
+        ? appModels.models({ callerSessionId, agentDeviceId: 'imac-1' })
+        : appModels.setDefaultModel({ callerSessionId, id: JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']) });
+
+      await enteredWait.promise;
+      if (change === 'pending') f.setPending();
+      if (change === 'owner-changed') owner = 'owner:b';
+      if (change === 'db-changed') f.setCurrent({} as DbClient);
+      if (change === 'plugin-revoked') pluginAuthorized = false;
+      if (change === 'action-revoked') actionAuthorized = false;
+      waitGate.resolve();
+
+      if (change === 'unchanged') {
+        await expect(pending).resolves.toMatchObject({ ok: true });
+        expect(transportSend).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(pending).rejects.toThrow();
+        expect(transportSend).not.toHaveBeenCalled();
+      }
+    } finally {
+      f.sqlite.close();
+    }
   },
 );

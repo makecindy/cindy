@@ -116,7 +116,6 @@ describe.skipIf(!binary)('first-profile gateway/API startup with native Codex', 
     let authEnvSpy: { mockRestore(): void } | undefined;
     let agent: CodexAgent | undefined;
     try {
-      // This is the production first-profile reconcile, not an auth-state stub.
       const detected = await adapter.getState();
       if (originalAuth) expect(detected).toMatchObject({ authenticated: true, authSource: 'oauth' });
       const codexHome = getCodexHome();
@@ -160,8 +159,6 @@ describe.skipIf(!binary)('first-profile gateway/API startup with native Codex', 
       };
       const options = { sessionId: 'same-task', providerId, model: 'fixture-model', workingDir: root };
       if (seeded) {
-        // Exercise concurrent hosts against an existing native history database.
-        // The paired unseeded case covers truly empty-database startup.
         const seed = await agent.startSession({ ...options, sessionId: 'initial-native-profile' });
         await seed.close();
       }
@@ -191,8 +188,6 @@ describe.skipIf(!binary)('first-profile gateway/API startup with native Codex', 
       expect(modes.filter(mode => mode !== 'oauth-bearer').every((mode) => mode === (providerId === 'xd' ? 'gateway-key' : 'provider-oauth'))).toBe(true);
       expect(calls.filter((call) => call.includes('/oauth/token') || call.includes('/config/bundle'))).toEqual(oauthCalls);
       if (auth === 'gated-concurrent') {
-        // All parent startup, turns, resume and API-401 handling completed while
-        // the official refresh response was withheld, not after its timeout.
         expect(calls.filter(call => call === 'POST /oauth/token')).toHaveLength(1);
         releaseOAuth();
         expect(await officialStart).toHaveProperty('error');

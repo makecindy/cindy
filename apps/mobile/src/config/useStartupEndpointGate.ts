@@ -1,11 +1,3 @@
-// 启动端点清单闸门 hook:冷启动时跑 runStartupEndpointResolve,成功前业务树
-// 不挂载。网络故障可用本区缓存/随包完整清单继续；配置错误仍进入 error 态，
-// 由 _layout 渲染错误屏，用户点重试再跑一次。清单缺失/空白字段允许放行。
-// __DEV__ 默认放行(零网络,端点初值来自仓内 config/endpoint.json,见 env.ts);
-// EXPO_PUBLIC_ENDPOINTS_CDN=1 时 dev 也走完整 CDN 闸门(测线上清单,与
-// desktop 的 --endpoints-cdn 同语义)。
-// 时序:本闸门必须先于 OTA 检查更新(_layout 只在 ready 后挂载 OTA 门)。
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { isTestFlightBuild } from '@/platform/appDistribution';
@@ -28,13 +20,9 @@ export type StartupEndpointGateStatus = 'pending' | 'ready' | 'error';
 
 export interface StartupEndpointGate {
   status: StartupEndpointGateStatus;
-  /** status === 'error' 时的失败原因(fetch-failed / invalid-json / ...)。 */
   reason: string | null;
-  /** Release 业务端点覆盖失败时，唯一动作可将 CindyDev 恢复到 Dev。 */
   canResetToDev: boolean;
-  /** 清除 Release 选择后重新执行启动闸门。 */
   resetToDev: () => void;
-  /** 错误屏「重试」:回到 pending 并重新拉取。 */
   retry: () => void;
 }
 
@@ -53,7 +41,7 @@ export function useStartupEndpointGate(): StartupEndpointGate {
 
   useEffect(() => {
     if (!enabled || status === 'ready' || running.current) return;
-    if (status === 'error') return; // 等用户点重试
+    if (status === 'error') return;
     running.current = true;
     let cancelled = false;
     void (async () => {

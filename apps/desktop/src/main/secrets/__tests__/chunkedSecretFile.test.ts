@@ -58,8 +58,6 @@ it('retains the last committed value and removes temporary ciphertext on owner l
   expect(await fs.readdir(root)).toEqual(['private.enc']);
 });
 
-// Unit: streamed archives yield before the footer, so completion must reject
-// corruption, replay and account substitution before callers publish staging.
 it.each(['truncate', 'reorder', 'context', 'mix', 'digest', 'trailing'] as const)('rejects %s in a streamed resource archive', async kind => {
   const file = path.join(root, 'resource.enc'), second = path.join(root, 'other.enc');
   async function* chunks() { yield 'fixture-first'; yield 'fixture-second'; }
@@ -74,7 +72,7 @@ it.each(['truncate', 'reorder', 'context', 'mix', 'digest', 'trailing'] as const
   }
   await fs.writeFile(file, lines.join('\n') + '\n');
   const consume = async () => {
-    for await (const _ of readStreamedSecret(file, kind === 'context' ? 'other-owner' : 'owner-bot-skill', kind === 'digest' ? '0'.repeat(64) : digest, cipher, () => {})) { /* consume through authenticated footer */ }
+    for await (const _ of readStreamedSecret(file, kind === 'context' ? 'other-owner' : 'owner-bot-skill', kind === 'digest' ? '0'.repeat(64) : digest, cipher, () => {})) { }
   };
   await expect(consume()).rejects.toThrow();
 });

@@ -9,13 +9,11 @@ export interface OpenCodeGoUsageSnapshot {
     id: OpenCodeGoUsageWindowId;
     usedPercent: number;
     limited: boolean;
-    /** Epoch milliseconds; null when the upstream omitted an invalid reset. */
     resetsAt: number | null;
   }>;
   fetchedAt: number;
 }
 
-/** Resolve only OpenCode Go's official inference route, never a user proxy. */
 export function opencodeGoUsageEndpoint(upstream: string): string | null {
   try {
     const url = new URL(upstream);
@@ -39,14 +37,10 @@ export function isOpenCodeGoProvider(
   );
 }
 
-/** Remote provider views intentionally omit execution routes and keys. */
 export function isOpenCodeGoProviderView(
   provider: ProviderView | undefined | null,
   agent?: AgentKind,
 ): boolean {
-  // The catalog preset is stored through custom_providers, so the live view is
-  // normally `source: 'user'`. Match its official route rather than the id to
-  // support copied/renamed connections; the key is still sent only upstream.
   if (!provider) return false;
   const agents = (provider as ProviderView & { opencodeGoUsageAgents?: unknown })
     .opencodeGoUsageAgents;
@@ -60,10 +54,6 @@ export function isOpenCodeGoProviderView(
   return isOpenCodeGoProvider(provider, agent);
 }
 
-/**
- * Parse the official Go allowance without estimating balances. The endpoint returns
- * three independent percentages and reset instants; a missing meter stays missing.
- */
 export function parseOpenCodeGoUsage(value: unknown, fetchedAt: number): OpenCodeGoUsageSnapshot {
   const object = (candidate: unknown): candidate is Record<string, unknown> =>
     !!candidate && typeof candidate === 'object' && !Array.isArray(candidate);

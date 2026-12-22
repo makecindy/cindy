@@ -49,8 +49,6 @@ const SKIP_BASENAMES = new Set([
 	".prettierignore",
 	".eslintignore",
 ]);
-// A fork's origin can lag behind the contribution target. Prefer the upstream
-// default branch before origin, and use local branches only as a fallback.
 const GIT_BASE_REFS = [
 	"refs/remotes/upstream/HEAD", "upstream/main", "upstream/master",
 	"refs/remotes/origin/HEAD", "origin/main", "origin/master", "main", "master",
@@ -81,8 +79,6 @@ export function isWideFile(file) {
 export function shouldRunTestRunner(files) {
 	return files.some((file) => {
 		const normalized = normalizeRelPath(file);
-		// These text artifacts are executable test inputs, not explanatory docs:
-		// glossary-rules and third-party-notices validate their generated content.
 		if (
 			normalized === "i18n/GLOSSARY.md" ||
 			normalized.startsWith("docs/legal/notices/")
@@ -171,16 +167,14 @@ export function resolveGitBaseRef(runGit) {
 			runGit(["rev-parse", "--verify", ref]);
 			return ref;
 		} catch {
-			// try the next conventional main-branch name
 		}
 	}
 	return null;
 }
 
 function addGitNames(files, output) {
-	for (const line of String(output).split(/\r?\n/)) {
-		const trimmed = line.trim();
-		if (trimmed) files.add(normalizeRelPath(trimmed));
+	for (const name of String(output).split("\0")) {
+		if (name) files.add(normalizeRelPath(name));
 	}
 }
 
@@ -205,10 +199,11 @@ export function collectChangedFiles(runGit) {
 			};
 		}
 		const files = new Set();
-		addGitNames(files, runGit(["diff", "--name-only", mergeBase, "HEAD"]));
-		addGitNames(files, runGit(["diff", "--name-only", "--cached"]));
-		addGitNames(files, runGit(["diff", "--name-only"]));
-		addGitNames(files, runGit(["ls-files", "--others", "--exclude-standard"]));
+		const diff = ["diff", "--name-only", "--no-renames", "-z"];
+		addGitNames(files, runGit([...diff, mergeBase, "HEAD"]));
+		addGitNames(files, runGit([...diff, "--cached"]));
+		addGitNames(files, runGit(diff));
+		addGitNames(files, runGit(["ls-files", "--others", "--exclude-standard", "-z"]));
 		return {
 			files: [...files].sort(),
 			base: mergeBase,

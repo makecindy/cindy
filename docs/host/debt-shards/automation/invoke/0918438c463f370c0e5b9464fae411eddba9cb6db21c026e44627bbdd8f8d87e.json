@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:project-automation:revoke-consent",
+  "row": "| `maker:project-automation:revoke-consent` | invoke | legacy（预载桥无窗口、移动端或包内第一方调用；白名单仍含通道，仅保留旧对端远控兼容。保留 Desktop 原处理器。 见 apps/desktop/src/main/maker-ipc/project-automation.ts:115、packages/device-link/src/allowlist.ts:277。） | — | 0 | `maker-ipc/project-automation.ts` |",
+  "retiredDebt": true
+}

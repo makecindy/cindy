@@ -26,8 +26,8 @@ describe('clearBundlerCache', () => {
       mkdirp(join(tmp, 'metro-cache'));
       mkdirp(join(tmp, 'metro-cache-abc123'));
       mkdirp(join(tmp, 'haste-map-xyz'));
-      mkdirp(join(tmp, 'metro-someones-project'));  // 非缓存的 metro- 前缀目录,不应误删
-      mkdirp(join(tmp, 'something-else'));           // 无关,应保留
+      mkdirp(join(tmp, 'metro-someones-project'));
+      mkdirp(join(tmp, 'something-else'));
       mkdirp(join(mobileDir, 'node_modules', '.cache'));
       mkdirp(join(mobileDir, '.expo'));
 
@@ -36,8 +36,8 @@ describe('clearBundlerCache', () => {
       expect(existsSync(join(tmp, 'metro-cache'))).toBe(false);
       expect(existsSync(join(tmp, 'metro-cache-abc123'))).toBe(false);
       expect(existsSync(join(tmp, 'haste-map-xyz'))).toBe(false);
-      expect(existsSync(join(tmp, 'metro-someones-project'))).toBe(true); // 宽泛 metro-* 不再误删
-      expect(existsSync(join(tmp, 'something-else'))).toBe(true);         // 无关目录未被误删
+      expect(existsSync(join(tmp, 'metro-someones-project'))).toBe(true);
+      expect(existsSync(join(tmp, 'something-else'))).toBe(true);
       expect(existsSync(join(mobileDir, 'node_modules', '.cache'))).toBe(false);
       expect(existsSync(join(mobileDir, '.expo'))).toBe(false);
       expect(removed.length).toBe(5);
