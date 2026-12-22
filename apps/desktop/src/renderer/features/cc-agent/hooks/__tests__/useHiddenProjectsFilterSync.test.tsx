@@ -150,6 +150,21 @@ describe('hidden-project filter synchronization', () => {
     expect(secondWindow.result.current.projects).toEqual([PROJECT_B]);
   });
 
+  it.each([
+    { before: [PROJECT_A, PROJECT_B], after: [PROJECT_B, PROJECT_A] },
+    { before: [PROJECT_A], after: [PROJECT_A] },
+    { before: [PROJECT_B], after: [PROJECT_B] },
+  ])('restores only prior membership on undo from $before', ({ before, after }) => {
+    window.localStorage.setItem(OWNER_PROJECTS_KEY, JSON.stringify(before));
+    const view = renderHook(() => useSyncedSidebarFilter());
+    const undo = view.result.current.captureProjectFilter(PROJECT_A);
+    act(() => hiddenProjectsListeners[0]?.([PROJECT_A], OWNER_STAMP));
+    act(() => hiddenProjectsListeners[0]?.([], OWNER_STAMP));
+    act(() => { undo?.(); });
+    expect(view.result.current.projects).toEqual(after);
+    expect(JSON.parse(window.localStorage.getItem(OWNER_PROJECTS_KEY) ?? 'null')).toEqual(after);
+  });
+
   it('keeps project restore scoped to the renderer that requested it', () => {
     window.localStorage.setItem(PROJECTS_KEY, JSON.stringify([PROJECT_B]));
     const restoringWindow = renderHook(() => useSyncedSidebarFilter());

@@ -90,6 +90,7 @@ import {
   persistManualPinnedOrder,
   nextProjectsAfterToggle,
   includeProjectInFilter,
+  projectFilterIncludes,
   removeProjectsFromFilter,
   gcProjectsAgainstActive,
   normalizeManualProjectOrder,
@@ -278,6 +279,7 @@ export function useSidebarFilter(
   pluginSourceControls?: ReturnType<typeof useSidebarPluginSources>,
   projectKeyScope: ProjectKeyComparisonScope = window.electronAPI.platform,
 ): UseSidebarFilterReturn & {
+  captureProjectFilter: (projectKey: string) => (() => void) | undefined;
   inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideIm' | 'hideTaskCreated'>;
 } {
   const { mode } = useTaskListMode();
@@ -568,6 +570,19 @@ export function useSidebarFilter(
       });
     });
 
+  const captureProjectFilter = useStableCallback((projectKey: string) => {
+    if (projects === 'all' || !projectFilterIncludes(new Set(projects), projectKey, projectKeyScope)) return;
+    return () => {
+      setProjectsState((prev) => {
+        const next = prev === 'all' && projects.length === 1
+          ? projects
+          : includeProjectInFilter(prev, projectKey, projectKeyScope);
+        if (next !== prev) persistProjects(next, ownerId, mode);
+        return next;
+      });
+    };
+  });
+
   const setProjectsAll = useStableCallback(() => {
     setProjectsState((prev) => {
       if (prev === 'all') return prev;
@@ -811,6 +826,7 @@ export function useSidebarFilter(
     setStatus,
     toggleProject,
     ensureProjectIncluded,
+    captureProjectFilter,
     setProjectsAll,
     gc,
     setVendor,

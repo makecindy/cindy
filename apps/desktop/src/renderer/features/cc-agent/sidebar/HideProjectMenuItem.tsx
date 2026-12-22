@@ -1,3 +1,4 @@
+import { createContext, useContext } from 'react';
 import { EyeOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -11,8 +12,11 @@ import { MENU_ITEM_CLASS } from './menuStyles';
 
 const log = createLogger('HideProjectMenuItem');
 
+export const ProjectFilterUndoContext = createContext<((key: string) => (() => void) | undefined) | null>(null);
+
 export function HideProjectMenuItem({ project, compact = false }: { project: ProjectNode; compact?: boolean }) {
   const { t } = useTranslation();
+  const captureProjectFilter = useContext(ProjectFilterUndoContext);
   const { confirm } = useConfirmDialog();
   if (project.scope !== 'local' || project.deviceLinkDeviceId) return null;
 
@@ -31,15 +35,18 @@ export function HideProjectMenuItem({ project, compact = false }: { project: Pro
         dataOwnerId: owner.dataOwnerId,
         ownerGeneration: owner.generation,
       };
+      const restoreFilter = captureProjectFilter?.(project.projectKey);
       const changed = await window.electronAPI.sidebarSettings.setProjectHidden(project.projectKey, true, stamp);
       if (!changed || !isDataOwnerGenerationCurrent(owner)) return;
       toast.success(t('ccAgent.sidebar.projectAction.projectHidden', { name: project.displayName }), {
+        duration: 8000,
         action: {
           label: t('ccAgent.sidebar.projectAction.undoHide'),
           onClick: async () => {
             if (!isDataOwnerGenerationCurrent(owner)) return;
             try {
-              await window.electronAPI.sidebarSettings.setProjectHidden(project.projectKey, false, stamp);
+              const restored = await window.electronAPI.sidebarSettings.setProjectHidden(project.projectKey, false, stamp);
+              if (restored && isDataOwnerGenerationCurrent(owner)) restoreFilter?.();
             } catch {
               if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ipcError.INTERNAL'));
             }

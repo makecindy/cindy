@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProjectFilterUndoContext } from '../HideProjectMenuItem';
 import { SidebarFilterPopover } from '../SidebarFilterPopover';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
 import { controllerManualOrderForDevice, useRemoteHostProjectOrders } from '../../hooks/useRemoteHostProjectOrders';
@@ -238,7 +239,13 @@ describe('sidebar display settings menu', () => {
       const [open, setOpen] = useState(true);
       return <SidebarFilterPopover filter={filter} allKnownProjects={projects} open={open} onOpenChange={setOpen} />;
     }
-    const mount = () => render(<ConfirmDialogProvider><ProjectMenu /></ConfirmDialogProvider>);
+    const restore = vi.fn();
+    const capture = vi.fn(() => restore);
+    const mount = () => render(
+      <ProjectFilterUndoContext.Provider value={capture}>
+        <ConfirmDialogProvider><ProjectMenu /></ConfirmDialogProvider>
+      </ProjectFilterUndoContext.Provider>,
+    );
     const first = mount();
     const dialog = await openConfirmation();
     expect(dialog.textContent).toContain('/archive/demo');
@@ -252,7 +259,11 @@ describe('sidebar display settings menu', () => {
     await act(async () => {});
     expect(setProjectHidden).toHaveBeenCalledTimes(1);
     expect(hiddenToast).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith('local:/archive/demo');
+    expect(restore).not.toHaveBeenCalled();
+    expect(hiddenToast.mock.calls[0][1].duration).toBe(8000);
     await act(async () => { await hiddenToast.mock.calls[0][1].action.onClick(); });
+    expect(restore).toHaveBeenCalledTimes(1);
     expect(setProjectHidden).toHaveBeenLastCalledWith('local:/archive/demo', false, setProjectHidden.mock.calls[0][2]);
     expect(setProjectHidden).toHaveBeenCalledWith('local:/archive/demo', true, expect.objectContaining({
       ownerGeneration: expect.any(Number),
