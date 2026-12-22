@@ -373,4 +373,30 @@ describe('history FTS ranking through production search', () => {
     expect(result.hits[0]?.messageId).toBe('imported-exact');
     expect(result.poolCapped).toBe(true);
   });
+
+  it('recovers underscore identifiers immediately after JSON-escaped newline or tab without admitting scattered noise', async () => {
+    for (let i = 0; i < 80; i++) {
+      add(`noise-scatter-${i}`, 'a', 'assistant', 5000 + i, 'iOS app build and manifest.json');
+    }
+    const nlJson = JSON.stringify([{ type: 'text', text: 'Check:\nios_build_manifest' }]);
+    const tabJson = JSON.stringify([{ type: 'text', text: 'Path:\tios_build_manifest' }]);
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('json-nl-ident', 'json-nl-ident', 'a', 'assistant', nlJson, 2000, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('json-nl-ident', 'a', 'assistant', cjkSeg(nlJson));
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('json-tab-ident', 'json-tab-ident', 'a', 'assistant', tabJson, 2100, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('json-tab-ident', 'a', 'assistant', cjkSeg(tabJson));
+
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'ios_build_manifest',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(result.hits.map((hit) => hit.messageId).sort()).toEqual(['json-nl-ident', 'json-tab-ident']);
+  });
 });

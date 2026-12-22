@@ -38,7 +38,6 @@ import {
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
   classifyVisibleFtsMatchTier,
-  hasExplicitMultiSubTokenTerm,
   isSingleUnderscoreIdentifier,
   visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure.js';
@@ -296,15 +295,12 @@ export async function searchConversations(
       }
       return capped;
     };
-    const phraseCapped = await scanExplicitMatches(phraseMatch, EXPLICIT_CONTENT_MAX_PAGES);
-    let poolCapped = phraseCapped;
-    if (phraseMatch !== null && (!phraseCapped || hasExplicitMultiSubTokenTerm(parsedQuery.terms))) {
-      const seenMatches = new Set<string>([phraseMatch]);
-      for (const nextMatch of [allTokensMatch, fallbackMatch]) {
-        if (!nextMatch || seenMatches.has(nextMatch)) continue;
-        seenMatches.add(nextMatch);
-        poolCapped = (await scanExplicitMatches(nextMatch, EXPLICIT_CONTENT_MAX_PAGES)) || poolCapped;
-      }
+    const explicitMatches: Array<string | null> = phraseMatch === null
+      ? [null]
+      : [...new Set([phraseMatch, allTokensMatch, fallbackMatch].filter((match): match is string => match !== null))];
+    let poolCapped = false;
+    for (const match of explicitMatches) {
+      poolCapped = (await scanExplicitMatches(match, EXPLICIT_CONTENT_MAX_PAGES)) || poolCapped;
     }
     const hits = [...hitsBySession.values()]
       .flat()

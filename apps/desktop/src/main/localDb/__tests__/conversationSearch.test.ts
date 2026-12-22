@@ -621,6 +621,30 @@ describe('explicit task search', () => {
     } finally { clearCurrentDbClient(client); db.close(); }
   });
 
+  it('does not let Porter prefix expansion on single-token quoted queries exhaust the budget with stem-distinct words', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'older-running', 100, null);
+      insertSearchSession(db, 'runner-noise', 5000, null);
+      add('old-running', 'older-running', 'task is running smoothly', 100);
+      for (let index = 0; index < 1001; index++) {
+        add(`runner-${index}`, 'runner-noise', `runner job ${index}`, 1000 + index);
+      }
+
+      const running = await searchConversations({ query: '"running"' });
+      expect(running.results.map((item) => item.session.id)).toEqual(['older-running']);
+      expect(running.poolCapped).toBe(false);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
   it('skips vector noise for single underscore identifiers and promotes exact literal content matches', async () => {
     const db = createSearchDb();
     const client = makeSearchDbClient(db);

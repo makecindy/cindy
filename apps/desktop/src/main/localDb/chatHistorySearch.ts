@@ -19,6 +19,7 @@ import {
   fuseRRF,
   buildMessagesFtsMatch,
   buildMessagesFtsPhrase,
+  buildRawSubTokenOrMessagesFtsMatch,
   classifyVisibleFtsMatchTier,
   extractMessagesFtsTokens,
   extractSqlLowerLiteralUnderscoreTokens,
@@ -303,7 +304,13 @@ async function runFtsArm(
   if (!orMatch) return { rows: [], truncated: false };
   const phraseMatch = buildMessagesFtsPhrase(args.query);
   const andMatch = buildMessagesFtsMatch(args.query, 'AND');
+  const subTokenOrMatch = buildRawSubTokenOrMessagesFtsMatch(args.query);
   const underscoreLiterals = extractSqlLowerLiteralUnderscoreTokens(args.query);
+  const filterVisible = args.filterVisibleConversationHits === true;
+  const includeSubTokenFallback =
+    subTokenOrMatch !== null &&
+    subTokenOrMatch !== orMatch &&
+    (filterVisible || (queryTokens.length === 1 && underscoreLiterals.length > 0));
   const stages: Array<{ match: string; requiredLiterals: readonly string[]; stageTier: 1 | 2 | 3 }> = [];
   if (phraseMatch && phraseMatch !== orMatch) {
     stages.push({ match: phraseMatch, requiredLiterals: underscoreLiterals, stageTier: 3 });
@@ -314,11 +321,17 @@ async function runFtsArm(
   stages.push({
     match: orMatch,
     requiredLiterals: queryTokens.length === 1 ? underscoreLiterals : [],
-    stageTier: 1,
+    stageTier: includeSubTokenFallback && queryTokens.length === 1 ? 3 : 1,
   });
+  if (includeSubTokenFallback) {
+    stages.push({
+      match: subTokenOrMatch,
+      requiredLiterals: queryTokens.length === 1 ? underscoreLiterals : [],
+      stageTier: 1,
+    });
+  }
   const { clause, params } = buildFilterClause(args, workdirCandidates);
   const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
-  const filterVisible = args.filterVisibleConversationHits === true;
   const maxPages = filterVisible ? MAX_VISIBLE_FTS_PAGES : 1;
   try {
     const client = (readClient ?? getDbClient)();

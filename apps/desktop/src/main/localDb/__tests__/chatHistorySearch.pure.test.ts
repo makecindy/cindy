@@ -181,12 +181,13 @@ describe('visibleTextMatchesMessagesFtsQuery', () => {
     );
     expect(
       buildExplicitMessagesFtsMatch([{ text: 'ios_build_manifest' }, { text: 'hotfix' }], 'OR'),
-    ).toBe('"ios build manifest"* OR "hotfix"*');
+    ).toBe('"ios build manifest"* OR "hotfix"');
     expect(
       buildExplicitMessagesFtsMatch([{ text: 'ios_build_manifest' }, { text: 'hotfix' }], 'AND'),
-    ).toBe('"ios build manifest"* AND "hotfix"*');
+    ).toBe('"ios build manifest"* AND "hotfix"');
+    expect(buildExplicitMessagesFtsMatch([{ text: 'running' }], 'OR')).toBe('"running"');
     expect(buildExplicitMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'OR')).toBeNull();
-    expect(buildExplicitMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'AND')).toBe('"cache"*');
+    expect(buildExplicitMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'AND')).toBe('"cache"');
     expect(buildExplicitAllTokensMessagesFtsMatch([{ text: 'login error' }], 'AND')).toBe(
       '"login" AND "error"',
     );

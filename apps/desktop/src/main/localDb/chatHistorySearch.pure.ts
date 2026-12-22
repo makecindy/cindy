@@ -194,7 +194,7 @@ export function buildMessagesFtsPhrase(
     options?.prefix === true &&
     TRAILING_PREFIX_CHAR_RE.test(text) &&
     !TRAILING_HAN_CHAR_RE.test(text) &&
-    (subTokens.length > 1 || [...subTokens[0]!].length >= 2)
+    subTokens.length > 1
       ? '*'
       : '';
   const maxBodyLength = FTS_MATCH_CHAR_CAP - 2 - suffix.length;
@@ -227,8 +227,11 @@ export function buildMessagesFtsMatch(
   return joinQuotedTokens(phrases, join);
 }
 
-export function hasExplicitMultiSubTokenTerm(terms: readonly { text: string }[]): boolean {
-  return terms.some((term) => extractRawFtsSubTokens(term.text).length > 1);
+export function buildRawSubTokenOrMessagesFtsMatch(query: string): string | null {
+  const subTokens = [...new Set(extractRawFtsSubTokens(query))];
+  if (subTokens.length === 0) return null;
+  const quoted = subTokens.map((token) => quoteFtsToken(cjkSeg(token) ?? token));
+  return joinQuotedTokens(quoted, 'OR');
 }
 
 export function buildExplicitMessagesFtsMatch(
