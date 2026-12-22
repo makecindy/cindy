@@ -179,6 +179,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const anchorReads = new Set<string>();
   const anchorWakes = new Map<string, { timedOut: boolean }>();
   const anchorFailureTracedAt = new Map<string, number>();
+  const peerWakes = new Map<string, number>();
+  const legacyConfirmedLinks = new Map<string, string>();
+  const peerLink = (deviceId: string) => `${deps.connectionEpoch?.(deviceId)}:${peerWakes.get(deviceId) ?? 0}`;
   const id = (r: DurableOutboxRecord) =>
     JSON.stringify([r.deviceId, r.item.sessionId, r.item.clientId]);
   const current = (r: DurableOutboxRecord) =>
@@ -300,12 +303,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       const observed = deps.observedHistory?.(record);
       if (isDurableHistoryAnchor(observed)) return await finishHistory(false, observed);
       const wakeState = anchorWakes.get(record.deviceId) ?? { timedOut: false };
-      if (observed || wakeState.timedOut || anchorReads.has(key)) return;
+      const epoch = deps.connectionEpoch?.(record.deviceId);
+      const link = peerLink(record.deviceId);
+      if (observed || wakeState.timedOut || anchorReads.has(key) || legacyConfirmedLinks.get(key) === link) return;
       anchorWakes.set(record.deviceId, wakeState);
       anchorReads.add(key);
-      const epoch = deps.connectionEpoch?.(record.deviceId);
       const history = await readHistory(record).catch((error: unknown) => {
         if (hasRemoteCode(error, 'INVOKE_TIMEOUT')) wakeState.timedOut = true;
+        if (hasRemoteCode(error, 'CHANNEL_NOT_ALLOWED') && legacyConfirmedLinks.has(key)) legacyConfirmedLinks.set(key, link);
         if (current(record)) traceAnchorFailure(error);
         return undefined;
       });
@@ -329,6 +334,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         return 'handled';
       }
       let history: { kind: 'found'; anchor?: DurableHistoryAnchor } | { kind: 'missing' | 'unknown' };
+      const link = peerLink(record.deviceId);
       try {
         history = await readHistory(record, fresh);
       } catch (error) {
@@ -345,6 +351,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           return 'handled';
         }
         history = { kind: 'found', anchor: isDurableHistoryAnchor(found) ? found : undefined };
+        if (!history.anchor) legacyConfirmedLinks.set(id(record), link);
       }
       if (!current(record)) return 'handled';
       if (history.kind !== 'found') {
@@ -1150,7 +1157,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if ((due.get(key) ?? 0) > Date.now() && (!manualRequest(record) || attempted.has(record))) continue;
         candidates.set(key, record);
       }
-      for (const entries of [attempts, due, requireProjection, rotation, anchorReads]) {
+      for (const entries of [attempts, due, requireProjection, rotation, anchorReads, legacyConfirmedLinks]) {
         for (const key of entries.keys()) {
           if (!liveKeys.has(key) && !inFlight.has(key)) entries.delete(key);
         }
@@ -1208,6 +1215,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         return;
       }
       anchorWakes.delete(deviceId);
+      peerWakes.set(deviceId, (peerWakes.get(deviceId) ?? 0) + 1);
       const prefix = `[${JSON.stringify(deviceId)},`;
       for (const entries of [due, anchorReads]) {
         for (const key of entries.keys()) {
