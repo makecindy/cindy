@@ -1617,4 +1617,18 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     const body = h.requests.at(-1)?.body as { mentions?: string[] };
     expect(body.mentions).toEqual([]);
   });
+
+  it.each([false, true])('does not misroute scheduled mentions (disabled assistant: %s)', async disabled => {
+    const room = { ...makeRoom('20000000-0000-4000-8000-000000000099', 'Review'), assistant: !disabled };
+    const h = createHarness({ extraRooms: [room], extraMembers: [{
+      ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+      id: '10000000-0000-4000-8000-000000000099', ownerActorId: PEER_HUMAN_ID, ownerName: 'Alice',
+    }] });
+    h.messagesByRoom.set(room.id, []);
+    await h.service.postScheduledGroupMessage({
+      groupId: room.id, actorId: BOT_ACTOR_ID, botId: 'bot-nova',
+      text: disabled ? '@Cindy follow up' : '@Nova follow up', operationId: 'sched-run-candidates',
+    });
+    expect(h.requests.at(-1)?.body).toMatchObject({ mentions: [] });
+  });
 });

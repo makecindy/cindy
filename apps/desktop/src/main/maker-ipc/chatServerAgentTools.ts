@@ -452,14 +452,14 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     kinds: readonly ('human' | 'bot')[],
   ): string[] {
     const members = s.members
-      .filter(m => kinds.includes(m.kind as 'human' | 'bot') && m.state === 'joined' && m.id !== excludeActorId)
+      .filter(m => kinds.includes(m.kind as 'human' | 'bot') && m.state === 'joined' && (s.room.assistant !== false || !ports.projection.isAssistant(m)))
       .map(m => ({
         botId: m.id,
         name: ports.projection.memberName(m, s.members),
         displayName: m.displayName,
         nickname: m.nickname,
       }));
-    return members.length ? resolveBotGroupMentions(text, { members, allLabels: [] }).botIds : [];
+    return members.length ? resolveBotGroupMentions(text, { members, allLabels: [] }).botIds.filter(id => id !== excludeActorId) : [];
   }
 
   async function listJoinedRooms(includeArchived: boolean): Promise<Room[]> {
