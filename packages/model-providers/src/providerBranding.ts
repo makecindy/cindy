@@ -366,6 +366,14 @@ export function resolveProviderLogoKind(
   return routedKind;
 }
 
+const MEDIA_PROTOCOL_LOGO_KINDS: ReadonlyArray<readonly [prefix: string, kind: ProviderLogoKind]> = [
+  ['tokenhub-', 'tencentcloud'],
+];
+
+export function mediaProtocolLogoKind(nativeApi: string | undefined): ProviderLogoKind | undefined {
+  return nativeApi ? MEDIA_PROTOCOL_LOGO_KINDS.find(([prefix]) => nativeApi.startsWith(prefix))?.[1] : undefined;
+}
+
 export function hasProviderLogo(providerId: string, routing?: ProviderLogoRouting): boolean {
   return resolveProviderLogoKind(providerId, routing) !== null;
 }

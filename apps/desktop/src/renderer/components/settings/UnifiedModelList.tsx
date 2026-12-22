@@ -28,7 +28,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
-import { isProviderConnectionIcon, isProviderConnectionImage } from '@cindy/model-providers/branding';
+import { isProviderConnectionIcon, isProviderConnectionImage, mediaProtocolLogoKind } from '@cindy/model-providers/branding';
 import { ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
 import {
   litWholeMarks,
@@ -1024,7 +1024,7 @@ export function UnifiedModelList({
     const capability = isCapabilityRow(row, provider.source === 'user');
     const state = rowState(row);
     const anyOn = state.selected;
-    const brand = modelBrand(rep);
+    const brand = managedMedia ? undefined : modelBrand(rep);
     const explicitIcon = resolveModelIconKind(rep.icon);
     const logoKind =
       isProviderConnectionIcon(provider.logoKind) ? provider.logoKind : explicitIcon === 'claude'
@@ -1033,7 +1033,7 @@ export function UnifiedModelList({
           ? 'openai'
           : explicitIcon === 'cindy'
             ? 'cindy'
-            : brand?.logoKind;
+            : managedMedia ? mediaProtocolLogoKind(managedMedia.nativeApi) : brand?.logoKind;
     const paymentRequired = isRowPaymentRequired(row);
     const upstreamAccess = rowUpstreamAccess(provider, row);
     const openUpstreamApplication = () => {
