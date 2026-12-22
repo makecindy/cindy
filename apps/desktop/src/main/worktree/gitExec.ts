@@ -11,7 +11,7 @@ import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { createLogger } from '../logger';
 import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
-import { resolveMacGitProbe } from './macGitProbe.js';
+import { MacGitProbeUncertainError, resolveMacGitProbe } from './macGitProbe.js';
 import { isLowPriorityGitScope } from './gitPriority';
 import {
   beginExecFileDiagnostic,
@@ -878,6 +878,7 @@ export async function gitExec(
             cause instanceof Error ? cause.message : String(cause),
           );
           opts?.signal?.throwIfAborted();
+          if (cause instanceof MacGitProbeUncertainError) throw cause;
           if (cause instanceof GitExecError && (cause.timedOut || cause.aborted)) throw cause;
           throw err;
         }

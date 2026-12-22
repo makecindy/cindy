@@ -283,6 +283,74 @@ describe('macOS Git discovery', () => {
     }
   });
 
+  describe('ownership repair failures seen by detectCwd', () => {
+    type RepairStage = 'read' | 'add' | 'retry';
+
+    function installOwnershipRepair(uncertainAt?: { stage: RepairStage; code: string }) {
+      setPlatform('darwin');
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.stubEnv('PATH', '/healthy');
+      let trusted = false;
+      let failNextSelection = false;
+      mocks.execFile.mockImplementation((_file, _args, _opts, callback: ExecCb) => {
+        if (failNextSelection) {
+          failNextSelection = false;
+          const fault = Object.assign(new Error('selector unavailable'), { code: uncertainAt?.code });
+          if (uncertainAt?.code === 'EPERM') throw fault;
+          callback(fault, '', '');
+        } else callback(null, '0 independent\n', '');
+        return new EventEmitter();
+      });
+      mocks.spawn.mockImplementation((_file: string, args: string[]) => {
+        const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+        const finish = (code: number, stdout: string, stderr = '') => queueMicrotask(() => {
+          if (stdout) child.stdout.emit('data', Buffer.from(stdout));
+          if (stderr) child.stderr.emit('data', Buffer.from(stderr));
+          child.emit('close', code, null);
+        });
+        let finished: RepairStage | undefined;
+        if (args.includes('--get-all')) {
+          finished = 'add';
+          finish(1, '');
+        } else if (args.includes('--add')) {
+          finished = 'retry';
+          if (uncertainAt) {
+            trusted = true;
+            finish(0, '');
+          } else finish(255, '', 'error: could not lock config file');
+        } else if (trusted) finish(0, '/owned\nmain\n.git\n.git\n');
+        else {
+          finished = 'read';
+          finish(128, '', "fatal: detected dubious ownership in repository at '/owned'");
+        }
+        failNextSelection = uncertainAt !== undefined && uncertainAt.stage === finished;
+        return child;
+      });
+    }
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    });
+
+    it.each([
+      { stage: 'read', code: 'EAGAIN' },
+      { stage: 'add', code: 'EPERM' },
+      { stage: 'retry', code: 'EAGAIN' },
+    ] as const)('stays unknown when the $stage selection fails with $code', async (uncertainAt) => {
+      installOwnershipRepair(uncertainAt);
+      await expect(detectCwd('/owned')).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+    });
+
+    it('keeps the ownership result when the repair itself fails', async () => {
+      installOwnershipRepair();
+      await expect(detectCwd('/owned')).resolves.toMatchObject({ gitInstalled: true, isGitRepo: false });
+      await expect(gitExec(['status'], '/owned', { avoidMacGitInstallPrompt: true })).rejects.toMatchObject({
+        exitCode: 128, stderr: expect.stringContaining('dubious ownership'),
+      });
+    });
+  });
+
   it('keeps a started Git exit even if its diagnostic mentions ENOENT', async () => {
     setPlatform('darwin');
     mocks.execFile.mockImplementation((_file, _args, _opts, callback: ExecCb) => {
