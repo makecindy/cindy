@@ -970,11 +970,8 @@ import {
   type CollabSessionStateLike,
 } from '@/session/collabSessionNavigation';
 import type { RemoteSessionListItem } from '@/session/sessionList';
-import {
-  findMobileMessageSearchHits,
-  nextMessageSearchIndex,
-  normalizeMessageSearchIndex,
-} from '@/session/messageSearch';
+import { findMobileMessageSearchHits, nextMessageSearchIndex } from '@/session/messageSearch';
+import { useSessionMessageSearchSelection } from '@/session/useSessionMessageSearchSelection';
 import {
   buildSearchLoadEarlierAction,
   findMobileRenderItemKeyByClientId,
@@ -1988,7 +1985,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const collapsedPendingRequestIds = useCollapsedPendingRequestIds(sessionId);
   const [pendingPlanViewerState, setPendingPlanViewerState] = useState<MobilePlanViewerState>('half');
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeSearchIndex, setActiveSearchIndex] = useState(-1);
   const [routeFocusedClientId, setRouteFocusedClientId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -5609,7 +5605,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : [],
     [renderItems, searchOpen, searchQuery],
   );
-  const activeSearchHit = activeSearchIndex >= 0 ? (searchHits[activeSearchIndex] ?? null) : null;
+  const { activeSearchHit, activeSearchIndex, setActiveSearchIndex } = useSessionMessageSearchSelection(
+    searchHits, searchQuery, JSON.stringify([deviceId, sessionId]),
+  );
   const routeFocusedItemKey = useMemo(
     () => findMobileRenderItemKeyByClientId(timelineItems, routeFocusedClientId),
     [timelineItems, routeFocusedClientId],
@@ -5643,7 +5641,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   const focusedMessageItemKey = activeSearchHit?.itemKey ?? jumpFocusedItemKey ?? routeFocusedItemKey;
   const focusedMessageRequestKey = activeSearchHit
-    ? `search:${searchQuery}:${activeSearchIndex}`
+    ? `search:${JSON.stringify([searchQuery, activeSearchHit.sourceKey])}`
     : jumpFocusedItemKey && jumpFocusTarget
       ? `jump:${jumpFocusTarget.seq}:${jumpFocusTarget.clientId}`
       : routeFocusedItemKey && routeFocusKey
@@ -5805,14 +5803,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [routeFocusedItemKey, routeFocusKey]);
 
   useEffect(() => {
-    setActiveSearchIndex(searchQuery.trim() && searchHits.length > 0 ? 0 : -1);
-  }, [searchQuery, searchHits.length]);
-
-  useEffect(() => {
-    setActiveSearchIndex((index) => normalizeMessageSearchIndex(searchHits.length, index));
-  }, [searchHits.length]);
-
-  useEffect(() => {
     if (!visualOpenSearch) return;
     setSearchOpen(true);
     if (visualSearchQuery !== null) setSearchQuery(visualSearchQuery);
@@ -5820,12 +5810,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const moveSearchHit = useCallback((direction: 'previous' | 'next') => {
     setActiveSearchIndex((index) => nextMessageSearchIndex(searchHits.length, index, direction));
-  }, [searchHits.length]);
+  }, [searchHits.length, setActiveSearchIndex]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
     setSearchQuery('');
-    setActiveSearchIndex(-1);
   }, []);
 
   const resolveRemoteMedia = useCallback(

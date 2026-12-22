@@ -7465,3 +7465,56 @@ describe('Topic Mode interactive UI flows', () => {
     expect(byId('botGroup.mentionHint')).toBeNull();
   });
 });
+
+it.each(['work', 'talk'] as const)('shows the old day inline on a system-authored historical %s plan', async kind => {
+  vi.useFakeTimers();
+  const yesterday = new Date(2026, 11, 21, 18, 10).getTime();
+  vi.setSystemTime(new Date(2026, 11, 22, 9, 0));
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    const data = group();
+    await render(group({ serverBacked: true, openPlan: null, plans: [
+      { ...data.plans[0]!, kind, status: 'done' },
+    ], messages: [
+      message('joining', 1, { kind: 'notice', authorKind: 'system', noticeCode: 'member-joined',
+        authorName: 'Earlier joined', createdAt: yesterday - 60_000 }),
+      message('old-plan', 2, { kind: 'plan', authorKind: 'system', planId: 'p1',
+        content: 'Saved system plan', createdAt: yesterday }),
+      message('today-message', 3, { authorKind: 'user', isSelf: true, content: 'New day', createdAt: Date.now() - 60_000 }),
+    ] }), 'ready', undefined, '');
+    expect(byId('botGroup.row.old-plan')?.querySelector('[data-testid="botGroup.plan"]')).not.toBeNull();
+    expect(byId('botGroup.row.old-plan')?.textContent).toContain('昨天');
+    expect(byId('botGroup.row.joining')?.textContent).not.toContain('昨天');
+    expect(byId('botGroup.dateDivider')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('starts the busy-day divider at its first system-authored plan, not the later ordinary messages', async () => {
+  vi.useFakeTimers();
+  const today = new Date(2026, 11, 22, 9, 0).getTime();
+  vi.setSystemTime(today + 15 * 60_000);
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    const data = group();
+    await render(group({ serverBacked: true, openPlan: null, plans: [
+      { ...data.plans[0]!, kind: 'work', status: 'done' },
+    ], messages: [
+      message('today-notice', 1, { kind: 'notice', authorKind: 'system', noticeCode: 'member-joined',
+        authorName: 'System', createdAt: today }),
+      message('first-plan', 2, { kind: 'plan', authorKind: 'system', planId: 'p1', createdAt: today + 60_000 }),
+      message('today-msg1', 3, { authorKind: 'user', isSelf: true, content: 'First', createdAt: today + 120_000 }),
+      message('today-msg2', 4, { authorKind: 'user', isSelf: true, content: 'Second', createdAt: today + 180_000 }),
+    ] }), 'ready', undefined, '');
+    const at = (id: string) => byId('botGroup.row.' + id)?.querySelector('[data-testid="botGroup.dateDivider"]');
+    expect(at('first-plan')?.textContent).toBe('今天');
+    expect(at('today-notice')).toBeNull();
+    expect(at('today-msg1')).toBeNull();
+    expect(all('botGroup.dateDivider')).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

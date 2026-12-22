@@ -5775,16 +5775,31 @@ interface ElectronAPI {
   // ── chat-data-localization (M-FE2) — local SQLite IPC bridge ──
   localDb: {
     onRuntimeCorruption?: (callback: (stamp: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) => () => void;
+    onGuestAdoptionProgress?: (
+      callback: (progress: import('../shared/guestAdoption').GuestAdoptionProgress) => void,
+    ) => () => void;
     /** Open / migrate the per-user db file. Failure → fatal dialog + ready:false. */
-    ensureReady: (userId: string, recovery?: import('../shared/dataOwnerPush').DataOwnerPushStamp) => Promise<
+    ensureReady: (
+      userId: string,
+      recovery?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      guestAdoption?: import('../shared/guestAdoption').GuestAdoptionRequest,
+    ) => Promise<
       | { ready: true }
       | {
           ready: false;
           error: {
-            code: 'DB_INIT_FAILED' | 'DB_CORRUPT_NO_BACKUP' | 'MIGRATE_FAILED' | 'DB_SCHEMA_LOCKED' | 'DB_RUNTIME_CORRUPT';
+            code:
+              | 'DB_INIT_FAILED'
+              | 'DB_CORRUPT_NO_BACKUP'
+              | 'MIGRATE_FAILED'
+              | 'DB_SCHEMA_LOCKED'
+              | 'DB_RUNTIME_CORRUPT'
+              | typeof import('../shared/guestAdoption').GUEST_ADOPTION_FAILED
+              | typeof import('../shared/guestAdoption').GUEST_ADOPTION_DECISION_REQUIRED;
             message: string;
           };
         }
+      | { ready: false; guestAdoption: import('../shared/guestAdoption').GuestAdoptionOffer }
     >;
     databaseSizeWarning: {
       getSettings: () => Promise<{

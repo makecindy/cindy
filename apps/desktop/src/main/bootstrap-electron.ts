@@ -627,6 +627,7 @@ import {
   createProductionLocalProfileDataMigrationDeps,
   inspectPassiveLocalProfileAdoption,
 } from './localProfileDataMigration';
+import { resolveGuestAdoptionBeforeEnsure, setGuestAdoptionOwnerDbProbe } from './guestAdoption';
 import { acquireWindowsPackagedInstanceBarrier } from './windowsPackagedInstanceBarrier';
 import { openSystemPreview } from './file-browser/system-preview';
 import { registerFsBrowseIpc } from './fsBrowse/ipc';
@@ -11452,6 +11453,7 @@ async function initializeReadyDesktop(): Promise<void> {
     const owner = localDbGetCurrentUserId();
     return owner && owner === authManager.getAuthState().dataOwnerId ? localDbGetCurrentDbPath() : null;
   });
+  setGuestAdoptionOwnerDbProbe((ownerId) => localDbGetCurrentUserId() === ownerId);
   registerLocalDbIpc({
     reopenVideoSettlementForSession,
     isSessionTurnPendingCompletion,
@@ -11494,7 +11496,7 @@ async function initializeReadyDesktop(): Promise<void> {
     },
     discardStaleOwner: (userId) =>
       lifecycleDbClientManager.dispose(`stale-owner-after-ready:${userId}`),
-    beforeEnsureReady: async (userId, recovery) => {
+    beforeEnsureReady: async (userId, recovery, request) => {
       if (hostClientMode) return;
       await lifecycleDbClientManager.prepareForEnsure(userId, recovery !== undefined, () => {
         const current = getActiveDataOwnerPushStamp();
@@ -11535,21 +11537,31 @@ async function initializeReadyDesktop(): Promise<void> {
         return;
       }
       await runLegacyUserDataMigrationForUser(user.id);
-      const localProfileMigration = await adoptLocalProfileDatabase(
-        user.id,
-        createProductionLocalProfileDataMigrationDeps(
-          app.getPath('userData'),
-          BRAND_IDENTITY.dbFilePrefix,
-          () => hasExclusiveSharedLegacyUserDataAccess(),
-          process.platform === 'win32'
-            ? () =>
-                acquireWindowsPackagedInstanceBarrier({
-                  userDataDir: app.getPath('userData'),
-                  programName: BRAND_IDENTITY.executableName,
-                })
-            : undefined,
-        ),
+      const localProfileMigrationDeps = createProductionLocalProfileDataMigrationDeps(
+        app.getPath('userData'),
+        BRAND_IDENTITY.dbFilePrefix,
+        () => hasExclusiveSharedLegacyUserDataAccess(),
+        process.platform === 'win32'
+          ? () =>
+              acquireWindowsPackagedInstanceBarrier({
+                userDataDir: app.getPath('userData'),
+                programName: BRAND_IDENTITY.executableName,
+              })
+          : undefined,
       );
+      const guestAdoption = await resolveGuestAdoptionBeforeEnsure(
+        user.id,
+        localProfileMigrationDeps,
+        request?.guestAdoption,
+        (progress) =>
+          localDbHostUi().broadcast('local-db:guest-adoption-progress', {
+            ...getActiveDataOwnerPushStamp(),
+            ...progress,
+          }),
+      );
+      if (guestAdoption.kind === 'blocked') return guestAdoption.result;
+      if (guestAdoption.kind === 'handled') return;
+      const localProfileMigration = await adoptLocalProfileDatabase(user.id, localProfileMigrationDeps);
       if (localProfileMigration.status === 'failed') {
         dbClientLog.error('local profile database adoption failed; blocking cloud database open', {
           userId,
