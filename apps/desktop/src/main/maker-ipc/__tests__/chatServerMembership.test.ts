@@ -591,6 +591,70 @@ describe('Chat Server membership notices', () => {
     expect(archiveGroupLanes).not.toHaveBeenCalled();
   });
 
+  describe('group list pagination', () => {
+    const missingRoomId = '50000000-0000-4000-8000-000000000001';
+    const archiveGroupLanes = vi.fn(async () => {});
+    const listedRooms = (start: number, count: number) => Array.from({ length: count }, (_, n) => ({
+      id: `60000000-0000-4000-8000-${String(start + n).padStart(12, '0')}`, kind: 'group', name: 'Room', state: 'joined', archived: true,
+    }));
+    const listRequests = () => fixture.handle.mock.calls.map(([route]) => route as string).filter(route => route.startsWith('/conversations?'));
+    const servePages = (pageAt: (index: number) => unknown[]) => {
+      lifecycle();
+      service.dispose();
+      service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+        listActiveCloudGroupLaneRoomIds: async () => [missingRoomId],
+        archiveGroupLanes,
+      } as unknown as BotGroupChatServiceDeps);
+      const previous = fixture.handle.getMockImplementation()!;
+      let reads = 0;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (!route.startsWith('/conversations?')) return previous(route, method, body);
+        const index = reads++;
+        return { body: index < 8 ? pageAt(index) : [] };
+      });
+    };
+    const first = listedRooms(0, 100);
+    const second = listedRooms(100, 100);
+
+    it.each([
+      { name: 'the same full page', pages: [first], requests: 2 },
+      { name: 'alternating full pages', pages: [first, second], requests: 3 },
+      { name: 'new rooms ending at the previous cursor', pages: [first, [...listedRooms(100, 99), first[99]!]], requests: 2 },
+    ])('rejects $name without detaching unlisted rooms', async ({ pages, requests }) => {
+      servePages(index => pages[index % pages.length]!);
+      expect(await service.listGroups()).toMatchObject({ ok: false, errorCode: 'SERVICE_ERROR' });
+      expect(listRequests()).toHaveLength(requests);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(archiveGroupLanes).not.toHaveBeenCalled();
+    });
+
+    it('reads a complete list after a repeated cursor was rejected', async () => {
+      const pages = [first, first, first, second, []];
+      servePages(index => pages[index] ?? []);
+      expect(await service.listGroups()).toMatchObject({ ok: false });
+      const recovered = await service.listGroups();
+      expect(recovered.ok && recovered.groups.map(group => group.id)).toEqual([...first, ...second].map(room => room.id));
+      expect(listRequests()).toHaveLength(5);
+    });
+
+    it.each([
+      { name: 'an exact full page followed by an empty page', pages: [first, []] },
+      { name: 'full pages followed by a partial page', pages: [first, second, listedRooms(200, 50)] },
+      { name: 'descending room ids', pages: [[...second].reverse(), [...first].reverse(), []] },
+      { name: 'an overlapping full page with a new cursor', pages: [first, listedRooms(50, 100), listedRooms(150, 10)] },
+      { name: 'a partial page ending at an earlier cursor', pages: [first, second, [first[99]!]] },
+    ])('accepts $name', async ({ pages }) => {
+      servePages(index => pages[index] ?? []);
+      const result = await service.listGroups();
+      expect(result.ok).toBe(true);
+      expect(new Set(result.ok ? result.groups.map(group => group.id) : [])).toEqual(new Set(pages.flat().map(room => room.id)));
+      expect(listRequests()).toEqual(pages.map((_, index) =>
+        `/conversations?limit=100${index ? `&after=${pages[index - 1]!.at(-1)!.id}` : ''}`));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(archiveGroupLanes).toHaveBeenCalledWith(missingRoomId, expect.any(Function));
+    });
+  });
+
   it('abandons detached room cleanup when the owner changes during a history write', async () => {
     lifecycle();
     let current = true;
