@@ -16,6 +16,7 @@ import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { toast } from '@/lib/toast';
 import { classifyRemotePluginPreviewUrl } from '../../shared/remotePluginPreview';
 import type { GhostCardModelSelection } from '../../shared/ghost';
+import { extractIpcError } from '../../shared/ipcError';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity';
 import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshGhostCardPending, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
 import {
@@ -37,8 +38,9 @@ export async function dispatchGhostCardAction(
   callId: string,
   actionId: string,
   input: GhostCardActionInput = {},
-): Promise<{ ok: boolean; pending?: true }> {
+): Promise<{ ok: boolean; pending?: true; retryAfter?: Promise<boolean> }> {
   const entry = getGhostCardEntry(callId);
+  const owner = getDataOwnerGeneration();
   try {
     if (entry?.status === 'ready' && entry.remote) {
       return await dispatchRemote(callId, entry.ghostId, entry.html, entry.remote, actionId, input);
@@ -49,12 +51,15 @@ export async function dispatchGhostCardAction(
     if (!api?.dispatchCardAction) return { ok: false };
     const args: unknown[] = [input.prompt, input.formValues, input.formChange, input.modelSelection];
     while (args.length && args[args.length - 1] === undefined) args.pop();
-    const owner = getDataOwnerGeneration();
     const result = await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
     if (result.ok === false && input.recoverPending && isDataOwnerGenerationCurrent(owner) && await refreshGhostCardPending(callId))
       return { ok: false, pending: true };
     return result;
-  } catch {
+  } catch (error) {
+    if (input.recoverPending && !(entry?.status === 'ready' && entry.remote)
+        && isDataOwnerGenerationCurrent(owner) && extractIpcError(error)?.code === 'DELIVERY_FAILED') {
+      return { ok: false, retryAfter: refreshGhostCardPending(callId) };
+    }
     return { ok: false };
   }
 }

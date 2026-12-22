@@ -239,7 +239,8 @@ describe('mobile message media thumbnail wiring', () => {
     expect(cachedQueueSource).toContain("const diskSource = (media.thumbnail ? 'thumb\\u0000' : '') + bareDiskSource;");
     expect(cachedQueueSource).toContain('lookupImage(diskCache, diskSource, media.thumbnail ? bareDiskSource : undefined)');
     expect(cachedQueueSource).toContain('media.thumbnail ? await lookupImage(diskCache, bareDiskSource)');
-    expect(cachedQueueSource).toContain('diskCache.store(bareDiskSource, resolved.url, resolved.mimeType, resolved.size)');
+    expect(cachedQueueSource).toContain('const targetDiskSource = resolved.preview ? diskSource : bareDiskSource;');
+    expect(cachedQueueSource).toContain('diskCache.store(targetDiskSource, resolved.url, resolved.mimeType, resolved.size, revision)');
     expect(screenSource).toContain('deviceIdRef.current');
     expect(screenSource).toContain('useLayoutEffect(() => {\n    remoteMediaDepsRef.current = { auth, maker };');
     expect(screenSource).toContain('useLayoutEffect(() => {\n    deviceIdRef.current = deviceId;');

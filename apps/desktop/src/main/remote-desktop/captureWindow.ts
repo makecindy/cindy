@@ -11,7 +11,7 @@ import { createLogger } from '../logger';
 declare const DESKTOP_CAPTURE_VITE_DEV_SERVER_URL: string | undefined;
 declare const DESKTOP_CAPTURE_VITE_NAME: string;
 const CAPTURE_URL = 'cindy-desktop-capture://capture/index.html';
-const recordingSessions = new WeakSet<Session>();
+const partitionWindows = new WeakMap<Session, Set<DesktopCaptureWindow>>();
 const windowLog = createLogger('desktop-capture:window');
 
 function traceCaptureWindow(win: BrowserWindow, mode: string): void {
@@ -122,80 +122,121 @@ export class DesktopCaptureWindow {
     return pending;
   }
 
+  private allowsPermissionCheck(
+    owner: Electron.WebContents | null,
+    permission: string,
+    requestingOrigin: string,
+    details: Electron.PermissionCheckHandlerHandlerDetails,
+  ): boolean {
+    const origin = `${new URL(this.url).protocol}//${new URL(this.url).host}`;
+    return (
+      (this.mode === 'desktop' || this.mode === 'recording') &&
+      owner === this.contents &&
+      owner?.mainFrame.url === this.url &&
+      (requestingOrigin === origin || requestingOrigin === `${origin}/`) &&
+      permission === 'media' &&
+      (this.mode !== 'recording' ||
+        (details.isMainFrame &&
+          (this.recordingAudio?.system === true ||
+            (details.mediaType === 'audio' && this.recordingAudio?.microphone === true))))
+    );
+  }
+
+  private allowsPermissionRequest(
+    owner: Electron.WebContents,
+    permission: string,
+    details: Parameters<NonNullable<Parameters<Session['setPermissionRequestHandler']>[0]>>[3],
+  ): boolean {
+    return (
+      (this.mode === 'desktop' || this.mode === 'recording') &&
+      owner === this.contents &&
+      owner?.mainFrame.url === this.url &&
+      details.isMainFrame === true &&
+      details.requestingUrl === this.url &&
+      permission === 'media' &&
+      'mediaTypes' in details &&
+      (this.mode === 'recording'
+        ? details.mediaTypes?.length === 0
+          ? this.recordingAudio?.system === true
+          : this.recordingAudio?.microphone === true &&
+            details.mediaTypes?.length === 1 &&
+            details.mediaTypes[0] === 'audio'
+        : details.mediaTypes?.length === 0)
+    );
+  }
+
   private getSession(): Session {
-    if (this.captureSession) return this.captureSession;
+    if (this.captureSession) {
+      partitionWindows.get(this.captureSession)?.add(this);
+      return this.captureSession;
+    }
     const ses = session.fromPartition(
       this.mode === 'desktop' ? 'cindy-desktop-capture' : this.mode === 'files' ? 'cindy-file-peer' : this.mode === 'recording' ? 'cindy-recording-audio' : 'cindy-direct-peer',
       { cache: false },
     );
-    installContentSecurityPolicy(ses, {
-      isDev: Boolean(DESKTOP_CAPTURE_VITE_DEV_SERVER_URL),
-      devServerOrigin: parseOrigin(DESKTOP_CAPTURE_VITE_DEV_SERVER_URL),
-      desktopCapture: true,
-    });
-    const origin = `${new URL(this.url).protocol}//${new URL(this.url).host}`;
-    ses.setPermissionCheckHandler(
-      (owner, permission, requestingOrigin, details) =>
-        (this.mode === 'desktop' || this.mode === 'recording') &&
-        owner === this.contents &&
-        owner?.mainFrame.url === this.url &&
-        (requestingOrigin === origin || requestingOrigin === `${origin}/`) &&
-        permission === 'media' && (this.mode !== 'recording' || (
-          details.isMainFrame && (this.recordingAudio?.system === true ||
-            (details.mediaType === 'audio' && this.recordingAudio?.microphone === true))
-        )),
-    );
-    ses.setPermissionRequestHandler((owner, permission, callback, details) => {
-      callback(
-        (this.mode === 'desktop' || this.mode === 'recording') &&
-          owner === this.contents &&
-          owner?.mainFrame.url === this.url &&
-          details.isMainFrame === true &&
-          details.requestingUrl === this.url &&
-          permission === 'media' &&
-          'mediaTypes' in details &&
-          (this.mode === 'recording'
-            ? (details.mediaTypes?.length === 0 ? this.recordingAudio?.system === true
-              : this.recordingAudio?.microphone === true && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio')
-            : details.mediaTypes?.length === 0),
-      );
-    });
-    const existingRecordingSession = this.mode === 'recording' && recordingSessions.has(ses);
-    if (!existingRecordingSession) ses.on('will-download', (event) => event.preventDefault());
-    if (!DESKTOP_CAPTURE_VITE_DEV_SERVER_URL && !existingRecordingSession) {
-      ses.protocol.handle('cindy-desktop-capture', async (request) => {
-        const url = new URL(request.url);
-        if (
-          request.method !== 'GET' ||
-          url.host !== 'capture' ||
-          (url.search !== '' &&
-            !(
-              this.mode !== 'desktop' &&
-              url.search === `?mode=${this.mode}` &&
-              url.pathname === '/index.html'
-            )) ||
-          !/^\/(?:index\.html|assets\/[A-Za-z0-9_-]+\.js)$/.test(url.pathname)
-        )
-          return new Response(null, { status: 403 });
-        try {
-          const file = path.join(
-            __dirname,
-            '../renderer',
-            DESKTOP_CAPTURE_VITE_NAME,
-            url.pathname.slice(1),
-          );
-          const bytes = await readFile(file);
-          return new Response(new Uint8Array(bytes), {
-            headers: {
-              'Content-Type': url.pathname.endsWith('.html') ? 'text/html' : 'text/javascript',
-            },
-          });
-        } catch {
-          return new Response(null, { status: 404 });
-        }
+    let members = partitionWindows.get(ses);
+    if (!members) {
+      members = new Set<DesktopCaptureWindow>();
+      const partitionMode = this.mode;
+      installContentSecurityPolicy(ses, {
+        isDev: Boolean(DESKTOP_CAPTURE_VITE_DEV_SERVER_URL),
+        devServerOrigin: parseOrigin(DESKTOP_CAPTURE_VITE_DEV_SERVER_URL),
+        desktopCapture: true,
       });
+      ses.setPermissionCheckHandler((owner, permission, requestingOrigin, details) => {
+        for (const member of members!) {
+          if (member.allowsPermissionCheck(owner, permission, requestingOrigin, details))
+            return true;
+        }
+        return false;
+      });
+      ses.setPermissionRequestHandler((owner, permission, callback, details) => {
+        let allowed = false;
+        for (const member of members!) {
+          if (member.allowsPermissionRequest(owner, permission, details)) {
+            allowed = true;
+            break;
+          }
+        }
+        callback(allowed);
+      });
+      ses.on('will-download', (event) => event.preventDefault());
+      if (!DESKTOP_CAPTURE_VITE_DEV_SERVER_URL) {
+        ses.protocol.handle('cindy-desktop-capture', async (request) => {
+          const url = new URL(request.url);
+          if (
+            request.method !== 'GET' ||
+            url.host !== 'capture' ||
+            (url.search !== '' &&
+              !(
+                partitionMode !== 'desktop' &&
+                url.search === `?mode=${partitionMode}` &&
+                url.pathname === '/index.html'
+              )) ||
+            !/^\/(?:index\.html|assets\/[A-Za-z0-9_-]+\.js)$/.test(url.pathname)
+          )
+            return new Response(null, { status: 403 });
+          try {
+            const file = path.join(
+              __dirname,
+              '../renderer',
+              DESKTOP_CAPTURE_VITE_NAME,
+              url.pathname.slice(1),
+            );
+            const bytes = await readFile(file);
+            return new Response(new Uint8Array(bytes), {
+              headers: {
+                'Content-Type': url.pathname.endsWith('.html') ? 'text/html' : 'text/javascript',
+              },
+            });
+          } catch {
+            return new Response(null, { status: 404 });
+          }
+        });
+      }
+      partitionWindows.set(ses, members);
     }
-    if (this.mode === 'recording') recordingSessions.add(ses);
+    members.add(this);
     this.captureSession = ses;
     return ses;
   }
@@ -291,6 +332,7 @@ export class DesktopCaptureWindow {
   dispose(beforeDestroy?: (contents: Electron.WebContents, destroy: () => void) => void): void {
     const win = this.window;
     this.window = null;
+    if (this.captureSession) partitionWindows.get(this.captureSession)?.delete(this);
     const pending = this.takePendingReady();
     pending?.reject(new Error('DESKTOP_VIDEO_STOPPED'));
     if (!win || win.isDestroyed()) return;

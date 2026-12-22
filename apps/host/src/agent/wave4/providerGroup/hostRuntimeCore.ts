@@ -3,9 +3,13 @@ import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/loca
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostProviderGroupCommandSources, HostProviderGroupCutoverPorts } from '../../../assembly/provider-group-command.js';
 import type { createHostGroupStorage, HostGroupWriterPolicy } from '../../../assembly/provider-group-storage.js';
+import { hostProviderGroupMemberLocator } from '../../../ipc-bindings/provider-group.js';
 import type { HostGroupScheduling, HostProviderGroupRuntime, HostProviderGroupRuntimeDeps } from '../../provider-group-runtime.js';
+import { readProviderGroupSessionPrefs } from './accountActions.js';
 import type { ProviderGroupCommandPorts } from './commandCore.js';
 import { createProviderGroupHostOwner, type ProviderGroupHostCommandOwner } from './hostOwnerCore.js';
+import { createProviderGroupHostQuotaRefresh, hostCodexQuotaTargets, type ProviderGroupHostQuotaSources } from './quotaRefreshCore.js';
+import { createProviderGroupHostRebalance, type ProviderGroupHostRebalance, type ProviderGroupRebalanceSessionPorts } from './rebalanceCore.js';
 import type { ProviderGroupShareGuestPort } from './remoteManage.js';
 
 type Unsubscribe = () => void;
@@ -59,15 +63,18 @@ export interface ProviderGroupHostRuntimeSources {
     'reads' | 'captureDocument' | 'publish' | 'tapBroadcast' | 'invokeRemoteAgent' | 'selfDeviceId' | 'notifyFastPolicyChanged'>;
   accounts(): HostProviderGroupCommandSources['accounts'];
   readonly share: ProviderGroupSharePorts;
+  readonly session: ProviderGroupRebalanceSessionPorts;
+  readonly quota: ProviderGroupHostQuotaSources;
   cutover(lifetime: AbortSignal): ProviderGroupCutoverSources;
   createRuntime(deps: HostProviderGroupRuntimeDeps): HostProviderGroupRuntime;
   createCommand(sources: HostProviderGroupCommandSources): ProviderGroupHostCommandOwner;
-  warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED'): void;
+  warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED' | 'PROVIDER_GROUP_REBALANCE_REMEMBER_FAILED' | 'PROVIDER_GROUP_QUOTA_REFRESH_FAILED'): void;
 }
 
 export interface ProviderGroupHostBundle {
   readonly command: ProviderGroupHostCommandOwner;
   readonly runtime: HostProviderGroupRuntime;
+  readonly rebalance: Pick<ProviderGroupHostRebalance, 'take' | 'failed'>;
   readonly scheduling: HostGroupScheduling | undefined;
   readonly policy: HostGroupWriterPolicy;
   close(): Promise<void>;
@@ -231,10 +238,32 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         readsSharedComputers: runtime.readsSharedComputers,
         captureRemoteAccess,
       };
+      const rebalance = createProviderGroupHostRebalance({
+        session: sources.session,
+        runtime: reads,
+        locator: hostProviderGroupMemberLocator(sources.command.reads),
+        readBinding: sessionId => storage.bindings.readProviderGroupBinding(sessionId),
+        readGroup: providerId => storage.groups.readProviderGroup(providerId),
+        readSessionRow: sessionId => sources.command.reads.readSessionRow(sessionId),
+        readPrefs: readProviderGroupSessionPrefs,
+        live,
+        now: () => Date.now(),
+        warn: code => sources.warn(code),
+      });
+      const quota = createProviderGroupHostQuotaRefresh({
+        readCodexRateLimits: providerId => sources.quota.readCodexRateLimits(providerId),
+        readPoolView: providerId => sources.quota.readPoolView(providerId),
+        targets: hostCodexQuotaTargets,
+        live,
+        now: Date.now,
+        warn: code => sources.warn(code),
+      });
       const { remote } = cutover;
       const command = sources.createCommand({
         ...sources.command,
         shareChanged: providerId => { if (live()) sources.share.shareChanged(providerId); },
+        rebalance,
+        quota,
         profileDir: sources.profileDir,
         storage,
         runtime: reads,
@@ -258,7 +287,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
       });
       let closing: Promise<void> | undefined;
       return {
-        command, runtime, scheduling, policy,
+        command, runtime, scheduling, policy, rebalance,
         close: () => closing ??= command.close().finally(cleanup),
       };
     } catch (error) {

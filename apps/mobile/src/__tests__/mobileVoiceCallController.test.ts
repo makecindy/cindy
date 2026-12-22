@@ -53,7 +53,7 @@ function makeHarness(overrides: Partial<MobileVoiceCallControllerDeps> = {}) {
     return { ok: true };
   });
 
-  const startAudioImpl = vi.fn(async (opts: AudioCallbacks & { sampleRate: number; playbackSampleRate: number }) => {
+  const startAudioImpl = vi.fn(async (opts: Parameters<MobileVoiceCallControllerDeps['startAudio']>[0]) => {
     audioStartCount += 1;
     audioCallbacks = {
       onChunk: opts.onChunk,
@@ -150,6 +150,102 @@ describe('MobileVoiceCallController', () => {
       phase: 'error',
       error: 'unsupported_host',
     });
+  });
+
+  it.each([1, 29, 31, 46])('keeps one heartbeat across a %i second audio startup', async (seconds) => {
+    const h = makeHarness();
+    const audio = Promise.withResolvers<MobileVoiceCallAudioHandle>();
+    h.startAudioImpl.mockReturnValueOnce(audio.promise);
+    const start = h.controller.start();
+    await vi.advanceTimersByTimeAsync(seconds * 1000);
+    expect(h.controller.getSnapshot().phase).toBe('microphone');
+    expect(h.audioHandle.playCue).not.toHaveBeenCalled();
+    const pings = () => h.invokes.filter(({ args }) => (args?.[0] as { op: string }).op === 'ping');
+    expect(pings()).toHaveLength(Math.floor(seconds / 15));
+    audio.resolve(h.audioHandle);
+    await start;
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+    expect(h.audioHandle.playCue).toHaveBeenCalledExactlyOnceWith('connected');
+    await vi.advanceTimersByTimeAsync((76 - seconds) * 1000);
+    expect(pings().map(({ args }) => args?.[0])).toEqual(
+      Array(5).fill({ op: 'ping', callId: 'call-1' }),
+    );
+    await h.controller.end();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds speaker setup and native capture together and retires a late handle', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const audio = Promise.withResolvers<MobileVoiceCallAudioHandle>();
+    const h = makeHarness({ createSpeakerGate: () => gate.promise });
+    h.startAudioImpl.mockReturnValueOnce(audio.promise);
+    const settled = vi.fn();
+    void h.controller.start().then(settled);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(h.startAudioImpl).not.toHaveBeenCalled();
+    expect(h.invokes.map(({ args }) => (args?.[0] as { op: string }).op)).toEqual(['start', 'ping', 'ping']);
+    gate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(28_999);
+    expect(h.controller.getSnapshot().phase).toBe('microphone');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledOnce();
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'microphone' });
+    expect(h.invokes.at(-1)?.args).toEqual([{ op: 'end', callId: 'call-1' }]);
+    expect(vi.getTimerCount()).toBe(0);
+    const callbacks = h.startAudioImpl.mock.calls[0]![0];
+    expect(callbacks.signal?.aborted).toBe(true);
+    expect(callbacks.canStart?.()).toBe(false);
+    callbacks.onChunk(makePcmChunk(2560));
+    callbacks.onError(new Error('late error'));
+    audio.resolve(h.audioHandle);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    expect(h.audioHandle.playCue).not.toHaveBeenCalled();
+    expect(h.controller.getSnapshot().error).toBe('microphone');
+    expect(h.invokes.at(-1)?.args).toEqual([{ op: 'end', callId: 'call-1' }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not announce a late capture if the desktop rejects a startup heartbeat', async () => {
+    const h = makeHarness();
+    const audio = Promise.withResolvers<MobileVoiceCallAudioHandle>();
+    h.startAudioImpl.mockReturnValueOnce(audio.promise);
+    const start = h.controller.start();
+    await vi.advanceTimersByTimeAsync(14_999);
+    h.invokeImpl.mockRejectedValueOnce(new Error('call_ended'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'connection' });
+    await start;
+    audio.resolve(h.audioHandle);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    expect(h.audioHandle.playCue).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts a late speaker gate after cancellation without ending the replacement call', async () => {
+    const gate = { begin: vi.fn(), push: vi.fn(), finish: vi.fn(), abort: vi.fn() };
+    const pending = Promise.withResolvers<typeof gate>();
+    const h = makeHarness({
+      createSpeakerGate: vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(undefined),
+      createCallId: vi.fn().mockReturnValueOnce('first').mockReturnValue('next'),
+    });
+    const settled = vi.fn();
+    void h.controller.start().then(settled);
+    await vi.advanceTimersByTimeAsync(16_000);
+    await h.controller.end();
+    expect(settled).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    await h.controller.start();
+    pending.resolve(gate);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(gate.abort).toHaveBeenCalledOnce();
+    expect(gate.begin).not.toHaveBeenCalled();
+    expect(h.startAudioImpl).toHaveBeenCalledOnce();
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', callId: 'next' });
+    expect(h.invokes.filter(({ args }) => (args?.[0] as { op: string }).op === 'end')
+      .map(({ args }) => args?.[0])).toEqual([{ op: 'end', callId: 'first' }]);
+    await h.controller.end();
   });
 
   it('runs full-duplex start, coalesced uplink audio, downlink playback, barge-in, mute, and end', async () => {

@@ -201,7 +201,7 @@ async function handle(command: Command): Promise<unknown> {
       windowOpen = true;
       handoff = createSetupWindowHandoff({
         fence, binding: command.binding,
-        request: { planId: command.planId, deviceId: 'peer', name: 'Other', keys: [command.key], continues: false,
+        request: { planId: command.planId, deviceId: 'peer', name: 'Other', keys: [command.key], approvedPlugins: [], transferKeys: [], continues: false,
           snapshot: snapshot({ skills: localSkills, transfer: 2 }) },
         deferToDesktop: () => assert.fail('A local Skill is never deferred'),
         current: () => { if (!windowOpen) throw Object.assign(new Error('Window closed'), { code: 'SETUP_PLAN_EXPIRED' }); },
