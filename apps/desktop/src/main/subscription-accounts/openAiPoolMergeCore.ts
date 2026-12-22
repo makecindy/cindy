@@ -86,7 +86,7 @@ export function createLegacyOpenAiPoolImport(ports: LegacyOpenAiPoolPorts) {
           }) };
       });
       await placeSubscriptionAccount('openai', native, providerId, assertCurrent);
-      if (providerId !== 'openai') await writeProviderStrategy(providerId, previous.strategy);
+      if (providerId !== 'openai') await writeProviderStrategy(providerId, previous.strategy, assertCurrent);
       const keyByMember = new Map(sources.filter(source => !source.native.length)
         .map(({ member }) => [member.key, member.providerId]));
       const legacyBindings = Object.fromEntries(Object.entries(ports.listBindings()).flatMap(([sessionId, binding]) => {
@@ -101,7 +101,7 @@ export function createLegacyOpenAiPoolImport(ports: LegacyOpenAiPoolPorts) {
         const identities = providerAccounts('openai', readPool('openai')?.accounts ?? [], providerId)
           .map((account) => account.lastConfirmedIdentity)
           .filter((value): value is string => Boolean(value));
-        await renameCreatedSubscriptionProvider(providerId, subscriptionBrandName('openai'), { onlyIfGenerated: true, identities });
+        await renameCreatedSubscriptionProvider(providerId, subscriptionBrandName('openai'), { onlyIfGenerated: true, identities, assertCurrent });
         assertCurrent();
       }
     });
