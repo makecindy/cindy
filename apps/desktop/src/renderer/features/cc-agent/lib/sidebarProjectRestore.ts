@@ -17,7 +17,7 @@ let sidebarProjectRestoreHandler: SidebarProjectRestoreHandler | null = null;
 function findMatchingProjectKey(
   projectKey: string,
   candidates: ReadonlySet<string>,
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
 ): string | null {
   const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
   if (comparisonKey == null) return null;
@@ -163,11 +163,11 @@ export async function restoreHiddenProjectFromSidebar({
   expandProject,
   localPlatform,
 }: RestoreHiddenProjectFromSidebarOptions): Promise<boolean> {
-  const wasHidden = isProjectHidden(projectKey, hiddenProjectKeys, localPlatform);
-  await setProjectHidden(projectKey, false);
+  const storedKey = findMatchingProjectKey(projectKey, hiddenProjectKeys, localPlatform);
+  await setProjectHidden(storedKey ?? projectKey, false);
   ensureProjectIncluded(projectKey);
   expandProject(projectKey);
-  return wasHidden;
+  return storedKey !== null;
 }
 
 interface RestoreSelectedHiddenProjectOptions {

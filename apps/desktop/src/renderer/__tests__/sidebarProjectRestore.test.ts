@@ -526,6 +526,33 @@ describe('restoreHiddenProjectFromSidebar', () => {
     expect(expandProject).not.toHaveBeenCalled();
   });
 
+  it('clears the stored Windows UNC key only on the selected device and expands the catalogue key', async () => {
+    const projectKey = 'device:desktop://nas/game/taptrading';
+    const storedKey = 'device:desktop://NAS/Game/TapTrading';
+    const otherKey = 'device:office://NAS/Game/TapTrading';
+    const hiddenProjectKeys = new Set([otherKey, storedKey]);
+    const setProjectHidden = vi.fn(async (key: string, hidden: boolean) => !hidden && hiddenProjectKeys.delete(key));
+    const ensureProjectIncluded = vi.fn();
+    const expandProject = vi.fn();
+
+    await expect(restoreHiddenProjectFromSidebar({
+      projectKey,
+      hiddenProjectKeys,
+      setProjectHidden,
+      ensureProjectIncluded,
+      expandProject,
+      localPlatform: {
+        localPlatform: 'darwin',
+        remotePlatforms: new Map([['desktop', { platform: 'win32' }]]),
+      },
+    })).resolves.toBe(true);
+
+    expect(setProjectHidden).toHaveBeenCalledWith(storedKey, false);
+    expect([...hiddenProjectKeys]).toEqual([otherKey]);
+    expect(ensureProjectIncluded).toHaveBeenCalledWith(projectKey);
+    expect(expandProject).toHaveBeenCalledWith(projectKey);
+  });
+
   it('resolves Windows path casing when the hidden marker differs from the catalogue key', async () => {
     await expect(
       restoreHiddenProjectFromSidebar({
