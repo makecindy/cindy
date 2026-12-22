@@ -70,8 +70,10 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
   let constructing = false;
   let attaching = false;
   let attached = false;
-  let visible = false;
-  let avoidance: { cancel(): void } | undefined;
+  let desiredVisible = false;
+  let appliedVisible: boolean | undefined;
+  let avoidance: symbol | undefined;
+  const hiddenListeners = new Set<() => void>();
   let nativeSlot: GhostPanelNativeReservation | null = null;
   let openDeadline: ReturnType<typeof setTimeout> | undefined;
   let closeRetry: ReturnType<typeof setTimeout> | undefined;
@@ -98,15 +100,31 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     }
   }
 
+  function applyVisibility() {
+    const next = desiredVisible && avoidance === undefined;
+    if (!view || appliedVisible === next) return;
+    try {
+      view.setVisible(next);
+      appliedVisible = next;
+    } catch (error) {
+      appliedVisible = undefined;
+      throw error;
+    }
+  }
+
   function setVisible(next: boolean) {
-    if ((next && !isCurrent()) || visible === next) return;
-    visible = next;
-    if (!next) avoidance?.cancel();
-    if (!avoidance) view?.setVisible(next);
+    if (next && !isCurrent()) return;
+    const hiding = desiredVisible && !next;
+    desiredVisible = next;
+    if (hiding) {
+      for (const listener of [...hiddenListeners]) listener();
+    }
+    applyVisibility();
   }
 
   function isVisible() {
-    return visible && isCurrent() && !window.isMinimized() && window.isVisible();
+    return desiredVisible && (appliedVisible === true || avoidance !== undefined) &&
+      isCurrent() && !window.isMinimized() && window.isVisible();
   }
 
   function assertCurrent() {
@@ -297,7 +315,7 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     }
     assertCurrent();
     subscriptions.push(onWebContentsEvent(contents, 'render-process-gone', close));
-    view.setVisible(false);
+    applyVisibility();
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     const entry = new URL(policy.src);
     const guardNavigation = (event: Electron.Event & { url?: string }, url: string) => {
@@ -344,24 +362,28 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
         window, hostFrame: frame, generation: ++surfaceGeneration, signal: cancellation.signal,
         getBounds: () => childView.getBounds(),
         isVisible,
-        beginAvoidance: cancel => {
+        subscribeHidden: listener => {
+          hiddenListeners.add(listener);
+          return () => hiddenListeners.delete(listener);
+        },
+        beginAvoidance: () => {
           if (avoidance || !isVisible() || contents.isDestroyed() || !window.isFocused()) return;
           const wasFocused = contents.isFocused();
           const guestFrame = contents.mainFrame;
-          const owner = { cancel };
+          const owner = Symbol();
           avoidance = owner;
           try {
-            childView.setVisible(false);
+            applyVisibility();
           } catch (error) {
             avoidance = undefined;
-            if (isCurrent() && !contents.isDestroyed()) clean(() => childView.setVisible(visible));
+            if (isCurrent() && !contents.isDestroyed()) clean(applyVisibility);
             throw error;
           }
           return restoreFocus => {
             if (avoidance !== owner) return;
             avoidance = undefined;
-            if (!isCurrent() || !visible || contents.isDestroyed()) return;
-            childView.setVisible(true);
+            if (!isCurrent() || !desiredVisible || contents.isDestroyed()) return;
+            clean(applyVisibility);
             if (restoreFocus && wasFocused && contents.mainFrame === guestFrame && !guestFrame.detached &&
                 isVisible() && window.isFocused()) contents.focus();
           };

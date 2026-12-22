@@ -13,7 +13,11 @@ import {
 export function exposePluginPageModelPicker(): void {
   if (!process.isMainFrame) return;
   const native = process.argv.includes(NATIVE_PLUGIN_MODEL_PICKER_ARG);
-  const invokePicker = async <T>(payload: unknown): Promise<T> => {
+  const invokePicker = async <T>(payload: unknown): Promise<T | {
+    ok: false; errorCode: 'CANCELLED'; message: string;
+  }> => {
+    if (native && document.hidden)
+      return { ok: false, errorCode: 'CANCELLED', message: 'Model selection was cancelled' };
     const callId = native ? globalThis.crypto.getRandomValues(new Uint32Array(4)).join('-') : '';
     let avoidance: PluginModelPickerAvoidance | undefined;
     const cancel = () => {

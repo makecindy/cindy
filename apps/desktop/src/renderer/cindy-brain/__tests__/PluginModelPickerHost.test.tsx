@@ -1,13 +1,21 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import { PluginModelPickerHost } from '../PluginModelPickerHost';
 import type { PluginModelPickerPresentation } from '../../../shared/pluginModelPicker';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../shared/modelGroups';
 import { ModelGroupsPickerSection } from '@/components/new-chat/ModelGroupsPickerSection';
+import { EffortQuickMenuPopover } from '@/components/new-chat/EffortQuickMenu';
+import { UnifiedFlyoutHost } from '@/components/new-chat/UnifiedFlyoutHost';
 import zh from '../../i18n/locales/zh-CN/common.json';
+
+const lazyViews = vi.hoisted(() => Promise.withResolvers<void>());
+vi.mock('../PluginModelPickerViews', async importOriginal => {
+  await lazyViews.promise;
+  return importOriginal();
+});
 
 const modelGroupMocks = vi.hoisted(() => ({
   resolveModelGroup: vi.fn<typeof import('@/features/model-groups/modelGroupsClient').resolveModelGroup>(),
@@ -44,6 +52,8 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
     >,
   ) => {
     const [groupsOnly, showGroupsOnly] = useState(false);
+    const [submenu, setSubmenu] = useState<{ kind: 'effort' | 'flyout'; anchor: HTMLElement }>();
+    const flyout = useRef<HTMLDivElement>(null);
     return (
     <>
       <button
@@ -109,6 +119,18 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
           ) : null}
         </>
       ) : null}
+      <button onClick={(event) => setSubmenu({ kind: 'effort', anchor: event.currentTarget })}>Open effort submenu</button>
+      <button onClick={(event) => setSubmenu({ kind: 'flyout', anchor: event.currentTarget })}>Open configuration submenu</button>
+      {submenu?.kind === 'effort' && (
+        <EffortQuickMenuPopover anchor={submenu.anchor} label="Effort submenu" onClose={() => setSubmenu(undefined)}>
+          <button type="button">Submenu option</button>
+        </EffortQuickMenuPopover>
+      )}
+      {submenu?.kind === 'flyout' && (
+        <UnifiedFlyoutHost anchorEl={submenu.anchor} panelElement={null} flyoutRef={flyout} onDismiss={() => setSubmenu(undefined)}>
+          <button type="button">Submenu option</button>
+        </UnifiedFlyoutHost>
+      )}
       <button onClick={() => props.onDismiss?.()}>Dismiss popover</button>
       <button
         onClick={async () => {
@@ -172,6 +194,38 @@ async function openPicker(next: PluginModelPickerPresentation): Promise<void> {
     await import("../PluginModelPickerViews");
   });
 }
+
+const nativeAnchor = {
+  guestId: 42, rect: { x: 10, y: 12, width: 40, height: 20 },
+  nativeSlot: { generation: 7, bounds: { x: 80, y: 40, width: 400, height: 240 } },
+};
+
+it('cancels a native request before the picker view finishes loading', async () => {
+  const interruptions = [
+    () => fireEvent.pointerDown(document.body),
+    () => fireEvent.keyDown(document.body, { key: 'Escape' }),
+    () => fireEvent.scroll(document),
+    () => fireEvent.resize(window),
+  ];
+  try {
+    render(<PluginModelPickerHost />);
+    for (const [index, interrupt] of interruptions.entries()) {
+      const requestId = `loading-${index}`;
+      act(() => push({ ...request, requestId, pageAnchor: nativeAnchor }));
+      expect(screen.queryByText('Choose model')).toBeNull();
+      interrupt();
+      if (index < interruptions.length - 1) act(() => dismiss({ requestId }));
+    }
+    expect(resolve.mock.calls).toEqual(interruptions.map((_, index) => [`loading-${index}`, null]));
+    await act(async () => {
+      lazyViews.resolve();
+      await import('../PluginModelPickerViews');
+    });
+    expect(screen.queryByText('Choose model')).toBeNull();
+  } finally {
+    lazyViews.resolve();
+  }
+});
 
 it("registers model picker request and dismiss listeners synchronously on mount before lazy views load", async () => {
   render(<PluginModelPickerHost />);
@@ -639,4 +693,30 @@ it('cancels native selection on an outside press even after an unconfirmed draft
   expect(resolve).not.toHaveBeenCalled();
   fireEvent.pointerDown(document.body, { pointerType: 'mouse' });
   await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null));
+});
+
+
+it.each(['effort', 'configuration'] as const)('keeps the native picker open inside the %s portal only', async submenu => {
+  guest.remove();
+  render(<PluginModelPickerHost />);
+  await openPicker({ ...request, pageAnchor: nativeAnchor });
+  const opener = await screen.findByText(`Open ${submenu} submenu`);
+  fireEvent.click(opener);
+  const option = await screen.findByText('Submenu option');
+  const mainPanel = opener.closest('[data-plugin-model-picker]');
+  expect(mainPanel?.contains(option)).toBe(false);
+  fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  fireEvent.click(option);
+  fireEvent.scroll(option);
+  expect(resolve).not.toHaveBeenCalled();
+  const unrelated = document.createElement('div');
+  unrelated.setAttribute('data-plugin-model-picker', 'other-request');
+  document.body.appendChild(unrelated);
+  try {
+    if (submenu === 'effort') fireEvent.pointerDown(unrelated, { pointerType: 'mouse' });
+    else fireEvent.scroll(unrelated);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null);
+  } finally {
+    unrelated.remove();
+  }
 });

@@ -64,7 +64,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function fixture({ focused = true, occlusionEvent = true } = {}) {
+async function fixture({ focused = true, occlusionEvent = true, deferArmed = false, emitVisibility = true } = {}) {
   const ghost = {
     enabled: true, instanceKey: 'notes', dir: '/plugins/notes',
     manifest: { name: 'Notes', id: 'notes', version: '1.0.0', mainView: { html: 'main.html', multiple: true }, cindy: { models: ['decisions'] } },
@@ -76,7 +76,7 @@ async function fixture({ focused = true, occlusionEvent = true } = {}) {
   });
   const registry = new GhostPanelGuestRegistry();
   const bus = new EventEmitter();
-  const pageState = { visible: false, foreground: true, minimized: false, destroyed: false };
+  const pageState = { visible: false, foreground: true, minimized: false, destroyed: false, forcedHidden: false, failNextShow: false };
   const log: string[] = [];
   const guestIpc = Object.assign(new EventEmitter(), { handle: vi.fn() });
   const guestFrame = { detached: false, send: (channel: string, receipt: unknown) => {
@@ -97,13 +97,17 @@ async function fixture({ focused = true, occlusionEvent = true } = {}) {
     isVisible: () => !pageState.minimized, isMinimized: () => pageState.minimized,
     contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
   });
-  const setVisible = (visible: boolean) => {
+  const setVisible = vi.fn((visible: boolean) => {
+    if (visible && pageState.failNextShow) {
+      pageState.failNextShow = false;
+      throw Error('Failed to show the fixture view');
+    }
     if (pageState.visible === visible) return;
     pageState.visible = visible;
     log.push(visible ? 'show' : 'hide');
-    if (visible || occlusionEvent) queueMicrotask(() => document.dispatchEvent(new Event('visibilitychange')));
-  };
-  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => !pageState.visible || pageState.minimized);
+    if (emitVisibility && (visible || occlusionEvent)) queueMicrotask(() => document.dispatchEvent(new Event('visibilitychange')));
+  });
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => !pageState.visible || pageState.minimized || pageState.forcedHidden);
   mocked.construct.mockReturnValue({ webContents: guest, getBounds: () => ({ x: 100, y: 50, width: 500, height: 300 }), setVisible });
   mocked.local.mockReturnValue({ ghost, partition: 'cindy-ghost-owner:cloud:fixture:notes', owner: { mode: 'cloud', dataOwnerId: 'owner' } });
   mocked.registry.mockReturnValue(registry);
@@ -126,7 +130,11 @@ async function fixture({ focused = true, occlusionEvent = true } = {}) {
   const emit = (channel: string, args: unknown[], senderFrame = guestFrame) => {
     guestIpc.emit(channel, { sender: guest, senderFrame }, ...args);
   };
-  mocked.send.mockImplementation((channel, ...args) => queueMicrotask(() => emit(channel, args)));
+  const heldArms: Array<() => void> = [];
+  mocked.send.mockImplementation((channel, ...args) => {
+    if (deferArmed && args[1] === 'armed') heldArms.push(() => emit(channel, args));
+    else queueMicrotask(() => emit(channel, args));
+  });
   mocked.on.mockImplementation((channel, listener) => bus.on(channel, listener));
   mocked.removeListener.mockImplementation((channel, listener) => bus.removeListener(channel, listener));
   const surface = await createPluginWebContentsView({
@@ -141,8 +149,10 @@ async function fixture({ focused = true, occlusionEvent = true } = {}) {
   vi.stubGlobal('process', Object.assign(Object.create(process), { isMainFrame: true, argv: prefs.additionalArguments }));
   exposePluginPageModelPicker();
   const api = mocked.expose.mock.calls[0][1] as PickerApi;
+  const pick = (decision: boolean) => decision
+    ? api.pickDecisionModel({ anchor: rect, allowRemote: false }) : api.pickModel({ anchor: rect });
   const present = async (decision: boolean) => {
-    const selected = decision ? api.pickDecisionModel({ anchor: rect, allowRemote: false }) : api.pickModel({ anchor: rect });
+    const selected = pick(decision);
     await Promise.resolve();
     await Promise.resolve();
     const presentation = push.mock.calls.filter(([channel]) => channel === 'ghosts:model-picker:request').at(-1)?.[1];
@@ -152,7 +162,8 @@ async function fixture({ focused = true, occlusionEvent = true } = {}) {
   const reply = (requestId: string, selection: { route?: PluginModelPickerRoute; decisionChoice?: PluginDecisionModelPickerChoice } | null, document: object = host.mainFrame) => resolvePluginWindowReply('ghosts:model-picker:resolve', {
     requestId, route: null, ...(selection ?? {}),
   }, { document, replies, picker: (id, next, options) => picker.resolve(host.id, id, next, options), form: () => false, forge: () => false });
-  return { browser, guest, host, api, surface, pageState, log, push, present, emit, reply,
+  return { browser, guest, host, api, surface, pageState, log, push, present, pick, emit, reply, setVisible,
+    deliverArmed: () => { for (const arm of heldArms.splice(0)) arm(); },
     deferReply: (gate: Promise<void>) => { delivery = gate; },
   };
 }
@@ -246,4 +257,50 @@ it('does not consume a hidden notification with an obsolete surface generation',
   f.emit(NATIVE_PLUGIN_MODEL_PICKER_CONTROL, [callId, 'hidden', { ...receipt, generation: receipt.generation - 1 }]);
   expect(await selected).toMatchObject({ errorCode: 'CANCELLED' });
   expect(await f.reply(presentation.requestId, { route })).toEqual({ handled: false, accepted: false });
+});
+
+
+it.each([false, true].flatMap(decision => [false, true].map(lateEvent => [decision, lateEvent] as const)))(
+  'cancels a pre-arm tab switch even after switching back (decisions: %s, late event: %s)', async (decision, lateEvent) => {
+    const f = await fixture({ deferArmed: true, emitVisibility: false });
+    const result = f.pick(decision);
+    await Promise.resolve();
+    expect(mocked.send.mock.calls.some(([, , action]) => action === 'armed')).toBe(true);
+    f.surface.setVisible(false);
+    f.surface.setVisible(true);
+    f.deliverArmed();
+    if (lateEvent) {
+      f.pageState.forcedHidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    await Promise.resolve();
+    expect(f.push.mock.calls.filter(([channel]) => channel === 'ghosts:model-picker:request')).toEqual([]);
+    expect(await result).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.pageState.visible).toBe(true);
+  },
+);
+
+it.each([false, true])('rejects a selection requested by an already hidden document (decisions: %s)', async decision => {
+  const f = await fixture({ emitVisibility: false });
+  f.pageState.forcedHidden = true;
+  const result = f.pick(decision);
+  f.pageState.forcedHidden = false;
+  expect(mocked.invoke).not.toHaveBeenCalled();
+  expect(await result).toMatchObject({ ok: false });
+  expect(f.push).not.toHaveBeenCalled();
+});
+
+it('retries a failed visibility restore without returning focus to the hidden guest', async () => {
+  const f = await fixture();
+  const { presentation, selected } = await f.present(false);
+  f.pageState.failNextShow = true;
+  expect(await f.reply(presentation.requestId, { route })).toEqual({ handled: true, accepted: true });
+  expect(await selected).toMatchObject({ ok: true });
+  expect(f.pageState.visible).toBe(false);
+  expect(f.guest.focus).not.toHaveBeenCalled();
+  f.setVisible.mockClear();
+  f.surface.setVisible(true);
+  expect(f.setVisible).toHaveBeenCalledExactlyOnceWith(true);
+  expect(f.pageState.visible).toBe(true);
+  expect(f.guest.focus).not.toHaveBeenCalled();
 });

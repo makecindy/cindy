@@ -23,7 +23,8 @@ export interface NativePluginModelPickerSurface {
   signal: AbortSignal;
   getBounds(): Rectangle;
   isVisible(): boolean;
-  beginAvoidance(cancel: () => void): ((restoreFocus: boolean) => void) | undefined;
+  subscribeHidden(listener: () => void): () => void;
+  beginAvoidance(): ((restoreFocus: boolean) => void) | undefined;
 }
 
 export function installGhostPageModelPicker(deps: {
@@ -138,8 +139,8 @@ export function installGhostPageModelPicker(deps: {
       });
       const show = (presentation: PluginModelPickerPresentation | PluginDecisionModelPickerPresentation) => {
         deps.issueReply(presentation.requestId, current);
-        presented = true;
         deps.push('ghosts:model-picker:request', presentation);
+        presented = true;
       };
       const present = (presentation: PluginModelPickerPresentation | PluginDecisionModelPickerPresentation) => {
         if (!current()) return false;
@@ -188,7 +189,7 @@ export function installGhostPageModelPicker(deps: {
               } },
             };
             expectedHidden = true;
-            releaseAvoidance = native.beginAvoidance(cancel);
+            releaseAvoidance = native.beginAvoidance();
             if (!releaseAvoidance || !current()) { cancel(); return; }
             show({ ...selection, pageAnchor });
           } catch {
@@ -213,6 +214,7 @@ export function installGhostPageModelPicker(deps: {
       };
       try {
         if (native) {
+          subscriptions.push(native.subscribeHidden(cancelWithoutFocus));
           guest.ipc.on(NATIVE_PLUGIN_MODEL_PICKER_CONTROL, control);
           subscriptions.push(() => guest.ipc.removeListener(NATIVE_PLUGIN_MODEL_PICKER_CONTROL, control));
           native.signal.addEventListener('abort', cancel, { once: true });

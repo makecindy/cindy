@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { useContext, useEffect, useState, type ReactNode, type RefObject } from 'react';
 import { DismissableLayer, DismissableLayerBranch } from '@radix-ui/react-dismissable-layer';
 
 import type { ProviderView } from '@cindy/model-providers';
@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 import { stopWheelPropagation } from '@/lib/stopWheelPropagation';
 
 import { ProviderMark } from './ModelSelector';
+import { PluginModelPickerRequestContext } from './PluginModelPickerRequestContext';
 import { computeFlyoutPlacement, UNIFIED_FLYOUT_GAP } from './unifiedModelSelection';
 
 export const FLYOUT_WIDTH = 264;
@@ -62,6 +63,7 @@ export function UnifiedFlyoutHost({
   onDismiss: () => void;
   children: ReactNode;
 }) {
+  const pickerRequestId = useContext(PluginModelPickerRequestContext);
   const [placement, setPlacement] = useState<{
     left: number;
     top: number;
@@ -114,6 +116,7 @@ export function UnifiedFlyoutHost({
       <div
         data-radix-popper-content-wrapper=""
         data-unified-flyout-wrapper=""
+        data-plugin-model-picker={pickerRequestId}
         className={cn('fixed z-dropdown', className)}
         style={{
           width: FLYOUT_WIDTH + UNIFIED_FLYOUT_GAP,
