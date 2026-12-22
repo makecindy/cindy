@@ -1148,6 +1148,7 @@
     "artifacts": "成果物",
     "direct": "仲間間のメッセージ",
     "settings": "モデルと権限",
+    "confirmToggleOff": "オフにする",
     "search": "メッセージを検索",
     "models": "モデル候補",
     "permissions": "操作権限",

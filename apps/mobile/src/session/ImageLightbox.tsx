@@ -64,6 +64,7 @@ import {
   type MobileResolvedRemoteMedia,
   type ResolveRemoteMediaFn,
 } from '@/session/remoteMedia';
+import { retainProtectedRemoteMediaFile } from '@/session/remoteMediaDiskCache';
 import {
   bakeLightboxOrigin,
   canShareLightboxImage,
@@ -625,6 +626,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     const mimeType = (state?.status === 'ready' ? state.media.mimeType : undefined)
       ?? activeImage.payload.media.mimeType;
     const sizeBytes = state?.status === 'ready' ? state.media.size : undefined;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
     sharingRef.current = true;
     setSharing(true);
     void Promise.resolve()
@@ -634,6 +636,7 @@ export const ImageLightbox = memo(function ImageLightbox({
       .catch(() => {
       })
       .finally(() => {
+        releaseFile?.();
         sharingRef.current = false;
         setSharing(false);
       });
@@ -647,6 +650,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     && activeActionsReady && !sharing && !annotationSubmitting;
   const handleSave = async () => {
     if (!activeUri || !saveEnabled || sharingRef.current || submittingRef.current) return;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
     sharingRef.current = true;
     setSharing(true);
     try {
@@ -657,6 +661,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     } catch {
       Alert.alert(t('message.lightbox.saveFailed'));
     } finally {
+      releaseFile?.();
       sharingRef.current = false;
       setSharing(false);
     }
@@ -690,6 +695,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   const handleSubmitAnnotation = useCallback(() => {
     if (!annotation || !activeImage || !activeUri || !activeActionsReady || submittingRef.current || sharingRef.current) return;
     if (imagesRef.current[activeIndex]?.key !== activeImage.key) return;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
     submittingRef.current = true;
     setAnnotationSubmitting(true);
     const visibleStrokes = draftStrokeRef.current ? [...strokes, draftStrokeRef.current] : strokes;
@@ -708,6 +714,7 @@ export const ImageLightbox = memo(function ImageLightbox({
       .catch(() => {
       })
       .finally(() => {
+        releaseFile?.();
         submittingRef.current = false;
         setAnnotationSubmitting(false);
       });

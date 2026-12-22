@@ -26,7 +26,7 @@ vi.mock('../../device-link/settings-store.desktop.js', () => ({
 }));
 vi.mock('../../i18n.desktop.js', () => ({
   getResolvedMainLocale: () => 'zh-CN',
-  t: (key: string) => key === 'providerShare.received.fromOwner' ? '来自 {{name}} 的分享' : key,
+  t: vi.fn((key: string) => key === 'providerShare.received.fromOwner' ? '来自 {{name}} 的分享' : key),
 }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn }),
@@ -47,7 +47,11 @@ vi.mock('../desktopResolver.js', () => ({
 vi.mock('../sessionBindings.js', () => ({ bindModelGroupSession: vi.fn() }));
 vi.mock('../startBridge.js', () => ({ registerModelGroupStartBridge: vi.fn() }));
 
-import { resolveDesktopModelGroupLocationName } from '../sessionStart.desktop';
+import { createMainI18n } from '../../i18n.js';
+import { t } from '../../i18n.desktop.js';
+import { createMessage } from '../../localDb/ipc/messages.js';
+import { resolver } from '../desktopResolver.js';
+import { modelGroupSessionStart, resolveDesktopModelGroupLocationName } from '../sessionStart.desktop';
 
 describe('resolveDesktopModelGroupLocationName', () => {
   it('resolves sharer display names, cached own device names, self device, and clean fallback', () => {
@@ -83,5 +87,37 @@ describe('resolveDesktopModelGroupLocationName', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+});
+
+describe('scheduled model group first dispatch', () => {
+  it.each(['dev-workstation', null])('persists one source note for device %s', async (agentDeviceId) => {
+    const sessionId = agentDeviceId ?? 'local';
+    const main = createMainI18n(() => ['en']);
+    readLastKnownDeviceNames.mockReturnValue({ 'dev-workstation': 'Studio $& {{provider}}' });
+    vi.mocked(createMessage).mockClear();
+    vi.mocked(resolver.resolve).mockResolvedValueOnce({
+      outcome: 'routed', decisionId: 'decision', groupName: 'Daily', modelName: 'Astra', sourceName: 'Work',
+      route: { agentKind: 'codex', providerId: 'work', model: 'astra', ...(agentDeviceId ? { agentDeviceId } : {}) },
+      why: 'order', quota: null, trace: [],
+    });
+    await vi.mocked(t).withImplementation(main.t, async () => {
+      const prepared = await modelGroupSessionStart.prepare('daily', { scheduled: true, keptModelName: 'saved' });
+      modelGroupSessionStart.attach(sessionId, prepared!.token);
+      modelGroupSessionStart.dispatched(sessionId, 'first');
+      modelGroupSessionStart.attach(sessionId, prepared!.token);
+      modelGroupSessionStart.dispatched(sessionId, 'again');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(createMessage).toHaveBeenCalledOnce();
+      const [target, message] = vi.mocked(createMessage).mock.calls[0]!;
+      expect(target).toBe(sessionId);
+      expect(JSON.parse(JSON.stringify(message))).toMatchObject({
+        clientId: 'model-group-route:' + sessionId + ':decision',
+        agentMeta: { pluginModelRoute: {
+          pluginName: 'Daily',
+          modelName: expect.stringContaining(agentDeviceId ? 'Astra · Work · Studio $& {{provider}}' : 'Astra · Work · Codex'),
+        } },
+      });
+    });
   });
 });

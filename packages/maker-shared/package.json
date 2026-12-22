@@ -200,7 +200,7 @@
   "dependencies": {
     "@cindy/device-link": "workspace:*",
     "marked": "^16.4.2",
-    "parse5": "8.0.1",
+    "parse5": "8.1.1",
     "pinyin-pro": "3.29.5"
   },
   "devDependencies": {
