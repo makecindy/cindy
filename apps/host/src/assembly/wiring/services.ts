@@ -40,6 +40,7 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import { resolveHelperSurface } from '../../../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { isClaudeSubscriptionProviderId } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscoveredCodexModels } from '../../../../desktop/src/main/maker-host/active-catalog.js';
+import { prepareStandaloneCodexRediscovery } from '../../agent/wave4/standaloneCodexRediscovery.js';
 import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/maker-host/codexModelMapping.js';
 import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
@@ -722,6 +723,7 @@ export function batchOneSources(s: BatchSource, source: {
         broadcastSessionPatched: (sessionId, patch) => s.eventHub.publish({ type: 'session_changed', sessionId, patch }) },
       subscription: id => isClaudeSubscriptionProviderId(id) ? 'anthropic'
         : id === 'openai' || getActiveCatalog().providers.some(p => p.id === id && p.auth.native === 'codex') ? 'openai' : null,
+      prepareCodexRediscovery: (id, admit) => prepareStandaloneCodexRediscovery(source.config, id, admit),
       onClaudeModels: (id, models) => (source.onClaudeModels ?? missing())(id, models),
       async prepareCodexModels(id, models) {
         if (id !== 'openai') missing();

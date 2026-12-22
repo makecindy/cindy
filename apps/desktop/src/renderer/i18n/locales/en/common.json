@@ -3626,6 +3626,9 @@
         "confirmCleanupNoSize": "Clean up",
         "cleanupProtectionUnavailable": "Cleanup is unavailable because Cindy couldn’t check which files are still in use. Try again later.",
         "cleanupInterrupted": "Cleanup stopped because Cindy couldn’t check which files are still in use. Freed {{size}}. Items skipped: {{skipped}}. Try again later.",
+        "cleanupTmpDone": "Temporary files removed: {{removed}}.",
+        "cleanupTmpIncomplete": "Temporary files removed: {{removed}}. Couldn’t remove {{skipped}}. Try again later.",
+        "cleanupPartial": "Freed {{size}}. Items not cleaned up: {{skipped}}. Try again later.",
         "cleanupDoneToast": "Freed {{size}}",
         "cleanupFailed": "Cleanup failed",
         "cleanupResult": "Cleanup finished, freed {{size}}; {{skipped}} items were safely skipped because their state changed",
@@ -15608,6 +15611,7 @@
       "generate": "Create buddy",
       "modelRequired": "Choose an available model above to continue.",
       "remoteDefaultModelRequired": "Set an available default buddy model on {{device}}, then try again.",
+      "remoteModelSyncRequired": "Model settings on {{device}} haven’t synced yet. Connect the desktop app and try again after it syncs.",
       "remoteCreateUnconfirmed": "Creation on {{device}} is unconfirmed. Retry to open the same buddy.",
       "modelFollowsDefault": "Follows the default buddy model.",
       "modelForThisBot": "This selection applies only to this buddy.",
@@ -19636,6 +19640,7 @@
       "revealImage": "Reveal image in folder",
       "revealImageSidebar": "Reveal in file browser",
       "openInBrowser": "Open in browser",
+      "openWithPlugin": "Open with {{name}}",
       "openWithApp": "Open with default app",
       "openWithAppFailed": "Failed to open",
       "saveAs": "Save as…",
@@ -29260,7 +29265,8 @@
       "markDone": "Mark as done",
       "markOpen": "Mark as open",
       "openTask": "Open session",
-      "recalled": "The sender withdrew this message."
+      "recalled": "The sender withdrew this message.",
+      "handleHere": "Handle on this computer"
     },
     "note": {
       "person": "Cindy will handle it in the session for {{name}}.",
@@ -29285,7 +29291,7 @@
       "minutes": "{{n}} min",
       "cap": "Auto limit per person",
       "capValue": "{{n}} per hour",
-      "hint": "Only this computer handles messages, and it changes only when you switch it. You can set what happens on arrival for each person."
+      "hint": "Replies return to the computer and session that sent the message."
     },
     "mode": {
       "person": "One session per person",
@@ -29331,6 +29337,7 @@
       "request": "Send request",
       "requested": "Request sent. Waiting for them to accept",
       "already": "You can already message each other",
+      "incoming": "Request received. Accept in Messages.",
       "self": "This is your own card code",
       "notFound": "No one has this card code",
       "hint": "Send this code to someone. After they send a request, accept it in Messages."

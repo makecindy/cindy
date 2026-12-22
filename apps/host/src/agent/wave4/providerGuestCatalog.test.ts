@@ -28,6 +28,7 @@ import { admitHostProfile } from '../handover-admission.js';
 
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { providerShareAgentDeviceId } from '../../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import { createParityServer, PARITY_ENDPOINT } from '../../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, getDataOwnerLifetime, isAppSessionBoundaryPending, ownerScopedUserDataPath }
   from '../../../../desktop/src/main/appSessionState.js';
@@ -296,6 +297,30 @@ test('two native documents share one confirmed guest until the last retirement',
   assert.throws(() => shares.accessEpoch('a'));
   assert.throws(() => shares.state());
   assert.throws(f.service.start);
+});
+
+test('guest snapshots and read helpers answer during hold, the directory retry does not, and both end with the guest', async t => {
+  const f = await fixture(t);
+  await f.a.read();
+  const shares = f.service.receivedShares;
+  const listed = shares.list()[0];
+  const recovery = { ownerStamp: shares.snapshot().ownerStamp, regions: [] };
+  assert.equal(shares.snapshot(recovery).active, true);
+  const sequence = shares.reads.changeSequence();
+  assert.equal(sequence, shares.snapshot().receivedChangeSequence);
+  f.hold();
+  assert.equal(shares.snapshot().active, true);
+  assert.equal(shares.reads.changeSequence(), sequence);
+  assert.throws(() => shares.reads.resolveWhenReady(providerShareAgentDeviceId(listed.shareId), { retryDirectory: true }),
+    /no longer available|WRITER_STILL_RUNNING/);
+  f.resume();
+  await f.a.retire();
+  await f.b.retire();
+  assert.throws(() => shares.snapshot(), /no longer available/);
+  assert.throws(() => shares.reads.resolveWhenReady(providerShareAgentDeviceId(listed.shareId), { retryDirectory: true }),
+    /no longer available/);
+  f.release();
+  assert.throws(() => shares.reads.changeSequence());
 });
 
 test('management uses the real visibility file and an original document transaction', async t => {

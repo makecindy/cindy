@@ -9,11 +9,24 @@ const fixture = vi.hoisted(() => ({
   generation: 1,
   boundary: false,
   openExternal: vi.fn(async () => undefined),
+  logWarn: vi.fn(),
   terminal: null as null | {
     cwd: string;
     args: string[];
+    options: Record<string, unknown>;
+    kill: ReturnType<typeof vi.fn>;
+    raw: Record<string, unknown>;
     push(chunk: string): void;
     end(exitCode: number): void;
+  },
+  nextTerminal: null as null | {
+    windowsConpty?: boolean;
+    isReady?: boolean;
+    deferreds?: Array<{ run: () => void }>;
+    onKill?: (signal?: string) => void;
+    outSocketDestroy?: ReturnType<typeof vi.fn>;
+    inSocketDestroy?: ReturnType<typeof vi.fn>;
+    workerDispose?: ReturnType<typeof vi.fn>;
   },
 }));
 
@@ -30,23 +43,52 @@ vi.mock('../../agent-binaries/binary-version-probe.js', () => ({
   isBinaryVersionNotOlder: () => true,
 }));
 vi.mock('../cli-proxy-bridge.js', () => ({ ensureCliProxyBridge: async () => 'http://127.0.0.1:8888' }));
-vi.mock('../outbound-proxy-resolver.js', () => ({ resolveDesktopOutboundProxy: vi.fn() }));
-vi.mock('../../terminal/ptyFactory.js', () => ({
-  defaultPtySpawn: (_binary: string, args: string[], options: { cwd: string }) => {
-    let output: ((chunk: string) => void) | undefined;
-    let exit: ((result: { exitCode: number }) => void) | undefined;
-    fixture.terminal = {
-      cwd: options.cwd, args,
-      push: chunk => output?.(chunk),
-      end: exitCode => exit?.({ exitCode }),
-    };
-    return {
-      onData: (handler: typeof output) => { output = handler; return { dispose: () => { output = undefined; } }; },
-      onExit: (handler: typeof exit) => { exit = handler; return { dispose: () => { exit = undefined; } }; },
-      kill: vi.fn(),
-    };
-  },
+vi.mock('../logger-adapter.js', () => ({
+  desktopMakerLogger: { child: () => ({ warn: fixture.logWarn }) },
 }));
+vi.mock('../outbound-proxy-resolver.js', () => ({ resolveDesktopOutboundProxy: vi.fn() }));
+vi.mock('../../terminal/ptyFactory.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../terminal/ptyFactory.js')>();
+  return {
+    ...actual,
+    defaultPtySpawn: (_binary: string, args: string[], options: { cwd: string } & Record<string, unknown>) => {
+      const config = fixture.nextTerminal;
+      fixture.nextTerminal = null;
+      let output: ((chunk: string) => void) | undefined;
+      const exitListeners = new Set<(result: { exitCode: number }) => void>();
+      const kill = vi.fn((signal?: string) => {
+        config?.onKill?.(signal);
+      });
+      const raw: Record<string, unknown> = {
+        onData: (handler: typeof output) => { output = handler; return { dispose: () => { output = undefined; } }; },
+        onExit: (handler: (result: { exitCode: number }) => void) => {
+          exitListeners.add(handler);
+          return { dispose: () => { exitListeners.delete(handler); } };
+        },
+        kill,
+      };
+      if (config?.windowsConpty) {
+        raw._isReady = config.isReady ?? true;
+        raw._deferreds = config.deferreds ?? [];
+        raw._agent = {
+          _useConpty: true,
+          _useConptyDll: Boolean(options.useConptyDll),
+          inSocket: { destroy: config.inSocketDestroy ?? vi.fn(), destroyed: false },
+          outSocket: { destroy: config.outSocketDestroy ?? vi.fn(), destroyed: false, listenerCount: () => 0, on: vi.fn(), once: vi.fn() },
+          _conoutSocketWorker: { dispose: config.workerDispose ?? vi.fn() },
+        };
+      }
+      fixture.terminal = {
+        cwd: options.cwd, args, options, kill, raw,
+        push: chunk => output?.(chunk),
+        end: exitCode => {
+          for (const listener of [...exitListeners]) listener({ exitCode });
+        },
+      };
+      return raw;
+    },
+  };
+});
 
 import { buildPiGoogleAiUltraProvider, withPiGoogleAiUltra } from '../pi-google-ai-ultra-catalog.js';
 import { cancelPiGoogleAiUltraLogin, hasLocalPiGoogleAiUltraLogin, loginPiGoogleAiUltra, logoutPiGoogleAiUltra, piGoogleAiUltraAuthFile, resolvePiGoogleAiUltraAuth } from '../pi-google-ai-ultra.desktop.js';
@@ -85,7 +127,9 @@ describe('Pi Google AI Ultra', () => {
     fixture.owner = 'first';
     fixture.generation = 1;
     fixture.boundary = false;
+    fixture.nextTerminal = null;
     fixture.openExternal.mockClear();
+    fixture.logWarn.mockClear();
   });
 
   afterEach(() => {
@@ -198,6 +242,7 @@ describe('Pi Google AI Ultra', () => {
   });
 
   it('preserves the previous login when an account switch is cancelled', async () => {
+    vi.spyOn(os, 'platform').mockReturnValue('darwin');
     const first = await openLogin();
     saveFixture(first.terminal.cwd);
     first.terminal.end(0);
@@ -207,7 +252,78 @@ describe('Pi Google AI Ultra', () => {
     saveFixture(next.terminal.cwd);
     cancelPiGoogleAiUltraLogin();
     expect(await next.pending).toEqual({ ok: false, reason: 'login_cancelled' });
+    expect(next.terminal.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
     expect(piGoogleAiUltraAuthFile()).toBe(original);
     expect(fs.existsSync(next.terminal.cwd)).toBe(false);
+  });
+
+  it('kills Windows ConPTY login without signals before and after terminal readiness', async () => {
+    vi.spyOn(os, 'platform').mockReturnValue('win32');
+    const rejectSignals = (signal?: string) => {
+      if (signal) throw new Error('Signals not supported on windows.');
+    };
+
+    const preReadyInDestroy = vi.fn();
+    const preReadyOutDestroy = vi.fn();
+    const preReadyWorkerDispose = vi.fn();
+    const deferredRun = vi.fn();
+    fixture.nextTerminal = {
+      windowsConpty: true,
+      isReady: false,
+      deferreds: [{ run: deferredRun }],
+      onKill: rejectSignals,
+      inSocketDestroy: preReadyInDestroy,
+      outSocketDestroy: preReadyOutDestroy,
+      workerDispose: preReadyWorkerDispose,
+    };
+    fixture.terminal = null;
+    const preReadyLogin = loginPiGoogleAiUltra(() => true);
+    await vi.waitFor(() => expect(fixture.terminal).not.toBeNull());
+    const preReadyTerminal = fixture.terminal!;
+    expect(preReadyTerminal.options.useConptyDll).toBe(true);
+    cancelPiGoogleAiUltraLogin();
+    expect(await preReadyLogin).toEqual({ ok: false, reason: 'login_cancelled' });
+    expect(preReadyTerminal.raw._isReady).toBe(true);
+    expect(preReadyTerminal.raw._deferreds).toEqual([]);
+    expect(deferredRun).not.toHaveBeenCalled();
+    expect(preReadyTerminal.kill).toHaveBeenCalledTimes(1);
+    expect(preReadyTerminal.kill.mock.calls[0]).toEqual([]);
+    expect(preReadyInDestroy).toHaveBeenCalledTimes(1);
+    expect(preReadyOutDestroy).toHaveBeenCalledTimes(1);
+    expect(preReadyWorkerDispose).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(preReadyTerminal.cwd)).toBe(false);
+
+    fixture.nextTerminal = {
+      windowsConpty: true,
+      isReady: true,
+      onKill: (signal?: string) => {
+        rejectSignals(signal);
+        fixture.terminal?.end(0);
+      },
+    };
+    const postReady = await openLogin();
+    saveFixture(postReady.terminal.cwd);
+    cancelPiGoogleAiUltraLogin();
+    expect(await postReady.pending).toEqual({ ok: false, reason: 'login_cancelled' });
+    expect(postReady.terminal.kill).toHaveBeenCalledTimes(1);
+    expect(postReady.terminal.kill.mock.calls[0]).toEqual([]);
+    expect(piGoogleAiUltraAuthFile()).toBeUndefined();
+    expect(fs.existsSync(postReady.terminal.cwd)).toBe(false);
+    expect(fixture.logWarn).not.toHaveBeenCalled();
+
+    fixture.nextTerminal = {
+      windowsConpty: true,
+      isReady: true,
+      onKill: () => {
+        throw Object.assign(new Error('sensitive-path-detail'), { code: 'EPERM' });
+      },
+    };
+    const failedKill = await openLogin();
+    cancelPiGoogleAiUltraLogin();
+    expect(await failedKill.pending).toEqual({ ok: false, reason: 'login_cancelled' });
+    expect(fixture.logWarn).toHaveBeenCalledExactlyOnceWith('pi_google_ai_ultra_login', {
+      stage: 'terminate_pty',
+      code: 'EPERM',
+    });
   });
 });

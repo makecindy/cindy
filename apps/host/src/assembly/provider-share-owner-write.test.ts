@@ -99,7 +99,7 @@ function setup(t: TestContext, options: { agentNet?: boolean } = {}) {
   const local = createHostProviderShareOwnerWrite({
     lifecycle, lists, authEndpoint: () => PARITY_ENDPOINT, deviceId: () => deviceId, profileHoldGeneration: () => state.hold,
     ...(options.agentNet === false ? {} : { agentNet: {
-      active: () => false, allowsLegacy: () => state.legacy, selectedRoute: () => null, alias: () => null,
+      active: () => false, allowsLegacy: () => state.legacy, selectedRoute: () => null, alias: () => null, route: () => null,
     } }),
     assertCurrent() {},
   });
