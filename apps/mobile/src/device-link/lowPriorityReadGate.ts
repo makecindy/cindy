@@ -324,13 +324,17 @@ export function createLowPriorityReadGate(
         opened.served ||= success && !superseded;
       }
       if (focus !== opened || (opened && !opened.isCurrent())) return;
-      if (opened ? opened.pendingReads > 0 || !opened.served : !success) return;
+      // A page sync reports once per attempt, retries happen inside it, so a failed end means nothing is reading any more.
+      const failedSync = !!opened?.pageSync && !success && opened.pendingReads === 0;
+      if (opened ? opened.pendingReads > 0 || (!opened.served && !failedSync) : !success) return;
       if (superseded) return;
+      // A cellular window keeps waiting for the page's next attempt: the link may still be coming back.
+      if (failedSync && hold?.cellular) return;
       focus = undefined;
       if (!hold || limit !== 0) return;
       clearTimeout(recoveryTimer);
       hold.releasing = true;
-      recoveryTimer = setTimeout(() => resume('latest'), Math.max(0, Math.min(RAMP_STEP_MS, hold.until - now())));
+      recoveryTimer = setTimeout(() => resume(failedSync ? 'idle' : 'latest'), Math.max(0, Math.min(RAMP_STEP_MS, hold.until - now())));
     };
     finish.sending = () => { window = hold; };
     return finish;

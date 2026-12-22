@@ -394,6 +394,21 @@ describe('foreground reads without a network transition', () => {
     gate.dispose();
   });
 
+  it('stops holding lists once a page sync ends without a result', async () => {
+    const summary = vi.fn();
+    const gate = createLowPriorityReadGate(undefined, undefined, Date.now, summary);
+    const sync = gate.beginTaskSync('visible', yes)!;
+    const start = vi.fn(async () => 1);
+    const list = gate.run('pr', start, prs);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(start).not.toHaveBeenCalled();
+    sync(false);
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(list).resolves.toBe(1);
+    expect(summary).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ trigger: 'task-sync', releasedBy: 'idle' }));
+    gate.dispose();
+  });
+
   it('limits even a late large list to 40 seconds from sync start and accepts the next recovery', async () => {
     const summary = vi.fn();
     const gate = createLowPriorityReadGate(undefined, undefined, Date.now, summary);
