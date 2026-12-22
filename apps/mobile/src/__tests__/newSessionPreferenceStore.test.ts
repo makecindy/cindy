@@ -370,6 +370,35 @@ describe('newSessionPreferenceStore', () => {
     setItem.mockImplementation(async (key, value) => { store.set(key, value); });
   });
 
+  it.each([
+    { last: 'bypassPermissions', starts: 'auto' },
+    { last: 'auto', starts: 'auto' },
+    { last: 'ask', starts: 'ask' },
+  ])('never gains access when the default permission cannot be read: %j', async ({ last, starts }) => {
+    const { default: AsyncStorage } = await import('@react-native-async-storage/async-storage');
+    const { startNewTaskWithDefaultPermission } = await import('@/session/newSession');
+    const { readNewSessionPreferences, saveNewSessionPreferences, saveNewTaskDefaultPermission } =
+      await import('@/session/newSessionPreferenceStore');
+    await saveNewSessionPreferences({ lastPermissionMode: last });
+    await saveNewTaskDefaultPermission('auto');
+    const permissionKey = [...store.keys()].find((key) => key.includes('.default-permission.'))!;
+    const readable = async (key: string) => store.get(key) ?? null;
+    const startingPermission = async () => startNewTaskWithDefaultPermission(await readNewSessionPreferences()).lastPermissionMode;
+
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+      if (key === permissionKey) throw new Error('disk unreadable');
+      return readable(key);
+    });
+    expect(await startingPermission()).toBe(starts);
+    await saveNewSessionPreferences({ agentKind: 'codex' });
+    vi.mocked(AsyncStorage.getItem).mockImplementation(readable);
+
+    store.set(permissionKey, 'something-newer');
+    expect(await startingPermission()).toBe(starts);
+    await saveNewTaskDefaultPermission(null);
+    expect(await startingPermission()).toBe(last);
+  });
+
   it('rejects a default permission save when signed out or when the account changes first', async () => {
     const { readNewSessionPreferences, saveNewTaskDefaultPermission } = await import('@/session/newSessionPreferenceStore');
     const saving = saveNewTaskDefaultPermission('bypassPermissions');

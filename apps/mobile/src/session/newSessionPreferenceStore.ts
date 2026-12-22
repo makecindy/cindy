@@ -137,6 +137,12 @@ function modelGroupStorageKey(accountId: string): string {
   return `${STORAGE_KEY}.model-groups.${encodeURIComponent(accountId)}`;
 }
 
+const UNREADABLE_DEFAULT_PERMISSION = 'unreadable';
+
+function remembersFullAccess({ lastPermissionMode, permissionModeByAgent }: NewSessionStoredPreferences): boolean {
+  return (lastPermissionMode ? [lastPermissionMode] : Object.values(permissionModeByAgent)).includes('bypassPermissions');
+}
+
 function defaultPermissionStorageKey(accountId: string): string {
   return `${STORAGE_KEY}.default-permission.${encodeURIComponent(accountId)}`;
 }
@@ -152,7 +158,7 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
     accountId ? AsyncStorage.getItem(runtimeStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(modelGroupStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(worktreeStorageKey(accountId)).catch(() => null) : null,
-    accountId ? AsyncStorage.getItem(defaultPermissionStorageKey(accountId)).catch(() => null) : null,
+    accountId ? AsyncStorage.getItem(defaultPermissionStorageKey(accountId)).catch(() => UNREADABLE_DEFAULT_PERMISSION) : null,
   ]);
   let preferences = emptyPreferences();
   try {
@@ -197,7 +203,8 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
     if (worktreeModes) preferences.worktreeModeByProject = normalizeWorktreeModes(JSON.parse(worktreeModes));
   } catch {
   }
-  const defaultPermissionMode = normalizeNewTaskDefaultPermission(defaultPermission);
+  const defaultPermissionMode = normalizeNewTaskDefaultPermission(defaultPermission)
+    ?? (defaultPermission !== null && remembersFullAccess(preferences) ? 'auto' : null);
   if (defaultPermissionMode) preferences.defaultPermissionMode = defaultPermissionMode;
   return preferences;
 }
