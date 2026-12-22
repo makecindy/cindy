@@ -2018,6 +2018,36 @@ test('an attachment click is rejected when account selection fails before saving
   assert.equal(f.writes.filter(w => !w.send).length, 0);
 });
 
+test('a rejected attachment keeps an earlier unsaved edit scheduled for autosave', async () => {
+  let rejectAccount = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: 'Gmail 账号未授权' } : undefined),
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const typed = { ...f.cardValues(), subject: '保存中的主题' };
+  await f.card('change', typed);
+  rejectAccount = true;
+  const clickId = 'attach-select-fail-keep-save';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId,
+    formValues: typed,
+    mailAttachment: { filename: 'notes.txt', bytes: 12 },
+  });
+  assert.deepEqual(f.receipts.at(-1), {
+    type: 'card-action-ack', clickId, status: 'rejected', note: 'Gmail 账号未授权',
+  });
+  rejectAccount = false;
+  await f.advance(2000);
+  assert.equal(f.writes.filter(w => !w.send).length, 1);
+  assert.equal(f.current().headers.subject, '保存中的主题');
+});
+
 test('a queued attachment stays accepted when another edit advances the revision', async () => {
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();

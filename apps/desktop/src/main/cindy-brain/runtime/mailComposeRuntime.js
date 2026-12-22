@@ -1415,8 +1415,11 @@ var cindyMail = (function () {
         clearTimeout(edit.timer);
         var selected = await adapter.selectAccount(record.account);
         if (!canPublishEdit()) return superseded();
-        if (!selected.ok && ['attach', 'image'].includes(match[1]))
+        if (!selected.ok && ['attach', 'image'].includes(match[1])) {
+          if (isLiveDraft(key, edit) && !edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
+            scheduleMailSave(key, record.callId, copy.failed);
           return { ok: false, execution: 'not_executed', message: selected.message || copy.failed };
+        }
         if (selected.ok)
           await showMailDraft(
             { callId: record.callId },
