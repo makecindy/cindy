@@ -26,6 +26,9 @@ describe('isGeminiModel', () => {
     expect(isGeminiModel({ id: 'google/gemini-3-pro' })).toBe(true);
     expect(isGeminiModel({ id: 'gemini' })).toBe(true);
     expect(isGeminiModel({ id: 'x', displayName: 'Gemini 3 Pro' })).toBe(true);
+    expect(isGeminiModel({ id: '', displayName: 'Gemini 3 Pro' })).toBe(true);
+    expect(isGeminiModel({ id: 'unknown', displayName: 'Gemini 3 Pro' })).toBe(true);
+    expect(isGeminiModel({ id: '', displayName: 'Gemma 3' })).toBe(false);
   });
 
   it('rejects other Google-family models', () => {

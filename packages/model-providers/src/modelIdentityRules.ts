@@ -50,9 +50,9 @@ const GEMINI_TOKEN = /(?:^|[/._\s-])gemini(?:$|[/._\s\d-])/i;
 
 export function isGeminiModel(model: { id?: string | null; displayName?: string | null }): boolean {
   const id = model.id?.trim() ?? '';
-  const displayName = model.displayName ?? '';
-  const named = identity.family(id) === 'other' ? displayName : id;
-  return modelFamily({ id, displayName }) === 'google' && GEMINI_TOKEN.test(named);
+  const idFamily = identity.family(id);
+  const named = idFamily === 'other' || idFamily === 'unknown' ? model.displayName ?? '' : id;
+  return identity.family(named) === 'google' && GEMINI_TOKEN.test(named);
 }
 
 export function sameModelKey(id: string): string {

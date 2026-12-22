@@ -222,8 +222,7 @@ export function publicModelFamily(model: string, officialCatalog: Catalog = BUND
 }
 
 function knownFamily(resolver: ModelIdentityResolver, name: string): ModelFamily | undefined {
-  const family = resolver.familyOf(name) ?? resolver.familyOf(name.split(/[._-]/)[0]) ?? resolver.family(name);
-  return family === 'other' || family === 'unknown' ? undefined : family;
+  return resolver.familyOf(name) ?? resolver.familyOf(name.split(/[._-]/)[0]);
 }
 
 function magpieOwnersFamily(resolver: ModelIdentityResolver, owners: readonly string[]): ModelFamily | undefined {

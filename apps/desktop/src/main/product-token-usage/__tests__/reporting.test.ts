@@ -362,6 +362,8 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
   expect(resolveModelFamily('byok-kimi-org/claude-opus-4-7', 'other')).toBe('anthropic');
   expect(resolveModelFamily('byok-org1/internal-secret', 'other')).toBe('other');
   expect(resolveModelFamily('gpt-6.2-sol', 'openai/gpt-6.2-sol', ['anthropic'])).toBe('openai');
+  expect(resolveModelFamily('deployment', 'other', ['team-claude'])).toBe('other');
+  expect(resolveModelFamily('deployment', 'other', ['anthropic-prod'])).toBe('anthropic');
   expect(resolveModelFamily('nvidia/llama-3.1-nemotron-70b-instruct', 'other')).toBe('nvidia');
   expect(resolveModelFamily('meta.llama3-1-70b-instruct-v1:0', 'other')).toBe('meta');
   expect(resolveModelFamily('us.meta.llama4-scout-17b-instruct-v1:0', 'other')).toBe('meta');
