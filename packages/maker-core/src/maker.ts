@@ -123,6 +123,7 @@ export class SessionCreationCleanupPendingError extends Error {
 
 interface SessionCreationObserver {
   assertStartCurrent(): void;
+  onMetadataCreated?(session: Session): void;
   onCreated?(session: Session): void;
 }
 
@@ -164,6 +165,22 @@ export type MakerEventListener = (event: MakerEvent) => void;
 
 function codexThreadOwnerKey(opts: { remoteHostId?: string; agentDeviceId?: string }): string | undefined {
   return opts.remoteHostId ?? (opts.agentDeviceId ? `device:${opts.agentDeviceId}` : undefined);
+}
+
+function captureProjectQueryFullAccess(session: Session, isCurrentOwner: () => boolean): (() => boolean) | undefined {
+  const origin = session.getCurrentTurnOrigin();
+  if (origin && (origin.kind !== 'user' || origin.surface === 'im')) return;
+  const permission = session.stablePermissionModeState;
+  const plan = session.stablePlanModeState;
+  const turn = session.getTurnGeneration();
+  if (permission?.mode !== 'bypassPermissions' || !plan || plan.enabled || turn === 0) return;
+  const current = () => {
+    const currentPlan = session.stablePlanModeState;
+    return session.getTurnGeneration() === turn && session.getObservedCurrentTurnTerminal().kind === 'none'
+      && session.stablePermissionModeState?.generation === permission.generation
+      && currentPlan?.generation === plan.generation && !currentPlan.enabled && isCurrentOwner();
+  };
+  return current() ? current : undefined;
 }
 
 function capabilitiesForSession(
@@ -815,6 +832,13 @@ export class Maker {
         const query = startOpts.imProjectQuery;
         let sessionForCheckout: Session | undefined;
         if (query?.snapshot) {
+          const snapshot = query.snapshot;
+          snapshot.captureFullAccess = (callerId, instanceId) => {
+            const session = sessionForCheckout;
+            if (!session || session.id !== callerId || session.instanceId !== instanceId) return;
+            return captureProjectQueryFullAccess(session, () => this.activeSessions.get(id) === session
+              && !query.requested && !snapshot.activated && snapshot.isOwnerTurn?.() === true);
+          };
           registerSessionForCheckout = (session) => { sessionForCheckout = session; };
           const startReadOnly = (previous?: AgentSessionHandle, changes?: Partial<StartSessionOptions>) => engine.startSession({
             ...launch,
@@ -833,6 +857,7 @@ export class Maker {
             activationSignal.throwIfAborted();
             return engine.startSession({
               ...launch, model: previous.model || launch.model, ...changes, readOnlyTools: undefined, imProjectQuery: undefined,
+              restoreWorktreeTools: opts.agentKind === 'pi' ? true : undefined,
               resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : undefined,
               isNewMakerTask: undefined,
             });
@@ -1223,6 +1248,7 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
+    if (createdMetadata) observer?.onMetadataCreated?.(session);
     observer?.onCreated?.(session);
     return session;
   }

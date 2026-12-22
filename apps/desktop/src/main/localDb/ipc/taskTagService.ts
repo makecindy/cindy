@@ -10,7 +10,8 @@ import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
 
 export const TASK_TAG_CHANNEL = 'local-db:task-tags:execute';
 export function createTaskTagService(ports: Pick<typeof BroadcastTap,
-  'captureDataOwnerBroadcastScope' | 'isDataOwnerBroadcastScopeCurrent' | 'tapWindowBroadcast'> & {
+  'captureDataOwnerBroadcastScope' | 'isDataOwnerBroadcastScopeCurrent'> & {
+  tapWindowBroadcast: (channel: string, payload: unknown, ownerStamp?: DataOwnerPushStamp) => void;
   broadcastSessionPatched: typeof broadcastSessionPatched;
   broadcastTagsChanged?: (payload: unknown, ownerStamp?: DataOwnerPushStamp) => void;
 }) {

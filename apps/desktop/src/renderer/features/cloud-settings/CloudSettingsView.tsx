@@ -44,6 +44,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import {
+  type CloudSettingsCapabilities,
   type CloudSettingsDomain,
   type CloudSettingsState,
   type CloudSettingsTab,
@@ -68,7 +69,8 @@ import { CLOUD_GROUP_TITLE_KEYS, NativeCloudSections } from './NativeCloudSectio
 import type { CloudBotNotificationPreferences } from './CloudBotNotificationSettings';
 import { cloudSearchEntryAllowed } from './search';
 import type { SettingsSearchEntry } from '@/components/settings/settingsSearchTypes';
-import { CloudDesktopFallback } from './CloudDesktopFallback';
+import { CloudDesktopFallback, CloudRemoteDesktopContext } from './CloudDesktopFallback';
+import { canBeControlledPlatform } from '@/components/settings/myDevicesModel';
 import { cloudRefusalKey } from './refusal';
 import { CLOUD_INSTANCES_SETTINGS_PATH, cloudInstanceDevicePath } from './cloudInstancesLink';
 import {
@@ -104,9 +106,11 @@ export function CloudSettingsPanel({
   connecting = false,
   ignoreCisPause = false,
   target = 'device',
+  canOpenRemoteDesktop = true,
 }: {
   name: string;
   target?: 'device' | 'cloud';
+  canOpenRemoteDesktop?: boolean;
   client: CloudSettingsClient;
   online: boolean;
   connecting?: boolean;
@@ -145,7 +149,9 @@ export function CloudSettingsPanel({
   const pluginPage = tab === 'ghosts' && !!plugins;
   const fills = tab === 'providers' || pluginPage;
   const [deviceId, setDeviceId] = useState('');
-  const [isHostRuntime, setIsHostRuntime] = useState(false);
+  const [runtimeKind, setRuntimeKind] = useState<CloudSettingsCapabilities['runtimeKind']>();
+  const isHostRuntime = runtimeKind === 'host';
+  const modelsReadOnly = target === 'device' && !trial && runtimeKind === 'desktop';
   const [cpuCount, setCpuCount] = useState<number | undefined>();
   const [states, setStates] = useState<Partial<Record<CloudSettingsDomain, CloudSettingsState>>>(
     {},
@@ -252,7 +258,7 @@ export function CloudSettingsPanel({
         setDomains(cap.domains);
         setCpuCount(cap.cpuCount);
         setDeviceId(cap.deviceId);
-        setIsHostRuntime(cap.runtimeKind === 'host');
+        setRuntimeKind(cap.runtimeKind);
         setProviderAuthorization(cap.providerAuthorization === 1);
         setMcpAuthorization(cap.mcpAuthorization === 1);
         setBotAuthorization(cap.botAuthorization === 1);
@@ -302,8 +308,11 @@ export function CloudSettingsPanel({
     while (alive.current && (pending.current || sync.busy())) await wait(500);
     if (!alive.current || !onlineRef.current) throw new Error('CLOUD_SETTINGS_NOT_READY');
     fresh.current = false;
-    await client.reconnect();
-    if (alive.current) setEpoch((value) => value + 1);
+    const cap = await client.reconnect();
+    if (alive.current) {
+      setRuntimeKind(cap.runtimeKind);
+      setEpoch((value) => value + 1);
+    }
   };
   const recover = async (code: string) => {
     const state = recovery.current;
@@ -583,7 +592,8 @@ export function CloudSettingsPanel({
     searchNavigation.entry?.fallbackTargetId,
   );
   return (
-    <SettingsSearchNavigationContext.Provider value={searchNavigation}>
+    <CloudRemoteDesktopContext.Provider value={canOpenRemoteDesktop}>
+      <SettingsSearchNavigationContext.Provider value={searchNavigation}>
       <div
         className="h-full w-full overflow-hidden bg-[var(--settings-bg)]"
         role="main"
@@ -810,6 +820,7 @@ export function CloudSettingsPanel({
                           deviceId={deviceId}
                           name={name}
                           description={t('bots.remoteSettings.finishOnHost', { device: name })}
+                          canOpenRemoteDesktop={canOpenRemoteDesktop}
                         />
                       )
                     ) : group === 'providers' ? (
@@ -834,6 +845,7 @@ export function CloudSettingsPanel({
                           >
                             <NativeCloudSections
                               tab={group}
+                              modelsReadOnly={modelsReadOnly}
                               active={tab === group}
                               deviceId={deviceId}
                               name={name}
@@ -914,6 +926,7 @@ export function CloudSettingsPanel({
                           name={name}
                           description={t('cloudSettings.moreSettingsFallback', { name })}
                           disabled={!online || !deviceId}
+                          canOpenRemoteDesktop={canOpenRemoteDesktop}
                         />
                       </SettingsCard>
                     </SettingsSection>
@@ -924,7 +937,8 @@ export function CloudSettingsPanel({
           </div>
         </div>
       </div>
-    </SettingsSearchNavigationContext.Provider>
+      </SettingsSearchNavigationContext.Provider>
+    </CloudRemoteDesktopContext.Provider>
   );
 }
 
@@ -1021,6 +1035,9 @@ function DeviceLinkSettingsView({
       version={device?.appVersion ?? undefined}
       initialTab={initialTab}
       visibility={visibility}
+      canOpenRemoteDesktop={
+        device ? device.remoteDesktopEnabled !== false && canBeControlledPlatform(device.platform, device.app) : false
+      }
       onOpenDeviceCard={() => navigate(cloudInstanceDevicePath(selected))}
     />
   );
@@ -1143,6 +1160,7 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
           key={scope}
           name={name}
           target="cloud"
+          canOpenRemoteDesktop={device?.remoteDesktopEnabled !== false}
           plugins={
             Plugins &&
             ((active) => (

@@ -7,11 +7,19 @@ import { utilityProcess } from 'electron';
 import { ensureCliProxyBridge } from '../maker-host/cli-proxy-bridge.js';
 import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
 import { toolchainThreadCapEnv } from '../maker-host/toolchain-thread-cap.js';
-import os from 'node:os';
-import { adaptPluginNodeProcess, applyHarnessModelEnv, mergeMissingEnv, pluginNodeEnvironment } from './nodeRuntimeProcessAdapter.js';
+import {
+  adaptPluginNodeProcess,
+  applyHarnessModelEnv,
+  mergeMissingEnv,
+  pluginNodeEnvironment,
+  resolvePluginProcessCwd,
+} from './nodeRuntimeProcessAdapter.js';
 import path from 'node:path';
 import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
-import { GhostNodeRuntimeBroker as SharedGhostNodeRuntimeBroker } from './nodeRuntimeBroker.js';
+import {
+  GhostNodeRuntimeBroker as SharedGhostNodeRuntimeBroker,
+  resolvePluginChildCwd,
+} from './nodeRuntimeBroker.js';
 import type { GhostNodeRuntimeBrokerDeps as SharedBrokerDeps, NodeWorkerProcess,
   NodeWorkerStartupObservation, NodeWorkerStartupState, ResolvePluginChildExtraEnv } from './nodeRuntimeBroker.js';
 export type { NodeWorkerProcess, NodeWorkerStartupObservation, NodeWorkerStartupState,
@@ -83,7 +91,7 @@ export function createUtilityNodeWorkerProcess(
     ? [entryPath, GHOST_NODE_CHILD_MODE_FLAG, ...childArgs]
     : [entryPath];
   const child = fork(workerEntry, forkArgs, {
-    cwd: os.tmpdir(),
+    cwd: isChild ? resolvePluginChildCwd(cwd, path.dirname(entryPath)) : resolvePluginProcessCwd(),
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
     serviceName: `cindy-ghost-node:${ghostId}${isChild ? ':child' : ''}`,

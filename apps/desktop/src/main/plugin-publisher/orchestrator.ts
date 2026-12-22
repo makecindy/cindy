@@ -78,11 +78,13 @@ export interface PluginPublisherSourceBinding {
   manifestId: string;
   packageSha256: string;
   onTerminal?: () => void | Promise<void>;
+  onProgress?: (progress: PluginPublisherProgress) => void;
 }
 
 interface TransferRecord {
   api: PluginPublisherApi;
   assertCurrent?: () => void;
+  onProgress?: (progress: PluginPublisherProgress) => void;
   transferId: string;
   uploadId: string | null;
   filePath: string;
@@ -211,6 +213,7 @@ export class PluginPublisherOrchestrator {
     };
     const record: TransferRecord = {
       assertCurrent: extras?.sourceBinding?.assertCurrent,
+      onProgress: extras?.sourceBinding?.onProgress,
       api: extras?.sourceBinding?.network?.api ?? this.deps.api,
       transferId,
       uploadId: null,
@@ -276,7 +279,7 @@ export class PluginPublisherOrchestrator {
   }
 
   private emit(record: TransferRecord): void {
-    this.deps.onProgress?.(record.progress);
+    (record.onProgress ?? this.deps.onProgress)?.(record.progress);
   }
 
   private update(record: TransferRecord, patch: Partial<PluginPublisherProgress>): void {

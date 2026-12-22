@@ -12,6 +12,7 @@ export default {
     'src/renderer/lib/errorDiagnosisPrompt': { partial: 'export const buildErrorDiagnosisPrompt = () => ""; export const prefillErrorDiagnosisDraft = () => {};' },
   },
   cases: {
+    expired: { about: '已到期的一次性自动化显示保留期限与未读失败保护', data: {} },
     'feishu-delivery': { about: '官方飞书旧计划只在详情显示一个具名确认按钮', data: {} },
     'single-pr': { about: '特定 PR 的合并触发条件与运行记录', data: {} },
     'app-editing': { about: '编辑时背景详情停止账号读取：返回窗口仅一次读取', data: {} },
@@ -29,6 +30,11 @@ export default {
     await page.locator('[role="status"], textarea, h2').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'expired') {
+      await page.locator('aside').getByText(await ui.t('scheduler.deadline.expired'), { exact: false }).waitFor();
+      await page.getByText(await ui.t('scheduler.deadline.retention'), { exact: true }).waitFor();
+      return;
+    }
     if (ui.case === 'feishu-delivery') {
       const confirm = page.getByRole('button', { name: /测试项目群/ });
       await confirm.first().waitFor();

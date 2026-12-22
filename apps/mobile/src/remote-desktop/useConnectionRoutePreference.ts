@@ -1,22 +1,18 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import {
-  isRemoteDesktopConnectionRoute,
-  type RemoteDesktopConnectionRoute,
-} from "@cindy/device-link";
+import { isRemoteDesktopConnectionRoute } from "@cindy/device-link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { MobileVideoPreference } from "./videoRoutePreference";
 
 let writes: Promise<void> = Promise.resolve();
 const storageKey = (deviceId: string) =>
   `cindy.mobile.remote-desktop.route.v1.${encodeURIComponent(deviceId)}`;
 
 export function useConnectionRoutePreference(deviceId: string) {
-  const [route, setRoute] = useState<RemoteDesktopConnectionRoute>("auto");
+  const [route, setRoute] = useState<MobileVideoPreference>("auto");
   const [loaded, setLoaded] = useState(!deviceId);
-  const current = useRef<RemoteDesktopConnectionRoute>(route);
   const edited = useRef(false);
 
   useEffect(() => {
-    current.current = "auto";
     edited.current = false;
     setRoute("auto");
     if (!deviceId) {
@@ -29,9 +25,9 @@ export function useConnectionRoutePreference(deviceId: string) {
     void writes
       .then(() => AsyncStorage.getItem(key))
       .then((value) => {
-        if (!active || edited.current || !isRemoteDesktopConnectionRoute(value))
+        if (!active || edited.current ||
+          (value !== "preferDirect" && !isRemoteDesktopConnectionRoute(value)))
           return;
-        current.current = value;
         setRoute(value);
       })
       .catch(() => undefined)
@@ -44,9 +40,8 @@ export function useConnectionRoutePreference(deviceId: string) {
   }, [deviceId]);
 
   const update = useCallback(
-    (value: RemoteDesktopConnectionRoute) => {
+    (value: MobileVideoPreference) => {
       edited.current = true;
-      current.current = value;
       setRoute(value);
       if (!deviceId) return;
       const key = storageKey(deviceId);

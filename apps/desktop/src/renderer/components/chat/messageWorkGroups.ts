@@ -33,6 +33,7 @@ type AgentPlanRenderItem = {
   todos: TodoItem[];
   sourceClientIds: string[];
   createdAt?: string;
+  sealed?: true;
 };
 export type ToolSegmentRenderItem = {
   type: 'tool_segment';
@@ -154,7 +155,7 @@ function isRunningAgentTask(it: RenderItem): boolean {
     durableStatus: it.durableStatus,
     resultIsLaunchReceipt:
       subagentSpawnReceiptName(it.toolCall?.toolName, it.toolCall?.toolInput, it.result) !==
-        undefined || subagentSpawnResultIndicatesRunning(it.toolCall?.toolName, it.result),
+        undefined || subagentSpawnResultIndicatesRunning(it.toolCall?.toolName, it.result, it.update?.provider),
   });
   return status === 'running';
 }

@@ -28,7 +28,7 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
   'maker:bot-group:list': {
     'result|0': { ok: 'required', groups: 'required' } satisfies ResultFields<Groups>,
     'result|1': {
-      ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional',
+      ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional', retryAfterMs: 'optional', slowmodeScope: 'optional',
     } satisfies ResultFields<Failure>,
     'result|0.groups[]': {
       conversationKind: 'required',
@@ -72,7 +72,20 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       supportsTopicMode: 'optional',
       chatMode: 'optional',
       topicPostPermission: 'optional',
+      chatModeChangedSeq: 'optional',
       supportsMessageDelete: 'optional',
+      supportsSlowmode: 'optional',
+      slowmodeSeconds: 'optional',
+      topicPostSlowmodeSeconds: 'optional',
+      supportsTopicLock: 'optional',
+      supportsJoinControl: 'optional',
+      joinScope: 'optional',
+      joinVerification: 'optional',
+      memberInvitePermission: 'optional',
+      botInvitePermission: 'optional',
+      canInviteBots: 'optional',
+      pendingJoinRequestCount: 'optional',
+      orgPolicyLocks: 'optional',
       lastMessage: 'required',
       lastReplyAt: 'required',
       incomingMessageTimes: 'required',
@@ -114,6 +127,11 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       avatarColor: 'required',
       status: 'required',
     } satisfies MemberFields,
+    'result|0.groups[].orgPolicyLocks': {
+      joinScope: 'optional',
+      minExternalVerification: 'optional',
+      disallowPublicAddress: 'optional',
+    } satisfies ResultFields<NonNullable<Group['orgPolicyLocks']>>,
     'result|0.groups[].lastMessage': {
       messageId: 'required', threadRootId: 'required', isSelf: 'required', authorKind: 'required',
       authorName: 'required', noticeCode: 'optional', preview: 'required', createdAt: 'required',

@@ -20,6 +20,7 @@ export default {
     'member-invites': { about: 'Owner manages friend invitations; members can still invite their own teammates', data: { role: 'owner', memberInvites: true } },
     'bot-replies': { about: 'Admin moves group Cindy and companion replies into threads and restores the default', data: { role: 'admin', assistant: 'on', botReplyPosition: true } },
     'topic-mode': { about: 'Owner enables Topic Mode from replyMode=all via atomic confirmation and configures topicPostPermission', data: { role: 'owner', topicMode: true } },
+    'topic-mode-slowmode': { about: 'Owner configures standard message slowmode and dual topic-mode slowmode intervals', data: { role: 'owner', topicMode: true, slowmode: true } },
     default: { about: 'Owner: streamlined danger card with transfer+leave and dissolve, member menus, invite menu', data: { role: 'owner' } },
     dismissal: { about: 'Scrim and × close, nested layers stay isolated, Escape backs out of subpages, reopening clears route state', data: { role: 'owner' } },
     admin: { about: 'Admin: 群管理 without 解散, cannot manage the owner', data: { role: 'admin' } },
@@ -123,6 +124,27 @@ export default {
       const postPerm = dialog.getByText(await t('topicPostPermission'));
       await postPerm.waitFor();
       await ui.capture('topic-mode-enabled');
+      return;
+    }
+    if (ui.case === 'topic-mode-slowmode') {
+      await manage.click();
+      const standardSelect = dialog.getByRole('combobox', { name: await t('messageSlowmode'), exact: true });
+      await standardSelect.waitFor();
+      await standardSelect.click();
+      await page.getByRole('option', { name: await ui.t(key('slowmodeSeconds'), { count: 30 }), exact: true }).click();
+      await ui.capture('standard-slowmode');
+      const topicSwitch = dialog.getByRole('switch', { name: await t('topicMode'), exact: true });
+      await topicSwitch.click();
+      await page.getByRole('button', { name: await t('topicModeSwitchConfirm') }).click();
+      const postSelect = dialog.getByRole('combobox', { name: await t('topicPostSlowmode'), exact: true });
+      await postSelect.waitFor();
+      await postSelect.click();
+      await page.getByRole('option', { name: await ui.t(key('slowmodeMinutes'), { count: 5 }), exact: true }).click();
+      const replySelect = dialog.getByRole('combobox', { name: await t('topicReplySlowmode'), exact: true });
+      await replySelect.scrollIntoViewIfNeeded();
+      await replySelect.click();
+      await page.getByRole('option', { name: await ui.t(key('slowmodeMinutes'), { count: 1 }), exact: true }).click();
+      await ui.capture('topic-mode-slowmode');
       return;
     }
     if (ui.case === 'dismissal') {

@@ -62,7 +62,8 @@ describe('interrupted continuation enqueue contract', () => {
 
   it('runs dispatched-user side effects only after vendor dispatch is irreversible', () => {
     const dispatchedCall = coordinatorSource.indexOf(
-      'await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt)',
+      'await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt,\n' +
+      '            ...(item === head && queueHeadAttemptToken !== undefined ? [queueHeadAttemptToken] : []))',
     );
     expect(dispatchedCall).toBeGreaterThan(-1);
     const sendCall = coordinatorSource.lastIndexOf('const result = await this.deps.sendToAgent(', dispatchedCall);
@@ -184,9 +185,13 @@ describe('interrupted continuation enqueue contract', () => {
     const errorEnd = eventSource.indexOf('export function noteAutoResumeProgress(', errorStart);
     expect(errorStart).toBeGreaterThan(-1);
     expect(errorEnd).toBeGreaterThan(errorStart);
-    expect(eventSource.slice(errorStart, errorEnd)).toMatch(
-      /autoResumeBookkeeping\.settleOutcome\(session\.id, failedAttemptToken, 'failed'\);\s*interruptedTurnAutoResumeGuard\.noteAttemptSettled\(session\.id, failedAttemptToken\);/,
-    );
+    const errorSteps = eventSource.slice(errorStart, errorEnd).split('\n').map(line => line.trim());
+    const settlement = errorSteps.indexOf("autoResumeBookkeeping.settleOutcome(session.id, failedAttemptToken, 'failed');");
+    expect(settlement).toBeGreaterThan(-1);
+    expect(errorSteps.slice(settlement + 1, settlement + 3)).toEqual([
+      'const reason = (event.data as { reason?: string } | null)?.reason;',
+      'interruptedTurnAutoResumeGuard.noteAttemptSettled(session.id, failedAttemptToken, reason);',
+    ]);
   });
 
   it('advertises interval null-clear support for mobile wire compatibility', () => {

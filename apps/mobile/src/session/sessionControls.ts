@@ -40,6 +40,20 @@ export function shouldFallbackToLegacyCodexUsage(error: unknown): boolean {
   return !isPreconditionFailedRemoteError(error);
 }
 
+export function sessionMenuUsageScope(session: RemoteSession): string {
+  return [
+    session.deviceLinkDeviceId,
+    session.id,
+    session.model,
+    session.providerId,
+    session.agentKind,
+    session.remoteHostId,
+    session.agentDeviceId,
+    session.clearedAt,
+    session.runtimeGeneration,
+  ].join("\0");
+}
+
 export function buildContextUsageCreateOpts(session: RemoteSession): Record<string, unknown> {
   return {
     agentKind: session.agentKind === 'codex' || session.agentKind === 'pi'

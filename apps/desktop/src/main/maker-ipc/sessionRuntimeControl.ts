@@ -73,7 +73,11 @@ export interface SessionRuntimeProfile {
   fastMode: boolean | 'ultrafast';
 }
 
-export type FallbackRouteProfile = (SessionRuntimeProfile | (Omit<SessionRuntimeProfile, 'agentKind'> & { agentKind: 'acp' })) & {
+export type SessionRuntimeControlProfile =
+  | SessionRuntimeProfile
+  | (Omit<SessionRuntimeProfile, 'agentKind'> & { agentKind: 'acp' });
+
+export type FallbackRouteProfile = SessionRuntimeControlProfile & {
   accountId?: string;
 };
 type FallbackRouteIdentity = Pick<FallbackRouteProfile, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
@@ -81,7 +85,7 @@ type FallbackRouteIdentity = Pick<FallbackRouteProfile, 'agentKind' | 'providerI
 export interface PendingSessionRuntimeMutation {
   generation: number;
   source: SessionRuntimeMutationSource;
-  profile: SessionRuntimeProfile;
+  profile: SessionRuntimeControlProfile;
   thinking?: boolean;
   routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
 }
@@ -130,7 +134,9 @@ export function projectSessionRuntimeControl(
     runtimeGeneration: control.generation,
     runtimeBaseline: baseline,
     runtimeEffective: effective,
-    runtimePending: control.pending,
+    runtimePending: control.pending && control.pending.profile.agentKind !== 'acp'
+      ? { ...control.pending, profile: control.pending.profile }
+      : null,
     runtimeBaselineRecoveryPending: false,
     ...(control.lastRouteChange ? { runtimeLastRouteChange: control.lastRouteChange } : {}),
   };
@@ -145,10 +151,10 @@ export type SessionRuntimeAxisPatch = Pick<
   'effort' | 'fastMode'
 >;
 
-export function mergeSessionRuntimeProfilePatch(
-  base: SessionRuntimeProfile,
+export function mergeSessionRuntimeProfilePatch<T extends SessionRuntimeControlProfile>(
+  base: T,
   patch: SessionRuntimeProfilePatch,
-): SessionRuntimeProfile {
+): T {
   return {
     ...base,
     ...(patch.model !== undefined ? { model: patch.model } : {}),
@@ -238,6 +244,17 @@ export function sessionRuntimeGenerationMatches(
   expectedGeneration: number | undefined,
 ): boolean {
   return expectedGeneration === undefined || getSessionRuntimeGeneration(sessionId) === expectedGeneration;
+}
+
+export function captureSessionRuntimeOverrideCleanup(sessionId: string): (() => void) | undefined {
+  const state = states.get(sessionId);
+  if (!state?.effectiveOverride || state.pending) return;
+  const { generation, effectiveOverride } = state;
+  return () => {
+    if (states.get(sessionId) !== state || state.generation !== generation
+      || state.pending || state.effectiveOverride !== effectiveOverride) return;
+    state.effectiveOverride = null;
+  };
 }
 
 export function recordUserSessionRuntimeMutation(
@@ -433,7 +450,7 @@ export function acceptSessionRuntimeMutation(params: {
   thinking?: boolean;
   routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
 } & (
-  | { source: SessionRuntimeMutationSource; profile: SessionRuntimeProfile; deferred: boolean }
+  | { source: SessionRuntimeMutationSource; profile: SessionRuntimeControlProfile; deferred: boolean }
   | { source: 'fallback'; profile: FallbackRouteProfile; deferred: false }
 )): number {
   const state = stateFor(params.sessionId);
@@ -446,23 +463,25 @@ export function acceptSessionRuntimeMutation(params: {
   const acceptedThinking =
     params.thinking ??
     (params.deferred && samePendingTarget ? previousPending?.thinking : undefined);
-  let accepted: PendingSessionRuntimeMutation | null = null;
   const candidate: FallbackRouteProfile = params.profile;
-  if (candidate.agentKind !== 'acp') {
-    const { accountId: _accountId, ...profile } = candidate;
-    accepted = {
-      generation: state.generation,
-      source: params.source,
-      profile,
-      ...(acceptedThinking !== undefined ? { thinking: acceptedThinking } : {}),
-      ...(params.deferred && params.routeChangeAttribution
-        ? { routeChangeAttribution: params.routeChangeAttribution }
-        : {}),
-    };
-  }
+  const { accountId: _accountId, ...rawProfile } = candidate;
+  const profile: SessionRuntimeControlProfile = rawProfile.agentKind === 'acp'
+    ? { ...rawProfile, fastMode: false }
+    : rawProfile;
+  const accepted: PendingSessionRuntimeMutation = {
+    generation: state.generation,
+    source: params.source,
+    profile,
+    ...(acceptedThinking !== undefined ? { thinking: acceptedThinking } : {}),
+    ...(params.deferred && params.routeChangeAttribution
+      ? { routeChangeAttribution: params.routeChangeAttribution }
+      : {}),
+  };
   state.pending = params.deferred ? accepted : null;
   state.pendingRouteExplicit = true;
-  if (!params.deferred) state.effectiveOverride = accepted?.profile ?? null;
+  if (!params.deferred) {
+    state.effectiveOverride = accepted.profile.agentKind === 'acp' ? null : accepted.profile;
+  }
   if (params.source === 'fallback') {
     state.fallbackHop += 1;
     if (params.previousProfile) {
@@ -503,7 +522,7 @@ export function settlePendingSessionRuntimeMutation(
     return false;
   state.pending = null;
   state.pendingRouteExplicit = true;
-  state.effectiveOverride = pending.profile;
+  state.effectiveOverride = pending.profile.agentKind === 'acp' ? null : pending.profile;
   return true;
 }
 

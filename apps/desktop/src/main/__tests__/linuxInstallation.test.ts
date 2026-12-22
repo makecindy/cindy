@@ -15,6 +15,8 @@ import {
   linuxUserDesktopName,
 } from '../linuxInstallation';
 import {
+  CindyMakerDeb,
+  linuxDebRecommends,
   linuxDesktopMimeTypes,
   stageLinuxBuildInfo,
   stageSharedMimeInfoXml,
@@ -116,6 +118,51 @@ describe('Linux install routing', () => {
       fs.rmSync(staging, { recursive: true, force: true });
     }
   });
+
+  it('declares python3-gi under Linux deb recommends', () => {
+    expect(linuxDebRecommends()).toEqual(['python3-gi']);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'merges CindyMakerDeb recommends with electron-installer-debian defaults without adding python3-gi to depends',
+    async () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-deb-recommends-'));
+      try {
+        const appDir = path.join(tmp, 'app');
+        const outDir = path.join(tmp, 'out');
+        fs.mkdirSync(path.join(appDir, 'resources', 'app'), { recursive: true });
+        fs.mkdirSync(outDir, { recursive: true });
+        fs.writeFileSync(path.join(appDir, 'version'), 'v35.0.0');
+        fs.writeFileSync(
+          path.join(appDir, 'resources', 'app', 'package.json'),
+          JSON.stringify({ name: 'cindy', version: '1.0.0', description: 'Cindy' }),
+        );
+        const maker = new CindyMakerDeb(
+          {
+            options: {
+              name: 'cindy',
+              bin: 'Cindy',
+              productName: 'Cindy',
+              maintainer: 'Lizi <feedback@cindy.app>',
+              recommends: linuxDebRecommends(),
+            },
+          },
+          ['linux'],
+        );
+        await maker.prepareConfig('x64');
+        const installer = maker.createInstaller(appDir, outDir, 'x64');
+        await installer.generateDefaults();
+        installer.generateOptions();
+        expect(installer.defaults?.recommends).toContain('pulseaudio | libasound2');
+        expect(installer.options.recommends).toEqual(
+          expect.arrayContaining(['pulseaudio | libasound2', 'python3-gi']),
+        );
+        expect(installer.options.depends ?? []).not.toContain('python3-gi');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.skipIf(process.platform === 'win32').each([
     {

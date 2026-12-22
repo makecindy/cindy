@@ -44,6 +44,32 @@ describe('resolveBrowserScreenshot', () => {
     expect(resolved).toEqual({ buffer: PNG_BYTES, mimeType: 'image/png' });
   });
 
+  it('accepts inline captures above the external file cap so they can be compressed', async () => {
+    const large = Buffer.concat([PNG_BYTES, Buffer.alloc(6 * 1024 * 1024)]);
+    const result: BrowserControlResult = {
+      ok: true,
+      action: 'screenshot',
+      data: { data: large.toString('base64'), mimeType: 'image/png' },
+    };
+
+    const resolved = await resolveBrowserScreenshot(result, { runtimeDir: undefined });
+
+    expect(resolved.mimeType).toBe('image/png');
+    expect(resolved.buffer.equals(large)).toBe(true);
+  });
+
+  it('reports inline captures above the decode limit as too large rather than invalid', async () => {
+    const result: BrowserControlResult = {
+      ok: true,
+      action: 'screenshot',
+      data: { data: 'A'.repeat(32 * 1024 * 1024 + 4), mimeType: 'image/png' },
+    };
+
+    await expect(resolveBrowserScreenshot(result, { runtimeDir: undefined })).rejects.toMatchObject({
+      code: 'BROWSER_SCREENSHOT_TOO_LARGE',
+    });
+  });
+
   it('reads external screenshots only from the browser runtime media root', async () => {
     const runtimeDir = await makeRuntimeDir();
     const mediaRoot = path.join(runtimeDir, 'media', 'browser');

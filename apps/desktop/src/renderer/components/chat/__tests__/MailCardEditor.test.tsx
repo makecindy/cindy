@@ -1,18 +1,27 @@
 // @vitest-environment jsdom
+import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
-import { __resetGhostCardStoreForTest, ensureRemoteCard, ingestCardPending, ingestCardPush } from '@/cindy-brain/ghostCardStore';
+import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, getGhostCardSnapshot, ingestCardPending, ingestCardPush, subscribeGhostCards } from '@/cindy-brain/ghostCardStore';
+import { GHOST_CARD_SPAWN_SEP } from '../../../../shared/ghost';
 import type { MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { enableGhostCardTaskAutoArchive, isGhostCardTaskAutoArchivePending } from '@/cindy-brain/ghostCardTaskArchive';
 import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
+import { toast } from '@/lib/toast';
+import { GhostCardActionDispatcher } from '../../../../main/cindy-brain/cardActionDispatch';
+import { CardActionPendingTracker } from '../../../../main/cindy-brain/cardActionPending';
+import type { InstalledGhost } from '../../../../shared/ghost';
 
 const labels = vi.hoisted(() => ({ t: (key: string) => key }));
 const themeVarsState = vi.hoisted(() => ({ value: '' }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }),
+}));
 vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => themeVarsState.value }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => [{
@@ -36,6 +45,109 @@ vi.mock('../GhostCardSessionLink', () => ({
 }));
 afterEach(() => { cleanup(); themeVarsState.value = ''; vi.unstubAllGlobals(); sessionLinkCalls.length = 0; __resetGhostCardStoreForTest(); });
 const hostReports = { onCardPending: () => () => {}, getCardPendingSnapshot: async () => ({}) };
+
+const heightCard = { callId: 'height-card', ghostId: 'xd-sites', toolUseId: null, html: '<div>Card</div>', height: 80 };
+
+function StoredToolCard() {
+  const entry = useSyncExternalStore(subscribeGhostCards, getGhostCardSnapshot).byCallId.get(heightCard.callId);
+  if (entry?.status !== 'ready') throw new Error('Expected a loaded card');
+  return <GhostToolCard callId={heightCard.callId} ghostId={entry.ghostId} html={entry.html}
+    height={entry.height} running={false} toolName="demo" toolInput={null} />;
+}
+
+async function measureCard(frame: HTMLIFrameElement, height: () => number) {
+  const doc = frame.contentDocument!;
+  await act(async () => {
+    doc.open();
+    doc.write(frame.srcdoc);
+    doc.close();
+  });
+  return vi.spyOn(doc.body, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 300, height()));
+}
+
+it('preserves the cached height while the empty initial iframe still reports a scroll height', async () => {
+  const reportCardHeight = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, reportCardHeight } });
+  ingestCardPush(heightCard);
+  const { container } = render(<StoredToolCard />);
+  const frame = container.querySelector('iframe')!;
+  const blank = frame.contentDocument!;
+  expect(blank.URL).toBe('about:blank');
+  Object.defineProperty(blank.body, 'scrollHeight', { value: 48 });
+  await act(async () => { fireEvent.load(frame); });
+  expect(frame.style.height).toBe('80px');
+  expect(getGhostCardEntry(heightCard.callId)).toMatchObject({ height: 80 });
+  expect(reportCardHeight).not.toHaveBeenCalled();
+});
+
+it('settles a viewport-dependent card without measuring again on height feedback', async () => {
+  const reportCardHeight = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, reportCardHeight } });
+  ingestCardPush(heightCard);
+  const { container } = render(<StoredToolCard />);
+  const frame = container.querySelector('iframe')!;
+  const read = await measureCard(frame, () => parseFloat(frame.style.height) + 4);
+  fireEvent.load(frame);
+  expect(frame.style.height).toBe('84px');
+  expect(reportCardHeight).not.toHaveBeenCalled();
+  await act(async () => {});
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(getGhostCardEntry(heightCard.callId)).toMatchObject({ height: 84 });
+  expect(reportCardHeight).toHaveBeenCalledExactlyOnceWith(heightCard.callId, 84);
+});
+
+it('keeps different widths of the same spawned card from feeding heights back into each other', async () => {
+  const reportCardHeight = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, reportCardHeight } });
+  const callId = heightCard.callId + GHOST_CARD_SPAWN_SEP + '1';
+  ingestCardPush(heightCard);
+  ingestCardPush({ ...heightCard, callId });
+  const { container } = render(<>
+    <div style={{ width: 240 }}><StoredToolCard /></div>
+    <div style={{ width: 400 }}><StoredToolCard /></div>
+  </>);
+  const [, narrow, , wide] = container.querySelectorAll('iframe');
+  const narrowRead = await measureCard(narrow, () => 180);
+  const wideRead = await measureCard(wide, () => 120);
+  act(() => { fireEvent.load(narrow); fireEvent.load(wide); });
+  await act(async () => {});
+  expect([narrow.style.height, wide.style.height]).toEqual(['180px', '120px']);
+  expect(narrowRead).toHaveBeenCalledTimes(1);
+  expect(wideRead).toHaveBeenCalledTimes(1);
+  expect(reportCardHeight).toHaveBeenCalledTimes(1);
+  const persisted = reportCardHeight.mock.calls[0][1];
+  expect([180, 120]).toContain(persisted);
+  expect(getGhostCardEntry(callId)).toMatchObject({ height: persisted });
+});
+
+it('coalesces busy updates and drops pending writes when a card is replaced or unmounted', async () => {
+  const reportCardHeight = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, reportCardHeight } });
+  ingestCardPush(heightCard);
+  const { container, unmount } = render(<StoredToolCard />);
+  const frame = container.querySelector('iframe')!;
+  let height = 110;
+  await measureCard(frame, () => height);
+  fireEvent.load(frame);
+  height = 140;
+  act(() => ingestCardPending(heightCard.callId, { clickId: 'busy', actionId: 'demo', phase: 'pending' }));
+  expect(frame.style.height).toBe('140px');
+  expect(reportCardHeight).not.toHaveBeenCalled();
+  await act(async () => {});
+  expect(reportCardHeight).toHaveBeenCalledExactlyOnceWith(heightCard.callId, 140);
+  height = 180;
+  fireEvent.load(frame);
+  height = 100;
+  act(() => ingestCardPush({ ...heightCard, html: '<div>Updated</div>', height }));
+  await act(async () => {});
+  expect(getGhostCardEntry(heightCard.callId)).toMatchObject({ height: 100 });
+  height = 150;
+  fireEvent.load(frame);
+  unmount();
+  await act(async () => {});
+  expect(reportCardHeight).toHaveBeenCalledTimes(1);
+  expect(getGhostCardEntry(heightCard.callId)).toMatchObject({ height: 100 });
+});
 
 it('keeps the send target and HTML preview alive across sync and send states', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
@@ -390,6 +502,7 @@ it.each(['new error', 'same error after syncing'])('locks an error-card retry un
   const status = () => frame.contentDocument!.querySelector('body > div:last-child > div:last-child > span')!.textContent;
   const send = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:send:${mail.key}"]`)!;
   const body = () => screen.getByLabelText('body') as HTMLInputElement;
+  const sendContent = send().innerHTML;
 
   fireEvent.click(send());
   expect(send().getAttribute('aria-busy')).toBe('true');
@@ -416,6 +529,7 @@ it.each(['new error', 'same error after syncing'])('locks an error-card retry un
   expect(send().getAttribute('aria-busy')).toBeNull();
   expect(send().getAttribute('aria-disabled')).toBeNull();
   expect(send().textContent).toBe('Send');
+  expect(send().innerHTML).toBe(sendContent);
   expect(body().disabled).toBe(false);
 });
 
@@ -495,9 +609,132 @@ it('keeps Send and Send now processing past the short lock until the host report
 
     act(() => ingestCardPending(props.callId, { clickId: 'smoothnow1', actionId: nowAction, label: 'Sending…', phase: 'unconfirmed' }));
     expect(nowBtn().getAttribute('aria-busy')).toBeNull();
+    expect(nowBtn().textContent).toBe(countdown.pendingSend?.sendNowLabel);
+    const progress = nowBtn().querySelector<HTMLElement>('[data-mail-progress] > span');
+    expect(progress?.style.transform).toBe('scaleX(0.9)');
+    expect(nowBtn().querySelector('[data-xdt-busy-spinner]')).toBeNull();
     expect(cancelBtn().getAttribute('aria-disabled')).toBeNull();
     expect(notice()).toBe('chat.ghostCall.actionUnconfirmed');
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['done', 'rejected', 'unconfirmed'] as const)(
+  'restores a nested plugin button label in place after %s',
+  async outcome => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const dispatch = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch, ...hostReports } });
+    const callId = `nested-card-${outcome}`;
+    const actionId = 'demo:run';
+    const label = 'Processing…';
+    const contents = '<span><strong>Run demo</strong></span>';
+    render(<GhostToolCard callId={callId} ghostId="xd-sites" toolName="demo" toolInput={{}}
+      height={80} running={false} sessionId={callId}
+      html={`<button data-ghost-action="${actionId}" data-ghost-pending-label="${label}">${contents}</button>` +
+        '<button data-ghost-action="demo:other">Other action</button>'} />);
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    const card = frame.contentDocument!;
+    card.open();
+    card.write(frame.srcdoc);
+    card.close();
+    fireEvent.load(frame);
+    const button = () => card.querySelector<HTMLButtonElement>('[data-ghost-action="demo:run"]')!;
+    const otherButton = card.querySelector<HTMLButtonElement>('[data-ghost-action="demo:other"]')!;
+    const originalButton = button();
+
+    await act(async () => { fireEvent.click(originalButton); });
+    const pending = { clickId: 'nestedclick1', actionId, label };
+    act(() => ingestCardPending(callId, { ...pending, phase: 'pending' }));
+    expect(originalButton.textContent).toBe(label);
+    expect(originalButton.querySelector('[data-xdt-busy-spinner]')).not.toBeNull();
+    expect(otherButton.getAttribute('aria-disabled')).toBe('true');
+
+    const note = 'Action declined';
+    act(() => ingestCardPending(callId, outcome === 'done' ? null : { ...pending, phase: outcome, note }));
+    expect(button()).toBe(originalButton);
+    expect(originalButton.innerHTML).toBe(contents);
+    expect(originalButton.hasAttribute('aria-busy')).toBe(false);
+    expect(originalButton.hasAttribute('aria-disabled')).toBe(false);
+    expect(otherButton.hasAttribute('aria-disabled')).toBe(false);
+    const expectedNotice = { done: null, rejected: note, unconfirmed: 'chat.ghostCall.actionUnconfirmed' }[outcome];
+    expect(screen.queryByRole('status')?.textContent ?? null).toBe(expectedNotice);
+
+    await act(async () => { fireEvent.click(originalButton); });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(['done', 'rejected', 'unconfirmed', 'disabled-after-refusal'] as const)('handles a second view click with host state %s', async status => {
+  vi.useFakeTimers();
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const error = vi.spyOn(toast, 'error').mockReturnValue('');
+  const callId = 'shared-card';
+  const info = { ghostId: 'xd-sites', sessionId: 'shared-task' };
+  const form = status === 'unconfirmed';
+  const html = (form ? '<div data-ghost-form="[{&quot;name&quot;:&quot;value&quot;,&quot;label&quot;:&quot;Value&quot;,&quot;value&quot;:&quot;A&quot;}]"></div>' : '') +
+    `<button data-ghost-action="save" data-ghost-pending-label="Saving…"${form ? ' data-ghost-submit="true"' : ''}>Save</button>` +
+    '<button data-ghost-action="other" data-ghost-pending-label="Starting…">Start</button>';
+  const sendToGhost = vi.fn();
+  let enabled = true;
+  let publish = false;
+  const pending = new CardActionPendingTracker({
+    now: Date.now, newClickId: () => 'sharedclick1',
+    setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    onChange: change => { if (publish) ingestCardPending(change.callId, change.pending); },
+  });
+  const dispatcher = new GhostCardActionDispatcher({
+    resolveLiveInfo: () => info, resolvePersistedCard: async () => ({ ...info, html }),
+    reopenForAction: vi.fn(), getGhost: () => ({ enabled, manifest: { card: {} } } as InstalledGhost),
+    isRunning: () => true, wake: async () => {}, sendToGhost, pending,
+  });
+  const dispatchCardAction = vi.fn(async (id: string, action: string, prompt?: string, fields?: Record<string, string>) =>
+    ({ ok: (await dispatcher.dispatch(id, action, prompt, undefined, fields)).ok }));
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, dispatchCardAction, getCardPendingSnapshot: async () => pending.snapshot() } });
+  try {
+    render(<GhostToolCard {...info} callId={callId} toolName="demo" toolInput={{}} height={80} running={false} html={html} />);
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    const doc = frame.contentDocument!;
+    doc.open(); doc.write(frame.srcdoc); doc.close();
+    fireEvent.load(frame);
+    const button = (id: string) => doc.querySelector<HTMLButtonElement>(`[data-ghost-action="${id}"]`)!;
+    expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+    if (status === 'disabled-after-refusal') {
+      pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'rejected', note: 'Previous refusal' });
+      enabled = false;
+      await act(async () => { fireEvent.click(button('save')); });
+      expect(sendToGhost).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+      return;
+    }
+    if (form) vi.advanceTimersByTime(4_000);
+    publish = true;
+    await act(async () => { fireEvent.click(button(status === 'rejected' ? 'other' : 'save')); });
+    expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+    expect(sendToGhost).toHaveBeenCalledTimes(1);
+    expect(error).not.toHaveBeenCalled();
+    expect(button('save').textContent).toBe('Saving…');
+    expect(button('other').textContent).toBe('Start');
+    expect(button('other').getAttribute('aria-disabled')).toBe('true');
+    if (form) {
+      expect(screen.getByRole('status').textContent).toBe('chat.ghostCall.actionSlow');
+      act(() => { vi.advanceTimersByTime(41_000); });
+    } else {
+      act(() => { pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status, note: 'Declined' }); });
+    }
+    expect(button('save').textContent).toBe('Save');
+    expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+    expect(screen.queryByRole('status')?.textContent).toBe({ done: undefined, rejected: 'Declined', unconfirmed: 'chat.ghostCall.actionUnconfirmed' }[status]);
+    sendToGhost.mockImplementationOnce(() => { throw new Error('offline'); });
+    await act(async () => { fireEvent.click(button('save')); });
+    expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+    expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+  } finally {
+    pending.clear();
+    error.mockRestore();
     vi.useRealTimers();
   }
 });

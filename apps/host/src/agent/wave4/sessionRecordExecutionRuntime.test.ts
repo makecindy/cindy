@@ -45,7 +45,7 @@ async function fixture(context: TestContext) {
   fs.mkdirSync(source);
   const ownerId = 'session-owner';
   const state = { held: false, generation: 0, connected: true, busy: false,
-    onRecycle() {}, afterCommit() {}, onStatus() {} };
+    beforeTerminalTransaction() {}, onRecycle() {}, afterCommit() {}, onStatus() {} };
   const gate = await admitHostProfile(profile, root, { target: profile, importSource: source,
     assertCurrent() {}, async verifyRetirement(profile) { return { profile, inventory: 'complete', writerPids: [],
       telegram: 'unused', discord: 'unused', feishu: 'unused' }; } }, () => state.held);
@@ -62,6 +62,11 @@ async function fixture(context: TestContext) {
   const raw = opened.db;
   migrated ??= raw.serialize();
   const client = createDbClientForHandle(opened);
+  const tx = client.tx.bind(client);
+  client.tx = <R>(name: string, args: unknown, transfer?: unknown[], preSend?: () => void) => {
+    if (name === 'sessions.setTerminalStatus') state.beforeTerminalTransaction();
+    return tx<R>(name, args, transfer, preSend);
+  };
   const member = client.withMemberDatabase!;
   client.withMemberDatabase = work => {
     const result = member(work);
@@ -181,16 +186,18 @@ test('patch keeps local metadata fields and archiveOnRemoval keeps files', async
   assert.equal(await f.attach(archive)(action), 'running');
   f.state.busy = false;
   assert.equal(await f.attach(archive)(action), 'updated');
-  assert.deepEqual(f.recycle, [['unused', 'keep', 'active']]);
+  assert.deepEqual(f.recycle, [['unused', 'keep', 'archived']]);
   assert.ok(f.derived.includes('keep:unused'));
   assert.equal(f.status('unused'), 'archived');
 });
 
 test('project membership is rechecked by SQLite when relocation races archive', async t => {
   const f = await fixture(t);
-  f.state.onRecycle = () => { f.raw.prepare("UPDATE sessions SET project_dir=?,working_dir=? WHERE id='unused'").run('other', 'other'); };
+  f.state.beforeTerminalTransaction = () => { f.raw.prepare("UPDATE sessions SET project_dir=?,working_dir=? WHERE id='unused'").run('other', 'other'); };
   await assert.rejects(f.attach(archive)({ directory: f.root, operation: 'apply', action: 'archive', sessionId: 'unused' }));
   assert.equal(f.status('unused'), 'active');
+  assert.equal(f.raw.prepare("SELECT project_dir FROM sessions WHERE id='unused'").pluck().get(), 'other');
+  assert.deepEqual(f.recycle, []);
   assert.equal(f.publications.length, 0);
 });
 
@@ -212,7 +219,7 @@ test('restore waits on the send route, compares expected identity and retains th
   assert.ok(taskManagementStore.restoredAt().archived);
 });
 
-test('hold while queued or before a recycle writes no status or cleanup marker', async t => {
+test('hold while queued or before the terminal transaction writes no status or cleanup marker', async t => {
   const f = await fixture(t);
   const release = await acquireSendToSessionLock('unused');
   const pending = f.attach(discard)('unused');
@@ -221,7 +228,7 @@ test('hold while queued or before a recycle writes no status or cleanup marker',
   release();
   await assert.rejects(pending);
   assert.equal(f.status('unused'), 'active');
-  f.state.onRecycle = f.hold;
+  f.state.beforeTerminalTransaction = f.hold;
   await assert.rejects(f.attach(patch)('s', { status: 'archived' }));
   assert.equal(f.status('s'), 'active');
   assert.deepEqual(f.recycle, []);

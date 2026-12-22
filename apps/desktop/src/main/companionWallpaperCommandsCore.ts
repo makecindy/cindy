@@ -1,8 +1,9 @@
 import path from 'node:path';
+import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { withCrossProcessLock } from './device-link/crossProcessLock.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { WALLPAPER_IDS, clampAppearanceWallpaperOverlay, clampAppearanceWallpaperVisibility, clampAppearanceWallpaperBlur, type WallpaperId } from '../shared/appearanceSettings.js';
-import { type CompanionWallpaperPatch, type CompanionWallpaperMap, isValidCompanionWallpaperKey } from '../shared/companionWallpapers.js';
+import { COMPANION_WALLPAPERS_CHANGED_CHANNEL, type CompanionWallpaperPatch, type CompanionWallpaperMap, isValidCompanionWallpaperKey, normalizeCompanionWallpapers } from '../shared/companionWallpapers.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 function parseNumber(
@@ -117,3 +118,33 @@ export function withProfileWallpaperLock<T>(profile: string, action: () => Promi
 }
 
 export const wallpaperRequests = new AsyncLocalStorage<() => void>();
+
+export interface CompanionWallpaperPushWindow {
+  webContents: { send(channel: string, ...args: unknown[]): void };
+}
+
+export function deliverCompanionWallpaperHostPush<W extends CompanionWallpaperPushWindow>(input: {
+  payload: unknown;
+  ownerStamp: unknown;
+  windows: readonly W[];
+  isTrusted: (window: W) => boolean;
+  currentOwner: () => HostIpcOwnerStamp | null;
+}): number {
+  if (!input.payload || typeof input.payload !== 'object' || Array.isArray(input.payload)) return 0;
+  const initial = input.currentOwner();
+  if (!initial?.dataOwnerId || !matchesHostIpcOwnerStamp(input.ownerStamp, initial)) return 0;
+  const map = normalizeCompanionWallpapers(input.payload);
+  let delivered = 0;
+  for (const window of input.windows) {
+    if (!input.isTrusted(window)) continue;
+    const owner = input.currentOwner();
+    if (!owner?.dataOwnerId || !matchesHostIpcOwnerStamp(input.ownerStamp, owner)) break;
+    try {
+      window.webContents.send(COMPANION_WALLPAPERS_CHANGED_CHANNEL, map);
+      delivered += 1;
+    } catch {
+      continue;
+    }
+  }
+  return delivered;
+}

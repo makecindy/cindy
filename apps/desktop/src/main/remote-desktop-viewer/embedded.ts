@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { BrowserWindow, type WebContents } from 'electron';
 import {
   LIVE_SCREEN_ID,
@@ -32,6 +33,7 @@ export class EmbeddedLiveScreens {
       available(): boolean;
       selfDeviceId(): string | null | undefined;
       request(deviceId: string, request: RemoteDesktopRequest, check: () => void): Promise<unknown>;
+      requestFor?(sender: WebContents): (device: string, message: RemoteDesktopRequest, check: () => void, cancel?: AbortSignal) => Promise<unknown>;
       ice(peerDeviceId: string): Promise<DesktopVideoIceConfig>;
     },
   ) {}
@@ -91,7 +93,7 @@ export class EmbeddedLiveScreens {
         embedId: null,
         connection: new RemoteViewerConnection({
           owner: this.deps.owner,
-          request: this.deps.request,
+          request: this.deps.requestFor?.(sender) ?? this.deps.request,
           readClipboard: () => '',
           writeClipboard: () => {},
           focused: () => BrowserWindow.fromWebContents(sender)?.isFocused() === true,
@@ -132,11 +134,11 @@ export class EmbeddedLiveScreens {
     if (this.watched.has(sender)) return;
     this.watched.add(sender);
     const retire = () => this.retireSender(sender);
-    sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    onWebContentsEvent(sender, 'did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) retire();
     });
-    sender.on('render-process-gone', retire);
-    sender.once('destroyed', retire);
+    onWebContentsEvent(sender, 'render-process-gone', retire);
+    onceWebContentsEvent(sender, 'destroyed', retire);
   }
   private retireSender(sender: WebContents): void {
     for (const entry of [...this.entries.values()])

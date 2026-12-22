@@ -328,9 +328,8 @@ export async function generateHookScript(
 }
 
 async function requestHookContent(deps: HookScriptGeneratorDeps, input: GenerateHookScriptInput, currentScript?: string) {
-  const requestText =
-    deps.requestText ??
-    (await import('../utility-model/oneShotCandidates.js')).requestUtilityText;
+  const { requestText } = deps;
+  if (!requestText) throw new Error('hook script generation failed: utility model unavailable');
 
   deps.assertCurrent?.();
   const prompt = buildHookScriptPrompt({

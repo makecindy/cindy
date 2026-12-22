@@ -31,6 +31,7 @@ class InMemoryStorage implements ScheduleStorage {
   runs = new Map<string, ScheduleRun>();
   claimInterruptedRun?: ScheduleStorage['claimInterruptedRun'];
   latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
+  pruneExpiredSchedules?: ScheduleStorage['pruneExpiredSchedules'];
   pruneOldSkippedRuns?: ScheduleStorage['pruneOldSkippedRuns'];
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
@@ -801,6 +802,7 @@ function makeHarness(opts?: {
   runStallMs?: number;
   runStallAbortGraceMs?: number;
   suspendGapMs?: number;
+  didSystemSuspendSince?: (sinceMs: number) => boolean | undefined;
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
   canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'];
@@ -837,6 +839,7 @@ function makeHarness(opts?: {
     runStallMs: opts?.runStallMs,
     runStallAbortGraceMs: opts?.runStallAbortGraceMs,
     suspendGapMs: opts?.suspendGapMs ?? 0,
+    didSystemSuspendSince: opts?.didSystemSuspendSince,
     preGateStorageTimeoutMs: opts?.preGateStorageTimeoutMs,
     logger: opts?.logger,
     canTick: opts?.canTick,
@@ -884,6 +887,25 @@ describe('Scheduler', () => {
     } finally {
       await reopened.scheduler.stop();
     }
+  });
+
+  it('settles a moved automation against the version it reads inside the automation lock', async () => {
+    const created = await h.scheduler.create({ ...baseInput, name: 'Weekly' });
+    const unchanged = (current: Schedule | null) => (current?.name === 'Weekly' ? 'delete' as const : 'keep' as const);
+    const edit = h.scheduler.update(created.id, { name: 'Edited' });
+    const settle = h.scheduler.settleMovedSchedule(created.id, unchanged);
+    await edit;
+    expect(await settle).toBe('kept');
+    expect(await h.scheduler.get(created.id)).toMatchObject({ name: 'Edited', status: 'active' });
+    expect(await h.scheduler.settleMovedSchedule(created.id, () => 'pause')).toBe('paused');
+    expect(await h.scheduler.get(created.id)).toMatchObject({ name: 'Edited', status: 'paused' });
+    const settleFirst = h.scheduler.settleMovedSchedule(created.id, (current) =>
+      current?.name === 'Edited' ? 'delete' : 'keep');
+    const lateEdit = h.scheduler.update(created.id, { name: 'Too late' });
+    expect(await settleFirst).toBe('deleted');
+    await expect(lateEdit).rejects.toThrow();
+    expect(await h.scheduler.get(created.id)).toBeNull();
+    expect(await h.scheduler.settleMovedSchedule(created.id, () => 'delete')).toBe('kept');
   });
 
   it('does not accept a moved schedule ID or status from ordinary create input', async () => {
@@ -5041,6 +5063,32 @@ describe('Scheduler', () => {
     }
   });
 
+  it.each(['success', 'skipped', 'failed'] as const)('keeps the sleep note with the original %s outcome', async status => {
+    const output = '[QUEUE_WAIT_TIMEOUT] Original output';
+    const runnerImpl = vi.fn(async (_schedule: Schedule, ctx: FireContext) => {
+      expect((await local.storage.listRuns(_schedule.id))[0]).toMatchObject({ status: 'running', resultText: expect.stringContaining('Catch-up after sleep.') });
+      expect(ctx.sleepCatchUpPlannedAt).toBe(local.clock.now() - 180_000);
+      if (status === 'failed') throw new Error('pre-run hook timed out after 180000ms');
+      return { sessionId: '', resultText: output, skipped: status === 'skipped' };
+    });
+    const local = makeHarness({ canTick: due => due ? 'sleep-catch-up' : true, runnerImpl });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      const plannedAt = schedule.nextFireAt!;
+      local.clock.setTo(plannedAt + 180_000);
+      await local.scheduler.tick();
+      expect(runnerImpl).toHaveBeenCalledOnce();
+      const [run] = await local.storage.listRuns(schedule.id);
+      const note = `Catch-up after sleep. Originally scheduled for ${new Date(plannedAt).toISOString().slice(0, 19).replace('T', ' ')} UTC.`;
+      expect(run.status).toBe(status);
+      expect(run.resultText).toBe(status === 'failed' ? note : output + '\n\n' + note);
+      expect(run.errorMsg).toBe(status === 'failed' ? 'pre-run hook timed out after 180000ms' : undefined);
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
   it('holds missed automatic ticks and coalesces recurring occurrences into one run on wake', async () => {
     let held = true;
     const local = makeHarness({ canTick: () => !held });
@@ -5065,7 +5113,7 @@ describe('Scheduler', () => {
 
   it('catches up one unexpired one-shot after an automatic hold and still honors an explicit deadline', async () => {
     let held = true;
-    const local = makeHarness({ canTick: () => !held });
+    const local = makeHarness({ canTick: due => held ? false : due ? 'sleep-catch-up' : true });
     await local.scheduler.start();
     try {
       const once = { ...baseInput, recurring: false, intervalMs: 60_000 };
@@ -5079,6 +5127,11 @@ describe('Scheduler', () => {
       await local.scheduler.tick();
       await local.scheduler.tick();
       expect(local.fireCalls.map(call => call.schedule.id)).toEqual([missed.id]);
+      expect(local.fireCalls[0].ctx.sleepCatchUpPlannedAt).toBe(missed.nextFireAt);
+      expect(await local.storage.listRuns(missed.id)).toMatchObject([{
+        status: 'success',
+        resultText: `Catch-up after sleep. Originally scheduled for ${new Date(missed.nextFireAt!).toISOString().slice(0, 19).replace('T', ' ')} UTC.`,
+      }]);
       expect(await local.storage.get(missed.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
       expect(await local.storage.get(expired.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
       expect(await local.storage.listRuns(expired.id)).toHaveLength(0);
@@ -8432,6 +8485,133 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
     }
   });
 
+  it('无系统休眠的大时钟跳变记为 event-loop-stall 告警并仍吸收进卡死计时', async () => {
+    vi.useFakeTimers();
+    try {
+      let sawAbort = false;
+      const logger: Logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        suspendGapMs: 30_000,
+        didSystemSuspendSince: () => false,
+        logger,
+        runnerImpl: (_s, ctx) =>
+          new Promise<FireResult>(() => {
+            ctx.signal.addEventListener('abort', () => { sawAbort = true; });
+          }),
+      });
+      await h.scheduler.create({ ...baseInput, intervalMs: 24 * 3_600_000 });
+      h.clock.advance(24 * 3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+
+      h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(60_000);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+
+      expect(sawAbort).toBe(false);
+      expect(logger.warn).toHaveBeenCalledWith(
+        'scheduler: absorbed event-loop stall gap into stall accounting',
+        expect.objectContaining({ cause: 'event-loop-stall', shiftedRuns: 1 }),
+      );
+      expect(logger.info).not.toHaveBeenCalledWith(
+        'scheduler: absorbed system-suspend gap into stall accounting',
+        expect.anything(),
+      );
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      signal: '宿主未接入休眠观测',
+      didSystemSuspendSince: undefined,
+      level: 'info',
+      message: 'scheduler: absorbed unobserved gap into stall accounting',
+      cause: 'unobserved',
+    },
+    {
+      signal: '休眠观测返回未知',
+      didSystemSuspendSince: () => undefined,
+      level: 'info',
+      message: 'scheduler: absorbed unobserved gap into stall accounting',
+      cause: 'unobserved',
+    },
+    {
+      signal: '已确认系统休眠',
+      didSystemSuspendSince: () => true,
+      level: 'info',
+      message: 'scheduler: absorbed system-suspend gap into stall accounting',
+      cause: 'system-suspend',
+    },
+    {
+      signal: '已确认未休眠',
+      didSystemSuspendSince: () => false,
+      level: 'warn',
+      message: 'scheduler: absorbed event-loop stall gap into stall accounting',
+      cause: 'event-loop-stall',
+    },
+  ] as const)('$signal 的心跳大间隔只记为 $cause,吸收量和卡死判定不随信号变化', async ({ didSystemSuspendSince, level, message, cause }) => {
+    vi.useFakeTimers();
+    try {
+      let sawAbort = false;
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+      const probe = didSystemSuspendSince ? vi.fn(didSystemSuspendSince) : undefined;
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        suspendGapMs: 30_000,
+        didSystemSuspendSince: probe,
+        logger,
+        runnerImpl: (_s, ctx) =>
+          new Promise<FireResult>(() => {
+            ctx.signal.addEventListener('abort', () => { sawAbort = true; });
+          }),
+      });
+      await h.scheduler.create({ ...baseInput, intervalMs: 24 * 3_600_000 });
+      h.clock.advance(24 * 3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+
+      h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      const lastHeartbeatAt = h.clock.now();
+      h.clock.advance(49 * 60_000);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+
+      const gapLogs = (['info', 'warn'] as const).flatMap(logLevel =>
+        logger[logLevel].mock.calls
+          .filter(([text]) => /absorbed .* gap into stall accounting/.test(String(text)))
+          .map(([text, meta]) => ({ level: logLevel, message: text, meta })));
+      expect(gapLogs).toEqual([{
+        level,
+        message,
+        meta: expect.objectContaining({
+          cause,
+          gapMs: 49 * 60_000 - RUN_HEARTBEAT_INTERVAL_MS,
+          shiftedRuns: 1,
+        }),
+      }]);
+      if (probe) expect(probe.mock.calls).toEqual([[lastHeartbeatAt]]);
+      expect(sawAbort).toBe(false);
+
+      let heartbeatsUntilAbort = 0;
+      while (!sawAbort && heartbeatsUntilAbort < 20) {
+        h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
+        await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+        heartbeatsUntilAbort += 1;
+      }
+      expect(heartbeatsUntilAbort).toBe(2);
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('终态落库抛错不吞掉排期恢复', async () => {
     vi.useFakeTimers();
     try {
@@ -10517,6 +10697,101 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
       expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
       expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('protects a manual run and an edit while both are still loading expired schedules', async () => {
+    const h = makeHarness();
+    const running = await h.scheduler.create(baseInput);
+    const editing = await h.scheduler.create(baseInput);
+    for (const { id } of [running, editing]) {
+      await h.storage.update(id, { status: 'expired', nextFireAt: undefined });
+    }
+    const prune = vi.fn<NonNullable<ScheduleStorage['pruneExpiredSchedules']>>().mockResolvedValue([]);
+    h.storage.pruneExpiredSchedules = prune;
+    await h.scheduler.start();
+    const hold = Promise.withResolvers<void>();
+    const get = h.storage.get.bind(h.storage);
+    const waitForRead = async (id: string) => { await hold.promise; return get(id); };
+    vi.spyOn(h.storage, 'get').mockImplementationOnce(waitForRead).mockImplementationOnce(waitForRead);
+    const run = h.scheduler.runNow(running.id);
+    const edit = h.scheduler.update(editing.id, { name: 'Edited' });
+    try {
+      await h.scheduler.tick();
+      expect(h.storage.runs.size).toBe(0);
+      expect(prune.mock.calls[0][2]).toEqual(expect.arrayContaining([running.id, editing.id]));
+    } finally {
+      hold.resolve();
+      await Promise.all([run, edit]).finally(() => h.scheduler.stop());
+    }
+  });
+
+  it('holds edits and manual runs admitted after the snapshot until the expired cleanup settles', async () => {
+    const h = makeHarness();
+    const late = await h.scheduler.create(baseInput);
+    await h.storage.update(late.id, { status: 'expired', nextFireAt: undefined });
+    const pending = Promise.withResolvers<string[]>();
+    const prune = vi.fn<NonNullable<ScheduleStorage['pruneExpiredSchedules']>>().mockReturnValue(pending.promise);
+    h.storage.pruneExpiredSchedules = prune;
+    await h.scheduler.start();
+    try {
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(1);
+      const get = vi.spyOn(h.storage, 'get');
+      const edit = h.scheduler.update(late.id, { name: 'Edited' });
+      const run = h.scheduler.runNow(late.id);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(get).not.toHaveBeenCalled();
+      expect(h.storage.runs.size).toBe(0);
+      pending.resolve([]);
+      await Promise.all([edit, run]);
+      expect(get).toHaveBeenCalled();
+    } finally {
+      pending.resolve([]);
+      await h.scheduler.stop();
+    }
+  });
+
+  it('drains expired history in bounded batches without overlapping or publishing after shutdown', async () => {
+    const h = makeHarness();
+    const now = Date.UTC(2026, 11, 21);
+    h.clock.setTo(now);
+    const first = Promise.withResolvers<string[]>();
+    const prune = vi.fn<NonNullable<ScheduleStorage['pruneExpiredSchedules']>>()
+      .mockReturnValueOnce(first.promise)
+      .mockImplementationOnce(async (_, limit) => Array.from({ length: limit }, (__, i) => String(i)))
+      .mockResolvedValue([]);
+    h.storage.pruneExpiredSchedules = prune;
+    const changes: string[] = [];
+    h.scheduler.on('changed', e => changes.push(e.scheduleId));
+    await h.scheduler.start();
+    try {
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledWith(now - 7 * 86_400_000, 16, []);
+      h.clock.setTo(now + 86_400_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(1);
+      await h.scheduler.stop();
+      first.resolve(['stale']);
+      await first.promise;
+      expect(changes).toEqual([]);
+      await h.scheduler.start();
+      await h.scheduler.tick();
+      expect(changes).toEqual(Array.from({ length: 16 }, (_, i) => String(i)));
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(2);
+      h.clock.setTo(now + 86_400_000 + 60_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(3);
+      h.clock.setTo(now + 86_400_000 + 3600_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(3);
+      h.clock.setTo(now + 86_400_000 + 7 * 3600_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(4);
+      expect(h.fireCalls).toEqual([]);
     } finally {
       await h.scheduler.stop();
     }

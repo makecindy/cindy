@@ -188,7 +188,7 @@ it.each([false, true])('manages any owned list item using its own session and de
 it('refuses to manage a reopened replacement of an expired list item', async () => {
   state.host.mockResolvedValue({ available: true, detail: { ...detail, sharedTaskId: 'replacement' } });
   await openWindow(); click('back'); await screen.findByRole('button', { name: 'sharedTask.manage' }); click('manage');
-  await screen.findByText('sharedTask.unavailable'); expect(screen.queryByRole('button', { name: 'sharedTask.invite' })).toBeNull();
+  await screen.findByText('sharedTask.statusUnconfirmed'); expect(screen.queryByRole('button', { name: 'sharedTask.invite' })).toBeNull();
 });
 it('does not invoke another computer after backing out of its pending connection', async () => {
   let finish!: () => void; state.openLink.mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));

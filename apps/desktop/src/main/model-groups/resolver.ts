@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import {
+  hasResolvedPluginWindowModels,
+  labelHasModelScope,
+  pluginWindowScopeAppliesToModel,
+  scopedLabelAppliesToModel,
+} from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
@@ -12,6 +17,7 @@ import {
   DEFAULT_MODEL_GROUP_TIER,
   MODEL_GROUP_TIERS,
   expandMergedSources,
+  modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
   modelGroupWeight,
@@ -80,6 +86,7 @@ export interface ModelGroupPoolQuotaFact {
   windows: readonly ModelGroupTraceQuota[] | null;
   inner?: ModelGroupInnerQuota | null;
   payAsYouGo?: boolean;
+  credits?: true;
 }
 
 export interface ModelGroupLocalSubscriptionQuota {
@@ -153,6 +160,7 @@ const builtinAgentOf = (kind: Exclude<ModelGroupCandidate['agentKind'], 'acp'>):
   (kind === 'cc' ? 'claude-code' : kind);
 
 export interface ModelGroupResolveLimits {
+  autoSwitchCandidate?: (candidate: ModelGroupCandidate) => boolean;
   readOnlyLocal?: boolean;
   acceptLocalModel?: NonNullable<ModelGroupResolverDeps['localCandidateAvailable']>;
 }
@@ -213,10 +221,11 @@ export function filterAcpQuotaWindowsForModel(
 ): ModelGroupTraceQuota[] {
   const modelRef = { id: source.model, displayName: source.modelName };
   const legacyAntigravity = isAntigravityProviderId(source.providerId, source.sourceName);
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(windows);
   return windows
     .filter(window => {
       if (window.resetAtMs !== null && window.resetAtMs <= now) return false;
-      if (window.models !== undefined) return window.models.includes(source.model);
+      if (window.models !== undefined) return pluginWindowScopeAppliesToModel(window, modelRef, hasResolvedModelScopes);
       return !legacyAntigravity || !labelHasModelScope(window.label)
         || scopedLabelAppliesToModel(window.label, modelRef);
     })
@@ -309,19 +318,21 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     return true;
   }
 
-  function remoteReads(route: ModelGroupRoute) {
-    const builtinIds = [...new Set(route.candidates.flatMap((candidate) =>
-      (candidate.agentDeviceId && !candidate.off && candidate.agentKind !== 'acp' ? [candidate.agentDeviceId] : [])))];
-    const pluginIds = [...new Set(route.candidates.flatMap((candidate) =>
-      (candidate.agentDeviceId && !candidate.off && candidate.agentKind === 'acp' ? [candidate.agentDeviceId] : [])))];
+  function remoteReads(route: ModelGroupRoute, continuingSourceKey?: string) {
+    const candidates = route.candidates.filter(candidate =>
+      !candidate.off || modelGroupCandidateKey(candidate) === continuingSourceKey);
+    const builtinIds = [...new Set(candidates.flatMap((candidate) =>
+      (candidate.agentDeviceId && candidate.agentKind !== 'acp' ? [candidate.agentDeviceId] : [])))];
+    const pluginIds = [...new Set(candidates.flatMap((candidate) =>
+      (candidate.agentDeviceId && candidate.agentKind === 'acp' ? [candidate.agentDeviceId] : [])))];
     if (builtinIds.length === 0 && pluginIds.length === 0) return null;
     const wait = deps.remoteWaitMs ?? MODEL_GROUP_REMOTE_WAIT_MS;
     const read = <T>(start: (() => Promise<T>) | null): Promise<T | null> =>
       (start ? within(Promise.resolve().then(start), wait).catch(() => null) : Promise.resolve(null));
     const { locations, remoteViews, remotePluginEngines } = deps;
     const harness = new Map<string, Promise<boolean>>();
-    for (const candidate of route.candidates) {
-      if (!candidate.agentDeviceId || candidate.off || candidate.agentKind === 'acp') continue;
+    for (const candidate of candidates) {
+      if (!candidate.agentDeviceId || candidate.agentKind === 'acp') continue;
       const agent = builtinAgentOf(candidate.agentKind);
       const key = remoteHarnessKey(candidate.agentDeviceId, agent);
       const agentDeviceId = candidate.agentDeviceId;
@@ -356,7 +367,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
   ) {
     const now = deps.now();
     const agents = deps.agents();
-    const remote = remoteReads(route);
+    const remote = remoteReads(route, continuingSourceKey);
     const hasRemote = remote !== null;
     const hasSshCodex = Boolean(
       sshHostId && deps.sshCodexViews && route.candidates.some(
@@ -476,7 +487,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const baseEligible = !candidate.off
+        const baseEligible = (!candidate.off || modelGroupCandidateKey(candidate) === continuingSourceKey)
           && remoteAllowed
           && !(context?.scheduled && isDisallowedPluginEngineDeviceId(agentDeviceId))
           && !sshHostId
@@ -606,6 +617,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ? await deps.localSubscriptionQuota?.(view, quotaAccountId, now, quota, candidate.model, reservePercent)
         : null;
       const available = structurallyAvailable && subscriptionQuota?.available !== false;
+      const ownRemoteSubscription = isSameAccountRemoteOpenAiSubscription(agentDeviceId, view);
+      const credits = !payAsYouGo && (ownRemoteSubscription
+        ? (view?.subscriptionAccountKeys?.length ?? 0) < 2 && poolFact?.credits === true
+        : !agentDeviceId && !sshHostId && (subscriptionQuota?.credits === true || accountFact?.credits === true));
       const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null));
       return {
         available,
@@ -627,12 +642,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         sourceName,
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
-        ...(isSameAccountRemoteOpenAiSubscription(agentDeviceId, view) ? { excludeLimitedFallback: true as const } : {}),
+        ...(ownRemoteSubscription ? { excludeLimitedFallback: true as const } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        ...(!payAsYouGo && !agentDeviceId && !sshHostId
-          && (subscriptionQuota?.credits === true || accountFact?.credits === true)
-          ? { credits: true as const }
-          : {}),
+        ...(credits ? { credits: true as const } : {}),
         ...(subscriptionQuota?.soleAccount || (accountFact?.soleAccount && (view?.subscriptionAccountKeys?.length ?? 0) < 2)
           ? { soleSubscriptionAccount: true as const }
           : {}),
@@ -754,16 +766,22 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const scope = deps.scope();
     const now = deps.now();
     const allViews = await deps.views();
-    const target = modelGroupRouteFor(deps.config(), request.selection, now);
+    const config = deps.config();
+    const target = modelGroupRouteFor(config, request.selection, now);
     if (target.outcome === 'missing') return prepare(request, scope, { outcome: 'missing', groupName: target.groupName, trace: [] });
     const { groupName, via } = target;
     const location = request.sshHostId || limits?.readOnlyLocal ? { agentDeviceId: null } : request.location;
     const acceptLocalModel = limits?.acceptLocalModel;
-    const route = location || acceptLocalModel
+    const autoSwitchCandidate = limits?.autoSwitchCandidate;
+    if (autoSwitchCandidate && !modelGroupAutoSwitchFor(config, request.selection)) {
+      return { outcome: 'unavailable', groupName, trace: [] };
+    }
+    const route = location || acceptLocalModel || autoSwitchCandidate
       ? {
           ...target.route,
           candidates: target.route.candidates.map(candidate => {
-            if ((location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId)
+            if ((autoSwitchCandidate && !autoSwitchCandidate(candidate))
+              || (location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId)
               || (limits?.readOnlyLocal && candidate.agentKind === 'acp')) return { ...candidate, off: true };
             if (!acceptLocalModel || candidate.agentDeviceId || candidate.agentKind === 'acp') return candidate;
             const view = allViews.find(provider => provider.id === candidate.providerId);
@@ -937,5 +955,5 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     weightCounters.clear();
   }
 
-  return { resolve, commit, candidateFacts, pickWithRouteState, dispose };
+  return { resolve, commit, discard: (decisionId: string) => pending.delete(decisionId), candidateFacts, pickWithRouteState, dispose };
 }

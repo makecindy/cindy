@@ -1,4 +1,4 @@
-import { CirclePause, CirclePlay, MoreHorizontal, Pencil, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { CirclePause, CirclePlay, Gauge, MoreHorizontal, Pencil, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -18,26 +18,30 @@ export interface ProviderShareMemberActions {
   onRemove: (member: ProviderShareMemberView) => void;
   onEditNote: (member: ProviderShareMemberView, trigger: HTMLButtonElement | null) => void;
   onModelAccess?: (member: ProviderShareMemberView, trigger: HTMLButtonElement | null) => void;
+  onTokenLimit?: (member: ProviderShareMemberView, trigger: HTMLButtonElement | null) => void;
   onReshare: (member: ProviderShareMemberView, reshare: ProviderShareReshareView, decision: 'approve' | 'reject') => void;
 }
 
 export function ShareMemberStatus({ member }: { member: ProviderShareMemberView }) {
   const { t } = useTranslation();
   const paused = member.status === 'paused';
+  const limitBlocked = !paused && member.tokenLimit?.blocked === true;
   return (
     <span className="inline-flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
       <span
         aria-hidden="true"
         className={cn(
           'h-1.5 w-1.5 shrink-0 rounded-full',
-          paused ? 'bg-[var(--remote-status-disconnected)]' : 'bg-[var(--remote-status-ready)]',
+          paused || limitBlocked ? 'bg-[var(--remote-status-disconnected)]' : 'bg-[var(--remote-status-ready)]',
         )}
       />
       {paused
         ? t('providerShare.manage.members.statusPaused')
-        : member.runningTasks > 0
-          ? t('providerShare.manage.members.statusRunning', { count: member.runningTasks })
-          : t('providerShare.manage.members.statusActive')}
+        : limitBlocked
+          ? t('providerShare.memberTokenLimit.statusBlocked')
+          : member.runningTasks > 0
+            ? t('providerShare.manage.members.statusRunning', { count: member.runningTasks })
+            : t('providerShare.manage.members.statusActive')}
     </span>
   );
 }
@@ -49,6 +53,7 @@ export function ShareMemberMenu({
   onRemove,
   onEditNote,
   onModelAccess,
+  onTokenLimit,
 }: {
   member: ProviderShareMemberView;
   disabled: boolean;
@@ -56,6 +61,7 @@ export function ShareMemberMenu({
   onRemove: () => void;
   onEditNote: (trigger: HTMLButtonElement | null) => void;
   onModelAccess?: (trigger: HTMLButtonElement | null) => void;
+  onTokenLimit?: (trigger: HTMLButtonElement | null) => void;
 }) {
   const { t } = useTranslation();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -80,6 +86,10 @@ export function ShareMemberMenu({
         {onModelAccess && <DropdownMenuItem disabled={disabled} onClick={() => onModelAccess(triggerRef.current)}>
           <SlidersHorizontal size={18} className="mr-2.5" />
           {t('providerShare.modelAccess.memberTitle')}
+        </DropdownMenuItem>}
+        {onTokenLimit && <DropdownMenuItem disabled={disabled} onClick={() => onTokenLimit(triggerRef.current)}>
+          <Gauge size={18} className="mr-2.5" />
+          {t('providerShare.memberTokenLimit.menuItem')}
         </DropdownMenuItem>}
         <DropdownMenuItem disabled={disabled} onClick={() => onEditNote(triggerRef.current)}>
           <Pencil size={18} className="mr-2.5" />

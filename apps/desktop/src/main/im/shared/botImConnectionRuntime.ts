@@ -7,20 +7,38 @@ import { createLogger } from '../../logger';
 import { getDbClient } from '../../localDb/client/current';
 import { archiveBotChannelLanes } from '../../localDb/ipc/bots';
 import { botProfiles } from '../../localDb/schema';
-import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
+import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../../security/trustedAppRenderer';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { isIpcError } from '../../../shared/ipc-errors';
 import { clearDirectDeliveries, directDeliveryDirectory } from '../imessage/directDelivery';
 import { ownerScopedImSecrets } from '../ownerScopedStorage';
 import { readWechatChannelSettings, writeWechatCompanionBinding } from '../wechat/channelSettings';
-import { BOT_IM_CONNECTION_CHANGED_EVENT, PERSONAL_FEISHU_CONNECTION_ID, isBotImGroupChatId, type BotImConnectionRecord } from '../../../shared/botImConnection';
+import {
+  BOT_IM_CONNECTION_CHANGED_EVENT, PERSONAL_FEISHU_CONNECTION_ID, PLUGIN_IM_GROUP_TOOLS_SUPPORTED, isBotImGroupChatId,
+  type BotImConnectionLanesPayload, type BotImConnectionListPayload, type BotImConnectionRecord,
+} from '../../../shared/botImConnection';
 import { isBotImConnectionId, listBotImConnectionsForBot, readBotImConnection, secretKeyPrefixFor, updateBotImConnectionRecord } from './botImConnectionStore';
-import { createTeammateImRuntime, IDENTITY_SECRET_KEY, type BotImConnectionRuntimeDeps } from './botImConnectionRuntimeCore';
+import { createTeammateImRuntime, IDENTITY_SECRET_KEY, type BotImConnectionRuntimeDeps as TeammateImRuntimeDeps } from './botImConnectionRuntimeCore';
 import { regionalClientGate, regionalPlatformOf } from '../regionalClientHandoff.js';
 import { archiveBotImConnectionLane, listBotImConnectionLanes, resetBotImConnectionLane } from './botImLaneRuntime';
 
-export type { BotImSettingsIdentity, BotImConnectionRuntimeDeps, BotImConnectionAddOptions, BotImTransportInstance } from './botImConnectionRuntimeCore';
+export type { BotImSettingsIdentity, BotImConnectionAddOptions, BotImTransportInstance } from './botImConnectionRuntimeCore';
 export { SECRET_KEYS_BY_CHANNEL, IDENTITY_SECRET_KEY } from './botImConnectionRuntimeCore';
+
+export interface BotImConnectionRuntimeDeps extends TeammateImRuntimeDeps {
+  pluginConnections?: {
+    list(botId?: string): NonNullable<BotImConnectionListPayload['pluginConnections']>;
+    pairingCandidates(): NonNullable<BotImConnectionListPayload['pluginPairingCandidates']>;
+    bind(input: unknown): Promise<void>;
+    has(id: string): boolean;
+    unbind(id: string): Promise<void>;
+    unbindForBot(botId: string): Promise<void>;
+    lanes(id: string): Promise<BotImConnectionLanesPayload>;
+    manageLane(id: string, sessionId: string, action: 'reset' | 'archive'): Promise<BotImConnectionLanesPayload>;
+  };
+}
+
+let pluginConnections: BotImConnectionRuntimeDeps['pluginConnections'];
 
 export async function readBotProfileStatus(botId: string): Promise<string | null> {
   const [row] = await getDbClient()
@@ -49,9 +67,15 @@ const runtime = createTeammateImRuntime({
   directDeliveryDirectory, clearDirectDeliveries, readWechatChannelSettings,
   writeWechatBinding: (botId, check) => writeWechatCompanionBinding(botId, undefined, check),
   updateRoutingIdentity: (id, botContextId, check) => { check(); return updateBotImConnectionRecord(id, { botContextId }); },
+  pluginConnectionViews: botId => pluginConnections ? {
+    pluginConnections: pluginConnections.list(botId),
+    pluginPairingCandidates: pluginConnections.pairingCandidates(),
+    pluginGroupToolsSupported: PLUGIN_IM_GROUP_TOOLS_SUPPORTED,
+  } : {},
+  unbindPluginConnectionsForBot: async botId => { await pluginConnections?.unbindForBot(botId); },
   onConnectionsChanged(payload) {
     for (const win of BrowserWindow.getAllWindows()) {
-      if (win.isDestroyed()) continue;
+      if (!isTrustedAppRendererWindow(win)) continue;
       try {
         win.webContents.send(BOT_IM_CONNECTION_CHANGED_EVENT, payload);
       } catch {
@@ -66,7 +90,7 @@ const runtime = createTeammateImRuntime({
 });
 
 export const {
-  beginBotImRetirement, buildBotImConnectionListPayload,
+  regionalTeammates, beginBotImRetirement, buildBotImConnectionListPayload,
   startBotImConnections, getBotIMessageDirectTarget, getBotIMessageLaneTarget,
   getBotImConnectionOrchestrator, getBotFeishuTransport, findBotImConnectionByIdentity,
   assertBotImConnectionAddable, listTeammateIMessageGroups,
@@ -76,8 +100,11 @@ export const {
   __testing,
 } = runtime;
 
+export const broadcastBotImConnectionsChanged = runtime.broadcast;
+
 const regionalScope = (channel: () => string | null | undefined) => regionalClientGate.enabled() ? channel() ?? null : null;
-export function configureBotImConnectionRuntime(next: BotImConnectionRuntimeDeps): void {
+export function configureBotImConnectionRuntime({ pluginConnections: plugins, ...next }: BotImConnectionRuntimeDeps): void {
+  pluginConnections = plugins;
   runtime.configureBotImConnectionRuntime({
     ...next,
     create: record => regionalClientGate.wrapTeammate(record.channel, next.create(record), () =>
@@ -97,9 +124,16 @@ export const removeBotImConnectionsForBot = (botId: string) =>
 export { parseBotImConnectionAddInput };
 
 const laneOptions = () => ({ knownGroups: (record: BotImConnectionRecord) => runtime.listKnownGroups(record) });
-export const listBotImConnectionLanesForSettings = (id: string) => listBotImConnectionLanes(id, laneOptions());
+const resetBuiltInLane = regionalTeammates.guard((id: string, sessionId: string) =>
+  resetBotImConnectionLane(id, sessionId, laneOptions()));
+const archiveBuiltInLane = regionalTeammates.guard((id: string, sessionId: string) =>
+  archiveBotImConnectionLane(id, sessionId, laneOptions()));
+
+export const listBotImConnectionLanesForSettings = (id: string) =>
+  pluginConnections?.has(id) ? pluginConnections.lanes(id) : listBotImConnectionLanes(id, laneOptions());
 export const resetBotImConnectionLaneForSettings = (id: string, sessionId: string) =>
-  resetBotImConnectionLane(id, sessionId, laneOptions());
+  pluginConnections?.has(id)
+    ? pluginConnections.manageLane(id, sessionId, 'reset') : resetBuiltInLane(id, sessionId);
 
 let ipcRegistered = false;
 export function registerBotImConnectionIpc(): void {
@@ -111,6 +145,10 @@ export function registerBotImConnectionIpc(): void {
   });
   ipcMain.handle('botImConnection:add', (e, payload) => {
     assertTrustedAppRendererEvent(e);
+    if (payload?.channel === 'plugin') {
+      if (!pluginConnections) throwIpcError('UNSUPPORTED_CAPABILITY', 'IM_PLUGIN_BINDING_UNAVAILABLE');
+      return pluginConnections.bind(payload).then(() => buildBotImConnectionListPayload());
+    }
     return addBotImConnection(parseBotImConnectionAddInput(payload));
   });
   ipcMain.handle('botImConnection:get-imessage-config', (e, payload) => {
@@ -127,6 +165,9 @@ export function registerBotImConnectionIpc(): void {
     assertTrustedAppRendererEvent(e);
     const id = (payload as { id?: unknown } | null)?.id;
     if (!isBotImConnectionId(id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
+    if (pluginConnections?.has(id)) {
+      return pluginConnections.unbind(id).then(() => ({ ...buildBotImConnectionListPayload(), archivedSessionIds: [] }));
+    }
     return removeBotImConnection(id);
   });
   ipcMain.handle('botImConnection:list-groups', (e, payload) => {
@@ -187,7 +228,9 @@ export function registerBotImConnectionIpc(): void {
     if (typeof p.sessionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,200}$/.test(p.sessionId)) {
       throwIpcError('INVALID_PARAMS', 'sessionId is invalid');
     }
-    return archiveBotImConnectionLane(p.id, p.sessionId, laneOptions()).catch((error: unknown) => {
+    const operation = pluginConnections?.has(p.id)
+      ? pluginConnections.manageLane(p.id, p.sessionId, 'archive') : archiveBuiltInLane(p.id, p.sessionId);
+    return operation.catch((error: unknown) => {
       if (isIpcError(error)) throw error;
       if (error instanceof Error && (error.message === 'ARCHIVE_CAPACITY_REACHED' || error.message === 'OWNER_CHANGED')) {
         throwIpcError('PRECONDITION_FAILED', error.message);

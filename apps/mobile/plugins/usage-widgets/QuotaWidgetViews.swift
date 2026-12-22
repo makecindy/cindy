@@ -67,6 +67,23 @@ struct TubeView: View {
       RoundedRectangle(cornerRadius: radius, style: .circular)
         .strokeBorder(source.emphasized ? WidgetPalette.ink2 : WidgetPalette.ink4, lineWidth: source.emphasized ? 1 : 0.5)
     }
+    .background {
+      let layers = min(2, max(0, (source.accountCount ?? 1) - 1))
+      ForEach((0..<layers).reversed(), id: \.self) { index in
+        let layer = CGFloat(index + 1)
+        RoundedRectangle(cornerRadius: radius, style: .circular)
+          .fill(WidgetPalette.wellBottom)
+          .overlay(RoundedRectangle(cornerRadius: radius, style: .circular)
+            .strokeBorder(WidgetPalette.ink4, lineWidth: 0.8))
+          .scaleEffect(1 - 0.08 * layer)
+          .offset(x: (width < 25 ? 3 : 4) * layer)
+          .clipShape(Path { path in
+            let rect = CGRect(x: 0, y: 0, width: width, height: height)
+            path.addRect(rect.insetBy(dx: -12, dy: 0))
+            path.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius))
+          }, style: FillStyle(eoFill: true))
+      }
+    }
     .background(alignment: .bottom) {
       if let tint, fraction > 0 {
         Ellipse()
@@ -167,6 +184,13 @@ struct SourceColumn: View {
   var coarseWhen = false
   var creditHeader = false
 
+  @ViewBuilder private var count: some View {
+    if let label = source.countLabel {
+      Text(label).font(.system(size: 10, weight: .medium)).monospacedDigit()
+        .foregroundStyle(WidgetPalette.ink2).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+    }
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       SourceValue(source: source, size: valueSize, unitSize: unitSize)
@@ -176,13 +200,18 @@ struct SourceColumn: View {
       Group {
         if stacked {
           VStack(spacing: 4) {
-            LogoMark(source: source, size: nameSize + 1.5).foregroundStyle(WidgetPalette.ink)
-            Text(source.name).lineLimit(1).truncationMode(.tail)
+            HStack(spacing: 2) {
+              LogoMark(source: source, size: nameSize + 1.5).foregroundStyle(WidgetPalette.ink)
+              count
+            }
+            Text(source.name).lineLimit(1).minimumScaleFactor(0.75).truncationMode(.tail)
+              .frame(height: nameSize + 2)
           }
         } else {
           HStack(spacing: 3) {
             LogoMark(source: source, size: 10).foregroundStyle(WidgetPalette.ink)
-            Text(source.name).lineLimit(1).truncationMode(.tail)
+            Text(source.name).lineLimit(1).minimumScaleFactor(0.8).truncationMode(.tail)
+            count
           }
         }
       }
@@ -292,14 +321,16 @@ struct QuotaWidgetView: View {
       .padding(EdgeInsets(top: 16, leading: 14, bottom: 14, trailing: 14))
     default:
       let list = Array(sources.prefix(6))
+      let stacked = list.count > 4 && list.contains { $0.countLabel != nil }
       let stale = format.staleLabel(minimumHours: 6)
       VStack(spacing: 0) {
         if let stale { StaleLine(text: stale).padding(.horizontal, 4).padding(.bottom, 4) }
         Spacer(minLength: 0)
         HStack(alignment: .top, spacing: 0) {
           ForEach(list) { source in
-            SourceColumn(source: source, format: format, tubeWidth: 28, tubeHeight: stale == nil ? 72 : 54,
-                         valueSize: 18, unitSize: 11, creditHeader: list.contains { $0.reserve && $0.value != nil && $0.unit != nil })
+            SourceColumn(source: source, format: format, tubeWidth: 28,
+                         tubeHeight: (stale == nil ? 72 : 54) - (stacked ? 20 : 0),
+                         valueSize: 18, unitSize: 11, stacked: stacked, creditHeader: list.contains { $0.reserve && $0.value != nil && $0.unit != nil })
           }
         }
       }

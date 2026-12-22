@@ -1,3 +1,5 @@
+import { currentWorktreeProbeSignal } from './worktreeProbeQueue.js';
+import { startWorktreeProbeMetric } from './worktreeProbeDemand.js';
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { statSync } from 'node:fs';
@@ -20,6 +22,7 @@ import {
   recordGitProcessObserved,
 } from './gitAvailabilityState';
 import { listWin32ProcessesNative } from '../utils/win32NativeProbe';
+import { backgroundWorktreeCommand, isWorktreeProbe } from './worktreeProbeQueue.js';
 
 export { getGitAvailableEpoch };
 
@@ -103,6 +106,7 @@ export class GitExecError extends Error {
 
 export interface GitExecOpts {
   disableAutoMaintenance?: boolean;
+  enableLongPaths?: boolean;
   disableFsMonitor?: boolean;
   reuseBuiltinFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
@@ -354,11 +358,16 @@ function execFileOnce(
         || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
         throw new Error('Invalid POSIX Git file creation mask');
       }
+      const program = posixUmask === undefined ? 'git' : '/bin/sh';
+      const gitArgs = posixUmask === undefined
+        ? [...args]
+        : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args];
+      const { command, prefix } = isWorktreeProbe()
+        ? backgroundWorktreeCommand(program)
+        : { command: program, prefix: [] };
       child = (process.platform === 'win32' ? execFile : execDetachedGit)(
-        posixUmask === undefined ? 'git' : '/bin/sh',
-        posixUmask === undefined
-          ? [...args]
-          : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args],
+        command,
+        [...prefix, ...gitArgs],
         spawnOptions,
         (err, stdout, stderr) => {
           if (timedOut) {
@@ -407,6 +416,9 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) {
+        child.once('close', startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
+          : args.includes('worktree') && args.includes('list') ? 'worktree list'
+            : args.includes('status') ? 'status' : 'git other'));
         if (lowPriority) {
           try {
             os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
@@ -720,6 +732,10 @@ export async function gitExec(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
+  const probeSignal = currentWorktreeProbeSignal();
+  if (probeSignal) {
+    opts = { ...opts, signal: opts?.signal ? AbortSignal.any([opts.signal, probeSignal]) : probeSignal };
+  }
   const admission = worktreeAdmission.getStore();
   const assertCurrent = admission?.assertCurrent;
   if (assertCurrent) {
@@ -746,6 +762,9 @@ export async function gitExec(
   const prefixArgs: string[] = [];
   if (opts?.disableAutoMaintenance) {
     prefixArgs.push('-c', 'gc.auto=0', '-c', 'maintenance.auto=false');
+  }
+  if (opts?.enableLongPaths && process.platform === 'win32') {
+    prefixArgs.push('-c', 'core.longpaths=true');
   }
   if (opts?.disableFsMonitor) {
     prefixArgs.push('-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false');

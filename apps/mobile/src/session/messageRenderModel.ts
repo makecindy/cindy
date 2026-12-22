@@ -24,7 +24,6 @@ import { normalizeRemoteMessages, type NormalizedRemoteMessage } from '@/session
 import type { RemoteMessage } from '@/session/types';
 import {
   buildSubagentAwareRenderItems,
-  buildSubagentResultMeta,
   hasSubagentMessages,
 } from '@/session/subagentGrouping';
 
@@ -111,7 +110,7 @@ export function buildMobileMessageRenderItems(
   }
   collapseConsecutiveAutoResumeCards(normalized);
   const items = hasSubagentMessages(normalized)
-    ? buildSubagentAwareRenderItems(normalized, buildSubagentResultMeta(messages), options)
+    ? buildSubagentAwareRenderItems(normalized, messages, options)
     : buildMessageRenderItems(normalized, options, taskUpdates);
   return items.filter(item => !isHiddenSyntheticTriggerItem(item)
     || (options.keepHiddenTurnBoundaries && isHiddenTurnBoundary(item)));

@@ -26,6 +26,8 @@ export function computeToolchainThreadCapEnv(
     VITEST_MAX_FORKS: String(threads),
     VITEST_MAX_THREADS: String(threads),
     CARGO_BUILD_JOBS: String(threads),
+    GOMAXPROCS: String(threads),
+    RAYON_NUM_THREADS: String(threads),
   };
   if (platform !== 'win32') {
     desired.MAKEFLAGS = `-j${threads}`;

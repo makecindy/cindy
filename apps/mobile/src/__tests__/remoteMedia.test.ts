@@ -28,7 +28,7 @@ describe("mobile remote media", () => {
     expect(retainLocalVideo).not.toHaveBeenCalled(); expect(presignGet).not.toHaveBeenCalled();
     expect(isResolvedRemoteMediaFresh(result)).toBe(true);
     const releaseA = result.protectLocalFile!(), releaseB = result.protectLocalFile!();
-    releaseA(); releaseA(); expect(close).not.toHaveBeenCalled();
+    releaseA(); releaseA(); result.closeUnusedStream!(); expect(close).not.toHaveBeenCalled();
     releaseB(); expect(close).toHaveBeenCalledOnce();
     expect(isResolvedRemoteMediaFresh(result)).toBe(false);
   });
@@ -181,6 +181,16 @@ describe("mobile remote media", () => {
     expect(mediaLoadFailureKey(new Error('[DEVICE_LINK_NOT_CONNECTED]'))).toBe('message.lightbox.deviceOffline');
     expect(mediaLoadFailureKey(new Error('ENOENT /private/user.png'))).toBe('message.lightbox.loadFailed');
     expect(mediaLoadFailureKey(new Error('timeout'))).toBe('message.lightbox.loadFailed');
+  });
+  it('classifies the remote media Agent-Net failure from the transported error message', () => {
+    expect(mediaLoadFailureKey(new Error('media:fetch IPC_ERROR: AGENT_NET_MEDIA_PEER_UNAVAILABLE')))
+      .toBe('message.lightbox.agentNetUnavailable');
+    const failure = { code: 'AGENT_NET_MEDIA_PEER_UNAVAILABLE' };
+    expect(mediaLoadFailureKey(failure)).toBe('message.lightbox.agentNetUnavailable');
+    expect(mediaLoadFailureKey(failure, 'thumbnail')).toBe('message.lightbox.checkAgentNet');
+    expect(mediaLoadFailureKey({ code: 'MEDIA_SOURCE_MISSING' }, 'thumbnail')).toBe('message.lightbox.sourceMissing');
+    expect(mediaLoadFailureKey(new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE_SUFFIX')))
+      .toBe('message.lightbox.loadFailed');
   });
   it("accepts inline audio and video data URLs for the media player", () => {
     expect(isDirectPreviewableMediaUrl("https://example.com/a.mp4")).toBe(true);

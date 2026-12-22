@@ -47,6 +47,25 @@ describe('remote sync task runner', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['ack', 'slow', 'cancel', 'error'] as const)('runs the slow subscription callback at most once (%s)', async outcome => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let ack = false;
+    const slow = vi.fn(() => { if (outcome === 'error') throw new Error('read failed'); });
+    const waiting = waitForCachedSubscription(controller, true, Promise.resolve(), () => ack, slow);
+    const result = waiting.catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(slow).not.toHaveBeenCalled();
+    if (outcome === 'cancel') controller.abort();
+    if (outcome === 'ack') ack = true;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(slow).toHaveBeenCalledTimes(outcome === 'slow' || outcome === 'error' ? 1 : 0);
+    if (outcome === 'error') await expect(result).resolves.toBe('read failed');
+    else if (outcome === 'cancel') await expect(result).resolves.toContain('superseded');
+    else await expect(result).resolves.toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('shares one successful peer reopen across staggered retries in the same sync run', async () => {
     const reopen = vi.fn(async () => undefined);
     const coordinator = createRemoteSyncReopenCoordinator(reopen);

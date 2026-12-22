@@ -1,3 +1,10 @@
+export const AUTO_REVIEW_LEAD_REVOKED = Symbol("autoReviewLeadRevoked");
+
+export interface OrcaLeadRevocation {
+  readonly workerSessionId: string;
+  readonly scope: string;
+}
+
 export type AutoReviewUserIntent =
   | string
   | {
@@ -5,6 +12,7 @@ export type AutoReviewUserIntent =
       readonly currentUserMessage: string;
       readonly historyOmitted?: true;
       readonly currentUserReferences?: AutoReviewUserReferences;
+      readonly [AUTO_REVIEW_LEAD_REVOKED]?: OrcaLeadRevocation;
     };
 
 export interface AutoReviewUserReferences {
@@ -38,6 +46,13 @@ export function splitAutoReviewUserReferences(intent: AutoReviewUserIntent): {
   return sharedProjection().splitReferences(intent);
 }
 
+export function withAutoReviewUserReferences(
+  intent: AutoReviewUserIntent,
+  references: unknown,
+): AutoReviewUserIntent {
+  return sharedProjection().withReferences(intent, references);
+}
+
 export function verifiedOwnerRequestText(receipt: unknown): string | undefined {
   return sharedProjection().verifiedOwnerRequestText(receipt);
 }
@@ -48,6 +63,8 @@ function sharedProjection(): ReturnType<typeof createAutoReviewIntentProjection>
 }
 
 export interface AutoReviewHistoryMessage {
+  rowid?: number;
+  inheritedFromLead?: true;
   clientId: string;
   role: string;
   content: unknown;
@@ -115,6 +132,16 @@ export function createAutoReviewIntentProjection() {
       len >= 3 &&
       segments[len - 3] === "cindy-media" &&
       segments[len - 2] === "blobs" &&
+      ATTACHMENT_PATH_SAFE_SEGMENT_RE.test(segments[len - 1]!) &&
+      segments[len - 1]!.includes(".")
+    ) {
+      return true;
+    }
+    if (
+      len >= 4 &&
+      segments[len - 4] === "cindy-media" &&
+      segments[len - 3] === "blobs" &&
+      /^[0-9a-f]{2}$/i.test(segments[len - 2]!) &&
       ATTACHMENT_PATH_SAFE_SEGMENT_RE.test(segments[len - 1]!) &&
       segments[len - 1]!.includes(".")
     ) {
@@ -382,6 +409,10 @@ export function createAutoReviewIntentProjection() {
     if (current?.clientId) texts.set(current.clientId, current.text);
     for (const message of history) {
       if (message.role !== "user" || !message.clientId) continue;
+      if (isSharedGuest(message)) {
+        texts.delete(message.clientId);
+        continue;
+      }
       const meta = message.agentMeta;
       if (
         typeof meta?.autoReviewUserText === "string" &&
@@ -438,26 +469,57 @@ export function createAutoReviewIntentProjection() {
     return value.text;
   }
 
+  function isSameHistoryRow(
+    a: AutoReviewHistoryMessage,
+    b: AutoReviewHistoryMessage | undefined,
+  ): boolean {
+    if (!b) return false;
+    if (a === b) return true;
+    if (typeof a.rowid === "number" && typeof b.rowid === "number") {
+      return a.rowid === b.rowid;
+    }
+    return a.clientId === b.clientId;
+  }
+
+  function hasAmbiguousAnswer(
+    entries: ReadonlyArray<{ message: AutoReviewHistoryMessage; at: number }>,
+  ): boolean {
+    const counts = new Map<number, number>();
+    for (const entry of entries) {
+      counts.set(entry.at, (counts.get(entry.at) ?? 0) + 1);
+    }
+    return entries.some(
+      (entry) =>
+        interactionAnswer(entry.message) !== null &&
+        counts.get(entry.at)! > 1,
+    );
+  }
+
   function ambiguousAnswers(
     history: readonly AutoReviewHistoryMessage[],
     current?: { clientId: string; text: string },
   ): boolean {
     const paired = pairedAsyncReplyTexts(history, current);
-    const active = history.filter((message) => !isSupersededInteraction(message, paired));
-    const counts = new Map<number, number>();
-    const times = active.map(
-      (message, index) =>
-        interactionAnswer(message)?.acceptedAt ?? message.createdAt ?? index,
-    );
-    times.forEach((at) => counts.set(at, (counts.get(at) ?? 0) + 1));
-    return active.some(
-      (message, index) =>
-        interactionAnswer(message) !== null && counts.get(times[index]!)! > 1,
-    );
+    const active = history
+      .filter((message) => !isSupersededInteraction(message, paired))
+      .map((message, index) => ({
+        message,
+        at:
+          interactionAnswer(message)?.acceptedAt ?? message.createdAt ?? index,
+      }));
+    return hasAmbiguousAnswer(active);
+  }
+
+  function hasSharedTaskAuthor(meta: Record<string, unknown> | null | undefined): boolean {
+    return meta != null && Object.hasOwn(meta, "sharedTaskAuthor");
+  }
+
+  function isSharedGuest(message: AutoReviewHistoryMessage): boolean {
+    return message.role === "user" && hasSharedTaskAuthor(message.agentMeta);
   }
 
   function isSynthetic(message: AutoReviewHistoryMessage): boolean {
-    if (message.role !== "user") return false;
+    if (message.role !== "user" || isSharedGuest(message)) return false;
     const meta = message.agentMeta;
     const receipt = meta?.autoReviewUserText;
     return !!(meta?.autoResume || meta?.contextRebuild ||
@@ -466,11 +528,103 @@ export function createAutoReviewIntentProjection() {
           (receipt.kind === "delegated-continuation" && verifiedOwnerRequestText(receipt) === undefined))));
   }
 
+  function findLastNonRestartTurnStart(
+    history: readonly AutoReviewHistoryMessage[],
+  ): AutoReviewHistoryMessage | undefined {
+    const ordered = history
+      .map((message, index) => ({ message, index, at: message.createdAt ?? index }))
+      .sort((a, b) => a.at - b.at || a.index - b.index);
+    for (let index = ordered.length - 1; index >= 0; index -= 1) {
+      const { message } = ordered[index]!;
+      if (message.role !== "user") continue;
+      const meta = message.agentMeta;
+      if (meta?.delivery === "steer") continue;
+      if (meta?.autoResume || meta?.contextRebuild) continue;
+      const receipt = meta?.autoReviewUserText;
+      if (
+        receipt &&
+        typeof receipt === "object" &&
+        "kind" in receipt &&
+        receipt.kind === "delegated-continuation" &&
+        "interrupted" in receipt &&
+        receipt.interrupted === true
+      ) {
+        continue;
+      }
+      return message;
+    }
+    return undefined;
+  }
+
+  function isThirdPartyMeta(meta: Record<string, unknown> | null | undefined): boolean {
+    return Boolean(
+      meta?.sourcePlugin ||
+      hasSharedTaskAuthor(meta) ||
+      meta?.feishuGuestScope ||
+      meta?.channelGuestInput,
+    );
+  }
+
+  function isScopedTurnStart(message: AutoReviewHistoryMessage): boolean {
+    if (message.role !== "user") return false;
+    const meta = message.agentMeta;
+    if (isThirdPartyMeta(meta)) return true;
+    const receipt = meta?.autoReviewUserText;
+    if (!receipt || typeof receipt !== "object" || !("kind" in receipt)) return false;
+    if (receipt.kind === "agent-request") return true;
+    return receipt.kind === "delegated-continuation" && verifiedOwnerRequestText(receipt) !== undefined;
+  }
+
   function restoreAutoReviewUserIntent(
     history: readonly AutoReviewHistoryMessage[],
     current?: { clientId: string; content: unknown; authoredText?: string },
+    options?: {
+      interruptedTurnContinuation?: boolean;
+      latestTurnStart?: AutoReviewHistoryMessage;
+      routineIntent?: string;
+    },
   ): AutoReviewUserIntent {
-    history = history.filter((message) => !isSynthetic(message));
+    const interruptedTurn = options?.interruptedTurnContinuation === true;
+    const resolvedTurnStart = interruptedTurn
+      ? (options?.latestTurnStart ?? findLastNonRestartTurnStart(history))
+      : undefined;
+    const routineBoundary =
+      interruptedTurn && options?.routineIntent !== undefined && resolvedTurnStart
+        ? resolvedTurnStart
+        : undefined;
+    const scopedTurnStart =
+      interruptedTurn && !routineBoundary && resolvedTurnStart && isScopedTurnStart(resolvedTurnStart)
+        ? resolvedTurnStart
+        : undefined;
+    const activeBoundary = routineBoundary ?? scopedTurnStart;
+    history = history.filter(
+      (message) => !isSynthetic(message) || isSameHistoryRow(message, activeBoundary),
+    );
+    if (
+      activeBoundary &&
+      !history.some((message) => isSameHistoryRow(message, activeBoundary))
+    ) {
+      const boundaryAt = activeBoundary.createdAt;
+      const boundaryRowid = activeBoundary.rowid;
+      const insertAt =
+        typeof boundaryAt === "number"
+          ? history.findIndex((message) => {
+              const messageAt = interactionAnswer(message)?.acceptedAt ?? message.createdAt;
+              if (typeof messageAt !== "number") return false;
+              if (messageAt > boundaryAt) return true;
+              if (messageAt !== boundaryAt) return false;
+              if (message.inheritedFromLead && !activeBoundary.inheritedFromLead) return false;
+              if (typeof boundaryRowid === "number" && typeof message.rowid === "number") {
+                return message.rowid > boundaryRowid;
+              }
+              return message.agentMeta?.delivery === "steer";
+            })
+          : -1;
+      history =
+        insertAt >= 0
+          ? [...history.slice(0, insertAt), activeBoundary, ...history.slice(insertAt)]
+          : [...history, activeBoundary];
+    }
     let intent: AutoReviewUserIntent = "";
     let replayed = false;
     let omitted = false;
@@ -491,8 +645,18 @@ export function createAutoReviewIntentProjection() {
           interactionAnswer(message)?.acceptedAt ?? message.createdAt ?? index,
       }))
       .sort((a, b) => a.at - b.at || a.index - b.index);
-    if (ambiguousAnswers(history, currentPair)) return "";
-    for (let index = 0; index < ordered.length; index++) {
+    const boundaryIndex = activeBoundary
+      ? ordered.findIndex(({ message }) => isSameHistoryRow(message, activeBoundary))
+      : -1;
+    const effectiveStart =
+      boundaryIndex >= 0
+        ? ordered.findIndex((entry) => entry.at >= ordered[boundaryIndex]!.at)
+        : 0;
+    if (hasAmbiguousAnswer(effectiveStart > 0 ? ordered.slice(effectiveStart) : ordered)) {
+      return "";
+    }
+    const startLoopIndex = boundaryIndex >= 0 ? boundaryIndex : 0;
+    for (let index = startLoopIndex; index < ordered.length; index++) {
       const { message } = ordered[index]!;
       if (message.role === "ask_user" || message.role === "plan_review") {
         const answer = interactionAnswer(message);
@@ -506,31 +670,56 @@ export function createAutoReviewIntentProjection() {
         continue;
       }
       if (message.role !== "user") continue;
+      if (isSharedGuest(message)) {
+        intent = "";
+        if (current?.clientId && message.clientId === current.clientId) replayed = true;
+        continue;
+      }
       if (current && message.clientId === current.clientId) {
         const receipt = message.agentMeta?.autoReviewUserText;
         if ((typeof receipt === "string" ? receipt : verifiedOwnerRequestText(receipt)) !== latest) return "";
         replayed = true;
       }
+      if (routineBoundary && index === boundaryIndex) {
+        intent = options!.routineIntent!.trim() ? compactCurrentUserIntent(options!.routineIntent!) : "";
+        omitted = false;
+        continue;
+      }
       const meta = message.agentMeta;
       const receipt = meta?.autoReviewUserText;
       const isAgentRequestReceipt =
-        receipt !== null && typeof receipt === "object" && "kind" in receipt
-        && (receipt.kind === "agent-request" || receipt.kind === "delegated-continuation");
+        receipt !== null && typeof receipt === "object" && "kind" in receipt &&
+        (receipt.kind === "agent-request" || receipt.kind === "delegated-continuation");
+      const isAtScopedBoundary = Boolean(scopedTurnStart && index === boundaryIndex);
+      const isThirdPartyTurn = interruptedTurn && isThirdPartyMeta(meta);
+      if (isThirdPartyTurn) {
+        if (isAtScopedBoundary) {
+          intent = "";
+          omitted = false;
+        }
+        continue;
+      }
       const text = typeof receipt === "string" ? receipt
-        : !meta?.sourcePlugin && !meta?.sharedTaskAuthor ? verifiedOwnerRequestText(receipt) : undefined;
+        : !isThirdPartyMeta(meta) ? verifiedOwnerRequestText(receipt) : undefined;
       if (typeof text === "string" && text.startsWith("[UI_ACTION_TRIGGER]"))
         omitted = true;
       if (
         typeof text !== "string" ||
         !["turn", "steer"].includes(String(meta?.delivery))
       ) {
-        if (!isAgentRequestReceipt) {
+        if (!isAgentRequestReceipt || isAtScopedBoundary) {
           intent = "";
+          if (isAtScopedBoundary) omitted = false;
         }
         continue;
       }
       const isVerbatimReceiptText = typeof receipt === "string" && message.content === receipt;
-      if (!isVerbatimReceiptText && readAutoReviewUserText(message.content) === null) intent = "";
+      if (isAtScopedBoundary) {
+        intent = "";
+        omitted = false;
+      } else if (!isVerbatimReceiptText && readAutoReviewUserText(message.content) === null) {
+        intent = "";
+      }
       intent = appendAutoReviewUserIntent(intent, text);
     }
     if (replayed || !current) return withOmission(intent, omitted);
@@ -564,6 +753,11 @@ export function createAutoReviewIntentProjection() {
     };
     const times = new Set<number>();
     for (const m of [...history].sort((a, b) => eventTime(a) - eventTime(b))) {
+      if (isSharedGuest(m)) {
+        intent = "";
+        omitted = true;
+        continue;
+      }
       const receipt = m.agentMeta?.autoReviewUserText;
       const authored =
         typeof receipt === "string" ||
@@ -593,8 +787,7 @@ export function createAutoReviewIntentProjection() {
           omitted = true;
         }
       } else if (m.role === "user") {
-        const relayed = !m.agentMeta?.sourcePlugin && !m.agentMeta?.sharedTaskAuthor
-          ? verifiedOwnerRequestText(receipt) : undefined;
+        const relayed = !m.agentMeta?.sourcePlugin ? verifiedOwnerRequestText(receipt) : undefined;
         if (typeof receipt === "string" && receipt.startsWith("[UI_ACTION_TRIGGER]"))
           omitted = true;
         if (
@@ -638,7 +831,11 @@ export function createAutoReviewIntentProjection() {
     verifiedOwnerRequestText,
     restore: restoreAutoReviewUserIntent,
     ambiguousAnswers,
+    isSharedGuest,
     isSynthetic,
+    isScopedTurnStart,
+    isThirdPartyMeta,
+    findLatestTurnStart: findLastNonRestartTurnStart,
     reviewState,
     withOmission,
     review: (history: readonly AutoReviewHistoryMessage[], complete = true) => {

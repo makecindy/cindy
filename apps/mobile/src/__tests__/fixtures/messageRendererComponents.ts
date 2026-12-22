@@ -6,7 +6,6 @@ import ts from 'typescript';
 import { i18n } from '@/i18n';
 import { logUnhandledRenderItem } from '@/session/assertNever';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
-import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
 import { formatLocalizedDuration } from '@/session/sessionDurationFormat';
 import { iconSize, iconStroke, lightColors } from '@/theme/tokens';
@@ -44,7 +43,7 @@ export function collaborationRenderer() {
   const state = { accountGeneration: 1 };
   const declarations = ['RenderItemView', 'SubagentCard', 'CollabCardShell', 'FoldablePanel', 'Rail', 'OrcaCollabCard', 'agentTaskStatusLabel']
     .map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
-  const bindings = { useMemo: React.useMemo, useState: React.useState, useEffect: React.useEffect, useCallback: React.useCallback, useContext: React.useContext, ProcessDisclosureViewport, useTranslation, i18n, View, Text, useTheme: () => ({ colors: lightColors }),
+  const bindings = { useId: React.useId, useMemo: React.useMemo, useState: React.useState, useEffect: React.useEffect, useCallback: React.useCallback, useContext: React.useContext, TurnTopAnchorReleaseContext: React.createContext(null), useTranslation, i18n, View, Text, useTheme: () => ({ colors: lightColors }),
     useThemedStyles: () => ({}), makeStyles: () => ({}),
     useAuth: () => ({ accountGeneration: state.accountGeneration }),
     useRecyclingState: React.useState, useFoldableExpandedState,

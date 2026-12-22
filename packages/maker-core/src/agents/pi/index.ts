@@ -1,4 +1,4 @@
-import { runProjectQuery } from '../shared/project-query.js';
+import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
@@ -95,7 +95,7 @@ import {
   projectPiRequestDiagnostics,
   CINDY_BRIDGE_EXTENSION_SOURCE } from './cindy-bridge-source.js';
 import { nativeProviderAdapterAliases } from './native-provider-adapter-source.js';
-import { parsePiNativeRuntimeSettings, resolvePiNativeReserve, type PiNativeRuntimeSettings } from './native-runtime-settings.js';
+import { PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS, PI_NATIVE_DEFAULT_RESERVE_TOKENS, parsePiNativeRuntimeSettings, resolvePiNativeCompaction, resolvePiNativeReserve, type PiNativeRuntimeSettings } from './native-runtime-settings.js';
 import {
   CINDY_SUBAGENT_ENV,
   CINDY_SUBAGENT_EXTENSION_FILENAME,
@@ -218,6 +218,7 @@ import {
 } from './project-resource-assembly.js';
 import { applyPiBotSkillPolicy } from './bot-skill-policy.js';
 import { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from '../shared/managed-skill-policy.js';
+import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   DEVICE_HOSTED_PI_ENV,
   deviceHostedGhostRoster,
@@ -294,6 +295,9 @@ function isPiApprovalSurfaceAbsentReason(reason: unknown): boolean {
 type PiPendingPromptSettle = (resolveAs: 'allow' | 'deny' | 'unanswered', reason?: string) => void;
 
 const PI_PROVIDER_ID = 'cindy';
+const PI_RUNTIME_ROUTER_PROVIDER_ID = 'cindy-runtime-router';
+const PI_RUNTIME_ROUTER_MODEL_ID = 'selected-task';
+const PI_RUNTIME_ROUTER_COMPACTION_KEY = `${PI_RUNTIME_ROUTER_PROVIDER_ID}/${PI_RUNTIME_ROUTER_MODEL_ID}`;
 const NON_BYOM_PROVIDER_IDS = new Set([PI_PROVIDER_ID, 'xd', 'openai', 'anthropic']);
 
 function isExplicitPiGatewayProviderId(providerId: string | null | undefined): boolean {
@@ -1510,6 +1514,12 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
   return { text: textParts.join(' ').trim(), images };
 }
 
+export const PI_PROTECTED_RUNTIME_PROMPT = [
+  '<cindy-protected-runtime-directory>',
+  'Cindy keeps a per-session runtime directory holding read-only copies of the instructions and skills shown you, and only those copies are read-only — the originals in the project or working directory, including AGENTS.md and skills, stay editable whenever the task permissions allow edits, so do not create or modify files in the runtime directory and write working files in the task working directory or a system temporary directory.',
+  '</cindy-protected-runtime-directory>',
+].join('\n');
+
 export { piExtraDirsPrompt };
 
 interface FailedPiStartupCleanup {
@@ -1591,6 +1601,27 @@ export function buildPiSettingsJsonContent(
     ...(packages.length > 0 ? { packages: [...packages] } : {}),
   }, null, 2) + '\n';
 }
+
+type PiCompactionModelOverride = { reserveTokens: number; keepRecentTokens?: number };
+type PiCompactionModelOverrides = Record<string, PiCompactionModelOverride>;
+function piCompactionModelOverride(window: number, reserveTokens: number): PiCompactionModelOverride {
+  const threshold = window - reserveTokens;
+  return {
+    reserveTokens,
+    ...(threshold > 0 && threshold <= PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS
+      ? { keepRecentTokens: Math.floor(threshold / 2) }
+      : {}),
+  };
+}
+type PiRuntimeSettingsCompaction = {
+  reserveTokens?: number;
+  modelOverrides?: PiCompactionModelOverrides;
+  [key: string]: unknown;
+};
+type PiRuntimeSettingsObject = {
+  compaction?: PiRuntimeSettingsCompaction;
+  [key: string]: unknown;
+};
 
 const MAX_SUBAGENT_RUNNER_EXIT_ERRORS = 256;
 const MAX_INHERITED_NATIVE_CONTEXT_WINDOWS = 512;
@@ -1935,6 +1966,37 @@ export class PiAgent extends BaseAgent {
     );
   }
 
+  private applyPiRuntimeRouterCompactionOverride(
+    settings: PiRuntimeSettingsObject,
+    contextWindow: number | undefined,
+    routerOverride?: PiCompactionModelOverride,
+  ): PiRuntimeSettingsObject {
+    const existing = settings.compaction;
+    if (routerOverride) {
+      const compaction: PiRuntimeSettingsCompaction = existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? existing : {};
+      settings.compaction = {
+        ...compaction,
+        modelOverrides: { ...(compaction.modelOverrides ?? {}), [PI_RUNTIME_ROUTER_COMPACTION_KEY]: routerOverride },
+      };
+      return settings;
+    }
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return settings;
+    const overrides: PiCompactionModelOverrides = { ...(existing.modelOverrides ?? {}) };
+    const reserveTokens = existing.reserveTokens;
+    if (!overrides[PI_RUNTIME_ROUTER_COMPACTION_KEY] && typeof reserveTokens === 'number') {
+      const effectiveContextWindow = contextWindow && contextWindow > 0 ? contextWindow : 128_000;
+      overrides[PI_RUNTIME_ROUTER_COMPACTION_KEY] = piCompactionModelOverride(effectiveContextWindow, reserveTokens);
+    }
+    if (Object.keys(overrides).length > 0) {
+      settings.compaction = { ...existing, modelOverrides: overrides };
+    } else {
+      delete existing.modelOverrides;
+      settings.compaction = existing;
+    }
+    return settings;
+  }
+
   private async buildSettingsJsonPreservingUserKeys(
     settingsJsonPath: string,
     opts: {
@@ -1945,7 +2007,8 @@ export class PiAgent extends BaseAgent {
       piCompactionPct?: number;
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
-      compactionModelOverrides?: Record<string, { reserveTokens: number }>;
+      compactionModelOverrides?: PiCompactionModelOverrides;
+      routerCompactionOverride?: PiCompactionModelOverride;
     },
   ): Promise<string> {
     let built = this.buildCurrentPiSettingsJson(
@@ -1960,15 +2023,15 @@ export class PiAgent extends BaseAgent {
       built = JSON.stringify(settings, null, 2) + '\n';
     }
     if (opts.fileOps) {
+      const settings = JSON.parse(built);
       if (!opts.compactionModelOverrides) {
         const current = JSON.parse(await opts.fileOps.readFile(settingsJsonPath, 1_000_000));
-        const settings = JSON.parse(built);
         if (current.compaction?.modelOverrides) {
           settings.compaction = { ...settings.compaction, modelOverrides: current.compaction.modelOverrides };
         }
-        return JSON.stringify(settings, null, 2) + '\n';
       }
-      return built;
+      return JSON.stringify(this.applyPiRuntimeRouterCompactionOverride(
+        settings, opts.contextWindow, opts.routerCompactionOverride), null, 2) + '\n';
     }
     const readOrNull = async (file: string): Promise<string | null> => {
       try {
@@ -1989,7 +2052,8 @@ export class PiAgent extends BaseAgent {
       const overrides = JSON.parse(sessionContent).compaction?.modelOverrides;
       if (overrides) mergedSettings.compaction = { ...mergedSettings.compaction, modelOverrides: overrides };
     }
-    const merged = JSON.stringify(mergedSettings, null, 2) + '\n';
+    const merged = JSON.stringify(this.applyPiRuntimeRouterCompactionOverride(
+      mergedSettings, opts.contextWindow, opts.routerCompactionOverride), null, 2) + '\n';
     if (opts.disabledSkills) {
       return JSON.stringify(applyPiDisabledSkillSettings(JSON.parse(merged),
         currentDisabledSkillLaunchPaths(opts.disabledSkills)), null, 2) + '\n';
@@ -2007,6 +2071,7 @@ export class PiAgent extends BaseAgent {
       piCompactionPct?: number;
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
+      routerCompactionOverride?: PiCompactionModelOverride;
     } = {},
   ): Promise<void> {
     const settingsJsonPath = joinRemotePosixPath(agentHome, 'settings.json');
@@ -2040,6 +2105,7 @@ export class PiAgent extends BaseAgent {
       disabledSkills?: DisabledSkillLaunchSnapshot;
       omitGatewayModels?: boolean;
       allowedModelIds?: readonly string[];
+      selectedRuntimeModel?: { provider: string; id: string };
     } = {},
   ): Promise<{
     cacheRoutes: Map<string, PiCacheCompatibility>;
@@ -2234,13 +2300,14 @@ export class PiAgent extends BaseAgent {
     const modelsJsonPath = joinRemotePosixPath(agentHome, 'models.json');
     const modelsJsonContent = JSON.stringify({ providers }, null, 2) + '\n';
     const settingsJsonPath = joinRemotePosixPath(agentHome, 'settings.json');
-    const compactionModelOverrides: Record<string, { reserveTokens: number }> = {};
+    const compactionModelOverrides: PiCompactionModelOverrides = {};
     const addBudget = (provider: string, id: string, window: number, workingWindow?: number,
       source = provider, sourceModel = id) => {
       const effectiveWorkingWindow = opts.sessionContextWindowBudget ?? workingWindow;
       const pct = this.deps.resolveModelCompactionPct?.(source, sourceModel) ?? opts.piCompactionPct;
       const settings = JSON.parse(buildPiSettingsJsonContent(window, pct, [], effectiveWorkingWindow));
-      compactionModelOverrides[`${provider}/${id}`] = { reserveTokens: settings.compaction?.reserveTokens ?? 16_384 };
+      const reserveTokens = settings.compaction?.reserveTokens ?? PI_NATIVE_DEFAULT_RESERVE_TOKENS;
+      compactionModelOverrides[`${provider}/${id}`] = piCompactionModelOverride(window, reserveTokens);
     };
     for (const model of models) addBudget(PI_PROVIDER_ID, model.id, model.contextWindow,
       this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', model.id) ?? undefined,
@@ -2264,9 +2331,12 @@ export class PiAgent extends BaseAgent {
           budgetWindow, workingWindow, provider.sourceProviderId ?? provider.id, model.id);
       }
     }
+    const routerCompactionOverride = opts.selectedRuntimeModel
+      ? compactionModelOverrides[`${opts.selectedRuntimeModel.provider}/${opts.selectedRuntimeModel.id}`]
+      : undefined;
     const settingsJsonContent = await this.buildSettingsJsonPreservingUserKeys(
       settingsJsonPath,
-      { ...opts, compactionModelOverrides },
+      { ...opts, compactionModelOverrides, routerCompactionOverride },
     );
     const cacheRequestRulesContent = JSON.stringify(cacheRequestRules);
     const modelConfigHash = createHash('sha256').update(modelsJsonContent)
@@ -2374,6 +2444,14 @@ export class PiAgent extends BaseAgent {
     const logicalWorkingDir = hosted?.workingDir ?? opts.workingDir;
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !remote && !hosted && !opts[LOCAL_AGENT_CLIENT]
       ? opts.imProjectQuery : undefined;
+    const imQueryTools = imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '';
+    const filesystemReadTools = ['read', 'grep', 'find', 'ls'];
+    const snapshotHiddenTools = imQuery?.snapshot ? new Set(filesystemReadTools) : undefined;
+    const readOnlyToolNames = [
+      ...(snapshotHiddenTools ? [] : filesystemReadTools),
+      ...(imQuery ? ['cindy_request_worktree'] : []),
+      ...(imQueryTools ? [PROJECT_QUERY_TOOL.name] : []),
+    ];
     const hostedGuest = hosted?.guest === true;
     const nativeRecovery = !reviewMode && !remote && !opts.deviceHosted && opts.sessionId
       ? this.deps.nativeRecoveryObserver?.(opts.sessionId)
@@ -2904,6 +2982,7 @@ export class PiAgent extends BaseAgent {
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
         runtimeBinaryPath: sessionRuntimeBinaryPath,
+        selectedRuntimeModel: { provider: initialProvider, id: initialWireModel },
       });
       configHome = joinRemotePosixPath(
         agentHome,
@@ -2922,6 +3001,7 @@ export class PiAgent extends BaseAgent {
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
         runtimeBinaryPath: sessionRuntimeBinaryPath,
+        selectedRuntimeModel: { provider: initialProvider, id: initialWireModel },
         ...(guestOmitsGateway ? { omitGatewayModels: true } : {}),
         ...(hostedGuest ? { allowedModelIds: hosted?.guestProvider?.modelIds } : {}),
       },
@@ -3009,6 +3089,7 @@ export class PiAgent extends BaseAgent {
       ? undefined : startupDirectoryFingerprint;
     let directoryContextGeneration = 0;
     let queuedDirectoryDeclaration = false;
+    let retryHistoryInspectionPending = Boolean(opts.resumeSessionId);
     const invalidateDirectoryContext = () => {
       if (!hasDirectoryGrantHistory) return;
       directoryContextGeneration++;
@@ -3484,7 +3565,7 @@ export class PiAgent extends BaseAgent {
       }
     }
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
-    const ghostRosterPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
+    const ghostRosterPrompt = opts.remoteHostId || hardReadOnly || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
@@ -3499,6 +3580,7 @@ export class PiAgent extends BaseAgent {
       ['memoryIndex', makerMemoryIndex.trim()],
       ['user', reviewMode ? undefined : opts.botUserProfilePrompt?.trim()],
       ['user', reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt?.trim()],
+      ['directories', PI_PROTECTED_RUNTIME_PROMPT],
       ['directories', directorySnapshot.declaration
         ? 'Initial file access. Later permission and directory updates supersede this section.\n' + directorySnapshot.declaration
         : undefined],
@@ -3521,69 +3603,28 @@ export class PiAgent extends BaseAgent {
       }),
     });
 
-    const effectivePiBinaryPath = opts.remoteHostId
-      ? await (async (hostId: string): Promise<string> => {
-          const resolved = await this.deps.resolveRemotePiBinaryPath?.(hostId);
-          if (!resolved) {
-            throw new NotSupportedError('remotePiBinaryPath', {
-              supported: false,
-              reason: 'not-implemented',
-              message: 'remote pi sessions require resolveRemotePiBinaryPath — host must probe the remote pi binary',
-            });
-          }
-          return resolved;
-        })(opts.remoteHostId)
-      : sessionRuntimeBinaryPath!;
-
-    const planModeExtPath = opts.remoteHostId
-      ? joinRemotePosixPath(path.posix.dirname(effectivePiBinaryPath), 'examples', 'extensions', 'plan-mode', 'index.ts')
-      : path.join(path.dirname(effectivePiBinaryPath), 'examples', 'extensions', 'plan-mode', 'index.ts');
-    let planModeExtAvailable = false;
-    try {
-      planModeExtAvailable = (await statFile(planModeExtPath))?.isFile === true;
-    } catch {
-    }
-
-    const disabledSkillPaths = opts.remoteHostId || isolatedBotProfile(opts.botRuntimeProfile) || reviewMode || hostedGuest
-      ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
-    let disabledSkillLaunch = snapshotDisabledSkillLaunch(disabledSkillPaths);
-    const disabledSkillSnapshot = disabledSkillLaunch.identities;
-    const loadProjectResourcesInPlace = !reviewMode && !isolatedBotProfile(opts.botRuntimeProfile) && !opts.remoteHostId && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly;
-    let projectResourceAssembly = unavailablePiProjectResourceAssembly(
-      reviewMode ? 'review-mode-project-resources-disabled' : 'approval-resolver-unavailable',
-    );
-    if (!reviewMode && this.deps.resolvePiProjectTrustInput) {
+    const releaseStartupBridge = (): void => {
       try {
-        const trustInput = await this.deps.resolvePiProjectTrustInput({
-          ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
-          workingDir: opts.workingDir,
-          ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
-        });
-        projectResourceAssembly = await assembleApprovedPiProjectResources(trustInput, opts.workingDir);
-        projectResourceAssembly = filterPiDisabledProjectSkills(projectResourceAssembly, currentDisabledSkillLaunchPaths(disabledSkillLaunch));
-        if (!loadProjectResourcesInPlace) {
-          projectResourceAssembly = await stageApprovedPiProjectResources(projectResourceAssembly, configHome);
-        }
+        closeSessionInstance?.();
       } catch {
-        projectResourceAssembly = unavailablePiProjectResourceAssembly('approval-resolver-failed');
-        this.deps.logger.warn('pi project approval resolver failed closed', {
-          sessionId: opts.sessionId ?? null,
-        });
       }
-    }
-    this.deps.logger.debug('pi project resource assembly snapshot', {
-      sessionId: opts.sessionId ?? null,
-      status: projectResourceAssembly.diagnostic.status,
-      reason: projectResourceAssembly.diagnostic.reason,
-      approvalRevision: projectResourceAssembly.diagnostic.approvalRevision,
-      requestedSkillCount: projectResourceAssembly.diagnostic.requestedSkillCount,
-    });
-    const botSkillSelection = applyPiBotSkillPolicy(
-      reviewMode ? undefined : botRuntimeSkillPolicy(opts.botRuntimeProfile),
-      projectResourceAssembly,
-    );
-    projectResourceAssembly = botSkillSelection.projectAssembly;
+      closeSessionInstance = undefined;
+      try {
+        disposeSessionCtx?.();
+      } catch {
+      }
+      disposeSessionCtx = undefined;
+    };
 
+    let effectivePiBinaryPath: string;
+    let planModeExtPath: string;
+    let planModeExtAvailable = false;
+    let disabledSkillPaths: string[];
+    let disabledSkillLaunch: ReturnType<typeof snapshotDisabledSkillLaunch>;
+    let disabledSkillSnapshot: ReturnType<typeof snapshotDisabledSkillLaunch>['identities'];
+    let loadProjectResourcesInPlace: boolean;
+    let projectResourceAssembly: ReturnType<typeof unavailablePiProjectResourceAssembly>;
+    let botSkillSelection: ReturnType<typeof applyPiBotSkillPolicy>;
     let managedPackageResources: {
       extensions: string[];
       skills: Array<{ path: string; name: string; description?: string }>;
@@ -3591,76 +3632,11 @@ export class PiAgent extends BaseAgent {
       packageRoots: string[];
     } = { extensions: [], skills: [], promptTemplates: [], packageRoots: [] };
     let nativePackagePaths: PiNativePackageEntry[] = [];
-    if (!reviewMode && !opts.remoteHostId && !hostedGuest) {
-      if (this.deps.resolvePiNativePackagePaths) {
-        try {
-          nativePackagePaths = opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? [] : await this.deps.resolvePiNativePackagePaths();
-          await this.writePiRuntimeSettings(configHome, {
-            contextWindow: startupContextWindow,
-            workingContextWindow: startupWorkingContextWindow,
-            piCompactionPct: sessionPiAutoCompactPct,
-            packages: nativePackagePaths,
-          });
-        } catch {
-          try {
-            disposeSessionCtx?.();
-          } catch {
-          }
-          disposeSessionCtx = undefined;
-          cleanupConfigHome();
-          cleanupRuntimeFiles();
-          this.deps.logger.warn('pi native package projection unavailable', {
-            sessionId: opts.sessionId ?? null,
-            failureCategory: 'state-unavailable',
-          });
-          const strings = resolvePiExtensionUiStrings(this.deps);
-          throw new Error(
-            strings.mutationFailure?.['state-unavailable'] ?? strings.mutationFailed,
-          );
-        }
-      }
-      if (this.deps.resolvePiManagedPackageResources) {
-        try {
-          managedPackageResources = await this.deps.resolvePiManagedPackageResources({ startupTraceId });
-        } catch {
-          this.deps.logger.warn('pi managed package metadata unavailable', {
-            sessionId: opts.sessionId ?? null,
-          });
-        }
-      }
-    }
-
-    if (disabledSkillPaths.length > 0) {
-      const settingsPath = path.join(configHome, 'settings.json');
-      const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
-      disabledSkillLaunch = extendDisabledSkillLaunchPaths(disabledSkillLaunch,
-        piDisabledDiscoveryPaths(currentDisabledSkillLaunchPaths(disabledSkillLaunch), [
-          path.join(configHome, 'skills'), path.join(os.homedir(), '.agents', 'skills'),
-          ...managedPackageResources.skills.map((skill) => skill.path),
-        ]));
-      await fs.writeFile(settingsPath, JSON.stringify(applyPiDisabledSkillSettings(settings,
-        currentDisabledSkillLaunchPaths(disabledSkillLaunch)), null, 2) + '\n', { mode: 0o600 });
-    }
-
-    const nativePackageRoots = nativePackagePaths.map((entry) => (
-      typeof entry === 'string' ? entry : entry.source
-    ));
-
-    const disabledSkillPathsAtLaunch = currentDisabledSkillLaunchPaths(disabledSkillLaunch);
-    const projectResourceToCliPaths = (collected: PiProjectResourceCliPaths): PiProjectResourceCliPaths => {
-      const scoped = guestRoot ? restrictPiGuestProjectResources(collected, guestRoot) : collected;
-      return {
-        ...scoped,
-        skills: filterPiProjectCliSkills(scoped.skills, disabledSkillPathsAtLaunch),
-      };
-    };
-    const projectResourceCli = loadProjectResourcesInPlace
-      ? projectResourceToCliPaths(collectPiProjectResourceCliPaths(opts.workingDir))
-      : emptyPiProjectResourceCliPaths();
-    const projectResourceLaunchSnapshot = loadProjectResourcesInPlace
-      ? snapshotPiProjectResourceLaunch(opts.workingDir, projectResourceCli, projectResourceToCliPaths)
-      : null;
-
+    let nativePackageRoots: string[];
+    let disabledSkillPathsAtLaunch: string[];
+    let projectResourceToCliPaths: (collected: PiProjectResourceCliPaths) => PiProjectResourceCliPaths;
+    let projectResourceCli: PiProjectResourceCliPaths;
+    let projectResourceLaunchSnapshot: ReturnType<typeof snapshotPiProjectResourceLaunch> | null;
     let managedSkillPaths: string[];
     let managedSkillRoot: string | undefined;
     let projectSkillRoot: string | undefined;
@@ -3668,6 +3644,131 @@ export class PiAgent extends BaseAgent {
     const taskSystemPrompt = opts[TASK_SYSTEM_PROMPT] ?? '';
     let taskSystemPromptPath: string | undefined;
     try {
+      effectivePiBinaryPath = opts.remoteHostId
+        ? await (async (hostId: string): Promise<string> => {
+            const resolved = await this.deps.resolveRemotePiBinaryPath?.(hostId);
+            if (!resolved) {
+              throw new NotSupportedError('remotePiBinaryPath', {
+                supported: false,
+                reason: 'not-implemented',
+                message: 'remote pi sessions require resolveRemotePiBinaryPath — host must probe the remote pi binary',
+              });
+            }
+            return resolved;
+          })(opts.remoteHostId)
+        : sessionRuntimeBinaryPath!;
+
+      planModeExtPath = opts.remoteHostId
+        ? joinRemotePosixPath(path.posix.dirname(effectivePiBinaryPath), 'examples', 'extensions', 'plan-mode', 'index.ts')
+        : path.join(path.dirname(effectivePiBinaryPath), 'examples', 'extensions', 'plan-mode', 'index.ts');
+      try {
+        planModeExtAvailable = (await statFile(planModeExtPath))?.isFile === true;
+      } catch {
+      }
+
+      disabledSkillPaths = opts.remoteHostId || isolatedBotProfile(opts.botRuntimeProfile) || reviewMode || hostedGuest
+        ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
+      disabledSkillLaunch = snapshotDisabledSkillLaunch(disabledSkillPaths);
+      disabledSkillSnapshot = disabledSkillLaunch.identities;
+      loadProjectResourcesInPlace = !reviewMode && !isolatedBotProfile(opts.botRuntimeProfile) && !opts.remoteHostId && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly;
+      projectResourceAssembly = unavailablePiProjectResourceAssembly(
+        reviewMode ? 'review-mode-project-resources-disabled' : 'approval-resolver-unavailable',
+      );
+      if (!reviewMode && this.deps.resolvePiProjectTrustInput) {
+        try {
+          const trustInput = await this.deps.resolvePiProjectTrustInput({
+            ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+            workingDir: opts.workingDir,
+            ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
+          });
+          projectResourceAssembly = await assembleApprovedPiProjectResources(trustInput, opts.workingDir);
+          projectResourceAssembly = filterPiDisabledProjectSkills(projectResourceAssembly, currentDisabledSkillLaunchPaths(disabledSkillLaunch));
+          if (!loadProjectResourcesInPlace) {
+            projectResourceAssembly = await stageApprovedPiProjectResources(projectResourceAssembly, configHome);
+          }
+        } catch {
+          projectResourceAssembly = unavailablePiProjectResourceAssembly('approval-resolver-failed');
+          this.deps.logger.warn('pi project approval resolver failed closed', {
+            sessionId: opts.sessionId ?? null,
+          });
+        }
+      }
+      this.deps.logger.debug('pi project resource assembly snapshot', {
+        sessionId: opts.sessionId ?? null,
+        status: projectResourceAssembly.diagnostic.status,
+        reason: projectResourceAssembly.diagnostic.reason,
+        approvalRevision: projectResourceAssembly.diagnostic.approvalRevision,
+        requestedSkillCount: projectResourceAssembly.diagnostic.requestedSkillCount,
+      });
+      botSkillSelection = applyPiBotSkillPolicy(
+        reviewMode ? undefined : botRuntimeSkillPolicy(opts.botRuntimeProfile),
+        projectResourceAssembly,
+      );
+      projectResourceAssembly = botSkillSelection.projectAssembly;
+
+      if (!reviewMode && !opts.remoteHostId && !hostedGuest) {
+        if (this.deps.resolvePiNativePackagePaths) {
+          try {
+            nativePackagePaths = opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? [] : await this.deps.resolvePiNativePackagePaths();
+            await this.writePiRuntimeSettings(configHome, {
+              contextWindow: startupContextWindow,
+              workingContextWindow: startupWorkingContextWindow,
+              piCompactionPct: sessionPiAutoCompactPct,
+              packages: nativePackagePaths,
+            });
+          } catch {
+            this.deps.logger.warn('pi native package projection unavailable', {
+              sessionId: opts.sessionId ?? null,
+              failureCategory: 'state-unavailable',
+            });
+            const strings = resolvePiExtensionUiStrings(this.deps);
+            throw new Error(
+              strings.mutationFailure?.['state-unavailable'] ?? strings.mutationFailed,
+            );
+          }
+        }
+        if (this.deps.resolvePiManagedPackageResources) {
+          try {
+            managedPackageResources = await this.deps.resolvePiManagedPackageResources({ startupTraceId });
+          } catch {
+            this.deps.logger.warn('pi managed package metadata unavailable', {
+              sessionId: opts.sessionId ?? null,
+            });
+          }
+        }
+      }
+
+      if (disabledSkillPaths.length > 0) {
+        const settingsPath = path.join(configHome, 'settings.json');
+        const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+        disabledSkillLaunch = extendDisabledSkillLaunchPaths(disabledSkillLaunch,
+          piDisabledDiscoveryPaths(currentDisabledSkillLaunchPaths(disabledSkillLaunch), [
+            path.join(configHome, 'skills'), path.join(os.homedir(), '.agents', 'skills'),
+            ...managedPackageResources.skills.map((skill) => skill.path),
+          ]));
+        await fs.writeFile(settingsPath, JSON.stringify(applyPiDisabledSkillSettings(settings,
+          currentDisabledSkillLaunchPaths(disabledSkillLaunch)), null, 2) + '\n', { mode: 0o600 });
+      }
+
+      nativePackageRoots = nativePackagePaths.map((entry) => (
+        typeof entry === 'string' ? entry : entry.source
+      ));
+
+      disabledSkillPathsAtLaunch = currentDisabledSkillLaunchPaths(disabledSkillLaunch);
+      projectResourceToCliPaths = (collected: PiProjectResourceCliPaths): PiProjectResourceCliPaths => {
+        const scoped = guestRoot ? restrictPiGuestProjectResources(collected, guestRoot) : collected;
+        return {
+          ...scoped,
+          skills: filterPiProjectCliSkills(scoped.skills, disabledSkillPathsAtLaunch),
+        };
+      };
+      projectResourceCli = loadProjectResourcesInPlace
+        ? projectResourceToCliPaths(collectPiProjectResourceCliPaths(opts.workingDir))
+        : emptyPiProjectResourceCliPaths();
+      projectResourceLaunchSnapshot = loadProjectResourcesInPlace
+        ? snapshotPiProjectResourceLaunch(opts.workingDir, projectResourceCli, projectResourceToCliPaths)
+        : null;
+
       const managedSkillGrants = snapshotManagedSkillGrants(isolatedBotProfile(opts.botRuntimeProfile)?.skillPolicy);
       const managedSkills = opts.remoteHostId || reviewMode || hostedGuest || hosted?.controllerManagedSkills || opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? [] : await this.deps.getManagedSkills?.() ?? [];
       const managedDisabledPaths = snapshotDisabledSkillLaunch(opts.remoteHostId || reviewMode || hostedGuest ? [] : await this.deps.getDisabledSkillPaths?.() ?? []);
@@ -3706,7 +3807,8 @@ export class PiAgent extends BaseAgent {
         initialProvider,
         '--model',
         initialWireModel,
-        ...(hardReadOnly ? ['--tools', 'read,grep,find,ls'] : []),
+        ...(hardReadOnly ? ['--tools', readOnlyToolNames.join(',')]
+          : opts.restoreWorktreeTools ? ['--tools', '+bash,+edit,+write'] : []),
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? ['--no-skills', '--no-context-files', '--no-prompt-templates'] : []),
         ...(isolatedBotProfile(opts.botRuntimeProfile) ? ['--no-context-files'] : []),
         ...(botSkillSelection.disableImplicitSkills ? ['--no-skills'] : []),
@@ -3757,11 +3859,7 @@ export class PiAgent extends BaseAgent {
       }
       assertPiSpawnArgvFitsPlatform(args);
     } catch (error) {
-      try {
-        disposeSessionCtx?.();
-      } catch {
-      }
-      disposeSessionCtx = undefined;
+      releaseStartupBridge();
       await cleanupConfigHome();
       cleanupRuntimeFiles();
       throw error;
@@ -5152,7 +5250,7 @@ export class PiAgent extends BaseAgent {
         ...(fastModels.length > 0 ? { CINDY_PI_FAST_MODELS: JSON.stringify(fastModels) } : {}),
         CINDY_PI_TURN_TOOL_POLICY: remote ? '' : runtimeInstanceId,
         CINDY_PI_IM_PROJECT_QUERY: imQuery ? '1' : '',
-        CINDY_PI_IM_QUERY_TOOLS: imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '',
+        CINDY_PI_IM_QUERY_TOOLS: imQueryTools,
         CINDY_PI_TOOL_LIFECYCLE: !remote && !hosted && !reviewMode && opts.sessionId
           ? (['call', 'result'] as const).filter(phase => this.deps.toolLifecycleControl?.enabled(opts.sessionId!, phase)).join(',') : '',
         ...(allowPiPackageManagement ? { [PI_PACKAGE_MANAGEMENT_ENV]: piPackageManagementToken } : {}),
@@ -5166,6 +5264,7 @@ export class PiAgent extends BaseAgent {
         } : {}),
         PI_OFFLINE: '1',
         PI_CACHE_RETENTION: 'long',
+        JITI_FS_CACHE: '0',
         ...(mcpBridge && mcpBridge.servers.length > 0 ? { [PI_MCP_BRIDGE_ENV]: JSON.stringify(mcpBridge) } : {}),
         CINDY_LOCAL_HOST_TOOLS_ONLY: opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? '1' : '',
       };
@@ -5205,6 +5304,9 @@ export class PiAgent extends BaseAgent {
         }
       }
       mergeLoopbackNoProxy(spawnEnv, remote ? nativeProviders : []);
+      if (!remote) {
+        applyMacOsPkillGuardEnv(spawnEnv, { mode: 'path-only' });
+      }
       durableSpawnEnv = spawnEnv;
       const initialHostProxyForward = nativeProviderById.get(initialProvider)?.hostProxyForward;
       companionEnvironment?.assertCurrent?.();
@@ -5235,6 +5337,7 @@ export class PiAgent extends BaseAgent {
       onRuntimeStartAttempted();
       proc = new PiRpcProcess({
         transport,
+        localExtensionDiagnostics: !remote,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
           if (event.type === 'extension_ui_request' && event.method === 'input'
@@ -5262,7 +5365,10 @@ export class PiAgent extends BaseAgent {
           }
           if (event.type === 'extension_ui_request' && event.method === 'notify'
             && event.message === 'cindy:request-worktree:' + runtimeInstanceId) {
-            if (imQuery && !closed && !ctx.turnSettled && ctx.isStreaming && !activeToolsDisabled) imQuery.requested = true;
+            if (imQuery && !imQuery.snapshot?.activated && !closed && !ctx.turnSettled && ctx.isStreaming && !activeToolsDisabled) {
+              imQuery.requested = true;
+              if (imQuery.snapshot) ctx.worktreeRequest = imQuery;
+            }
             return;
           }
           if (event.type === 'agent_settled' && queuedDirectoryDeclaration) {
@@ -5777,7 +5883,8 @@ export class PiAgent extends BaseAgent {
         const nonce = randomBytes(16).toString('hex');
         const prefix = `cindy:retry-history:${nonce}:`;
         const payload = encodeURIComponent(JSON.stringify({ nonce, entryId }));
-        let receipt: { leafId: string | null; branch: ReturnType<typeof piRetryBranch> } | undefined;
+        let receipt: { leafId: string | null; branch: ReturnType<typeof piRetryBranch>;
+          outputLimited?: boolean; contextUsage?: { tokens?: number | null; contextWindow?: number | null } } | undefined;
         let rejected: string | undefined;
         receiveRetryHistory = message => {
           if (!message.startsWith(prefix) || message.length > prefix.length + 2048) return;
@@ -5810,7 +5917,8 @@ export class PiAgent extends BaseAgent {
             : { diagnostic: 'pi-retry-history-unavailable', upstreamStatus: piUpstreamStatus(response.error) },
         );
       }
-      return { leafId: rawPiSessionTreeLeafId(response.data), branch: entryId ? piRetryBranch(response.data, entryId) : null };
+      return { leafId: rawPiSessionTreeLeafId(response.data), branch: entryId ? piRetryBranch(response.data, entryId) : null,
+        outputLimited: undefined, contextUsage: undefined };
     };
 
     const readPersistedPlanModeFromEntries = async (): Promise<boolean | null> => {
@@ -6210,6 +6318,29 @@ export class PiAgent extends BaseAgent {
         }
       }
 
+      if (runtimeCaptureStage === 'switch_session') {
+        const restored = await proc.request({ type: 'get_state' });
+        const restoredModel = restored.success
+          ? (restored.data as { model?: { provider?: unknown; id?: unknown } | null } | undefined)?.model
+          : undefined;
+        if (
+          restored.success &&
+          restoredModel &&
+          (restoredModel.provider !== initialProvider || restoredModel.id !== initialWireModel)
+        ) {
+          const reapplied = await proc.request({
+            type: 'set_model',
+            provider: initialProvider,
+            modelId: initialWireModel,
+          });
+          if (!reapplied.success) {
+            throw new Error(
+              `pi failed to reapply the requested model after resume: ${reapplied.error ?? 'unknown'}`,
+            );
+          }
+        }
+      }
+
       const initialEffort = startupEffort ?? (runtimeCaptureStage === 'ready' ? requiredDefault : undefined);
       if (opts.thinkingEnabled === false && !requiredDefault) {
         thinkingExplicitlyOff = true;
@@ -6447,7 +6578,84 @@ export class PiAgent extends BaseAgent {
       const settings = JSON.parse(buildPiSettingsJsonContent(window,
         this.deps.resolveModelCompactionPct?.(source, model) ?? sessionPiAutoCompactPct, [],
         budget ?? this.deps.resolveModelContextLimit?.(source, model) ?? undefined));
-      return settings.compaction?.reserveTokens ?? 16_384;
+      return settings.compaction?.reserveTokens ?? PI_NATIVE_DEFAULT_RESERVE_TOKENS;
+    };
+    const desiredRouterCompactionOverride = (
+      window: number,
+      source: string | null | undefined,
+      model: string,
+      budget: number | null = sessionContextWindowBudget,
+    ): PiCompactionModelOverride => piCompactionModelOverride(
+      window, reserveForWindow(window, source, model, budget),
+    );
+    const livePhysicalCompactionMatchesTarget = (
+      window: number,
+      source: string | null | undefined,
+      model: string,
+      provider: string | undefined,
+      wireModel: string | undefined,
+      budget: number | null = sessionContextWindowBudget,
+    ): boolean => {
+      if (!liveRuntimeSettings || !provider || !wireModel) return false;
+      const desired = desiredRouterCompactionOverride(window, source, model, budget);
+      return resolvePiNativeReserve(liveRuntimeSettings, provider, wireModel) === desired.reserveTokens;
+    };
+    const liveRouterCompactionMatchesTarget = (
+      window: number,
+      source: string | null | undefined,
+      model: string,
+      budget: number | null = sessionContextWindowBudget,
+    ): boolean => {
+      if (!liveRuntimeSettings) return false;
+      const desired = desiredRouterCompactionOverride(window, source, model, budget);
+      const liveRouter = resolvePiNativeCompaction(
+        liveRuntimeSettings, PI_RUNTIME_ROUTER_PROVIDER_ID, PI_RUNTIME_ROUTER_MODEL_ID,
+      );
+      const desiredKeepRecent = desired.keepRecentTokens
+        ?? liveRuntimeSettings.compaction.keepRecentTokens ?? PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS;
+      return liveRouter.reserveTokens === desired.reserveTokens
+        && liveRouter.keepRecentTokens === desiredKeepRecent;
+    };
+    const reloadNativeRuntimeSettings = async (): Promise<void> => {
+      const commands = await proc.request({ type: 'get_commands' });
+      const entries = (commands.data as { commands?: Array<{ name?: unknown; source?: unknown }> } | undefined)?.commands;
+      if (!commands.success || !entries?.some((entry) =>
+        entry.name === 'cindy-runtime-settings-reload' && entry.source === 'extension')) {
+        throw new Error('Cindy runtime settings reload extension is unavailable; reopen this task with the current Cindy version.');
+      }
+      const response = await proc.request({ type: 'prompt', message: '/cindy-runtime-settings-reload' });
+      if (!response.success) throw new Error(`pi runtime settings reload failed: ${response.error ?? 'unknown'}`);
+      const inspected = await queryNativeRuntime('inspect');
+      if (!inspected.ok || !liveRuntimeSettings) {
+        throw new Error('Cindy could not read Pi compaction settings after reloading the runtime');
+      }
+    };
+    const ensureLiveRouterCompactionForTurn = async (): Promise<void> => {
+      const matches = () => liveRouterCompactionMatchesTarget(
+        ctx.contextWindow, mutableProviderId, mutableModel);
+      if (!matches()) {
+        const inspected = await queryNativeRuntime('inspect');
+        if (!inspected.ok || !liveRuntimeSettings) {
+          throw new Error('Cindy could not read Pi compaction settings before the routed turn');
+        }
+      }
+      if (matches()) return;
+      if (ctx.isStreaming || ctx.pendingHostTurnStartToken !== null) {
+        throw new TurnDispatchRejectedError('Pi must reload its compaction settings before this routed turn');
+      }
+      await this.writePiRuntimeSettings(configHome, {
+        contextWindow: ctx.contextWindow,
+        workingContextWindow: effectiveWorkingContextWindow(mutableProviderId, mutableModel),
+        sessionContextWindowBudget,
+        piCompactionPct: sessionPiAutoCompactPct,
+        packages: nativePackagePaths,
+        disabledSkills: disabledSkillLaunch,
+        routerCompactionOverride: desiredRouterCompactionOverride(ctx.contextWindow, mutableProviderId, mutableModel),
+      });
+      await reloadNativeRuntimeSettings();
+      if (!matches()) {
+        throw new Error('Pi reloaded its compaction settings without the requested routed model budget');
+      }
     };
     const loopbackProxyRebuildReason = 'Pi must restart to apply the changed loopback provider proxy bypass';
     const needsLoopbackProxyRestart = (providers: readonly PiNativeProviderSpec[]): boolean => {
@@ -6590,6 +6798,11 @@ export class PiAgent extends BaseAgent {
           piCompactionPct: sessionPiAutoCompactPct,
           runtimeBinaryPath: sessionRuntimeBinaryPath,
           packages: nativePackagePaths, disabledSkills: disabledSkillLaunch,
+          selectedRuntimeModel: {
+            provider: gateway ? PI_PROVIDER_ID : latestProviders.find((entry) =>
+              (entry.sourceProviderId ?? entry.id) === sourceId)?.id ?? sourceId ?? '',
+            id: gateway ? model : nativeModel?.wireId ?? nativeModel?.id ?? model,
+          },
           ...(guestOmitsGateway ? { omitGatewayModels: true } : {}) },
       );
       if (gateway && !projected.gatewayApiByModel.has(model)) {
@@ -6624,8 +6837,9 @@ export class PiAgent extends BaseAgent {
         : latestProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId)?.id;
       const targetModel = nativeModel?.wireId ?? nativeModel?.id ?? model;
       if (targetContextWindow && targetProvider &&
-          resolvePiNativeReserve(liveRuntimeSettings, targetProvider, targetModel) !==
-            reserveForWindow(targetContextWindow, sourceId, model, previewBudget)) {
+          !livePhysicalCompactionMatchesTarget(
+            targetContextWindow, sourceId, model, targetProvider, targetModel, previewBudget,
+          )) {
         return { action: 'rebuild', targetContextWindow, windowVerified: false,
           reason: 'Pi must load the changed native compaction settings before selecting this model' };
       }
@@ -6730,6 +6944,16 @@ export class PiAgent extends BaseAgent {
             runtimeBinaryPath: sessionRuntimeBinaryPath,
             packages: nativePackagePaths,
             disabledSkills: disabledSkillLaunch,
+            selectedRuntimeModel: {
+              provider: nextGateway ? PI_PROVIDER_ID : nextProviders.find((entry) =>
+                (entry.sourceProviderId ?? entry.id) === sourceId)?.id ?? sourceId ?? '',
+              id: nextGateway ? model : (() => {
+                const provider = nextProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId);
+                const nativeId = provider?.modelIdAliases?.[model] ?? model;
+                const native = provider?.models.find((candidate) => candidate.id === nativeId);
+                return native?.wireId ?? native?.id ?? model;
+              })(),
+            },
             ...(guestOmitsGateway ? { omitGatewayModels: true } : {}) },
         );
       } catch (error) {
@@ -6872,18 +7096,22 @@ export class PiAgent extends BaseAgent {
       setOpts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; thinkingEnabled?: boolean },
     ): Promise<void> => {
       const requestedContextWindowBudget = setOpts?.contextWindowBudget;
-      if (requestedContextWindowBudget !== undefined) {
-        sessionContextWindowBudget = requestedContextWindowBudget ?? null;
-      }
       const requestedProviderId = setOpts && Object.hasOwn(setOpts, 'providerId')
         ? setOpts.providerId
         : undefined;
       assertRemotePiContextProfileAvailable(opts.remoteHostId, model, requestedProviderId);
       const effectiveProviderId = requestedProviderId === undefined ? mutableProviderId : requestedProviderId;
-      const preview = await previewPiModelSwitch(model, { providerId: effectiveProviderId });
+      const preview = await previewPiModelSwitch(model, {
+        providerId: effectiveProviderId,
+        ...(requestedContextWindowBudget !== undefined
+          ? { contextWindowBudget: requestedContextWindowBudget } : {}),
+      });
       if (preview.action === 'unavailable') throw new Error(preview.reason ?? 'Pi model route is unavailable');
       if (preview.action === 'rebuild') {
         throw new Error(preview.reason ?? 'Pi model route needs a new process startup input');
+      }
+      if (requestedContextWindowBudget !== undefined) {
+        sessionContextWindowBudget = requestedContextWindowBudget ?? null;
       }
       if (preview.action === 'refresh') await refreshLiveCatalog(model, effectiveProviderId);
       if (explicitByomUnresolvable(effectiveProviderId, model)) {
@@ -6996,9 +7224,9 @@ export class PiAgent extends BaseAgent {
           throw new Error('Pi did not confirm the requested model and context window');
         }
         const verifiedWindow = verifiedModel.contextWindow;
-        const verifiedReserve = reserveForWindow(verifiedWindow, effectiveProviderId, model);
-        if (!liveRuntimeSettings ||
-            resolvePiNativeReserve(liveRuntimeSettings, provider, wireModel) !== verifiedReserve) {
+        if (!livePhysicalCompactionMatchesTarget(
+          verifiedWindow, effectiveProviderId, model, provider, wireModel,
+        )) {
           throw new Error('Pi selected a model whose native compaction settings require a fresh runtime');
         }
         await this.writePiRuntimeSettings(configHome, {
@@ -7007,6 +7235,7 @@ export class PiAgent extends BaseAgent {
           sessionContextWindowBudget,
           piCompactionPct: sessionPiAutoCompactPct, packages: nativePackagePaths,
           disabledSkills: disabledSkillLaunch,
+          routerCompactionOverride: desiredRouterCompactionOverride(verifiedWindow, effectiveProviderId, model),
         });
         ctx.contextWindow = verifiedWindow;
         ctx.workingContextWindow = effectiveWorkingContextWindow(effectiveProviderId, model);
@@ -7177,7 +7406,10 @@ export class PiAgent extends BaseAgent {
       },
       async callNativeToolCatalog(method: string, args: unknown[]) {
         if (remote || hostedGuest || reviewMode) throw new Error('UNSUPPORTED_CAPABILITY');
-        const receipt = await queryNativeRuntime('tool-catalog', {}, [], { method, args });
+        const catalogArgs = snapshotHiddenTools && method === 'setActiveTools' && Array.isArray(args[0])
+          ? [args[0].filter(name => typeof name !== 'string' || !snapshotHiddenTools.has(name))]
+          : args;
+        const receipt = await queryNativeRuntime('tool-catalog', {}, [], { method, args: catalogArgs });
         if (!receipt.ok) throw new Error(receipt.code ?? 'NATIVE_TOOL_CATALOG_FAILED');
         return receipt.toolCatalog;
       },
@@ -7496,7 +7728,10 @@ export class PiAgent extends BaseAgent {
               rejectIfCancelled(sendOpts, 'send');
               const payload = encodeURIComponent(JSON.stringify({ entryId: sendOpts.retryTranscriptUserEntryId }));
               const switched = await proc.request({ type: 'prompt', message: `/cindy-branch-switch ${payload}` });
-              if (switched.success) invalidateDirectoryContext();
+              if (switched.success) {
+                invalidateDirectoryContext();
+                retryHistoryInspectionPending = true;
+              }
               const after = await readRetryHistory(compactHistory);
               if (!switched.success || after.leafId !== branch.parentId) {
                 throw new TurnDispatchRejectedError('Pi retry branch navigation was not confirmed');
@@ -7538,6 +7773,64 @@ export class PiAgent extends BaseAgent {
                 await applyRequestedPlanMode();
                 rejectIfCancelled(sendOpts, 'send');
               }
+              if (!managedPackageRoute.accepted && !managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())
+                  && (retryHistoryInspectionPending || ctx.finalAssistantStopReason === 'length')
+                  && !ctx.isStreaming && ctx.pendingHostTurnStartToken === null) {
+                retryHistoryInspectionPending = true;
+                const commands = await proc.request({ type: 'get_commands' });
+                const catalog = (commands.data as { commands?: { name?: string; source?: string }[] })?.commands;
+                const hasRetryInspector = commands.success && Array.isArray(catalog) && catalog.some(item =>
+                  item.name === 'cindy-retry-history' && item.source === 'extension');
+                const snapshot = hasRetryInspector ? await readRetryHistory(true) : undefined;
+                rejectIfCancelled(sendOpts, 'send');
+                if (snapshot?.outputLimited ?? ctx.finalAssistantStopReason === 'length') {
+                  const readUsage = async () => {
+                    const stats = await proc.request({ type: 'get_session_stats' });
+                    rejectIfCancelled(sendOpts, 'send');
+                    return stats.success ? (stats.data as { contextUsage?: {
+                      tokens?: number | null; contextWindow?: number | null;
+                    } } | undefined)?.contextUsage : undefined;
+                  };
+                  const before = snapshot?.contextUsage ?? await readUsage();
+                  const window = before?.contextWindow;
+                  const tokens = before?.tokens;
+                  if (typeof window !== 'number' || !Number.isFinite(window) || window <= 0
+                      || typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) {
+                    throw new TurnDispatchRejectedError('Pi cannot verify context space before retrying the incomplete response', {
+                      diagnostic: 'pi-retry-context-unavailable',
+                    });
+                  }
+                  const threshold = window - reserveForWindow(window, mutableProviderId, mutableModel);
+                  if (tokens >= threshold) {
+                    const result = await requestPiCompact().catch(() => {
+                      rejectIfCancelled(sendOpts, 'send');
+                      deps.logger.warn('pi context retry recovery failed', {
+                        operation: 'retry-context', stage: 'compact', diagnostic: 'pi-retry-context-unavailable',
+                      });
+                      throw new TurnDispatchRejectedError('Pi could not compact context before retrying', {
+                        diagnostic: 'pi-retry-context-unavailable',
+                      });
+                    });
+                    rejectIfCancelled(sendOpts, 'send');
+                    const after = await readUsage();
+                    const remaining = after?.tokens ?? result.estimatedTokensAfter;
+                    if (result.noop || typeof remaining !== 'number' || !Number.isFinite(remaining)
+                        || remaining < 0 || remaining >= tokens || remaining >= threshold) {
+                      throw new TurnDispatchRejectedError('Pi could not free enough context to retry. Compact the task or start a new task.', {
+                        diagnostic: 'pi-retry-context-unavailable',
+                      });
+                    }
+                  }
+                }
+                if (closed || piProcessExited || proc.isClosed) {
+                  throw new TurnDispatchRejectedError('Pi RPC is unavailable before prompt dispatch');
+                }
+              }
+              if (activeModelRequestControl && !managedPackageRoute.accepted && !managedExtensionCommand
+                  && !/^\/compact(?:\s|$)/.test(text.trim())) {
+                await ensureLiveRouterCompactionForTurn();
+                rejectIfCancelled(sendOpts, 'send');
+              }
               const pendingTurnStartToken = markPiHostTurnStartPending(ctx);
               promptRequestStarted = true;
               const firstPromptRpcStartedAt = firstPromptRpcLogged ? undefined : Date.now();
@@ -7557,6 +7850,9 @@ export class PiAgent extends BaseAgent {
               }).then(response => {
                 logPromptResponse(response.success);
                 if (response.success) {
+                  if (!managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())) {
+                    retryHistoryInspectionPending = false;
+                  }
                   delivery.accept?.();
                   if (command.streamingBehavior === 'followUp' && delivery.declaresDirectories) {
                     if (ctx.turnSettled) invalidateDirectoryContext();
@@ -8154,6 +8450,7 @@ export class PiAgent extends BaseAgent {
         const forked = await proc.request({ type: 'fork', entryId });
         if (!forked.success) throw new Error(`pi rewind fork failed: ${forked.error ?? 'unknown'}`);
         invalidateDirectoryContext();
+        retryHistoryInspectionPending = true;
         runtimeCapabilityGeneration++;
         publishRuntimeCapabilities(undefined);
         const state = await proc.request({ type: 'get_state' });
@@ -8190,7 +8487,12 @@ export class PiAgent extends BaseAgent {
         return normalizePiSessionTree(resp.data);
       },
 
-      async navigateSessionTree(entryId: string, options: NavigateSessionTreeOptions = {}): Promise<NavigateSessionTreeResult> {
+      navigationDispatchGuard: !hosted && !opts.remoteHostId,
+      async navigateSessionTree(
+        entryId: string,
+        options: NavigateSessionTreeOptions = {},
+        beforeDispatch?: () => void,
+      ): Promise<NavigateSessionTreeResult> {
         if (!entryId || entryId.length > 128) throw new Error('pi session tree: invalid entry id');
         if (ctx.isStreaming) throw new Error('SESSION_RUNNING: 会话进行中，无法切换分支');
         const customInstructions = options.customInstructions?.trim();
@@ -8212,14 +8514,18 @@ export class PiAgent extends BaseAgent {
             ...(label ? { label } : {}),
           }),
         );
-        const switched = await runExclusivePiRpc(() => proc.request(
-          { type: 'prompt', message: `/cindy-branch-switch ${payload}` },
-          { timeoutMs: PI_BRANCH_NAVIGATION_TIMEOUT_MS },
-        ));
+        const switched = await runExclusivePiRpc(() => {
+          beforeDispatch?.();
+          return proc.request(
+            { type: 'prompt', message: `/cindy-branch-switch ${payload}` },
+            { timeoutMs: PI_BRANCH_NAVIGATION_TIMEOUT_MS },
+          );
+        });
         if (!switched.success) {
           throw new Error(`pi branch navigation failed: ${switched.error ?? 'unknown'}`);
         }
         invalidateDirectoryContext();
+        retryHistoryInspectionPending = true;
 
         const after = await proc.request({ type: 'get_tree' });
         if (!after.success) throw new Error(`pi get_tree after navigation failed: ${after.error ?? 'unknown'}`);
@@ -8497,7 +8803,9 @@ export class PiAgent extends BaseAgent {
         { workingDirs: opts.workingDir ? [opts.workingDir] : [] },
         { includeFiles: false },
       ),
-      opts.includeManagedPiPackages ? this.deps.resolvePiManagedPackageResources?.().catch(() => undefined) : undefined,
+      opts.includeManagedPiPackages && this.deps.resolvePiManagedPackageResources
+        ? this.deps.resolvePiManagedPackageResources({ palettePreview: opts.palettePreview }).catch(() => undefined)
+        : undefined,
       this.deps.getManagedSkills?.(),
     ]);
     const out: ListAgentSkillsResult = {

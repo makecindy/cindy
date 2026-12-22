@@ -1,5 +1,8 @@
+import { onceWebContentsEvent } from './webContentsEventHubCore.js';
 import path from 'node:path';
+import { trackNoopenerPopups } from './rsb-browser-bridge/noopener.js';
 import { installNativeTrackpad } from './nativeTrackpad';
+import { installGhostContextMenu } from './selection-context-menu.js';
 import {
   installBrowserGuestNavigationGestures,
   interruptBrowserGuestNavigationGesture,
@@ -51,6 +54,18 @@ import {
 
 export function getBrowserCommentPreloadPath(): string {
   return path.join(__dirname, 'browserCommentPreload.js');
+}
+
+export function applyBrowserSessionUserAgent(
+  browserSession: Pick<Session, 'setUserAgent'>,
+  userAgent = app.userAgentFallback,
+): void {
+  const normalizedUserAgent = userAgent
+    .split(/\s+/)
+    .filter((token) => !/^(?:Cindy|Electron)\//i.test(token))
+    .join(' ')
+    .trim();
+  if (normalizedUserAgent) browserSession.setUserAgent(normalizedUserAgent);
 }
 
 function installBrowserPopupSwipePreload(browserSession: Session): void {
@@ -624,8 +639,17 @@ export function installBrowserGuestHandlers(
       ? BrowserWindow.fromWebContents(hostContents)
       : null;
   installBrowserGuestNavigationGestures(guestContents, ownerWindow);
+  const isNoopenerPopup = trackNoopenerPopups(guestContents);
   guestContents.setWindowOpenHandler((details) => {
-    if (!isRoutablePopupUrl(details.url) && !isInitialBlankPopupUrl(details.url)) {
+    const routable = isRoutablePopupUrl(details.url);
+    if (!routable && !isInitialBlankPopupUrl(details.url)) return { action: 'deny' };
+    if (isNoopenerPopup(details)) {
+      if (routable) {
+        routeBrowserPopup(hostContents, guestContents.id, {
+          url: details.url,
+          disposition: details.disposition,
+        });
+      }
       return { action: 'deny' };
     }
     return {
@@ -730,11 +754,12 @@ export function installGhostGuestNavigationHandlers(
   instanceId?: string,
   isAttachCurrent?: () => boolean,
 ): void {
+  const isCurrent = () => isOwnerActive() && (!isAttachCurrent || isAttachCurrent());
   if (instanceId && isAttachCurrent) {
-    installGhostMediaHandoverSource(hostContents, guestContents, { ghostId, instanceId }, () => isOwnerActive() && isAttachCurrent());
+    installGhostMediaHandoverSource(hostContents, guestContents, { ghostId, instanceId }, isCurrent);
+    installGhostContextMenu(hostContents, guestContents, ghostId, isCurrent);
   }
   guestContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  const isCurrent = () => isOwnerActive() && (!isAttachCurrent || isAttachCurrent());
   const noteGesture = () => {
     if (!isCurrent()) return;
     (handlers.gesture ?? noteGhostUserGesture)(instanceId ?? ghostId);
@@ -787,9 +812,9 @@ export function installGhostMediaHandoverSource(
   guestContents.on('render-process-gone', revoke);
   guestContents.once('destroyed', () => {
     revoke();
-    hostContents.removeListener('destroyed', revoke);
+    offDestroyed();
   });
-  hostContents.once('destroyed', revoke);
+  const offDestroyed = onceWebContentsEvent(hostContents, 'destroyed', revoke);
 }
 
 const browserVideoReferrers = new WeakSet<Session>();
@@ -810,6 +835,14 @@ export function installBrowserVideoReferrer(browserSession: Session): void {
 }
 
 export function installWebviewHardener(): void {
+  let browserSession: Session | undefined;
+  const getBrowserSession = (): Session => {
+    if (!browserSession) {
+      browserSession = session.fromPartition(BROWSER_PARTITION);
+      applyBrowserSessionUserAgent(browserSession);
+    }
+    return browserSession;
+  };
   app.on('web-contents-created', (_event, contents) => {
     let pendingGhostAttach: ReturnType<typeof authorizeGhostWebviewAttach> = null;
     let pendingGhostScope: string | undefined;
@@ -871,7 +904,7 @@ export function installWebviewHardener(): void {
         pendingCaptchaAttach = true;
         return;
       }
-      const browserSession = session.fromPartition(BROWSER_PARTITION);
+      const browserSession = getBrowserSession();
       installBrowserVideoReferrer(browserSession);
       installBrowserPopupSwipePreload(browserSession);
       applyWebviewHardening(

@@ -19,7 +19,7 @@ const CACHE_FILE = path.join(__dirname, 'latest.json');
 const UPDATES_DIR = path.join(__dirname, 'updates');
 const BIN_DIR = path.join(PROJECT_ROOT, 'apps', 'codex-bin');
 
-const PLATFORMS = [
+export const PLATFORMS = [
   {
     key: 'darwin-arm64',
     asset: 'codex-aarch64-apple-darwin.tar.gz',
@@ -43,6 +43,11 @@ const PLATFORMS = [
   {
     key: 'win32-x64',
     asset: 'codex-x86_64-pc-windows-msvc.exe.tar.gz',
+    binFile: 'codex.exe',
+  },
+  {
+    key: 'win32-arm64',
+    asset: 'codex-aarch64-pc-windows-msvc.exe.tar.gz',
     binFile: 'codex.exe',
   },
 ];

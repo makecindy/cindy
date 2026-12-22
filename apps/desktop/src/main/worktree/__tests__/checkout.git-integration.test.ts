@@ -10,6 +10,7 @@ import {
   listNonReproducibleIgnoredFiles,
 } from '../dirty';
 import { listWorktreeCleanupCandidates } from '../idleWorktreeCleanup';
+import { WorktreeProbeQueue } from '../worktreeProbeQueue';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -342,10 +343,11 @@ it('does not spawn fsmonitor daemon or execute core.fsmonitor hook on cold linke
     } catch {
     }
   };
-
-  try {
-    git(f.repo, 'config', 'core.fsmonitor', 'true');
-    const candidates = await listWorktreeCleanupCandidates(f.repo, {
+  const probeQueue = new WorktreeProbeQueue(() => false);
+  const listProbedCandidates = async (probeScope: string) => {
+    const list = () => listWorktreeCleanupCandidates(f.repo, {
+      probeScope,
+      probeQueue,
       readActiveSessionPaths: async () => [],
       loadLiveSessionKeys: async () => new Set<string>(),
       readRuntimeLeasePaths: async () => new Set<string>(),
@@ -357,6 +359,14 @@ it('does not spawn fsmonitor daemon or execute core.fsmonitor hook on cold linke
       usesMultibox: false,
       readDiskSpace: async () => null,
     });
+    await list();
+    await probeQueue.enqueue(async () => {});
+    return list();
+  };
+
+  try {
+    git(f.repo, 'config', 'core.fsmonitor', 'true');
+    const candidates = await listProbedCandidates(`${f.repo}#repo-fsmonitor`);
     expect(candidates.items).toHaveLength(1);
     expect(candidates.items[0]).toMatchObject({ category: 'caution', dirtyFiles: 1 });
     expect(isDaemonRunning(coldWorktree)).toBe(false);
@@ -369,18 +379,7 @@ it('does not spawn fsmonitor daemon or execute core.fsmonitor hook on cold linke
     git(coldWorktree, 'config', '--worktree', 'core.fsmonitor', `${JSON.stringify(process.execPath)} ${JSON.stringify(hookScriptPath)}`);
     git(f.repo, 'config', '--unset', 'core.fsmonitor');
 
-    const cleanupRes = await listWorktreeCleanupCandidates(f.repo, {
-      readActiveSessionPaths: async () => [],
-      loadLiveSessionKeys: async () => new Set<string>(),
-      readRuntimeLeasePaths: async () => new Set<string>(),
-      listFailedRecyclePaths: async () => [],
-      listKeptRecyclePaths: async () => [],
-      hasKeepSentinel: () => false,
-      estimateDiskBytes: async () => ({ bytes: 0, approximate: false }),
-      readDefaultRef: async () => 'refs/heads/main',
-      usesMultibox: false,
-      readDiskSpace: async () => null,
-    });
+    const cleanupRes = await listProbedCandidates(`${f.repo}#worktree-hook`);
     expect(cleanupRes.items[0]).toMatchObject({ category: 'caution', dirtyFiles: 1 });
     expect(fs.existsSync(markerPath)).toBe(false);
 

@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/08c3e202186279c1b7afde290e24cfc206fbc5fed6190824f1ceb065996afab8",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/7d0c7f446b0a9ce00c5645f3df805b26fd98a30da428464d4de8e742bad871b0",
   "creationInfo": {
-    "created": "2026-12-13T21:45:36Z",
+    "created": "2026-12-15T11:47:00Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -19153,8 +19153,8 @@
     },
     {
       "name": "semver",
-      "SPDXID": "SPDXRef-Package-11beb96fe7726273",
-      "versionInfo": "6.3.1",
+      "SPDXID": "SPDXRef-Package-a111eda8debcc1b7",
+      "versionInfo": "6.3.2",
       "downloadLocation": "https://github.com/npm/node-semver",
       "filesAnalyzed": false,
       "licenseConcluded": "ISC",
@@ -19164,7 +19164,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/semver@6.3.1"
+          "referenceLocator": "pkg:npm/semver@6.3.2"
         }
       ]
     },
@@ -26932,7 +26932,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-11beb96fe7726273"
+      "relatedSpdxElement": "SPDXRef-Package-a111eda8debcc1b7"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
