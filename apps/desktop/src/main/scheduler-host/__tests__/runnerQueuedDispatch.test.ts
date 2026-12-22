@@ -5221,14 +5221,29 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       metaModel: 'auto',
       readSessionRuntimeProfile: async () => null,
     });
-    const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), createFireContext());
-    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
-    vi.mocked(maker.getSessionMeta).mockRejectedValueOnce(new Error('db busy'));
-    mocks.getSessionRowSnapshot.mockRejectedValueOnce(new Error('db busy'));
-    await queue.accept();
-    harness.emit({ type: 'done', data: {}, source: 'codex' });
-    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
-    expect(logger.warn.mock.calls.some(([message]) => message.includes('queued preparation read failed'))).toBe(true);
+    const schedule = heartbeatSchedule({ agentKind: 'codex' });
+    for (let round = 1; round <= 3; round++) {
+      const fire = runner.fire(schedule, createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(round));
+      if (round !== 2) {
+        vi.mocked(maker.getSessionMeta).mockRejectedValueOnce(new Error('db busy'));
+        mocks.getSessionRowSnapshot.mockResolvedValue({
+          status: 'active', agentKind: 'codex', model: 'auto', providerId: null,
+          agentDeviceId: null, remoteHostId: null, userSendAt: null,
+        });
+        mocks.getSessionRowSnapshot.mockRejectedValueOnce(new Error('db busy'));
+      } else {
+        mocks.getSessionProvider.mockReturnValue(undefined);
+      }
+      await queue.accept();
+      if (round === 2) mocks.getSessionProvider.mockReturnValue(null);
+      harness.emit({ type: 'done', data: {}, source: 'codex' });
+      await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    }
+    expect(logger.warn.mock.calls.filter(([message, detail]) =>
+      message.includes('queued preparation read failed') && detail.stage === 'row-snapshot')).toHaveLength(2);
+    expect(logger.info.mock.calls.filter(([message, detail]) =>
+      message.includes('queued preparation read recovered') && detail.stage === 'row-snapshot')).toHaveLength(1);
   });
 
   it('refreshes queued runtime routing without prepareModelPreferences', async () => {

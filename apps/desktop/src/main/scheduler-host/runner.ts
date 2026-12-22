@@ -658,6 +658,27 @@ export class MakerScheduleRunner implements ScheduleRunner {
     });
   }
 
+  private markQueuedPrepRead(scheduleId: string, sessionId: string, stage: 'meta' | 'row-snapshot') {
+    const key = `${sessionId}:${stage}`;
+    if (!this.preparationReadFailures.delete(key)) return;
+    this.deps.logger.info?.('[runner] queued preparation read recovered', { scheduleId, sessionId, stage });
+  }
+
+  private async prepareQueuedRead<T>(
+    scheduleId: string, sessionId: string, stage: 'meta' | 'row-snapshot',
+    read: () => Promise<T>, nonFatal: boolean,
+  ): Promise<T | null> {
+    if (!nonFatal) return read();
+    try {
+      const value = await read();
+      this.markQueuedPrepRead(scheduleId, sessionId, stage);
+      return value;
+    } catch (error) {
+      this.noteQueuedPrepReadFailure(scheduleId, sessionId, stage, error);
+      return null;
+    }
+  }
+
   private async runtimeHeartbeatRouting(
     schedule: Schedule,
     sessionId: string,
@@ -4065,20 +4086,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
           } else {
             await this.deps.prepareModelPreferences?.(sessionId, hasOverride);
           }
-          const meta = await (refreshesRuntimeRouting
-            ? this.deps.maker.getSessionMeta(sessionId).catch((error: unknown) => {
-                this.noteQueuedPrepReadFailure(schedule.id, sessionId, 'meta', error);
-                return null;
-              })
-            : this.deps.maker.getSessionMeta(sessionId));
+          const meta = await this.prepareQueuedRead(
+            schedule.id, sessionId, 'meta', () => this.deps.maker.getSessionMeta(sessionId), refreshesRuntimeRouting,
+          );
           const rowSnapshot = !meta || getSessionProvider(sessionId) === undefined
             || routingBaseline.agentDeviceId !== undefined
-            ? await (refreshesRuntimeRouting
-                ? this.runtime.getSessionRowSnapshot(sessionId).catch((error: unknown) => {
-                    this.noteQueuedPrepReadFailure(schedule.id, sessionId, 'row-snapshot', error);
-                    return null;
-                  })
-                : this.runtime.getSessionRowSnapshot(sessionId))
+            ? await this.prepareQueuedRead(
+                schedule.id, sessionId, 'row-snapshot',
+                () => this.runtime.getSessionRowSnapshot(sessionId), refreshesRuntimeRouting,
+              )
             : null;
           const refreshedProviderId = getSessionProvider(sessionId)
             ?? (rowSnapshot ? (rowSnapshot.providerId ?? null) : (meta ? null : routingBaseline.providerId));
@@ -4087,7 +4103,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 schedule,
                 sessionId,
                 meta?.agentKind ?? live?.agentKind ?? routingBaseline.agentKind,
-                live?.agentDeviceId ?? rowSnapshot?.agentDeviceId ?? routingBaseline.agentDeviceId ?? null,
+                live
+                  ? (live.agentDeviceId ?? null)
+                  : (rowSnapshot?.agentDeviceId ?? routingBaseline.agentDeviceId ?? null),
               )
             : null;
           const runtimeOverride = !schedule.model?.trim()
@@ -4228,7 +4246,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 schedule,
                 sessionId,
                 live.agentKind,
-                live.agentDeviceId ?? routingBaseline.agentDeviceId ?? null,
+                live.agentDeviceId ?? null,
               );
               if (runtimeRouting) {
                 routingBaseline = {
