@@ -971,6 +971,33 @@ describe('cindy-bridge extension source', () => {
     expect((await run).details).toEqual({ answers: { 'Continue?': 'No' }, cancelled: false });
   });
 
+  it('announces each built-in select immediately before opening it and preserves the full reply', async () => {
+    const calls: string[][] = [];
+    const reply = JSON.stringify(['Train', 'Window seat']);
+    const result = await loadQuestionTool().execute('travel', {
+      questions: [
+        { question: 'How?', options: ['Train', 'Bus'] },
+        { question: 'Where?' },
+        { question: 'When?', options: ['Today', 'Tomorrow'] },
+      ],
+    }, undefined, undefined, {
+      ui: {
+        setStatus(key: string, id: string) { calls.push([key, id]); },
+        async select(title: string, options: string[]) {
+          calls.push([title, ...options]);
+          return title === 'How?' ? reply : 'Tomorrow';
+        },
+        async input(title: string) { calls.push([title]); return 'Central'; },
+      },
+    });
+    expect(calls).toEqual([
+      ['cindy:question-select', 'travel'], ['How?', 'Train', 'Bus'],
+      ['Where?'],
+      ['cindy:question-select', 'travel'], ['When?', 'Today', 'Tomorrow'],
+    ]);
+    expect(result.details.answers).toEqual({ 'How?': reply, 'Where?': 'Central', 'When?': 'Tomorrow' });
+  });
+
   it('returns a typed answer outside the options as a real answer, not a cancel (#4273)', async () => {
     const tool = loadQuestionTool();
     const result = await tool.execute('q', {

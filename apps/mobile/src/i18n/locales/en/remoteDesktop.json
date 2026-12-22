@@ -59,6 +59,7 @@
   "functionKeys": "Function keys",
   "inputMethod": "Phone keyboard",
   "computerKeyboard": "Computer keyboard",
+  "switchInputSource": "Switch remote input method",
   "showMouseButtons": "Show mouse buttons",
   "leftClick": "Left click",
   "middleClick": "Middle click",
