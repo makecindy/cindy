@@ -577,17 +577,19 @@ async function resolveForkNativeSource(
   const rewoundAcpHistory = !historyTarget && invalidated && rebuildBoundary?.rewound &&
     (source.agentKind === 'acp' || rebuildBoundary.sourceAgentKind === 'acp');
   if (rewoundAcpHistory) {
-    const switchHiddenBeforeFirstMarker = await client.queryOne<{ id: string }>(
-      `SELECT id FROM messages
+    const firstSwitchBeforeMarker = await client.queryOne<{ rewind_at: number | null }>(
+      `SELECT rewind_at FROM messages
         WHERE session_id = ?
           AND role = 'agent_switch'
-          AND rewind_at IS NOT NULL
           AND (created_at > ? OR (created_at = ? AND rowid > ?))
           AND (created_at < ? OR (created_at = ? AND rowid < ?))
+        ORDER BY created_at ASC, rowid ASC
         LIMIT 1`,
       [...positionParams, invalidated.created_at, invalidated.created_at, invalidated.rowid],
     );
-    if (switchHiddenBeforeFirstMarker || (source.agentKind === 'acp' && !canRecoverLocalAcpRewind(source, invalidated))) {
+    if (firstSwitchBeforeMarker
+      ? firstSwitchBeforeMarker.rewind_at !== null
+      : source.agentKind === 'acp' && !canRecoverLocalAcpRewind(source, invalidated)) {
       throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
     }
   }

@@ -3001,6 +3001,24 @@ describe('forkSessionAtMessage', () => {
     });
   });
 
+  it.each([
+    { name: 'the engine runs on another computer', source: { agentDeviceId: 'remote-device' }, laterSwitchHidden: false },
+    { name: 'the rewind also hid a later switch', source: {}, laterSwitchHidden: true },
+  ])('branches from the engine before a live switch even when $name', async ({ source, laterSwitchHidden }) => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, ...source }).where(eq(sessions.id, 'src-session')).run();
+      const toPlugin = { toAgentKind: 'acp', toProviderId: PLUGIN_PROVIDER };
+      const recordSwitch = (id: string, createdAt: number, from: Record<string, unknown>) => db.insert(messages).values({
+        id, clientId: id, sessionId: 'src-session', role: 'agent_switch', createdAt, content: JSON.stringify({ ...from, ...toPlugin }),
+      }).run();
+      recordSwitch('live-switch', 150, { fromAgentKind: 'cc', fromModel: 'cc-model', fromProviderId: 'cc-provider' });
+      if (laterSwitchHidden) recordSwitch('hidden-switch', 250, { fromAgentKind: 'codex' });
+      await rewindWithMarker(300, 200, 'next', 'rewind');
+      const fork = await forkSessionAtMessage('src-session', 'a');
+      expect(fork).toMatchObject({ agentKind: 'cc', model: 'cc-model', providerId: 'cc-provider' });
+    });
+  });
+
   it('ignores switches hidden by a later rewind when branching before the first ACP rewind', async () => {
     await withForkReceiptDb(async db => {
       db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER }).where(eq(sessions.id, 'src-session')).run();
