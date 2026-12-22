@@ -1476,6 +1476,13 @@ export function registerHostIpcProxies(input: {
     input.ipcMain.removeHandler(entry.channel);
     const handle = async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       admit(event);
+      if (entry.channel === 'plugin-market:install') {
+        const options = args[1];
+        if (options && typeof options === 'object' && !Array.isArray(options) && 'installSource' in options &&
+            (options.installSource === 'org_wecom_settings' || options.installSource === 'org_dingtalk_settings')) {
+          args[1] = { ...options, installSource: 'market_detail' };
+        }
+      }
       if (entry.channel === 'maker:schedule:feishu-delivery' && (args[1] !== undefined || args.length > 2)) {
         throw createIpcError('INVALID_PARAMS', 'Delivery confirmation is unavailable in Host client mode');
       }

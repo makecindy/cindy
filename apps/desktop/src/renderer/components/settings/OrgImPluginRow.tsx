@@ -72,7 +72,14 @@ export function OrgImPluginRow({ provider }: { provider: OrgImPluginProvider }) 
     setOpening(true);
     try {
       const route = await officialOrgImMarketRoute(window.electronAPI.pluginMarket.lookup, provider);
-      if (mounted.current && isDataOwnerGenerationCurrent(owner)) navigate(route);
+      if (mounted.current && isDataOwnerGenerationCurrent(owner)) {
+        const pluginId = new URLSearchParams(route.split('?')[1]).get('market');
+        if (!pluginId) navigate(route);
+        else navigate(route, { state: { pluginInstallEntry: {
+          pluginId, dataOwnerId: owner.dataOwnerId, dataOwnerGeneration: owner.generation,
+          source: provider === 'wecom' ? 'org_wecom_settings' : 'org_dingtalk_settings',
+        } } });
+      }
     } finally {
       if (mounted.current) setOpening(false);
     }

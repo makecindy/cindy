@@ -780,6 +780,36 @@ describe('client-mode registration', () => {
     expect(host.ipc.map(call => call.body.args)).toEqual([['companion']]);
   });
 
+  it('forwards ordinary and settings installations on the existing market Host contract', async () => {
+    const { proxy } = fakeHost();
+    const entry = findHostIpcEntry('plugin-market:install')!;
+    const params = entry.params[1];
+    if (params?.type !== 'object') throw new Error('Missing install options');
+    const source = params.properties.installSource;
+    if (source?.type !== 'string' || !source.enum) throw new Error('Missing install source enum');
+    const originalHostEntry: HostIpcEntry = { ...entry, params: [entry.params[0]!, { ...params, properties: {
+      ...params.properties, installSource: { ...source, enum: source.enum.filter(value => !value.startsWith('org_')) },
+    } }] };
+    const invoke = vi.fn(async (_event: unknown, receivedEntry: HostIpcEntry, args: readonly unknown[]) => {
+      expect(hostIpcFingerprint(receivedEntry)).toBe(hostIpcFingerprint(originalHostEntry));
+      expect(checkHostIpcArgs(originalHostEntry, args)).toBeNull();
+    });
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), entries: [entry], invoke, admit: {
+      'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent,
+      'trusted-main-window-main-frame': assertTrustedAppRendererEvent,
+    } });
+    const handler = handlers.get(entry.channel)!;
+    const options = { expectedReleaseId: 'fixture-release', allowSourceReplacement: false };
+    await handler(event('trusted'), 'fixture-plugin', options);
+    await handler(event('trusted'), 'fixture-plugin', { ...options, installSource: 'org_wecom_settings' });
+    await handler(event('trusted'), 'fixture-plugin', { ...options, installSource: 'org_dingtalk_settings' });
+    expect(invoke.mock.calls.map(call => call[2])).toEqual([
+      ['fixture-plugin', options],
+      ['fixture-plugin', { ...options, installSource: 'market_detail' }],
+      ['fixture-plugin', { ...options, installSource: 'market_detail' }],
+    ]);
+  });
+
   it('rejects Feishu confirmation locally and strips an omitted preload token from status requests', async () => {
     const { host, proxy, fetch, logs } = fakeHost();
     const entry = findHostIpcEntry('maker:schedule:feishu-delivery')!;
