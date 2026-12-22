@@ -673,3 +673,92 @@ for (const scenario of ['retry', 'revoked'] as const) {
     }
   });
 }
+
+for (const outcome of ['success', 'failure'] as const) {
+  for (const revoke of ['never', 'before-timeout', 'after-pending'] as const) {
+    test('the first branch sync wait covers project lock release: ' + outcome + ', revoked ' + revoke, { timeout: 20_000 }, async t => {
+      const { runtime, repo, ctx, primary, state } = await fixture(t);
+      const git = repository(t, repo);
+      const origin = git.git(repo, 'remote', 'get-url', 'origin');
+      if (outcome === 'failure') git.git(repo, 'remote', 'set-url', 'origin', path.join(repo, '.missing-origin'));
+      const releaseEntered = Promise.withResolvers<void>();
+      const allowRelease = Promise.withResolvers<void>();
+      const realRename = fs.promises.rename.bind(fs.promises);
+      const rename = t.mock.method(fs.promises, 'rename', (async (from: string | URL, to: string | URL) => {
+        if (String(to).includes('.lock.release-')) {
+          releaseEntered.resolve();
+          await allowRelease.promise;
+        }
+        return realRename(from, to);
+      }) as typeof fs.promises.rename);
+      const originalTimeout = globalThis.setTimeout;
+      const waits: Array<() => void> = [];
+      const timer = t.mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+        if (delay === 10_000) waits.push(() => callback(...args));
+        return originalTimeout(callback, delay, ...args);
+      });
+      const settledNow = <T>(reply: Promise<T>) => Promise.race([
+        reply, new Promise<'blocked'>(resolve => setImmediate(() => resolve('blocked'))),
+      ]);
+      try {
+        const request = { baseRepo: repo, branch: 'main', waitForResult: true };
+        const call = primary.call();
+        const first = runtime.syncBranch(call.ctx, request);
+        first.catch(() => {});
+        await releaseEntered.promise;
+        assert.equal(git.synced(), outcome === 'success');
+        assert.equal(await settledNow(first), 'blocked');
+        const launches = git.calls();
+        if (revoke === 'before-timeout') state.authorized = false;
+        assert.equal(waits.length, 1);
+        waits[0]();
+        if (revoke === 'before-timeout') {
+          await assert.rejects(settledNow(first), /revoked/);
+          assert.equal(call.reply(), false);
+          return;
+        }
+        const accepted = await settledNow(first);
+        assert.ok(accepted !== 'blocked' && 'pending' in accepted);
+        assert.ok(call.reply());
+        call.finish();
+
+        const lookup = { ...request, operationId: accepted.operationId };
+        const before = waits.length;
+        const again = runtime.syncBranch(ctx(), lookup);
+        assert.equal(waits.length, before + 1);
+        waits[before]();
+        assert.deepEqual(await settledNow(again), accepted);
+
+        const polling = runtime.syncBranch(ctx(), lookup);
+        polling.catch(() => {});
+        if (revoke === 'after-pending') {
+          state.authorized = false;
+          allowRelease.resolve();
+          await assert.rejects(polling, /revoked/);
+          await assert.rejects(runtime.syncBranch(ctx(), lookup), /PRECONDITION_FAILED/);
+          assert.equal(git.calls(), launches);
+          return;
+        }
+        allowRelease.resolve();
+        if (outcome === 'success') {
+          const result = await polling;
+          assert.ok('updated' in result && result.updated === 1);
+          assert.deepEqual(await runtime.syncBranch(ctx(), lookup), result);
+        } else {
+          await assert.rejects(polling, /branch-sync:git/);
+          await assert.rejects(runtime.syncBranch(ctx(), lookup), /branch-sync:git/);
+          git.git(repo, 'remote', 'set-url', 'origin', origin);
+        }
+        assert.equal(git.calls(), launches);
+        const retried = await runtime.syncBranch(ctx(), request);
+        assert.ok('updated' in retried && retried.updated === (outcome === 'success' ? 0 : 1));
+        assert.ok(git.synced() && git.calls() > launches);
+        assert.ok('status' in await runtime.checkout(ctx(), { baseRepo: repo, branch: 'feature', action: 'status' }));
+      } finally {
+        allowRelease.resolve();
+        timer.mock.restore();
+        rename.mock.restore();
+      }
+    });
+  }
+}

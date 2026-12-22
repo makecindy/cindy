@@ -55,7 +55,7 @@ export function createBranchSyncHandlers<Event>(deps: {
   assertTrustedAppRendererEvent(event: Event): void;
   isDeviceLinkInvoke(): boolean;
   getCallerScope(): string | null;
-  resultReady?(operationId: string): Promise<void> | undefined;
+  resultReady?(operationId: string, outcome: Promise<unknown>): Promise<void> | undefined;
 }) {
   type Outcome = { result: BranchSyncResult } | { error: unknown };
   const operations = new Map<
@@ -77,7 +77,7 @@ export function createBranchSyncHandlers<Event>(deps: {
 
   async function wait(operationId: string): Promise<BranchSyncReply> {
     const operation = operations.get(operationId)!;
-    const ready = deps.resultReady?.(operationId);
+    const ready = deps.resultReady?.(operationId, operation.outcome);
     const result = ready
       ? operation.outcome.then(async (outcome) => {
           await ready;

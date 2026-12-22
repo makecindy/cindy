@@ -119,13 +119,20 @@ export function createImportProjectOperations(ports: {
     },
     worktree<Event>(deps: Parameters<typeof createCheckoutHandler<Event>>[0]) {
       const checkout = createCheckoutHandler({ ...deps, runOperation: runGit, captureReadAdmission: captureReplyAdmission });
-      const callingOwner = new AsyncLocalStorage<string>();
       type ReplyOrigin = { owner: string; assertReply(): void; released: Promise<void> };
+      type SyncCall = { origin: ReplyOrigin; operation?: { id: string; outcome: Promise<unknown> } };
+      const calling = new AsyncLocalStorage<SyncCall>();
       const origins = new Map<string, ReplyOrigin>();
       const sync = createBranchSyncHandlers({
         ...deps,
-        getCallerScope: () => callingOwner.getStore() ?? deps.getCallerScope(),
-        resultReady: id => callingOwner.getStore() === undefined ? origins.get(id)?.released : undefined,
+        getCallerScope: () => calling.getStore()?.origin.owner ?? deps.getCallerScope(),
+        resultReady(id, outcome) {
+          const call = calling.getStore();
+          if (!call) return origins.get(id)?.released;
+          call.operation = { id, outcome };
+          origins.set(id, call.origin);
+          return call.origin.released;
+        },
       }).sync;
       const settledOrigins = new Map<string, ReturnType<typeof setTimeout>>();
       function forgetOrigin(id: string) {
@@ -166,21 +173,22 @@ export function createImportProjectOperations(ports: {
         const released = Promise.withResolvers<void>();
         const origin = { owner, assertReply, released: released.promise };
         const accepted = Promise.withResolvers<BranchSyncReply>();
-        let firstReply: BranchSyncReply | undefined;
-        const work = runGit(req.baseRepo, () => callingOwner.run(owner, async () => {
-          firstReply = await sync(event, input);
-          if (!('pending' in firstReply)) return;
-          const lookup = { ...req, waitForResult: true, operationId: firstReply.operationId };
-          origins.set(lookup.operationId, origin);
-          accepted.resolve(firstReply);
-          let reply: BranchSyncReply = firstReply;
-          while ('pending' in reply) reply = await sync(event, lookup);
+        const call: SyncCall = { origin };
+        let direct: BranchSyncReply | undefined;
+        const work = runGit(req.baseRepo, () => calling.run(call, async () => {
+          const first = sync(event, input);
+          if (!call.operation) {
+            direct = await first;
+            return;
+          }
+          accepted.resolve(first);
+          await call.operation.outcome;
         }));
         function finish(error?: unknown) {
           released.resolve();
-          if (!firstReply) accepted.reject(error);
-          else if ('pending' in firstReply) settleOrigin(firstReply.operationId);
-          else accepted.resolve(firstReply);
+          if (call.operation) settleOrigin(call.operation.id);
+          else if (direct) accepted.resolve(direct);
+          else accepted.reject(error);
         }
         void work.then(() => finish(), finish);
         return deliver(accepted.promise, replyAdmission(origin, assertReply));
