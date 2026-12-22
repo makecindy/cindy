@@ -44,6 +44,9 @@ import { isIosUnplayableWebm } from "./videoCompat";
 import { resolvedUrlKind } from "@/debug/fileDiagnostics";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import { downloadRemoteMediaShareTemp } from "./remoteMediaDiskCacheExpo";
+import { transferPercent } from "./transferProgress";
+
+const SHARE_PROGRESS_DELAY_MS = 180;
 
 export interface ResolvedPreviewFile {
   url: string;
@@ -281,6 +284,7 @@ function RemoteAttachmentBody({
   const refreshOnRetry = useRef(false);
   const videoRetriedRef = useRef(false);
   const [sharing, setSharing] = useState(false);
+  const [shareProgress, setShareProgress] = useState<string | null>(null);
   const alive = useRef(true);
   const shareWork = useRef<Promise<void> | null>(null);
   const kind = mediaKind ?? attachmentPreviewKind(name, file?.mimeType);
@@ -297,6 +301,7 @@ function RemoteAttachmentBody({
     let releaseSource: (() => void) | undefined;
     setFile(null);
     setLocal(null);
+    setShareProgress(null);
     setFailure(null);
     setNativeFailed(false);
     setWebFailed(false);
@@ -350,6 +355,22 @@ function RemoteAttachmentBody({
     setSharing(true);
     const request = new AbortController();
     shareAbort.current = request;
+    let currentPercent: number | null = null;
+    let progressVisible = false;
+    const isCurrent = () => alive.current && shareAbort.current === request && !request.signal.aborted;
+    const showProgress = () => {
+      if (!isCurrent()) return;
+      progressVisible = true;
+      const loading = t("message.renderer.loading");
+      setShareProgress(currentPercent === null ? loading : `${loading} · ${currentPercent}%`);
+    };
+    const timer = setTimeout(showProgress, SHARE_PROGRESS_DELAY_MS);
+    const hideProgress = () => {
+      clearTimeout(timer);
+      progressVisible = false;
+      if (isCurrent()) setShareProgress(null);
+    };
+    request.signal.addEventListener("abort", hideProgress, { once: true });
     const work = (async () => {
       let uri = local;
       let stage: 'resolve' | 'download' | 'share' = 'resolve';
@@ -369,9 +390,17 @@ function RemoteAttachmentBody({
             shareTarget.mimeType ?? "application/octet-stream",
             name,
             request.signal,
+            (loaded, total) => {
+              if (!isCurrent() || stage !== 'download' || !Number.isFinite(loaded)) return;
+              const percent = Number.isFinite(total) && total > 0 ? transferPercent({ loaded, total }) : null;
+              if (currentPercent === percent) return;
+              currentPercent = percent;
+              if (progressVisible) showProgress();
+            },
           );
         if (!uri) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         stage = 'share';
+        hideProgress();
         if (alive.current && !request.signal.aborted)
           await Sharing.shareAsync(uri, { mimeType: shareTarget.mimeType });
       } catch (error) {
@@ -381,6 +410,8 @@ function RemoteAttachmentBody({
           presentNativeInformationalAlert(t(key));
         }
       } finally {
+        request.signal.removeEventListener("abort", hideProgress);
+        hideProgress();
         if (uri && uri !== local) remove(uri);
         releaseShareSource?.();
         if (alive.current) setSharing(false);
@@ -509,14 +540,14 @@ function RemoteAttachmentBody({
               style={({ pressed }) => [styles.retry, styles.primary, { backgroundColor: colors.cta }, pressed && mobileInteractionStyles.pressed]}
               testID="message.attachmentPreviewShare"
             >
-              {sharing ? <ActivityIndicator color={colors.ctaText} /> : (
+              {sharing && !shareProgress ? <ActivityIndicator color={colors.ctaText} /> : (
                 <Text style={[textStyles.body, { color: colors.ctaText }]}>{t("files.preview.exportShare")}</Text>
               )}
             </Pressable>
           </View>
         )}
       </View>
-      <PreviewFooter />
+      <PreviewFooter loading={shareProgress ?? undefined} loadingTestID="message.attachmentPreviewShareProgress" />
       {videoChrome || sharing ? <PreviewHeader quickShare
         name={name}
         showTitle={kind !== "audio"}
