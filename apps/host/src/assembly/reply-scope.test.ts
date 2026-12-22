@@ -44,7 +44,7 @@ test('the registry answers each claimed channel with its own captured scope and 
   assert.deepEqual(HOST_INLINE_REPLY_SCOPES.flatMap(c => c.replyChannels).sort(),
     ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store',
       'maker:schedule:feishu-delivery', 'maker:schedule:list-cost-summaries', 'maker:schedule:list-templates', 'maker:schedule:script-capability-status',
-      'skillhub:delete-published', 'skillhub:set-published-visibility']);
+      'skillhub:delete-published', 'skillhub:set-published-visibility', 'skillhub:set-published-visibility:v2']);
 });
 
 test('the production manifest registers SSH install and prepare replies and tracks their runtime identity', () => {
