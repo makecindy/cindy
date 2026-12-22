@@ -20,6 +20,16 @@ import { createLogger } from '../logger';
 const log = createLogger('skillhub:publishService');
 export const PACK_TIMEOUT_MS = 45_000;
 
+const publishCommitPaths = {
+  legacy: '/api/skills-hub/skills/publish/commit',
+  v2: '/api/skills-hub/v2/skills/publish/commit',
+  v3: '/api/skills-hub/v3/skills/publish/commit',
+};
+
+export function isSkillPublishCommitPath(route: string): boolean {
+  return Object.values(publishCommitPaths).includes(route);
+}
+
 export interface PublishParams {
   absolutePath: string;
   name: string;
@@ -570,8 +580,8 @@ export class SkillPublishServiceCore {
           };
           execution.beforeCommit?.(receipt);
           try {
-            const route = audienceWrite ? '/' + audienceWrite.version : '';
-            await fetch('/api/skills-hub' + route + '/skills/publish/commit', { method: 'POST', body: commitBody });
+            const route = publishCommitPaths[audienceWrite?.version ?? 'legacy'];
+            await fetch(route, { method: 'POST', body: commitBody });
           } catch (err) {
             const rejected = err instanceof ServerApiError && err.statusCode >= 400 && err.statusCode < 500 && err.statusCode !== 408;
             const refused = err instanceof Error && 'code' in err

@@ -412,6 +412,49 @@ async function probeExits(f) {
   }
   return result;
 }
+for (const [version, audience] of [
+  ['v2', { type: 'matchAny', departmentIds: ['dept-a'] }],
+  ['v3', { type: 'matchAny', membershipIds: ['member-a'] }],
+]) {
+  for (const dropCommit of [true, false]) {
+    const failure = dropCommit ? 'lost commit reply' : 'local snapshot write failure';
+    test('versioned team ' + version + ' recovers after ' + failure, { timeout: 5000 }, async t => {
+      const f = await fixture(t, { dropCommit, managementOnly: true, publishedVisibility: 'shared' });
+      const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);
+      const rename = fs.renameSync;
+      const stub = dropCommit ? null : t.mock.method(fs, 'renameSync', (from, to) => {
+        if (to === snapshot) throw Object.assign(new Error('Fixture snapshot I/O failure'), { code: 'EIO' });
+        return rename(from, to);
+      });
+      try {
+        const result = await capture(f.invoke('publish:v2', [{
+          name: f.name, absolutePath: f.absolutePath, version: '1.1.0', isFirstPublish: true,
+          visibility: 'DEPARTMENT_SCOPED', audience,
+        }]));
+        if (dropCommit) assert.equal(result.code, 'REMOTE_RESULT_UNKNOWN');
+        else assert.equal(result.success, true);
+      } finally {
+        stub?.mock.restore();
+      }
+      assert.equal(f.requestsOf('POST', '/api/skills-hub/' + version + '/skills/publish/commit'), 1);
+      assert.equal(fs.existsSync(snapshot), false);
+      assert.equal(f.stages().length, 1);
+      const receipt = path.join(f.work, f.stages()[0], 'publication.json');
+      assert.equal(JSON.parse(fs.readFileSync(receipt, 'utf8')).dispatched, true);
+      const before = f.requests.length;
+      assert.equal((await f.resetRoute()).success, true);
+      assert.deepEqual(f.stages(), []);
+      assert.ok(f.requests.slice(before).every(([method]) => method === 'GET'));
+      assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 1);
+      const installed = await registry.getInstall(f.name, f.absolutePath);
+      assert.equal(installed?.version, '1.1.0');
+      assert.equal(installed?.catalogScope, 'team');
+      assert.match(fs.readFileSync(path.join(snapshot, 'SKILL.md'), 'utf8'), /^version: 1\.1\.0$/m);
+      assert.equal(f.commits.length, 1);
+    });
+  }
+}
+
 test('team publication recovers a pending version from the management view and records its team catalog', { timeout: 5000 }, async t => {
   const f = await fixture(t, { holdCommit: true, managementOnly: true, publishVisibility: 'DEPARTMENT_SCOPED',
     hubVersion: '1.0.0', pendingVersion: { version: '1.1.0', status: 'pending' } });
