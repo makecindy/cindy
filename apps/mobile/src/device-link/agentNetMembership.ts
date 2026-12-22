@@ -1,6 +1,5 @@
 import { ID_PATTERN, KEY_PATTERN, type DeviceCertificate } from '@cindy/agent-net-protocol';
 import { verifyMobileAgentNetCertificate } from './agentNetProtocol';
-/** Stored beside the existing V1 seed in THIS_DEVICE_ONLY secure storage. */
 export interface MobileAgentNetMembership {
   version: 2;
   networkId: string;

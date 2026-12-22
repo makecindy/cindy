@@ -24,9 +24,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Unit: real notice host/slot lifecycle. The reported bug is a global toast covering
-// the next task's composer. useTaskAutoArchive mocks this module and cannot cover it.
-// Minimal input: one notice, focused/unfocused slots, then route change during its timeout.
 it('shows only at the focused composer, falls back without one, and preserves expiry across navigation', () => {
   vi.useFakeTimers();
   root = createRoot(container);

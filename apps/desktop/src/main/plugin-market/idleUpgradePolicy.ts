@@ -1,8 +1,9 @@
 import type { GhostManifest } from '../../shared/ghost.js';
 
 export const PLUGIN_IDLE_UPDATE_QUIET_PERIOD_MS = 2 * 60 * 1000;
-export const PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS = 5 * 60 * 1000;
-export const PLUGIN_IDLE_UPDATE_STATEFUL_SYSTEM_IDLE_SECONDS = 5 * 60;
+export const PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS = 2 * 60 * 1000;
+export const PLUGIN_IDLE_UPDATE_AUTONOMOUS_GRACE_MS = 15 * 1000;
+export const PLUGIN_IDLE_UPDATE_STATEFUL_SYSTEM_IDLE_SECONDS = 2 * 60;
 export const PLUGIN_IDLE_UPDATE_RESUME_COOLDOWN_MS = 60 * 1000;
 export const PLUGIN_IDLE_UPDATE_POLL_INTERVAL_MS = 30 * 1000;
 
@@ -33,61 +34,64 @@ export interface PluginIdleUpgradeReadinessInput {
   lastGlobalBusyAtMs: number | null;
   lastResumeAtMs: number | null;
   lastPluginActivityAtMs: number | null;
+  lastPluginAutonomousActivityAtMs?: number | null;
   statefulPlugin: boolean;
   idleState: PluginIdleSystemState;
   idleTimeSeconds: number;
   quietPeriodMs?: number;
   recentUseCooldownMs?: number;
+  autonomousGraceMs?: number;
   resumeCooldownMs?: number;
   statefulSystemIdleSeconds?: number;
 }
 
-/**
- * Plugins that hold ongoing local/external connections, live screens, event hooks,
- * execution engines, or resident processes. Restarting them while the user is
- * actively at the computer is visibly disruptive even between Agent turns.
- */
 export function isStatefulPluginForIdleUpdate(
   manifest: Pick<
     GhostManifest,
     'launch' | 'node' | 'liveScreen' | 'browserExtension' | 'harnesses' | 'imEntrance' | 'subscribe'
   >,
 ): boolean {
-  return Boolean(
-    manifest.launch === 'resident' ||
-    manifest.node?.lifecycle === 'resident' ||
+  const hasVisibleResidentSurface = Boolean(
     manifest.liveScreen === true ||
     manifest.browserExtension ||
-    (manifest.harnesses && manifest.harnesses.length > 0) ||
     manifest.imEntrance === true ||
-    manifest.subscribe,
+    manifest.subscribe ||
+    manifest.node?.lifecycle === 'resident',
   );
+  if (hasVisibleResidentSurface) return true;
+  if (manifest.harnesses && manifest.harnesses.length > 0) return false;
+  return manifest.launch === 'resident';
 }
 
-/**
- * Pure idle-time upgrade gate. Returns `null` when it is safe to apply a
- * background plugin upgrade now, or a concrete block reason to defer it.
- */
 export function getPluginIdleUpgradeBlockReason(
   input: PluginIdleUpgradeReadinessInput,
 ): PluginIdleUpgradeBlockReason | null {
   const quietPeriodMs = input.quietPeriodMs ?? PLUGIN_IDLE_UPDATE_QUIET_PERIOD_MS;
   const recentUseCooldownMs =
     input.recentUseCooldownMs ?? PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS;
+  const autonomousGraceMs =
+    input.autonomousGraceMs ?? PLUGIN_IDLE_UPDATE_AUTONOMOUS_GRACE_MS;
   const resumeCooldownMs = input.resumeCooldownMs ?? PLUGIN_IDLE_UPDATE_RESUME_COOLDOWN_MS;
   const statefulSystemIdleSeconds =
     input.statefulSystemIdleSeconds ?? PLUGIN_IDLE_UPDATE_STATEFUL_SYSTEM_IDLE_SECONDS;
 
   if (input.pluginBusy) return 'plugin-busy';
   if (input.globalTasksBusy) return 'global-tasks-busy';
+  if (input.trigger === 'owner-ready') {
+    return null;
+  }
   if (
     input.lastPluginActivityAtMs !== null &&
     input.nowMs - input.lastPluginActivityAtMs < recentUseCooldownMs
   ) {
     return 'plugin-recently-used';
   }
-  if (input.trigger === 'owner-ready') {
-    return null;
+  if (
+    input.lastPluginAutonomousActivityAtMs !== undefined &&
+    input.lastPluginAutonomousActivityAtMs !== null &&
+    input.nowMs - input.lastPluginAutonomousActivityAtMs < autonomousGraceMs
+  ) {
+    return 'plugin-recently-used';
   }
   if (
     input.lastGlobalBusyAtMs !== null &&
@@ -102,11 +106,10 @@ export function getPluginIdleUpgradeBlockReason(
     return 'recent-resume';
   }
   if (input.statefulPlugin) {
-    // Locked screen is a valid unattended state; only active or unreadable states block.
-    if (input.idleState === 'unknown' || input.idleState === 'active') {
-      return 'stateful-user-active';
+    if (input.idleState === 'locked') {
+      return null;
     }
-    if (input.idleTimeSeconds < statefulSystemIdleSeconds) {
+    if (input.idleState !== 'idle' || input.idleTimeSeconds < statefulSystemIdleSeconds) {
       return 'stateful-user-active';
     }
   }
@@ -125,6 +128,7 @@ export interface PluginIdleUpgradeCoordinatorDeps<TEntry extends PluginIdleUpgra
   readAsyncGlobalBusy: () => Promise<boolean>;
   readPluginBusy: (runtimeId: string) => boolean;
   readPluginLastActivityAt: (runtimeId: string) => number | null;
+  readPluginLastAutonomousActivityAt?: (runtimeId: string) => number | null;
   readSystemIdle: (thresholdSeconds: number) => {
     idleState: PluginIdleSystemState;
     idleTimeSeconds: number;
@@ -137,6 +141,7 @@ export interface PluginIdleUpgradeCoordinatorDeps<TEntry extends PluginIdleUpgra
   pollIntervalMs?: number;
   quietPeriodMs?: number;
   recentUseCooldownMs?: number;
+  autonomousGraceMs?: number;
   resumeCooldownMs?: number;
   statefulSystemIdleSeconds?: number;
   log?: {
@@ -146,19 +151,16 @@ export interface PluginIdleUpgradeCoordinatorDeps<TEntry extends PluginIdleUpgra
   };
 }
 
-/**
- * Coordinates deferred background plugin upgrades until an idle window opens.
- * Keeps zero timers running while the pending queue is empty and never polls
- * the remote catalog on local idle ticks.
- */
 export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget> {
   private readonly pending = new Map<string, TEntry>();
+  private readonly lastLoggedBlockReason = new Map<string, PluginIdleUpgradeBlockReason>();
   private readonly now: () => number;
   private readonly setIntervalFn: (cb: () => void, ms: number) => ReturnType<typeof setInterval>;
   private readonly clearIntervalFn: (handle: ReturnType<typeof setInterval>) => void;
   private readonly pollIntervalMs: number;
   private readonly quietPeriodMs: number;
   private readonly recentUseCooldownMs: number;
+  private readonly autonomousGraceMs: number;
   private readonly resumeCooldownMs: number;
   private readonly statefulSystemIdleSeconds: number;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -175,6 +177,8 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     this.quietPeriodMs = deps.quietPeriodMs ?? PLUGIN_IDLE_UPDATE_QUIET_PERIOD_MS;
     this.recentUseCooldownMs =
       deps.recentUseCooldownMs ?? PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS;
+    this.autonomousGraceMs =
+      deps.autonomousGraceMs ?? PLUGIN_IDLE_UPDATE_AUTONOMOUS_GRACE_MS;
     this.resumeCooldownMs = deps.resumeCooldownMs ?? PLUGIN_IDLE_UPDATE_RESUME_COOLDOWN_MS;
     this.statefulSystemIdleSeconds =
       deps.statefulSystemIdleSeconds ?? PLUGIN_IDLE_UPDATE_STATEFUL_SYSTEM_IDLE_SECONDS;
@@ -202,8 +206,6 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
       this.lastGlobalBusyAtMs = this.now();
       return true;
     }
-    // Re-sample synchronous probes after awaiting SQLite/async checks to close
-    // the event-loop race where a turn started while querying storage.
     return this.safeSyncGlobalBusy();
   }
 
@@ -218,6 +220,15 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
   private safePluginLastActivityAt(runtimeId: string): number | null {
     try {
       return this.deps.readPluginLastActivityAt(runtimeId);
+    } catch {
+      return this.now();
+    }
+  }
+
+  private safePluginLastAutonomousActivityAt(runtimeId: string): number | null {
+    if (!this.deps.readPluginLastAutonomousActivityAt) return null;
+    try {
+      return this.deps.readPluginLastAutonomousActivityAt(runtimeId);
     } catch {
       return this.now();
     }
@@ -256,13 +267,29 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
       lastGlobalBusyAtMs: this.lastGlobalBusyAtMs,
       lastResumeAtMs: this.lastResumeAtMs,
       lastPluginActivityAtMs: this.safePluginLastActivityAt(target.runtimeId),
+      lastPluginAutonomousActivityAtMs: this.safePluginLastAutonomousActivityAt(target.runtimeId),
       statefulPlugin: target.statefulPlugin,
       idleState: systemIdle.idleState,
       idleTimeSeconds: systemIdle.idleTimeSeconds,
       quietPeriodMs: this.quietPeriodMs,
       recentUseCooldownMs: this.recentUseCooldownMs,
+      autonomousGraceMs: this.autonomousGraceMs,
       resumeCooldownMs: this.resumeCooldownMs,
       statefulSystemIdleSeconds: this.statefulSystemIdleSeconds,
+    });
+  }
+
+  private noteBlockReason(
+    entry: PluginIdleUpgradeTarget,
+    reason: PluginIdleUpgradeBlockReason,
+  ): void {
+    if (this.lastLoggedBlockReason.get(entry.key) === reason) return;
+    this.lastLoggedBlockReason.set(entry.key, reason);
+    this.deps.log?.info?.('idle plugin upgrade waiting', {
+      key: entry.key,
+      runtimeId: entry.runtimeId,
+      statefulPlugin: entry.statefulPlugin,
+      reason,
     });
   }
 
@@ -274,10 +301,6 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     return this.evaluateWithGlobalBusy(target, trigger, globalTasksBusy);
   }
 
-  /**
-   * Synchronous gate for inside the install lock immediately before stopping
-   * the plugin runtime. Never awaits, preserving the zero-gap TOCTOU boundary.
-   */
   evaluateSyncForCommit(
     target: { runtimeId: string; statefulPlugin: boolean },
     trigger: PluginIdleUpgradeTrigger,
@@ -286,20 +309,25 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     return this.evaluateWithGlobalBusy(target, trigger, globalTasksBusy);
   }
 
-  defer(entry: TEntry): void {
+  defer(entry: TEntry, reason?: PluginIdleUpgradeBlockReason): void {
     if (this.disposed) return;
     this.pending.set(entry.key, entry);
+    if (reason) this.noteBlockReason(entry, reason);
     this.ensureTimer();
   }
 
   resolve(key: string): void {
     this.pending.delete(key);
+    this.lastLoggedBlockReason.delete(key);
     if (this.pending.size === 0) this.clearTimer();
   }
 
   resolveWhere(predicate: (entry: TEntry) => boolean): void {
     for (const [key, entry] of this.pending) {
-      if (predicate(entry)) this.pending.delete(key);
+      if (predicate(entry)) {
+        this.pending.delete(key);
+        this.lastLoggedBlockReason.delete(key);
+      }
     }
     if (this.pending.size === 0) this.clearTimer();
   }
@@ -320,8 +348,14 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     this.lastResumeAtMs = this.now();
   }
 
+  notifyScreenLocked(): void {
+    if (this.disposed || this.pending.size === 0) return;
+    void this.tick();
+  }
+
   notifyOwnerChanged(): void {
     this.pending.clear();
+    this.lastLoggedBlockReason.clear();
     this.clearTimer();
   }
 
@@ -330,11 +364,15 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     const activeOwnerKey = this.deps.currentOwnerKey();
     if (!activeOwnerKey) {
       this.pending.clear();
+      this.lastLoggedBlockReason.clear();
       this.clearTimer();
       return;
     }
     for (const [key, entry] of this.pending) {
-      if (entry.ownerKey !== activeOwnerKey) this.pending.delete(key);
+      if (entry.ownerKey !== activeOwnerKey) {
+        this.pending.delete(key);
+        this.lastLoggedBlockReason.delete(key);
+      }
     }
     if (this.pending.size === 0) {
       this.clearTimer();
@@ -342,12 +380,21 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     }
     this.draining = true;
     try {
-      if (await this.safeAsyncGlobalBusy()) return;
+      if (await this.safeAsyncGlobalBusy()) {
+        for (const entry of this.pending.values()) {
+          if (entry.ownerKey === activeOwnerKey) this.noteBlockReason(entry, 'global-tasks-busy');
+        }
+        return;
+      }
       const ready: TEntry[] = [];
       for (const entry of this.pending.values()) {
         if (entry.ownerKey !== activeOwnerKey) continue;
         const reason = this.evaluateWithGlobalBusy(entry, 'idle-drain', false);
-        if (reason === null) ready.push(entry);
+        if (reason === null) {
+          ready.push(entry);
+        } else {
+          this.noteBlockReason(entry, reason);
+        }
       }
       if (ready.length === 0) return;
       this.deps.log?.info?.('draining deferred idle plugin upgrades', {
@@ -368,6 +415,7 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
   dispose(): void {
     this.disposed = true;
     this.pending.clear();
+    this.lastLoggedBlockReason.clear();
     this.clearTimer();
   }
 

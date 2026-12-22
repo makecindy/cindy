@@ -4,10 +4,6 @@ import { NoticeExplainPopover } from '@/components/ui/notice-explain-popover';
 import { formatModelShortLabel } from '@/lib/modelShortLabel';
 import type { ModelMismatchInfo } from '../../../shared/modelMismatch';
 
-/**
- * Assistant 回复下方常显的模型改派提示行：明确指出由外部模型供应商将本轮改派给
- * 另一个模型，并提供「了解原因」浮层说明成因与处理建议，避免用户误以为是 Cindy 改动。
- */
 export function ModelMismatchNotice({ mismatch }: { mismatch: ModelMismatchInfo }) {
   const { t } = useTranslation();
   const actual = formatModelShortLabel(mismatch.actual) || mismatch.actual;

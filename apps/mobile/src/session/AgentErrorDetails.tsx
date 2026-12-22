@@ -15,7 +15,6 @@ import {
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** Local disclosure only: never retries a request or changes the persisted error. */
 export function AgentErrorDetails({
   message,
   actions,
@@ -24,9 +23,7 @@ export function AgentErrorDetails({
 }: {
   message: string;
   actions?: ReactNode;
-  /** 面向用户的「了解原因」按钮（由调用方注入，避免所有使用方都拉入 SheetModal）。 */
   explainButton?: ReactNode;
-  /** Offered only after the user expands details; the caller decides where diagnosis happens. */
   onDiagnose?: () => void;
 }) {
   const { t } = useTranslation();
@@ -40,7 +37,6 @@ export function AgentErrorDetails({
     <View>
       <View style={styles.actions}>
         {actions}
-        {explainButton}
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded }}
@@ -71,26 +67,36 @@ export function AgentErrorDetails({
             )}
           </Text>
         </Pressable>
-        {expanded && onDiagnose ? (
-          <ErrorNoticeAction
-            label={t('session.tail.diagnose')}
-            hint={t('session.tail.diagnoseHint')}
-            icon={
-              <Stethoscope
-                color={colors.textPrimary}
-                size={iconSize.sm}
-                strokeWidth={iconStroke.regular}
-              />
-            }
-            onPress={onDiagnose}
-            testID="agentError.diagnose"
-          />
-        ) : null}
       </View>
-      {expanded ? (
-        <Text selectable style={styles.detail}>
-          {redactSensitiveText(message)}
-        </Text>
+      {expanded ? <AgentErrorDetailBody message={message} actions={explainButton} onDiagnose={onDiagnose} /> : null}
+    </View>
+  );
+}
+
+export function AgentErrorDetailBody({ message, actions, onDiagnose }: {
+  message: string;
+  actions?: ReactNode;
+  onDiagnose?: () => void;
+}) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
+  return (
+    <View style={styles.disclosure}>
+      <Text selectable style={styles.detail}>{redactSensitiveText(message)}</Text>
+      {actions || onDiagnose ? (
+        <View style={styles.actions}>
+          {actions}
+          {onDiagnose ? (
+            <ErrorNoticeAction
+              label={t('session.tail.diagnose')}
+              hint={t('session.tail.diagnoseHint')}
+              icon={<Stethoscope color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />}
+              onPress={onDiagnose}
+              testID="agentError.diagnose"
+            />
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
@@ -120,13 +126,13 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
     },
+    disclosure: { gap: spacing.sm, marginTop: spacing.sm },
     detail: {
-      marginTop: spacing.sm,
       color: colors.textSecondary,
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
       backgroundColor: colors.surface,
-      padding: spacing.sm,
+      padding: spacing.md,
       borderRadius: radius.control,
     },
   });

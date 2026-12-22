@@ -10,10 +10,6 @@ public enum CindyGzipError: Error, Equatable {
 public enum CindyGzipDecoder {
   private static let chunkSize = 32 * 1024
 
-  /// Decodes a base64-encoded gzip stream into UTF-8 text while enforcing a strict
-  /// UTF-16 code-unit ceiling (`maxChars`) matching JavaScript `string.length`.
-  /// Streaming stops as soon as the inflated byte count exceeds `maxChars * 3`,
-  /// preventing zip-bomb allocations before string decoding.
   public static func gunzipBase64(_ base64: String, maxChars: Int) throws -> String {
     guard maxChars >= 0 else {
       throw CindyGzipError.limitExceeded
@@ -25,8 +21,6 @@ public enum CindyGzipDecoder {
       throw CindyGzipError.invalidGzip
     }
 
-    // Any valid or invalid UTF-8 stream uses at most 3 bytes per UTF-16 code unit
-    // (1-3 byte BMP -> 1 unit, 4-byte astral -> 2 surrogate units, invalid byte -> 1 U+FFFD).
     let maxUtf8Bytes = min(maxChars, Int.max / 3) * 3
 
     var stream = z_stream()
@@ -113,7 +107,6 @@ public enum CindyGzipDecoder {
     if let direct = Data(base64Encoded: input) {
       return direct
     }
-    // Filter on unicodeScalars (not Character) so CRLF ("\r\n", a single grapheme cluster in Swift) is stripped.
     let stripped = String(input.unicodeScalars.filter {
       $0 != " " && $0 != "\n" && $0 != "\r" && $0 != "\t"
     })

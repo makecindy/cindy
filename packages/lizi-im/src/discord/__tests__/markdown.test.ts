@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { markdownToDiscord } from '../markdown.js';
@@ -35,6 +36,20 @@ describe('markdownToDiscord', () => {
       text: ['Hello world', '```html', '<p>kept</p>', '```'].join('\n'),
       imageUrls: [],
     });
+  });
+
+  it('preserves angle brackets inside inline code while stripping surrounding HTML', () => {
+    const md = '<b>Run</b> `git switch <branch>` or use `Promise<Result>` <i>here</i>';
+    expect(markdownToDiscord(md).text).toBe('Run `git switch <branch>` or use `Promise<Result>` here');
+  });
+
+  it('keeps a double-backtick code span inside a table without breaking table wrapping', () => {
+    const md = '| A | B |\n| --- | --- |\n| ``a`b<T>`` | <b>ok</b> |';
+    expect(markdownToDiscord(md).text).toBe('```\n| A | B |\n| --- | --- |\n| ``a`b<T>`` | ok |\n```');
+  });
+
+  it('still strips HTML after unmatched and escaped backticks', () => {
+    expect(markdownToDiscord('\\`a <b>ok</b> ` <i>tail</i>').text).toBe('\\`a ok ` tail');
   });
 
   it('keeps Discord autolinks while stripping HTML tags', () => {
@@ -133,16 +148,12 @@ describe('markdownToDiscord', () => {
     });
   });
 
-  // 2026-07 安全整改回归:图片提取与 HTML 剥除从正则改为线性扫描/循环剥除
-  // (CodeQL js/polynomial-redos / js/incomplete-multi-character-sanitization),
-  // 钉住新实现的行为与性能边界。
   describe('sanitizer hardening regressions', () => {
     it('non-xdt image markdown and unclosed constructs pass through untouched', () => {
       expect(markdownToDiscord('![pic](https://a/b.png) ![x [y](xdt-image://')).toEqual({
         text: '![pic](https://a/b.png) ![x [y](xdt-image://',
         imageUrls: [],
       });
-      // '://' 后紧跟 ')' 不算图片引用
       expect(markdownToDiscord('a ![e](xdt-image://) b')).toEqual({
         text: 'a ![e](xdt-image://) b',
         imageUrls: [],
@@ -161,5 +172,33 @@ describe('markdownToDiscord', () => {
       markdownToDiscord('<A\t'.repeat(20_000));
       expect(Date.now() - start).toBeLessThan(2_000);
     });
+  });
+});
+
+describe('properties from fix history (discord image refs)', () => {
+  it('extracts exactly the well-formed managed image refs, whatever malformed refs surround them', () => {
+    type Tok = { kind: 'good' | 'bad' | 'word' };
+    fc.assert(
+      fc.property(fc.array(fc.constantFrom<Tok>({ kind: 'good' }, { kind: 'bad' }, { kind: 'word' }), { maxLength: 12 }), (toks) => {
+        const good: string[] = [];
+        const words: string[] = [];
+        const text = toks
+          .map((t, i) => {
+            if (t.kind === 'good') {
+              const url = `${i % 2 ? 'cindy-media' : 'xdt-image'}://k${i}`;
+              good.push(url);
+              return `![a${i}](${url})`;
+            }
+            if (t.kind === 'bad') return `![b${i}](xdt-image://oops${i}`;
+            words.push(`word${i}`);
+            return `word${i}`;
+          })
+          .join(' ');
+        const out = markdownToDiscord(text);
+        expect(out.imageUrls).toEqual(good);
+        for (const w of words) expect(out.text).toContain(w);
+      }),
+      { seed: 0xa8ec, numRuns: 500 },
+    );
   });
 });

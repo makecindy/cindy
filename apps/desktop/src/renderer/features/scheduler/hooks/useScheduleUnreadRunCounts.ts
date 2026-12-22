@@ -2,12 +2,54 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
 
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { createLogger } from '@/lib/logger';
 import { activeScheduleFailures, isUnreadScheduleRun } from '@cindy/maker-shared/schedule-model';
-import { loadScheduleSidebarIndexRuns } from '../lib/scheduleSidebarIndexRuns';
-import { subscribeScheduleRunReadSync } from '../lib/scheduleRunReadSync';
+import { loadScheduleSidebarIndexRuns, type ScheduleSidebarIndexRun } from '../lib/scheduleSidebarIndexRuns';
+import {
+  markScheduleRunsReadAndSync,
+  subscribeDeviceScheduleRunReadSync,
+  subscribeScheduleRunReadSync,
+} from '../lib/scheduleRunReadSync';
+import {
+  LOCAL_SCHEDULE_DEVICE,
+  listScheduleSidebarIndexRunsOnDevice,
+  scheduleItemKey,
+  type ScopedSchedule,
+} from '../lib/schedulerTransport';
 
+const REMOTE_UNREAD_REFRESH_DEBOUNCE_MS = 800;
 const log = createLogger('ScheduleUnreadRunCounts');
+
+export function collectActionableUnreadRuns(
+  runs: readonly ScheduleSidebarIndexRun[],
+  visibleScheduleIds: ReadonlySet<string>,
+): ScheduleSidebarIndexRun[] {
+  const activeFailures = activeScheduleFailures(runs.map((run) => ({ ...run, id: run.runId })));
+  return runs.filter((run) => {
+    if (!visibleScheduleIds.has(run.scheduleId)) return false;
+    if (!isUnreadScheduleRun(run)) return false;
+    if (run.status !== 'success' && !activeFailures.has(run.runId)) return false;
+    return true;
+  });
+}
+
+function shouldRefreshUnreadForEvent(
+  event: SchedulerEvent,
+  hasUnreadForSchedule: (scheduleId: string) => boolean,
+): boolean {
+  return (
+    event.type === 'completed' ||
+    (event.type === 'failed' && !event.silenced) ||
+    event.type === 'session-bound' ||
+    event.type === 'changed' ||
+    event.type === 'read' ||
+    event.type === 'all-read' ||
+    (event.type === 'skipped' &&
+      event.preRunCheckSucceeded === true &&
+      hasUnreadForSchedule(event.scheduleId))
+  );
+}
 
 export function useScheduleUnreadRunCounts(
   schedules: readonly Schedule[],
@@ -35,13 +77,8 @@ export function useScheduleUnreadRunCounts(
       const runs = await loadScheduleSidebarIndexRuns();
       if (refreshSeqRef.current !== seq) return;
 
-      const activeFailures = activeScheduleFailures(runs.map((run) => ({ ...run, id: run.runId })));
       const next = new Map<string, number>();
-      for (const run of runs) {
-        if (!visibleScheduleIds.has(run.scheduleId)) continue;
-        if (!isUnreadScheduleRun(run)) continue;
-        // Recovered failures remain unread in history, but no longer light task indicators.
-        if (run.status !== 'success' && !activeFailures.has(run.runId)) continue;
+      for (const run of collectActionableUnreadRuns(runs, visibleScheduleIds)) {
         next.set(run.scheduleId, (next.get(run.scheduleId) ?? 0) + 1);
       }
       setCounts(next);
@@ -56,24 +93,10 @@ export function useScheduleUnreadRunCounts(
     void refresh();
     const off = window.electronAPI.maker.schedule.onEvent((raw, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
-      const event = raw as SchedulerEvent;
-      if (
-        event.type === 'completed' ||
-        (event.type === 'failed' && !event.silenced) ||
-        event.type === 'session-bound' ||
-        event.type === 'changed' ||
-        event.type === 'read' ||
-        event.type === 'all-read' ||
-        (event.type === 'skipped' &&
-          event.preRunCheckSucceeded === true &&
-          countsRef.current.has(event.scheduleId))
-      ) {
+      if (shouldRefreshUnreadForEvent(raw as SchedulerEvent, (id) => countsRef.current.has(id))) {
         void refresh();
       }
     });
-    // 本地标记已读动作后的无条件刷新:main 对"DB 已是已读"的标记是 no-op 且不
-    // 广播,跨实例过期的未读快照等不到上面的事件,必须靠这条本地通道自愈
-    // (见 scheduleRunReadSync 模块注释)。
     const offReadSync = subscribeScheduleRunReadSync(() => void refresh());
     return () => {
       off();
@@ -82,4 +105,224 @@ export function useScheduleUnreadRunCounts(
   }, [refresh]);
 
   return counts;
+}
+
+export function useMultiDeviceScheduleUnreadRunCounts(
+  items: readonly ScopedSchedule[],
+): ReadonlyMap<string, number> {
+  const scopeKey = useMemo(
+    () =>
+      items
+        .filter((item) => item.deviceOnline)
+        .map((item) => item.key)
+        .join('\u0000'),
+    [items],
+  );
+  const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const countsRef = useRef(counts);
+  countsRef.current = counts;
+  const countsByDeviceRef = useRef<Map<string, Map<string, number>>>(new Map());
+  const seqByDeviceRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const itemsByDevice = useMemo(() => {
+    const map = new Map<string | null, Set<string>>();
+    for (const item of items) {
+      if (!item.deviceOnline) continue;
+      let set = map.get(item.deviceId);
+      if (!set) {
+        set = new Set<string>();
+        map.set(item.deviceId, set);
+      }
+      set.add(item.schedule.id);
+    }
+    return map;
+  }, [items]);
+  const itemsByDeviceRef = useRef(itemsByDevice);
+  itemsByDeviceRef.current = itemsByDevice;
+
+  const publishMergedCounts = useCallback(() => {
+    const merged = new Map<string, number>();
+    for (const [deviceId, visibleIds] of itemsByDeviceRef.current.entries()) {
+      const bucketKey = deviceId ?? LOCAL_SCHEDULE_DEVICE;
+      const bucket = countsByDeviceRef.current.get(bucketKey);
+      if (!bucket) continue;
+      for (const [itemKey, count] of bucket.entries()) {
+        const sepIdx = itemKey.indexOf(':');
+        const schedId = sepIdx >= 0 ? itemKey.slice(sepIdx + 1) : itemKey;
+        if (visibleIds.has(schedId)) {
+          merged.set(itemKey, count);
+        }
+      }
+    }
+    setCounts(merged);
+  }, []);
+
+  const refreshDeviceCounts = useCallback(
+    async (deviceId: string | null) => {
+      const bucketKey = deviceId ?? LOCAL_SCHEDULE_DEVICE;
+      const visibleIds = itemsByDeviceRef.current.get(deviceId);
+      const nextSeq = (seqByDeviceRef.current.get(bucketKey) ?? 0) + 1;
+      seqByDeviceRef.current.set(bucketKey, nextSeq);
+
+      if (!visibleIds || visibleIds.size === 0) {
+        countsByDeviceRef.current.delete(bucketKey);
+        if (mountedRef.current) publishMergedCounts();
+        return;
+      }
+
+      try {
+        const runs = await listScheduleSidebarIndexRunsOnDevice(deviceId);
+        if (!mountedRef.current || seqByDeviceRef.current.get(bucketKey) !== nextSeq) return;
+        const latestVisibleIds = itemsByDeviceRef.current.get(deviceId);
+        if (!latestVisibleIds || latestVisibleIds.size === 0) {
+          countsByDeviceRef.current.delete(bucketKey);
+          publishMergedCounts();
+          return;
+        }
+        const deviceBucket = new Map<string, number>();
+        for (const run of collectActionableUnreadRuns(runs, latestVisibleIds)) {
+          const key = scheduleItemKey(deviceId, run.scheduleId);
+          deviceBucket.set(key, (deviceBucket.get(key) ?? 0) + 1);
+        }
+        countsByDeviceRef.current.set(bucketKey, deviceBucket);
+        publishMergedCounts();
+      } catch (error) {
+        if (!mountedRef.current || seqByDeviceRef.current.get(bucketKey) !== nextSeq) return;
+        log.warn('failed to refresh device schedule unread run counts', {
+          deviceId: bucketKey,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    [publishMergedCounts],
+  );
+
+  useEffect(() => {
+    const activeKeys = new Set<string>();
+    const activeDevices: Array<string | null> = [];
+    for (const deviceId of itemsByDeviceRef.current.keys()) {
+      activeKeys.add(deviceId ?? LOCAL_SCHEDULE_DEVICE);
+      activeDevices.push(deviceId);
+    }
+    for (const existingKey of [...countsByDeviceRef.current.keys()]) {
+      if (!activeKeys.has(existingKey)) {
+        countsByDeviceRef.current.delete(existingKey);
+      }
+    }
+    if (activeDevices.length === 0) {
+      setCounts(new Map());
+      return;
+    }
+    publishMergedCounts();
+    for (const deviceId of activeDevices) {
+      void refreshDeviceCounts(deviceId);
+    }
+  }, [publishMergedCounts, refreshDeviceCounts, scopeKey]);
+
+  useEffect(() => {
+    const remoteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+    const scheduleRemoteRefresh = (deviceId: string) => {
+      if (remoteTimers.has(deviceId)) return;
+      const timer = setTimeout(() => {
+        remoteTimers.delete(deviceId);
+        if (mountedRef.current && itemsByDeviceRef.current.has(deviceId)) {
+          void refreshDeviceCounts(deviceId);
+        }
+      }, REMOTE_UNREAD_REFRESH_DEBOUNCE_MS);
+      remoteTimers.set(deviceId, timer);
+    };
+
+    const shouldRefreshForEvent = (event: SchedulerEvent, deviceId: string | null) =>
+      shouldRefreshUnreadForEvent(event, (scheduleId) =>
+        countsRef.current.has(scheduleItemKey(deviceId, scheduleId)),
+      );
+
+    const offLocal = window.electronAPI.maker.schedule.onEvent((raw, ownerStamp) => {
+      if (!isDataOwnerPushCurrent(ownerStamp)) return;
+      if (!itemsByDeviceRef.current.has(null)) return;
+      if (shouldRefreshForEvent(raw as SchedulerEvent, null)) {
+        void refreshDeviceCounts(null);
+      }
+    });
+    const offRemote = window.electronAPI?.deviceLink?.onRemotePush?.((push, stamp) => {
+      if (push.channel !== 'maker:schedule:event') return;
+      if (!itemsByDeviceRef.current.has(push.deviceId)) return;
+      if (!isDeviceLinkRemotePushCurrent(push, stamp)) return;
+      const event = push.payload as SchedulerEvent | undefined;
+      if (event && shouldRefreshForEvent(event, push.deviceId)) {
+        scheduleRemoteRefresh(push.deviceId);
+      }
+    });
+    const offReadSync = subscribeDeviceScheduleRunReadSync((readDeviceId) => {
+      if (!itemsByDeviceRef.current.has(readDeviceId)) return;
+      if (readDeviceId) {
+        const pending = remoteTimers.get(readDeviceId);
+        if (pending) {
+          clearTimeout(pending);
+          remoteTimers.delete(readDeviceId);
+        }
+      }
+      void refreshDeviceCounts(readDeviceId);
+    });
+    return () => {
+      offLocal();
+      offRemote?.();
+      offReadSync();
+      for (const timer of remoteTimers.values()) clearTimeout(timer);
+      remoteTimers.clear();
+    };
+  }, [refreshDeviceCounts]);
+
+  return counts;
+}
+
+export async function markScopedSchedulesRead(
+  items: readonly ScopedSchedule[],
+  unreadRunCounts: ReadonlyMap<string, number>,
+): Promise<{ processed: number; failed: number }> {
+  const byDevice = new Map<string | null, Set<string>>();
+  for (const item of items) {
+    if (!item.deviceOnline) continue;
+    if ((unreadRunCounts.get(item.key) ?? 0) <= 0) continue;
+    let set = byDevice.get(item.deviceId);
+    if (!set) {
+      set = new Set<string>();
+      byDevice.set(item.deviceId, set);
+    }
+    set.add(item.schedule.id);
+  }
+  if (byDevice.size === 0) return { processed: 0, failed: 0 };
+
+  let processed = 0;
+  let failed = 0;
+  const entries = [...byDevice.entries()];
+  const settled = await Promise.allSettled(
+    entries.map(async ([deviceId, scheduleIds]) => {
+      const runs = await listScheduleSidebarIndexRunsOnDevice(deviceId);
+      const unreadIds = collectActionableUnreadRuns(runs, scheduleIds).map((r) => r.runId);
+      if (unreadIds.length === 0) return;
+      const result = await markScheduleRunsReadAndSync(unreadIds, deviceId ?? undefined);
+      processed += result.processed.length;
+      failed += result.failed.length;
+    }),
+  );
+  settled.forEach((outcome, index) => {
+    if (outcome.status !== 'rejected') return;
+    const [deviceId, scheduleIds] = entries[index]!;
+    failed += Math.max(1, scheduleIds.size);
+    log.warn('failed to mark device schedules read', {
+      deviceId: deviceId ?? LOCAL_SCHEDULE_DEVICE,
+      error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+    });
+  });
+  return { processed, failed };
 }

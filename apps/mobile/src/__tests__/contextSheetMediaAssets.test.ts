@@ -166,11 +166,6 @@ describe('resolveContextSheetMediaAssetForUpload', () => {
   });
 });
 
-// Regression: recent photos strip only converted HEIC inside resolveContextSheetMediaAssetForUpload
-// and dropped buildMobileImageAttachmentCandidate's resolve hook for other non-whitelisted formats
-// (TIFF / DNG / AVIF / BMP), passing raw files with non-whitelisted extensions downstream.
-// Gap: earlier tests only covered resolveContextSheetMediaAssetForUpload or mocked candidate build.
-// Minimal failing input: a recent photo asset with filename scan.tiff; unit tier via real entry.
 describe('contextSheetMediaUploadCandidates', () => {
   function mockManipulatorResult(savedUri: string, savedSize = { width: 2048, height: 1536 }) {
     const resize = vi.fn();
@@ -212,6 +207,36 @@ describe('contextSheetMediaUploadCandidates', () => {
     }
     expect(mock.releaseImage).toHaveBeenCalledTimes(1);
     expect(mock.releaseContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('Android 最近照片 HEIC 渲染失败释放上下文，下一张继续转换', async () => {
+    vi.stubEnv('EXPO_OS', 'android');
+    try {
+      mediaLibrary.getAssetInfoAsync.mockImplementation(async (id: string) => ({ localUri: `file:///photos/${id}.heic` }));
+      const release = vi.fn();
+      let fail!: (error: Error) => void;
+      const rendering = new Promise<never>((_, reject) => { fail = reject; });
+      imageManipulator.manipulate.mockReturnValueOnce({
+        release, resize: vi.fn(), renderAsync: () => rendering,
+      });
+      mockManipulatorResult('file:///cache/next.jpg');
+      const [first, second] = contextSheetMediaUploadCandidates([
+        asset({ id: 'first', filename: 'first.heic' }), asset({ id: 'second', filename: 'second.heic' }),
+      ]);
+      const firstResult = first.resolve!();
+      await vi.waitFor(() => expect(imageManipulator.manipulate).toHaveBeenCalledOnce());
+      const settled = Promise.allSettled([firstResult, second.resolve!()]);
+      await vi.waitFor(() => expect(fileSystem.getInfoAsync).toHaveBeenCalledTimes(2));
+      expect(imageManipulator.manipulate).toHaveBeenCalledOnce();
+      fail(new Error('decode'));
+      const results = await settled;
+      expect(results[0]).toMatchObject({ status: 'rejected', reason: new Error('decode') });
+      expect(release).toHaveBeenCalledOnce();
+      expect(results[1]).toMatchObject({ status: 'fulfilled', value: { uri: 'file:///cache/next.jpg', skipPreprocess: true } });
+      expect(release.mock.invocationCallOrder[0]).toBeLessThan(imageManipulator.manipulate.mock.invocationCallOrder[1]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('HEIC 已在资产解析阶段转码后不再二次转换,白名单 PNG 直接放行', async () => {
@@ -315,7 +340,6 @@ describe('contextSheetMediaUploadCandidates', () => {
     await dngCandidate.cleanupLocalUris!(['ph://dng-1', 'file:///photos/RAW_001.dng', 'file:///cache/converted-dng.jpg']);
     await heicCandidate.cleanupLocalUris!(['ph://heic-1', 'file:///photos/IMG_001.HEIC', 'file:///cache/converted-heic.jpg']);
     await pngCandidate.cleanupLocalUris!(['file:///photos/Screenshot.png']);
-    // 幂等:二次调用不再重复删除已回收文件。
     await dngCandidate.cleanupLocalUris!(['file:///cache/converted-dng.jpg']);
 
     expect(fileSystem.deleteAsync).toHaveBeenCalledTimes(2);

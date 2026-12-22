@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { parseDesktopIceReply } from '@cindy/device-link';
 const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
 function between(source: string, start: string, end: string) {
-  // Git may check out this TypeScript source with CRLF on Windows.
   source = source.replace(/\r\n/g, '\n');
   const from = source.indexOf(start),
     to = source.indexOf(end, from);
@@ -14,16 +13,24 @@ function between(source: string, start: string, end: string) {
 function harness(sourceText = source) {
   const host = { isDestroyed: () => false, send: vi.fn() },
     stopVideo = vi.fn();
+  const slot = {
+    host,
+    pending: null as unknown,
+    videoAttempt: 'attempt',
+    gpuOfferId: undefined as string | undefined,
+    hostPeerActive: false,
+    captureWindow: { assertSender() {} },
+  };
   let reply!: (event: object, id: string, value: unknown) => void;
   const deps = {
-    host,
+    slot,
+    findSlotForSender: () => slot,
     wayland: () => false,
     portalWayland: () => false,
-    stopVideo,
+    stopSlot: stopVideo,
     parseDesktopIceReply,
     setTimeout,
     clearTimeout,
-    captureWindow: { assertSender() {} },
     throwIpcError: () => {
       throw new Error('PERMISSION_DENIED');
     },
@@ -34,10 +41,10 @@ function harness(sourceText = source) {
       },
     },
   };
-  const code = `let pending:any=null, videoAttempt='attempt';
+  const code = `
     ${between(sourceText, 'function requestHost(', 'async function ice(')}
     ${between(sourceText, 'ipcMain.handle(DESKTOP_LOCAL.REPLY,', 'ipcMain.handle(\n    DESKTOP_LOCAL.INPUT,')}
-    return requestHost;`;
+    return (command: any, timeoutMs: number) => requestHost(slot, command, timeoutMs);`;
   const js = transpileModule(code, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
   const request = new Function(...Object.keys(deps), js)(...Object.values(deps));
   return {

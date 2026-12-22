@@ -1,4 +1,3 @@
-/** Request scheduling only. No cached result can authorize execution. */
 export interface DelegationCheckInput {
   shareId: string; memberId: string; guestDeviceId: string; executorDeviceId: string;
 }
@@ -7,8 +6,6 @@ export interface DelegationCheckResult {
 }
 interface Scope { key: string; isCurrent(): boolean }
 
-/** A late directory entry or a different executor cannot undo an authority's
- * refusal. Share the bounded classification at local recovery and wire exit. */
 export function providerShareDelegationErrorKind(error: unknown): 'denied' | 'invalid' | 'rate' | 'transient' | 'unknown' {
   const row = error && typeof error === 'object'
     ? error as { code?: unknown; statusCode?: unknown; status?: unknown; message?: unknown } : {};
@@ -66,9 +63,6 @@ function gatewaySpacingMs(failures: number, random: () => number): number {
   return base + Math.floor(random() * jitter);
 }
 
-/** One account/endpoint gate shared by grants, generation-specific revokes and checks.
- * Only identical in-flight operations join; each caller still checks its own task/generation.
- */
 export function createProviderShareDelegationChecks(deps: {
   captureScope(): Scope;
   scopeChanged(): Error;
@@ -78,16 +72,11 @@ export function createProviderShareDelegationChecks(deps: {
 }) {
   const random = deps.random ?? Math.random;
   let current: Queue | undefined;
-  // Retain only live budgets, including when an account is switched away and back.
-  // A host rebuild cancels work, never resets the server's cooldown.
   const scopes = new Map<string, Queue>();
 
   function clear(): void {
     const old = current;
     if (!old) return;
-    // Disposing a host cancels its callers, not this account's server budget.
-    // Keep a running physical tail serialized and retain Retry-After/spacing
-    // when the next host captures the same account/endpoint scope.
     clearTimeout(old.timer);
     for (const job of old.pending.values()) {
       clearTimeout(job.timer);
@@ -118,8 +107,6 @@ export function createProviderShareDelegationChecks(deps: {
     });
     if (!state.waiting.length) return;
     if (state.nextAt > now) { schedule(state); return; }
-    // Foreground gets the first turn; alternate when both classes have work so
-    // repairs cannot starve normal authorization (or vice versa).
     let index = state.waiting.findIndex(job => job.background !== state.lastBackground);
     if (index < 0) index = 0;
     const [job] = state.waiting.splice(index, 1);
@@ -136,9 +123,6 @@ export function createProviderShareDelegationChecks(deps: {
         state.gatewayFailures = 0;
         job.resolve(result);
       } catch (error) {
-        // A late 429 is still evidence about the old account's budget, even
-        // though its result cannot be delivered after cancellation/switching.
-        // ServerApiError uses `statusCode` while AgentNetSharingError uses `status`.
         if (!(error instanceof DelegationCheckDeferredError) && error && typeof error === 'object') {
           const status = 'statusCode' in error && typeof error.statusCode === 'number'
             ? error.statusCode
@@ -153,8 +137,6 @@ export function createProviderShareDelegationChecks(deps: {
             state.retryAt = Math.max(state.retryAt,
               typeof supplied === 'number' && Number.isSafeInteger(supplied) && supplied > Date.now()
                 ? supplied : Date.now() + fallback + Math.floor(random() * fallback * 0.2));
-            // The exact server bucket is not known here. Conservatively cool all
-            // delegation operations for this account/endpoint, not other services.
             for (const queued of state.waiting) {
               state.pending.delete(queued.key);
               clearTimeout(queued.timer);
@@ -207,7 +189,6 @@ export function createProviderShareDelegationChecks(deps: {
     const state = current!;
     if ([...state.pending.values()].some(job => !job.scope.isCurrent())) clear();
     const joined = state.pending.get(key);
-    // Individual cancellation must not cancel another caller's shared write.
     if (joined) {
       if (!options.background) joined.background = false;
       return wait(joined, options.signal) as Promise<T>;
@@ -290,16 +271,22 @@ interface LeaseEntry {
   lease: { ownerDeviceId: string; nonce: string; generation: string; availability?: boolean; linkedShareAgentNet?: boolean };
 }
 
-/** Spread peers over the minute, and inspect only one at a time. There is no
- * renewal here: a failed read leaves the original deadline untouched.
- */
+const activeRecheckWakers = new Set<() => void>();
+
+export function wakeProviderShareDelegationRechecks(): void {
+  for (const wake of [...activeRecheckWakers]) wake();
+}
+
 export function startProviderShareDelegationRechecks(deps: {
   leases(): LeaseEntry[];
   check(item: LeaseEntry): Promise<DelegationCheckResult>;
   invalidate(item: LeaseEntry): void;
+  minRetryAt?: () => number;
   random?: () => number;
 }): () => void {
   const due = new Map<string, number>();
+  const rateLimitedUntil = new Map<string, number>();
+  const localDeferred = new Set<string>();
   const random = deps.random ?? Math.random;
   let stopped = false, running = false;
   const tick = () => {
@@ -312,16 +299,23 @@ export function startProviderShareDelegationRechecks(deps: {
       groups.set(key, items);
       if (!due.has(key)) due.set(key, Date.now() + 30_000 + Math.floor(random() * 30_000));
     }
-    for (const peer of due.keys()) if (!groups.has(peer)) due.delete(peer);
+    for (const peer of due.keys()) if (!groups.has(peer)) {
+      due.delete(peer);
+      rateLimitedUntil.delete(peer);
+      localDeferred.delete(peer);
+    }
     if (running) return;
     const next = [...due].filter(([, at]) => at <= Date.now()).sort((a, b) => a[1] - b[1])[0];
     if (!next) return;
     const [peer] = next;
     const items = groups.get(peer)!;
     due.set(peer, Date.now() + 60_000);
+    localDeferred.delete(peer);
     running = true;
     void deps.check(items[0]).then(confirmed => {
       if (stopped) return;
+      rateLimitedUntil.delete(peer);
+      localDeferred.delete(peer);
       for (const item of items) if (!confirmed.active || confirmed.ownerDeviceId !== item.lease.ownerDeviceId) {
         deps.invalidate(item);
       }
@@ -329,11 +323,42 @@ export function startProviderShareDelegationRechecks(deps: {
       if (!stopped && error && typeof error === 'object' && 'retryAt' in error
         && typeof error.retryAt === 'number' && Number.isSafeInteger(error.retryAt) && due.has(peer)) {
         due.set(peer, Math.max(due.get(peer)!, error.retryAt));
+        if (providerShareDelegationErrorKind(error) === 'rate') {
+          rateLimitedUntil.set(peer, Math.max(rateLimitedUntil.get(peer) ?? 0, error.retryAt));
+          localDeferred.delete(peer);
+        } else {
+          localDeferred.add(peer);
+        }
       }
     }).finally(() => { running = false; });
   };
+  const wake = () => {
+    if (stopped || !localDeferred.size) return;
+    const now = Date.now();
+    const sharedFloor = deps.minRetryAt?.() ?? 0;
+    let woken = false;
+    for (const peer of [...localDeferred]) {
+      localDeferred.delete(peer);
+      const at = due.get(peer);
+      if (at === undefined) continue;
+      const floor = Math.max(now, sharedFloor, rateLimitedUntil.get(peer) ?? 0);
+      if (at > floor) {
+        due.set(peer, floor);
+        woken = true;
+      }
+    }
+    if (woken) tick();
+  };
+  activeRecheckWakers.add(wake);
   const timer = setInterval(tick, 1_000);
   timer.unref?.();
   tick();
-  return () => { stopped = true; clearInterval(timer); due.clear(); };
+  return () => {
+    stopped = true;
+    activeRecheckWakers.delete(wake);
+    clearInterval(timer);
+    due.clear();
+    rateLimitedUntil.clear();
+    localDeferred.clear();
+  };
 }

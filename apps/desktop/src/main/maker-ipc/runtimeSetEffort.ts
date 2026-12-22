@@ -29,11 +29,6 @@ export interface ApplyRuntimeEffortWithRecoveryInput {
   terminationTimeoutMs?: number;
 }
 
-/**
- * Bounds a live effort mutation and retires its session before reporting recovery.
- * A timed-out control request may still settle later, so callers must not reuse that
- * live session; the next send recreates it from the already-persisted effort.
- */
 export async function applyRuntimeEffortWithRecovery(
   input: ApplyRuntimeEffortWithRecoveryInput,
 ): Promise<'applied' | 'session-terminated'> {

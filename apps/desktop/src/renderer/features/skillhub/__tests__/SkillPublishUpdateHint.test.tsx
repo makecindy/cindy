@@ -10,7 +10,6 @@ vi.mock('../hooks/useSkillPublishComparison', () => ({ useSkillPublishComparison
 afterEach(cleanup);
 
 it.each([false, undefined, true])('shows unavailable hints only for a confirmed creator (%s)', (isCreator) => {
-  // A non-creator may still have canManage; legacy responses omit isCreator entirely.
   const info = { canManage: true, isCreator };
   render(<>
     <SkillPublishComparisonNotice comparison={{ status: 'unavailable' }} isCreator={info.isCreator} />

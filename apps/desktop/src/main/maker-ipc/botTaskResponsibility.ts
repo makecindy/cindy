@@ -3,10 +3,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { botProfileDir } from './botProfileFolder.js';
+import { getDbClient } from '../localDb/client/current.js';
+import { listBotDelegationChildIds } from './botDelegationHistory.js';
 
-/** Per-task record of the tasks a teammate opened (`created`). `responsible` stays in the format so
- * older readers parse it; a release (false) is kept as written. Nothing is inferred from conversation text.
- */
 export type TaskResponsibilities = Record<string, { responsible: boolean; updatedAt: string; created?: boolean }>;
 const MAX_RECORDS = 10_000;
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -33,7 +32,7 @@ export async function readTaskResponsibilities(root: string, botId: string): Pro
     return Object.fromEntries(entries) as TaskResponsibilities;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-    throw error; // A damaged release must never resurrect creation evidence.
+    throw error;
   }
 }
 
@@ -46,12 +45,10 @@ export function responsibleSessionIds(createdIds: Iterable<string>, records: Tas
   return [...ids].sort();
 }
 
-/** Tasks this Bot opened through ordinary task tools; releasing one does not erase who opened it. */
 export function createdSessionIds(records: TaskResponsibilities): string[] {
   return Object.entries(records).filter(([, entry]) => entry.created === true).map(([id]) => id).sort();
 }
 
-/** Atomic, cross-process update; preserve tombstones and reject capacity overflow. */
 export async function setTaskResponsibility(
   root: string, botId: string, sessionId: string, responsible: boolean, assertCurrent: () => void,
   opts: { created?: boolean } = {},
@@ -85,13 +82,21 @@ export async function setTaskResponsibility(
 export interface TaskResponsibilityScope {
   botId: string;
   directories: string[];
-  /** Every task this Bot is responsible for: its own background tasks plus the ones it took over. */
   sessionIds: string[];
-  /** Only the background tasks this Bot started itself (delegation children). */
   delegatedSessionIds: string[];
 }
 
-/** Fail closed for a damaged companion, without removing other companions' marks. */
+export async function readBotResponsibilityScope(
+  userDataDir: string, botId: string, client = getDbClient(),
+): Promise<{ sessionIds: string[]; delegatedSessionIds: string[] }> {
+  const records = await readTaskResponsibilities(userDataDir, botId);
+  const created = [...new Set([...createdSessionIds(records), ...await listBotDelegationChildIds(botId, client)])].sort();
+  return {
+    sessionIds: created.filter(id => records[id]?.responsible !== false),
+    delegatedSessionIds: created,
+  };
+}
+
 export async function collectTaskResponsibilityScopes(
   botIds: readonly string[],
   readScope: (botId: string) => Promise<{ sessionIds: string[]; delegatedSessionIds?: string[] }>,
@@ -101,11 +106,8 @@ export async function collectTaskResponsibilityScopes(
       const scope = await readScope(botId);
       return { botId, directories: [], sessionIds: scope.sessionIds, delegatedSessionIds: scope.delegatedSessionIds ?? [] };
     } catch {
-      // Do not fall back to creation evidence: a damaged file may contain releases.
       return { botId, directories: [], sessionIds: [], delegatedSessionIds: [] };
     }
   }));
-  // A Bot that released its only background task is still that task's origin: keep the scope
-  // for the owner chip even when nothing is followed any more.
   return scopes.filter((scope) => scope.sessionIds.length > 0 || scope.delegatedSessionIds.length > 0);
 }

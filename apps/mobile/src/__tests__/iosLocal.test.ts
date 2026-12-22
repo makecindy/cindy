@@ -145,9 +145,6 @@ describe('buildExportOptionsPlist', () => {
   });
 });
 
-// 测试价值:生产入口 archiveIosSymbols(build-ios.mjs 导出 .ipa 后调用),可观察结果是 .ipa 旁边
-// 是否留下 .dSYMs.zip。依据:2026-11 排查线上崩溃时发现历史 iOS 包的符号全部随临时目录丢失,
-// App 自身调用帧无法还原。最小失败输入:archive 的 dSYMs 目录里有 .dSYM。tier:unit(注入 fs/zip)。
 describe('archiveIosSymbols(发版留存崩溃符号)', () => {
   const fsWith = (entries) => ({ existsSync: () => entries !== null, readdirSync: () => entries ?? [] });
   it('archive 带 dSYM → 打包到 .ipa 同目录同名的 .dSYMs.zip 并返回其路径', () => {
@@ -263,7 +260,7 @@ describe('fetchBaselineBuildNumber (fail-closed)', () => {
 });
 
 describe('nextDateBuildNumber(冷更自动 bump)', () => {
-  const JUL6 = new Date(2026, 6, 6); // 2026-07-06(本地时区)
+  const JUL6 = new Date(2026, 6, 6);
 
   it('无 current/previous → 今天的 YYYYMMDD01', () => {
     expect(nextDateBuildNumber(null, null, JUL6)).toBe('2026070601');

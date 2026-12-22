@@ -31,7 +31,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { useTeamPublishProgress } from '@/contexts/TeamPublishProgressContext';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import { contributionErrorKey, useContributionPreview } from './lib/useContributionPreview';
+import { contributionBlockerText, contributionErrorKey, useContributionPreview } from './lib/useContributionPreview';
 export { contributionErrorKey } from './lib/useContributionPreview';
 import type {
   PluginContributionsApi,
@@ -60,6 +60,115 @@ import './plugin-detail-layout.css';
 import './plugin-publish-list.css';
 
 const copy = 'settings.ghosts.contribution';
+const REUSE_SIGNED_ICON_MAX_AGE_MS = 4 * 60_000;
+const SIGNED_ICON_SEEN_LIMIT = 512;
+const signedContributionIconSeenAt = new Map<string, number>();
+
+function isContributionIconFresh(url: string, queriedAt?: string): boolean {
+  const now = Date.now();
+  const parsedQueriedAt = queriedAt ? Date.parse(queriedAt) : Number.NaN;
+  const knownSeenAt = signedContributionIconSeenAt.get(url);
+  let firstSeenAt = knownSeenAt ?? (Number.isFinite(parsedQueriedAt) ? parsedQueriedAt : now);
+  if (Number.isFinite(parsedQueriedAt) && parsedQueriedAt < firstSeenAt) {
+    firstSeenAt = parsedQueriedAt;
+  }
+  if (knownSeenAt === undefined || firstSeenAt < knownSeenAt) {
+    signedContributionIconSeenAt.delete(url);
+    signedContributionIconSeenAt.set(url, firstSeenAt);
+    if (signedContributionIconSeenAt.size > SIGNED_ICON_SEEN_LIMIT) {
+      signedContributionIconSeenAt.delete(signedContributionIconSeenAt.keys().next().value!);
+    }
+  }
+  return now - firstSeenAt < REUSE_SIGNED_ICON_MAX_AGE_MS;
+}
+
+function isSameContributionRevision(
+  previous: MyPluginView | null | undefined,
+  next: MyPluginView,
+): boolean {
+  if (!previous) return false;
+  return (
+    previous.updatedAt === next.updatedAt &&
+    previous.market.releaseId === next.market.releaseId &&
+    previous.latestSubmission?.releaseId === next.latestSubmission?.releaseId
+  );
+}
+
+function reuseContributionIconUrl(
+  previous: MyPluginView | null | undefined,
+  next: MyPluginView,
+  previousQueriedAt?: string,
+): MyPluginView {
+  if (!previous || !isSameContributionRevision(previous, next)) return next;
+  const reusableTopIcon =
+    previous.iconUrl && next.iconUrl && isContributionIconFresh(previous.iconUrl, previousQueriedAt)
+      ? previous.iconUrl
+      : next.iconUrl;
+  const nextSubContent = next.latestSubmission?.content;
+  const candidateSubIcon =
+    previous.latestSubmission?.content?.iconUrl ??
+    (nextSubContent?.iconUrl && nextSubContent.iconUrl === next.iconUrl ? previous.iconUrl : null);
+  const reusableSubIcon =
+    nextSubContent?.iconUrl &&
+    candidateSubIcon &&
+    isContributionIconFresh(candidateSubIcon, previousQueriedAt)
+      ? candidateSubIcon
+      : nextSubContent?.iconUrl;
+  const iconChanged = reusableTopIcon !== next.iconUrl;
+  const subIconChanged = Boolean(nextSubContent && reusableSubIcon !== nextSubContent.iconUrl);
+  if (!iconChanged && !subIconChanged) return next;
+  return {
+    ...next,
+    iconUrl: reusableTopIcon,
+    ...(subIconChanged && next.latestSubmission && nextSubContent
+      ? {
+          latestSubmission: {
+            ...next.latestSubmission,
+            content: { ...nextSubContent, iconUrl: reusableSubIcon ?? null },
+          },
+        }
+      : {}),
+  };
+}
+
+function mergeMyPluginPage(
+  previous: MyPluginPageView | null,
+  next: MyPluginPageView,
+  previousDetail?: MyPluginDetailView | null,
+): MyPluginPageView {
+  const byId = new Map((previous?.plugins ?? []).map((item) => [item.pluginId, item]));
+  if (!byId.size && !previousDetail?.plugin) return next;
+  let reused = false;
+  const plugins = next.plugins.map((item) => {
+    const previousItem = byId.get(item.pluginId);
+    const merged = isSameContributionRevision(previousItem, item)
+      ? reuseContributionIconUrl(previousItem, item, previous?.queriedAt)
+      : previousDetail?.plugin.pluginId === item.pluginId
+        ? reuseContributionIconUrl(previousDetail.plugin, item, previousDetail.queriedAt)
+        : item;
+    if (merged !== item) reused = true;
+    return merged;
+  });
+  return reused ? { ...next, plugins } : next;
+}
+
+function MyPluginRowIcon({
+  entry,
+  localIconDataUrl,
+}: {
+  entry: Pick<MyPluginView, 'pluginId' | 'name' | 'iconUrl'>;
+  localIconDataUrl?: string;
+}) {
+  return (
+    <GhostPluginIcon
+      iconDataUrl={entry.iconUrl ?? undefined}
+      placeholderIconDataUrl={localIconDataUrl}
+      iconAbsent={!entry.iconUrl && !localIconDataUrl}
+      iconId={entry.pluginId}
+      iconName={entry.name}
+    />
+  );
+}
 
 export interface MyPluginsPageCache {
   ownerKey?: string;
@@ -67,13 +176,11 @@ export interface MyPluginsPageCache {
   filter?: MyPluginFilter;
   page?: MyPluginPageView | null;
   detail?: MyPluginDetailView | null;
-  /** In-memory binding of this cached detail to the last Main association read. */
   installationRevision?: string;
   scroll?: number;
   selectedRelease?: { pluginId: string; key: string };
 }
 
-/** The team detail's scroll container, with its own top-bar scroll state. */
 function TeamDetailScrollFrame({ children }: { children: (scrolled: boolean) => ReactNode }) {
   const { scrolled, onScroll } = usePluginDetailScrolled();
   return (
@@ -84,7 +191,6 @@ function TeamDetailScrollFrame({ children }: { children: (scrolled: boolean) => 
   );
 }
 
-/** Kept independent of transport DTOs; the Host supplies an owner-fenced read projection. */
 export function MyPluginsPage({
   reader,
   localPlugins,
@@ -101,7 +207,6 @@ export function MyPluginsPage({
 }: {
   reader: PluginContributionsApi;
   localPlugins: readonly GhostPluginListItem[];
-  /** Organization identity: the publish dialog offers team sharing first. */
   teamPublishing?: TeamPublishingOption;
   installedPluginCount: number;
   cache: MyPluginsPageCache;
@@ -167,8 +272,6 @@ export function MyPluginsPage({
   const [storedDetail, setDetail] = useState<MyPluginDetailView | null>(saved.detail ?? null);
   const [storedFailure, setFailure] = useState<string | null>(null);
   const [storedLoading, setLoading] = useState(false);
-  // Cached history remains readable; write controls require a successful current
-  // detail read in this mount/owner/install generation, never a cached grant.
   const [writeRead, setWriteRead] = useState<string | null>(null);
   const [localRead, setLocalRead] = useState<string | null>(null);
   const writeKey = JSON.stringify([ownerKey, selectedId, installedRevision]);
@@ -185,6 +288,8 @@ export function MyPluginsPage({
   const loading = ownerMatches && storedLoading;
   const publicListPage = useRef(page);
   publicListPage.current = page;
+  const latestDetail = useRef(detail);
+  latestDetail.current = detail;
   const publicListLoading = useRef(loading);
   publicListLoading.current = loading;
   const request = useRef(0);
@@ -201,28 +306,16 @@ export function MyPluginsPage({
     setPicker({ id: ++pickerSequence.current, owner: ownerKey, open: true });
   };
 
-  // Organization identity: the page also manages team-shared plugins (#1541).
   const isOrg = contributor && user?.membershipKind === 'org';
   const teamPluginId = isOrg ? params.get('teamPlugin') : null;
   const [teamRefresh, setTeamRefresh] = useState(0);
-  // Read only while the list is shown; the team detail reads its own plugin. The list reads again
-  // when the organization change signal moves (any author-visible change, not only review results:
-  // a first submission or becoming a maintainer), when a review result changes, and when a team
-  // publish from the UI or the conversation succeeds. The public list never follows these.
   const teamReviewSignal = reviewUpdates.updates
     .filter((item) => item.pluginId.startsWith(ORGANIZATION_REVIEW_ID_PREFIX)).map((item) => item.key).join('|');
   const { publishedSignal: teamPublishedSignal } = useTeamPublishProgress();
-  // A hidden window does not read (engineering-conventions §8.3): changes that arrive meanwhile
-  // (a publish finishing, a change signal) only move the latest signal; the list and the open
-  // detail follow the value last seen while shown, so showing the window again reads once.
   const windowShown = useWindowShown();
   const teamSignal = JSON.stringify([teamReviewSignal, reviewUpdates.teamChangeToken, teamPublishedSignal]);
   const shownTeamSignal = useRef(teamSignal);
   if (windowShown) shownTeamSignal.current = teamSignal;
-  // A list hidden behind a detail does not read either (server-channel-review; #12495 Greptile): the
-  // team list is off while a detail is shown and, shown again, reads once only when its key moved
-  // meanwhile (useTeamPlugins). Writes made in a team detail (delist, audience, maintainers) move no
-  // signal, so returning from one reads the list once.
   const teamDetailReturns = useRef(0);
   const lastTeamPluginId = useRef(teamPluginId);
   if (lastTeamPluginId.current !== teamPluginId) {
@@ -231,12 +324,8 @@ export function MyPluginsPage({
   }
   const team = useTeamPlugins(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId, ownerKey,
     JSON.stringify([teamRefresh, shownTeamSignal.current, teamDetailReturns.current]));
-  // A failed team list reads again when the page recovers, like the public list (MagicLizi review).
   useRecoverWhenShown(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId && team.status === 'failed',
     windowShown, () => setTeamRefresh((value) => value + 1));
-  // The public list is hidden while a team detail is open: its first read, review-result and
-  // foreground refreshes are skipped and remembered, and coming back reads once only if one was
-  // skipped, nothing was read yet, or a read was cut off when the detail opened.
   const publicListHidden = Boolean(teamPluginId) && !selectedId;
   const publicListHiddenRef = useRef(publicListHidden);
   publicListHiddenRef.current = publicListHidden;
@@ -337,17 +426,29 @@ export function MyPluginsPage({
           setInstallationRead({ owner, pluginId: selectedId, revision: installedRevision });
           setWriteRead(JSON.stringify([owner, selectedId, installedRevision]));
           setLocalRead(JSON.stringify([owner, selectedId, installedRevision]));
-          setDetail((previous) =>
-            cursor && previous?.plugin.pluginId === selectedId
+          setDetail((previous) => {
+            const listedMatch = publicListPage.current?.plugins.find((entry) => entry.pluginId === selectedId);
+            const fallbackPrevious =
+              previous?.plugin.pluginId === selectedId ? previous.plugin : listedMatch;
+            const fallbackQueriedAt =
+              previous?.plugin.pluginId === selectedId ? previous.queriedAt : publicListPage.current?.queriedAt;
+            const pluginWithReusedIcon = reuseContributionIconUrl(
+              fallbackPrevious,
+              result.plugin,
+              fallbackQueriedAt,
+            );
+            const nextResult =
+              pluginWithReusedIcon === result.plugin ? result : { ...result, plugin: pluginWithReusedIcon };
+            return cursor && previous?.plugin.pluginId === selectedId
               ? {
-                  ...result,
-                  history: [...previous.history, ...result.history].filter(
+                  ...nextResult,
+                  history: [...previous.history, ...nextResult.history].filter(
                     (item, index, all) =>
                       all.findIndex((entry) => entry.eventId === item.eventId) === index,
                   ),
                 }
-              : result,
-          );
+              : nextResult;
+          });
         } else {
           const result = await reader.list({ query, filter, ...(cursor ? { cursor } : {}) });
           if (!mounted.current || request.current !== id || currentOwner.current !== owner) return;
@@ -361,7 +462,7 @@ export function MyPluginsPage({
                       all.findIndex((entry) => entry.pluginId === item.pluginId) === index,
                   ),
                 }
-              : result,
+              : mergeMyPluginPage(previous, result, latestDetail.current),
           );
         }
         lastRefresh.current = Date.now();
@@ -382,8 +483,6 @@ export function MyPluginsPage({
   );
 
   useEffect(() => {
-    // Invalidate old requests immediately when the search changes; do not show a
-    // previous query as if it were the result of the new server-side filter.
     request.current++;
     const nextKey = JSON.stringify([query, filter]);
     if (pageKey.current !== nextKey) {
@@ -392,12 +491,9 @@ export function MyPluginsPage({
       pageKey.current = nextKey;
     }
     if (!selectedId) {
-      /* Retain this account's list while returning from a detail. */
     } else setDetail((current) => (current?.plugin.pluginId === selectedId ? current : null));
     const invalidate = () => { request.current++; };
     if (publicListHidden) {
-      // Hiding cuts off a read in flight (or finds none done yet); anything changing while hidden
-      // (a submission) also needs a read on return.
       if (publicListWasHidden.current || publicListLoading.current || !publicListPage.current)
         publicListSkipped.current = true;
       publicListWasHidden.current = true;
@@ -474,7 +570,6 @@ export function MyPluginsPage({
   }, [refresh, loadVersions]);
   const refreshAllRef = useRef(refreshAll);
   refreshAllRef.current = refreshAll;
-  // Public results only: a team result changing must not reload (and reset) the public list.
   const reviewSignature = reviewUpdates.updates
     .filter(item => !item.pluginId.startsWith(ORGANIZATION_REVIEW_ID_PREFIX)).map(item => item.key).sort().join('|');
   const lastReviewRefresh = useRef('');
@@ -494,8 +589,12 @@ export function MyPluginsPage({
     window.addEventListener('offline', offline);
     return () => { window.removeEventListener('online', online); window.removeEventListener('offline', offline); };
   }, [refreshAll]);
-  // Coming back from a team detail mounts the list's scroll container again: restore its position.
+  const scrollRestoredView = useRef<string | null>(null);
   useLayoutEffect(() => {
+    const viewKey = selectedId ? `detail:${selectedId}` : teamPluginId ? `team:${teamPluginId}` : 'list';
+    if (!selectedId && !teamPluginId && !page) return;
+    if (scrollRestoredView.current === viewKey) return;
+    scrollRestoredView.current = viewKey;
     if (scrollFrame.current)
       scrollFrame.current.scrollTop = selectedId ? 0 : listScroll.current;
   }, [selectedId, page, teamPluginId]);
@@ -568,8 +667,29 @@ export function MyPluginsPage({
 
   const currentDetail = detail?.plugin.pluginId === selectedId ? detail : null;
   const plugin = currentDetail?.plugin;
-  // A cached author detail must not select a replacement installation before Main
-  // has rechecked its exact source and approval in this installation generation.
+  const localIconByInstanceId = useMemo(
+    () =>
+      new Map(
+        localPlugins
+          .filter((item) => Boolean(item.iconDataUrl))
+          .map((item) => [item.id, item.iconDataUrl!] as const),
+      ),
+    [localPlugins],
+  );
+  const detailLocalIconDataUrl = plugin?.localInstanceId
+    ? localIconByInstanceId.get(plugin.localInstanceId)
+    : undefined;
+  const sortedPublicPlugins = useMemo(
+    () =>
+      page?.plugins.length
+        ? [...page.plugins].sort(
+            (a, b) =>
+              Number(b.latestSubmission?.reviewStatus === 'rejected') -
+              Number(a.latestSubmission?.reviewStatus === 'rejected'),
+          )
+        : [],
+    [page?.plugins],
+  );
   const installationIsCurrent = installedRevision === undefined ||
     (installationRead?.owner === ownerKey && installationRead.pluginId === selectedId &&
       installationRead.revision === installedRevision);
@@ -648,7 +768,6 @@ export function MyPluginsPage({
   const visibleReleaseKey = visibleReview ? unreadVersionKey : undefined;
   useEffect(() => {
     if (!visibleReviewKey || !visibleReviewPlugin || !visibleReleaseKey || document.visibilityState !== 'visible') return;
-    // Keep the exact result selected after acknowledging it; do not jump to a newer pending version.
     setSelectedRelease(previous => previous?.pluginId === visibleReviewPlugin && previous.key === visibleReleaseKey
       ? previous : { pluginId: visibleReviewPlugin, key: visibleReleaseKey });
     void reviewUpdates.markRead(visibleReviewPlugin, visibleReviewKey);
@@ -713,7 +832,6 @@ export function MyPluginsPage({
   const visibleTeamPlugins = teamPlugins?.filter((entry) => matchesTeamFilter(entry, filter) && matchesTeamQuery(entry, query)) ?? null;
   const showTeamGroup = Boolean(isOrg) && team.status !== 'unsupported';
   const publicEmpty = page?.plugins.length === 0;
-  // With team sharing, the page is empty only when both groups are.
   const listEmpty = publicEmpty && (!showTeamGroup || (team.status === 'ready' && visibleTeamPlugins?.length === 0 && !team.nextCursor));
   const cancelReview = async (plugin: MyPluginView, release: ContributionReleaseView) => {
     if (cancelling.current || !writeReady || !plugin.actions.submitUpdate || !release.canCancelReview || !navigator.onLine) return;
@@ -747,7 +865,6 @@ export function MyPluginsPage({
         releaseId: result.releaseId,
         cancelled: result.reviewStatus === 'cancelled',
       });
-      // Keep the selected version; the subsequent read supplies its actual final decision.
       setVersionPage((previous) =>
         previous?.pluginId === plugin.pluginId
           ? {
@@ -810,7 +927,9 @@ export function MyPluginsPage({
   if (updateContext.current.key !== updateKey) updateContext.current = { key: updateKey, token: {} };
   const currentUpdateDraft = useContributionPreview(updateKey,
     canPrepareUpdate ? updateInstanceId : undefined, updateVersion, preparePreview, reader.discard);
-  const updateBlocker = currentUpdateDraft?.prepared?.preflight?.blockers[0];
+  const updatePreflight = currentUpdateDraft?.prepared?.preflight;
+  const updateBlocker = updatePreflight?.blockers[0];
+  const updateBlocked = Boolean(updateBlocker) || updatePreflight?.actions.canSubmit === false;
   const published = publishedContent?.key === publishedKey ? publishedContent : null;
   const listedDetail = plugin?.market.state === 'available' ? published?.value : null;
   const listedVersion = plugin?.market.state === 'available' ? plugin.market.version : null;
@@ -856,7 +975,7 @@ export function MyPluginsPage({
   ) : null;
   const cancelAction = selectedSummary?.canCancelReview && plugin?.actions.submitUpdate && writeReady ? (
     <Button variant="secondary" size="sm" compact loading={cancelBusy} disabled={cancelBusy}
-      className="ms-auto max-w-full whitespace-normal" onClick={() => void cancelReview(plugin, selectedSummary)}>
+      className="ms-auto h-auto min-h-7 max-w-full whitespace-normal py-1" onClick={() => void cancelReview(plugin, selectedSummary)}>
       {t(`${copy}.cancelReview`)}
     </Button>
   ) : null;
@@ -884,8 +1003,8 @@ export function MyPluginsPage({
         preparing: canPrepareUpdate && !currentUpdateDraft?.prepared && !currentUpdateDraft?.error,
         versionAlreadySubmitted: updateBlocker?.code === 'VERSION_ALREADY_SUBMITTED',
         error: currentUpdateDraft?.error ?? undefined,
-        blocker: updateBlocker
-          ? t(`${copy}.errors.${updateBlocker.code}`, { defaultValue: t(`${copy}.errors.PRECONDITION_FAILED`) })
+        blocker: updateBlocked
+          ? contributionBlockerText(t, updateBlocker?.code)
           : plugin.publisherKind === 'official' ? undefined : updateUnavailable,
       }}
       published={listedDetail ?? null}
@@ -926,8 +1045,6 @@ export function MyPluginsPage({
   if (teamPluginId) {
     return (
       <div className="flex h-full min-h-0 flex-col">
-        {/* Its own scroll container per plugin, never the list's: the detail opens at the top and the
-            list keeps its position for the way back (MagicLizi review on #12495). */}
         <TeamDetailScrollFrame key={JSON.stringify([ownerKey, teamPluginId])}>{(detailScrolled) => (
           <TeamPluginDetail
             key={JSON.stringify([ownerKey, teamPluginId])}
@@ -945,7 +1062,6 @@ export function MyPluginsPage({
                 </Button>
               </Tip>
             )}
-            // Same frame as the public detail (#12773): back and refresh in the top bar.
             renderFrame={(headerAction, body) => <>
               <PluginDetailTopBar label={t(`${copy}.backToPublish`)} onBack={closeTeamDetail} scrolled={detailScrolled}
                 actions={headerAction}
@@ -989,7 +1105,9 @@ export function MyPluginsPage({
           {isDetail ? (
             <header>
               {plugin ? (
-                <PluginDetailHero id={plugin.pluginId} name={plugin.name} iconDataUrl={plugin.iconUrl ?? undefined}
+                <PluginDetailHero id={plugin.pluginId} name={plugin.name}
+                  iconDataUrl={plugin.iconUrl ?? undefined}
+                  placeholderIconDataUrl={detailLocalIconDataUrl}
                   author={plugin.displayAuthor} publisherKind={plugin.publisherKind}
                   status={plugin.market.state === 'available' ? undefined : marketStatus}
                   marketItem={listedDetail} version={listedVersion} versionLabel="listed" actions={submitVersionAction} />
@@ -1087,11 +1205,9 @@ export function MyPluginsPage({
                   {showTeamGroup && !listEmpty && publicEmpty ? (
                     <p className="pb-2 text-14 leading-[1.714] text-[var(--text-tertiary)]">{t(`${copy}.${query || filter !== 'all' ? 'noMatches' : 'empty'}`)}</p>
                   ) : null}
-                  {page?.plugins.length ? (
+                  {sortedPublicPlugins.length ? (
                     <ul className="-mx-3 grid gap-0.5">
-                      {[...page.plugins].sort((a, b) =>
-                        Number(b.latestSubmission?.reviewStatus === 'rejected') - Number(a.latestSubmission?.reviewStatus === 'rejected'),
-                      ).map((entry) => {
+                      {sortedPublicPlugins.map((entry) => {
                         const local = listInstallationRead === JSON.stringify([ownerKey, installedRevision]) && navigator.onLine
                           ? entry.localInstallation : undefined;
                         const review = reviewUpdates.updates.find(item => item.pluginId === entry.pluginId && item.unread);
@@ -1116,7 +1232,14 @@ export function MyPluginsPage({
                               onClick={() => openDetail(entry.pluginId)}
                             >
                               <span className="plugin-publish-list-icon flex">
-                                <GhostPluginIcon iconDataUrl={entry.iconUrl ?? undefined} iconId={entry.pluginId} iconName={entry.name} />
+                                <MyPluginRowIcon
+                                  entry={entry}
+                                  localIconDataUrl={
+                                    entry.localInstanceId
+                                      ? localIconByInstanceId.get(entry.localInstanceId)
+                                      : undefined
+                                  }
+                                />
                               </span>
                               <span className="plugin-publish-list-info grid min-w-0 gap-px">
                                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-15 font-medium leading-[1.4] text-[var(--text-primary)]">
@@ -1231,7 +1354,6 @@ export function MyPluginsPage({
           reader={reader}
           localPlugins={localPlugins}
           team={teamPublishing}
-          // A re-read keeps the last list, so under-review marks do not vanish while it runs.
           teamPlugins={teamPlugins}
           installedPluginCount={installedPluginCount}
           onPrepare={onPrepare}
@@ -1247,7 +1369,6 @@ export function MyPluginsPage({
   );
 }
 
-/** 「公开市场 / 团队共享」 group title with its count, shown only for organization identities. */
 function GroupHeading({ icon, label, count, more = false, first = false }: {
   icon: ReactNode; label: string; count: number | null; more?: boolean; first?: boolean;
 }) {

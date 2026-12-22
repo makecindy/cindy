@@ -7,7 +7,6 @@ import {
   TEAMMATES_TITLE,
 } from './botRemoteResourceProjection.js';
 
-/** Advertise only the buddy actions the launcher actually registers. */
 export function createTeammatesCollection(options: { settings?: boolean; create?: boolean }): RemoteCollectionDescriptor {
   const actions = [
     ...(options.create ? [{ id: 'open-create', label: editorCopy.create }] : []),

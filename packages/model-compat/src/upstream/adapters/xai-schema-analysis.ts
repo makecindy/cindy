@@ -6,7 +6,6 @@ function decodeJsonPointerToken(token: string): string {
   return token.replace(/~1/g, "/").replace(/~0/g, "~");
 }
 
-/** Resolve a local `#/`-rooted JSON Pointer against `root`; undefined when it does not resolve. */
 export function lookupLocalJsonPointer(root: unknown, ref: string): unknown {
   if (ref === "#" || ref === "#/") return root;
   if (!ref.startsWith("#/")) return undefined;
@@ -18,7 +17,6 @@ export function lookupLocalJsonPointer(root: unknown, ref: string): unknown {
   return current;
 }
 
-/** Values a schema pins through `const`/`enum`, or undefined when it pins none. */
 function xaiLiteralValues(schema: unknown): unknown[] | undefined {
   if (!isSchemaObject(schema)) return undefined;
   if (Object.hasOwn(schema, "const")) return [schema.const];
@@ -26,7 +24,6 @@ function xaiLiteralValues(schema: unknown): unknown[] | undefined {
   return undefined;
 }
 
-/** JSON type name for a literal, so it can be compared against a `type` keyword. */
 function xaiJsonTypeOf(value: unknown): string {
   if (value === null) return "null";
   if (Array.isArray(value)) return "array";
@@ -36,7 +33,6 @@ function xaiJsonTypeOf(value: unknown): string {
   return "object";
 }
 
-/** Types a schema declares, or undefined when it constrains none. */
 function xaiDeclaredTypes(schema: unknown): Set<string> | undefined {
   if (!isSchemaObject(schema)) return undefined;
   const type = schema.type;
@@ -45,17 +41,11 @@ function xaiDeclaredTypes(schema: unknown): Set<string> | undefined {
   return undefined;
 }
 
-/** `integer` is a subset of `number`, so those two names overlap rather than exclude. */
 function xaiTypesOverlap(left: string, right: string): boolean {
   if (left === right) return true;
   return (left === "integer" && right === "number") || (left === "number" && right === "integer");
 }
 
-/**
- * Conservative mutual-exclusion test: true only when no instance can satisfy both schemas.
- * Proof comes from disjoint literal sets or disjoint declared types; anything it cannot prove
- * is reported as overlapping so the caller refuses the merge instead of widening the schema.
- */
 function xaiSchemasAreProvablyDisjoint(left: unknown, right: unknown): boolean {
   const leftValues = xaiLiteralValues(left);
   const rightValues = xaiLiteralValues(right);
@@ -75,7 +65,6 @@ function xaiSchemasAreProvablyDisjoint(left: unknown, right: unknown): boolean {
   return false;
 }
 
-/** Every pair provably disjoint, so a union over them accepts each instance exactly once. */
 export function xaiSchemasArePairwiseDisjoint(schemas: unknown[]): boolean {
   for (let i = 0; i < schemas.length; i += 1) {
     for (let j = i + 1; j < schemas.length; j += 1) {

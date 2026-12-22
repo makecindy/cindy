@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-// X 首次关联的告知弹窗只该出现一次; 这里按已确认过处理, 免得它盖住要看的区块。
 const storage = { 'xUsageNotice.acknowledgedPrincipals': JSON.stringify(['user-1']) };
 
 export default {
@@ -11,7 +10,6 @@ export default {
   notCovered:
     '真实 hook IPC 与服务端镜像、升级时各渠道配置的合并、IM 里 /model 卡回写、添加项目的文件夹选择框; 这些由 main 侧单测覆盖',
   stubs: {
-    // 账号登录不在这个设置页场景里; 选择器保持真实。
     'src/renderer/contexts/AuthContext': { partial: `export const useAuth = () => ({ mode: 'local', dataOwnerId: 'fixture-account', user: null });` },
   },
   cases: {
@@ -46,7 +44,6 @@ export default {
     }
     if (ui.data.show === 'projects') {
       await page.locator('[data-im-projects]').waitFor();
-      // 页头已是「项目与模型」, 区块不再重复组名; 也没有默认项目单选。
       assert.equal(await page.locator('#cindy-im-projects-heading').count(), 0);
       assert.equal(await page.getByRole('radio').count(), 0);
       return;
@@ -107,18 +104,15 @@ export default {
       assert.equal(await blocks.count(), 0);
       return;
     }
-    // 不论开了几个机器人, 区块整页只有一处。
     assert.equal(await blocks.count(), 1);
     if (ui.data.kind === 'plugin-only') {
       assert.ok(await page.getByText('微信群里的 Cindy', { exact: true }).isVisible());
       assert.ok(await page.getByText(await ui.t('settings.remoteControl.hook.form.workspacesCardDescriptionWithPlugins'), { exact: true }).isVisible());
-      // 只有插件时没有默认项目单选(那是官方机器人的), 项目照常可改。
       assert.equal(await page.getByRole('radio').count(), 0);
     }
     const radios = page.getByRole('radio');
     if (ui.data.kind === 'slack-only') assert.equal(await radios.count(), 0);
     if (ui.data.kind === 'all-bots') {
-      // 「对话」+ 四个项目; 默认项目只有一个被选中。
       assert.equal(await radios.count(), 5);
       assert.equal(await page.getByRole('radio', { checked: true }).count(), 1);
     }
@@ -132,7 +126,6 @@ export default {
       await panel.getByRole('radio', { name: await ui.t('settings.remoteControl.hook.telegram.behavior.emojiOption.minimal'), exact: true }).waitFor();
       assert.equal(await panel.getByRole('radio').count(), 8);
       assert.equal(await blocks.count(), 1);
-      // 卡片里留一行指路, 点了回到页面上唯一的那一处。
       assert.ok(await panel.getByText(await ui.t('settings.remoteControl.hook.form.sharedSettingsPointer'), { exact: true }).isVisible());
     }
     if (ui.case === 'model-open') {

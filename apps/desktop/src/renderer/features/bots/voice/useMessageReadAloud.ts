@@ -5,8 +5,9 @@ import type { MessageReadAloud } from '@/components/chat/MessageReadAloudContext
 import { toast } from '@/lib/toast';
 import { MessageReadAloudController } from './MessageReadAloudController';
 import { PcmSpeechPlayer } from './PcmSpeechPlayer';
-import { resolveVoiceConfiguration } from './voiceConfiguration';
+import { readSpeechPlaybackConfiguration } from './voiceConfiguration';
 import { speechText } from './VoiceReplyTracker';
+import { setMessageReadAloudVoiceActive } from '../companionVoiceActivity';
 
 const canRead = (text: string) => Boolean(speechText(text));
 
@@ -26,21 +27,24 @@ export function useMessageReadAloud(options: {
     () =>
       new MessageReadAloudController({
         api,
-        botId: options.botId ?? '',
+        botId: options.botId,
         sessionId: options.sessionId,
         player: () => new PcmSpeechPlayer(() => {}),
       }),
     [api, options.botId, options.sessionId],
   );
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  useEffect(() => {
+    if (state.phase !== 'playing') return;
+    setMessageReadAloudVoiceActive(options.sessionId, options.botId, true);
+    return () => setMessageReadAloudVoiceActive(options.sessionId, options.botId, false);
+  }, [options.sessionId, options.botId, state.phase]);
   const [availability, setAvailability] = useState({ controller, available: false });
   const refreshVersion = useRef(0);
   const enabled = options.enabled && Boolean(api?.startPlayback);
 
   const loadSelection = useCallback(async () => {
-    const [models, preference] = await Promise.all([api.models(), api.preference(options.botId!)]);
-    const { selection, protocol } = resolveVoiceConfiguration(models, preference.selection);
-    return protocol && selection ? selection : undefined;
+    return readSpeechPlaybackConfiguration(api, options.botId);
   }, [api, options.botId]);
 
   useEffect(() => {
@@ -158,7 +162,6 @@ export function useMessageReadAloud(options: {
   const stopForVoiceMode = useCallback(async () => {
     const version = scopeVersion.current;
     await controller.stop();
-    // A pending handover must not reopen capture after navigation, suspend or account change.
     return version === scopeVersion.current && ownerValid.current;
   }, [controller]);
   return { value, stopForVoiceMode };

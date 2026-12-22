@@ -127,9 +127,6 @@ describe('companionWallpaperKey resolution', () => {
     expect(companionWallpaperKeyFromLocation({ pathname: '/bots/remote/mac-2/cloud-bot-1' }, cloud)).toBe('cloud-bot-1');
   });
 
-  // Unit regression for #14288: the route resolver drives the window wallpaper.
-  // Path-only coverage missed /bots/cindy-default/direct/t-1?deviceId=mac-2,
-  // which showed the local Cindy wallpaper when the remote companion shared its ID.
   it('uses the direct thread device for the wallpaper key and preserves cloud identity', () => {
     const pathname = '/bots/cindy-default/direct/t-1';
     expect(
@@ -182,7 +179,6 @@ describe('BotWallpaperSettings interaction flow', () => {
     const followTile = within(grid).getByRole('radio', { name: 'bots.wallpaper.followApp' });
     const resetBtn = screen.getByRole('button', { name: 'settings.appearance.wallpaper.reset' }) as HTMLButtonElement;
 
-    // Default: follows app wallpaper, Reset disabled, visibility/blur sliders hidden.
     expect(followTile.getAttribute('aria-checked')).toBe('true');
     expect(resetBtn.disabled).toBe(true);
     expect(screen.queryByRole('slider')).toBeNull();
@@ -190,7 +186,6 @@ describe('BotWallpaperSettings interaction flow', () => {
       getBuiltinWallpaperBackground('cindy-whisper'),
     );
 
-    // Choose a buddy wallpaper -> whole document updates immediately and sliders appear.
     const neonTile = within(grid).getByRole('radio', {
       name: 'settings.appearance.wallpaper.options.cindy-neon',
     });
@@ -204,7 +199,6 @@ describe('BotWallpaperSettings interaction flow', () => {
       getBuiltinWallpaperBackground('cindy-neon'),
     );
 
-    // Drag visibility slider -> live preview without writing until pointerup.
     const visSlider = screen
       .getByRole('slider', { name: 'settings.appearance.wallpaper.visibilityLabel' })
       .closest('.cindy-slider')!;
@@ -217,7 +211,6 @@ describe('BotWallpaperSettings interaction flow', () => {
       expect(setPatch).toHaveBeenLastCalledWith('bot-1', { wallpaperVisibility: 0.8 }),
     );
 
-    // Drag blur slider -> live preview without writing until pointerup.
     const blurSlider = screen
       .getByRole('slider', { name: 'settings.appearance.wallpaper.blurLabel' })
       .closest('.cindy-slider')!;
@@ -230,7 +223,6 @@ describe('BotWallpaperSettings interaction flow', () => {
       expect(setPatch).toHaveBeenLastCalledWith('bot-1', { wallpaperBlur: 12 }),
     );
 
-    // Reset button returns buddy to follow-app and restores the app's wallpaper on the document.
     fireEvent.click(resetBtn);
     await waitFor(() => expect(reset).toHaveBeenCalledExactlyOnceWith('bot-1'));
     expect(followTile.getAttribute('aria-checked')).toBe('true');

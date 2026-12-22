@@ -1,6 +1,3 @@
-// Isolated Electron integration: a registered renderer can still invoke the
-// Worker preference IPC after the primary window closes. Assert the recovery
-// reason survives Electron's error serialization. Run with node from any cwd.
 import { build } from 'esbuild';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';

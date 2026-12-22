@@ -6,8 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 import { transferableAbortController } from 'node:util';
 
-// jsdom supplies its own AbortController while Request remains Node's native
-// fetch implementation. React Router must construct both in the same realm.
 const NativeAbortController = transferableAbortController().constructor;
 beforeEach(() => vi.stubGlobal('AbortController', NativeAbortController));
 afterEach(() => vi.unstubAllGlobals());
@@ -16,7 +14,6 @@ const guard = vi.hoisted(() => vi.fn(async () => true));
 const nativeAbortController = transferableAbortController();
 beforeEach(() => {
   guard.mockReset().mockResolvedValue(true);
-  // React Router uses Node Request; its signal must come from the same realm.
   vi.stubGlobal('AbortController', nativeAbortController.constructor);
   vi.stubGlobal('AbortSignal', nativeAbortController.signal.constructor);
   const controller = new AbortController();
@@ -35,9 +32,13 @@ const devices = vi.hoisted(() => ({ rows: null as null | Array<{ deviceId: strin
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => devices.rows }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [{ id: 'remote-bot', deviceId: 'other-mac', name: 'Remote' }] }));
 vi.mock('../RemoteTeammateSettings', () => ({ RemoteTeammateSettings: ({ bot, initialPage, controlOff }: { bot: { deviceId: string }; initialPage?: string; controlOff?: boolean }) => <div data-control-off={controlOff} data-testid="remote-settings" data-initial-page={initialPage}>{bot.deviceId}</div> }));
+const rules = vi.hoisted(() => ({ getStatus: vi.fn(), getSession: vi.fn() }));
+vi.mock('@/lib/sessionService', () => ({ get: rules.getSession }));
 vi.mock('../botStore', () => ({
+  canonicalBotSessionId: (bot: { canonicalSessionId?: string }) => bot.canonicalSessionId,
   useBotProfiles: () => [
     { id: 'bot-1', name: 'Filo', status: 'active', sessions: [], capabilities: {}, skills: [] },
+    { id: 'bot-project', name: 'Project', status: 'active', canonicalSessionId: 'project-chat', sessions: [], capabilities: { projectMode: true }, skills: [] },
     { id: 'bot-paused', name: 'Paused', status: 'paused', sessions: [], capabilities: {}, skills: [] },
   ],
 }));
@@ -49,9 +50,13 @@ vi.mock('../BotsHomeView', async () => {
     BotSettings: ({
       beforeCloseRef,
       initialPage,
+      onOpenWorkRules,
+      onRetryWorkRules,
     }: {
       beforeCloseRef: { current: (() => Promise<boolean>) | null };
       initialPage?: string;
+      onOpenWorkRules?: () => Promise<void>;
+      onRetryWorkRules?: () => void;
     }) => {
       useEffect(() => {
         beforeCloseRef.current = guard;
@@ -61,6 +66,8 @@ vi.mock('../BotsHomeView', async () => {
       }, [beforeCloseRef]);
       return (
         <div data-testid="simple-bot-settings" data-initial-page={initialPage}>
+          {onOpenWorkRules && <button>Open work rules</button>}
+          {onRetryWorkRules && <button>Retry work rules</button>}
           <Popover>
             <PopoverTrigger>Choose model</PopoverTrigger>
             <PopoverContent>
@@ -99,12 +106,6 @@ afterEach(() => {
 });
 
 describe('BotSettingsDrawer', () => {
-  // Settings leave/focus contract (cindy-bots-runtime.md: save before leaving;
-  // DESIGN.md §14.2): real drawer/router/popover + a deferred save boundary.
-  // Existing navigation cases resolve immediately and miss stale destinations
-  // or a pointer lock surviving an allowed navigation. Minimal input: two
-  // destinations while one guard is pending; unit/jsdom, no host or network I/O.
-  // Measured file: 45.71s total / 6.24s execution; these branches 2.232s / 0.967s.
   it.each([true, false])('keeps pending navigation responsive and applies only the latest destination (allowed=%s)', async (allowed) => {
     let finish!: (value: boolean) => void;
     guard.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
@@ -126,17 +127,12 @@ describe('BotSettingsDrawer', () => {
     else expect(screen.getByRole('dialog', { name: 'bots.settings' })).toBeTruthy();
   });
 
-  // Unit regression for the reported inert scrim (DESIGN.md §4: side drawers dismiss outside).
-  // Existing cases cover navigation, Escape and ×, but not pointer dismissal through the real
-  // BotSettingsDrawer. A pointer on the scrim must close only when the save/draft guard permits;
-  // pointers inside the drawer or its portal must leave it open.
   it('closes from the scrim only after the draft guard allows leaving', async () => {
     guard.mockResolvedValue(false);
     const router = createMemoryRouter([{ path: '*', element: <BotSettingsDrawer /> }], {
       initialEntries: ['/bots/bot-1?settings=1&settingsPage=memory&keep=1'],
     });
     render(<RouterProvider router={router} />);
-    // Radix installs its document pointer listener on the next task.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     const scrim = screen.getByRole('dialog').parentElement!;
     fireEvent.pointerDown(scrim, { pointerType: 'mouse', button: 0 });
@@ -240,7 +236,6 @@ describe('BotSettingsDrawer', () => {
         })}
       />,
     );
-    // The remote host serves the same pages; one that cannot serve a page falls back to the home itself.
     expect(screen.getByTestId('remote-settings').getAttribute('data-initial-page')).toBe('channels');
   });
 
@@ -254,8 +249,6 @@ describe('BotSettingsDrawer', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Choose model' }));
     const list = await screen.findByTestId('model-list');
-    // jsdom has no layout; supply dimensions but let the real Dialog/Popover
-    // and react-remove-scroll decide whether to cancel the browser's wheel.
     Object.defineProperties(list, {
       scrollHeight: { value: 1000 },
       clientHeight: { value: 100 },
@@ -306,7 +299,6 @@ describe('BotSettingsDrawer', () => {
     expect(dialog.className).toContain('right-0');
     expect(dialog.className).toContain('w-full');
     expect(dialog.className).toContain('max-w-md');
-    // Portaled after the page's title-bar drag strip, so this no-drag wins under the close button.
     expect((dialog.style as CSSStyleDeclaration & { WebkitAppRegion?: string }).WebkitAppRegion).toBe('no-drag');
     expect(screen.getByTestId('chat-underlay')).toBeTruthy();
     expect(screen.getByTestId('simple-bot-settings')).toBeTruthy();
@@ -345,7 +337,6 @@ it.each(['close button', 'Escape'])('closes a paused teammate\'s settings to the
   if (kind === 'Escape') fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
   else fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
   await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/bots/list'));
-  // The save / draft guard still runs before leaving.
   expect(guard).toHaveBeenCalledOnce();
 });
 
@@ -363,9 +354,6 @@ it('routes a local voice deep link to the voice settings page', async () => {
   expect(screen.getByTestId('simple-bot-settings').getAttribute('data-initial-page')).toBe('voice');
 });
 
-// #10045 unit regression: the existing drawer cases only use a physically discovered remote
-// row. A cloud actor with no roster row must still open the production route's dialog;
-// a stale row on another computer must not override the cloud's current home.
 it('opens cloud-only settings and closes back to the same chat without exposing local edits', async () => {
   cloud.demotedBotIds = ['bot-1'];
   cloud.actors = [{ id: 'actor-1', externalId: 'bot-1', name: 'Cloud teammate', avatar: null,
@@ -396,8 +384,6 @@ it('does not open a stale remote settings route after the cloud home changes', (
   expect(screen.queryByTestId('simple-bot-settings')).toBeNull();
 });
 
-// #10045 review: real drawer must prefer live presence over a stale cloud snapshot,
-// while preserving the cloud-only read-only projection. Unit tier; remote consumer tested separately.
 it.each([true, false])('uses live home presence (%s) for the cloud-only settings reason', (online) => {
   cloud.actors = [{ id: 'actor', externalId: 'cloud-bot', name: 'Cloud', avatar: null,
     homeDeviceId: 'home', homeDevice: { deviceId: 'home', name: 'Home', online: !online, isSelf: false, remoteControlEnabled: false } }];
@@ -408,4 +394,43 @@ it.each([true, false])('uses live home presence (%s) for the cloud-only settings
   render(<RouterProvider router={router} />);
   expect(screen.getByTestId('remote-settings').getAttribute('data-control-off')).toBe(String(online));
   expect(screen.queryByTestId('simple-bot-settings')).toBeNull();
+});
+
+describe('work rules workspace check', () => {
+  afterEach(() => { Reflect.deleteProperty(window, 'electronAPI'); });
+
+  async function renderWorkRules(workingDir: string, source: string) {
+    rules.getStatus.mockReset().mockResolvedValue({ workspaceAvailable: true, source });
+    rules.getSession.mockReset().mockResolvedValue({
+      id: 'project-chat', status: 'active', source: 'bot', workspaceKind: 'project',
+      companion: { id: 'bot-project', role: 'canonical' }, workingDir,
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { localDb: { bots: { workspaceMigration: { getStatus: rules.getStatus } } } },
+    });
+    render(<RouterProvider router={createMemoryRouter([{ path: '*', element: <BotSettingsDrawer /> }], {
+      initialEntries: ['/bots/bot-project?settings=1'],
+    })} />);
+    await screen.findByRole('button', { name: /work rules/ });
+  }
+
+  it.each([
+    ['stored slashes and native backslashes', 'C:/Teammates/project', 'C:\\Teammates\\project'],
+    ['a different drive letter case', 'c:/Teammates/project', 'C:\\Teammates\\project'],
+    ['identical POSIX paths', '/data/teammates/project', '/data/teammates/project'],
+  ])('enables the entry for %s', async (_name, workingDir, source) => {
+    await renderWorkRules(workingDir, source);
+    expect(screen.getByRole('button', { name: 'Open work rules' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry work rules' })).toBeNull();
+  });
+
+  it.each([
+    ['another Windows directory', 'C:/Teammates/other', 'C:\\Teammates\\project'],
+    ['POSIX paths that differ only in case', '/data/Teammates/project', '/data/teammates/project'],
+  ])('keeps the entry unavailable for %s', async (_name, workingDir, source) => {
+    await renderWorkRules(workingDir, source);
+    expect(screen.getByRole('button', { name: 'Retry work rules' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open work rules' })).toBeNull();
+  });
 });

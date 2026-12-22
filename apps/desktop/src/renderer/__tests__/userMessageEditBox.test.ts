@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * userMessageEditBox.test.ts
- * ---------------------------------------------------------------------------
- * edit-last-message: 编辑框「发送时中断 → 等 idle 接力提交 → 超时兜底 →
- * 取消零副作用」状态机的组件级契约。提交编排本身(rewind/重发/草稿兜底)
- * 由 editLastUserMessage.test.ts 覆盖,这里 mock 掉,只测组件时序。
- */
-
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
@@ -44,6 +36,7 @@ vi.mock('@/lib/editLastUserMessage', () => ({
 }));
 
 import { toast } from '@/lib/toast';
+import { ApiError } from '@/lib/httpClient';
 import { rewindPreview } from '@/lib/sessionService';
 import { commitEditAndResendWithRunningRetry } from '@/lib/editLastUserMessage';
 import {
@@ -350,7 +343,6 @@ describe('UserMessageEditBox — idle 发送', () => {
       expect(toast.error).toHaveBeenCalledWith('chat.userMessage.editFailed'),
     );
     expect(props.onSent).not.toHaveBeenCalled();
-    // 失败后守卫复位,可再次发送
     fireEvent.click(sendBtn);
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(2));
   });
@@ -364,7 +356,6 @@ describe('UserMessageEditBox — 运行中发送(停止时机在发送时刻)', 
     expect(props.onRequestStop).toHaveBeenCalledTimes(1);
     expect(commitMock).not.toHaveBeenCalled();
 
-    // stop 完成 → renderer 观察到 idle → effect 接力提交
     rerender(createElement(UserMessageEditBox, { ...props, sessionRunning: false }));
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
@@ -382,7 +373,6 @@ describe('UserMessageEditBox — 运行中发送(停止时机在发送时刻)', 
     expect(toast.error).toHaveBeenCalledWith('chat.userMessage.editStopTimeout');
     expect(commitMock).not.toHaveBeenCalled();
     expect(props.onSent).not.toHaveBeenCalled();
-    // 兜底后守卫复位:发送按钮回到可用态
     expect(sendBtn.disabled).toBe(false);
   });
 
@@ -458,5 +448,108 @@ describe('UserMessageEditBox — 取消与键盘', () => {
     expect(commitMock.mock.calls[0][0]).toMatchObject({
       allowFileRestore: false,
     });
+  });
+});
+
+describe('UserMessageEditBox — 未落库消息(isPendingPersist)等待接力', () => {
+  it('未落库时点发送先等落库确认(不提前 stop/提交),落库后运行中再 stop → idle 后提交', async () => {
+    const { props, textarea, sendBtn, rerender } = renderBox({
+      isPendingPersist: true,
+      sessionRunning: true,
+    });
+    expect(previewMock).not.toHaveBeenCalled();
+
+    fireEvent.change(textarea, { target: { value: 'edited before send' } });
+    fireEvent.click(sendBtn);
+    expect(props.onRequestStop).not.toHaveBeenCalled();
+    expect(commitMock).not.toHaveBeenCalled();
+
+    rerender(createElement(UserMessageEditBox, { ...props, isPendingPersist: false, sessionRunning: true }));
+    expect(props.onRequestStop).toHaveBeenCalledTimes(1);
+    expect(commitMock).not.toHaveBeenCalled();
+
+    rerender(createElement(UserMessageEditBox, { ...props, isPendingPersist: false, sessionRunning: false }));
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    expect(commitMock.mock.calls[0][0]).toMatchObject({
+      text: 'edited before send',
+    });
+    expect(commitMock.mock.calls[0][0].onSessionRunning).toBeUndefined();
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+  });
+
+  it('未落库转正时 renderer 仍观察到 idle:直接提交并透传 onSessionRunning 兜底 main running 尾差', async () => {
+    const { props, sendBtn, rerender } = renderBox({
+      isPendingPersist: true,
+      sessionRunning: false,
+    });
+    expect(previewMock).not.toHaveBeenCalled();
+
+    fireEvent.click(sendBtn);
+    expect(props.onRequestStop).not.toHaveBeenCalled();
+    expect(commitMock).not.toHaveBeenCalled();
+
+    rerender(createElement(UserMessageEditBox, { ...props, isPendingPersist: false, sessionRunning: false }));
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    expect(commitMock.mock.calls[0][0].onSessionRunning).toBe(props.onRequestStop);
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+  });
+
+  it('未落库等待超时(15s):报 editPendingPersist(非 editNotLast),退回编辑态保留文本', () => {
+    vi.useFakeTimers();
+    const { props, sendBtn } = renderBox({ isPendingPersist: true, sessionRunning: false });
+    fireEvent.click(sendBtn);
+    expect(commitMock).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(toast.error).toHaveBeenCalledWith('chat.userMessage.editPendingPersist');
+    expect(commitMock).not.toHaveBeenCalled();
+    expect(props.onSent).not.toHaveBeenCalled();
+    expect(sendBtn.disabled).toBe(false);
+  });
+
+  it('未落库等待期间 sessionId 从草稿键切到真实会话 ID:落库后用真实 sessionId 提交修改文本', async () => {
+    const { props, textarea, sendBtn, rerender } = renderBox({
+      sessionId: 'draft-key-1',
+      messageClientId: 'msg-deferred-1',
+      isPendingPersist: true,
+      sessionRunning: false,
+    });
+    fireEvent.change(textarea, { target: { value: 'edited during creation' } });
+    fireEvent.click(sendBtn);
+    expect(commitMock).not.toHaveBeenCalled();
+
+    rerender(createElement(UserMessageEditBox, {
+      ...props,
+      sessionId: 'real-child-session-1',
+      isPendingPersist: true,
+      sessionRunning: false,
+    }));
+    expect(commitMock).not.toHaveBeenCalled();
+
+    rerender(createElement(UserMessageEditBox, {
+      ...props,
+      sessionId: 'real-child-session-1',
+      isPendingPersist: false,
+      sessionRunning: false,
+    }));
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    expect(commitMock.mock.calls[0][0]).toMatchObject({
+      sessionId: 'real-child-session-1',
+      clientId: 'msg-deferred-1',
+      text: 'edited during creation',
+    });
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+  });
+
+  it('提交抛 EDIT_MESSAGE_NOT_PERSISTED 时报 editPendingPersist 而非 editNotLast', async () => {
+    commitMock.mockRejectedValueOnce(new ApiError('EDIT_MESSAGE_NOT_PERSISTED', 0, 'not persisted'));
+    const { props, sendBtn } = renderBox();
+    fireEvent.click(sendBtn);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('chat.userMessage.editPendingPersist'),
+    );
+    expect(props.onSent).not.toHaveBeenCalled();
   });
 });

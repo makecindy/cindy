@@ -1,4 +1,3 @@
-/** Discord tools over the active bot connection and task scope. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { constants } from 'node:fs';
@@ -6,6 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { LiziMcpSessionContext } from '@cindy/mcps';
 import { DiscordOperationError, discordOperationFailure } from '@cindy/im';
+import { DISCORD_CREATE_MESSAGE_MAX_BYTES } from '@cindy/im/outboundLimits';
 import type { DiscordIM } from '@cindy/im';
 import { readChannelToolScope, type DiscordToolScope } from '../im/shared/channelToolScope';
 
@@ -36,7 +36,7 @@ const descriptions: Record<Name, string> = {
   remove_reaction: 'Remove this bot’s own reaction.',
   edit_message: 'Owner-triggered only: edit a message written by this bot. Never edits another author’s message.',
   delete_message: 'Owner-triggered only: delete a message written by this bot.',
-  send_file: 'Send an authorized local file up to 8 MiB through the existing bot connection. SSH paths are not copied from the remote host.',
+  send_file: 'Send an authorized local file through the existing bot connection. Discord applies the target’s upload limit and a 25 MiB limit on the entire request. SSH paths are not copied from the remote host.',
 };
 const result = (data: unknown, isError = false) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }], ...(isError ? { isError: true } : {}) });
 
@@ -68,14 +68,12 @@ function fileErrorSummary(error: unknown) {
 function fileFailureDiagnostic(stage: FileFailureStage, error: unknown) {
   const summary = fileErrorSummary(error);
   const cause = fileErrorSummary(fileErrorField(error, 'cause'));
-  // Rebuild only closed scalars; never inspect error text, request data or cause.cause.
   return { stage, name: summary.name, code: summary.code, status: summary.status,
     causeName: cause.name, causeCode: cause.code, causeStatus: cause.status };
 }
 
 export interface DiscordMcpDeps {
   getSessionContext(): LiziMcpSessionContext;
-  /** Must reject companions, public/guest/shared inputs, missing tasks and changed account generations. */
   personalAccess(context: LiziMcpSessionContext): Promise<{ im: Pick<DiscordIM, 'captureTools' | 'getStatus' | 'getFinalTextDeliveryStatus' | 'botContextId'>; assertCurrent(): void }>;
   authorizeFile(context: LiziMcpSessionContext, file: string): Promise<boolean>;
 }
@@ -156,7 +154,6 @@ export function createDiscordMcpServer(deps: DiscordMcpDeps): McpServer {
           if (context.remoteHostId) throw new DiscordOperationError('FILE_HOST_UNAVAILABLE');
           if (!path.isAbsolute(p.path)) throw new DiscordOperationError('FILE_PATH_NOT_ABSOLUTE');
           const rejectFilePreflight = (error: unknown): never => {
-            // Rejected local I/O must also recheck the lease before classifying its error.
             tools.assertCurrent();
             const code = (error as NodeJS.ErrnoException | null)?.code;
             throw new DiscordOperationError(code === 'ENOENT' || code === 'ENOTDIR' ? 'FILE_NOT_FOUND'
@@ -173,7 +170,7 @@ export function createDiscordMcpServer(deps: DiscordMcpDeps): McpServer {
           tools.assertCurrent();
           setFileStage('file_stat');
           const stat = await fs.stat(file).catch(rejectFilePreflight); tools.assertCurrent();
-          if (!stat.isFile() || !stat.size || stat.size > 8 * 1024 * 1024) throw new DiscordOperationError('FILE_EMPTY_OR_TOO_LARGE');
+          if (!stat.isFile() || !stat.size || stat.size >= DISCORD_CREATE_MESSAGE_MAX_BYTES) throw new DiscordOperationError('FILE_EMPTY_OR_TOO_LARGE');
           const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(rejectFilePreflight);
           let bytes: Buffer;
           try {
@@ -181,8 +178,7 @@ export function createDiscordMcpServer(deps: DiscordMcpDeps): McpServer {
             tools.assertCurrent();
             if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino ||
                 await fs.realpath(file) !== file) throw new DiscordOperationError('FILE_ACCESS_DENIED');
-            if (!opened.size || opened.size > 8 * 1024 * 1024) throw new DiscordOperationError('FILE_EMPTY_OR_TOO_LARGE');
-            // Read only this checked descriptor and size; the SDK must never reopen the path.
+            if (!opened.size || opened.size >= DISCORD_CREATE_MESSAGE_MAX_BYTES) throw new DiscordOperationError('FILE_EMPTY_OR_TOO_LARGE');
             bytes = Buffer.alloc(opened.size);
             let offset = 0;
             while (offset < bytes.length) {
@@ -197,7 +193,6 @@ export function createDiscordMcpServer(deps: DiscordMcpDeps): McpServer {
             rejectFilePreflight(error);
           } finally { await handle.close().catch(rejectFilePreflight); }
           tools.assertCurrent();
-          // Includes channel fetch, not proof of a POST.
           setFileStage('send_file_call');
           return tools.sendFile(target, bytes!, p.name ?? path.basename(file));
         }

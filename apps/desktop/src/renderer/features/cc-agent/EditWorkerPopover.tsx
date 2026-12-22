@@ -7,41 +7,25 @@ import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/win
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import {
-  ORCA_PREDEFINED_WORKER_ROLES as PREDEFINED_ROLES,
-  normalizeOrcaWorkerLabel,
-} from '@cindy/maker-shared/orca-team';
-
+import { ORCA_PREDEFINED_WORKER_ROLES as PREDEFINED_ROLES } from '@cindy/maker-shared/orca-team';
 import type { WorkerInfo } from './hooks/useWorkers';
+import { validateWorkerIdentityEdit, workerIdentityFields, type EditWorkerForm } from './workerIdentityEdit';
 
-export interface EditWorkerForm {
-  /** 只有用户改过的字段才会带上；undefined = 不改动（避免覆盖期间别处改的值）。 */
-  role?: string;
-  /** 空白表示不改动当前 label（不提供「清空 label」语义）。 */
-  label?: string;
-}
+export type { EditWorkerForm } from './workerIdentityEdit';
 
 export interface EditWorkerPopoverProps {
   open: boolean;
   worker: WorkerInfo | null;
   onClose: () => void;
-  /**
-   * 保存。返回 true 表示成功（调用方负责关闭）；false 表示失败保持编辑态。
-   * 失败文案由调用方统一 toast。
-   */
+  restoreFocus?: () => void;
   onSave: (form: EditWorkerForm) => Promise<boolean>;
 }
 
-/**
- * EditWorkerPopover —— 创建后修改 Worker 的角色名(role)与 team 内唯一标识(label)。
- *
- * 只改身份元数据：Agent / 模型 / 权限不在这里，避免把「改名」误做成重建执行单元
- * (model 中途切换是 Orca 的禁止项)。视觉与 CreateWorkerPopover 同族。
- */
 export function EditWorkerPopover({
   open,
   worker,
   onClose,
+  restoreFocus,
   onSave,
 }: EditWorkerPopoverProps) {
   const { t } = useTranslation();
@@ -52,14 +36,9 @@ export function EditWorkerPopover({
   const submittingRef = useRef(false);
   const roleInputRef = useRef<HTMLInputElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
-  /** 已用哪个 worker 初始化过表单。投影刷新会换 worker 对象身份，不能用它触发重置，
-   * 否则用户编辑到一半会被后台刷新静默回滚。 */
   const initializedWorkerIdRef = useRef<string | null>(null);
-  /** 打开时的基线。保存只提交用户真正改过的字段：期间 Lead 用 update_worker 改过
-   * label 时，这里仍带着旧值，全量提交会把对方的改动静默回滚。 */
-  const baselineRef = useRef<{ role: string; label: string }>({ role: '', label: '' });
+  const baselineRef = useRef<{ role: string; label: string | null }>({ role: '', label: null });
 
-  // 打开（或切换到另一个 worker）时按当前值重置表单；同一 worker 的投影刷新不重置。
   useEffect(() => {
     if (!open) {
       initializedWorkerIdRef.current = null;
@@ -69,32 +48,22 @@ export function EditWorkerPopover({
     }
     if (!worker || initializedWorkerIdRef.current === worker.workerId) return;
     initializedWorkerIdRef.current = worker.workerId;
-    const predefined = (PREDEFINED_ROLES as readonly string[]).includes(worker.role);
-    setRole(predefined ? worker.role : '');
-    setCustomRole(predefined ? '' : worker.role);
-    setLabel(worker.label ?? '');
-    baselineRef.current = { role: worker.role.trim(), label: (worker.label ?? '').trim() };
+    const fields = workerIdentityFields(worker);
+    setRole(fields.role);
+    setCustomRole(fields.customRole);
+    setLabel(fields.label);
+    baselineRef.current = { role: worker.role, label: worker.label };
     submittingRef.current = false;
     setIsSubmitting(false);
   }, [open, worker]);
 
   const activeRole = customRole || role;
-  const customRoleError =
-    customRole.length > 0 && (PREDEFINED_ROLES as readonly string[]).includes(customRole)
-      ? t('orca.createWorker.customRolePredefinedError')
-      : null;
-  // 提交与校验都用 trim 后的角色名：只输空格不能启用保存（服务端会拒绝空角色）。
-  const trimmedActiveRole = activeRole.trim();
-  const trimmedLabel = label.trim();
-  const labelValidation = trimmedLabel ? normalizeOrcaWorkerLabel(trimmedLabel) : null;
-  const labelError = labelValidation?.ok === false ? t('orca.editWorker.labelInvalid') : null;
-  const canSave =
-    !isSubmitting &&
-    !!worker &&
-    trimmedActiveRole.length >= 1 &&
-    trimmedActiveRole.length <= 32 &&
-    !customRoleError &&
-    !labelError;
+  const validation = validateWorkerIdentityEdit({ role, customRole, label }, baselineRef.current, {
+    keepLabelWhenBlank: true,
+  });
+  const customRoleError = validation.reservedRole ? t('orca.createWorker.customRolePredefinedError') : null;
+  const labelError = validation.invalidLabel ? t('orca.editWorker.labelInvalid') : null;
+  const canSave = !isSubmitting && !!worker && validation.valid;
 
   const handleClose = useCallback(() => {
     if (!submittingRef.current) onClose();
@@ -102,11 +71,7 @@ export function EditWorkerPopover({
 
   const handleSave = useCallback(async () => {
     if (!canSave || submittingRef.current) return;
-    const baseline = baselineRef.current;
-    const patch: EditWorkerForm = {};
-    if (trimmedActiveRole !== baseline.role) patch.role = trimmedActiveRole;
-    if (trimmedLabel && trimmedLabel !== baseline.label) patch.label = trimmedLabel;
-    // 没有实际变化：按保存语义直接关闭，不发请求（避免空 patch 被服务端拒绝）。
+    const { patch } = validation;
     if (patch.role === undefined && patch.label === undefined) {
       onClose();
       return;
@@ -120,11 +85,12 @@ export function EditWorkerPopover({
         setIsSubmitting(false);
       }
     } catch {
-      // onSave 失败已在调用方统一 toast；回到可编辑态。
       submittingRef.current = false;
       setIsSubmitting(false);
     }
-  }, [canSave, onClose, onSave, trimmedActiveRole, trimmedLabel]);
+  }, [canSave, onClose, onSave, validation]);
+
+  if (!open) return null;
 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) handleClose(); }}>
@@ -141,7 +107,8 @@ export function EditWorkerPopover({
             }}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
+              if (restoreFocus) restoreFocus();
+              else if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
             }}
             onEscapeKeyDown={(event) => {
               if (submittingRef.current || event.isComposing || event.keyCode === 229) event.preventDefault();

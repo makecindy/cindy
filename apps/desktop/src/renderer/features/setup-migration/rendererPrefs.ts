@@ -1,8 +1,3 @@
-/**
- * Interface preferences that live in this window's localStorage. Only the shared whitelist
- * (theme, language, notifications, chat preferences…) is read for another computer or
- * written from one; window layout, device pickers and model memories never move.
- */
 import { isLocalePreference, LOCALE_STORAGE_KEY } from '../../../shared/locale';
 import { writeStoredLocale } from '@/lib/localePreference';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -14,10 +9,6 @@ import {
 const MAX_VALUE_LENGTH = 32 * 1024;
 const USER_PROMPT_KEY_PREFIX = 'userPrompt.value.';
 
-/**
- * The personal prompt is kept per account in this storage, and accounts that once signed in
- * here keep theirs. Only the signed-in account's own prompt moves.
- */
 function isMovablePrefKey(key: string, ownerId: string | null): boolean {
   if (!isPortableRendererPrefKey(key)) return false;
   if (!key.startsWith(USER_PROMPT_KEY_PREFIX)) return true;
@@ -38,17 +29,12 @@ export function readPortableRendererPrefs(
   return prefs;
 }
 
-/**
- * Writes the selected values this computer has not set itself; a preference already chosen
- * here (before or after the preview) is kept. Returns how many were written.
- */
 export async function applyPortableRendererPrefs(
   values: Record<string, string>,
   storage: Storage = window.localStorage,
   ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
 ): Promise<number> {
   let changed = 0;
-  // Commit the asynchronous language import after the other local preferences.
   let language: string | undefined;
   for (const [key, value] of Object.entries(values)) {
     if (!isMovablePrefKey(key, ownerId) || typeof value !== 'string' || value.length > MAX_VALUE_LENGTH) continue;
@@ -64,10 +50,6 @@ export async function applyPortableRendererPrefs(
   return changed;
 }
 
-/**
- * Compares the source computer's portable interface preferences against this window's storage:
- * unset keys will be applied; already-set keys are kept (and counted separately when identical).
- */
 export function diffPortableRendererPrefs(
   values: Record<string, string>,
   storage: Storage = window.localStorage,
@@ -90,7 +72,6 @@ export function diffPortableRendererPrefs(
   return { applyCount, keptCount, sameCount };
 }
 
-/** Refines Main's `rendererPrefs` plan item against this window's localStorage before review. */
 export function resolveRendererPrefsItem(
   item: SetupMigrationRendererPrefsItem,
   storage: Storage = window.localStorage,

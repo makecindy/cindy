@@ -43,6 +43,7 @@ import {
 import {
   countUnreadRuns,
   displayRunsForMobile,
+  showsExpiredScheduleRetention,
   summarizeRun,
   summarizeSchedule,
 } from '@cindy/maker-shared/schedule-model';
@@ -56,14 +57,10 @@ import { iconSize, spacing, useTheme, type ThemeColors } from '@/theme';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import { automationStatusTone } from './automationsModel';
 import type { AutomationDetailProps } from './AutomationDetailSheet';
+import { MAX_RUNS_LIMIT } from './useAutomationsData';
 
 export type { AutomationDetailProps } from './AutomationDetailSheet';
 
-/**
- * iOS native BottomSheet must finish dismissing (`onDismiss` / `onClosed`) before
- * presenting a follow-up sheet such as the Edit form, avoiding stacked backdrops or
- * dropped presentations.
- */
 export const defersFollowupModalUntilDetailClosed = true;
 
 const PROMPT_COLLAPSED_LINES = 4;
@@ -247,6 +244,7 @@ function AutomationDetailNativeSections({
   runsLoadingMore = false,
   hasMoreRuns = false,
   runsError,
+  runNotice,
   busy,
   hideHeaderTitle,
   rowBackground,
@@ -285,6 +283,7 @@ function AutomationDetailNativeSections({
   const promptCollapsible = Boolean(schedule.prompt && isPromptCollapsible(schedule.prompt));
   const unreadLabel = t('automations.detail.unread');
   const deleteFallbackLabel = t('automations.actions.delete');
+  const runsCapped = !hasMoreRuns && runs.length >= MAX_RUNS_LIMIT;
   const sectionBg = listRowBackground(rowBackground);
 
   const actionRow = ({
@@ -345,9 +344,9 @@ function AutomationDetailNativeSections({
     <>
       <Section
         footer={
-          isProjectManaged ? (
+          isProjectManaged || showsExpiredScheduleRetention(schedule) ? (
             <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
-              {t('automations.projectManagedHint')}
+              {isProjectManaged ? t('automations.projectManagedHint') : t('automations.expiredRetention')}
             </Text>
           ) : undefined
         }
@@ -407,6 +406,11 @@ function AutomationDetailNativeSections({
           >
             {summary.subtitle}
           </Text>
+          {runNotice ? (
+            <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.textPrimary)]}>
+              {runNotice}
+            </Text>
+          ) : null}
           {summary.detail ? (
             <Text
               modifiers={[
@@ -614,6 +618,24 @@ function AutomationDetailNativeSections({
             </Text>
           </LabeledContent>
         ) : null}
+
+        {schedule.groupDelivery ? (
+          <LabeledContent label={t('automations.detail.groupDelivery')}>
+            <Text
+              modifiers={[
+                font({ textStyle: 'subheadline' }),
+                foregroundStyle(colors.textSecondary),
+                lineLimit(1),
+              ]}
+            >
+              {`${schedule.groupDelivery.groupName || schedule.groupDelivery.groupId.slice(0, 8)} · ${t(
+                schedule.groupDelivery.sender === 'assistant'
+                  ? 'automations.detail.groupSenderAssistant'
+                  : 'automations.detail.groupSenderBot',
+              )}`}
+            </Text>
+          </LabeledContent>
+        ) : null}
       </Section>
 
       <Section
@@ -645,6 +667,16 @@ function AutomationDetailNativeSections({
               </Button>
             ) : null}
           </HStack>
+        }
+        footer={
+          runsCapped ? (
+            <Text
+              testID="automations.detail.runsCapped"
+              modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}
+            >
+              {t('automations.detail.runsCapped', { count: runs.length })}
+            </Text>
+          ) : undefined
         }
         modifiers={[sectionBg]}
       >

@@ -359,7 +359,6 @@ export default {
         'Circular focus outline must fit inside the clipped group',
       );
       await ui.capture('keyboard-first-option');
-      // Keyboard checks can scroll the dialog body; capture its initial view.
       await page.getByRole('radiogroup').evaluate((el) => {
         el.parentElement.scrollTop = 0;
       });
@@ -464,8 +463,6 @@ export default {
           currentBox.y + currentBox.height <= viewport.y + viewport.height + 1,
         'Current branch must be visible on open',
       );
-      // Real layout regression: the notice grows after the first menu frame,
-      // as it does when checkout status arrives later than the branch list.
       assert.ok(
         oldBox.width <= Math.min(360, (await page.evaluate(() => globalThis.innerWidth)) - 32),
       );

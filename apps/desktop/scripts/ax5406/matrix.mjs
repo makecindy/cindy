@@ -1,4 +1,3 @@
-/** Explicit, bounded integration experiment, excluded from unit CI. No account/profile access. */
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 const cases = [

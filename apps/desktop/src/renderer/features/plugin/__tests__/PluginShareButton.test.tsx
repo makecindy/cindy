@@ -1,13 +1,4 @@
 /** @vitest-environment jsdom */
-// The existing share button must keep public anonymous sharing while opening
-// local sharing behind explicit upload confirmation. Only auth and native IPC
-// are replaced; the real dialog verifies cancellation, identity and owner changes.
-// Regression: a delayed local preflight used to open the share page before the
-// upload decision. Existing immediate IPC replies missed this visible ordering;
-// unit tests hold that boundary pending and resolve it without real timers.
-// Upload confirmation must show only the notice and confirmation action. The
-// signed-in fixture previously exposed the result page's attribution control
-// before consent; these unit assertions cover that missing visible state.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../../shared/ghost';

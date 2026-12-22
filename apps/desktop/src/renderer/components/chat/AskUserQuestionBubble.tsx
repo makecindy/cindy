@@ -1,21 +1,6 @@
-/**
- * AskUserQuestionBubble
- * ---------------------------------------------------------------------------
- * Surfaces settled AskUserQuestion calls back into the chat stream as Q/A
- * pairs, accurately distinguishing:
- *   - answered (✓) and collaborator-answered attribution in shared tasks
- *   - explicitly skipped (–)
- *   - genuinely withdrawn with reason (–)
- *   - unanswered / expired (–), including partially answered multi-question cards
- *
- * For unanswered/expired questions, provides a safe "Answer as follow-up"
- * inline flow that sends an ordinary user message carrying the original
- * question context (never replaying permissions/approvals or treating
- * unanswered items as approved), plus read-time follow-up and in-session
- * source-content jump links.
- */
-
-import { useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { OwnedSharedTasksContext } from '@/features/device-link/ownedSharedTasks';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Check } from 'lucide-react';
 import {
@@ -23,6 +8,8 @@ import {
   askQuestionOptions,
   classifyAskUserCard,
   encodeMultiSelectAnswer,
+  parseRecommendedOptionLabel,
+  presentAskAnswerItem,
   type AskQuestionContextMessage,
   type AskQuestionContextTarget,
   type AskUserFollowUpEntry,
@@ -33,9 +20,9 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { makerChatStore, type AskUserQuestionItem, type ChatMessage } from '@/lib/makerChatStore';
 import { ChatImageView } from './ChatImageView';
+import { AskOptionRecommendationBadge } from './AskOptionRecommendation';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 
-/** Project Desktop ChatMessages into lightweight context descriptors for source-jump resolution. */
 export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): AskQuestionContextMessage[] {
   return messages.map((msg) => {
     if (msg.role === 'tool_result') {
@@ -81,12 +68,12 @@ export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): 
 interface AskUserQuestionBubbleProps {
   message: ChatMessage;
   sessionId?: string;
+  ownerDeviceId?: string | null;
   readOnly?: boolean;
-  /** Read-time derived follow-up status for this requestId from messages / pending queue. */
   followUpEntry?: AskUserFollowUpEntry | null;
-  /** Optional soft link back to an earlier image message in this session. */
   sourceContextTarget?: AskQuestionContextTarget | null;
   onJumpToMessage?: (clientId: string) => void;
+  autoOpenFollowUp?: boolean;
   onFollowUp?: (
     questions: AskUserQuestionItem[],
     answers: Record<string, string>,
@@ -96,15 +83,22 @@ interface AskUserQuestionBubbleProps {
 export function AskUserQuestionBubble({
   message,
   sessionId,
+  ownerDeviceId,
   readOnly = false,
   followUpEntry,
   sourceContextTarget,
   onJumpToMessage,
+  autoOpenFollowUp = false,
   onFollowUp,
 }: AskUserQuestionBubbleProps) {
   const { t } = useTranslation();
+  const owned = useContext(OwnedSharedTasksContext);
   const { askUserStatus: status } = message;
-  const [followUpOpen, setFollowUpOpen] = useState(false);
+  const reopen = autoOpenFollowUp && !readOnly;
+  const [followUpOpen, setFollowUpOpen] = useState(reopen);
+  useEffect(() => {
+    if (reopen) setFollowUpOpen(true);
+  }, [reopen]);
   const [submitting, setSubmitting] = useState(false);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
   const [multiSelections, setMultiSelections] = useState<Record<string, string[]>>({});
@@ -134,7 +128,6 @@ export function AskUserQuestionBubble({
     ],
   );
 
-  // Preserve unanswered history as well as answers and explicit withdrawals.
   if (status !== 'answered' && status !== 'expired') return null;
   if (classification.items.length === 0) return null;
 
@@ -144,6 +137,9 @@ export function AskUserQuestionBubble({
     classification.canFollowUp &&
     (Boolean(onFollowUp) || Boolean(sessionId));
 
+  const shared = isSharedTaskPeer(ownerDeviceId) || owned.some(task =>
+    task.sessionId === sessionId && (task.local ? ownerDeviceId === null : task.hostDeviceId === ownerDeviceId),
+  );
   const collaboratorLabel =
     classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
       ? classification.answeredBy.displayName
@@ -151,7 +147,7 @@ export function AskUserQuestionBubble({
             name: classification.answeredBy.displayName,
           })
         : t('chat.askUserQuestion.answeredByCollaborator')
-      : classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
+      : shared && classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
         ? t('chat.askUserQuestion.answeredByOwner')
         : null;
 
@@ -176,7 +172,7 @@ export function AskUserQuestionBubble({
         }
       } else {
         const custom = (customTexts[k] ?? '').trim();
-        const chosen = (draftAnswers[k] ?? '').trim();
+        const chosen = draftAnswers[k] ?? '';
         const value = custom || chosen;
         if (value) result[k] = value;
       }
@@ -373,14 +369,18 @@ export function AskUserQuestionBubble({
                   <div className="flex min-w-0 flex-1 flex-col gap-2">
                     {item.answerItems.length > 0 && (
                       <div className="flex min-w-0 flex-col gap-0.5">
-                        {item.answerItems.map((ans, ansIndex) => (
-                          <span
-                            key={ansIndex}
-                            className="whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]"
-                          >
-                            {ans}
-                          </span>
-                        ))}
+                        {item.answerItems.map((answer, ansIndex) => {
+                          const { displayLabel, recommended } = presentAskAnswerItem(answer, options);
+                          return (
+                            <span key={ansIndex} className={cn(
+                              'whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]',
+                              recommended && 'flex items-start justify-between gap-2',
+                            )}>
+                              {recommended ? <span className="min-w-0">{displayLabel}</span> : displayLabel}
+                              {recommended && <AskOptionRecommendationBadge />}
+                            </span>
+                          );
+                        })}
                       </div>
                     )}
                     {showImages && (
@@ -410,7 +410,6 @@ export function AskUserQuestionBubble({
               {showInlineToggleOnAnswer && followUpToggleButton}
             </div>
 
-            {/* Inline follow-up editor for genuinely unanswered questions */}
             {followUpOpen && effectiveStatus === 'unanswered' && (
               <div
                 data-testid={`ask-user-followup-editor-${index}`}
@@ -419,6 +418,7 @@ export function AskUserQuestionBubble({
                 {options.length > 0 && (
                   <div className="flex flex-col gap-1.5">
                     {options.map((opt, optIdx) => {
+                      const { displayLabel, recommended } = parseRecommendedOptionLabel(opt.label, opt.recommended);
                       const selected = item.question.multiSelect
                         ? (multiSelections[item.key] ?? []).includes(opt.label)
                         : draftAnswers[item.key] === opt.label && !(customTexts[item.key] ?? '').trim();
@@ -428,6 +428,12 @@ export function AskUserQuestionBubble({
                         selected
                           ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)]'
                           : 'border-[var(--border-default)] bg-transparent hover:bg-[var(--ask-option-hover)]',
+                      );
+                      const optionCopy = (
+                        <div className="min-w-0 flex-1">
+                          <div className="break-words text-13 font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">{displayLabel}</div>
+                          {opt.description && <div className="mt-0.5 break-words text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{opt.description}</div>}
+                        </div>
                       );
                       return item.question.multiSelect ? (
                         <label key={`${opt.label}:${optIdx}`} className={optionFrameClass}>
@@ -443,10 +449,8 @@ export function AskUserQuestionBubble({
                               });
                             }}
                           />
-                          <div className="min-w-0 flex-1">
-                            <div className="break-words text-13 font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">{opt.label}</div>
-                            {opt.description && <div className="mt-0.5 break-words text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{opt.description}</div>}
-                          </div>
+                          {optionCopy}
+                          {recommended && <AskOptionRecommendationBadge />}
                         </label>
                       ) : (
                         <button
@@ -463,11 +467,9 @@ export function AskUserQuestionBubble({
                             'justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                           )}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="break-words text-13 font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">{opt.label}</div>
-                            {opt.description && <div className="mt-0.5 break-words text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{opt.description}</div>}
-                          </div>
+                          {optionCopy}
                           {selected && <Check size={14} aria-hidden="true" className="shrink-0 text-[var(--text-primary)]" />}
+                          {recommended && <AskOptionRecommendationBadge />}
                         </button>
                       );
                     })}

@@ -17,11 +17,10 @@ export function nativeComposerNodes(document: ComposerDocument) {
           : node.type === "pasted-text"
             ? node.display
             : node.label,
-    wire: serializeComposerDocument({ version: 1, nodes: [node] }).text,
+    wire: node.type === "text" ? "" : serializeComposerDocument({ version: 1, nodes: [node] }).text,
   }));
 }
 
-/** UIKit selection is UTF-16 with one code unit per attachment, unlike wire offsets. */
 export function nativeOffsetToComposer(
   document: ComposerDocument,
   offset: number,
@@ -80,7 +79,6 @@ export function composerOffsetToNative(
   return native;
 }
 
-/** Preserve which side of a zero-width quote a remembered caret belongs to. */
 export function composerSelectionToNative(document: ComposerDocument, selection: ComposerSelection) {
   const endpoint = (offset: number, atomCount: number | undefined) => {
     if (atomCount === undefined) return composerOffsetToNative(document, offset);

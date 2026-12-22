@@ -11,18 +11,6 @@ import {
 } from '@cindy/auth-client';
 import { createScenarioFetch } from '@cindy/auth-client/fixtures';
 
-/**
- * PR2a harness 场景驱动渲染单测(implementation-plan Step 3 + 附录 A)。
- *
- * 与 PR1 harness 同构:真实 CindyAuthClient + scenario fetch → reduceAuthFlow
- * 得 AuthFlowState → mock useLogin 注入。本文件承载 state-manifest pr2a slice
- * 状态行(state/style 维)的 tests 映射锚;copy 维(19 错误码表)在
- * LoginPage.errorCopy.harness.test.tsx(真 i18next 实例,文案 verbatim 断言)。
- *
- * t mock 带参数回显(`key#<param>`),便于断言倒计时秒数/插值目标——PR1 文件的
- * 纯 key mock 保持不动,两文件互不影响。
- */
-
 const loginHook = vi.hoisted(() => ({
   value: {
     isLoading: false,
@@ -80,7 +68,6 @@ async function verificationState(
   kind: VerificationKind = 'email',
   identifier = 'user@example-corp.com',
 ) {
-  // 真实 requestCode 走 scenario fetch(前置成功),状态经真实 reducer 投影
   await scenarioClient('providers:both').requestCode(kind, identifier);
   return reduceAuthFlow(null, { type: 'code-requested', kind, identifier });
 }
@@ -110,8 +97,6 @@ function mount(state: AuthFlowState | null, extra?: Partial<typeof loginHook.val
 beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
-    // acceptPrivacyConsent:协议门放行时记录「已同意」(TapDB 采集的前置条件)。
-    // fire-and-forget,不参与登录派发时序。
     value: { platform: 'darwin', acceptPrivacyConsent: async () => ({ allowed: true }) },
   });
 });
@@ -122,21 +107,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/* ── window chrome 已移除(2026-07-22 用户拍板对齐 PR #104 纯平白底 + 无窗框描边) ── */
 describe('window-chrome (removed, PR #104 对齐)', () => {
   it('窗框双描边 overlay 已移除:内外描边节点均不渲染;拖拽条独立层保留', async () => {
     mount(await methodChoiceState('sso:single'));
-    // 撤 wave4 窗框双描边:两层描边 overlay 不再渲染(和 PR #104 无描边一致)
     expect(screen.queryByTestId('login-window-border-outer')).toBeNull();
     expect(screen.queryByTestId('login-window-border-inner')).toBeNull();
-    // 拖拽条 overlay 与窗框描边无关,继续独立层 46px 不占文档流(附录 C §1.4 条4)
     const dragBar = screen.getByTestId('login-drag-bar');
     expect(dragBar.style.height).toBe('46px');
     expect(dragBar.className).toContain('absolute');
   });
 });
 
-/* ── method-choice 三变体(demo 呈现仲裁) ── */
 describe('method-choice', () => {
   it('单 connection:企业行 158 + 个人行 278,副标题带邮箱与企业', async () => {
     mount(await methodChoiceState('sso:single'));
@@ -159,7 +140,6 @@ describe('method-choice', () => {
     expect(screen.getByTestId('login-method-sso-scenario-conn-2').textContent).toContain(
       'login.enterpriseVia#Example SAML',
     );
-    // demo methodChoicePanel:multi 时 emailCode 行恒不渲染(y=398+100 溢出面板)
     expect(screen.queryByTestId('login-method-personal')).toBeNull();
   });
 
@@ -182,16 +162,12 @@ describe('method-choice', () => {
   });
 });
 
-/* ── verification-code 三态 + 倒计时接线(Step 3a) ── */
 describe('verification-code', () => {
   it('empty:输入空 → 登录钮 disabled;phone 提交成功后入场即带 60s 倒计时', async () => {
     vi.useFakeTimers();
-    // 全链时序:identifier(phone)提交 request-code 成功 → arm → 状态切 verification
     const providers = await scenarioClient('providers:both').getProviders();
     const identifierState = reduceAuthFlow(null, { type: 'providers-loaded', providers });
     const view = mount(identifierState);
-    // tabs 已随分区互斥拍板(2026-07-21)移除:测试构建区域=cn,providers:both 直落手机形态
-    // consent PR:先勾选协议 radio,提交才会派发 request-code(未勾选路径见 consent 专测)
     fireEvent.click(screen.getByTestId('login-consent-radio'));
     fireEvent.change(screen.getByTestId('login-input'), { target: { value: '13800138000' } });
     await act(async () => {
@@ -208,14 +184,11 @@ describe('verification-code', () => {
     view.rerender(<LoginPage />);
 
     expect((screen.getByTestId('login-input') as HTMLInputElement).value).toBe('');
-    // 验证通过后才知道是登录还是需要创建账号(注册确认),按钮统一为「继续」。
     expect(screen.getByText('login.continue').closest('button')?.disabled).toBe(true);
-    // 倒计时首帧 60(247:1614 样式:次要档、无 underline、不可交互)
     const countdown = screen.getByTestId('login-resend-countdown');
     expect(countdown.textContent).toBe('login.resendCountdown#60');
     expect(countdown.getAttribute('style')).toContain('var(--login-secondary-text)');
     expect(countdown.className).not.toContain('underline');
-    // tick 后逐秒重算;到 0 切重发链接
     act(() => vi.advanceTimersByTime(1_000));
     expect(screen.getByTestId('login-resend-countdown').textContent).toBe(
       'login.resendCountdown#59',
@@ -239,7 +212,6 @@ describe('verification-code', () => {
     const link = screen.getByTestId('login-resend-link');
     expect(link.className).toContain('underline');
     expect(link.getAttribute('style')).toContain('var(--login-link-text)');
-    // hover/pressed 色态经 CSS 类走 token(U-9:underline/字号/字重不变)
     expect(link.className).toContain('var(--login-link-hover)');
     expect(link.className).toContain('var(--login-link-pressed)');
   });
@@ -269,11 +241,8 @@ describe('verification-code', () => {
 
   it('重发成功重置 / 失败保持(dispatch 返回值驱动 arm)', async () => {
     vi.useFakeTimers();
-    // request-code 走 dispatchWithResult(captcha 兜底需要读失败码),arm 由其
-    // success 驱动
     const dispatchWithResult = vi.fn(async () => ({ success: true, code: null as string | null }));
     mount(await verificationState(), { dispatchWithResult });
-    // 初始无倒计时(直接注入态未经历 request-code) → 链接可点
     await act(async () => {
       fireEvent.click(screen.getByTestId('login-resend-link'));
     });
@@ -283,7 +252,6 @@ describe('verification-code', () => {
     expect(screen.getByTestId('login-resend-countdown').textContent).toBe(
       'login.resendCountdown#60',
     );
-    // 走到 0 → 再点一次但失败:不 arm,链接保持
     act(() => vi.advanceTimersByTime(60_000));
     dispatchWithResult.mockResolvedValueOnce({ success: false, code: 'RATE_LIMITED' });
     await act(async () => {
@@ -294,7 +262,6 @@ describe('verification-code', () => {
   });
 });
 
-/* ── account-selection / binding / browser-redirect / error / completed ── */
 describe('account-selection', () => {
   it('outcome select_account → 双身份行保持面板坐标 148/268', async () => {
     mount(await outcomeState('outcome:select-account'));
@@ -391,15 +358,6 @@ describe('binding', () => {
   });
 });
 
-/*
- * 测试价值(注册确认屏)
- * - 生产入口与可观察结果:LoginPage 对 signup-confirmation 的渲染与派发的 DesktopLoginAction。
- * - 规则依据:docs/design-rules/login-flow.md §16.4;服务端 signup_confirmation_v1 契约。电脑登录页
- *   不提供扫码登录(扫码只有「已登录电脑出码、手机扫码」一个方向,入口在「远程控制 Cindy」弹窗)。
- * - 现有覆盖缺口:既有用例只覆盖四种登录结果与验证码页。
- * - 最小失败输入:signup_required 结果渲染成空面板;登录页又出现扫码入口。
- * - tier:unit(jsdom + mock useLogin + 真实 reducer / scenario fetch)。
- */
 describe('signup confirmation', () => {
   it('asks before creating an account and offers no QR login on the computer', async () => {
     const dispatch = vi.fn(async () => true);

@@ -1,7 +1,3 @@
-/**
- * cindy_scheduler 跨电脑路由:device 缺省仍是本机且形状不变;all / 指定电脑按电脑分组并写明
- * 不可用原因;写操作只作用于一台电脑;对方旧版本明确报不支持。
- */
 import { describe, expect, it, vi } from "vitest";
 import type { Scheduler } from "@cindy/maker-scheduler";
 
@@ -65,6 +61,7 @@ function setup(
   opts: {
     remote?: boolean;
     listDevices?: () => Promise<SchedulerDevice[]>;
+    getLocalDeviceId?: () => string | null;
   } = {},
 ) {
   const scheduler = {
@@ -115,6 +112,7 @@ function setup(
   const registry = new SchedulerToolRegistry();
   const deps = {
     getScheduler: () => scheduler as unknown as Scheduler,
+    getLocalDeviceId: opts.getLocalDeviceId,
     ...(opts.remote === false ? {} : { remote }),
   };
   registerScheduleListTool(registry, deps);
@@ -167,7 +165,6 @@ describe("cindy_scheduler cross-device routing", () => {
       note: expect.stringContaining('device="all"'),
     });
     expect(s.invoke).not.toHaveBeenCalled();
-    // 宿主没有跨电脑能力时不提示一个用不了的参数。
     expect(
       parse(await setup({ remote: false }).registry.call("schedule_list", {})),
     ).toEqual({
@@ -193,7 +190,6 @@ describe("cindy_scheduler cross-device routing", () => {
       deviceName: "Dash Macbook Pro",
       data: [REMOTE[0], { ...REMOTE[1], targetSessionId: "mbp::sess-9" }],
     });
-    // 离线电脑不发请求。
     expect(s.invoke.mock.calls.map(([deviceId]) => deviceId).sort()).toEqual([
       "mbp",
       "old",
@@ -219,6 +215,71 @@ describe("cindy_scheduler cross-device routing", () => {
     expect(local.data).toEqual([LOCAL[0]]);
     expect(filterSchedulesByText(REMOTE, "sess-9")).toEqual([REMOTE[1]]);
   });
+
+  it("matches remote schedules for bare targetSessionId while keeping explicit device prefix scoped", async () => {
+    const s = setup();
+    const bare = parse(
+      await s.registry.call("schedule_list", {
+        device: "all",
+        targetSessionId: "sess-9",
+      }),
+    );
+    expect(bare.groups[0].data).toEqual([]);
+    expect(bare.groups[1].data).toEqual([
+      { ...REMOTE[1], targetSessionId: "mbp::sess-9" },
+    ]);
+
+    const scopedMatch = parse(
+      await s.registry.call("schedule_list", {
+        device: "mbp",
+        targetSessionId: "mbp::sess-9",
+      }),
+    );
+    expect(scopedMatch.groups[0].data).toEqual([
+      { ...REMOTE[1], targetSessionId: "mbp::sess-9" },
+    ]);
+
+    const scopedOther = parse(
+      await s.registry.call("schedule_list", {
+        device: "mbp",
+        targetSessionId: "other::sess-9",
+      }),
+    );
+    expect(scopedOther.groups[0].data).toEqual([]);
+  });
+
+  it.each(["local", "self-device"])(
+    "matches qualified local bindings with local group ID %s",
+    async (localGroupId) => {
+      const listDevices = vi.fn(async () => [
+        { ...DEVICES[0], deviceId: localGroupId },
+        DEVICES[1],
+      ]);
+      const s = setup({ listDevices, getLocalDeviceId: () => "self-device" });
+      const localRow = { ...LOCAL[0], targetSessionId: "sess-9" };
+      s.scheduler.list.mockResolvedValue([localRow]);
+      const remoteRow = { ...REMOTE[1], targetSessionId: "mbp::sess-9" };
+
+      const direct = parse(await s.registry.call("schedule_list", {
+        targetSessionId: "self-device::sess-9",
+      }));
+      expect(direct).toMatchObject({ scope: "local", data: [localRow] });
+      expect(listDevices).not.toHaveBeenCalled();
+
+      for (const [targetSessionId, expected] of [
+        ["self-device::sess-9", [[localRow], []]],
+        ["local::sess-9", [[localRow], []]],
+        ["mbp::sess-9", [[], [remoteRow]]],
+        ["sess-9", [[localRow], [remoteRow]]],
+      ] as const) {
+        const result = parse(await s.registry.call("schedule_list", {
+          device: "all",
+          targetSessionId,
+        }));
+        expect(result.groups.map((group: { data: unknown }) => group.data)).toEqual(expected);
+      }
+    },
+  );
 
   it("reads one named computer and reports an unknown one", async () => {
     const s = setup();
@@ -288,7 +349,6 @@ describe("cindy_scheduler cross-device routing", () => {
   });
 
   it("requires an explicit timeout when changing the check script on another computer", async () => {
-    // 对方入口整对象替换 preRunHook：省略会清成不限时，先读后写会覆盖并发修改。
     const s = setup();
     const missing = await s.registry.call("schedule_update", {
       id: "r1",
@@ -304,7 +364,6 @@ describe("cindy_scheduler cross-device routing", () => {
       device: "mbp",
       preRunHook: { command: "node new.mjs", timeoutMs: 5000 },
     });
-    // 一次写入，不先读。
     expect(s.invoke.mock.calls).toEqual([
       [
         "mbp",
@@ -312,7 +371,6 @@ describe("cindy_scheduler cross-device routing", () => {
         ["r1", { preRunHook: { command: "node new.mjs", timeoutMs: 5000 } }],
       ],
     ]);
-    // null = 不限时：对方入口的表达是不带 timeoutMs 的整对象，同样一次写入。
     s.invoke.mockClear();
     await s.registry.call("schedule_update", {
       id: "r1",
@@ -326,7 +384,6 @@ describe("cindy_scheduler cross-device routing", () => {
 
   it("addresses bound tasks on another computer with its device prefix both ways", async () => {
     const s = setup();
-    // 读：绑定任务 id 带上设备前缀，可直接交给 send_to_session / get_chat_history。
     const read = parse(
       await s.registry.call("schedule_get", { id: "r2", device: "mbp" }),
     );
@@ -334,7 +391,6 @@ describe("cindy_scheduler cross-device routing", () => {
       id: "r2",
       targetSessionId: "mbp::sess-9",
     });
-    // 按带前缀的 id 也能筛到。
     const found = parse(
       await s.registry.call("schedule_list", {
         device: "mbp",
@@ -344,7 +400,6 @@ describe("cindy_scheduler cross-device routing", () => {
     expect(found.groups[0].data).toEqual([
       { ...REMOTE[1], targetSessionId: "mbp::sess-9" },
     ]);
-    // 写：同一台电脑的前缀去掉后再交给对方入口，写结果同样带前缀。
     s.invoke.mockImplementationOnce(async () => ({
       ok: true,
       data: { id: "r2", targetSessionId: "sess-1" },
@@ -361,9 +416,7 @@ describe("cindy_scheduler cross-device routing", () => {
       { targetSessionId: "sess-1" },
     ]);
     expect(written.data).toEqual({ id: "r2", targetSessionId: "mbp::sess-1" });
-    // 指向别的电脑的任务不能绑定。
     const calls = s.invoke.mock.calls.length;
-    // 指向别的电脑、去前缀后为空或格式残缺的都拒绝，不写成「未绑定」。
     for (const targetSessionId of [
       "pc::sess-1",
       "mbp::",
@@ -428,13 +481,10 @@ describe("cindy_scheduler cross-device routing", () => {
     ] as const) {
       expect(s.scheduler[method]).not.toHaveBeenCalled();
     }
-    // 不传 device 仍是本机。
     await s.registry.call("schedule_pause", { id: "l1" });
     expect(s.scheduler.pause).toHaveBeenCalledWith("l1", undefined);
   });
 
-  // PR #6830, unit: the real MCP entry must retain explicit clearing across JSON;
-  // replacing null with undefined here would silently keep the old remote route.
   it("forwards model selection clearing as JSON null without changing omitted fields", async () => {
     const s = setup();
     const patch = { modelAgentDeviceId: null, modelAgentKind: null, model: null, providerId: null, effort: null, fastMode: false };
@@ -458,7 +508,6 @@ describe("cindy_scheduler cross-device routing", () => {
       { bindToCurrentSession: true },
       { workingDir: null },
       { cronExpr: "not a cron" },
-      // 运行位置 id 相对本机的设备目录,对那台电脑没有意义。
       { agentDeviceId: "studio", model: "claude-opus-5-5" },
     ]) {
       const result = await s.registry.call("schedule_update", {
@@ -476,9 +525,6 @@ describe("cindy_scheduler cross-device routing", () => {
   });
 
   it("rejects the ambiguous legacy full-form patch before remote writes", async () => {
-    // 对方电脑的 maker:schedule:update 把「device-link 来源 + 带 manual 与 notify、不带
-    // intervalMs」认作旧版手机的全量表单并清空间隔 / 重写模型选择。#10791 开放 manual 后
-    // 仍须在发送前明确拒绝这一歧义组合，不能把 partial patch 当旧表单写入。
     const s = setup();
     const result = await s.registry.call("schedule_update", {
       id: "r1",
@@ -593,8 +639,6 @@ describe('remote schedule create', () => {
     expect(s.invoke).not.toHaveBeenCalled();
   });
 
-  // PR #8470, unit: the host adapter negotiates target capabilities; the MCP
-  // must forward non-secret configuration instead of rejecting every remote target.
   it('forwards event-only webhook creation without touching the local scheduler', async () => {
     const s = setup();
     const result = parse(await s.registry.call('schedule_create', {
@@ -608,8 +652,6 @@ describe('remote schedule create', () => {
   });
 });
 
-// #10791, unit: manual must survive the actual registry/JSON route as a partial
-// write; omitted interval/model fields must not be synthesized or read then copied.
 it.each([true, false])('forwards remote manual=%s without changing omitted fields', async (manual) => {
   const s = setup();
   const result = parse(await s.registry.call('schedule_update', { id: 'r1', device: 'mbp', manual }));

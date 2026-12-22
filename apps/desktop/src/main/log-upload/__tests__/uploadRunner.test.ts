@@ -1,15 +1,7 @@
-/**
- * 上报编排的锁：标记收尾语义、节流、以及「不该上传时零请求」。
- *
- * 标记收尾是本功能里最容易静默丢数据的地方，所以每种 outcome 都单独钉住「标记被清除还是被
- * 还原」：
- *  - 成功且非空 ⇒ 清除
- *  - 采到 0 条 / 上传失败 / 授权读不出来 / 节流 ⇒ 还原（下次启动重试）
- *  - 明确拒绝（未同意 / 开关关闭 / 未配置）⇒ 清空全部
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AUTO_UPLOAD_MIN_INTERVAL_MS } from '../limits';
+import { AUTO_UPLOAD_MIN_INTERVAL_MS, MAX_LOGS_PER_BATCH } from '../limits';
+import { sendLogs } from '../logSink';
 import type { ClaimedMarker, PendingMarkerStore } from '../pendingMarkers';
 import type { CollectResult, LogUploadTarget, UploadRecord } from '../types';
 import {
@@ -30,7 +22,6 @@ function record(msg = 'infra line'): UploadRecord {
   };
 }
 
-/** 默认覆盖标准 claim 的锚点，成功路径照旧 resolve；测「未覆盖」时显式传别的集合。 */
 function collected(records: UploadRecord[], coveredAnchors = [1_775_000_000_000]): CollectResult {
   return {
     records,
@@ -145,11 +136,6 @@ describe('成功路径', () => {
     expect(markers.releaseClaimed).not.toHaveBeenCalled();
   });
 
-  /**
-   * 2026-08-04 review P1：同一天两次崩溃、当天日志超大时,采集窗口可能只覆盖靠前那次;
-   * 上报虽非空,但没含靠后那次崩溃。这时**只清覆盖到的**标记,没覆盖到的保留待补传 ——
-   * 否则一次成功上报把没采到的崩溃现场永久清掉。
-   */
   it('⚠️ 只清覆盖到的标记：未覆盖的崩溃标记保留待补传', async () => {
     const coveredAt = 1_775_000_000_000;
     const missedAt = 1_775_000_500_000;
@@ -167,7 +153,6 @@ describe('成功路径', () => {
     });
 
     expect(outcome.kind).toBe('uploaded');
-    // 覆盖到的那条被清除,没覆盖到的被还原(保留),而不是一起清掉。
     expect(markers.resolveClaimed).toHaveBeenCalledTimes(1);
     expect(markers.resolveClaimed).toHaveBeenCalledWith(covered);
     expect(markers.releaseClaimed).toHaveBeenCalledTimes(1);
@@ -253,11 +238,6 @@ describe('不该上传时：零请求 + 标记处置', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  /**
-   * 2026-08-04 review P1：`not-configured` 不是用户撤回授权,而是这个构建传不了(无版本/dev 包
-   * 没有 config,或注入异常)。dev/正式版共享 userData —— 若清标记,用户先用没配上报的构建打开
-   * 就会把正式版还没补传的崩溃现场永久删掉。所以只 release(保留),绝不 clearAll。
-   */
   it('⚠️ 未配置目标 + 崩溃补传：保留标记，不清空（dev/正式版共享 userData）', async () => {
     const { deps, markers } = harness({
       gate: {
@@ -277,7 +257,7 @@ describe('不该上传时：零请求 + 标记处置', () => {
     expect(outcome).toEqual({ kind: 'skipped-not-configured' });
     expect(markers.clearAll).not.toHaveBeenCalled();
     expect(markers.resolveClaimed).not.toHaveBeenCalled();
-    expect(markers.releaseClaimed).toHaveBeenCalledTimes(2); // 两条都还原保留
+    expect(markers.releaseClaimed).toHaveBeenCalledTimes(2);
   });
 
   it('授权读不出来 ⇒ unknown：不上传但**还原**标记（不能用一次读取失败丢掉崩溃现场）', async () => {
@@ -374,7 +354,6 @@ describe('节流（崩溃-重启-崩溃循环）', () => {
 
     expect(first.kind).toBe('uploaded');
     expect(second).toEqual({ kind: 'skipped-throttled' });
-    // 被节流的那条不是丢弃,是还原后下次再传。
     expect(markers.releaseClaimed).toHaveBeenCalledTimes(1);
   });
 
@@ -395,5 +374,116 @@ describe('节流（崩溃-重启-崩溃循环）', () => {
     const manual = await runUpload(deps, { reason: 'manual', anchors: [], claimed: [] });
 
     expect(manual.kind).toBe('uploaded');
+  });
+});
+
+describe('锚点透传与真实 sendLogs 分批收尾', () => {
+  it('多锚点 crash-backfill 第 2 批失败：第 1 批已送达两处崩溃现场，仍返回 failed 并保留全部标记；全成功后再清除', async () => {
+    const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const total = MAX_LOGS_PER_BATCH * 3;
+    const crashA = baseMs + 200 * 10_000;
+    const crashB = baseMs + 1450 * 10_000;
+    const records: UploadRecord[] = Array.from({ length: total }, (_, i) => ({
+      ts: new Date(baseMs + i * 10_000).toISOString(),
+      level: 'info',
+      src: 'main',
+      scope: 'lifecycle',
+      msg: i === 200 ? 'CRASH-A-FATAL' : i === 1450 ? 'CRASH-B-FATAL' : `line-${i}`,
+    }));
+
+    const failFetch = vi
+      .fn<(input: string, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce({ status: 200 } as Response)
+      .mockResolvedValueOnce({ status: 503 } as Response);
+    const claims = [claim('tA', crashA), claim('tB', crashB)];
+    const first = harness({
+      collect: vi.fn(async () => collected(records, [crashA, crashB])),
+      send: (target, meta, recs, options) => sendLogs({ fetchImpl: failFetch }, target, meta, recs, options),
+    });
+
+    const failOutcome = await runUpload(first.deps, {
+      reason: 'crash-backfill',
+      anchors: [crashA, crashB],
+      claimed: claims,
+      crashToken: 'tA',
+      crashAtMs: crashA,
+    });
+
+    expect(failOutcome).toEqual({ kind: 'failed', status: 503 });
+    expect(failFetch).toHaveBeenCalledTimes(2);
+    const firstBatchLogs = (JSON.parse(failFetch.mock.calls[0][1]!.body as string) as {
+      __logs__: Array<Record<string, string>>;
+    }).__logs__;
+    expect(firstBatchLogs.some((l) => l.msg === 'CRASH-A-FATAL')).toBe(true);
+    expect(firstBatchLogs.some((l) => l.msg === 'CRASH-B-FATAL')).toBe(true);
+    expect(first.markers.resolveClaimed).not.toHaveBeenCalled();
+    expect(first.markers.releaseClaimed).toHaveBeenCalledTimes(2);
+
+    resetThrottleForTests();
+    const okFetch = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
+      async () => ({ status: 200 } as Response),
+    );
+    const second = harness({
+      collect: vi.fn(async () => collected(records, [crashA, crashB])),
+      send: (target, meta, recs, options) => sendLogs({ fetchImpl: okFetch }, target, meta, recs, options),
+    });
+
+    const okOutcome = await runUpload(second.deps, {
+      reason: 'crash-backfill',
+      anchors: [crashA, crashB],
+      claimed: claims,
+      crashToken: 'tA',
+      crashAtMs: crashA,
+    });
+
+    expect(okOutcome).toEqual({ kind: 'uploaded', uploadCode: 'ABCD-2345', recordCount: total });
+    expect(okFetch).toHaveBeenCalledTimes(3);
+    expect(second.markers.resolveClaimed).toHaveBeenCalledTimes(2);
+    expect(second.markers.releaseClaimed).not.toHaveBeenCalled();
+  });
+
+  it('手动上传不向 send 传崩溃锚点', async () => {
+    const { deps, send } = harness();
+    await runUpload(deps, { reason: 'manual', anchors: [], claimed: [] });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]).toHaveLength(3);
+  });
+});
+
+describe('throttle restore for crash backfill retries', () => {
+  const backfill = { reason: 'crash-backfill' as const, anchors: [1_775_000_000_000], claimed: [] };
+
+  it('does not consume the auto-upload window when nothing reached the server', async () => {
+    const { deps, send, nowRef } = harness();
+    send.mockResolvedValueOnce({ ok: false, batches: 0, sentRecords: 0, status: 0, error: 'network' });
+    expect((await runUpload(deps, backfill)).kind).toBe('failed');
+
+    nowRef.value += 15_000;
+    expect((await runUpload(deps, backfill)).kind).toBe('uploaded');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not consume the window when collection was empty', async () => {
+    const { deps, collect, nowRef } = harness();
+    collect.mockResolvedValueOnce(collected([]));
+    expect((await runUpload(deps, backfill)).kind).toBe('empty');
+    nowRef.value += 1_000;
+    expect((await runUpload(deps, backfill)).kind).toBe('uploaded');
+  });
+
+  it('keeps the window after a server rejection or partial send', async () => {
+    const { deps, send, nowRef } = harness();
+    send.mockResolvedValueOnce({ ok: false, batches: 0, sentRecords: 0, status: 503 });
+    await runUpload(deps, backfill);
+    nowRef.value += 15_000;
+    expect((await runUpload(deps, backfill)).kind).toBe('skipped-throttled');
+
+    resetThrottleForTests();
+    send.mockResolvedValueOnce({ ok: false, batches: 1, sentRecords: 5, status: 0 });
+    await runUpload(deps, backfill);
+    nowRef.value += 15_000;
+    expect((await runUpload(deps, backfill)).kind).toBe('skipped-throttled');
+    nowRef.value += AUTO_UPLOAD_MIN_INTERVAL_MS;
+    expect((await runUpload(deps, backfill)).kind).toBe('uploaded');
   });
 });

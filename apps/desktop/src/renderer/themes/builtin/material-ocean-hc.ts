@@ -1,13 +1,5 @@
 import type { Theme } from '../types';
 
-/*
- * Material Theme Ocean High Contrast — Material Ocean 的高对比变体,极深
- * 蓝灰底 (#0F111A) + 高亮文本 (#EEFFFF) + 标志性 teal accent (#80CBC4)。
- * 色板取自 https://material-theme.com/docs/reference/color-palette/ 的
- * Oceanic 主调,按 high-contrast 规则把 surface 压更深、文本提更亮。
- */
-// 既有分组/对比度/否决依据：docs/design-rules/design-decision-log.md
-// 「2026-09-11 DS-8 内置主题依据迁移」→ material-ocean-hc（生成区外保留）。
 // BEGIN GENERATED DS-8: theme
 const GENERATED_OVERRIDES = {
   "surface": "#0F111A",
@@ -88,8 +80,8 @@ const GENERATED_OVERRIDES = {
   "muted-foreground": "228 33% 73%",
   "perm-allow-btn-bg": "#80CBC4",
   "perm-allow-btn-text": "#0F111A",
-  "perm-allow-kbd-bg": "rgba(0, 0, 0, 0.08)", // kbd bg：叠黑 8%，随按钮深字叠一层黑（同 cindy-dark 写法）（主人 2026-11-27 裁决：原页面级 chip 色在彩色允许按钮上字底几乎同亮）
-  "perm-allow-kbd-border": "rgba(0, 0, 0, 0.20)", // 边框：叠黑 20%，同上
+  "perm-allow-kbd-bg": "rgba(0, 0, 0, 0.08)",
+  "perm-allow-kbd-border": "rgba(0, 0, 0, 0.20)",
   "perm-code-bg": "#0F111A",
   "perm-item-selected-bg": "#1F2233",
   "plan-outline-active-bg": "#1F2233",

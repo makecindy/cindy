@@ -1,8 +1,3 @@
-/**
- * The two reads context recovery makes before it rebuilds a task: the latest user message it will
- * replay, and the latest rebuild marker. The desktop and the Node Host share them, so they live in
- * a module without Electron; these cases pin the rows each one picks and how it parses them.
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -48,10 +43,10 @@ describe('findLatestContextRebuildMeta', () => {
     expect(await findLatestContextRebuildMeta('s1')).toBeNull();
     row({ role: 'context_rebuild', content: marker({ reason: 'old' }), createdAt: 1 });
     row({ role: 'context_rebuild', content: marker({ reason: 'tie-first' }), createdAt: 5 });
-    row({ role: 'context_rebuild', content: marker({ reason: 'tie-second' }), createdAt: 5 });
+    row({ role: 'context_rebuild', content: marker({ reason: 'tie-second' }), createdAt: 5, rewindAt: 5 });
     row({ role: 'context_rebuild', content: marker({ reason: 'other task' }), createdAt: 9, session: 's2' });
     row({ role: 'user', content: marker({ reason: 'not a marker' }), createdAt: 9 });
-    expect(await findLatestContextRebuildMeta('s1')).toEqual({ reason: 'tie-second', sourceUserClientId: null });
+    expect(await findLatestContextRebuildMeta('s1')).toEqual({ reason: 'tie-second', sourceUserClientId: null, createdAt: 5, rowid: 3 });
   });
 
   it('keeps only fields of the expected types', async () => {
@@ -60,11 +55,12 @@ describe('findLatestContextRebuildMeta', () => {
     }), createdAt: 1 });
     expect(await findLatestContextRebuildMeta('s1')).toEqual({
       reason: 'context-overflow', sourceUserClientId: 'u1', sourceAgentKind: 'codex', sourceModel: 'gpt', sourceProviderId: 'p',
+      createdAt: 1, rowid: 1,
     });
     row({ role: 'context_rebuild', content: marker({
       reason: 3, sourceUserClientId: 7, sourceAgentKind: 'gemini', sourceModel: null, sourceProviderId: null,
     }), createdAt: 2 });
-    expect(await findLatestContextRebuildMeta('s1')).toEqual({ reason: undefined, sourceUserClientId: null });
+    expect(await findLatestContextRebuildMeta('s1')).toEqual({ reason: undefined, sourceUserClientId: null, createdAt: 2, rowid: 2 });
   });
 
   it('reads nothing from a marker that is not JSON', async () => {
@@ -87,6 +83,7 @@ describe('findLatestUserMessageForRebuild', () => {
     row({ role: 'user', content: JSON.stringify({ text: 'other task' }), createdAt: 70, session: 's2' });
     sqlite.prepare("UPDATE sessions SET cleared_at = 10 WHERE id = 's1'").run();
     expect(await findLatestUserMessageForRebuild('s1')).toEqual({
+      rowid: expect.any(Number),
       clientId: 'want', role: 'user', content: { text: 'wanted' }, createdAt: 20, agentMeta: { source: 'x' }, toolUseId: 't1',
     });
   });
@@ -100,6 +97,7 @@ describe('findLatestUserMessageForRebuild', () => {
   it('keeps content that is not JSON as text and drops metadata that is not an object', async () => {
     row({ role: 'user', content: 'plain words', createdAt: 1, agentMeta: '[1]' });
     expect(await findLatestUserMessageForRebuild('s1')).toEqual({
+      rowid: expect.any(Number),
       clientId: expect.any(String), role: 'user', content: 'plain words', createdAt: 1, agentMeta: null, toolUseId: null,
     });
     row({ role: 'user', content: JSON.stringify(['array']), createdAt: 2, agentMeta: 'not json' });

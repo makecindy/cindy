@@ -1,5 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { archivedPageNeedsScheduleHistory, loadDeviceSessionScheduleIndex, loadSharedSessionScheduleIndex, invalidateScheduleIndexForDevice } from '@/session/scheduleIndex';
+import { mergeAutomationItems } from '@/session/homeSections';
 import { resolveMobileSessionRowStatus } from '@/session/sessionRightStatus';
 import { i18n } from '@/i18n';
 import {
@@ -177,14 +180,11 @@ describe('sessionList', () => {
       lastMessagePreview: '最近消息',
     } as Partial<RemoteSession>), Date.now(), undefined, 0, '索引消息');
 
-    // 非运行态:显示最近消息预览(纯字符串契约,与 maker-shared 一致)。
     expect(buildRemoteSessionCardPreview(base)).toBe('索引消息');
     expect(buildRemoteSessionCardPreview(base, { running: true, pinnedCard: true })).toBe('置顶任务摘要');
     expect(buildRemoteSessionCardPreview({ ...base, session: { ...base.session, summary: ' ' } },
       { running: true, pinnedCard: true })).toBe('索引消息');
-    // 运行态:显示「运行中」。
     expect(buildRemoteSessionCardPreview(base, { running: true })).toBe('运行中');
-    // 运行态 + 自动化:显示「自动化执行中」。
     expect(buildRemoteSessionCardPreview({
       ...base,
       scheduleInfo: { scheduleId: 's', scheduleName: '巡检', unreadRunIds: [], unreadCount: 0, running: true, latestRunAt: 0 },
@@ -211,8 +211,6 @@ describe('sessionList', () => {
   });
 
   it('shows the device-link preview on idle rows, null when the session has no message', () => {
-    // 首页未打开的会话消息未 load,改由 device-link 会话列表带的 session.preview(桌面产出),
-    // 经 sessionRowMessagePreview 流入 item.messagePreview;真正零消息会话则留空。
     const empty = toRemoteSessionListItem(session('empty', { title: '打招呼' }), Date.now(), undefined, 0, null);
     expect(buildRemoteSessionCardPreview(empty)).toBeNull();
 
@@ -222,8 +220,6 @@ describe('sessionList', () => {
     expect(buildRemoteSessionCardPreview(item)).toBe('你好，帮我看下登录失败');
   });
 
-  // A providing desktop can give Mobile a Session row before any activity replay.
-  // The ordinary list preview and right status must use the same reported phase.
   it('shows the same plugin task running, awaiting a response and completed in the remote list', () => {
     const page = session('page', { source: 'plugin-page', deviceLinkDeviceId: 'provider', _count: { messages: 0 } });
     const render = (phase: RemoteSession['pluginPageActivityPhase'], preview: string, doneUnread = false) => {
@@ -288,6 +284,60 @@ describe('sessionList', () => {
       unreadCount: 1,
       running: true,
     });
+  });
+
+  it('resolves visible archive sessions across the device window on Home refresh and detail re-entry', async () => {
+    const schedules = ['weekly', 'other'].map(id => ({ id, name: 'Weekly', status: 'active' }));
+    const runs = Array.from({ length: 52 }, (_, i) => ({
+      sessionId: `session-${i}`, runId: `run-${i}`, scheduleName: 'Weekly',
+      scheduleId: i < 2 || i >= 46 ? 'weekly' : 'other',
+      status: 'success', firedAt: i + 1, readAt: i + 2,
+    }));
+    const invoke = vi.fn(async (_device: string, channel: string, args: { compact?: boolean }[]) => {
+      if (channel === 'maker:schedule:list') return schedules;
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: args[0]?.compact ? runs.slice(-50) : runs };
+      throw new Error(channel);
+    }) as unknown as RemoteInvoke;
+    const device = 'home-archive';
+    const groups = (index: Awaited<ReturnType<typeof loadDeviceSessionScheduleIndex>>, withBindings = false) => {
+      const items = runs.map(row => toRemoteSessionListItem(session(row.sessionId, {
+        title: '[Schedule] Weekly', source: 'scheduler', status: 'archived', deviceLinkDeviceId: device,
+        ...(withBindings ? { archivedSchedule: { id: row.scheduleId, name: row.scheduleName } } : {}),
+      }), 100, index));
+      const secondDevice = items.slice(-2).map(item => ({
+        ...item, session: { ...item.session, id: `second-${item.session.id}`, deviceLinkDeviceId: 'second' },
+      }));
+      return mergeAutomationItems([...items, ...secondDevice], 100).map(item => item.automationGroup);
+    };
+    const expected = runs.filter(run => run.scheduleId === 'weekly').map(run => run.sessionId).sort();
+    const compact = groups(await loadDeviceSessionScheduleIndex(device, invoke));
+    expect(compact.map(group => group?.sessionCount)).toEqual([2, 44, 6, 2]);
+    const page = runs.map(row => session(row.sessionId, {
+      source: 'scheduler', deviceLinkDeviceId: device, archivedSchedule: { id: row.scheduleId, name: row.scheduleName },
+    }));
+    const pageIds = page.map(row => row.id);
+    const unbound = session('orphan', { source: 'scheduler', deviceLinkDeviceId: device, archivedSchedule: null });
+    const legacy = session('legacy', { source: 'scheduler', deviceLinkDeviceId: device });
+    expect(archivedPageNeedsScheduleHistory(device, [...pageIds, unbound.id], [...page, unbound, legacy])).toBe(false);
+    expect(archivedPageNeedsScheduleHistory(device, [legacy.id], [legacy])).toBe(true);
+    expect(archivedPageNeedsScheduleHistory('other-device', [legacy.id], [legacy])).toBe(false);
+    const pageGroups = groups(await loadDeviceSessionScheduleIndex(device, invoke), true);
+    expect(pageGroups.map(group => group?.sessionCount)).toEqual([8, 44, 2]);
+    expect(pageGroups[0]?.sessionIds.slice().sort()).toEqual(expected);
+    const loadArchive = () => loadDeviceSessionScheduleIndex(device, invoke, undefined, true);
+    const assertComplete = (index: Awaited<ReturnType<typeof loadArchive>>) => {
+      const archived = groups(index);
+      expect(archived).toHaveLength(3);
+      expect(archived.map(group => group?.sessionCount)).toEqual([8, 44, 2]);
+      expect(archived[0]?.sessionIds.slice().sort()).toEqual(expected);
+    };
+    assertComplete(await loadArchive());
+    invalidateScheduleIndexForDevice(device);
+    const refreshed = await loadArchive();
+    assertComplete(refreshed);
+    const maker = createMobileMakerTransport({ deviceId: device, invoke });
+    expect(await loadSharedSessionScheduleIndex(device, maker, undefined, { includeHistory: true })).toBe(refreshed);
+    expect(groups(await loadDeviceSessionScheduleIndex(device, invoke))).toEqual(compact);
   });
 
   it('groups multiple automation-generated sessions from the same schedule', () => {

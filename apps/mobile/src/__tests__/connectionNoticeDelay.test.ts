@@ -28,7 +28,7 @@ describe('floating connection notice', () => {
     const root = readFileSync('app/_layout.tsx', 'utf8');
     expect(root).toContain('<ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>');
     const banner = readFileSync('src/components/ConnectionBanner.tsx', 'utf8');
-    expect(banner).toContain('useDelayedConnectionNotice(cachedOnly || active)');
+    expect(banner).toContain('useDelayedConnectionNotice(deviceDisconnected || active)');
     expect(banner).toContain('<ConnectionNoticeOverlay>');
   });
   it('keeps immediate feedback visible through preview alignment until the active interval ends', () => {
@@ -44,7 +44,7 @@ describe('floating connection notice', () => {
     update(true, true);
     expect(visible).toBe(true);
     vi.advanceTimersByTime(400);
-    update(true); // Preview aligned, but other content is still synchronizing.
+    update(true);
     expect(visible).toBe(true);
     vi.advanceTimersByTime(3_000);
     expect(visible).toBe(true);

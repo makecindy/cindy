@@ -1,11 +1,3 @@
-/**
- * OpenAI 图像模型发现。
- *
- * ChatGPT `model/list` / models_cache 只含聊天型号。图像成员来自 Platform
- * `GET /v1/models`，且只能用 Images API key：ChatGPT/Codex OAuth 不能打公共
- * Platform API，401/403 也不得注销本来有效的订阅登录。无 key 时保留本地目录。
- */
-
 import { categorize, type Provider } from '@cindy/model-providers';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
@@ -92,7 +84,6 @@ function isImageModel(id: string, item: Record<string, unknown>): boolean {
   return categorize(id) === 'image';
 }
 
-/** Official /v1/models rarely lists inputs. Unknown and DALL·E stay generate-only. */
 function imageInputModalities(id: string, item: Record<string, unknown>): string[] {
   const inputs = architectureModalities(item, 'input');
   if (inputs) {
@@ -122,7 +113,6 @@ function itemName(item: unknown, id: string): string {
   return displayName(id);
 }
 
-/** Official /v1/models payload → Cindy OpenAI image catalog entries. */
 export function mapOpenAiMediaModels(raw: unknown): MediaModel[] | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const list = (raw as { data?: unknown; models?: unknown }).data
@@ -292,7 +282,6 @@ export function createOpenAiMediaDiscovery(deps: OpenAiMediaDiscoveryDeps): {
             }
             const imageModels = mapOpenAiMediaModels(payload);
             if (!imageModels) throw new Error('OpenAI 图像模型列表结构无效');
-            // ChatGPT OAuth 的 /v1/models 经常只有聊天型号。空图像结果不能覆盖本地目录。
             if (imageModels.length === 0) {
               if (kind === 'api-key') {
                 assertStillCurrent();
@@ -402,7 +391,6 @@ export const clearOpenAiMediaModels = (): void => {
   discovery.clear();
 };
 
-/** Images API key store/remove: drop the previous snapshot, then refresh if a Platform key remains. */
 export function notifyOpenAiMediaCredentialChanged(): void {
   clearOpenAiMediaModels();
   if (imagesApiKey()) {
@@ -410,7 +398,6 @@ export function notifyOpenAiMediaCredentialChanged(): void {
   }
 }
 
-/** Codex login/logout does not change the Images API key; keep a successful key snapshot. */
 export function syncOpenAiMediaAfterCodexAuthChange(): void {
   setOpenAiImagesApiKeyConfigured(Boolean(imagesApiKey()));
   if (!imagesApiKey()) {

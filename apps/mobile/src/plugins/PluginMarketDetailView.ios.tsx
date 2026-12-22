@@ -19,7 +19,6 @@ import {
 } from "./pluginMarketCatalog";
 import type { PluginMarketDetailViewProps } from "./PluginMarketDetailView";
 
-/** iOS market detail: same native List hierarchy as the installed detail, with Install in place of the toggle. */
 export function PluginMarketDetailView({ detail, market, pageNotice }: PluginMarketDetailViewProps) {
   const { t } = useTranslation();
   const { mode, colors } = useTheme();
@@ -27,8 +26,6 @@ export function PluginMarketDetailView({ detail, market, pageNotice }: PluginMar
   const [hostWidth, setHostWidth] = useState(width);
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const [toolsOverflow, setToolsOverflow] = useState(false);
-  // The source label never wraps or truncates: when it would squeeze the name it goes on its own line under it, as in
-  // the market rows (dispatcher P-4: "Team shared" showed as "Tea…", and one letter per line at AX5).
   const [titleWidth, setTitleWidth] = useState(0);
   const [badgeWidth, setBadgeWidth] = useState(0);
   const badgeBelow = titleWidth > 0 && badgeWidth > titleWidth * 0.4;
@@ -92,7 +89,6 @@ export function PluginMarketDetailView({ detail, market, pageNotice }: PluginMar
                   if (rounded > 0) setTitleWidth((current) => current === rounded ? current : rounded);
                 })]}>
                 {(() => {
-                  // The full name, on as many lines as it needs (dispatcher M-6: "Demo Team She…" on a small screen).
                   const name = <Text modifiers={[font({ textStyle: "title2", weight: "semibold" }), fixedSize({ horizontal: false, vertical: true }),
                     layoutPriority(1)]}>{item.name}</Text>;
                   const badge = origin ? (
@@ -123,7 +119,7 @@ export function PluginMarketDetailView({ detail, market, pageNotice }: PluginMar
               </HStack>
             ) : state.kind !== "conflict" && state.kind !== "installed" ? (
               <Button testID="plugins.market.detailInstall"
-                onPress={() => { if (state.kind === "unknown") void market.checkResult(item); else market.install(item, detail.detail); }}
+                onPress={() => { if (state.kind === "unknown") void market.checkResult(item); else market.install(item, detail.detail, detail.installSource); }}
                 modifiers={[...(state.kind === "unknown" ? secondaryStyle : primaryStyle), frame({ maxWidth: Infinity }),
                   disabled(state.kind === "unknown" ? !online : state.kind === "sourceUnverified" || !online || !market.canInstall),
                   accessibilityLabel(state.kind === "idle" ? t("plugins.market.installAria", { name: item.name }) : primaryLabel)]}>
@@ -171,7 +167,6 @@ export function PluginMarketDetailView({ detail, market, pageNotice }: PluginMar
               </RNHostView>
             </VStack>
           ) : null}
-          {/* "After you tap Install…" does not apply while Install is unavailable here (the note above says why). */}
           {state.kind !== "sourceUnverified" ? (
             <VStack testID="plugins.market.security" alignment="leading" spacing={spacing.md} modifiers={quiet}>
               {heading(t("plugins.market.securityTitle"))}
@@ -188,7 +183,6 @@ export function PluginMarketDetailView({ detail, market, pageNotice }: PluginMar
                 <VStack key={fact.key} alignment="leading" spacing={0}>
                   <HStack spacing={spacing.lg} modifiers={[frame({ maxWidth: Infinity, minHeight: 50 })]}>
                     <Text modifiers={[font({ textStyle: "subheadline" }), foregroundStyle(colors.textSecondary), lineLimit(1)]}>{fact.title}</Text>
-                    {/* Two lines for the value (a long market or team name on a small screen, K-4). */}
                     <Text modifiers={[font({ textStyle: "subheadline" }), foregroundStyle(colors.textPrimary), lineLimit(2),
                       frame({ maxWidth: Infinity, alignment: "trailing" })]}>{fact.value}</Text>
                   </HStack>

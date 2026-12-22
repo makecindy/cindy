@@ -16,6 +16,7 @@ import {
   type RemoteDesktopVideoSettings,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
+import type { MobileVideoPreference } from "./videoRoutePreference";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import {
   NativePullDownMenu,
@@ -37,6 +38,22 @@ const QUALITY_LABELS = {
   hd: "remoteDesktop.hd",
 } as const satisfies Record<RemoteDesktopVideoQuality, string>;
 
+const ROUTE_LABELS = {
+  auto: "remoteDesktop.routeAuto",
+  preferDirect: "remoteDesktop.routePreferDirect",
+  direct: "remoteDesktop.routeDirect",
+  relay: "remoteDesktop.routeRelay",
+} as const satisfies Record<MobileVideoPreference, string>;
+
+const ROUTE_ROWS = [["auto", "preferDirect"], ["direct", "relay"]] as const;
+
+function routeHint(route: MobileVideoPreference = "auto", hasTurn?: boolean | null) {
+  if (route === "direct") return "remoteDesktop.routeDirectHint";
+  if (route !== "auto" && hasTurn === false) return "remoteDesktop.connectionRouteRelayUnavailable";
+  if (route === "preferDirect") return "remoteDesktop.routePreferDirectHint";
+  return "remoteDesktop.connectionRouteHint";
+}
+
 type Props = {
   video: {
     supported: boolean;
@@ -44,13 +61,16 @@ type Props = {
     busy: boolean;
     modesSupported: boolean;
     displayGeometry?: string;
+    connectionRoute?: MobileVideoPreference;
+    directSupported?: boolean;
+    turnAvailable?: boolean | null;
+    onConnectionRoute?(route: MobileVideoPreference): void;
     onChange(settings: Partial<RemoteDesktopVideoSettings>): void;
     readModes(): Promise<RemoteDesktopDisplayMode[]>;
     onResolution(mode: RemoteDesktopDisplayMode): Promise<void>;
   };
   connected: boolean;
   controlling: boolean;
-  /** Absent for a device screen: only frame rate and quality apply there. */
   displayControl?: ReactNode;
 };
 export function RemoteDesktopDisplaySettings({
@@ -92,18 +112,22 @@ export function RemoteDesktopDisplaySettings({
     fontSize: typeScale.body,
     lineHeight: lineHeight.body,
   };
-  // 说明档(13/18,二级字色):成句的提示与当前分辨率取值。
   const hint = {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
   };
-  const segment = (label: string, selected: boolean, onPress: () => void) => (
+  const segment = (
+    label: string,
+    selected: boolean,
+    onPress: () => void,
+    isDisabled = disabled,
+  ) => (
     <Pressable
       key={label}
       accessibilityRole="radio"
-      accessibilityState={{ checked: selected, disabled }}
-      disabled={disabled}
+      accessibilityState={{ checked: selected, disabled: isDisabled }}
+      disabled={isDisabled}
       onPress={onPress}
       style={({ pressed }) => [
         {
@@ -114,8 +138,8 @@ export function RemoteDesktopDisplaySettings({
           justifyContent: "center",
           backgroundColor: selected ? colors.cta : "transparent",
         },
-        disabled && { opacity: 0.6 },
-        pressed && !disabled && mobileInteractionStyles.pressed,
+        isDisabled && { opacity: 0.6 },
+        pressed && !isDisabled && mobileInteractionStyles.pressed,
       ]}
     >
       <Text
@@ -140,24 +164,25 @@ export function RemoteDesktopDisplaySettings({
     values: string[],
     selectedIndex: number,
     onSelect: (index: number) => void,
+    isDisabled = disabled,
   ) =>
     Platform.OS === "ios" ? (
       <View
         testID={`remoteDesktop.${name}Control`}
-        pointerEvents={disabled ? "none" : "auto"}
-        accessible={disabled}
+        pointerEvents={isDisabled ? "none" : "auto"}
+        accessible={isDisabled}
         accessibilityLabel={t(`remoteDesktop.${name}`)}
-        accessibilityState={{ disabled }}
+        accessibilityState={{ disabled: isDisabled }}
       >
         <SegmentedControl
           values={values}
           selectedIndex={selectedIndex}
-          enabled={!disabled}
+          enabled={!isDisabled}
           appearance={colorScheme}
           style={{ height: 44 }}
           onChange={({ nativeEvent }) => {
             const index = nativeEvent.selectedSegmentIndex;
-            if (!disabled && index >= 0 && index < values.length)
+            if (!isDisabled && index >= 0 && index < values.length)
               onSelect(index);
           }}
         />
@@ -165,7 +190,7 @@ export function RemoteDesktopDisplaySettings({
     ) : (
       <View style={segments}>
         {values.map((label, index) =>
-          segment(label, index === selectedIndex, () => onSelect(index)),
+          segment(label, index === selectedIndex, () => onSelect(index), isDisabled),
         )}
       </View>
     );
@@ -263,6 +288,38 @@ export function RemoteDesktopDisplaySettings({
         )}
         <Text style={hint}>{t("remoteDesktop.qualityHint")}</Text>
       </View>
+      {video.onConnectionRoute && (
+        <View style={{ gap: spacing.sm }}>
+          <Text style={[title, { fontWeight: fontWeight.medium }]}>
+            {t("remoteDesktop.connectionRoute")}
+          </Text>
+          <View
+            testID="remoteDesktop.connectionRouteControl"
+            accessibilityRole="radiogroup"
+            accessibilityLabel={t("remoteDesktop.connectionRoute")}
+            pointerEvents={connected ? "auto" : "none"}
+            style={{ gap: spacing.xs }}
+          >
+            {ROUTE_ROWS.map((row) => (
+              <View key={row[0]} style={segments}>
+                {row.map((route) => segment(
+                  t(ROUTE_LABELS[route]),
+                  route === (video.directSupported === false && video.connectionRoute === "preferDirect"
+                    ? "auto" : video.connectionRoute ?? "auto"),
+                  () => video.onConnectionRoute?.(route),
+                  !connected || (video.directSupported === false &&
+                    (route === "direct" || route === "preferDirect")),
+                ))}
+              </View>
+            ))}
+          </View>
+          <Text style={hint}>{t(video.directSupported === false && video.connectionRoute !== "relay"
+            ? video.connectionRoute === "direct"
+              ? "remoteDesktop.directUnsupported"
+              : "remoteDesktop.directLegacyHint"
+            : routeHint(video.connectionRoute, video.turnAvailable))}</Text>
+        </View>
+      )}
       {displayControl !== undefined && (
       <View style={{ gap: spacing.sm }}>
         <View

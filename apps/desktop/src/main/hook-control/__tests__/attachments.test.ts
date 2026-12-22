@@ -1,10 +1,3 @@
-/**
- * decodeAttachments 单测: 入站 base64 附件 -> 图片/文件分流的解码字节;
- * sanitizeAttachmentName 单测: 对端不可信文件名 -> 安全落盘名。
- * 纯函数(不落盘 / 不碰 electron); 图片落盘安全由 imageCacheStore 层保证,
- * 文件落盘由 session-runner 以消毒名 + 随机前缀写 hook 附件目录。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import type { TaskAttachment } from '@cindy/slack-hook-protocol';
@@ -13,7 +6,6 @@ import { decodeAttachments, sanitizeAttachmentName } from '../attachments';
 
 const noopLog = { warn: () => {} };
 
-/** 1x1 PNG 的 base64(合法字节)。 */
 const PNG_1PX_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
@@ -58,7 +50,7 @@ describe('decodeAttachments', () => {
         att({ mimeType: 'image/bmp' }),
         att({ mimeType: 'image/svg+xml' }),
         att({ mimeType: 'image/heic' }),
-        att({ mimeType: 'image/png' }), // 仅这张按图片走
+        att({ mimeType: 'image/png' }),
       ],
       noopLog,
     );

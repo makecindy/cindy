@@ -17,17 +17,11 @@ export type GithubTokenReadResult =
   | { ok: true; token: string; source: GithubCredentialSource }
   | { ok: false; reason: GhCliTokenUnavailableReason };
 
-/**
- * Fallback GitHub credentials when local `gh` CLI sign-in is unavailable:
- * Cindy GitHub App authorization first, then the GitHub plugin's backup PAT.
- */
 export async function readGithubFallbackToken(): Promise<{
   token: string;
   source: 'github-app' | 'plugin-pat';
 } | null> {
   const scope = activeOwnerScopeKey();
-  // A temporary App refresh failure falls through cleanly so callers batching GitHub
-  // with other forges (PR/MR status) are not failed as a whole.
   const appToken = await readGithubAppToken().catch(() => null);
   if (scope !== activeOwnerScopeKey()) return null;
   if (appToken && appToken.trim().length > 0) {
@@ -46,11 +40,6 @@ export async function readGithubFallbackToken(): Promise<{
   return null;
 }
 
-/**
- * Unified GitHub credential precedence across host and plugin requests:
- * local `gh` CLI sign-in first, then Cindy GitHub App authorization, then the
- * GitHub plugin's backup PAT. Never switch identities after an API rejects a token.
- */
 export async function readGithubTokenDetailed(): Promise<GithubTokenReadResult> {
   const scope = activeOwnerScopeKey();
   const local = await getSharedGhCliTokenSource().readTokenDetailed();

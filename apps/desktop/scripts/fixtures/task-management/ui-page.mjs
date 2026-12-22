@@ -38,8 +38,6 @@ export default {
       const toggle = document.querySelector('[role="switch"]');
       return toggle && !toggle.disabled;
     });
-    // User-requested compact settings (browser tier): the real controls share a
-    // line in narrow and wide layouts, and opening/changing rules never scans tasks.
     const daysBox = await select.boundingBox();
     const toggleBox = await toggle.boundingBox();
     assert.ok(Math.abs(daysBox.y + daysBox.height / 2 - toggleBox.y - toggleBox.height / 2) < 1);

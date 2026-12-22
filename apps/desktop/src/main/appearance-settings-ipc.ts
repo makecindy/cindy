@@ -1,3 +1,5 @@
+import { parseCompanionWallpaperPatch, wallpaperRequests } from './companionWallpaperCommandsCore.js';
+import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { extractIpcError } from '../shared/ipcError.js';
 
@@ -13,6 +15,7 @@ import {
   clampAppearanceUiSize,
   clampAppearanceWindowZoom,
   isAppIcon,
+  normalizeAppearanceSettings,
   type AppearanceOverrides,
   type AppearanceSettings,
   type WallpaperId,
@@ -23,6 +26,7 @@ import {
 } from './appearance-settings-reader.js';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 import { throwIpcError } from './utils/ipcValidate.js';
+import { isHostClientMode } from './host-client-mode.js';
 import { isAppContentWindow } from './windowFocusClassifier.js';
 import { refreshMacSidebarGeometry } from './macosDesktopBlur.js';
 import {
@@ -38,7 +42,6 @@ import {
   COMPANION_WALLPAPERS_CHANGED_CHANNEL,
   isValidCompanionWallpaperKey,
   type CompanionWallpaperMap,
-  type CompanionWallpaperPatch,
 } from '../shared/companionWallpapers.js';
 import {
   patchCompanionWallpaper,
@@ -46,12 +49,17 @@ import {
   resetCompanionWallpaper,
 } from './companion-wallpaper-settings.js';
 import {
-  deleteCompanionWallpaper,
   importCompanionCustomWallpaper,
+  advanceAutomaticWallpaper,
+  changeWallpaperPlaylist,
   importCustomWallpaper,
   removeCompanionCustomWallpaper,
+  deleteCompanionWallpaper,
   removeCustomWallpaper,
 } from './custom-wallpaper.js';
+import type { PlaylistAction } from '../shared/wallpaperPlaylist.js';
+import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
+import { createLogger } from './logger.js';
 import { parseThemeSelection } from '../shared/appearanceDefinition.js';
 import { APPEARANCE_RESET_FIELDS, appearanceResetPatch } from './appearance/definition.js';
 import { applyDockIcon } from './app-icon.js';
@@ -62,21 +70,61 @@ export { writeAppearanceSettingsPatch } from './appearance-settings-store.js';
 
 export const APPEARANCE_SETTINGS_CHANGED_CHANNEL = 'appearance-settings:changed';
 
+export interface WindowZoomUpdateOptions {
+  checkCaller?: () => void;
+  checkDelivery?: () => void;
+}
+
+type AttachedWindowZoomHandler = (
+  delta: number | null,
+  options?: WindowZoomUpdateOptions,
+) => Promise<AppearanceSettings>;
+
+type AttachedAppearancePushGate = (
+  rawValue: unknown,
+  deliver: (settings: AppearanceSettings) => void,
+) => void;
+
 let registered = false;
+let attachedWindowZoomHandler: AttachedWindowZoomHandler | null = null;
+let attachedAppearancePushGate: AttachedAppearancePushGate | null = null;
+
+export function setAttachedWindowZoomHandler(handler: AttachedWindowZoomHandler | null): void {
+  attachedWindowZoomHandler = handler;
+}
+
+export function setAttachedAppearancePushGate(gate: AttachedAppearancePushGate | null): void {
+  attachedAppearancePushGate = gate;
+}
+
+const wallpaperDocuments = new WeakMap<Electron.WebContents, object>();
+function wallpaperRequest(event: Electron.IpcMainInvokeEvent) {
+  const frame = event.senderFrame;
+  const sender = event.sender;
+  if (sender && typeof sender.on === 'function' && !wallpaperDocuments.has(sender)) {
+    wallpaperDocuments.set(sender, {});
+    const revoke = () => wallpaperDocuments.set(sender, {});
+    onWebContentsEvent(sender, 'did-start-navigation', (details, _url, sameDocument, mainFrame) => {
+      if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? sameDocument)) revoke();
+    });
+    onWebContentsEvent(sender, 'render-process-gone', revoke);
+    onceWebContentsEvent(sender, 'destroyed', revoke);
+  }
+  const original = wallpaperDocuments.get(sender);
+  return () => {
+    assertTrustedAppRendererEvent(event);
+    if (event.senderFrame !== frame || original !== wallpaperDocuments.get(sender))
+      throwIpcError('PERMISSION_DENIED', 'Wallpaper request expired');
+  };
+}
 
 export function registerAppearanceSettingsIpc(): void {
   if (registered) return;
   registered = true;
-  // The saved scale can survive while the native window displays a different
-  // zoom (#7486). Restore it on activation without rewriting the preference or
-  // repeatedly applying an already matching scale. Only app-content windows
-  // participate; embedded webpages and utility windows keep their own zoom.
   app.on('browser-window-focus', function restoreFocusedWindowZoom(_event, win) {
     restoreWindowZoom(win);
   });
 
-  // Must be registered before BrowserWindow creation: preload reads this on
-  // the first synchronous bootstrap frame.
   ipcMain.on('appearance-settings:get-sync', (event) => {
     event.returnValue = isTrustedAppearanceSettingsReadEvent(event)
       ? appearanceForWindow(readAppearanceSettings(), BrowserWindow.fromWebContents(event.sender))
@@ -98,22 +146,57 @@ export function registerAppearanceSettingsIpc(): void {
     return readSelectedPluginFont(role);
   });
 
-  // Local Desktop appearance only: no remote allowlist and no renderer-supplied path.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => {
+    clearTimeout(timer);
+    const state = wallpaperPlaylist.read();
+    if (state.trigger !== 'interval' || state.entries.length < 2 || !state.current) return;
+    timer = setTimeout(() => advance('interval'), state.minutes * 60_000);
+    timer.unref();
+  };
+  const advance = (trigger: 'interval' | 'startup') => {
+    void advanceAutomaticWallpaper(trigger).catch(() => {
+      createLogger('wallpaper-playlist').warn('Automatic wallpaper change failed');
+      schedule();
+    });
+  };
+  wallpaperPlaylist.onChanged(() => {
+    schedule();
+    broadcast(readAppearanceSettings());
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (isAppContentWindow(win) && isTrustedAppearanceSettingsReadWindow(win))
+        win.webContents.send('appearance-settings:wallpaper-playlist-changed');
+    }
+  });
+  if (wallpaperPlaylist.read().trigger === 'startup') advance('startup');
+  else schedule();
+
+  ipcMain.handle('appearance-settings:wallpaper-playlist', async (event, action: PlaylistAction) => {
+    assertTrustedAppRendererEvent(event);
+    try {
+      return await changeWallpaperPlaylist(action, BrowserWindow.fromWebContents(event.sender) ?? undefined);
+    } catch {
+      throwIpcError('INVALID_PARAMS', 'Unable to update wallpaper playlist');
+    }
+  });
+
   ipcMain.handle('appearance-settings:ensure-wallpaper-video', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
+    const check = wallpaperRequest(event);
     const { ensureWallpaperVideo } = await import('./wallpaper-video.js');
     const result = await ensureWallpaperVideo(id, (progress) => {
       event.senderFrame?.send(WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, progress);
-    });
+    }, check);
     return result;
   });
 
   ipcMain.handle('appearance-settings:ensure-wallpaper-image', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
+    const check = wallpaperRequest(event);
     const { ensureWallpaperImage } = await import('./wallpaper-video.js');
     return ensureWallpaperImage(id, (progress) => {
       event.senderFrame?.send(WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, progress);
-    });
+    }, check);
   });
 
   ipcMain.handle('appearance-settings:import-wallpaper', async (event) => {
@@ -136,7 +219,16 @@ export function registerAppearanceSettingsIpc(): void {
   ipcMain.handle('appearance-settings:remove-wallpaper', async (event) => {
     assertTrustedAppRendererEvent(event);
     try {
-      await removeCustomWallpaper();
+      const check = wallpaperRequest(event);
+      await removeCustomWallpaper(check, async () => {
+        if (!wallpaperPlaylist.read().current && readAppearanceSettings().wallpaperId === 'custom') {
+          await updateAppearanceSettingsAtomic(() => {
+            check();
+            return wallpaperPlaylist.read().current ? {} : { wallpaperId: 'none' };
+          });
+        }
+      });
+      check();
       const settings = readAppearanceSettings();
       broadcast(settings);
       return settings;
@@ -175,7 +267,6 @@ export function registerAppearanceSettingsIpc(): void {
     return settings;
   });
 
-  // Per-buddy wallpapers: trusted app-content windows only; utility windows never see custom media URLs.
   ipcMain.on('companion-wallpapers:get-sync', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     event.returnValue =
@@ -189,26 +280,26 @@ export function registerAppearanceSettingsIpc(): void {
     return readCompanionWallpapers();
   });
 
-  ipcMain.handle('companion-wallpapers:set-patch', async (event, key: unknown, rawPatch: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    if (!isValidCompanionWallpaperKey(key)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
-    }
-    const patch = parseCompanionWallpaperPatch(rawPatch);
-    const map = await patchCompanionWallpaper(key, patch);
-    broadcastCompanionWallpapers(map);
-    return map;
-  });
-
-  ipcMain.handle('companion-wallpapers:reset', async (event, key: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    if (!isValidCompanionWallpaperKey(key)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
-    }
-    const map = await resetCompanionWallpaper(key);
-    broadcastCompanionWallpapers(map);
-    return map;
-  });
+  function companionCommand(action: 'set-patch' | 'reset' | 'remove-wallpaper' | 'delete-entry') {
+    return async (event: Electron.IpcMainInvokeEvent, key: unknown, raw?: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (!isValidCompanionWallpaperKey(key)) throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
+      const check = wallpaperRequest(event);
+      const map = await wallpaperRequests.run(check, () => {
+        if (action === 'set-patch') return patchCompanionWallpaper(key, parseCompanionWallpaperPatch(raw));
+        if (action === 'reset') return resetCompanionWallpaper(key);
+        if (action === 'remove-wallpaper') return removeCompanionCustomWallpaper(key);
+        return deleteCompanionWallpaper(key);
+      });
+      check();
+      broadcastCompanionWallpapers(map);
+      return action === 'delete-entry' ? undefined : map;
+    };
+  }
+  ipcMain.handle('companion-wallpapers:set-patch', companionCommand('set-patch'));
+  ipcMain.handle('companion-wallpapers:reset', companionCommand('reset'));
+  ipcMain.handle('companion-wallpapers:remove-wallpaper', companionCommand('remove-wallpaper'));
+  ipcMain.handle('companion-wallpapers:delete-entry', companionCommand('delete-entry'));
 
   ipcMain.handle('companion-wallpapers:import-wallpaper', async (event, key: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -230,32 +321,7 @@ export function registerAppearanceSettingsIpc(): void {
     }
   });
 
-  ipcMain.handle('companion-wallpapers:remove-wallpaper', async (event, key: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    if (!isValidCompanionWallpaperKey(key)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
-    }
-    try {
-      const map = await removeCompanionCustomWallpaper(key);
-      broadcastCompanionWallpapers(map);
-      return map;
-    } catch {
-      throwIpcError('INTERNAL', 'Unable to remove wallpaper image');
-    }
-  });
 
-  ipcMain.handle('companion-wallpapers:delete-entry', async (event, key: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    if (!isValidCompanionWallpaperKey(key)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
-    }
-    try {
-      const map = await deleteCompanionWallpaper(key);
-      broadcastCompanionWallpapers(map);
-    } catch {
-      throwIpcError('INTERNAL', 'Unable to delete buddy wallpaper');
-    }
-  });
 }
 
 export function applyAppearanceToWindow(
@@ -273,13 +339,6 @@ export function applyAppearanceToWindows(settings = readAppearanceSettings()): v
   }
 }
 
-/**
- * Re-asserts the persisted window zoom only when the live zoom has drifted.
- *
- * Chromium persists a zoom level per URL. A window that navigates to a URL with
- * a stale record silently keeps that record instead of the saved preference
- * (#7486). Callers invoke this at points where Chromium can override the zoom.
- */
 export function restoreWindowZoom(win: BrowserWindow): void {
   if (!isAppContentWindow(win) || win.webContents.isDestroyed()) return;
   const settings = readAppearanceSettings();
@@ -288,15 +347,6 @@ export function restoreWindowZoom(win: BrowserWindow): void {
   }
 }
 
-/**
- * Keeps the persisted zoom across in-page navigations.
- *
- * The renderer routes conversations through the URL hash, so `did-finish-load`
- * never fires when the user switches pages. Chromium then restores whatever
- * zoom level it recorded for the new URL, which makes the window shrink or grow
- * until the next full load. Re-assert the preference on every in-page
- * navigation so the saved scale wins.
- */
 export function installWindowZoomRestoration(win: BrowserWindow): void {
   win.webContents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
     if (!isMainFrame || win.isDestroyed() || win.webContents.isDestroyed()) return;
@@ -308,36 +358,49 @@ export function getPersistedWindowZoom(): number {
   return readAppearanceSettings().windowZoom;
 }
 
-export async function updatePersistedWindowZoom(delta: number | null): Promise<AppearanceSettings> {
+export async function updatePersistedWindowZoom(
+  delta: number | null,
+  options?: WindowZoomUpdateOptions,
+): Promise<AppearanceSettings> {
+  if (delta !== null && (typeof delta !== 'number' || !Number.isFinite(delta))) {
+    throwIpcError('INVALID_PARAMS', 'windowZoom delta must be a finite number or null');
+  }
+  if (isHostClientMode()) {
+    if (!attachedWindowZoomHandler) {
+      throwIpcError('PRECONDITION_FAILED', 'Host window zoom delegate is unavailable');
+    }
+    return attachedWindowZoomHandler(delta, options);
+  }
+  options?.checkCaller?.();
   const settings = await updateAppearanceSettingsAtomic((current) => ({
     windowZoom: clampAppearanceWindowZoom(delta === null ? 1 : current.windowZoom + delta),
   }));
+  options?.checkDelivery?.();
   applyAppearanceToWindows(settings);
   broadcast(settings);
   return settings;
 }
 
-// A font/theme reader is not a grant to the client's custom media capability.
 function appearanceForWindow(
   settings: AppearanceSettings,
   win: BrowserWindow | null,
 ): AppearanceSettings {
   if (isAppContentWindow(win)) return settings;
-  const { customWallpaperUrl: _privateUrl, customWallpaperFallbackUrl: _fallback, ...publicSettings } = settings;
-  void _privateUrl; void _fallback;
+  const { customWallpaperUrl: _privateUrl, customWallpaperFallbackUrl: _fallback, singleWallpaperUrlDuringPlaylist: _single, ...publicSettings } = settings;
+  void _privateUrl; void _fallback; void _single;
   return {
     ...publicSettings,
     wallpaperId: settings.wallpaperId === 'custom' ? 'none' : settings.wallpaperId,
   };
 }
 
-function broadcast(settings: AppearanceSettings): void {
+function broadcast(settings: AppearanceSettings, check?: () => void): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!isTrustedAppearanceSettingsReadWindow(win)) continue;
+    check?.();
     try {
       win.webContents.send(APPEARANCE_SETTINGS_CHANGED_CHANNEL, appearanceForWindow(settings, win));
     } catch {
-      // A window may be torn down between enumeration and send.
     }
   }
 }
@@ -487,8 +550,6 @@ function parseNumber(
     throwIpcError('INVALID_PARAMS', `${name} must be a finite number`);
   }
   if (value < limits.min || value > limits.max) {
-    // Main owns clamping: accepting out-of-range values keeps the IPC stable
-    // for sliders and keyboard controls without allowing invalid disk state.
     return clamp(value);
   }
   return clamp(value);
@@ -500,111 +561,38 @@ export function broadcastCompanionWallpapers(map: CompanionWallpaperMap): void {
     try {
       win.webContents.send(COMPANION_WALLPAPERS_CHANGED_CHANNEL, map);
     } catch {
-      // A window may be torn down between enumeration and send.
     }
   }
-}
-
-function parseCompanionWallpaperPatch(rawPatch: unknown): CompanionWallpaperPatch {
-  if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
-    throwIpcError('INVALID_PARAMS', 'buddy wallpaper patch must be an object');
-  }
-  const raw = rawPatch as Record<string, unknown>;
-  const allowed = new Set([
-    'wallpaperId',
-    'wallpaperOverlay',
-    'wallpaperVisibility',
-    'desktopVisibility',
-    'wallpaperBlur',
-    'wallpaperMotion',
-  ]);
-  for (const key of Object.keys(raw)) {
-    if (!allowed.has(key)) throwIpcError('INVALID_PARAMS', `unknown buddy wallpaper field: ${key}`);
-  }
-  const patch: CompanionWallpaperPatch = {};
-  if ('wallpaperId' in raw) {
-    if (raw.wallpaperId === null) {
-      patch.wallpaperId = null;
-    } else if (
-      typeof raw.wallpaperId === 'string' &&
-      (WALLPAPER_IDS as readonly string[]).includes(raw.wallpaperId)
-    ) {
-      patch.wallpaperId = raw.wallpaperId as WallpaperId;
-    } else {
-      throwIpcError('INVALID_PARAMS', 'wallpaperId is not supported');
-    }
-  }
-  if ('wallpaperOverlay' in raw) {
-    patch.wallpaperOverlay = parseNumber(
-      raw.wallpaperOverlay,
-      'wallpaperOverlay',
-      clampAppearanceWallpaperOverlay,
-      APPEARANCE_LIMITS.wallpaperOverlay,
-    );
-  }
-  if ('wallpaperMotion' in raw) {
-    if (raw.wallpaperMotion !== 'static' && raw.wallpaperMotion !== 'dynamic') {
-      throwIpcError('INVALID_PARAMS', 'wallpaperMotion is not supported');
-    }
-    patch.wallpaperMotion = raw.wallpaperMotion;
-  }
-  if ('wallpaperVisibility' in raw) {
-    patch.wallpaperVisibility =
-      raw.wallpaperVisibility === null
-        ? null
-        : parseNumber(
-            raw.wallpaperVisibility,
-            'wallpaperVisibility',
-            clampAppearanceWallpaperVisibility,
-            APPEARANCE_LIMITS.wallpaperVisibility,
-          );
-  }
-  if ('desktopVisibility' in raw) {
-    patch.desktopVisibility =
-      raw.desktopVisibility === null
-        ? null
-        : parseNumber(
-            raw.desktopVisibility,
-            'desktopVisibility',
-            clampAppearanceWallpaperVisibility,
-            APPEARANCE_LIMITS.wallpaperVisibility,
-          );
-  }
-  if ('wallpaperBlur' in raw) {
-    patch.wallpaperBlur =
-      raw.wallpaperBlur === null
-        ? null
-        : parseNumber(
-            raw.wallpaperBlur,
-            'wallpaperBlur',
-            clampAppearanceWallpaperBlur,
-            APPEARANCE_LIMITS.wallpaperBlur,
-          );
-  }
-  return patch;
 }
 
 export const __testing = { parsePatch, parseCompanionWallpaperPatch };
 
-/** Plugin settings use the same profile owner and existing window broadcast. */
-export function publishAppearanceFromOwner(settings: AppearanceSettings): void {
+export function publishAppearanceFromOwner(settings: AppearanceSettings, check?: () => void): void {
+  check?.();
   applyAppearanceToWindows(settings);
   applyDockIcon(settings);
-  broadcast(settings);
+  broadcast(settings, check);
 }
 
-/** Refresh only a package projection already requested by the renderer. */
-export function refreshAppearanceTheme(): Promise<AppearanceSettings> | undefined {
+export function publishHostAppearanceChanged(rawValue: unknown): void {
+  if (attachedAppearancePushGate) {
+    attachedAppearancePushGate(rawValue, (settings) => publishAppearanceFromOwner(settings));
+    return;
+  }
+  if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) return;
+  publishAppearanceFromOwner(normalizeAppearanceSettings(rawValue));
+}
+
+export function refreshAppearanceTheme(check?: () => void): Promise<AppearanceSettings> | undefined {
   const preparation = appearanceService.refresh();
   if (!preparation) return undefined;
   const previous = pluginAppearanceRevision(readAppearanceSettings());
   return preparation.then(settings => {
-    if (pluginAppearanceRevision(settings) !== previous) publishAppearanceFromOwner(settings);
+    if (pluginAppearanceRevision(settings) !== previous) publishAppearanceFromOwner(settings, check);
     return settings;
   });
 }
 
-/** UI and Agent edits share validation, persistence, live windows and broadcasts. */
 export async function updateAppearanceFromSettings(rawPatch: unknown, options?: { ifRevision?: unknown; assertCurrent?(): void }) {
   const patch = parsePatch(rawPatch);
   const settings = options ? await updateAppearanceSettingsAtomic(() => {

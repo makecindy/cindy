@@ -4,7 +4,6 @@ import {
   type SettingsSearchModule,
 } from './settingsSearchTypes';
 
-/** Small settings rows share these definitions with the static search catalog. */
 export const additionalSettings = defineSettings({
   lsp: {
     id: 'general.lsp',
@@ -20,6 +19,12 @@ export const additionalSettings = defineSettings({
     targetId: 'settings-beta-channel',
     titleKey: 'settings.betaChannel.title',
     descriptionKey: 'settings.betaChannel.description',
+    keywordKeys: [
+      'settings.betaChannel.recovery.switchTitle',
+      'settings.betaChannel.recovery.switchDescription',
+      'settings.betaChannel.recovery.preview',
+      'settings.betaChannel.recovery.recover',
+    ],
     sectionKey: 'settings.sections.experimental',
     aliases: ['测试版', '体验版', 'beta channel'],
     isVisible: ({

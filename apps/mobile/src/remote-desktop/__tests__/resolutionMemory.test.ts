@@ -6,8 +6,6 @@ import {
   rememberResolution,
 } from "../resolutionMemory";
 
-// Node >= 25 replaces jsdom's localStorage (AsyncStorage's web fallback) with a
-// method-less stub, so keep storage in memory like the other mobile tests.
 const storage = vi.hoisted(() => {
   const items = new Map<string, string>();
   return {

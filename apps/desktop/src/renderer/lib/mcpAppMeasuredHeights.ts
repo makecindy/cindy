@@ -4,18 +4,16 @@ import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '../context
 function openCache(dataOwnerId: string | null): McpAppMeasuredHeights {
   const key = dataOwnerId && `cindy.mcpAppHeights.v1.${encodeURIComponent(dataOwnerId)}`;
   let stored: string | null = null;
-  try { if (key) stored = localStorage.getItem(key); } catch { /* Memory-only profile. */ }
+  try { if (key) stored = localStorage.getItem(key); } catch { }
   const cache: McpAppMeasuredHeights = new McpAppMeasuredHeights(stored, (snapshot, changes) => {
     if (!key) return;
     const save = () => {
       if (cache !== desktopMcpAppHeights) return;
-      // Detached task windows share the same profile. Merge concurrent windows' batches.
       const latest = localStorage.getItem(key);
       if (latest !== stored) {
         const entries = new Map(parseMcpAppMeasurements(latest).map(entry => [entry[0], entry]));
         for (const entry of changes) { entries.delete(entry[0]); entries.set(entry[0], entry); }
         localStorage.setItem(key, JSON.stringify([...entries.values()].slice(-100)));
-        // This window's snapshot lacks the concurrent batch. Keep merging until next activation.
         stored = null;
       } else {
         stored = JSON.stringify(snapshot);
@@ -27,7 +25,6 @@ function openCache(dataOwnerId: string | null): McpAppMeasuredHeights {
   return cache;
 }
 
-// Sidebar sections reuse their measured height only within this renderer.
 function openSidebarCache() {
   const heights = new Map<string, number>();
   return {

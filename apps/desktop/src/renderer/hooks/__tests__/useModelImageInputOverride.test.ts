@@ -40,11 +40,7 @@ beforeEach(() => {
     },
   });
 });
-// Unit: new hook; real request lifecycle with deferred IPC. False, reset, failure,
-// catalog pushes and owner/model changes produce distinct visible results.
 describe('image input override editor', () => {
-  // Same-owner repair advances the IPC fence without remounting the drawer.
-  // A new read must settle loading even if the old read/save has not returned.
   it.each(['read', 'save'])('recovers after an owner generation change during %s without a provider push', async (operation) => {
     const pending = deferred<ReturnType<typeof view>>();
     get.mockResolvedValue(view(null));

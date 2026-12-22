@@ -1,9 +1,8 @@
 import { ServerApiError, type ApiFetchOptions, type createServerApiClient } from '../serverApiClient.js';
 
 type ServerFetch = ReturnType<typeof createServerApiClient>;
-interface ReadScope { /** Realm and membership identity, supplied by the launcher. */ owner: string; generation: number }
+interface ReadScope { owner: string; generation: number }
 
-/** Includes a 429 whose response body was interrupted after its headers arrived. */
 export function isCreditUsageRateLimited(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const row = error as { statusCode?: number; httpStatus?: number; retryAt?: number };
@@ -11,16 +10,10 @@ export function isCreditUsageRateLimited(error: unknown): boolean {
     || (typeof row.retryAt === 'number' && Number.isFinite(row.retryAt) && row.retryAt > Date.now());
 }
 
-/** True when a credit-usage read was short-circuited locally by a shared Retry-After deadline before any HTTP hop. */
 export function isCreditUsageTransportGated(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as { transportGated?: unknown }).transportGated === true);
 }
 
-/**
- * The three credit-usage readers share only server-provided retry deadlines,
- * never amounts, authorization results or retries. Each physical hop, including
- * a 401 refresh, checks its actual endpoint. Other routes and writes pass through.
- */
 export function createCreditUsageRateLimitFetch(fetch: ServerFetch, scope: () => ReadScope | null): ServerFetch {
   const deadlines = new Map<string, { retryAt: number; statusCode: 429 | 503 }>();
   return async function creditUsageFetch<T>(path: string, options: ApiFetchOptions): Promise<T> {
@@ -43,8 +36,6 @@ export function createCreditUsageRateLimitFetch(fetch: ServerFetch, scope: () =>
         || typeof base !== 'string') return;
       const status: 429 | 503 = statusCode === 503 ? 503 : 429;
       const key = JSON.stringify([captured.owner, base]);
-      // Deadlines survive same-account generation repairs; generations only
-      // fence late results. Memory is bounded across account/endpoint changes.
       for (const [id, entry] of deadlines) if (entry.retryAt <= Date.now()) deadlines.delete(id);
       if (!deadlines.has(key) && deadlines.size >= 32) deadlines.delete(deadlines.keys().next().value!);
       const existing = deadlines.get(key);
@@ -72,7 +63,6 @@ export function createCreditUsageRateLimitFetch(fetch: ServerFetch, scope: () =>
       } });
       assertCurrent();
       if (lastBase !== resolveBase()) throw new ServerApiError('PRECONDITION_FAILED', 409, 'Credit usage endpoint changed');
-      // A concurrent success must not erase a newer 429/503 deadline.
       return value;
     } catch (error) {
       assertCurrent();

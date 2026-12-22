@@ -5,12 +5,6 @@ import { isInputHandoffDeviceCode, type InputHandoffSnapshot } from '@cindy/devi
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 
-/**
- * Device-code sign-in: the screen only shows a code and a link. The owner
- * copies the code and opens the link here, where their browser is already
- * signed in; nothing is typed into the window. The link is checked again
- * (https, shown origin) before it is opened.
- */
 export function InputHandoffDeviceCode({ snapshot }: { snapshot: InputHandoffSnapshot }) {
   const { t } = useTranslation();
   const deviceCode = snapshot.deviceCode;
