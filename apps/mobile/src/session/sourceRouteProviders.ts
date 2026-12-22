@@ -2,6 +2,7 @@ import { scrubProviderShareLabel } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind, CatalogModel } from '@cindy/model-providers/types';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
+import { MAX_EXPANDED_ROUTE_CANDIDATES } from './coldStartProjectionTypes';
 import { parseCompanionModelGroups, type CompanionModelGroup } from './companionProfileData';
 import {
   isPluginEngineProviderId,
@@ -26,7 +27,6 @@ function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name' |
 import { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './pluginEngineIdentity';
 export { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './pluginEngineIdentity';
 export const MODEL_GROUPS_FILTER_ID = 'model-groups';
-const MAX_EXPANDED_ROUTE_CANDIDATES = 512;
 
 import type {
   HostExpandedCandidate,

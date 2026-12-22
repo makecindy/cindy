@@ -5,6 +5,8 @@ import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache'
 import { clearAllDeviceProviders, fetchDeviceProviders, fetchDeviceProvidersFresh, getCachedDeviceProviders } from '@/device-link/deviceProvidersCache';
 import { buildAgentCapabilitiesCacheKey, commitAgentCapabilities, getAgentCapabilitiesGeneration, getCachedAgentCapabilities, resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
 import { cacheNewSessionHostDefaults, clearNewSessionHostDefaults, getNewSessionHostDefaults } from '@/session/newSessionHostDefaultsCache';
+import { cachedHostModelGroupsPayload, clearHostModelGroupsCache, readHostModelGroups } from '@/session/hostModelGroups';
+import { withMobileSourceRouteProviders } from '@/session/sourceRouteProviders';
 import { activateColdStartScope, clearColdStartAccount, coldStartRelayKey, flushColdStartCache, getColdStartValue, installColdStartStorage, LAST_SESSION_WINDOW_MS, putColdStartValue } from '@/session/mobileColdStartCache';
 
 const entries = new Map<string, string>();
@@ -43,6 +45,49 @@ beforeEach(async () => {
 afterEach(async () => {
   await activateColdStartScope('', '');
   clearAllDeviceProviders(); resetAgentCapabilitiesCache(); clearNewSessionHostDefaults(); vi.useRealTimers();
+});
+
+it('restores both channels of the only usable ninth provider before a successful host refresh', async () => {
+  const providers = Array.from({ length: 9 }, (_, i) => ({
+    id: `p${i}`, name: `P${i}`, source: 'builtin', agents: ['codex'], connected: true, routing: { codex: {} },
+    models: { codex: ['first/gpt', 'second/gpt'].map(id => ({ id, name: 'GPT', efforts: [], disabled: i < 8 })) },
+  })) as unknown as DeviceProvidersPayload['providers'];
+  const candidates = providers.flatMap(provider => provider.models.codex!.map(({ id }) => ({
+    agentKind: 'codex', providerId: provider.id, model: id,
+  })));
+  const catalog = {
+    routes: [],
+    sourceRoutes: [{ id: 'many', name: 'Many', sources: providers.map(({ id }) => ({ providerId: id })) }],
+    expandedRoutes: [{ id: 'src:many', name: 'GPT', parent: { id: 'many', name: 'Many', model: 'gpt' }, candidates }],
+  };
+  expect(await readHostModelGroups(device, { listModelGroups: async () => catalog })).toBe(true);
+  expect(cachedHostModelGroupsPayload(device)?.expandedRoutes[0].candidates).toHaveLength(18);
+  await flushColdStartCache();
+  clearHostModelGroupsCache();
+  await start();
+  expect(await readHostModelGroups(device, { listModelGroups: async () => { throw new Error('offline'); } })).toBe(false);
+  const restored = cachedHostModelGroupsPayload(device);
+  expect(restored?.expandedRoutes[0].candidates).toEqual(candidates);
+  const listed = withMobileSourceRouteProviders(providers, restored);
+  expect(listed.providers.find(p => p.id === 'sroute:many')?.models.codex?.map(m => m.id)).toEqual(['first/gpt']);
+  for (const id of ['first/gpt', 'second/gpt']) {
+    expect(listed.mergedOf('p8', id)).toEqual({ providerId: 'sroute:many', modelId: 'first/gpt' });
+  }
+});
+
+it('caps cached expanded candidates at 512 and ordinary route candidates at 16', async () => {
+  const candidates = Array.from({ length: 513 }, (_, i) => ({ agentKind: 'codex', providerId: 'p', model: `c${i}/gpt` }));
+  putColdStartValue('modelGroups', device, {
+    groups: [], sourceRoutes: [],
+    expandedRoutes: [{ id: 'src:many', name: 'GPT', parent: { id: 'many', name: 'Many' }, candidates }],
+    userRoutes: [{ id: 'custom', name: 'Custom', candidates }],
+  });
+  await flushColdStartCache();
+  await start();
+  const restored = getColdStartValue('modelGroups', device);
+  expect(restored?.userRoutes?.[0].candidates).toHaveLength(16);
+  expect(restored?.expandedRoutes[0].candidates).toHaveLength(512);
+  expect(restored?.expandedRoutes[0].candidates[511].model).toBe('c511/gpt');
 });
 
 it('opens the picker from scrubbed disk rows, still requires fresh submit, and inherits the host deadline', async () => {

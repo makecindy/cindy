@@ -9,6 +9,25 @@ const fact = (left: number): ModelGroupCandidateFacts => ({
 });
 
 describe('multi-channel upstream policy', () => {
+  it('uses a visual standby for images but keeps the local channel when neither supports images', () => {
+    const route: ModelGroupRoute = {
+      id: 'src:images', name: 'GPT', strategy: 'expiring', parent: { id: 'sources', name: 'Sources' },
+      candidates: [
+        { agentKind: 'codex', providerId: 'relay', model: 'text/gpt' },
+        { agentKind: 'codex', providerId: 'relay', agentDeviceId: 'desk', model: 'remote/gpt', tier: 'fallback' },
+      ],
+    };
+    const local = { ...fact(40), acceptsImage: false };
+    const standby = { ...fact(40), sameAccountFailoverFor: [modelGroupCandidateKey(route.candidates[0])] };
+    const options = { now: 0, needsImage: true };
+    const visual = pickModelGroupCandidate(route, [local, { ...standby, acceptsImage: true }], options);
+    expect(visual).toMatchObject({ index: 1, image: 'applied' });
+    expect(visual.trace[0].why).toBe('noVision');
+    const text = pickModelGroupCandidate(route, [local, { ...standby, acceptsImage: false }], options);
+    expect(text).toMatchObject({ index: 0, image: 'fallback' });
+    expect(text.trace[1].state).toBe('standby');
+  });
+
   it('applies each remote channel reserve independently while keeping the outer floor', () => {
     const route: ModelGroupRoute = {
       id: 'src:remote', name: 'GPT', strategy: 'order', reservePercent: 10,

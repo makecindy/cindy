@@ -39,6 +39,51 @@ const childrenOf = (config: ModelGroupsConfig, parentId: string) => config.route
 const sources = (candidates: readonly ModelGroupCandidate[]) => candidates.map((item) => `${item.providerId}:${item.model}`);
 
 describe('provider routes', () => {
+  it('reads same-account visual standbys only when the local channels cannot serve an image', async () => {
+    const account = { subscriptionAccountKeys: ['shared'] };
+    const local = view('relay', 'Local', 'codex', ['vision/gpt', 'text/gpt'], account);
+    const remote = view('relay', 'Remote', 'codex', ['vision/gpt'], { ...account, remoteInvocationEnabled: true });
+    for (const model of [...local.models.codex!, ...remote.models.codex!]) {
+      model.supportsImageInput = model.id === 'vision/gpt';
+    }
+    const catalog = { views: [local], agents: AGENTS, remote: new Map([['desk', [remote]]]), available: () => true };
+    const config = effectiveModelGroupsConfig({
+      sourceRoutes: [{ id: 'many', name: 'Many', strategy: 'expiring', sources: [{ providerId: 'relay' }] }],
+      routes: [],
+    }, catalog);
+    const child = childrenOf(config, 'many')[0];
+    const selection = { type: 'route' as const, id: child.id };
+    const context = { hasImages: true };
+    let localVision = true;
+    let reads = 0;
+    const resolver = createModelGroupResolver({
+      config: () => config, views: async () => [local], agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'test', now: () => 0,
+      localCandidateAvailable: (_view, _agent, model) => localVision || model === 'text/gpt',
+      locations: async () => ({ locations: [{ agentDeviceId: 'desk' }] }),
+      remoteViews: async () => {
+        reads++;
+        return { views: [remote], stale: false };
+      },
+      augmentFailoverRoute: (route, cfg) => augmentRouteWithSameAccountRemoteFailovers(route, catalog, cfg),
+    });
+    await expect(resolver.resolve({ selection, context })).resolves.toMatchObject({
+      outcome: 'routed', route: { model: 'vision/gpt' }, exceptions: [{ type: 'image' }],
+    });
+    localVision = false;
+    await expect(resolver.resolve({ selection })).resolves.toMatchObject({ outcome: 'routed', route: { model: 'text/gpt' } });
+    expect(reads).toBe(0);
+    await expect(resolver.resolve({ selection, context })).resolves.toMatchObject({
+      outcome: 'routed', route: { model: 'vision/gpt', agentDeviceId: 'desk' }, exceptions: [{ type: 'image' }],
+    });
+    expect(reads).toBe(1);
+    const { route, failoverCovers } = augmentRouteWithSameAccountRemoteFailovers({ ...child, strategy: 'order' }, catalog, config);
+    const facts = await resolver.candidateFacts(route, context, { failoverCovers });
+    expect(facts[route.candidates.findIndex(candidate => candidate.agentDeviceId === 'desk')]).toMatchObject({
+      available: true, acceptsImage: true,
+    });
+  });
+
   it.each([false, true])('can switch to the second same-account remote channel when the first is unavailable (nested: %s)', async nested => {
     const attrs = { subscriptionAccountKeys: ['account'] };
     const local = view('relay', 'Local', 'codex', ['local/gpt'], attrs);

@@ -385,7 +385,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
   async function inspect(
     route: ModelGroupRoute,
     views: ProviderView[],
-    context?: ModelGroupResolveRequest['context'],
+    { context, needsImage }: Pick<ModelGroupStatefulPickInput, 'context' | 'needsImage'>,
     cachedQuota = false,
     remoteInvocableOnly = false,
     sshHostId?: string,
@@ -759,6 +759,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           const localFact = facts[localIdx];
           return Boolean(
             modelGroupCandidateHasQuota(route.candidates[localIdx], localFact, now, route)
+            && (!needsImage || localFact.acceptsImage === true)
             && !(typeof localFact?.coolingUntilMs === 'number' && localFact.coolingUntilMs > now),
           );
         });
@@ -921,7 +922,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       inspect(
         route,
         views,
-        request.context,
+        { context: request.context, needsImage },
         request.cachedQuota === true,
         request.remoteInvocableOnly === true,
         request.sshHostId,
@@ -1059,7 +1060,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const inspected = await inspect(
       route,
       await deps.views(),
-      context,
+      { context, needsImage: context?.hasImages === true },
       options?.cachedQuota === true,
       options?.remoteInvocableOnly === true,
       options?.sshHostId,

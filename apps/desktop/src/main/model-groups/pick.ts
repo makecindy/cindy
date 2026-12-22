@@ -407,9 +407,12 @@ export function pickModelGroupCandidate(
         + (options.context?.fastMode && fact?.fastMode === options.context.fastMode ? 0.10 : 0),
     };
   });
+  const anyVision = !!options.needsImage && rows.some(row =>
+    row.usable && !row.belowReserve && (!row.limited || row.credits) && facts[row.index]?.acceptsImage === true);
   const healthyLocalKeys = new Set(
     rows
-      .filter((row) => row.usable && !row.cooling && !row.limited && !row.belowReserve && !row.sameAccountFailoverFor?.length)
+      .filter((row) => row.usable && !row.cooling && !row.limited && !row.belowReserve
+        && !row.sameAccountFailoverFor?.length && (!anyVision || facts[row.index]?.acceptsImage === true))
       .map((row) => row.key),
   );
   for (const row of rows) {
@@ -419,8 +422,6 @@ export function pickModelGroupCandidate(
       row.usable = false;
     }
   }
-  const anyVision = !!options.needsImage && rows.some(row =>
-    row.usable && !row.belowReserve && (!row.limited || row.credits) && facts[row.index]?.acceptsImage === true);
   if (anyVision) {
     for (const row of rows) {
       if (facts[row.index]?.acceptsImage === true) continue;
