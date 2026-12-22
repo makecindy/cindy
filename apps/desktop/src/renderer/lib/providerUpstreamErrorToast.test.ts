@@ -99,9 +99,10 @@ describe('handleProviderUpstreamError', () => {
     expect(toastMocks.warning).not.toHaveBeenCalled();
   });
 
-  it('shows guidance only for an explicit input count rejection without copying upstream details', () => {
+  it.each([false, true])('shows guidance only for an explicit input count rejection without copying upstream details (wrapped=%s)', wrapped => {
     mountForeground('fg-session');
-    const detail = JSON.stringify({ error: { message: 'Invalid input: Maximum of 48 items allowed in input.', id: 'private-note' } });
+    const body = JSON.stringify({ error: { message: 'Invalid input: Maximum of 48 items allowed in input.', id: 'private-note' } });
+    const detail = wrapped ? JSON.stringify({ message: 'Proxy - ' + body }) : body;
     handleProviderUpstreamError(makePayload({ code: 'UNKNOWN', status: 400, detail }));
     expect(toastMocks.error).toHaveBeenLastCalledWith('OpenAI-Codex: chat.errorBanner.inputItemLimit');
     handleProviderUpstreamError(makePayload({ code: 'WIRE_INCOMPATIBLE', status: 400, detail }));

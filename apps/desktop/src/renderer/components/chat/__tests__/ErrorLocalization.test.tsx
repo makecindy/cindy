@@ -62,10 +62,12 @@ it('shows how to unblock a reserved workspace in the live and saved error and ke
   expect(screen.getByText(zhCN.logic.errors.worktreeReservationConflict)).toBeTruthy();
 });
 
-it('explains an input item limit across live and saved errors without offering an empty retry', async () => {
+it.each([
+  'API Error: 400 Invalid input: maximum of 32 items allowed in input.',
+  JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }),
+])('explains an input item limit across live and saved errors without offering an empty retry (%#)', async message => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
-  const message = 'API Error: 400 Invalid input: maximum of 32 items allowed in input.';
   const hint = zhCN.chat.errorBanner.inputItemLimit;
   const retry = vi.fn();
   const { rerender } = render(<I18nextProvider i18n={i18n}>
@@ -92,6 +94,7 @@ it.each([
   'API Error: 400 Invalid request',
   'Invalid input: maximum of 12 items allowed in tools.',
   'Invalid input: maximum of 8 items allowed in input.images.',
+  JSON.stringify({ error: { message: 'Invalid request' }, debug: 'Invalid input: maximum of 91 items allowed in input.' }),
 ])('keeps other invalid requests distinct from an input item limit (%s)', async message => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
