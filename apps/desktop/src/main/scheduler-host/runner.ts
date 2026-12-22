@@ -2202,7 +2202,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             effort: schedule.effort === undefined
               ? (runtimeRouting ? (runtimeRouting.effort ?? undefined) : heartbeatEffort ?? meta?.effort)
               : meta?.effort,
-            fastMode: schedule.fastMode === undefined
+            fastMode: !schedule.fastMode
               ? (runtimeRouting?.fastMode ?? heartbeatFastMode ?? meta?.fastMode)
               : meta?.fastMode,
             providerId: runtimeRouting ? runtimeRouting.providerId : heartbeatProviderId,
@@ -2284,7 +2284,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
               : refreshedRuntimeOverride?.effort ?? (heartbeatRuntime ? heartbeatRuntime.effort : meta?.effort))
           : meta?.effort;
         heartbeatAgentKind = refreshedRuntimeOverride?.agentKind ?? meta?.agentKind;
-        heartbeatFastMode = schedule.fastMode === undefined
+        heartbeatFastMode = !schedule.fastMode
           ? (runtimeRouting?.fastMode ?? refreshedRuntimeOverride?.fastMode
               ?? (heartbeatRuntime ? heartbeatRuntime.fastMode : meta?.fastMode))
           : meta?.fastMode;
@@ -4154,7 +4154,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             effort: schedule.effort === undefined && runtimeRouting
               ? (runtimeRouting.effort ?? undefined)
               : refreshedEffort,
-            fastMode: schedule.fastMode === undefined && runtimeRouting
+            fastMode: !schedule.fastMode && runtimeRouting
               ? (runtimeRouting.fastMode ?? refreshedFastMode)
               : refreshedFastMode,
             providerId: runtimeRouting ? runtimeRouting.providerId : nextProviderId,
@@ -4257,7 +4257,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                   effort: schedule.effort === undefined
                     ? (runtimeRouting.effort ?? undefined)
                     : routingBaseline.effort,
-                  fastMode: schedule.fastMode === undefined
+                  fastMode: !schedule.fastMode
                     ? (runtimeRouting.fastMode ?? routingBaseline.fastMode)
                     : routingBaseline.fastMode,
                   providerId: runtimeRouting.providerId,
