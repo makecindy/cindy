@@ -1729,9 +1729,8 @@ import {
   getGoalTeardownGeneration,
 } from './goal-host/index.js';
 import { startLearnHost, getLearnController, resetLearnController } from './learn-host/index.js';
-import { admitPluginEngineSwitchTarget } from './maker-ipc/pluginEngineSessionAdmission.js';
+import { admitLocalPluginEngineSwitchTarget } from './maker-ipc/pluginEngineLocalAdmission.js';
 import { readModelDisableOverrides } from './maker-host/model-disable-store.js';
-import { listPluginEngineViews } from './maker-ipc/pluginEnginesIpc.js';
 import { fetchHubSkillReference } from './learn-host/hubReference.js';
 import { registerLearnIpc, broadcastLearnEvent } from './learn-host/registerIpc.js';
 import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
@@ -3665,11 +3664,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     startLearnHost({
       maker,
       broadcast: broadcastLearnEvent,
-      admitPluginEngine: (target) => admitPluginEngineSwitchTarget(
-        target as Parameters<typeof admitPluginEngineSwitchTarget>[0],
-        listPluginEngineViews(),
-        readModelDisableOverrides(),
-      ),
+      admitPluginEngine: admitLocalPluginEngineSwitchTarget,
       fetchHubSkill: (slug, catalogScope) =>
         fetchHubSkillReference(learnMarketService, slug, catalogScope),
       ...automationGitBaselineHooks,

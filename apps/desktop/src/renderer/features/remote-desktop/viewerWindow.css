@@ -281,6 +281,7 @@
   overflow: hidden;
   touch-action: none;
   user-select: none;
+  outline: none;
 }
 .remote-viewer-content #stage > img,
 .remote-viewer-content video {
@@ -332,10 +333,34 @@
   width: 100%;
   height: 100%;
 }
+.remote-viewer-content .remote-viewer-ime-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 76px;
+  transform: translateX(-50%);
+  z-index: 4;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  max-width: min(480px, calc(100% - 32px));
+}
+.remote-viewer-content .remote-viewer-ime-bar[data-composing='true'] {
+  padding: var(--space-1_5) var(--space-3);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border-default);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-menu);
+}
+.remote-viewer-content .remote-viewer-ime-text {
+  font-size: var(--text-14);
+  line-height: 1.4;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .remote-viewer-content #keyboard-input {
   position: absolute;
-  bottom: 0;
-  left: 0;
+  inset: 0;
   width: 1px;
   height: 1px;
   opacity: 0.01;
@@ -591,6 +616,15 @@
   }
   .remote-viewer-heading {
     flex-basis: calc(100% - 24px);
+  }
+}
+@media (max-width: 540px) {
+  .remote-viewer-toolbar {
+    gap: var(--space-1);
+  }
+  .cindy-button.remote-viewer-tool {
+    width: var(--space-7);
+    height: var(--space-7);
   }
 }
 .remote-viewer-fullscreen .remote-viewer-toolbar {

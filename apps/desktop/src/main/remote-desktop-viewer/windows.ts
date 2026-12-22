@@ -335,7 +335,7 @@ export class RemoteDesktopViewerWindows {
       const snapshot = member.connection.snapshot();
       const prefs = snapshot.preferences;
       const prefSig = prefs
-        ? `${prefs.audio}:${prefs.privacyScreen}:${prefs.hostMute}:${prefs.clipboardSync}:${prefs.lockOnExit}:${prefs.idleTimeoutMinutes}:${prefs.connectionRoute}:${prefs.smartKeyMapping}:${prefs.captureSystemShortcuts}`
+        ? `${prefs.audio}:${prefs.privacyScreen}:${prefs.hostMute}:${prefs.clipboardSync}:${prefs.lockOnExit}:${prefs.idleTimeoutMinutes}:${prefs.connectionRoute}:${prefs.localIme}:${prefs.smartKeyMapping}:${prefs.captureSystemShortcuts}`
         : '';
       const signature = `${title}|${snapshot.windowRole ?? 'primary'}|${snapshot.dropTarget ?? false}|${snapshot.audioOwner ?? true}|${snapshot.hasSiblingWindows ?? false}|${(snapshot.ownedDisplays ?? []).join(',')}|${(snapshot.siblingDisplays ?? []).join(',')}|${snapshot.activateDisplaySeq ?? 0}:${snapshot.activateDisplayId ?? ''}|${prefSig}`;
       if (member.lastGroupSignature === signature) continue;

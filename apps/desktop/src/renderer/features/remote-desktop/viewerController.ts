@@ -98,6 +98,7 @@ export interface ViewerSnapshot {
   shortcutCaptureStatus?: RemoteViewerShortcutCaptureStatus;
   screen?: RemoteDesktopLeaseScreen | null;
   screenSize?: Size | null;
+  composition?: { active: boolean; text: string } | null;
 }
 
 function liveScreenShape(value: unknown): Size | null {
@@ -522,6 +523,7 @@ export class DesktopViewerController {
             nextPrefs.lockOnExit !== prevPrefs.lockOnExit ||
             nextPrefs.idleTimeoutMinutes !== prevPrefs.idleTimeoutMinutes ||
             nextPrefs.connectionRoute !== prevPrefs.connectionRoute ||
+            nextPrefs.localIme !== prevPrefs.localIme ||
             nextPrefs.smartKeyMapping !== prevPrefs.smartKeyMapping ||
             nextPrefs.captureSystemShortcuts !== prevPrefs.captureSystemShortcuts),
       );
@@ -531,6 +533,9 @@ export class DesktopViewerController {
       );
       const prefClipboardChanged = Boolean(
         nextPrefs && nextPrefs.clipboardSync !== prevPrefs.clipboardSync,
+      );
+      const prefLocalImeChanged = Boolean(
+        nextPrefs && nextPrefs.localIme !== prevPrefs.localIme,
       );
       const prefKeyMappingChanged = Boolean(
         nextPrefs && nextPrefs.smartKeyMapping !== prevPrefs.smartKeyMapping,
@@ -546,6 +551,9 @@ export class DesktopViewerController {
       if (prefsChanged && nextPrefs) {
         this.preferenceRevision++;
         patch.preferences = { ...nextPrefs };
+        if (prefLocalImeChanged && !nextPrefs.localIme) {
+          patch.composition = null;
+        }
         if (prefAudioChanged) {
           patch.settings = { ...this.state.settings, audio: nextPrefs.audio };
         }
@@ -570,6 +578,9 @@ export class DesktopViewerController {
           type: 'keyMapping',
           swapCmdCtrl: this.effectiveSwapCmdCtrl(this.state.caps, nextPrefs),
         });
+      }
+      if (prefLocalImeChanged && nextPrefs) {
+        this.runtime.receive({ type: 'inputMode', localIme: nextPrefs.localIme === true });
       }
       if (prefRouteChanged) {
         this.media.resetPlan();
@@ -712,6 +723,7 @@ export class DesktopViewerController {
       ...(!preserveFrame ? { window: null, screen: null, screenSize: null, pasteFailure: null } : {}),
       fittedDisplay: null,
       displayChangeFailed: false,
+      composition: null,
     });
     return released;
   }
@@ -808,6 +820,8 @@ export class DesktopViewerController {
         audio: this.effectiveAudio(),
         macKeyboard: typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin',
         swapCmdCtrl: this.effectiveSwapCmdCtrl(caps, this.state.preferences),
+        extendedKeys: caps.extendedKeys === true,
+        localIme: this.state.preferences.localIme === true,
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
         pasteOnHost: !!this.scope.target?.handoff,
         fileClipboard: this.state.preferences.clipboardSync,
@@ -958,7 +972,7 @@ export class DesktopViewerController {
       if (this.copyTimer) clearTimeout(this.copyTimer);
       this.copyTimer = null;
     }
-    this.publish({ controlling });
+    this.publish({ controlling, ...(controlling ? {} : { composition: null }) });
     this.runtime.receive({
       type: 'control',
       enabled: controlling,
@@ -1397,12 +1411,14 @@ export class DesktopViewerController {
           ...(patch.captureSystemShortcuts === false && this.state.shortcutCaptureStatus !== 'idle'
             ? { shortcutCaptureStatus: 'idle' }
             : {}),
+          ...(preferences.localIme ? {} : { composition: null }),
         });
         this.runtime.receive({ type: 'fileClipboard', enabled: preferences.clipboardSync });
         this.runtime.receive({
           type: 'keyMapping',
           swapCmdCtrl: this.effectiveSwapCmdCtrl(this.state.caps, preferences),
         });
+        this.runtime.receive({ type: 'inputMode', localIme: preferences.localIme === true });
       }
       void this.refreshSafety();
     } catch {
@@ -1611,6 +1627,31 @@ export class DesktopViewerController {
         .map((code) => ({ kind: 'key' as const, code, down: false })),
     ];
     this.runtime.receive({ type: 'events', events });
+  }
+  async switchInputSource(): Promise<boolean> {
+    if (
+      !this.state.controlling ||
+      this.state.controlPending ||
+      this.scope.target?.screen ||
+      this.state.preferences.localIme
+    )
+      return false;
+    const epoch = this.epoch;
+    let switched = false;
+    if (this.state.caps?.switchInputSource) {
+      switched = await this.session.switchInputSource().catch(() => false);
+      if (epoch !== this.epoch || this.disposed || !this.state.controlling) return false;
+    }
+    if (!switched) {
+      this.keys(
+        this.state.caps?.platform === 'win32'
+          ? ['MetaLeft', 'Space']
+          : ['ControlLeft', 'Space'],
+      );
+      switched = true;
+    }
+    this.runtime.receive({ type: 'focusInput' });
+    return switched;
   }
   async workspaceAction(action: 'workspaceLeft' | 'workspaceRight' | 'omarchyMenu'): Promise<void> {
     const lease = this.session.lease;
@@ -2121,6 +2162,12 @@ export class DesktopViewerController {
       case 'windowDisplay':
         this.windowDisplay(message);
         break;
+      case 'composition': {
+        const text = typeof message.text === 'string' ? message.text : '';
+        const active = message.active === true && text.length > 0;
+        this.publish({ composition: active ? { active: true, text } : null });
+        break;
+      }
       case 'inputOverflow':
         this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'), 'input-overflow');
         break;

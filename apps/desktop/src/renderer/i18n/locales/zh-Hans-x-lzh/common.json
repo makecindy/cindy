@@ -1561,7 +1561,10 @@
       "shortcutSpotlight": "聚焦搜寻",
       "shortcutSwitchApp": "换器",
       "shortcutForceQuit": "强退",
-      "shortcutOverview": "活动概览"
+      "shortcutOverview": "活动概览",
+      "switchInputSource": "切远端输入法",
+      "localIme": "用本机输入法",
+      "localImeHint": "默认径用远方之机输入法。若远端未备所需输入法，可启此项。"
     },
     "settingUnsupported": "此机端尚不支持此设置",
     "privacyScreen": "连时启隐私画面",
@@ -9075,6 +9078,19 @@
           "hint": "开之，则群中他人 @ 机器人亦得其答，用此群之项目与模型。其问至多以「自审」行之，有所作为者仍待汝许；汝自问者从此群之权柄。",
           "guard": "汝不言于群时，群众连问满 {{limit}} 次则暂止，待汝于群中 @ 机器人一言或点「复」。号令唯听于汝。",
           "paused": "已暂止答群众：彼连问 {{limit}} 次，汝皆未言于群。",
+          "guardUnlimited": "已设不限：汝虽不在群，亦恒答群众，耗汝模型之限额不止。号令唯听于汝。",
+          "limit": {
+            "label": "汝不在时至多连答",
+            "times": "{{limit}} 次",
+            "default": "{{limit}} 次（默认）",
+            "unlimited": "不限"
+          },
+          "unlimitedConfirm": {
+            "title": "不复限「{{name}}」群众之问乎？",
+            "description": "汝不在群时，机器人亦恒答群众，不自暂止，耗汝模型之限额不止。",
+            "confirm": "设为不限",
+            "cancel": "取消"
+          },
           "resume": "复",
           "chip": "群众可问",
           "pausedChip": "群众暂止",

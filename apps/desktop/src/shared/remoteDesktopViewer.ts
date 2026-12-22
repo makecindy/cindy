@@ -120,6 +120,7 @@ export interface RemoteViewerPreferences {
   lockOnExit: boolean;
   idleTimeoutMinutes: number;
   connectionRoute: RemoteDesktopConnectionRoute;
+  localIme: boolean;
   smartKeyMapping: boolean;
   captureSystemShortcuts: boolean;
 }
@@ -131,6 +132,7 @@ export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   lockOnExit: false,
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
   connectionRoute: 'auto',
+  localIme: false,
   smartKeyMapping: true,
   captureSystemShortcuts: true,
 };

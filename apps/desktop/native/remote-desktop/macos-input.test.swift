@@ -85,8 +85,44 @@ for down in [true, false] {
   precondition(letter.flags.intersection([.maskSecondaryFn, .maskNumericPad, .maskControl, .maskCommand, .maskShift]).isEmpty,
                "Previous shortcut flags must not leak into ordinary typing")
   let control = makeKeyEvent(59, down)!
+  precondition(control.type == .flagsChanged, "Modifier keys must emit flagsChanged")
   precondition(!control.flags.contains(.maskSecondaryFn), "Control must not inherit F11's Fn state")
+
+  keys = [60]
+  let rightShift = makeKeyEvent(60, down)!
+  precondition(rightShift.type == .flagsChanged && rightShift.flags.contains(.maskShift))
+  precondition((rightShift.flags.rawValue & 0x000004) != 0, "Right Shift must set right-side mask")
+
+  keys = [54]
+  let rightCmd = makeKeyEvent(54, down)!
+  precondition(rightCmd.type == .flagsChanged && rightCmd.flags.contains(.maskCommand))
+  precondition((rightCmd.flags.rawValue & 0x000010) != 0, "Right Command must set right-side mask")
+
+  keys = []
+  capsLockActive = true
+  let caps = makeKeyEvent(57, down)!
+  precondition(caps.type == .flagsChanged && caps.flags.contains(.maskAlphaShift))
+  let upperLetter = makeKeyEvent(0, down)!
+  precondition(upperLetter.type == (down ? .keyDown : .keyUp))
+  precondition(upperLetter.flags.contains(.maskAlphaShift))
+  capsLockActive = false
 }
+precondition(keyCodes["CapsLock"] == 57 && keyCodes["ShiftRight"] == 60 && keyCodes["ControlRight"] == 62 && keyCodes["AltRight"] == 61 && keyCodes["MetaRight"] == 54)
+keys = []
+capsLockActive = false
+precondition(applyCapsLockState(true) && capsLockActive)
+precondition(!applyCapsLockState(true) && capsLockActive)
+precondition(!applyCapsLockState(false) && capsLockActive)
+keys = [57]
+releaseAll()
+precondition(keys.isEmpty && capsLockActive, "releaseAll must clear held keys without resetting latched Caps Lock")
+precondition(applyCapsLockState(true) && !capsLockActive)
+precondition(!applyCapsLockState(false) && !capsLockActive)
+precondition(nextInputSourceIndex(ids: [], currentId: nil) == nil)
+precondition(nextInputSourceIndex(ids: ["abc"], currentId: "abc") == nil)
+precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "abc") == 1)
+precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "pinyin") == 0)
+precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "other") == 0)
 print("native keyboard flags passed")
 
 for press: Int64 in [36, 100000] {
@@ -458,17 +494,29 @@ do {
     if let match = match { precondition(match.serial == 5) }
     return match?.intent
   }
-  for cancel in [true, false] {
-    precondition(stroke("MetaLeft", true) == nil)
+  for command in ["MetaLeft", "MetaRight"] {
+    for cancel in [true, false] {
+      precondition(stroke(command, true) == nil)
+      precondition(stroke("Tab", true) == nil)
+      precondition(stroke("Tab", false) == nil)
+      if cancel {
+        precondition(stroke("Escape", true) == nil)
+        precondition(stroke("Escape", false) == nil)
+        precondition(stroke(command, false) == nil)
+      } else {
+        guard case .switched(42)? = stroke(command, false) else { fatalError() }
+      }
+    }
+  }
+  for (command, shift) in [("MetaLeft", "ShiftRight"), ("MetaRight", "ShiftLeft"), ("MetaRight", "ShiftRight")] {
+    precondition(stroke(command, true) == nil)
     precondition(stroke("Tab", true) == nil)
     precondition(stroke("Tab", false) == nil)
-    if cancel {
-      precondition(stroke("Escape", true) == nil)
-      precondition(stroke("Escape", false) == nil)
-      precondition(stroke("MetaLeft", false) == nil)
-    } else {
-      guard case .switched(42)? = stroke("MetaLeft", false) else { fatalError() }
-    }
+    precondition(stroke(shift, true) == nil)
+    precondition(stroke("Tab", true) == nil)
+    precondition(stroke("Tab", false) == nil)
+    precondition(stroke(shift, false) == nil)
+    guard case .switched(42)? = stroke(command, false) else { fatalError() }
   }
 }
 print("native privacy gesture guard passed")

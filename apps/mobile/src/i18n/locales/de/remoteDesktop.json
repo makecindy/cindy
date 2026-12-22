@@ -59,6 +59,7 @@
   "functionKeys": "Funktionstasten",
   "inputMethod": "Handytastatur",
   "computerKeyboard": "Computertastatur",
+  "switchInputSource": "Entfernte Eingabemethode wechseln",
   "showMouseButtons": "Maustasten anzeigen",
   "leftClick": "Linksklick",
   "middleClick": "Mittelklick",
