@@ -2936,6 +2936,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       readonly fence: AbortController;
       readonly binding: ClaudeQueryCommandGateBinding;
       readonly foregroundLocalBashToolByTaskId: Map<string, string>;
+      readonly settledTaskIds: Set<string>;
       retired: boolean;
       retire: (reason: string) => void;
     }
@@ -3988,6 +3989,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           fence: gateFence,
           binding: gateBinding,
           foregroundLocalBashToolByTaskId,
+          settledTaskIds: new Set<string>(),
           retired: false,
           retire(reason: string) {
             if (this.retired) return;
@@ -3996,6 +3998,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               querySignal.removeEventListener('abort', retireOnQueryAbort);
             }
             this.foregroundLocalBashToolByTaskId.clear();
+            this.settledTaskIds.clear();
             this.fence.abort();
             this.binding.releaseScope(reason);
           },
@@ -5467,6 +5470,13 @@ export class ClaudeCodeAgent extends BaseAgent {
                 patch?: { is_backgrounded?: unknown; status?: unknown; error?: unknown };
               };
               const sysTaskId = typeof sysMsg.task_id === 'string' && sysMsg.task_id ? sysMsg.task_id : undefined;
+              const releaseTaskTool = (toolUseId: string, reason: string) => {
+                if (sysTaskId) {
+                  if (currentQueryGate.settledTaskIds.has(sysTaskId)) return;
+                  currentQueryGate.settledTaskIds.add(sysTaskId);
+                }
+                currentQueryGate.binding.releaseTool(toolUseId, reason);
+              };
               if (rawSubtype === 'task_started' && sysMsg.task_type === 'local_bash') {
                 const bashToolUseId =
                   typeof sysMsg.tool_use_id === 'string' && sysMsg.tool_use_id ? sysMsg.tool_use_id : undefined;
@@ -5474,7 +5484,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                   if (sysMsg.is_backgrounded === false && sysTaskId) {
                     currentQueryGate.foregroundLocalBashToolByTaskId.set(sysTaskId, bashToolUseId);
                   } else if (sysMsg.is_backgrounded !== false) {
-                    currentQueryGate.binding.releaseTool(bashToolUseId, 'background-task-started');
+                    releaseTaskTool(bashToolUseId, 'background-task-started');
                   }
                 }
               } else if (rawSubtype === 'task_updated' && sysTaskId) {
@@ -5482,7 +5492,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                   const bashToolUseId = currentQueryGate.foregroundLocalBashToolByTaskId.get(sysTaskId);
                   if (bashToolUseId) {
                     currentQueryGate.foregroundLocalBashToolByTaskId.delete(sysTaskId);
-                    currentQueryGate.binding.releaseTool(bashToolUseId, 'background-task-updated');
+                    releaseTaskTool(bashToolUseId, 'background-task-updated');
                   }
                 }
                 const rawPatchStatus =
@@ -5498,12 +5508,12 @@ export class ClaudeCodeAgent extends BaseAgent {
                   const bashToolUseId = currentQueryGate.foregroundLocalBashToolByTaskId.get(sysTaskId);
                   if (bashToolUseId) {
                     currentQueryGate.foregroundLocalBashToolByTaskId.delete(sysTaskId);
-                    currentQueryGate.binding.releaseTool(bashToolUseId, 'background-task-ended');
+                    releaseTaskTool(bashToolUseId, 'background-task-ended');
                   } else {
                     const tracked = runningBackgroundTasks.get(sysTaskId);
                     if (tracked?.taskType === 'local_bash') {
                       if (tracked.toolUseId) {
-                        currentQueryGate.binding.releaseTool(tracked.toolUseId, 'background-task-ended');
+                        releaseTaskTool(tracked.toolUseId, 'background-task-ended');
                       }
                     } else {
                       currentQueryGate.binding.releaseScope('subagent-ended', {
@@ -5522,7 +5532,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 const bashToolUseId = currentQueryGate.foregroundLocalBashToolByTaskId.get(sysTaskId);
                 if (bashToolUseId) {
                   currentQueryGate.foregroundLocalBashToolByTaskId.delete(sysTaskId);
-                  currentQueryGate.binding.releaseTool(bashToolUseId, 'background-task-ended');
+                  releaseTaskTool(bashToolUseId, 'background-task-ended');
                 } else {
                   const tracked = runningBackgroundTasks.get(sysTaskId);
                   if (tracked?.taskType === 'local_bash') {
@@ -5531,7 +5541,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                         ? sysMsg.tool_use_id
                         : tracked.toolUseId;
                     if (resolvedToolUseId) {
-                      currentQueryGate.binding.releaseTool(resolvedToolUseId, 'background-task-ended');
+                      releaseTaskTool(resolvedToolUseId, 'background-task-ended');
                     }
                   } else {
                     currentQueryGate.binding.releaseScope('subagent-ended', {
@@ -5601,7 +5611,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 isError?: boolean,
                 toolResultBatchId?: string,
               ) => {
-                currentQueryGate?.binding.releaseTool(id, 'tool-result');
+                if (currentQueryGate) {
+                  currentQueryGate.binding.releaseTool(id, 'tool-result');
+                  for (const [taskId, toolUseId] of currentQueryGate.foregroundLocalBashToolByTaskId) {
+                    if (toolUseId !== id) continue;
+                    currentQueryGate.foregroundLocalBashToolByTaskId.delete(taskId);
+                    currentQueryGate.settledTaskIds.add(taskId);
+                  }
+                }
                 pendingToolIds.delete(id);
                 if (turnInFlight) {
                   const verdict = getToolLoopMonitor(parentToolUseId).onToolResult(

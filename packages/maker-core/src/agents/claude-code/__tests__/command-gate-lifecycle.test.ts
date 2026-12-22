@@ -740,4 +740,87 @@ describe('ClaudeCodeAgent command gate authoritative settlement and per-Query fe
       remoteStream.end();
     }
   });
+
+  it('ignores late task events for a tool_use_id already settled by tool_result and reused by a later Bash call', async () => {
+    const configDir = await makeTempDir();
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    const workingDir = await makeTempDir();
+    const { streams } = setupFakeSdkQueries();
+    const gate = createTrackingGateAdapter();
+    const agent = new ClaudeCodeAgent(createDeps({ claudeCommandGate: gate.adapter }));
+    const handle = await agent.startSession({
+      sessionId: 'sess-reused-tool-id',
+      model: 'claude-opus-4-6',
+      workingDir,
+      permissionMode: 'acceptEdits',
+    });
+    const draining = (async () => {
+      for await (const _ev of handle.events()) {
+      }
+    })();
+
+    try {
+      await handle.send({ type: 'user', content: 'reuse tool id' });
+      const binding = gate.bindings[0]!;
+      const preHook = binding.hooks.PreToolUse![0]!.hooks[0]!;
+      const acquire = (toolUseId: string) =>
+        preHook(
+          { hook_event_name: 'PreToolUse', session_id: 'sdk-1', tool_name: 'Bash', tool_input: { command: 'sleep 5' } } as never,
+          toolUseId,
+          { signal: new AbortController().signal },
+        );
+
+      await acquire('call_42');
+      streams[0]!.emit({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'task-old',
+        task_type: 'local_bash',
+        tool_use_id: 'call_42',
+        is_backgrounded: false,
+        description: 'first foreground bash',
+      });
+      streams[0]!.emit({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'call_42', content: 'done' }],
+        },
+      });
+      await flushAsyncTurns();
+      expect(gate.activeSlots.has('call_42')).toBe(false);
+
+      streams[0]!.emit({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'call_42', name: 'Bash', input: { command: 'sleep 5' } }],
+        },
+      });
+      await flushAsyncTurns();
+      await acquire('call_42');
+      expect(gate.activeSlots.has('call_42')).toBe(true);
+      binding.releaseTool.mockClear();
+
+      streams[0]!.emit({
+        type: 'system',
+        subtype: 'task_updated',
+        task_id: 'task-old',
+        patch: { status: 'completed' },
+      });
+      streams[0]!.emit({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'task-old',
+        status: 'completed',
+      });
+      await flushAsyncTurns();
+      expect(binding.releaseTool).not.toHaveBeenCalled();
+      expect(gate.activeSlots.has('call_42')).toBe(true);
+    } finally {
+      await handle.close();
+      for (const s of streams) s.end();
+      await draining;
+    }
+  });
 });
