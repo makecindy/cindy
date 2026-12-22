@@ -9107,6 +9107,19 @@
           "hint": "Saat aktif, anggota lain yang @menyebut bot juga mendapat jawaban memakai proyek dan model grup ini. Pertanyaan mereka berjalan paling tinggi di Tinjauan otomatis, jadi tindakan tetap butuh persetujuanmu; pertanyaanmu sendiri memakai izin grup ini.",
           "guard": "Jika kamu tidak berbicara di grup, anggota dijeda setelah {{limit}} pertanyaan berturut-turut sampai kamu @menyebut bot di sana atau menekan Lanjutkan. Perintah hanya berlaku untukmu.",
           "paused": "Dijeda untuk anggota: mereka bertanya {{limit}} kali berturut-turut saat kamu tidak ada.",
+          "guardUnlimited": "Tanpa batas: anggota tetap mendapat jawaban saat kamu tidak ada, sehingga kuota modelmu terus terpakai. Perintah hanya berlaku untukmu.",
+          "limit": {
+            "label": "Pertanyaan berturut-turut saat kamu tidak ada",
+            "times": "{{limit}} pertanyaan",
+            "default": "{{limit}} pertanyaan (default)",
+            "unlimited": "Tanpa batas"
+          },
+          "unlimitedConfirm": {
+            "title": "Hapus batas pertanyaan anggota di {{name}}?",
+            "description": "Bot akan terus menjawab anggota saat kamu tidak ada tanpa jeda, sehingga kuota modelmu terus terpakai.",
+            "confirm": "Hapus batas",
+            "cancel": "Batal"
+          },
           "resume": "Lanjutkan",
           "chip": "Anggota boleh bertanya",
           "pausedChip": "Anggota dijeda",

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const platform = vi.hoisted(() => ({ os: 'ios' }));
 const mediaLibrary = vi.hoisted(() => ({
+  listeners: new Set<() => void>(),
   getAssetsAsync: vi.fn(),
   getPermissionsAsync: vi.fn(),
 }));
@@ -13,6 +14,10 @@ vi.mock('react-native', () => ({
   Platform: { get OS() { return platform.os; } },
 }));
 vi.mock('expo-media-library/legacy', () => ({
+  addListener: (listener: () => void) => {
+    mediaLibrary.listeners.add(listener);
+    return { remove: () => mediaLibrary.listeners.delete(listener) };
+  },
   getAssetsAsync: mediaLibrary.getAssetsAsync,
   getPermissionsAsync: mediaLibrary.getPermissionsAsync,
   MediaType: { photo: 'photo' },
@@ -50,7 +55,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  expect(mediaLibrary.listeners.size).toBe(0);
 });
+
+const notifyLibraryChanged = () => act(async () => mediaLibrary.listeners.forEach((listener) => listener()));
 
 describe('useContextSheetMediaAssets', () => {
   it.each([
@@ -84,5 +92,65 @@ describe('useContextSheetMediaAssets', () => {
     expect(mediaLibrary[failing]).toHaveBeenCalledOnce();
     expect(result.current.status).toBe('unavailable');
     expect(result.current.assets).toEqual([]);
+  });
+
+  it('面板保持打开时，新授权的照片立即出现，取消授权的照片立即消失', async () => {
+    mediaLibrary.getPermissionsAsync.mockResolvedValue({ granted: true, accessPrivileges: 'limited' });
+    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: library.slice(2, 3) });
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
+    await act(async () => {});
+    expect(result.current.assets).toEqual(library.slice(2, 3));
+
+    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: library.slice(0, 3) });
+    await notifyLibraryChanged();
+    expect(result.current.assets).toEqual(library.slice(0, 3));
+
+    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: library.slice(1, 2) });
+    await notifyLibraryChanged();
+    expect(result.current.assets).toEqual(library.slice(1, 2));
+    expect(mediaLibrary.getAssetsAsync).toHaveBeenCalledTimes(3);
+  });
+
+  it('读取期间连续到达的相册变化合并成一次补读，并以最新结果为准', async () => {
+    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: [] });
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
+    await act(async () => {});
+
+    let finishRead!: (page: { assets: typeof library }) => void;
+    mediaLibrary.getAssetsAsync.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+    for (let change = 0; change < 5; change += 1) await notifyLibraryChanged();
+    expect(mediaLibrary.getAssetsAsync).toHaveBeenCalledTimes(2);
+
+    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: library });
+    await act(async () => { finishRead({ assets: library.slice(0, 1) }); });
+    expect(result.current.assets).toEqual(library);
+    expect(mediaLibrary.getAssetsAsync).toHaveBeenCalledTimes(3);
+  });
+
+  it('只在面板打开期间监听相册变化', async () => {
+    mediaLibrary.getAssetsAsync.mockResolvedValue({ assets: library });
+    const strip = renderHook(({ enabled }) => useContextSheetMediaAssets({ enabled, kind: 'recent' }), {
+      initialProps: { enabled: true },
+    });
+    await act(async () => {});
+    expect(mediaLibrary.listeners.size).toBe(1);
+    strip.rerender({ enabled: false });
+    expect(mediaLibrary.listeners.size).toBe(0);
+    strip.rerender({ enabled: true });
+    await act(async () => {});
+    expect(mediaLibrary.listeners.size).toBe(1);
+  });
+
+  it.each([
+    ['未授权', 'ios', 'denied'],
+    ['Android', 'android', 'unavailable'],
+  ] as const)('%s时不监听相册，避免额外触发系统权限提醒', async (_label, os, status) => {
+    platform.os = os;
+    mediaLibrary.getPermissionsAsync.mockResolvedValue({ granted: false, canAskAgain: false });
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'screenshots' }));
+    await act(async () => {});
+    expect(result.current.status).toBe(status);
+    expect(mediaLibrary.listeners.size).toBe(0);
+    expect(mediaLibrary.getAssetsAsync).not.toHaveBeenCalled();
   });
 });
