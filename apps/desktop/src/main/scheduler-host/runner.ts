@@ -3924,7 +3924,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 effort: applied.effort ?? undefined,
               });
             } catch (error) {
-              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, sessionId);
+              if (!(error instanceof RemoteCatalogBeforeDispatchTimeout)) {
+                await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, sessionId);
+              }
               throw error;
             }
             if (!switched.post || switched.post.permissionMode !== (admittedMode ?? prePermissions.permissionMode)
