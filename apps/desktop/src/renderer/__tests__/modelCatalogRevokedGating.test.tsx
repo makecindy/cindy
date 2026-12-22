@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import { createElement, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -49,6 +49,7 @@ import {
 import zhCN from '@/i18n/locales/zh-CN/common.json';
 import {
   invokeModelCatalog,
+  MODEL_CATALOG_TARGET_NOT_CONNECTED,
   MODEL_CATALOG_TARGET_REVOKED,
 } from '@/lib/invokeModelCatalog';
 import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
@@ -593,5 +594,175 @@ describe('revoked peer model-catalog fail-fast gating and recovery', () => {
     });
     expect(restored?.providers[0]?.id).toBe('prov-peer-a');
     await hook.unmount();
+  });
+
+  it('aborts invokeModelCatalog without dispatching link.invoke when DataOwnerGeneration switches during an in-flight getState probe', async () => {
+    let resolveState!: (value: LinkStatePayload) => void;
+    const pendingState = new Promise<LinkStatePayload>((resolve) => {
+      resolveState = resolve;
+    });
+    const h = createRevokedHarness();
+    h.getState.mockReturnValueOnce(pendingState);
+
+    const request = invokeModelCatalog(h.deviceLink, 'peer-a', 'maker:provider:list', []);
+    await flushMicrotasks();
+    expect(h.getState).toHaveBeenCalledTimes(1);
+    expect(h.invoke).not.toHaveBeenCalled();
+
+    setDataOwnerGeneration('owner-2', 2);
+    resolveState({ linkStatus: 'online', revokedByRemoteDeviceIds: [] });
+
+    await expect(request).rejects.toThrow(MODEL_CATALOG_TARGET_NOT_CONNECTED);
+    expect(h.invoke).not.toHaveBeenCalled();
+  });
+
+  it('keeps queued A@B refresh completing without stalling in loading when task-only eviction runs for revoked peer A, while invalidating B@A', async () => {
+    const routeAB = modelCatalogKey('peer-a', 'peer-b')!;
+    const routeBA = modelCatalogKey('peer-b', 'peer-a')!;
+    let releaseFirstAB!: () => void;
+    const firstABGate = new Promise<void>((resolve) => { releaseFirstAB = resolve; });
+    let releaseFirstBA!: () => void;
+    const firstBAGate = new Promise<void>((resolve) => { releaseFirstBA = resolve; });
+    let holdRefresh = false;
+    let abProviderReads = 0;
+    let baProviderReads = 0;
+
+    const h = createRevokedHarness({
+      invoke: async (deviceId, channel, args) => {
+        if (channel !== CONTROLLED_MODEL_CATALOG_CHANNEL) throw new Error('unexpected channel');
+        const req = args[0] as { op?: string; channel?: string; agentDeviceId?: string };
+        if (deviceId === 'peer-b' && req.agentDeviceId === 'peer-a') {
+          if (req.channel === 'maker:provider:list') {
+            abProviderReads += 1;
+            const readNum = abProviderReads;
+            if (holdRefresh && readNum === 2) await firstABGate;
+            return { providers: [sampleProvider(`routed-ab-v${readNum}`)] };
+          }
+          return sampleCapabilities;
+        }
+        if (deviceId === 'peer-a' && req.agentDeviceId === 'peer-b') {
+          if (req.channel === 'maker:provider:list') {
+            baProviderReads += 1;
+            const readNum = baProviderReads;
+            if (holdRefresh && readNum === 2) await firstBAGate;
+            return { providers: [sampleProvider(`routed-ba-v${readNum}`)] };
+          }
+          return sampleCapabilities;
+        }
+        return sampleCapabilities;
+      },
+    });
+
+    const hook = await renderHookFixture(() => ({
+      routedAB: providers.useDeviceProviders(routeAB),
+      routedBA: providers.useDeviceProviders(routeBA),
+    }));
+    await flushMicrotasks();
+    expect(abProviderReads).toBe(1);
+    expect(baProviderReads).toBe(1);
+
+    holdRefresh = true;
+    let firstAB!: Promise<void>;
+    let queuedAB!: Promise<void>;
+    let firstBA!: Promise<void>;
+    let queuedBA!: Promise<void>;
+    await act(async () => {
+      firstAB = refreshRemoteCatalogSnapshot(routeAB);
+      firstBA = refreshRemoteCatalogSnapshot(routeBA);
+    });
+    await flushMicrotasks();
+    expect(abProviderReads).toBe(2);
+    expect(baProviderReads).toBe(2);
+    await act(async () => {
+      queuedAB = refreshRemoteCatalogSnapshot(routeAB);
+      queuedBA = refreshRemoteCatalogSnapshot(routeBA);
+    });
+    await flushMicrotasks();
+
+    h.setState({ linkStatus: 'online', revokedByRemoteDeviceIds: ['peer-a'] });
+    await act(async () => {
+      revokedDevicesStore.markRevoked('peer-a');
+      providers.evictDeviceProviders('peer-a', {
+        keepIdle: true,
+        error: MODEL_CATALOG_TARGET_REVOKED,
+        routedScope: 'task-only',
+      });
+      evictDeviceCapabilities('peer-a', {
+        keepIdle: true,
+        error: MODEL_CATALOG_TARGET_REVOKED,
+        routedScope: 'task-only',
+      });
+    });
+
+    await act(async () => {
+      releaseFirstAB();
+      releaseFirstBA();
+      await Promise.all([firstAB, queuedAB, firstBA, queuedBA]);
+    });
+    await flushMicrotasks();
+
+    expect(abProviderReads).toBe(3);
+    expect(hook.result.current.routedAB.loading).toBe(false);
+    expect(hook.result.current.routedAB.error).toBeNull();
+    expect(hook.result.current.routedAB.providers[0]?.id).toBe('routed-ab-v3');
+
+    expect(baProviderReads).toBe(2);
+    expect(hook.result.current.routedBA.loading).toBe(false);
+    expect(hook.result.current.routedBA.error).toBe(MODEL_CATALOG_TARGET_REVOKED);
+  });
+
+  it('ignores late in-flight SharedProviderGroupStatus replies after revocation without restarting polling, and recovers cleanly once restored', async () => {
+    vi.useFakeTimers();
+    let resolveInFlight!: (value: unknown) => void;
+    const firstReply = new Promise<unknown>((resolve) => { resolveInFlight = resolve; });
+    let invokeCount = 0;
+    const healthyPayload = { providers: [{ id: 'anthropic', groupSize: 2, groupStatus: ['available', 'available'] }] };
+    const h = createRevokedHarness({
+      initialState: { linkStatus: 'online', revokedByRemoteDeviceIds: [] },
+      invoke: async () => {
+        invokeCount += 1;
+        return invokeCount === 1 ? firstReply : healthyPayload;
+      },
+    });
+
+    await act(async () => {
+      render(
+        createElement(
+          I18nextProvider,
+          { i18n },
+          createElement(SharedProviderGroupStatus, {
+            deviceId: 'peer-a',
+            providerId: 'anthropic',
+            initialSize: 2,
+            compact: false,
+          }),
+        ),
+      );
+    });
+    await flushMicrotasks();
+    expect(invokeCount).toBe(1);
+
+    await act(async () => {
+      h.emitAccessRevoked('peer-a');
+      revokedDevicesStore.markRevoked('peer-a');
+    });
+    await flushMicrotasks();
+    expect(screen.getByRole('status').textContent).toBe('电脑状态读取失败，请刷新重试');
+
+    await act(async () => {
+      resolveInFlight(healthyPayload);
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    await flushMicrotasks();
+    expect(invokeCount).toBe(1);
+    expect(screen.getByRole('status').textContent).toBe('电脑状态读取失败，请刷新重试');
+
+    h.setState({ linkStatus: 'online', revokedByRemoteDeviceIds: [] });
+    await act(async () => {
+      revokedDevicesStore.clearRevoked('peer-a');
+    });
+    await flushMicrotasks();
+    expect(invokeCount).toBe(2);
+    expect(screen.getByRole('status').textContent).toBe('2 台中有 2 台可接任务');
   });
 });

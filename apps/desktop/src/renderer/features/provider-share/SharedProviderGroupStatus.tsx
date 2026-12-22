@@ -47,6 +47,7 @@ export function SharedProviderGroupStatus({
   useEffect(() => {
     let cancelled = false;
     let pending = false;
+    let requestSeq = 0;
     let queuedReload = false;
     let queuedTransportRecovery = false;
     let needsTransportRecovery = false;
@@ -69,8 +70,9 @@ export function SharedProviderGroupStatus({
       clearTimeout(timer);
       queuedReload = false;
       queuedTransportRecovery = false;
+      const seq = ++requestSeq;
       const generation = getDataOwnerGeneration();
-      const canApply = () => current() && isDataOwnerGenerationCurrent(generation);
+      const canApply = () => current() && seq === requestSeq && isDataOwnerGenerationCurrent(generation);
       pending = true;
       setLoading(true);
       try {
@@ -105,9 +107,12 @@ export function SharedProviderGroupStatus({
         setFailed(false);
       } catch (error) {
         if (
-          isModelCatalogAccessRevokedError(error)
-          || isModelCatalogNotConnectedError(error)
-          || isModelCatalogOfflineError(error)
+          seq === requestSeq
+          && (
+            isModelCatalogAccessRevokedError(error)
+            || isModelCatalogNotConnectedError(error)
+            || isModelCatalogOfflineError(error)
+          )
         ) {
           needsTransportRecovery = true;
         }
@@ -115,14 +120,16 @@ export function SharedProviderGroupStatus({
         setSnapshot((previous) => ({ ...previous, states: null }));
         setFailed(true);
       } finally {
-        pending = false;
-        if (current()) {
-          if (isVisible() && (queuedReload || (queuedTransportRecovery && needsTransportRecovery))) {
-            void reload();
-          } else {
-            setLoading(false);
-            if (!compact && isVisible() && (!primaryTransport || !needsTransportRecovery)) {
-              timer = setTimeout(() => void reload(), REFRESH_MS);
+        if (seq === requestSeq) {
+          pending = false;
+          if (current()) {
+            if (isVisible() && (queuedReload || (queuedTransportRecovery && needsTransportRecovery))) {
+              void reload();
+            } else {
+              setLoading(false);
+              if (!compact && isVisible() && (!primaryTransport || !needsTransportRecovery)) {
+                timer = setTimeout(() => void reload(), REFRESH_MS);
+              }
             }
           }
         }
@@ -157,6 +164,10 @@ export function SharedProviderGroupStatus({
     const offAccessRevoked = primaryTransport
       ? dl?.onAccessRevoked?.((event) => {
           if (event.deviceId !== transportDeviceId) return;
+          requestSeq += 1;
+          pending = false;
+          queuedReload = false;
+          queuedTransportRecovery = false;
           clearTimeout(timer);
           needsTransportRecovery = true;
           if (!current()) return;
@@ -181,6 +192,10 @@ export function SharedProviderGroupStatus({
           if (revoked === wasRevoked) return;
           wasRevoked = revoked;
           if (revoked) {
+            requestSeq += 1;
+            pending = false;
+            queuedReload = false;
+            queuedTransportRecovery = false;
             clearTimeout(timer);
             needsTransportRecovery = true;
             if (!current()) return;

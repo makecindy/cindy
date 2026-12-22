@@ -219,8 +219,12 @@ export function invokeModelCatalog(
   if (options?.transportProbed || !canProbeModelCatalogTransport(link, key)) {
     return dispatch();
   }
+  const owner = getDataOwnerGeneration();
   return probeModelCatalogTransportReady(link, key).then((status) => {
-    if (status === 'access-revoked') {
+    if (!isDataOwnerGenerationCurrent(owner)) {
+      throw new Error(MODEL_CATALOG_TARGET_NOT_CONNECTED);
+    }
+    if (status === 'access-revoked' || isModelCatalogTargetRevoked(key)) {
       throw new Error(MODEL_CATALOG_TARGET_REVOKED);
     }
     return dispatch();

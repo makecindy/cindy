@@ -751,7 +751,10 @@ export function evictDeviceCapabilities(
   const taskOnly = options?.routedScope === 'task-only';
   if (!options?.directOnly) {
     if (!parseModelCatalogKey(deviceId)) {
-      routedCapabilityGenerations.set(deviceId, getRoutedCapabilityGeneration(deviceId) + 1);
+      routedCapabilityTaskGenerations.set(deviceId, (routedCapabilityTaskGenerations.get(deviceId) ?? 0) + 1);
+      if (!taskOnly) {
+        routedCapabilityAgentGenerations.set(deviceId, (routedCapabilityAgentGenerations.get(deviceId) ?? 0) + 1);
+      }
     }
     const scopedDevices = new Set([
       ...cache.keys(),
@@ -798,10 +801,12 @@ export function evictDeviceCapabilities(
   }
 }
 
-const routedCapabilityGenerations = new Map<string, number>();
+const routedCapabilityTaskGenerations = new Map<string, number>();
+const routedCapabilityAgentGenerations = new Map<string, number>();
 
-export function getRoutedCapabilityGeneration(deviceId: string): number {
-  return routedCapabilityGenerations.get(deviceId) ?? 0;
+export function getRoutedCapabilityGeneration(deviceId: string, role: 'task' | 'agent' = 'task'): number {
+  const map = role === 'agent' ? routedCapabilityAgentGenerations : routedCapabilityTaskGenerations;
+  return map.get(deviceId) ?? 0;
 }
 
 export function evictAllRemoteCapabilities(options?: { keepIdle?: boolean }): void {

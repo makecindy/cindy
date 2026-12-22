@@ -16,6 +16,7 @@ import { sshModel, sshProvider } from './sshModelFixtures';
 import type { RemoteProjectTarget } from '@/components/new-chat/AddRemoteProjectDialog';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { parseDeviceProvidersPayload } from '@/hooks/useDeviceProviders';
+import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
 import { extractIpcError } from '@/utils/ipcError';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../../shared/agentKindConversion';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
@@ -185,7 +186,7 @@ function harness(options: {
     capabilityAgentKind: 'pi',
     agentCatalogProviders: [provider('source', ['low'])],
     isSameNewMakerDevice, normalizeDbAgentKind, resolveDeviceLinkDraftDefaults,
-    parseDeviceProvidersPayload, extractIpcError, patchDraft, setRemoteDraftState,
+    parseDeviceProvidersPayload, invokeModelCatalog, extractIpcError, patchDraft, setRemoteDraftState,
     getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults, applyPendingRemoteDraftPermission, wtPreferenceTransactionRef: { current: null },
     window: { electronAPI: { deviceLink: { invoke } } },
     setDlSel: (next: DeviceLinkDraftSelection | null | ((prev: DeviceLinkDraftSelection | null) => DeviceLinkDraftSelection | null)) => {
@@ -323,7 +324,7 @@ describe('remote project draft catalog ownership', () => {
       chatInitialPermissionMode: 'acceptEdits', effectivePlanMode: false, effectiveCollab: { enabled: false },
       createSession, rememberCreatedTaskWorkspace: vi.fn(), carryDraftFavoriteAnchorToSession: vi.fn(),
       makerChatStore: { setSessionRuntime }, setAlternateModel: vi.fn(), resetDraftWorkspaceAfterSend: vi.fn(),
-      navigate: vi.fn(), log: { error: vi.fn() },
+      navigate: vi.fn(), log: { error: vi.fn() }, invokeModelCatalog,
     });
     return {
       add: () => add({ kind: 'ssh', hostId: 'target-host', path: '/work' }),

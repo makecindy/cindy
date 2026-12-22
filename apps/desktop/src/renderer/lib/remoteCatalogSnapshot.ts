@@ -107,14 +107,18 @@ export function retryProviderShareCatalog(deviceId: string): Promise<void> {
 
 function captureRouteEndpoints(deviceId: string): () => boolean {
   const route = parseModelCatalogKey(deviceId);
-  const endpoints = route ? [route.taskDeviceId, route.agentDeviceId].map(key => ({
+  const endpoints = route ? [
+    { key: route.taskDeviceId, role: 'task' as const },
+    { key: route.agentDeviceId, role: 'agent' as const },
+  ].map(({ key, role }) => ({
     key,
-    providers: getRoutedProviderGeneration(key),
-    capabilities: getRoutedCapabilityGeneration(key),
+    role,
+    providers: getRoutedProviderGeneration(key, role),
+    capabilities: getRoutedCapabilityGeneration(key, role),
   })) : [];
-  return () => endpoints.every(({ key, providers, capabilities }) =>
-    getRoutedProviderGeneration(key) === providers
-    && getRoutedCapabilityGeneration(key) === capabilities);
+  return () => endpoints.every(({ key, role, providers, capabilities }) =>
+    getRoutedProviderGeneration(key, role) === providers
+    && getRoutedCapabilityGeneration(key, role) === capabilities);
 }
 
 function getCurrentRefresh(deviceId: string) {

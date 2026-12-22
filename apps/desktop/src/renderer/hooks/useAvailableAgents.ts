@@ -104,7 +104,6 @@ async function fetchAvailableAgents(deviceId?: string | null): Promise<RuntimeAg
       markPendingRecovery(deviceId);
       throw MODEL_CATALOG_TRANSPORT_SKIPPED;
     }
-    let transportProbed = false;
     if ((known === null || !revokedStateSeeded) && canProbeModelCatalogTransport(dl, deviceId)) {
       const controlRevAtStart = controlRevision;
       const revocationRevAtStart = revocationRevision;
@@ -135,14 +134,9 @@ async function fetchAvailableAgents(deviceId?: string | null): Promise<RuntimeAg
         throw MODEL_CATALOG_TRANSPORT_SKIPPED;
       }
       statusRevAtStart = statusRevision;
-      transportProbed = true;
-    } else if (revokedStateSeeded) {
-      transportProbed = true;
     }
     try {
-      const raw = await invokeModelCatalog(dl, deviceId, 'maker:list-available-agents', [], {
-        ...(transportProbed ? { transportProbed: true } : {}),
-      });
+      const raw = await invokeModelCatalog(dl, deviceId, 'maker:list-available-agents', []);
       if (isDataOwnerGenerationCurrent(ownerAtStart)) {
         pendingRecoveryKeys.delete(deviceId);
       }

@@ -597,15 +597,17 @@ export function getDeviceProvidersGeneration(deviceId: string): number {
 }
 
 let allEvictGen = 0;
-const routedProviderGenerations = new Map<string, number>();
+const routedProviderTaskGenerations = new Map<string, number>();
+const routedProviderAgentGenerations = new Map<string, number>();
 type RoutedProviderInvalidationListener = (
   deviceId: string | null,
   options?: { retainDisplaySnapshot?: boolean },
 ) => void;
 const routedProviderInvalidationListeners = new Set<RoutedProviderInvalidationListener>();
 
-export function getRoutedProviderGeneration(deviceId: string): number {
-  return allEvictGen + (routedProviderGenerations.get(deviceId) ?? 0);
+export function getRoutedProviderGeneration(deviceId: string, role: 'task' | 'agent' = 'task'): number {
+  const map = role === 'agent' ? routedProviderAgentGenerations : routedProviderTaskGenerations;
+  return allEvictGen + (map.get(deviceId) ?? 0);
 }
 
 export function subscribeRoutedProviderInvalidation(
@@ -642,7 +644,10 @@ export function evictDeviceProviders(
   const taskOnly = options?.routedScope === 'task-only';
   if (!options?.directOnly) {
     if (!parseModelCatalogKey(deviceId)) {
-      routedProviderGenerations.set(deviceId, getRoutedProviderGeneration(deviceId) + 1);
+      routedProviderTaskGenerations.set(deviceId, (routedProviderTaskGenerations.get(deviceId) ?? 0) + 1);
+      if (!taskOnly) {
+        routedProviderAgentGenerations.set(deviceId, (routedProviderAgentGenerations.get(deviceId) ?? 0) + 1);
+      }
       if (!options?.skipRoutedKeys?.size && !deviceId.startsWith('share:')) {
         clearRoutedCatalogNegativeCacheForTaskDevice(deviceId);
         if (!taskOnly) clearRoutedCatalogNegativeCacheForAgentDevice(deviceId);
