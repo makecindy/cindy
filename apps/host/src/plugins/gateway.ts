@@ -1,4 +1,5 @@
 import { dispatchPluginTaskOrigin, type NativeTaskOrigin } from './pluginTaskOriginCore.js';
+import { createHostPluginPageViews } from './pluginPageTasksCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type { Session, McpProvider } from '@cindy/maker-core';
@@ -34,6 +35,9 @@ import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import { readDeviceLinkModelSelectionOrigin } from '../../../desktop/src/main/device-link/invoke-context.js';
 import type { MaintenanceDrain } from '../maintenance-drain.js';
 import type { createHostPluginRuntime } from './runtime.js';
+import type { ContributionSessionPublication } from '../agent/wave4/plugin43/contributionExecutionCore.js';
+import { createContributionSessionGatewayPorts } from '../agent/wave4/plugin43/contributionSessionGatewayCore.js';
+import { liveSessionContribution } from '../assembly/wave4-contribution-live.js';
 
 interface GatewayOptions {
   maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
@@ -50,6 +54,7 @@ interface GatewayOptions {
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'captureNewInput' | 'allowPendingPage'>;
   isProfileHeld?(): boolean;
   assertWritable?(): void;
+  contribution?(): ContributionSessionPublication | null;
 }
 
 type AnswerSession = { remoteHostId?: string | null; workingDir?: string | null; clearedAt?: unknown };
@@ -145,6 +150,7 @@ export function guardAnswerDispatcher(dispatcher: GatewayOptions['runtime']['dis
 
 export function createHostPluginGateway(options: GatewayOptions) {
   const { runtime } = options;
+  const imageCache = createImageCacheStore(() => options.profileDir);
   let inFlight = 0;
   let closed = false;
   let closeSettled = false;
@@ -196,6 +202,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
     pluginFiles: runtime.files,
   });
   apps.setMcpAppsHost(host);
+  const { contributionSource, contributionOwnerKey, assertContributionOwner, contributionAccountAllowed } =
+    createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
+      (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId));
   const gateway = createGhostGateway({
     publishPluginAppResult: createPluginAppPublisher(apps), pluginModelResult,
     getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot,
@@ -215,13 +224,19 @@ export function createHostPluginGateway(options: GatewayOptions) {
     getGhostHandoffStore: () => runtime.handoff,
     blobStore: hostBlobStore,
     commitMessageMediaRefs: hostChatAttachments.commitMessageMediaRefs,
-    resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, createImageCacheStore(() => options.profileDir)),
+    resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, imageCache),
+    ...(runtime.evaluation ? {
+      callEvaluate: runtime.evaluation.callEvaluate,
+      readEvaluationImageFile: runtime.evaluation.readEvaluationImageFile,
+      resolveEvaluationImage: (url: string) => imageCache.resolveSafe(url),
+    } : {}),
     getGhostGrantConfirmBridge: () => options.fileConfirmation,
     getGhostSetupCoordinator: () => runtime.authorization.coordinator,
     readGithubConnection: (...args) => runtime.readGithubConnection(...args),
     startGithubDeviceFlow: (...args) => runtime.startGithubDeviceFlow(...args),
     setupFollowsToolCancellation: true,
     t: runtime.authorization.i18n.t,
+    contributionSource, contributionOwnerKey, assertContributionOwner,
   });
   const hostDeps: CindyGhostsHostDeps = {
     getAppVersion: () => options.version,
@@ -231,7 +246,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
       const snapshot = resolveGhostFsSessionSnapshot(options.getSession, id, instanceId);
       if (!snapshot || !runtime.current()) return null;
       return { ...snapshot, permissionMode: permissionModeOrAsk(snapshot.permissionMode), isCurrent: () => runtime.current() && !snapshot.planModeEnabled
-        && snapshot.permissionMode !== 'plan' && snapshot.isCurrent?.() === true };
+        && snapshot.permissionMode !== 'plan' && snapshot.isCurrent?.() === true,
+      contributionAccountAllowed: contributionAccountAllowed(id, instanceId) };
     },
   };
   registry.setPluginPageToolRunner(async (grant, args, signal) => {
@@ -245,11 +261,14 @@ export function createHostPluginGateway(options: GatewayOptions) {
       checkHost(); signal.throwIfAborted();
     };
     await assertCurrent();
-    const session = grant.sessionId === null ? undefined : await options.restoreSession(grant.sessionId, assertCurrent);
+    const page = grant.sessionId !== null && grant.pluginSession === true;
+    const session = grant.sessionId === null || page ? undefined : await options.restoreSession(grant.sessionId, assertCurrent);
     await assertCurrent();
     if (session?.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
-    const deps = gateway.getCindyGhostsMcpDeps(session ? { sessionId: session.id, sessionInstanceId: session.instanceId,
-      agentKind: session.agentKind, workingDir: session.workDir } : undefined, hostDeps, grant);
+    const context = session ? { sessionId: session.id, sessionInstanceId: session.instanceId,
+      agentKind: session.agentKind, workingDir: session.workDir }
+      : page ? { sessionId: grant.sessionId!, agentKind: '', workingDir: '' } : undefined;
+    const deps = gateway.getCindyGhostsMcpDeps(context, hostDeps, grant);
     const result = await deps.callGhostTool({ ghostId: grant.instance, tool: grant.tool, args, signal });
     await assertCurrent(!result.ok && result.errorCode === 'PLUGIN_DELIVERY_UNKNOWN');
     return result.ok ? pluginAppResult(result.result) : { isError: true,
@@ -278,7 +297,16 @@ export function createHostPluginGateway(options: GatewayOptions) {
     run: registry.runPluginSurfaceTool,
     log: (message, fields) => answerLog.debug(message, fields),
   }, answerScope);
-  const invokeMcpApp = createNodeMcpAppInvoker(host, () => runtime.assertCurrent(), () => readDeviceLinkModelSelectionOrigin() === 'owner');
+  const pageViews = createHostPluginPageViews({
+    getGhost: id => runtime.getGhost(id),
+    ledgerPath: runtime.root('plugin-market', 'ledger.v1.json'),
+    readHostUi: id => registry.readPluginHostUi(id),
+    currentOwner: () => (runtime.current() && database && database === getCurrentDbClientSnapshot() ? database : undefined),
+    revision: config => host.serverRevision(config),
+  });
+  const unbindPageViews = runtime.bindPluginPageViews(pageViews.resolve);
+  const invokeMcpApp = createNodeMcpAppInvoker(host, () => runtime.assertCurrent(),
+    () => readDeviceLinkModelSelectionOrigin() === 'owner', pageViews.bind);
   return {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
     maintenanceActiveCount: () => (closed ? (closeSettled && inFlight === 0 ? 0 : null) : inFlight),
@@ -291,9 +319,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
       listRuntimeGenerations: () => customStore.listCustomMcpRuntimeGenerations(),
       listCustomMcpServers: () => customStore.listCustomMcpServers(),
       customMcpServerExists: (id: string) => customStore.customMcpServerExists(id),
-      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0]) => {
+      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0], admit?: () => void) => {
         options.maintenance?.assertAccepting();
-        return trackGatewayOp(() => customStore.createCustomMcpServer(config));
+        return trackGatewayOp(() => customStore.createCustomMcpServer(config, undefined, admit));
       },
       updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) => {
         options.maintenance?.assertAccepting();
@@ -346,6 +374,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     releaseCaller: (caller: string) => host.releaseCaller(caller),
     async close() {
       closed = true;
+      unbindPageViews();
       let ok = false;
       try {
         await host.reset();

@@ -246,6 +246,7 @@ import {
   readCodexSubagentSpawnRegistration,
   type CodexRuntimeState,
 } from './translator.js';
+import { createRolloutPlanPoller } from './rollout-plan-poller.js';
 import {
   createSubagentLiveCardTracker,
   type SubagentLiveCardUpdate,
@@ -272,6 +273,7 @@ import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } fro
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
 import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
 import { parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
+import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   extractNonSecretErrorSignals,
   isProviderSafetyRefusalError,
@@ -3508,6 +3510,10 @@ assertRouteCurrent();
     } else {
       const binaryPath = this.deps.binaryPath;
       localBinaryPath = binaryPath;
+      if (hostPurpose !== 'control-plane') {
+        env = { ...env };
+        applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
+      }
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
         binaryPath,
         env,
@@ -4844,11 +4850,15 @@ assertRouteCurrent();
     const observedRequestBudgetExceeded = (
       errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
     ): boolean => {
+      if (opts.remoteHostId || errorThread !== threadId || !turnId) return false;
       const info = error?.codexErrorInfo;
-      if (opts.remoteHostId || errorThread !== threadId || !turnId || !info || typeof info !== 'object'
+      if (codexErrorInfoTag(info) === 'usageLimitExceeded') {
+        return this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.normalized === true;
+      }
+      if (!info || typeof info !== 'object'
         || !('responseTooManyFailedAttempts' in info) || info.responseTooManyFailedAttempts?.httpStatusCode !== 429) return false;
       const requestId = /, request id: ([A-Za-z0-9_.:-]{1,128})$/.exec(error?.message ?? '')?.[1];
-      return !!requestId && this.deps.getCodexBudgetRequestId?.(sid, errorThread, turnId) === requestId;
+      return this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.requestId === (requestId ?? null);
     };
 
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
@@ -7632,9 +7642,7 @@ assertRouteCurrent();
           ? { developerInstructions }
           : {}),
       };
-      try {
-        acquireHostBindingLeaseIfNeeded();
-        assertCurrentHost('thread/resume');
+      const resumeAndBind = async () => {
         let providerHistoryFork = false;
         const matchesImportedHistory = async (file: unknown, id: string, provider: string | undefined) =>
           !hosted && !reviewMode && !localClient && !!sid && !!mutableProviderId && !!sessionCodexHome
@@ -7643,7 +7651,7 @@ assertRouteCurrent();
             sessionId: sid, threadId: params.threadId, providerId: mutableProviderId, rolloutPath: file,
           })
           && await readCodexRolloutModelProvider(file, id) === provider;
-        const resume = () => withMcpDiscoveryContext(async () => {
+        const requestResume = async () => {
           assertCurrentHost('thread/resume dispatch');
           const requestOptions = {
             ...criticalThreadRpcOptions(),
@@ -7676,23 +7684,8 @@ assertRouteCurrent();
             providerHistoryFork = true;
             return fork;
           }
-        });
-        let resp: ThreadResumeResponse;
-        try {
-          resp = await resume();
-        } catch (error) {
-          if (indexedRolloutMissing || !isExactArchivedThreadResumeError(error, opts.resumeSessionId)) throw error;
-          startup.threadDispatched = false;
-          assertCurrentHost('thread/unarchive');
-          const restoredPath = await syncCodexArchiveState(
-            (method, requestParams) => host.request(method, requestParams, criticalThreadRpcOptions()),
-            opts.resumeSessionId, false, () => assertCurrentHost('thread/unarchive'),
-          );
-          await recordNativeThreadLocation({ id: opts.resumeSessionId, path: restoredPath });
-          preparedResumePath = restoredPath;
-          params.path = restoredPath;
-          resp = await resume();
-        }
+        };
+        const resp = await requestResume();
         assertCurrentHost('thread/resume');
         if (Object.hasOwn(resp, 'serviceTier')) {
           serviceTierState.value = normalizeServiceTier(resp.serviceTier) ?? null;
@@ -7748,12 +7741,33 @@ assertRouteCurrent();
         }
         threadTouchedPlanMode = true;
         planModeDefaultMarkerNeeded = true;
+        assertCurrentHost('thread/resume MCP registration');
+        registerRootCodexMcpContext();
         log.info('thread/resume ok', {
           threadId,
           model: resp.model,
           modelProvider: codexThreadModelProviderId ?? null,
           serviceTier: serviceTierState.value ?? null,
         });
+      };
+      try {
+        acquireHostBindingLeaseIfNeeded();
+        assertCurrentHost('thread/resume');
+        try {
+          await withMcpDiscoveryContext(resumeAndBind);
+        } catch (error) {
+          if (threadId || indexedRolloutMissing || !isExactArchivedThreadResumeError(error, opts.resumeSessionId)) throw error;
+          startup.threadDispatched = false;
+          assertCurrentHost('thread/unarchive');
+          const restoredPath = await syncCodexArchiveState(
+            (method, requestParams) => host.request(method, requestParams, criticalThreadRpcOptions()),
+            opts.resumeSessionId, false, () => assertCurrentHost('thread/unarchive'),
+          );
+          await recordNativeThreadLocation({ id: opts.resumeSessionId, path: restoredPath });
+          preparedResumePath = restoredPath;
+          params.path = restoredPath;
+          await withMcpDiscoveryContext(resumeAndBind);
+        }
       } catch (e) {
         if (!startup.threadDispatched && (e instanceof CodexRouteSelectionChangedError || startup.signal.aborted)) throw e;
         let freshThreadStarted = false;
@@ -10910,83 +10924,56 @@ assertRouteCurrent();
       stopActiveRolloutPlanFallback();
       seenRolloutPlanCallIds.clear();
 
-      let stopped = false;
       let timer: ReturnType<typeof setInterval> | null = null;
-      let rolloutPath = '';
-      let offset = 0;
-      let remainder = '';
 
-      const scanText = (text: string, allowFallbackTurnId: boolean): void => {
-        const lines = `${remainder}${text}`.split(/\r?\n/);
-        remainder = lines.pop() ?? '';
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          let entry: unknown;
-          try {
-            entry = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          const parsed = extractRolloutUpdatePlanFunctionCallEvent(
-            entry,
-            allowFallbackTurnId ? turnId : undefined,
-            { requireTurnId: true },
-          );
-          if (!parsed) continue;
-          if (parsed.turnId && shouldIgnoreStaleTurnEvent(parsed.turnId)) continue;
-          if (parsed.turnId && parsed.turnId !== turnId) continue;
-          if (parsed.callId) {
-            if (seenRolloutPlanCallIds.has(parsed.callId)) {
-              continue;
-            }
-            seenRolloutPlanCallIds.add(parsed.callId);
-          }
-          const input = parsed.event.data as { input?: { plan?: unknown } };
-          if (parsed.turnId && Array.isArray(input.input?.plan)) {
-            latestPlanByTurn.set(
-              parsed.turnId,
-              input.input.plan as TurnPlanUpdatedNotification['params']['plan'],
-            );
-          }
-          eventQueue.push(parsed.event);
-        }
-      };
-
-      const poll = async (allowFallbackTurnId: boolean): Promise<void> => {
-        if (stopped || !rolloutPath) return;
-        let stat: Awaited<ReturnType<typeof fs.stat>>;
+      const handleRolloutLine = (line: string, allowFallbackTurnId: boolean): void => {
+        let entry: unknown;
         try {
-          stat = await fs.stat(rolloutPath);
+          entry = JSON.parse(line);
         } catch {
           return;
         }
-        if (stat.size < offset) {
-          offset = 0;
-          remainder = '';
+        const parsed = extractRolloutUpdatePlanFunctionCallEvent(
+          entry,
+          allowFallbackTurnId ? turnId : undefined,
+          { requireTurnId: true },
+        );
+        if (!parsed) return;
+        if (parsed.turnId && shouldIgnoreStaleTurnEvent(parsed.turnId)) return;
+        if (parsed.turnId && parsed.turnId !== turnId) return;
+        if (parsed.callId) {
+          if (seenRolloutPlanCallIds.has(parsed.callId)) {
+            return;
+          }
+          seenRolloutPlanCallIds.add(parsed.callId);
         }
-        if (stat.size === offset) return;
-
-        const length = stat.size - offset;
-        const buffer = Buffer.alloc(length);
-        let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
-        try {
-          handle = await fs.open(rolloutPath, 'r');
-          const read = await handle.read(buffer, 0, length, offset);
-          offset += read.bytesRead;
-          scanText(buffer.subarray(0, read.bytesRead).toString('utf8'), allowFallbackTurnId);
-        } catch (e) {
-          log.debug('rollout plan fallback poll failed', { error: String(e), threadId, turnId });
-        } finally {
-          try { await handle?.close(); } catch { }
+        const input = parsed.event.data as { input?: { plan?: unknown } };
+        if (parsed.turnId && Array.isArray(input.input?.plan)) {
+          latestPlanByTurn.set(
+            parsed.turnId,
+            input.input.plan as TurnPlanUpdatedNotification['params']['plan'],
+          );
         }
+        eventQueue.push(parsed.event);
       };
 
+      const poller = createRolloutPlanPoller({
+        onLine: handleRolloutLine,
+        onError: (e) => {
+          log.debug('rollout plan fallback poll failed', { error: String(e), threadId, turnId });
+        },
+      });
+
       stopRolloutPlanFallback = () => {
-        if (timer) clearInterval(timer);
-        stopped = true;
+        if (timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+        poller.stop();
       };
 
       void (async () => {
+        let rolloutPath: string;
         try {
           rolloutPath = await this.findRolloutPath(threadId, sessionRolloutPath, sessionCodexHome ?? undefined);
         } catch (e) {
@@ -10997,10 +10984,11 @@ assertRouteCurrent();
           });
           return;
         }
-        if (stopped) return;
-        await poll(false);
-        if (stopped) return;
-        timer = setInterval(() => void poll(true), 500);
+        if (poller.isStopped()) return;
+        poller.setPath(rolloutPath);
+        await poller.poll(false);
+        if (poller.isStopped()) return;
+        timer = setInterval(() => void poller.poll(true), 500);
       })();
     };
 
@@ -12591,6 +12579,7 @@ assertRouteCurrent();
             previousTotal: previousTotal?.totalTokens ?? null,
             cumulativeTotal: cumulativeTotal.totalTokens,
           });
+          if (totalInput > 0) return;
         }
         const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now());
         if (stormDecision?.escalate) {

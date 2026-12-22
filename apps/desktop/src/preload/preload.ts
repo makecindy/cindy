@@ -15,10 +15,11 @@ import { createSoftwareCompositingSubscription } from './softwareCompositing';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createIpcFanOut, type IpcCallback } from './ipcFanOut';
 import { createVoiceInputBridge } from './voiceInputBridge';
+import { createWallpaperOcclusionBridge } from './wallpaperOcclusion';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
-import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
+import { createTaskMigrationBridge } from './taskMigration';
 import type { PluginModelSelection } from '@cindy/device-link';
 import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../shared/worktreeRecycle';
 import type { ConfirmedGhostUninstall, GhostControlPointCandidate, GhostControlPointInfo, GhostPickerModel, GhostStartTaskPointData, GhostStartTaskRouteResult } from '../shared/ghost';
@@ -308,6 +309,12 @@ import {
   type SidebarSettingsSnapshot,
 } from '../shared/sidebarSettings';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush';
+import {
+  isGuestAdoptionProgress,
+  type GuestAdoptionOffer,
+  type GuestAdoptionProgress,
+  type GuestAdoptionRequest,
+} from '../shared/guestAdoption';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 import type { UtilityTextFailure } from '../shared/utilityTextResult';
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
@@ -359,6 +366,7 @@ import {
 import type {
   SidebarTabReturnedPayload,
   SidebarTabWindowFocusOptions,
+  SidebarTabWindowFocusResult,
   SidebarTabWindowOpenRequest,
   SidebarTabWindowsState,
 } from '../shared/sidebarTabWindow';
@@ -514,6 +522,7 @@ type TelegramBotStatusWire =
 
 
 const fanOutLocalDbRuntimeCorruption = createIpcFanOut('local-db:runtime-corruption');
+const fanOutLocalDbGuestAdoptionProgress = createIpcFanOut('local-db:guest-adoption-progress');
 const fanOutUpdateStatus = createIpcFanOut('update-status');
 const fanOutHostBotReadStateChanged = createIpcFanOut('local-db:bots:read-state:changed');
 const fanOutSkillhubLocalStateChanged = createIpcFanOut('skillhub:local-state-changed');
@@ -2178,8 +2187,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setDetached: (
       detached: boolean,
       handoff?: RsbWindowTabHandoff,
+      phase?: import('../shared/sidebarTabWindow.js').SidebarReturnPhase,
     ): Promise<{ detached: boolean; lastOpen: boolean; open: boolean }> =>
-      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff),
+      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff, ...(phase ? [phase] : [])),
     getContext: (): Promise<RsbWindowContext | null> =>
       ipcRenderer.invoke('maker:rsb-window:get-context'),
     ready: (): Promise<void> => ipcRenderer.invoke('maker:rsb-window:ready'),
@@ -2213,7 +2223,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     open: (request: SidebarTabWindowOpenRequest): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:open', request),
-    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<SidebarTabWindowFocusResult | void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     closeForTab: (tabId: string): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:close-for-tab', tabId),
@@ -4390,6 +4400,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     limitMb?: number;
   }> => ipcRenderer.invoke('text-file:read-preview', params),
 
+  listFileOpeners: (filePath: string) => ipcRenderer.invoke('shell:list-file-openers', filePath),
+  openWithPlugin: (filePath: string, instanceId: string) =>
+    ipcRenderer.invoke('shell:open-with-plugin', filePath, instanceId),
   openPath: (filePathOrUrl: string) =>
     invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl),
 
@@ -4952,6 +4965,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }): Promise<{
       success: boolean;
       error?: string;
+      protectionComplete?: boolean;
       zeroRef: { count: number; bytes: number; hashes: string[]; protectedCount: number };
       cache: {
         totalBytes: number;
@@ -5038,6 +5052,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke('toggle-fullscreen'),
 
   onWindowHiddenChange: fanOutWindowHiddenChange,
+  ...(process.platform === 'darwin'
+    ? { onWallpaperOcclusionChange: createWallpaperOcclusionBridge() }
+    : {}),
 
   onWindowNavigationGesture: (
     callback: (event: WindowNavigationGestureEvent) => void,
@@ -5146,8 +5163,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_HOST_UPDATE, request),
     confirmSkillMutation: (deviceId: string, operationId: string): Promise<import('../shared/remoteSkills').RemoteSkillReceipt> => ipcRenderer.invoke('device-link:confirm-skill-mutation', { deviceId, operationId }),
     pickPluginPackage: (deviceId: string): Promise<{ attachment: string } | null> => ipcRenderer.invoke('device-link:pick-plugin-package', deviceId),
-    taskMigration: (deviceId: string | null, request: import('@cindy/device-link').TaskMigrationRequest): Promise<import('@cindy/device-link').TaskMigrationView> =>
-      ipcRenderer.invoke(TASK_MIGRATION_LOCAL_CHANNEL, deviceId, request),
+    taskMigration: createTaskMigrationBridge(ipcRenderer),
     getState: (): Promise<{
       remoteControlEnabled: boolean;
       remoteTerminalEnabled?: boolean;
@@ -5563,7 +5579,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       id: string,
     ): Promise<{
       ok: true;
-      daemonRestart: { ok: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
+      daemonRestart: { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
     }> => ipcRenderer.invoke('maker:remote-ssh:sync-codex-auth', { id }),
 
     listLocalKeys: (): Promise<{
@@ -5744,6 +5760,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       patch: Record<string, string | null>,
     ): Promise<{ prefs: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:shared-prefs-set', { workspace, patch }),
+    listFeishuGroups: (appId: string): Promise<{ groups: unknown; hook?: unknown }> =>
+      ipcRenderer.invoke('maker:hook-control:feishu-groups-list', { appId }),
+    setFeishuGroupSettings: (appId: string, settings: import('../shared/feishuGroupSettings').FeishuGroupSettings): Promise<{ hook: unknown }> =>
+      ipcRenderer.invoke('maker:hook-control:feishu-group-settings-set', { appId, settings }),
     getTelegramBehavior: (bindingId: string): Promise<{ behavior: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:telegram-behavior-get', { bindingId }),
     setTelegramBehavior: (
@@ -6130,11 +6150,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fanOutLocalDbRuntimeCorruption((data) => {
         if (isDataOwnerPushStamp(data)) callback(data);
       }),
+    onGuestAdoptionProgress: (callback: (progress: GuestAdoptionProgress) => void) =>
+      fanOutLocalDbGuestAdoptionProgress((data) => {
+        if (isGuestAdoptionProgress(data)) callback(data);
+      }),
     ensureReady: (
       userId: string,
       recovery?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
-    ): Promise<{ ready: true } | { ready: false; error: { code: string; message: string } }> =>
-      ipcRenderer.invoke('local-db:ensure-ready', userId, recovery),
+      guestAdoption?: GuestAdoptionRequest,
+    ): Promise<
+      | { ready: true }
+      | { ready: false; error: { code: string; message: string } }
+      | { ready: false; guestAdoption: GuestAdoptionOffer }
+    > =>
+      guestAdoption === undefined
+        ? ipcRenderer.invoke('local-db:ensure-ready', userId, recovery)
+        : ipcRenderer.invoke('local-db:ensure-ready', userId, recovery ?? null, guestAdoption),
     databaseSizeWarning: {
       getSettings: (): Promise<{
         thresholdGiB: number;
@@ -6175,6 +6206,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         input: import('../shared/localDbMaintenance').DbSlimmingScheduleInput,
       ): Promise<import('../shared/localDbMaintenance').DbSlimmingScheduleResult> =>
         ipcRenderer.invoke('local-db:maintenance:schedule', input),
+      restartOutcome: (
+        attempt: string,
+      ): Promise<import('../shared/localDbMaintenance').DbSlimmingRestartOutcomeResult> =>
+        ipcRenderer.invoke('local-db:maintenance:restart-outcome', attempt),
       getLastResult: (): Promise<import('../shared/localDbMaintenance').DbSlimmingResult | null> =>
         ipcRenderer.invoke('local-db:maintenance:last-result'),
       openLastBackupDirectory: (): Promise<{ opened: boolean }> =>
@@ -6278,8 +6313,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
           botId: string,
         ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationStatus> =>
           ipcRenderer.invoke('local-db:bots:workspace-migration:cancel', botId),
-        restart: (botId: string): Promise<{ relaunching: boolean }> =>
+        restart: (
+          botId: string,
+        ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartResult> =>
           ipcRenderer.invoke('local-db:bots:workspace-migration:restart', botId),
+        restartOutcome: (
+          attempt: string,
+        ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartOutcomeResult> =>
+          ipcRenderer.invoke('local-db:bots:workspace-migration:restart-outcome', attempt),
         getStartupProgress: (): Promise<
           import('../shared/workspaceMigration').WorkspaceMigrationStartupProgress | null
         > => ipcRenderer.invoke('local-db:bots:workspace-migration:startup-progress'),
@@ -7205,7 +7246,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }> => ipcRenderer.invoke('maker:session-background-tasks:list', sessionId),
     providerOAuthLogin: (
       providerId: string,
-      options?: { ownerId?: string; method?: 'browser' | 'device' },
+      options?: { ownerId?: string; method?: 'browser' | 'device' | 'local' },
     ): Promise<{ ok: boolean; reason?: string }> =>
       ipcRenderer.invoke('maker:provider:oauth:login', providerId, options),
     providerOAuthLogout: (

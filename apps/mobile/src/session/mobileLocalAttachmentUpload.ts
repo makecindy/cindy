@@ -2,6 +2,7 @@ import { i18n } from '@/i18n';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import type { MobileImagePreprocessInput, MobileImagePreprocessOutput } from '@/session/mobileImagePreprocess';
 import type { AnnotationStroke } from '@/session/imageAnnotationModel';
+import { pendingUploadProgressPercent } from '@/session/attachments';
 import { registerAdoptedInFlightUpload } from './inFlightUploadAdoption';
 import { MobileImageWorkCancelledError } from './mobileImageWorkQueue';
 
@@ -48,6 +49,13 @@ export interface PendingLocalAttachmentUpload {
   sourceId?: string;
   failed?: boolean;
   retryableFailure?: boolean;
+  progress?: PendingLocalAttachmentUploadProgress;
+  uploaded?: boolean;
+}
+
+export interface PendingLocalAttachmentUploadProgress {
+  loaded: number;
+  total: number;
 }
 
 export interface MobileLocalAttachmentUploadDeps {
@@ -57,7 +65,14 @@ export interface MobileLocalAttachmentUploadDeps {
   upload(
     candidate: { name: string; size: number; mimeType?: string; sharedTaskId?: string; deviceId?: string },
     fileUri: string,
-    opts: { token: string; signal?: AbortSignal; alreadySnapshotted?: boolean; isAdopted?: () => boolean },
+    opts: {
+      token: string;
+      signal?: AbortSignal;
+      alreadySnapshotted?: boolean;
+      isAdopted?: () => boolean;
+      onProgress?: (loaded: number, total: number) => void;
+      restartProgress?: () => (loaded: number, total: number) => void;
+    },
   ): Promise<RemoteSerializedAttachment>;
   discard(attachment: RemoteSerializedAttachment, token?: string | null): void;
   onPendingChange(pending: readonly PendingLocalAttachmentUpload[]): void;
@@ -136,6 +151,8 @@ interface UploadTask {
   token: string | Promise<string | null>;
   state: 'queued' | 'preparing' | 'prepared' | 'uploading' | 'failed';
   retryableFailure?: boolean;
+  progress?: PendingLocalAttachmentUploadProgress;
+  uploaded?: boolean;
   discarded: boolean;
   claimed: boolean;
   abort: AbortController;
@@ -199,6 +216,8 @@ export function createMobileLocalAttachmentUploadController(
         sourceId: task.candidate.sourceId,
         failed: task.state === 'failed' || undefined,
         retryableFailure: task.state === 'failed' && task.retryableFailure ? true : undefined,
+        progress: task.state === 'uploading' && task.progress ? { ...task.progress } : undefined,
+        uploaded: task.state === 'uploading' && task.uploaded ? true : undefined,
       });
     }
     deps.onPendingChange(pending);
@@ -500,6 +519,26 @@ export function createMobileLocalAttachmentUploadController(
     const ready = task.readyToUpload;
     let uploadedAttachment: RemoteSerializedAttachment | undefined;
     const uploadToken = ready?.token ?? null;
+    let reportingProgress = false;
+    let progressSegment = 0;
+    const progressReporter = (segment: number) => (loaded: number, total: number) => {
+      if (segment !== progressSegment || !reportingProgress || disposed || task.discarded || signal.aborted) return;
+      const next = { loaded: Math.min(loaded, total), total };
+      const percent = pendingUploadProgressPercent(next);
+      if (percent === pendingUploadProgressPercent(task.progress)) return;
+      task.progress = percent === null ? undefined : next;
+      if (!task.claimed) notifyPending();
+    };
+    const restartProgress = () => {
+      progressSegment += 1;
+      if (reportingProgress && task.progress) {
+        task.progress = undefined;
+        if (!disposed && !task.discarded && !task.claimed) notifyPending();
+      }
+      return progressReporter(progressSegment);
+    };
+    task.progress = undefined;
+    task.uploaded = false;
     try {
       if (!ready || task.discarded || disposed) {
         outcome = 'discarded';
@@ -508,10 +547,13 @@ export function createMobileLocalAttachmentUploadController(
       if (signal.aborted) onAbort();
       const { token, prepared, source, size } = ready;
       clearTimeout(timer);
+      reportingProgress = true;
       const uploadOpts = {
         token,
         signal,
         isAdopted: () => task.adopted === true,
+        onProgress: progressReporter(progressSegment),
+        restartProgress,
         ...(prepared.alreadySnapshotted ? { alreadySnapshotted: true } : {}),
       };
       const uploadPromise = deps.upload(
@@ -530,12 +572,15 @@ export function createMobileLocalAttachmentUploadController(
       const attachment = uploadedAttachment = await step(uploadPromise, (late) => {
         if (!task.adopted) deps.discard(late, token);
       });
+      reportingProgress = false;
       if (task.adopted) {
         uploadedAttachment = undefined;
         outcome = 'discarded';
         return;
       }
       armTimeout();
+      task.uploaded = true;
+      if (!disposed && !task.discarded && !task.claimed && pendingUploadProgressPercent(task.progress) !== 100) notifyPending();
       if (task.handoff) await task.handoff.promise;
       if (task.adopted) {
         uploadedAttachment = undefined;
@@ -564,6 +609,8 @@ export function createMobileLocalAttachmentUploadController(
         }
       }
     } catch (err) {
+      reportingProgress = false;
+      task.progress = undefined;
       if (!task.adopted && uploadedAttachment) deps.discard(uploadedAttachment, uploadToken);
       if (task.handoff) await task.handoff.promise;
       if (task.discarded || disposed || task.adopted) {
@@ -574,6 +621,9 @@ export function createMobileLocalAttachmentUploadController(
         outcome = 'failed';
       }
     } finally {
+      reportingProgress = false;
+      task.progress = undefined;
+      task.uploaded = false;
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
       if (task.handoff) await task.handoff.promise;

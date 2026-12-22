@@ -12,6 +12,7 @@ import {
   HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL,
   checkHostIpcArgs, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_NATIVE_INTERNAL_ENTRIES, HOST_IPC_ROUTE_ENTRIES } from '@cindy/maker-shared/host-ipc-native-internal';
 import { readHostEndpoint, requestHostStop } from '../src/control.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
 import { installSessionShareWindow, invokeSessionShareImport } from '../../desktop/src/main/session-share/sessionShareWindowCore.ts';
@@ -106,8 +107,17 @@ try {
 
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': endpoint.instanceId }), { status: 200, body: {
     protocol: HOST_IPC_PROTOCOL, instanceId: endpoint.instanceId, focusConfirmation: true,
-    entries: HOST_IPC_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
+    entries: HOST_IPC_ROUTE_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
   } });
+  for (const entry of HOST_IPC_NATIVE_INTERNAL_ENTRIES) {
+    assert.ok(!HOST_IPC_ENTRIES.includes(entry) && entry.nativeOnly === true, entry.channel);
+    assert.deepEqual(entry.audience, ['local'], entry.channel);
+    const unattached = await post(hostIpcPath(entry.channel), {
+      'x-cindy-host-instance': endpoint.instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+    }, { args: [{ ticket: 'e2e', planId: 'e2e', deviceId: 'e2e' }] });
+    assert.equal(unattached.status, 409, entry.channel);
+    assert.equal(unattached.body.error, 'owner_runtime_unavailable', entry.channel);
+  }
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH), { status: 428, body: { error: 'host_instance_required' } });
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': 'host-old' }),
     { status: 409, body: { error: 'host_instance_changed' } });
@@ -132,6 +142,8 @@ try {
     ['chat-attachment:cleanup', [['example.cmd.bin']]],
     ['chat-attachment:stage', [{ ...attachmentTransfer, purpose: 'chat-attachment:stage', sessionId: '',
       name: 'example.cmd', ext: '.cmd', mimeType: 'application/octet-stream' }]],
+    ['cindy-media:storage-cleanup', [{ scope: 'remote-media', draftUrls: [], zeroRefHashes: [], evictCacheHashes: [],
+      deadDirNames: [], cleanTmpFiles: false }]],
     ['desktop:remote-outbox:remove', [{ sessionId: 'e2e-session', clientId: 'e2e-input', kind: 'message' }]],
     ['desktop:remote-outbox:remove-session', ['e2e-session']],
     ['desktop:remote-outbox:upsert', [{ kind: 'message', sessionId: 'e2e-session', clientId: 'e2e-input' }]],
@@ -149,8 +161,12 @@ try {
     ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]],
     ['local-db:session-share:inspect', [{ start: true }]],
     ['local-db:session-share:unlock', [{ draftId: 'e2e-draft', password: 'e2e-secret' }]],
+    ['maker:compact-session', ['e2e-session', 'Keep the decision']],
     ['maker:cross-agent:convert', [[]]],
     ['maker:cross-agent:detect', [profile, 'codex']],
+    ['maker:fork', [{ version: 1, action: 'create', requestId: '6d3b8b1e-2f52-4d0a-9c5e-6f1d2a7b9c01',
+      sourceSessionId: 'e2e-session', messageClientId: 'e2e-message' }]],
+    ['maker:fork-strip-encrypted', ['e2e-session']],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
     ['maker:input:clear-session', ['e2e-session']],
     ['maker:get-session-tree', ['e2e-session']],
@@ -159,6 +175,9 @@ try {
     ['maker:input:set-interaction-lock', ['e2e-session', 'composer', true]],
     ['maker:input:update-content', ['e2e-session', 'e2e-input', { clientId: 'e2e-input', text: 'edited' }]],
     ['maker:rewind:preview', ['e2e-session', 'e2e-input']],
+    ['maker:navigate-session-tree', ['e2e-session', 'e2e-entry', { summarize: false }]],
+    ['maker:rewind:commit', ['e2e-session', 'e2e-input', { stopIfRunning: true, confirmedBatchClientIds: ['e2e-input'] }]],
+    ['maker:side-chat:v1', ['e2e-session']],
   ]);
   const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
   const modelConnection = randomUUID();
@@ -181,6 +200,13 @@ try {
   await assert.rejects(pinnedProxy.invoke(moveEntry, ['e2e-session', 'e2e-input', 0]), { code: 'OWNER_CHANGED' });
   assert.deepEqual(sent, []);
 
+  const groupId = randomUUID();
+  const avatar = 'https://avatars.invalid/avatar.png';
+  const cloudRoomCalls = new Map([
+    ['maker:chat-server:mask', [{ groupId }, { groupId, action: { type: 'stop' }, operationId: randomUUID() }]],
+    ['maker:chat-server:mentions', [{ groupId }, { groupId, readIds: [randomUUID()], operationId: randomUUID() }]],
+    ['maker:companion-avatar:resolve', [{ avatar }, { avatar, fetch: true }]],
+  ]);
   const forwardedEntries = HOST_IPC_ENTRIES.filter(entry => entry !== moveEntry);
   for (const entry of forwardedEntries) {
     if (isModelPageChannel(entry.channel)) {
@@ -197,7 +223,8 @@ try {
       assert.equal(denied.body.error, 'owner_runtime_unavailable', entry.channel);
       continue;
     }
-    const connectionProbeArgs = connectionArgs.get(entry.channel) ?? (entry === providerUpdate ? providerEditArgs : []);
+    const connectionProbeArgs = connectionArgs.get(entry.channel) ?? cloudRoomCalls.get(entry.channel)?.slice(0, 1)
+      ?? (entry === providerUpdate ? providerEditArgs : []);
     if (HOST_IPC_DOCUMENT_POLICY.requiresDocumentConnection(entry.channel, connectionProbeArgs)) {
       const requestsBefore = sent.length;
       const args = connectionProbeArgs;
@@ -228,6 +255,18 @@ try {
           currentOwner = signedOut();
         }
         connectionArgs.delete(entry.channel);
+      } else if (cloudRoomCalls.has(entry.channel)) {
+        await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'INVALID_PARAMS' }, entry.channel);
+        for (const input of cloudRoomCalls.get(entry.channel)) {
+          assert.equal(checkHostIpcArgs(entry, [input]), null, entry.channel);
+          await assert.rejects(pinnedProxy.invoke(entry, [input], modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
+          currentOwner = desktopOwner;
+          try {
+            await assert.rejects(pinnedProxy.invoke(entry, [input]), { code: 'PERMISSION_DENIED' }, entry.channel);
+            await assert.rejects(pinnedProxy.invoke(entry, [input], modelDocument), { code: 'CONNECTION_CANCELLED' }, entry.channel);
+          } finally { currentOwner = signedOut(); }
+        }
+        cloudRoomCalls.delete(entry.channel);
       } else if (entry.channel === 'maker:composer-draft:mutate') {
         await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'OWNER_CHANGED' }, entry.channel);
         currentOwner = desktopOwner;
@@ -275,6 +314,7 @@ try {
     }
   }
   assert.deepEqual([...connectionArgs.keys()], []);
+  assert.deepEqual([...cloudRoomCalls.keys()], []);
   {
     const requestsBefore = sent.length;
     const forwarded = [];

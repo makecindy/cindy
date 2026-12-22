@@ -3,9 +3,11 @@ import { realpathSync } from 'node:fs';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../../desktop/src/main/appSessionState.js';
 import type { ForgeOidcInstallConfirmFacts, ForgeOidcInstallConfirmPush } from '../../../../desktop/src/main/cindy-brain/forgeOidcInstallConfirmBridge.js';
+import { GhostConfirmSlot, type GhostConfirmShowParams } from '../../../../desktop/src/main/cindy-brain/confirmSlot.js';
 import { GhostFormSlot } from '../../../../desktop/src/main/cindy-brain/formSlot.js';
 import { GhostFormDialogBridge } from '../../../../desktop/src/main/cindy-brain/ghostFormDialogBridge.js';
 import { GhostModelPicker, isGhostCardModelRouteAvailable } from '../../../../desktop/src/main/cindy-brain/ghostModelPicker.js';
+import { createPluginLiveScreens } from './pluginLiveScreensCore.js';
 import type { PluginOperation } from '../../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { createPluginWindowReplies, resolvePluginWindowReply, type WindowReplyTarget } from '../../../../desktop/src/main/cindy-brain/pluginWindowRepliesCore.js';
 import type { RuntimePluginHostPorts } from '../../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
@@ -14,13 +16,13 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import { PLUGIN_PUBLISHER_CONFIRM_CHANNEL, PLUGIN_PUBLISHER_PROGRESS_CHANNEL } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { GHOST_CONFIRM_TIMEOUT_MS, type InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
+import { GHOST_CONFIRM_TIMEOUT_MS, type GhostPipeConfirmResult, type InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
 import { GHOST_FORM_TIMEOUT_MS, type GhostPipeFormResult } from '../../../../desktop/src/shared/ghostForm.js';
-import { installedGhostMutationTargetToken, parsePluginInstanceId } from '../../../../desktop/src/shared/pluginIdentity.js';
+import { installedGhostMutationTargetToken, installedGhostStoragePart, parsePluginInstanceId } from '../../../../desktop/src/shared/pluginIdentity.js';
 import type { PluginModelPickerResult } from '../../../../desktop/src/shared/pluginModelPicker.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
-import type { createHostConfirmations } from '../../host-confirmations.js';
+import type { createHostConfirmations, HostPromptDocumentTarget } from '../../host-confirmations.js';
 import { projectGhostRoster } from '../../plugins/roster-changed.js';
 import type { createHostPluginRuntime } from '../../plugins/runtime.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
@@ -31,7 +33,7 @@ const GHOST_UI_PROMPTS_CHANGED_CHANNEL = 'ghosts:ui-prompts-changed';
 type HostPluginRuntime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
 type HostConfirmationsHandle = Pick<
   ReturnType<typeof createHostConfirmations>,
-  'captureDocument' | 'installDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument'
+  'captureDocument' | 'installDocument' | 'confirmDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument'
 >;
 type AdmissionLease = DomainAdmissionLease & { assertDeliveryCurrent?(): void };
 
@@ -47,14 +49,15 @@ export interface PluginWindowPromptsRuntimeBinding {
 export interface HostPluginWindowPromptsPorts {
   confirmations: Pick<
     HostConfirmationsHandle,
-    'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument'
-  >;
+    'captureDocument' | 'confirmDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument'
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'selectMainPromptDocument'>>;
   admission: HostTaskWriteAdmissionDeps;
   lease(): AdmissionLease | null;
   readOwnerStamp?: () => HostIpcOwnerStamp | null;
   formTimeoutMs?: number;
   pickerTimeoutMs?: number;
   forgeConfirmTimeoutMs?: number;
+  confirmTimeoutMs?: number;
   now?: () => number;
   log?: {
     info(message: string, meta?: Record<string, unknown>): void;
@@ -63,6 +66,8 @@ export interface HostPluginWindowPromptsPorts {
 }
 
 export interface HostPluginWindowPrompts {
+  liveScreens?: ReturnType<typeof createPluginLiveScreens>;
+  resolveLiveScreen?(caller: HostIpcHandlerContext, raw: unknown): boolean;
   bindRuntime(binding: PluginWindowPromptsRuntimeBinding): () => void;
   handleFormRequest(id: string, payload: unknown): Promise<GhostPipeFormResult>;
   handleModelPickerRequest(
@@ -73,11 +78,17 @@ export interface HostPluginWindowPrompts {
   ): Promise<PluginModelPickerResult>;
   resolveForm(caller: HostIpcHandlerContext, raw: unknown): Promise<{ handled: boolean }>;
   resolveModelPicker(caller: HostIpcHandlerContext, raw: unknown): Promise<{ handled: boolean; accepted: boolean }>;
+  handleConfirmRequest(id: string, payload: unknown, isCurrent?: () => boolean): Promise<GhostPipeConfirmResult>;
   requestForgeOidcInstallConfirm(
     facts: ForgeOidcInstallConfirmFacts,
     guard?: { isCurrent?: () => boolean; signal?: AbortSignal },
   ): Promise<boolean>;
   resolveForgeOidcInstallConfirm(caller: HostIpcHandlerContext, raw: unknown): Promise<{ handled: boolean }>;
+  confirmInMainWindow(
+    ghost: InstalledGhost,
+    dialog: { message: string; confirmText: string; cancelText: string },
+    isCurrent: () => boolean,
+  ): Promise<boolean | null>;
   invalidatePlugin(id: string): void;
   invalidateAll(): void;
   close(): void;
@@ -108,6 +119,7 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
   const formTimeoutMs = ports.formTimeoutMs ?? GHOST_FORM_TIMEOUT_MS;
   const pickerTimeoutMs = ports.pickerTimeoutMs ?? Math.min(GHOST_CONFIRM_TIMEOUT_MS, 90_000);
   const forgeConfirmTimeoutMs = ports.forgeConfirmTimeoutMs ?? GHOST_CONFIRM_TIMEOUT_MS;
+  const confirmTimeoutMs = ports.confirmTimeoutMs ?? GHOST_CONFIRM_TIMEOUT_MS;
   const replies = createPluginWindowReplies(now);
   interface PendingForgeConfirm {
     readonly requestId: string;
@@ -137,6 +149,140 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
       }
     }
   }
+
+  interface OriginalPrompt {
+    readonly target: HostPromptDocumentTarget;
+    readonly registration: DocumentRegistration;
+    readonly connectionId: number;
+    readonly isReplyCurrent: () => boolean;
+    readonly release: () => void;
+  }
+
+  function captureOriginalPrompt(guard?: { isCurrent?: () => boolean; signal?: AbortSignal }, mainOnly = false): OriginalPrompt | null {
+    const readOwner = ports.readOwnerStamp ?? ports.admission.readOwnerStamp;
+    const bound = runtimeBinding;
+    const owner = readOwner();
+    const scope = activeOwnerScopeKey();
+    const dbOwner = getCurrentDbClientSnapshot();
+    const lease = ports.lease();
+    if (
+      closed
+      || !bound
+      || !bound.isAvailable()
+      || !owner?.dataOwnerId
+      || !matchesHostIpcOwnerStamp(owner, getActiveDataOwnerPushStamp())
+      || !dbOwner
+      || dbOwner.userId !== owner.dataOwnerId
+      || !lease
+      || guard?.signal?.aborted
+      || guard?.isCurrent?.() === false
+    ) {
+      return null;
+    }
+    const lifetime = new AbortController();
+    let writable: () => void;
+    try {
+      if (realpathSync.native(getUserDataDir()) !== lease.profile) return null;
+      writable = captureHostTaskWriteAdmission(ports.admission, { owner, signal: lifetime.signal });
+      writable();
+      lease.assertCurrent();
+    } catch {
+      return null;
+    }
+    const target = mainOnly ? ports.confirmations.selectMainPromptDocument?.() : ports.confirmations.selectPromptDocument();
+    if (!target || !matchesHostIpcOwnerStamp(target.registration.owner, owner)) return null;
+    const { registration, id: connectionId } = target;
+    const isReplyCurrent = () => {
+      const currentOwner = readOwner();
+      if (
+        closed
+        || runtimeBinding !== bound
+        || !bound.isAvailable()
+        || registration.signal.aborted
+        || ports.confirmations.documentConnectionId(registration) !== connectionId
+        || guard?.signal?.aborted
+        || guard?.isCurrent?.() === false
+        || !currentOwner
+        || !matchesHostIpcOwnerStamp(owner, currentOwner)
+        || !matchesHostIpcOwnerStamp(owner, getActiveDataOwnerPushStamp())
+        || scope !== activeOwnerScopeKey()
+        || getCurrentDbClientSnapshot() !== dbOwner
+        || ports.lease() !== lease
+      ) {
+        return false;
+      }
+      try {
+        writable();
+        lease.assertCurrent();
+        return realpathSync.native(getUserDataDir()) === lease.profile;
+      } catch {
+        return false;
+      }
+    };
+    return { target, registration, connectionId, isReplyCurrent, release: () => lifetime.abort() };
+  }
+
+  const confirmPending = new Map<string, Set<AbortController>>();
+  let confirmGuard: (() => boolean) | null = null;
+
+  function cancelConfirms(id?: string): void {
+    for (const [ghostId, pending] of [...confirmPending]) {
+      if (id !== undefined && ghostId !== id) continue;
+      for (const abort of [...pending]) abort.abort();
+    }
+  }
+
+  async function confirmOnOriginal(original: OriginalPrompt, params: GhostConfirmShowParams): Promise<boolean> {
+    const abort = new AbortController();
+    const pending = confirmPending.get(params.ghostId) ?? new Set<AbortController>();
+    confirmPending.set(params.ghostId, pending);
+    pending.add(abort);
+    const timeoutId = setTimeout(() => abort.abort(), confirmTimeoutMs);
+    timeoutId.unref?.();
+    const signal = AbortSignal.any([original.registration.signal, abort.signal]);
+    try {
+      return await ports.confirmations.confirmDocument({
+        registration: original.registration,
+        signal,
+        assertCurrent() {
+          if (signal.aborted || !original.isReplyCurrent()) expired();
+        },
+      }, {
+        ghostId: params.ghostId,
+        ghostName: params.ghostName,
+        ...(params.iconDataUrl ? { iconDataUrl: params.iconDataUrl } : {}),
+        body: params.body,
+        confirmText: params.confirmText,
+        cancelText: params.cancelText,
+        danger: params.danger,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+      pending.delete(abort);
+      if (!pending.size && confirmPending.get(params.ghostId) === pending) confirmPending.delete(params.ghostId);
+      original.release();
+    }
+  }
+
+  const confirmSlot = new GhostConfirmSlot({
+    beginOperation(id) {
+      const bound = runtimeBinding;
+      if (!bound || closed) throw new Error('Plugin confirm runtime is unavailable');
+      return bound.beginOperation(id);
+    },
+    getGhost(id) {
+      return isRuntimeAvailable() ? runtimeBinding?.getGhost(id) ?? null : null;
+    },
+    async showConfirm(params) {
+      const isCurrent = confirmGuard;
+      if (params.mobilePageId !== undefined) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
+      const original = captureOriginalPrompt(isCurrent ? { isCurrent } : undefined);
+      if (!original) throw new Error('没有可挂靠的宿主窗口');
+      return confirmOnOriginal(original, params);
+    },
+    now,
+    log: ports.log,
+  });
 
   const formBridge = new GhostFormDialogBridge({
     timeoutMs: formTimeoutMs,
@@ -353,7 +499,14 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
     return { registration, target, write, original };
   }
 
+  const liveScreens = createPluginLiveScreens(isCurrent => captureOriginalPrompt({ isCurrent }, true));
   return {
+    liveScreens,
+    resolveLiveScreen(caller, raw) {
+      const { registration, write } = captureReply(caller);
+      write();
+      return liveScreens.resolve(registration, raw);
+    },
     bindRuntime(binding) {
       if (closed) {
         return () => {};
@@ -362,9 +515,11 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
       return () => {
         if (runtimeBinding === binding) {
           runtimeBinding = null;
+          liveScreens.invalidate();
           formBridge.cancelAll();
           picker.cancel();
           cancelAllForgePending(true);
+          cancelConfirms();
         }
       };
     },
@@ -379,6 +534,17 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
         return Promise.resolve({ ok: false, errorCode: 'UNAVAILABLE', message: 'Plugin model picker runtime is unavailable' });
       }
       return picker.request(id, payload, () => isRuntimeAvailable() && (isCurrent?.() ?? true), signal);
+    },
+    handleConfirmRequest(id, payload, isCurrent) {
+      if (!isRuntimeAvailable()) {
+        return Promise.resolve({ ok: false, errorCode: 'UNAVAILABLE', message: 'Plugin confirm runtime is unavailable' });
+      }
+      confirmGuard = isCurrent ?? null;
+      try {
+        return confirmSlot.handleRequest(id, payload);
+      } finally {
+        confirmGuard = null;
+      }
     },
     async resolveForm(caller, raw) {
       const { registration, target, write, original } = captureReply(caller);
@@ -403,43 +569,9 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
       return { handled: result.handled === true, accepted: result.accepted === true };
     },
     requestForgeOidcInstallConfirm(facts, guard) {
-      const readOwner = ports.readOwnerStamp ?? ports.admission.readOwnerStamp;
-      const bound = runtimeBinding;
-      const owner = readOwner();
-      const scope = activeOwnerScopeKey();
-      const dbOwner = getCurrentDbClientSnapshot();
-      const lease = ports.lease();
-      if (
-        closed
-        || !bound
-        || !bound.isAvailable()
-        || !owner?.dataOwnerId
-        || !matchesHostIpcOwnerStamp(owner, getActiveDataOwnerPushStamp())
-        || !dbOwner
-        || dbOwner.userId !== owner.dataOwnerId
-        || !lease
-        || guard?.signal?.aborted
-        || guard?.isCurrent?.() === false
-      ) {
-        return Promise.reject(new Error('没有可挂靠的宿主窗口'));
-      }
-      const lifetime = new AbortController();
-      let writable: () => void;
-      try {
-        if (realpathSync.native(getUserDataDir()) !== lease.profile) {
-          return Promise.reject(new Error('没有可挂靠的宿主窗口'));
-        }
-        writable = captureHostTaskWriteAdmission(ports.admission, { owner, signal: lifetime.signal });
-        writable();
-        lease.assertCurrent();
-      } catch {
-        return Promise.reject(new Error('没有可挂靠的宿主窗口'));
-      }
-      const target = ports.confirmations.selectPromptDocument();
-      if (!target || !matchesHostIpcOwnerStamp(target.registration.owner, owner)) {
-        return Promise.reject(new Error('没有可挂靠的宿主窗口'));
-      }
-      const { registration, id: connectionId } = target;
+      const original = captureOriginalPrompt(guard);
+      if (!original) return Promise.reject(new Error('没有可挂靠的宿主窗口'));
+      const { target, registration, connectionId, isReplyCurrent } = original;
       const requestId = randomUUID();
       const payload: ForgeOidcInstallConfirmPush = {
         requestId,
@@ -447,33 +579,6 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
         ghostName: facts.ghostName,
         hosts: [...facts.hosts],
         ...(facts.purpose ? { purpose: facts.purpose } : {}),
-      };
-      const isReplyCurrent = () => {
-        const currentOwner = readOwner();
-        if (
-          closed
-          || runtimeBinding !== bound
-          || !bound.isAvailable()
-          || registration.signal.aborted
-          || ports.confirmations.documentConnectionId(registration) !== connectionId
-          || guard?.signal?.aborted
-          || guard?.isCurrent?.() === false
-          || !currentOwner
-          || !matchesHostIpcOwnerStamp(owner, currentOwner)
-          || !matchesHostIpcOwnerStamp(owner, getActiveDataOwnerPushStamp())
-          || scope !== activeOwnerScopeKey()
-          || getCurrentDbClientSnapshot() !== dbOwner
-          || ports.lease() !== lease
-        ) {
-          return false;
-        }
-        try {
-          writable();
-          lease.assertCurrent();
-          return realpathSync.native(getUserDataDir()) === lease.profile;
-        } catch {
-          return false;
-        }
       };
       return new Promise<boolean>((resolve, reject) => {
         let settled = false;
@@ -493,7 +598,7 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
           settled = true;
           const finalConfirmed = confirmed === true && isReplyCurrent();
           detach();
-          lifetime.abort();
+          original.release();
           forgePending.delete(requestId);
           replies.consume(registration, 'forge', requestId);
           if (dismiss && !registration.signal.aborted) {
@@ -513,7 +618,7 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
         if (!target.send('forge-oidc-install:confirm-request', payload)) {
           forgePending.delete(requestId);
           replies.consume(registration, 'forge', requestId);
-          lifetime.abort();
+          original.release();
           reject(new Error('没有可挂靠的宿主窗口'));
           return;
         }
@@ -547,22 +652,42 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
       }
       return { handled };
     },
+    async confirmInMainWindow(ghost, dialog, isCurrent) {
+      if (!isRuntimeAvailable()) return null;
+      const original = captureOriginalPrompt({ isCurrent }, true);
+      if (!original) return null;
+      return confirmOnOriginal(original, {
+        ghostId: installedGhostStoragePart(ghost),
+        ghostName: ghost.manifest.name,
+        ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
+        body: dialog.message,
+        confirmText: dialog.confirmText,
+        cancelText: dialog.cancelText,
+        danger: false,
+      });
+    },
     invalidatePlugin(id) {
+      liveScreens.invalidate(id);
       formBridge.invalidate(id);
       picker.cancel(id);
       cancelForgePendingForPlugin(id);
+      cancelConfirms(id);
     },
     invalidateAll() {
+      liveScreens.invalidate();
       formBridge.cancelAll();
       picker.cancel();
       cancelAllForgePending(true);
+      cancelConfirms();
     },
     close() {
       closed = true;
+      liveScreens.invalidate();
       runtimeBinding = null;
       formBridge.cancelAll();
       picker.cancel();
       cancelAllForgePending(true);
+      cancelConfirms();
     },
   };
 }
@@ -602,6 +727,9 @@ export function createWave4PluginConfirmationsCore(ports: Wave4PluginConfirmatio
   }
 
   return {
+    resolveLiveScreen(caller: HostIpcHandlerContext, raw: unknown) {
+      return ports.windowPrompts()?.resolveLiveScreen?.(caller, raw) ?? false;
+    },
     async requestTaskApproval(caller: HostIpcHandlerContext, id: unknown, capability?: unknown): Promise<{ granted: boolean }> {
       if (
         capability !== undefined

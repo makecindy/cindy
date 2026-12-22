@@ -5,6 +5,7 @@ import { fetch as expoFetch } from 'expo/fetch';
 import i18n from 'i18next';
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
+import { diagnosticNetworkType } from '@/device-link/diagnosticNetworkType';
 import { getAnalyticsConsentState, readPrivacyConsentPermission, subscribeAnalyticsConsent } from '@/analytics/analyticsConsentStore';
 import { APP_BINARY_VERSION, AUTH_REGION, IS_TESTFLIGHT_BUILD } from '@/config/env';
 import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
@@ -205,7 +206,7 @@ export function startMobileStructuredDiagnostics(): () => void {
   const unsubscribeCanary = subscribeCanaryChannel(() => diagnostics.refreshDefault());
   let network: { remove(): void } | undefined;
   const applyNetwork = (state: { isConnected?: boolean | null; isInternetReachable?: boolean | null; type?: unknown }) => {
-    networkType = normalizeNetworkType(state.type);
+    networkType = normalizeNetworkType(diagnosticNetworkType(state));
     diagnostics.setOnline(state.isConnected !== false && state.isInternetReachable !== false);
   };
   void import('expo-network').then(({ addNetworkStateListener, getNetworkStateAsync }) => {

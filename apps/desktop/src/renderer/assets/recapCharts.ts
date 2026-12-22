@@ -85,7 +85,7 @@ export function drawCompetition(
   b: Brush,
   story: Story,
   pos: number,
-  shareAt: (i: number) => number,
+  tokensAt: (i: number) => number,
   changes: string,
   shareLabel: string,
 ) {
@@ -109,11 +109,16 @@ export function drawCompetition(
   }
   const end = t.length - 1,
     f = pos / end;
+  const mix = pos - Math.floor(pos);
+  const shareAt = (id: number) =>
+    from.tokens && to.tokens
+      ? (from.modelTokens[id] / from.tokens) * (1 - mix) + (to.modelTokens[id] / to.tokens) * mix
+      : current.modelTokens[id] / current.tokens;
   const entries = current.top.map(({ model, tokens, rank, tied }) => ({
     id: model,
     name: models[model].name,
     amount: money(tokens),
-    label: pct(current.shares[model]),
+    label: pct(tokens / current.tokens),
     v: shareAt(model),
     color: trackColor(model),
     no: (tied ? '=' : '0') + rank,
@@ -131,7 +136,7 @@ export function drawCompetition(
     const start = hills ? Math.max(0, Math.floor(pos - window / 2)) : 0;
     const finish = hills ? Math.min(end, Math.ceil(pos + window / 2)) : end;
     const x = (i: number) => cursor + (i - pos) * spacing;
-    const y = (v: number) => (hills ? 234 - v * 121 : 170 - v * 69);
+    const y = (tokens: number) => (hills ? 234 : 170) - ((hills ? 121 : 69) * tokens) / story.timelineMax;
     c.save();
     c.beginPath();
     c.rect(L, 96, W, 145);
@@ -163,16 +168,16 @@ export function drawCompetition(
       for (let i = start; i <= finish; i++) {
         if (!t[i].tokens) continue;
         const left = i;
-        path.moveTo(x(i), y(t[i].shares[id]));
+        path.moveTo(x(i), y(t[i].modelTokens[id]));
         while (i < finish && t[i + 1].tokens) {
           i++;
-          path.lineTo(x(i), y(t[i].shares[id]));
+          path.lineTo(x(i), y(t[i].modelTokens[id]));
         }
-        if (i === left) path.lineTo(x(i) + 1, y(t[i].shares[id]));
+        if (i === left) path.lineTo(x(i) + 1, y(t[i].modelTokens[id]));
         if (hills) {
           path.lineTo(x(i), 240);
           path.lineTo(x(left), 240);
-        } else for (let j = i; j >= left; j--) path.lineTo(x(j), 340 - y(t[j].shares[id]));
+        } else for (let j = i; j >= left; j--) path.lineTo(x(j), 340 - y(t[j].modelTokens[id]));
         path.closePath();
       }
       c.globalAlpha *= hills ? 0.84 : 0.46;
@@ -183,9 +188,10 @@ export function drawCompetition(
       c.restore();
     }
     rect(cursor - 0.75, 99, 1.5, 142, paper);
-    entries.forEach(({ v, color }) => {
-      dot(cursor, y(v), 5, ink);
-      dot(cursor, y(v), 3.5, color);
+    entries.forEach(({ id, color }) => {
+      const height = y(tokensAt(id));
+      dot(cursor, height, 5, ink);
+      dot(cursor, height, 3.5, color);
     });
     c.restore();
     type(date(start), L, 255, 12, 650, muted);
@@ -197,8 +203,8 @@ export function drawCompetition(
       swap(j, hills);
       if (hills) {
         type(no + '   ' + name, x, 282, 15, 730, paper, max, align);
-        type(label, x, 316, 31, 740, color, max, align);
-        type(amount, x, 337, 13, 620, muted, max, align);
+        type(amount, x, 316, 21, 740, color, max, align);
+        type(label, x, 337, 13, 620, muted, max, align);
       } else {
         const yy = 282 + j * 29;
         c.save();
@@ -208,8 +214,8 @@ export function drawCompetition(
         c.restore();
         type(no, L + 16, yy, 13, 760, ink, 18, align);
         type(name, L + 39, yy, 17, 715, paper, W * 0.41);
-        type(amount, R - W * 0.215, yy, 13, 560, muted, W * 0.24, 'right');
-        type(label, R, yy, 20, 800, color, W * 0.19, 'right');
+        type(label, R - W * 0.315, yy, 13, 560, muted, W * 0.135, 'right');
+        type(amount, R, yy, 17, 800, color, W * 0.285, 'right');
       }
       c.restore();
     });
@@ -591,17 +597,14 @@ export function drawRanking(
       type(name, L + 35, y + 5, 16, 750, paper, W * 0.345);
       if (theme === 'mountains') {
         const series = story.timeline;
-        const max = series.reduce((a, d) => Math.max(a, d.shares[i]), 0);
-        if (max > 0) {
-          curve(
-            series.map((d, k) => [
-              mid + (W * 0.126 * k) / Math.max(1, series.length - 1),
-              y + h * 0.75 - (h * 1.6 * grow * d.shares[i]) / max,
-            ]),
-            color,
-            1,
-          );
-        }
+        curve(
+          series.map((d, k) => [
+            mid + (W * 0.126 * k) / Math.max(1, series.length - 1),
+            y + h * 0.75 - (h * 1.6 * grow * d.modelTokens[i]) / story.timelineMax,
+          ]),
+          color,
+          1,
+        );
       } else if (theme === 'prism') {
         const dx = v * W * 0.065;
         curve(

@@ -31,7 +31,7 @@ export async function createRecapMovie(
     }),
   );
   const storyWidth = narrow ? w : 496;
-  const chart = !thumbnail && data.story ? buildStoryChart(data.story.timeline, storyWidth) : undefined;
+  const chart = !thumbnail && data.story ? buildStoryChart(data.story, storyWidth) : undefined;
   const logo =
     logos[theme === 'story' || theme === 'prism' || theme === 'vinyl' || theme === 'train' ? 0 : 1];
   const visual =

@@ -9,11 +9,13 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn(),
   logout: vi.fn(),
   toastError: vi.fn(),
+  schedules: [] as Array<{ status: string; source?: string }>,
 }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? key,
+    t: (key: string, options?: { defaultValue?: string; count?: number }) =>
+      options?.defaultValue ?? (options?.count !== undefined ? `${key}:${options.count}` : key),
   }),
 }));
 
@@ -29,9 +31,41 @@ vi.mock('@/lib/toast', () => ({
   toast: { error: mocks.toastError },
 }));
 
+vi.mock('@/features/scheduler/lib/schedulerTransport', () => ({
+  listSchedulesOnDevice: async () => mocks.schedules,
+}));
+
 describe('useLogout', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.schedules.length = 0;
+  });
+
+  it('says how many schedules pause when there are active ones', async () => {
+    mocks.confirm.mockResolvedValue(false);
+    mocks.schedules.push({ status: 'active' }, { status: 'active' }, { status: 'active' }, { status: 'expired' });
+    const { result } = renderHook(() => useLogout());
+
+    await act(async () => {
+      await result.current.handleLogout();
+    });
+
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ description: 'logic.confirm.logoutScheduleDescription:3' }),
+    );
+  });
+
+  it('keeps the plain sign-out question when no schedule would pause', async () => {
+    mocks.confirm.mockResolvedValue(false);
+    const { result } = renderHook(() => useLogout());
+
+    await act(async () => {
+      await result.current.handleLogout();
+    });
+
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ description: 'logic.confirm.logoutDescription' }),
+    );
   });
 
   it('does not log out when confirmation is cancelled', async () => {

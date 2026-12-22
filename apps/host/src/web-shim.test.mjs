@@ -161,6 +161,17 @@ test('browser local entry is unavailable without querying Host auth', async () =
   assert.equal(b.calls.length, 0);
 });
 
+test('browser splash skips the optional Host migration observer and can clean up startup progress', async () => {
+  const { api, calls, window } = browser();
+  const migration = api.localDb.migration;
+  assert.equal(migration.observeHost, undefined);
+  const unsubscribe = migration.onStartupProgress(() => {});
+  assert.equal(await migration.getStartupProgress(), null);
+  unsubscribe();
+  assert.equal(calls.length, 0);
+  assert.equal(window.__cindyRpcFailures?.length ?? 0, 0);
+});
+
 test('initializing auth preserves the actual Host auth verdict', async () => {
   for (const state of [
     { user: { id: 'test-user' }, mode: 'cloud', canEnterApp: true },
@@ -248,6 +259,17 @@ test('unsupported web actions cannot report a successful save or execution', asy
     await assert.rejects(action(), { code: 'HOST_CHANNEL_UNSUPPORTED' });
   }
   assert.equal(b.calls.length, 0);
+});
+
+test('buddy list and profile reads route through the Host buddy endpoints', async () => {
+  const b = browser((url, body) => (url === '/api/bots/list' ? [{ id: 'bot-1', name: 'Mochi' }] : { id: body.botId, name: 'Mochi' }));
+  const query = { lastReadAtByBotId: { 'bot-1': 5 }, locale: 'zh-CN' };
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.bots.list(query))), [{ id: 'bot-1', name: 'Mochi' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.bots.get('bot-1'))), { id: 'bot-1', name: 'Mochi' });
+  assert.deepEqual(JSON.parse(JSON.stringify(b.calls.map(({ url, body }) => ({ url, body })))), [
+    { url: '/api/bots/list', body: query },
+    { url: '/api/bots/get', body: { botId: 'bot-1' } },
+  ]);
 });
 
 test('the model groups API routes through the Host contract endpoints', async () => {

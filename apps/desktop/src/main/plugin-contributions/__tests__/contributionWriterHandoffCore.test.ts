@@ -62,7 +62,7 @@ it('signs the handoff only after accepted IPC, device and AI writes settle and t
     dataOwnerId: 'owner-1', ownerGeneration: 3, ...account, challenge, journalDigest: contributionJournalDigest(ports().journalFile()) });
   expect(sealed!.journalDigest).not.toBe('none');
   expect(verified(sealed!)).toBe(true);
-  expect(JSON.parse(fs.readFileSync(ports().markerFile(), 'utf8'))).toEqual(sealed);
+  expect(JSON.parse(fs.readFileSync(ports().markerFile(), 'utf8'))).toEqual({ version: 2, receipt: sealed, host: null });
   expect(() => handoff.enter()).toThrow('Contribution writes moved to the execution Host');
 });
 
@@ -95,20 +95,39 @@ it('reopens writers without leaving a receipt when the original window retires d
   handoff.enter()();
 });
 
-it('releases after a Host exit only for the receipt instance, and an unreadable marker only once no Host remains', async () => {
-  const handoff = createContributionWriterHandoff(ports());
+it('releases on a Host exit notice only when the receipt Host is proven gone, and never for an unreadable marker', async () => {
+  const proof = { gone: false, checked: [] as Array<[string, unknown]> };
+  const host = {
+    witness: (instance: string) => (instance === 'host-1' ? { pid: 4242, scope: 'b'.repeat(64) } : null),
+    exited: (receipt: ContributionHandoffReceipt, held: unknown) => { proof.checked.push([receipt.instance, held]); return proof.gone; },
+  };
+  const handoff = createContributionWriterHandoff({ ...ports(), host });
   await handoff.seal(window(), account, challenge);
+  expect(JSON.parse(fs.readFileSync(ports().markerFile(), 'utf8')).host).toEqual({ pid: 4242, scope: 'b'.repeat(64) });
+  expect(handoff.hostExited('host-1')).toBe(false);
+  expect(() => handoff.enter()).toThrow('Contribution writes moved to the execution Host');
   expect(handoff.hostExited('host-2')).toBe(false);
-  expect(handoff.hostExited('host-1')).toBe(true);
-  handoff.enter()();
-  fs.writeFileSync(ports().markerFile(), '{"version":1');
-  const corrupt = createContributionWriterHandoff(ports());
+  proof.gone = true;
+  expect(handoff.hostExited('host-2')).toBe(false);
+  const restarted = createContributionWriterHandoff({ ...ports(), host });
+  restarted.enter()();
+  expect(proof.checked.at(-1)).toEqual(['host-1', { pid: 4242, scope: 'b'.repeat(64) }]);
+  expect(fs.existsSync(ports().markerFile())).toBe(false);
+
+  fs.mkdirSync(path.dirname(ports().markerFile()), { recursive: true });
+  fs.writeFileSync(ports().markerFile(), '{"version":2');
+  const corrupt = createContributionWriterHandoff({ ...ports(), host });
   expect(() => corrupt.enter()).toThrow('Contribution writes moved to the execution Host');
-  expect(corrupt.current().receipt).toBeNull();
-  expect(corrupt.hostExited('host-1')).toBe(false);
+  expect(corrupt.hostExited()).toBe(false);
   expect(corrupt.handback({ version: 1, handoffId: 'handoff-1', instance: 'host-1', drained: true })).toBe(false);
-  expect(corrupt.hostExited()).toBe(true);
-  corrupt.enter()();
+  expect(() => corrupt.enter()).toThrow('Contribution writes moved to the execution Host');
+});
+
+it('refuses to seal when the attached Host endpoint does not vouch for the receipt instance', async () => {
+  const handoff = createContributionWriterHandoff({ ...ports(), host: { witness: () => null, exited: () => true } });
+  await expect(handoff.seal(window(), account, challenge)).rejects.toThrow('The execution Host identity could not be verified');
+  expect(fs.existsSync(ports().markerFile())).toBe(false);
+  handoff.enter()();
 });
 
 it.each([

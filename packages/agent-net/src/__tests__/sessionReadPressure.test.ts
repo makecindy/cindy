@@ -252,6 +252,36 @@ it.each(['relay', null] as const)('observes a late direct route after %s without
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each(['direct', 'route', 'session', 'closed', 'progress', 'scoped', 'late timer', 'short budget'] as const)(
+  'does not report a stale or ineligible control handshake (%s)', async change => {
+    const { links, session, relay, direct, switchToDirect, replace, calls } = setup(change === 'direct' ? 'direct' : 'relay');
+    const peer = change === 'scoped' ? providerShareHostPeer('share', 'host') : 'peer';
+    let accept!: () => void;
+    session.open = () => new Promise(resolve => { accept = () => resolve({}); });
+    const opened = links.openLink(peer, {}, change === 'short budget' ? 4000 : 30_000).catch(error => error);
+    try {
+      if (change === 'route') switchToDirect();
+      if (change === 'session') replace();
+      if (change === 'closed') links.closeLink(peer, 'user');
+      if (change === 'progress') {
+        await vi.advanceTimersByTimeAsync(50);
+        const request = links.invoke(peer, resources);
+        calls[0]!.respond('ok');
+        await request;
+      }
+      if (change === 'late timer') vi.spyOn(performance, 'now').mockReturnValue(15_000);
+      await vi.advanceTimersByTimeAsync(4500);
+      expect(relay).not.toHaveBeenCalled();
+      expect(direct).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      accept();
+      await opened;
+      links.stop();
+    }
+  },
+);
+
 it.each(['unchanged', 'route', 'session'])('attributes a timeout only to the original session and route (%s)', async change => {
   const { links, calls, direct, relay, switchToDirect, replace } = setup();
   const request = links.invoke('peer', catalog, 10000).catch(error => error);
@@ -317,5 +347,88 @@ it('coalesces ordinary route waits and releases every independent budget on stop
   expect(short).not.toBe(pending);
   links.stop();
   await Promise.all([pending, short, other]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('probes a stalled parallel direct file read once, preserving the outstanding requests and other sessions', async () => {
+  const { links, calls, direct, relay, session } = setup('direct');
+  const block = (offset: number) => links.invoke('peer', { channel: 'device-link:file-peer',
+    args: [{ action: 'stream-read', connection: 'c', ticket: 't', offset, maxBytes: 262144 }] }, 30_000);
+  const reads = [block(0), block(262144), block(524288), block(786432)];
+  try {
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(direct).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(direct.mock.calls).toEqual([['peer']]);
+    expect(relay).not.toHaveBeenCalled();
+    expect(session.cancelRequest).not.toHaveBeenCalled();
+    expect(session.close).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(4);
+  } finally {
+    calls.forEach(c => c.respond('done'));
+    await Promise.all(reads);
+    links.stop();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('does not probe a single background block or submit another request when a foreground block stalls', async () => {
+  const { links, calls, direct, session } = setup('direct');
+  const payload = { channel: 'device-link:file-peer', args: [{ action: 'stream-read', connection: 'c', ticket: 't', offset: 0, maxBytes: 65536 }] };
+  try {
+    for (const background of [true, false]) {
+      const read = links.invoke('peer', payload, 30_000, { background });
+      await vi.advanceTimersByTimeAsync(7_999);
+      expect(direct).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15_001);
+      expect(direct).toHaveBeenCalledTimes(background ? 0 : 1);
+      calls.at(-1)!.respond('ok');
+      await expect(read).resolves.toMatchObject({ ok: true });
+    }
+    expect(calls).toHaveLength(2);
+    expect(session.cancelRequest).not.toHaveBeenCalled();
+    expect(session.close).not.toHaveBeenCalled();
+  } finally { links.stop(); }
+});
+
+it('does not reroute a file read that keeps making progress or a lone block within the grace period', async () => {
+  const { links, calls, direct, relay } = setup('direct');
+  const read = (i: number) => links.invoke('peer', { channel: 'device-link:file-peer',
+    args: [{ action: 'stream-read', connection: 'c', ticket: 't', offset: i * 262144, maxBytes: 262144 }] }, 30_000);
+  const reads = [read(0), read(1), read(2), read(3)];
+  try {
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(3000);
+      calls[i]!.respond('result');
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(direct).not.toHaveBeenCalled();
+    expect(relay).not.toHaveBeenCalled();
+  } finally {
+    calls.forEach(c => c.respond('result'));
+    await Promise.all(reads);
+    links.stop();
+  }
+});
+
+it.each(['relay', 'replace', 'stop', 'outbound'] as const)('forgets a pending parallel file stall after %s', async change => {
+  const { links, calls, direct, relay, replace, switchToRelay } = setup('direct');
+  const reads = [0, 1].map(index => links.invoke('peer', { channel: 'device-link:file-peer',
+    args: [{ action: 'stream-read', connection: 'c', ticket: 't', offset: index * 262144, maxBytes: 262144 }] }, 30_000));
+  try {
+    await vi.advanceTimersByTimeAsync(2000);
+    if (change === 'relay') switchToRelay();
+    if (change === 'replace') replace();
+    if (change === 'stop') links.stop();
+    if (change === 'outbound') links.closeLink('peer', 'user', 'outbound');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(direct).not.toHaveBeenCalled();
+    expect(relay).not.toHaveBeenCalled();
+  } finally {
+    calls.forEach(c => c.respond('done'));
+    await Promise.allSettled(reads);
+    links.stop();
+  }
   expect(vi.getTimerCount()).toBe(0);
 });

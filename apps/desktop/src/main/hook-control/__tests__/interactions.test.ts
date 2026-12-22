@@ -232,7 +232,7 @@ describe('挂起注册表', () => {
 });
 
 it.each(['once', 'session'])('page scope %s controls the existing Hook answer choices', scope => {
-  const result = composeInteractionCard({ kind: 'permission', requestId: 'page', toolName: 'MCP App: edit', input: {},
+  const result = composeInteractionCard({ kind: 'permission', requestId: 'page', toolName: 'Interactive view: edit', input: {},
     metadata: { mcpApp: { scope } }, suggestions: scope === 'session' ? [{ destination: 'session' }] : undefined })!;
   expect(result.card.buttons.some(button => button.id === 'perm:always')).toBe(scope === 'session');
   expect(result.decisions.has('perm:always')).toBe(scope === 'session');

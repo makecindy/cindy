@@ -523,6 +523,7 @@ import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
 import type { AgentKind } from '@cindy/model-providers/types';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
+import { getCachedProviderShareCatalogs } from '@/device-link/providerShareCatalogCache';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
@@ -532,6 +533,7 @@ import {
   hostModelGroupRowEffort,
   hostModelGroupUnavailableText,
   resolveHostModelGroup,
+  resolveHostModelGroupLocationName,
   useHostModelGroupPickerOptions,
   useHostModelGroupsState,
   watchMissingHostModelGroup,
@@ -542,7 +544,6 @@ import {
   pluginEngineModelName,
   resolveNewSessionPluginEngineSelection,
   resolvePluginEngineEffort,
-  useControlledRemotePluginEngines,
   usePluginEngines,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   type MobilePluginEngineSelection,
@@ -550,6 +551,7 @@ import {
   isBoundByokRoute,
   isBoundByokSelectionAvailable,
 } from '@/session/pluginEngines';
+import { useNewSessionRemotePluginEngines } from '@/session/useNewSessionRemotePluginEngines';
 import { PluginEngineMark } from '@/session/PluginEngineMark';
 import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
 import { remoteAgentModelMemoryFor } from '@/session/remoteAgentModelMemory';
@@ -995,11 +997,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     ),
     [pluginEngineChoice, selectedDeviceId],
   );
-  const remotePluginEngines = useControlledRemotePluginEngines({
+  const remotePluginEngines = useNewSessionRemotePluginEngines({
     controlledDeviceId: selectedDeviceId,
-    enabled: pluginEngineDraftEligible && (modelSheetOpen || pluginEngineKeepDeviceIds.length > 0),
+    eligible: pluginEngineDraftEligible,
+    pickerOpen: modelSheetOpen,
     pushRefreshActive: pluginPushRefreshActive,
-    discoverAll: pluginEngineDraftEligible && modelSheetOpen,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
     connectionEpoch,
@@ -3195,10 +3197,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     return true;
   }, [boundByokEngines, creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode, persistModelPreferences, writeHostModelGroupChoice]);
-  const refreshDraftPluginEngines = useCallback(() => {
-    pluginEngines.refresh();
-    remotePluginEngines.refresh();
-  }, [pluginEngines.refresh, remotePluginEngines.refresh]);
   const configurePluginEngineForDraft = useCallback((selection: MobilePluginEngineSelection): boolean => {
     if (creating || !selectedDeviceId) return false;
     if (isBoundByokRoute(selection.providerId) && (selection.deviceId
@@ -3232,10 +3230,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             : null,
           onSelect: selectPluginEngineForDraft,
           onConfigure: configurePluginEngineForDraft,
-          onOpen: refreshDraftPluginEngines,
+          onOpen: pluginEngines.refresh,
         }
       : undefined
-  ), [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, refreshDraftPluginEngines, selectPluginEngineForDraft]);
+  ), [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, pluginEngines.refresh, selectPluginEngineForDraft]);
   const selectModelGroupForDraft = useCallback((id: string, effort?: string): boolean => {
     if (creating || !selectedDeviceId || isSharedTaskPeer(selectedDeviceId)) return false;
     const normalizedId = sanitizeCustomModelGroupId(id);
@@ -5685,8 +5683,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     modelGroupResult,
                     effectiveModelGroupNameAtSend,
                     t,
-                    (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-                      ?? t('models.modelGroups.anotherDevice'),
+                    (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+                      remoteAgentCatalogs,
+                      remotePluginEngines: remotePluginEngines.engines,
+                      cachedShares: getCachedProviderShareCatalogs(deviceAtCreate),
+                      devices: deviceOptions,
+                    }, t),
                   ),
                 );
               }
@@ -5717,8 +5719,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   submissionMaker, createdSessionId, explicitOrImplicitRouteId, modelGroupResult,
                   buildHostModelGroupRouteNote(
                     modelGroupResult, keptModelNameAtSend, t, i18nInstance.resolvedLanguage ?? i18nInstance.language,
-                    (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-                      ?? t('models.modelGroups.anotherDevice'),
+                    (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+                      remoteAgentCatalogs,
+                      remotePluginEngines: remotePluginEngines.engines,
+                      cachedShares: getCachedProviderShareCatalogs(deviceAtCreate),
+                      devices: deviceOptions,
+                    }, t),
                   ),
                   {
                     ...taskEffortOptions,
@@ -6163,6 +6169,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     hostModelGroupsPayload,
     basePillModelSummary,
     remoteAgentCatalogs,
+    remotePluginEngines.engines,
+    deviceOptions,
     finishVoiceRecording,
     flushRecoveredDraft,
     beginOutboxAttachmentHandoff, getUploadPreview, getUploadedAttachmentId, retryPendingUpload, waitForPastePlaceholdersSettled, auth.getAccessToken,
@@ -6333,8 +6341,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             goalModelGroupResult,
             effectiveModelGroupName ?? '',
             t,
-            (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-              ?? t('models.modelGroups.anotherDevice'),
+            (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+              remoteAgentCatalogs,
+              remotePluginEngines: remotePluginEngines.engines,
+              cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
+              devices: deviceOptions,
+            }, t),
           ),
         );
         return;
@@ -6346,8 +6358,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 goalModelGroupResult,
                 effectiveModelGroupName ?? '',
                 t,
-                (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-                  ?? t('models.modelGroups.anotherDevice'),
+                (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+                  remoteAgentCatalogs,
+                  remotePluginEngines: remotePluginEngines.engines,
+                  cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
+                  devices: deviceOptions,
+                }, t),
               )
             : t('session.new.enterModel'),
         );
@@ -6736,8 +6752,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           maker, result.sessionId, goalRouteId, goalModelGroupResult,
           buildHostModelGroupRouteNote(
             goalModelGroupResult, goalKeptModelName, t, i18nInstance.resolvedLanguage ?? i18nInstance.language,
-            (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-              ?? t('models.modelGroups.anotherDevice'),
+            (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+              remoteAgentCatalogs,
+              remotePluginEngines: remotePluginEngines.engines,
+              cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
+              devices: deviceOptions,
+            }, t),
           ),
           {
             ...goalTaskEffortOptions,
@@ -6916,6 +6936,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     hostModelGroupsPayload,
     basePillModelSummary,
     remoteAgentCatalogs,
+    remotePluginEngines.engines,
+    deviceOptions,
     goalBusy,
     leaveForeignOutboxRecovery,
     maker,

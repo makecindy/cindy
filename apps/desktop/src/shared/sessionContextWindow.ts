@@ -46,6 +46,7 @@ export function resolveRouteContextWindowBounds(
   agent: AgentKind,
   providerId: string | null | undefined,
   modelId: string,
+  source: 'catalog' | 'remote' = 'catalog',
 ): { providerId: string; defaultWindow: number; maxWindow: number | null } | null {
   const candidates: { providerId: string; model: CatalogModel }[] = [];
   for (const provider of catalog.providers) {
@@ -65,6 +66,11 @@ export function resolveRouteContextWindowBounds(
       ? Math.round(model.contextWindowMax)
       : null;
   const maxWindow = declaredMax ?? (model.contextWindowVerified === true ? contextWindow : null);
+  const override = model.contextWindowOverride;
+  if (source === 'remote' && typeof override === 'number' && Number.isFinite(override) && override > 0) {
+    const effective = Math.round(Math.min(override, maxWindow ?? override));
+    return { providerId: sourceProviderId, defaultWindow: effective, maxWindow: effective };
+  }
   const anchor = maxWindow ?? contextWindow;
   if (anchor === null) return null;
   const defaultWindow = contextWindow === null ? anchor : Math.min(contextWindow, anchor);

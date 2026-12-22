@@ -5,6 +5,7 @@ import {
   act,
   createElement,
   forwardRef,
+  Profiler,
   useImperativeHandle,
   useState,
 } from "react";
@@ -184,8 +185,10 @@ const fixture = vi.hoisted(() => ({
   liveScreen: undefined as string | undefined,
   getHost: (() => undefined) as () => string | undefined,
   platform: "ios",
+  backPress: null as null | (() => boolean),
   keyboardListeners: {} as Record<string, (event: unknown) => void>,
   views: {} as Record<string, any>,
+  viewStyles: new WeakMap<HTMLElement, unknown>(),
   invoke: vi.fn(),
   finishBackgroundTransition: vi.fn(),
   beginBackgroundTransition: vi.fn(),
@@ -220,6 +223,9 @@ vi.mock("react-native", async () => {
     return createElement(
       tag,
       {
+        ref: (node: HTMLElement | null) => {
+          if (node && p.style) fixture.viewStyles.set(node, p.style);
+        },
         onClick: p.onPress,
         disabled: p.disabled,
         "aria-label": p.accessibilityLabel,
@@ -255,6 +261,16 @@ vi.mock("react-native", async () => {
       addEventListener: (_event: string, listener: (state: string) => void) => {
         fixture.appState = listener;
         return { remove() {} };
+      },
+    },
+    BackHandler: {
+      addEventListener: (_event: string, listener: () => boolean) => {
+        fixture.backPress = listener;
+        return {
+          remove: () => {
+            if (fixture.backPress === listener) fixture.backPress = null;
+          },
+        };
       },
     },
     Keyboard: {
@@ -431,6 +447,7 @@ vi.mock("lucide-react-native", () => ({
   LockKeyhole: () => null,
   ScanFace: () => null,
   Keyboard: () => null,
+  Globe: () => null,
   SlidersHorizontal: () => null,
   X: () => null,
   Camera: () => null,
@@ -592,6 +609,7 @@ beforeEach(async () => {
   fixture.hostIdle = false;
   fixture.exitProtection = undefined;
   fixture.views = {};
+  fixture.backPress = null;
   fixture.keyboardListeners = {};
   fixture.webViewProps = null;
   vi.useFakeTimers();
@@ -2870,12 +2888,12 @@ describe("remote desktop controls", () => {
           '[data-testid="remoteDesktop.connectionRouteControl"] button',
         ),
       );
-    expect(routeButtons()).toHaveLength(3);
+    expect(routeButtons()).toHaveLength(4);
     fixture.apiFetch.mockClear();
     fixture.post.mockClear();
     fixture.invoke.mockClear();
 
-    await act(async () => routeButtons()[2]!.click());
+    await act(async () => routeButtons()[3]!.click());
     expect(await AsyncStorage.getItem("cindy.mobile.remote-desktop.route.v1.computer")).toBe(
       "relay",
     );
@@ -2914,7 +2932,7 @@ describe("remote desktop controls", () => {
     fixture.apiFetch.mockClear();
     fixture.post.mockClear();
     fixture.invoke.mockClear();
-    await act(async () => routeButtons()[1]!.click());
+    await act(async () => routeButtons()[2]!.click());
     expect(await AsyncStorage.getItem("cindy.mobile.remote-desktop.route.v1.computer")).toBe(
       "direct",
     );
@@ -2947,11 +2965,270 @@ describe("remote desktop controls", () => {
       ?.iceRoute;
   };
 
+  const routeKey = "cindy.mobile.remote-desktop.route.v1.computer";
+  const connectWithRoute = async (route: "preferDirect" | "direct", native = false, supported = true) => {
+    fixture.trickleIce = fixture.iceRegion = true;
+    fixture.iceTransportPolicy = supported;
+    fixture.nativeMedia = native;
+    fixture.apiFetch.mockResolvedValue({
+      iceServers: [{
+        urls: ["turn:sg.example.test:3478?transport=udp", "turn:sg.example.test:3478?transport=tcp"],
+        username: "unit",
+        credential: "placeholder",
+      }],
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      iceServerGroups: [{ region: "sg", indexes: [0], iceTransportPolicy: "all" }],
+    });
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "offer") return { sdp: "answer" };
+      if (request.op === "frame") return { jpeg: "a".repeat(4000) };
+      return original(...args);
+    });
+    await AsyncStorage.setItem(routeKey, route);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+  };
+
+  const routeButtons = () => host.querySelectorAll<HTMLButtonElement>(
+    '[data-testid="remoteDesktop.connectionRouteControl"] button',
+  );
+
+  it.each([false, true])("isolates a previous relay attempt during a route change (answer pending=%s)", async (pending) => {
+    await connectWithRoute("preferDirect");
+    expect(await offerRoute("initial")).toBe("direct");
+    await viewerMessage({ type: "streaming", attemptId: "initial" });
+    act(() => button("operations").click());
+    act(() => button("displaySettings").click());
+    await act(async () => routeButtons()[3]!.click());
+    const original = fixture.invoke.getMockImplementation()!;
+    let finish!: () => void;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (pending && request.op === "offer" && request.attemptId === "old")
+        return new Promise((resolve) => { finish = () => resolve({ sdp: "answer" }); });
+      return original(...args);
+    });
+    expect(await offerRoute("old")).toBe("relay");
+    await act(async () => routeButtons()[1]!.click());
+    if (pending) await act(async () => finish());
+    const answer = sent().findLast((m) => m.type === "answer" && m.attemptId === "old");
+    expect(answer).toMatchObject({ sdp: "answer" });
+    expect(answer).not.toHaveProperty("directConnectMs");
+    await viewerMessage({ type: "ice", attemptId: "old", exchangeId: 1, candidates: [], after: 0 });
+    await viewerMessage({ type: "fallback", attemptId: "old", reason: "transport" });
+    expect(await offerRoute("fresh")).toBe("direct");
+    expect(sent().findLast((m) => m.type === "answer")).toMatchObject({
+      attemptId: "fresh", directConnectMs: 4000,
+    });
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+  });
+
+  it("blocks stored direct-only video on legacy hosts until Auto is explicitly selected", async () => {
+    await connectWithRoute("direct", false, false);
+    await offerRoute("legacy");
+    expect(requests().some((r) => r.op === "offer")).toBe(false);
+    expect(fixture.apiFetch).not.toHaveBeenCalled();
+    expect(sent().findLast((m) => m.type === "fallback")).toMatchObject({
+      attemptId: "legacy", retry: false,
+    });
+    expect(host.textContent).toContain("remoteDesktop.directUnsupported");
+    expect(await AsyncStorage.getItem(routeKey)).toBe("direct");
+    await act(async () => button("switchToAuto").click());
+    expect(await offerRoute("auto")).toBeUndefined();
+    expect(requests().findLast((r) => r.op === "offer")).toMatchObject({ attemptId: "auto" });
+    expect(fixture.apiFetch).toHaveBeenCalledOnce();
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(host.textContent).not.toContain("remoteDesktop.directUnsupported");
+  });
+
+  it("makes the effective Auto route explicit and disables direct choices on legacy hosts", async () => {
+    await connectWithRoute("preferDirect", false, false);
+    expect(await offerRoute("legacy")).toBeUndefined();
+    expect(sent().findLast((m) => m.type === "iceConfig")).toMatchObject({
+      iceServers: [{ urls: expect.arrayContaining(["turn:sg.example.test:3478?transport=tcp"]) }],
+    });
+    act(() => button("operations").click());
+    act(() => button("displaySettings").click());
+    expect([...routeButtons()].map((b) => b.disabled)).toEqual([false, true, true, false]);
+    expect(host.textContent).toContain("remoteDesktop.directLegacyHint");
+    expect(await AsyncStorage.getItem(routeKey)).toBe("preferDirect");
+  });
+
+  it.each([false, true])("moves preferred direct video to a relay on the same lease (native=%s)", async (native) => {
+    fixture.linkReading = { path: "relay", transport: "udp", rttMs: 26 };
+    await connectWithRoute("preferDirect", native);
+    const emit = (data: object) => native ? act(async () => {
+      fixture.nativeMessage!({ nativeEvent: { data: JSON.stringify({ epoch: "lease", ...data }) } });
+    }) : viewerMessage(data);
+    const latest = (type: string) => (native
+      ? fixture.nativeReceive.mock.calls.map(([message]) => message as Record<string, any>)
+      : sent()).findLast((message) => message.type === type);
+    const start = async (attemptId: string) => {
+      await emit({ type: "iceConfig", attemptId });
+      await emit({ type: "offer", attemptId, sdp: "offer" });
+      return requests().findLast((request) => request.op === "offer");
+    };
+    expect(await start("initial")).toMatchObject({ iceRoute: "direct" });
+    expect(latest("answer")).toMatchObject({ directConnectMs: 4000 });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(sent().findLast((m) => m.type === "networkStatus")?.text).toContain("remoteDesktop.screenshotRelay");
+    await emit({ type: "fallback", attemptId: "initial", reason: "connect-timeout" });
+    expect(sent().findLast((m) => m.type === "networkStatus")?.text).toContain("remoteDesktop.screenshotRelay");
+    expect(await start("backup")).toMatchObject({ iceRoute: "relay", iceRegion: "sg" });
+    expect(latest("iceConfig")).toMatchObject({
+      iceTransportPolicy: "relay",
+      iceServers: [{ urls: ["turn:sg.example.test:3478?transport=udp"] }],
+    });
+    expect(latest("answer")).not.toHaveProperty("directConnectMs");
+    expect(fixture.apiFetch).toHaveBeenCalledTimes(1);
+    await emit({ type: "streaming", attemptId: "backup" });
+    await emit({ type: "fallback", attemptId: "initial", reason: "connect-timeout" });
+    expect(host.textContent).not.toContain("remoteDesktop.directFailed");
+    expect(await AsyncStorage.getItem(routeKey)).toBe("preferDirect");
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().some((r) => r.op === "stop")).toBe(false);
+  });
+
+  it("shows screenshots while rebuilding an active native video route", async () => {
+    await connectWithRoute("preferDirect", true);
+    const emit = (type: string) => act(async () => {
+      fixture.nativeMessage!({ nativeEvent: { data: JSON.stringify({
+        type, epoch: "lease", attemptId: "initial", sdp: "offer",
+      }) } });
+    });
+    await emit("iceConfig");
+    await emit("offer");
+    await emit("streaming");
+    expect(sent().findLast((m) => m.type === "nativeVideo")).toMatchObject({ active: true });
+    act(() => button("operations").click());
+    act(() => button("displaySettings").click());
+    await act(async () => routeButtons()[3]!.click());
+    expect(sent().findLast((m) => m.type === "nativeVideo")).toMatchObject({ active: false });
+    expect(requests().some((r) => r.op === "stop")).toBe(false);
+  });
+
+  it("probes direct again on a new lease after returning from a relayed session", async () => {
+    await connectWithRoute("preferDirect");
+    expect(await offerRoute("initial")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "initial", reason: "connect-timeout" });
+    expect(await offerRoute("relay")).toBe("relay");
+    await viewerMessage({ type: "streaming", attemptId: "relay" });
+    await act(async () => {
+      AppState.currentState = "background";
+      fixture.appState!("background");
+    });
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    await act(async () => {
+      AppState.currentState = "active";
+      fixture.appState!("active");
+    });
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(2);
+    expect(await offerRoute("returned")).toBe("direct");
+  });
+
+  it("restores all relay transports after an unsuccessful UDP attempt", async () => {
+    await connectWithRoute("preferDirect");
+    expect(await offerRoute("one")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "one", reason: "transport" });
+    expect(await offerRoute("two")).toBe("relay");
+    await viewerMessage({ type: "fallback", attemptId: "two", reason: "connect-timeout" });
+    expect(await offerRoute("three")).toBe("relay");
+    expect(sent().findLast((m) => m.type === "iceConfig")).toMatchObject({
+      iceTransportPolicy: "relay",
+      iceServers: [{
+        urls: ["turn:sg.example.test:3478?transport=udp", "turn:sg.example.test:3478?transport=tcp"],
+      }],
+    });
+  });
+
+  it("keeps a TCP-only relay when UDP is unavailable", async () => {
+    fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.apiFetch.mockResolvedValue({
+      iceServers: [{
+        urls: ["turns:edge.example.test:5349?transport=tcp"],
+        username: "unit",
+        credential: "placeholder",
+      }],
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await connect();
+    act(() => button("operations").click());
+    act(() => button("displaySettings").click());
+    const prefer = host.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.connectionRouteControl"] button',
+    )[1]!;
+    await act(async () => prefer.click());
+    expect(await AsyncStorage.getItem(routeKey)).toBe("preferDirect");
+    expect(await offerRoute("one")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "one", reason: "connect-timeout" });
+    expect(await offerRoute("two")).toBe("relay");
+    expect(sent().findLast((m) => m.type === "iceConfig")).toMatchObject({
+      iceTransportPolicy: "relay",
+      iceServers: [{ urls: ["turns:edge.example.test:5349?transport=tcp"] }],
+    });
+  });
+
+  it("honors stored direct-only, then switches to Auto without a second direct probe or lease", async () => {
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    await connectWithRoute("direct");
+    expect(await offerRoute("one")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "one", reason: "connect-timeout" });
+    expect(host.textContent).toContain("remoteDesktop.directFailed");
+    expect(await offerRoute("two")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "two", reason: "connect-timeout" });
+    expect(fixture.apiFetch).not.toHaveBeenCalled();
+    expect(await AsyncStorage.getItem(routeKey)).toBe("direct");
+    await act(async () => button("switchToAuto").click());
+    expect(sent().filter((m) => m.type === "videoSettings")).toHaveLength(1);
+    expect(await AsyncStorage.getItem(routeKey)).toBeNull();
+    expect(await offerRoute("three")).toBeUndefined();
+    expect(fixture.apiFetch).toHaveBeenCalledTimes(1);
+    expect(sent().findLast((m) => m.type === "answer")).not.toHaveProperty("directConnectMs");
+    await viewerMessage({ type: "streaming", attemptId: "three" });
+    expect(host.textContent).not.toContain("remoteDesktop.directFailed");
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().some((r) => r.op === "stop")).toBe(false);
+  });
+
+  it("does not diagnose capture waits or stale attempts as a direct failure", async () => {
+    await connectWithRoute("direct");
+    expect(await offerRoute("current")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "old", reason: "connect-timeout" });
+    await viewerMessage({ type: "fallback", attemptId: "current", reason: "capture-pending" });
+    expect(host.textContent).not.toContain("remoteDesktop.directFailed");
+    expect(fixture.apiFetch).not.toHaveBeenCalled();
+  });
+
+  it("shortens only the automatic direct attempt when the same session already has a usable relay", async () => {
+    fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    fixture.apiFetch.mockResolvedValue({
+      iceServers: [{ urls: ["turns:sg.example.test:5349?transport=tcp"], username: "unit", credential: "placeholder" }],
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await connect();
+    expect(await offerRoute("1")).toBe("direct");
+    const answer = sent().findLast((m) => m.type === "answer");
+    expect(answer).toMatchObject({ attemptId: "1", directFallbackReady: true, relayAfterDirect: true });
+    expect(answer).not.toHaveProperty("directConnectMs");
+    await viewerMessage({ type: "fallback", attemptId: "1", reason: "connect-timeout" });
+    expect(await offerRoute("2")).toBeUndefined();
+    expect(sent().findLast((m) => m.type === "answer")).not.toHaveProperty("directFallbackReady");
+    expect(fixture.apiFetch).toHaveBeenCalledTimes(1);
+  });
+
   it("tries direct video first while the device link is direct and lets the service choose after it fails", async () => {
     fixture.trickleIce = fixture.iceTransportPolicy = true;
     fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
     await connect();
     expect(await offerRoute("1")).toBe("direct");
+    const answer = sent().findLast((m) => m.type === "answer");
+    expect(answer).not.toHaveProperty("directFallbackReady");
+    expect(answer).not.toHaveProperty("directConnectMs");
     await viewerMessage({ type: "fallback", attemptId: "1", reason: "connect-timeout" });
     expect(await offerRoute("2")).toBeUndefined();
     await viewerMessage({ type: "fallback", attemptId: "2", reason: "connect-timeout" });
@@ -3615,7 +3892,7 @@ describe("remote desktop controls", () => {
   it("renders connectionRoute selector and surfaces the no-TURN hint in relay mode", () => {
     const onConnectionRoute = vi.fn();
     const renderRoute = (
-      connectionRoute: "auto" | "direct" | "relay",
+      connectionRoute: "auto" | "preferDirect" | "direct" | "relay",
       turnAvailable: boolean | null,
     ) => {
       act(() =>
@@ -3650,9 +3927,18 @@ describe("remote desktop controls", () => {
         '[data-testid="remoteDesktop.connectionRouteControl"] button',
       ),
     );
-    expect(routeButtons).toHaveLength(3);
-    act(() => routeButtons[2]!.click());
+    expect(routeButtons.map((item) => item.textContent)).toEqual([
+      "remoteDesktop.routeAuto", "remoteDesktop.routePreferDirect",
+      "remoteDesktop.routeDirect", "remoteDesktop.routeRelay",
+    ]);
+    act(() => routeButtons[3]!.click());
     expect(onConnectionRoute).toHaveBeenCalledExactlyOnceWith("relay");
+    act(() => routeButtons[1]!.click());
+    expect(onConnectionRoute).toHaveBeenLastCalledWith("preferDirect");
+    renderRoute("preferDirect", null);
+    expect(host.textContent).toContain("remoteDesktop.routePreferDirectHint");
+    renderRoute("direct", null);
+    expect(host.textContent).toContain("remoteDesktop.routeDirectHint");
     renderRoute("relay", false);
     expect(host.textContent).toContain(
       "remoteDesktop.connectionRouteRelayUnavailable",
@@ -5654,6 +5940,46 @@ describe("remote desktop controls", () => {
     ).toMatchObject({ audio: true });
     expect(host.textContent).not.toContain("remoteDesktop.audioUnavailable");
   });
+  it("keeps the Android landscape toolbar and Controls outside the system navigation area", async () => {
+    fixture.platform = "android";
+    fixture.size = { width: 914, height: 411 };
+    fixture.safe = { top: 0, bottom: 0, left: 50, right: 48 };
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const toolbarWidth = 68;
+    act(() => {
+      fixture.views["remoteDesktop.toolbarPosition"].onLayout({
+        nativeEvent: { layout: { width: toolbarWidth, height: 411 } },
+      });
+      button("operations").click();
+    });
+
+    for (const { left, right, bottom } of [
+      { left: 50, right: 48, bottom: 0 },
+      { left: 48, right: 50, bottom: 0 },
+      { left: 50, right: 0, bottom: 24 },
+      { left: 0, right: 0, bottom: 0 },
+    ]) {
+      fixture.safe = { top: 0, left, right, bottom };
+      act(() => root.render(<RemoteDesktopScreen />));
+      const style = Object.assign(
+        {},
+        ...fixture.views["remoteDesktop.toolbarPosition"].style
+          .flat(Infinity)
+          .filter(Boolean),
+      );
+      expect(style).toMatchObject({ right, bottom, paddingBottom: 0 });
+      const panelWrapper = host.querySelector(
+        '[data-testid="remoteDesktop.operationsPanel"]',
+      )?.parentElement;
+      expect(panelWrapper).toBeTruthy();
+      const panelStyle = Object.assign(
+        {},
+        ...[fixture.viewStyles.get(panelWrapper!)].flat(Infinity).filter(Boolean),
+      );
+      expect(panelStyle).toMatchObject({ right: toolbarWidth + right, bottom });
+    }
+  });
   it("moves the centered rail opposite the island in both landscape directions", async () => {
     fixture.size = { width: 874, height: 402 };
     for (const islandRight of [false, true, false]) {
@@ -6392,6 +6718,119 @@ describe("remote desktop controls", () => {
         .filter((m) => m.type === "mouseButtons")
         .at(-1),
     ).toMatchObject({ bottomInset: 280, keyboardOpen: true });
+  });
+
+  it("shows floating IME preedit during phone keyboard composition and clears on mode switch", async () => {
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("keyboard").click());
+
+    await viewerMessage({
+      type: "composition",
+      active: true,
+      text: "fang dong",
+    });
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).not.toBeNull();
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]')
+        ?.textContent,
+    ).toBe("fang dong");
+
+    await viewerMessage({ type: "composition", active: false, text: "" });
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).toBeNull();
+
+    await viewerMessage({ type: "composition", active: true, text: "ni hao" });
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).not.toBeNull();
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).toBeNull();
+  });
+
+  it("switches remote input source via capability op and falls back to shortcut on legacy hosts", async () => {
+    const original = fixture.invoke.getMockImplementation()!;
+    let hostSwitchCap = true;
+    let hostPlatform: "darwin" | "win32" = "darwin";
+    let switchOps = 0;
+    fixture.invoke.mockImplementation((...args) => {
+      const op = args[2][0];
+      if (op.op === "capabilities") {
+        return Promise.resolve({
+          version: 1,
+          enabled: true,
+          canControl: true,
+          autoControl: true,
+          platform: hostPlatform,
+          extendedKeys: hostSwitchCap,
+          switchInputSource: hostSwitchCap,
+          displays: [{ id: "main", name: "Main", width: 1920, height: 1080 }],
+        });
+      }
+      if (op.op === "switchInputSource") {
+        switchOps++;
+        return Promise.resolve({ switched: true });
+      }
+      return original(...args);
+    });
+
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    expect(sent().find((m) => m.type === "init")).toMatchObject({
+      extendedKeys: true,
+      macKeyboard: true,
+    });
+    act(() => button("keyboard").click());
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    act(() =>
+      fixture.views["remoteDesktop.keys"].onLayout({
+        nativeEvent: { layout: { width: 370, height: 220 } },
+      }),
+    );
+    await act(async () => {
+      fixture.views["remoteDesktop.key.switchInputSource"].onAccessibilityAction();
+    });
+    expect(switchOps).toBe(1);
+
+    act(() => root.unmount());
+    hostSwitchCap = false;
+    hostPlatform = "win32";
+    fixture.platform = "android";
+    fixture.size = { width: 844, height: 390 };
+    root = createRoot(host);
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    expect(
+      sent()
+        .filter((m) => m.type === "init")
+        .at(-1),
+    ).toMatchObject({
+      extendedKeys: false,
+      macKeyboard: false,
+    });
+    act(() => button("keyboard").click());
+    act(() =>
+      fixture.views["remoteDesktop.keys"].onLayout({
+        nativeEvent: { layout: { width: 780, height: 44 } },
+      }),
+    );
+    await act(async () => {
+      fixture.views["remoteDesktop.key.switchInputSource"].onAccessibilityAction();
+    });
+    expect(sent()).toContainEqual({
+      type: "events",
+      events: [
+        { kind: "key", code: "MetaLeft", down: true },
+        { kind: "key", code: "Space", down: true },
+        { kind: "key", code: "Space", down: false },
+        { kind: "key", code: "MetaLeft", down: false },
+      ],
+    });
   });
 
   it("keeps a video answer arriving after control initialization and ignores it after exit", async () => {
@@ -7882,6 +8321,81 @@ describe("remote desktop controls", () => {
         return result;
       });
     };
+    const prepareHandoff = () => {
+      fixture.nativeMedia = true;
+      fixture.securityAutoUnlock = true;
+      autoControl();
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const result = await original(...args);
+        switch (args[2][0].op) {
+          case "capabilities": return { ...result, handoffWindow: true };
+          case "start": return args[2][0].handoff ? { ...result, window: { app: "Browser" } } : result;
+          default: return result;
+        }
+      });
+    };
+    it("waits for the previous desktop to close before starting Live View", async () => {
+      prepareHandoff();
+      let release!: () => void;
+      const stopping = new Promise<void>((resolve) => { release = resolve; });
+      let busy = true;
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const request = args[2][0];
+        if (request.op === "stop") {
+          await stopping;
+          busy = false;
+        }
+        if (request.op === "start" && request.handoff && busy) throw new Error("DESKTOP_BUSY");
+        return original(...args);
+      });
+      await connect();
+      fixture.post.mockClear();
+      await act(async () => root.render(
+        <RemoteDesktopSession deviceId="computer" deviceName="Mac" handoff="req1" focused onBack={vi.fn()} />,
+      ));
+      await viewerMessage({ type: "ready" });
+      expect(requests().some((r) => r.op === "stop")).toBe(true);
+      await act(async () => release());
+      expect(requests().filter((r) => r.op === "start" && r.handoff)).toEqual([
+        expect.objectContaining({ handoff: "req1", control: true }),
+      ]);
+      expect(fixture.alert).not.toHaveBeenCalled();
+      expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(true);
+      expect(host.textContent).not.toContain("remoteDesktop.connectionBusy");
+    });
+    it("never takes over another device's desktop to open a handoff", async () => {
+      prepareHandoff();
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        if (args[2][0].op === "start") throw new Error("DESKTOP_BUSY");
+        return original(...args);
+      });
+      await act(async () => root.render(
+        <RemoteDesktopSession deviceId="computer" deviceName="Mac" handoff="req1" focused onBack={vi.fn()} />,
+      ));
+      await viewerMessage({ type: "ready" });
+      expect(host.textContent).toContain("remoteDesktop.connectionBusy");
+      expect(requests().some((r) => r.takeover || r.op === "stop" || r.op === "control")).toBe(false);
+      expect(fixture.alert).not.toHaveBeenCalled();
+    });
+    it("opens an input handoff directly and forwards the first tap", async () => {
+      prepareHandoff();
+      await act(async () => root.render(
+        <RemoteDesktopSession deviceId="computer" deviceName="Mac" handoff="req1" focused onBack={vi.fn()} />,
+      ));
+      await connect();
+      expect(requests().filter((r) => r.op === "start")).toEqual([
+        expect.objectContaining({ handoff: "req1", control: true }),
+      ]);
+      expect(fixture.alert).not.toHaveBeenCalled();
+      expect(fixture.maybeUnlock).not.toHaveBeenCalled();
+      expect(sent().filter((m) => m.type === "mode").at(-1)?.mode).toBe("touch");
+      const events = [true, false].map((down) => ({ kind: "button", button: 0, down, x: 0.5, y: 0.4 }));
+      await viewerMessage({ type: "input", sequence: 1, events });
+      expect(fixture.nativeInput).toHaveBeenCalledWith(expect.objectContaining({ events }));
+    });
     it("enters without a separate control request", async () => {
       autoControl();
       await connect();
@@ -9248,6 +9762,14 @@ describe("live screen controls", () => {
         .click(),
     );
   };
+  const stops = () => requests().filter((r) => r.op === "stop");
+  const systemBack = () =>
+    act(() => {
+      if (fixture.backPress?.() !== true) {
+        root.unmount();
+        mounted = false;
+      }
+    });
 
   it("keeps an exit and identifies the device screen until its first frame", async () => {
     await open(undefined, undefined, false);
@@ -9327,6 +9849,26 @@ describe("live screen controls", () => {
     expect(fixture.pipScope).toBe("desktop");
     await open();
     expect(fixture.pipScope).toBe("liveScreen");
+  });
+
+  it("keeps a 48 pt wide hit frame on the device button after it tucks", async () => {
+    await open();
+    const frame = () =>
+      Object.assign(
+        {},
+        ...[].concat(fixture.views["liveScreen.controls"].style),
+      );
+    expect(frame()).toMatchObject({ width: 48, height: 48 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(frame()).toMatchObject({
+      flexDirection: "row",
+      justifyContent: "flex-end",
+      left: -24,
+      width: 72,
+      height: 48,
+    });
   });
 
   it("turns the device by hand, then follows the phone again", async () => {
@@ -9420,6 +9962,68 @@ describe("live screen controls", () => {
     });
   });
 
+  describe("the device shape in a heartbeat", () => {
+    const commits: string[] = [];
+    const page = (
+      <Profiler
+        id="remoteDesktopSession"
+        onRender={(_id, phase) => {
+          commits.push(phase);
+        }}
+      >
+        <RemoteDesktopScreen />
+      </Profiler>
+    );
+    const heartbeats = () =>
+      requests().filter((r) => r.op === "heartbeat").length;
+    const geometry = () =>
+      sent()
+        .filter((m) => m.type === "displayGeometry")
+        .map((m) => `${m.width}x${m.height}`);
+    const settle = async (ms: number) => {
+      const since = commits.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+      return commits.slice(since);
+    };
+    const beat = async () => {
+      const before = heartbeats();
+      const rendered = await settle(3000);
+      expect(heartbeats()).toBe(before + 1);
+      return rendered;
+    };
+
+    it("does not render again while the heartbeat repeats the shape the watch delivered", async () => {
+      await open(page);
+      shape = { width: 390, height: 844 };
+      expect((await settle(2000)).length).toBeGreaterThan(0);
+      expect(geometry().at(-1)).toBe("390x844");
+      const beforeTuck = heartbeats();
+      const deviceButtonTucked = await settle(600);
+      expect(deviceButtonTucked).toEqual(["update"]);
+      expect(heartbeats()).toBe(beforeTuck);
+      expect(await beat()).toEqual([]);
+      expect(await beat()).toEqual([]);
+    });
+
+    it("renders when the heartbeat is the first to report a new shape", async () => {
+      await open(page);
+      const wrapped = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) =>
+        args[2][0].op === "screenShape" ? {} : wrapped(...args),
+      );
+      shape = { width: 390, height: 844 };
+      expect((await beat()).length).toBeGreaterThan(0);
+      expect(geometry().at(-1)).toBe("390x844");
+      expect(await beat()).toEqual([]);
+      expect(await beat()).toEqual([]);
+      shape = { width: 844, height: 390 };
+      expect((await beat()).length).toBeGreaterThan(0);
+      expect(geometry().at(-1)).toBe("844x390");
+    });
+  });
+
   it("lays the picture out at the shape the device reports", async () => {
     await open();
     const geometry = () =>
@@ -9434,5 +10038,83 @@ describe("live screen controls", () => {
       await vi.advanceTimersByTimeAsync(1100);
     });
     expect(geometry().at(-1)).toBe("1080x1920");
+  });
+
+  it("closes the open panel with Android Back and only leaves on the next one", async () => {
+    fixture.platform = "android";
+    await open();
+    expect(fixture.backPress).toBeNull();
+
+    openPanel();
+    systemBack();
+    expect(stops()).toEqual([]);
+    expect(goBackGuarded).not.toHaveBeenCalled();
+    expect(control("liveScreen.panelBackdrop")).toBeNull();
+    expect(control("liveScreen.controls")).not.toBeNull();
+    expect(fixture.backPress).toBeNull();
+
+    systemBack();
+    expect(stops()).toEqual([{ op: "stop", lease: "lease" }]);
+    expect(control("liveScreen.controls")).toBeNull();
+  });
+
+  it("ends zoom editing with Android Back and only leaves on the next one", async () => {
+    fixture.platform = "android";
+    await open();
+    expect(fixture.backPress).toBeNull();
+    choose("pictureZoom");
+    systemBack();
+    expect(stops()).toEqual([]);
+    expect(goBackGuarded).not.toHaveBeenCalled();
+    expect(control("liveScreen.zoomDone")).toBeNull();
+    expect(control("liveScreen.controls")).not.toBeNull();
+    expect(sent().slice(-2)).toEqual([
+      { type: "deviceTouch", enabled: true, maxTouches: 2 },
+      { type: "mode", mode: "touch" },
+    ]);
+    expect(fixture.backPress).toBeNull();
+
+    systemBack();
+    expect(stops()).toEqual([{ op: "stop", lease: "lease" }]);
+  });
+
+  it("leaves Android Back to the settings sheet it hides behind", async () => {
+    fixture.platform = "android";
+    await open();
+    openPanel();
+    act(() => control("liveScreen.settings")!.click());
+    expect(control("liveScreen.background")).not.toBeNull();
+    expect(control("liveScreen.panelBackdrop")).toBeNull();
+    expect(fixture.backPress).toBeNull();
+  });
+
+  it("drops Android Back while the route is covered and takes it back on return", async () => {
+    fixture.platform = "android";
+    await open();
+    openPanel();
+    expect(fixture.backPress).not.toBeNull();
+
+    fixture.focused = false;
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(control("liveScreen.panelBackdrop")).not.toBeNull();
+    expect(fixture.backPress).toBeNull();
+
+    fixture.focused = true;
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    expect(fixture.backPress).not.toBeNull();
+    const before = stops().length;
+    systemBack();
+    expect(stops()).toHaveLength(before);
+    expect(control("liveScreen.panelBackdrop")).toBeNull();
+  });
+
+  it("drops its Android Back listener when it unmounts with the panel open", async () => {
+    fixture.platform = "android";
+    await open();
+    openPanel();
+    expect(fixture.backPress).not.toBeNull();
+    act(() => root.unmount());
+    mounted = false;
+    expect(fixture.backPress).toBeNull();
   });
 });
