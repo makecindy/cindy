@@ -4915,6 +4915,7 @@
           "inconclusive": "Verbindung konnte nicht bestätigt werden. Prüfe vor einem erneuten Versuch die Adresse oder das Netzwerk; die vorherige Anfrage wurde möglicherweise ausgeführt.",
           "exhausted": "Alle möglichen Schnittstellen wurden getestet. Keine funktionierende Verbindung gefunden.",
           "model": "Getestetes Modell: {{model}}",
+          "responsesNotFound": "Der Verbindungstest erhielt HTTP 404.",
           "costHint": "Der Test sendet kurze Generierungsanfragen und kann geringe Kosten verursachen.",
           "details": "Versuche anzeigen",
           "stop": "Test stoppen"
@@ -19443,6 +19444,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Wähle ein verfügbares Modell für diesen Chat oder richte das Modell deines Freundes unter Einstellungen → Modellanbieter → Intelligentes Routing auf seinem Hauptcomputer ein. Versuche dann die ursprüngliche Nachricht erneut.",
+      "companionDefaultModelHint": "{{message}} Falls du gerade das Standardmodell der Freunde geändert hast, kannst du unter Anbieter → Smartes Routing wieder das vorherige wählen.",
       "codexHelperUnavailable": "cindy_helper ist für diese Aufgabe aktiviert, aber nicht verfügbar. Das Aufgabenergebnis kann möglicherweise nicht übermittelt werden.",
       "codexHelperUnverified": "Es konnte nicht geprüft werden, ob cindy_helper für diese Aufgabe verfügbar ist. Das Aufgabenergebnis kann möglicherweise nicht übermittelt werden.",
       "requestFormatError": "Die App hat eine ungültige Anfrage gesendet. Daher konnte diese Antwort nicht abgeschlossen werden.",

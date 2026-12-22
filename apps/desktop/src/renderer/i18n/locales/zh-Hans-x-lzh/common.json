@@ -4853,6 +4853,7 @@
           "inconclusive": "暂不能确认连接。请察地址或网络后再试；前一请求或已行。",
           "exhausted": "诸候选接口皆已试，暂未得可用之连接。",
           "model": "所试之模型：{{model}}",
+          "responsesNotFound": "试连线，得 HTTP 404",
           "costHint": "试时将遣简短生成请求，或生少许费用。",
           "details": "览所试之果",
           "stop": "止试"
@@ -19365,6 +19366,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。",
+      "companionDefaultModelHint": "{{message}}。若方易同伴之默认模型，可于「模型供方 → 智能路由」复其原模型。",
       "codexHelperUnavailable": "此差事已启用 cindy_helper，然今不可用；差事结果或无法回传。",
       "codexHelperUnverified": "未能核实此差事之 cindy_helper 是否可用；差事结果或无法回传。",
       "requestFormatError": "应用程序所发请求格式有谬，此答未能竟。",

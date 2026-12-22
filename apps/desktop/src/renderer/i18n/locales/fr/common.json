@@ -4985,6 +4985,7 @@
           "inconclusive": "Impossible de confirmer la connexion. Vérifiez l'adresse ou le réseau avant de réessayer ; la requête précédente a peut-être été exécutée.",
           "exhausted": "Toutes les interfaces candidates ont été essayées. Aucune connexion fonctionnelle n'a été trouvée.",
           "model": "Modèle testé : {{model}}",
+          "responsesNotFound": "Le test de connexion a reçu une réponse HTTP 404.",
           "costHint": "Le test envoie de courtes requêtes de génération et peut entraîner un léger coût.",
           "details": "Voir les tentatives",
           "stop": "Arrêter le test"
@@ -19634,6 +19635,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Choisissez un modèle disponible pour cette conversation ou configurez celui de votre ami dans Réglages → Fournisseurs de modèles → Routage intelligent sur son ordinateur principal, puis réessayez le message initial.",
+      "companionDefaultModelHint": "{{message}} Si vous venez de changer le modèle par défaut des amis, vous pouvez rétablir le précédent dans Fournisseurs → Routage intelligent.",
       "codexHelperUnavailable": "cindy_helper est activé, mais indisponible pour cette tâche. Le résultat de la tâche risque de ne pas pouvoir être transmis.",
       "codexHelperUnverified": "Impossible de vérifier si cindy_helper est disponible pour cette tâche. Le résultat de la tâche risque de ne pas pouvoir être transmis.",
       "requestFormatError": "L'application a envoyé une requête non valide : cette réponse n'a donc pas pu aboutir.",
