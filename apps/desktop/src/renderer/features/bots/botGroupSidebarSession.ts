@@ -10,11 +10,12 @@ import {
   formatBotGroupThreadRootTitle,
   type BotGroupThreadFilter,
 } from '@cindy/maker-shared/botGroupPresentation';
-import type {
-  BotGroupMemberView,
-  BotGroupMessageView,
-  BotGroupThreadRootKind,
-  BotGroupThreadSummary,
+import {
+  botGroupOwnWords,
+  type BotGroupMemberView,
+  type BotGroupMessageView,
+  type BotGroupThreadRootKind,
+  type BotGroupThreadSummary,
 } from '../../../shared/botGroupChat';
 import { botGroupMemberBaseName, botGroupMemberDisplayName } from './BotGroupTimelineModel';
 
@@ -319,7 +320,7 @@ export function formatGroupThreadTabTitle({
 
   let body = '';
   if (root && !root.deleted) {
-    const rawText = root.title?.trim() || root.content || '';
+    const rawText = root.title?.trim() || botGroupOwnWords(root.content || '');
     const stripped = stripMentions(rawText);
     const taskTitle = cleanTopicTitleText(
       root.task?.title || root.liveTasks?.[0]?.title || root.liveTask?.title,

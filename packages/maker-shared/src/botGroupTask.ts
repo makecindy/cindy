@@ -1,6 +1,7 @@
 import type { BotGroupMessageView } from './botGroupChat';
 import { readBotCollaborationMeta, type BotCollaborationMeta } from './botCollaboration';
 import { stripBotGroupAttachmentLinks } from './botGroupAttachmentLinks';
+import { botGroupOwnWords } from './botGroupSelectionQuote.js';
 
 export const BOT_GROUP_TASK_NAMESPACE = 'cindy.task';
 export const BOT_GROUP_TASK_SCHEMA_REVISION = 1;
@@ -26,7 +27,7 @@ export interface BotGroupTaskCard {
 export function botGroupMessageSummaryText(
   message: Pick<BotGroupMessageView, 'content' | 'task' | 'deleted'> & Partial<Pick<BotGroupMessageView, 'liveTask' | 'liveTasks'>>,
 ): string {
-  const text = message.content.trim()
+  const text = botGroupOwnWords(message.content.trim())
     || (message.deleted ? '' : message.task?.title.trim() ?? message.liveTasks?.[0]?.title.trim() ?? message.liveTask?.title.trim() ?? '');
   return stripBotGroupAttachmentLinks(text);
 }

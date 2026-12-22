@@ -5,6 +5,7 @@ import type { BotGroupLiveTaskView, BotGroupTaskCardView } from './botGroupTask'
 import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
 
 export * from './botGroupQuote';
+export * from './botGroupSelectionQuote.js';
 export * from './botGroupTask';
 export * from './botGroupMessageEdit';
 export * from './botGroupAttachmentLinks.js';

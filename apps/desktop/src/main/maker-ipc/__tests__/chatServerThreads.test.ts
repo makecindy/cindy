@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText, type ThreadMessage } from '../chatServerThreads.js';
-import { buildBotGroupQuoteCard, buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
+import { buildBotGroupQuoteCard, buildBotGroupThreadShareCard, formatBotGroupSelectionQuotes } from '../../../shared/botGroupChat.js';
 
 const room = '10000000-0000-4000-8000-000000000001';
 const rootA = '20000000-0000-4000-8000-00000000000a';
@@ -286,6 +286,13 @@ describe('late reads after a reset or invalidation', () => {
 });
 
 describe('reply summaries', () => {
+  it('previews what the author typed under a quoted fragment, or the fragment when nothing was typed', () => {
+    const quotes = [{ authorName: 'Ann', text: 'quoted words' }];
+    const preview = (body: string) => threadPreviewText(reply('quoted', rootA, { content: [{ type: 'text', text: formatBotGroupSelectionQuotes(quotes, body) }] }));
+    expect(preview('my answer')).toBe('my answer');
+    expect(preview('')).toBe('Ann: quoted words');
+  });
+
   it('summarizes text separately from files and refuses system or deleted replies', () => {
     const files = reply('f', rootA, { content: [{ type: 'text', text: '  第一行\n第二行 ' }, { type: 'media', mediaId: 'm1', caption: 'shot.PNG' }, { type: 'media', mediaId: 'm2', caption: 'notes.pdf' }] });
     expect(threadPreviewText(files)).toBe('第一行 第二行');

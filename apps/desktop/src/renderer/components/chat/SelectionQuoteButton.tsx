@@ -110,9 +110,10 @@ function getFloatingAnchor(selection: Selection, range: Range): Omit<SelectionAn
   };
 }
 
+const scopeSelector = '[data-selection-quote-scope]';
+const bodySelector = '[data-selection-quote-body]';
+
 function readQuoteText(selection: Selection, range: Range): string {
-  const scopeSelector = '[data-selection-quote-scope]';
-  const bodySelector = '[data-selection-quote-body]';
   const common = range.commonAncestorContainer;
   const element = common instanceof Element ? common : common.parentElement;
   if (!element) return '';
@@ -120,7 +121,11 @@ function readQuoteText(selection: Selection, range: Range): string {
     !element.closest(scopeSelector)
     && !Array.from(element.querySelectorAll(scopeSelector)).some(node => range.intersectsNode(node))
   )) return selection.toString();
+  return readSelectionRangeText(range);
+}
 
+export function readSelectionRangeText(range: Range): string {
+  const common = range.commonAncestorContainer;
   let text = '';
   let pendingBreaks = 0;
   let pendingSpace = false;
@@ -203,6 +208,13 @@ function readQuoteText(selection: Selection, range: Range): string {
   return text;
 }
 
+function dropEmptyTail(range: Range, container: HTMLElement): Range {
+  if (range.endOffset > 0 || !container.contains(range.startContainer) || container.contains(range.endContainer)) return range;
+  const inside = range.cloneRange();
+  inside.setEnd(container, container.childNodes.length);
+  return inside;
+}
+
 export function SelectionQuoteButton({
   sessionId,
   draftKey = sessionId,
@@ -211,8 +223,10 @@ export function SelectionQuoteButton({
   sourcePath,
   getQuoteText,
   getQuoteMetadata,
+  onAddToChat,
   onAskInSideChat,
 }: {
+  onAddToChat?: () => void;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   sessionId: string;
   draftKey?: string;
@@ -239,13 +253,14 @@ export function SelectionQuoteButton({
         ? `${selectionAnchor.text.slice(0, QUOTE_MAX_CHARS)}…`
         : selectionAnchor.text;
     const metadata = getQuoteMetadata?.() ?? null;
-    appendQuoteToDraft(
+    if (onAddToChat) onAddToChat();
+    else appendQuoteToDraft(
       draftKey,
       sourcePath ? { text, sourcePath, ...(metadata ?? {}) } : { text },
     );
     window.getSelection()?.removeAllRanges();
     setAnchor(null);
-  }, [draftKey, getQuoteMetadata, sourcePath]);
+  }, [draftKey, getQuoteMetadata, onAddToChat, sourcePath]);
 
   useEffect(() => {
     const readSelectionInStream = (): SelectionAnchor | null => {
@@ -253,7 +268,7 @@ export function SelectionQuoteButton({
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
       const container = containerRef.current;
       if (!container) return null;
-      const range = sel.getRangeAt(0);
+      const range = dropEmptyTail(sel.getRangeAt(0), container);
       if (
         !container.contains(range.startContainer) ||
         !container.contains(range.endContainer)

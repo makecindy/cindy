@@ -1,6 +1,7 @@
 import {
   BOT_GROUP_THREAD_PREVIEW_REPLIES,
   BOT_GROUP_THREAD_PREVIEW_RESPONDERS,
+  botGroupOwnWords,
   readBotGroupLiveTaskCard,
   readBotGroupProcessCard,
   readBotGroupQuoteCard,
@@ -428,7 +429,7 @@ export function threadPreviewText(message: ThreadMessage): string {
     .flatMap(block => {
       if (block.type === 'media') return [];
       if (readBotGroupQuoteCard(block) || readBotGroupProcessCard(block) || readBotGroupTaskCard(block) || readBotGroupLiveTaskCard(block)) return [];
-      return [block.text ?? block.fallback ?? ''];
+      return [botGroupOwnWords(block.text ?? block.fallback ?? '')];
     })
     .join(' ')
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:)[^)\s]+(?:\s+"[^"]*")?\)/g, '$1')

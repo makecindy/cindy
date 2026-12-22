@@ -10,6 +10,7 @@ import {
   BOT_GROUP_ASSISTANT_NAME,
   botGroupFollowedRootIds,
   botGroupMessageHeadline,
+  botGroupOwnWords,
   type botGroupThreadMentionReads,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
@@ -1112,7 +1113,7 @@ export function includeRunningThreadRoots(
   for (const root of messages) {
     if (!missing.has(root.id) || !isBotGroupVisibleTimelineMessage(root)
       || root.kind !== 'message' || (root.replyCount ?? 0) > 0) continue;
-    const title = botGroupMessageHeadline(root).trim();
+    const title = botGroupOwnWords(botGroupMessageHeadline(root)).trim();
     const file = root.attachments?.[0];
     pending.push({
       rootId: root.id, rootAuthorName: root.authorName, rootAuthorBotId: root.authorBotId,

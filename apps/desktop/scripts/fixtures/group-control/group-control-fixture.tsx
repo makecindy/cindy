@@ -670,6 +670,7 @@ void mountPage({
         prewarm: async () => ({ ok: true }),
         start: forbid('voiceInput.start'),
       },
+      onSelectionContextMenuAddToChat: subscription('selection-context-menu'),
       agentIsland: { onSessionActivity: subscription('sessionActivity') },
       localDb: {
         sessions: { get: async (id: string) => ({ id, agentKind: 'claude', sdkSessionId: null }) },
@@ -702,7 +703,7 @@ void mountPage({
             const id = `sent-${input.clientId}`;
             group.messages = [...group.messages, message({ id, sequence: group.messages.length + 1,
               ...(input.title ? { title: input.title } : {}),
-              content: input.text, createdAt: Date.now(), isSelf: true }) as (typeof group.messages)[number]];
+              authorName: 'You', content: input.text, createdAt: Date.now(), isSelf: true }) as (typeof group.messages)[number]];
             resolve({ ok: true, messageId: id });
           }, { once: true });
         }) : data.topicMode === 'open' || data.topicMode === 'v2-manager' || data.topicMode === 'v2-slowmode' ? async (input: { text: string; title?: string; clientId: string }) => {
