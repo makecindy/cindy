@@ -28,7 +28,7 @@ const HOST_PRESENTATION_STRING_KEYS = [
   'xdt_audio_url',
 ] as const;
 const HOST_PRESENTATION_ARRAY_KEYS = [
-  'xdt_image_urls',
+  'xdt_delivered_files', 'xdt_saved_files', 'xdt_image_urls',
   'xdt_video_urls',
   'xdt_audio_urls',
   'xdt_audio_tracks',
@@ -37,7 +37,7 @@ const HOST_PRESENTATION_ARRAY_KEYS = [
   '_xdt_model_files',
 ] as const;
 const HOST_PRESENTATION_TOKEN_RE =
-  /xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|image_urls|video_urls|audio_urls|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
+  /xdt_(?:card_id|anchor_card_id|card_turn_end|delivered_files|saved_files|image_url|video_url|audio_url|image_urls|video_urls|audio_urls|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
 
 export interface ParsedAcpMcpToolName {
   serverName: string;
