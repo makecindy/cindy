@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { SetupSnapshotSkill } from '@cindy/device-link';
 import type { ImportLocalParams, importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
 import type { Skill } from '../skillhub/scanner.js';
 import type { SetupWriter } from './setupExecutionCore.js';
@@ -9,6 +10,7 @@ import type { SetupTransferApplyDeps } from './transferApply.js';
 import { requestSetupTransfer } from './transfer.js';
 
 type Identity = { userId: string | null; dataOwnerId: string | null };
+export type SetupPreviewSkill = Pick<SetupSnapshotSkill, 'name' | 'catalogScope' | 'enabled'>;
 type RemoteReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
 
 export function setupGlobalSkills(skills: readonly Skill[], requireUnique?: string): Skill[] {
@@ -22,11 +24,20 @@ export function setupGlobalSkills(skills: readonly Skill[], requireUnique?: stri
   return [...byName.values()];
 }
 
-export function setupLocalSkillState(list: () => Promise<Skill[]>) {
-  return async () => new Map((await list()).map((skill) => [
-    skill.registrySkillName ?? skill.name,
-    { enabled: skill.cindyEnabled !== false },
-  ]));
+export function setupLocalSkillState(list: () => Promise<readonly Skill[]>) {
+  return async (wanted: readonly SetupPreviewSkill[] = []) => {
+    const skills = await list();
+    const states = new Map(setupGlobalSkills(skills).map((skill) => [
+      skill.registrySkillName ?? skill.name,
+      { enabled: skill.cindyEnabled !== false },
+    ]));
+    for (const { name, catalogScope, enabled } of wanted) {
+      if (!catalogScope || !states.has(name)) continue;
+      const sameSource = skills.filter((skill) => skill.registrySkillName === name && skill.registryEntry?.catalogScope === catalogScope);
+      if (setupGlobalSkills(sameSource).some((skill) => (skill.cindyEnabled !== false) === enabled)) states.set(name, { enabled });
+    }
+    return states;
+  };
 }
 
 export function setupSkillLookup(list: (requireUnique?: string) => Promise<Skill[]>, busy: (name: string) => unknown) {

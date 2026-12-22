@@ -1038,6 +1038,31 @@ describe('Provider device roster reads', () => {
     }
   });
 
+  it('lets discovery await the directory refresh after a stale fallback without starting another request', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      auth.apiFetch.mockResolvedValueOnce({ devices: [] });
+      await act(async () => { await context.readDeviceList({ fresh: true }); });
+      let finish!: (value: { devices: DeviceView[] }) => void;
+      auth.apiFetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const initial = context.readDeviceList({ fresh: true });
+      const calls = auth.apiFetch.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect((await initial).stale).toBe(true);
+      const refresh = context.readDeviceList({ waitForRefresh: true });
+      expect(auth.apiFetch).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(3_000);
+      const mac: DeviceView = { deviceId: 'mac', name: 'Mac', platform: 'darwin', appVersion: 'test',
+        online: true, remoteControlEnabled: true, busy: false, lastSeenAt: new Date().toISOString(), isSelf: false };
+      await act(async () => {
+        finish({ devices: [mac] });
+        expect((await refresh).devices).toEqual([mac]);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('retires the mounted roster after a late 403 and never returns the old concurrent fallback', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     try {
@@ -1852,6 +1877,42 @@ describe('Provider pre-send link recovery', () => {
 });
 
 describe('pending catalog recovery', () => {
+  it('keeps catalog refresh off a recovering peer and resumes it once after control returns', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = transport.clients[0];
+      const peer = 'catalog-recovery';
+      let recovering = true;
+      client.needsLinkRecovery = id => id === peer && recovering;
+      client.openLink.mockImplementation(async () => { recovering = false; return accepted(supported); });
+      client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+      });
+      const refresh = (src: string) => client.frame({ v: 1, kind: 'push', src, dst: 'mobile',
+        payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+      const channels = (id: string) => client.invoke.mock.calls.filter(([dst]) => dst === id).map(([, payload]) => payload.channel);
+      await act(async () => {
+        refresh(peer);
+        refresh('catalog-neighbor');
+        await vi.advanceTimersByTimeAsync(10_050);
+        refresh(peer);
+        await vi.advanceTimersByTimeAsync(10_050);
+      });
+      expect(channels(peer)).toEqual([]);
+      expect(channels('catalog-neighbor')).toHaveLength(4);
+      expect(client.openLink).not.toHaveBeenCalled();
+      await act(async () => { await context.invoke(peer, 'maker:send', []); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+      expect(channels(peer).filter(channel => channel === 'maker:send')).toHaveLength(1);
+      expect(channels(peer).filter(channel => channel === 'maker:provider:list')).toHaveLength(1);
+      expect(channels(peer).filter(channel => channel === 'maker:get-capabilities')).toHaveLength(3);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(channels(peer)).toHaveLength(5);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['relay reconnect', 'peer timeout'] as const)('refreshes mounted model groups after %s without clearing them', async (recovery) => {
     vi.useFakeTimers();
     const deviceId = 'model-groups-' + recovery.replace(' ', '-');

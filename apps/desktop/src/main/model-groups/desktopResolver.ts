@@ -52,6 +52,7 @@ import {
   readSubscriptionPool,
   readSubscriptionPoolScheduling,
 } from '../subscription-accounts/runtime.js';
+import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
 import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
@@ -67,6 +68,7 @@ import {
   type ModelGroupQuotaWindow,
 } from './resolver.js';
 import { createModelGroupRuntime, type ModelGroupRunningSession } from './runtimeCore.js';
+import { clearRouteScopeFailures } from './sourceCooldown.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
 
 const QUOTA_LEASE_MS = 5 * 60_000;
@@ -628,22 +630,36 @@ function ensurePluginEnginesSubscription(): void {
   });
   onProviderGroupChanged((providerId) => {
     clearInnerGroupCache(providerId);
+    clearRouteScopeFailures(activeOwnerScopeKey(), { providerId });
   });
-  onSubscriptionAccountsChanged(() => {
+  onSubscriptionAccountsChanged((provider, resetAccountId, change) => {
     clearInnerGroupCache();
+    if (change !== 'usage' && change !== 'load') {
+      clearRouteScopeFailures(activeOwnerScopeKey(), {
+        agentDeviceId: null,
+        providerMatches: (providerId) =>
+          providerId === provider || resolveSubscriptionPoolProvider(providerId)?.kind === provider,
+        ...(resetAccountId ? { accountId: resetAccountId } : {}),
+      });
+    }
     desktopModelGroupRuntime.refreshLocalAccounts();
   });
-  onPluginEngineAccountsChanged(() => {
+  onPluginEngineAccountsChanged((providerId, change) => {
+    if (change !== 'usage' && change !== 'load') {
+      clearRouteScopeFailures(activeOwnerScopeKey(), { agentDeviceId: null, providerId });
+    }
     desktopModelGroupRuntime.refreshLocalAccounts();
   });
   onProviderShareReceivedChanged((changed) => {
     if (!changed) return;
     clearInnerGroupCache();
+    clearRouteScopeFailures(activeOwnerScopeKey());
     desktopModelGroupRuntime.invalidateRemoteCatalogs();
     void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
   onReceivedShareCatalogChanged(() => {
     clearInnerGroupCache();
+    clearRouteScopeFailures(activeOwnerScopeKey());
     desktopModelGroupRuntime.invalidateRemoteCatalogs();
     void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
@@ -696,6 +712,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
   taskAccount: readDesktopModelGroupTaskAccount,
   pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
+  refreshPluginEngineModels: (providerId) => pluginEnginesIpc.refreshPluginEngineModelsForAdmission(providerId),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
     const result = await remoteBackgroundInvoke(deviceId, 'maker:agent:status', [name]);
@@ -716,7 +733,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
   remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId),
-  remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId, { catalog: true }),
+  remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId, { catalog: true, forAdmission: true }),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),
   readSession: (sessionId) => getSessionRowSnapshot(sessionId),

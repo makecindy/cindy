@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, render, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import SettingsScreen from '../../app/settings';
 import settings from '@/i18n/locales/zh-CN/settings.json';
 import giftCard from '@/i18n/locales/zh-CN/giftCard.json';
 import { i18n } from '@/i18n';
+import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { withPadWindowControls, type WindowGeometry } from '@/platform/windowGeometry';
 
-const layout = vi.hoisted(() => ({ persistent: false, sidebarWidth: 320, sidebarGap: 0 }));
+const layout = vi.hoisted(() => ({ persistent: false, sidebarWidth: 320, sidebarGap: 0, os: 'ios' }));
+type ScrollHandler = (e: { nativeEvent: { contentOffset: { y: number } } }) => void;
+const scrollEvents = vi.hoisted(() => new WeakMap<HTMLElement, {
+  scroll?: ScrollHandler; endDrag?: ScrollHandler; momentumEnd?: ScrollHandler;
+}>());
 const windowState = vi.hoisted(() => ({
   geometry: null as WindowGeometry | null,
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
@@ -23,9 +28,22 @@ vi.mock('react-native', async () => {
     const flat = Object.assign({}, ...[style].flat(3).filter(Boolean));
     return <div data-fill={flat.backgroundColor} data-padding-top={flat.paddingTop} data-testid={testID}>{children}</div>;
   };
+  const Scroll = ({ children, contentOffset, onScroll, onScrollEndDrag, onMomentumScrollEnd, testID }: {
+    children?: React.ReactNode; contentOffset?: { y: number }; testID?: string;
+    onScroll?: ScrollHandler; onScrollEndDrag?: ScrollHandler; onMomentumScrollEnd?: ScrollHandler;
+  }) => {
+    const element = React.useRef<HTMLDivElement>(null);
+    React.useLayoutEffect(() => {
+      if (element.current && contentOffset) element.current.scrollTop = contentOffset.y;
+    }, [contentOffset]);
+    React.useLayoutEffect(() => {
+      if (element.current) scrollEvents.set(element.current, { scroll: onScroll, endDrag: onScrollEndDrag, momentumEnd: onMomentumScrollEnd });
+    }, [onScroll, onScrollEndDrag, onMomentumScrollEnd]);
+    return <div ref={element} data-testid={testID} onScroll={e => onScroll?.({ nativeEvent: { contentOffset: { y: e.currentTarget.scrollTop } } })}>{children}</div>;
+  };
   return {
-    View: box, Pressable: box, ScrollView: box, Platform: { OS: 'ios', select: (v: { ios?: unknown }) => v.ios },
-    StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: layout.persistent ? 1024 : 390, height: 844 }),
+    View: box, Pressable: box, ScrollView: Scroll, Platform: { get OS() { return layout.os; }, select: (v: Record<string, unknown>) => v[layout.os] ?? v.default },
+    StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: windowState.geometry?.width ?? (layout.persistent ? 1024 : 390), height: windowState.geometry?.height ?? 844 }),
   };
 });
 vi.mock('react-native-safe-area-context', async () => ({
@@ -87,6 +105,7 @@ afterEach(() => {
   cleanup();
   layout.persistent = false;
   layout.sidebarWidth = 320;
+  layout.os = 'ios';
   windowState.geometry = null;
   windowState.insets = { top: 0, left: 0, right: 0, bottom: 0 };
   wallpaperState.selected = 'none';
@@ -165,4 +184,99 @@ describe('split settings beside the iPad window controls', () => {
   it('leaves the full-screen layout untouched', () => {
     expect(frame(show(windowed({ ...screen }), 320))).toEqual({ top: null, leading: null });
   });
+});
+
+const settingsWindow = (width: number, folded: boolean): WindowGeometry => ({
+  width, height: 760, insets: { left: 0, right: 0, top: 24, bottom: 24 },
+  regularWidth: width >= 600, regularHeight: true, barEdge: 'none', reservedRegionsSupported: true,
+  regions: folded ? [{ kind: 'division', x: 340, y: 0, width: 20, height: 760 }] : [],
+});
+
+it('keeps the Android settings menu reading position when a split window folds and reopens', async () => {
+  const resize = (width: number, folded = false) => {
+    const geometry = settingsWindow(width, folded);
+    windowState.geometry = geometry;
+    windowState.insets = geometry.insets;
+    Object.assign(layout, sessionPaneLayout(geometry), { os: 'android' });
+  };
+  await i18n.changeLanguage('zh-CN');
+  resize(710, true);
+  const page = render(<SettingsScreen />);
+  const first = page.getByTestId('settings.scroll');
+  const scrollTo = (element: HTMLElement, offset: number) => {
+    element.scrollTop = offset;
+    fireEvent.scroll(element);
+  };
+  expect(page.getByTestId('settings.sidebar').contains(first)).toBe(true);
+  scrollTo(first, 440);
+
+  resize(682, true);
+  page.rerender(<SettingsScreen />);
+  expect(page.getByTestId('settings.scroll')).toBe(first);
+  expect(first.scrollTop).toBe(440);
+  const oldScroll = scrollEvents.get(first);
+
+  resize(375);
+  page.rerender(<SettingsScreen />);
+  const compact = page.getByTestId('settings.scroll');
+  expect(page.queryByTestId('settings.sidebar')).toBeNull();
+  expect(compact.scrollTop).toBe(440);
+  scrollTo(compact, 515);
+  expect(oldScroll?.scroll).toBeTypeOf('function');
+  oldScroll?.scroll?.({ nativeEvent: { contentOffset: { y: 50 } } });
+  oldScroll?.endDrag?.({ nativeEvent: { contentOffset: { y: 75 } } });
+  oldScroll?.momentumEnd?.({ nativeEvent: { contentOffset: { y: 120 } } });
+
+  resize(710, true);
+  page.rerender(<SettingsScreen />);
+  const reopened = page.getByTestId('settings.scroll');
+  expect(page.getByTestId('settings.sidebar').contains(reopened)).toBe(true);
+  expect(reopened.scrollTop).toBe(515);
+
+  resize(375);
+  page.rerender(<SettingsScreen />);
+  const foldedAgain = page.getByTestId('settings.scroll');
+  expect(foldedAgain.scrollTop).toBe(515);
+  scrollTo(foldedAgain, 185);
+  resize(710, true);
+  page.rerender(<SettingsScreen />);
+  expect(page.getByTestId('settings.scroll').scrollTop).toBe(185);
+
+  page.unmount();
+  expect(render(<SettingsScreen />).getByTestId('settings.scroll').scrollTop).toBe(0);
+});
+
+it('does not attach Android offset restoration to the iOS settings menu', () => {
+  const page = render(<SettingsScreen />);
+  const original = page.getByTestId('settings.scroll');
+  expect(scrollEvents.get(original)).toEqual({ scroll: undefined, endDrag: undefined, momentumEnd: undefined });
+  original.scrollTop = 220;
+  fireEvent.scroll(original);
+  layout.persistent = true;
+  page.rerender(<SettingsScreen />);
+  expect(page.getByTestId('settings.scroll').scrollTop).toBe(0);
+});
+
+it.each(['endDrag', 'momentumEnd'] as const)('restores a final Android %s offset even when no final ordinary scroll is dispatched', async terminal => {
+  layout.os = 'android';
+  windowState.geometry = settingsWindow(710, true);
+  Object.assign(layout, sessionPaneLayout(windowState.geometry));
+  await i18n.changeLanguage('zh-CN');
+  const page = render(<SettingsScreen />);
+  const wide = page.getByTestId('settings.scroll');
+  const previous = scrollEvents.get(wide);
+  wide.scrollTop = 340;
+  fireEvent.scroll(wide);
+  previous?.[terminal]?.({ nativeEvent: { contentOffset: { y: 390 } } });
+  windowState.geometry = settingsWindow(375, false);
+  Object.assign(layout, sessionPaneLayout(windowState.geometry));
+  page.rerender(<SettingsScreen />);
+  const compact = page.getByTestId('settings.scroll');
+  expect(compact.scrollTop).toBe(390);
+  scrollEvents.get(compact)?.[terminal]?.({ nativeEvent: { contentOffset: { y: Number.NaN } } });
+  previous?.[terminal]?.({ nativeEvent: { contentOffset: { y: 75 } } });
+  windowState.geometry = settingsWindow(710, true);
+  Object.assign(layout, sessionPaneLayout(windowState.geometry));
+  page.rerender(<SettingsScreen />);
+  expect(page.getByTestId('settings.scroll').scrollTop).toBe(390);
 });

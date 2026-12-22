@@ -26,6 +26,9 @@ android {
   }
   externalNativeBuild { cmake { path 'CMakeLists.txt' } }
 }
+dependencies {
+  testImplementation 'junit:junit:4.13.2'
+}
 def rustBuild = tasks.register('buildAgentNetRust', Exec) {
   workingDir nativeDir
   environment 'CINDY_AGENT_NET_ANDROID_ABIS', agentNetAbis

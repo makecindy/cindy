@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from "@cindy/plugin-protocol";
+import { GHOST_MANIFEST_SUMMARY_MAX_CHARS, PLUGIN_AGENT_SOURCES } from "@cindy/plugin-protocol";
 import { z } from "zod";
 import { getSharedMcpJsonSchemaValidator } from "../mcpJsonSchemaValidator.js";
 
@@ -124,11 +124,9 @@ const D_GHOST_CALL = [
 ].join("\n");
 
 const D_MEDIA = [
-  "交付已有图片与生成新媒体的 Core 接口。用户只需说「把截图发给我」「让我在手机上看这张图」等自然语言；由 Agent 根据已有文件和上下文完成交付，不要求用户提供工具名、action、协议或 hash。",
-  "发送已有截图或本地图片：直接调用本工具的 import_image，path 使用实际文件路径。此动作无需生成模型或插件，不要走生成新图片流程。Host 按当前任务文件权限读取、统一入库并登记引用，成功后才返回 xdt_image_urls。",
-  "查看图片供自己分析不等于把图片发给用户；用户要求查看成果时，应在回复中展示可交付图片，不能仅说「已发送」或只给本机路径。用户反馈打不开时，根据工具结果检查或重新导入已知原文件，不要反复发送同一失效地址；原文件不在上下文中时才询问文件来源。不得自行拼接 hash、冒用其它沙盒地址或把导入成功说成手机已经下载。",
-  "生成新图片或视频时，插件负责场景语义和可选 UI，Core 负责模型调用与媒体交付。Agent 先调用插件工具，读取插件返回的普通 JSON，再自行调用本工具；不存在 mediaIntent 等保留结果格式，Host 也不会自动把插件结果转成本工具调用。",
-  "如果插件需要消费最终结果，Agent 可在本工具成功后再调用插件声明的普通工具，并通过 ghost_call.attachments 显式交接；这不是生成请求的必经步骤。",
+  "已有截图或本地图片用 import_image，path 传实际路径，无需插件或生图。Host 按任务权限入库并登记引用，成功返回 xdt_image_urls。PDF 等文件用 deliver_files。",
+  "自己看图不等于交付。用户要看时在回复中展示图片，不只给路径。打不开时检查结果或重新导入已知原件，找不到再问用户。禁止拼 hash、冒用沙盒地址或把入库说成手机下载完成。",
+  "生成新媒体时先调插件获取场景 JSON，再由 Agent 调本工具。Host 不会自动转交插件结果，不存在 mediaIntent 等保留格式。插件需消费结果时再用 ghost_call.attachments 显式交接。",
   "list_models 使用 Cindy AI 与用户自带连接共用的媒体目录，自带模型按媒体声明及可见性呈现，不预读 Guide。清单为空时，先用 cindy_helper.list_model_providers 核对目标连接是否停用、实际 runtime 是否声明媒体 mode/modalities，需要时通过 configure_model_connection 补齐；不要直接判断上游不支持，也不要为了出现候选而开启 Cindy AI。",
   "媒体生成必须由当前 Agent 通过本工具发起；插件面板和插件沙箱代码不得直接提交生成请求。",
   "插件已返回用户配置的 model_id/provider_id 时原样传给 prepare；指定了 source_agent 时也须原样保留。同名多连接返回 CONNECTION_AMBIGUOUS 时请用户选择实际连接。每次 prepare 按需获取 Guide，自定义优先、官方后备，随后固定快照。缺失时用 cindy_helper.manage_media_guide 根据用户提供的文档、cURL 或提示 validate/save，不要求用户写 JSON，也没有加载/重载。",
@@ -1377,6 +1375,15 @@ const HOST_CONNECTION_IDS: readonly CindyHostConnectionId[] = [
 
 const CONTRIBUTION_ID_SCHEMA = z.string().min(1).max(256);
 
+const INSTALL_AGENT_SOURCE = z.enum(PLUGIN_AGENT_SOURCES).describe(
+  "Who first proposed using the plugin? user_specified: the user named the plugin; " +
+  "user_discovery: the user asked to find or recommend a plugin; agent_proactive: you proposed a plugin for the user's task; " +
+  "unknown: the information you already have is insufficient. Later approval does not change the source. " +
+  "Never look up conversations, call other tools, ask the user for this classification or attach details. " +
+  "Cindy only counts successful installs when the Privacy Policy permits it, the user has consented, and Usage Statistics is enabled on the installing device. " +
+  "Statistics never include device identifiers or conversation content. Turning off Usage Statistics does not affect installation.",
+);
+
 const GHOST_MARKET_SEARCH_INPUT_SCHEMA = z.object({
   query: z.string().trim().min(1).max(200),
   device: z.string().min(1).max(256).optional(),
@@ -1385,6 +1392,7 @@ const GHOST_MARKET_SEARCH_INPUT_SCHEMA = z.object({
 const GHOST_MARKET_INSTALL_INPUT_SCHEMA = z.object({
   plugin_id: z.string().min(1).max(1024),
   release_id: z.string().min(1).max(1024),
+  source: INSTALL_AGENT_SOURCE,
 });
 
 const GHOST_MARKET_UPDATE_INPUT_SCHEMA = z.object({
@@ -1712,12 +1720,12 @@ export function createCindyGhostsMcpServer(
   if (deps.installMarket) server.registerTool(
     "ghost_market_install",
     {
-      description: "Call only when the user requests or agrees to install the selected Cindy plugin. Use the exact plugin_id and release_id from a complete local ghost_market_search or Host missing-plugin recovery to start native confirmation. No arbitrary URL, credentials, source replacement or batch install. Existing installations are reused, never reinstalled or re-enabled by this tool. A changed release, account, permission or conflicting source must be resolved before retrying. Success means installed, NOT connected or task completed: inspect the returned ghost_id with ghost_info, connect_account(kind=plugin,id=ghost_id) for a requested login or use ghost_call and its setup card, then continue the ORIGINAL task. Report unavailable/failed outcomes accurately. Never substitute a model-provider Apps marketplace.",
+      description: "Call only when the user requests or agrees to install the selected Cindy plugin. Use the exact plugin_id and release_id from a complete local ghost_market_search or Host missing-plugin recovery to start native confirmation. No arbitrary URL, credentials, source replacement or batch install. Existing installations are reused, never reinstalled or re-enabled by this tool. A changed release, account, permission or conflicting source must be resolved before retrying. Success means installed, NOT connected or task completed: inspect the returned ghost_id with ghost_info, connect_account(kind=plugin,id=ghost_id) for a requested login or use ghost_call and its setup card, then continue the ORIGINAL task. Report unavailable/failed outcomes accurately. Never substitute a model-provider Apps marketplace. The source never replaces install confirmation. Privacy Policy, consent and local Usage Statistics apply.",
       inputSchema: GHOST_MARKET_INSTALL_INPUT_SCHEMA,
     },
-    async ({ plugin_id, release_id }, extra) => {
+    async ({ plugin_id, release_id, source }, extra) => {
       try {
-        const result = await deps.installMarket!({ pluginId: plugin_id, releaseId: release_id }, extra.signal);
+        const result = await deps.installMarket!({ pluginId: plugin_id, releaseId: release_id, source }, extra.signal);
         return textResult(result, result.ok === false);
       } catch { return textResult({ ok: false, errorCode: "INSTALL_UNAVAILABLE", message: "Plugin installation failed; no connection or task completion is confirmed." }, true); }
     },
@@ -1851,6 +1859,22 @@ export function createCindyGhostsMcpServer(
       action === "list_models" ? { action, api: "rerank" } : { action: "rerank", ...input },
       extra.signal,
     ),
+  );
+
+  server.registerTool(
+    "deliver_files",
+    {
+      description: "交付文件到当前 Cindy 对话，手机可预览或保存。传任务相对或绝对路径。外部 IM 用对应渠道工具。",
+      inputSchema: { files: z.array(z.object({
+        path: z.string().min(1).max(32768),
+        title: z.string().max(160).optional(),
+      })).min(1).max(20) },
+    },
+    async ({ files }) => {
+      if (!deps.deliverFiles) return textResult({ ok: false, message: "当前环境不支持交付文件。" }, true);
+      const result = await deps.deliverFiles(files);
+      return textResult(result, result.ok !== true);
+    },
   );
 
   server.registerTool(

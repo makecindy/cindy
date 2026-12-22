@@ -15,6 +15,7 @@ import { resolveSessionTailBanner } from '@/session/sessionTailBannerModel';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import type { InputProjection, RemoteMessage } from '@/session/types';
 import { buildErrorDiagnosisPrompt } from '@/session/errorDiagnosisPrompt';
+import { describeRemoteError, humanizeOutboxFailureError, humanizeRemoteError } from '@/device-link/remoteStatus';
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -923,4 +924,74 @@ it('guides plugin-managed sign-in to the task computer without showing plugin de
 
   await act(async () => render('acp-plugin:ordinary:droid'));
   expect(host.textContent).toContain(i18n.t('chat.subscriptionAccountError.loginRequired'));
+});
+
+describe.each(SUPPORTED_LOCALES)('attachment transfer reasons in %s', locale => {
+  const genericKey = 'session.remoteError.DEVICE_LINK_MEDIA_TRANSFER_FAILED';
+  const reasons = ['download_timeout', 'download_http_403', 'download_http_503', 'integrity_mismatch',
+    'peer_denied', 'peer_unavailable', 'local_storage_failed', 'source_unavailable'];
+  const failure = (reason: string) => `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`;
+
+  it.each(reasons)('explains %s on every surface and keeps retry, dismiss and details', async reason => {
+    await i18n.changeLanguage(locale);
+    const message = failure(reason);
+    const key = `${genericKey}_${reason.toUpperCase()}`;
+    const copy = i18n.getResource(locale, 'common', key);
+    expect(copy).toBeTypeOf('string');
+    expect(copy).not.toBe(i18n.t(genericKey));
+    expect(copy).not.toContain(reason);
+    for (const wrapped of [message, `[IPC_ERROR] ${message}`, `Error invoking remote method 'maker:send': Error: ${message}`]) {
+      expect(unclassifiedAgentErrorI18nKey(wrapped)).toBe(key);
+      expect(remoteActionErrorI18nKey(wrapped)).toBe(key);
+      expect(humanizeRemoteError(wrapped)).toBe(copy);
+      expect(describeRemoteError(wrapped)).toBe(copy);
+      expect(humanizeOutboxFailureError(wrapped)).toBe(copy);
+      expect(requiresAgentErrorConfigurationChange(wrapped)).toBe(false);
+    }
+    expect(humanizeOutboxFailureError(copy)).toBe(copy);
+    const [historical] = normalizeRemoteMessages([row(message)]);
+    expect(historical).toMatchObject({ body: copy, errorSummaryKey: key, rawError: message });
+    const state = resolveSessionTailBanner({ messages: [row(message)], session: null, projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true, interruptAcked: false, hiddenErrorClientIds: new Set() });
+    expect(state).toMatchObject({ kind: 'error-tail', text: copy, retryable: true });
+    const retry = vi.fn();
+    const clear = vi.fn();
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ error: message, errorRetryText: 'original user message' } as InputProjection}
+      readOnlyReason={null} onRetryError={retry} onClearError={clear} onResume={vi.fn()} />));
+    expect(host.textContent).toContain(copy);
+    expect(host.textContent).not.toContain(reason);
+    await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+    expect(host.textContent).toContain(message);
+    expect(retry).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.retryButton"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.clearErrorButton"]')!.click());
+    expect(retry).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledOnce();
+  });
+
+  it('gives each reason its own copy', () => {
+    const copies = reasons.map(reason => i18n.getResource(locale, 'common', `${genericKey}_${reason.toUpperCase()}`));
+    expect(new Set(copies).size).toBe(reasons.length);
+  });
+
+  it.each([
+    '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed',
+    failure('unknown'), failure('download_http_500'), failure('PEER_DENIED'), failure('peer_denied_private'), failure('constructor'),
+    `${failure('peer_denied')} api_key=private-test-value`,
+    '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] private-path (peer_denied)',
+    `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] upstream said: ${failure('peer_denied')}`,
+  ])('keeps the generic copy for old or untrusted detail %s', async message => {
+    await i18n.changeLanguage(locale);
+    expect(unclassifiedAgentErrorI18nKey(message)).toBe(genericKey);
+    expect(remoteActionErrorI18nKey(message)).toBe(genericKey);
+    expect(humanizeOutboxFailureError(message)).toBe(i18n.t(genericKey));
+    expect(humanizeRemoteError(message)).toBe(i18n.t(genericKey));
+  });
+
+  it('does not classify a reason under another code or without a code', () => {
+    expect(unclassifiedAgentErrorI18nKey('Attachment transfer failed (peer_denied)')).toBe('session.tail.replyFailed');
+    expect(remoteActionErrorI18nKey('[NOT_FOUND] Attachment transfer failed (peer_denied)')).toBeNull();
+    expect(unclassifiedAgentErrorI18nKey('[DEVICE_LINK_MEDIA_ACCESS_DENIED] Attachment transfer failed (peer_denied)'))
+      .toBe('session.remoteError.DEVICE_LINK_MEDIA_ACCESS_DENIED');
+  });
 });

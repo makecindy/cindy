@@ -48,6 +48,7 @@ const MAX_TRACKED_OFFERS = 16;
 const SESSION_REPLACE_GRACE_MS = 5_000;
 const READ_REPLACE_WAIT_MS = 5_000;
 const SLOW_REQUEST_LOG_MS = 1_000;
+const CONTROL_OPEN_STALL_MS = 4_000;
 const READ_STALL_WINDOW_MS = 4_000;
 const SINGLE_FILE_STALL_MS = 8_000;
 const WATCHED_READ_CHANNELS = new Set([
@@ -476,7 +477,21 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     let refuse: (error: DeviceLinkError) => void = () => undefined;
     const refused = new Promise<never>((_resolve, reject) => { refuse = reject; });
     peer.refuseOpen = refuse;
+    const receivedAt = peer.receivedAt;
+    const initialPath = this.options.path?.(dst);
+    let check: ReturnType<typeof setTimeout> | undefined;
     try {
+      if (timeout > CONTROL_OPEN_STALL_MS && initialPath === 'relay' && this.options.onRelayStall && !isScopedPeer(dst)) {
+        check = setTimeout(() => {
+          const elapsed = performance.now() - openStartedAt;
+          if (this.stopped || peer.outbound !== 'opening' || peer.refuseOpen !== refuse || this.live(dst) !== session
+            || peer.receivedAt !== receivedAt || this.options.path?.(dst) !== initialPath
+            || elapsed >= Math.min(timeout, 2 * CONTROL_OPEN_STALL_MS)) return;
+          this.options.log.info(`agent-net session control handshake stalled peer=${shortDeviceRef(dst)} path=relay elapsed=${Math.round(elapsed)}ms`);
+          this.options.onRelayStall?.(dst);
+        }, CONTROL_OPEN_STALL_MS);
+        (check as { unref?: () => void }).unref?.();
+      }
       const accepted = await Promise.race([session.open(offer, timeout), refused]);
       if (this.live(dst) !== session || peer.outbound !== 'opening' || peer.refuseOpen !== refuse) {
         throw new DeviceLinkError('LINK_NOT_OPEN', 'session closed while opening the control link');
@@ -491,7 +506,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       const resume = accepted as { agentNetInvokeEpoch?: unknown; agentNetResumeOnly?: unknown } | null;
       const epoch = resume?.agentNetInvokeEpoch;
       peer.hostInvokeEpoch = resume?.agentNetResumeOnly === true && typeof epoch === 'string' && epoch.length <= 128 ? epoch : null;
-      this.options.log.info(`agent-net session control link open peer=${shortDeviceRef(dst)} generation=${peer.generation}`);
+      this.options.log.info(`agent-net session control link open peer=${shortDeviceRef(dst)} generation=${peer.generation}`
+        + ` path=${initialPath ?? 'unknown'} elapsed=${Math.round(performance.now() - openStartedAt)}ms`);
       this.notifyReopen(dst);
       peer.receivedAt = performance.now();
       const streamId = this.streamIdFor(session);
@@ -507,6 +523,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         + ` elapsed=${Math.round(performance.now() - openStartedAt)}ms`);
       throw failure ?? error;
     } finally {
+      clearTimeout(check);
       if (peer.refuseOpen === refuse) peer.refuseOpen = null;
     }
   }

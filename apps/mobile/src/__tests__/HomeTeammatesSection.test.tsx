@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createContext, createElement as el, useContext } from 'react';
+import { act, createContext, createElement as el, memo, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const selection = createContext<'none' | 'custom'>('none');
@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({ mode: 'dark' as 'dark' | 'light', selected: 'none'
   disk: new Map<string, string>(),
   cloudActor: null as null | { id: string }, createOptions: null as any, collapsed: false, showAvatars: true, unread: false,
   cacheRevision: 0, cacheListeners: new Set<() => void>(), unreadIds: new Set<string>(),
-  stripRenders: [] as string[], avatarRenders: [] as string[], identityReads: 0 }));
+  stripRenders: [] as string[], avatarRenders: [] as string[], sectionRenders: [] as string[], identityReads: 0 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: vi.fn(async (key: string) => h.disk.get(key) ?? null),
   setItem: vi.fn(async (key: string, value: string) => { h.disk.set(key, value); }),
@@ -32,6 +32,7 @@ vi.mock('react-native', () => ({
   ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   Pressable: ({ children, testID, disabled, onPress, onLongPress, accessibilityLabel, style }: any) => {
     if (testID?.startsWith('home.teammatesStrip.bot.')) h.stripRenders.push(testID);
+    if (testID === 'home.teammatesHeader') h.sectionRenders.push(testID);
     return el('button', {
       'data-testid': testID,
       disabled,
@@ -194,6 +195,7 @@ import { wallpaperRaisedFill, wallpaperReadingFill } from '@/theme/wallpaper';
 import { palettes } from '@/theme/tokens';
 import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
+import { groupHomeTeammateTasks, useStableTeammateTaskGrouping, type MobileHomeTeammateTasksGrouping } from '../session/teammateWorkspaceTasks';
 import { __testing as pinStoreTesting, botPinFallbackKey, setMobileBotGroupPinned, unpinMobileBotGroup } from '../session/teammatePinStore';
 import { resetMobilePartnerTaskDoneAckForTests } from '../session/partnerTaskDoneAckStore';
 import { getHomeViewSession } from '../session/homeViewSession';
@@ -210,7 +212,7 @@ beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   h.push.mockReset().mockImplementation((_href: unknown, onAccepted?: () => void) => { onAccepted?.(); });
   h.owner = 'owner'; h.chatEnabled = true;
   h.invoke.mockResolvedValue({ effects: [], pinned: true, pinnedAt: 9_000 });
-  h.cacheRevision = 0; h.unreadIds.clear(); h.stripRenders = []; h.avatarRenders = []; h.identityReads = 0;
+  h.cacheRevision = 0; h.unreadIds.clear(); h.stripRenders = []; h.avatarRenders = []; h.sectionRenders = []; h.identityReads = 0;
   h.cloudError = null; getHomeViewSession().write('teammatesShowAll', false);
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
@@ -220,6 +222,12 @@ const render = (refreshKey: number, overrides: Partial<Parameters<typeof HomeTea
   ...overrides,
 }))));
 const byId = (id: string) => node.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+const MemoizedHomeTeammatesSection = memo(HomeTeammatesSection);
+const GroupedHomeTeammatesSection = ({ grouping, ...props }: { grouping: MobileHomeTeammateTasksGrouping } &
+  Omit<Parameters<typeof HomeTeammatesSection>[0], 'activeTasksByTeammate' | 'activeTasksByGroup'>) => {
+  const stable = useStableTeammateTaskGrouping(grouping);
+  return el(MemoizedHomeTeammatesSection, { ...props, activeTasksByTeammate: stable.byTeammateKey, activeTasksByGroup: stable.byGroupId });
+};
 
 it.each(['light', 'dark'] as const)('backs only the home header and occupied icon cells in %s mode', async mode => {
   h.mode = mode;
@@ -796,6 +804,40 @@ it('syncs multi-device Cindy task-done ack across strip cells and collapsed head
 
   await renderMulti(true);
   expect(byId('home.teammatesAttention')).toBeNull();
+});
+
+it('keeps the teammates section quiet when the home grouping is recomputed from identical input, then re-renders only the changed cell', async () => {
+  const mimi = item;
+  const jo = { ...item, key: 'host:bot2', item: { ...item.item, ref: { ...item.item.ref, id: 'bot2' }, display: { title: 'Jo' } } };
+  const task = { id: 'task-1', status: 'active', title: 'Write the release notes', source: 'bot', companion: { id: 'bot', role: 'routine' },
+    deviceLinkDeviceId: 'host', createdAt: '2026-12-20T09:00:00Z', updatedAt: '2026-12-20T09:30:00Z' } as any;
+  const group = (awaiting: boolean) => groupHomeTeammateTasks({
+    sessions: [task], teammates: [mimi, jo], cloudIds: new Set(), cindyIds: new Set(),
+    signals: {
+      runningSessionIds: new Set(awaiting ? [] : ['task-1']),
+      getLiveActivity: sessionId => sessionId === 'task-1' && awaiting ? { sessionId, phase: 'needs-interaction', compactDetail: '', attention: true } : null,
+    },
+    nowMs: Date.parse('2026-12-20T10:00:00Z'),
+  });
+  const context = { navigation: null, route: null, shared: { roster: { ...roster, items: [mimi, jo] }, groups } } as any;
+  const runDisclosure = (apply: () => void) => apply();
+  const prepareDisclosure = () => {};
+  const onOpenTask = vi.fn();
+  const show = (grouping: MobileHomeTeammateTasksGrouping) => act(async () => root.render(el(selection.Provider, { value: h.selected },
+    el(GroupedHomeTeammatesSection, {
+      grouping, context, active: true, refreshKey: 0, visible: true, query: '', viewMode: 'icons', showCollapsedAvatars: true, showFooter: false,
+      runDisclosure, prepareDisclosure, onOpenTask,
+    }))));
+  await show(group(false));
+  expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.running');
+  expect(byId('home.teammatesStrip.bot.host.bot2')).not.toBeNull();
+  expect(h.sectionRenders.length).toBeGreaterThan(0);
+  h.sectionRenders = []; h.stripRenders = [];
+  await show(group(false));
+  expect([...h.sectionRenders, ...h.stripRenders]).toEqual([]);
+  await show(group(true));
+  expect([...h.sectionRenders, ...h.stripRenders]).toEqual(['home.teammatesHeader', 'home.teammatesStrip.bot.host.bot']);
+  expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.awaiting');
 });
 
 it('switches between list and avatar modes inside header options and gates collapsed avatars to list mode', async () => {

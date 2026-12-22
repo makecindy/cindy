@@ -59,6 +59,7 @@ export interface OverrideSettingsFile<T> {
   read(): T;
   readStrict(): T;
   readState(): OverrideSettingsState<T>;
+  readCachedOverrides(): Readonly<Record<string, unknown>> | null;
   inspect(): OverrideSettingsSnapshot<T>;
   commitAtomic(
     mutation: OverrideSettingsMutation<T> | OverrideSettingsMutationFactory<T>,
@@ -642,6 +643,11 @@ export function createOverrideSettingsFile<T>(options: {
     read: () => readState().value,
     readStrict: () => readState(true).value,
     readState,
+    readCachedOverrides: () => {
+      if (cached?.readStatus !== 'readable' || cachedResolvedPath !== options.filePath() ||
+          cachedScopeKey !== options.scopeKey?.()) return null;
+      return clone(cached.overrides);
+    },
     inspect,
     commitAtomic,
     onChanged: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -711,6 +717,7 @@ export interface PortableOverrideSettings {
     select: (customizedHere: Record<string, unknown>) => Record<string, unknown>,
     assertWritable?: () => void,
     publishLocked?: LockedPublication,
+    reportWritten?: (names: readonly string[]) => void,
   ): Promise<boolean>;
 }
 
@@ -718,8 +725,10 @@ class NothingToWrite extends Error {}
 
 const PORTABLE_SETTINGS_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,127}$/;
 
+export type PortableSettingsFile<T> = Pick<OverrideSettingsFile<T>, 'readState' | 'invalidateIfChanged' | 'updateAtomic'>;
+
 export function portableOverrideSettings<T>(
-  file: OverrideSettingsFile<T> | (() => OverrideSettingsFile<T>),
+  file: PortableSettingsFile<T> | (() => PortableSettingsFile<T>),
   options: {
     omitKeys?: readonly string[];
     optionalKeys?: readonly string[];

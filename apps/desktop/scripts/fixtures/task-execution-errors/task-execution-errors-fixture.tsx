@@ -12,6 +12,7 @@ const resumeError = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversatio
 const loginError = 'Claude Code cannot resume this session with the current sign-in. Use the original account or API key, or start a new session.';
 const reviewError = '[AUTO_REVIEW_NO_AVAILABLE_MODEL] No automatic review model is available.';
 const catalogError = '[MODEL_CATALOG_UNCONFIRMED] The model list could not be confirmed. The saved model selection has been kept.';
+const remoteWindowError = '[PRECONDITION_FAILED] Cannot switch from example-small to example-large. The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.';
 const preRunError = 'pre-run hook failed with exit code 1: release not found (HTTP 404)';
 const timeoutError = '[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no invoke-result within 30000ms after first socket write\nrequestedTarget=mock-peer; channel=maker:remote-agent';
 const safetyRefusalError = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you're doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.";
@@ -103,6 +104,8 @@ function Fixture({ kind }: { kind: string }) {
         <ErrorBanner error="The agent needs you to sign in again." errorReason="acp-auth-required"
           providerId="acp-plugin:fixture-antigravity:agy" retryText="Continue the task"
           onRetry={() => setRetryCount((value) => value + 1)} onDiagnose={onDiagnose} />
+      ) : kind === 'remote-model-window' ? (
+        <ErrorBanner error={remoteWindowError} agentKind="claude-code" onDiagnose={onDiagnose} />
       ) : kind === 'timeout-live' ? (
         <ErrorBanner error={timeoutError} agentDeviceId="share:timeout-target" retryText="Check task progress first"
           onChooseComputer={() => setChooseCount((value) => value + 1)}
