@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
-  buildPeerAttachmentRef, parsePeerAttachmentRef, TASK_MIGRATION_CHANNEL, TASK_MIGRATION_LOCAL_CHANNEL,
+  buildPeerAttachmentRef, DeviceLinkError, parsePeerAttachmentRef, TASK_MIGRATION_CHANNEL, TASK_MIGRATION_LOCAL_CHANNEL,
   type MigrationFile, type TaskMigrationRequest,
 } from '@cindy/device-link';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
@@ -40,12 +40,13 @@ function fakePeer() {
   const providerId = acpProviderIdForHarness('example:agent');
   const stored = new Map<string, Buffer>();
   const state = {
-    refusal: undefined as { action: 'caps' | 'preflight' | 'receive'; error: object; stage?: 'receiving' | 'active' | 'unavailable' } | undefined,
+    refusal: undefined as { action: 'caps' | 'preflight' | 'receive' | 'receipt' | 'cancel-receive'; error: object; stage?: 'receiving' | 'active' | 'unavailable' } | undefined,
     calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[],
     onUpload: undefined as ((signal: AbortSignal) => void | Promise<void>) | undefined,
     onInvoke: undefined as ((action: TaskMigrationRequest['action']) => void) | undefined,
     onReceive: undefined as (() => Promise<void>) | undefined, received: undefined as Receive | undefined,
     bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true, discardBlocked: false,
+    capsError: undefined as Error | undefined, linkClosed: false,
   };
   const ok = (result: object) => ({ ok: true as const, result: { supported: true, deviceId: 'peer', ...result } });
   const join = (file: MigrationFile) => Buffer.concat(('parts' in file ? file.parts : [file]).map(part =>
@@ -54,7 +55,11 @@ function fakePeer() {
     captureRemoteAgentAccess(peer: string, readOnly: boolean) {
       assert.equal(peer, 'peer');
       assert.equal(readOnly, false);
-      return () => { if (state.revoked) throw new Error('MIGRATION_ACCESS_REVOKED'); };
+      const check = () => { if (state.revoked) throw new Error('MIGRATION_ACCESS_REVOKED'); };
+      return Object.assign(check, { assertDeliveryCurrent() {
+        check();
+        if (state.linkClosed) throw createIpcError('PERMISSION_DENIED', 'Original connection closed');
+      } });
     },
     async invokeTaskMigration(device: string, channel: string, [request]: [TaskMigrationRequest], options: { preSend(): void }) {
       assert.equal(device, 'peer');
@@ -65,6 +70,7 @@ function fakePeer() {
       const refusal = state.refusal;
       if (refusal?.action === request.action && refusal.stage !== 'active') return { ok: false as const, error: refusal.error };
       if (request.action === 'caps') {
+        if (state.capsError) throw state.capsError;
         return ok({ copyEstimate: true, agents: ['acp'], acpProviders: state.providers, projects: state.projects, taskMove: true });
       }
       if (request.action === 'preflight') return ok(state.plan);
@@ -1108,6 +1114,33 @@ async function interruptedMove(t: TestContext) {
   return { ...f, retry };
 }
 
+for (const action of ['receipt', 'cancel-receive'] as const) {
+  test('Host reports maintenance when the peer refuses ' + action + ' and keeps the move cancellable', async t => {
+    const f = await interruptedMove(t);
+    const pending = f.record()!;
+    assert.equal(pending.targetProject, null);
+    const call = f.open();
+    const status = () => call(null, { action: 'status', sessionId: 'task' });
+    const cancel = () => call(null, { action: 'cancel', sessionId: 'task' });
+    f.remote.refusal = { action, error: { message: 'Error: MIGRATION_HOST_NOT_READY: private detail' } };
+    assert.equal((await status()).cancellable, true);
+    await assert.rejects(cancel(), { message: '[PRECONDITION_FAILED] MIGRATION_HOST_NOT_READY' });
+    assert.equal(f.remote.calls.at(-1), action);
+    assert.deepEqual(f.record(), pending);
+    assert.equal(f.remote.cancelled, false);
+    assert.equal(f.stored.size, 3);
+    f.remote.refusal = { action, error: { message: 'private detail' } };
+    assert.equal((await status()).cancellable, true);
+    await assert.rejects(cancel(), { message: '[PRECONDITION_FAILED] MIGRATION_OUTCOME_UNKNOWN' });
+    assert.deepEqual(f.record(), pending);
+    f.remote.refusal = undefined;
+    assert.equal((await status()).cancellable, true);
+    assert.equal((await cancel()).stage, 'cancelled');
+    assert.equal(f.stored.size, 0);
+    assert.equal(f.remote.calls.filter(item => item === 'receive').length, 1);
+  });
+}
+
 test('Host rechecks bindings before resending an interrupted move, and resends only once they are gone', async t => {
   const f = await interruptedMove(t);
   f.raw.prepare("INSERT INTO schedules (id, target_session_id, status) VALUES ('schedule', 'task', 'paused')").run();
@@ -1214,6 +1247,7 @@ test('Host stops waiting when the profile is held and resumes the same waiting m
   const call = f.open();
   const status = await call(null, { action: 'status', sessionId: 'task' });
   assert.deepEqual([status.stage, status.waitingForTurn, status.cancellable, f.remote.uploads], ['preparing', undefined, true, 0]);
+  assert.equal(status.error, undefined);
   await assert.rejects(f.call(null, { action: 'retry', sessionId: 'task' }), /MIGRATION_ACCESS_REVOKED/);
   const settled = await call(null, { action: 'retry', sessionId: 'task' });
   assert.deepEqual([settled.stage, settled.targetSessionId], ['complete', waiting.targetSessionId]);
@@ -1264,6 +1298,7 @@ test('Host checks bindings after scanning a waiting move once its turn ends, so 
   await f.offer('stop');
   bindDuringScan(t, f as never, 1);
   const status = await waitedOut(f);
+  assert.equal(status.error, 'MIGRATION_TASK_BOUND');
   assert.deepEqual([status.stage, f.remote.uploads, f.remote.calls.includes('receive'), f.record()!.finalized], ['preparing', 0, false, undefined]);
   await assert.rejects(f.call(null, { action: 'retry', sessionId: 'task' }), /MIGRATION_TASK_BOUND/);
   assert.equal(f.remote.uploads, 0);
@@ -1304,12 +1339,89 @@ test('Host sends nothing while the peer refuses a waiting move for maintenance a
   f.remote.onUpload = () => { if (maintaining) throw new Error('MIGRATION_HOST_NOT_READY'); };
   const status = await waitedOut(f);
   assert.deepEqual([status.stage, f.remote.received, f.record()!.finalized], ['preparing', undefined, undefined]);
+  assert.deepEqual([status.error, status.cancellable], ['MIGRATION_HOST_NOT_READY', true]);
   maintaining = false;
   const call = f.open();
-  await call(null, { action: 'status', sessionId: 'task' });
+  assert.deepEqual(await call(null, { action: 'status', sessionId: 'task' }), status);
   const settled = await call(null, { action: 'retry', sessionId: 'task' });
   assert.deepEqual([settled.stage, settled.targetSessionId], ['complete', waiting.targetSessionId]);
+  assert.equal(settled.error, undefined);
+  assert.equal('peerWaitError' in f.record()!, false);
   assert.equal(f.remote.calls.filter(action => action === 'receive').length, 1);
+});
+
+test('Host reports a peer going offline after a turn and clears the saved failure when the user keeps the task here', async t => {
+  const f = await runningTask(t);
+  await f.offer('wait');
+  f.remote.capsError = new DeviceLinkError('NOT_CONNECTED', 'private connection detail');
+  const status = await waitedOut(f);
+  assert.deepEqual([status.stage, status.cancellable, status.error], ['preparing', true, 'MIGRATION_TARGET_UNREACHABLE']);
+  assert.equal(f.record()!.peerWaitError, status.error);
+  assert.equal(JSON.stringify(f.record()).includes('private connection detail'), false);
+  const cancelled = await f.call(null, { action: 'cancel', sessionId: 'task' });
+  assert.deepEqual([cancelled.stage, cancelled.error, f.remote.uploads], ['cancelled', undefined, 0]);
+  assert.equal('peerWaitError' in f.record()!, false);
+  assert.deepEqual(f.remote.calls, ['caps', 'preflight', 'caps']);
+});
+
+test('Host keeps the task here with a reason when peer access is revoked while waiting', async t => {
+  const f = await runningTask(t);
+  await f.offer('wait');
+  f.remote.revoked = true;
+  const status = await waitedOut(f);
+  assert.deepEqual([status.stage, status.error, status.cancellable], ['cancelled', 'MIGRATION_ACCESS_REVOKED', undefined]);
+  assert.equal('peerWait' in f.record()!, false);
+  assert.equal('waitingForTurn' in f.record()!, false);
+  assert.deepEqual([f.remote.calls, f.remote.uploads], [['caps', 'preflight'], 0]);
+});
+
+test('Host retains a retryable maintenance refusal from the capability check after a stopped turn', async t => {
+  const f = await runningTask(t);
+  await f.offer('stop');
+  f.remote.refusal = { action: 'caps', error: { message: 'Error: MIGRATION_HOST_NOT_READY: private detail' } };
+  const status = await waitedOut(f);
+  assert.deepEqual([status.stage, status.error, status.cancellable], ['preparing', 'MIGRATION_HOST_NOT_READY', true]);
+  assert.deepEqual([f.session.aborted, f.remote.uploads], [1, 0]);
+  assert.equal(JSON.stringify(f.record()).includes('private detail'), false);
+});
+
+test('Host can retry a waiting move when the original link closes but control remains authorized', async t => {
+  const f = await runningTask(t);
+  const waiting = await f.offer('wait');
+  f.remote.linkClosed = true;
+  const status = await waitedOut(f);
+  assert.deepEqual([status.stage, status.error, f.remote.uploads], ['preparing', 'MIGRATION_TARGET_UNREACHABLE', 0]);
+  f.remote.linkClosed = false;
+  const moved = await f.call(null, { action: 'retry', sessionId: 'task' });
+  assert.deepEqual([moved.stage, moved.targetSessionId, moved.error], ['complete', waiting.targetSessionId, undefined]);
+  assert.equal(f.remote.calls.filter(action => action === 'receive').length, 1);
+});
+
+test('Host lets the user retry a background move after an unknown failure without exposing the raw error', async t => {
+  const f = await runningTask(t);
+  await f.offer('wait');
+  f.remote.onUpload = () => { throw new Error('MIGRATION_PRIVATE_INFO: /private/path'); };
+  const status = await waitedOut(f);
+  assert.deepEqual([status.stage, status.error, status.cancellable], ['preparing', 'MIGRATION_TRANSFER_FAILED', true]);
+  assert.equal(JSON.stringify(f.record()).includes('PRIVATE_INFO'), false);
+  const journal = migrationScope();
+  const record = journal.read('task')!;
+  journal.save(Object.assign(record, { peerWaitError: 'MIGRATION_PRIVATE_INFO' }));
+  await assert.rejects(f.status(), /MIGRATION_ACCESS_REVOKED/);
+});
+
+test('Host discards a late background error if the saved waiting record has been replaced', async t => {
+  const f = await runningTask(t);
+  await f.offer('wait');
+  const journal = migrationScope();
+  const saved = journal.read('task')!;
+  f.remote.onUpload = () => {
+    journal.save(saved);
+    throw new Error('MIGRATION_HOST_NOT_READY');
+  };
+  const status = await waitedOut(f);
+  assert.deepEqual([f.remote.uploads, status.stage, status.error], [1, 'preparing', undefined]);
+  assert.deepEqual(f.record(), saved);
 });
 
 test('Host keeps a waiting move here when its receive was lost after the turn and the source changed before the retry', async t => {
