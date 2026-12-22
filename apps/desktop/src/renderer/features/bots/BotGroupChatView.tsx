@@ -242,6 +242,14 @@ function isRefusedRead(error: unknown): boolean {
   return code !== undefined && REFUSED_READ_ERRORS.includes(code);
 }
 
+const HOST_READ_TIMEOUT = /^Error invoking remote method 'maker:bot-group:get': Error: \[CONNECTION_TIMEOUT\](?:\s|$)/;
+
+function isHostReadTimeout(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return code === undefined ? HOST_READ_TIMEOUT.test(error.message) : code === 'CONNECTION_TIMEOUT';
+}
+
 const refusedReads = new Map<string, number>();
 const refusedReadListeners = new Set<() => void>();
 const subscribeRefusedReads = (listener: () => void) => {
@@ -1035,7 +1043,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       } catch (error) {
         if (readingRef.current === reading && isDataOwnerGenerationCurrent(owner)) {
           const code = error instanceof UnreadPageError ? error.code : nonRetryableChatAuthErrorCode(error);
-          const transient = code !== undefined && TRANSIENT_READ_ERRORS.includes(code);
+          const transient = code !== undefined ? TRANSIENT_READ_ERRORS.includes(code)
+            : isHostReadTimeout(error);
           setTailFallback(previous => ({ reading, allowed: isRefusedRead(error)
             || transient && (previous?.reading !== reading || previous.allowed) }));
           if (code === 'NOT_FOUND' || code === 'PERMISSION_DENIED') loadRef.current();

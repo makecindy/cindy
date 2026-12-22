@@ -47,6 +47,7 @@ import type {
 } from '../../../../shared/botGroupChat';
 import { BOT_GROUP_MESSAGE_MAX_CHARS } from '../../../../shared/botGroupChat';
 import { GHOST_MEDIA_HANDOVER_MIME } from '../../../../shared/ghost';
+import { createIpcError, type IpcErrorCode } from '../../../../shared/ipc-errors';
 
 vi.mock('@/components/chat/FileLightbox', () => ({
   FileLightbox: ({ filePath }: { filePath: string }) => <div data-testid="group-pdf-preview" data-path={filePath} />,
@@ -9915,6 +9916,8 @@ describe('sidebar topic reply navigation', () => {
     };
     const forwardCalls = () => mocks.getBotGroup.mock.calls.filter(call => (call[1] as { afterSequence?: string } | undefined)?.afterSequence !== undefined).length;
     const settle = () => act(async () => { await Promise.resolve(); });
+    const invokeError = (cause: Error) => new Error(`Error invoking remote method 'maker:bot-group:get': ${String(cause)}`);
+    const ipcFailure = (code: IpcErrorCode) => invokeError(createIpcError(code, 'Host did not answer in time'));
 
     it('keeps the verified latest messages and earlier history reachable, then opens the unread window on retry', async () => {
       let forward = failure('CHAT_UNAVAILABLE');
@@ -9984,6 +9987,82 @@ describe('sidebar topic reply navigation', () => {
       expect(forwardCalls()).toBe(2);
       expect(screen.queryByText('Latest 1101')).toBeNull();
       expect(screen.queryByText('Latest 1200')).toBeNull();
+    });
+
+    it.each([
+      ['invoke', () => ipcFailure('CONNECTION_TIMEOUT')],
+      ['coded', () => createIpcError('CONNECTION_TIMEOUT', 'Host did not answer in time')],
+    ] as const)('keeps the verified latest messages across Host read timeouts (%s)', async (_shape, timeout) => {
+      let page: ForwardReply | null = null;
+      setup(() => { if (page) return page; throw timeout(); });
+      renderView();
+      const retry = await screen.findByRole('button', { name: 'bots.retry' });
+      expect(screen.getByText('Latest 1101')).toBeTruthy();
+      await act(async () => { fireEvent.click(retry); });
+      expect(forwardCalls()).toBe(2);
+      expect(screen.getByText('Latest 1200')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
+      expect(await screen.findByText('Earlier 1100')).toBeTruthy();
+      page = forwardPage();
+      fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+      expect(await screen.findByText('First unread 201')).toBeTruthy();
+      expect(screen.queryByText('Latest 1101')).toBeNull();
+    });
+
+    it.each([
+      ['plain copy', () => new Error('Host did not answer in time')],
+      ['bare code', () => new Error('CONNECTION_TIMEOUT')],
+      ['bracketed copy without a code', () => new Error('[CONNECTION_TIMEOUT] Host did not answer in time')],
+      ['quoted envelope', () => invokeError(new Error('Import log: Error: [CONNECTION_TIMEOUT] Host did not answer in time'))],
+      ['other error type', () => invokeError(new TypeError('[CONNECTION_TIMEOUT] Host did not answer in time'))],
+      ['other channel', () => new Error("Error invoking remote method 'companion-import': Error: [CONNECTION_TIMEOUT] timed out")],
+      ['longer code', () => invokeError(new Error('[CONNECTION_TIMEOUT_EXTRA] timed out'))],
+      ['conflicting code', () => Object.assign(ipcFailure('CONNECTION_TIMEOUT'), { code: 'CONNECTION_FAILED' })],
+      ['connection failure', () => ipcFailure('CONNECTION_FAILED')],
+      ['unknown result', () => ipcFailure('RESULT_UNKNOWN')],
+      ['database timeout', () => ipcFailure('DB_SCAN_TIMEOUT')],
+      ['device timeout', () => ipcFailure('DEVICE_LINK_TIMEOUT')],
+      ['thrown internal error', () => ipcFailure('INTERNAL')],
+    ] as const)('does not mistake another failure for a Host read timeout (%s)', async (_name, build) => {
+      let error: Error = build();
+      setup(() => { throw error; });
+      renderView();
+      const retry = await screen.findByRole('button', { name: 'bots.retry' });
+      expect(screen.queryByText('Latest 1101')).toBeNull();
+      error = ipcFailure('CONNECTION_TIMEOUT');
+      await act(async () => { fireEvent.click(retry); });
+      expect(forwardCalls()).toBe(2);
+      expect(screen.queryByText('Latest 1101')).toBeNull();
+      expect(screen.queryByText('Latest 1200')).toBeNull();
+    });
+
+    it.each(['group', 'account', 'history'] as const)('ignores a late Host read timeout after switching the %s', async target => {
+      let expire!: (error: Error) => void;
+      let revision = 'rev-a';
+      setup(() => new Promise((_resolve, reject) => { expire = reject; }), () => ({ ok: true, group: latest({ historyRevision: revision }) }));
+      const view = renderView();
+      await waitFor(() => expect(expire).toBeTypeOf('function'));
+      const expireOld = expire;
+      const next = latest({ id: target === 'group' ? 'g2' : 'g1', historyRevision: 'rev-next',
+        messages: [msg({ id: 'next', sequence: 1101, content: 'Other tail' })] });
+      const blocked = vi.fn(() => { throw new Error('UNCLASSIFIED'); });
+      mocks.cachedGroup = null;
+      mocks.getBotGroup.mockImplementation(async (_groupId: string, options?: { afterSequence?: string }) =>
+        options?.afterSequence !== undefined ? blocked() : { ok: true, group: next });
+      if (target === 'history') {
+        revision = 'rev-next';
+        await act(async () => mocks.pushes.forEach(cb => cb({ groupId: 'g1', change: 'updated' } as BotGroupChangedPayload)));
+      } else {
+        if (target === 'group') mocks.groupId = 'g2';
+        else mocks.ownerGeneration = { dataOwnerId: 'account-timeout', generation: 2 };
+        view.rerender(groupView());
+      }
+      await waitFor(() => expect(blocked).toHaveBeenCalledTimes(1));
+      expect(await screen.findByRole('button', { name: 'bots.retry' })).toBeTruthy();
+      await act(async () => expireOld(ipcFailure('CONNECTION_TIMEOUT')));
+      await settle();
+      expect(blocked).toHaveBeenCalledTimes(1);
+      for (const text of ['Other tail', 'Latest 1101', 'Latest 1200']) expect(screen.queryByText(text)).toBeNull();
     });
 
     it('keeps loaded unread messages when a later page is interrupted', async () => {
@@ -10067,6 +10146,22 @@ describe('sidebar topic reply navigation', () => {
         await retry();
         expectHidden();
         forward = () => failure('REQUEST_TIMEOUT');
+        await retry();
+        expectHidden();
+      });
+
+      it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'AUTH_REQUIRED', 'OWNER_CHANGED'] as const)('hides a fallback kept through a Host read timeout after %s and another timeout', async code => {
+        live = () => ({ ok: true, group: latest() });
+        forward = () => { throw ipcFailure('CONNECTION_TIMEOUT'); };
+        await open();
+        expect(screen.getByText('Latest 1101')).toBeTruthy();
+        live = () => { throw ipcFailure('CONNECTION_TIMEOUT'); };
+        forward = () => { if (code === 'AUTH_REQUIRED') return failure(code); throw ipcFailure(code); };
+        await retry();
+        expectHidden();
+        forward = () => { throw ipcFailure('CONNECTION_TIMEOUT'); };
+        await retry();
+        expectHidden();
         await retry();
         expectHidden();
       });
