@@ -1069,6 +1069,20 @@ it('tells the picture when the controller keyboard follows macOS Command rules',
   }
 });
 
+it('counts all advertised Mac displays before a sibling viewer opens for input-only paste', async () => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
+  try {
+    await fixture(undefined, false, {
+      caps: { ...multiDisplayCaps, multiDisplay: true, platform: 'darwin', clipboardText: false },
+    });
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      ctrlPasteAsInput: true, fallbackDisplayCount: 2,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([true, false])('uses input when a Mac offers no clipboard service with desktopFiles=%s', async desktopFiles => {
   vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
   try {

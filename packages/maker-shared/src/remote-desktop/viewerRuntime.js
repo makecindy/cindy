@@ -1363,6 +1363,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const MAX_INPUT_JSON_UNITS = 16_384;
   const MAX_INPUT_PAYLOAD_BYTES = 32_768 - 128;
+  let fallbackPasteBytes = MAX_INPUT_PAYLOAD_BYTES;
   const NATIVE_INPUT_ACK_TIMEOUT_MS = 10_000;
   const INPUT_BUCKET_MS = 100;
   const dispatchedInput = [];
@@ -2435,7 +2436,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     for (const chunk of keyboardChunks(text)) {
       const event = { kind: "text", text: chunk };
       bytes += nativeBytes(event);
-      if (chunks.length >= capacity || bytes > MAX_INPUT_PAYLOAD_BYTES) {
+      if (chunks.length >= capacity || bytes > fallbackPasteBytes) {
         post({ type: "pasteTooLong" });
         return;
       }
@@ -3806,6 +3807,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pasteOnHost = config.desktop && message.pasteOnHost === true;
         ctrlPasteOnHost = config.desktop && message.ctrlPasteOnHost === true;
         ctrlPasteAsInput = config.desktop && message.ctrlPasteAsInput === true;
+        fallbackPasteBytes = Math.floor(MAX_INPUT_PAYLOAD_BYTES / Math.max(1, message.fallbackDisplayCount || 1));
         desktopFiles = config.desktop && !pasteOnHost && message.desktopFiles === true;
         fileClipboard = message.fileClipboard === true;
         uploadingFiles = false;

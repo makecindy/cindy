@@ -826,6 +826,7 @@ export class DesktopViewerController {
         pasteOnHost: !!this.scope.target?.handoff,
         ctrlPasteOnHost: this.ctrlPasteOnHost,
         ctrlPasteAsInput: this.ctrlPasteAsInput,
+        fallbackDisplayCount: caps.multiDisplay ? caps.displays.length : 1,
         fileClipboard: this.state.preferences.clipboardSync,
         desktopFiles: caps.desktopFiles === true && !!this.api.files && !lease.screen &&
           !lease.window && !this.scope.target?.handoff && typeof window !== 'undefined' &&

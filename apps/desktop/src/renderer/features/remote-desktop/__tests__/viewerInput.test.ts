@@ -1423,6 +1423,49 @@ it('follows IME focus changes and normalizes right Ctrl for an older input-only 
   expect(events().filter(e => e.kind === 'text').map(e => e.text)).toEqual(['本地', '远程']);
 });
 
+it.each([15, 20])('bounds two display viewers sharing a native queue with %i KiB pastes before the first ack', kib => {
+  const root = document.createElement('div');
+  root.innerHTML = document.body.innerHTML.replaceAll('id="', 'id="other-');
+  Object.assign(root, { getElementById: (id: string) => root.querySelector('#other-' + id) });
+  const target = root.querySelector<HTMLElement>('#other-stage')!;
+  const other = mountRemoteDesktopViewer(root, message => {
+    messages.push(message);
+    if (message.type === 'input')
+      other.receive({ type: 'ack', epoch: message.epoch, sequence: message.sequence });
+  }, { desktop: true, net: REMOTE_DESKTOP_NETWORK, iceServers: [], keyCodes: DESKTOP_KEY_CODES });
+  try {
+    document.body.append(root);
+    const init = { type: 'init', width: 1000, height: 600, fileClipboard: true,
+      clipboardModifier: 'meta', ctrlPasteAsInput: true, fallbackDisplayCount: 2 };
+    const first = 'a'.repeat(kib * 1024);
+    const second = 'b'.repeat(kib * 1024);
+    messages = [];
+    viewer.receive({ ...init, epoch: 'first' });
+    viewer.receive({ type: 'control', enabled: true });
+    viewer.receive({ type: 'focusInput' });
+    pasteFallbackText(first);
+    vi.advanceTimersByTime(70);
+    other.receive({ ...init, epoch: 'second' });
+    other.receive({ type: 'control', enabled: true });
+    other.receive({ type: 'focusInput' });
+    pasteFallbackText(second, target);
+    vi.advanceTimersByTime(79);
+    const bytes = messages.filter(m => m.type === 'input')
+      .reduce((total, m) => total + Buffer.byteLength(JSON.stringify(m.events) + '\n'), 0);
+    expect(bytes).toBeLessThanOrEqual(32_768);
+    expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(kib === 20 ? 2 : 0);
+    const entered = () => events().filter(e => e.kind === 'text').map(e => e.text).join('');
+    expect(entered()).toBe(kib === 20 ? '' : first + second);
+    pasteFallbackText('继续', target);
+    vi.advanceTimersByTime(70);
+    expect(entered().endsWith('继续')).toBe(true);
+    expect(messages.some(m => m.type === 'inputOverflow')).toBe(false);
+  } finally {
+    other.dispose();
+    root.remove();
+  }
+});
+
 it('counts pending and dispatched chunks together and clears reservations for the next lease', () => {
   const init = (epoch: string) => {
     viewer.receive({ type: 'init', epoch, width: 1000, height: 600,
