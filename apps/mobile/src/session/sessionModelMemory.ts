@@ -16,33 +16,26 @@ type SendToComputer = (
   patch: { effort?: string; fast?: ModelMemoryFast },
 ) => void;
 
-const RESET_ECHO_WINDOW_MS = 60_000;
+const RESET_ECHO_WINDOW_MS = 15_000;
 
 interface ResetEcho {
   value: string | ModelMemoryFast;
-  waiting: number;
   sentAt: number;
 }
 
 const restoredValues = new Map<string, ResetEcho>();
 
 function expectResetEcho(key: string, value: string | ModelMemoryFast): void {
-  const earlier = restoredValues.get(key);
-  const stillWaiting = earlier !== undefined && earlier.value === value && Date.now() - earlier.sentAt < RESET_ECHO_WINDOW_MS;
-  restoredValues.set(key, { value, waiting: stillWaiting ? earlier.waiting + 1 : 1, sentAt: Date.now() });
+  restoredValues.set(key, { value, sentAt: Date.now() });
 }
 
 function consumeResetEcho(key: string, value: string | ModelMemoryFast): boolean {
   const echo = restoredValues.get(key);
   if (!echo) return false;
-  if (Date.now() - echo.sentAt >= RESET_ECHO_WINDOW_MS) {
-    restoredValues.delete(key);
-    return false;
-  }
-  if (echo.value !== value) return false;
-  if (echo.waiting > 1) restoredValues.set(key, { ...echo, waiting: echo.waiting - 1 });
-  else restoredValues.delete(key);
-  return true;
+  const fresh = Date.now() - echo.sentAt < RESET_ECHO_WINDOW_MS;
+  if (fresh && echo.value !== value) return false;
+  restoredValues.delete(key);
+  return fresh;
 }
 
 function restoredKey(
