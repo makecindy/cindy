@@ -1305,7 +1305,7 @@ export function restoreRemoteOptimisticDraft(
   sessionId: string,
   fragment: RemoteOptimisticDraftFragment,
   currentOverride?: RemoteOptimisticDraftSnapshot,
-  opts?: { recoveryBatch?: object },
+  opts?: { recoveryBatch?: object; textAfterCurrent?: boolean },
 ): ComposerDraft {
   const key = draftKey(sessionId);
   const existing = drafts.get(key);
@@ -1370,7 +1370,9 @@ export function restoreRemoteOptimisticDraft(
 
   let restoredText = currentText;
   let restoredIntent = baseDraft.builtInSkillIntent;
-  if (tiptapDocHasContent(fragment.text)) {
+  if (opts?.textAfterCurrent && tiptapDocHasContent(fragment.text) && tiptapDocHasContent(currentText)) {
+    restoredText = insertComposerDocumentForRestore(currentText!, fragment.text!).document;
+  } else if (tiptapDocHasContent(fragment.text)) {
     if (recovery.textPrefix.length === 0) restoredIntent = fragment.builtInSkillIntent;
     const insertion = insertComposerDocumentForRestore(
       fragment.text!,

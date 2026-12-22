@@ -340,6 +340,7 @@ import {
   hasAvailableSlashCommand,
   hasUnavailableProjectSkillPreview,
   isSlashCommandUnavailable,
+  isDesktopCommandConfirmed,
   isSlashCommandRosterReady,
   loadAllCommands,
   nextAvailableSlashCommandIndex,
@@ -618,6 +619,7 @@ interface ChatInputProps {
       onAccepted?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       onDeferredAccepted?: () => void;
+      onLocalClearResolved?: (localClear: boolean) => void;
       captureReviewAction?: (sourceSessionId: string) => string | null;
       annotationBurnFailure?: 'abort';
     },
@@ -4114,6 +4116,8 @@ export function ChatInput({
     slashCommandLoadState,
     slashCommandContextKey,
   );
+  const localClearConfirmed = slashContextReady &&
+    isDesktopCommandConfirmed(slashCommandLoadState, slashCommandContextKey, 'clear');
   const mergedCommands =
     slashCommandLoadState.contextKey === slashCommandContextKey
       ? slashCommandLoadState.commands
@@ -5485,10 +5489,13 @@ export function ChatInput({
           slashCommandRanges = rebaseInlineRangesAfterSlashCommandRewrite(slashCommandRanges, routedText, rewritten);
           routedText = rewritten;
         }
-        const clearsLocalHistory =
+        const mayClearLocalHistory =
           sourceSessionId && !deviceLinkDeviceId && !remoteHostId && !getSessionDeviceId(sourceSessionId) &&
-          !window.electronAPI.hostClientMode && !builtInSkillIntent && /^\/clear(?:\s|$)/i.test(routedText) &&
-          (mergedCommands.find((command) => command.name.toLowerCase() === 'clear')?.kind ?? 'desktop') === 'desktop';
+          !window.electronAPI.hostClientMode && !builtInSkillIntent && /^\/clear(?:\s|$)/i.test(routedText);
+        const paletteClearsLocalHistory = mayClearLocalHistory &&
+          localClearConfirmed && currentModelAgentKind === paletteAgentKind &&
+          (paletteAgentKind !== 'pi' || piRuntimeCommandStatus === 'loaded');
+        let localClearResolution: boolean | undefined = paletteClearsLocalHistory || undefined;
         let recentUsageMarked = false;
         const markRecentPluginUsage = () => {
           if (!usedGhost || recentUsageMarked || sourceRemoteGhosts) return;
@@ -5682,11 +5689,12 @@ export function ChatInput({
                 browserComments: browserCommentsRef.current,
               }
             : undefined;
-          if (clearsLocalHistory && (
+          if (localClearResolution && (
             draftHasContent(liveDraft) ||
             draftHasContent(getComposerDraft(sourceStorageKey)) ||
             hasPendingDraftAttachments(sourceStorageKey)
           )) return;
+          const recoveryOptions = recoveryBatch ? { recoveryBatch } : undefined;
           const restored = restoreRemoteOptimisticDraft(
             sourceStorageKey,
             {
@@ -5699,8 +5707,11 @@ export function ChatInput({
               browserComments: commentsBeforeOptimisticClear,
             },
             liveDraft,
-            recoveryBatch ? { recoveryBatch } : undefined,
+            mayClearLocalHistory && localClearResolution === undefined
+              ? { ...recoveryOptions, textAfterCurrent: true }
+              : recoveryOptions,
           );
+          sourceComposerCleared = false;
           if (voiceDictation && restored.text && tiptapDocHasContent(restored.text)) {
             markComposerVoiceDictation(sourceStorageKey);
           }
@@ -5756,6 +5767,7 @@ export function ChatInput({
           } else {
             clearSentComposer({ preserveNewerContent: true });
           }
+          sourceComposerCleared = true;
           markRecentPluginUsage();
         };
         const restoreRemoteComposerAndRelease = () => {
@@ -5834,6 +5846,7 @@ export function ChatInput({
             effortForSend = coordinator.getCommittedEffort(sessionId) ?? sendEffort;
           }
           clearComposerTypingActivity();
+          localClearResolution = undefined;
           result = await onSend(
             routedText,
             sendModel,
@@ -5864,6 +5877,7 @@ export function ChatInput({
               ...(usedGhost ? { onAccepted: markRecentPluginUsage } : {}),
               ...(onRemoteOptimisticFailure ? { onRemoteOptimisticFailure } : {}),
               onDeferredAccepted,
+              onLocalClearResolved: (localClear) => { localClearResolution = localClear; },
               ...(sourceSessionId ? { annotationBurnFailure: 'abort' as const } : {}),
             },
           );
@@ -5932,6 +5946,9 @@ export function ChatInput({
       captureSendFocusForRestore,
       slashCommandsReady,
       mergedCommands,
+      localClearConfirmed,
+      paletteAgentKind,
+      piRuntimeCommandStatus,
     ],
   );
   useEffect(() => {
