@@ -1379,3 +1379,23 @@ it('suppresses iOS initialScrollTargetId while hidden, searching, pending, or af
   await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, filter: 'all' } as any)));
   expect(target()).toBeNull();
 });
+
+it('exposes a capability retry button without enabling the affected Android model', async () => {
+  const row = {
+    key: 'task-host-model', entry: { displayName: 'Task host model', modelId: 'task-host-model' },
+    config: { agent: 'codex', effort: 'medium' }, providerMark: {}, disabled: true, selected: false,
+  };
+  const onPress = vi.fn(), onSelect = vi.fn();
+  await act(async () => root.render(createElement(UnifiedModelPickerView, {
+    visible: true, title: 'Models', testID: 'picker', query: '', filter: 'all', filters: [],
+    groups: [{ key: 'task-host', title: 'Task host', rows: [row] }], onSelect,
+    capabilityRetry: { message: 'Capability request exhausted', label: 'Retry', onPress },
+  } as any)));
+  expect(host.textContent).toContain('Capability request exhausted');
+  await act(async () => host.querySelector<HTMLElement>('[data-testid="picker.capabilityRetry"]')!.click());
+  expect(onPress).toHaveBeenCalledOnce();
+  const model = host.querySelector<HTMLButtonElement>('[data-testid="picker.model.task-host-model"]');
+  expect(model?.disabled).toBe(true);
+  await act(async () => model?.click());
+  expect(onSelect).not.toHaveBeenCalled();
+});

@@ -12,6 +12,7 @@
     "searchAccessibility": "Buscar modelos",
     "searchPlaceholder": "Buscar modelos…",
     "noResults": "No hay modelos que coincidan",
+    "capabilitiesRetryExhausted": "No se pudo comprobar qué modelos puede ejecutar el equipo de la tarea. Vuelve a intentarlo.",
     "emptyDefault": "No hay modelos disponibles",
     "loadingDefault": "Cargando modelos…",
     "subscriptionBadge": "Suscripción",

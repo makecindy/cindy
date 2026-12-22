@@ -12,6 +12,7 @@
     "searchAccessibility": "モデルを検索",
     "searchPlaceholder": "モデルを検索…",
     "noResults": "一致するモデルがありません",
+    "capabilitiesRetryExhausted": "タスクを実行するコンピューターで使えるモデルを確認できませんでした。もう一度お試しください。",
     "emptyDefault": "利用可能なモデルがありません",
     "loadingDefault": "モデルを読み込み中…",
     "subscriptionBadge": "サブスク",

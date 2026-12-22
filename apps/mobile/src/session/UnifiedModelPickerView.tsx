@@ -1983,6 +1983,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       <ErrorNoticeAction label={p.errorDisclosure.label} onPress={p.errorDisclosure.onPress} testID="picker.errorDetails" />
     ) : undefined} />
   ) : null;
+  const capabilityRetryNotice = p.capabilityRetry ? (
+    <ErrorNotice message={p.capabilityRetry.message} actions={
+      <ErrorNoticeAction label={p.capabilityRetry.label} onPress={p.capabilityRetry.onPress} testID="picker.capabilityRetry" />
+    } />
+  ) : null;
   const warningNoticeBanner = p.warningNotice ? (
     <Text style={styles.warningNoticeText} testID={`${p.testID}.warningNotice`}>
       {p.warningNotice}
@@ -2009,6 +2014,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     Platform.OS === "android" ? null : (
       <>
         {warningNoticeBanner}
+        {capabilityRetryNotice}
         {fallbackOptionRow}
         {favoritesGroup ? renderModelGroup(favoritesGroup) : null}
         {modelGroupManagedRow}
@@ -2185,10 +2191,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     windowSize={3}
                     removeClippedSubviews={false}
                     ListHeaderComponent={
-                      p.error || p.warningNotice ? (
+                      p.error || p.warningNotice || p.capabilityRetry ? (
                         <View>
                           {failureNotice}
                           {warningNoticeBanner}
+                          {capabilityRetryNotice}
                         </View>
                       ) : undefined
                     }
