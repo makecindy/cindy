@@ -4837,6 +4837,7 @@ function MessageBubble({
     if (collapseResolved && !collapseLatched) setCollapseLatchBody(displayBubbleBody);
   }, [collapseResolved, collapseLatched, displayBubbleBody]);
   const shouldCollapseLongMessage = (collapseMeasureEnabled && collapseLatched) || collapseResolved;
+  const collapseTogglesStacked = shouldCollapseLongMessage && !!pluginDirective && !!pluginDirectiveLabel;
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
   const readAloud = useContext(ReplyReadAloudContext);
   const readAloudStopRef = useRef(readAloud?.stop);
@@ -5243,7 +5244,7 @@ function MessageBubble({
             inspectViewport?.(0, item.key);
             setLongMessageExpanded((expanded) => !expanded);
           }}
-          style={styles.collapseToggleText}
+          style={[styles.collapseToggleText, collapseTogglesStacked && styles.collapseToggleAboveDirective]}
           suppressHighlighting
           testID="message.collapseToggle"
         >
@@ -5259,8 +5260,8 @@ function MessageBubble({
               inspectViewport?.(0, item.key);
               setPluginDirectiveExpanded((expanded) => !expanded);
             }}
-            style={styles.collapseToggleText}
-            suppressHighlighting
+            style={[styles.collapseToggleText, collapseTogglesStacked && styles.collapseToggleBelowMessage]}
+            testID="message.pluginDirectiveToggle"
           >
             {t(pluginDirectiveExpanded ? 'message.renderer.collapseRow' : 'message.renderer.expandRow', {
               label: pluginDirectiveLabel,
@@ -10963,8 +10964,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     color: colors.textSecondary,
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
-    paddingVertical: spacing.xs,
+    marginVertical: -9,
+    paddingVertical: spacing.xs + 9,
   },
+  collapseToggleAboveDirective: { marginBottom: 0 },
+  collapseToggleBelowMessage: { marginTop: 0 },
   pluginModelRouteRow: {
     alignSelf: 'stretch',
   },
