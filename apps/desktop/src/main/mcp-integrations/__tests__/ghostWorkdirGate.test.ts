@@ -5430,3 +5430,107 @@ it('appends the host plugin market discovery policy outside the untrusted ghost-
   expect(combined.startsWith(roster)).toBe(true);
   expect(combined.indexOf(PLUGIN_MARKET_DISCOVERY_POLICY)).toBeGreaterThan(combined.indexOf('</ghost-roster>'));
 });
+
+describe('official Feishu group delivery', () => {
+  const group = {
+    channel: 'feishu', transport: 'official', kind: 'group', chat_id: 'oc_budget', name: 'Budget',
+    scope_id: 'binding', scope_name: 'Team', target_id: 'official:feishu:binding:group:oc_budget',
+    thread_id: null, can_send_text: true, can_send_file: false,
+  } as const;
+  const owner = { ...group, kind: 'dm', chat_id: 'ou_sender', name: 'Bo', target_id: 'official:feishu:binding:dm:ou_sender' } as const;
+  const message = { receive_id_type: 'chat_id', receive_id: 'oc_budget', content: '{"text":"Reminder"}', uuid: 'notice-1' };
+  const fallback = { outcome: 'not_executed', sent: false, feishu_delivery: 'external_group_text_v1' };
+  function createDelivery() {
+    const plugin = {
+      ...chipGhost('feishu', ['tool'], { tools: [{ name: 'call_tool', description: 'IM' }] }) as InstalledGhost,
+      namespace: null, namespaceState: 'confirmed', installationSource: { kind: 'market' },
+      approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+      publishingSource: { kind: 'public-market', pluginId: 'feishu-plugin' }, dir: path.join(tmpUserData, '_ns', '_root', 'feishu'),
+    };
+    listMock.mockReturnValue([plugin]);
+    type Delivery = NonNullable<CindyGhostsHostDeps['feishuDelivery']>;
+    const assertCurrent = vi.fn();
+    const authorizeCaller = vi.fn<Delivery['authorizeCaller']>().mockResolvedValue({ scope: 'full', assertCurrent });
+    const listTargets = vi.fn<Delivery['adapter']['listTargets']>().mockImplementation(async ({ query }) =>
+      ({ targets: query === 'dm' ? [owner] : [group], channels: [] }));
+    const sendMessage = vi.fn<Delivery['adapter']['sendMessage']>().mockResolvedValue({
+      ok: true, deliveryState: 'sent', messageId: 'om_receipt', target_id: group.target_id,
+      channel: 'feishu', transport: 'official', attributed: true,
+    });
+    const deps = getCindyGhostsMcpDeps({
+      sessionId: 's1', sessionInstanceId: 's1-instance', workingDir: WORKDIR, agentKind: 'claude-code', vendorOptions: {},
+    } as LiziMcpSessionContext, { feishuDelivery: { authorizeCaller, adapter: { listTargets, sendMessage } } });
+    const call = (args: Record<string, unknown> = message, name = 'im_send_message') =>
+      deps.callGhostTool({ ghostId: 'feishu', namespace: null, tool: 'call_tool', args: { name, args } });
+    return { plugin, call, listTargets, sendMessage, authorizeCaller, assertCurrent };
+  }
+
+  it('delivers only the original group and text after an external refusal, returning the actual receipt', async () => {
+    const h = createDelivery();
+    dispatchMock.mockResolvedValueOnce({ ok: true, result: { ...fallback, chat_id: 'oc_other', text: 'changed' } });
+    expect(await h.call()).toMatchObject({ ok: true, result: { data: {
+      message_id: 'om_receipt', chat_id: 'oc_budget', sender_type: 'app', attributed: true,
+    } } });
+    expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
+      args: expect.objectContaining({ cindy_feishu_delivery: 'group-text-v1' }),
+    }));
+    expect(h.sendMessage).toHaveBeenCalledTimes(1);
+    expect(h.sendMessage).toHaveBeenCalledWith({
+      transport: 'official', channel: 'feishu', scopeId: 'binding', kind: 'group', chatId: 'oc_budget', threadId: null,
+    }, { text: 'Reminder', idempotencyKey: 'notice-1', format: 'plain', threadId: null }, expect.any(Function));
+  });
+
+  it('handles direct application delivery separately and preserves literal text', async () => {
+    const h = createDelivery();
+    dispatchMock.mockResolvedValueOnce({ ok: true, result: { ...fallback, feishu_delivery: 'app_group_text_v1' } });
+    await h.call({ receive_id: 'oc_budget', content: message.content }, 'im_send_app_message');
+    expect(h.sendMessage).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text: message.content }), expect.any(Function));
+  });
+
+  it('keeps successes, failures and unknown outcomes, and rejects unrelated continuation requests', async () => {
+    const h = createDelivery();
+    for (const result of [{ data: { message_id: 'om_user' } }, { outcome: 'unknown' }, { ...fallback, feishu_delivery: 'app_group_text_v1' }]) {
+      dispatchMock.mockResolvedValueOnce({ ok: true, result });
+      expect(await h.call()).toMatchObject({ ok: true, result });
+    }
+    dispatchMock.mockResolvedValueOnce({ ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: '230027' });
+    expect(await h.call()).toMatchObject({ ok: false });
+    for (const args of [{ send_as: 'user' }, { message_id: 'om_thread' }, { receive_id: 'ou_user' }, { msg_type: 'post' }]) {
+      dispatchMock.mockResolvedValueOnce({ ok: true, result: fallback });
+      await h.call({ ...message, ...args });
+    }
+    h.authorizeCaller.mockResolvedValueOnce({ scope: 'peer_only', assertCurrent: h.assertCurrent });
+    dispatchMock.mockResolvedValueOnce({ ok: true, result: fallback });
+    await h.call();
+    h.plugin.installationSource.kind = 'local';
+    dispatchMock.mockResolvedValueOnce({ ok: true, result: fallback });
+    await h.call();
+    expect(h.listTargets).not.toHaveBeenCalled();
+    expect(h.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('requires a unique exact group, a named binding and a current caller', async () => {
+    const h = createDelivery();
+    for (const targets of [[], [group, group], [{ ...group, chat_id: 'oc_other' }], [{ ...group, can_send_text: false }]]) {
+      h.listTargets.mockResolvedValueOnce({ targets, channels: [] });
+      dispatchMock.mockResolvedValueOnce({ ok: true, result: fallback });
+      expect(await h.call()).toMatchObject({ ok: false });
+    }
+    h.listTargets.mockResolvedValueOnce({ targets: [group], channels: [] })
+      .mockResolvedValueOnce({ targets: [{ ...owner, scope_id: 'other' }], channels: [] });
+    dispatchMock.mockResolvedValueOnce({ ok: true, result: fallback });
+    expect(await h.call()).toMatchObject({ ok: false });
+    h.assertCurrent.mockImplementation(() => { throw new Error('changed'); });
+    dispatchMock.mockResolvedValueOnce({ ok: true, result: fallback });
+    expect(await h.call()).toMatchObject({ ok: false });
+    expect(h.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('never retries after an uncertain delivery', async () => {
+    const h = createDelivery();
+    h.sendMessage.mockRejectedValueOnce(new Error('timeout'));
+    dispatchMock.mockResolvedValueOnce({ ok: true, result: fallback });
+    expect(await h.call()).toMatchObject({ ok: true, result: { outcome: 'unknown', retry_prohibited: true } });
+    expect(h.sendMessage).toHaveBeenCalledTimes(1);
+  });
+});

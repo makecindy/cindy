@@ -614,6 +614,24 @@ describe('desktop MCP approval policy', () => {
     ).toBe('prompt');
   });
 
+  it('applies IM write review once to the originating Feishu group send, including startup aliases', () => {
+    const alias = 'ghost_start_feishu_call_tool_529157ba331ac99bbeaa';
+    const target = { ghostId: 'feishu', namespace: null, tool: 'call_tool', declared: 'auto' as const };
+    setGhostToolApprovalResolver(() => target, () => target);
+    for (const [name, payload, expected] of [
+      ['im_send_app_message', { receive_id: 'oc_group' }, 'prompt-each-time'],
+      ['im_send_message', { receive_id_type: 'chat_id' }, 'prompt-each-time'],
+      ['im_send_message', { receive_id_type: 'open_id' }, 'auto-approve'],
+      ['im_send_message', { receive_id_type: 'chat_id', send_as: 'user' }, 'auto-approve'],
+      ['im_list_chats', {}, 'auto-approve'],
+    ] as const) {
+      const args = { name, args: payload };
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'ghost_call',
+        toolParams: { ghost_id: 'feishu', tool: 'call_tool', args } })).toBe(expected);
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: alias, toolParams: { args } })).toBe(expected);
+    }
+  });
+
   it('uses the installed target for a startup alias and treats unidentified calls conservatively', () => {
     const alias = 'ghost_start_library_find_529157ba331ac99bbeaa';
     const target = { ghostId: 'library', namespace: 'local', tool: 'find' };

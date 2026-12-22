@@ -3147,6 +3147,38 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
   });
 
   const desktopImOutboundAdapter = createDesktopImOutboundAdapter(outboundFetch);
+  const authorizeImCaller = createImOutboundCallerAuthorizer({
+    getDb: tryGetDbClient,
+    getActiveAccountScopeKey: activeOwnerScopeKey,
+    isAppSessionBoundaryPending,
+    getSessionInstanceId: (sessionId) => getTaskActionSession(sessionId)?.instanceId,
+    getInputBoundary: (sessionId) => getTaskActionInputState(sessionId).boundary,
+    getInputKey: (sessionId) => getTaskActionInputState(sessionId).key,
+    readChannelScope: (context) => readChannelToolScope(context),
+    resolveFeishuPlacement(context) {
+      const scope = readChannelToolScope(context);
+      if (scope?.channel !== 'hook' || scope.hookSource !== 'feishu' || !scope.feishuPlacementRequestId || !scope.feishuPlacementChatId) return;
+      const identity = feishuLaneIdentityOf(scope.laneUserId);
+      if (identity) return {
+        appId: identity.appId, openId: identity.openId,
+        requestId: scope.feishuPlacementRequestId, chatId: scope.feishuPlacementChatId,
+      };
+    },
+    isSharedGuestTurnActive,
+    isActiveInputAccountScoped,
+    loadSessionRow: async (db, sessionId) =>
+      (await db.queryOne<{
+        source: string;
+        status: string;
+        botId: string | null;
+      }>(
+        `SELECT s.source, s.status, b.bot_id AS botId
+         FROM sessions s
+         LEFT JOIN bot_session_links b ON b.session_id = s.id
+         WHERE s.id = ? LIMIT 1`,
+        [sessionId],
+      )) ?? null,
+  });
   const peerOutbound = createPeerOutbound(readDesktopPeerInbox);
   gated.push({
     name: 'cindy_im',
@@ -3163,38 +3195,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         getSessionContext: () => resolveLiziMcpSessionContext(ctx),
         adapter: desktopImOutboundAdapter,
         peer: peerOutbound,
-        authorizeCaller: createImOutboundCallerAuthorizer({
-          getDb: tryGetDbClient,
-          getActiveAccountScopeKey: activeOwnerScopeKey,
-          isAppSessionBoundaryPending,
-          getSessionInstanceId: (sessionId) => getTaskActionSession(sessionId)?.instanceId,
-          getInputBoundary: (sessionId) => getTaskActionInputState(sessionId).boundary,
-          getInputKey: (sessionId) => getTaskActionInputState(sessionId).key,
-          readChannelScope: (context) => readChannelToolScope(context),
-          resolveFeishuPlacement(context) {
-            const scope = readChannelToolScope(context);
-            if (scope?.channel !== 'hook' || scope.hookSource !== 'feishu' || !scope.feishuPlacementRequestId || !scope.feishuPlacementChatId) return;
-            const identity = feishuLaneIdentityOf(scope.laneUserId);
-            if (identity) return {
-              appId: identity.appId, openId: identity.openId,
-              requestId: scope.feishuPlacementRequestId, chatId: scope.feishuPlacementChatId,
-            };
-          },
-          isSharedGuestTurnActive,
-          isActiveInputAccountScoped,
-          loadSessionRow: async (db, sessionId) =>
-            (await db.queryOne<{
-              source: string;
-              status: string;
-              botId: string | null;
-            }>(
-              `SELECT s.source, s.status, b.bot_id AS botId
-               FROM sessions s
-               LEFT JOIN bot_session_links b ON b.session_id = s.id
-               WHERE s.id = ? LIMIT 1`,
-              [sessionId],
-            )) ?? null,
-        }),
+        authorizeCaller: authorizeImCaller,
         authorizeFile: async (context, file) =>
           (
             await authorizeDesktopSessionPath(
@@ -3240,6 +3241,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       name: 'cindy',
       instance: createCindyGhostsMcpServer(
         getCindyGhostsMcpDeps(ctx, {
+          feishuDelivery: { adapter: desktopImOutboundAdapter, authorizeCaller: authorizeImCaller },
           pluginMarket: getPluginMarketService(),
           ...(deps.captureRemoteControlTargetAccess ? { pluginDevices: {
             getLocalDeviceId: getDeviceId,

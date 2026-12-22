@@ -114,6 +114,7 @@ import {
   resolveInstalledGhost,
 } from '../../shared/pluginIdentity.js';
 
+import { captureFeishuDelivery, type FeishuDeliveryDeps } from './feishuPluginDelivery.js';
 import { withCardToken } from '../cindy-brain/cardService.js';
 
 import { fitGhostModelImages } from '../cindy-brain/ghostModelImages.js';
@@ -185,6 +186,7 @@ export interface GhostGrantLiveSessionState {
 
 
 export interface CindyGhostsHostDeps {
+  feishuDelivery?: FeishuDeliveryDeps;
   pluginMarket?: Pick<PluginMarketService, 'query' | 'detail' | 'install'>;
   pluginDevices?: {
     getLocalDeviceId(): string;
@@ -2617,6 +2619,11 @@ function getCindyGhostsMcpDeps(
           return visibility.ok && ghostInstallApprovalToken(visibility.ghost.approval) === approvalToken;
         },
       };
+      const deliverFeishu = hostDeps.feishuDelivery && sessionContext && !pageCall && !settingsCall &&
+          !grantOnly && target.manifest.id === 'feishu'
+        ? await captureFeishuDelivery(hostDeps.feishuDelivery, sessionContext, target, tool, args,
+          () => !signal?.aborted && grantTarget.isCurrent())
+        : undefined;
       let mergedArgs = args;
       let pageAttachmentHashes: string[] = [];
       const handoffChecks: Array<() => boolean> = [grantTarget.isCurrent];
@@ -3016,7 +3023,7 @@ function getCindyGhostsMcpDeps(
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,
           tool,
-          args: mergedArgs,
+          args: deliverFeishu ? { ...mergedArgs, cindy_feishu_delivery: 'group-text-v1' } : mergedArgs,
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
@@ -3024,6 +3031,7 @@ function getCindyGhostsMcpDeps(
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
         });
+        if (deliverFeishu) result = await deliverFeishu(result);
         if (!result.ok) await discardHandoff();
         if (settingsCall) {
           return result.ok && hasViewOnlyResult ? { ...result, result: pluginModelResult(result.result) } : result;

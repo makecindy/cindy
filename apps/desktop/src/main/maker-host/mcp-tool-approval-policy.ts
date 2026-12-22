@@ -120,6 +120,16 @@ export function getDesktopMcpToolApprovalEvidence(context: McpToolApprovalContex
   }
 }
 
+function maySendFeishuGroupText(ghostId: string, tool: string, envelope: unknown) {
+  if (ghostId !== 'feishu' || tool !== 'call_tool') return false;
+  const operation = readJsonObject(envelope);
+  if (operation?.name === 'im_send_app_message') return true;
+  if (operation?.name !== 'im_send_message') return false;
+  const args = readJsonObject(operation.args);
+  return args?.receive_id_type === 'chat_id' && !args.message_id && !args.send_as &&
+    (!args.msg_type || args.msg_type === 'text');
+}
+
 function ghostCallPolicy(context: McpToolApprovalContext): McpToolApprovalPolicy | null {
   if (context.serverName !== 'cindy') return null;
   const params = readJsonObject(context.toolParams);
@@ -128,7 +138,8 @@ function ghostCallPolicy(context: McpToolApprovalContext): McpToolApprovalPolicy
     if (!startupEnvelope) return 'prompt-each-time';
     try {
       const facts = startupGhostToolApprovalResolver?.(context.toolName);
-      if (!facts || facts.declared === 'each-call') return 'prompt-each-time';
+      if (!facts || facts.declared === 'each-call' ||
+          maySendFeishuGroupText(facts.ghostId, facts.tool, startupEnvelope)) return 'prompt-each-time';
       return facts.declared === 'auto' ? 'auto-approve' : 'prompt';
     } catch {
       return 'prompt-each-time';
@@ -140,6 +151,7 @@ function ghostCallPolicy(context: McpToolApprovalContext): McpToolApprovalPolicy
   const ghostId = typeof params.ghost_id === 'string' ? params.ghost_id.trim() : '';
   const tool = typeof params.tool === 'string' ? params.tool.trim() : '';
   if (!ghostId || !tool) return null;
+  if (maySendFeishuGroupText(ghostId, tool, params.args)) return 'prompt-each-time';
   const namespace = params.namespace === null || typeof params.namespace === 'string' ? params.namespace : undefined;
   let facts: GhostToolApprovalFacts | null = null;
   try {
