@@ -1,5 +1,6 @@
 import { isScopedPeer } from '@cindy/device-link';
 import { parseAgentCapabilities, type AgentCapabilities } from '@/hooks/useAgentCapabilities';
+import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
 import type { Session } from '@/lib/ccAgent.types';
 import { getSessionOnDevice, makerApiForDevice } from '@/lib/makerTransport';
 import * as sessionService from '@/lib/sessionService';
@@ -185,8 +186,8 @@ type RuntimeCapabilities = Pick<AgentCapabilities,
 
 export async function readWorkerRuntimeFeatures(target: WorkerRuntimeTarget, kind: WorkerRuntimeSelection['agentKind']) {
   if (!target.deviceId) return workerRuntimeFeatures(target, null);
-  const caps = await window.electronAPI.deviceLink.invoke(
-    target.deviceId, 'maker:get-capabilities', [kind === 'acp' ? 'codex' : kind],
+  const caps = await invokeModelCatalog(
+    window.electronAPI.deviceLink, target.deviceId, 'maker:get-capabilities', [kind === 'acp' ? 'codex' : kind],
   );
   if (!caps || typeof caps !== 'object' || Array.isArray(caps)) throw new WorkerRuntimeUnavailable('loadFailed');
   try {

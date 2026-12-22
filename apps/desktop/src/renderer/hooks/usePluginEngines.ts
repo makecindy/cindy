@@ -23,9 +23,11 @@ import { pluginEngineModelName } from '@/lib/pluginEngineSelection';
 import {
   canProbeModelCatalogTransport,
   invokeModelCatalog,
+  isModelCatalogAccessRevokedError,
   isModelCatalogNotConnectedError,
   isModelCatalogOfflineError,
   isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
   probeModelCatalogTransportReady,
 } from '@/lib/invokeModelCatalog';
 import { extractIpcError } from '@/utils/ipcError';
@@ -433,6 +435,9 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration || !link) {
             return { kind: 'skipped' as const };
           }
+          if (isModelCatalogTargetRevoked(deviceId)) {
+            return { kind: 'access-revoked' as const };
+          }
           if (isModelCatalogTargetDisconnected(deviceId)) {
             return { kind: 'transport-blocked' as const };
           }
@@ -441,12 +446,15 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
             if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) {
               return { kind: 'skipped' as const };
             }
+            if (status === 'access-revoked') {
+              return { kind: 'access-revoked' as const };
+            }
             if (status !== 'ready') {
               return { kind: 'transport-blocked' as const };
             }
           }
           try {
-            const reply = await invokeModelCatalog(link, deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+            const reply = await invokeModelCatalog(link, deviceId, PLUGIN_ENGINES_INVOKE.LIST, [], { transportProbed: true });
             return { kind: 'reply' as const, reply };
           } catch (error) {
             const code = extractIpcError(error)?.code;
@@ -462,6 +470,19 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
             return;
           }
           if (outcome.kind === 'skipped') return;
+          if (outcome.kind === 'access-revoked') {
+            pendingTransportRecovery = true;
+            const wasSettled = current !== null || unsupported || lastFailedAt > 0;
+            const hadEngines = current !== null;
+            current = null;
+            lastReadAt = 0;
+            lastFailedAt = Date.now();
+            retainReportingPluginEngines(owner, deviceId, []);
+            if (!wasSettled || hadEngines) {
+              for (const subscriber of subscribers.keys()) subscriber();
+            }
+            return;
+          }
           if (outcome.kind === 'transport-blocked') {
             pendingTransportRecovery = true;
             const wasSettled = current !== null || unsupported || lastFailedAt > 0;
@@ -497,6 +518,19 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
         })
         .catch((error: unknown) => {
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) return;
+          if (isModelCatalogAccessRevokedError(error)) {
+            pendingTransportRecovery = true;
+            const wasSettled = current !== null || unsupported || lastFailedAt > 0;
+            const hadEngines = current !== null;
+            current = null;
+            lastReadAt = 0;
+            lastFailedAt = Date.now();
+            retainReportingPluginEngines(owner, deviceId, []);
+            if (!wasSettled || hadEngines) {
+              for (const subscriber of subscribers.keys()) subscriber();
+            }
+            return;
+          }
           if (
             isModelCatalogNotConnectedError(error)
             || isModelCatalogOfflineError(error)
@@ -599,7 +633,7 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
         && now - lastReadAt < DEVICE_PLUGIN_ENGINES_REREAD_MS;
       const ensureCurrent = freshEnough ? Promise.resolve() : catalogue.read();
       void ensureCurrent.then(() => {
-        if (!isPickerActive() || !(current?.length)) return;
+        if (!isPickerActive() || !(current?.length) || isModelCatalogTargetRevoked(deviceId) || isModelCatalogTargetDisconnected(deviceId)) return;
         const afterRead = Date.now();
         if (lastRefreshAt > 0 && afterRead - lastRefreshAt < DEVICE_PLUGIN_ENGINES_REFRESH_MS) {
           if (refreshRereadDueAt > 0) scheduleRefreshReread();

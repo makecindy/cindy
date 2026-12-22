@@ -128,6 +128,7 @@ export interface DeviceLinkState {
   disabledControlDeviceIds: string[];
   unresponsiveDeviceIds: string[];
   untrustedTransportDeviceIds?: string[];
+  revokedByRemoteDeviceIds?: string[];
 }
 
 export interface DeviceLinkDeviceView {

@@ -5,6 +5,12 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwne
 import { getDeviceProvidersGeneration, subscribeDeviceProviders } from '@/hooks/useDeviceProviders';
 import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import {
+  canProbeModelCatalogTransport,
+  isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
+  probeModelCatalogTransportReady,
+} from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 import type { ModelContextLimitView } from '../../shared/modelContextLimit';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
@@ -150,6 +156,20 @@ export function useCodexContextWindow(options: {
         try {
           let view: ModelContextLimitView | null | undefined;
           if (deviceId) {
+            const link = window.electronAPI?.deviceLink;
+            if (!link?.invoke) return;
+            if (isModelCatalogTargetRevoked(deviceId) || isModelCatalogTargetDisconnected(deviceId)) {
+              if (current()) setState({ key, info: null });
+              return;
+            }
+            if (canProbeModelCatalogTransport(link, deviceId)) {
+              const status = await probeModelCatalogTransportReady(link, deviceId);
+              if (!current()) return;
+              if (status !== 'ready') {
+                setState({ key, info: null });
+                return;
+              }
+            }
             const scopeKey = JSON.stringify([
               owner.dataOwnerId,
               owner.generation,

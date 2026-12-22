@@ -1,18 +1,25 @@
 import { isScopedPeer } from '@cindy/device-link';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
-import { getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { isRemoteDeviceMarkedDisconnected } from '@/features/device-link/remoteProjectsStore';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { extractIpcError } from '@/utils/ipcError';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL, parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 
 export const MODEL_CATALOG_TARGET_OFFLINE = '[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline';
 export const MODEL_CATALOG_TARGET_NOT_CONNECTED = '[DEVICE_LINK_NOT_CONNECTED] Device link is not connected';
+export const MODEL_CATALOG_TARGET_REVOKED = '[DEVICE_LINK_ACCESS_REVOKED] access revoked by target device';
 
 export interface DeviceLinkReachabilityState {
   linkStatus?: 'stopped' | 'connecting' | 'online';
   directDataDeviceIds?: readonly string[];
   disabledControlDeviceIds?: readonly string[];
+  revokedByRemoteDeviceIds?: readonly string[];
 }
 
 export interface ModelCatalogLinkShape {
@@ -25,6 +32,7 @@ export type ModelCatalogTransportProbeStatus =
   | 'disconnected'
   | 'not-connected'
   | 'control-disabled'
+  | 'access-revoked'
   | 'permission-denied'
   | 'unavailable';
 
@@ -42,6 +50,11 @@ const NOT_CONNECTED_CODES = new Set([
 const OFFLINE_CODES = new Set([
   'DEVICE_LINK_DEVICE_OFFLINE',
   'DEVICE_OFFLINE',
+]);
+
+const ACCESS_REVOKED_CODES = new Set([
+  'DEVICE_LINK_ACCESS_REVOKED',
+  'ACCESS_REVOKED',
 ]);
 
 function readErrorCode(error: unknown): string | undefined {
@@ -67,6 +80,13 @@ export function isModelCatalogOfflineError(error: unknown): boolean {
   return text.includes('DEVICE_OFFLINE');
 }
 
+export function isModelCatalogAccessRevokedError(error: unknown): boolean {
+  const code = readErrorCode(error);
+  if (code && ACCESS_REVOKED_CODES.has(code)) return true;
+  const text = formatRemoteError(error);
+  return text.includes('ACCESS_REVOKED');
+}
+
 export function modelCatalogTransportDeviceId(key: string): string {
   return parseModelCatalogKey(key)?.taskDeviceId ?? key;
 }
@@ -77,6 +97,11 @@ export function requiresPrimaryDeviceLink(key: string): boolean {
     ? isScopedPeer(target)
     : target.startsWith('shared:') || target.startsWith('provider-share:');
   return !scoped && !isProviderShareAgentDeviceId(target);
+}
+
+export function isModelCatalogTargetRevoked(key: string): boolean {
+  if (!requiresPrimaryDeviceLink(key)) return false;
+  return revokedDevicesStore.has(modelCatalogTransportDeviceId(key));
 }
 
 export function isModelCatalogTargetDisconnected(key: string): boolean {
@@ -90,6 +115,9 @@ export function classifyDeviceLinkStateForTarget(
   if (!state || typeof state !== 'object') return 'ready';
   if (Array.isArray(state.disabledControlDeviceIds) && state.disabledControlDeviceIds.includes(targetDeviceId)) {
     return 'control-disabled';
+  }
+  if (Array.isArray(state.revokedByRemoteDeviceIds) && state.revokedByRemoteDeviceIds.includes(targetDeviceId)) {
+    return 'access-revoked';
   }
   if (typeof state.linkStatus !== 'string') return 'ready';
   if (
@@ -126,8 +154,14 @@ export async function probeDeviceLinkState(
   }
 }
 
+let revocationVersion = 0;
+revokedDevicesStore.subscribe(() => {
+  revocationVersion += 1;
+});
+
 const catalogTransportProbes = new WeakMap<Pick<ModelCatalogLinkShape, 'getState'>, {
   owner: DataOwnerGeneration;
+  revocationVersion: number;
   result: ReturnType<typeof probeDeviceLinkState>;
 }>();
 
@@ -135,18 +169,23 @@ export async function probeModelCatalogTransportReady(
   link: Pick<ModelCatalogLinkShape, 'getState'> | null | undefined,
   key: string,
 ): Promise<ModelCatalogTransportProbeStatus> {
+  if (isModelCatalogTargetRevoked(key)) return 'access-revoked';
   if (isModelCatalogTargetDisconnected(key)) return 'disconnected';
   if (!link || !canProbeModelCatalogTransport(link, key)) return 'ready';
   const owner = getDataOwnerGeneration();
+  const revVersion = revocationVersion;
   let probe = catalogTransportProbes.get(link);
-  if (probe?.owner !== owner) {
+  if (probe?.owner !== owner || probe.revocationVersion !== revVersion) {
     const result = probeDeviceLinkState(link).finally(() => {
       if (catalogTransportProbes.get(link)?.result === result) catalogTransportProbes.delete(link);
     });
-    probe = { owner, result };
+    probe = { owner, revocationVersion: revVersion, result };
     catalogTransportProbes.set(link, probe);
   }
   const probed = await probe.result;
+  if (!isDataOwnerGenerationCurrent(owner)) return 'not-connected';
+  if (isModelCatalogTargetRevoked(key)) return 'access-revoked';
+  if (isModelCatalogTargetDisconnected(key)) return 'disconnected';
   if (!probed) return 'ready';
   if (!probed.ok) return probed.permissionDenied ? 'permission-denied' : 'unavailable';
   return classifyDeviceLinkStateForTarget(probed.state, modelCatalogTransportDeviceId(key));
@@ -155,19 +194,35 @@ export async function probeModelCatalogTransportReady(
 export function modelCatalogTransportErrorMessage(status: ModelCatalogTransportProbeStatus): string {
   if (status === 'disconnected') return MODEL_CATALOG_TARGET_OFFLINE;
   if (status === 'control-disabled') return '[DEVICE_LINK_CONTROL_DISABLED] device control is disabled locally';
+  if (status === 'access-revoked') return MODEL_CATALOG_TARGET_REVOKED;
   return MODEL_CATALOG_TARGET_NOT_CONNECTED;
 }
 
 export function invokeModelCatalog(
-  link: { invoke(deviceId: string, channel: string, args: unknown[]): Promise<unknown> },
+  link: ModelCatalogLinkShape,
   key: string,
   channel: string,
   args: unknown[],
+  options?: { transportProbed?: boolean },
 ): Promise<unknown> {
-  const route = parseModelCatalogKey(key);
-  return route
-    ? link.invoke(route.taskDeviceId, CONTROLLED_MODEL_CATALOG_CHANNEL, [{
-        op: 'read', agentDeviceId: route.agentDeviceId, channel, args,
-      }])
-    : link.invoke(key, channel, args);
+  if (isModelCatalogTargetRevoked(key)) {
+    return Promise.reject(new Error(MODEL_CATALOG_TARGET_REVOKED));
+  }
+  const dispatch = (): Promise<unknown> => {
+    const route = parseModelCatalogKey(key);
+    return route
+      ? link.invoke(route.taskDeviceId, CONTROLLED_MODEL_CATALOG_CHANNEL, [{
+          op: 'read', agentDeviceId: route.agentDeviceId, channel, args,
+        }])
+      : link.invoke(key, channel, args);
+  };
+  if (options?.transportProbed || !canProbeModelCatalogTransport(link, key)) {
+    return dispatch();
+  }
+  return probeModelCatalogTransportReady(link, key).then((status) => {
+    if (status === 'access-revoked') {
+      throw new Error(MODEL_CATALOG_TARGET_REVOKED);
+    }
+    return dispatch();
+  });
 }

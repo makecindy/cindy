@@ -4930,6 +4930,7 @@ interface ElectronAPI {
       disabledControlDeviceIds: string[];
       unresponsiveDeviceIds: string[];
       untrustedTransportDeviceIds?: string[];
+      revokedByRemoteDeviceIds?: string[];
     }>;
     confirmMemberSettings: (id: string) => Promise<{ pending: boolean }>;
     setEnabled: (enabled: boolean) => Promise<{ remoteControlEnabled: boolean; pending?: true; confirmationId?: string }>;

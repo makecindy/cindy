@@ -823,6 +823,15 @@ export function getPeerAccessRevision(deviceId?: string): string {
 export function isAccessRevokedByPeer(deviceId: string): boolean {
   return revokedByRemote.has(deviceId);
 }
+
+export function getRevokedByRemoteDeviceIds(): string[] {
+  return [...revokedByRemote];
+}
+
+export function clearPeerRevokedByRemote(deviceId: string): void {
+  if (!revokedByRemote.delete(deviceId)) return;
+  peerAccessRevision++;
+}
 const orcaCatalogAuthority = createOrcaCatalogAuthority({
   readClient: () => client,
   targetAllowed: deviceId => deviceId !== client?.getSelfDeviceId() && isPeerControlAvailable(deviceId) &&

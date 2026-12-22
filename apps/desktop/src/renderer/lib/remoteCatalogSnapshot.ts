@@ -25,6 +25,10 @@ import {
   prefetchDeviceProviders,
 } from '@/hooks/useDeviceProviders';
 import {
+  isModelCatalogTargetRevoked,
+  MODEL_CATALOG_TARGET_REVOKED,
+} from '@/lib/invokeModelCatalog';
+import {
   MODEL_CATALOG_SOURCE_UNAVAILABLE,
   clearRoutedCatalogNegativeCache,
   clearRoutedCatalogNegativeCacheForAgentDevice,
@@ -134,6 +138,20 @@ function settleSuppressedRoutedCatalog(routeKey: string, force = false): void {
   }
 }
 
+function settleRevokedCatalog(key: string, force = false): void {
+  const hadScheduledRefresh = refreshes.delete(key);
+  const settle = force || hadScheduledRefresh;
+  if (settle || hasDeviceProvidersCachedOrInflight(key)) {
+    evictDeviceProviders(key, { directOnly: true, keepIdle: true, error: MODEL_CATALOG_TARGET_REVOKED });
+  }
+  if (settle || hasDeviceCapabilitiesCachedOrInflight(key)) {
+    evictDeviceCapabilities(key, { directOnly: true, keepIdle: true, error: MODEL_CATALOG_TARGET_REVOKED });
+  }
+  if (shareCatalogRetryGenerations.has(key)) {
+    shareCatalogRetryGenerations.set(key, getDeviceProvidersGeneration(key));
+  }
+}
+
 async function scheduleRefresh(
   deviceId: string,
   generation: number,
@@ -150,6 +168,10 @@ async function scheduleRefresh(
       if (!isDeviceProvidersGenerationCurrent(deviceId, generation)
         || getDeviceCapabilitiesGeneration(deviceId) !== capabilitiesGeneration
         || !endpointsAreCurrent() || refreshes.get(deviceId)?.schedule !== schedule) return;
+      if (isModelCatalogTargetRevoked(deviceId)) {
+        settleRevokedCatalog(deviceId, true);
+        return;
+      }
       if (!options?.ignoreRouteSuppression && isRoutedCatalogBackgroundRefreshSuppressed(deviceId)) {
         settleSuppressedRoutedCatalog(deviceId, true);
         return;
@@ -197,6 +219,14 @@ export function refreshDiscoveredCatalogRoutes(
 ): void {
   const providers = new Set(getMountedControlledDeviceProviderTargets(taskDeviceId));
   const capabilities = new Set(getMountedControlledDeviceCapabilityTargets(taskDeviceId));
+  if (isModelCatalogTargetRevoked(taskDeviceId)) {
+    for (const key of new Set([...providers, ...capabilities])) {
+      if (onlyRoutes && !onlyRoutes.has(key)) continue;
+      if (recovered?.has(key)) continue;
+      settleRevokedCatalog(key, true);
+    }
+    return;
+  }
   for (const key of new Set([...providers, ...capabilities])) {
     if (onlyRoutes && !onlyRoutes.has(key)) continue;
     if (recovered?.has(key)) continue;
@@ -236,11 +266,16 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
   const ignoreRouteSuppression = options?.ignoreRouteSuppression === true;
   let retireOnly = options?.retireOnly === true;
   shareCatalogRecoverySequences.delete(deviceId);
+  if (parseModelCatalogKey(deviceId) && isModelCatalogTargetRevoked(deviceId)) {
+    settleRevokedCatalog(deviceId);
+    return;
+  }
   if (!retireOnly && !ignoreRouteSuppression && parseModelCatalogKey(deviceId)
     && isRoutedCatalogBackgroundRefreshSuppressed(deviceId)) {
     settleSuppressedRoutedCatalog(deviceId);
     return;
   }
+  const revokedRoutedKeys = new Set<string>();
   const suppressedRoutedKeys = new Set<string>();
   const routedTargets: Array<{ key: string; previous: ReturnType<typeof getCurrentRefresh> }> = [];
   if (!retireOnly) {
@@ -251,22 +286,50 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
     const hasDirectInterest = allInterested.includes(deviceId);
     const interested = [...new Set(allInterested)].filter(key => key !== deviceId);
     for (const key of interested) {
-      if (!ignoreRouteSuppression && isRoutedCatalogBackgroundRefreshSuppressed(key)) {
+      if (isModelCatalogTargetRevoked(key)) {
+        revokedRoutedKeys.add(key);
+      } else if (!ignoreRouteSuppression && isRoutedCatalogBackgroundRefreshSuppressed(key)) {
         suppressedRoutedKeys.add(key);
       } else {
         routedTargets.push({ key, previous: getCurrentRefresh(key) });
       }
     }
     if (!ignoreRouteSuppression && !hasDirectInterest
-      && routedTargets.length === 0 && suppressedRoutedKeys.size > 0) {
+      && routedTargets.length === 0 && (suppressedRoutedKeys.size > 0 || revokedRoutedKeys.size > 0)) {
       retireOnly = true;
     }
   }
   const retainDisplaySnapshot = !retireOnly
     && readProviderMetadataContinuity(notification)?.remainingMs !== 0;
+  if (isModelCatalogTargetRevoked(deviceId)) {
+    settleRevokedCatalog(deviceId, true);
+    for (const key of revokedRoutedKeys) {
+      settleRevokedCatalog(key, true);
+    }
+    for (const key of suppressedRoutedKeys) {
+      settleSuppressedRoutedCatalog(key);
+    }
+    if (retireOnly || routedTargets.length === 0) return;
+    const routedPromises: Promise<void>[] = [];
+    for (const target of routedTargets) {
+      const { key } = target;
+      if (options?.skipRoutedKeys?.has(key)) continue;
+      const providers = evictDeviceProviders(key, { directOnly: true, retainDisplaySnapshot });
+      evictDeviceCapabilities(key, { directOnly: true, retainDisplaySnapshot });
+      const capabilities = getDeviceCapabilitiesGeneration(key);
+      const read = () => Promise.all([prefetchDeviceProviders(key), prefetchDeviceCapabilities(key)]);
+      routedPromises.push(scheduleRefresh(
+        key, providers, capabilities, target.previous?.schedule ?? createCoalescedRefresh<void>(),
+        read, { ignoreRouteSuppression },
+      ));
+    }
+    await Promise.all(routedPromises);
+    return;
+  }
   const skipRoutedKeys = new Set<string>([
     ...(options?.skipRoutedKeys ?? []),
     ...suppressedRoutedKeys,
+    ...revokedRoutedKeys,
   ]);
   const previous = getCurrentRefresh(deviceId);
   const evictOptions = {
@@ -278,6 +341,9 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
   evictDeviceCapabilities(deviceId, evictOptions);
   for (const key of suppressedRoutedKeys) {
     settleSuppressedRoutedCatalog(key);
+  }
+  for (const key of revokedRoutedKeys) {
+    settleRevokedCatalog(key);
   }
   if (retireOnly) {
     refreshes.delete(deviceId);

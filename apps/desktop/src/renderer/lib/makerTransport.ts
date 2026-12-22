@@ -3,6 +3,7 @@ import {
   remoteProjectsStore,
 } from '@/features/device-link/remoteProjectsStore';
 import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
+import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
 import { isDataOwnerPushCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import {
@@ -345,7 +346,7 @@ export function agentCapabilitiesForDevice(
   supportsOrcaWorkerProject?: boolean;
   supportsOrcaWorkerDialogue?: boolean;
 }> {
-  return invokeRemote(deviceId, 'maker:get-capabilities', [agentKind]) as Promise<{
+  return invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:get-capabilities', [agentKind]) as Promise<{
     supportsOrcaWorkerPermissionMode?: boolean;
     supportsDeferredOrcaUiAssignment?: boolean;
     supportsOrcaWorkerUpdate?: boolean;

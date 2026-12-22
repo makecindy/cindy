@@ -9,7 +9,14 @@ import {
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { subscribeDeviceProviders } from '@/hooks/useDeviceProviders';
+import {
+  canProbeModelCatalogTransport,
+  isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
+  probeModelCatalogTransportReady,
+} from '@/lib/invokeModelCatalog';
 import { createLogger } from '@/lib/logger';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
@@ -93,7 +100,20 @@ function watchReconnects(): void {
   if (hadPrevious) evictAllCurrentOwnerDeviceModelGroups();
   if (!link) return;
 
+  let prevRevoked = revokedDevicesStore.getSnapshot();
+  const offRevoked = revokedDevicesStore.subscribe(() => {
+    const next = revokedDevicesStore.getSnapshot();
+    for (const deviceId of next) {
+      if (!prevRevoked.has(deviceId)) {
+        knownPeers.delete(deviceId);
+        evictDeviceModelGroups(deviceId);
+      }
+    }
+    prevRevoked = next;
+  });
+
   const offs = [
+    offRevoked,
     link.onPeerLinkReset?.((event) => {
       knownPeers.delete(event.deviceId);
       evictDeviceModelGroups(event.deviceId);
@@ -206,6 +226,10 @@ function deviceGroups(owner: DataOwnerGeneration, deviceId: string): DeviceGroup
         if (isDataOwnerGenerationCurrent(owner)) markSettled();
         return Promise.resolve();
       }
+      if (isModelCatalogTargetRevoked(deviceId) || isModelCatalogTargetDisconnected(deviceId)) {
+        markSettled();
+        return Promise.resolve();
+      }
       if (pending) return pending;
       if (!current.unsupported && readAt > 0 && Date.now() - readAt < DEVICE_MODEL_GROUPS_REREAD_MS) {
         markSettled();
@@ -218,6 +242,23 @@ function deviceGroups(owner: DataOwnerGeneration, deviceId: string): DeviceGroup
           while (true) {
             invalidatedWhileInFlight = false;
             try {
+              const link = readDeviceLink();
+              if (!link?.invoke) {
+                markSettled();
+                return;
+              }
+              if (isModelCatalogTargetRevoked(deviceId) || isModelCatalogTargetDisconnected(deviceId)) {
+                markSettled();
+                return;
+              }
+              if (canProbeModelCatalogTransport(link, deviceId)) {
+                const status = await probeModelCatalogTransportReady(link, deviceId);
+                if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== generation) return;
+                if (status !== 'ready') {
+                  markSettled();
+                  return;
+                }
+              }
               const reply = await invoke<unknown>(deviceId, MODEL_GROUPS_IPC.GET, [{ includeSourceRoutes: true }]);
               if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== generation) return;
               readAt = invalidatedWhileInFlight ? 0 : Date.now();

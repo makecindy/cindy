@@ -5176,6 +5176,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       disabledControlDeviceIds: string[];
       unresponsiveDeviceIds: string[];
       untrustedTransportDeviceIds?: string[];
+      revokedByRemoteDeviceIds?: string[];
     }> => ipcRenderer.invoke('device-link:get-state'),
     confirmMemberSettings: (id: string): Promise<{ pending: boolean }> => ipcRenderer.invoke('device-link:set-enabled', 'confirm-published', id),
     setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean; pending?: true; confirmationId?: string }> =>

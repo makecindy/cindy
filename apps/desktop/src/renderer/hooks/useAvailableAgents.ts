@@ -6,12 +6,15 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import {
   canProbeModelCatalogTransport,
   invokeModelCatalog,
+  isModelCatalogAccessRevokedError,
   isModelCatalogNotConnectedError,
   isModelCatalogOfflineError,
   isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
   modelCatalogTransportDeviceId,
   probeDeviceLinkState,
   requiresPrimaryDeviceLink,
@@ -70,6 +73,7 @@ interface DeviceLinkShape extends ModelCatalogLinkShape {
     cb: (payload: { deviceId: string; enabled: boolean; disabledControlDeviceIds?: readonly string[] }) => void,
   ) => () => void;
   onPeerLinkReopened?: (cb: (payload: { deviceId: string }) => void) => () => void;
+  onAccessRevoked?: (cb: (payload: { deviceId: string }) => void) => () => void;
   onRemotePush?: (
     cb: (payload: { deviceId: string; channel: string; payload: unknown }) => void,
   ) => () => void;
@@ -91,7 +95,7 @@ async function fetchAvailableAgents(deviceId?: string | null): Promise<RuntimeAg
     syncTransportOwner();
     const ownerAtStart = getDataOwnerGeneration();
     let statusRevAtStart = statusRevision;
-    if (isModelCatalogTargetDisconnected(deviceId)) {
+    if (isModelCatalogTargetRevoked(deviceId) || isModelCatalogTargetDisconnected(deviceId)) {
       markPendingRecovery(deviceId);
       throw MODEL_CATALOG_TRANSPORT_SKIPPED;
     }
@@ -100,8 +104,10 @@ async function fetchAvailableAgents(deviceId?: string | null): Promise<RuntimeAg
       markPendingRecovery(deviceId);
       throw MODEL_CATALOG_TRANSPORT_SKIPPED;
     }
-    if (known === null && canProbeModelCatalogTransport(dl, deviceId)) {
+    let transportProbed = false;
+    if ((known === null || !revokedStateSeeded) && canProbeModelCatalogTransport(dl, deviceId)) {
       const controlRevAtStart = controlRevision;
+      const revocationRevAtStart = revocationRevision;
       const probed = await probeDeviceLinkState(dl);
       if (!isDataOwnerGenerationCurrent(ownerAtStart)) throw MODEL_CATALOG_TRANSPORT_SKIPPED;
       syncTransportOwner();
@@ -109,9 +115,15 @@ async function fetchAvailableAgents(deviceId?: string | null): Promise<RuntimeAg
         markPendingRecovery(deviceId);
         throw MODEL_CATALOG_TRANSPORT_SKIPPED;
       }
+      if (probed?.ok) {
+        revokedStateSeeded = true;
+      }
       if (probed?.ok && probed.state) {
         if (controlRevision === controlRevAtStart && Array.isArray(probed.state.disabledControlDeviceIds)) {
           disabledControlDeviceIds = new Set(probed.state.disabledControlDeviceIds);
+        }
+        if (revocationRevision === revocationRevAtStart && Array.isArray(probed.state.revokedByRemoteDeviceIds)) {
+          revokedByRemoteDeviceIds = new Set(probed.state.revokedByRemoteDeviceIds);
         }
         if (statusRevision === statusRevAtStart && typeof probed.state.linkStatus === 'string') {
           relayStatus = probed.state.linkStatus;
@@ -123,26 +135,38 @@ async function fetchAvailableAgents(deviceId?: string | null): Promise<RuntimeAg
         throw MODEL_CATALOG_TRANSPORT_SKIPPED;
       }
       statusRevAtStart = statusRevision;
+      transportProbed = true;
+    } else if (revokedStateSeeded) {
+      transportProbed = true;
     }
     try {
-      const raw = await invokeModelCatalog(dl, deviceId, 'maker:list-available-agents', []);
+      const raw = await invokeModelCatalog(dl, deviceId, 'maker:list-available-agents', [], {
+        ...(transportProbed ? { transportProbed: true } : {}),
+      });
       if (isDataOwnerGenerationCurrent(ownerAtStart)) {
         pendingRecoveryKeys.delete(deviceId);
       }
       return Array.isArray(raw) ? (raw.filter((v): v is RuntimeAgentKind =>
         v === 'claude-code' || v === 'codex' || v === 'pi') as RuntimeAgentKind[]) : [];
     } catch (error) {
-      if (
-        isDataOwnerGenerationCurrent(ownerAtStart)
-        && (isModelCatalogNotConnectedError(error) || isModelCatalogOfflineError(error))
-      ) {
-        markPendingRecovery(deviceId);
-        if (
-          isModelCatalogNotConnectedError(error)
-          && typeof dl.getState === 'function'
-          && statusRevision === statusRevAtStart
-        ) {
-          relayStatus = null;
+      if (isDataOwnerGenerationCurrent(ownerAtStart)) {
+        if (isModelCatalogAccessRevokedError(error)) {
+          markPendingRecovery(deviceId);
+          if (!parseModelCatalogKey(deviceId)) {
+            revocationRevision += 1;
+            revokedByRemoteDeviceIds.add(deviceId);
+          } else if (typeof dl.getState === 'function') {
+            revokedStateSeeded = false;
+          }
+        } else if (isModelCatalogNotConnectedError(error) || isModelCatalogOfflineError(error)) {
+          markPendingRecovery(deviceId);
+          if (
+            isModelCatalogNotConnectedError(error)
+            && typeof dl.getState === 'function'
+            && statusRevision === statusRevAtStart
+          ) {
+            relayStatus = null;
+          }
         }
       }
       throw error;
@@ -171,22 +195,32 @@ let transportOwner = getDataOwnerGeneration();
 let relayStatus: 'stopped' | 'connecting' | 'online' | null = null;
 let directDataDeviceIds = new Set<string>();
 let disabledControlDeviceIds = new Set<string>();
+let revokedByRemoteDeviceIds = new Set<string>();
+let revokedStateSeeded = false;
 let statusRevision = 0;
 let controlRevision = 0;
+let revocationRevision = 0;
+let revocationProbeInFlight: Promise<void> | null = null;
 const deviceOnline = new Map<string, boolean>();
 const pendingRecoveryKeys = new Set<string>();
 const knownDisconnected = new Map<string, boolean>();
+const knownRevoked = new Map<string, boolean>();
 
 function resetRemoteTransportState(): void {
   transportOwner = getDataOwnerGeneration();
   relayStatus = null;
   directDataDeviceIds = new Set();
   disabledControlDeviceIds = new Set();
+  revokedByRemoteDeviceIds = new Set();
+  revokedStateSeeded = false;
   statusRevision += 1;
   controlRevision += 1;
+  revocationRevision += 1;
+  revocationProbeInFlight = null;
   deviceOnline.clear();
   pendingRecoveryKeys.clear();
   knownDisconnected.clear();
+  knownRevoked.clear();
 }
 
 function syncTransportOwner(): void {
@@ -198,16 +232,93 @@ function syncTransportOwner(): void {
 function markPendingRecovery(key: string): void {
   pendingRecoveryKeys.add(key);
   knownDisconnected.set(key, isModelCatalogTargetDisconnected(key));
+  knownRevoked.set(key, isModelCatalogTargetRevoked(key));
 }
 
 function isKnownTargetReachable(deviceId: string): boolean | null {
   syncTransportOwner();
+  if (isModelCatalogTargetRevoked(deviceId)) return false;
   if (isModelCatalogTargetDisconnected(deviceId)) return false;
   if (!requiresPrimaryDeviceLink(deviceId)) return true;
   const target = modelCatalogTransportDeviceId(deviceId);
   if (disabledControlDeviceIds.has(target)) return false;
+  if (revokedByRemoteDeviceIds.has(target)) return false;
   if (relayStatus === null) return null;
   return relayStatus === 'online' || directDataDeviceIds.has(target);
+}
+
+function evictKeysForTransportTarget(targetDeviceId: string): void {
+  for (const key of remoteRosterKeys()) {
+    if (modelCatalogTransportDeviceId(key) !== targetDeviceId) continue;
+    agentsCacheGeneration.set(key, currentAgentsCacheGeneration(key) + 1);
+    agentsCache.delete(key);
+    inFlight.delete(key);
+    markPendingRecovery(key);
+    for (const listener of rosterListeners.get(key) ?? []) listener(false);
+  }
+}
+
+function probeRevokedRecovery(targetDeviceId?: string): void {
+  syncTransportOwner();
+  const dl = getDeviceLink();
+  if (!dl || typeof dl.getState !== 'function') return;
+  let hasStandaloneRevoked = false;
+  for (const candidate of remoteRosterKeys()) {
+    const target = modelCatalogTransportDeviceId(candidate);
+    if (targetDeviceId && target !== targetDeviceId) continue;
+    if (
+      pendingRecoveryKeys.has(candidate)
+      && !isModelCatalogTargetRevoked(candidate)
+      && revokedByRemoteDeviceIds.has(target)
+    ) {
+      hasStandaloneRevoked = true;
+      break;
+    }
+  }
+  if (!hasStandaloneRevoked || revocationProbeInFlight) return;
+  const ownerAtStart = getDataOwnerGeneration();
+  const revAtStart = revocationRevision;
+  const controlRevAtStart = controlRevision;
+  const statusRevAtStart = statusRevision;
+  const prevRevoked = new Set(revokedByRemoteDeviceIds);
+  const flight = probeDeviceLinkState(dl)
+    .then((probed) => {
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
+      syncTransportOwner();
+      if (!probed?.ok) return;
+      revokedStateSeeded = true;
+      if (probed.state) {
+        if (controlRevision === controlRevAtStart && Array.isArray(probed.state.disabledControlDeviceIds)) {
+          disabledControlDeviceIds = new Set(probed.state.disabledControlDeviceIds);
+        }
+        if (statusRevision === statusRevAtStart && typeof probed.state.linkStatus === 'string') {
+          relayStatus = probed.state.linkStatus;
+          directDataDeviceIds = new Set(probed.state.directDataDeviceIds ?? []);
+        }
+        if (revocationRevision === revAtStart) {
+          revokedByRemoteDeviceIds = Array.isArray(probed.state.revokedByRemoteDeviceIds)
+            ? new Set(probed.state.revokedByRemoteDeviceIds)
+            : new Set();
+        }
+      }
+      if (revocationRevision !== revAtStart) return;
+      const recovered = new Set<string>();
+      for (const candidate of remoteRosterKeys()) {
+        const target = modelCatalogTransportDeviceId(candidate);
+        if (
+          prevRevoked.has(target)
+          && !revokedByRemoteDeviceIds.has(target)
+          && !isModelCatalogTargetRevoked(candidate)
+          && pendingRecoveryKeys.has(candidate)
+        ) {
+          notifyRosterChanged(candidate, true, recovered);
+        }
+      }
+    })
+    .finally(() => {
+      if (revocationProbeInFlight === flight) revocationProbeInFlight = null;
+    });
+  revocationProbeInFlight = flight;
 }
 
 function resetAgentsCacheOnOwnerChange(): void {
@@ -334,6 +445,10 @@ function ensureRosterSource(key: string): void {
     const wasOnline = deviceOnline.get(snapshot.deviceId);
     deviceOnline.set(snapshot.deviceId, snapshot.online);
     if (snapshot.online && wasOnline !== true) {
+      if (revokedByRemoteDeviceIds.has(snapshot.deviceId) && !isModelCatalogTargetRevoked(snapshot.deviceId)) {
+        probeRevokedRecovery(snapshot.deviceId);
+        return;
+      }
       notifyRosterChanged(snapshot.deviceId, false, new Set<string>());
     }
   });
@@ -344,17 +459,32 @@ function ensureRosterSource(key: string): void {
     statusRevision += 1;
     relayStatus = status;
     directDataDeviceIds = new Set(nextDirect ?? []);
+    if (status === 'stopped') {
+      revocationRevision += 1;
+      revokedByRemoteDeviceIds = new Set();
+      revokedStateSeeded = false;
+    }
     const becameOnline = status === 'online' && prevStatus !== 'online';
     const recovered = new Set<string>();
+    let shouldProbeRevoked = false;
     for (const candidate of remoteRosterKeys()) {
       const target = modelCatalogTransportDeviceId(candidate);
       const gainedDirect = directDataDeviceIds.has(target) && !prevDirect.has(target);
       const readyForPending = pendingRecoveryKeys.has(candidate)
         && (status === 'online' || directDataDeviceIds.has(target));
+      if (
+        (becameOnline || gainedDirect || readyForPending)
+        && revokedByRemoteDeviceIds.has(target)
+        && !isModelCatalogTargetRevoked(candidate)
+      ) {
+        shouldProbeRevoked = true;
+        continue;
+      }
       if (becameOnline || gainedDirect || readyForPending) {
         notifyRosterChanged(candidate, true, recovered);
       }
     }
+    if (shouldProbeRevoked) probeRevokedRecovery();
   });
   const offControl = dl.onControlTargetChanged?.((event) => {
     syncTransportOwner();
@@ -369,8 +499,18 @@ function ensureRosterSource(key: string): void {
       }
     }
   });
+  const offAccessRevoked = dl.onAccessRevoked?.((event) => {
+    syncTransportOwner();
+    revocationRevision += 1;
+    revokedByRemoteDeviceIds.add(event.deviceId);
+    evictKeysForTransportTarget(event.deviceId);
+  });
   const offReopened = dl.onPeerLinkReopened?.((event) => {
     syncTransportOwner();
+    if (revokedByRemoteDeviceIds.has(event.deviceId) && !isModelCatalogTargetRevoked(event.deviceId)) {
+      probeRevokedRecovery(event.deviceId);
+      return;
+    }
     const recovered = new Set<string>();
     for (const candidate of remoteRosterKeys()) {
       if (modelCatalogTransportDeviceId(candidate) === event.deviceId && pendingRecoveryKeys.has(candidate)) {
@@ -391,13 +531,42 @@ function ensureRosterSource(key: string): void {
       }
     }
   });
+  const offRevokedStore = revokedDevicesStore.subscribe(() => {
+    syncTransportOwner();
+    const recovered = new Set<string>();
+    for (const candidate of remoteRosterKeys()) {
+      const revoked = isModelCatalogTargetRevoked(candidate);
+      const prev = knownRevoked.get(candidate) ?? false;
+      if (revoked === prev) continue;
+      knownRevoked.set(candidate, revoked);
+      const target = modelCatalogTransportDeviceId(candidate);
+      if (revoked) {
+        revocationRevision += 1;
+        revokedByRemoteDeviceIds.add(target);
+        agentsCacheGeneration.set(candidate, currentAgentsCacheGeneration(candidate) + 1);
+        agentsCache.delete(candidate);
+        inFlight.delete(candidate);
+        markPendingRecovery(candidate);
+        for (const listener of rosterListeners.get(candidate) ?? []) listener(false);
+        continue;
+      }
+      if (revokedByRemoteDeviceIds.delete(target)) {
+        revocationRevision += 1;
+      }
+      if (pendingRecoveryKeys.has(candidate)) {
+        notifyRosterChanged(candidate, true, recovered);
+      }
+    }
+  });
   detachRemoteRosterSource = () => {
     offPush?.();
     offPresence?.();
     offStatus?.();
     offControl?.();
+    offAccessRevoked?.();
     offReopened?.();
     offDisconnected();
+    offRevokedStore();
     installedDeviceLink = null;
   };
 }
@@ -410,6 +579,7 @@ function subscribeRosterChanges(key: string, listener: (refetch: boolean) => voi
   if (key !== '') {
     syncTransportOwner();
     knownDisconnected.set(key, isModelCatalogTargetDisconnected(key));
+    knownRevoked.set(key, isModelCatalogTargetRevoked(key));
   }
   ensureRosterSource(key);
   return () => {
@@ -418,6 +588,7 @@ function subscribeRosterChanges(key: string, listener: (refetch: boolean) => voi
       rosterListeners.delete(key);
       pendingRecoveryKeys.delete(key);
       knownDisconnected.delete(key);
+      knownRevoked.delete(key);
     }
   };
 }
@@ -533,6 +704,14 @@ export function useAvailableAgents(deviceId?: string | null, requested = true): 
     const onFocus = (): void => {
       const fresh = agentsCache.get(cacheKeyOf(deviceId));
       if (fresh && Date.now() - fresh.fetchedAt < REFETCH_MIN_INTERVAL_MS) return;
+      if (
+        deviceId
+        && !isModelCatalogTargetRevoked(deviceId)
+        && revokedByRemoteDeviceIds.has(modelCatalogTransportDeviceId(deviceId))
+      ) {
+        probeRevokedRecovery(modelCatalogTransportDeviceId(deviceId));
+        return;
+      }
       run();
     };
     window.addEventListener('focus', onFocus);

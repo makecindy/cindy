@@ -36,6 +36,7 @@ import {
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
+import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
 import { bindModelGroupSession, buildModelGroupRouteNote, commitModelGroupDecision, deviceLinkNameSources, modelGroupLocationNameFrom, routeSourceNameForSelf, useModelGroups, writeModelGroupRouteNote } from '../model-groups/modelGroupsClient';
 import { isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup } from '../model-groups/draftModelGroupRouting';
 import {
@@ -4313,10 +4314,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
       if (target.kind === 'device-link') {
         const [freshCaps, freshProviderPayload] = await Promise.all([
-          window.electronAPI.deviceLink.invoke(target.deviceId, 'maker:get-capabilities', [
+          invokeModelCatalog(window.electronAPI.deviceLink, target.deviceId, 'maker:get-capabilities', [
             capabilityAgentKind,
           ]) as Promise<AgentCapabilities>,
-          window.electronAPI.deviceLink.invoke(target.deviceId, 'maker:provider:list', []),
+          invokeModelCatalog(window.electronAPI.deviceLink, target.deviceId, 'maker:provider:list', []),
         ]);
         const freshProviders = parseDeviceProvidersPayload(freshProviderPayload).providers;
         const freshDefaults = await window.electronAPI.deviceLink

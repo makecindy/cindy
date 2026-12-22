@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 
 beforeEach(() => {
+  dataOwnerTesting.reset();
   revokedDevicesStore.clearAll();
 });
 
@@ -44,5 +46,19 @@ describe('revokedDevicesStore', () => {
     off();
     revokedDevicesStore.markRevoked('c');
     expect(n).toBe(3);
+  });
+
+  it('切换 DataOwnerGeneration 时自动清空撤权集合并通知订阅方', () => {
+    setDataOwnerGeneration('owner-a', 1);
+    revokedDevicesStore.markRevoked('peer-a');
+    let notifications = 0;
+    const off = revokedDevicesStore.subscribe(() => {
+      notifications += 1;
+    });
+    setDataOwnerGeneration('owner-b', 2);
+    expect(revokedDevicesStore.has('peer-a')).toBe(false);
+    expect(revokedDevicesStore.getSnapshot().size).toBe(0);
+    expect(notifications).toBe(1);
+    off();
   });
 });

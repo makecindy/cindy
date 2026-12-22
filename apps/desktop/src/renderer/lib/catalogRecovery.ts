@@ -1,5 +1,5 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { isModelCatalogTargetDisconnected, modelCatalogTransportDeviceId } from './invokeModelCatalog';
+import { isModelCatalogTargetDisconnected, isModelCatalogTargetRevoked, modelCatalogTransportDeviceId } from './invokeModelCatalog';
 import { isRoutedCatalogBackgroundRefreshSuppressed } from './routedCatalogAvailability';
 import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from './temporaryCatalogFailure';
 import { extractIpcError } from '@/utils/ipcError';
@@ -32,6 +32,7 @@ function retry(key: object, entry: Recovery): void {
   if (pending.get(key) !== entry || entry.running) return;
   if (!isDataOwnerGenerationCurrent(entry.owner)
     || !entry.current()
+    || isModelCatalogTargetRevoked(entry.deviceId)
     || isRoutedCatalogBackgroundRefreshSuppressed(entry.deviceId)) {
     cancelCatalogRecovery(key);
     return;
@@ -75,7 +76,8 @@ export function trackCatalogRecovery(
   current: () => boolean,
   read: () => Promise<unknown>,
 ): void {
-  const recoverable = !isRoutedCatalogBackgroundRefreshSuppressed(deviceId)
+  const recoverable = !isModelCatalogTargetRevoked(deviceId)
+    && !isRoutedCatalogBackgroundRefreshSuppressed(deviceId)
     && (event.status === 'stale' || (event.status === 'error' && !event.unsupported
       && (isTemporaryCatalogFailure(event.error) || extractIpcError(new Error(event.error))?.code === 'MODEL_VISIBILITY_NOT_READY')));
   if (!recoverable || typeof window === 'undefined' || typeof document === 'undefined') {

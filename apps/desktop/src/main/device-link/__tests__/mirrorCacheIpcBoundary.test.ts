@@ -112,6 +112,8 @@ vi.mock('../index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
+  getRevokedByRemoteDeviceIds: () => [],
+  clearPeerRevokedByRemote: vi.fn(),
   clearDeviceResponsiveness: vi.fn(),
   setRemoteControlEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),

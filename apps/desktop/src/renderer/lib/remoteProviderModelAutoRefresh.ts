@@ -1,15 +1,19 @@
 import { isScopedPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { isModelCatalogTargetDisconnected } from '@/lib/invokeModelCatalog';
+import {
+  canProbeModelCatalogTransport,
+  isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
+  probeModelCatalogTransportReady,
+  type ModelCatalogLinkShape,
+} from '@/lib/invokeModelCatalog';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 const log = createLogger('remoteProviderModelAutoRefresh');
 
-interface DeviceLinkShape {
-  invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-}
+type DeviceLinkShape = ModelCatalogLinkShape;
 
 function getDeviceLink(): DeviceLinkShape | null {
   const dl = (
@@ -58,6 +62,7 @@ export async function requestRemoteDeviceProviderModelsAutoRefresh(
     parseModelCatalogKey(deviceId) ||
     isScopedPeer(deviceId) ||
     deviceId.startsWith('share:') ||
+    isModelCatalogTargetRevoked(deviceId) ||
     isModelCatalogTargetDisconnected(deviceId)
   ) {
     return false;
@@ -71,9 +76,33 @@ export async function requestRemoteDeviceProviderModelsAutoRefresh(
   const gen = resetGeneration;
   let completed = false;
   const flight = Promise.resolve()
-    .then(() => dl.invoke(deviceId, 'maker:provider:models-auto-refresh', ['model-selector-open']))
+    .then(async () => {
+      if (canProbeModelCatalogTransport(dl, deviceId)) {
+        const status = await probeModelCatalogTransportReady(dl, deviceId);
+        if (
+          !isDataOwnerGenerationCurrent(ownerGen)
+          || resetGeneration !== gen
+          || inflight.get(deviceId) !== flight
+          || status !== 'ready'
+        ) {
+          return false;
+        }
+      }
+      if (
+        !isDataOwnerGenerationCurrent(ownerGen)
+        || resetGeneration !== gen
+        || inflight.get(deviceId) !== flight
+        || isModelCatalogTargetRevoked(deviceId)
+        || isModelCatalogTargetDisconnected(deviceId)
+      ) {
+        return false;
+      }
+      await dl.invoke(deviceId, 'maker:provider:models-auto-refresh', ['model-selector-open']);
+      return true;
+    })
     .then(
-      () => {
+      (invoked) => {
+        if (!invoked) return;
         completed = true;
         if (isDataOwnerGenerationCurrent(ownerGen) && resetGeneration === gen && inflight.get(deviceId) === flight) {
           nextAllowedAt.set(deviceId, now() + REMOTE_PROVIDER_AUTO_REFRESH_MIN_INTERVAL_MS);

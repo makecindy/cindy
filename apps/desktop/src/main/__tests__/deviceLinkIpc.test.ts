@@ -53,7 +53,9 @@ vi.mock('./index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
+  getRevokedByRemoteDeviceIds: () => [],
   clearPeerUntrustedTransport: vi.fn(),
+  clearPeerRevokedByRemote: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
   setRemotePowerControlEnabled: vi.fn(),
@@ -102,7 +104,9 @@ vi.mock('../device-link/index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
+  getRevokedByRemoteDeviceIds: () => [],
   clearPeerUntrustedTransport: vi.fn(),
+  clearPeerRevokedByRemote: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
   setRemotePowerControlEnabled: vi.fn(),
@@ -304,6 +308,24 @@ describe('device-link IPC handlers', () => {
     expect(handleGetState(deps).standby).toBe(true);
   });
 
+  it('getState 透传被远端撤权的对端列表', () => {
+    const deps = makeDeps({
+      getState: () => ({
+        remoteControlEnabled: true,
+        keepAwake: false,
+        linkStatus: 'online',
+        connectionIssue: null,
+        standby: false,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        unresponsiveDeviceIds: [],
+        revokedByRemoteDeviceIds: ['peer-revoked-a', 'peer-revoked-b'],
+      }),
+    });
+    expect(handleGetState(deps).revokedByRemoteDeviceIds).toEqual(['peer-revoked-a', 'peer-revoked-b']);
+  });
+
   it('getState: local/signed-out sessions only expose keepAwake', () => {
     capabilities.canUseDeviceLink = false;
     const deps = makeDeps({
@@ -323,6 +345,7 @@ describe('device-link IPC handlers', () => {
         disabledControlDeviceIds: ['disabled-1'],
         unresponsiveDeviceIds: ['unresponsive-1'],
         untrustedTransportDeviceIds: ['untrusted-1'],
+        revokedByRemoteDeviceIds: ['revoked-remote-1'],
       }),
     });
 
@@ -338,6 +361,7 @@ describe('device-link IPC handlers', () => {
       disabledControlDeviceIds: [],
       unresponsiveDeviceIds: [],
       untrustedTransportDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
     });
   });
 

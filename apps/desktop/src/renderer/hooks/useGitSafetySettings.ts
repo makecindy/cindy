@@ -1,6 +1,18 @@
 import { useAppSettingsRevision } from './useAppSettingsRevision';
 import { useCallback, useEffect, useState } from 'react';
 
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import {
+  canProbeModelCatalogTransport,
+  isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
+  MODEL_CATALOG_TARGET_OFFLINE,
+  MODEL_CATALOG_TARGET_REVOKED,
+  modelCatalogTransportErrorMessage,
+  probeModelCatalogTransportReady,
+  type ModelCatalogLinkShape,
+} from '@/lib/invokeModelCatalog';
 import {
   getGitSafetyMode,
   getGitSafetyAutoSnapshotEnabled,
@@ -11,9 +23,7 @@ import {
 } from '@/lib/gitSafetySettingsStore';
 import type { GitSafetyMode } from '@/lib/gitSafetySettingsStore';
 
-interface DeviceLinkShape {
-  invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-}
+type DeviceLinkShape = ModelCatalogLinkShape;
 
 type GitSafetyWire = {
   mode?: GitSafetyMode;
@@ -54,29 +64,61 @@ async function fetchRemoteGitSafetyAutoSnapshotEnabled(
   deviceId: string,
   opts: { force?: boolean } = {},
 ): Promise<GitSafetyMode> {
+  if (isModelCatalogTargetRevoked(deviceId)) {
+    remoteCache.delete(deviceId);
+    throw new Error(MODEL_CATALOG_TARGET_REVOKED);
+  }
   const cached = remoteCache.get(deviceId);
   if (!opts.force && cached) return cached;
+  if (isModelCatalogTargetDisconnected(deviceId)) {
+    if (cached) return cached;
+    throw new Error(MODEL_CATALOG_TARGET_OFFLINE);
+  }
   const ip = remoteInflight.get(deviceId);
   if (ip) return ip;
 
+  const startOwner = getDataOwnerGeneration();
   const startGen = remoteDeviceGen.get(deviceId) ?? 0;
-  const isCurrent = (): boolean => (remoteDeviceGen.get(deviceId) ?? 0) === startGen;
+  const isCurrent = (): boolean =>
+    isDataOwnerGenerationCurrent(startOwner)
+    && (remoteDeviceGen.get(deviceId) ?? 0) === startGen
+    && !isModelCatalogTargetRevoked(deviceId);
 
   const dl = getDeviceLink();
   if (!dl) throw new Error('device-link IPC not available');
+  if (canProbeModelCatalogTransport(dl, deviceId)) {
+    const status = await probeModelCatalogTransportReady(dl, deviceId);
+    if (!isDataOwnerGenerationCurrent(startOwner) || (remoteDeviceGen.get(deviceId) ?? 0) !== startGen) {
+      throw new Error(modelCatalogTransportErrorMessage(status === 'ready' ? 'not-connected' : status));
+    }
+    const activeInflight = status === 'access-revoked' ? undefined : remoteInflight.get(deviceId);
+    if (activeInflight) return activeInflight;
+    if (status !== 'ready') {
+      if (status === 'access-revoked') remoteCache.delete(deviceId);
+      throw new Error(modelCatalogTransportErrorMessage(status));
+    }
+  }
+  if (isModelCatalogTargetRevoked(deviceId)) {
+    remoteCache.delete(deviceId);
+    throw new Error(MODEL_CATALOG_TARGET_REVOKED);
+  }
+  const requestRef: { promise?: Promise<GitSafetyMode> } = {};
   const p = dl.invoke(deviceId, 'maker:git-safety:get', [])
     .then((settings) => (isGitSafetyWire(settings) ? modeFromWire(settings) : 'off'))
     .then((mode) => {
       if (isCurrent()) {
         remoteCache.set(deviceId, mode);
         remoteInflight.delete(deviceId);
+      } else if (remoteInflight.get(deviceId) === requestRef.promise) {
+        remoteInflight.delete(deviceId);
       }
       return mode;
     })
     .catch((e) => {
-      if (isCurrent()) remoteInflight.delete(deviceId);
+      if (remoteInflight.get(deviceId) === requestRef.promise) remoteInflight.delete(deviceId);
       throw e;
     });
+  requestRef.promise = p;
   remoteInflight.set(deviceId, p);
   return p;
 }
@@ -196,10 +238,20 @@ export function useGitSafetyAutoSnapshotEnabledForDevice(deviceId?: string): boo
           if (!cancelled) setRemoteEnabled(false);
         });
     };
+    let wasRevoked = isModelCatalogTargetRevoked(deviceId);
+    const offRevoked = revokedDevicesStore.subscribe(() => {
+      if (cancelled) return;
+      const revoked = isModelCatalogTargetRevoked(deviceId);
+      if (revoked === wasRevoked) return;
+      wasRevoked = revoked;
+      if (revoked) setRemoteEnabled(false);
+      else refreshRemote();
+    });
     refreshRemote();
     window.addEventListener('focus', refreshRemote);
     return () => {
       cancelled = true;
+      offRevoked();
       window.removeEventListener('focus', refreshRemote);
     };
   }, [deviceId]);

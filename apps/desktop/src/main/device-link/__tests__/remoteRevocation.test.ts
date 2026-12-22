@@ -11,6 +11,7 @@ const entries = new Set([
   'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke', 'backgroundInvokeDevice', 'backgroundInvokeDeviceLive',
   'openRemoteLink', 'remoteSubscribe', 'assertRemoteControlTargetEnabled', 'assertRemoteControlTargetEnabledAfterReopen',
   'getRemoteLinkCloseEpoch', 'noteRemoteAccessRevoked', 'hasOutboundControlIntent',
+  'getRevokedByRemoteDeviceIds', 'clearPeerRevokedByRemote',
 ]);
 const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && entries.has(node.name?.text ?? ''));
 let inbound!: ts.VariableDeclaration;
@@ -59,7 +60,7 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, broadcast() {},
     DEVICE_LINK_PUSH: {}, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
   };
-  const api = new Function(...Object.keys(deps), compiled + ';return { remoteBackgroundInvoke, remoteInvoke, remoteSubscribe, openRemoteLink, hasOutboundControlIntent, handleInboundControlFrame };')(...Object.values(deps));
+  const api = new Function(...Object.keys(deps), compiled + ';return { remoteBackgroundInvoke, remoteInvoke, remoteSubscribe, openRemoteLink, hasOutboundControlIntent, handleInboundControlFrame, getRevokedByRemoteDeviceIds, clearPeerRevokedByRemote };')(...Object.values(deps));
   const read = (id = 'host') => api.remoteBackgroundInvoke(id, 'local-db:sessions:list', []);
   const subscribe = (id = 'host', topics = ['sessions']) => api.remoteSubscribe(id, topics);
   const revoke = () => api.handleInboundControlFrame({ kind: 'link-close', src: 'host', payload: { reason: 'revoked' } });
@@ -287,4 +288,17 @@ it('does not turn unrelated denials into device revocations', async () => {
   await h.subscribe(providerShareHostPeer('share', 'host'));
   await h.api.remoteInvoke('host', 'maker:remote-agent:v1', []);
   expect(h.revoked.size).toBe(0);
+});
+
+it('exposes and clears revokedByRemote device ids across revocation, deletion, and restoration', async () => {
+  const h = setup(false);
+  expect(h.api.getRevokedByRemoteDeviceIds()).toEqual([]);
+  h.revoke();
+  expect(h.api.getRevokedByRemoteDeviceIds()).toEqual(['host']);
+  h.api.clearPeerRevokedByRemote('host');
+  expect(h.api.getRevokedByRemoteDeviceIds()).toEqual([]);
+  h.revoke();
+  expect(h.api.getRevokedByRemoteDeviceIds()).toEqual(['host']);
+  await h.api.openRemoteLink('host', { explicit: true });
+  expect(h.api.getRevokedByRemoteDeviceIds()).toEqual([]);
 });

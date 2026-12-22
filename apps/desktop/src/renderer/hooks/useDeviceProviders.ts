@@ -3,7 +3,9 @@ import {
   canProbeModelCatalogTransport,
   invokeModelCatalog,
   isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
   MODEL_CATALOG_TARGET_OFFLINE,
+  MODEL_CATALOG_TARGET_REVOKED,
   modelCatalogTransportErrorMessage,
   probeModelCatalogTransportReady,
   type ModelCatalogLinkShape,
@@ -240,6 +242,19 @@ export function subscribeDeviceProviders(
 }
 
 async function fetchDeviceProviders(deviceId: string, revalidate = false): Promise<DeviceProvidersPayload> {
+  if (isModelCatalogTargetRevoked(deviceId)) {
+    if (cache.has(deviceId) || displayCache.has(deviceId) || inflight.has(deviceId)) {
+      evictDeviceProviders(deviceId, { directOnly: true, keepIdle: true, error: MODEL_CATALOG_TARGET_REVOKED });
+    } else {
+      notifyDeviceProviders(deviceId, {
+        status: 'error',
+        error: MODEL_CATALOG_TARGET_REVOKED,
+        unsupported: false,
+        clearDisplay: true,
+      });
+    }
+    throw new Error(MODEL_CATALOG_TARGET_REVOKED);
+  }
   const cached = getCachedDeviceProviders(deviceId);
   if (cached) {
     const age = Date.now() - (lastCheckedAt.get(cached) ?? 0);
@@ -256,7 +271,9 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
   const startOwner = getDataOwnerGeneration();
   const startGen = deviceGen.get(deviceId) ?? 0;
   const isCurrent = (): boolean =>
-    isDataOwnerGenerationCurrent(startOwner) && (deviceGen.get(deviceId) ?? 0) === startGen;
+    isDataOwnerGenerationCurrent(startOwner)
+    && (deviceGen.get(deviceId) ?? 0) === startGen
+    && !isModelCatalogTargetRevoked(deviceId);
 
   const dl = getDeviceLink();
   if (!dl) throw new Error('device-link IPC not available');
@@ -265,11 +282,11 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
     if (!isDataOwnerGenerationCurrent(startOwner)) {
       throw new Error(modelCatalogTransportErrorMessage(status === 'ready' ? 'not-connected' : status));
     }
-    const refreshedCache = getCachedDeviceProviders(deviceId);
+    const refreshedCache = status === 'access-revoked' ? null : getCachedDeviceProviders(deviceId);
     if (refreshedCache && refreshedCache !== cached) return refreshedCache;
-    const activeInflight = inflight.get(deviceId);
+    const activeInflight = status === 'access-revoked' ? undefined : inflight.get(deviceId);
     if (activeInflight) return activeInflight;
-    if (!isCurrent()) {
+    if ((deviceGen.get(deviceId) ?? 0) !== startGen) {
       throw new Error(modelCatalogTransportErrorMessage(status === 'ready' ? 'not-connected' : status));
     }
     if (status !== 'ready') {
@@ -278,8 +295,21 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
         return refreshedCache;
       }
       const message = modelCatalogTransportErrorMessage(status);
-      if (refreshedCache) evictDeviceProviders(deviceId, { keepIdle: true });
-      else notifyDeviceProviders(deviceId, { status: 'error', error: message, unsupported: false });
+      const clearDisplay = status === 'access-revoked';
+      if (refreshedCache || (clearDisplay && (cache.has(deviceId) || displayCache.has(deviceId)))) {
+        evictDeviceProviders(deviceId, {
+          keepIdle: true,
+          error: message,
+          ...(clearDisplay ? { directOnly: true } : {}),
+        });
+      } else {
+        notifyDeviceProviders(deviceId, {
+          status: 'error',
+          error: message,
+          unsupported: false,
+          ...(clearDisplay ? { clearDisplay: true as const } : {}),
+        });
+      }
       throw new Error(message);
     }
   }
@@ -288,7 +318,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
       try {
         return await invokeModelCatalog(dl, deviceId, 'maker:provider:list', [
           { capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] },
-        ]) as DeviceProvidersPayload;
+        ], { transportProbed: true }) as DeviceProvidersPayload;
       } catch (error) {
         if (extractIpcError(error)?.code !== 'MODEL_VISIBILITY_NOT_READY' || attempt >= 2 || !isCurrent()) throw error;
         await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
@@ -298,6 +328,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
   };
   const availabilityTicket = captureRoutedCatalogReadTicket(deviceId);
   const requestedAt = { wall: Date.now(), mono: performance.now() };
+  const requestRef: { promise?: Promise<DeviceProvidersPayload> } = {};
   const p = request()
     .then((res) => {
       const payload = parseDeviceProvidersPayload(res);
@@ -309,6 +340,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
             const now = performance.now();
             const last = expiryRereadAt.get(deviceId);
             if ((listeners.get(deviceId)?.size ?? 0) > 0
+              && !isModelCatalogTargetRevoked(deviceId)
               && !isModelCatalogTargetDisconnected(deviceId)
               && (last === undefined || now - last >= EXPIRY_REREAD_MIN_INTERVAL_MS)) {
               if (expiryRereadAt.size >= 256) expiryRereadAt.clear();
@@ -334,6 +366,8 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
         else subscriptionFetchedAt.delete(deviceId);
         inflight.delete(deviceId);
         notifyDeviceProviders(deviceId, { status: 'ready', ...payload });
+      } else if (inflight.get(deviceId) === requestRef.promise) {
+        inflight.delete(deviceId);
       }
       return payload;
     })
@@ -356,9 +390,12 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           error: message,
           unsupported: nextUnsupported,
         });
+      } else if (inflight.get(deviceId) === requestRef.promise) {
+        inflight.delete(deviceId);
       }
       throw e;
     });
+  requestRef.promise = p;
   inflight.set(deviceId, p);
   return p;
 }
@@ -598,20 +635,22 @@ export function evictDeviceProviders(
     keepIdle?: boolean;
     skipRoutedKeys?: ReadonlySet<string>;
     error?: string;
+    routedScope?: 'all' | 'task-only';
   },
 ): number {
   const routedInvalidated = !options?.directOnly && !parseModelCatalogKey(deviceId);
+  const taskOnly = options?.routedScope === 'task-only';
   if (!options?.directOnly) {
     if (!parseModelCatalogKey(deviceId)) {
       routedProviderGenerations.set(deviceId, getRoutedProviderGeneration(deviceId) + 1);
       if (!options?.skipRoutedKeys?.size && !deviceId.startsWith('share:')) {
         clearRoutedCatalogNegativeCacheForTaskDevice(deviceId);
-        clearRoutedCatalogNegativeCacheForAgentDevice(deviceId);
+        if (!taskOnly) clearRoutedCatalogNegativeCacheForAgentDevice(deviceId);
       }
     }
     for (const key of new Set([...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...listeners.keys()])) {
       const route = parseModelCatalogKey(key);
-      if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) {
+      if (route && (route.taskDeviceId === deviceId || (!taskOnly && route.agentDeviceId === deviceId))) {
         if (options?.skipRoutedKeys?.has(key)) continue;
         evictDeviceProviders(key, options);
       }

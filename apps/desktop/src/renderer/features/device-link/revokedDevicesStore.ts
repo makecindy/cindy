@@ -1,3 +1,5 @@
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
 const revoked = new Set<string>();
 let snapshot: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>();
@@ -35,3 +37,7 @@ export const revokedDevicesStore = {
     return snapshot;
   },
 };
+
+subscribeDataOwnerGeneration(() => {
+  revokedDevicesStore.clearAll();
+});

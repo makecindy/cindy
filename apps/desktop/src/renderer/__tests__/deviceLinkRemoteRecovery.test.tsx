@@ -41,9 +41,11 @@ vi.mock('@/lib/logger', () => ({
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { remoteProjectsStore, useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { removeDeviceLinkDevice } from '@/features/device-link/useDeviceLinkDeviceList';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { prefetchDeviceGitSafetySettings } from '@/hooks/useGitSafetySettings';
+import { MODEL_CATALOG_TARGET_REVOKED } from '@/lib/invokeModelCatalog';
 import { clearCachedDevice, readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
@@ -135,6 +137,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   remoteProjectsStore.clear();
+  revokedDevicesStore.clearAll();
   vi.useRealTimers();
 });
 
@@ -1706,6 +1709,172 @@ describe('late cold-start cache hydrate', () => {
     expect(getState).toHaveBeenCalledTimes(3);
     expect(listDevices).toHaveBeenCalledTimes(1);
     expect(remoteProjectsStore.getAllDeviceIds()).toEqual([]);
+  });
+
+  it('clears revokedDevicesStore before catalog prefetches on recovery and preserves task-only eviction scope on revocation', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const revokeStateDuringPrefetch: Array<{ step: string; revoked: boolean }> = [];
+    vi.mocked(prefetchDeviceCapabilities).mockImplementation(async (deviceId) => {
+      if (deviceId === 'slow') {
+        revokeStateDuringPrefetch.push({ step: 'capabilities', revoked: revokedDevicesStore.has(deviceId) });
+      }
+    });
+    vi.mocked(prefetchDeviceProviders).mockImplementation(async (deviceId) => {
+      if (deviceId === 'slow') {
+        revokeStateDuringPrefetch.push({ step: 'providers', revoked: revokedDevicesStore.has(deviceId) });
+      }
+      return null;
+    });
+    vi.mocked(prefetchDeviceGitSafetySettings).mockImplementation(async (deviceId) => {
+      if (deviceId === 'slow') {
+        revokeStateDuringPrefetch.push({ step: 'git-safety', revoked: revokedDevicesStore.has(deviceId) });
+      }
+    });
+
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    vi.mocked(evictDeviceProviders).mockClear();
+    vi.mocked(evictDeviceCapabilities).mockClear();
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    expect(evictDeviceProviders).toHaveBeenCalledWith('slow', {
+      keepIdle: true,
+      error: MODEL_CATALOG_TARGET_REVOKED,
+      routedScope: 'task-only',
+    });
+    expect(evictDeviceCapabilities).toHaveBeenCalledWith('slow', {
+      keepIdle: true,
+      error: MODEL_CATALOG_TARGET_REVOKED,
+      routedScope: 'task-only',
+    });
+
+    revokeStateDuringPrefetch.length = 0;
+    act(() => listeners.onPresenceChanged({
+      deviceId: 'slow',
+      deviceName: 'slow',
+      online: true,
+      remoteControlEnabled: true,
+      app: 'cindy',
+    }));
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(revokeStateDuringPrefetch).toEqual([
+      { step: 'capabilities', revoked: false },
+      { step: 'providers', revoked: false },
+      { step: 'git-safety', revoked: false },
+    ]);
+  });
+
+  it('never clears revocation on failed non-ok bootstrap or late mid-prefetch revocation, but recovers partial sessions-ok bootstrap', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+
+    subscribe.mockImplementation(async (peer) => {
+      if (peer === 'slow') throw new Error('[DEVICE_LINK_TIMEOUT] subscribe timeout');
+      return {};
+    });
+    invoke.mockImplementation(async (peer, channel) => {
+      if (peer === 'slow') throw new Error('[DEVICE_LINK_TIMEOUT] sessions timeout');
+      return channel === 'maker:schedule:list-sidebar-index-runs' ? { runs: [] } : [];
+    });
+    act(() => listeners.onPresenceChanged({
+      deviceId: 'slow',
+      deviceName: 'slow',
+      online: true,
+      remoteControlEnabled: true,
+      app: 'cindy',
+    }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+
+    const midPrefetch = deferred<null>();
+    subscribe.mockReset().mockResolvedValue({});
+    invoke.mockImplementation(async (_peer, channel) =>
+      channel === 'maker:schedule:list-sidebar-index-runs' ? { runs: [] } : [],
+    );
+    vi.mocked(prefetchDeviceProviders).mockImplementationOnce(async (deviceId) => {
+      if (deviceId === 'slow') return midPrefetch.promise;
+      return null;
+    });
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    midPrefetch.resolve(null);
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+
+    vi.mocked(prefetchDeviceProviders).mockClear();
+    vi.mocked(prefetchDeviceCapabilities).mockClear();
+    getState.mockResolvedValue({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
+    });
+    invoke.mockImplementation(async (peer, channel) => {
+      if (peer === 'slow' && channel === 'maker:schedule:list-sidebar-index-runs') {
+        throw new Error('[PEER_UPSTREAM_DISCONNECTED] daemon restarting');
+      }
+      return channel === 'maker:schedule:list-sidebar-index-runs' ? { runs: [] } : [];
+    });
+    act(() => listeners.onPresenceChanged({
+      deviceId: 'slow',
+      deviceName: 'slow',
+      online: true,
+      remoteControlEnabled: true,
+      app: 'cindy',
+    }));
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds()).toContain('slow');
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(prefetchDeviceProviders).toHaveBeenCalledWith('slow');
+    expect(prefetchDeviceCapabilities).toHaveBeenCalledWith('slow');
+  });
+
+  it('hydrates initial revokedByRemoteDeviceIds from getState and keeps removed devices cleared if stale getState resolves late', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const listHold = deferred<{ devices: typeof peers }>();
+    const listDevices = vi.mocked(window.electronAPI.deviceLink.listDevices);
+    listDevices.mockReturnValueOnce(listHold.promise);
+    getState.mockResolvedValueOnce({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: ['slow'],
+    });
+    const first = renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    listHold.resolve({ devices: [peers[1]] });
+    await settle();
+    first.unmount();
+
+    const lateState = deferred<{
+      linkStatus: 'online';
+      disabledControlDeviceIds: string[];
+      revokedByRemoteDeviceIds: string[];
+    }>();
+    getState.mockReturnValueOnce(lateState.promise);
+    listDevices.mockResolvedValue({ devices: [peers[1]] });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    act(() => removeDeviceLinkDevice('slow'));
+    lateState.resolve({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: ['slow'],
+    });
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(false);
   });
 
 });
