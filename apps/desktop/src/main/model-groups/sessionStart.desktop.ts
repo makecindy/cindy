@@ -43,7 +43,7 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
     const share = findReceivedShare(shareId, { retainUnavailable: true });
     const ownerName = share?.owner?.displayName?.trim();
     if (ownerName) {
-      return t('providerShare.received.fromOwner' as never, { name: ownerName } as never) as string;
+      return t('providerShare.received.fromOwner').replaceAll('{{name}}', () => ownerName);
     }
     return t('bots.cloud.unknownDevice' as never) as string;
   }
@@ -119,7 +119,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
       });
     })().catch((error: unknown) => log.warn('model group start note failed', { sessionId, error: String(error) }));
   },
-  t: (key, values) => t(key as never, values as never) as string,
+  t: (key, values) => t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
   locale: () => getResolvedMainLocale(),
   locationName: resolveDesktopModelGroupLocationName,
   now: () => Date.now(),

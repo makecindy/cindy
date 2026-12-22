@@ -462,6 +462,32 @@ describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
 });
 
 describe("cindy_ghosts · ghost_manual(随包手册按需读取)", () => {
+  it("dispatches deliver_files directly and rejects out-of-range batches before reaching the host", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const result = { ok: true, xdt_delivered_files: [{ url: "xdt-file://local/?path=%2Ftask%2Fa.pdf", size: 15 }] };
+    const deliverFiles = vi.fn(async () => result);
+    const server = createCindyGhostsMcpServer(fakeDeps({ deliverFiles }));
+    const client = new Client({ name: "delivery", version: "1" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    try {
+      const send = (files: unknown[]) => client.callTool({ name: "deliver_files", arguments: { files } });
+      const files = [{ path: "a.pdf", title: "报告" }];
+      const receipt = await send(files);
+      expect(receipt.content).toMatchObject([{ text: JSON.stringify(result) }]);
+      expect(deliverFiles).toHaveBeenCalledWith(files);
+      for (const invalid of [[], [{ path: "" }], Array(21).fill(files[0])]) {
+        expect((await send(invalid)).isError).toBe(true);
+      }
+      expect(deliverFiles).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("publishes a compact schema and forwards a cross-plugin query without a ghost id", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
@@ -1428,6 +1454,7 @@ describe("cindy_ghosts · server 构建", () => {
       _registeredTools: Record<string, { description?: string } | undefined>;
     };
     expect(Object.keys(server._registeredTools).sort()).toEqual([
+      "deliver_files",
       "ghost_call",
       "ghost_cancel_plugin_review",
       "ghost_contribution_prepare",

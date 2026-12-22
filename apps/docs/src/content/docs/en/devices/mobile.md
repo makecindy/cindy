@@ -20,6 +20,8 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/DeliveredFiles.tsx"
+  - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
   - "apps/mobile/src/session/ImageLightbox.tsx"
   - "apps/mobile/src/session/PreviewChrome.tsx"
@@ -36,8 +38,8 @@ sources:
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-18
-verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
+verified: 2026-12-21
+verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -78,6 +80,14 @@ When you zoom in, dragging pans the image. Zoom back out or finish annotating be
 When you play a video from your Mac in a message on iPhone over a slow connection, Cindy may play a smaller copy of the MP4 first. Tap **Preview · Play original** below the video to load the original from the beginning. This can take longer. To save the original, tap **Download video** without switching quality first.
 
 Rotating your phone during a video preview keeps your playback position. When you reopen a video from your computer, the phone reuses cached sections when possible. Keep the computer online so the phone can check the file version and load any missing sections.
+
+## Get and share files on your phone
+
+In a task or a companion chat, ask Cindy to send the PDFs. Tap a file below the reply to preview a supported format. Swipe sideways to move between PDFs in the same group. When zoomed in, drag to pan the current page.
+
+Tap the share icon beside a file to save or forward it. For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
+
+If the download fails, check that the computer running the task is online and the original files are still there, then tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.
 
 ## Save a group chat attachment on your phone
 
