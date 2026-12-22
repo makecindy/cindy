@@ -1107,7 +1107,7 @@ const REPLAY_GAP_BYTES = utf8Bytes(REPLAY_GAP) + 1;
 const REPLAY_ATTACHMENT_OMITTED = '\n[Attachment references omitted]';
 
 interface ReplayEntry {
-  recovery?: 'edit' | 'check' | 'plan';
+  recovery?: 'edit' | 'check' | 'plan' | 'command';
   role: string;
   record?: ReplayRecord;
 }
@@ -1250,8 +1250,8 @@ function isRecoveryCheck(command: string): boolean {
       i += arg === name ? 2 : 1;
     }
     if (node) return args[i] === '--test';
-    if (args[i] === 'run') return args[i + 1] === 'test' || args[i + 1] === 'typecheck';
-    if (args[i] === 'test' || args[i] === 'typecheck') return true;
+    const script = args[i] === 'run' ? args[i + 1] : args[i];
+    if (script && /^(?:test|typecheck|check|lint|verify)(?::[\w.-]+)*$/.test(script)) return true;
     if (runner !== 'pnpm' || args[i] !== 'exec') return false;
     i++;
   } else {
@@ -1273,7 +1273,7 @@ function recoveryOperation(value: unknown): ReplayEntry['recovery'] {
   if (kind ? ['edit', 'move', 'delete'].includes(kind) : FILE_EDIT_TOOL_NAMES_LOWER.has(tool)) return 'edit';
   if (kind ? kind !== 'execute' : !COMMAND_TOOL_NAMES_LOWER.has(tool)) return;
   const title = content.title ?? (kind === 'execute' ? content.toolName : undefined);
-  if (isRecoveryCheck(commandTextOf(input, { title }))) return 'check';
+  return isRecoveryCheck(commandTextOf(input, { title })) ? 'check' : 'command';
 }
 
 function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
@@ -1284,9 +1284,16 @@ function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
   const plan = latest('plan');
   const edit = latest('edit');
   const check = latest('check');
+  const failure = entries.findLastIndex((entry, i) =>
+    i >= first && i > check && entry.role === 'tool_result' && isFailedOutcome(entry.record?.outcome),
+  );
+  const failedId = entries[failure]?.record?.toolId;
+  const failedCall = failedId ? entries.findLastIndex((entry, i) =>
+    i >= first && i > check && i < failure && entry.recovery === 'command' && entry.record?.toolId === failedId,
+  ) : -1;
   const priority = plan >= 0 ? [plan] : [];
   const pairs: number[] = [];
-  for (const call of [edit, check]) {
+  for (const call of [edit, check, failedCall]) {
     if (call < 0) continue;
     const id = entries[call]!.record!.toolId;
     if (!id) return priority;

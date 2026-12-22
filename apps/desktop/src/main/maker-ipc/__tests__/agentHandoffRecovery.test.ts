@@ -80,15 +80,31 @@ describe('context overflow recovery', () => {
   });
 
   it.each([
+    'pnpm test:unit:related',
+    'pnpm run test:unit:related',
+    'pnpm --filter desktop run test:git-integration',
+    'npm run check:dev-docs',
     'pnpm --filter desktop typecheck',
     'pnpm --filter=@cindy/maker-core exec vitest run cart.test.ts',
     'node --import tsx --test cart.test.ts',
     'node --require=./setup.cjs --test cart.test.cjs',
-  ])('retains the newer failing check with runner options: %s', command => {
+  ])('retains the newer failing check: %s', command => {
     const latest = tool('latest', 'Bash', { command }, { isError: true, exitCode: 1, fullText: 'Quantity mismatch' });
     const history = replay(recover([...edit, ...verify, ...latest]).handoff);
     expect(history).toContain(command);
     expect(history).toContain('Quantity mismatch');
+  });
+
+  it('retains a named test script that succeeds after a subsequent edit', () => {
+    const retry = tool('retest', 'Bash', { command: 'pnpm run test:unit:related' }, { exitCode: 0, fullText: '4 passed' });
+    const history = replay(recover([...verify, ...edit, ...retry]).handoff);
+    expect(history).toMatch(/Updated cart\.ts[\s\S]*test:unit:related[\s\S]*4 passed/);
+  });
+
+  it('keeps a later failed command even when the check runner is project-specific', () => {
+    const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
+    const history = replay(recover([...edit, ...verify, ...failure]).handoff);
+    expect(history).toMatch(/cart-check[\s\S]*Wrong quantity/);
   });
 
   it('does not treat a script argument or an option value as a test runner', () => {
