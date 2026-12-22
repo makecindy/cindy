@@ -273,4 +273,86 @@ describe('Claude request dispatch timestamps across local bridge and subagent ho
       vi.useRealTimers();
     }
   });
+
+  it('refreshes both main and subagent dispatch timestamps on revalidateBeforeDispatch recovery retries', async () => {
+    vi.useFakeTimers();
+    const firstAttemptMs = Date.parse('2026-12-21T11:59:58+08:00');
+    const retryAttemptMs = Date.parse('2026-12-21T12:00:05+08:00');
+    vi.setSystemTime(firstAttemptMs);
+    try {
+      captured.length = 0;
+      claudeSubagentUsageBridge.clear();
+      claudeSubagentUsageBridge.registerTask({
+        taskId: 'agent-retry',
+        parentToolUseId: 'tool-retry',
+        prompt: 'Retry across boundary',
+        model: 'deepseek-chat',
+      });
+      const proxy = createAnthropicCompatProxyHost(ports());
+      proxy.setClaudeProxySessionIdResolver((sdkId) => (sdkId === 'sdk-retry' ? 'session-retry' : null));
+      await proxy.ensureAnthropicCompatProxyReady();
+      const options = captured.at(-1) as {
+        routingTransform: (body: unknown, ctx: { reqId: number; method: string; url: string; headers: Record<string, string> }) => Promise<RoutingDecision | null> | RoutingDecision | null;
+        revalidateBeforeDispatch: (decision: RoutingDecision | null, ctx: { reqId: number; method: string; url: string; headers: Record<string, string> }) => RoutingDecision | null;
+        responseObserver: ResponseObserver;
+      };
+      const headers = {
+        'x-claude-code-session-id': 'sdk-retry',
+        'x-claude-code-agent-id': 'agent-retry',
+      };
+      const reqCtx = { reqId: 63, method: 'POST', url: '/v1/messages', headers };
+      const body = { model: 'deepseek-chat', messages: [{ role: 'user', content: 'Retry across boundary' }] };
+      const decision = await options.routingTransform(body, reqCtx);
+      createClaudeSubagentUsageRequestTransform(claudeSubagentUsageBridge)(body, reqCtx);
+      expect(options.revalidateBeforeDispatch(decision, reqCtx)).toBeNull();
+      const resolveStartedAt = registerClaudeRequestStartedAt('session-retry');
+
+      options.responseObserver({
+        reqId: 63,
+        method: 'POST',
+        url: '/v1/messages',
+        upstreamBase: 'https://api.deepseek.com',
+        status: 400,
+        requestHeaders: headers,
+        responseHeaders: { 'content-type': 'application/json' },
+        requestBody: Buffer.from(JSON.stringify(body)),
+      });
+
+      vi.setSystemTime(retryAttemptMs);
+      expect(options.revalidateBeforeDispatch(decision, reqCtx)).toBeNull();
+
+      const sink = options.responseObserver({
+        reqId: 63,
+        method: 'POST',
+        url: '/v1/messages',
+        upstreamBase: 'https://api.deepseek.com',
+        status: 200,
+        requestHeaders: headers,
+        responseHeaders: { 'content-type': 'text/event-stream' },
+        requestBody: Buffer.from(JSON.stringify(body)),
+      });
+      sink?.onData?.(Buffer.from([
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg-retry-ok',
+            model: 'deepseek-chat',
+            usage: { input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          },
+        },
+        { type: 'message_delta', usage: { output_tokens: 20 } },
+        { type: 'message_stop' },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+      sink?.onEnd?.();
+
+      expect(resolveStartedAt('msg-retry-ok')).toBe(retryAttemptMs);
+      const segment = claudeSubagentUsageBridge.getTaskUsage('agent-retry', 'sdk-retry')?.billing?.segments[0];
+      expect(segment?.requestedAt).toBe(retryAttemptMs);
+      await proxy.disposeAnthropicCompatProxy();
+    } finally {
+      claudeSubagentUsageBridge.clear();
+      clearUsagePricing('session-retry');
+      vi.useRealTimers();
+    }
+  });
 });

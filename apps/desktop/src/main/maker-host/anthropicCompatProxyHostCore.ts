@@ -1170,8 +1170,15 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         return (session ? getSessionProvider(session) : null) ?? 'xd';
       }),
       routingTransform: createModelRoutingTransform(),
-      revalidateBeforeDispatch: (_decision, ctx) =>
-        ownerBoundDispatchUnsafe(ctx) ? ownerBoundaryPendingRoute() : null,
+      revalidateBeforeDispatch: (_decision, ctx) => {
+        if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
+        if (ctx) {
+          const now = Date.now();
+          claudeRequestDispatchedAt.set(ctx.headers, now);
+          claudeSubagentUsageBridge.markDispatched(ctx.reqId, now);
+        }
+        return null;
+      },
       responseObserver: composeResponseObservers(
         observeClaudeModelResponse,
         observeClaudeRequestDispatchTimestamp,

@@ -5010,6 +5010,10 @@ async function createCodexProxyHandle(
       routeWithUsageEncoding,
       () => buildCodexGatewayBaseUrl(),
     ),
+    revalidateBeforeDispatch: (_decision, ctx) => {
+      if (ctx) requestDispatchedAt.set(ctx.headers, Date.now());
+      return null;
+    },
     responseObserver: composeResponseObservers(
       ctx => {
         const downshift = downshiftByRequestHeaders.get(ctx.requestHeaders);
