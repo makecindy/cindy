@@ -1,4 +1,4 @@
-import type { ProviderGroupCooling } from '../../../../../desktop/src/main/provider-group/cooling.js';
+import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS, type ProviderGroupCooling } from '../../../../../desktop/src/main/provider-group/cooling.js';
 import type { ProviderGroupRuntimePorts } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
 import { mergePoolCooling, poolAccountModelAvailable, poolCoolingFor, poolProfileGroups,
   type PoolAvailabilityFacts } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
@@ -58,13 +58,28 @@ export function createHostPoolSchedulingSources(ports: HostPoolSchedulingPorts):
   let generation = 0;
   let closed = false;
   const now = () => ports.now?.() ?? Date.now();
+  const legacy = new Map<string, { raw: number; until: number }>();
+  let legacyOwner: string | null = null;
 
-  function scope(): { check: Check; current(): boolean } | null {
+  function fixedCooling(owner: string, key: string, value: ProviderGroupCooling | undefined, at: number): ProviderGroupCooling | undefined {
+    if (typeof value !== 'number') return value;
+    if (legacyOwner !== owner) {
+      legacy.clear();
+      legacyOwner = owner;
+    }
+    const seen = legacy.get(key);
+    if (seen?.raw === value) return { '': seen.until };
+    const until = Math.min(value, at + PROVIDER_GROUP_FAILURE_COOLDOWN_MS);
+    legacy.set(key, { raw: value, until });
+    return { '': until };
+  }
+
+  function scope(): { owner: string; check: Check; current(): boolean } | null {
     const owner = ports.owner();
     if (closed || !owner) return null;
     const at = generation;
     const current = () => !closed && generation === at && ports.owner() === owner;
-    return { current, check: () => { if (!current()) throw new StalePoolRead('subscription pool facts changed'); } };
+    return { owner, current, check: () => { if (!current()) throw new StalePoolRead('subscription pool facts changed'); } };
   }
 
   function supportsModel(accountId: string, facts: HostPoolAccountFacts | null | undefined, model: string): boolean {
@@ -74,7 +89,7 @@ export function createHostPoolSchedulingSources(ports: HostPoolSchedulingPorts):
   }
 
   async function availability(providerId: string, model: string, options: { remote?: boolean; ownComputer?: boolean },
-    check: Check): Promise<boolean | null> {
+    owner: string, check: Check): Promise<boolean | null> {
     const ref = ports.resolve(providerId);
     if (!ref) return null;
     const { kind } = ref;
@@ -108,7 +123,8 @@ export function createHostPoolSchedulingSources(ports: HostPoolSchedulingPorts):
       const value = facts[index];
       return poolAccountModelAvailable({
         provider: kind, model, now: at, paused: account.paused, facts: value,
-        cooled: () => !!poolCoolingFor(kind, model, mergePoolCooling(peers(account.id).flatMap(id => ports.cooling(kind, id)), at)),
+        cooled: () => !!poolCoolingFor(kind, model, mergePoolCooling(peers(account.id).flatMap(id => ports.cooling(kind, id)
+          .map((value, slot) => fixedCooling(owner, JSON.stringify([kind, id, slot]), value, at))), at)),
         signingIn: () => value?.signingIn === true,
         defaultUnbound: () => account.id === 'default' && !ports.defaultBound(kind, latest),
         supportsModel: () => supportsModel(account.id, value, model),
@@ -126,7 +142,7 @@ export function createHostPoolSchedulingSources(ports: HostPoolSchedulingPorts):
       try {
         const read = scope();
         if (!read) return null;
-        const value = await availability(providerId, model, options, read.check);
+        const value = await availability(providerId, model, options, read.owner, read.check);
         return read.current() ? value : null;
       } catch {
         return null;

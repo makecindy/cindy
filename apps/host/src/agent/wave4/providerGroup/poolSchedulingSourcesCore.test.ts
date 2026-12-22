@@ -269,3 +269,32 @@ test('stale usage reads as no quota, the same way Desktop reads it', async () =>
   });
   assert.equal(await built.sources.readSubscriptionPoolModelAvailability('openai', 'gpt-6'), false);
 });
+
+test('a legacy numeric cooldown is capped once, so accounts come back two minutes later as on Desktop', async () => {
+  const start = Date.now();
+  let clock = start;
+  let raw = start + 60 * 60_000;
+  const built = harness(openPair, { cooling: () => [raw], now: () => clock });
+  const read = () => built.sources.readSubscriptionPoolModelAvailability('openai', 'gpt-6');
+  assert.equal(await read(), false);
+  clock = start + 60_000;
+  assert.equal(await read(), false);
+  clock = start + 2 * 60_000 + 1;
+  assert.equal(await read(), true);
+  raw = start + 90 * 60_000;
+  assert.equal(await read(), false);
+});
+
+test('another owner reading the same legacy cooldown caps it from its own first read', async () => {
+  const start = Date.now();
+  let clock = start;
+  const built = harness(openPair, { cooling: () => [start + 60 * 60_000], now: () => clock });
+  const read = () => built.sources.readSubscriptionPoolModelAvailability('openai', 'gpt-6');
+  assert.equal(await read(), false);
+  clock = start + 3 * 60_000;
+  assert.equal(await read(), true);
+  built.state.owner = 'owner-b';
+  assert.equal(await read(), false);
+  built.state.owner = 'owner-a';
+  assert.equal(await read(), false);
+});
