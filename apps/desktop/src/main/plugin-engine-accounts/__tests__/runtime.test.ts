@@ -1348,6 +1348,7 @@ describe('plugin engine account pool', () => {
     const queue: AgentEvent[] = [];
     const capabilityListeners = new Set<() => void>();
     let effectiveModel = initialModel;
+    const steer = vi.fn(async () => {});
     let nativeAccount: StartSessionOptions[typeof NATIVE_SUBSCRIPTION_ACCOUNT];
     const reportModel = (model: string) => {
       effectiveModel = model;
@@ -1361,6 +1362,7 @@ describe('plugin engine account pool', () => {
           id: `native-${taskId}`,
           get model() { return effectiveModel; },
           send: async () => undefined,
+          steer,
           compactSession: async (_instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }) => {
             await beforeDispatch?.();
             beforeDispatch?.assertCurrent?.();
@@ -1393,7 +1395,7 @@ describe('plugin engine account pool', () => {
     const publish = (usageModel: string) => emit({
       type: 'done', data: { type: 'acp/prompt_end', usageModel, usage: { outputTokens: 12 } },
     });
-    return { handle, models, emit, publish, reportModel, assertNative: () => nativeAccount!.assertCurrent() };
+    return { handle, steer, models, emit, publish, reportModel, assertNative: () => nativeAccount!.assertCurrent() };
   }
 
   it('keeps implicit native defaults distinct from explicit account-only model choices', async () => {
@@ -2475,6 +2477,29 @@ describe('plugin engine account pool', () => {
       assertCurrent.mockClear().mockImplementationOnce(() => { current = false; });
       await expect(handle.compactSession!(undefined, dispatch)).rejects.toThrow('retired');
       expect(models()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await handle.close();
+    }
+  });
+
+  it('refreshes expired support for steering and refuses a withdrawn model on the same account', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', models: ['gemini-neon'] });
+    const { handle, steer } = await startQuotaHandle('gemini-neon');
+    const message = { type: 'user' as const, content: 'continue' };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await handle.send(message);
+      const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
+      vi.setSystemTime(Date.now() + 61_000);
+      await handle.steer!(message);
+      expect(probe).toHaveBeenCalledOnce();
+      h.status.set(A, { state: 'signed-in', models: ['hydrogen'] });
+      await readPluginEnginePoolView(PROVIDER, undefined, true);
+      await expect(handle.steer!(message)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      expect(steer).toHaveBeenCalledOnce();
+      expect(readPluginEngineBinding(ENGINE, 'task:quota-task')?.accountId).toBe(A);
     } finally {
       vi.useRealTimers();
       await handle.close();

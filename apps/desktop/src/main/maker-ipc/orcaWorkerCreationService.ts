@@ -13,6 +13,7 @@ import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission.js';
+import { warmPluginEnginePoolAccounts } from '../plugin-engine-accounts/runtime.js';
 import type { DispatchWorkerTaskResult, OrcaWorkerEffort, OrcaWorkerStatus } from './orcaTeamService.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { createLogger } from '../logger.js';
@@ -1380,6 +1381,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           : 'default');
       let admitted: Awaited<ReturnType<NonNullable<typeof deps.admitPluginEngineWorker>>>;
       try {
+        if (!workerLocation.agentDeviceId && pluginProviderId && pluginModel !== 'default') {
+          await warmPluginEnginePoolAccounts(pluginProviderId, pluginModel);
+          await assertCurrent?.();
+        }
         admitted = await deps.admitPluginEngineWorker({
           providerId: pluginProviderId,
           model: pluginModel,

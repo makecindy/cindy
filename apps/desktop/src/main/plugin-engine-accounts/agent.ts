@@ -78,7 +78,7 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
   });
   return new Proxy(handle, {
     get(target, property) {
-      if (property === 'send')
+      if (property === 'send' || (property === 'steer' && target.steer))
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
           const recheck = lease.recheckDispatch(selection.model);
@@ -89,6 +89,7 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
             if (settled) throw settled.error;
           }
           prepareDispatch();
+          if (property === 'steer') return target.steer!(...args);
           lease.running(true, target.model ?? '');
           try {
             return await target.send(...args);
