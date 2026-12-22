@@ -209,6 +209,7 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     list: (options?: { retainUnavailable: true }) => options?.retainUnavailable ? guest.getReceivedShares(options)
       : unconfirmedByPolicy() ? [] : (hidden => guest.getReceivedShares().filter(share => !hidden(share.shareId)))(visibility()),
     accessEpoch: (shareId: string) => guest.providerShareAccessEpoch(shareId) + authority.policyEpoch(),
+    confirmedIds: (): ReadonlySet<string> | null => unconfirmedByPolicy() ? null : guest.getConfirmedReceivedShareIds(),
     onChanged: guest.onProviderShareReceivedChanged,
     requests: {
       notifies: () => deps.guestEvents !== undefined,

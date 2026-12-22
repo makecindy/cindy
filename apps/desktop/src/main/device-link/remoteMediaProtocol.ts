@@ -489,7 +489,9 @@ async function invokeMediaFetch(
   origUrl: string,
   skipCache: boolean,
 ): Promise<MediaFetchResult> {
-  const payload = skipCache ? { url: origUrl, skipCache: true } : { url: origUrl };
+  const payload = skipCache
+    ? { url: origUrl, prepareOnly: false, skipCache: true }
+    : { url: origUrl, prepareOnly: false };
   const res = await remoteInvoke(deviceId, DL_MEDIA_FETCH_CHANNEL, [payload]);
   if (!res.ok) {
     throw new Error(`media:fetch ${res.error?.code ?? 'FAIL'}: ${res.error?.message ?? ''}`);

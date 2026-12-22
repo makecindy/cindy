@@ -819,7 +819,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           pageIndex={activeIndex}
           pageWidth={width}
           isVideo={item => item.payload ? item.payload.media.kind === 'video' : !!item.video}
-          style={{ height, flexGrow: 0 }}
+          style={{ width, height, flexGrow: 0 }}
           data={images}
           decelerationRate="fast"
           getItemLayout={(_, index) => ({ length: width, offset: width * index, index })}
@@ -1944,6 +1944,13 @@ const LightboxPage = memo(function LightboxPage({
   );
 });
 
+function videoFailureKey(state: PageResolveState | null) {
+  if (state?.status !== 'error') return 'files.presentation.preview.failure.default';
+  const key = mediaLoadFailureKey(state.error);
+  if (key === 'message.lightbox.sourceMissing') return 'files.presentation.preview.failure.notFound';
+  return key === 'message.lightbox.loadFailed' ? 'deviceLink.remoteError.mediaFetchFailed' : key;
+}
+
 const LightboxVideoPage = memo(function LightboxVideoPage({
   active,
   timing,
@@ -2027,7 +2034,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
     body = (
       <Pressable accessible={false} onPress={onToggleChrome} style={[styles.pageFill, styles.pageCenter]}>
         <Text style={styles.stateText}>
-          {t(mediaLoadFailureKey(resolveState?.status === 'error' ? resolveState.error : undefined))}
+          {t(videoFailureKey(resolveState))}
         </Text>
         {retryable || playbackFailed ? (
           <Pressable

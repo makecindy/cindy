@@ -11,6 +11,39 @@ export type TaskTurns = NonNullable<ReturnType<typeof taskTurns>>;
 export type Turn = NonNullable<ReturnType<TaskTurns['capture']>>;
 export type TaskWait = { inputs: string; witness: string };
 
+const retryable = new Set([
+  'MIGRATION_HOST_NOT_READY', 'MIGRATION_TARGET_UNREACHABLE', 'MIGRATION_TIMEOUT', 'MIGRATION_TRANSFER_FAILED',
+  'MIGRATION_TASK_BOUND', 'MIGRATION_TASK_BUSY', 'MIGRATION_TASK_RUNNING', 'MIGRATION_TASK_QUEUED',
+  'MIGRATION_NO_SPACE', 'MIGRATION_SHARED_DIRECTORY_BUSY', 'MIGRATION_TARGET_NOT_READY',
+]);
+const terminal = new Set([
+  'MIGRATION_ACCESS_REVOKED', 'MIGRATION_TARGET_UNKNOWN', 'MIGRATION_UNSUPPORTED', 'MIGRATION_TASK_UNSUPPORTED',
+  'MIGRATION_SOURCE_CHANGED', 'MIGRATION_WORKSPACE_CHANGED', 'MIGRATION_TEAM_CHANGED', 'MIGRATION_NO_MEMORY',
+  'MIGRATION_INCOMPLETE_CONTEXT', 'MIGRATION_EXTERNAL_LINK', 'MIGRATION_REQUIRES_REPOSITORY_ROOT',
+  'MIGRATION_SUBMODULE_UNSUPPORTED', 'MIGRATION_NONPORTABLE_PATH', 'MIGRATION_PATH_COLLISION',
+]);
+
+export function validTaskWaitError(code: unknown) {
+  return typeof code === 'string' && retryable.has(code);
+}
+
+export function taskWaitFailure(error: unknown) {
+  const detail = error as { code?: unknown; message?: unknown } | null;
+  const message = typeof detail?.message === 'string' && /^(?:Error: )?(MIGRATION_[A-Z_]+)\b/.exec(detail.message)?.[1];
+  const code = message || detail?.code;
+  if (typeof code === 'string' && (retryable.has(code) || terminal.has(code))) return code;
+  switch (code) {
+    case 'NOT_CONNECTED': case 'DEVICE_OFFLINE': case 'LINK_NOT_OPEN': case 'PEER_RESET': case 'MIGRATION_DISCONNECTED':
+      return 'MIGRATION_TARGET_UNREACHABLE';
+    case 'ACCESS_REVOKED': case 'REMOTE_DISABLED': case 'PERMISSION_DENIED':
+      return 'MIGRATION_ACCESS_REVOKED';
+    case 'CHANNEL_NOT_ALLOWED': return 'MIGRATION_UNSUPPORTED';
+    case 'INVOKE_TIMEOUT': return 'MIGRATION_TIMEOUT';
+    case 'ENOSPC': return 'MIGRATION_NO_SPACE';
+    default: return 'MIGRATION_TRANSFER_FAILED';
+  }
+}
+
 function running(): never { throw new Error('MIGRATION_TASK_RUNNING'); }
 
 export function taskTurns(input: Partial<Queue>, maker: () => Maker | null | undefined) {
