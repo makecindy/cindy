@@ -486,6 +486,7 @@ export interface AgentInputCoordinatorDeps {
   reconcileTurnIdle?: (sessionId: string) => boolean;
   hasPendingInteraction: (sessionId: string) => boolean;
   getAgentKind: (sessionId: string) => AgentInputCreateOpts['agentKind'] | null;
+  getRecoveryAgentKind?: (sessionId: string) => AgentInputCreateOpts['agentKind'] | null;
   getSdkSessionId: (sessionId: string) => Promise<string | undefined>;
   getRecoveryContextSnapshot?: (
     sessionId: string,
@@ -4133,7 +4134,7 @@ export class AgentInputCoordinator {
     }
     const automatic = Boolean(opts?.auto || usageWait || networkWait);
     const recoveryEngine = recovery.kind === 'active-turn' && !recovery.item.createOpts.remoteHostId
-      ? this.deps.getAgentKind(sessionId) : null;
+      ? (this.deps.getRecoveryAgentKind ?? this.deps.getAgentKind)(sessionId) : null;
     const invalidMedia = (recoveryEngine === 'claude-code' && isClaudeInvalidImageError({ message: state.error }))
       || (recoveryEngine === 'acp' && isAcpCorruptMediaError({ message: state.error, reason: state.errorReason }));
     if (automatic && invalidMedia) {

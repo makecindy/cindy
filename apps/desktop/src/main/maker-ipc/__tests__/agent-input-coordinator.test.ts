@@ -84,7 +84,7 @@ import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
 import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clearPendingAgentSwitchIfUnchanged, createPendingAgentSwitchRegistry, performSessionAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
-import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
+import { AgentInputCoordinator, desktopInputEngineLookups } from '../agent-input-coordinator.desktop.js';
 import { createQueueReorderAdapter, createSessionQueueControlService } from '../sessionQueueControl.js';
 import { sendToSessionLocks as queuedSteerLocks, withSendToSessionLock as withQueuedSteerLock } from '../sendToSessionLock.js';
 import { createSessionContextWindowBudgetReconcile } from '../sessionContextWindowBudgetReconcile.js';
@@ -3923,7 +3923,7 @@ function createHarness(opts?: {
     getTurnSessionIdentity: () => turnSessionIdentity,
     reconcileTurnIdle,
     hasPendingInteraction: () => pendingInteraction,
-    getAgentKind: () => agentKind,
+    ...desktopInputEngineLookups(() => agentKind ? { agentKind } : null),
     getSdkSessionId,
     hasAssistantProgressAfter: (sessionId, userClientId) =>
       hasAssistantProgressAfter
@@ -7605,9 +7605,17 @@ describe('AgentInputCoordinator send transaction', () => {
     harness.setAgentKind('acp');
     harness.setHasAssistantProgressAfter(async () => false);
     const item = makeItem('first', 'FIRST_REQUEST');
+    item.files = [{
+      id: 'broken', name: 'broken.png', path: '/repo/broken.png', ext: '.png', size: 0,
+      category: 'image', mimeType: 'image/png', url: 'xdt-image://session/broken.png',
+    }];
     item.createOpts = { ...item.createOpts, agentKind: 'acp', planMode: true, permissionMode: 'bypassPermissions' };
     harness.coordinator.enqueue(sid, item);
     await flush();
+    expect(harness.sendToAgent.mock.calls[0]?.[1]).toMatchObject({
+      content: [{ type: 'text', text: 'FIRST_REQUEST' }, { type: 'image', path: 'xdt-image://session/broken.png' }],
+    });
+    expect(harness.coordinator.getDispatchedInput(sid, ['first'])).toBeUndefined();
     harness.setRunning(false);
     harness.coordinator.onTurnEvent(sid, 'error', 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.', {
       reason: 'acp-request-failed',
