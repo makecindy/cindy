@@ -4073,4 +4073,64 @@ describe('Pi request dispatch timestamps', () => {
       disposePiTranslateContext(ctx);
     }
   });
+
+  it('overwrites superseded dispatch timestamps from suppressed retries without contaminating the next call', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const rejectedAttemptAt = Date.parse('2026-12-21T11:59:58+08:00');
+    const retriedAttemptAt = Date.parse('2026-12-21T12:00:05+08:00');
+    const nextRequestAt = Date.parse('2026-12-21T12:01:00+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+
+      recordPiRequestStartedAt(ctx, rejectedAttemptAt);
+      recordPiRequestStartedAt(ctx, retriedAttemptAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'toolUse',
+            content: [],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+      recordPiRequestStartedAt(ctx, nextRequestAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 2000, output: 200 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number }> };
+      };
+      expect(done.usage?.segments).toHaveLength(2);
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(retriedAttemptAt);
+      expect(done.usage?.segments?.[1]?.requestedAt).toBe(nextRequestAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(retriedAttemptAt);
+      expect(ctx.usageReceipts[1]?.requestedAt).toBe(nextRequestAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
 });

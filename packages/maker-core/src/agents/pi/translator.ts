@@ -147,7 +147,7 @@ export interface PiTranslateContext {
   turnUsageSegmentsComplete: boolean;
   turnUsageSegmentSeq: number;
   pendingPriceVariants: Array<'standard' | 'priority'>;
-  pendingRequestStartedAt: number[];
+  pendingRequestStartedAt?: number;
   pendingMessageStartedAt: number[];
   turnSettled: boolean;
   usageSettlementId: string;
@@ -266,7 +266,7 @@ export function createPiTranslateContext(
     turnUsageSegmentsComplete: true,
     turnUsageSegmentSeq: 0,
     pendingPriceVariants: [],
-    pendingRequestStartedAt: [],
+    pendingRequestStartedAt: undefined,
     pendingMessageStartedAt: [],
     turnSettled: false,
     usageSettlementId: randomUUID(),
@@ -403,7 +403,7 @@ function settlePiRun(ctx: PiTranslateContext): void {
   ctx.isStreaming = false;
   ctx.pendingModelRequest = undefined;
   ctx.pendingPriceVariants = [];
-  ctx.pendingRequestStartedAt = [];
+  ctx.pendingRequestStartedAt = undefined;
   ctx.pendingMessageStartedAt = [];
   ctx.tokenSpeed.stop(ctx.turnMainOutput + ctx.unreportedEstimatedOutput);
   stopPiGenerationHeartbeat(ctx);
@@ -589,7 +589,7 @@ function pushStatus(
 
 export function recordPiRequestStartedAt(ctx: PiTranslateContext, startedAt: number = Date.now()): void {
   if (Number.isFinite(startedAt) && startedAt > 0) {
-    ctx.pendingRequestStartedAt.push(startedAt);
+    ctx.pendingRequestStartedAt = startedAt;
   }
 }
 
@@ -608,7 +608,8 @@ function applyUsage(
 ): void {
   const identity = ctx.pendingModelRequest;
   if (identity !== 'ambiguous') ctx.pendingModelRequest = undefined;
-  const dispatchedAt = ctx.pendingRequestStartedAt.shift();
+  const dispatchedAt = ctx.pendingRequestStartedAt;
+  ctx.pendingRequestStartedAt = undefined;
   const messageStartedAt = ctx.pendingMessageStartedAt.shift();
   const requestedAt =
     dispatchedAt ??
@@ -978,7 +979,7 @@ function translatePiEventInternal(
         ctx.finalAssistantText = '';
         ctx.finalAssistantStopReason = null;
         ctx.pendingPriceVariants = [];
-        ctx.pendingRequestStartedAt = [];
+        ctx.pendingRequestStartedAt = undefined;
         ctx.pendingMessageStartedAt = [];
         return;
       }
@@ -1007,7 +1008,7 @@ function translatePiEventInternal(
       ctx.turnUsageSegmentsComplete = true;
       ctx.turnUsageSegmentSeq = 0;
       ctx.pendingPriceVariants = [];
-      ctx.pendingRequestStartedAt = [];
+      ctx.pendingRequestStartedAt = undefined;
       ctx.pendingMessageStartedAt = [];
       ctx.turnSettled = false;
       ctx.usageSettlementId = randomUUID();
@@ -1038,6 +1039,7 @@ function translatePiEventInternal(
 
     case 'turn_start':
       ctx.pendingModelRequest = undefined;
+      ctx.pendingRequestStartedAt = undefined;
       ctx.replyPhase = null;
       return;
 
@@ -1479,7 +1481,7 @@ function translatePiEventInternal(
       ctx.replyPhase = null;
       ctx.tokenSpeed.pause();
       ctx.pendingPriceVariants = [];
-      ctx.pendingRequestStartedAt = [];
+      ctx.pendingRequestStartedAt = undefined;
       ctx.pendingMessageStartedAt = [];
       if (isCurrentTurnHostAbortRequested(ctx)) return;
       const progress = modelRetryCounts(event.attempt, event.maxAttempts);
