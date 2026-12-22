@@ -95,7 +95,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
     './dictation': 'export let dictation;',
     './callAudio': 'export let callAudio, callPermission;',
     './sso': 'export function receiveWant(){}',
-    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
+    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid', chatApiBaseUrl='https://chat.test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
   };
   const files = await build({entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/nativeEntry.js',import.meta.url))],
     bundle:true, write:false, format:'esm', plugins:[{name:'native-input-test',setup(b) {
@@ -103,7 +103,9 @@ test('register, rotate and unbind one device and import only granted share URIs'
       b.onLoad({filter:/.*/,namespace:'port'},a=>({contents:modules[a.path]}));
     }}]});
   const store=new Map(), calls=[], rotations=[], events=[];
-  let rotate, permission=false, deleted=0;
+  let rotate, permission=false, deleted=0, tokenError=false, failDelete=false;
+  const tasks = 'https://test.invalid/api/device-link/push-token', chat = 'https://chat.test.invalid/v1/push-token';
+  const failures = new Set();
   const preferences = new Map();
   globalThis.nativeInputTest={
     bundleManager: {
@@ -112,11 +114,18 @@ test('register, rotate and unbind one device and import only granted share URIs'
     },
     notificationPreferences: () => ({ getSync: (k,v) => preferences.get(k) ?? v, putSync: (k,v) => preferences.set(k,v), flush: async () => {} }),
     notification:{isNotificationEnabled:async()=>permission,requestEnableNotification:async()=>{}},
-    push:{getToken:async()=>'one',deleteToken:async()=>{deleted++;},on:(event,obj,cb)=>{rotate=cb;}},
+    push:{getToken:async()=>{ if (tokenError) throw Object.assign(new Error(), {code:1000900010}); return 'one'; },
+      deleteToken:async()=>{if(failDelete)throw new Error();deleted++;},on:(event,obj,cb)=>{rotate=cb;}},
     readSession:async key=>store.get(key),saveSession:async(value,key)=>store.set(key,value),
     request:async(url,body,token,method)=>{
       assert.ok(url.endsWith('/push-token'));assert.equal(token,'access');
-      calls.push({body,method});return method==='PUT'?{registered:true,deliveryConfigured:true}:{deleted:true};
+      calls.push({url,body,method});
+      if (method === 'DELETE') {
+        if (failDelete && url === chat) throw new Error();
+        return url === tasks ? {deleted:true} : {registered:false};
+      }
+      if (failures.has(url) && url === tasks) throw Object.assign(new Error(), {httpStatus:400});
+      return {registered:true,deliveryConfigured:!failures.has(url)};
     }
   };
   try {
@@ -126,16 +135,46 @@ test('register, rotate and unbind one device and import only granted share URIs'
     launch({},ability);installInputs(ws);ws.native.listen(e=>events.push(e));
     assert.equal(ws.native.readAppVersion(), '1.2.3');
     await assert.rejects(ws.native.enablePush(ws,'owner',true),/未开启/);assert.deepEqual(calls,[]);
-    permission=true;await ws.native.enablePush(ws,'owner',true);
-    assert.equal(calls[0].body.preview, true);
+    permission = true;
+    tokenError = true;
+    await assert.rejects(ws.native.enablePush(ws,'owner',true), { code: 1000900010 });
+    assert.equal(await ws.native.restorePush('owner'), false);
+    tokenError = false;
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_enabled');
+    assert.equal(await ws.native.restorePush('owner'),true);
     await ws.native.savePushPreview(ws.context, false);
     rotate('two');assert.deepEqual(rotations,['two']);await ws.native.enablePush(ws,'owner',false,rotations[0]);
-    assert.equal(calls[1].body.preview, false);
-    assert.deepEqual(calls.map(c=>[c.method,c.body.platform,c.body.provider,c.body.token]),
-      [['PUT','harmonyos','huawei','one'],['PUT','harmonyos','huawei','two']]);
     await ws.native.disablePush('owner','access');
-    assert.deepEqual(calls[2],{method:'DELETE',body:{token:'two'}});assert.equal(deleted,1);
+    assert.deepEqual(calls, ['one','two'].flatMap(token => [tasks,chat].map(url => ({
+      url, method:'PUT', body:{token,platform:'harmonyos',provider:'huawei',appVariant:'cn',preview:token==='one'}
+    }))).concat([tasks,chat].map(url=>({url,method:'DELETE',body:{token:'two'}}))));
+    assert.equal(deleted,1);
     assert.equal(await ws.native.restorePush('owner'),false);
+    failures.add(chat);
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
+    failures.clear();
+    failures.add(tasks);
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_chat_only');
+    failDelete = true;
+    await assert.rejects(ws.native.disablePush('owner','access'), {feedbackKey:'push_retry'});
+    assert.equal(await ws.native.restorePush('owner'),true);
+    failDelete = false;
+    await ws.native.disablePush('owner','access');
+    failures.add(chat);
+    await assert.rejects(ws.native.enablePush(ws,'owner',true), {feedbackKey:'push_unconfigured'});
+    assert.equal(await ws.native.restorePush('owner'),false);
+    failures.clear();
+    await ws.native.savePushPreview(ws.context,true);
+    await ws.native.enablePush(ws,'owner',true);
+    await ws.native.savePushPreview(ws.context,false);
+    failures.add(tasks);
+    await assert.rejects(ws.native.enablePush(ws,'owner',false), {feedbackKey:'push_unavailable'});
+    assert.equal(await ws.native.restorePush('owner'),false);
+    assert.deepEqual(calls.slice(-2).map(c=>[c.method,c.url]), [['DELETE',tasks],['DELETE',chat]]);
+    const before = calls.length;
+    ws.token = async () => { ws.session = {id:'switched'}; return 'access'; };
+    await ws.native.enablePush(ws,'owner',true);
+    assert.equal(calls.length,before);
     launch({action:'ohos.want.action.sendData',records:[
       {uri:'file://org.test.cindy/data/storage/el2/base/files/private'},
       {uri:'file://docs/Download/%2E%2E/private'},{uri:'file:///data/private'},
@@ -145,6 +184,18 @@ test('register, rotate and unbind one device and import only granted share URIs'
     assert.deepEqual(events[0].share,{text:'shared text',uris:['file://org.test.sender/data/storage/el2/base/files/sample.png']});
     launch({parameters:{accountId:'owner',deepLink:'/sessions/task?deviceId=mac'}},ability);
     assert.deepEqual(events[1].target,{owner:'owner',task:'task',host:'mac'});
+    const [chatActorId, conversation, message, thread] = [1,2,3,4].map(i=>'00000000-0000-4000-a000-00000000000'+i);
+    const deepLink = '/companions/groups/'+conversation+'?messageId='+message;
+    launch({parameters:{chatActorId, deepLink:deepLink+'&threadRootId='+thread}},ability);
+    assert.deepEqual(events[2].target,{chatActorId,conversation,message,thread});
+    launch({parameters:{accountId:'owner',deepLink:'/sessions/t?deviceId=mac&resourceCollectionId=teammates&resourceId=bot&resourceKind=bot'}},ability);
+    assert.deepEqual(events[3].target,{owner:'owner',task:'t',host:'mac'});
+    launch({parameters:{accountId:'owner',deepLink:'/companions/groups/g?deviceId=mac'}},ability);
+    assert.deepEqual(events[4].target,{owner:'owner',localGroup:'g',host:'mac'});
+    for (const parameters of [{chatActorId,deepLink:deepLink+'&extra=x'}, {chatActorId,deepLink,accountId:'owner'},
+      {chatActorId,deepLink:'https://example.invalid'+deepLink}, {chatActorId,deepLink:'/sessions/t?deviceId=mac'},
+      {chatActorId:'invalid',deepLink}, {accountId:'owner',deepLink}]) launch({parameters},ability);
+    assert.equal(events.length,5);
   } finally {delete globalThis.nativeInputTest;}
 });
 

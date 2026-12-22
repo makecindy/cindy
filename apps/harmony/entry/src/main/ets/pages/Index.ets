@@ -304,6 +304,12 @@ struct Index {
 
   private workspace: Workspace = new Workspace((state: ViewState) => {
     const switched = state.task !== this.view.task;
+    const notification = !!state.notificationRevision && state.notificationRevision !== this.view.notificationRevision;
+    if (notification && ['settings', 'device-name', 'display'].includes(this.panel)) this.panel = '';
+    if (notification) {
+      this.drawerIntent = ''; this.drawerOpen = false; this.groupProfileKey = '';
+      this.closePreview();
+    }
     const searchChanged = state.messages !== this.view.messages;
     if (switched || state.device !== this.view.device || state.account !== this.view.account) {
       this.endSearch(); this.questionHit = ''; clearTimeout(this.questionHitTimer);
@@ -372,7 +378,7 @@ struct Index {
     const voiceEnded = !!this.view.voice && !state.voice;
     const caretChanged = state.voiceCaret !== this.view.voiceCaret || state.voicePreview !== this.view.voicePreview;
     if (!state.draft && this.view.draft) this.manualInputHeight = undefined;
-    const routeChanged = state.cloudCompanion?.key !== this.view.cloudCompanion?.key || switched || state.account !== this.view.account || state.shareLabel !== this.view.shareLabel;
+    const routeChanged = notification || state.cloudCompanion?.key !== this.view.cloudCompanion?.key || switched || state.account !== this.view.account || state.shareLabel !== this.view.shareLabel;
     if (this.groupProfileKey && (this.groupProfileKey !== state.cloudCompanion?.key || state.account !== this.view.account)) this.groupProfileKey = '';
     const refreshModel = this.expanded() && (state.model !== this.view.model || state.provider !== this.view.provider || state.agent !== this.view.agent || (!this.view.linked && state.linked));
     if (this.sharingRows && this.selectedRows.length) {

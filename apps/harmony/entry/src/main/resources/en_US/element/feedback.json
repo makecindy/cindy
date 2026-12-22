@@ -5,7 +5,15 @@
     { "name": "feedback_action_unavailable", "value": "This action is unavailable for this computer or task" },
     {
       "name": "feedback_push_enabled",
-      "value": "Task notifications are on"
+      "value": "Task and chat notifications are on"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "Task notifications are on. Chat notifications are unavailable."
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "Chat notifications are on. Task notifications are unavailable."
     },
     {
       "name": "feedback_push_signature",

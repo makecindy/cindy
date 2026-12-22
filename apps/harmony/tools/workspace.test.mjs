@@ -3539,6 +3539,104 @@ test('scope slash, resource and plugin completion to the active task without per
   ws.version++;await assert.rejects(actions.palette('/'));
 });
 
+test('Harmony chat clicks wait for the signed-in actor, select joined rooms and acknowledge only visible messages', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#push-route');
+  const app = new Workspace(() => {}, true);
+  const [self, bot, group, thread, message, other] = [1,2,3,4,5,6].map(i => '00000000-0000-4000-a000-00000000000' + i);
+  const hash = createHash('sha256').update('companion-direct:' + self + ':' + bot).digest('hex');
+  const direct = [hash.slice(0,8), hash.slice(8,12), '4'+hash.slice(13,16), 'a'+hash.slice(17,20), hash.slice(20,32)].join('-');
+  const target = { chatActorId: self, conversation: group, message, thread: '' };
+  app.external({ target });
+  assert.equal(app.notification, target);
+  app.session = { id: 'membership' };
+  app.cache = { read: async () => undefined, write: async () => {} };
+  const hub = app.companions = new Companions(app);
+  const receipts = [], writes = [];
+  const row = { id: message, seq: '15', authorId: bot, author: { kind: 'bot', name: 'Cindy' }, content: [{ type: 'text', text: 'test' }] };
+  const room = { kind: 'group', id: group, state: 'joined', name: 'Group', head: '15' };
+  let left = false;
+  hub.api = async (path, body) => {
+    if (body) writes.push(path);
+    if (path === '/me') return { actor:{id:self, kind:'human'}, capabilities:{companionHome:true} };
+    if (path === '/actors') return [{ id:bot, kind:'bot', name:'Cindy', externalId:'buddy', homeDeviceId:'offline' }];
+    if (path === '/conversations?limit=100') return [{...room, state:left?'left':'joined'}, {id:direct, kind:'direct', state:'joined', head:'15'}];
+    if (path.endsWith('/snapshot')) return { room, members:[], messages:[row] };
+    if (path.endsWith('/read')) { receipts.push([path, body.readSeq]); return { readSeq:body.readSeq }; }
+    if (path.endsWith('/messages/' + thread)) return { ...row, id:thread, conversationId:group };
+    if (path.endsWith('&threadRootId=' + thread)) return [{ ...row, threadRootId:thread }];
+    if (path.includes('/messages?')) return [row];
+    return [];
+  };
+  await app.openNotification();
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.notificationRevision, 1);
+  assert.equal(app.takeRoomFocus('stale', ''), '');
+  assert.equal(app.takeRoomFocus(hub.open.key, ''), message);
+  assert.equal(app.takeRoomFocus(hub.open.key, ''), '');
+  app.external({ target:{ ...target, thread } });
+  await app.openNotification();
+  assert.equal(app.state.cloudThread, thread);
+  assert.equal(app.takeRoomFocus(hub.open.key, thread), message);
+  app.external({ target:{ ...target, conversation:direct } });
+  await app.openNotification();
+  assert.equal(hub.open.id, direct);
+  assert.equal(app.state.cloudCompanion.actor, bot);
+  assert.deepEqual(writes, []);
+  app.seenCompanionMessage(message, 'wrong', '');
+  assert.equal(hub.open.readTimer, undefined);
+  app.seenCompanionMessage(message, hub.open.key, '');
+  t.after(() => clearTimeout(hub.open?.readTimer));
+  await until(() => hub.open.acknowledged === '15');
+  app.seenCompanionMessage(message, hub.open.key, '');
+  assert.equal(hub.open.readTimer, undefined);
+  assert.deepEqual(receipts, [['/conversations/' + direct + '/read','15']]);
+  await app.routeChatNotification({ ...target, chatActorId:other });
+  assert.match(app.state.error, /账号/);
+  assert.equal(hub.open.id, direct);
+  await assert.rejects(app.routeChatNotification({ ...target, conversation:other }), { feedbackKey:'room_unavailable' });
+  left = true;
+  await assert.rejects(app.routeChatNotification(target), { feedbackKey:'room_unavailable' });
+  assert.equal(app.state.notificationRevision, 3);
+  app.closeCloudCompanion();
+  hub.refresh = async () => { app.companions = null; return self; };
+  await app.routeChatNotification({ ...target, conversation:direct });
+  assert.equal(app.state.cloudCompanion, undefined);
+});
+
+test('Harmony push serializes token updates and ignores a late result from an old account', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#push-state');
+  const app = new Workspace(() => {}, true);
+  app.session = { id:'owner' };
+  const calls = [];
+  let bound = false, release;
+  app.native = {
+    restorePush:async () => bound,
+    enablePush:async (ws, owner, prompt, value) => {
+      calls.push(value || 'start');
+      bound = true;
+      if (value === 'late') await new Promise(resolve => { release = resolve; });
+      return 'push_chat_only';
+    },
+    disablePush:async () => { bound = false; calls.push('stop'); }
+  };
+  await app.refreshPush('before');
+  await app.changePush(true);
+  assert.equal(app.state.pushEnabled,true);
+  assert.equal(app.state.pushStatus,'push_chat_only');
+  await Promise.all([app.refreshPush('next'),app.changePush(false),app.refreshPush('after')]);
+  assert.deepEqual(calls,['start','next','stop']);
+  const late = app.changePush(true,true,'late');
+  await until(() => !!release);
+  app.session = {id:'another'};
+  release();
+  await late;
+  assert.equal(app.state.pushEnabled,false);
+});
+
 test('home actions use the advertised owner and acknowledge only visible group messages', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

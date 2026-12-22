@@ -198,6 +198,7 @@ export class Companions {
   }
   async readRoster() {
     const app = this.app;
+    let verifiedActor;
     try {
       const key = [app.session.id, '', '', 'group-activity'];
       const savedActivity = !this.groups.ready && app.cache ? new Map() : undefined;
@@ -213,6 +214,7 @@ export class Companions {
       this.error = actors.status !== 'fulfilled';
       if (groups.status === 'rejected') this.groupFailure(groups.reason);
       else {
+        verifiedActor = me.actor.id;
         for (const [id, cached] of this.direct) {
           if (!this.groups.directRooms.has(cached.roomId) || this.groups.personal.hidden(cached.roomId)) this.direct.delete(id);
         }
@@ -226,6 +228,7 @@ export class Companions {
       this.error = error.httpStatus !== 404;
     }
     if (app.companions === this) this.publish();
+    return verifiedActor;
   }
   async readDirectPreviews() {
     const next = new Map();
@@ -313,13 +316,34 @@ export class Companions {
     this.open = null;
     this.app.show({ homeMove: '', homeTarget: '', cloudThread: '', cloudRoot: undefined, cloudPending: undefined, cloudCompanion: undefined, cloudProfile: undefined, cloudMessages: [], cloudOlder: false, cloudLoading: false, cloudError: false });
   }
-  async openRoom(row) {
+  notificationRow({ conversation, chatActorId, thread }) {
+    if (chatActorId !== this.groups.self || this.groups.personal.hidden(conversation)) return;
+    const group = this.groups.rows.get(conversation);
+    if (group) return this.rows().find(row => row.key === group.key && row.group && !row.host);
+    if (thread || this.error || !this.groups.directRooms.has(conversation)) return;
+    const actor = this.actors.find(a => (this.openedDirectRooms.get(a.id) || directRoomKey(chatActorId, a.id)) === conversation);
+    const row = actor && this.rows().find(item => item.key === rowKey(actor.homeDeviceId, actor.externalId));
+    if (row) return { ...row, actor: actor.id };
+  }
+  async notificationRoot({ conversation, thread }) {
+    const raw = await this.api('/conversations/' + conversation + '/messages/' + thread);
+    if (raw?.conversationId !== conversation || raw.id !== thread || raw.threadRootId || raw.deleted) throw feedbackError('room_unavailable');
+    const root = serverMessage(raw, { group: true }, this.groups.self, this.groups.rows.get(conversation)?.memberNames);
+    if (!root?.interactive) throw feedbackError('room_unavailable');
+    return root;
+  }
+  async openRoom(row, target, root) {
     this.close();
-    const room = { botId: row.id, key: row.key, group: !!row.group, host: row.host, id: row.group ? row.id : '', actor: row.actor, messages: new Map() };
-    room.waitingForHost = !!row.actor && !row.group && (!this.app.directoryReady || this.app.available(row.host));
+    const room = { botId: row.id, key: row.key, group: !!row.group, host: row.host, id: row.group ? row.id : target?.conversation || '',
+      actor: row.actor, messages: new Map(), focus: target?.message };
+    room.waitingForHost = !target && !!row.actor && !row.group && (!this.app.directoryReady || this.app.available(row.host));
     this.open = room;
     this.app.show({ cloudCompanion: row, cloudProfile: this.groupProfile(room), cloudMessages: [], cloudOlder: false, cloudLoading: true, cloudError: false });
-    await this.loadRoom(room);
+    if (root) {
+      room.messages.set(root.id, root);
+      await this.thread(root.id);
+      room.focus = '';
+    } else await this.loadRoom(room);
   }
   async loadRoom(room) {
     if (room.group) {
@@ -390,10 +414,11 @@ export class Companions {
   }
   seenMessage(id, key, thread) {
     const room = this.open, row = room?.messages.get(id);
-    if (!room?.group || room.host || room.key !== key || (room.thread || '') !== thread || !row || !chatCursor(row.seq)) return;
+    if (!room?.id || (room.group && room.host) || room.key !== key || (room.thread || '') !== thread || !row || !chatCursor(row.seq)) return;
+    if (!room.group && (!room.actor || !chatId(room.id) || BigInt(room.acknowledged || 0) >= BigInt(row.seq))) return;
     const directory = this.groups.rows.get(room.id);
     const threadKey = thread || 'main';
-    if (!directory?.unreadByThread?.get(threadKey)?.some(seq => BigInt(seq) <= BigInt(row.seq))) return;
+    if (room.group && !directory?.unreadByThread?.get(threadKey)?.some(seq => BigInt(seq) <= BigInt(row.seq))) return;
     if (!room.seen || BigInt(row.seq) > BigInt(room.seen)) room.seen = row.seq;
     if (room.readTimer || room.reading) return;
     const ack = async () => {
@@ -402,8 +427,10 @@ export class Companions {
       const seq = room.seen; room.seen = undefined; room.reading = true;
       try {
         const receipt = await this.api('/conversations/' + room.id + '/read', {
-          operationId:'read-' + threadKey + ':' + seq, readSeq:seq, ...(thread ? {threadRootId:thread} : {}) });
+          operationId:'read-' + room.id + ':' + threadKey + ':' + seq, readSeq:seq, ...(thread ? {threadRootId:thread} : {}) });
         if (this.app.companions !== this || !chatCursor(receipt?.readSeq)) return;
+        room.acknowledged = receipt.readSeq;
+        if (room.seen && BigInt(room.seen) <= BigInt(receipt.readSeq)) room.seen = undefined;
         const latest = this.groups.rows.get(room.id);
         if (latest?.unreadByThread) {
           const pending = latest.unreadByThread.get(threadKey) || [];

@@ -747,6 +747,7 @@ export class Workspace {
     if (this.home) {
       this.companions = new Companions(this);
       this.companions.refresh();
+      if (this.notification?.chatActorId) this.openNotification().catch(e => this.report(e));
     }
     client.start();
     this.refreshPush();
@@ -1009,7 +1010,7 @@ export class Workspace {
   }
   async recover() {
     const version = this.version;
-    if (this.notification) return this.openNotification();
+    if (this.notification && !this.notification.chatActorId) return this.openNotification();
     if (await this.devices(false) === false) return;
     const { device, task } = this.state;
     const syncing = this.home?.sync(true);
@@ -3290,11 +3291,11 @@ export class Workspace {
     }
     if (!event.target) return;
     if (!this.session) { this.notification = event.target; return; }
-    if (event.target.owner !== this.session.id) {
+    if (!event.target.chatActorId && event.target.owner !== this.session.id) {
       this.show({ error: '通知所属账号与当前登录账号不匹配' }); return;
     }
     this.notification = event.target;
-    if (this.state.relay === 'online') this.openNotification().catch(e => this.report(e));
+    if (event.target.chatActorId ? this.companions : this.state.relay === 'online') this.openNotification().catch(e => this.report(e));
   }
   openNotification() {
     if (!this.routeFlight) {
@@ -3306,13 +3307,44 @@ export class Workspace {
     while (this.notification && this.session) {
       const target = this.notification;
       this.notification = null;
-      if (target.owner !== this.session.id) {
+      if (target.chatActorId) {
+        await this.routeChatNotification(target);
+      } else if (target.owner !== this.session.id) {
         this.show({ error: '通知所属账号与当前登录账号不匹配' });
         await this.devices();
       } else {
         await this.routeNotification(target);
       }
     }
+  }
+  notificationOpened() {
+    this.show({ notificationRevision: (this.state.notificationRevision || 0) + 1 });
+  }
+  async routeChatNotification(target) {
+    const roster = this.companions, epoch = this.authEpoch;
+    const current = () => roster === this.companions && epoch === this.authEpoch && !this.notification;
+    const actor = await roster.refresh();
+    if (!current()) return;
+    if (!actor) throw feedbackError('room_history_invalid');
+    if (actor !== target.chatActorId) {
+      this.show({ error: '通知所属账号与当前登录账号不匹配' });
+      return;
+    }
+    const row = roster.notificationRow(target);
+    if (!row) throw feedbackError('room_unavailable');
+    const root = target.thread ? await roster.notificationRoot(target) : undefined;
+    if (!current()) return;
+    if (this.state.task) await this.back();
+    if (!current() || roster.notificationRow(target)?.key !== row.key) return;
+    this.notificationOpened();
+    await roster.openRoom(row, target, root);
+  }
+  takeRoomFocus(key, thread) {
+    const room = this.companions?.open;
+    if (!room || room.key !== key || (room.thread || '') !== thread || !room.focus || !room.messages.has(room.focus)) return '';
+    const focus = room.focus;
+    room.focus = '';
+    return focus;
   }
   async routeNotification(target) {
     const epoch = this.authEpoch, version = this.version;
@@ -3326,11 +3358,27 @@ export class Workspace {
       await this.openDevice(target.host);
     }
     const before = this.version;
+    if (target.localGroup) {
+      const roster = this.companions;
+      await this.home?.peers.get(target.host)?.groups?.refresh();
+      if (this.notification || epoch !== this.authEpoch || !roster || this.companions !== roster) return;
+      const row = roster.rows().find(item => item.group && item.host === target.host && item.id === target.localGroup);
+      if (!row) throw feedbackError('room_unavailable');
+      if (this.state.task) await this.back();
+      if (!this.notification && roster === this.companions) {
+        this.notificationOpened();
+        await this.openCompanion(row.key);
+      }
+      return;
+    }
     const row = await this.invoke('local-db:sessions:get', [target.task], before);
     if (!row || row.id !== target.task || row.hiddenAt || row.status === 'deleted') throw new Error('通知对应的任务已不可访问');
+    if (this.notification || epoch !== this.authEpoch) return;
+    this.notificationOpened();
     if (this.state.task === row.id) { await this.history(before); return; }
     if (this.state.task) await this.back();
     if (this.notification || epoch !== this.authEpoch || this.state.device !== target.host || !this.state.linked) return;
+    this.companions?.close();
     this.home?.metadata(target.host, row.id, row);
     if (isHomeTaskListSession(row) && !this.state.tasks.some(r => r.id === row.id)) this.show({ tasks: [homeTask(row), ...this.state.tasks] });
     await this.enterTask(row.id);
@@ -3420,23 +3468,25 @@ export class Workspace {
     return this.changePush(true, false, rotatedToken).catch(e => this.report(e));
   }
   changePush(enable, prompt = true, rotatedToken) {
-    const owner = this.session?.id;
+    const owner = this.session?.id, epoch = this.authEpoch;
+    const current = () => !!owner && owner === this.session?.id && epoch === this.authEpoch;
     const run = async () => {
-      if (!owner || owner !== this.session?.id) return;
+      if (!current()) return;
       try {
         if (enable && !prompt && !await this.native.restorePush(owner)) return;
-        if (enable) await this.native.enablePush(this, owner, prompt, rotatedToken);
-        else await this.native.disablePush(owner, this.access);
-        if (owner === this.session?.id) this.show({ pushEnabled: enable, pushStatus: enable ? 'push_enabled' : '', pushDetail: '' });
+        if (!current()) return;
+        const status = enable ? await this.native.enablePush(this, owner, prompt, rotatedToken) :
+          await this.native.disablePush(owner, this.access);
+        if (current()) this.show({ pushEnabled: enable, pushStatus: status || '', pushDetail: '' });
       } catch (e) {
-        if (owner !== this.session?.id) return;
-        const enabled = await this.native.restorePush(owner);
-        if (owner !== this.session?.id) return;
+        if (!current()) return;
+        const enabled = e.feedbackKey === 'push_retry' || (!['push_permission','push_token'].includes(e.feedbackKey) &&
+          e.code !== 1000900010 && await this.native.restorePush(owner));
+        if (!current()) return;
         const status = e.code === 1000900010 ? 'push_signature' :
           e.httpStatus === 400 || e.httpStatus === 503 ? 'push_unconfigured' :
-          typeof e.code === 'number' ? 'push_code' : e.feedbackKey?.startsWith('push_') ? e.feedbackKey :
-          e.message ? 'detail' : 'push_unavailable';
-        this.show({ pushEnabled: enabled, pushStatus: status, pushDetail: e.code?.toString() || e.message || '' });
+          typeof e.code === 'number' ? 'push_code' : e.feedbackKey?.startsWith('push_') ? e.feedbackKey : 'push_unavailable';
+        this.show({ pushEnabled: enabled, pushStatus: status, pushDetail: status === 'push_code' ? String(e.code) : '' });
       }
     };
     return this.pushQueue = (this.pushQueue || Promise.resolve()).then(run, run);
