@@ -582,7 +582,12 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         const captureFps = Math.max(60, fps);
         const capture = (withAudio = command.settings?.audio === true && !command.nativeAudio) =>
           navigator.mediaDevices.getDisplayMedia({
-            audio: withAudio,
+            audio: withAudio && {
+              channelCount: 2,
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+            },
             video: {
               frameRate: { ideal: captureFps, max: captureFps },
             },
