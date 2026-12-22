@@ -83,6 +83,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   let ownerGenerationKnown = false;
   let ownerDataStale = false;
   let ownerRead = null;
+  const ownerReadFailures = new Set();
   const ownerStamp = () => ({
     dataOwnerId: window.__cindyBoot?.auth?.ownerId ?? null,
     ownerGeneration,
@@ -104,19 +105,40 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     syncSnapshots.delete('voiceInput.getDataSnapshot\u0000[]');
     emit('voiceInput.onDataChanged', { ...profile.voiceInput, history: [] });
   }
+  function recordRpcFailure(path, error) {
+    (window.__cindyRpcFailures ??= []).push({ path, error });
+    if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
+  }
+  function ownerReadFailureCode(error) {
+    if (error instanceof SyntaxError) return 'INVALID_JSON';
+    const code = error?.code;
+    return typeof code === 'string' && /^(?:PRECONDITION_FAILED|HTTP_[1-5]\d\d)$/.test(code) ? code : 'REQUEST_FAILED';
+  }
+  function recordOwnerReadFailure(stage, error) {
+    const code = ownerReadFailureCode(error);
+    const key = `${stage}:${code}`;
+    if (ownerReadFailures.has(key)) return;
+    ownerReadFailures.add(key);
+    recordRpcFailure(`ownerData.${stage}`, code);
+  }
   async function readOwnerData(read) {
     do {
       read.again = false;
+      let stage = 'profile';
       try {
         const profile = await rpc('/profile');
         if (ownerRead !== read) return;
+        stage = 'confirm';
         const confirmed = await rpc('/auth/state');
         if (ownerRead !== read) return;
+        stage = 'apply';
         if (read.again) continue;
         if (!confirmed || !sameOwner(confirmed, read.stamp)) break;
         if (profile?.sidebar && typeof profile.sidebar === 'object') adoptOwnerData(profile);
-      } catch {
+        ownerReadFailures.clear();
+      } catch (error) {
         if (ownerRead !== read) return;
+        recordOwnerReadFailure(stage, error);
       }
     } while (read.again);
     ownerRead = null;
@@ -150,6 +172,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       settingsMirror.sidebar = {};
       settingsMirror.voiceInput = null;
       ownerDataStale = false;
+      ownerReadFailures.clear();
       syncSnapshots.delete('voiceInput.getDataSnapshot\u0000[]');
     }
     emit('onAuthStateChange', state);
@@ -974,8 +997,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   };
 
   function unsupported(path) {
-    (window.__cindyRpcFailures ??= []).push({ path, error: 'unsupported' });
-    if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
+    recordRpcFailure(path, 'unsupported');
     const method = path.split('.').at(-1);
     if (/^(list|get|load|read|fetch|find|search|scan|query|check|status|state|preview|connections|hosts|devices|models|items|tabs|providers|records)/i.test(method)) {
       if (/(list|all|items|rows|history|notes|channels|devices|tasks|runs|sessions|plugins|commands|skills|refs|scopes|candidates|prompts|updates|shares|connections|hosts|tabs|records)/i.test(path)) {
@@ -1170,8 +1192,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         (window.__cindyRpc ??= []).push({ path, ok: true });
         if (window.__cindyRpc.length > 200) window.__cindyRpc.shift();
       } catch (error) {
-        (window.__cindyRpcFailures ??= []).push({ path, error: String(error && error.message ? error.message : error) });
-        if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
+        recordRpcFailure(path, String(error && error.message ? error.message : error));
         throw error;
       }
       if (cacheKey !== null) syncSnapshots.set(cacheKey, value);

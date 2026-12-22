@@ -784,3 +784,116 @@ test('a failed or stuck account read recovers on the next connection', async () 
     assert.deepEqual(termsOf(page), ['term-b']);
   }
 });
+
+const failuresOf = page => JSON.parse(JSON.stringify(page.window.__cindyRpcFailures ?? []));
+
+test('a failed account read is registered with a fixed stage and an allowlisted code only', async () => {
+  const secret = 'private-detail';
+  const broken = [
+    [() => new Response(`${secret} /fixtures/${secret} http://${secret}.test`, { status: 500 }), 'HTTP_500'],
+    [() => new Response(`{"error":"owner_runtime_unavailable","message":"${secret}"}`, { status: 409 }), 'HTTP_409'],
+    [() => new Response(`{"error":"owner_runtime_unavailable","reason":"HOST_PROFILE_IN_USE_BY_DESKTOP","message":"${secret}"}`, { status: 409 }), 'PRECONDITION_FAILED'],
+    [() => new Response(`{"error":"PRIVATE_DETAIL","message":"${secret}"}`, { status: 500 }), 'REQUEST_FAILED'],
+    [() => new Response(secret), 'INVALID_JSON'],
+    [() => { throw new TypeError(`fetch ${secret} failed`); }, 'REQUEST_FAILED'],
+    [() => { throw Object.assign(new Error(secret), { name: secret, code: `HTTP_500 ${secret}` }); }, 'REQUEST_FAILED'],
+    [() => { throw Object.assign(new Error(secret), { code: ['HTTP_500'] }); }, 'REQUEST_FAILED'],
+    [() => { throw Object.assign(new Error(secret), { code: { detail: secret, toString: () => 'HTTP_500' } }); }, 'REQUEST_FAILED'],
+  ];
+  for (const stage of ['profile', 'confirm']) {
+    for (const [answer, code] of broken) {
+      let failing = false;
+      const page = accountPage(url => {
+        if (url !== '/api/profile') return null;
+        return failing && stage === 'profile' ? answer() : { sidebar: sidebarOf('b') };
+      }, { onAuthState: () => failing && stage === 'confirm' ? answer() : undefined });
+      await page.settle();
+      failing = true;
+      await page.switchTo('owner-b', 2);
+      assert.deepEqual(failuresOf(page), [{ path: `ownerData.${stage}`, error: code }]);
+      assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, noSidebar));
+      assert.equal(page.window.__cindyErrors.length, 0);
+      assert.equal(page.window.__cindyBoot.auth.ownerId, 'owner-b');
+      failing = false;
+      page.sidebarEvent(null);
+      await page.settle();
+      assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+    }
+  }
+});
+
+test('repeated account read failures are registered once until the read recovers or the account changes', async () => {
+  let status = 500;
+  let reads = 0;
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    reads++;
+    return status === 200 ? { sidebar: sidebarOf('b') } : new Response('', { status });
+  });
+  await page.settle();
+  const failWith = async (next, times) => {
+    status = next;
+    for (let n = 0; n < times; n++) { page.sidebarEvent(null); await page.settle(); }
+  };
+  const codes = () => failuresOf(page).map(entry => entry.error);
+  await page.switchTo('owner-b', 2);
+  await failWith(500, 5);
+  assert.equal(reads, 6);
+  assert.deepEqual(codes(), ['HTTP_500']);
+  await failWith(503, 3);
+  await failWith(500, 3);
+  assert.deepEqual(codes(), ['HTTP_500', 'HTTP_503']);
+  await failWith(200, 1);
+  await failWith(500, 2);
+  assert.deepEqual(codes(), ['HTTP_500', 'HTTP_503', 'HTTP_500']);
+  await page.switchTo('owner-c', 3);
+  await failWith(500, 2);
+  assert.deepEqual(codes(), ['HTTP_500', 'HTTP_503', 'HTTP_500', 'HTTP_500']);
+});
+
+test('a late failure for a previous account is dropped without touching the current one', async () => {
+  for (const stage of ['profile', 'confirm']) {
+    const late = Promise.withResolvers();
+    let held = false;
+    let switched = false;
+    const hold = () => { held = true; return late.promise; };
+    const page = accountPage(url => {
+      if (url !== '/api/profile') return null;
+      return stage === 'profile' && !held ? hold() : { sidebar: sidebarOf('c') };
+    }, { onAuthState: () => switched && stage === 'confirm' && !held ? hold() : undefined });
+    await page.settle();
+    switched = true;
+    await page.switchTo('owner-b', 2);
+    assert.equal(held, true);
+    await page.switchTo('owner-c', 3);
+    late.resolve(new Response('private-detail', { status: 500 }));
+    await page.settle();
+    assert.deepEqual(failuresOf(page), []);
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-c', 3, sidebarOf('c')));
+  }
+});
+
+test('repeated failures to apply account data are registered once until one is applied', async () => {
+  const unusable = { ...sidebarOf('b'), pinnedOrder: { length: Number.MAX_SAFE_INTEGER } };
+  let sidebar = unusable;
+  let reads = 0;
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    reads++;
+    return { sidebar };
+  });
+  await page.settle();
+  const readAgain = async (next, times) => {
+    sidebar = next;
+    for (let n = 0; n < times; n++) { page.sidebarEvent(null); await page.settle(); }
+  };
+  const applyFailure = { path: 'ownerData.apply', error: 'REQUEST_FAILED' };
+  await page.switchTo('owner-b', 2);
+  await readAgain(unusable, 4);
+  assert.equal(reads, 5);
+  assert.deepEqual(failuresOf(page), [applyFailure]);
+  await readAgain(sidebarOf('b'), 1);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+  await readAgain(unusable, 2);
+  assert.deepEqual(failuresOf(page), [applyFailure, applyFailure]);
+});
