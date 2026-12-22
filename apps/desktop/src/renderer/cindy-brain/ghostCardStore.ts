@@ -52,6 +52,8 @@ let snapshot: GhostCardSnapshot = { version, byCallId, liveCards };
 const listeners = new Set<() => void>();
 let subscribed = false;
 let unsubscribePendingOwner: (() => void) | undefined;
+let unsubscribePendingHost: (() => void) | undefined;
+let pendingReadEpoch = 0;
 const loadedSessions = new Set<string>();
 const localPending = new Map<string, GhostCardPendingView>();
 const localReportSeq = new Map<string, number>();
@@ -262,7 +264,9 @@ function ensureSubscribed(): void {
   window.electronAPI?.ghosts?.onCardPending?.((payload) => {
     ingestCardPending(payload.callId, payload.pending);
   });
+  unsubscribePendingHost = observePendingRecovery();
   unsubscribePendingOwner = subscribeDataOwnerGeneration(() => {
+    pendingReadEpoch += 1;
     localPending.clear();
     localReportSeq.clear();
     void refreshGhostCardPending();
@@ -271,15 +275,69 @@ function ensureSubscribed(): void {
   void refreshGhostCardPending();
 }
 
-export async function refreshGhostCardPending(targetCallId?: string): Promise<boolean> {
+function observePendingRecovery(): (() => void) | undefined {
+  const host = window.electronAPI?.hostClientMode ? window.electronAPI.hostConnection : undefined;
+  if (host?.client !== 'desktop') return undefined;
+  let recovery: number | undefined;
+  let needed = false;
+  let reading: { connection: number } | undefined;
+  return host.onStateChanged((state) => {
+    if (recovery !== undefined && state.recovery !== recovery) {
+      needed = true;
+      reading = undefined;
+    }
+    recovery = state.recovery;
+    if (!needed || state.status !== 'connected' || reading?.connection === state.connection) return;
+    const attempt = { connection: state.connection };
+    reading = attempt;
+    void recoverGhostCardPending().then((recovered) => {
+      if (reading !== attempt) return;
+      reading = undefined;
+      if (recovered) needed = false;
+    });
+  });
+}
+
+async function recoverGhostCardPending(): Promise<boolean> {
   const ghosts = window.electronAPI?.ghosts;
-  if (!ghosts?.getCardPendingSnapshot || (targetCallId !== undefined && !ghosts.onCardPending)) return false;
   const owner = getDataOwnerGeneration();
+  const epoch = ++pendingReadEpoch;
+  if (!ghosts?.getCardPendingSnapshot) return false;
+  const before = new Map(localPending);
   const pushed = new Set<string>();
   pendingSnapshotPushes.add(pushed);
   try {
     const views = await ghosts.getCardPendingSnapshot();
-    if (!isDataOwnerGenerationCurrent(owner) || !views) return false;
+    if (epoch !== pendingReadEpoch || !isDataOwnerGenerationCurrent(owner)
+      || !views || typeof views !== 'object' || Array.isArray(views)) return false;
+    let changed = false;
+    for (const [callId, view] of Object.entries(views)) {
+      if (!pushed.has(callId) && storeCardPending(callId, view)) changed = true;
+    }
+    for (const [callId, view] of before) {
+      if (!isGhostCardPendingLocking(view) || pushed.has(callId) || Object.hasOwn(views, callId)
+        || localPending.get(callId)?.clickId !== view.clickId) continue;
+      if (storeCardPending(callId, null)) changed = true;
+    }
+    if (changed) bump();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    pendingSnapshotPushes.delete(pushed);
+  }
+}
+
+export async function refreshGhostCardPending(targetCallId?: string): Promise<boolean> {
+  const ghosts = window.electronAPI?.ghosts;
+  if (!ghosts?.getCardPendingSnapshot || (targetCallId !== undefined && !ghosts.onCardPending)) return false;
+  const owner = getDataOwnerGeneration();
+  const epoch = pendingReadEpoch;
+  const pushed = new Set<string>();
+  pendingSnapshotPushes.add(pushed);
+  try {
+    const views = await ghosts.getCardPendingSnapshot();
+    if (epoch !== pendingReadEpoch || !isDataOwnerGenerationCurrent(owner) || !views) return false;
     if (targetCallId !== undefined) {
       const view = views[targetCallId];
       if (!view?.label || !isGhostCardPendingLocking(view)) return false;
@@ -560,6 +618,9 @@ export function __resetGhostCardStoreForTest(): void {
   subscribed = false;
   unsubscribePendingOwner?.();
   unsubscribePendingOwner = undefined;
+  unsubscribePendingHost?.();
+  unsubscribePendingHost = undefined;
+  pendingReadEpoch += 1;
   loadedSessions.clear();
   pendingSnapshotPushes.clear();
   localPending.clear();

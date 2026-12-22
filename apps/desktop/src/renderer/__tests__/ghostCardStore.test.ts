@@ -17,6 +17,7 @@ import {
 
 import { markGhostCardSuperseded } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
+import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { findSessionPrCard, projectPrCard } from '@/cindy-brain/useSessionPrCard';
 
@@ -120,6 +121,145 @@ describe('ghostCardStore', () => {
     expect(getGhostCardPending('old-pushed')).toBeNull();
     expect(getGhostCardPending('old-snapshot')).toBeNull();
     expect(getGhostCardPending('new-snapshot')).toEqual(view);
+  });
+
+  describe('after the Host event history is lost', () => {
+    type Views = Record<string, GhostCardPendingView>;
+    const stale = { actionId: 'save', clickId: 'staleclick', label: 'Saving', phase: 'slow' } as const;
+    const next = { ...stale, clickId: 'nextclick1', phase: 'pending' } as const;
+    function connect(client: 'desktop' | 'browser' = 'desktop') {
+      let push!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
+      let notify: (state: HostConnectionState) => void = () => {};
+      let state: HostConnectionState = { status: 'connected', connection: 1, recovery: 1, reason: 'initial' };
+      const read = vi.fn<() => Promise<Views>>().mockResolvedValueOnce({});
+      const dispatchCardAction = vi.fn();
+      (window as unknown as { electronAPI: unknown }).electronAPI = {
+        hostClientMode: true,
+        hostConnection: { client, retry: vi.fn(), onStateChanged: (listener: typeof notify) => { notify = listener; listener(state); return () => {}; } },
+        ghosts: { dispatchCardAction, getCardPendingSnapshot: read, onCardPending: (listener: typeof push) => { push = listener; } },
+      };
+      setDataOwnerGeneration('first', 1);
+      subscribeGhostCards(vi.fn());
+      const report = (change: Partial<HostConnectionState>) => { state = { ...state, ...change }; notify(state); };
+      return {
+        read, dispatchCardAction, report,
+        push: (callId: string, pending: GhostCardPendingView | null) => push({ callId, pending }),
+        reconnect: (reason?: HostConnectionState['reason']) => {
+          report({ status: 'disconnected' });
+          report({ status: 'connecting', connection: state.connection + 1 });
+          report({ status: 'connected', ...(reason ? { reason, recovery: state.recovery + 1 } : {}) });
+        },
+        settle: () => new Promise(resolve => setTimeout(resolve, 0)),
+      };
+    }
+
+    it.each(['restarted', 'history-lost', 'invalid-cursor', 'initial', 'legacy'] as const)('drops only locks the Host no longer has (%s)', async reason => {
+      const c = connect();
+      const refused = { ...stale, phase: 'rejected', note: 'Declined' } as const;
+      c.push('gone', stale);
+      c.push('active', stale);
+      c.push('refused', refused);
+      c.read.mockResolvedValueOnce({ active: stale, missed: next });
+      c.reconnect(reason);
+      await c.settle();
+      expect(getGhostCardPending('gone')).toBeNull();
+      expect(getGhostCardPending('active')).toEqual(stale);
+      expect(getGhostCardPending('refused')).toEqual(refused);
+      expect(getGhostCardPending('missed')).toEqual(next);
+      expect(c.read).toHaveBeenCalledTimes(2);
+      expect(c.dispatchCardAction).not.toHaveBeenCalled();
+    });
+
+    it('does not reread for a replayed reconnect, a repeated state or a browser client', async () => {
+      const c = connect();
+      c.push('card', stale);
+      c.reconnect();
+      c.report({});
+      await c.settle();
+      expect(c.read).toHaveBeenCalledTimes(1);
+      expect(getGhostCardPending('card')).toEqual(stale);
+      __resetGhostCardStoreForTest();
+      const browser = connect('browser');
+      browser.push('card', stale);
+      browser.reconnect('restarted');
+      await browser.settle();
+      expect(browser.read).toHaveBeenCalledTimes(1);
+      expect(getGhostCardPending('card')).toEqual(stale);
+    });
+
+    it.each([
+      ['a new click', [next], {}, next],
+      ['the same click', [stale], {}, stale],
+      ['a finished and repeated click', [null, stale], {}, stale],
+      ['a finished click', [null], { card: stale }, null],
+    ] as const)('keeps %s pushed while the snapshot is in flight', async (_name, pushes, views, expected) => {
+      const c = connect();
+      const snapshot = Promise.withResolvers<Views>();
+      c.push('card', stale);
+      c.push('other', stale);
+      c.read.mockReturnValueOnce(snapshot.promise);
+      c.reconnect('restarted');
+      for (const pending of pushes) c.push('card', pending);
+      snapshot.resolve(views);
+      await c.settle();
+      expect(getGhostCardPending('card')).toEqual(expected);
+      expect(getGhostCardPending('other')).toBeNull();
+      c.push('other', next);
+      expect(getGhostCardPending('other')).toEqual(next);
+    });
+
+    it('ignores snapshots requested before a later recovery', async () => {
+      const c = connect();
+      const [first, target, second] = [1, 2, 3].map(() => Promise.withResolvers<Views>());
+      c.push('card', stale);
+      c.read.mockReturnValueOnce(first!.promise).mockReturnValueOnce(target!.promise).mockReturnValueOnce(second!.promise);
+      c.reconnect('restarted');
+      const retry = refreshGhostCardPending('card');
+      c.reconnect('restarted');
+      second!.resolve({ active: next });
+      await c.settle();
+      first!.resolve({ card: stale });
+      target!.resolve({ card: stale });
+      expect(await retry).toBe(false);
+      await c.settle();
+      expect(getGhostCardPending('card')).toBeNull();
+      expect(getGhostCardPending('active')).toEqual(next);
+    });
+
+    it.each(['rejected', 'empty'] as const)('keeps locks after a %s read and tries again on the next connection', async failure => {
+      const c = connect();
+      c.push('card', stale);
+      if (failure === 'rejected') c.read.mockRejectedValueOnce(new Error('offline'));
+      else c.read.mockResolvedValueOnce(null as unknown as Views);
+      c.reconnect('restarted');
+      await c.settle();
+      expect(getGhostCardPending('card')).toEqual(stale);
+      c.report({ status: 'disconnected' });
+      c.report({ status: 'connecting', connection: 3 });
+      expect(c.read).toHaveBeenCalledTimes(2);
+      c.read.mockResolvedValueOnce({});
+      c.report({ status: 'connected' });
+      await c.settle();
+      expect(getGhostCardPending('card')).toBeNull();
+      c.reconnect();
+      await c.settle();
+      expect(c.read).toHaveBeenCalledTimes(3);
+    });
+
+    it('discards a recovery snapshot when the account returns to the same generation', async () => {
+      const c = connect();
+      const snapshot = Promise.withResolvers<Views>();
+      c.push('card', stale);
+      c.read.mockReturnValueOnce(snapshot.promise).mockResolvedValue({});
+      c.reconnect('restarted');
+      setDataOwnerGeneration('second', 2);
+      setDataOwnerGeneration('first', 1);
+      c.push('card', next);
+      snapshot.resolve({ foreign: stale });
+      await c.settle();
+      expect(getGhostCardPending('card')).toEqual(next);
+      expect(getGhostCardPending('foreign')).toBeNull();
+    });
   });
 
   it.each([
