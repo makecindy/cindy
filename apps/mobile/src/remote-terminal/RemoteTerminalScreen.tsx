@@ -778,8 +778,10 @@ export default function RemoteTerminalScreen() {
       ) {
         return;
       }
+      const previousCols = geometryRef.current.cols;
       geometryRef.current = { cols: nextCols, rows: nextRows };
       bufferRef.current.setCols(nextCols);
+      if (nextCols !== previousCols) flushSnapshot();
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
       resizeTimerRef.current = setTimeout(() => {
         resizeTimerRef.current = null;
@@ -790,7 +792,7 @@ export default function RemoteTerminalScreen() {
         ]).catch(() => undefined);
       }, RESIZE_DEBOUNCE_MS);
     },
-    [deviceId, invoke],
+    [deviceId, flushSnapshot, invoke],
   );
 
   const sendShortcut = useCallback(

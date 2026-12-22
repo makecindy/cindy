@@ -108,5 +108,11 @@ export function bindPluginTaskCreation(
       };
     },
     sessionCreated: id => input.sessionCreated(id),
+    ...(eventHub ? {
+      sessionPatched: (sessionId: string, patch: Record<string, unknown>) => eventHub.publish({
+        type: 'session_changed', action: 'update', sessionId, patch,
+        ownerStamp: services.taskWriteAdmission.readOwnerStamp(),
+      }),
+    } : {}),
   });
 }

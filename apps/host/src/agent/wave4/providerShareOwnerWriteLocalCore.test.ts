@@ -48,10 +48,16 @@ function harness(overrides: Partial<ProviderShareOwnerWriteLocalSources> = {}, r
     applyLinkRevocation: id => { calls.push(`apply-link:${id.slice(0, 4)}`); },
     applyRequestDecision: id => { calls.push(`apply-request:${id}`); },
     applyMemberChange: (id, status, proof) => { calls.push(`apply-member:${id}:${status}:${proof ? 'proof' : 'none'}`); },
+    captureMemberCommit: (id, route) => {
+      calls.push(`commit:${id}:${route ? route.resourceId : 'legacy'}`);
+      return () => ({ member: undefined, isCurrent: () => true, allowsResume: () => true });
+    },
+    ownedShareOf: (category, id) => state.owned.get(`${category}:${id}`) ?? null,
     ...runtime,
   };
   const state = { owner: owner as ProviderShareOwnerWriteRuntime | null, active: false, legacy: true, selected: null as unknown, aliases: new Set<string>(),
-    stored: new Map<string, AgentNetSharingRoute>(), invitations: [] as string[], approvedShare: undefined as string | undefined };
+    stored: new Map<string, AgentNetSharingRoute>(), invitations: [] as string[], approvedShare: undefined as string | undefined,
+    owned: new Map<string, string>() };
   const sources: ProviderShareOwnerWriteLocalSources = {
     owner: () => state.owner,
     api: {
@@ -66,6 +72,7 @@ function harness(overrides: Partial<ProviderShareOwnerWriteLocalSources> = {}, r
       selectedRoute: () => state.selected,
       alias: (category, id) => [...state.stored.values()].find(route => route.aliases?.[category]?.includes(id))
         ?? (state.aliases.has(`${category}:${id}`) ? { category } : null),
+      route: resourceId => state.stored.get(resourceId) ?? null,
     },
     link: {
       remoteControlEnabled: () => true,
@@ -90,6 +97,10 @@ function harness(overrides: Partial<ProviderShareOwnerWriteLocalSources> = {}, r
         revokeLink: async (id: string) => { calls.push(`route:revoke:${route.resourceId}:${id.slice(0, 4)}`); return {}; },
         approve: async (id: string) => { calls.push(`route:approve:${route.resourceId}:${id}`); return { shareId: state.approvedShare ?? route.resourceId, memberId: 'm-new' }; },
         reject: async (id: string) => { calls.push(`route:reject:${route.resourceId}:${id}`); return {}; },
+        setMember: async (id: string, action: string) => {
+          calls.push(`route:member:${route.resourceId}:${id}:${action}`);
+          return { status: action === 'remove' ? 'removed' : action === 'pause' ? 'paused' : 'active' };
+        },
         }) as unknown as ProviderShareApi,
         active: () => state.active,
         allowsLegacy: () => state.legacy,
@@ -181,7 +192,6 @@ test('missing sources refuse before any server or local write', async () => {
 test('Agent-Net routes, aliases and encrypted-only policy refuse instead of falling back to the legacy server', async () => {
   const setups: Array<[(state: ReturnType<typeof harness>['state']) => void, Record<string, unknown>]> = [
     [state => { state.legacy = false; }, { action: 'create-link', providerId: 'openai' }],
-    [state => { state.aliases.add('members:m1'); }, { action: 'set-member', memberId: 'm1', status: 'remove' }],
     [state => { state.legacy = false; }, { action: 'approve', requestId: 'r1' }],
     [state => { state.legacy = false; }, { action: 'revoke-link', linkId }],
   ];
@@ -191,9 +201,10 @@ test('Agent-Net routes, aliases and encrypted-only policy refuse instead of fall
     await assert.rejects(local(registration, String(raw.action))!.prepare(raw, scope), code('UNSUPPORTED_CAPABILITY'), JSON.stringify(raw));
     assert.deepEqual(calls, []);
   }
-  for (const raw of [{ action: 'revoke-link', linkId }, { action: 'approve', requestId: 'r1' }, { action: 'reject', requestId: 'r1' }] as Array<Record<string, unknown>>) {
+  for (const raw of [{ action: 'revoke-link', linkId }, { action: 'approve', requestId: 'r1' }, { action: 'reject', requestId: 'r1' },
+    { action: 'set-member', memberId: 'm1', status: 'remove' }] as Array<Record<string, unknown>>) {
     const { local, state, calls } = harness({ ownerLinks: undefined });
-    state.aliases.add(`invitations:${linkId}`).add('requests:r1');
+    state.aliases.add(`invitations:${linkId}`).add('requests:r1').add('members:m1');
     await assert.rejects(local(registration, String(raw.action))!.prepare(raw, scope), code('UNSUPPORTED_CAPABILITY'), JSON.stringify(raw));
     assert.deepEqual(calls, []);
   }
@@ -417,6 +428,97 @@ test('an aliased write refuses when the alias API sees no alias or a different r
   }
 });
 
+test('set-member on an Agent-Net member goes to its route with a member commit captured for that route', async () => {
+  const route = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.example', networkId: 'n', rootPublicKey: 'k',
+    aliases: { members: ['m1'] } } as AgentNetSharingRoute;
+  const f = harness();
+  f.state.stored.set('share-1', route);
+  assert.deepEqual(await commit(f.local, { action: 'set-member', memberId: 'm1', status: 'pause' }), { ok: true });
+  assert.deepEqual(f.calls.filter(call => /^(commit|route|api|apply-member):/.test(call)),
+    ['commit:m1:share-1', 'route:member:share-1:m1:pause', 'apply-member:m1:paused:proof']);
+  const legacy = harness();
+  await commit(legacy.local, { action: 'set-member', memberId: 'm2', status: 'pause' });
+  assert.ok(legacy.calls.includes('api:member:m2:pause') && !legacy.calls.some(call => call.startsWith('route:')), legacy.calls.join());
+});
+
+test('an object whose alias is missing but whose share has an Agent-Net host route never falls back to the legacy server', async () => {
+  const route = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.example', networkId: 'n', rootPublicKey: 'k' } as AgentNetSharingRoute;
+  for (const [raw, key] of [
+    [{ action: 'set-member', memberId: 'm1', status: 'remove' }, 'members:m1'],
+    [{ action: 'approve', requestId: 'r1' }, 'requests:r1'],
+    [{ action: 'reject', requestId: 'r1' }, 'requests:r1'],
+    [{ action: 'revoke-link', linkId }, `invitations:${linkId}`],
+  ] as Array<[Record<string, unknown>, string]>) {
+    const f = harness();
+    f.state.stored.set('share-1', route);
+    f.state.owned.set(key, 'share-1');
+    await assert.rejects(commit(f.local, raw), code('UNSUPPORTED_CAPABILITY'), JSON.stringify(raw));
+    assert.ok(!f.calls.some(call => call.startsWith('api:') || call.startsWith('route:')), f.calls.join());
+    const legacyShare = harness();
+    legacyShare.state.owned.set(key, 'share-legacy');
+    await commit(legacyShare.local, raw);
+    assert.ok(legacyShare.calls.some(call => call.startsWith('api:')), legacyShare.calls.join());
+  }
+  const healed = harness({}, { refresh: async reason => {
+    healed.calls.push(`refresh:${reason}`);
+    healed.state.stored.set('share-1', { ...route, aliases: { members: ['m1'] } });
+  } });
+  healed.state.stored.set('share-1', route);
+  healed.state.owned.set('members:m1', 'share-1');
+  await commit(healed.local, { action: 'set-member', memberId: 'm1', status: 'pause' });
+  assert.ok(healed.calls.includes('route:member:share-1:m1:pause'), healed.calls.join());
+});
+
+test('with the list source wired, an unaliased object falls back to the legacy server only when its share was listed by the legacy server', async () => {
+  for (const [raw, key] of [
+    [{ action: 'set-member', memberId: 'm1', status: 'pause' }, 'members:m1'],
+    [{ action: 'approve', requestId: 'r1' }, 'requests:r1'],
+    [{ action: 'reject', requestId: 'r1' }, 'requests:r1'],
+    [{ action: 'revoke-link', linkId }, `invitations:${linkId}`],
+  ] as Array<[Record<string, unknown>, string]>) {
+    for (const source of ['agent-net', 'unknown'] as const) {
+      const f = harness({ listSource: shareId => shareId === 'share-1' ? source : 'legacy' });
+      f.state.owned.set(key, 'share-1');
+      await assert.rejects(commit(f.local, raw), code('UNSUPPORTED_CAPABILITY'), `${source} ${JSON.stringify(raw)}`);
+      assert.ok(!f.calls.some(call => call.startsWith('api:') || call.startsWith('route:')), f.calls.join());
+    }
+    const legacy = harness({ listSource: () => 'legacy' });
+    legacy.state.owned.set(key, 'share-1');
+    await commit(legacy.local, raw);
+    assert.ok(legacy.calls.some(call => call.startsWith('api:')), legacy.calls.join());
+    const unlisted = harness({ listSource: () => 'unknown' });
+    await commit(unlisted.local, raw);
+    assert.ok(unlisted.calls.some(call => call.startsWith('api:')), unlisted.calls.join());
+  }
+});
+
+test('revoking an unaliased link refreshes a missing owner list first and never treats an unknown list as a legacy share', async () => {
+  const route = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.example', networkId: 'n', rootPublicKey: 'k' } as AgentNetSharingRoute;
+  const key = `invitations:${linkId}`;
+  for (const owned of ['share-1', 'share-legacy', null] as const) {
+    let loaded = false;
+    const f = harness({}, {
+      ownedShareOf: (category, id) => loaded ? f.state.owned.get(`${category}:${id}`) ?? null : undefined,
+      refresh: async reason => { f.calls.push(`refresh:${reason}`); loaded = true; },
+    });
+    f.state.stored.set('share-1', route);
+    if (owned) f.state.owned.set(key, owned);
+    const run = commit(f.local, { action: 'revoke-link', linkId });
+    if (owned === 'share-1') await assert.rejects(run, code('UNSUPPORTED_CAPABILITY'));
+    else await run;
+    assert.equal(f.calls.filter(call => call === 'refresh:management').length, 1, f.calls.join());
+    assert.equal(f.calls.some(call => call.startsWith('api:revoke')), owned !== 'share-1', f.calls.join());
+  }
+  const stuck = harness({}, { ownedShareOf: () => undefined });
+  stuck.state.stored.set('share-1', route);
+  await assert.rejects(commit(stuck.local, { action: 'revoke-link', linkId }), code('DEVICE_LINK_NOT_CONNECTED'));
+  assert.ok(!stuck.calls.some(call => call.startsWith('api:') || call.startsWith('route:')), stuck.calls.join());
+  const aliased = harness({}, { ownedShareOf: () => undefined });
+  aliased.state.stored.set('share-1', { ...route, aliases: { invitations: [linkId] } });
+  await commit(aliased.local, { action: 'revoke-link', linkId });
+  assert.ok(!aliased.calls.includes('refresh:management') && aliased.calls.some(call => call.startsWith('route:revoke')), aliased.calls.join());
+});
+
 test('an aliased write hands the caller, lease and route check to the Agent-Net dispatch', async () => {
   for (const [raw, swap] of [
     [{ action: 'approve', requestId: 'r1' }, false],
@@ -442,12 +544,13 @@ test('an aliased write hands the caller, lease and route check to the Agent-Net 
 });
 
 test('a write through the Agent-Net alias store reports the caller, lease or owner failure itself, not a scope change', async () => {
-  const route = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.example', networkId: 'n', rootPublicKey: 'k', aliases: { requests: ['r1'], invitations: [linkId] } } as AgentNetSharingRoute;
+  const route = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.example', networkId: 'n', rootPublicKey: 'k', aliases: { requests: ['r1'], invitations: [linkId], members: ['m1'] } } as AgentNetSharingRoute;
   const encrypted = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' } as AgentNetSharingRoute;
   const cases: Array<[string, Record<string, unknown>, AgentNetSharingRoute | null]> = [
     ['aliased revoke-link', { action: 'revoke-link', linkId }, null],
     ['aliased approve', { action: 'approve', requestId: 'r1' }, null],
     ['aliased reject', { action: 'reject', requestId: 'r1' }, null],
+    ['aliased set-member', { action: 'set-member', memberId: 'm1', status: 'pause' }, null],
     ['encrypted create-link', { action: 'create-link', providerId: 'openai' }, encrypted],
     ['legacy create-link card', { action: 'create-link', providerId: 'openai' }, null],
   ];
@@ -476,7 +579,8 @@ test('a write through the Agent-Net alias store reports the caller, lease or own
             if (label === 'legacy create-link card') lose();
             return 'card-legacy';
           },
-          scoped: () => ({ createLink: dispatch('create'), revokeLink: dispatch('revoke'), approve: dispatch('approve'), reject: dispatch('reject') }) as unknown as ProviderShareApi,
+          scoped: () => ({ createLink: dispatch('create'), revokeLink: dispatch('revoke'), approve: dispatch('approve'), reject: dispatch('reject'),
+            setMember: dispatch('member') }) as unknown as ProviderShareApi,
           rememberService: () => undefined,
         };
       } } });

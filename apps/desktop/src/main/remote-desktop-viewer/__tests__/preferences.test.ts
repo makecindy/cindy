@@ -93,3 +93,15 @@ it('persists per-device connectionRoute, clears default auto, and ignores invali
     writeViewerPreferences('computer', { connectionRoute: 'bogus' as 'auto' }),
   ).rejects.toThrow('INVALID_REQUEST');
 });
+
+it('defaults localIme off, persists per-device override, and removes it when reset to false', async () => {
+  const file = join(fixture.directory, 'remote-desktop-viewer.json');
+  expect(readViewerPreferences('computer').localIme).toBe(false);
+  await writeViewerPreferences('computer', { localIme: true });
+  expect(readViewerPreferences('computer').localIme).toBe(true);
+  expect(readViewerPreferences('other').localIme).toBe(false);
+  expect(Object.values(JSON.parse(readFileSync(file, 'utf8')))).toEqual([{ localIme: true }]);
+  await writeViewerPreferences('computer', { localIme: false });
+  expect(readViewerPreferences('computer').localIme).toBe(false);
+  expect(Object.values(JSON.parse(readFileSync(file, 'utf8')))).toEqual([{}]);
+});

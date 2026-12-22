@@ -292,7 +292,7 @@ import { captureHostSavedTeamsAccountInput, createHostOrcaMcp } from './agent/or
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { onProviderDisableChange, readModelDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
 import { readProviderRunLocation } from '../../desktop/src/main/maker-host/provider-run-location-store.js';
-import { listPluginEngineViews, onPluginEnginesChanged } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, listPluginEngineViewsForAdmission, onPluginEnginesChanged, refreshPluginEngineModelsForAdmission } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { createHostOrca, type HostOrca } from './agent/orca.js';
 import { createHostRemoteWorker } from './agent/orca-remote-worker.js';
 import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../desktop/src/main/localDb/orcaTeamStore.js';
@@ -385,6 +385,7 @@ import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../.
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
+import { createHostPluginAutomationAccounts } from './assembly/plugin-automation-account.js';
 import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
 import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.js';
 import { createHostPluginCindyTextModelPorts } from './assembly/plugin-cindy-text-models.js';
@@ -1266,6 +1267,7 @@ const serverApi = createHostServerApi({
   token: () => currentSessionToken, refresh: refreshAuthSession,
   invalidate: invalidateHostSession, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
 });
+const pluginAutomationAccount = createHostPluginAutomationAccounts({ request: serverApi, state: () => ({ realm: account.realm, authenticated: account.authenticated, closed: authClosed, identityReady: remoteIdentityReady, deviceId: currentDeviceId }) });
 let cloudGuestCommands: ReturnType<typeof createCloudGuestCommands> | null | undefined;
 function startCloudGuestCommands(): void {
   if (cloudGuestCommands !== undefined) {
@@ -1669,7 +1671,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     assertProviderExecutionSupported,
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
-    admitPluginEngine: input => admitDispatchedPluginEngineTarget(input, listPluginEngineViews(), readModelDisableOverrides()),
+    admitPluginEngine: async input => admitDispatchedPluginEngineTarget(input, await listPluginEngineViewsForAdmission(input.providerId), readModelDisableOverrides()),
     selfDeviceId: () => currentDeviceId,
     remoteInvoke: async (peer, channel, args, assertRequestCurrent) => {
       if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Worker execution computer is unavailable');
@@ -2026,6 +2028,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       openExternal: async url => { await openSystemBrowser(url); },
     },
     getSession: id => agentGraph?.maker.getSession(id),
+    automationAccount: pluginAutomationAccount,
     confirmConnectionHost: (id, label, host) => {
       const ghost = plugins?.getGhost(id);
       if (!ghost) return Promise.resolve(false);
@@ -2484,6 +2487,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         ? (await listProviders({ gateway: currentGateway(), ownerId })).providers
         : providerConfig?.publicViews(Boolean(currentGateway())) ?? [],
       listPluginEngineViews: () => pluginEngines?.list() ?? [],
+      listPluginEngineViewsForAdmission: async providerId => pluginEngines ? listPluginEngineViewsForAdmission(providerId) : [],
       readGatewayKey: () => currentGateway()?.credential ?? null,
       pendingHandoff, createMessage: insertSessionMessage,
       sessionCreated: sessionDraftPorts.emitSessionCreated,
@@ -2757,6 +2761,7 @@ setOnSessionTurnEndedPersisted(
 );
 setSessionOpeningModelAdmission(async body => {
   if (isPluginEngineKind(body.agentKind)) {
+    if (!body.agentDeviceId && !body.remoteHostId) await refreshPluginEngineModelsForAdmission(body.providerId);
     return admitPluginEngineSession(
       body,
       getPluginHarnessRegistry().list(),
@@ -3145,7 +3150,7 @@ function readPluginSkillProjection(check?: () => void): SharedWiringServices['pl
   }
 }
 const hostScheduler = createHostScheduler({
-  maintenance,
+  maintenance, automationAccount: pluginAutomationAccount,
   agentLocation: scheduleAgentLocation,
   profileHold: inputQueue.profileHoldReason,
   profileHoldGeneration: inputQueue.profileHoldGeneration,
@@ -4012,8 +4017,29 @@ const hostMemorySettings = assembleMakerMemorySettings({
   getGraph: () => agentGraph,
   getManager: () => makerMemory,
 });
+const broadcastMcpChanged = (ownerStamp: HostIpcOwnerStamp) => {
+  eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.MCP_CHANGED, payload: {}, ownerStamp });
+  tapWindowBroadcast(MAKER_PUSH.MCP_CHANGED, {}, ownerStamp);
+};
+const refreshMcpHarnesses = createHostMcpHarnessRefresher({
+  getCodexRefresher: () => {
+    const graph = agentGraph;
+    return graph ? reason => graph.refreshCodexMcpEnvironment(reason) : null;
+  },
+  getMcpRuntime: () => mcpRuntime,
+  syncLiveSessionsMcp: reason => agentGraph
+    ? agentGraph.maker.syncLiveSessionsMcp({ reason })
+    : Promise.resolve(),
+  isOwnerCurrent: ingress => {
+    if (isAppSessionBoundaryPending()) return false;
+    const current = getActiveDataOwnerPushStamp();
+    return current.dataOwnerId === ingress.dataOwnerId
+      && current.ownerGeneration === ingress.ownerGeneration;
+  },
+});
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
+  broadcastMcpChanged, refreshMcpHarnesses, setupPluginLifecycle: wave4.setupMarketLifecycle,
   hostMemorySettings: hostMemorySettings.memorySettings,
   llamaCppOwner: localModels.current,
   registerWave4OwnerPorts: wave4.registerOwnerPorts,
@@ -4273,26 +4299,8 @@ const ipcRoute = createSkillhubHostIpcRoute({
     pickModelGroupRoute: (groupId, options) => hostModelGroups.pickModelGroupRoute(groupId, options),
     getPendingSwitchIntent: sessionId => runtimeSelection.getPendingSwitchIntent(sessionId),
     getBotLiveSession: sessionId => agentGraph?.maker.getSession(sessionId),
-    broadcastMcpChanged: ownerStamp => {
-      eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.MCP_CHANGED, payload: {}, ownerStamp });
-      tapWindowBroadcast(MAKER_PUSH.MCP_CHANGED, {}, ownerStamp);
-    },
-    refreshMcpHarnesses: createHostMcpHarnessRefresher({
-      getCodexRefresher: () => {
-        const graph = agentGraph;
-        return graph ? reason => graph.refreshCodexMcpEnvironment(reason) : null;
-      },
-      getMcpRuntime: () => mcpRuntime,
-      syncLiveSessionsMcp: reason => agentGraph
-        ? agentGraph.maker.syncLiveSessionsMcp({ reason })
-        : Promise.resolve(),
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const current = getActiveDataOwnerPushStamp();
-        return current.dataOwnerId === ingress.dataOwnerId
-          && current.ownerGeneration === ingress.ownerGeneration;
-      },
-    }),
+    broadcastMcpChanged,
+    refreshMcpHarnesses,
     getPiPackages: () => agentGraph?.piPackages ?? null,
     getScheduleGhosts: () => plugins,
     getScheduleOperations: access => access === 'write'

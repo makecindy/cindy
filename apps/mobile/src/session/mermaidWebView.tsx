@@ -71,11 +71,11 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     ? snapshot?.runtime === runtime && snapshot?.key === cacheKey ? snapshot.uri : cachedPreview
       : undefined;
   const mountWebView = useDeferredRichContent(active && !preview && (!previewEnabled || width > 0), cacheKey, previewEnabled);
-  const cachedMermaid = getCachedMermaidRuntime();
-  const [loadedMermaid, setLoadedMermaid] = useState<string | null>(null);
+  const [loadedMermaid, setLoadedMermaid] = useState<string | null>(() => (mountWebView ? getCachedMermaidRuntime() : null));
+  const cachedMermaid = mountWebView && loadedMermaid === null ? getCachedMermaidRuntime() : null;
   const [runtimeFailed, setRuntimeFailed] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
-  const mermaidJs = cachedMermaid ?? loadedMermaid;
+  const mermaidJs = loadedMermaid ?? cachedMermaid;
   const currentKeyRef = useRef(cacheKey);
   currentKeyRef.current = active ? cacheKey : '';
   const webViewRef = useRef<WebView | null>(null);
@@ -84,6 +84,10 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
 
   useEffect(() => {
     if (!mountWebView) return;
+    if (loadedMermaid !== null) {
+      setRuntimeFailed(false);
+      return;
+    }
     const cached = getCachedMermaidRuntime();
     if (cached !== null) {
       setRuntimeFailed(false);
@@ -108,7 +112,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     return () => {
       cancelled = true;
     };
-  }, [mountWebView, active, source, retryCount, onSnapshot]);
+  }, [mountWebView, loadedMermaid, active, source, retryCount, onSnapshot]);
 
   const webViewReady = mountWebView && mermaidJs !== null && !runtimeFailed;
 

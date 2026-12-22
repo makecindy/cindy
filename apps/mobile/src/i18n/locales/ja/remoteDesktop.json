@@ -59,6 +59,7 @@
   "functionKeys": "機能キー",
   "inputMethod": "スマホキーボード",
   "computerKeyboard": "PCキーボード",
+  "switchInputSource": "リモートの入力ソースを切り替え",
   "showMouseButtons": "マウスボタンを表示",
   "leftClick": "左クリック",
   "middleClick": "中クリック",
