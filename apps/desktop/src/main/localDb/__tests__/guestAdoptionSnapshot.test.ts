@@ -111,9 +111,11 @@ function seedPartner(file: string): void {
   const db = createBetterSqliteDatabase(file);
   try {
     const now = 1_700_000_000_000;
-    db.prepare(
-      `INSERT INTO sessions (id, status, source, user_send_at, created_at, updated_at) VALUES ('s-bot', 'active', 'bot', ${now}, ${now}, ${now})`,
-    ).run();
+    const session = db.prepare(
+      `INSERT INTO sessions (id, status, source, user_send_at, created_at, updated_at) VALUES (?, 'active', 'bot', ${now}, ${now}, ${now})`,
+    );
+    session.run('s-bot');
+    session.run('s-bot-group');
     const profile = db.prepare(
       `INSERT INTO bot_profiles (id, display_name, status, hidden_at, canonical_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ${now}, ${now})`,
     );
@@ -121,15 +123,21 @@ function seedPartner(file: string): void {
     profile.run('bot-archived', 'Archived', 'archived', null, null);
     profile.run('bot-hidden', 'Hidden', 'active', now, null);
     db.prepare(`INSERT INTO bot_profile_versions (id, bot_id, version, created_at) VALUES ('v-1', 'bot-1', 1, ${now})`).run();
-    db.prepare(
-      `INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('l-1', 'bot-1', 's-bot', 'canonical', ${now})`,
-    ).run();
-    db.prepare(
-      `INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('m-bot', 'c-bot', 's-bot', 'user', 'hello buddy', ${now})`,
-    ).run();
-    db.prepare(
-      `INSERT INTO embedding_jobs (source, source_id, model_id, vec_table, scheduled_at) VALUES ('chat', 'm-bot', 'fixture', 'chat_messages_vec_v1', ${now})`,
-    ).run();
+    const link = db.prepare(
+      `INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, 'bot-1', ?, ?, ?, ${now})`,
+    );
+    link.run('l-1', 's-bot', 'canonical', null);
+    link.run('l-group', 's-bot-group', 'group', 'group:g-fixture');
+    const message = db.prepare(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'user', ?, ${now})`,
+    );
+    message.run('m-bot', 'c-bot', 's-bot', 'hello buddy');
+    message.run('m-group', 'c-group', 's-bot-group', 'fixture group chat copy');
+    const job = db.prepare(
+      `INSERT INTO embedding_jobs (source, source_id, model_id, vec_table, scheduled_at) VALUES ('chat', ?, 'fixture', 'chat_messages_vec_v1', ${now})`,
+    );
+    job.run('m-bot');
+    job.run('m-group');
     const blob = db.prepare(
       'INSERT INTO media_blobs (hash, ext, mime_type, bytes, is_cache, created_at, last_access_at) VALUES (?, ?, ?, 1, 0, 1, 1)',
     );
@@ -294,7 +302,7 @@ describe('guest adoption snapshot', () => {
     expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(8);
     expect(ids(file, 'SELECT id FROM messages ORDER BY id')).toEqual(['m-1']);
     expect(ids(file, "SELECT source_id FROM embedding_jobs WHERE source = 'chat'")).toEqual(['m-1']);
-    expect(read<number>(file, 'SELECT count(*) FROM deleted_chat_vector_rows')).toBe(1);
+    expect(read<number>(file, 'SELECT count(*) FROM deleted_chat_vector_rows')).toBe(2);
     expect(ids(file, 'SELECT id FROM schedules ORDER BY id')).toEqual(['sch-1']);
     expect(ids(file, 'SELECT id FROM media_refs ORDER BY id')).toEqual(['mr-1']);
     expect(ids(file, 'SELECT hash FROM media_blobs ORDER BY hash')).toEqual(['h']);
@@ -318,7 +326,7 @@ describe('guest adoption snapshot', () => {
     expect(ids(file, 'SELECT id FROM messages')).toEqual(['m-bot']);
     expect(read<number>(file, 'SELECT count(*) FROM messages_fts')).toBe(1);
     expect(ids(file, "SELECT source_id FROM embedding_jobs WHERE source = 'chat'")).toEqual(['m-bot']);
-    expect(read<number>(file, 'SELECT count(*) FROM deleted_chat_vector_rows')).toBe(1);
+    expect(read<number>(file, 'SELECT count(*) FROM deleted_chat_vector_rows')).toBe(2);
     expect(ids(file, 'SELECT id FROM schedules')).toEqual(['sch-bot']);
     expect(ids(file, 'SELECT id FROM media_refs ORDER BY id')).toEqual(['r-avatar', 'r-bot-file']);
     const db = createBetterSqliteDatabase(file, { readonly: true, fileMustExist: true });
@@ -326,6 +334,24 @@ describe('guest adoption snapshot', () => {
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally {
       db.close();
+    }
+  });
+
+  it('never carries the copies of group chats kept in partner sessions, whatever is picked', async () => {
+    for (const selection of [ALL, { ...ALL, tasks: false }, { ...ALL, partners: false }]) {
+      const file = freshDb();
+      seed(file);
+      seedPartner(file);
+      await pruneGuestAdoptionSnapshot(file, selection);
+      expect(read<number>(file, "SELECT count(*) FROM sessions WHERE id = 's-bot-group'")).toBe(0);
+      expect(read<number>(file, "SELECT count(*) FROM messages WHERE id = 'm-group'")).toBe(0);
+      expect(read<number>(file, "SELECT count(*) FROM messages_fts WHERE content MATCH 'fixture'")).toBe(0);
+      expect(read<number>(file, "SELECT count(*) FROM embedding_jobs WHERE source_id = 'm-group'")).toBe(0);
+      expect(read<number>(file, "SELECT count(*) FROM bot_session_links WHERE role = 'group'")).toBe(0);
+      if (selection.partners) {
+        expect(ids(file, "SELECT id FROM sessions WHERE source = 'bot'")).toEqual(['s-bot']);
+        expect(ids(file, 'SELECT id FROM bot_session_links')).toEqual(['l-1']);
+      }
     }
   });
 

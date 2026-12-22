@@ -69,6 +69,8 @@ const PARTNER_SOURCE = "source = 'bot'";
 
 const OWN_SOURCE = "(source IS NULL OR source <> 'bot')";
 
+const GROUP_CHAT_LANES = "id IN (SELECT session_id FROM bot_session_links WHERE role = 'group')";
+
 const NOT_ACCOUNT_CONTENT_MEDIA_REF_KINDS = ['integration-cache', 'profile-avatar'] as const;
 
 const TASK_ORIGIN_COLUMNS: readonly (readonly [string, string, string | null])[] = [
@@ -287,6 +289,11 @@ function prunedSessions(db: SnapshotDb, selection: GuestAdoptionDbSelection): Pr
   return splitByPartner(db, 'sessions', selection.tasks, selection.partners);
 }
 
+function groupChatLanes(db: SnapshotDb): PrunedRows | null {
+  if (!hasTable(db, 'sessions') || !hasTable(db, 'bot_session_links')) return null;
+  return hasColumn(db, 'bot_session_links', 'role') ? { where: GROUP_CHAT_LANES } : null;
+}
+
 function prunedSchedules(db: SnapshotDb, selection: GuestAdoptionDbSelection): PrunedRows | null {
   return splitByPartner(db, 'schedules', selection.schedules, selection.partners);
 }
@@ -345,8 +352,8 @@ function estimatePruneRows(db: SnapshotDb, selection: GuestAdoptionDbSelection):
       `SELECT count(*) AS n FROM media_refs WHERE ref_kind IN (${sqlList(removedMediaRefKinds(selection))})`,
     );
   }
-  const sessions = prunedSessions(db, selection);
-  if (sessions) {
+  for (const sessions of [groupChatLanes(db), prunedSessions(db, selection)]) {
+    if (!sessions) continue;
     total += countWhere(db, 'sessions', sessions.where) + countWhere(db, 'messages', messagesOf(sessions));
     total += countWhere(db, 'embedding_jobs', chatJobsOf(sessions));
   }
@@ -415,6 +422,8 @@ export async function pruneGuestAdoptionSnapshot(
     for (const table of NEVER_ADOPTED_TABLES) {
       if (hasTable(db, table)) await deleteInBatches(db, table, null, progress);
     }
+    const lanes = groupChatLanes(db);
+    if (lanes) await removeSessions(db, lanes, progress);
     const schedules = prunedSchedules(db, selection);
     if (schedules) await deleteInBatches(db, 'schedules', schedules.where, progress);
     if (!selection.projects) {
