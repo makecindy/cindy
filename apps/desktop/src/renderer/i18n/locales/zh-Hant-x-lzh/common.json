@@ -411,7 +411,10 @@
       "MIGRATION_EXTERNAL_LINK": "案中有連結指向目錄之外，或有尚不支援之連結鏈；來源檔案未改。",
       "MIGRATION_REQUIRES_REPOSITORY_ROOT": "Git 案之差事目錄，須為儲存庫根目錄。",
       "MIGRATION_SUBMODULE_UNSUPPORTED": "含 Git 子模組之案，暫不可移。",
-      "MIGRATION_NO_SPACE": "目標之機可用空間不足。",
+      "MIGRATION_NO_SPACE": "彼機餘地不足，請騰出空間再試。",
+      "MIGRATION_PEER_REJECTED": "彼機拒收此差事，請查彼機遙控之權再試。",
+      "MIGRATION_RELAY_BLOCKED": "自建中轉之設不容傳送附件，請核其配置，改用可傳附件之連接再試。",
+      "MIGRATION_OUTCOME_UNKNOWN": "此差事送達與否未明，請先於彼機查之，再試確認。",
       "MIGRATION_TARGET_MODEL_UNAVAILABLE": "目標之機無可供此差事引擎之模型，請先於彼機連供方。",
       "MIGRATION_UNSUPPORTED": "請將兩機之 Cindy 皆更新至可移差事之版。",
       "MIGRATION_TASK_QUEUED": "此差事有排隊之訊，請先畢之或移之，而後移差事。",
@@ -1543,7 +1546,10 @@
       "detachToNewWindow": "析為獨窗",
       "dropToMergeSlot": "釋手合入此窗",
       "dragToMergeHint": "釋手合 {{display}} 入目標窗",
-      "dragChildToMergeHint": "拖 {{display}} 至他窗頁籤欄以合"
+      "dragChildToMergeHint": "拖 {{display}} 至他窗頁籤欄以合",
+      "switchInputSource": "切遠端輸入法",
+      "localIme": "用本機輸入法",
+      "localImeHint": "預設徑用遠方之機輸入法。若遠端未備所需輸入法，可啟此項。"
     },
     "settingUnsupported": "此機端尚不支援此設定",
     "privacyScreen": "連時啟隱私畫面",
@@ -9057,6 +9063,19 @@
           "hint": "開之，則群中他人 @ 機器人亦得其答，用此群之項目與模型。其問至多以「自審」行之，有所作為者仍待汝許；汝自問者從此群之權柄。",
           "guard": "汝不言於群時，群眾連問滿 {{limit}} 次則暫止，待汝於群中 @ 機器人一言或點「復」。號令唯聽於汝。",
           "paused": "已暫止答群眾：彼連問 {{limit}} 次，汝皆未言於群。",
+          "guardUnlimited": "已設不限：汝雖不在群，亦恆答群眾，耗汝模型之限額不止。號令唯聽於汝。",
+          "limit": {
+            "label": "汝不在時至多連答",
+            "times": "{{limit}} 次",
+            "default": "{{limit}} 次（預設）",
+            "unlimited": "不限"
+          },
+          "unlimitedConfirm": {
+            "title": "不復限「{{name}}」群眾之問乎？",
+            "description": "汝不在群時，機器人亦恆答群眾，不自暫止，耗汝模型之限額不止。",
+            "confirm": "設為不限",
+            "cancel": "取消"
+          },
           "resume": "復",
           "chip": "群眾可問",
           "pausedChip": "群眾暫止",
@@ -20342,6 +20361,7 @@
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "此法器引擎不能用差事所在之機之工具，暫不可自他機行此差事。請易他引擎或模型。",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "此法器引擎唯行本機之差事，尚不可為他機所用。",
       "REMOTE_AGENT_RESUME_REJECTED": "運行模型之電腦無法續此差事。請由差事列表新建差事，複製所需內容以續。原差事及待發之訊皆保留。",
+      "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "此供方受近三十日用量之限，遠端呼叫已暫停。請於「遠端與分享」查看用量，調高或解除上限後再發。",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "此模型已達分享者所設之模型占比上限。請擇他可用之模型續之。",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "彼機未向君開放此供方或所擇模型。若為君之他機，於彼機為此供方開「許遠端呼叫」；若為他人所分享，請令機主於「遠端與分享」中調其開放之範圍。亦可易一模型。",
       "REMOTE_AGENT_FORK_FAILED": "行 Agent 之機未能自此開新差事。請再試，或易一訊再試。",

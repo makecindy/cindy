@@ -1382,6 +1382,38 @@ describe('Chat Server result delivery and refresh', () => {
     })));
   });
 
+  it('posts text, file and picture together and confirms only after the server stored the message', async () => {
+    const commit = vi.fn(), discard = vi.fn();
+    const attachments = [
+      { id: 'report', name: 'report.pdf', category: 'pdf' as const, mimeType: 'application/pdf', size: 9, url: null, path: '/fixture/report.pdf', ext: '.pdf' },
+      { id: 'chart', name: 'chart.png', category: 'image' as const, mimeType: 'image/png', size: 12, url: 'cindy-media://blobs/chart.png', path: '/fixture/chart.png', ext: '.png' },
+    ];
+    const media = attachments.map((attachment, index) => ({ type: 'media' as const,
+      mediaId: `80000000-0000-4000-8000-00000000000${index + 1}`, caption: attachment.name }));
+    deps.prepareAttachments = vi.fn(async () => ({ ok: true as const, attachments, commit, discard }));
+    const input = { groupId: roomId, text: 'both files', clientId: 'mixed-send-1', mentions: { all: false, botIds: [] }, attachments };
+    const posts = () => fixture.handle.mock.calls.filter(([route, method]) => route === `/conversations/${roomId}/messages` && method === 'POST');
+    fixture.upload.mockRejectedValueOnce(new Error('MEDIA_UPLOAD_FAILED'));
+    expect(await service.sendMessage(input)).toMatchObject({ ok: false });
+    expect(posts()).toHaveLength(0);
+    expect(discard).toHaveBeenCalledOnce();
+    expect(commit).not.toHaveBeenCalled();
+    const stored = Promise.withResolvers<void>();
+    fixture.upload.mockResolvedValue(media);
+    fixture.handle.mockImplementation(async (route, method) => {
+      if (route !== `/conversations/${roomId}/messages` || method !== 'POST') return response(route);
+      await stored.promise;
+      return { body: { id: '50000000-0000-4000-8000-000000000009' } };
+    });
+    const sending = service.sendMessage(input);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts().map(([, , body]) => body.content)).toEqual([[{ type: 'text', text: 'both files' }, ...media]]);
+    expect(commit).not.toHaveBeenCalled();
+    stored.resolve();
+    expect(await sending).toEqual({ ok: true, messageId: '50000000-0000-4000-8000-000000000009' });
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
   it.each(['changed', 'deleted'] as const)('replays an uncertain thread attachment POST after its source is %s', async source => {
     const attachment = { id: 'file', name: 'notes.md', category: 'text' as const,
       mimeType: 'text/markdown', size: 12, url: null, path: '/fixture/notes.md', ext: '.md' };

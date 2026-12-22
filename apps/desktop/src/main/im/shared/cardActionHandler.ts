@@ -93,7 +93,7 @@ export function createCardActionHandler(
   inbound?: ImRuntimePorts['runInbound'],
 ): (im: ChannelIM) => () => void {
   const runtime = readImRuntimePorts();
-  const { getTaskDefaults: getDesktopCcPrefs, resolveLenientSessionRoute, listPluginEngineViews } = runtime;
+  const { getTaskDefaults: getDesktopCcPrefs, resolveLenientSessionRoute, listPluginEngineViewsForAdmission } = runtime;
   const {
     applyPiImModelSelectionUnderLock, cancelPendingAgentSwitchForSession,
     clearPendingCredentialSwitchForSession, getPendingCredentialSwitchTarget,
@@ -307,7 +307,7 @@ export function createCardActionHandler(
         try {
           const engines = agentDeviceId
             ? await readImRuntimePorts().readRemotePluginEngines(agentDeviceId, true)
-            : listPluginEngineViews();
+            : await listPluginEngineViewsForAdmission(targetProviderId);
           const admitted = admitPluginEngineSwitchTarget(
             { providerId: targetProviderId, model: modelId, effort },
             engines,

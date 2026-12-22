@@ -4146,11 +4146,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       try {
         const index = captured.args.indexOf('--tools');
         const tools = index < 0 ? undefined : captured.args[index + 1];
-        if (mode === 'checkout') expect(tools).toBe('+bash,+edit,+write');
+        if (mode === 'checkout') expect(tools).toBe('+bash,+edit,+write,+read,+grep,+find,+ls');
         else if (mode === 'ordinary') expect(tools).toBeUndefined();
         else {
           expect(tools).toBeDefined();
-          for (const name of ['bash', 'edit', 'write', '+bash', '+edit', '+write']) expect(tools!.split(',')).not.toContain(name);
+          for (const name of ['bash', 'edit', 'write', '+bash', '+edit', '+write', '+read', '+grep', '+find', '+ls']) expect(tools!.split(',')).not.toContain(name);
         }
         expect(captured.requests).toContainEqual(expect.objectContaining({ type: 'switch_session', sessionPath: resumeFile }));
       } finally { await handle.close(); }

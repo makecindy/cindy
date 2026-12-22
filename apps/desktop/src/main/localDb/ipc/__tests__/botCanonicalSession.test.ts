@@ -88,7 +88,11 @@ vi.mock('electron-store', () => ({ default: class {
 const pluginEngineViews = vi.hoisted(() => ({ list: null as null | (() => unknown[]) }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc.js', async importOriginal => {
   const real = await importOriginal<typeof import('../../../maker-ipc/pluginEnginesIpc.js')>();
-  return { ...real, listPluginEngineViews: () => (pluginEngineViews.list ? pluginEngineViews.list() : real.listPluginEngineViews()) };
+  return {
+    ...real,
+    listPluginEngineViewsForAdmission: async (...args: Parameters<typeof real.listPluginEngineViewsForAdmission>) =>
+      pluginEngineViews.list?.() ?? real.listPluginEngineViewsForAdmission(...args),
+  };
 });
 vi.mock('../../../maker-ipc/appDefaultModelControl.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../../maker-ipc/appDefaultModelControl.js')>(),
