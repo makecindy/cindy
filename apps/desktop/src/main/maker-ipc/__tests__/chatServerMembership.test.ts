@@ -582,10 +582,15 @@ describe('Chat Server membership notices', () => {
       return previous(route, method, body);
     });
     const listing = service.listGroups();
-    await listStarted.promise;
-    const group = await service.getGroup(roomId);
-    expect(group.ok, group.ok ? undefined : group.message).toBe(true);
-    staleList.resolve({ body: [] });
+    try {
+      await listStarted.promise;
+      const group = await service.getGroup(roomId);
+      expect(group.ok, group.ok ? undefined : group.message).toBe(true);
+    } finally {
+      listStarted.resolve();
+      staleList.resolve({ body: [] });
+      await listing;
+    }
     expect(await listing).toMatchObject({ ok: true, groups: [] });
     await vi.advanceTimersByTimeAsync(0);
     expect(archiveGroupLanes).not.toHaveBeenCalled();
@@ -652,18 +657,22 @@ describe('Chat Server membership notices', () => {
       }),
       archiveGroupLanes: async (room: string) => { archived.push(room); await finishArchives.promise; },
     } as unknown as BotGroupChatServiceDeps);
-    for (let pass = 0; pass < 3; pass++) expect((await service.listGroups()).ok).toBe(true);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(reads).toHaveLength(4);
-    current = stillCurrent;
-    gate.resolve();
-    await vi.advanceTimersByTimeAsync(0);
     const expected = stillCurrent ? rooms.map(room => room.id).sort() : [];
-    expect(reads).toHaveLength(stillCurrent ? rooms.length : 4);
-    expect(cleared.sort()).toEqual(expected);
-    expect(archived).toHaveLength(stillCurrent ? 4 : 0);
-    finishArchives.resolve();
-    await vi.advanceTimersByTimeAsync(0);
+    try {
+      for (let pass = 0; pass < 3; pass++) expect((await service.listGroups()).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toHaveLength(4);
+      current = stillCurrent;
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toHaveLength(stillCurrent ? rooms.length : 4);
+      expect(cleared.sort()).toEqual(expected);
+      expect(archived).toHaveLength(stillCurrent ? 4 : 0);
+    } finally {
+      gate.resolve();
+      finishArchives.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+    }
     expect(archived.sort()).toEqual(expected);
   });
 
@@ -683,22 +692,117 @@ describe('Chat Server membership notices', () => {
       chatHistoryStore: () => ({ read: async () => undefined, prepareClear, write }),
       archiveGroupLanes,
     } as unknown as BotGroupChatServiceDeps);
-    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [] });
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(prepareClear).toHaveBeenCalledWith(roomId);
-    if (signal === 'event') {
-      fixture.sockets[0]!.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '2', changes: [
-        { type: 'membership.changed', entityId: roomId, data: { actorId: selfId, state: 'joined' } },
-      ] }));
-    } else {
-      remoteRooms.push({ id: roomId, state: 'joined', kind: 'group', archived: true, created_at: '2026-10-08T00:00:00Z' });
-      expect((await service.listGroups()).ok).toBe(true);
+    try {
+      expect(await service.listGroups()).toMatchObject({ ok: true, groups: [] });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(prepareClear).toHaveBeenCalledWith(roomId);
+      if (signal === 'event') {
+        fixture.sockets[0]!.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '2', changes: [
+          { type: 'membership.changed', entityId: roomId, data: { actorId: selfId, state: 'joined' } },
+        ] }));
+      } else {
+        remoteRooms.push({ id: roomId, state: 'joined', kind: 'group', archived: true, created_at: '2026-10-08T00:00:00Z' });
+        expect((await service.listGroups()).ok).toBe(true);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      version.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
     }
-    await vi.advanceTimersByTimeAsync(0);
-    version.resolve(true);
-    await vi.advanceTimersByTimeAsync(0);
     expect(write).not.toHaveBeenCalled();
     expect(archiveGroupLanes).not.toHaveBeenCalled();
+  });
+
+  it.each(['event', 'list', 'reconnect'])('cancels a queued leave event on rejoin without a subscription (%s)', async signal => {
+    lifecycle();
+    service.dispose();
+    const blockers = Array.from({ length: 4 }, (_, index) => roomId.slice(0, -1) + (index + 2));
+    const previous = fixture.handle.getMockImplementation()!;
+    const remoteRooms: unknown[] = [];
+    fixture.handle.mockImplementation((route, ...args) =>
+      route.startsWith('/conversations?') ? { body: remoteRooms } : previous(route, ...args));
+    const release = Promise.withResolvers<boolean>();
+    const prepareClear = vi.fn<(room: string) => Promise<boolean>>(() => release.promise);
+    const write = vi.fn(async () => {});
+    const archiveGroupLanes = vi.fn(async () => {});
+    service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+      listActiveCloudGroupLaneRoomIds: async () => remoteRooms.length ? [roomId] : blockers,
+      chatHistoryStore: () => ({ read: async () => undefined, prepareClear, write }),
+      archiveGroupLanes,
+    } as unknown as BotGroupChatServiceDeps);
+    const membership = async (state: 'left' | 'joined', cursor: string) => {
+      fixture.sockets[0]!.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor, changes: [
+        { type: 'membership.changed', entityId: roomId, data: { actorId: selfId, state } },
+      ] }));
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    try {
+      expect((await service.listGroups()).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(prepareClear.mock.calls.flat()).toEqual(blockers);
+      await membership('left', '1');
+      expect(fixture.forgetRoom).toHaveBeenCalledWith(roomId);
+      expect(prepareClear).not.toHaveBeenCalledWith(roomId);
+      if (signal === 'event') {
+        await membership('joined', '2');
+      } else {
+        remoteRooms.push({ id: roomId, state: 'joined', kind: 'group', archived: true, created_at: '2026-10-08T00:00:00Z' });
+        if (signal === 'list') {
+          expect((await service.listGroups()).ok).toBe(true);
+        } else {
+          const socket = fixture.sockets[0]!;
+          Object.defineProperty(socket, 'readyState', { value: 1 });
+          socket.emit('message', JSON.stringify({ type: 'ready' }));
+          await vi.advanceTimersByTimeAsync(0);
+        }
+      }
+    } finally {
+      release.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(prepareClear).not.toHaveBeenCalledWith(roomId);
+    expect(write).not.toHaveBeenCalledWith(roomId, null);
+    expect(archiveGroupLanes).not.toHaveBeenCalledWith(roomId, expect.any(Function));
+    expect(archiveGroupLanes).toHaveBeenCalledTimes(4);
+    await membership('left', '3');
+    expect(write).toHaveBeenCalledWith(roomId, null);
+    expect(archiveGroupLanes).toHaveBeenCalledWith(roomId, expect.any(Function));
+  });
+
+  it('keeps a newer leave cleanup when an older list returns joined', async () => {
+    lifecycle();
+    service.dispose();
+    const previous = fixture.handle.getMockImplementation()!;
+    const page = Promise.withResolvers<{ body: unknown[] }>();
+    const version = Promise.withResolvers<boolean>();
+    const prepareClear = vi.fn(() => version.promise);
+    const write = vi.fn(async () => {});
+    const archiveGroupLanes = vi.fn(async () => {});
+    service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+      chatHistoryStore: () => ({ read: async () => undefined, prepareClear, write }),
+      archiveGroupLanes,
+    } as unknown as BotGroupChatServiceDeps);
+    fixture.handle.mockImplementation((route, ...args) =>
+      route.startsWith('/conversations?') ? page.promise : previous(route, ...args));
+    const listing = service.listGroups();
+    try {
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fixture.urls.some(url => url.includes('/conversations?'))).toBe(true);
+      fixture.sockets[0]!.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '1', changes: [
+        { type: 'membership.changed', entityId: roomId, data: { actorId: selfId, state: 'left' } },
+      ] }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prepareClear).toHaveBeenCalledWith(roomId);
+      page.resolve({ body: [{ id: roomId, state: 'joined', kind: 'group', archived: true, created_at: '2026-10-08T00:00:00Z' }] });
+      expect((await listing).ok).toBe(true);
+    } finally {
+      page.resolve({ body: [] });
+      version.resolve(true);
+      await listing;
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(write).toHaveBeenCalledWith(roomId, null);
+    expect(archiveGroupLanes).toHaveBeenCalledWith(roomId, expect.any(Function));
   });
 
   it('abandons detached room cleanup when the owner changes during a history write', async () => {
@@ -723,10 +827,14 @@ describe('Chat Server membership notices', () => {
       }),
     } as unknown as BotGroupChatServiceDeps);
     const dissolving = service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } });
-    expect(await Promise.race([clearing.promise.then(() => true), dissolving])).toBe(true);
-    current = false;
-    finishWrite.resolve();
-    await dissolving;
+    try {
+      expect(await Promise.race([clearing.promise.then(() => true), dissolving])).toBe(true);
+      current = false;
+    } finally {
+      clearing.resolve();
+      finishWrite.resolve();
+      await dissolving;
+    }
     expect(archiveGroupLanes).not.toHaveBeenCalled();
   });
 
