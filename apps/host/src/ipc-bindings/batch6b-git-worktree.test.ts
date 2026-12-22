@@ -19,6 +19,7 @@ import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/m
 import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.ts';
 import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
 import { worktreeProbeMetrics } from '../../../desktop/src/main/worktree/worktreeProbeDemand.ts';
 import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
@@ -527,6 +528,251 @@ for (const state of ['unregistered folder', 'other repository', 'other linked ch
     assert.deepEqual(fingerprint(root), before);
   });
 }
+
+const closedDirectories = { timeout: 60_000, skip: process.platform === 'win32' || process.getuid?.() === 0 };
+
+async function closedParentFixture(context: TestContext) {
+  const base = await fixture(context);
+  const { t, root, db, git, invoke } = base;
+  const project = async (name: string) => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    git('-C', dir, 'init', '-b', 'main');
+    git('-C', dir, '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '--allow-empty', '-m', 'initial');
+    await drizzle(db).insert(recentWorkdirs).values({ path: dir, lastUsedAt: 1 });
+    return dir;
+  };
+  const close = (dir: string, mode = 0) => {
+    fs.mkdirSync(dir, { recursive: true });
+    t.after(() => fs.chmodSync(dir, 0o700));
+    fs.chmodSync(dir, mode);
+  };
+  const overview = async (dir: string, view = 'closed-parent-view') => {
+    const { status, body } = await invoke('worktree:storage-overview:v3', [true, false, view, dir, { forceRefresh: true }]);
+    assert.equal(status, 200, JSON.stringify(body));
+    return body.result;
+  };
+  return { ...base, project, close, overview };
+}
+
+test('Host marks an overview incomplete once when a managed folder cannot be entered, whatever it holds', closedDirectories, async context => {
+  const { profile, db, git, project, close, overview, invoke } = await closedParentFixture(context);
+  const expected = { repos: [], unavailableCount: 1, totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+  for (const holds of ['nothing', 'own', 'foreign', 'manual', 'two folders'] as const) {
+    const repo = await project('closed-' + holds.replace(' ', '-'));
+    const parent = path.join(repo, '.cindy-worktrees');
+    const checkout = path.join(parent, 'checkout');
+    db.prepare('INSERT INTO sessions (id, source, status, workspace_kind, working_dir, project_dir) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('session-' + path.basename(repo), DESKTOP_VISIBLE_SESSION_SOURCES[0], 'archived', 'project', repo, repo);
+    if (holds !== 'nothing') git('-C', repo, 'worktree', 'add', '--detach', checkout, 'main');
+    if (holds === 'own') db.prepare('UPDATE sessions SET worktree_path = ?, working_dir = ?, project_dir = ? WHERE id = ?').run(checkout, checkout, repo, 'session-idle');
+    if (holds === 'foreign') {
+      const file = path.join(profile, 'worktrees.json.bak');
+      const registry = JSON.parse(fs.readFileSync(file, 'utf8'));
+      registry.worktrees['session-c'] = { ...registry.worktrees['session-b'], sessionId: 'session-c', path: checkout, baseRepo: repo, quarantinePath: undefined };
+      fs.writeFileSync(file, JSON.stringify(registry));
+    }
+    close(parent, holds === 'manual' ? 0o600 : 0);
+    if (holds === 'two folders') close(path.join(repo, LEGACY_MANAGED_WORKTREE_DIR_NAME));
+    const before = fingerprint(path.join(repo, '.git'));
+    assert.deepEqual(await overview(repo), expected, holds);
+    const candidates = await invoke('worktree:cleanup-candidates:v3', [{ baseRepo: repo, viewId: 'closed-candidates', forceRefresh: true }]);
+    assert.equal(candidates.status, 200);
+    assert.deepEqual(candidates.body.result.items, [], holds);
+    assert.deepEqual(fingerprint(path.join(repo, '.git')), before);
+  }
+});
+
+test('Host keeps healthy worktrees unchanged beside a managed folder it cannot enter', closedDirectories, async context => {
+  const { repo, close, overview, invoke, read } = await closedParentFixture(context);
+  await overview(repo);
+  const open = await overview(repo);
+  const candidates = scannedItems((await read('cleanup-candidates', { baseRepo: repo })).items);
+  assert.equal(open.unavailableCount, undefined);
+  assert.equal(open.repos[0].idleCount, 1);
+  close(path.join(repo, LEGACY_MANAGED_WORKTREE_DIR_NAME));
+  const closed = await overview(repo);
+  assert.equal(closed.unavailableCount, 1);
+  const counts = (item: Record<string, unknown>) => [item.baseRepo, item.idleCount, item.safeCount, item.activeCount, item.candidateCount, item.safePaths];
+  assert.deepEqual(closed.repos.map(counts), open.repos.map(counts));
+  assert.deepEqual(scannedItems((await read('cleanup-candidates', { baseRepo: repo })).items), candidates);
+  for (const [channel, args] of [['worktree:storage-overview', []], ['worktree:storage-overview:v2', [true]]] as const) {
+    const legacy = await invoke(channel, [...args]);
+    assert.equal(legacy.status, 200, JSON.stringify(legacy.body));
+    assert.equal(legacy.body.result.unavailableCount, 1, channel);
+  }
+});
+
+test('Host does not mark an overview incomplete for other folders or for an unselected project', closedDirectories, async context => {
+  const { root, project, close, overview } = await closedParentFixture(context);
+  const states: Record<string, (repo: string, parent: string) => void> = {
+    absent: () => {},
+    open: (_repo, parent) => fs.mkdirSync(parent),
+    file: (_repo, parent) => fs.writeFileSync(parent, '', { mode: 0 }),
+    'link outside': (_repo, parent) => {
+      close(path.join(root, 'closed-outside'));
+      fs.symlinkSync(path.join(root, 'closed-outside'), parent);
+    },
+    'link inside': (repo, parent) => {
+      close(path.join(repo, 'closed-inside'));
+      fs.symlinkSync(path.join(repo, 'closed-inside'), parent);
+    },
+    'ordinary folder': repo => close(path.join(repo, 'private')),
+    'nested folder': (_repo, parent) => close(path.join(parent, 'private')),
+  };
+  for (const [state, prepare] of Object.entries(states)) {
+    const repo = await project('other-' + state.replace(' ', '-'));
+    prepare(repo, path.join(repo, '.cindy-worktrees'));
+    assert.equal((await overview(repo)).unavailableCount, undefined, state);
+  }
+  const unselected = await project('unselected');
+  close(path.join(unselected, '.cindy-worktrees'));
+  const selected = await project('selected');
+  assert.equal((await overview(selected)).unavailableCount, undefined);
+});
+
+test('Host treats only a denied managed folder as unchecked and stops waiting when the view is cancelled', { timeout: 60_000, skip: process.platform === 'win32' }, async context => {
+  const { t, project, overview, invoke } = await closedParentFixture(context);
+  const repo = await project('simulated');
+  const parent = path.join(repo, '.cindy-worktrees');
+  fs.mkdirSync(parent);
+  const lstat = fsp.lstat;
+  let respond: () => Promise<never>;
+  let checks = 0;
+  const mock = context.mock.method(fsp, 'lstat', (target: fs.PathLike, ...rest: unknown[]) => {
+    if (target !== parent + path.sep + '.') return Reflect.apply(lstat, fsp, [target, ...rest]);
+    checks += 1;
+    return respond();
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  for (const [code, count] of [['EACCES', 1], ['EPERM', 1], ['ENOENT', undefined], ['EIO', undefined], ['ETIMEDOUT', undefined]] as const) {
+    respond = () => Promise.reject(Object.assign(new Error('synthetic'), { code }));
+    checks = 0;
+    assert.equal((await overview(repo)).unavailableCount, count, code);
+    assert.equal(checks, 1, code);
+  }
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<never>();
+  t.after(() => release.reject(new Error('synthetic release')));
+  respond = () => { started.resolve(); return release.promise; };
+  const pending = overview(repo, 'cancelled-view');
+  await started.promise;
+  const cancelledAt = performance.now();
+  assert.equal((await invoke('worktree:storage-overview:v3', [true, true, 'cancelled-view', repo])).status, 200);
+  assert.deepEqual((await pending).repos, []);
+  assert.ok(performance.now() - cancelledAt < 3_000);
+});
+
+const simulatedDirectories = { timeout: 60_000, skip: process.platform === 'win32' };
+
+async function managedCheckFixture(context: TestContext) {
+  const base = await closedParentFixture(context);
+  const { t, root } = base;
+  const lstat = fsp.lstat;
+  const real = (target: fs.PathLike) => lstat.call(fsp, target) as Promise<fs.Stats>;
+  const state = { calls: [] as string[], active: 0, peak: 0, respond: real };
+  const mock = context.mock.method(fsp, 'lstat', async (target: fs.PathLike, ...rest: unknown[]) => {
+    const parts = path.relative(root, String(target)).split(path.sep);
+    if (parts.length !== 2 || !['.cindy-worktrees', LEGACY_MANAGED_WORKTREE_DIR_NAME].includes(parts[1])) {
+      return Reflect.apply(lstat, fsp, [target, ...rest]);
+    }
+    state.calls.push(String(target));
+    state.active += 1;
+    state.peak = Math.max(state.peak, state.active);
+    try { return await state.respond(target); } finally { state.active -= 1; }
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  let probes = 0;
+  const unrelated = () => runBoundedWorkdirOperation(root, 'synthetic-unrelated-' + probes++, 400, async () => 'available');
+  const allSlotsAvailable = async () => {
+    const release = Promise.withResolvers<void>();
+    const holders = [0, 1].map(index => {
+      const started = Promise.withResolvers<void>();
+      const finished = runBoundedWorkdirOperation(root, 'synthetic-holder-' + index, 5_000, () => {
+        started.resolve();
+        return release.promise;
+      });
+      return { finished, ready: Promise.race([started.promise, finished]) };
+    });
+    try { await Promise.all(holders.map(holder => holder.ready)); } finally { release.resolve(); }
+    await Promise.all(holders.map(holder => holder.finished));
+  };
+  const twoFolders = async (name: string) => {
+    const repo = await base.project(name);
+    for (const folder of ['.cindy-worktrees', LEGACY_MANAGED_WORKTREE_DIR_NAME]) fs.mkdirSync(path.join(repo, folder));
+    return repo;
+  };
+  return { ...base, state, real, unrelated, allSlotsAvailable, twoFolders };
+}
+
+for (const ending of ['timeout', 'cancellation'] as const) {
+  test(`Host leaves room for other directory checks when both managed folders hang, and stops after ${ending}`, simulatedDirectories, async context => {
+    const { t, state, real, unrelated, allSlotsAvailable, twoFolders, close, overview, invoke } = await managedCheckFixture(context);
+    const repo = await twoFolders('hanging');
+    const other = await twoFolders('hanging-other');
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    t.after(() => release.resolve());
+    state.respond = async target => { started.resolve(); await release.promise; return real(target); };
+    const startedAt = performance.now();
+    const pending = overview(repo, 'hanging-view');
+    await started.promise;
+    assert.equal(await unrelated(), 'available');
+    if (ending === 'cancellation') {
+      assert.equal((await invoke('worktree:storage-overview:v3', [true, true, 'hanging-view', repo])).status, 200);
+      assert.deepEqual((await pending).repos, []);
+    } else {
+      const followers = await Promise.all([pending, overview(repo, 'same-project-view'), overview(other, 'other-project-view')]);
+      assert.deepEqual(followers.map(item => item.unavailableCount), [undefined, undefined, undefined]);
+      assert.ok(performance.now() - startedAt < 8_000);
+      const later = performance.now();
+      assert.equal((await overview(other, 'later-view')).unavailableCount, undefined);
+      assert.ok(performance.now() - later < 3_000);
+    }
+    assert.equal(await unrelated(), 'available');
+    assert.equal(state.calls.length, 1);
+    state.respond = real;
+    release.resolve();
+    await allSlotsAvailable();
+    assert.equal(state.calls.length, 1);
+    close(path.join(other, LEGACY_MANAGED_WORKTREE_DIR_NAME));
+    if (process.getuid?.() !== 0) assert.equal((await overview(other, 'recovered-view')).unavailableCount, 1);
+    assert.equal(state.peak, 1);
+  });
+}
+
+test('Host checks managed folders one at a time across concurrent overviews without mixing their results', closedDirectories, async context => {
+  const { t, state, real, unrelated, twoFolders, close, overview, lifecycle } = await managedCheckFixture(context);
+  const open = await twoFolders('concurrent-open');
+  const denied = await twoFolders('concurrent-denied');
+  close(path.join(denied, LEGACY_MANAGED_WORKTREE_DIR_NAME));
+  const views = [open, denied, open, denied];
+  const arrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = lifecycle.browse.storageOverview;
+  let arrivals = 0;
+  lifecycle.browse.storageOverview = (...args) => {
+    arrivals += 1;
+    if (arrivals === views.length) arrived.resolve();
+    return original(...args);
+  };
+  t.after(() => { release.resolve(); lifecycle.browse.storageOverview = original; });
+  state.respond = async target => {
+    await release.promise;
+    assert.equal(await unrelated(), 'available');
+    return real(target);
+  };
+  const pending = Promise.all(views.map((repo, index) => overview(repo, 'concurrent-view-' + index)));
+  await Promise.race([arrived.promise, pending]);
+  assert.equal(arrivals, views.length);
+  assert.equal(state.calls.length, 1);
+  release.resolve();
+  const results = await pending;
+  assert.deepEqual(results.map(item => item.unavailableCount), [undefined, 1, undefined, 1]);
+  assert.equal(state.peak, 1);
+});
 
 test('Host measures only the registered local session worktree and shares the size cache', { timeout: 15_000 }, async t => {
   const { db, foreign, invoke, priorityCommands } = await fixture(t);
