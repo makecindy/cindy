@@ -1278,23 +1278,30 @@ function recoveryOperation(value: unknown): ReplayEntry['recovery'] {
 
 function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
   const first = entries.findLastIndex(entry => isUserReplayRole(entry.role)) + 1;
-  const latest = (kind: NonNullable<ReplayEntry['recovery']>) => entries.findLastIndex(
-    (entry, i) => i >= first && entry.recovery === kind,
-  );
-  const plan = latest('plan');
-  const edit = latest('edit');
-  const check = latest('check');
+  const plan = entries.findLastIndex((entry, i) => i >= first && entry.recovery === 'plan');
   type Pair = { call: number; result: number };
   const pairs = new Map<string, Pair | null>();
-  for (let i = first; i < entries.length; i++) {
+  for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!;
     const id = entry.record?.toolId;
     if (!id) continue;
+    if (i < first && entry.role === 'tool_result') {
+      pairs.delete(id);
+      continue;
+    }
     const pair = pairs.get(id);
     if (pair === undefined && entry.role === 'tool_use') pairs.set(id, { call: i, result: -1 });
     else if (pair && pair.result < 0 && entry.role === 'tool_result') pair.result = i;
     else pairs.set(id, null);
   }
+  const latest = (kind: 'edit' | 'check') => entries.findLastIndex((entry, i) => {
+    if (entry.recovery !== kind) return false;
+    if (i >= first) return true;
+    const pair = pairs.get(entry.record?.toolId ?? '');
+    return !!pair && pair.call === i && pair.result >= first;
+  });
+  const edit = latest('edit');
+  const check = latest('check');
   const priority = plan >= 0 ? [plan] : [];
   const evidence = new Set<Pair>();
   for (const call of [edit, check]) {
@@ -1307,7 +1314,7 @@ function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
   const lastFinished = new Map<'edit' | 'check', Pair>();
   let failure: Pair | undefined;
   for (const pair of pairs.values()) {
-    if (!pair || pair.result < 0) continue;
+    if (!pair || pair.result < first) continue;
     const operation = entries[pair.call]!.recovery;
     if (operation === 'edit' || operation === 'check') {
       if (pair.result > (lastFinished.get(operation)?.result ?? -1)) lastFinished.set(operation, pair);

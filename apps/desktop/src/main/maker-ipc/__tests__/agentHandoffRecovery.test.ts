@@ -147,6 +147,34 @@ describe('context overflow recovery', () => {
     expect(history).toMatch(/pnpm test limits[\s\S]*Updated cart\.ts[\s\S]*Cart failed[\s\S]*Limits passed/);
   });
 
+  const steer = {
+    role: 'user', content: 'Include a check for negative stock.', createdAt: 0,
+    agentMeta: { delivery: 'steer' },
+  };
+
+  it.each(['pnpm test limits', './ci/limits'])('pairs a failing %s across a steer without reviving completed work', command => {
+    const [start, finish] = tool('slow', 'Bash', { command }, { exitCode: 1, fullText: 'Negative stock failed' });
+    const history = replay(recover([plan, ...edit, start!, steer, ...verify, finish!]).handoff);
+    expect(history).toContain(command);
+    expect(history).toMatch(/id=slow\)[\s\S]*Include a check[\s\S]*3 passed[\s\S]*Negative stock failed/);
+    expect(history).not.toMatch(/Updated cart\.ts|Document behaviour/);
+  });
+
+  it('keeps the start and finish of writes still outstanding at a steer', () => {
+    const [start, finish] = tool('slow', 'Edit', { file_path: 'limits.ts' }, 'Updated limits.ts');
+    const history = replay(recover([start!, edit[0]!, steer, edit[1]!, ...verify, finish!]).handoff);
+    expect(history).toMatch(/limits\.ts[\s\S]*cart\.ts[\s\S]*Include a check[\s\S]*Updated cart\.ts[\s\S]*3 passed[\s\S]*Updated limits\.ts/);
+  });
+
+  it('allows IDs to be reused after completion but refuses two outstanding calls with the same ID', () => {
+    const previous = tool('check', 'Bash', { command: 'pnpm test old' }, { exitCode: 0, fullText: 'Old result' });
+    const current = replay(recover([...previous, steer, ...verify]).handoff);
+    expect(current).toContain('3 passed');
+    expect(current).not.toContain('Old result');
+    const ambiguous = replay(recover([previous[0]!, steer, ...verify]).handoff);
+    expect(ambiguous).not.toContain('3 passed');
+  });
+
   it('skips ambiguous or unpaired failures without losing the last matching result', () => {
     const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
     const other = tool('reused', 'Bash', { command: './ci/ambiguous' }, { exitCode: 1, fullText: 'Unrelated failure' });
