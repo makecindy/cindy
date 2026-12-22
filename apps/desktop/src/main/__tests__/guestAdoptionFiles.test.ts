@@ -334,4 +334,56 @@ describe('guest adoption files', () => {
     expect(fs.existsSync(owner('guest-adoption-copied-files.jsonl'))).toBe(false);
     expect(fs.existsSync(owner('guest-adoption-staging'))).toBe(false);
   });
+
+  it('stages read-only git objects and executable scripts inside buddy workspaces and cleans up cleanly', async () => {
+    for (const fallbackCopy of [false, true]) {
+      vi.restoreAllMocks();
+      const userData = root();
+      const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+      const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+      const gitObject = guest('bots', 'bot-1', 'workspace', '.git', 'objects', 'ab', 'cdef0123');
+      const strictReadOnly = guest('bots', 'bot-1', 'workspace', 'readonly.txt');
+      const scriptFile = guest('bots', 'bot-1', 'workspace', 'scripts', 'run.sh');
+      const roSubdir = guest('bots', 'bot-1', 'workspace', 'locked-dir');
+      const fileInRoSubdir = path.join(roSubdir, 'nested.txt');
+      write(gitObject, 'git-blob-bytes');
+      write(strictReadOnly, 'strict-ro');
+      write(scriptFile, '#!/bin/sh\necho ok\n');
+      write(fileInRoSubdir, 'inside-ro-dir');
+      fs.chmodSync(gitObject, 0o444);
+      fs.chmodSync(strictReadOnly, 0o400);
+      fs.chmodSync(scriptFile, 0o755);
+      fs.chmodSync(roSubdir, 0o555);
+      if (fallbackCopy) {
+        vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('fixture'), { code: 'EPERM' }));
+      }
+      try {
+        await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: false, partners: true });
+        const copiedGitObject = owner('bots', 'bot-1', 'workspace', '.git', 'objects', 'ab', 'cdef0123');
+        const copiedScript = owner('bots', 'bot-1', 'workspace', 'scripts', 'run.sh');
+        const copiedNested = owner('bots', 'bot-1', 'workspace', 'locked-dir', 'nested.txt');
+        expect(fs.readFileSync(copiedGitObject, 'utf8')).toBe('git-blob-bytes');
+        expect(fs.readFileSync(copiedScript, 'utf8')).toBe('#!/bin/sh\necho ok\n');
+        expect(fs.readFileSync(copiedNested, 'utf8')).toBe('inside-ro-dir');
+        if (process.platform !== 'win32') {
+          expect(fs.statSync(copiedGitObject).mode & 0o777).toBe(0o444);
+          expect(fs.statSync(copiedScript).mode & 0o777).toBe(0o755);
+        }
+
+        await discardGuestOwnerFileCopies(userData, 'owner-a');
+        expect(fs.existsSync(copiedGitObject)).toBe(false);
+        expect(fs.existsSync(copiedScript)).toBe(false);
+        expect(fs.existsSync(owner('guest-adoption-staging'))).toBe(false);
+
+        await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: false, partners: true });
+        await forgetGuestOwnerFileCopies(userData, 'owner-a');
+        expect(fs.existsSync(owner('guest-adoption-staging'))).toBe(false);
+        expect(fs.readFileSync(copiedGitObject, 'utf8')).toBe('git-blob-bytes');
+      } finally {
+        fs.chmodSync(roSubdir, 0o755);
+        fs.chmodSync(gitObject, 0o644);
+        fs.chmodSync(strictReadOnly, 0o644);
+      }
+    }
+  });
 });

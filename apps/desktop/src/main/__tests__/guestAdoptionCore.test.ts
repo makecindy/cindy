@@ -493,13 +493,153 @@ describe('resolveGuestAdoption', () => {
     expect(guestAdoptionDefersNativeTransfer(deps, OWNER)).toBe(false);
   });
 
-  it('does not block startup when the guest data cannot be inspected', async () => {
-    const { deps } = harness({
+  it('fails closed when guest data cannot be inspected instead of falling back to unfiltered adoption', async () => {
+    const malformed = harness({
       readDbSummary: () => {
         throw new Error('database disk image is malformed');
       },
     });
-    await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toEqual({ kind: 'not-applicable' });
+    await expect(resolveGuestAdoption(malformed.deps, OWNER, undefined)).rejects.toMatchObject({
+      step: 'inspect',
+      code: 'UNKNOWN',
+    });
+    await expect(resolveGuestAdoption(malformed.deps, OWNER, { observe: true })).resolves.toEqual({
+      kind: 'waiting',
+    });
+    expect(guestAdoptionDefersNativeTransfer(malformed.deps, OWNER)).toBe(true);
+    expect(guestAdoptionDefersNativeTransfer(malformed.deps, GUEST)).toBe(false);
+    expect(guestAdoptionDefersNativeTransfer(malformed.deps, '   ')).toBe(false);
+
+    const unreadableMemory = harness({
+      countMemoryFiles: () => {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      },
+    });
+    await expect(resolveGuestAdoption(unreadableMemory.deps, OWNER, undefined)).rejects.toMatchObject({
+      step: 'inspect',
+      code: 'EACCES',
+    });
+    expect(guestAdoptionDefersNativeTransfer(unreadableMemory.deps, OWNER)).toBe(true);
+
+    const unreadableClaim = harness({
+      readGuestDataOwner: () => ({ status: 'unreadable' }),
+    });
+    await expect(resolveGuestAdoption(unreadableClaim.deps, OWNER, undefined)).rejects.toMatchObject({
+      step: 'inspect',
+      code: 'UNKNOWN',
+    });
+    expect(guestAdoptionDefersNativeTransfer(unreadableClaim.deps, OWNER)).toBe(true);
+    await expect(resolveGuestAdoption(unreadableClaim.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'declined',
+    });
+    expect(unreadableClaim.deps.keepNativeSubscriptionsWithGuest).not.toHaveBeenCalled();
+
+    const unreadableRecord = harness({
+      readRecord: () => {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      },
+    });
+    await expect(resolveGuestAdoption(unreadableRecord.deps, OWNER, undefined)).rejects.toMatchObject({
+      step: 'inspect',
+      code: 'EACCES',
+    });
+    await expect(resolveGuestAdoption(unreadableRecord.deps, OWNER, { observe: true })).resolves.toEqual({
+      kind: 'waiting',
+    });
+    expect(guestAdoptionDefersNativeTransfer(unreadableRecord.deps, OWNER)).toBe(true);
+
+    let partialTargetPresent = true;
+    const interruptedLegacy = harness({
+      isDbEmpty: () => {
+        if (partialTargetPresent) throw new Error('file is not a database');
+        return true;
+      },
+      recoverDatabasePublication: vi.fn(async () => {
+        partialTargetPresent = false;
+        interruptedLegacy.files.delete(`/data/${OWNER}.db`);
+        return true;
+      }),
+    });
+    interruptedLegacy.files.add(`/data/${OWNER}.db`);
+    expect(guestAdoptionDefersNativeTransfer(interruptedLegacy.deps, OWNER)).toBe(true);
+    await expect(resolveGuestAdoption(interruptedLegacy.deps, OWNER, undefined)).resolves.toMatchObject({
+      kind: 'decision-required',
+    });
+    expect(interruptedLegacy.deps.recoverDatabasePublication).toHaveBeenCalledWith(OWNER);
+
+    const readableUncommittedTarget = harness({ isDbEmpty: () => false });
+    readableUncommittedTarget.files.add(`/data/${OWNER}.db`);
+    readableUncommittedTarget.files.add(`/data/${OWNER}.db.local-profile-copy-pending`);
+    expect(guestAdoptionDefersNativeTransfer(readableUncommittedTarget.deps, OWNER)).toBe(true);
+
+    const malformedPendingMarker = harness({
+      recoverDatabasePublication: vi.fn(async () => {
+        throw new Error('database copy pending marker is malformed');
+      }),
+    });
+    await expect(resolveGuestAdoption(malformedPendingMarker.deps, OWNER, undefined)).resolves.toEqual({
+      kind: 'not-applicable',
+    });
+    await expect(resolveGuestAdoption(malformedPendingMarker.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'not-applicable',
+    });
+    expect(malformedPendingMarker.records.has(OWNER)).toBe(false);
+
+    const ambiguousTarget = harness({
+      isDbEmpty: () => {
+        throw new Error('file is not a database');
+      },
+      recoverDatabasePublication: vi.fn(async () => false),
+    });
+    ambiguousTarget.files.add(`/data/${OWNER}.db`);
+    await expect(resolveGuestAdoption(ambiguousTarget.deps, OWNER, undefined)).resolves.toEqual({
+      kind: 'not-applicable',
+    });
+    await expect(resolveGuestAdoption(ambiguousTarget.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'not-applicable',
+    });
+    expect(ambiguousTarget.records.has(OWNER)).toBe(false);
+
+    const corruptExistingAccount = harness({
+      isDbEmpty: () => {
+        throw Object.assign(new Error('database disk image is malformed'), { code: 'SQLITE_CORRUPT' });
+      },
+    });
+    corruptExistingAccount.files.add(`/data/${OWNER}.db`);
+    await expect(resolveGuestAdoption(corruptExistingAccount.deps, OWNER, undefined)).resolves.toEqual({
+      kind: 'not-applicable',
+    });
+
+    const busyTarget = harness({
+      isDbEmpty: () => {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+      },
+    });
+    busyTarget.files.add(`/data/${OWNER}.db`);
+    await expect(resolveGuestAdoption(busyTarget.deps, OWNER, undefined)).rejects.toMatchObject({
+      step: 'inspect',
+      code: 'SQLITE_BUSY',
+    });
+    expect(guestAdoptionDefersNativeTransfer(busyTarget.deps, OWNER)).toBe(true);
+
+    const recoveryLocked = harness({
+      recoverDatabasePublication: vi.fn(async () => {
+        throw Object.assign(new Error('lock timeout'), { code: 'SQLITE_BUSY' });
+      }),
+    });
+    await expect(resolveGuestAdoption(recoveryLocked.deps, OWNER, undefined)).rejects.toMatchObject({
+      step: 'database',
+      code: 'SQLITE_BUSY',
+    });
+    await expect(resolveGuestAdoption(recoveryLocked.deps, OWNER, { observe: true })).resolves.toEqual({
+      kind: 'waiting',
+    });
+
+    const staleMarkerOnly = harness();
+    await expect(resolveGuestAdoption(staleMarkerOnly.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'declined',
+    });
+    expect(staleMarkerOnly.deps.recoverDatabasePublication).toHaveBeenCalledWith(OWNER);
   });
 
   it('lets the person opt out even when the guest content can no longer be read', async () => {

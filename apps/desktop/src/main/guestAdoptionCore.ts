@@ -76,6 +76,7 @@ export class GuestAdoptionStepError extends Error {
 }
 
 const RECORD_STATUSES: readonly GuestAdoptionRecordStatus[] = ['adopting', 'adopted', 'declined'];
+const DB_COPY_PENDING_SUFFIX = '.local-profile-copy-pending';
 const PROGRESS_STEP = 0.005;
 const SAFE_ERROR_CODE = /^(E[A-Z]{2,15}|SQLITE_[A-Z_]{2,40})$/;
 const KNOWN_ERRNO_CODES = [
@@ -162,6 +163,7 @@ function isCloudOwner(deps: GuestAdoptionCoreDeps, ownerId: string): boolean {
 
 function guestDataBelongsTo(deps: GuestAdoptionCoreDeps, ownerId: string): boolean {
   const claim = deps.readGuestDataOwner();
+  if (claim.status === 'unreadable') throw new GuestAdoptionStepError('inspect', 'UNKNOWN');
   return claim.status === 'unclaimed' || (claim.status === 'claimed' && claim.ownerId === ownerId);
 }
 
@@ -173,10 +175,31 @@ function ownsGuestData(deps: GuestAdoptionCoreDeps, ownerId: string): boolean {
   }
 }
 
-function targetHasContent(deps: GuestAdoptionCoreDeps, ownerId: string): boolean {
+const CORRUPT_SQLITE_CODES = new Set(['SQLITE_CORRUPT', 'SQLITE_NOTADB']);
+const CORRUPT_SQLITE_MESSAGE = /database disk image is malformed|file is not a database/i;
+const MALFORMED_PENDING_MARKER = /pending marker is malformed/i;
+
+function isConfirmedCorruptDbError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && CORRUPT_SQLITE_CODES.has(code)) return true;
+  const message = error instanceof Error ? error.message : '';
+  return CORRUPT_SQLITE_MESSAGE.test(message);
+}
+
+function targetHasContent(
+  deps: GuestAdoptionCoreDeps,
+  ownerId: string,
+  treatCorruptTargetAsContent: boolean,
+): boolean {
   const targetDb = deps.ownerDbPath(ownerId);
   if (deps.fileExists(targetDb)) {
-    if (deps.isOwnerDbOpen(ownerId) || !deps.isDbEmpty(targetDb)) return true;
+    if (deps.isOwnerDbOpen(ownerId)) return true;
+    try {
+      if (!deps.isDbEmpty(targetDb)) return true;
+    } catch (error) {
+      if (treatCorruptTargetAsContent && isConfirmedCorruptDbError(error)) return true;
+      throw error;
+    }
   }
   return deps.countMemoryFiles(ownerId) > 0;
 }
@@ -186,11 +209,15 @@ interface InspectedOffer {
   subscriptionsUnknown: boolean;
 }
 
-function inspectOffer(deps: GuestAdoptionCoreDeps, ownerId: string): InspectedOffer | null {
+function inspectOffer(
+  deps: GuestAdoptionCoreDeps,
+  ownerId: string,
+  treatCorruptTargetAsContent = false,
+): InspectedOffer | null {
   if (!isCloudOwner(deps, ownerId)) return null;
   if (readRecord(deps, ownerId)) return null;
   if (!guestDataBelongsTo(deps, ownerId)) return null;
-  if (targetHasContent(deps, ownerId)) return null;
+  if (targetHasContent(deps, ownerId, treatCorruptTargetAsContent)) return null;
   const guestDb = deps.ownerDbPath(deps.guestOwnerId);
   const db = deps.fileExists(guestDb)
     ? deps.readDbSummary(guestDb)
@@ -214,8 +241,13 @@ export function inspectGuestAdoptionOffer(
 
 export function guestAdoptionDefersNativeTransfer(deps: GuestAdoptionCoreDeps, ownerId: string): boolean {
   if (!isCloudOwner(deps, ownerId)) return false;
-  if (readRecord(deps, ownerId)) return true;
-  return inspectGuestAdoptionOffer(deps, ownerId) !== null;
+  try {
+    if (readRecord(deps, ownerId)) return true;
+    if (deps.fileExists(`${deps.ownerDbPath(ownerId)}${DB_COPY_PENDING_SUFFIX}`)) return true;
+    return inspectGuestAdoptionOffer(deps, ownerId) !== null;
+  } catch {
+    return true;
+  }
 }
 
 function normalizeSelection(
@@ -271,6 +303,16 @@ async function adoptDatabase(
   }
 }
 
+async function settleTargetPublication(deps: GuestAdoptionCoreDeps, ownerId: string): Promise<boolean> {
+  if (deps.isOwnerDbOpen(ownerId)) return true;
+  try {
+    return await deps.recoverDatabasePublication(ownerId);
+  } catch (error) {
+    if (error instanceof Error && MALFORMED_PENDING_MARKER.test(error.message)) return false;
+    if (error instanceof GuestAdoptionStepError) throw error;
+    throw new GuestAdoptionStepError('database', guestAdoptionFailureCode(error));
+  }
+}
 async function databaseCommitted(deps: GuestAdoptionCoreDeps, ownerId: string): Promise<boolean> {
   if (!(await deps.recoverDatabasePublication(ownerId))) return false;
   const targetDb = deps.ownerDbPath(ownerId);
@@ -352,7 +394,14 @@ export async function resolveGuestAdoption(
   if (!isCloudOwner(deps, ownerId)) return { kind: 'not-applicable' };
   const observe = isGuestAdoptionObserve(request);
   const decision = isGuestAdoptionObserve(request) ? undefined : request;
-  const record = readRecord(deps, ownerId);
+  let record: GuestAdoptionRecord | null;
+  try {
+    record = readRecord(deps, ownerId);
+  } catch (error) {
+    if (observe) return { kind: 'waiting' };
+    if (error instanceof GuestAdoptionStepError) throw error;
+    throw new GuestAdoptionStepError('inspect', guestAdoptionFailureCode(error));
+  }
   if (record?.status === 'declined') return { kind: 'declined' };
   if (record?.status === 'adopted' && record.selection) {
     const selection = record.selection;
@@ -381,6 +430,16 @@ export async function resolveGuestAdoption(
     await applyAdoption(deps, ownerId, record.selection, true, listener);
     return { kind: 'adopted' };
   }
+  let publicationClean: boolean;
+  try {
+    publicationClean = await settleTargetPublication(deps, ownerId);
+  } catch (error) {
+    if (observe) return { kind: 'waiting' };
+    throw error;
+  }
+  if (!publicationClean) {
+    return { kind: 'not-applicable' };
+  }
   if (decision?.accept === false) {
     writeRecord(deps, ownerId, 'declined');
     if (ownsGuestData(deps, ownerId)) deps.keepNativeSubscriptionsWithGuest(ownerId);
@@ -388,10 +447,11 @@ export async function resolveGuestAdoption(
   }
   let inspected: InspectedOffer | null;
   try {
-    inspected = inspectOffer(deps, ownerId);
+    inspected = inspectOffer(deps, ownerId, true);
   } catch (error) {
-    if (decision) throw new GuestAdoptionStepError('inspect', guestAdoptionFailureCode(error));
-    return { kind: 'not-applicable' };
+    if (observe) return { kind: 'waiting' };
+    if (error instanceof GuestAdoptionStepError) throw error;
+    throw new GuestAdoptionStepError('inspect', guestAdoptionFailureCode(error));
   }
   if (!inspected) return { kind: 'not-applicable' };
   if (!decision) return { kind: 'decision-required', offer: inspected.offer };

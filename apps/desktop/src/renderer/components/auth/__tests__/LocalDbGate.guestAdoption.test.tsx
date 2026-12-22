@@ -213,4 +213,40 @@ describe('LocalDbGate guest adoption', () => {
     }
     expect(screen.getByTestId('main-content')).toBeTruthy();
   });
+
+  it('retries an initial inspection failure without showing resuming progress or a false completion toast', async () => {
+    const { api } = stubElectronApi();
+    const retryDeferred = deferred<Awaited<ReturnType<EnsureReady>>>();
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: false, error: { code: 'GUEST_ADOPTION_FAILED', message: 'inspect failed' } })
+      .mockReturnValueOnce(retryDeferred.promise);
+    renderGate();
+    await flushAsync();
+    expect(screen.getByText('localDbGate.guestAdoption.failedTitle')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.retry' }));
+    expect(screen.queryByText('localDbGate.guestAdoption.resumingTitle')).toBeNull();
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(2, 'user-1');
+
+    await act(async () => { retryDeferred.resolve({ ready: true }); });
+    await flushAsync();
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
+
+  it('transitions from an initial inspection failure retry into the offer chooser when inspection recovers', async () => {
+    const { api } = stubElectronApi();
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: false, error: { code: 'GUEST_ADOPTION_FAILED', message: 'inspect failed' } })
+      .mockResolvedValueOnce({ ready: false, guestAdoption: OFFER });
+    renderGate();
+    await flushAsync();
+    expect(screen.getByText('localDbGate.guestAdoption.failedTitle')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.retry' }));
+    await flushAsync();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
 });
