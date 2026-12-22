@@ -6,7 +6,7 @@ import type { TaskCopySourceLink } from '../agent/wave4/taskSendCore.js';
 function notReady(): never { throw new Error('MIGRATION_HOST_NOT_READY'); }
 
 export function assembleTaskCopySource(
-  profile: string, input: Pick<BatchTwoPorts, 'engine' | 'records' | 'device' | 'drainTaskHistories' | 'taskLink' | 'taskVersion'>,
+  profile: string, input: Pick<BatchTwoPorts, 'engine' | 'records' | 'device' | 'drainTaskHistories' | 'taskLink' | 'taskVersion' | 'taskTurns'>,
   holdGeneration: () => number, background: TaskCopyBackground,
 ) {
   return createTaskCopySource({
@@ -26,8 +26,8 @@ export function assembleTaskCopySource(
       if (!maker) notReady();
       return {
         profile, device, version: input.taskVersion?.(),
-        busy: id => input.records.busy(id),
-        drain,
+        busy: id => input.records.busy(id) || !!input.taskTurns?.busy(id),
+        drain, turns: input.taskTurns,
         check() {
           if (engine !== input.engine() || maker !== engine.getMaker() || input.device() !== device)
             throw new Error('MIGRATION_OWNER_CHANGED');

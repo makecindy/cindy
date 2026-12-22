@@ -45,11 +45,12 @@ import { nativePluginUi, publishPluginUiControl } from '../mcp-apps/nativeRuntim
 import { releasePluginUiRegions } from '../mcp-apps/visibility.js';
 import { releasePluginAppearance } from '../mcp-apps/appearance.js';
 import { checkGhostSecret } from './runtime/ghostSecretCheck.js';
-import { PluginDeviceSync, supportsPluginAutomationHost, type AutomationHostSelectionChoice } from './deviceSyncSlot.js';
+import { PluginDeviceSync, supportsPluginAutomationHost } from './deviceSyncSlot.js';
 import { executePluginSettings, type AgentPluginOperation } from './agentPluginManagement.js';
 import { bindAgentPluginUninstall, createAgentPluginUninstallPreparer } from './agentPluginUninstall.js';
 import { pluginAutomationHostKey } from '../../shared/pluginIdentity.js';
-import { pluginAutomationAccount, type AutomationHostChoice } from '../device-link/pluginAutomationHost.desktop.js';
+import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
+import { createPluginAutomationHostAccess } from './pluginAutomationHostAccessCore.js';
 import { deviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
 import { RemotePluginPreferences } from './remotePluginPreferences.js';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
@@ -217,7 +218,7 @@ import {
   type Session,
   type WebContents,
 } from 'electron';
-import { capturePluginInteraction, createCardReplyOwnership, currentPendingSnapshot, currentPluginMedia, recordCurrentViewActivation, confirmPluginInteraction, pingPluginLogic, currentPluginInteractionGuard, runImmediatePluginInteraction, dispatchPluginPipe, isCurrentPluginInteraction, requireCurrentPluginInteraction, runPluginInteraction } from './pluginInteractionCommandsCore.js';
+import { capturePluginInteraction, createCardReplyOwnership, currentPendingSnapshot, currentPluginMedia, localCardActionReply, recordCurrentViewActivation, confirmPluginInteraction, pingPluginLogic, currentPluginInteractionGuard, runImmediatePluginInteraction, dispatchPluginPipe, isCurrentPluginInteraction, requireCurrentPluginInteraction, runPluginInteraction } from './pluginInteractionCommandsCore.js';
 import { createPluginWindowReplies, resolvePluginWindowReply } from './pluginWindowRepliesCore.js';
 import { captureLibraryRelocationReceipt, confirmLibraryDelete, captureLibrarySelection, finishLibraryRelocation, legacyLibraryReattachSelection, refreshPluginLibraryGrant, withCapturedLibraryLock, type LibraryGrantWriter } from './pluginLibraryCommandsCore.js';
 import type { IpcMainInvokeEvent } from 'electron';
@@ -964,8 +965,8 @@ import { getDirDepositVault, getSaveDepositVault, isPathInsideDir } from './dirD
 import { readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
 import {
   clearStalePluginPageActivityOnKeyChange,
+  readPluginSessionInstallationKey,
   resolvePluginSessionCleanupKey,
-  resolvePluginSessionInstallationKey,
 } from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
 import {
@@ -1058,7 +1059,6 @@ import {
 import { invalidateXaiBridgeAuth } from '../maker-host/xai-auth-invalidation-host.js';
 import {
   isModelDisabled,
-  isModelDisabledWithUniqueLegacyBasename,
   isProviderDisabled,
   type MediaCapability,
   type ProviderView,
@@ -1164,6 +1164,7 @@ import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { ghostSetupNavigationForAction } from './ghostSetupNavigation.js';
 import { assessPluginSetup, pluginSetupProbes, pluginOauthReauthSuggestion } from './pluginSetupService.js';
 import { resolveGatewayConnection } from '../model-access/gatewayConnection.js';
+import { pluginMediaModelAllowed } from '../model-access/pluginMediaModelPolicy.js';
 import { createPluginMediaRequester } from '../model-access/pluginMediaRequest.js';
 import { getVideoSettlementObserver } from '../usage/gatewayVideoSettlementObservation.js';
 import { isModelAccessReady, isModelAccessTransientlyUnavailable } from '../model-access/readiness.js';
@@ -1176,8 +1177,6 @@ import {
   supportsMediaCapability,
 } from '../model-access/mediaModels.js';
 import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
-import * as localDbSchema from '../localDb/schema.js';
-import { eq } from 'drizzle-orm';
 import { requireAppCapability } from '../appCapabilities.js';
 import {
   hasLegacyOwnerNamespaceClaim,
@@ -1783,11 +1782,16 @@ function getGhostFileOpenerSlot(): GhostFileOpenerSlot {
   return fileOpenerSlotSingleton;
 }
 
+export function listPluginFileOpeners(filePath: string) {
+  return getGhostFileOpenerSlot().list(filePath);
+}
+
 export function openFileWithPluginFileOpener(
   filePath: string,
   requestIsCurrent: () => boolean,
+  selectedInstanceId?: string,
 ): Promise<GhostFileOpenOutcome> {
-  return getGhostFileOpenerSlot().open(filePath, requestIsCurrent);
+  return getGhostFileOpenerSlot().open(filePath, requestIsCurrent, selectedInstanceId);
 }
 
 export async function listInstalledGhostsAsync(): Promise<InstalledGhost[]> {
@@ -3004,7 +3008,6 @@ export function getGhostRuntime(): GhostRuntime {
   return runtimeSingleton;
 }
 
-let primaryChoiceOpen = false;
 function getLoadedPluginVersion(ghost: InstalledGhost): string | null {
   return runtimeSingleton?.isRunningInstall(ghost) || nodeRuntimeBrokerSingleton?.isRunningInstall(ghost)
     ? ghost.manifest.version
@@ -3022,88 +3025,15 @@ export async function observeLoadedPluginVersion(ghost: InstalledGhost, current:
   return null;
 }
 
-async function accessPluginAutomationHost(
-  ghost: InstalledGhost,
-  key: string,
-  choice: AutomationHostSelectionChoice | null,
-  current: () => boolean,
-  confirm: boolean,
-) {
-    const account = pluginAutomationAccount(key, current);
-    let role: AutomationHostChoice;
-    try { role = await account.read(); }
-    catch (error) {
-      if ((error as { statusCode?: number }).statusCode === 404) return { ok: false, errorCode: 'AUTOMATION_SERVICE_PENDING' };
-      return { ok: false, errorCode: 'AUTOMATION_HOST_UNAVAILABLE' };
-    }
-    if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
-    const toHost = (selection: AutomationHostChoice) => ({
-      ...selection,
-      deviceId: selection.isPrimary ? getDeviceId() : selection.deviceId ?? null,
-    });
-    const previousHost = choice ? toHost(role) : undefined;
-    if (choice) {
-      if (choice.revision !== role.revision) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
-      const { targetDeviceId, targetDeviceName, clearAnyDevice, useThisDevice, revision } = choice;
-      const crossDevice = targetDeviceId !== undefined || clearAnyDevice === true;
-      const select = crossDevice
-        ? account.prepareCrossDeviceSelection(role, { targetDeviceId, clearAnyDevice })
-        : () => account.select(revision, useThisDevice);
-      if (!select) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
-      const parent = confirm ? getDeepLinkMainWindow() : null;
-      if ((confirm && (!parent || parent.isDestroyed())) || primaryChoiceOpen) return { ok: false, errorCode: 'HOST_NOT_READY' };
-      primaryChoiceOpen = true;
-      try {
-        if (confirm && parent) {
-          const messageKey = targetDeviceId
-            ? 'settings.ghosts.detail.automationHostSelectOther'
-            : clearAnyDevice
-              ? 'settings.ghosts.detail.automationHostClearCurrent'
-              : useThisDevice
-                ? 'settings.ghosts.detail.automationHostSelect'
-                : 'settings.ghosts.detail.automationHostClear';
-          const deviceLabel = targetDeviceName || targetDeviceId?.slice(0, 8) || '';
-          const message = t(messageKey).replace(/\{\{(device|name)\}\}/g,
-            (_, field: string) => field === 'device' ? deviceLabel : ghost.manifest.name);
-          const confirmed = await confirmInWindow(parent, {
-            title: message,
-            message,
-            confirmText: t('commonUi.confirmDialog.confirm'),
-            cancelText: t('commonUi.confirmDialog.cancel'),
-          });
-          if (!confirmed) return { ok: false, errorCode: 'CANCELLED' };
-        }
-        if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
-        try {
-          role = await select();
-        } catch (err) {
-          const statusCode = (err as { statusCode?: number }).statusCode;
-          if (statusCode === 409) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
-          if (crossDevice && statusCode === 400) {
-            return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
-          }
-          if (targetDeviceId !== undefined && statusCode === 403) {
-            return { ok: false, errorCode: 'TARGET_UNAVAILABLE' };
-          }
-          return { ok: false, errorCode: 'AUTOMATION_HOST_RESULT_UNKNOWN' };
-        }
-        if (!confirm) {
-          try {
-            role = await account.read();
-            if (!role.isPrimary) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
-          } catch { return { ok: false, errorCode: 'AUTOMATION_HOST_RESULT_UNKNOWN' }; }
-        }
-      } finally { primaryChoiceOpen = false; }
-    }
-    if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
-    if (getCurrentDbClientUserId() !== getActiveAppSession().dataOwnerId) return { ok: false, errorCode: 'HOST_NOT_READY' };
-    const schedules = localDbSchema.schedules;
-    const rows = await getDbClient().drizzle.select({ id: schedules.id, name: schedules.name, status: schedules.status })
-      .from(schedules).where(eq(schedules.primaryHostKey, key));
-    const localSchedule = rows.some(r => r.status === 'active') ? 'active' : rows.some(r => r.status === 'paused') ? 'paused' : rows.length ? 'expired' : 'none';
-    return { ok: true, ...toHost(role), localSchedule,
-      ...(!confirm ? { schedules: rows, ...(previousHost ? { previousHost } : {}) } : {}) };
-}
+const accessPluginAutomationHost = createPluginAutomationHostAccess({
+  account: pluginAutomationAccount,
+  async confirm(_ghost, dialog) {
+    const parent = getDeepLinkMainWindow();
+    if (!parent || parent.isDestroyed()) return null;
+    return confirmInWindow(parent, dialog);
+  },
+  t,
+});
 
 export async function executeAgentPluginOperation(
   ghost: InstalledGhost,
@@ -4515,14 +4445,7 @@ function getPluginMarketLedger(): PluginMarketLedger {
 }
 
 export function getPluginSessionInstallationKey(ghost: InstalledGhost): string | undefined {
-  return resolvePluginSessionInstallationKey(
-    ghost,
-    (target) => getPluginMarketLedger().lookupInstallationForAuthorization(target),
-    (dir) => {
-      const snapshot = readInstalledGhostManifestSnapshot(dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
-      return snapshot.ok ? snapshot.snapshot.rawManifestSha256 : null;
-    },
-  );
+  return readPluginSessionInstallationKey(ghost, getPluginMarketLedger);
 }
 
 export function getPluginSessionCleanupKey(ghost: InstalledGhost): string | undefined {
@@ -6701,21 +6624,11 @@ export function getGhostCindySlot(): GhostCindySlot {
       dispatchMediaRequest: createPluginMediaRequester({
         getSettlementObserver: getVideoSettlementObserver,
         getConnection: () => resolveGatewayConnection('xd'),
-        allowsModel: (model, operation) => {
-          const models = getXdGatewayModels();
-          const access = readModelDisableOverrides();
-          if (operation === 'audio.speech' || operation === 'audio.transcribe') {
-            const mode = operation === 'audio.speech' ? 'audio_speech' : 'audio_transcription';
-            const audioModels = models.filter(candidate => candidate.mode === mode);
-            return !isProviderDisabled(access, 'xd')
-              && audioModels.some(candidate => candidate.id === model && candidate.availability === 'available')
-              && !isModelDisabledWithUniqueLegacyBasename(access, 'xd', model, audioModels.map(candidate => candidate.id));
-          }
-          const kind = operation === 'image.generate' ? 'image' : 'video';
-          const capability = kind === 'image' ? 'image.generate' : 'video.generate';
-          return filterEnabledGatewayMediaModels(models, capability, access).some(candidate =>
-            candidate.id === model && isCatalogMediaModelVisible('xd', model, candidate.defaultEnabled, undefined, kind));
-        },
+        allowsModel: (model, operation) => pluginMediaModelAllowed({
+          models: getXdGatewayModels(),
+          overrides: readModelDisableOverrides(),
+          isVisible: (id, defaultEnabled, kind) => isCatalogMediaModelVisible('xd', id, defaultEnabled, undefined, kind),
+        }, model, operation),
         getGuide: model => fetchMediaInvocationGuide(model),
         prepareBilling: async input => (await import('../usage/gatewayMediaBilling.js')).prepareGatewayMediaBilling(input),
         send: outboundFetch,
@@ -11279,7 +11192,7 @@ export function registerGhostIpc(
     'ghosts:card:action', pluginCommand(() => undefined, async (event, callId: unknown, actionId: unknown, prompt?: unknown, formValues?: unknown, formChange?: unknown, modelSelection?: unknown) => {
       assertTrustedAppRendererEvent(event);
       const r = await cardTarget.run({}, () => getGhostCardActionDispatcher().dispatch(callId, actionId, prompt, undefined, formValues, formChange === true, undefined, modelSelection));
-      return { ok: r.ok };
+      return localCardActionReply(r);
     }),
   );
 

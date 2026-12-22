@@ -57,6 +57,33 @@ function allCallIds(text: string): string[] {
   return ids;
 }
 
+it('preserves numeric call IDs across JSONL round trips and compacted results', () => {
+  const text = [
+    userEntry('u0', [toolResult('call_0007')]),
+    assistantEntry('a1', [toolUse('call_9007199254740993')]),
+    userEntry('u1', [toolResult('call_9007199254740993')]),
+  ].join('\n') + '\n';
+  const result = normalizeClaudeJsonlToolIdsText(text);
+  expect(result.text).toBe(text);
+  expect(result.changed).toBe(false);
+});
+
+it('still pairs duplicate call IDs and offsets tool sequences in mixed histories', () => {
+  const text = [
+    assistantEntry('a1', [toolUse('call_42'), toolUse('Bash_42')]),
+    userEntry('u1', [toolResult('call_42'), toolResult('Bash_42')]),
+    assistantEntry('a2', [toolUse('call_42')]),
+    userEntry('u2', [toolResult('call_42')]),
+  ].join('\n');
+  const result = normalizeClaudeJsonlToolIdsText(text);
+  const entries = parseEntries(result.text);
+  expect(contentOf(entries[0]).map((block) => block.id)).toEqual(['call_42', 'Bash_x42']);
+  expect(contentOf(entries[1]).map((block) => block.tool_use_id)).toEqual(['call_42', 'Bash_x42']);
+  expect(contentOf(entries[2])[0].id).toBe('call_42_dup2');
+  expect(contentOf(entries[3])[0].tool_use_id).toBe('call_42_dup2');
+  expect(normalizeClaudeJsonlToolIdsText(result.text).changed).toBe(false);
+});
+
 describe('normalizeClaudeJsonlToolIdsText', () => {
   it('无 tool_use 的会话原样返回(同引用)', () => {
     const text = [

@@ -1433,6 +1433,7 @@
     "fit": "Sesuaikan dengan jendela",
     "display": "Monitor",
     "displayNumber": "Monitor {{number}}",
+    "displayNamed": "Monitor {{number}} ({{name}})",
     "followWindow": "Ikuti jendela aktif",
     "moveWindowHere": "Pindahkan jendela aktif ke sini",
     "windowOnDisplay": "Jendela di {{display}} · Beralih",
@@ -1539,7 +1540,22 @@
       "fixedHint": "Mengubah ukuran jendela hanya mengubah skala gambar. Resolusi semula dipulihkan saat koneksi terputus.",
       "applyResolution": "Terapkan resolusi",
       "windowResolutionHint": "Ubah ukuran jendela untuk menyesuaikan resolusi dan rasio layar jarak jauh. Resolusi semula dipulihkan saat koneksi terputus.",
-      "resolutionHint": "Perubahan resolusi memengaruhi monitor jarak jauh yang sebenarnya."
+      "resolutionHint": "Perubahan resolusi memengaruhi monitor jarak jauh yang sebenarnya.",
+      "displayWindowOpen": "Terbuka",
+      "openInNewWindow": "Jendela baru",
+      "openAllDisplays": "Buka semua monitor",
+      "openDisplayFailed": "Tidak dapat membuka jendela monitor",
+      "audioInOtherWindow": "Suara diputar di jendela lain untuk komputer ini",
+      "detachDisplayWindow": "Pisahkan {{display}} ke jendela baru",
+      "mergeAllDisplays": "Gabungkan semua ke jendela ini",
+      "mergeIntoWindow": "Gabung",
+      "dragToDetachHint": "Lepaskan untuk membuka {{display}} di jendela baru",
+      "confirmDisconnectAllHint": "Semua jendela layar yang dipisahkan akan ditutup dan koneksi desktop jarak jauh akan berakhir. Aplikasi di komputer akan tetap berjalan.",
+      "returnToMainWindow": "Gabung ke jendela utama",
+      "detachToNewWindow": "Pisahkan ke jendela baru",
+      "dropToMergeSlot": "Lepaskan untuk gabung di sini",
+      "dragToMergeHint": "Lepaskan untuk menggabungkan {{display}} ke jendela tujuan",
+      "dragChildToMergeHint": "Seret {{display}} ke bilah tab lain untuk menggabungkan"
     },
     "settingUnsupported": "Komputer ini belum mendukung pengaturan ini",
     "privacyScreen": "Penutup layar saat terhubung",
@@ -3621,6 +3637,11 @@
         "cancelButton": "Batal",
         "confirmCleanup": "Bersihkan {{size}}",
         "confirmCleanupNoSize": "Bersihkan",
+        "cleanupProtectionUnavailable": "Cindy tidak dapat memeriksa file yang masih digunakan. Coba bersihkan lagi nanti.",
+        "cleanupInterrupted": "Pembersihan dihentikan karena Cindy tidak dapat memeriksa file yang masih digunakan. Ruang yang dikosongkan {{size}}, {{skipped}} item dilewati. Coba lagi nanti.",
+        "cleanupTmpDone": "File sementara yang dihapus: {{removed}}.",
+        "cleanupTmpIncomplete": "File sementara yang dihapus: {{removed}}. Gagal dihapus: {{skipped}}. Coba lagi nanti.",
+        "cleanupPartial": "Ruang yang dikosongkan: {{size}}. Item yang gagal dibersihkan: {{skipped}}. Coba lagi nanti.",
         "cleanupDoneToast": "{{size}} dibebaskan",
         "cleanupFailed": "Pembersihan gagal",
         "cleanupResult": "Pembersihan selesai, {{size}} dibebaskan; {{skipped}} item dilewati dengan aman karena statusnya berubah",
@@ -5581,6 +5602,8 @@
         "codexResetCredits": "{{count}} kredit reset batas"
       },
       "localAccount": {
+        "usePi": "Gunakan login Pi lokal",
+        "piUnavailable": "Login Pi lokal tidak lagi tersedia. Masuk dengan Google untuk menyambungkan akun.",
         "useClaude": "Masuk dengan Claude Code",
         "unavailable": "Claude Code bawaan belum siap. Coba lagi sebentar lagi."
       },
@@ -8015,7 +8038,7 @@
             "requireMention": "Wajib @menyebut Cindy di grup",
             "requireMentionHint": "Jika diaktifkan, Cindy hanya membalas pesan grup yang menyebutnya dengan @, termasuk pesan dalam utas dan balasan langsung kepada Cindy. Obrolan pribadi tidak terpengaruh.",
             "alwaysUseThread": "Selalu balas di utas",
-            "alwaysUseThreadHint": "Jika aktif, Cindy memakai utas untuk setiap balasan. Jika nonaktif, Cindy membalas di tempat pesan dikirim tanpa membuka utas baru.",
+            "alwaysUseThreadHint": "Jika aktif, Cindy memakai utas untuk setiap balasan. Jika nonaktif, secara default Cindy membalas di tempat pesan dikirim tanpa mewajibkan utas.",
             "overrides": "Balasan utas per grup",
             "overrideCount_other": "{{count}} grup disesuaikan",
             "default": "Bawaan",
@@ -15585,6 +15608,7 @@
       "generate": "Buat Rekan",
       "modelRequired": "Pilih model yang tersedia di atas untuk melanjutkan.",
       "remoteDefaultModelRequired": "Atur model default yang tersedia untuk rekan di {{device}}, lalu coba lagi.",
+      "remoteModelSyncRequired": "Pengaturan model di {{device}} belum disinkronkan. Hubungkan aplikasi desktop dan coba lagi setelah sinkronisasi selesai.",
       "remoteCreateUnconfirmed": "Pembuatan di {{device}} belum terkonfirmasi. Coba lagi untuk membuka rekan yang sama.",
       "modelFollowsDefault": "Mengikuti model bawaan Rekan.",
       "modelForThisBot": "Pilihan ini hanya berlaku untuk Rekan ini.",
@@ -19461,6 +19485,7 @@
       "piManagerUnavailable": "Manajer Pi jarak jauh belum siap. Coba lagi nanti; jika terus gagal, pasang ulang Pi di “Pengaturan → Mesin jarak jauh”.",
       "piBundledNodeMissing": "Host jarak jauh belum punya runtime (Node.js). Buka “Pengaturan → Mesin jarak jauh”, bentangkan host tersebut, klik “Instal” di baris Claude Code atau Codex (sekaligus memasang Node.js), lalu buat tugas Pi.",
       "remoteCompactEncryptedContent": "Gagal merangkum konteks: model tidak bisa membaca konten terenkripsi di riwayat. Kelanjutan otomatis belum selesai; coba lagi untuk memulihkan.",
+      "inputItemLimit": "Permintaan ini berisi terlalu banyak item masukan. Buat tugas baru dengan hanya menyertakan informasi yang diperlukan untuk melanjutkan.",
       "contextOverflow": "Permintaan ini melebihi batas konteks model. Mulai tugas baru dengan tujuan dan informasi yang diperlukan untuk melanjutkan. Jika teks atau lampiran terlalu besar, kirim dalam beberapa bagian.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
@@ -19612,6 +19637,7 @@
       "revealImage": "Tampilkan gambar di direktori",
       "revealImageSidebar": "Tampilkan di penjelajah berkas",
       "openInBrowser": "Buka di browser",
+      "openWithPlugin": "Buka dengan {{name}}",
       "openWithApp": "Buka dengan aplikasi bawaan",
       "openWithAppFailed": "Gagal membuka",
       "saveAs": "Simpan sebagai…",
@@ -21032,10 +21058,10 @@
       "savedModel": {
         "loading": "Menghubungkan ke model pilihan…",
         "checkFailed": "Tidak dapat memeriksa model pilihan",
-        "engine": "Mesin pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "source": "Sumber pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "model": "Model pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "thisTaskOnly": "Model dipilih hanya untuk tugas ini"
+        "engine": "Mesin pilihan tidak tersedia. Pilih model lain.",
+        "source": "Sumber pilihan tidak tersedia. Pilih model lain.",
+        "model": "Model pilihan tidak tersedia. Pilih model lain.",
+        "recentEffortOnly": "Tingkat penalaran sebelumnya hanya berlaku untuk tugas ini"
       },
       "deviceStillLoading": "Perangkat jarak jauh masih dimuat. Tunggu sebentar.",
       "remoteDefaultsLoadFailed": "Gagal memuat pengaturan perangkat jarak jauh. Periksa koneksi; Cindy sedang mencoba lagi.",
@@ -29204,7 +29230,8 @@
       "markDone": "Tandai selesai",
       "markOpen": "Tandai belum ditangani",
       "openTask": "Buka tugas",
-      "recalled": "Pengirim menarik pesan ini."
+      "recalled": "Pengirim menarik pesan ini.",
+      "handleHere": "Tangani di komputer ini"
     },
     "note": {
       "person": "Cindy akan menanganinya di tugas untuk {{name}}.",
@@ -29229,7 +29256,7 @@
       "minutes": "{{n}} menit",
       "cap": "Batas otomatis per orang",
       "capValue": "{{n}} per jam",
-      "hint": "Hanya komputer ini yang menangani pesan, dan hanya berubah jika Anda menggantinya. Anda dapat mengatur tindakan saat pesan tiba untuk tiap orang."
+      "hint": "Balasan otomatis kembali ke komputer dan tugas yang mengirim pesan."
     },
     "mode": {
       "person": "Satu tugas per orang",
@@ -29275,6 +29302,7 @@
       "request": "Kirim permintaan",
       "requested": "Permintaan terkirim. Menunggu diterima",
       "already": "Anda sudah bisa saling berkirim pesan",
+      "incoming": "Mereka telah mengirim permintaan. Terima di Pesan.",
       "self": "Ini kode kartu Anda sendiri",
       "notFound": "Tidak ada yang memiliki kode kartu ini",
       "hint": "Kirim kode ini ke seseorang. Setelah ia mengirim permintaan, terima di Pesan."

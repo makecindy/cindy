@@ -3673,12 +3673,15 @@ export class AcpSession {
       if (decision === ABORTED || controller.signal.aborted) return { action: 'cancel' };
       const encoded = encodeAcpElicitationResponse(form, decision);
       if (encoded.action === 'accept' && decision.kind === 'ask_user_question') {
-        const clarifications = form.fields.flatMap((field) => {
+        const clarifications: { question: string; answer: string }[] = [];
+        for (const field of form.fields) {
           const answer = decision.answers[field.id] ?? decision.answers[field.questionText];
-          return typeof answer === 'string' && answer.trim()
-            ? [{ question: field.questionText, answer }]
-            : [];
-        });
+          if (typeof answer !== 'string' || !answer.trim()) continue;
+          const question = clarifications.length === 0
+            ? field.questionText
+            : field.questionWithoutMessage ?? field.questionText;
+          clarifications.push({ question, answer });
+        }
         if (clarifications.length > 0) {
           this.setAutoReviewIntent(
             composeAutoReviewIntentWithClarification(this.currentAutoReviewIntent, clarifications),

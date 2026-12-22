@@ -1,5 +1,6 @@
 import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
+import { getUserDataDir } from '../userDataPath.js';
 import path from 'node:path';
 import { release } from 'node:os';
 
@@ -65,7 +66,7 @@ function setRecordingActive(active: boolean): void {
 export function getAppShortcutStore(): AppShortcutStore {
   if (!storeSingleton) {
     storeSingleton = new AppShortcutStore({
-      getFilePath: () => path.join(app.getPath('userData'), APP_SHORTCUTS_FILE_NAME),
+      getFilePath: () => path.join(getUserDataDir(), APP_SHORTCUTS_FILE_NAME),
       platform: process.platform,
       linuxX11,
       osRelease: release(),

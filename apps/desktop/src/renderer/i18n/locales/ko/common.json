@@ -1421,6 +1421,7 @@
     "fit": "창에 맞춤",
     "display": "디스플레이",
     "displayNumber": "디스플레이 {{number}}",
+    "displayNamed": "디스플레이 {{number}} ({{name}})",
     "followWindow": "활성 창 따라가기",
     "moveWindowHere": "활성 창을 이 화면으로 이동",
     "windowOnDisplay": "{{display}}에 창이 있습니다 · 전환",
@@ -1527,7 +1528,22 @@
       "fixedHint": "창 크기를 변경하면 화면 배율만 바뀝니다. 연결을 끊으면 원래 해상도로 돌아갑니다.",
       "applyResolution": "해상도 적용",
       "windowResolutionHint": "창 크기를 조절하면 원격 화면의 해상도와 비율이 바뀝니다. 연결을 끊으면 원래 해상도로 돌아갑니다.",
-      "resolutionHint": "해상도를 변경하면 원격 컴퓨터의 실제 모니터에 적용됩니다."
+      "resolutionHint": "해상도를 변경하면 원격 컴퓨터의 실제 모니터에 적용됩니다.",
+      "displayWindowOpen": "열림",
+      "openInNewWindow": "새 창",
+      "openAllDisplays": "모든 디스플레이 열기",
+      "openDisplayFailed": "디스플레이 창을 열 수 없습니다",
+      "audioInOtherWindow": "소리는 이 컴퓨터의 다른 창에서 재생됩니다",
+      "detachDisplayWindow": "{{display}}을(를) 새 창으로 분리",
+      "mergeAllDisplays": "모두 이 창으로 합치기",
+      "mergeIntoWindow": "합치기",
+      "dragToDetachHint": "놓으면 {{display}}이(가) 새 창으로 열립니다",
+      "confirmDisconnectAllHint": "분리된 모든 디스플레이 창을 닫고 원격 데스크톱 연결을 종료합니다. 컴퓨터의 앱은 계속 실행됩니다.",
+      "returnToMainWindow": "메인 창으로 합치기",
+      "detachToNewWindow": "새 창으로 분리",
+      "dropToMergeSlot": "놓아서 이 창에 합치기",
+      "dragToMergeHint": "놓으면 {{display}}을(를) 대상 창에 합칩니다",
+      "dragChildToMergeHint": "{{display}}을(를) 다른 탭 표시줄로 끌어 합치기"
     },
     "settingUnsupported": "이 컴퓨터는 아직 이 설정을 지원하지 않습니다",
     "privacyScreen": "연결 중 프라이버시 화면 사용",
@@ -3586,6 +3602,11 @@
         "cancelButton": "취소",
         "confirmCleanup": "{{size}} 정리",
         "confirmCleanupNoSize": "정리",
+        "cleanupProtectionUnavailable": "사용 중인 파일을 확인할 수 없어 정리할 수 없습니다. 나중에 다시 시도하세요.",
+        "cleanupInterrupted": "사용 중인 파일을 확인할 수 없어 정리를 중지했습니다. {{size}}을 확보하고 {{skipped}}개 항목을 건너뛰었습니다. 나중에 다시 시도하세요.",
+        "cleanupTmpDone": "임시 파일 {{removed}}개를 삭제했습니다.",
+        "cleanupTmpIncomplete": "임시 파일 {{removed}}개를 삭제했고 {{skipped}}개는 삭제하지 못했습니다. 나중에 다시 시도하세요.",
+        "cleanupPartial": "{{size}}을 확보했습니다. {{skipped}}개 항목은 정리하지 못했습니다. 나중에 다시 시도하세요.",
         "cleanupDoneToast": "{{size}}를 확보했습니다",
         "cleanupFailed": "정리 실패",
         "cleanupResult": "정리 완료, {{size}}를 확보했습니다. {{skipped}}개 항목은 상태가 변경되어 안전하게 건너뛰었습니다",
@@ -5533,6 +5554,8 @@
         "codexResetCredits": "한도 초기화 크레딧 {{count}}장"
       },
       "localAccount": {
+        "usePi": "이 기기의 Pi 로그인 사용",
+        "piUnavailable": "이 기기의 Pi 로그인을 사용할 수 없습니다. Google 계정으로 로그인하세요.",
         "useClaude": "Claude Code로 로그인",
         "unavailable": "내장 Claude Code가 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요."
       },
@@ -7968,7 +7991,7 @@
             "requireMention": "그룹 채팅에서 @ 멘션이 있어야 응답",
             "requireMentionHint": "켜면 그룹 채팅에서 Cindy를 @ 멘션한 메시지에만 응답합니다. 스레드 메시지와 Cindy에게 직접 답장한 메시지에도 적용됩니다. 개인 채팅에는 영향을 주지 않습니다.",
             "alwaysUseThread": "항상 스레드에서 답장",
-            "alwaysUseThreadHint": "켜면 항상 스레드에서 답장합니다. 끄면 새 스레드를 만들지 않고 메시지가 온 위치에서 답장합니다.",
+            "alwaysUseThreadHint": "켜면 항상 스레드에서 답장합니다. 끄면 기본적으로 메시지가 온 위치에서 답장하며 스레드 사용을 강제하지 않습니다.",
             "overrides": "그룹별 스레드 답장 설정",
             "overrideCount_other": "그룹 {{count}}개 설정됨",
             "default": "기본값",
@@ -15532,6 +15555,7 @@
       "generate": "동반자 만들기",
       "modelRequired": "위에서 사용 가능한 모델을 선택한 후 계속해 주세요.",
       "remoteDefaultModelRequired": "{{device}}에서 사용할 수 있는 동반자 기본 모델을 설정한 후 다시 시도하세요.",
+      "remoteModelSyncRequired": "{{device}}의 모델 설정이 아직 동기화되지 않았습니다. 데스크톱 앱을 연결하고 동기화가 완료된 후 다시 시도하세요.",
       "remoteCreateUnconfirmed": "{{device}}에서 생성되었는지 확인할 수 없습니다. 같은 동반자를 열려면 다시 시도하세요.",
       "modelFollowsDefault": "동반자 기본 모델을 따릅니다.",
       "modelForThisBot": "이 선택은 이 동반자에게만 적용됩니다.",
@@ -19377,6 +19401,7 @@
       "piManagerUnavailable": "원격 Pi 관리자가 준비되지 않았습니다. 잠시 후 다시 시도하세요. 계속 실패하면 「설정 → 원격 머신」에서 Pi를 다시 설치하세요.",
       "piBundledNodeMissing": "원격 호스트에 런타임(Node.js)이 없습니다. 「설정 → 원격 머신」에서 호스트를 펼쳐 먼저 Claude Code 또는 Codex의 「설치」를 클릭하세요(Node.js가 함께 설치됨). 그런 다음 Pi 작업을 시작하세요.",
       "remoteCompactEncryptedContent": "모델이 기록의 암호화된 내용을 읽지 못해 컨텍스트 압축에 실패했습니다. 자동으로 이어가지 못했습니다. 다시 시도하여 복구할 수 있습니다.",
+      "inputItemLimit": "요청에 입력 항목이 너무 많습니다. 새 작업을 만들고 계속하는 데 필요한 정보만 포함하세요.",
       "contextOverflow": "이번 요청이 모델의 컨텍스트 한도를 초과했습니다. 새 작업에 목표와 계속 진행하는 데 필요한 정보를 입력하세요. 입력이나 첨부 파일이 크다면 나누어 보내세요.",
       "attachmentAccessDeniedTitle": "Cindy가 원본 첨부 파일을 읽을 수 없어 메시지가 전송되지 않았습니다.",
       "attachmentAccessDeniedRecovery": "다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
@@ -19528,6 +19553,7 @@
       "revealImage": "이미지 폴더 열기",
       "revealImageSidebar": "파일 브라우저에서 보기",
       "openInBrowser": "브라우저에서 열기",
+      "openWithPlugin": "{{name}}(으)로 열기",
       "openWithApp": "기본 앱으로 열기",
       "openWithAppFailed": "열지 못했습니다",
       "saveAs": "다른 이름으로 저장…",
@@ -20939,10 +20965,10 @@
       "savedModel": {
         "loading": "선택한 모델에 연결하는 중…",
         "checkFailed": "선택한 모델을 확인할 수 없습니다",
-        "engine": "선택한 엔진을 사용할 수 없습니다. 이 작업에 사용할 모델을 선택하세요.",
-        "source": "선택한 소스를 사용할 수 없습니다. 이 작업에 사용할 모델을 선택하세요.",
-        "model": "선택한 모델을 사용할 수 없습니다. 이 작업에 사용할 모델을 선택하세요.",
-        "thisTaskOnly": "선택한 모델은 이 작업에만 적용됩니다"
+        "engine": "선택한 엔진을 사용할 수 없습니다. 다른 모델을 선택하세요.",
+        "source": "선택한 소스를 사용할 수 없습니다. 다른 모델을 선택하세요.",
+        "model": "선택한 모델을 사용할 수 없습니다. 다른 모델을 선택하세요.",
+        "recentEffortOnly": "이전 추론 강도는 이 작업에만 적용됩니다"
       },
       "deviceStillLoading": "원격 기기가 아직 로딩 중입니다. 잠시 기다려 주세요",
       "remoteDefaultsLoadFailed": "원격 기기 설정을 불러오지 못했습니다. 연결을 확인하세요. Cindy가 다시 시도하고 있습니다.",
@@ -29083,7 +29109,8 @@
       "markDone": "처리됨으로 표시",
       "markOpen": "미처리로 표시",
       "openTask": "작업 열기",
-      "recalled": "보낸 사람이 이 메시지를 회수했습니다."
+      "recalled": "보낸 사람이 이 메시지를 회수했습니다.",
+      "handleHere": "이 컴퓨터에서 처리"
     },
     "note": {
       "person": "Cindy에게 맡기면 {{name}} 님의 작업에서 처리합니다.",
@@ -29108,7 +29135,7 @@
       "minutes": "{{n}}분",
       "cap": "1인당 자동 처리 한도",
       "capValue": "시간당 {{n}}회",
-      "hint": "이 컴퓨터에서만 처리하며, 직접 바꿀 때만 변경됩니다. 받은 뒤 동작은 사람마다 따로 설정할 수 있습니다."
+      "hint": "답장은 메시지를 보낸 컴퓨터와 작업으로 자동으로 돌아옵니다."
     },
     "mode": {
       "person": "사람마다 작업 하나",
@@ -29154,6 +29181,7 @@
       "request": "친구 요청",
       "requested": "요청함. 상대의 수락 대기 중",
       "already": "이미 서로 메시지를 보낼 수 있습니다",
+      "incoming": "상대방이 요청을 보냈습니다. 메시지에서 수락하세요",
       "self": "내 명함 코드입니다",
       "notFound": "이 명함 코드를 찾을 수 없습니다",
       "hint": "이 코드를 상대에게 보내세요. 상대가 요청하면 메시지에서 수락합니다."

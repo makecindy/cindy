@@ -28,6 +28,7 @@ import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
+import { limitSkillPromptDescriptions } from './skill-prompt-budget.js';
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
@@ -3715,13 +3716,19 @@ class CindyMcpGateway {
     const server = typeof record.server === 'string' ? this.resolveServerName(record.server) : null;
     const tool = server && typeof record.tool === 'string'
       ? this.tools.get(mcpGatewayKey(server, record.tool)) : undefined;
-    // Only the host plugin gateway is in scope. Other MCP tools retain their
-    // server-owned validation and the generic call_tool envelope diagnostics.
-    if (!tool || tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
+    if (!tool) return null;
+    const args = recordInput(record.args);
+    if (tool.serverName === 'cindy_helper' && tool.name === 'call_tool'
+      && args.name === 'send_to_session' && !Object.hasOwn(args, 'args') && Object.hasOwn(args, 'args2')
+      && !Object.hasOwn(recordInput(tool.inputSchema.properties), 'args2')) {
+      return 'Invalid send_to_session call: no message was sent. Received args.args2 instead of args.args. '
+        + 'Retry cindy_mcp_call_tool with the original parameters under the key "args" next to "name". '
+        + 'Keep the outer args unchanged.';
+    }
+    if (tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
     const schema = tool.inputSchema;
     const required = Array.isArray(schema.required)
       ? schema.required.filter((key): key is string => typeof key === 'string') : [];
-    const args = recordInput(record.args);
     const missing = required.filter(key => !Object.prototype.hasOwnProperty.call(args, key));
     if (missing.length === 0) return null;
     return 'Invalid ' + tool.serverName + '/' + tool.name + ' parameters: missing '
@@ -4369,7 +4376,7 @@ class CindyMcpGateway {
     return this.executeResolvedCall(resolved, signal);
   }
 
-  register(pi: any, options: { botMemoryFacade?: boolean } = {}): void {
+  register(pi: any, options: { botMemoryFacade?: boolean; directGhostCall?: boolean } = {}): void {
     // Aborted turns may approve a call that Pi never executes.
     pi.on?.('agent_end', () => { this.approvedDefinitions.clear(); });
     pi.on?.('tool_result', (event: any) => {
@@ -4478,7 +4485,7 @@ class CindyMcpGateway {
       });
     }
 
-    const ghostCall = this.resolveDirectGhostCall({});
+    const ghostCall = options.directGhostCall === false ? null : this.resolveDirectGhostCall({});
     if (ghostCall) {
       pi.registerTool({
         name: CINDY_GHOST_CALL_TOOL,
@@ -5216,12 +5223,18 @@ export default async function cindyBridge(piApi: any) {
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
   const taskSystemPromptFile = process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
+  const limitSkillPromptDescriptions = ${limitSkillPromptDescriptions.toString()};
   // switch_session reloads extensions. Keep the launch path in this Pi only;
   // shell environments and independent subagents strip it before spawning.
   const taskSystemPrompt = taskSystemPromptFile ? readFileSync(taskSystemPromptFile, 'utf8') : '';
   if (taskSystemPrompt) pi.on('before_agent_start', (event: any) => ({
     systemPrompt: event.systemPrompt + '\n\n' + taskSystemPrompt,
   }));
+  pi.on('before_agent_start', (event: any) => {
+    const systemPrompt = typeof event.systemPrompt === 'string' ? event.systemPrompt : '';
+    const limited = limitSkillPromptDescriptions(systemPrompt);
+    return limited === undefined ? undefined : { systemPrompt: limited };
+  });
   if (localHostToolsOnly) {
     const allowed = new Set(['cindy_mcp_list_tools', 'cindy_mcp_call_tool']);
     const isolate = () => pi.setActiveTools([...allowed]);
@@ -5265,7 +5278,7 @@ export default async function cindyBridge(piApi: any) {
         const raw = await ctx.ui.input('cindy:provider-refresh', JSON.stringify({ nonce }));
         let inspect = false;
         let toolRequest;
-        let mcpSync: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean } | undefined;
+        let mcpSync: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean } | undefined;
         let mcpSyncEnv: Record<string, string> | undefined;
         try {
           const request = JSON.parse(raw);
@@ -5659,7 +5672,7 @@ export default async function cindyBridge(piApi: any) {
     googleMergeRejectedRecovery = filtered.googleMerge;
     return { messages: filtered.messages };
   });
-  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
+  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
   const finalizeSubagentControlEcho = createSubagentControlEchoFinalizer();
@@ -6362,7 +6375,7 @@ export default async function cindyBridge(piApi: any) {
   // ── MCP 桥 ────────────────────────────────────────────────────────────────
   const raw = process.env.CINDY_PI_MCP_BRIDGE;
   if (!raw) return;
-  let cfg: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean };
+  let cfg: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean };
   try {
     cfg = JSON.parse(raw);
   } catch {
@@ -6422,7 +6435,7 @@ export default async function cindyBridge(piApi: any) {
   }));
   if (servers.length > 0) {
     try {
-      mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true });
+      mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true, directGhostCall: cfg.directGhostCall !== false });
       syncMcpGateway = async (nextCfg, nextEnv) => {
         const incomingEnv = nextEnv ?? {};
         const nextSecretNames = new Set<string>();
@@ -6454,12 +6467,15 @@ export default async function cindyBridge(piApi: any) {
           mcpServerFingerprints.delete(existingName);
           mcpTrackedServerNames.delete(existingName);
         }
+        const nextDirectGhostCall = typeof nextCfg.directGhostCall === 'boolean'
+          ? nextCfg.directGhostCall : cfg.directGhostCall !== false;
         const nextBotMemoryFacade = typeof nextCfg.botMemoryFacade === 'boolean'
           ? nextCfg.botMemoryFacade : cfg.botMemoryFacade === true;
         process.env.CINDY_PI_MCP_BRIDGE = JSON.stringify({
           token: nextToken,
           servers: deduped,
           ...(nextBotMemoryFacade ? { botMemoryFacade: true } : {}),
+          ...(nextDirectGhostCall === false ? { directGhostCall: false } : {}),
         });
         const failedServers: string[] = [];
         await Promise.all(deduped.map(async (server) => {

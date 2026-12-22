@@ -1852,6 +1852,42 @@ describe('Provider pre-send link recovery', () => {
 });
 
 describe('pending catalog recovery', () => {
+  it('keeps catalog refresh off a recovering peer and resumes it once after control returns', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = transport.clients[0];
+      const peer = 'catalog-recovery';
+      let recovering = true;
+      client.needsLinkRecovery = id => id === peer && recovering;
+      client.openLink.mockImplementation(async () => { recovering = false; return accepted(supported); });
+      client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+      });
+      const refresh = (src: string) => client.frame({ v: 1, kind: 'push', src, dst: 'mobile',
+        payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+      const channels = (id: string) => client.invoke.mock.calls.filter(([dst]) => dst === id).map(([, payload]) => payload.channel);
+      await act(async () => {
+        refresh(peer);
+        refresh('catalog-neighbor');
+        await vi.advanceTimersByTimeAsync(10_050);
+        refresh(peer);
+        await vi.advanceTimersByTimeAsync(10_050);
+      });
+      expect(channels(peer)).toEqual([]);
+      expect(channels('catalog-neighbor')).toHaveLength(4);
+      expect(client.openLink).not.toHaveBeenCalled();
+      await act(async () => { await context.invoke(peer, 'maker:send', []); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+      expect(channels(peer).filter(channel => channel === 'maker:send')).toHaveLength(1);
+      expect(channels(peer).filter(channel => channel === 'maker:provider:list')).toHaveLength(1);
+      expect(channels(peer).filter(channel => channel === 'maker:get-capabilities')).toHaveLength(3);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(channels(peer)).toHaveLength(5);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['relay reconnect', 'peer timeout'] as const)('refreshes mounted model groups after %s without clearing them', async (recovery) => {
     vi.useFakeTimers();
     const deviceId = 'model-groups-' + recovery.replace(' ', '-');

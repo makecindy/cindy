@@ -44,13 +44,15 @@ describe('all Claude routes share the 400K daily context default', () => {
   it('defaults 1M Anthropic subscription models to 400K while keeping 200K models and 1M capacity intact', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     setAnthropicDiscoveredModels([
+      { id: 'claude-opus-5-6', name: 'Opus 5.6', contextWindow: 1_000_000, efforts: [], defaultEffort: null, discoveredMetadata: {} },
+      { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', contextWindow: 1_000_000, efforts: [], defaultEffort: null, discoveredMetadata: {} },
       { id: 'claude-opus-5-5', name: 'Opus 5.5', contextWindow: 1_000_000, efforts: [], defaultEffort: null, discoveredMetadata: {} },
       { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', contextWindow: 1_000_000, efforts: [], defaultEffort: null, discoveredMetadata: {} },
       { id: 'claude-opus-4-6', name: 'Opus 4.6', contextWindow: 1_000_000, efforts: [], defaultEffort: null, discoveredMetadata: {} },
       { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6', contextWindow: 1_000_000, efforts: [], defaultEffort: null, discoveredMetadata: {} },
       { id: 'claude-haiku-4-5', name: 'Haiku 4.5', contextWindow: 200_000, efforts: [], defaultEffort: null, discoveredMetadata: {} },
     ]);
-    for (const id of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-4-6', 'claude-sonnet-4-6']) {
+    for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-4-6', 'claude-sonnet-4-6']) {
       expect(row('claude-code', id, 'anthropic')).toMatchObject({
         contextWindow: 400_000,
         contextWindowMax: 1_000_000,

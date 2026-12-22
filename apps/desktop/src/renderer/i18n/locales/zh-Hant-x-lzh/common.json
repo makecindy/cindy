@@ -1421,6 +1421,7 @@
     "fit": "適視窗",
     "display": "顯示器",
     "displayNumber": "顯示器 {{number}}",
+    "displayNamed": "顯示器 {{number}} ({{name}})",
     "followWindow": "隨窗換屏",
     "moveWindowHere": "移此窗至本屏",
     "windowOnDisplay": "窗在 {{display}} · 前往",
@@ -1527,7 +1528,22 @@
       "fixedHint": "設後拖曳窗緣，僅縮放畫面。斷開連線，遠端復原。",
       "applyResolution": "設定解析度",
       "windowResolutionHint": "拖曳窗緣，遠端之解析度與縱橫比隨之而變。斷開連線，遠端螢幕復原。",
-      "resolutionHint": "改解析度，將及遠端之實際顯示器。"
+      "resolutionHint": "改解析度，將及遠端之實際顯示器。",
+      "displayWindowOpen": "已啟",
+      "openInNewWindow": "另窗",
+      "openAllDisplays": "盡啟諸顯示器",
+      "openDisplayFailed": "未能啟此顯示器窗",
+      "audioInOtherWindow": "聲由彼機他窗所出",
+      "detachDisplayWindow": "析 {{display}} 另啟一窗",
+      "mergeAllDisplays": "悉合歸此窗",
+      "mergeIntoWindow": "合歸",
+      "dragToDetachHint": "釋手則新窗啟 {{display}}",
+      "confirmDisconnectAllHint": "並閉諸分屏之窗而止遠控，彼機諸器仍自運行。",
+      "returnToMainWindow": "合歸主窗",
+      "detachToNewWindow": "析為獨窗",
+      "dropToMergeSlot": "釋手合入此窗",
+      "dragToMergeHint": "釋手合 {{display}} 入目標窗",
+      "dragChildToMergeHint": "拖 {{display}} 至他窗頁籤欄以合"
     },
     "settingUnsupported": "此機端尚不支援此設定",
     "privacyScreen": "連時啟隱私畫面",
@@ -3586,6 +3602,11 @@
         "cancelButton": "罷",
         "confirmCleanup": "清 {{size}}",
         "confirmCleanupNoSize": "清之",
+        "cleanupProtectionUnavailable": "未能查明諸檔所用，暫緩清理。請稍後再試。",
+        "cleanupInterrupted": "未明諸檔所用，清理已止。已騰出 {{size}}，略過 {{skipped}} 項。請稍後再試。",
+        "cleanupTmpDone": "已清臨時檔 {{removed}} 個。",
+        "cleanupTmpIncomplete": "已清臨時檔 {{removed}} 個，尚餘 {{skipped}} 個未清。請稍後再試。",
+        "cleanupPartial": "已騰出 {{size}}，尚有 {{skipped}} 項未清。請稍後再試。",
         "cleanupDoneToast": "已釋 {{size}}",
         "cleanupFailed": "清理未成",
         "cleanupResult": "清理已畢，釋 {{size}}；{{skipped}} 項因狀態有變，已安然略過",
@@ -5533,6 +5554,8 @@
         "codexResetCredits": "限額重計之券 {{count}} 張"
       },
       "localAccount": {
+        "usePi": "用此機 Pi 登入",
+        "piUnavailable": "此機 Pi 登入之憑證已不可用，可用 Google 名籍登入。",
         "useClaude": "以 Claude Code 登門",
         "unavailable": "內建 Claude Code 尚未就緒，請稍候再試。"
       },
@@ -7968,7 +7991,7 @@
             "requireMention": "群中須 @ 始答",
             "requireMentionHint": "啟之，群中須 @ Cindy 始答，題中之言、徑答 Cindy 者亦然。私語如故。",
             "alwaysUseThread": "皆以話題答",
-            "alwaysUseThreadHint": "啟之，答必入話題。閉之，隨發處而答，不另啟話題。",
+            "alwaysUseThreadHint": "啟之，答必入話題。閉之，常隨發處而答，不強啟話題。",
             "overrides": "分群定話題應答",
             "overrideCount_other": "已設 {{count}} 群",
             "default": "預設",
@@ -15532,6 +15555,7 @@
       "generate": "造同伴",
       "modelRequired": "請於上方擇可用模型，乃續。",
       "remoteDefaultModelRequired": "請於「{{device}}」先擇同伴可用之預設模型，再試。",
+      "remoteModelSyncRequired": "「{{device}}」之模型設定尚未同步。請接通桌面端，待同步後再試。",
       "remoteCreateUnconfirmed": "「{{device}}」建伴與否未明。可重試，以啟原同伴。",
       "modelFollowsDefault": "從同伴預設模型。",
       "modelForThisBot": "此擇僅用於此同伴。",
@@ -19368,6 +19392,7 @@
       "piManagerUnavailable": "遠端 Pi 管理器未就緒，請稍後再試；若屢敗，請至「規制 → 遠端機器」重裝 Pi。",
       "piBundledNodeMissing": "遠端缺執行環境（Node.js）。請至「規制 → 遠端機器」展該主機，先於 Claude Code 或 Codex 列點「安裝」（附帶 Node.js），再立 Pi 差事。",
       "remoteCompactEncryptedContent": "整理上下文未成：模型不能讀舊事中之加密內容。自動接續未竟，可再試以復之。",
+      "inputItemLimit": "所傳條目過多。可另起一事，惟錄所需。",
       "contextOverflow": "此請已逾模型上下文之限。可另立任務，述其所求，附所需之要。若輸入或附件過大，可分次發送。",
       "attachmentAccessDeniedTitle": "Cindy 不能讀來源附件，訊未遣出。",
       "attachmentAccessDeniedRecovery": "請將卷另存至「下載」或他可存取之卷匣，移除原附件，再以附件鈕加入副本後遣之。",
@@ -19519,6 +19544,7 @@
       "revealImage": "開圖所在目錄",
       "revealImageSidebar": "於卷瀏覽器中示之",
       "openInBrowser": "於瀏覽器開",
+      "openWithPlugin": "以 {{name}} 開之",
       "openWithApp": "以預設應用開之",
       "openWithAppFailed": "開之未成",
       "saveAs": "另存…",
@@ -20939,10 +20965,10 @@
       "savedModel": {
         "loading": "方連所擇模型…",
         "checkFailed": "未能察所擇模型",
-        "engine": "所擇引擎不可用，請為此務另擇模型",
-        "source": "所擇來源不可用，請為此務另擇模型",
-        "model": "所擇模型不可用，請為此務另擇模型",
-        "thisTaskOnly": "所擇模型僅用於此務"
+        "engine": "所擇引擎不可用，請另擇模型",
+        "source": "所擇來源不可用，請另擇模型",
+        "model": "所擇模型不可用，請另擇模型",
+        "recentEffortOnly": "舊思考深度僅用於此務"
       },
       "deviceStillLoading": "遠端裝置猶方載，請稍候",
       "remoteDefaultsLoadFailed": "不能讀遠端裝置之配置。請察連線，Cindy 方再試。",
@@ -29083,7 +29109,8 @@
       "markDone": "標為已理",
       "markOpen": "標為未理",
       "openTask": "啟差事",
-      "recalled": "此書已為彼撤回。"
+      "recalled": "此書已為彼撤回。",
+      "handleHere": "於此機處置"
     },
     "note": {
       "person": "付與 Cindy 後，入 {{name}} 之差事而理。",
@@ -29108,7 +29135,7 @@
       "minutes": "{{n}} 分",
       "cap": "每人自理之限",
       "capValue": "每時辰 {{n}} 次",
-      "hint": "唯此機理書，欲易之須君親為。每人可另設書至後如何。"
+      "hint": "所發之訊得復，自動歸原機原差事。"
     },
     "mode": {
       "person": "一人一差事",
@@ -29154,6 +29181,7 @@
       "request": "請為友",
       "requested": "已請，候彼允之",
       "already": "君與彼已可互致訊",
+      "incoming": "彼已發來申請，請於訊息中同意",
       "self": "此乃君之名帖碼",
       "notFound": "未見此名帖碼",
       "hint": "以名帖碼付之，彼請後君於訊中允之。"
