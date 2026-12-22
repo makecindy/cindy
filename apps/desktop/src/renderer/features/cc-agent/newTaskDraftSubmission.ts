@@ -38,20 +38,40 @@ function sameSubmittedContent(submitted: ComposerDraft | undefined, current: Com
     submitted.attachments.every((file, index) => sameSubmittedAttachment(file, current.attachments[index]!));
 }
 
+type RemoteDraftTarget = { generation: number; sshHostId?: string | null; deviceId?: string | null };
+const pendingRemoteDrafts = new Set<(key: string, target: RemoteDraftTarget) => void>();
+
+export function markRemoteDraftEdited(key: string, target: RemoteDraftTarget) {
+  for (const notify of pendingRemoteDrafts) notify(key, target);
+}
+
 export function captureNewTaskDraftSubmission(
   key: string,
   isCurrentOwner: () => boolean,
   clear: () => void,
+  remote?: RemoteDraftTarget,
 ) {
   flushDraft(key);
   const draft = getDraft(key);
   let changed = false;
-  const dispose = subscribeDraftContent(key, () => {
+  const onRemoteEdit = (editedKey: string, target: RemoteDraftTarget) => {
+    if (key === editedKey && remote?.generation === target.generation &&
+        remote.sshHostId === target.sshHostId && remote.deviceId === target.deviceId) {
+      changed = true;
+      dispose();
+    }
+  };
+  if (remote?.sshHostId || remote?.deviceId) pendingRemoteDrafts.add(onRemoteEdit);
+  const unsubscribe = subscribeDraftContent(key, () => {
     if (!sameSubmittedContent(draft, getDraft(key))) {
       changed = true;
       dispose();
     }
   });
+  function dispose() {
+    pendingRemoteDrafts.delete(onRemoteEdit);
+    unsubscribe();
+  }
   return {
     draft,
     clearIfUnchanged() {

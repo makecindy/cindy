@@ -58,7 +58,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './draftDirectoryRecovery';
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from './newMakerDraftKeys';
-import { captureNewTaskDraftSubmission } from './newTaskDraftSubmission';
+import { captureNewTaskDraftSubmission, markRemoteDraftEdited } from './newTaskDraftSubmission';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { readLegacyTeamMember } from './workerTeamDraft';
@@ -2250,10 +2250,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const sshDraftCatalog: SshCodexCatalog | undefined = sshDraftHostId
     ? sshCatalogHostId ? sshCodexDraft : { providers: [], status: 'idle', refresh: requestSshCatalog }
     : undefined;
-  const { selection: sshDraftSelection, patch: patchSshDraftSelection } = useSshCodexDraftSelection(
+  const { selection: sshDraftSelection, patch: patchSshSelection } = useSshCodexDraftSelection(
     sshDraftHostId,
     sshCodexDraft.providers,
   );
+  const patchSshDraftSelection = useCallback((update: Parameters<typeof patchSshSelection>[0]) => {
+    markRemoteDraftEdited(NEW_MAKER_DRAFT_KEY, { generation: dataOwnerGeneration, sshHostId: sshCodexDraftHostId });
+    patchSshSelection(update);
+  }, [NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, sshCodexDraftHostId, patchSshSelection]);
   const chatPrefs = sshCodexDraftHostId ? {
     ...currentPrefs,
     model: sshDraftSelection?.model ?? '',
@@ -2498,6 +2502,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     skipDefaultsRefetchRef,
     remoteDraftRevisionRef,
   } = remoteDefaults;
+  const editDlSelection = useCallback((update: Parameters<typeof setDlSel>[0]) => {
+    markRemoteDraftEdited(NEW_MAKER_DRAFT_KEY, { generation: dataOwnerGeneration, deviceId: catalogDeviceId });
+    setDlSel(update);
+  }, [NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, catalogDeviceId, setDlSel]);
 
   useLayoutEffect(() => {
     const deviceId = isDeviceLinkDraft ? effectiveDeviceLinkDeviceId ?? null : null;
@@ -4583,7 +4591,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         dlExplicitChoiceRef.current = true;
         if (localAlternate) patchActiveTuplePrefs({ model: newModelId });
         if (!capabilities) {
-          setDlSel((prev) => (prev ? { ...prev, model: newModelId } : prev));
+          editDlSelection((prev) => (prev ? { ...prev, model: newModelId } : prev));
           return;
         }
         const resolved = resolveDeviceLinkDraftDefaults(
@@ -4594,7 +4602,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           agentCatalogProviders,
           catalogDeviceId,
         );
-        setDlSel((prev) => ({
+        editDlSelection((prev) => ({
           ...resolved,
           permissionMode: prev?.permissionMode,
           providerId: prev?.providerId ?? null,
@@ -4645,6 +4653,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       sshCodexDraftHostId,
       patchSshDraftSelection,
+      editDlSelection,
       isDeviceLinkDraft,
       usesDeviceCatalog,
       capabilities,
@@ -4671,7 +4680,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       if (usesDeviceCatalog) {
         dlRuntimeTouchedRef.current = true;
-        setDlSel((prev) => (prev ? { ...prev, fastMode: enabled } : prev));
+        editDlSelection((prev) => (prev ? { ...prev, fastMode: enabled } : prev));
         if (localAlternate) setAlternateModel({ ...localAlternate, fast: enabled });
         pushActiveDraftPref({ fast: enabled });
         return;
@@ -4724,6 +4733,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       sshCodexDraftHostId,
       patchSshDraftSelection,
+      editDlSelection,
       usesDeviceCatalog,
       draft.vendor,
       calibratedDraftModel,
@@ -4751,7 +4761,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       if (usesDeviceCatalog) {
         dlRuntimeTouchedRef.current = true;
-        setDlSel((prev) => (prev ? { ...prev, effort: newEffort } : prev));
+        editDlSelection((prev) => (prev ? { ...prev, effort: newEffort } : prev));
         if (localAlternate) patchActiveTuplePrefs({ effort: newEffort });
         pushActiveDraftPref({ effort: newEffort });
         return;
@@ -4795,6 +4805,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       sshCodexDraftHostId,
       patchSshDraftSelection,
+      editDlSelection,
       usesDeviceCatalog,
       localAlternate,
       activeRestoredWorkdir,
@@ -4826,12 +4837,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           setRemoteDraftPermission({ deviceId: effectiveDeviceLinkDeviceId, permissionMode: newMode });
         }
         if (!activePluginEngine) dlRuntimeTouchedRef.current = true;
-        setDlSel((prev) => (prev ? { ...prev, permissionMode: newMode } : prev));
+        editDlSelection((prev) => (prev ? { ...prev, permissionMode: newMode } : prev));
         return;
       }
       setDraftPermissionOverride(NEW_MAKER_DRAFT_KEY, newMode);
     },
-    [isDeviceLinkDraft, activePluginEngine, effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY],
+    [isDeviceLinkDraft, activePluginEngine, effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY, editDlSelection],
   );
   const handlePlanModeChange = useCallback(
     (enabled: boolean) => {
@@ -4849,7 +4860,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (usesDeviceCatalog) {
         dlRuntimeTouchedRef.current = true;
         dlExplicitChoiceRef.current = true;
-        setDlSel((prev) => (prev ? { ...prev, providerId: newProviderId } : prev));
+        editDlSelection((prev) => (prev ? { ...prev, providerId: newProviderId } : prev));
         if (localAlternate) patchActiveTuplePrefs({ providerId: newProviderId });
         return;
       }
@@ -4889,6 +4900,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     },
     [
       sshCodexDraftHostId,
+      editDlSelection,
       usesDeviceCatalog,
       localAlternate,
       activeRestoredWorkdir,
@@ -4928,7 +4940,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           normalizeDbAgentKind(selection.vendor),
         )}`;
         dlSeedCapabilitiesRef.current = null;
-        setDlSel({
+        editDlSelection({
           model: selection.modelId,
           effort: selection.effort ?? 'high',
           fastMode: selection.fast,
@@ -5069,7 +5081,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             normalizeDbAgentKind(selection.vendor),
           )}`;
         }
-        setDlSel((prev) => {
+        editDlSelection((prev) => {
           const previous = prev ?? deviceLinkInitial;
           const baseline = capabilities
             ? resolveDeviceLinkDraftDefaults(
@@ -5160,6 +5172,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       controlledModelRoute.catalogHostDeviceId,
       effectiveRemoteHostId,
       patchSshDraftSelection,
+      editDlSelection,
       isDeviceLinkDraft,
       effectiveDeviceLinkDeviceId,
       effectiveAgentDeviceId,
@@ -8716,6 +8729,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
         setAlternateModel(null);
         resetDraftWorkspaceAfterSend();
+      }, {
+        generation: dataOwnerAtGoal.generation,
+        sshHostId: sshCodexDraftHostId ?? undefined,
+        deviceId: catalogDeviceId ?? undefined,
       });
       const shouldRememberPermission =
         !isDeviceLinkDraft && submission.draft?.permissionModeOverride !== undefined;
@@ -9627,6 +9644,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       currentWorkdirRemoteHostId,
       savedDraft.deviceLinkDeviceId,
       savedDraft.remoteHostId,
+      sshCodexDraftHostId,
       rememberedPluginEngineDeviceId,
       usesDeviceCatalog,
       isAgentDeviceDraft,

@@ -53,7 +53,7 @@ import {
 } from '@/lib/composerDraftStore';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
 import { newMakerDraftKeyForDevice } from '../newMakerDraftKeys';
-import { captureNewTaskDraftSubmission } from '../newTaskDraftSubmission';
+import { captureNewTaskDraftSubmission, markRemoteDraftEdited } from '../newTaskDraftSubmission';
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
 import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type UnifiedCommand, leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -159,7 +159,7 @@ function visit(node: ts.Node) {
     if (name === 'mirroredControlledPluginEngine') {
       callbacks.mirroredControlledPluginEngineMemo = node.initializer.arguments[0];
     }
-    if (['workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'prepareWorkdirModelRestore', 'provisionalDraftArgs'].includes(name)) {
+    if (['patchSshDraftSelection', 'editDlSelection', 'workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'prepareWorkdirModelRestore', 'provisionalDraftArgs'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -1956,7 +1956,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     applyMirror(initial);
     runInNewContext(executable('handlePermissionModeDidChange'), {
       ...bindings, isDeviceLinkDraft: true, activePluginEngine: activeEngine(deviceId), dlPluginEngine: initial,
-      setRemoteDraftPermission: (next: typeof permission) => { permission = next; }, setDlSel: vi.fn(),
+      setRemoteDraftPermission: (next: typeof permission) => { permission = next; }, editDlSelection: vi.fn(),
       pluginEnginePermissionMode,
     })('bypassPermissions');
     expect(isPending(initial)).toBe(false);
@@ -1981,7 +1981,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
       isDeviceLinkDraft: true, usesDeviceCatalog: true, sshCodexDraftHostId: null,
       activePluginEngine: null, localAlternate: null,
       dlRuntimeTouchedRef: { current: false }, shouldApplyControlledDraftMirror,
-      setDlSel: vi.fn(), pushActiveDraftPref: vi.fn(), setRemoteDraftPermission: vi.fn(),
+      editDlSelection: vi.fn(), pushActiveDraftPref: vi.fn(), setRemoteDraftPermission: vi.fn(),
     };
     runInNewContext(executable(handler), bindings)(value);
     expect(bindings.dlRuntimeTouchedRef.current).toBe(true);
@@ -3456,7 +3456,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           forgetRemoteAlternateDraftModel: vi.fn(),
           setRemoteDraftPluginEngine: vi.fn(),
           setDraftFavoriteAnchor: vi.fn(),
-          setDlSel: vi.fn(),
+          setDlSel: vi.fn(), editDlSelection: vi.fn(),
           dlSeedKeyRef: { current: null },
           dlSeedCapabilitiesRef: { current: null },
           dlRuntimeTouchedRef: { current: false },
@@ -3602,7 +3602,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           forgetRemoteAlternateDraftModel: vi.fn(),
           setRemoteDraftPluginEngine: vi.fn(),
           setDraftFavoriteAnchor: vi.fn(),
-          setDlSel: vi.fn(),
+          setDlSel: vi.fn(), editDlSelection: vi.fn(),
           dlSeedKeyRef: { current: null },
           dlSeedCapabilitiesRef: { current: null },
           dlRuntimeTouchedRef: { current: false },
@@ -3740,7 +3740,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           forgetRemoteAlternateDraftModel: vi.fn(),
           setRemoteDraftPluginEngine: vi.fn(),
           setDraftFavoriteAnchor: vi.fn(),
-          setDlSel: vi.fn(),
+          setDlSel: vi.fn(), editDlSelection: vi.fn(),
           dlSeedKeyRef: { current: null },
           dlSeedCapabilitiesRef: { current: null },
           dlRuntimeTouchedRef: { current: false },
@@ -4361,6 +4361,34 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
     expect(result.setGoal).not.toHaveBeenCalled();
     expect(result.clearDraft).not.toHaveBeenCalled();
     expect(result.environment.navigate).not.toHaveBeenCalled();
+  });
+  it.each(['ssh', 'device', 'other device'] as const)('checks a reopened %s draft after an effort-only edit during Goal acceptance', async target => {
+    const ssh = target === 'ssh';
+    const patch = vi.fn();
+    const edit = vi.fn(() => {
+      const bindings = {
+        NEW_MAKER_DRAFT_KEY: 'fixture', dataOwnerGeneration: 1, markRemoteDraftEdited,
+        sshCodexDraftHostId: ssh ? 'host' : null, patchSshSelection: patch,
+        catalogDeviceId: target === 'other device' ? 'other' : 'host', setDlSel: patch,
+      };
+      runInNewContext(executable('handleEffortDidChange'), {
+        ...bindings, usesDeviceCatalog: !ssh, dlRuntimeTouchedRef: { current: false },
+        patchSshDraftSelection: runInNewContext(executable('patchSshDraftSelection'), bindings),
+        editDlSelection: runInNewContext(executable('editDlSelection'), bindings),
+        localAlternate: null, pushActiveDraftPref: vi.fn(),
+      })('high');
+    });
+    const result = ssh ? await submit({
+      entry: 'goal', remoteHostId: 'host', agentKind: 'codex',
+      providers: [sshNativeCodexProvider([sshModel('remote-model')])],
+      model: 'remote-model', providerId: 'openai', effort: 'low', leaveDuringGoal: 'accept', onGoalAccept: edit,
+    }) : await submit({ entry: 'goal', deviceId: 'host', leaveDuringGoal: 'create', onRemoteGoal: edit });
+    expect(result.errors).toEqual([]);
+    expect(edit).toHaveBeenCalledOnce();
+    expect(patch).toHaveBeenCalledOnce();
+    const clears = target === 'other device' ? 1 : 0;
+    expect(result.clearDraft).toHaveBeenCalledTimes(clears);
+    expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledTimes(clears);
   });
   it.each([{ model: 'other-model' }, { effort: 'high' }] as const)('preserves alternate edits %j during off-page Goal acceptance', async patch => {
     const original: AlternateDraftModel = {
@@ -5874,7 +5902,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       const select = runInNewContext(executable('handleUnifiedDraftSelect'), {
         ...scope, ...draftStore, normalizeDbAgentKind, usesDeviceCatalog: true, catalogDeviceId: 'remote',
         localAlternate: null, localModelIssue: null, setAlternateModel: vi.fn(), setDraftFavoriteAnchor: vi.fn(),
-        forgetRemoteAlternateDraftModel: vi.fn(), setRemoteDraftPluginEngine: vi.fn(), setDlSel: vi.fn(),
+        forgetRemoteAlternateDraftModel: vi.fn(), setRemoteDraftPluginEngine: vi.fn(), setDlSel: vi.fn(), editDlSelection: vi.fn(),
         dlSeedKeyRef: { current: 'remote' }, dlSeedCapabilitiesRef: { current: null },
         dlRuntimeTouchedRef: { current: true }, dlExplicitChoiceRef: { current: true },
         hasAnyModelEngineOverride: () => false, hasAnyProviderModelOverride: () => false,
