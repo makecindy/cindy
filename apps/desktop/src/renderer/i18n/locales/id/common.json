@@ -430,7 +430,7 @@
       "MIGRATION_TARGET_UNREACHABLE": "Komputer lain tidak dapat dihubungi. Coba lagi setelah komputer itu online.",
       "MIGRATION_HOST_NOT_READY": "Cindy sedang dimulai atau dalam pemeliharaan. Coba lagi sebentar lagi.",
       "MIGRATION_ACCESS_REVOKED": "Anda tidak lagi memiliki izin untuk mengontrol komputer lain. Pulihkan akses sebelum memindahkan tugas lagi.",
-      "MIGRATION_TARGET_UNKNOWN": "Proyek tujuan tidak tersedia. Pilih lokasi penyimpanan lain.",
+      "MIGRATION_TARGET_UNKNOWN": "Tujuan pemindahan tidak dapat diverifikasi. Pastikan komputer lain tersedia, lalu coba lagi.",
       "MIGRATION_TASK_BOUND": "Beberapa item yang tertaut ke tugas ini tidak bisa ikut dipindahkan. Periksa otomatisasi dan tujuan, lalu coba lagi.",
       "MIGRATION_TRANSFER_FAILED": "Pemindahan terhenti. Periksa koneksi kedua komputer, lalu coba lagi.",
       "MIGRATION_TARGET_NOT_READY": "Tugas belum siap di komputer itu. Coba lagi sebentar lagi."

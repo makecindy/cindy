@@ -430,7 +430,7 @@
       "MIGRATION_TARGET_UNREACHABLE": "Can’t reach the other computer. Try again once it’s online.",
       "MIGRATION_HOST_NOT_READY": "Cindy is starting up or undergoing maintenance. Try again in a moment.",
       "MIGRATION_ACCESS_REVOKED": "You no longer have permission to control the other computer. Restore access before moving the session again.",
-      "MIGRATION_TARGET_UNKNOWN": "The destination project is unavailable. Choose another save location.",
+      "MIGRATION_TARGET_UNKNOWN": "Can’t verify the move destination. Check that the other computer is available and try again.",
       "MIGRATION_TASK_BOUND": "Some items linked to this session can’t move with it. Check its automations and goal, then try again.",
       "MIGRATION_TRANSFER_FAILED": "The move was interrupted. Check the connection on both computers and try again.",
       "MIGRATION_TARGET_NOT_READY": "The session isn’t ready on that computer yet. Try again in a moment."

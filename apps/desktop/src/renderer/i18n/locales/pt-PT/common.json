@@ -435,7 +435,7 @@
       "MIGRATION_TARGET_UNREACHABLE": "Não é possível contactar o outro computador. Tente novamente quando estiver online.",
       "MIGRATION_HOST_NOT_READY": "O Cindy está a iniciar ou em manutenção. Tente novamente dentro de instantes.",
       "MIGRATION_ACCESS_REVOKED": "Deixou de ter permissão para controlar o outro computador. Restabeleça o acesso antes de voltar a mover a tarefa.",
-      "MIGRATION_TARGET_UNKNOWN": "O projeto de destino não está disponível. Escolha outro local para guardar.",
+      "MIGRATION_TARGET_UNKNOWN": "Não foi possível verificar o destino. Verifique se o outro computador está disponível e tente novamente.",
       "MIGRATION_TASK_BOUND": "Alguns itens associados à tarefa não podem ser movidos com ela. Verifique as automatizações e o objetivo e tente novamente.",
       "MIGRATION_TRANSFER_FAILED": "A transferência foi interrompida. Verifique a ligação dos dois computadores e tente novamente.",
       "MIGRATION_TARGET_NOT_READY": "A tarefa ainda não está pronta nesse computador. Tente novamente daqui a pouco."

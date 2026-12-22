@@ -430,7 +430,7 @@
       "MIGRATION_TARGET_UNREACHABLE": "连不上另一台电脑。请等它上线后重试。",
       "MIGRATION_HOST_NOT_READY": "Cindy 正在启动或维护中，请稍后重试。",
       "MIGRATION_ACCESS_REVOKED": "已失去对另一台电脑的控制权限。请重新授权后再移动。",
-      "MIGRATION_TARGET_UNKNOWN": "目标项目不可用，请重新选择保存位置。",
+      "MIGRATION_TARGET_UNKNOWN": "无法确认移动目标的状态。请检查另一台电脑是否可用后重试。",
       "MIGRATION_TASK_BOUND": "任务有无法一起移动的绑定。请检查自动化和目标后重试。",
       "MIGRATION_TRANSFER_FAILED": "移动中断了。请检查两台电脑的连接后重试。",
       "MIGRATION_TARGET_NOT_READY": "任务在那台电脑上还没准备好，请稍后重试。"

@@ -430,7 +430,7 @@
       "MIGRATION_TARGET_UNREACHABLE": "Der andere Computer ist nicht erreichbar. Versuche es erneut, sobald er online ist.",
       "MIGRATION_HOST_NOT_READY": "Cindy startet gerade oder wird gewartet. Versuche es gleich noch einmal.",
       "MIGRATION_ACCESS_REVOKED": "Du darfst den anderen Computer nicht mehr steuern. Stelle den Zugriff wieder her und versuche es erneut.",
-      "MIGRATION_TARGET_UNKNOWN": "Das Zielprojekt ist nicht verfügbar. Wähle einen anderen Speicherort.",
+      "MIGRATION_TARGET_UNKNOWN": "Das Ziel konnte nicht überprüft werden. Prüfe, ob der andere Computer verfügbar ist, und versuche es erneut.",
       "MIGRATION_TASK_BOUND": "Nicht alle Verknüpfungen lassen sich mit der Aufgabe verschieben. Prüfe die Automatisierungen und das Ziel und versuche es erneut.",
       "MIGRATION_TRANSFER_FAILED": "Der Vorgang wurde unterbrochen. Prüfe die Verbindung beider Computer und versuche es erneut.",
       "MIGRATION_TARGET_NOT_READY": "Die Aufgabe ist auf diesem Computer noch nicht bereit. Versuche es gleich noch einmal."

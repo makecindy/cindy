@@ -430,7 +430,7 @@
       "MIGRATION_TARGET_UNREACHABLE": "다른 컴퓨터에 연결할 수 없습니다. 온라인이 되면 다시 시도하세요.",
       "MIGRATION_HOST_NOT_READY": "Cindy가 시작 중이거나 점검 중입니다. 잠시 후 다시 시도하세요.",
       "MIGRATION_ACCESS_REVOKED": "다른 컴퓨터를 제어할 권한이 없습니다. 다시 권한을 받은 후 작업을 이동하세요.",
-      "MIGRATION_TARGET_UNKNOWN": "대상 프로젝트를 사용할 수 없습니다. 다른 저장 위치를 선택하세요.",
+      "MIGRATION_TARGET_UNKNOWN": "이동 대상의 상태를 확인할 수 없습니다. 상대 컴퓨터를 사용할 수 있는지 확인한 후 다시 시도하세요.",
       "MIGRATION_TASK_BOUND": "작업과 함께 이동할 수 없는 연결 항목이 있습니다. 자동화와 목표를 확인한 후 다시 시도하세요.",
       "MIGRATION_TRANSFER_FAILED": "이동이 중단되었습니다. 두 컴퓨터의 연결을 확인한 후 다시 시도하세요.",
       "MIGRATION_TARGET_NOT_READY": "그 컴퓨터에서 작업이 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요."

@@ -42,6 +42,7 @@ function fakePeer() {
     onUpload: undefined as (() => void) | undefined, received: undefined as Receive | undefined,
     bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true, discardBlocked: false,
     capsError: undefined as Error | undefined, linkClosed: false, maintaining: false,
+    refuseQuery: undefined as 'receipt' | 'cancel-receive' | undefined,
   };
   const ok = (result: object) => ({ ok: true as const, result: { supported: true, deviceId: 'peer', ...result } });
   const join = (file: MigrationFile) => Buffer.concat(('parts' in file ? file.parts : [file]).map(part =>
@@ -76,6 +77,8 @@ function fakePeer() {
         return ok({ stage: 'active' });
       }
       if (request.action === 'receipt' || request.action === 'cancel-receive') {
+        if (state.refuseQuery === request.action)
+          return { ok: false as const, error: { message: 'Error: MIGRATION_HOST_NOT_READY: private detail' } };
         if (request.action === 'cancel-receive' && !state.received) state.cancelled = true;
         const stage = state.received?.id === request.id ? 'active' : state.cancelled ? 'cancelled' : undefined;
         const moved = stage === 'active' && !!JSON.parse(state.bytes!.manifest.toString()).move;
@@ -917,6 +920,29 @@ async function interruptedMove(t: TestContext) {
     return call(null, { action: 'retry', sessionId: 'task' });
   };
   return { ...f, retry };
+}
+
+for (const action of ['receipt', 'cancel-receive'] as const) {
+  test('Host reports maintenance when the peer refuses ' + action + ' and keeps the move cancellable', async t => {
+    const f = await interruptedMove(t);
+    const pending = f.record()!;
+    assert.equal(pending.targetProject, null);
+    const call = f.open();
+    const status = () => call(null, { action: 'status', sessionId: 'task' });
+    const cancel = () => call(null, { action: 'cancel', sessionId: 'task' });
+    f.remote.refuseQuery = action;
+    assert.equal((await status()).cancellable, true);
+    await assert.rejects(cancel(), { message: '[PRECONDITION_FAILED] MIGRATION_HOST_NOT_READY' });
+    assert.equal(f.remote.calls.at(-1), action);
+    assert.deepEqual(f.record(), pending);
+    assert.equal(f.remote.cancelled, false);
+    assert.equal(f.stored.size, 3);
+    f.remote.refuseQuery = undefined;
+    assert.equal((await status()).cancellable, true);
+    assert.equal((await cancel()).stage, 'cancelled');
+    assert.equal(f.stored.size, 0);
+    assert.equal(f.remote.calls.filter(item => item === 'receive').length, 1);
+  });
 }
 
 test('Host rechecks bindings before resending an interrupted move, and resends only once they are gone', async t => {

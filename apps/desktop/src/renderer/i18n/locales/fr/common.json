@@ -435,7 +435,7 @@
       "MIGRATION_TARGET_UNREACHABLE": "L’autre ordinateur est injoignable. Réessayez une fois qu’il est en ligne.",
       "MIGRATION_HOST_NOT_READY": "Cindy est en cours de démarrage ou de maintenance. Réessayez dans un instant.",
       "MIGRATION_ACCESS_REVOKED": "Vous n’avez plus le droit de contrôler l’autre ordinateur. Rétablissez l’accès avant de déplacer à nouveau la tâche.",
-      "MIGRATION_TARGET_UNKNOWN": "Le projet de destination est indisponible. Choisissez un autre emplacement.",
+      "MIGRATION_TARGET_UNKNOWN": "Impossible de vérifier la destination. Vérifiez que l’autre ordinateur est disponible et réessayez.",
       "MIGRATION_TASK_BOUND": "Certains éléments liés à la tâche ne peuvent pas être déplacés avec elle. Vérifiez les automatisations et l’objectif, puis réessayez.",
       "MIGRATION_TRANSFER_FAILED": "Le déplacement a été interrompu. Vérifiez la connexion des deux ordinateurs, puis réessayez.",
       "MIGRATION_TARGET_NOT_READY": "La tâche n’est pas encore prête sur cet ordinateur. Réessayez dans un instant."

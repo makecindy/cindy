@@ -10,7 +10,7 @@ import type { RestoredBindings, TaskMoveBindingsBundle } from '../../../../deskt
 import { readRestoredBindings } from './taskBindingsCore.js';
 import { abortedUpload, peerExpiresParts, withCopyCleanup, type PendingCopy } from './taskCopyCleanupCore.js';
 import { captureTaskSnapshot } from './taskSnapshotCore.js';
-import type { TaskWait } from './taskWaitingCore.js';
+import { taskWaitFailure, type TaskWait } from './taskWaitingCore.js';
 
 export type OutgoingCopy = Extract<MigrationRecord, { kind: 'outgoing' }> & {
   peerCopyDigest?: string; peerMove?: string; peerWait?: TaskWait; peerWaitError?: string;
@@ -79,7 +79,10 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
         preSend();
         const reply = await link.invokeTaskMigration(peer, TASK_MIGRATION_CHANNEL, [{ action, id, sourceSessionId }], { preSend });
         preSend();
-        if (!reply.ok) throw new Error('MIGRATION_TARGET_UNKNOWN');
+        if (!reply.ok) {
+          const reason = taskWaitFailure(reply.error);
+          throw new Error(reason === 'MIGRATION_HOST_NOT_READY' ? reason : 'MIGRATION_TARGET_UNKNOWN');
+        }
         const value = reply.result as Receipt;
         if (value?.supported !== true || value.deviceId !== peer) conflict();
         const proof = value.handoff;

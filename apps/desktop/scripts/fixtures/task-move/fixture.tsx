@@ -104,6 +104,10 @@ mountPage({
                 ? { fileCount: 5, bytes: 23_440, changesOnly: { commits: 1 } }
                 : { fileCount: 1284, bytes: 88_000_000 },
           };
+        if (ctx.data.view === 'cancel-refused') {
+          if (command.action === 'status') return { ...base, stage: 'transferring', cancellable: true };
+          if (command.action === 'cancel') throw new Error('[PRECONDITION_FAILED] ' + command.sessionId);
+        }
         if (command.action === 'status') {
           const views = ctx.data.view === 'wait-failures' ? waitFailures : statuses;
           return views[command.sessionId ?? ''] ?? { supported: true, deviceId: id };
@@ -136,6 +140,11 @@ mountPage({
             />
           </DropdownMenuContent>
         </DropdownMenu>
+      </main>
+    ) : ctx.data.view === 'cancel-refused' ? (
+      <main className="flex flex-col gap-3 p-4" data-fixture-view="cancel-refused">
+        <TaskMoveBanner session={session('MIGRATION_HOST_NOT_READY')} />
+        <TaskMoveBanner session={session('MIGRATION_TARGET_UNKNOWN')} />
       </main>
     ) : ctx.data.view === 'wait-failures' ? (
       <main className="flex flex-col gap-3 p-4">

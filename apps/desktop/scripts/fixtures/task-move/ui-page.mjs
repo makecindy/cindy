@@ -16,6 +16,7 @@ export default {
     changes: { about: 'Dialog for a Git project: only the code changes go, into the same repository there', data: { running: false, changesOnly: true }, viewport: { width: 760, height: 1000 } },
     banners: { about: 'Waiting, moving with progress, moved with paused bindings, failed with size detail, and both dividers', data: { view: 'banners' } },
     'wait-failures': { about: 'Move interrupted after the turn by an offline peer, maintenance or revoked access', data: { view: 'wait-failures' }, viewport: { width: 580, height: 510 } },
+    'cancel-refused': { about: 'Keep it here refused during maintenance or without a known reason', data: { view: 'cancel-refused' }, viewport: { width: 580, height: 390 } },
     narrow: { about: 'Banners and dividers at 320px', data: { view: 'banners' }, viewport: { width: 320, height: 900 } },
     'narrow-dialog': { about: 'Dialog at 320px', viewport: { width: 320, height: 720 } },
     menu: { about: 'Move submenu: projects on this computer, then the other computers (offline one disabled)', data: { view: 'menu' } },
@@ -25,6 +26,10 @@ export default {
   },
   async ready(page) {
     const view = await page.evaluate(() => document.querySelector('[data-fixture-view]')?.getAttribute('data-fixture-view'));
+    if (view === 'cancel-refused') {
+      await page.locator('[data-task-move-banner="confirming"]').nth(1).waitFor();
+      return;
+    }
     if (view === 'menu') {
       const move = page.locator('[role="menuitem"][aria-haspopup]').first();
       await move.hover();
@@ -43,6 +48,17 @@ export default {
     await page.locator('[data-task-move-banner="failed"], [role="radio"][aria-checked="true"]').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.data.view === 'cancel-refused') {
+      const banners = page.locator('[data-task-move-banner="confirming"]');
+      for (const [index, reason] of ['MIGRATION_HOST_NOT_READY', 'MIGRATION_TARGET_UNKNOWN'].entries()) {
+        const banner = banners.nth(index);
+        const keep = banner.getByRole('button', { name: await ui.t('taskMove.banner.keepHere') });
+        await keep.click();
+        await banner.getByText(await ui.t('taskMigration.errors.' + reason), { exact: true }).waitFor();
+        assert.equal(await keep.isEnabled(), true);
+      }
+      return;
+    }
     if (ui.data.view === 'menu') {
       await page.getByText(await ui.t('taskMove.otherComputers'), { exact: true }).waitFor();
       const item = async (name) => page.getByRole('menuitem', { name: await ui.t('taskMove.toComputer', { name }) });
