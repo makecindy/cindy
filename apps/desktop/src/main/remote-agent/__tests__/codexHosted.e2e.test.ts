@@ -11,6 +11,7 @@ import { collectPersonalConfig } from '../controller/projectFiles';
 import { startRemoteAgentSession } from '../controller/startRemote';
 import { createRemoteAgentHost } from '../host/runHost';
 import { hostedStartOptions } from '../host/hostedStartOptions';
+import '../executor/__tests__/foregroundScopeFixture';
 import { createApprovalTarget } from './hostedApprovalFixture';
 import { exerciseConnectionPool } from './poolHarness';
 
