@@ -6,11 +6,13 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 
+import { DOCUMENT_LIFETIME_CONTROL } from '../maker-ipc/writableDirectoryPickerGrant';
+
 const mocks = vi.hoisted(() => ({ fromWebContents: vi.fn() }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: mocks.fromWebContents } }));
 
 import {
-  HOST_IPC_CONTRACT_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, checkHostIpcArgs, findHostIpcEntry, hostIpcFingerprint, type HostIpcEntry,
+  HOST_IPC_CONTRACT_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, checkHostIpcArgs, findHostIpcEntry, hostIpcFingerprint, hostIpcPath, type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { registerEmbeddedGhostSessionFocus } from '../cindy-brain/sessionFocusIpc';
@@ -177,6 +179,38 @@ async function startHalfOpenHost(entry: HostIpcEntry = ENTRY, fingerprint = FING
 const rejection = (code: string): Reply => ({ status: 409, body: { ok: false, error: { code, message: code } } });
 
 describe('host IPC proxy', () => {
+  it('reads the legacy market snapshot when the attached Host has no attention snapshot', async () => {
+    const snapshot = findHostIpcEntry('plugin-market:snapshot')!;
+    const enriched = findHostIpcEntry('plugin-market:snapshot-with-attention')!;
+    const legacyFingerprint = 'bfd378aacb59856a';
+    const owner = { dataOwnerId: 'owner', ownerGeneration: 1, canEnterApp: true };
+    const controller = new AbortController();
+    const stream = { id: 'stream', instance: 'host', owner, signal: controller.signal };
+    const document = { id: 'plugin-catalog-window', signal: controller.signal };
+    const result = { items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] };
+    const calls: string[] = [];
+    const client = createHostIpcProxy({
+      baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: stream.instance,
+      readOwner: () => owner, applyAuthState() {}, modelConnection: () => stream,
+      fetch: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/control/ipc-manifest') return Response.json({ protocol: 1, instanceId: stream.instance,
+          entries: [{ channel: snapshot.channel, fingerprint: legacyFingerprint }] });
+        if (path === hostIpcPath(DOCUMENT_LIFETIME_CONTROL)) return Response.json({ ok: true, result: 'ticket' });
+        calls.push(path);
+        expect(new Headers(init?.headers).get(HOST_IPC_CONTRACT_HEADER)).toBe(legacyFingerprint);
+        return Response.json({ ok: true, result });
+      },
+    });
+    try {
+      await expect(client.invoke(enriched, [], document)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      await expect(client.invoke(snapshot, [], document)).resolves.toEqual(result);
+      expect(calls).toEqual([hostIpcPath(snapshot.channel)]);
+    } finally {
+      controller.abort();
+    }
+  });
+
   it('forwards composer predictions and cancellations under the strict Host contract without renderer materials', async () => {
     const { host, proxy } = fakeHost();
     const entry = findHostIpcEntry('maker:predict-prompt')!;

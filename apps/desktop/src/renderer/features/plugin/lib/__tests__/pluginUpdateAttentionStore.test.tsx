@@ -123,6 +123,28 @@ describe('pluginUpdateAttentionStore', () => {
     expect(screen.getByTestId('attention').textContent).toBe('on');
   });
 
+  it('keeps a newer dismissal from another window when ignoring the stale round', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const current = { ...holdA, releaseKey: 'release-3', contentKey: 'release-3' };
+    holds = [current];
+    const first = render(<AttentionProbe />);
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+    const key = 'cindy.pluginUpdates.ignoredAttention.local.owner-a';
+    const newerBatch = ['server', current.pluginId, current.releaseKey, current.contentKey].join('\u0000');
+    localStorage.setItem(key, newerBatch);
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage })));
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+    act(() => ignorePluginUpdateAttention('local', 'owner-a', 1, [holdA]));
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+
+    first.unmount();
+    attentionTesting.reset();
+    render(<AttentionProbe />);
+    await waitFor(() => expect(listUpdateAttention).toHaveBeenCalledTimes(2));
+    expect(localStorage.getItem(key)?.split('\n')).toContain(newerBatch);
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+  });
+
   it('persists ignored batches per account across restarts and re-shows on new holds', async () => {
     const first = render(<AttentionProbe />);
     await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));

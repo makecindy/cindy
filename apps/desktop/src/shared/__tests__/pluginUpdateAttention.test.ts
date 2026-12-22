@@ -120,7 +120,7 @@ describe('plugin update attention', () => {
     expect(holds.size).toBe(1);
   });
 
-  it('merges ignored batches without dropping omitted holds while superseding updated plugins', () => {
+  it('keeps previously dismissed versions when a stale window dismisses an older round', () => {
     const firstBatch = mergeIgnoredPluginUpdateAttentionBatch(null, [hold]);
     const secondBatch = mergeIgnoredPluginUpdateAttentionBatch(firstBatch, [secondHold]);
     expect(shouldShowPluginUpdateAttention({
@@ -142,8 +142,8 @@ describe('plugin update attention', () => {
       secondaryOrSidebarWindow: false,
     })).toBe(true);
 
-    const thirdBatch = mergeIgnoredPluginUpdateAttentionBatch(secondBatch, [holdNextRelease]);
-    expect(thirdBatch).toBe(pluginUpdateAttentionBatchKey([holdNextRelease, secondHold]));
+    const thirdBatch = mergeIgnoredPluginUpdateAttentionBatch(pluginUpdateAttentionBatchKey([holdNextRelease, secondHold]), [hold]);
+    expect(thirdBatch).toBe(pluginUpdateAttentionBatchKey([hold, holdNextRelease, secondHold]));
     expect(mergeIgnoredPluginUpdateAttentionBatch(thirdBatch, [])).toBe('');
   });
 });

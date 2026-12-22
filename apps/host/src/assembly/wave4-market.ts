@@ -38,7 +38,7 @@ const item = {
   releaseId: 'required', version: 'required', sizeBytes: 'optional', publishedAt: 'required', icon: 'required',
   customIconKey: 'optional', installState: 'required', enabled: 'required', sourceType: 'required', sourceMarketName: 'required',
   sourceIdentity: 'optional', installedSourceId: 'optional', installedOperationId: 'optional',
-  installedOperationAttribution: 'optional', updateRequiresConsent: 'optional', automaticUpdateRequiresConsent: 'optional', updateScheduled: 'optional',
+  installedOperationAttribution: 'optional', updateRequiresConsent: 'optional', updateScheduled: 'optional',
 } as const satisfies ResultFields<Omit<PluginMarketItem, 'automaticUpdateContentKey'>>;
 
 type Identity = NonNullable<PluginMarketItem['sourceIdentity']>;

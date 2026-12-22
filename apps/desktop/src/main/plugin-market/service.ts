@@ -1797,17 +1797,12 @@ export class PluginMarketService {
       const contentKey = item.sourceType === 'server'
         ? item.releaseId
         : customAttentionContentKeys.get(item);
-      const automaticConsent = held !== undefined
-        && contentKey !== undefined
-        && held.releaseKey === item.releaseId
-        && held.contentKey === contentKey;
       const isScheduled = scheduled?.releaseId === item.releaseId;
       const includeContentKey = includeAttentionIdentity && contentKey !== undefined;
-      if (!needsConsent && !isScheduled && !automaticConsent && !includeContentKey) return item;
+      if (!needsConsent && !isScheduled && !includeContentKey) return item;
       return carryInstallSnapshot(item, {
         ...item,
         ...(needsConsent ? { updateRequiresConsent: true as const } : {}),
-        ...(automaticConsent ? { automaticUpdateRequiresConsent: true as const } : {}),
         ...(includeContentKey ? { automaticUpdateContentKey: contentKey } : {}),
         ...(isScheduled ? { updateScheduled: true as const } : {}),
       });
