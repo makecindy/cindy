@@ -781,7 +781,9 @@
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
         "teammates": "Aufgaben von Freunden",
-        "im": "IM-Aufgaben"
+        "im": "IM-Aufgaben",
+        "taskSuggestions": "Aufgabenvorschläge",
+        "inboxClearedHint": "Hinweis bei leerem Posteingang"
       },
       "taskInfoSection": {
         "identity": "Aufgabenkennzeichen",

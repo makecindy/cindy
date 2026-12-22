@@ -781,7 +781,9 @@
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
         "teammates": "동반자의 작업",
-        "im": "IM 작업"
+        "im": "IM 작업",
+        "taskSuggestions": "작업 추천",
+        "inboxClearedHint": "받은 편지함 비움 안내"
       },
       "taskInfoSection": {
         "identity": "작업 표시",
