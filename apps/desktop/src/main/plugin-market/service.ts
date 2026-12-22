@@ -578,6 +578,7 @@ type DeferredManualUpgradeEntry = {
   ownerKey: string;
   pluginId: string;
   releaseId: string;
+  contentKey?: string;
   runtimeId: string;
   kind: 'server' | 'custom';
   tempPath: string;
@@ -1310,17 +1311,17 @@ export class PluginMarketService {
     return record?.installed ? record.releaseId : undefined;
   }
 
-  private settleCompletedInstallAttention(pluginId: string, runtimeId?: string, releaseId?: string): void {
+  private settleCompletedInstallAttention(pluginId: string, runtimeId?: string, releaseId?: string, contentKey?: string): void {
     const completedReleaseId = releaseId ?? this.completedInstallReleaseId(pluginId);
     if (completedReleaseId || runtimeId) {
-      this.clearCompletedAutomaticUpgradeConsentHolds(pluginId, completedReleaseId, runtimeId);
+      this.clearCompletedAutomaticUpgradeConsentHolds(pluginId, completedReleaseId, runtimeId, contentKey);
     }
   }
 
-  settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string, releaseId?: string): void {
+  settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string, releaseId?: string, contentKey?: string): void {
     if (!deferred) {
       this.clearDeferredManualUpgradeForPlugin(pluginId);
-      this.settleCompletedInstallAttention(pluginId, runtimeId, releaseId);
+      this.settleCompletedInstallAttention(pluginId, runtimeId, releaseId, contentKey);
     }
     this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === pluginId);
   }
@@ -1445,7 +1446,7 @@ export class PluginMarketService {
       try {
         assertCurrent();
         await entry.commit(assertCurrent);
-        this.settleCompletedInstallAttention(entry.pluginId, entry.runtimeId, entry.releaseId);
+        this.settleCompletedInstallAttention(entry.pluginId, entry.runtimeId, entry.releaseId, entry.contentKey);
         if (this.removeDeferredManualUpgrade(entry)) {
           this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === entry.pluginId);
           this.consentHoldsChangedListener?.();
@@ -1646,7 +1647,7 @@ export class PluginMarketService {
     }
   }
 
-  private clearCompletedAutomaticUpgradeConsentHolds(pluginId: string, releaseId?: string, runtimeId?: string): void {
+  private clearCompletedAutomaticUpgradeConsentHolds(pluginId: string, releaseId?: string, runtimeId?: string, contentKey?: string): void {
     let removed = false;
     for (const [key, held] of this.automaticUpgradeConsentHolds) {
       const parts = key.split('\u0000');
@@ -1655,7 +1656,8 @@ export class PluginMarketService {
       const sameRoute = (source === 'server' || source === 'custom' || source === 'organization-default' || source === 'byok-binding')
         && heldPluginId === pluginId
         && releaseId !== undefined
-        && held.releaseKey === releaseId;
+        && held.releaseKey === releaseId
+        && (source !== 'custom' || (contentKey !== undefined && held.contentKey === contentKey));
       const replacedRoute = runtimeId !== undefined && held.runtimeId === runtimeId && heldPluginId !== pluginId;
       if (sameRoute || replacedRoute) {
         this.automaticUpgradeConsentHolds.delete(key);
@@ -1834,7 +1836,8 @@ export class PluginMarketService {
       const contentKey = item.sourceType === 'server'
         ? item.releaseId
         : customAttentionContentKeys.get(item);
-      const isScheduled = scheduled?.releaseId === item.releaseId;
+      const isScheduled = scheduled?.releaseId === item.releaseId
+        && (scheduled.kind !== 'custom' || scheduled.contentKey === contentKey);
       const includeContentKey = includeAttentionIdentity && contentKey !== undefined;
       if (!needsConsent && !isScheduled && !includeContentKey) return item;
       return carryInstallSnapshot(item, {
@@ -1859,7 +1862,8 @@ export class PluginMarketService {
       const pluginId = rest.slice(1).join('\u0000');
       if (source !== 'server' && source !== 'custom') continue;
       const scheduled = this.deferredManualUpgrades.get(this.deferredManualUpgradeKey(owner, pluginId));
-      if (scheduled?.releaseId === held.releaseKey) continue;
+      if (scheduled?.releaseId === held.releaseKey
+        && (scheduled.kind !== 'custom' || scheduled.contentKey === held.contentKey)) continue;
       const sourceUnavailable = sameAvailabilityOwner && (source === 'server'
         ? this.serverCatalogUnavailable || (held.organization && this.organizationCatalogUnavailable)
         : this.unavailableCustomSourceNames.has(parseCustomMarketPluginId(pluginId)?.marketName ?? ''));
@@ -3281,7 +3285,8 @@ export class PluginMarketService {
     requireDesktopEffects(this.ports);
     if (!context.onProgress) {
       const result = await this.installReviewed(pluginId, options, context);
-      this.settleManualMarketInstall(pluginId, Boolean(result.deferred), installedGhostStoragePart(result.ghost));
+      this.settleManualMarketInstall(pluginId, Boolean(result.deferred), installedGhostStoragePart(result.ghost), options.expectedReleaseId,
+        ghostManifestDigest(result.ghost.manifest));
       return result;
     }
     const progress = createPluginInstallProgress(pluginId, context.onProgress);
@@ -3292,7 +3297,8 @@ export class PluginMarketService {
         { ...context, consent: { ...context.consent, prompt: progress.consentPrompt(context.consent.prompt) } },
         progress,
       );
-      this.settleManualMarketInstall(pluginId, Boolean(result.deferred), installedGhostStoragePart(result.ghost));
+      this.settleManualMarketInstall(pluginId, Boolean(result.deferred), installedGhostStoragePart(result.ghost), options.expectedReleaseId,
+        ghostManifestDigest(result.ghost.manifest));
       progress.settle('completed');
       return result;
     } catch (error) {
@@ -4344,6 +4350,7 @@ export class PluginMarketService {
               ownerKey: marketOwnerKey(this.ports, owner),
               pluginId,
               releaseId,
+              contentKey: ghostManifestDigest(plugin.manifest),
               runtimeId,
               kind: 'custom',
               tempPath: packed.tempPath,
