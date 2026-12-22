@@ -12239,7 +12239,7 @@
         "nativeSubscriptions": "Claude / Codex 订阅"
       },
       "transferNote": "转到此账号",
-      "hint": "插件、MCP 连接和伙伴聊天不会带过去 · 选「暂不」后不再询问",
+      "hint": "插件、MCP 连接、伙伴群聊和私聊不会带过去 · 选「暂不」后不再询问",
       "accept": "带入",
       "decline": "暂不",
       "adoptingTitle": "正在带入…",
