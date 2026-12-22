@@ -58,6 +58,7 @@ export interface HostPluginWindowPromptsPorts {
   pickerTimeoutMs?: number;
   forgeConfirmTimeoutMs?: number;
   confirmTimeoutMs?: number;
+  isRemoteCallActive?: (id: string, callId?: string) => boolean;
   now?: () => number;
   log?: {
     info(message: string, meta?: Record<string, unknown>): void;
@@ -236,6 +237,7 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
     getGhost(id) {
       return isRuntimeAvailable() ? runtimeBinding?.getGhost(id) ?? null : null;
     },
+    ...(ports.isRemoteCallActive ? { isRemoteCallActive: ports.isRemoteCallActive } : {}),
     async showConfirm(params) {
       const isCurrent = confirmGuard;
       if (params.mobilePageId !== undefined) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
@@ -320,6 +322,7 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
     getGhost(id) {
       return isRuntimeAvailable() ? runtimeBinding?.getGhost(id) ?? null : null;
     },
+    ...(ports.isRemoteCallActive ? { isRemoteCallActive: ports.isRemoteCallActive } : {}),
     hasFocusedWindow() {
       return isRuntimeAvailable() && ports.confirmations.selectPromptDocument() !== null;
     },

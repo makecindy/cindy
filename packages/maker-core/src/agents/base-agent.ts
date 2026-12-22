@@ -106,6 +106,8 @@ export interface McpToolApprovalContext {
   serverName: string;
   toolName?: string;
   toolParams?: unknown;
+  sessionId?: string;
+  toolUseId?: string;
 }
 
 export type McpToolApprovalPolicy =
