@@ -974,7 +974,7 @@ import { useSessionMessageSearchSelection } from '@/session/useSessionMessageSea
 import {
   buildSearchLoadEarlierAction,
   findMobileRenderItemKeyByClientId,
-  MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
+  resolveSessionContentBottomInset,
 } from '@/session/messageScroll';
 import {
   buildMobileSessionDeepLink,
@@ -14517,14 +14517,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     remoteDeviceId={deviceId}
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
-                    contentBottomInset={companionInlineInteraction && !inlineFeedbackInteraction && !shareSelectionActive
-                      ? Platform.OS === 'ios' && activePendingKind === 'ask_user_question' && activePendingCollapsed
-                        && sessionOperationLayout.composerSlot === 'editable'
-                        ? (bottomOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + spacing.md
-                        : spacing.md
-                      : nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
-                      ? bottomOverlayHeight > 0 ? bottomOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING
-                                : undefined}
+                    contentBottomInset={resolveSessionContentBottomInset({
+                      bottomOverlayHeight,
+                      companionInlineInteraction,
+                      inlineFeedbackInteraction,
+                      shareSelectionActive,
+                      composerSlot: sessionOperationLayout.composerSlot,
+                      nativeComposerFrameAvailable,
+                      inlineGap: spacing.md,
+                    })}
                     topOverlayHeight={messageListTopOverlayHeight}
                     busyAction={messageActionBusy?.kind ?? null}
                     busyClientId={messageActionBusy?.clientId ?? null}
