@@ -13,7 +13,7 @@ export const PROVIDER_SHARE_LINKED_JOIN_NOTES = {
   eligible: 'eligible() 对应桌面 guestEligible（Agent-Net 开启且在线、不是自建中继、有官方服务、不要求加密专用、安全存储可用）；缺省视为不满足，什么都不做。',
   authority: '登记前捕获统一写权并核对，属主答复后写入前再核对；拿不到写权就不发登记，按暂时失败退避。退出加入在拿不到写权或落盘失败时只改内存并记墓碑，重开存储后仍保持退出。',
   superseded: '属主答复回来时，最新一轮已收列表里该分享已不再有效（不在列表、不是 active、成员或宿主设备变了），就丢弃答复，不写入；同一时间只登记一个分享。属主换了由写入时的核对拒绝。',
-  relink: '同一种子重新登记由 L3 在宿主连续不可用时调用；按分享限频 5 分钟、同时只发一次，宿主须在线。',
+  relink: '同一种子重新登记由 L3 在宿主连续不可用时调用；按分享限频 5 分钟、同时只发一次，宿主须在线。属主收到登记会替换来宾双钥并让旧授权失效，所以发登记前先捕获并核对统一写权，拿不到就返回 failed、不发；属主答复后先复核同一份写权，失效就不改存储、不唤醒，退出或换路由都用这一份写权落盘。',
 } as const;
 
 export type ShareInvoke = (agentDeviceId: string, channel: string, args: unknown[]) => Promise<InvokeResultPayload>;
@@ -90,7 +90,7 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
     return js;
   }
 
-  function forget(s: S, js: JoinState, shareId: string, cooldown: boolean) {
+  function forget(s: S, js: JoinState, shareId: string, cooldown: boolean, grant: Grant | null = ctx.capture()) {
     ctx.sources?.live?.stop(shareId);
     if (cooldown) {
       const at = ctx.now();
@@ -100,7 +100,7 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
     const link = s.vault.joined.find(j => j.shareId === shareId);
     if (!link) return;
     ctx.forgotten(s, link);
-    ctx.apply(s, { ...s.vault, joined: s.vault.joined.filter(j => j.shareId !== shareId) }, 'linked share removal', ctx.capture());
+    ctx.apply(s, { ...s.vault, joined: s.vault.joined.filter(j => j.shareId !== shareId) }, 'linked share removal', grant);
   }
 
   function presence(s: S, js: JoinState, shareId: string, online: boolean) {
@@ -220,6 +220,8 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
       || at - (js.lastRelinkAt.get(shareId) ?? -Infinity) < LINKED_JOIN_LIMITS.relinkMinIntervalMs) return { outcome: 'skipped' };
     const device = ctx.device();
     if (!device) return { outcome: 'skipped' };
+    const grant = ctx.capture();
+    if (!grant || !checked(grant)) return { outcome: 'failed' };
     js.relinking.add(shareId);
     js.lastRelinkAt.set(shareId, at);
     try {
@@ -230,6 +232,7 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
           [{ version: 1, signingKey: identity.signingKey, transportKey: identity.transportKey }]);
       } catch { return { outcome: 'failed' }; }
       if (!ctx.current(s)) return { outcome: 'skipped' };
+      if (!checked(grant)) return { outcome: 'failed' };
       const current = s.vault.joined.find(j => j.shareId === shareId);
       if (!current || current.seed !== link.seed || current.memberId !== link.memberId) return { outcome: 'skipped' };
       const answer = readLinkAnswer(result);
@@ -240,19 +243,17 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
         }
         if (answer.kind === 'transient') return { outcome: 'failed' };
         ctx.log.info(`share ${short(shareId)} returns to Device Link after relink check (${answer.reason})`);
-        forget(s, js, shareId, true);
+        forget(s, js, shareId, true, grant);
         return { outcome: 'left' };
       }
       if (!eligible() || !joinRouteAcceptable(answer.route, { base: ctx.official(), realm: ctx.realm(), hostDeviceId: link.route.hostDeviceId })) {
-        forget(s, js, shareId, true);
+        forget(s, js, shareId, true, grant);
         return { outcome: 'left' };
       }
       if (sameLinkedRoute(answer.route, current.route)) {
         ctx.sources?.live?.wake?.(shareId);
         return { outcome: 'kept' };
       }
-      const grant = ctx.capture();
-      if (!grant) return { outcome: 'failed' };
       const updated: JoinedLink = { ...current, route: answer.route };
       try {
         ctx.commit(s, { ...s.vault, joined: s.vault.joined.map(j => j.shareId === shareId ? updated : j) }, grant);

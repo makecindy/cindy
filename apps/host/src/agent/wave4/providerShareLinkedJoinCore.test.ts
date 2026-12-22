@@ -318,3 +318,38 @@ test('the shared join rules match the desktop ladder, rate-limit bounds and cand
     cooldown: new Map([['a', { until: 50, kind: 'unsupported' as const, failures: 1 }]]) });
   assert.deepEqual(none, { candidate: null, soonestRetryMs: null });
 });
+
+test('relinking re-registers with the owner only under the write authority and accepts the answer only while it still holds', async () => {
+  const f = fixture();
+  await f.joiner.linkReceived(f.poll([share('s1')]));
+  const sent = f.invokes.length;
+  f.live.length = 0;
+  f.state.capture = false;
+  assert.deepEqual(await f.joiner.relink('s1'), { outcome: 'failed' });
+  f.state.capture = true;
+  f.state.lease = false;
+  assert.deepEqual(await f.joiner.relink('s1'), { outcome: 'failed' });
+  assert.equal(f.invokes.length, sent);
+  f.state.lease = true;
+
+  const writes = f.file.writes;
+  f.answers.push(() => { f.state.lease = false; return ok({ route: route({ networkId: 'account:owner-1b' }) }); });
+  assert.deepEqual(await f.joiner.relink('s1'), { outcome: 'failed' });
+  assert.equal(f.invokes.length, sent + 1);
+  assert.equal(f.file.writes, writes);
+  assert.equal(f.saved().joined[0]!.route.networkId, 'account:owner-1');
+  assert.deepEqual(f.live, []);
+
+  f.state.lease = true;
+  f.state.now += LINKED_JOIN_LIMITS.relinkMinIntervalMs;
+  f.answers.push(() => { f.state.lease = false; return ok({ route: route() }); });
+  assert.deepEqual(await f.joiner.relink('s1'), { outcome: 'failed' });
+  assert.deepEqual(f.live, []);
+
+  f.state.lease = true;
+  f.state.now += LINKED_JOIN_LIMITS.relinkMinIntervalMs;
+  f.answers.push(() => { f.state.lease = false; return refused('ACCESS_REVOKED'); });
+  assert.deepEqual(await f.joiner.relink('s1'), { outcome: 'failed' });
+  assert.deepEqual(f.saved().joined.map(j => j.shareId), ['s1']);
+  assert.equal(f.joiner.isGuest('s1'), true);
+});
