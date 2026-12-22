@@ -260,6 +260,18 @@ describe('companion portrait identity', () => {
     expect(h.decodeCalls).toBe(2);
   });
 
+  it('recovers a valid portrait after two transient decode failures', async () => {
+    const url = managedUrl(18);
+    h.sources.set(url, await storedPortrait());
+    h.decodeFailures = 2;
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(h.decodeCalls).toBe(3);
+    expect(readsOf(url)).toBe(3);
+  });
+
   it.each(['canvas', 'sample'] as const)('retries a transient %s failure after a remount', async (failure) => {
     const url = managedUrl(failure === 'canvas' ? 14 : 15);
     h.sources.set(url, await storedPortrait());
@@ -278,7 +290,7 @@ describe('companion portrait identity', () => {
     expect(readsOf(url)).toBe(3);
   });
 
-  it('settles repeated decode failures for unchanged corrupt bytes without decoding again', async () => {
+  it('temporarily suppresses repeated decode failures for unchanged corrupt bytes', async () => {
     const url = managedUrl(13);
     h.sources.set(url, Buffer.from('corrupt-image-bytes'));
 
@@ -288,13 +300,19 @@ describe('companion portrait identity', () => {
     expect(h.decodeCalls).toBe(1);
 
     await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
-    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 1 });
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
     expect(readsOf(url)).toBe(2);
     expect(h.decodeCalls).toBe(2);
 
     await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
-    expect(readsOf(url)).toBe(2);
+    expect(readsOf(url)).toBe(3);
     expect(h.decodeCalls).toBe(2);
+
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 30_000);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(readsOf(url)).toBe(4);
+    expect(h.decodeCalls).toBe(3);
   });
 
   it('does not carry a corrupt negative result over to a different artwork key', async () => {
@@ -305,10 +323,38 @@ describe('companion portrait identity', () => {
 
     await expect(identifyCompanionPortrait(corrupt)).resolves.toBeNull();
     await expect(identifyCompanionPortrait(corrupt)).resolves.toBeNull();
-    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 1 });
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
 
     await expect(identifyCompanionPortrait(valid)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
     expect(readsOf(valid)).toBe(1);
+  });
+
+  it('drops short-lived suppression when the artwork bytes change', async () => {
+    const url = managedUrl(19);
+    h.sources.set(url, Buffer.from('corrupt-image-bytes'));
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    h.sources.set(url, await storedPortrait());
+
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(h.decodeCalls).toBe(3);
+  });
+
+  it('bounds decode failure records while rotating through many corrupt avatars', async () => {
+    const rotation = 80;
+    const shared = Buffer.from('corrupt-image-bytes');
+    for (let seed = 60; seed < 60 + rotation; seed += 1) {
+      const url = managedUrl(seed);
+      h.sources.set(url, shared);
+      await identifyCompanionPortrait(url);
+      await identifyCompanionPortrait(url);
+    }
+
+    const first = managedUrl(60);
+    await identifyCompanionPortrait(first);
+    expect(readsOf(first)).toBe(3);
+    expect(h.decodeCalls).toBeGreaterThan(rotation * 2);
   });
 
   it('does not load the fingerprint table before an artwork has to be matched', async () => {
