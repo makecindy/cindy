@@ -171,6 +171,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         && !!item.origin.runId && schedulerAutoResume.isPending(id, item.origin.runId));
     if (!startupRetryInFlight) schedulerAutoResume.fail(id);
   };
+  const getAgentKind: Deps['getAgentKind'] = id =>
+    (makerKind(deps.getMaker()?.getSession(id)?.agentKind) ?? null) as ReturnType<Deps['getAgentKind']>;
   const finalizeUndispatchedClaimedRetry = (id: string, item: AgentInputQueuedMessage, disposition: 'cancelled' | 'failed') =>
     disposition === 'failed'
       ? ctx.autoResume.autoResumeBookkeeping.surfaceSuppressedErrorForRetry(id, item.clientId)
@@ -253,7 +255,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     },
     getObservedCurrentTurnTerminal: id => deps.getMaker()?.getSession(id)?.getObservedCurrentTurnTerminal?.(),
     reconcileTurnIdle: executor.reconcileIdle,
-    getAgentKind: id => (makerKind(deps.getMaker()?.getSession(id)?.agentKind) ?? null) as ReturnType<Deps['getAgentKind']>,
+    getAgentKind,
+    getRecoveryAgentKind: getAgentKind,
     getSdkSessionId: async id => (await deps.readSession(id)).sdkSessionId || undefined,
     hasAssistantProgressAfter: deps.hasAssistantProgressAfter,
     getRecoveryContextSnapshot: deps.getRecoveryContextSnapshot,
