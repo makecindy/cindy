@@ -358,15 +358,23 @@ describe('original remote plugin settings', () => {
     expect(policy.partition).toBe(view.partition);
     expect(policy.webPreferences).not.toHaveProperty('preload');
     expect(local).not.toHaveBeenCalled();
-    const guest = Object.assign(new EventEmitter(), {
-      id: 42, isDestroyed: () => false, setWindowOpenHandler: vi.fn(), close: vi.fn(),
+    const createGuest = (id: number) => Object.assign(new EventEmitter(), {
+      id, isDestroyed: () => false, setWindowOpenHandler: vi.fn(), close: vi.fn(),
     });
+    const guest = createGuest(42);
     policy.attach(guest as unknown as WebContents);
     expect(guest.setWindowOpenHandler).toHaveBeenCalledOnce();
-    const duplicate = { close: vi.fn() };
+    const duplicate = createGuest(43);
     policy.attach(duplicate as unknown as WebContents);
     expect(duplicate.close).toHaveBeenCalledOnce();
+    expect(duplicate.setWindowOpenHandler).not.toHaveBeenCalled();
+    expect(duplicate.listenerCount('will-navigate')).toBe(0);
+    expect(duplicate.listenerCount('destroyed')).toBe(0);
     expect(guest.close).not.toHaveBeenCalled();
+
+    closeRemotePluginSettings(f.host, view.id);
+    expect(guest.close).toHaveBeenCalledOnce();
+    expect(duplicate.close).toHaveBeenCalledOnce();
   });
 
   it('keeps a view after one failed keepalive and reports a sustained interruption', async () => {

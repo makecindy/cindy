@@ -52,7 +52,7 @@ function fixture() {
   }).resolveGhostWebviewAttach);
 
   return {
-    local, remote: vi.fn<typeof resolveRemoteSettingsAttach>(() => null),
+    ghost, local, remote: vi.fn<typeof resolveRemoteSettingsAttach>(() => null),
     partition: ownerScopedGhostPartitionForInstalledGhost(ghost, cloud),
     findGhostForInstanceId, ensureGhostProtocolRegistered, libraryRestartRequiredReason, session,
     update: (patch: Partial<InstalledGhost>) => {
@@ -82,6 +82,7 @@ it.each([
       sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, webSecurity: true,
     },
   });
+  expect(f.ensureGhostProtocolRegistered).toHaveBeenCalledExactlyOnceWith(f.ghost, cloud);
   expect(admitted?.surfaceKind === surfaceKind && admitted.isCurrent()).toBe(true);
   expect(f.remote).not.toHaveBeenCalled();
 });
