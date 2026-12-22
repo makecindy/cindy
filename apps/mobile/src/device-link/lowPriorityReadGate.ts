@@ -45,6 +45,7 @@ interface TaskFocus {
   isCurrent: () => boolean;
   isOpening: () => boolean;
   pendingReads: number;
+  served?: boolean;
   other?: { id: string; at: number };
 }
 
@@ -73,12 +74,14 @@ interface QueuedRead {
   waiters: { resolve(value: unknown): void; reject(reason: unknown): void }[];
 }
 
+export type LatestReadHandle = ((success?: boolean) => void) & { sending(): void };
+
 export interface LowPriorityReadGate {
   beginTaskRecovery(): void;
   beginCellularRecovery(hasFocusedTask: () => boolean): void;
   noteTaskFocus(deviceId: string, isCurrent: () => boolean, isOpening: () => boolean): void;
   notePeerPush(deviceId: string): void;
-  captureLatestRead(): ((success?: boolean) => void) | undefined;
+  captureLatestRead(): LatestReadHandle | undefined;
   dispose(): void;
   run<T>(key: string | null, task: () => Promise<T>, source?: ReadSource): Promise<T>;
 }
@@ -299,7 +302,15 @@ export function createLowPriorityReadGate(
     },
     noteTaskFocus(deviceId, isCurrent, isOpening) {
       if (disposed) return;
-      focus = { deviceId, until: now() + FOCUS_WINDOW_MS, isCurrent, isOpening, pendingReads: 0 };
+      const until = now() + FOCUS_WINDOW_MS;
+      if (focus && focus.deviceId === deviceId && focus.isCurrent()) {
+        focus.until = until;
+        focus.isCurrent = isCurrent;
+        focus.isOpening = isOpening;
+        focus.other = undefined;
+      } else {
+        focus = { deviceId, until, isCurrent, isOpening, pendingReads: 0 };
+      }
       protectFocus();
     },
     notePeerPush(deviceId) {
@@ -319,22 +330,29 @@ export function createLowPriorityReadGate(
       }
     },
     captureLatestRead() {
-      const window = hold;
+      let window = hold;
       const opened = focus;
       if (!window && !opened) return;
       if (opened) opened.pendingReads += 1;
       let settled = false;
-      return (success = true) => {
+      const finish = (success = true) => {
         if (settled) return;
         settled = true;
-        if (opened) opened.pendingReads -= 1;
-        if (!success || focus !== opened || (hold && hold !== window && (hold.cellular || !opened))) return;
+        if (opened) {
+          opened.pendingReads -= 1;
+          opened.served ||= success;
+        }
+        if (focus !== opened) return;
+        if (opened ? opened.pendingReads > 0 || !opened.served : !success) return;
+        if (hold && hold !== window && (hold.cellular || !opened)) return;
         focus = undefined;
         if (!hold || limit !== 0) return;
         clearTimeout(recoveryTimer);
         hold.releasing = true;
         recoveryTimer = setTimeout(ramp, Math.max(0, Math.min(RAMP_STEP_MS, hold.until - now())));
       };
+      finish.sending = () => { window = hold; };
+      return finish;
     },
     run<T>(key: string | null, task: () => Promise<T>, source?: ReadSource): Promise<T> {
       if (disposed) return Promise.reject(closedError());

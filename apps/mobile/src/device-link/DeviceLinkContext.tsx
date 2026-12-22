@@ -3002,7 +3002,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const evidence = invokeSendEvidence(opts);
     const latestSession = !opts?.background && typeof args[0] === 'string' && isLatestHistoryRead({ channel, args })
       ? args[0] : undefined;
-    let finishLatest: ReturnType<LowPriorityReadGate['captureLatestRead']>;
+    const recoveryClient = clientRef.current;
+    const finishLatest = latestSession && recoveryClient && isFocusedRecoverySession(latestSession, deviceId)
+      ? lowPriorityReadGates.get(recoveryClient)?.captureLatestRead() : undefined;
     const tail = latestSession ? sessionOpenFor(deviceId, latestSession)?.request() : undefined;
     const { onRequestWritten, viaTransport } = evidence;
     const reconnect = waitForReconnectingPeer(deviceId);
@@ -3092,8 +3094,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       if (channel === 'maker:apply-new-maker-draft-pref' || channel === 'maker:apply-new-maker-worktree-pref' || channel === 'maker:set-session-model-pref') {
         readInvokeDeduplicatorFor(client).invalidate(deviceId, 'maker:get-new-maker-defaults');
       }
-      finishLatest = latestSession && isFocusedRecoverySession(latestSession, deviceId)
-        ? lowPriorityReadGates.get(client)?.captureLatestRead() : undefined;
+      if (client !== recoveryClient) finishLatest?.(false);
+      else finishLatest?.sending();
       const lowPriority = opts?.background !== false && isLowPriorityRead(channel, args);
       const execute = () => runMobilePrReadWithSupportCache(deviceId, channel, send);
       const canCoalesce = !(opts?.preSend || opts?.onRequestWritten || opts?.onNotSent);

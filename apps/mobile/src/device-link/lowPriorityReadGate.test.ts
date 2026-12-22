@@ -442,6 +442,73 @@ describe('foreground reads without a network transition', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('keeps a second cellular recovery protected from a read captured before it', async () => {
+    const gate = createLowPriorityReadGate();
+    gate.noteTaskFocus('visible', yes, yes);
+    gate.beginCellularRecovery(yes);
+    const task = vi.fn(async () => 1);
+    const list = gate.run('pr', task, prs);
+    const old = gate.captureLatestRead()!;
+    gate.beginCellularRecovery(yes);
+    const current = gate.captureLatestRead()!;
+    old();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(task).not.toHaveBeenCalled();
+    current();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(list).resolves.toBe(1);
+    gate.dispose();
+  });
+
+  it('counts a latest read from capture and binds it to the recovery current when it is sent', async () => {
+    const gate = createLowPriorityReadGate();
+    gate.noteTaskFocus('visible', yes, no);
+    const early = gate.captureLatestRead()!;
+    gate.beginCellularRecovery(yes);
+    const task = vi.fn(async () => 1);
+    const list = gate.run('pr', task, prs);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(task).not.toHaveBeenCalled();
+    early.sending();
+    early();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(list).resolves.toBe(1);
+    gate.dispose();
+  });
+
+  it('waits for every overlapping latest read before releasing lists', async () => {
+    const gate = createLowPriorityReadGate();
+    gate.noteTaskFocus('visible', yes, no);
+    gate.beginCellularRecovery(yes);
+    const first = gate.captureLatestRead()!;
+    const second = gate.captureLatestRead()!;
+    const task = vi.fn(async () => 1);
+    const list = gate.run('pr', task, prs);
+    first();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(task).not.toHaveBeenCalled();
+    second();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(list).resolves.toBe(1);
+    gate.dispose();
+  });
+
+  it('keeps an in-flight latest read pending when the same task is focused again', async () => {
+    const gate = createLowPriorityReadGate();
+    gate.noteTaskFocus('visible', yes, no);
+    gate.beginCellularRecovery(yes);
+    const pending = gate.captureLatestRead()!;
+    gate.noteTaskFocus('visible', yes, no);
+    const task = vi.fn(async () => 1);
+    const list = gate.run('pr', task, prs);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(task).not.toHaveBeenCalled();
+    pending();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(list).resolves.toBe(1);
+    gate.dispose();
+  });
+
   it('keeps an explicit cellular recovery protected from incidental traffic and a previous read', async () => {
     const gate = createLowPriorityReadGate();
     gate.noteTaskFocus('visible', yes, yes);
