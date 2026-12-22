@@ -21,6 +21,7 @@ import type { CompanionWallpaperMap, CompanionWallpaperPatch, CompanionWallpaper
 import { extractIpcError } from '../../shared/ipcError.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { isBotImGroupChatId } from '../../shared/botImConnection.js';
+import { isManagedBotAvatarUrl } from '../../shared/botAvatarValue.js';
 
 export interface TeammateProfileRecord {
   id: string;
@@ -70,6 +71,14 @@ export interface TeammateManagementCorePorts {
 
   readProfile(botId: string): Promise<TeammateProfileRecord | null>;
   updateProfile(input: Record<string, unknown>, expectedVersion?: number): Promise<TeammateProfileRecord>;
+  setAvatarFromMedia(input: {
+    callerSessionId: string;
+    botId: string;
+    avatarUrl: string;
+    expectedVersion: number;
+    expectedAvatar?: string;
+    assertCurrent: () => Promise<void>;
+  }): Promise<TeammateProfileRecord>;
   retryInvitation(botId: string): Promise<void>;
   runLifecycle(request: BotLifecycleActionRequest, beforeRun: () => Promise<void>): Promise<BotLifecycleActionResult>;
   projectRepository(botId: string, retry: boolean, assertCurrent: () => void): Promise<BotProjectRepositoryStatus>;
@@ -496,31 +505,47 @@ export function createTeammateManagementCore(ports: TeammateManagementCorePorts)
           capabilitiesPatch.inputHandoff = op.input_handoff;
         }
 
+        const isManagedAvatarUpdate =
+          op.avatar !== undefined && isManagedBotAvatarUrl(op.avatar) && op.avatar !== profile.avatar;
+
+        let updatedVersion = profile.currentVersion;
+        if (isManagedAvatarUpdate) {
+          const avatarUpdated = await ports.setAvatarFromMedia({
+            callerSessionId: params.callerSessionId,
+            botId: profile.id,
+            avatarUrl: op.avatar!,
+            expectedVersion: op.expected_version,
+            ...(op.expected_avatar !== undefined ? { expectedAvatar: op.expected_avatar } : {}),
+            assertCurrent,
+          });
+          await assertCurrent();
+          updatedVersion = avatarUpdated.currentVersion;
+        }
+
         const hasProfileFields =
           op.name !== undefined ||
           op.description !== undefined ||
           op.identity_source !== undefined ||
           op.user_context_source !== undefined ||
-          op.avatar !== undefined ||
+          (!isManagedAvatarUpdate && op.avatar !== undefined) ||
           op.avatar_color !== undefined ||
           Object.keys(capabilitiesPatch).length > 0;
 
-        let updatedVersion = profile.currentVersion;
         if (hasProfileFields) {
           const next = await ports.updateProfile(
             {
               id: profile.id,
-              ...(hasModelSelection ? { acceptSavedModelSelectionVersion: op.expected_version } : {}),
+              ...(hasModelSelection ? { acceptSavedModelSelectionVersion: updatedVersion } : {}),
               ...(op.name !== undefined ? { name: op.name } : {}),
               ...(op.description !== undefined ? { description: op.description } : {}),
               ...(op.identity_source !== undefined ? { identitySource: op.identity_source } : {}),
               ...(op.user_context_source !== undefined ? { userContextSource: op.user_context_source } : {}),
-              ...(op.avatar !== undefined ? { avatar: op.avatar } : {}),
+              ...(!isManagedAvatarUpdate && op.avatar !== undefined ? { avatar: op.avatar } : {}),
               ...(op.avatar_color !== undefined ? { avatarColor: op.avatar_color } : {}),
-              ...(op.expected_avatar !== undefined ? { expectedAvatar: op.expected_avatar } : {}),
+              ...(!isManagedAvatarUpdate && op.expected_avatar !== undefined ? { expectedAvatar: op.expected_avatar } : {}),
               ...(Object.keys(capabilitiesPatch).length > 0 ? { capabilities: capabilitiesPatch } : {}),
             },
-            op.expected_version,
+            updatedVersion,
           );
           await assertCurrent();
           updatedVersion = next.currentVersion;
