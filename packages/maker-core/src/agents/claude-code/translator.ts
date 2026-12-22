@@ -2104,11 +2104,17 @@ function subscriptionResetForPeriod(
   model: string,
 ): number | undefined {
   if (!windows) return undefined;
-  if (period !== 'weekly') return windows.get('five_hour');
+  if (period === 'five_hour') {
+    const reset = windows.get('five_hour');
+    return reset !== undefined && reset > Date.now() ? reset : undefined;
+  }
   const family = /\b(opus|sonnet)\b/i.exec(model)?.[1]?.toLowerCase();
-  return windows.get('seven_day')
-    ?? (family ? windows.get(`seven_day_${family}`) : undefined)
-    ?? windows.get('seven_day_overage_included');
+  const latest = Math.max(
+    windows.get('seven_day') ?? 0,
+    family ? windows.get(`seven_day_${family}`) ?? 0 : 0,
+    windows.get('seven_day_overage_included') ?? 0,
+  );
+  return latest > Date.now() ? latest : undefined;
 }
 
 function handleResult(
@@ -2615,13 +2621,16 @@ function handleResult(
     if (!isSafetyRefusal && cached.size && !ctx.nativeSubscription) {
       resetAt = Math.max(...cached.values());
     } else if (ctx.nativeSubscription && !isSafetyRefusal && !conflictingPeriods && confirmedReset === undefined &&
-        !childError && errorStatus !== 429) {
+        !childError) {
       if (period && (!pendingApiError || pendingApiError.sdkError === 'rate_limit')) {
         resetAt = subscriptionResetForPeriod(cached, period, failedModel);
       } else if (!period && pendingApiError?.sdkError === 'rate_limit' &&
-          !/\btoo\s+many\s+requests\b/i.test(terminalText) && !isNetworkishErrorMessage(terminalText)) {
-        if (assistantPeriod) resetAt = subscriptionResetForPeriod(cached, assistantPeriod, failedModel);
-        else if (cached.size === 1) resetAt = cached.get('five_hour') ?? subscriptionResetForPeriod(cached, 'weekly', failedModel);
+          !/\b(?:too\s+many\s+requests|connection closed)\b/i.test(terminalText) && !isNetworkishErrorMessage(terminalText)) {
+        if (assistantPeriod && (errorStatus !== 429 || msg.terminal_reason === 'api_error')) {
+          resetAt = subscriptionResetForPeriod(cached, assistantPeriod, failedModel);
+        } else if (!assistantPeriod && errorStatus !== 429 && cached.size === 1) {
+          resetAt = subscriptionResetForPeriod(cached, cached.has('five_hour') ? 'five_hour' : 'weekly', failedModel);
+        }
       }
     }
     const usageReset = resetAt === undefined ? {} : { usageResetAt: resetAt };

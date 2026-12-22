@@ -242,6 +242,110 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent auto-continued turn in-flight tracking', () => {
+  it.each([
+    { generic: 1, opus: 48, overage: 0, expected: 48 },
+    { generic: 48, opus: 1, overage: 0, expected: 48 },
+    { generic: 1, opus: 2, overage: 48, expected: 48 },
+  ])('uses the last applicable Opus weekly reset ($generic / $opus / $overage)', async ({ generic, opus, overage, expected }) => {
+    const { session, stream, events } = await startSessionWithStream(true, { providerId: 'anthropic', model: 'claude-sonnet-4-6' });
+    const now = Math.floor(Date.now() / 1000);
+    const reject = (rateLimitType: string, resetsAt: number) => stream.emit({
+      type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType, resetsAt },
+    });
+    try {
+      await session!.send('start');
+      reject('seven_day_overage_included', now + 72 * 3600);
+      stream.emit(successResult());
+      await waitFor(() => events.some(e => e.type === 'done'), 'earlier turn');
+      events.length = 0;
+      await session!.send('quota');
+      reject('seven_day', now + generic * 3600);
+      reject('seven_day_opus', (now + opus * 3600) * 1000);
+      if (overage) reject('seven_day_overage_included', now + overage * 3600);
+      reject('seven_day_sonnet', now + 96 * 3600);
+      reject('five_hour', now + 100 * 3600);
+      const result = "You've hit your weekly limit";
+      stream.emit({ type: 'assistant', error: 'rate_limit', parent_tool_use_id: null,
+        message: { id: 'main', model: 'claude-opus-4-6', content: [{ type: 'text', text: result }] } });
+      stream.emit({ ...successResult(), is_error: true, terminal_reason: 'api_error', result });
+      await waitFor(() => events.some(e => e.type === 'done'), 'Opus settled');
+      expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([
+        expect.objectContaining({ isTerminal: true, sdkError: 'rate_limit', usageLimit: true, usageResetAt: (now + expected * 3600) * 1000 }),
+      ]);
+    } finally {
+      stream.end();
+      await session!.close();
+    }
+  });
+
+  it.each([
+    { window: 'seven_day', assistant: 'weekly', result: 'weekly', match: true },
+    { window: 'five_hour', assistant: '', result: 'session', state: 'result-only', match: true },
+    { window: 'seven_day', assistant: 'weekly', result: 'weekly', state: 'multiple', match: true },
+    { window: 'seven_day', assistant: 'weekly', result: '', state: 'network' },
+    { window: 'seven_day', assistant: 'weekly', result: '', match: true },
+    { window: 'seven_day_opus', assistant: 'weekly', result: 'weekly', match: true },
+    { window: 'five_hour', assistant: 'session', result: 'session', match: true },
+    { window: 'seven_day_sonnet', assistant: 'weekly', result: 'weekly' },
+    { window: 'five_hour', assistant: 'weekly', result: 'weekly' },
+    { window: 'seven_day', assistant: 'session', result: 'weekly' },
+    { window: 'seven_day', assistant: '', result: '' },
+    { window: 'seven_day', assistant: 'weekly', result: 'weekly', state: 'expired' },
+    { window: 'seven_day', assistant: 'weekly', result: 'weekly', state: 'allowed' },
+    { window: 'seven_day', assistant: 'weekly', result: 'weekly', state: 'child' },
+    { window: 'seven_day', assistant: 'weekly', result: 'weekly', state: 'refusal' },
+    { window: 'seven_day', assistant: 'weekly', result: 'weekly', state: 'abort' },
+  ])('checks explicit HTTP 429 period against a previous turn (%#)', async ({ window, assistant, result, match, state }) => {
+    const { session, stream, events } = await startSessionWithStream(true, { providerId: 'anthropic', model: 'claude-sonnet-4-6' });
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    const info = { rateLimitType: window, resetsAt };
+    const text = (period: string) => period ? "You've hit your " + period + ' limit' : 'Too Many Requests';
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      await session!.send('first');
+      stream.emit({ type: 'rate_limit_event', rate_limit_info: { ...info, status: 'rejected' } });
+      if (state === 'multiple') {
+        stream.emit({ type: 'rate_limit_event', rate_limit_info: { ...info, status: 'rejected', rateLimitType: 'seven_day_opus', resetsAt: resetsAt + 100 } });
+      }
+      stream.emit(successResult());
+      await waitFor(() => events.some(e => e.type === 'done'), 'previous turn settled');
+      events.length = 0;
+      if (state === 'expired') clock.mockReturnValue(resetsAt * 1000);
+      await session!.send('retry');
+      if (state === 'allowed') stream.emit({ type: 'rate_limit_event', rate_limit_info: { ...info, status: 'allowed' } });
+      const parent = state === 'child' ? 'task' : null;
+      if (state !== 'result-only') {
+        stream.emit({ type: 'system', subtype: 'api_retry', error_status: 429, error: 'rate_limit_error',
+          attempt: 1, max_retries: 3, parent_tool_use_id: parent });
+        stream.emit({ type: 'assistant', error: 'rate_limit', parent_tool_use_id: parent,
+          message: { id: 'request', model: 'claude-opus-4-6', content: [{ type: 'text', text: text(assistant) }] } });
+      }
+      if (state === 'abort') await session!.abort();
+      stream.emit({ ...successResult(), is_error: true, terminal_reason: 'api_error',
+        stop_reason: state === 'refusal' ? 'refusal' : 'stop_sequence',
+        result: state === 'network' ? 'API Error: Connection closed mid-response.' :
+          result ? 'API Error: HTTP 429: ' + text(result) : 'Usage limit reached' });
+      await waitFor(() => events.some(e => e.type === 'done'), '429 settled');
+      const errors = events.filter(e => e.type === 'error');
+      if (state === 'result-only') {
+        expect(errors.map(e => e.data)).toEqual([expect.objectContaining({ isTerminal: true, errorStatus: 429, usageResetAt: resetsAt * 1000 })]);
+        return;
+      }
+      expect(errors[0].data).toMatchObject({ isTerminal: false, willRetry: true, errorStatus: 429 });
+      expect(errors).toHaveLength(state === 'abort' ? 1 : 2);
+      if (state === 'abort') return;
+      const terminal = errors[1].data;
+      expect(terminal).toMatchObject({ isTerminal: true, errorStatus: 429 });
+      if (match) expect(terminal).toHaveProperty('usageResetAt', (resetsAt + (state === 'multiple' ? 100 : 0)) * 1000);
+      else expect(terminal).not.toHaveProperty('usageResetAt');
+    } finally {
+      clock.mockRestore();
+      stream.end();
+      await session!.close();
+    }
+  });
+
+
   it('delivers a quota failure and reset deadline when an automatic turn produces no text', async () => {
     const { session, stream, events } = await startSessionWithStream(true);
     const resetAtSec = Math.floor(Date.now() / 1000) + 3600;
