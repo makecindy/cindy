@@ -1151,6 +1151,18 @@ function isControlledLocationsCacheStale(controlledDeviceId: string): boolean {
     > (controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0);
 }
 
+function controlledDeviceEpochInUse(deviceId: string): boolean {
+  if (controlledLocationsInFlight.has(deviceId)) return true;
+  for (const key of controlledInFlight.keys()) {
+    try {
+      const pair = JSON.parse(key) as unknown;
+      if (Array.isArray(pair) && (pair[0] === deviceId || pair[1] === deviceId)) return true;
+    } catch {
+    }
+  }
+  return false;
+}
+
 function bumpEpochMap(map: Map<string, number>, key: string, keep?: (key: string) => boolean): void {
   const next = (map.get(key) ?? 0) + 1;
   map.delete(key);
@@ -1253,7 +1265,7 @@ export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
     }
     return;
   }
-  bumpEpochMap(controlledDeviceBackoffEpoch, deviceId);
+  bumpEpochMap(controlledDeviceBackoffEpoch, deviceId, controlledDeviceEpochInUse);
   controlledLocationsFailureBackoff.delete(deviceId);
   clearControlledRetry(`locations:${deviceId}`);
   for (const key of [...controlledFailureBackoff.keys()]) {

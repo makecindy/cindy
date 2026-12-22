@@ -1413,6 +1413,40 @@ it('continues bounded retry after a forced-first joined read fails twice', async
   }
 });
 
+it('keeps a pending device-backoff epoch when unrelated devices reset', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-device-epoch-protected');
+  const release = retainActiveControlledPluginEngineReader('host-device-epoch');
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seed = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('host-device-epoch', 'studio-device', seed, { force: true });
+    resetControlledPluginEnginesBackoff('host-device-epoch');
+    invalidateControlledPluginEnginesCache('host-device-epoch', 'studio-device');
+    let rejectFirst!: (error: Error) => void;
+    const invokeMock = vi.fn((deviceId: string) => {
+      if (deviceId === 'host-device-epoch' && !rejectFirst) {
+        return new Promise((_resolve, reject) => { rejectFirst = reject; });
+      }
+      return Promise.resolve(offered);
+    });
+    const invoke = invokeMock as unknown as RemoteInvoke;
+    const pending = loadControlledPluginEngines('host-device-epoch', 'studio-device', invoke, { force: true });
+    for (let index = 0; index < 260; index += 1) {
+      resetControlledPluginEnginesBackoff(`other-device-${index}`);
+    }
+    rejectFirst(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+    await pending;
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(invokeMock.mock.calls.filter(([deviceId]) => deviceId === 'host-device-epoch')).toHaveLength(2);
+    expect(hasSettledControlledPluginEngineCatalogue('host-device-epoch', 'studio-device')).toBe(true);
+  } finally {
+    release();
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
 it('preserves a forced join for the trailing read after the first unforced read fails', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-join-forced');
