@@ -1434,13 +1434,12 @@ function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
   return [...new Set([latest('assistant'), result, paired, latest('tool_use')])].filter(index => index >= 0);
 }
 
-function latestDirectAttachmentOnlyIndex(entries: ReplayEntry[]): number {
+function latestDirectAttachmentIndex(entries: ReplayEntry[]): number {
   const index = entries.findLastIndex(entry => {
     const source = entry.record?.budgetClass;
     return isUserReplayRole(entry.role) && source !== undefined && source !== 'background';
   });
-  const record = entries[index]?.record;
-  return record?.marker && !record.text ? index : -1;
+  return entries[index]?.record?.marker ? index : -1;
 }
 
 function abbreviateScheduledRepeats(entries: ReplayEntry[]) {
@@ -1572,14 +1571,15 @@ function selectReplay(
   for (const [index, entry] of entries.entries()) {
     if (isUserReplayRole(entry.role)) users.push(index);
   }
-  const attachmentIndex = latestDirectAttachmentOnlyIndex(entries);
+  const attachmentIndex = latestDirectAttachmentIndex(entries);
   const attachmentRecord = entries[attachmentIndex]?.record;
+  const attachmentOnly = attachmentRecord !== undefined && !attachmentRecord.text.trim();
   const resetUserSelection = () => {
     selected.fill(undefined);
     remChars = emptyChars;
     remUnits = emptyUnits;
     remBytes = emptyBytes;
-    if (attachmentRecord) keep(attachmentIndex, replayLine(attachmentRecord));
+    if (attachmentOnly) keep(attachmentIndex, replayLine(attachmentRecord));
   };
   resetUserSelection();
   for (const index of users) {
@@ -1666,7 +1666,7 @@ function selectReplay(
     recentToolReserveBytes = Math.floor(outcomeReserveBytes * 0.75);
   }
 
-  const keptAttachment = attachmentRecord !== undefined && selected[attachmentIndex] !== undefined
+  let keptAttachment = attachmentOnly && selected[attachmentIndex] !== undefined
     && keep(attachmentIndex, replayLine(attachmentRecord));
 
   for (const index of priority) keepExcerpt(index, HANDOFF_RECENT_TOOL_EXCERPT_CHARS);
@@ -1716,6 +1716,10 @@ function selectReplay(
     if (expandable && selected[index]) toolsToExpand.push(index);
   };
   for (let index = entries.length - 1; index >= recentStart; index--) keepAssistant(index, true);
+  const attachmentLine = selected[attachmentIndex]?.line;
+  if (attachmentRecord && !attachmentOnly && attachmentLine !== undefined) {
+    keptAttachment = keep(attachmentIndex, `${attachmentLine}\n${attachmentRecord.marker}`);
+  }
   for (let index = entries.length - 1; index >= recentStart; index--) keepTool(index, true);
   for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, priority.includes(index));
   for (let index = recentStart - 1; index >= 0; index--) keepTool(index, priority.includes(index));
@@ -1990,7 +1994,7 @@ function buildHandoffJointBudget(
           unitLimit - tokenUnits(base),
           byteLimit - utf8Bytes(base),
         );
-        const attachmentIndex = latestDirectAttachmentOnlyIndex(entries);
+        const attachmentIndex = latestDirectAttachmentIndex(entries);
         if (!sqlTruncated || attachmentIndex < 0 || lines[attachmentIndex]!.endsWith(entries[attachmentIndex]!.record!.marker!)) {
           const withMarkers = render(lines, sqlTruncated || !markersAllFit);
           return {

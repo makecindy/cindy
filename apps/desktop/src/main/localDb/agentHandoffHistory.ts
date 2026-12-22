@@ -1,5 +1,6 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
 import { createAutoReviewIntentProjection, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
+import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, answeredAsyncQuestionRequestId, isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
@@ -45,6 +46,11 @@ const replayReceiptKeys = new Set([
   'transcriptParentUuid', 'cindyLearnInvocation', 'cindyLearnInvocationConsumed', 'mediaCosts', 'mediaCostDetails', 'videoSettlements',
 ]);
 
+function sameTextAcrossMergedQuotes(left: string, right: string): boolean {
+  const normalize = (text: string) => text.replace(/\n{2,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+  return normalize(left) === normalize(right);
+}
+
 function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMeta: string | null; content: string }): boolean {
   if (!row.agentMeta) return false;
   try {
@@ -60,8 +66,15 @@ function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMe
     if (receipt.trim() && receipt === row.content) return true;
     const envelope = JSON.parse(row.content);
     if (typeof envelope?.text !== 'string' || envelope.orcaSource) return false;
-    if (receipt === '') return envelope.text === '' && Boolean(userAttachmentMarker(envelope));
-    return Boolean(receipt.trim()) && currentAutoReviewResourceIntent(envelope, envelope.text) === receipt;
+    const intent = currentAutoReviewResourceIntent(envelope, envelope.text);
+    const references = envelope.agentReferences;
+    if (receipt.trim()) {
+      return intent === receipt || (envelope.quotesEncoded === true && !(Array.isArray(references) && references.length)
+        && sameTextAcrossMergedQuotes(intent, receipt));
+    }
+    if (!userAttachmentMarker(envelope) || (Array.isArray(references)
+      && readAgentInputReferences(references, envelope.text).length !== references.length)) return false;
+    return intent === receipt || (envelope.quotesEncoded === true && !intent.trim());
   } catch {
     return false;
   }
