@@ -15,6 +15,9 @@ export default {
       const accept = page.getByRole('button', { name: await ui.t('localDbGate.guestAdoption.accept') });
       const boxes = page.getByRole('checkbox');
       assert.equal(await boxes.count(), 7);
+      const cut = await page.locator('li label > span').evaluateAll((spans) =>
+        spans.filter((span) => span.scrollWidth > span.clientWidth + 1).map((span) => span.textContent));
+      assert.deepEqual(cut, [], 'item labels must not be cut off');
       assert.equal(await boxes.last().isChecked(), ui.case === 'default');
       const checked = [];
       for (const box of await boxes.all()) if (await box.isChecked()) { checked.push(box); await box.click(); }

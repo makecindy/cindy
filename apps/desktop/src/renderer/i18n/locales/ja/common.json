@@ -12236,7 +12236,7 @@
         "memory": "メモリ",
         "partners": "仲間",
         "customProviders": "カスタムプロバイダー",
-        "nativeSubscriptions": "Claude / Codex サブスクリプション"
+        "nativeSubscriptions": "Claude / Codex サブスク"
       },
       "transferNote": "このアカウントに移動",
       "hint": "プラグイン、MCP 接続、仲間のグループチャット、仲間同士のチャットは引き継がれません · 「今はしない」を選ぶと今後は確認しません",

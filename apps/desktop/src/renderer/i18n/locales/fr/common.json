@@ -12405,7 +12405,7 @@
         "customProviders": "Fournisseurs personnalisés",
         "nativeSubscriptions": "Abonnements Claude / Codex"
       },
-      "transferNote": "Transféré vers ce compte",
+      "transferNote": "Passe sur ce compte",
       "hint": "Les plugins, connexions MCP, discussions de groupe avec les amis et discussions entre amis ne sont pas repris · Avec « Plus tard », nous ne vous le redemanderons pas",
       "accept": "Récupérer",
       "decline": "Plus tard",

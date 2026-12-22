@@ -12405,7 +12405,7 @@
         "customProviders": "Proveedores personalizados",
         "nativeSubscriptions": "Suscripciones de Claude / Codex"
       },
-      "transferNote": "Pasa a esta cuenta",
+      "transferNote": "Se mueve aquí",
       "hint": "Los complementos, las conexiones MCP, los chats de grupo con amigos y los chats entre amigos no se traen · Si eliges «Ahora no», no volveremos a preguntar",
       "accept": "Traer",
       "decline": "Ahora no",
