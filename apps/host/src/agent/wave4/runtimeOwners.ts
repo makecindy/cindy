@@ -926,6 +926,10 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       if (!input.market) return Promise.resolve(null);
       return market().onWriteAuthorityResumed();
     },
+    setupMarketLifecycle(runtime: unknown) {
+      verify();
+      return input.market ? marketInstall().setupLifecycle(runtime) : null;
+    },
     pendingMarketIdleUpgradeCount() {
       if (!input.market) return 0;
       return market().pendingIdleUpgradeCount();
@@ -2601,6 +2605,12 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         if (!inputs?.market || !batch) return Promise.resolve(null);
         return batch.onMarketWriteAuthorityResumed();
       },
+      setupMarketLifecycle(runtime: unknown) {
+        verify();
+        if (!inputs?.market) return null;
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        return batch.setupMarketLifecycle(runtime);
+      },
       pendingMarketIdleUpgradeCount() {
         if (!inputs?.market || !batch) return 0;
         return batch.pendingMarketIdleUpgradeCount();
@@ -2733,6 +2743,9 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     onMarketWriteAuthorityResumed() {
       return active?.onMarketWriteAuthorityResumed() ?? Promise.resolve(null);
+    },
+    setupMarketLifecycle(runtime: unknown) {
+      return active?.setupMarketLifecycle(runtime) ?? null;
     },
     pendingMarketIdleUpgradeCount() {
       return active?.pendingMarketIdleUpgradeCount() ?? 0;

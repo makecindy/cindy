@@ -179,7 +179,7 @@ async function fixture(t: TestContext) {
     return {
       reshare: { summary: () => null, refreshIfStale: () => {}, kick: reason => state.effects.push('reshare ' + reason) },
       notifyShareCatalogChanged: id => state.effects.push('catalog ' + id),
-      accounts: { refreshAccountQuota: async () => refused('quota'), rebalanceDecision: async () => refused('rebalance'), rebalancePreference: async () => refused('rebalance') },
+      accounts: { refreshAccountQuota: async () => refused('quota') },
       remote: {
         deviceLink: () => null, revocation: () => null,
         readDeviceCatalog: async () => refused('remote'), onApprovalWatchRegistered: () => refused('remote'), forgetWatchedRequest: () => {},
@@ -223,6 +223,7 @@ async function fixture(t: TestContext) {
       },
       accounts: { credentials: () => null, readKey: () => null },
       share,
+      session: { isTurnRunning: () => false, isEligible: async () => true, movesSessions: () => false, captureSessionPatch: () => () => {} },
       cutover,
     },
   };

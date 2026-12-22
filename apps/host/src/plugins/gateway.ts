@@ -306,9 +306,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
       listRuntimeGenerations: () => customStore.listCustomMcpRuntimeGenerations(),
       listCustomMcpServers: () => customStore.listCustomMcpServers(),
       customMcpServerExists: (id: string) => customStore.customMcpServerExists(id),
-      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0]) => {
+      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0], admit?: () => void) => {
         options.maintenance?.assertAccepting();
-        return trackGatewayOp(() => customStore.createCustomMcpServer(config));
+        return trackGatewayOp(() => customStore.createCustomMcpServer(config, undefined, admit));
       },
       updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) => {
         options.maintenance?.assertAccepting();
