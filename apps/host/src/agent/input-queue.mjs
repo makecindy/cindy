@@ -50,6 +50,7 @@ import { matchesPeerInboxClaim } from '../../../desktop/src/main/peer-inbox/peer
 import { attemptHandoffSteer, AUTHORIZED_QUIET_SESSION_HANDOFF } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
 import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard, TASK_ACTION_INPUT_GUARD } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
@@ -2664,7 +2665,7 @@ export function createInputQueue(deps) {
       acceptedInputProvenance: id => coordinator.getAcceptedInputProvenance(id),
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
-      isActiveInputAccountScoped: id => coordinator.isActiveInputAccountScoped(id),
+      isActiveInputAccountScoped: id => !isSharedGuestTurnActive(id) && coordinator.isActiveInputAccountScoped(id),
       async inputDelivery(id, deliveryClientIds, supportsUnsentInputs) {
         const row = await deps.readSession(id, { allowInactive: true });
         assertCurrent();

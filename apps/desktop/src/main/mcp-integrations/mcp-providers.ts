@@ -3119,6 +3119,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
              WHERE l.session_id = ? AND l.role = 'channel' AND l.archived_at IS NULL`, [id])) ?? null,
           target: getBotIMessageLaneTarget,
           boundary: () => isAppSessionBoundaryPending() ? Symbol('pending') : `${activeOwnerScopeKey()}`,
+          isSharedGuest: isSharedGuestTurnActive,
         }),
       }) }),
   });

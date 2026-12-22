@@ -3,6 +3,7 @@ import {
   evaluateCapabilityPolicy,
   resolveHostExecutionSubject,
 } from '@cindy/maker-shared/execution-policy';
+import { isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistry.js';
 import type { IMessageToolScope } from '../shared/channelToolScope';
 
 export interface IMessageLaneScopeDeps {
@@ -11,6 +12,7 @@ export interface IMessageLaneScopeDeps {
   channelLink(sessionId: string): Promise<{ botId: string; routeKey: string | null } | null>;
   target(botId: string, routeKey: string): { im: IMessageToolScope['im'] & Pick<BlueBubblesIM, 'isGroup' | 'botContextId'>; chat: string } | null;
   boundary(): unknown;
+  isSharedGuest?(sessionId: string): boolean;
 }
 
 export async function resolveIMessageLaneScope(
@@ -20,6 +22,8 @@ export async function resolveIMessageLaneScope(
   const sessionId = context.sessionId;
   const live = sessionId ? deps.session(sessionId) : undefined;
   if (!sessionId || !live || live.instanceId !== context.sessionInstanceId) return null;
+  const isSharedGuest = deps.isSharedGuest ?? isSharedGuestTurnActive;
+  if (isSharedGuest(sessionId)) return null;
   const input = deps.input(sessionId);
   const origin = live.getCurrentTurnOrigin();
   const scheduled = origin?.kind === 'scheduler';
@@ -29,6 +33,7 @@ export async function resolveIMessageLaneScope(
         accountScopeActive: state.ownerInput || state.accountScoped === true,
         outlet: scheduled ? 'scheduler' : 'companion',
         sessionId,
+        sharedTaskGuest: isSharedGuest(sessionId),
       }),
       'imessageDirect',
     ).allowed;
@@ -36,6 +41,7 @@ export async function resolveIMessageLaneScope(
   if (!ownerScoped && !scheduled) return null;
   const boundary = deps.boundary();
   const current = () => {
+    if (isSharedGuest(sessionId)) return false;
     const now = deps.session(sessionId);
     const nowInput = deps.input(sessionId);
     const nowOrigin = now?.getCurrentTurnOrigin();

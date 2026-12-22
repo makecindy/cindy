@@ -6968,7 +6968,7 @@ export function getTaskActionInputState(sessionId: string, forSelfRewind = false
 }
 
 export function isActiveInputAccountScoped(sessionId: string): boolean {
-  return agentInputCoordinatorHolder?.isActiveInputAccountScoped(sessionId) ?? false;
+  return !isSharedGuestTurnActive(sessionId) && (agentInputCoordinatorHolder?.isActiveInputAccountScoped(sessionId) ?? false);
 }
 
 export function getTaskActionSession(sessionId: string) {
