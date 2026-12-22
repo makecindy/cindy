@@ -12231,14 +12231,14 @@ it.each([
   host.registerComposed('session-b', 'thread-b', '');
   const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
   let sequence = 0;
-  const start = async (thread: string, id: string, body: Record<string, unknown>) => {
+  const start = async (thread: string, id: string, body: Record<string, unknown>, shouldRetry?: string) => {
     const requestHeaders = { 'thread-id': thread, 'x-codex-turn-metadata': JSON.stringify({
       thread_id: thread, turn_id: 'turn', request_kind: 'turn',
     }) };
     const ctx = { method: 'POST', url: '/v1/responses', reqId: ++sequence };
     await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
     const sink = proxy.responseObserver({ ...ctx, status: 429, requestHeaders, upstreamBase: 'https://example.test',
-      responseHeaders: { 'content-type': 'application/json', 'x-request-id': id }, requestBody: Buffer.from('{}') });
+      responseHeaders: { 'content-type': 'application/json', 'x-request-id': id, ...(shouldRetry ? { 'x-should-retry': shouldRetry } : {}) }, requestBody: Buffer.from('{}') });
     return () => {
       sink?.onData?.(Buffer.from(JSON.stringify(body)));
       sink?.onEnd?.();
@@ -12250,19 +12250,114 @@ it.each([
     const b = await start('thread-b', 'request-b', { type: 'rate_limit_exceeded', message: 'budget_exceeded' });
     b();
     a();
-    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBe('request-a');
-    expect(host.getCodexBudgetRequestId('session-a', 'thread-b', 'turn')).toBeUndefined();
-    expect(host.getCodexBudgetRequestId('session-b', 'thread-b', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toEqual({ requestId: 'request-a' });
+    expect(host.getCodexBudgetResponse('session-a', 'thread-b', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetResponse('session-b', 'thread-b', 'turn')).toBeUndefined();
+    (await start('thread-a', '', budgetBody, 'false'))();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toEqual({ requestId: null });
+    (await start('thread-a', '', budgetBody, 'true'))();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toBeUndefined();
     const stale = await start('thread-a', 'stale', budgetBody);
     const current = await start('thread-a', 'current', { error: { type: 'rate_limit_exceeded' } });
     current();
     stale();
-    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toBeUndefined();
   } finally {
     host.unregister('session-a');
     host.unregister('session-b');
     await host.disposeCodexProxy();
   }
+});
+
+describe('Codex HTTP 429 budget responses', () => {
+  const cases = [
+    { name: 'budget', error: { type: 'budget_exceeded', code: '429' }, rewritten: true },
+    {
+      name: 'budget with gateway metadata',
+      error: {
+        type: 'budget_exceeded', code: '429', param: null,
+        budget: { scope: 'tag', reset_at: '2026-12-31T16:00:00Z' },
+        future_field: { values: ['preserved', 42] },
+      },
+      rewritten: true,
+    },
+    { name: 'balance', error: { type: 'insufficient_balance_error', code: '429' }, rewritten: true },
+    { name: 'budget code', error: { code: 'budget_exceeded' }, rewritten: true },
+    { name: 'rate limit', error: { type: 'rate_limit_error', code: 'rate_limit_exceeded' }, rewritten: false },
+    { name: 'untyped', error: { code: '429' }, rewritten: false },
+  ] as const;
+
+  async function withGateway(
+    error: { type?: string; code: string; [field: string]: unknown },
+    run: (url: string, host: Awaited<ReturnType<typeof freshCodexProxyHost>>) => Promise<void>,
+    { compressed = false }: { compressed?: boolean } = {},
+  ): Promise<number> {
+    const host = await freshCodexProxyHost();
+    const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    let requests = 0;
+    const upstream = createServer(async (req, res) => {
+      for await (const chunk of req) void chunk;
+      requests++;
+      const raw = Buffer.from(JSON.stringify({ error: { message: 'Gateway rejected the request.', ...error } }));
+      const body = compressed ? gzipSync(raw) : raw;
+      res.writeHead(429, {
+        'content-type': 'application/json',
+        'retry-after': '1',
+        ...(compressed ? { 'content-encoding': 'gzip' } : {}),
+      });
+      res.end(body);
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    mockState.createAnthropicCompatProxy.mockImplementationOnce((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+      actual.createAnthropicCompatProxy({
+        ...opts,
+        upstream: upstreamUrl,
+        resolveOutboundProxy: () => null,
+        routingTransform: async (body, ctx) => ({
+          ...(await opts.routingTransform?.(body, ctx)), upstreamOverride: upstreamUrl,
+        }),
+      }));
+    try {
+      await host.ensureCodexProxyReady();
+      const proxy = await mockState.createAnthropicCompatProxy.mock.results[0].value as { url: string };
+      await run(proxy.url, host);
+      return requests;
+    } finally {
+      host.unregister('budget-session');
+      await host.disposeCodexProxy();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  }
+
+  it.each([
+    ...cases.map(test => ({ ...test, path: '/v1/responses', compressed: test.rewritten })),
+    { ...cases[0], name: 'budget from another path', path: '/v1/responses/compact', rewritten: false, compressed: false },
+  ])('preserves the response except for the standard code on $name', async ({ error, rewritten, path: requestPath, compressed }) => {
+    const requests = await withGateway(error, async (url, host) => {
+      host.registerComposed('budget-session', 'budget-thread', '');
+      const response = await fetch(url + requestPath, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'thread-id': 'budget-thread',
+          'x-codex-turn-metadata': JSON.stringify({ thread_id: 'budget-thread', turn_id: 'budget-turn', request_kind: 'turn' }),
+        },
+        body: JSON.stringify({ model: 'gpt-5.4', input: 'hello' }),
+      });
+      expect(response.status).toBe(429);
+      expect(response.headers.get('retry-after')).toBe('1');
+      expect(response.headers.get('content-encoding')).toBeNull();
+      expect(await response.text()).toBe(JSON.stringify({ error: {
+        message: 'Gateway rejected the request.', ...error, code: rewritten ? 'insufficient_quota' : error.code,
+      } }));
+      expect(host.getCodexBudgetResponse('budget-session', 'budget-thread', 'budget-turn'))
+        .toEqual(rewritten ? { normalized: true } : undefined);
+    }, { compressed });
+    expect(requests).toBe(1);
+  });
+
 });
 
 it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 responses without leaking bodies', async () => {

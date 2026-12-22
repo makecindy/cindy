@@ -305,7 +305,7 @@ function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { k
     if (!result.ok) reportPeerInboxError(t, result.code);
   };
   const open = message.state === 'new' && !message.recalled;
-  const working = status === 'working' || status === 'requested';
+  const working = status === 'working';
   return (
     <>
       <DetailHeader
@@ -378,7 +378,7 @@ function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { k
             <Button
               variant="cta"
               loading={busy === 'handle'}
-              disabled={busy !== null || working}
+              disabled={busy !== null || working || status === 'requested'}
               onClick={() => void run('handle', { kind: 'handle', messageId: message.id })}
             >
               {routing.handlesHere
