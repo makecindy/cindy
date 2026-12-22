@@ -198,7 +198,6 @@
       "apps/desktop/src/main/secrets/localProviderKeyAdoption.ts": 3,
       "apps/desktop/src/main/session-import/sources/antigravity.ts": 3,
       "apps/desktop/src/main/session-import/sources/codex.ts": 4,
-      "apps/desktop/src/main/session-import/sources/cursor.ts": 5,
       "apps/desktop/src/main/session-import/sources/goose.ts": 5,
       "apps/desktop/src/main/session-import/sources/opencode.ts": 10,
       "apps/desktop/src/main/session-import/sources/orca.ts": 6,
