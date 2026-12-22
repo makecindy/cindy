@@ -11648,6 +11648,7 @@
           "loading": "正在加载…",
           "loadFailed": "加载失败",
           "noMembers": "没有匹配的成员",
+          "emailTooLong": "邮箱地址不能超过 {{max}} 个字符。",
           "addEmail": "按邮箱添加 {{email}}",
           "selected": "已选 {{count}} 项",
           "clear": "清空",

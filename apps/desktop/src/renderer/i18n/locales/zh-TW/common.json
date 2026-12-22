@@ -11648,6 +11648,7 @@
           "loading": "正在載入…",
           "loadFailed": "載入失敗",
           "noMembers": "沒有符合的成員",
+          "emailTooLong": "電子郵件地址不得超過 {{max}} 個字元。",
           "addEmail": "依電子郵件新增 {{email}}",
           "selected": "已選 {{count}} 項",
           "clear": "清空",

@@ -11815,6 +11815,7 @@
           "loading": "Cargando…",
           "loadFailed": "No se pudo cargar",
           "noMembers": "No hay miembros que coincidan",
+          "emailTooLong": "La dirección de correo no puede superar los {{max}} caracteres.",
           "addEmail": "Añadir por correo {{email}}",
           "selected": "{{count}} seleccionados",
           "clear": "Borrar",

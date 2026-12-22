@@ -11815,6 +11815,7 @@
           "loading": "Chargement…",
           "loadFailed": "Échec du chargement",
           "noMembers": "Aucun membre correspondant",
+          "emailTooLong": "L’adresse e-mail ne peut pas dépasser {{max}} caractères.",
           "addEmail": "Ajouter par e-mail {{email}}",
           "selected": "{{count}} sélectionné(s)",
           "clear": "Effacer",

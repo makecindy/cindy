@@ -11712,6 +11712,7 @@
           "loading": "Wird geladen…",
           "loadFailed": "Laden fehlgeschlagen",
           "noMembers": "Keine passenden Mitglieder",
+          "emailTooLong": "Die E-Mail-Adresse darf höchstens {{max}} Zeichen lang sein.",
           "addEmail": "Per E-Mail hinzufügen: {{email}}",
           "selected": "{{count}} ausgewählt",
           "clear": "Leeren",

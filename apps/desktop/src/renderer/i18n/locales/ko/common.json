@@ -11648,6 +11648,7 @@
           "loading": "불러오는 중…",
           "loadFailed": "불러오지 못했습니다",
           "noMembers": "일치하는 구성원이 없습니다",
+          "emailTooLong": "이메일 주소는 {{max}}자 이내로 입력하세요.",
           "addEmail": "이메일로 추가 {{email}}",
           "selected": "{{count}}개 선택됨",
           "clear": "모두 지우기",

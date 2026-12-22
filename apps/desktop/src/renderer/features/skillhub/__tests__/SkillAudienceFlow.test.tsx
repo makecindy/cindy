@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SkillPublishConfirmHost } from '../SkillPublishConfirmHost';
@@ -25,7 +25,7 @@ beforeEach(() => {
   setDataOwnerGeneration('owner-a', 1);
   vi.clearAllMocks();
   vi.stubGlobal('electronAPI', {
-    pluginAuthor: { lookupColleagues: vi.fn(async () => []), departments: vi.fn(async () => []) },
+    pluginAuthor: { searchColleagues: vi.fn(async () => []), lookupColleagues: vi.fn(async () => []), departments: vi.fn(async () => []) },
     onAuthStateChange: () => () => {},
     skillhub: {
       getPublishedVisibility: vi.fn(async () => ({ success: true, audience, updatedAt: 'stamp' })),
@@ -35,7 +35,7 @@ beforeEach(() => {
     },
   });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it('preserves unresolved member IDs and an invited email when confirming a team publication', async () => {
   render(<SkillPublishConfirmHost />);
@@ -43,6 +43,31 @@ it('preserves unresolved member IDs and an invited email when confirming a team 
   expect(screen.getByText('future@example.com')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'skillhub.publishConfirm.confirm' }));
   await waitFor(() => expect(resolvePublishConfirm).toHaveBeenCalledWith('show', { confirmed: true, audience }));
+});
+
+it('rejects oversized manual Skill emails in the picker and submits the existing audience plus a 254-character address', async () => {
+  vi.useFakeTimers();
+  render(<SkillPublishConfirmHost />);
+  act(() => show(card));
+  const copy = 'settings.ghosts.audience';
+  fireEvent.click(screen.getByRole('button', { name: `${copy}.add` }));
+  const picker = within(screen.getByRole('dialog', { name: `${copy}.picker.title` }));
+  const search = picker.getByRole('textbox', { name: `${copy}.picker.search` });
+  const email = 'a'.repeat(242) + '@example.com';
+  for (const value of ['b' + email, 'c'.repeat(66) + email]) {
+    fireEvent.change(search, { target: { value } });
+    expect(picker.queryByText(`${copy}.picker.addEmail`)).toBeNull();
+    expect(picker.getByRole('alert').textContent).toBe(`${copy}.picker.emailTooLong`);
+  }
+  fireEvent.change(search, { target: { value: ' ' + email + ' ' } });
+  await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+  expect(picker.queryByRole('alert')).toBeNull();
+  fireEvent.click(picker.getByRole('checkbox', { name: `${copy}.picker.addEmail` }));
+  fireEvent.click(picker.getByRole('button', { name: `${copy}.picker.confirm` }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'skillhub.publishConfirm.confirm' })); });
+  expect(resolvePublishConfirm).toHaveBeenCalledWith('show', {
+    confirmed: true, audience: { ...audience, emails: [email, ...audience.emails] },
+  });
 });
 
 it('drops expired and remotely answered cards, including queued cards, without submitting a second answer', () => {

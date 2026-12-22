@@ -4,6 +4,7 @@ export type SkillAudience =
   | { type: 'all' }
   | { type: 'matchAny'; departmentIds?: string[]; membershipIds?: string[]; emails?: string[] };
 
+export const SKILL_AUDIENCE_EMAIL_MAX_LENGTH = 254;
 export const ALL_MEMBERS_SKILL_AUDIENCE: SkillAudience = { type: 'all' };
 
 export function parseSkillAudience(value: unknown): SkillAudience | null {
@@ -13,7 +14,7 @@ export function parseSkillAudience(value: unknown): SkillAudience | null {
   try {
     const audience = parseVisibilityAudience(value, 'visibilityAudience', { existingRoles: [] });
     if (audience.type === 'all') return { type: 'all' };
-    if (audience.emails?.some(email => email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return null;
+    if (audience.emails?.some(email => email.length > SKILL_AUDIENCE_EMAIL_MAX_LENGTH || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return null;
     if (audience.membershipIds?.some(id => id.length > 128 || id !== id.trim())) return null;
     if (audience.departmentIds?.some(id => id.length > 191 || id !== id.trim())) return null;
     const { roles: _roles, ...rest } = audience;

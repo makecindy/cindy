@@ -11695,6 +11695,7 @@
           "loading": "Memuat…",
           "loadFailed": "Gagal memuat",
           "noMembers": "Tidak ada anggota yang cocok",
+          "emailTooLong": "Alamat email tidak boleh melebihi {{max}} karakter.",
           "addEmail": "Tambahkan melalui email {{email}}",
           "selected": "{{count}} dipilih",
           "clear": "Hapus pilihan",

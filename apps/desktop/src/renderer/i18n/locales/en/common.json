@@ -11711,6 +11711,7 @@
           "loading": "Loading…",
           "loadFailed": "Couldn't load",
           "noMembers": "No matching members",
+          "emailTooLong": "Email addresses can be up to {{max}} characters long.",
           "addEmail": "Add by email {{email}}",
           "selected": "{{count}} selected",
           "clear": "Clear",

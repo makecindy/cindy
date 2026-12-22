@@ -11648,6 +11648,7 @@
           "loading": "载入中…",
           "loadFailed": "载入未成",
           "noMembers": "无相合之人",
+          "emailTooLong": "邮址勿逾 {{max}} 字。",
           "addEmail": "以邮址添 {{email}}",
           "selected": "已择 {{count}} 项",
           "clear": "尽除",
