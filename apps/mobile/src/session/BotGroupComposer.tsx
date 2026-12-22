@@ -428,7 +428,9 @@ export function BotGroupComposer({
         allLabels: [allLabel], allBotLabels,
         tracked: draftTracked,
       });
-      const attempt = nextBotGroupSendAttempt(attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId);
+      const attempt = nextBotGroupSendAttempt(
+        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId, normalizedTitle ?? undefined,
+      );
       attemptRef.current = attempt;
       release = tray.holdForSend(attachmentIds);
       const commitHandoff = (adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => {
