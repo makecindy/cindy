@@ -61,7 +61,7 @@ Open **Settings → Usage history**, select a computer or **All devices**, then 
 - **Providers used this year** counts providers that Cindy can identify in the retained usage records for the selected year. Cindy does not infer providers from model names.
 - **Currently connected** uses the connections Cindy can read when you open the recap. The same subscription on several computers counts once. Distinct accounts with one provider count separately. This includes xAI and Google Gemini accounts connected through Antigravity. API keys do not count as subscriptions.
 
-If you see **Partial data**, bring your computers online, check that Cindy can reach them, then reopen the recap. Older versions and earlier records may lack provider information. Recap images and videos show counts, a yearly keyword and a short letter for you. They do not read conversations or show account identities.
+If you see **Partial data**, bring your computers online, check that Cindy can reach them, then reopen the recap. Older versions and earlier records may lack provider information. Recap images show yearly counts only. Recap videos also include a yearly keyword and a short letter for you. Neither reads conversations or shows account identities.
 
 The closing letter is written from yearly totals only, such as active days, the longest streak and the busiest day. Dates and day counts follow your interface language, and no conversations, files or contacts are read.
 
