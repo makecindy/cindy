@@ -21,7 +21,7 @@ import {
 import { earliestExpiringPerAccount, labelHasModelScope, windowsRemainingPercent, type PluginWindowMatchOptions } from '@cindy/maker-shared/mixed-balance';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers';
-import { modelFamily } from '@cindy/model-providers/model-identity';
+import { isGeminiModel, recognizedModelFamily } from '@cindy/model-providers/model-identity';
 import {
   computeWeightedQuotaPool,
   isShortQuotaWindow,
@@ -182,7 +182,7 @@ export const mapMemberKey = (item: { agentDeviceId?: string; providerId: string;
 };
 
 function isGoogleGeminiModel(model: { id?: string | null; displayName?: string | null }): boolean {
-  return modelFamily({ id: model.id ?? '', displayName: model.displayName }) === 'google';
+  return isGeminiModel(model);
 }
 
 function geminiModelsFromWindows(
@@ -901,7 +901,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           return true;
         }
       }
-      return modelFamily({ id: candidate.model || scopedModel?.id || '' }) === 'openai';
+      return recognizedModelFamily(candidate.model || scopedModel?.id || '') === 'openai';
     };
     const observedSeparateCodexBuckets: Record<string, BucketSnapshotLike> = {};
     let observedSeparateBucketCount = 0;

@@ -32,8 +32,21 @@ export function modelCandidates(raw: string): NormalizedCandidates {
   return buildNormalizedCandidates(raw, prefixes);
 }
 
+const HYPHEN_CLAUDE_VERSION = /^((?:[^/]*\/)?claude-(?:opus|sonnet|haiku|fable|mythos)-)(\d{1,3})-(\d{1,3})(?=$|[-/:\[])/i;
+
 export function matchAllowedModelId(raw: string, allowed: ReadonlySet<string>): string | undefined {
-  return matchAllowedModel(raw, allowed, prefixes);
+  const matched = matchAllowedModel(raw, allowed, prefixes);
+  if (matched) return matched;
+  const dotted = raw.trim().replace(HYPHEN_CLAUDE_VERSION, '$1$2.$3');
+  return dotted === raw.trim() ? undefined : matchAllowedModel(dotted, allowed, prefixes);
+}
+
+const GEMINI_TOKEN = /(?:^|[/._\s-])gemini(?:$|[/._\s\d-])/i;
+
+export function isGeminiModel(model: { id?: string | null; displayName?: string | null }): boolean {
+  const id = model.id?.trim() ?? '';
+  const displayName = model.displayName ?? '';
+  return modelFamily({ id, displayName }) === 'google' && (GEMINI_TOKEN.test(id) || GEMINI_TOKEN.test(displayName));
 }
 
 export function sameModelKey(id: string): string {

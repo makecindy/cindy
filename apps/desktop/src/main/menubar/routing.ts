@@ -12,7 +12,7 @@ import {
   type QuotaPoolMemberInput,
 } from '@cindy/maker-shared/quota-pool-math';
 import { isProviderLogoKind } from '@cindy/model-providers/branding';
-import { modelFamily } from '@cindy/model-providers/model-identity';
+import { isGeminiModel } from '@cindy/model-providers/model-identity';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
@@ -392,7 +392,7 @@ function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): b
 }
 
 function isGoogleGeminiModel(id: string, displayName?: string | null): boolean {
-  return modelFamily({ id, displayName }) === 'google';
+  return isGeminiModel({ id, displayName });
 }
 
 function isGeminiMenubarRoute(

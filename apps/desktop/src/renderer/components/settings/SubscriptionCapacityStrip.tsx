@@ -6,7 +6,7 @@ import {
   type PluginQuotaModelRef,
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
-import { modelFamily } from '@cindy/model-providers/model-identity';
+import { isGeminiModel } from '@cindy/model-providers/model-identity';
 import {
   capacityPlanLabel,
   formatCapacityMoney,
@@ -133,7 +133,7 @@ export function SubscriptionCapacityStrip({
 }
 
 function isGoogleGeminiModelId(id: string): boolean {
-  return modelFamily({ id }) === 'google';
+  return isGeminiModel({ id });
 }
 
 function hasNamedOrScopedPluginPool(windows: readonly PluginQuotaWindow[] | undefined): boolean {

@@ -14,6 +14,7 @@ export interface CatalogModelIdentity {
   resolver: ModelIdentityResolver;
   candidates(rawModel: string, stripHosts?: boolean): NormalizedCandidates;
   matchAllowed(rawModel: string, allowed: ReadonlySet<string>): string | undefined;
+  recognizedFamily(rawModel: string): string | undefined;
 }
 
 const byCatalog = new WeakMap<Catalog, CatalogModelIdentity>();
@@ -28,11 +29,17 @@ export function catalogModelIdentity(catalog: Catalog = BUNDLED_CATALOG): Catalo
   const vocabulary = collectCandidateVocabulary(input);
   const vendors = new Set(vocabulary.vendors);
   const hosts = new Set(vocabulary.hosts);
+  const resolver = createModelIdentityResolver(input);
   const identity: CatalogModelIdentity = {
-    resolver: createModelIdentityResolver(input),
+    resolver,
     candidates: (rawModel, stripHosts = true) =>
       buildNormalizedCandidates(rawModel, stripHosts ? { vendors, hosts } : { vendors }),
     matchAllowed: (rawModel, allowed) => matchAllowedModel(rawModel, allowed, { vendors, hosts }),
+    recognizedFamily: (rawModel) => {
+      const slash = rawModel.indexOf('/');
+      const namespace = slash > 0 ? rawModel.slice(0, slash).toLowerCase() : undefined;
+      return namespace && !vendors.has(namespace) && !hosts.has(namespace) ? undefined : resolver.family(rawModel);
+    },
   };
   byCatalog.set(catalog, identity);
   return identity;
