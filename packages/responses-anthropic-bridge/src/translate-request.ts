@@ -923,7 +923,13 @@ function normalizedEffort(effort: string | undefined, model: string): string | n
 }
 
 function normalizeClaudeModelId(model: string): string {
-  return model.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').replace(/[._]/g, '-');
+  let normalized = model.trim().toLowerCase();
+  if (normalized.endsWith(']')) {
+    const previousClose = normalized.lastIndexOf(']', normalized.length - 2);
+    const suffixStart = normalized.indexOf('[', previousClose + 1);
+    if (suffixStart !== -1) normalized = normalized.slice(0, suffixStart);
+  }
+  return normalized.replace(/[._]/g, '-');
 }
 
 function supportsAdaptiveThinkingByModel(model: string): boolean {

@@ -1016,6 +1016,21 @@ describe('Responses → Anthropic request translation', () => {
     }
   });
 
+  it('ignores only the final bracket suffix for capability checks and forwards the original model', () => {
+    for (const [model, thinking] of [
+      [' CLAUDE_OPUS_5.6[context[1m] ', 'adaptive'],
+      ['claude-opus-5-6[]', 'adaptive'],
+      ['claude-opus-5-6[1m][preview]', 'disabled'],
+      ['claude-opus-5-6[1m]extra', 'disabled'],
+      ['claude-opus-5-6[1m]]', 'disabled'],
+      ['claude-opus-5-6' + '[part'.repeat(16_384), 'disabled'],
+    ]) {
+      const { request } = translateResponsesRequest({ model, reasoning: { effort: 'none' }, input: 'hi' });
+      expect(request.model).toBe(model);
+      expect(request.thinking).toEqual({ type: thinking });
+    }
+  });
+
   it('uses adaptive thinking for Opus 5.5 and Claude 5.6 models with default and explicit efforts', () => {
     for (const model of [
       'claude-opus-5-5',
