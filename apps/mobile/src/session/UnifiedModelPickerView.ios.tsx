@@ -718,13 +718,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const displayedFast = config ? (pendingFast ?? config.fast) : false;
   const searching = !!p.query.trim();
   const rootActive = !options && !pluginOptions && !page;
-  const wasVisibleRef = useRef(p.visible);
+  const wasVisibleRef = useRef(false);
   useEffect(() => {
-    const wasVisible = wasVisibleRef.current;
+    const opensOrCloses = p.visible !== wasVisibleRef.current;
     wasVisibleRef.current = p.visible;
-    if ((p.visible && !rootActive) || (wasVisible && !p.visible)) {
-      Keyboard.dismiss();
-    }
+    if (opensOrCloses || (p.visible && !rootActive)) Keyboard.dismiss();
   }, [rootActive, p.visible]);
   const favoritesGroup = useMemo(
     () => p.groups.find((group) => group.key === "favorites"),
