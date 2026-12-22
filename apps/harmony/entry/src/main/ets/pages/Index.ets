@@ -612,7 +612,7 @@ struct Index {
   }
 
   private headerTitle(): ResourceStr {
-    if (this.view.task) return this.titleCompanion(false)?.title || this.view.tasks.find((r: Item) => r.id === this.view.task)?.title || $r('app.string.task');
+    if (this.view.task) return this.titleCompanion(false)?.title || this.currentTaskItem()?.title || $r('app.string.task');
     return this.view.device ? $r('app.string.tasks') : $r('app.string.hosts');
   }
 
@@ -1123,7 +1123,8 @@ struct Index {
     });
   }
   private currentTaskItem(): Item | undefined {
-    return this.view.tasks.find((r: Item) => r.id === this.view.task);
+    return this.view.tasks.find((r: Item) => r.id === this.view.task)
+      || (this.view.taskItem?.id === this.view.task ? this.view.taskItem : undefined);
   }
   private async currentTaskAction(action: string): Promise<void> {
     const item = this.currentTaskItem();
@@ -1624,7 +1625,11 @@ struct Index {
     const project = page === 'project' ? this.projectList : undefined;
     const query = (sharing ? this.shareQuery : project ? '' : this.query).trim().toLowerCase();
     const now = Date.now();
-    const rows = this.scopedRows(sharing, data).filter((r: Item) => page !== 'home' || matchesHomeDisplay(r, this.listOptions(data), now)).filter((r: Item) => (!project || (r.host === project.host && r.project === project.project)) && (sharing || (this.statusFilter === 'all' || (page === 'home' && this.listOptions(data).inbox && this.statusFilter === 'active') || (r.status === 'archived') === (this.statusFilter === 'archived'))) &&
+    const scoped = this.scopedRows(sharing, data);
+    const candidates = page === 'home'
+      ? scoped.concat(this.workspace.historicalWorkerRows(this.statusFilter, query, this.scope))
+      : scoped;
+    const rows = candidates.filter((r: Item) => page !== 'home' || matchesHomeDisplay(r, this.listOptions(data), now)).filter((r: Item) => (!project || (r.host === project.host && r.project === project.project)) && (sharing || (this.statusFilter === 'all' || (page === 'home' && this.listOptions(data).inbox && this.statusFilter === 'active') || (r.status === 'archived') === (this.statusFilter === 'archived'))) &&
       (r.title + ' ' + (r.project || '') + ' ' + (r.summary || '')).toLowerCase().includes(query));
     return sortHomeRows(rows, !sharing && this.sortBy === 'created', !sharing && this.listOptions(data).priority);
   }
@@ -1960,7 +1965,7 @@ struct Index {
   private openRename(): void {
     if (!this.view.task || !this.view.linked || this.busy) return;
     this.actionRow = undefined;
-    this.renaming = this.view.tasks.find((row: Item) => row.id === this.view.task)?.title || '';
+    this.renaming = this.currentTaskItem()?.title || '';
     this.suggesting = false; this.renameGeneration++;
     this.openChild('rename');
   }
@@ -2607,7 +2612,7 @@ struct Index {
       TaskInfoPanel({
         session: this.sessionPanel,
         computer: this.hostName(this.view.device),
-        workspaceLabel: this.view.tasks.find((r: Item) => r.id === this.view.task)?.project || $r('app.string.dialogue'),
+        workspaceLabel: this.currentTaskItem()?.project || $r('app.string.dialogue'),
         workspacePath: this.view.taskDirectory || '',
         engine: this.view.agent || '',
         model: this.view.modelInfo?.title || this.view.model || '',
@@ -2714,7 +2719,7 @@ struct Index {
             },control:'task-delete'})
           }
           this.infoRow($r('app.string.computer'), this.hostName(this.view.device))
-          this.infoRow($r('app.string.workspace_label'), this.view.tasks.find((r: Item) => r.id === this.view.task)?.project || $r('app.string.dialogue'))
+          this.infoRow($r('app.string.workspace_label'), this.currentTaskItem()?.project || $r('app.string.dialogue'))
           if (this.view.agent) { this.infoRow($r('app.string.engine'), this.view.agent) }
           if (this.view.model) { this.infoRow($r('app.string.model'), this.view.modelInfo?.title || this.view.model) }
           if (this.view.permission) { this.infoRow($r('app.string.permission_mode'), permissionLabel(this.view.permission)) }

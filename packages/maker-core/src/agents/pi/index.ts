@@ -27,6 +27,47 @@ import {
   diffMcpFingerprints,
 } from '../../mcp-hot-mount.js';
 
+type PiErrorLayer = { name: string; code?: string };
+
+function controlledPiErrorField(value: unknown, fallback: string): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64 || !/^[A-Za-z0-9_.:-]+$/.test(value)) return fallback;
+  return value;
+}
+
+function summarizePiError(error: unknown): Record<string, unknown> {
+  const layers: PiErrorLayer[] = [];
+  const aggregateErrors: PiErrorLayer[] = [];
+  const seen = new Set<unknown>();
+  const readLayer = (value: unknown): PiErrorLayer => {
+    const record = value && typeof value === 'object' ? value as { name?: unknown; code?: unknown } : undefined;
+    return {
+      name: controlledPiErrorField(record?.name, value instanceof Error ? 'Error' : 'UnknownError'),
+      ...(record?.code !== undefined ? { code: controlledPiErrorField(record.code, 'UNKNOWN') } : {}),
+    };
+  };
+  const visit = (value: unknown, target: PiErrorLayer[]): void => {
+    if (!value || seen.has(value) || target.length >= 8) return;
+    seen.add(value);
+    target.push(readLayer(value));
+    if (value instanceof AggregateError) {
+      for (const entry of value.errors) {
+        if (aggregateErrors.length >= 8) break;
+        visit(entry, aggregateErrors);
+      }
+    }
+    const cause = value && typeof value === 'object' ? (value as { cause?: unknown }).cause : undefined;
+    if (cause !== undefined) visit(cause, layers);
+  };
+  visit(error, layers);
+  const first = layers[0] ?? { name: 'UnknownError' };
+  return {
+    errorName: first.name,
+    ...(first.code ? { errorCode: first.code } : {}),
+    ...(layers.length > 1 ? { causeChain: layers.slice(1) } : {}),
+    ...(aggregateErrors.length ? { aggregateErrors } : {}),
+  };
+}
+
 function joinRemotePosixPath(...parts: string[]): string {
   return path.posix.join(...parts);
 }
@@ -86,6 +127,7 @@ import {
 import {
   CINDY_BRIDGE_EXTENSION_FILENAME,
   CINDY_PI_PLAN_CALL_STATUS,
+  CINDY_PI_QUESTION_SELECT_STATUS,
   CINDY_PI_TEXT_ONLY_INPUT_PREFIX,
   CINDY_PI_MODEL_REQUEST_INPUT_PREFIX,
   CINDY_PI_TEXT_ONLY_READY_PREFIX,
@@ -2244,6 +2286,7 @@ export class PiAgent extends BaseAgent {
         this.deps.logger.warn('pi: native provider id collides with gateway provider "cindy" — skipped', { id: np.id });
         continue;
       }
+      if (np.nativeAuth) continue;
       for (const model of np.models) registerCacheRoute(np.sourceProviderId ?? np.id, model.id,
         model.wireId ?? model.id, np.id, model.cacheIdentityBaseUrl ?? np.cacheIdentityBaseUrl ?? model.baseUrl ?? np.baseUrl,
         model.api ?? np.api ?? '', model.baseUrl ?? np.baseUrl);
@@ -2492,7 +2535,8 @@ export class PiAgent extends BaseAgent {
           runtimeBinaryPath: sessionRuntimeBinaryPath,
           resumeSessionId: opts.resumeSessionId,
         });
-        nativeProviders = resolved?.providers ?? [];
+        nativeProviders = (resolved?.providers ?? []).filter(provider =>
+          !provider.nativeAuth || (!remote && !hosted && !reviewMode));
         nativeEnv = resolved?.env ?? {};
       } catch (err) {
         if (err instanceof PiNativeProviderProxyNotReadyError) throw err;
@@ -2612,6 +2656,7 @@ export class PiAgent extends BaseAgent {
         await assertRemoteNativeProviderReachable(runtimeProviderId, opts.model);
       }
     }
+    const startupNativeAuth = nativeProviderById.get(initialProvider)?.nativeAuth;
     const initialWireModel = resolveWireModel(initialProvider, opts.model);
     const authProviderId =
       opts.providerId ??
@@ -2722,7 +2767,7 @@ export class PiAgent extends BaseAgent {
       subagentModelRouteCandidates.set(id, candidates);
     };
     for (const provider of nativeProviders) {
-      if (provider.id === PI_PROVIDER_ID) continue;
+      if (provider.id === PI_PROVIDER_ID || provider.nativeAuth) continue;
       const sourceProviderId = provider.sourceProviderId ?? provider.id;
       if (this.deps.isNativeProviderSourceConnected?.(sourceProviderId) === false) continue;
       for (const model of provider.models) {
@@ -2935,9 +2980,19 @@ export class PiAgent extends BaseAgent {
       : joinRemotePosixPath(agentHome, 'run-tmp', localConfigHomeRuntimeId!);
     let configHomeCleaned = false;
     let configHomeCleanupPromise: Promise<void> | undefined;
+    let copiedNativeAuthFile: string | undefined;
+    const persistNativeAuth = () => {
+      if (!copiedNativeAuthFile) return;
+      try {
+        startupNativeAuth?.persistSessionAuth?.(copiedNativeAuthFile);
+      } catch {
+        this.deps.logger.debug('pi session credentials could not be persisted');
+      }
+    };
     const cleanupConfigHome = (): Promise<void> => {
       if (configHomeCleaned) return Promise.resolve();
       if (configHomeCleanupPromise) return configHomeCleanupPromise;
+      persistNativeAuth();
       if (!remote) unregisterLocalConfigHome(configHome);
       const pending = (async () => {
         if (remote) {
@@ -2966,6 +3021,16 @@ export class PiAgent extends BaseAgent {
         await fs.mkdir(path.dirname(configHome), { recursive: true, mode: 0o700 });
         await fs.mkdir(configHome, { mode: 0o700 });
         localConfigHomeCreated = true;
+        if (startupNativeAuth) {
+          startupNativeAuth.assertCurrent();
+          const sessionAuthFile = path.join(configHome, 'auth.json');
+          if (startupNativeAuth.persistSessionAuth) {
+            await fs.copyFile(startupNativeAuth.file, sessionAuthFile, fsConstants.COPYFILE_EXCL);
+            copiedNativeAuthFile = sessionAuthFile;
+          } else {
+            await fs.symlink(startupNativeAuth.file, sessionAuthFile, 'file');
+          }
+        }
         await registerLocalConfigHome(
           configHome,
           opts.sessionId ?? '<anonymous>',
@@ -3428,6 +3493,8 @@ export class PiAgent extends BaseAgent {
         ...(next.model ? { model: next.model } : {}),
         ...(next.provider ? { provider: next.provider } : {}),
         modelRoutes: subagentModelRoutes,
+        ...(next.provider && nativeProviderById.get(next.provider)?.nativeAuth
+          ? { allowParentModelInheritance: false } : {}),
         ...(next.pending ? { pending: true } : {}),
       };
       const run = subagentRuntimeWriteChain.then(async (): Promise<boolean> => {
@@ -3454,6 +3521,21 @@ export class PiAgent extends BaseAgent {
       });
     }
 
+    const shouldReadLocalRoster = !(opts.remoteHostId || hardReadOnly || isolatedBotProfile(opts.botRuntimeProfile) || hostedGuest)
+      && !(hosted && opts.ghostRosterSnapshot !== undefined);
+    let rosterSnapshot: { prompt: string; visibleCount: number | null } = { prompt: '', visibleCount: null };
+    if (shouldReadLocalRoster) {
+      try {
+        if (this.deps.getGhostRosterSnapshot) rosterSnapshot = this.deps.getGhostRosterSnapshot({ workingDir: opts.workingDir });
+        else if (this.deps.getGhostRosterPrompt) rosterSnapshot = { prompt: this.deps.getGhostRosterPrompt({ workingDir: opts.workingDir }), visibleCount: null };
+      } catch (err) {
+        this.deps.logger.warn('pi ghost roster snapshot failed, continuing with direct ghost calls', summarizePiError(err));
+        rosterSnapshot = { prompt: '', visibleCount: null };
+      }
+    }
+    let directGhostCall = true;
+    if (!remote && !hosted && !hardReadOnly && !reviewMode && !isolatedBotProfile(opts.botRuntimeProfile) && opts.workingDir.trim() && rosterSnapshot.visibleCount === 0) directGhostCall = false;
+    const initialDirectGhostCall = directGhostCall;
     let mcpBridge: PiExtraSpawnConfig['mcpBridge'] = null;
     let mcpEnv: PiExtraSpawnConfig['mcpEnv'] = {};
     let disposeSessionCtx: (() => void) | undefined;
@@ -3515,6 +3597,7 @@ export class PiAgent extends BaseAgent {
           },
         );
         mcpBridge = extra?.mcpBridge ?? null;
+        if (mcpBridge && !directGhostCall) mcpBridge = { ...mcpBridge, directGhostCall: false };
         mcpEnv = extra?.mcpEnv ?? {};
         disposeSessionCtx = extra?.disposeSessionCtx;
         closeSessionInstance = extra?.closeSessionInstance;
@@ -3564,12 +3647,12 @@ export class PiAgent extends BaseAgent {
         });
       }
     }
-    const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
+    const localGhostRoster = () => rosterSnapshot.prompt;
     const ghostRosterPrompt = opts.remoteHostId || hardReadOnly || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
-        : localGhostRoster();
+        : rosterSnapshot.prompt;
     const promptSourceEntries: Array<[string, string | undefined]> = [
       ['delivery', reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt?.trim()],
       ['profile', reviewMode ? undefined : opts.botProfilePrompt?.trim()],
@@ -3879,6 +3962,7 @@ export class PiAgent extends BaseAgent {
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
     const announcedPlanCalls = new Set<string>();
+    let nextSelectIsCindyQuestion = false;
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
     function readResponsesCompletion(): PiResponsesCompletion | undefined {
@@ -5310,6 +5394,7 @@ export class PiAgent extends BaseAgent {
       durableSpawnEnv = spawnEnv;
       const initialHostProxyForward = nativeProviderById.get(initialProvider)?.hostProxyForward;
       companionEnvironment?.assertCurrent?.();
+      startupNativeAuth?.assertCurrent();
       piSpawnStartedAt = Date.now();
       if (remote) onRuntimeStartAttempted();
       const { transport } = await this.createTransport(
@@ -5340,6 +5425,8 @@ export class PiAgent extends BaseAgent {
         localExtensionDiagnostics: !remote,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
+          const cindyQuestionSelect = nextSelectIsCindyQuestion && event.type === 'extension_ui_request' && event.method === 'select';
+          nextSelectIsCindyQuestion = false;
           if (event.type === 'extension_ui_request' && event.method === 'input'
             && typeof event.title === 'string' && event.title.startsWith('cindy:project-query:')) {
             const owner = activeTurnPermissionPolicyOwner;
@@ -5493,6 +5580,11 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'extension_ui_request') {
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_QUESTION_SELECT_STATUS) {
+              const id = event.statusText;
+              nextSelectIsCindyQuestion = ctx.isStreaming && typeof id === 'string' && ctx.toolNamesByCallId.get(id) === 'ask_user_question';
+              return;
+            }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
               const id = event.statusText;
               if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
@@ -5530,6 +5622,7 @@ export class PiAgent extends BaseAgent {
             }
             this.handleExtensionUiRequest(event, proc, () => ({
               resolver: interactionResolver,
+              cindyQuestionSelect,
               permissionMode,
               currentModelIds: [mutableModel, mutableWireModel],
               readNativeFast: (provider, model) => !requestPrefsClosed && nativeFastEnabled &&
@@ -5686,6 +5779,7 @@ export class PiAgent extends BaseAgent {
             return;
           }
           if (event.type === 'agent_settled' || (event.type === 'auto_retry_end' && event.success !== true)) {
+            persistNativeAuth();
             clearActiveTurnPermissionPolicy('turn_terminal', {
               dismissPending: true,
             });
@@ -6663,6 +6757,9 @@ export class PiAgent extends BaseAgent {
       const bypass = new Set((durableSpawnEnv.NO_PROXY ?? '').split(',').map(host => host.trim()));
       return !bypass.has('*') && loopbackProviderHosts(providers).some(host => !bypass.has(host));
     };
+    const nativeAuthRebuildReason = 'Pi must restart to use the selected provider credentials';
+    const findNativeAuthFile = (providers: readonly PiNativeProviderSpec[], sourceId: string | null | undefined) =>
+      providers.find(provider => (provider.sourceProviderId ?? provider.id) === sourceId)?.nativeAuth?.file;
     const previewPiModelSwitch = async (
       model: string,
       target?: { providerId?: string | null; contextWindowBudget?: number | null },
@@ -6702,6 +6799,9 @@ export class PiAgent extends BaseAgent {
       const sourceId = requestedProviderId === undefined
         ? (model.startsWith('xai/') ? 'xai' : model.startsWith('chatgpt/') ? 'openai' : null)
         : requestedProviderId;
+      if (findNativeAuthFile(latestProviders, sourceId) !== startupNativeAuth?.file) {
+        return { action: 'rebuild', targetContextWindow: null, windowVerified: false, reason: nativeAuthRebuildReason };
+      }
       const gateway = !sourceId || sourceId === 'xd' || sourceId === PI_PROVIDER_ID;
       let nativeModel: PiNativeModelSpec | undefined;
       let inheritsNativeWindow = false;
@@ -6868,6 +6968,9 @@ export class PiAgent extends BaseAgent {
       const sourceId = requestedProviderId === undefined
         ? (model.startsWith('xai/') ? 'xai' : model.startsWith('chatgpt/') ? 'openai' : null)
         : requestedProviderId;
+      if (findNativeAuthFile(nextProviders, sourceId) !== startupNativeAuth?.file) {
+        throw new Error(nativeAuthRebuildReason);
+      }
       if (sameRoute && sourceId && sourceId !== 'xd' && sourceId !== PI_PROVIDER_ID) {
         const next = nextProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId);
         const running = nativeProviderForSource(sourceId);
@@ -7022,7 +7125,7 @@ export class PiAgent extends BaseAgent {
             Boolean(gatewaySubagentProxyToken));
         }
         for (const spec of nextProviders) {
-          if (spec.id === PI_PROVIDER_ID) continue;
+          if (spec.id === PI_PROVIDER_ID || spec.nativeAuth) continue;
           const source = spec.sourceProviderId ?? spec.id;
           if (this.deps.isNativeProviderSourceConnected?.(source) === false) continue;
           const wasRegistered = subagentProxyTokens.has(source);
@@ -7476,7 +7579,8 @@ export class PiAgent extends BaseAgent {
           buildContext(false, nextVendorOptions),
         );
         if (!nextExtra) return { status: 'requires-recycle' };
-        const nextBridge = nextExtra.mcpBridge ?? null;
+        let nextBridge = nextExtra.mcpBridge ?? null;
+        if (nextBridge && !initialDirectGhostCall && nextBridge.directGhostCall === undefined) nextBridge = { ...nextBridge, directGhostCall: false };
         const nextEnv = nextExtra.mcpEnv ?? {};
         const discardNext = (): void => {
           try { nextExtra.closeSessionInstance?.(); } catch {}
@@ -8848,6 +8952,7 @@ export class PiAgent extends BaseAgent {
     proc: PiRpcProcess,
     getPermissionCtx: () => {
       resolver: InteractionResolver | null;
+      cindyQuestionSelect: boolean;
       permissionMode: 'ask' | 'auto' | 'bypassPermissions';
       currentModelIds: readonly string[];
       readNativeFast?: (provider: string, model: string) => boolean;
@@ -9625,12 +9730,8 @@ export class PiAgent extends BaseAgent {
               : '';
       const question = [title || `Pi extension ${method}`, body].filter(Boolean).join('\n\n');
       const uiStrings = resolvePiExtensionUiStrings(this.deps);
-      const questionOptions =
-        method === 'select'
-          ? options.map((label) => ({ label }))
-          : method === 'confirm'
-            ? [{ label: uiStrings.confirm }, { label: uiStrings.cancel }]
-            : undefined;
+      const confirmChoices = method === 'confirm' ? [uiStrings.confirm, uiStrings.cancel] : undefined;
+      const questionOptions = method === 'select' ? options : confirmChoices;
       void Promise.resolve(
         context.resolver({
           kind: 'ask_user_question',
@@ -9639,7 +9740,12 @@ export class PiAgent extends BaseAgent {
             {
               question,
               header: title || 'Pi extension',
-              ...(questionOptions ? { options: questionOptions } : {}),
+              ...(questionOptions ? {
+                options: questionOptions.map((label) => ({ label })),
+                ...(!context.cindyQuestionSelect ? {
+                  answerConstraints: { required: false, ...(confirmChoices ? { choices: confirmChoices } : {}) },
+                } : {}),
+              } : {}),
             },
           ],
         }),
@@ -9651,11 +9757,14 @@ export class PiAgent extends BaseAgent {
           }
           const answer = decision.answers[question];
           if (method === 'confirm') {
-            if (answer === uiStrings.confirm || answer === uiStrings.cancel) context.recordUserClarification(question, answer);
+            const choice = decision.dismissed || decision.inProgress || decision.skippedKeys?.includes(question)
+              ? undefined
+              : answer;
+            if (choice === uiStrings.confirm || choice === uiStrings.cancel) context.recordUserClarification(question, choice);
             proc.send({
               type: 'extension_ui_response',
               id,
-              confirmed: answer === uiStrings.confirm,
+              confirmed: choice === uiStrings.confirm && choice !== uiStrings.cancel,
             });
             return;
           }

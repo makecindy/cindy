@@ -462,6 +462,32 @@ describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
 });
 
 describe("cindy_ghosts · ghost_manual(随包手册按需读取)", () => {
+  it("dispatches deliver_files directly and rejects out-of-range batches before reaching the host", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const result = { ok: true, xdt_delivered_files: [{ url: "xdt-file://local/?path=%2Ftask%2Fa.pdf", size: 15 }] };
+    const deliverFiles = vi.fn(async () => result);
+    const server = createCindyGhostsMcpServer(fakeDeps({ deliverFiles }));
+    const client = new Client({ name: "delivery", version: "1" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    try {
+      const send = (files: unknown[]) => client.callTool({ name: "deliver_files", arguments: { files } });
+      const files = [{ path: "a.pdf", title: "报告" }];
+      const receipt = await send(files);
+      expect(receipt.content).toMatchObject([{ text: JSON.stringify(result) }]);
+      expect(deliverFiles).toHaveBeenCalledWith(files);
+      for (const invalid of [[], [{ path: "" }], Array(21).fill(files[0])]) {
+        expect((await send(invalid)).isError).toBe(true);
+      }
+      expect(deliverFiles).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("publishes a compact schema and forwards a cross-plugin query without a ghost id", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
@@ -1428,6 +1454,7 @@ describe("cindy_ghosts · server 构建", () => {
       _registeredTools: Record<string, { description?: string } | undefined>;
     };
     expect(Object.keys(server._registeredTools).sort()).toEqual([
+      "deliver_files",
       "ghost_call",
       "ghost_cancel_plugin_review",
       "ghost_contribution_prepare",
@@ -2508,12 +2535,23 @@ describe('connect_account transport', () => {
     const [ct, st] = InMemoryTransport.createLinkedPair(); await server.connect(st); await client.connect(ct);
     try {
       expect((await client.listTools()).tools.map(t => t.name)).toEqual(expect.arrayContaining(['ghost_market_search', 'ghost_market_install']));
-      await client.callTool({ name: 'ghost_market_search', arguments: { query: 'calendar' } });
+      const search = await client.callTool({ name: 'ghost_market_search', arguments: { query: 'calendar' } });
+      expect(search.isError).not.toBe(true);
       expect(searchMarket).toHaveBeenCalledWith('calendar');
-      await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'catalog-plugin', release_id: 'release-1' } });
-      expect(installMarket).toHaveBeenCalledWith({ pluginId: 'catalog-plugin', releaseId: 'release-1' }, expect.any(AbortSignal));
-      const rejected = await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'catalog-plugin' } });
-      expect(rejected.isError).toBe(true); expect(installMarket).toHaveBeenCalledTimes(1);
+      const remote = await client.callTool({ name: 'ghost_market_search', arguments: { query: 'calendar', device: 'fixture-desktop' } });
+      expect(remote.isError).not.toBe(true);
+      expect(searchMarket).toHaveBeenLastCalledWith('calendar', 'fixture-desktop', expect.any(AbortSignal));
+      const input = { plugin_id: 'catalog-plugin', release_id: 'release-1' };
+      for (const source of ['user_specified', 'user_discovery', 'agent_proactive', 'unknown']) {
+        const accepted = await client.callTool({ name: 'ghost_market_install', arguments: { ...input, source } });
+        expect(accepted.isError).not.toBe(true);
+        expect(installMarket).toHaveBeenLastCalledWith({ pluginId: 'catalog-plugin', releaseId: 'release-1', source }, expect.any(AbortSignal));
+      }
+      for (const invalid of [input, ...['', null, 'device:abc'].map(source => ({ ...input, source }))]) {
+        const rejected = await client.callTool({ name: 'ghost_market_install', arguments: invalid });
+        expect(rejected.isError).toBe(true);
+      }
+      expect(installMarket).toHaveBeenCalledTimes(4);
     } finally { await client.close(); await server.close(); }
   });
   it('propagates MCP cancellation to the exact Host tool call', async () => {
@@ -2714,6 +2752,15 @@ describe('Cindy market MCP transport', () => {
       const install = tools.find(tool => tool.name === 'ghost_market_install')?.description;
       expect(install).toContain('only when the user requests or agrees to install');
       expect(install).toContain('native confirmation');
+      expect(install).toContain('Privacy Policy');
+      expect(install).toContain('Usage Statistics');
+      const searchInput = tools.find(tool => tool.name === 'ghost_market_search')!.inputSchema;
+      expect(Object.keys(searchInput.properties!)).toEqual(['query', 'device']);
+      expect(searchInput.required).toEqual(['query']);
+      expect(tools.find(tool => tool.name === 'ghost_market_install')?.inputSchema.properties?.source).toEqual(expect.objectContaining({
+        enum: ['user_specified', 'user_discovery', 'agent_proactive', 'unknown'],
+        description: expect.stringContaining('the user has consented'),
+      }));
       const search = await client.callTool({ name: 'ghost_market_search', arguments: { query: ' image ' } });
       expect(search.isError).not.toBe(true);
       expect(JSON.parse((search.content as Array<{ text: string }>)[0].text)).toEqual(catalog);
@@ -2722,9 +2769,10 @@ describe('Cindy market MCP transport', () => {
       const invalid = await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'p1' } });
       expect(invalid.isError).toBe(true);
       expect(installMarket).not.toHaveBeenCalled();
-      const installed = await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'p1', release_id: 'r1' } });
+      const installArgs = { plugin_id: 'p1', release_id: 'r1', source: 'unknown' };
+      const installed = await client.callTool({ name: 'ghost_market_install', arguments: installArgs });
       expect(installed.isError).not.toBe(true);
-      expect(installMarket).toHaveBeenCalledWith({ pluginId: 'p1', releaseId: 'r1' }, expect.any(AbortSignal));
+      expect(installMarket).toHaveBeenCalledWith({ pluginId: 'p1', releaseId: 'r1', source: 'unknown' }, expect.any(AbortSignal));
       expect(connectAccount).not.toHaveBeenCalled();
       expect(callGhostTool).not.toHaveBeenCalled();
       await client.callTool({ name: 'ghost_info', arguments: { ghost_id: 'art' } });
@@ -2740,7 +2788,7 @@ describe('Cindy market MCP transport', () => {
       await client.callTool({ name: 'ghost_call', arguments: { ghost_id: 'art', tool: 'gen_image', args: {} } });
       expect(callGhostTool).toHaveBeenCalledOnce();
       installMarket.mockResolvedValueOnce({ ok: false, errorCode: 'PRECONDITION_FAILED' });
-      expect((await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'p1', release_id: 'r1' } })).isError).toBe(true);
+      expect((await client.callTool({ name: 'ghost_market_install', arguments: installArgs })).isError).toBe(true);
       searchMarket.mockRejectedValueOnce(new Error('private-token'));
       const failed = await client.callTool({ name: 'ghost_market_search', arguments: { query: 'image' } });
       expect(failed.isError).toBe(true);

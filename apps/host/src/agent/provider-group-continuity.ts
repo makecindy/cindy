@@ -11,6 +11,7 @@ import {
 import {
   isProviderMetadataCapabilityRefusal,
   isProviderMetadataDenial,
+  isProviderMetadataNotReady,
   isTemporaryProviderMetadataFailure,
 } from '../../../desktop/src/main/device-link/providerMetadataFailureCore.js';
 import { MODEL_CATALOG_READ_CHANNELS } from '../../../desktop/src/shared/controlledModelCatalog.js';
@@ -23,6 +24,17 @@ const TARGET_CAP = 1024;
 
 class ProviderMetadataBudgetExpiredError extends Error {
   constructor() { super('Provider metadata budget expired'); }
+}
+
+class ProviderMetadataFailureError extends Error {
+  readonly code: string;
+  readonly payload: Extract<InvokeResultPayload, { ok: false }>;
+  constructor(payload: Extract<InvokeResultPayload, { ok: false }>) {
+    super(payload.error.message);
+    this.name = 'ProviderMetadataFailureError';
+    this.code = payload.error.code;
+    this.payload = payload;
+  }
 }
 
 function metadataRead(channel: string, args: unknown[]): { freshEligible: boolean } | null {
@@ -119,7 +131,9 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
       if (!event.authorized()) return;
       if (!isProviderMetadataDenial(event.error)) {
         if (!event.live && !(event.error instanceof ProviderMetadataBudgetExpiredError)
-          && !isTemporaryProviderMetadataFailure(event.error) && !isProviderMetadataCapabilityRefusal(event.error)) {
+          && !isTemporaryProviderMetadataFailure(event.error)
+          && !isProviderMetadataCapabilityRefusal(event.error)
+          && !isProviderMetadataNotReady(event.error)) {
           dropSnapshots(deviceId);
         }
         return;
@@ -180,14 +194,12 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
     };
     if (freshEligible && !read.ownFreshness) captured.freshForMs = REMOTE_CATALOG_FRESH_MS;
     const resource = JSON.stringify([read.channel, read.args]);
-    let failure: InvokeResultPayload | undefined;
     try {
       const result = await reader.read(captured, resource, async () => {
         try {
           const reply = await read.request();
           if (!reply.ok) {
-            failure = reply;
-            throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+            throw new ProviderMetadataFailureError(reply);
           }
           const forwarded = readProviderMetadataContinuity(reply.result);
           if (forwarded && forwarded.remainingMs <= 0) throw new ProviderMetadataBudgetExpiredError();
@@ -208,7 +220,7 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
           || (value as { providerContinuity?: { stale?: unknown } }).providerContinuity?.stale === true,
         remainingMs: result.remainingMs } } : value };
     } catch (error) {
-      if (failure) return failure;
+      if (error instanceof ProviderMetadataFailureError) return error.payload;
       throw error;
     }
   }

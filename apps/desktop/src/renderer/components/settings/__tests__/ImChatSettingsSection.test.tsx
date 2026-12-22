@@ -96,6 +96,7 @@ const FOLLOWING: ImChatSettingsView = {
   permissionMode: null,
   members: false,
   membersPaused: false,
+  memberLimit: 10,
 };
 
 function listOf(chats: ImChatSettingsView[]): ImChatSettingsList {
@@ -359,6 +360,34 @@ it('勾「群成员也能提问」就保存这个群; 暂停时行上标出, 点
   fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.members.resume' }));
   await waitFor(() => expect(state.resume).toHaveBeenCalledExactlyOnceWith('feishu', 'oc_group1', '项目群'));
   expect(await screen.findByText('settings.imBot.chats.members.chip')).toBeTruthy();
+});
+
+it('没开放成员提问时不显示上限; 调高直接保存, 设为不限先确认', async () => {
+  const limitName = 'settings.imBot.chats.members.limit.label';
+  await openGroup();
+  expect(screen.queryByRole('combobox', { name: limitName })).toBeNull();
+
+  cleanup();
+  state.list.mockResolvedValue(listOf([{ ...FOLLOWING, members: true }]));
+  state.set.mockImplementation(async (_channel: string, _chatId: string, patch: Partial<ImChatSettingsView>) => ({
+    ...FOLLOWING, members: true, ...patch,
+  }));
+  await openGroup();
+  const limit = screen.getByRole('combobox', { name: limitName });
+  fireEvent.keyDown(limit, { key: 'Enter' });
+  fireEvent.click((await screen.findAllByRole('option'))[2]!);
+  await waitFor(() => expect(state.set).toHaveBeenCalledExactlyOnceWith('feishu', 'oc_group1', { memberLimit: 50 }, '项目群'));
+  expect(state.confirm).not.toHaveBeenCalled();
+
+  state.confirm.mockResolvedValueOnce(false);
+  await pick(limit, 'settings.imBot.chats.members.limit.unlimited');
+  await waitFor(() => expect(state.confirm).toHaveBeenCalledTimes(1));
+  expect(state.set).toHaveBeenCalledTimes(1);
+
+  state.confirm.mockResolvedValueOnce(true);
+  await pick(limit, 'settings.imBot.chats.members.limit.unlimited');
+  await waitFor(() => expect(state.set).toHaveBeenLastCalledWith('feishu', 'oc_group1', { memberLimit: 0 }, '项目群'));
+  expect(await screen.findByText('settings.imBot.chats.members.guardUnlimited')).toBeTruthy();
 });
 
 it('Telegram: 跟随的权限是机器人自己的档位', async () => {

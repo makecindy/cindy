@@ -13,7 +13,11 @@ import {
 } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
 import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
 import { hostBlobStore, hostMediaJournal } from '../media-store.js';
-import { hostPluginImageCatalog, type HostPluginCindyImagePorts } from '../plugins/pluginCindyImageCore.js';
+import {
+  hostPluginImageCatalog,
+  type HostPluginCindyImagePorts,
+  type HostPluginImageCatalogSources,
+} from '../plugins/pluginCindyImageCore.js';
 import { hostPluginInflightLimit, hostPluginModelAccess, type HostPluginModelAccessSource } from './plugin-model-access.js';
 
 const log = createLogger('plugin-cindy-images');
@@ -24,23 +28,27 @@ export interface HostPluginCindyImageSources {
   assertWritable(): void;
 }
 
+export function hostPluginCatalogSources(modelAccess: () => HostPluginModelAccessSource | null): HostPluginImageCatalogSources {
+  return {
+    disableOverrides: () => readModelDisableOverrides(),
+    providers: () => getActiveCatalog().providers,
+    xdGatewayModels: () => getXdGatewayModels(),
+    isExecutableForLegacyInput: (modelId, capability) => isMediaModelExecutableForLegacyInput(modelId, capability),
+    isKnownEmbeddingModel: modelId => isKnownEmbeddingModel(modelId),
+    isXdGatewayProviderReady: providerId => isXdGatewayProviderReadyWith(providerId, {
+      get canUseCindyGateway() { return getAppCapabilities().canUseCindyGateway; },
+      baseUrl: () => modelAccess()?.gateway.endpoint ?? '',
+    }),
+    isMediaModelVisible: (providerId, modelId, defaultEnabled, kind) =>
+      isCatalogMediaModelVisible(providerId, modelId, defaultEnabled, undefined, kind),
+    warn: (message, meta) => log.warn(message, meta),
+  };
+}
+
 export function createHostPluginCindyImagePorts(sources: HostPluginCindyImageSources): HostPluginCindyImagePorts {
   const modelAccess = hostPluginModelAccess(() => sources.modelAccess());
   return {
-    ...hostPluginImageCatalog({
-      disableOverrides: () => readModelDisableOverrides(),
-      providers: () => getActiveCatalog().providers,
-      xdGatewayModels: () => getXdGatewayModels(),
-      isExecutableForLegacyInput: (modelId, capability) => isMediaModelExecutableForLegacyInput(modelId, capability),
-      isKnownEmbeddingModel: modelId => isKnownEmbeddingModel(modelId),
-      isXdGatewayProviderReady: providerId => isXdGatewayProviderReadyWith(providerId, {
-        get canUseCindyGateway() { return getAppCapabilities().canUseCindyGateway; },
-        baseUrl: () => sources.modelAccess()?.gateway.endpoint ?? '',
-      }),
-      isMediaModelVisible: (providerId, modelId, defaultEnabled, kind) =>
-        isCatalogMediaModelVisible(providerId, modelId, defaultEnabled, undefined, kind),
-      warn: (message, meta) => log.warn(message, meta),
-    }),
+    ...hostPluginImageCatalog(hostPluginCatalogSources(() => sources.modelAccess())),
     prepare: async () => {
       if (modelAccess.ready()) await listExecutableMediaModels([], { includeDisabled: true, includeSharedImages: false });
     },

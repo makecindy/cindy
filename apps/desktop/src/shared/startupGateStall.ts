@@ -14,7 +14,7 @@ const ENV_STATUSES = [
   'passed',
   'failed',
 ] as const;
-const LOCAL_DB_GATE_STATUSES = ['pending', 'ready', 'fatal'] as const;
+const LOCAL_DB_GATE_STATUSES = ['pending', 'ready', 'fatal', 'decision'] as const;
 const AUTH_MODES = ['signed-out', 'local', 'cloud'] as const;
 const HANDOFF_PHASES = [
   'boot',
