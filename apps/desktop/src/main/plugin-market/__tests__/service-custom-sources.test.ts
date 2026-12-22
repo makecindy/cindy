@@ -2728,7 +2728,7 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     expect(await h.service.detail(pluginId)).not.toHaveProperty('updateRequiresConsent');
   });
 
-  it('retains a same-version newer custom hold when an older deferred package completes', async () => {
+  it('shows mutated same-version holds while an older deferred package is queued and clears them once that release installs', async () => {
     const { h, pluginId } = await installedAlphaWithUpdate({});
     const detail = await h.service.detail(pluginId);
     const source = h.sourceStore.list()[0]!;
@@ -2751,7 +2751,9 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
       await h.service.drainDeferredManualUpgrades('alpha');
       expect(h.service.pendingManualUpgradeCount()).toBe(0);
       expect(h.ledger.installationForGhost('alpha')?.version).toBe('2.0.0');
-      expect(h.service.listAutomaticUpdateAttention()).toEqual(newer);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      const after = await h.service.snapshot({ discoveryOnly: true });
+      expect(after.items.find(item => item.pluginId === pluginId)?.installState).toBe('installed');
     } finally {
       untrack();
       h.service.disposeIdleUpgradeGate();
@@ -2788,7 +2790,7 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     }
   });
 
-  it('retains a same-version newer custom hold when an older immediate install finishes', async () => {
+  it('clears unactionable same-version custom holds when that release completes immediately', async () => {
     const { h, pluginId } = await installedAlphaWithUpdate({});
     const detail = await h.service.detail(pluginId);
     const source = h.sourceStore.list()[0]!;
@@ -2810,14 +2812,59 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
       fs.writeFileSync(path.join(marketDir, 'plugins', 'alpha', 'ghost.json'),
         JSON.stringify({ ...ghostManifest('alpha', '2.0.0'), agent: { tasks: true } }));
       await h.service.snapshot();
-      const newer = h.service.listAutomaticUpdateAttention();
-      expect(newer).toHaveLength(1);
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
       release.resolve();
       await pending;
-      expect(h.service.listAutomaticUpdateAttention()).toEqual(newer);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      const after = await h.service.snapshot({ discoveryOnly: true });
+      expect(after.items.find(item => item.pluginId === pluginId)?.installState).toBe('installed');
     } finally {
       release.resolve();
       await pending.catch(() => undefined);
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('preserves a newer-version custom hold when an older automatic custom upgrade finishes', async () => {
+    const { h, pluginId } = await installedAlphaWithUpdate({});
+    const source = h.sourceStore.list()[0]!;
+    const marketDir = source.source.type === 'local' ? source.source.path : '';
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const install = runtime.install.getMockImplementation()!;
+    runtime.install.mockImplementationOnce(async (archive, options) => {
+      entered.resolve();
+      await release.promise;
+      return install(archive, options);
+    });
+    const pendingAuto = h.service.snapshot();
+    try {
+      await entered.promise;
+      fs.writeFileSync(path.join(marketDir, 'plugins', 'alpha', 'ghost.json'),
+        JSON.stringify({ ...ghostManifest('alpha', '3.0.0'), agent: { tasks: true } }));
+      await h.service.snapshot({ customSourcesOnly: true });
+      const heldV3 = h.service.listAutomaticUpdateAttention();
+      expect(heldV3).toEqual([expect.objectContaining({
+        pluginId,
+        releaseKey: customMarketReleaseId(source.name, 'alpha', '3.0.0'),
+      })]);
+      release.resolve();
+      await pendingAuto;
+      expect(h.ledger.installationForGhost('alpha')?.version).toBe('2.0.0');
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(heldV3);
+      h.service.settleManualMarketInstall(pluginId, false, 'alpha', customMarketReleaseId(source.name, 'alpha', '2.0.0'));
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(heldV3);
+      const after = await h.service.snapshot({ discoveryOnly: true });
+      expect(after.items.find(item => item.pluginId === pluginId)).toMatchObject({
+        version: '3.0.0',
+        installState: 'update-available',
+        updateRequiresConsent: true,
+      });
+      h.service.settleManualMarketInstall(pluginId, false, 'alpha', customMarketReleaseId(source.name, 'alpha', '3.0.0'));
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      release.resolve();
+      await pendingAuto.catch(() => undefined);
       h.service.disposeIdleUpgradeGate();
     }
   });

@@ -81,7 +81,10 @@ import type {
   PluginRemovalUserNotice,
   PluginMarketSourceIdentity,
 } from '../../shared/pluginMarket.js';
-import type { PluginUpdateAttentionHold } from '../../shared/pluginUpdateAttention.js';
+import {
+  automaticUpdateRequiresConsent,
+  type PluginUpdateAttentionHold,
+} from '../../shared/pluginUpdateAttention.js';
 import {
   customMarketPluginId,
   customMarketReleaseId,
@@ -1313,17 +1316,17 @@ export class PluginMarketService {
     return record?.installed ? record.releaseId : undefined;
   }
 
-  private settleCompletedInstallAttention(pluginId: string, runtimeId?: string, releaseId?: string, contentKey?: string): void {
+  private settleCompletedInstallAttention(pluginId: string, runtimeId?: string, releaseId?: string): void {
     const completedReleaseId = releaseId ?? this.completedInstallReleaseId(pluginId);
     if (completedReleaseId || runtimeId) {
-      this.clearCompletedAutomaticUpgradeConsentHolds(pluginId, completedReleaseId, runtimeId, contentKey);
+      this.clearCompletedAutomaticUpgradeConsentHolds(pluginId, completedReleaseId, runtimeId);
     }
   }
 
-  settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string, releaseId?: string, contentKey?: string): void {
+  settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string, releaseId?: string): void {
     if (!deferred) {
       this.clearDeferredManualUpgradeForPlugin(pluginId);
-      this.settleCompletedInstallAttention(pluginId, runtimeId, releaseId, contentKey);
+      this.settleCompletedInstallAttention(pluginId, runtimeId, releaseId);
     }
     this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === pluginId);
   }
@@ -1448,7 +1451,7 @@ export class PluginMarketService {
       try {
         assertCurrent();
         await entry.commit(assertCurrent);
-        this.settleCompletedInstallAttention(entry.pluginId, entry.runtimeId, entry.releaseId, entry.contentKey);
+        this.settleCompletedInstallAttention(entry.pluginId, entry.runtimeId, entry.releaseId);
         if (this.removeDeferredManualUpgrade(entry)) {
           this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === entry.pluginId);
           this.consentHoldsChangedListener?.();
@@ -1649,7 +1652,7 @@ export class PluginMarketService {
     }
   }
 
-  private clearCompletedAutomaticUpgradeConsentHolds(pluginId: string, releaseId?: string, runtimeId?: string, contentKey?: string): void {
+  private clearCompletedAutomaticUpgradeConsentHolds(pluginId: string, releaseId?: string, runtimeId?: string): void {
     let removed = false;
     for (const [key, held] of this.automaticUpgradeConsentHolds) {
       const parts = key.split('\u0000');
@@ -1658,8 +1661,7 @@ export class PluginMarketService {
       const sameRoute = (source === 'server' || source === 'custom' || source === 'organization-default' || source === 'byok-binding')
         && heldPluginId === pluginId
         && releaseId !== undefined
-        && held.releaseKey === releaseId
-        && (source !== 'custom' || (contentKey !== undefined && held.contentKey === contentKey));
+        && held.releaseKey === releaseId;
       const replacedRoute = runtimeId !== undefined && held.runtimeId === runtimeId && heldPluginId !== pluginId;
       if (sameRoute || replacedRoute) {
         this.automaticUpgradeConsentHolds.delete(key);
@@ -1672,7 +1674,9 @@ export class PluginMarketService {
     }
   }
 
-  private clearAutomaticUpgradeConsentHold(retryKey: string): void {
+  private clearAutomaticUpgradeConsentHold(retryKey: string, releaseKey?: string): void {
+    const held = this.automaticUpgradeConsentHolds.get(retryKey);
+    if (!held || (releaseKey !== undefined && held.releaseKey !== releaseKey)) return;
     if (this.automaticUpgradeConsentHolds.delete(retryKey)) {
       this.syncAttentionBusyWatcher();
       this.consentHoldsChangedListener?.();
@@ -1834,10 +1838,10 @@ export class PluginMarketService {
       const scheduled = this.deferredManualUpgrades.get(
         this.deferredManualUpgradeKey(owner, item.pluginId),
       );
-      const needsConsent = held?.releaseKey === item.releaseId;
       const contentKey = item.sourceType === 'server'
         ? item.releaseId
         : customAttentionContentKeys.get(item);
+      const needsConsent = automaticUpdateRequiresConsent(held, item.releaseId, contentKey);
       const isScheduled = scheduled?.releaseId === item.releaseId
         && (scheduled.kind !== 'custom' || scheduled.contentKey === contentKey);
       const includeContentKey = includeAttentionIdentity && contentKey !== undefined;
@@ -3299,8 +3303,7 @@ export class PluginMarketService {
     requireDesktopEffects(this.ports);
     if (!context.onProgress) {
       const result = await this.installReviewed(pluginId, options, context);
-      this.settleManualMarketInstall(pluginId, Boolean(result.deferred), installedGhostStoragePart(result.ghost), options.expectedReleaseId,
-        ghostManifestDigest(result.ghost.manifest));
+      this.settleManualMarketInstall(pluginId, Boolean(result.deferred), installedGhostStoragePart(result.ghost), options.expectedReleaseId);
       return result;
     }
     const progress = createPluginInstallProgress(pluginId, context.onProgress);
@@ -3311,8 +3314,7 @@ export class PluginMarketService {
         { ...context, consent: { ...context.consent, prompt: progress.consentPrompt(context.consent.prompt) } },
         progress,
       );
-      this.settleManualMarketInstall(pluginId, Boolean(result.deferred), installedGhostStoragePart(result.ghost), options.expectedReleaseId,
-        ghostManifestDigest(result.ghost.manifest));
+      this.settleManualMarketInstall(pluginId, Boolean(result.deferred), installedGhostStoragePart(result.ghost), options.expectedReleaseId);
       progress.settle('completed');
       return result;
     } catch (error) {
@@ -3703,7 +3705,8 @@ export class PluginMarketService {
           if (installedRows.length) {
             this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
             if (!installedResult?.deferred) {
-              this.settleCompletedInstallAttention(detail.id, detail.ghostId, detail.currentRelease.id);
+              const installedRuntimeId = installedResult ? installedGhostStoragePart(installedResult.ghost) : detail.ghostId;
+              this.settleCompletedInstallAttention(detail.id, installedRuntimeId, detail.currentRelease.id);
             }
             setByokPluginInstallState(installedRows, 'installed');
           }
@@ -6213,7 +6216,8 @@ export class PluginMarketService {
       (installState !== 'update-available' && !recoverUi) ||
       isPluginDowngrade(summary.currentRelease.version, binding.ghost)
     ) {
-      this.clearAutomaticUpgradeConsentHold(retryKey);
+      const routeMissing = (record?.source !== 'market' && record?.source !== 'legacy-adopted') || !binding.matchesUpdateRoute;
+      this.clearAutomaticUpgradeConsentHold(retryKey, routeMissing ? undefined : releaseKey);
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'skipped';
     }
@@ -6330,7 +6334,7 @@ export class PluginMarketService {
         );
       });
       this.clearAutomaticUpgradeFailure(retryKey, releaseKey);
-      this.clearAutomaticUpgradeConsentHold(retryKey);
+      this.settleCompletedInstallAttention(summary.id, runtimeId, releaseKey);
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'updated';
     } catch (error) {
@@ -6410,7 +6414,8 @@ export class PluginMarketService {
       projected.installState !== 'update-available' ||
       isPluginDowngrade(entry.plugin.version, installed)
     ) {
-      this.clearAutomaticUpgradeConsentHold(retryKey);
+      const routeMissing = projected.installState === 'not-installed' || projected.installState === 'conflict';
+      this.clearAutomaticUpgradeConsentHold(retryKey, routeMissing ? undefined : releaseKey);
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'skipped';
     }
@@ -6471,7 +6476,7 @@ export class PluginMarketService {
         owner,
       );
       this.clearAutomaticUpgradeFailure(retryKey, releaseKey);
-      this.clearAutomaticUpgradeConsentHold(retryKey);
+      this.settleCompletedInstallAttention(projected.pluginId, runtimeId, releaseKey);
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'updated';
     } catch (error) {

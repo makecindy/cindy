@@ -222,13 +222,14 @@ async function fixture(
   return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports, published, lease };
 }
 
-test('the ten market commands read an admitted profile without ledger recovery or installation writes', async t => {
+test('the eleven market commands read an admitted profile without ledger recovery or installation writes', async t => {
   const { commands, open, target, sent, runtime } = await fixture(t);
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
   const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
-  assert.equal(ipcKeys.length, 10);
+  assert.equal(ipcKeys.length, 11);
   assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
+  assert.ok(ipcKeys.includes('plugin-market:snapshot-with-attention'));
   const inventory = async () => {
     const root = runtime.root();
     const paths = await fs.readdir(root, { recursive: true });
@@ -241,6 +242,8 @@ test('the ten market commands read an admitted profile without ledger recovery o
   const before = await inventory();
   const snapshot = await commands['plugin-market:snapshot'](open().request);
   assert.equal(snapshot.items[0]?.pluginId, id);
+  const attentionSnapshot = await commands['plugin-market:snapshot-with-attention'](open().request);
+  assert.equal(attentionSnapshot.items[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:query'](open().request, { counts: false })).items[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:recommendations'](open().request))[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:lookup'](open().request, [ghostId])).items[0]?.pluginId, id);
