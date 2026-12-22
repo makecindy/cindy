@@ -35486,6 +35486,69 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     }
   });
 
+  it.each([
+    ['first retry', 'rejected'],
+    ['armed', 'rejected'],
+    ['armed', 'timed out'],
+    ['multiple retries', 'rejected'],
+    ['expired', 'rejected'],
+    ['expired', 'timed out'],
+    ['expired', 'accepted'],
+    ['expired', 'progress'],
+  ] as const)('keeps the compaction deadline when a retry races Stop: %s, %s', async (phase, outcome) => {
+    vi.useFakeTimers();
+    const ack = deferred<unknown>();
+    let turn: Awaited<ReturnType<typeof startReconnectTurn>> | undefined;
+    try {
+      turn = await startReconnectTurn(new CodexAgent(createDeps()), 'compaction-stop-race');
+      const { host, handle, handlers, seen } = turn;
+      handlers.itemStarted?.({ threadId: 'start-thread-id', turnId: 'turn-1',
+        item: { id: 'compact', type: 'contextCompaction' } } as never);
+      emitReconnect(handlers, 1);
+      if (phase !== 'first retry') emitReconnect(handlers, 2);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS - 10_000);
+      host.request.mockImplementationOnce(() => ack.promise);
+      const controller = new AbortController();
+      const stop = handle.requestGracefulStop?.({ signal: controller.signal });
+      if (phase === 'expired') await vi.advanceTimersByTimeAsync(10_001);
+      emitReconnect(handlers, phase === 'first retry' ? 2 : 3);
+      if (phase === 'multiple retries') emitReconnect(handlers, 4);
+      if (outcome === 'progress') {
+        handlers.agentMessageDelta?.({ threadId: 'start-thread-id', turnId: 'turn-1', itemId: 'answer', delta: 'Recovered' });
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      const interrupts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt);
+      expect(interrupts()).toHaveLength(1);
+      if (outcome === 'accepted') {
+        ack.resolve({});
+        await stop;
+      } else if (outcome === 'timed out') {
+        controller.abort();
+        await expect(stop).rejects.toThrow('confirmation timed out');
+        ack.resolve({});
+      } else {
+        ack.reject(new Error('interrupt rejected'));
+        await expect(stop).rejects.toThrow('interrupt rejected');
+      }
+      if (phase !== 'expired') {
+        await vi.advanceTimersByTimeAsync(phase === 'first retry' ? RECONNECT_STALL_MS : 10_000);
+        expect(handle.isTurnRunning?.()).toBe(true);
+        emitReconnect(handlers, phase === 'first retry' ? 3 : phase === 'armed' ? 4 : 5);
+      }
+      await vi.advanceTimersByTimeAsync(10);
+      const stalled = outcome === 'rejected' || outcome === 'timed out';
+      expect(interrupts()).toHaveLength(stalled ? 2 : 1);
+      expect(seen.filter(event => event.type === 'error' && (event.data as { reason?: string }).reason === 'codex_reconnect_stalled')).toHaveLength(stalled ? 1 : 0);
+    } finally {
+      ack.resolve({});
+      try {
+        await turn?.handle.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
   it('waits for explicit retry after a slow HTTPS upload outlasts the deadline', async () => {
     vi.useFakeTimers();
     try {
