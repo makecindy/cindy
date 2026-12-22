@@ -483,6 +483,69 @@ describe('detectPngAlphaFromBytes & probePngHasAlpha', () => {
     }
   });
 
+  it('handle.close() 抛错时保留探测结果并按阶段独立节流记录 close 诊断，不与 read 故障互相冲掉', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const opaqueBytes = buildTestPng(2, [{ type: 'IDAT', length: 4 }]);
+      const makeCloseFailHandle = (failRead: boolean) => {
+        let offset = 0;
+        return {
+          get offset() { return offset; },
+          set offset(next: number | null) { offset = next ?? 0; },
+          readBytes: vi.fn(async (length: number) => {
+            if (failRead) throw Object.assign(new Error('read EIO /photos/secret.png'), { code: 'EIO' });
+            return opaqueBytes.slice(offset, offset + length);
+          }),
+          close: vi.fn(() => {
+            throw Object.assign(new Error('close EBADF /photos/secret.png'), { code: 'EBADF' });
+          }),
+        };
+      };
+
+      await expect(probePngHeader('file:///photos/close-fail-1.png', { openFile: () => makeCloseFailHandle(false) })).resolves.toEqual({
+        animated: false,
+        hasAlpha: false,
+      });
+      await expect(probePngHeader('file:///photos/close-fail-2.png', { openFile: () => makeCloseFailHandle(false) })).resolves.toEqual({
+        animated: false,
+        hasAlpha: false,
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith('[mobile-image-preprocess]', {
+        operation: 'probePngHeader',
+        phase: 'close',
+        code: 'EBADF',
+      });
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('secret');
+
+      await expect(probePngHeader('file:///photos/both-fail-1.png', { openFile: () => makeCloseFailHandle(true) })).resolves.toBeNull();
+      await expect(probePngHeader('file:///photos/both-fail-2.png', { openFile: () => makeCloseFailHandle(true) })).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenLastCalledWith('[mobile-image-preprocess]', {
+        operation: 'probePngHeader',
+        phase: 'read',
+        code: 'EIO',
+      });
+
+      const healthyHandle = {
+        offset: 0 as number | null,
+        readBytes: vi.fn(async (length: number) => opaqueBytes.slice(healthyHandle.offset ?? 0, (healthyHandle.offset ?? 0) + length)),
+        close: vi.fn(),
+      };
+      await expect(probePngHeader('file:///photos/healthy.png', { openFile: () => healthyHandle })).resolves.toEqual({
+        animated: false,
+        hasAlpha: false,
+      });
+      await expect(probePngHeader('file:///photos/close-fail-3.png', { openFile: () => makeCloseFailHandle(false) })).resolves.toEqual({
+        animated: false,
+        hasAlpha: false,
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('含 acTL 的动态 PNG(APNG)在前缀探测与大块寻址探测两条路径均识别为动画并跳过重编码', async () => {
     const rgbApng = buildTestPng(2, [{ type: 'acTL', length: 8 }, { type: 'fcTL', length: 26 }, { type: 'IDAT', length: 4 }]);
     const rgbaApng = buildTestPng(6, [{ type: 'acTL', length: 8 }, { type: 'IDAT', length: 4 }]);

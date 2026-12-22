@@ -136,8 +136,10 @@ export function detectPngAlphaFromBytes(bytes: Uint8Array): boolean | null {
   return header.hasAlpha;
 }
 
+type PngProbePhase = 'open' | 'read' | 'close' | 'readPrefix';
+
 const PNG_PROBE_DIAGNOSTIC_CODE_PATTERN = /^[A-Z0-9_:-]{1,48}$/i;
-let lastPngProbeFailureKey: string | null = null;
+const lastPngProbeFailureCode = new Map<PngProbePhase, string>();
 
 function classifyPngProbeDiagnosticCode(error: unknown): string {
   if (error && typeof error === 'object') {
@@ -153,11 +155,10 @@ function classifyPngProbeDiagnosticCode(error: unknown): string {
   return 'PNG_PROBE_ERROR';
 }
 
-function reportPngProbeDiagnostic(phase: 'open' | 'read' | 'readPrefix', error: unknown): void {
+function reportPngProbeDiagnostic(phase: PngProbePhase, error: unknown): void {
   const code = classifyPngProbeDiagnosticCode(error);
-  const key = `${phase}:${code}`;
-  if (lastPngProbeFailureKey === key) return;
-  lastPngProbeFailureKey = key;
+  if (lastPngProbeFailureCode.get(phase) === code) return;
+  lastPngProbeFailureCode.set(phase, code);
   console.warn('[mobile-image-preprocess]', {
     operation: 'probePngHeader',
     phase,
@@ -177,6 +178,7 @@ export async function probePngHeader(
       const handle = deps.openFile
         ? await deps.openFile(uri)
         : await openPngProbeHandleNative(uri);
+      lastPngProbeFailureCode.delete('open');
       try {
         phase = 'read';
         handle.offset = 0;
@@ -212,10 +214,13 @@ export async function probePngHeader(
             chunksScanned += 1;
           }
         }
+        lastPngProbeFailureCode.delete('read');
       } finally {
         try {
           handle.close();
-        } catch {
+          lastPngProbeFailureCode.delete('close');
+        } catch (closeError) {
+          reportPngProbeDiagnostic('close', closeError);
         }
       }
     } else {
@@ -223,9 +228,9 @@ export async function probePngHeader(
       const bytes = deps.readPrefixBytes
         ? await deps.readPrefixBytes(uri, PNG_FALLBACK_PREFIX_BYTES)
         : await readPngPrefixBase64Native(uri, PNG_FALLBACK_PREFIX_BYTES);
+      lastPngProbeFailureCode.delete('readPrefix');
       result = detectPngHeaderFromBytes(bytes);
     }
-    lastPngProbeFailureKey = null;
     return result;
   } catch (error) {
     reportPngProbeDiagnostic(phase, error);
