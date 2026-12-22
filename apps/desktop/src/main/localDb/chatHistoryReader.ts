@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, lt, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, lt, lte, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
 
 import type { HistoryCompanion } from '@cindy/mcps';
 import { COMPANION_DIRECT_CLIENT_PREFIX, COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
@@ -455,19 +455,9 @@ export async function getMessagesForHistory(
       ? compare(messageRowid, rowid)
       : compare(sql<string>`${idOrder}`, id);
     if (params.order === 'desc') {
-      pageConds.push(
-        or(
-          lt(messages.createdAt, c),
-          and(eq(messages.createdAt, c), tieBreaker),
-        ),
-      );
+      pageConds.push(lte(messages.createdAt, c), or(lt(messages.createdAt, c), tieBreaker));
     } else {
-      pageConds.push(
-        or(
-          gt(messages.createdAt, c),
-          and(eq(messages.createdAt, c), tieBreaker),
-        ),
-      );
+      pageConds.push(gte(messages.createdAt, c), or(gt(messages.createdAt, c), tieBreaker));
     }
   }
 

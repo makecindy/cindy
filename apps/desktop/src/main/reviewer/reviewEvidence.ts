@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 import { isReviewSensitiveCredentialPath } from '@cindy/maker-core';
-import { and, desc, eq, inArray, isNull, lt, ne, notLike, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, lte, ne, notLike, or } from 'drizzle-orm';
 
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
@@ -391,9 +391,9 @@ async function readReviewVisibleRows(
           ne(messages.content, ''),
           or(isNull(messages.agentMeta), notLike(messages.agentMeta, '%"reviewRun"%')),
           cursor
-            ? or(
-                lt(messages.createdAt, cursor.createdAt),
-                and(eq(messages.createdAt, cursor.createdAt), lt(messages.id, cursor.id)),
+            ? and(
+                lte(messages.createdAt, cursor.createdAt),
+                or(lt(messages.createdAt, cursor.createdAt), lt(messages.id, cursor.id)),
               )
             : undefined,
         ),

@@ -50,6 +50,7 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT,
       content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER);
     CREATE INDEX idx_messages_rewind_at ON messages(rewind_at) WHERE rewind_at IS NOT NULL;
+    CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
     CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content);
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, hidden_at INTEGER, status TEXT, display_name TEXT DEFAULT 'Companion');
     CREATE TABLE bot_session_links (session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT DEFAULT 'canonical', route_key TEXT);

@@ -685,14 +685,14 @@ function contextBranchSql(side: 'before' | 'anchor' | 'after', roleCount: number
   }
   const comparison =
     side === 'before'
-      ? `(m.created_at < ? OR (m.created_at = ? AND m.id < ?))`
-      : `(m.created_at > ? OR (m.created_at = ? AND m.id > ?))`;
+      ? 'm.created_at <= ? AND (m.created_at < ? OR m.id < ?)'
+      : 'm.created_at >= ? AND (m.created_at > ? OR m.id > ?)';
   const order = side === 'before' ? 'DESC' : 'ASC';
   const roleClause =
     roleCount > 0
       ? ` AND m.role IN (${Array.from({ length: roleCount }, () => '?').join(',')})`
       : '';
-  return `SELECT ${projection} FROM messages m
+  return `SELECT ${projection} FROM messages m INDEXED BY idx_messages_session_created
     WHERE m.session_id = ? AND m.rewind_at IS NULL${roleClause} AND ${comparison}
     ORDER BY m.created_at ${order}, m.id ${order} LIMIT ?`;
 }

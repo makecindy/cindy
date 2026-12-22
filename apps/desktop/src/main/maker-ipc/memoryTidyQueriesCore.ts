@@ -99,7 +99,8 @@ export async function countHumanMessagesSince(botId: string, sinceMs: number, un
            AND m.role = 'user'
            AND +m.rewind_at IS NULL
            AND m.created_at > ?
-           AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
+           AND m.created_at <= ?
+           AND (m.created_at < ? OR m.id < ?)
          ORDER BY m.created_at DESC, m.id DESC
          LIMIT ?`,
         [botId, sinceMs, cursorCreatedAt, cursorCreatedAt, cursorId, PAGE_SIZE],
