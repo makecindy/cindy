@@ -19323,6 +19323,7 @@
       "subagentStarted": "Subagent {{name}} dimulai",
       "showDetails": "Tampilkan detail Subagent",
       "hideDetails": "Sembunyikan detail Subagent",
+      "noDetailsAvailable": "Tidak ada detail yang tersedia. Periksa balasan di percakapan.",
       "showFullResult": "Tampilkan hasil lengkap",
       "hideFullResult": "Ciutkan hasil",
       "provider": {
