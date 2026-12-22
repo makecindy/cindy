@@ -87,6 +87,17 @@ describe('repairStreamingMarkdown', () => {
     expect(repairStreamingMarkdown(src)).toBe(src);
   });
 
+  it.each(['`[label](`', '`![alt](`', '`![alt`', '``[label](``'])('保留行内代码 %s 和后面的正文', (code) => {
+    const text = `示例 ${code} 后面是正文`;
+    expect(repairStreamingMarkdown(text)).toBe(text);
+    expect(repairStreamingMarkdown(text + ' [docs](https://x')).toBe(text + ' docs');
+    expect(repairStreamingMarkdown(text + ' ![photo](https://x')).toBe(text + ' photo');
+  });
+
+  it('保留真实半截链接标签里的行内代码', () => {
+    expect(repairStreamingMarkdown('see [use `fn`](https://x')).toBe('see use `fn`');
+  });
+
   it('半截图片降级为 alt 文本', () => {
     expect(repairStreamingMarkdown('see ![diagram](https://x/y.p')).toBe('see diagram');
     expect(repairStreamingMarkdown('see ![diagr')).toBe('see diagr');

@@ -346,10 +346,16 @@ export function planContextOverflowRollover(
   };
 }
 
+function replayDeviceNote(agentMeta: Record<string, unknown> | null | undefined) {
+  const device = readMessageSourceDevice(agentMeta);
+  return device ? buildClientEnvironmentNote({ device }) : null;
+}
+
 export function withReplaySourceNotes(
   wire: OverflowReplayWireMessage,
   agentMeta: Record<string, unknown> | null | undefined,
   sendToSession?: AgentSendToSessionHint,
+  clientNote = replayDeviceNote(agentMeta),
 ): OverflowReplayWireMessage {
   if (!agentMeta) return wire;
   const sourceNote = buildWireMessageSourceNote(
@@ -361,8 +367,6 @@ export function withReplaySourceNotes(
       sendToSession,
     },
   );
-  const device = readMessageSourceDevice(agentMeta);
-  const clientNote = device ? buildClientEnvironmentNote({ device }) : null;
   const voiceDictationNote = buildVoiceDictationInputNote(agentMeta.voiceDictation);
   if (!sourceNote && !clientNote && !voiceDictationNote) return wire;
   let next = wire as HandoffWireMessage;
@@ -376,9 +380,10 @@ function replayWireWithSourceNotes(
   sourceWire: OverflowReplayWireMessage,
   plan: Extract<OverflowRolloverPlan, { action: 'rebuild' }>,
   sendToSession?: AgentSendToSessionHint,
-): unknown {
-  const withNotes = withReplaySourceNotes(sourceWire, plan.sourceUserAgentMeta, sendToSession);
-  return withNotes === sourceWire ? plan.sourceUserAgentFacingWireContent : withNotes;
+) {
+  const deviceNote = replayDeviceNote(plan.sourceUserAgentMeta);
+  const withNotes = withReplaySourceNotes(sourceWire, plan.sourceUserAgentMeta, sendToSession, deviceNote);
+  return { wire: withNotes === sourceWire ? plan.sourceUserAgentFacingWireContent : withNotes, deviceNote };
 }
 
 function isExternalDispatchOwner(agentMeta: Record<string, unknown> | null | undefined): boolean {
@@ -477,7 +482,7 @@ export interface ContextOverflowRolloverDeps {
   }): number | null | Promise<number | null>;
   getAutoCompactThresholdPct?(): number | undefined;
   listMessages(sessionId: string): Promise<OverflowSourceMessage[]>;
-  listReplayMessages?(sessionId: string): Promise<{ messages: OverflowSourceMessage[]; complete: boolean; overflowCursor?: { createdAt: number; rowid: number } }>;
+  listReplayMessages?(sessionId: string): Promise<OverflowSourceMessage[] | { messages: OverflowSourceMessage[]; complete: boolean; overflowCursor?: { createdAt: number; rowid: number } }>;
   listCompanionSessionIds?(sessionId: string): Promise<{ sessionIds: string[]; chatsTruncated: boolean }>;
   findLatestUser?(sessionId: string): Promise<OverflowSourceMessage | null>;
   findLatestRebuildMeta(
@@ -549,7 +554,7 @@ export interface ContextOverflowRolloverDeps {
     routeKey?: string,
   ): Promise<boolean> | boolean;
   hasExternalRecoveryOwner?(sessionId: string): boolean;
-  onRebuilt?(sessionId: string, source?: 'account-selection'): void;
+  onRebuilt?(sessionId: string, source?: 'account-selection' | { replayedDeviceNote: string }): void;
   withSessionLock?<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
   withCloseSuppressed<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
   log: {
@@ -666,9 +671,19 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
   const healedCompatTurns = new Map<string, { instanceId?: string; generation?: number }>();
   const rebuiltWithLearnedCompat = new Set<string>();
 
-  const readReplay = async (sessionId: string, fallback?: OverflowSourceMessage[]) => deps.listReplayMessages
-    ? deps.listReplayMessages(sessionId)
-    : { messages: fallback ?? await deps.listMessages(sessionId), complete: false, overflowCursor: undefined };
+  function onReplayAccepted(sessionId: string, deviceNote?: string | null) {
+    if (deviceNote) deps.onRebuilt?.(sessionId, { replayedDeviceNote: deviceNote });
+    else deps.onRebuilt?.(sessionId);
+  }
+
+  const readReplay = async (sessionId: string, fallback?: OverflowSourceMessage[]) => {
+    const replay = deps.listReplayMessages
+      ? await deps.listReplayMessages(sessionId)
+      : { messages: fallback ?? await deps.listMessages(sessionId), complete: false, overflowCursor: undefined };
+    return Array.isArray(replay)
+      ? { messages: replay, complete: true, overflowCursor: undefined }
+      : replay;
+  };
   const companionRecall = async (
     sessionId: string,
     companion: boolean,
@@ -808,10 +823,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           plan.sourceUserAgentFacingWireContent ?? plan.sourceUserContent,
         );
         const sourceText = typeof sourceWire === 'string' ? sourceWire : sourceWire.content;
+        const input = replayWireWithSourceNotes(sourceWire, plan, sendToSession);
         const replay = await deps.replayUserMessage(
           sessionId,
           plan.sourceUserContent,
-          replayWireWithSourceNotes(sourceWire, plan, sendToSession),
+          input.wire,
           {
             signal,
             continueFromHistory: true,
@@ -831,7 +847,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           });
           return false;
         }
-        deps.onRebuilt?.(sessionId);
+        onReplayAccepted(sessionId, input.deviceNote);
         continuedInputs.set(sessionId, plan.sourceUserClientId);
         if (turnIdentity?.generation !== undefined) {
           healedCompatTurns.set(sessionId, turnIdentity);
@@ -938,10 +954,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         return true;
       }
       if (checkExternalOwner && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
+      const input = oversized ? undefined : replayWireWithSourceNotes(sourceWire, plan, sendToSession);
       const replay = await deps.replayUserMessage(
         sessionId,
         oversized ? CODEX_HISTORY_CONTINUE_MESSAGE : plan.sourceUserContent,
-        oversized ? undefined : replayWireWithSourceNotes(sourceWire, plan, sendToSession),
+        input?.wire,
         oversized ? {
           signal,
           continueFromHistory: true,
@@ -958,7 +975,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         });
         return false;
       }
-      deps.onRebuilt?.(sessionId);
+      onReplayAccepted(sessionId, input?.deviceNote);
       deps.log.info(oversized ? 'codex image history rebuilt and continued' : 'context overflow rollover replayed user message', {
         sessionId,
         sourceUserClientId: plan.sourceUserClientId,

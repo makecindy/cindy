@@ -136,8 +136,16 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
     ),
     responseRoutingByModel: Object.fromEntries(
       responseModels.map((model) => {
-        if (!model.route) return [model.id, { ...frozenRouting }];
         const inherited = { ...frozenRouting };
+        if (
+          provider.source === 'user'
+          && effectiveModelWireProtocol(model, routing) === 'openai-responses'
+          && frozenRouting.authStrategy !== 'oauth-passthrough'
+          && inherited.supportsResponsesCustomTools === undefined
+        ) {
+          inherited.supportsResponsesCustomTools = false;
+        }
+        if (!model.route) return [model.id, inherited];
         delete inherited.requestPath;
         return [
           model.id,

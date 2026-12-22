@@ -1,5 +1,6 @@
 import type { BotGroupMessageView } from './botGroupChat';
 import { readBotCollaborationMeta, type BotCollaborationMeta } from './botCollaboration';
+import { stripBotGroupAttachmentLinks } from './botGroupAttachmentLinks';
 
 export const BOT_GROUP_TASK_NAMESPACE = 'cindy.task';
 export const BOT_GROUP_TASK_SCHEMA_REVISION = 1;
@@ -27,8 +28,9 @@ export function botGroupMessageSummaryText(
 ): string {
   const primaryLiveTask = message.liveTasks?.find(task => task.presentation !== 'compact')
     ?? (message.liveTask && message.liveTask.presentation !== 'compact' ? message.liveTask : undefined);
-  return message.content.trim()
+  const text = message.content.trim()
     || (message.deleted ? '' : message.task?.title.trim() ?? primaryLiveTask?.title.trim() ?? '');
+  return stripBotGroupAttachmentLinks(text);
 }
 
 const TITLE_MAX = 120;

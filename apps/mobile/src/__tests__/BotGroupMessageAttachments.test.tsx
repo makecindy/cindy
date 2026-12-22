@@ -130,11 +130,13 @@ vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showAction
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
 vi.mock('@/session/ImageLightbox', async () => {
   const { createElement, useEffect, useState } = await import('react');
-  return { ImageLightbox: ({ initialUrl, resolveOpaqueSource, onResolveRemoteMedia }: any) => {
+  return { ImageLightbox: ({ images, initialImageKey, initialUrl, resolveOpaqueSource, onResolveRemoteMedia }: any) => {
+    const entry = images.find((item: any) => item.key === initialImageKey);
     const [url, setUrl] = useState(resolveOpaqueSource ? '' : initialUrl);
     useEffect(() => {
-      if (resolveOpaqueSource) void onResolveRemoteMedia({ url: initialUrl }, {}).then((value: any) => setUrl(value.url));
+      if (resolveOpaqueSource && !entry?.renderDocument) void onResolveRemoteMedia({ url: initialUrl }, {}).then((value: any) => setUrl(value.url));
     }, []);
+    if (entry?.renderDocument) return entry.renderDocument();
     return createElement('div', { 'data-testid': 'lightbox', 'data-url': url });
   } };
 });
@@ -179,7 +181,8 @@ vi.mock('@cindy/device-link', async () => ({
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { BotGroupMessageAttachments, botGroupAttachmentRuns } from '@/session/BotGroupMessageAttachments';
-import { AttachmentStrip, MarkdownBody } from '@/session/MessageRenderer';
+import { AttachmentStrip, MarkdownBody, messageAttachmentPages } from '@/session/MessageRenderer';
+import { buildFilePayload, buildMediaPayload } from '@/session/messagePayload';
 import { ChatFilePathContext } from '@/session/chatFilePathContext';
 import { MessageLoadingImage } from '@/session/MessageLoadingImage';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
@@ -216,6 +219,24 @@ async function renderAttachment(messageId: string) {
   })));
   return host;
 }
+
+it('pages same-name photos, documents and video in order without fetching on open', () => {
+  const photo = buildMediaPayload({ kind: 'image', url: imageUrl, previewable: false }, 'same.png');
+  const video = buildMediaPayload({ kind: 'video', url: 'https://example.invalid/clip.mp4', previewable: true }, 'clip.mp4');
+  const pages = messageAttachmentPages([
+    photo, buildFilePayload('notes.pdf', '/docs/notes.pdf'),
+    buildFilePayload('same.png', '/docs/same.png'), video,
+  ], [], resolveMedia, vi.fn());
+  expect(pages.map(page => page.title)).toEqual(['same.png', 'notes.pdf', 'same.png', 'clip.mp4']);
+  expect(new Set(pages.map(page => page.key)).size).toBe(4);
+  expect(pages[0]).toMatchObject({ url: imageUrl });
+  expect(pages[1]).toMatchObject({ ownsHorizontalPan: true });
+  expect(pages[2]).toMatchObject({ payload: { media: {
+    kind: 'image', url: 'xdt-file://open?path=%2Fdocs%2Fsame.png', previewable: false,
+  } } });
+  expect(pages[3]).toMatchObject({ payload: video });
+  expect(resolveMedia).not.toHaveBeenCalled();
+});
 
 describe('group image attachments outside LegendList (#5278)', () => {
   it.each(['image', 'file'] as const)('opens the message menu from the %s attachment responder while preserving preview taps', async (kind) => {
@@ -701,6 +722,26 @@ it('renders nested reply levels inside one selectable text run', async () => {
   })));
   expect(host.textContent).toBe('• A\n\n\u2003◦ B\n\n\u2003\u2003▪ C\n\n\u2003◦ D\n\n• E');
   expect(host.querySelectorAll('[data-testid="message.markdownTextRun"]')).toHaveLength(1);
+});
+
+it('keeps an Android paragraph, multiline quote and list in one selectable text root', async () => {
+  const originalOS = Platform.OS;
+  Platform.OS = 'android';
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  try {
+    const body = (selectable: boolean) => createElement(MarkdownBody, {
+      layout: buildMessageContentLayout({ screenWidth: 390 }), selectable,
+      text: '前段\n换行\n\n> 引用\n> **第二行**\n\n- 尾项',
+    });
+    await act(async () => root!.render(body(false)));
+    expect(host.querySelector('[data-testid="message.markdownQuote"]')).not.toBeNull();
+    await act(async () => root!.render(body(true)));
+    const runs = host.querySelectorAll('[data-testid="message.markdownTextRun"]');
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.textContent).toBe('前段\n换行\n\n> 引用\n第二行\n\n• 尾项');
+  } finally {
+    Platform.OS = originalOS;
+  }
 });
 
 it('quotes across nested items after streaming completes without another native layout', async () => {

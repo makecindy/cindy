@@ -206,6 +206,7 @@ import {
   reserveCommittedLocalProfileDataOwnerDetailed,
   reserveLocalProfileDataOwnerDetailed,
 } from './localProfileDataMigration.js';
+import { shouldDeferLocalNativeProviderTransfer } from './guestAdoption.js';
 import {
   buildSafeStorageIssueMeta,
   type SafeStorageIssueExtra,
@@ -2747,6 +2748,15 @@ async function recoverAccountFreeOwnerAtStartup(
   credentialStoreUnavailable = false,
   opts: { coldStartTimeoutRecovery?: boolean; preserveResourceRefreshUncertainty?: boolean } = {},
 ): Promise<void> {
+  const startEpoch = authStateEpoch;
+  const timeoutStillCurrent = opts.coldStartTimeoutRecovery
+    ? () =>
+        coldStartTimeoutFallbacks.containsOnlyFallbacks(startEpoch, authStateEpoch) &&
+        !coldStartRecoveryStopped &&
+        accessToken === null &&
+        currentUser === null
+    : undefined;
+  if (timeoutStillCurrent && !timeoutStillCurrent()) return;
   const ownerId = mode === 'local' ? LOCAL_DATA_OWNER_ID : null;
   if (isGhostSkillProjectionBoundaryStableForOwner(ownerId)) {
     if (credentialStoreUnavailable) credentialStoreHealth.noteStartupFailure();
@@ -2767,8 +2777,18 @@ async function recoverAccountFreeOwnerAtStartup(
     notify: false,
     clearOnFailure: mode === 'signed-out',
     preservePersistedRefreshToken: true,
+    validateBeforeCommit: timeoutStillCurrent,
+    shouldClearOnFailure: timeoutStillCurrent,
     coldStartTimeoutRecovery: opts.coldStartTimeoutRecovery,
     preserveResourceRefreshUncertainty: opts.preserveResourceRefreshUncertainty,
+  }).catch((error: unknown) => {
+    if (
+      timeoutStillCurrent &&
+      !timeoutStillCurrent() &&
+      error instanceof AuthApiError &&
+      error.code === 'AUTH_FLOW_SUPERSEDED'
+    ) return;
+    throw error;
   });
 }
 
@@ -2956,6 +2976,7 @@ async function migrateLocalProviderBindingsAfterCloudCommit(ownerId: string): Pr
   if (isPassiveSharedUserDataInstance()) return;
   try {
     if (!(await repairStableCloudOwnerDataReservations(ownerId))) return;
+    if (shouldDeferLocalNativeProviderTransfer(ownerId)) return;
     if (migrateLocalNativeProviderAuthBindings(ownerId)) {
       log.info('migrated local native provider bindings to first cloud owner', { ownerId });
     }
@@ -4208,10 +4229,11 @@ export function getCurrentMembershipDisplayName(): string | undefined {
 }
 
 export function getDeviceId(): string {
-  return deviceId;
+  return delegatedHostAuth.state?.deviceId || deviceId;
 }
 
 export function getRetiredDeviceIds(): readonly string[] {
+  if (getDeviceId() !== deviceId) return [];
   return deviceIdentity.retiredDeviceIds ?? [];
 }
 
@@ -5197,7 +5219,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
           recover: () =>
             recoverAccountFreeOwnerAtStartup('signed-out', 'cold-start-timeout-recovery', false, {
               coldStartTimeoutRecovery: true,
-            }).then(() => snapshotLoggedOutAuthState()),
+            }).then(() => snapshotAuthState()),
         });
         if (recovery.ownerBoundaryPending) {
           log.warn(

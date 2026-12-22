@@ -222,6 +222,7 @@ export class RemoteDaemonServer {
 
     this.remoteDesktop = new RemoteDesktopService({
       adapter: options.adapter,
+      directFiles: peer => this.edgeManager?.edge?.hasDirectDesktopFilePath(peer) === true,
       loadDesktopVideoIce: (peerDeviceId) => this.loadDesktopVideoIce(peerDeviceId),
       credentialProvider: options.credentialProvider,
       getSettings: () => this.settings ?? DENY_REMOTE_SETTINGS,
@@ -1218,6 +1219,7 @@ export class RemoteDaemonServer {
   async close(): Promise<void> {
     this.edgeManager?.dispose();
     this.upgradeController.dispose();
+    await this.remoteDesktop.stopAndRestore().catch(() => {});
     this.remoteDesktop.dispose();
     this.rejectPendingUpstreamInvokes('REMOTE_DAEMON_STOPPED');
     this.rejectPendingOutboundPreSendChecks('REMOTE_DAEMON_STOPPED');

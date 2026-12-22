@@ -8,6 +8,7 @@ export interface TabGroupHostValue {
   subagentsAvailable?: boolean;
   isMac: boolean;
   onDetachTab?: (tabId: string, targetWindowId?: string) => void;
+  setCompanionVerificationPending?: (pending: boolean) => void;
   sidebarCollapsed: boolean;
   hasRailChromeActions: boolean;
 }

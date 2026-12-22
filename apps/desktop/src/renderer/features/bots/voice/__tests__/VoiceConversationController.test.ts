@@ -1855,6 +1855,33 @@ describe('companion voice loop', () => {
     f.controller.end();
   });
 
+  it('preserves a local speech incompatibility when cleanup precedes the start rejection', async () => {
+    const f = fixture();
+    f.api.start.mockImplementationOnce(async ({ callId }) => {
+      f.emit({ type: 'ended' }, callId);
+      throw new Error('[VOICE_MODEL_UNAVAILABLE] Speech calls are unavailable');
+    });
+    await f.controller.start(selection);
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'companionSpeechUnsupported' });
+    expect(f.microphone.start).not.toHaveBeenCalled();
+    expect(f.playCue).not.toHaveBeenCalledWith('disconnect');
+    expect(f.player.close).toHaveBeenCalledOnce();
+    await f.controller.start(selection);
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'listening', error: null });
+    f.controller.end();
+  });
+
+  it('does not open the microphone if the call ended before a successful startup reply', async () => {
+    const f = fixture();
+    f.api.start.mockImplementationOnce(async ({ callId }) => {
+      f.emit({ type: 'ended' }, callId);
+      return { callId };
+    });
+    await f.controller.start(selection);
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'connection' });
+    expect(f.microphone.start).not.toHaveBeenCalled();
+  });
+
   it('keeps a user-cancelled startup idle when its rejection arrives late', async () => {
     const f = fixture();
     let reject!: (error: Error) => void;

@@ -1,4 +1,5 @@
 
+import { mediaDisplayName, mp4Metadata, readMovieMetadata } from '../media.js';
 import { createHash } from 'node:crypto';
 import { FileDeliveryLedger, UnknownTopicReceipts, type FileDeliveryPayload, type FileDeliveryReceipt } from './fileDeliveryLedger.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -681,7 +682,8 @@ class UnverifiedMessageReceipt extends Error {
   }
 }
 
-function topicReceiptKeys(target: Extract<SendTarget, { kind: 'reply' }>, msgType: string, content: string, uuid?: string) {
+function topicReceiptKeys(target: Extract<SendTarget, { kind: 'reply' }>, kind: string, content: string, uuid?: string) {
+  const msgType = kind === 'media' ? 'file' : kind;
   const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
   const digest = createHash('sha256').update(JSON.stringify([msgType, target.receiptContent ?? content, uuid])).digest('hex');
   const contentDigest = createHash('sha256').update(JSON.stringify([msgType, content, uuid])).digest('hex');
@@ -1429,7 +1431,7 @@ function inferFeishuFileType(
 ): 'opus' | 'mp4' | 'pdf' | 'doc' | 'xls' | 'ppt' | 'stream' {
   const ext = path.extname(absPath).toLowerCase();
   if (ext === '.opus') return 'opus';
-  if (ext === '.mp4' || ext === '.mov') return 'mp4';
+  if (ext === '.mp4') return 'mp4';
   if (ext === '.pdf') return 'pdf';
   if (['.doc', '.docx'].includes(ext)) return 'doc';
   if (['.xls', '.xlsx'].includes(ext)) return 'xls';
@@ -1438,7 +1440,7 @@ function inferFeishuFileType(
 }
 
 export interface ReusableFeishuFileMessage {
-  msgType: 'file' | 'image';
+  msgType: 'file' | 'image' | 'media';
   content: string;
 }
 
@@ -1521,7 +1523,7 @@ async function verifyReplyFileReceipt(laneUserId: string, messageId: string): Pr
   const message = res.data?.items?.find(item => item.message_id === messageId && !item.deleted);
   return !!message && message.chat_id === chatId &&
     (threadId ? message.thread_id === threadId : !message.thread_id) &&
-    (message.msg_type === 'file' || message.msg_type === 'image');
+    (message.msg_type === 'file' || message.msg_type === 'image' || message.msg_type === 'media');
 }
 
 async function confirmReplyFileReceipt(lane: string, receipt: FileDeliveryReceipt, assertCurrent: () => void): Promise<FileDeliveryReceipt> {
@@ -1700,6 +1702,7 @@ interface OutboundFileSource {
   absPath: string;
   size: number;
   createReadStream(): fs.ReadStream | Buffer;
+  handle?: FileHandle;
   assertCurrent?(): void | Promise<void>;
 }
 
@@ -2293,7 +2296,8 @@ async function sendFileToTarget(
       }
       assertCurrent?.();
       ensureClient();
-      const msgType = !asDocument && isFeishuImageExt(absPath) && bytes.length <= FEISHU_IMAGE_MAX_BYTES ? 'image' : 'file';
+      const msgType = !asDocument && isFeishuImageExt(absPath) && bytes.length <= FEISHU_IMAGE_MAX_BYTES
+        ? 'image' : !asDocument && inferFeishuFileType(absPath) === 'mp4' ? 'media' : 'file';
       target = { ...target, receiptContent: JSON.stringify([
         'attachment', displayName || path.basename(absPath), inferFeishuFileType(absPath),
         createHash('sha256').update(bytes).digest('hex'),
@@ -2309,6 +2313,7 @@ async function sendFileToTarget(
       {
         absPath,
         size: Number(stat.size),
+        handle,
         createReadStream: () => bytes ?? handle.createReadStream({ autoClose: false }),
         ...(assertCurrent ? { assertCurrent } : {}),
       },
@@ -2349,13 +2354,23 @@ async function sendFileSourceToTarget(
   }
 
   let fileKey: string;
+  const fileType = inferFeishuFileType(source.absPath);
+  const msgType = !asDocument && fileType === 'mp4' ? 'media' : 'file';
   try {
-    const fileType = inferFeishuFileType(source.absPath);
+    const file = source.createReadStream();
+    let duration: number | undefined;
+    if (msgType === 'media') {
+      const metadata = Buffer.isBuffer(file) ? mp4Metadata(file)
+        : source.handle ? await readMovieMetadata(source.handle, source.size) : undefined;
+      duration = metadata?.durationMs;
+      await source.assertCurrent?.();
+    }
     const res = await c.im.file.create({
       data: {
         file_type: fileType,
-        file_name: showName,
-        file: source.createReadStream(),
+        file_name: mediaDisplayName(source.absPath, showName),
+        ...(duration ? { duration } : {}),
+        file,
       },
     });
     const key = (res as { file_key?: string } | null)?.file_key;
@@ -2369,11 +2384,11 @@ async function sendFileSourceToTarget(
 
   try {
     const content = JSON.stringify({ file_key: fileKey });
-    const res = await createMessage(target, 'file', content, uuid, source.assertCurrent);
+    const res = await createMessage(target, msgType, content, uuid, source.assertCurrent);
     return {
       ok: true,
       messageId: res.messageId,
-      reusableMessage: { msgType: 'file', content },
+      reusableMessage: { msgType, content },
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -2383,7 +2398,7 @@ async function sendFileSourceToTarget(
   }
 }
 
-export async function uploadImage(absPath: string): Promise<string | null> {
+export async function uploadImage(absPath: string): Promise<string | { asFile: true } | null> {
   const log = getLog();
   try {
     if (!fs.existsSync(absPath)) {
@@ -2391,6 +2406,9 @@ export async function uploadImage(absPath: string): Promise<string | null> {
       return null;
     }
     const stat = fs.statSync(absPath);
+    if (stat.isFile() && isFeishuImageExt(absPath) && stat.size > FEISHU_IMAGE_MAX_BYTES && stat.size <= FEISHU_FILE_SIZE_LIMIT) {
+      return { asFile: true };
+    }
     if (stat.size === 0 || stat.size > FEISHU_IMAGE_MAX_BYTES) {
       log.warn(`[feishu/outbound] uploadImage size ineligible ${stat.size} for ${absPath}`);
       return null;
@@ -2441,6 +2459,38 @@ function replaceFetchedMentions(
   return out;
 }
 
+type FeishuMessageItem = {
+  message_id?: string;
+  upper_message_id?: string;
+  chat_id?: string;
+  thread_id?: string;
+  deleted?: boolean;
+  msg_type?: string;
+  create_time?: string;
+  body?: { content?: string };
+  sender?: { sender_name?: string; sender_type?: string };
+  mentions?: Array<{ key: string; name?: unknown }>;
+};
+
+async function fetchNestedMergeForwardChildren(
+  items: FeishuMessageItem[],
+  parentId: string,
+  readBudget: { remaining: number },
+  fetchItems: (id: string) => Promise<FeishuMessageItem[]>,
+): Promise<FeishuMessageItem[]> {
+  if (readBudget.remaining <= 0) return [];
+  try {
+    readBudget.remaining--;
+    const extra = await fetchItems(parentId);
+    for (const child of extra) {
+      if (!items.some((known) => known.message_id === child.message_id)) items.push(child);
+    }
+    return items.filter((child) => child.upper_message_id === parentId);
+  } catch {
+    return [];
+  }
+}
+
 export async function resolveReplyMessage(
   messageId: string,
   expectedChatId: string,
@@ -2469,35 +2519,28 @@ async function resolveReplyWithClient(
       log.warn(`[feishu/outbound] reply context fetch rejected: ${rejected}`);
       return null;
     }
-    const items = res.data?.items ?? [];
+    const items: FeishuMessageItem[] = [...(res.data?.items ?? [])];
     const root = items.find((item) => item.message_id === messageId);
-    if (!root || root.deleted || root.chat_id !== expectedChatId) return null;
-    const authorOf = (item: typeof root): string =>
+    if (!root || !root.message_id || root.deleted || root.chat_id !== expectedChatId) return null;
+    const rootMessageId = root.message_id;
+    const authorOf = (item: FeishuMessageItem): string =>
       (item.sender?.sender_name || (item.sender?.sender_type === 'app' ? 'bot' : 'user'))
         .replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 64);
     const attachments: AttachmentRef[] = [];
     const visited = new Set<string>();
-    const render = async (item: typeof root): Promise<string> => {
+    const render = async (item: FeishuMessageItem): Promise<string> => {
       if (!item.message_id || item.deleted || visited.has(item.message_id)) return '';
       visited.add(item.message_id);
       if (item.msg_type === 'merge_forward') {
         let children = items.filter((child) => child.upper_message_id === item.message_id);
-        if (!children.length && item !== root && readBudget.remaining > 0) {
-          try {
-            readBudget.remaining--;
+        if (!children.length && item !== root) {
+          children = await fetchNestedMergeForwardChildren(items, item.message_id, readBudget, async (id) => {
             const nested = await c.im.v1.message.get({
               params: { user_id_type: 'open_id', with_sender_name: true },
-              path: { message_id: item.message_id },
+              path: { message_id: id },
             });
-            if (!feishuBusinessRejectReason(nested)) {
-              const extra = nested.data?.items ?? [];
-              for (const child of extra) {
-                if (!items.some((known) => known.message_id === child.message_id)) items.push(child);
-              }
-              children = items.filter((child) => child.upper_message_id === item.message_id);
-            }
-          } catch {
-          }
+            return feishuBusinessRejectReason(nested) ? [] : (nested.data?.items ?? []);
+          });
         }
         const lines: string[] = [];
         for (const child of children) {
@@ -2508,14 +2551,14 @@ async function resolveReplyWithClient(
           : readBudget.remaining <= 0 ? '[合并转发消息：读取预算已用完]' : '[合并转发消息：未能读取子消息]';
       }
       const parsed = parseIncoming(item.msg_type ?? '', item.body?.content ?? '');
-      attachments.push(...parsed.attachments.map((ref) => ({ ...ref, messageId: item.message_id })));
+      attachments.push(...parsed.attachments.map((ref) => ({ ...ref, messageId: rootMessageId })));
       return replaceFetchedMentions(renderReplyMessageText(parsed), item.mentions);
     };
     const text = await render(root);
     if (!text) return null;
     return {
       replyContext: {
-        messageId: root.message_id,
+        messageId: rootMessageId,
         ...(root.create_time ? { sentAt: Number(root.create_time) } : {}),
         author: authorOf(root),
         text,
@@ -2589,6 +2632,7 @@ export async function fetchChatHistoryPage(args: {
       msgType === 'post' ||
       msgType === 'image' ||
       msgType === 'file' ||
+      msgType === 'media' ||
       msgType === 'interactive' ||
       msgType === 'card'
     ) {
@@ -2668,6 +2712,23 @@ function toFeishuApiError(err: unknown): FeishuApiError {
   return new FeishuApiError({ msg: err instanceof Error ? err.message : String(err) });
 }
 
+const BINARY_CALL_API_ERROR =
+  'Binary or corrupted media response is not supported by call_api; use cindy_group_history.get_images or dedicated media tools instead.';
+
+// eslint-disable-next-line no-control-regex
+const BINARY_MEDIA_TEXT_RE = /[\uFFFD\x00-\x08\x0E-\x1F]/;
+
+function rejectBinaryApiResponse(res: unknown): Record<string, unknown> {
+  if (res === null || res === undefined || res === '') return {};
+  if (Buffer.isBuffer(res) || ArrayBuffer.isView(res) || res instanceof ArrayBuffer) {
+    throw new FeishuApiError({ httpStatus: 200, msg: BINARY_CALL_API_ERROR });
+  }
+  if (typeof res === 'string' && BINARY_MEDIA_TEXT_RE.test(res)) {
+    throw new FeishuApiError({ httpStatus: 200, msg: BINARY_CALL_API_ERROR });
+  }
+  return res as Record<string, unknown>;
+}
+
 function unwrapApiResponse<T extends { code?: number; msg?: string }>(res: T): T {
   if (typeof res?.code === 'number' && res.code !== 0) {
     throw new FeishuApiError({ code: res.code, httpStatus: 200, msg: res.code === 99991672 ? 'Feishu permission denied' : res.msg ?? 'rejected',
@@ -2687,13 +2748,14 @@ export async function callApi(args: {
   const c = ensureClient();
   const url = args.path.startsWith('/') ? args.path.slice(1) : args.path;
   try {
-    const res = await c.request<Record<string, unknown>>({
+    const res = await c.request<unknown>({
       method: args.method,
       url,
       ...(args.params ? { params: args.params } : {}),
       ...(args.data !== undefined ? { data: args.data } : {}),
     });
-    return unwrapApiResponse((res ?? {}) as { code?: number; msg?: string }) as Record<string, unknown>;
+    const checked = rejectBinaryApiResponse(res);
+    return unwrapApiResponse(checked as { code?: number; msg?: string }) as Record<string, unknown>;
   } catch (err) {
     const failure = toFeishuApiError(err);
     const creds = S().creds;
@@ -2746,7 +2808,88 @@ export async function listChatMembers(
 export async function getMessage(messageId: string): Promise<Record<string, unknown> | null> {
   const res = await callApi({ method: 'GET', path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}` });
   const items = (res.data as { items?: Array<Record<string, unknown>> } | undefined)?.items;
-  return items?.[0] ?? null;
+  return items?.find((item) => item.message_id === messageId) ?? items?.[0] ?? null;
+}
+
+export async function resolveHistoryMessageAttachments(
+  messageId: string,
+  expectedChatId: string,
+  expectedThreadId: string,
+  opts?: {
+    filter?: (ref: AttachmentRef) => boolean;
+    maxCount?: number;
+  },
+): Promise<AttachmentRef[]> {
+  const match = opts?.filter ?? (() => true);
+  const maxCount = opts?.maxCount ?? Infinity;
+  if (maxCount <= 0) return [];
+  const epoch = S().accountEpoch;
+  const res = await callApi({ method: 'GET', path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}` });
+  if (S().accountEpoch !== epoch) return [];
+  const rawItems = (res.data as { items?: Array<Record<string, unknown>> } | undefined)?.items ?? [];
+  const items: FeishuMessageItem[] = [...(rawItems as FeishuMessageItem[])];
+  const root =
+    items.find((item) => item.message_id === messageId) ??
+    (items[0] && items[0].message_id === undefined ? items[0] : undefined);
+  if (
+    !root ||
+    root.deleted === true ||
+    root.chat_id !== expectedChatId ||
+    (root.thread_id ?? '') !== expectedThreadId
+  ) {
+    return [];
+  }
+  const rootMessageId = typeof root.message_id === 'string' && root.message_id ? root.message_id : messageId;
+  if (root.msg_type !== 'merge_forward') {
+    const content = root.body?.content;
+    if (typeof root.msg_type !== 'string' || typeof content !== 'string') return [];
+    const matched: AttachmentRef[] = [];
+    for (const ref of parseIncoming(root.msg_type, content).attachments) {
+      if (matched.length >= maxCount) break;
+      if (!match(ref)) continue;
+      matched.push({ ...ref, messageId: rootMessageId });
+    }
+    return matched;
+  }
+  const readBudget = { remaining: 20 };
+  const attachments: AttachmentRef[] = [];
+  const visited = new Set<string>();
+  const collect = async (item: FeishuMessageItem): Promise<void> => {
+    const itemId = item.message_id ?? (item === root ? rootMessageId : undefined);
+    if (attachments.length >= maxCount || !itemId || item.deleted || visited.has(itemId) || S().accountEpoch !== epoch) return;
+    visited.add(itemId);
+    if (item.msg_type === 'merge_forward') {
+      let children = items.filter((child) => child.upper_message_id === itemId);
+      if (!children.length && item !== root && attachments.length < maxCount && S().accountEpoch === epoch) {
+        children = await fetchNestedMergeForwardChildren(items, itemId, readBudget, async (id) => {
+          if (attachments.length >= maxCount || S().accountEpoch !== epoch) return [];
+          const nested = await callApi({
+            method: 'GET',
+            path: `/open-apis/im/v1/messages/${encodeURIComponent(id)}`,
+          });
+          return S().accountEpoch === epoch
+            ? (((nested.data as { items?: Array<Record<string, unknown>> } | undefined)?.items ??
+                []) as FeishuMessageItem[])
+            : [];
+        });
+      }
+      for (const child of children) {
+        if (attachments.length >= maxCount) break;
+        await collect(child);
+      }
+      return;
+    }
+    const content = item.body?.content;
+    if (typeof item.msg_type !== 'string' || typeof content !== 'string') return;
+    const parsed = parseIncoming(item.msg_type, content);
+    for (const ref of parsed.attachments) {
+      if (attachments.length >= maxCount) break;
+      if (!match(ref)) continue;
+      attachments.push({ ...ref, messageId: rootMessageId });
+    }
+  };
+  await collect(root);
+  return S().accountEpoch === epoch ? attachments : [];
 }
 
 export async function pinMessage(messageId: string): Promise<void> {

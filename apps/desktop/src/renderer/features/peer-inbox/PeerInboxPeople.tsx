@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, UserPlus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { PeerInboxArrival, PeerInboxPerson, PeerInboxSnapshot } from '@/../shared/peerInbox';
+import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -72,7 +73,13 @@ export function PeerInboxPeople({ snapshot, onBack }: { snapshot: PeerInboxSnaps
     <div className="flex min-h-0 flex-1">
       <section className="flex w-[300px] shrink-0 flex-col border-r border-[var(--border-default)]">
         <header className="flex shrink-0 items-center gap-1 pb-2 pl-2 pr-2 pt-8">
-          <ChromeIconButton aria-label={t('peerInbox.people.back')} tooltipSide="bottom" onClick={onBack}>
+          <ChromeIconButton
+            aria-label={t('peerInbox.people.back')}
+            tooltipSide="bottom"
+            className="relative z-page-float"
+            style={WINDOW_NO_DRAG_STYLE}
+            onClick={onBack}
+          >
             <ArrowLeft size={15} aria-hidden="true" />
           </ChromeIconButton>
           <h1 className="min-w-0 flex-1 truncate text-15 font-medium text-[var(--text-primary)]">{t('peerInbox.people.title')}</h1>
@@ -175,7 +182,10 @@ function PersonDetail({ person, snapshot }: { person: Listed; snapshot: PeerInbo
           </span>
         </div>
         {person.relation !== 'outgoing' && (
-          <div className="flex shrink-0 items-center gap-1 text-12 text-[var(--text-secondary)]">
+          <div
+            className="relative z-page-float flex shrink-0 items-center gap-1 text-12 text-[var(--text-secondary)]"
+            style={WINDOW_NO_DRAG_STYLE}
+          >
             <span>{t('peerInbox.arrival.label')}</span>
             <PeerInboxArrivalSelect
               value={own}
@@ -223,19 +233,48 @@ function AddPerson() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState<string | null>(null);
+  const [cardBusy, setCardBusy] = useState(false);
+  const [cardError, setCardError] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<{ token: string; person: PeerInboxPerson & { relation: CardRelation } } | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const codeRef = useRef<string | null>(null);
+  const cardBusyRef = useRef(false);
+  const cardRequestRef = useRef(0);
 
   useEffect(() => {
-    if (!open || code) return;
-    let active = true;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadCard = useCallback(() => {
+    if (cardBusyRef.current || codeRef.current) return;
+    const requestId = ++cardRequestRef.current;
+    cardBusyRef.current = true;
+    setCardBusy(true);
+    setCardError(null);
     void runPeerInboxAction<{ token: string }>({ kind: 'card' }).then((result) => {
-      if (active && result.ok) setCode(result.data.token);
+      if (!mountedRef.current || requestId !== cardRequestRef.current) return;
+      if (result.ok) {
+        codeRef.current = result.data.token;
+        setCode(result.data.token);
+      } else {
+        setCardError(result.code);
+      }
+    }).finally(() => {
+      if (!mountedRef.current || requestId !== cardRequestRef.current) return;
+      cardBusyRef.current = false;
+      setCardBusy(false);
     });
-    return () => { active = false; };
-  }, [code, open]);
+  }, []);
+
+  useEffect(() => {
+    if (open && !code) loadCard();
+  }, [code, loadCard, open]);
 
   const token = parsePeerInboxCardToken(input);
   const found = preview?.token === token ? preview.person : null;
@@ -271,13 +310,20 @@ function AddPerson() {
   const foundNote = found && found.relation !== 'none'
     ? t(found.relation === 'self'
       ? 'peerInbox.add.self'
-      : found.relation === 'outgoing' ? 'peerInbox.add.requested' : 'peerInbox.add.already')
+      : found.relation === 'outgoing'
+        ? 'peerInbox.add.requested'
+        : found.relation === 'incoming' ? 'peerInbox.add.incoming' : 'peerInbox.add.already')
     : null;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <ChromeIconButton aria-label={t('peerInbox.people.add')} tooltipSide="bottom">
+        <ChromeIconButton
+          aria-label={t('peerInbox.people.add')}
+          tooltipSide="bottom"
+          className="relative z-page-float"
+          style={WINDOW_NO_DRAG_STYLE}
+        >
           <UserPlus size={15} aria-hidden="true" />
         </ChromeIconButton>
       </PopoverTrigger>
@@ -290,6 +336,23 @@ function AddPerson() {
             </span>
             <Button variant="secondary" disabled={!code} onClick={() => void copy()}>{t('peerInbox.add.copy')}</Button>
           </div>
+          {cardError && (
+            <div className="flex items-center gap-2">
+              <p className="min-w-0 flex-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
+                {t(`peerInbox.error.${cardError}`)}
+              </p>
+              <Button
+                variant="secondary"
+                size="xs"
+                compact
+                loading={cardBusy}
+                disabled={cardBusy}
+                onClick={loadCard}
+              >
+                {t('commonUi.retry')}
+              </Button>
+            </div>
+          )}
           <p className="text-12 leading-[1.5] text-[var(--text-secondary)] [text-wrap:pretty]">{t('peerInbox.add.hint')}</p>
         </div>
         <div className="flex flex-col gap-1.5 border-t border-[var(--border-default)] pt-3">
@@ -321,7 +384,16 @@ function AddPerson() {
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-13 font-medium leading-[1.43] text-[var(--text-primary)]">{peerInboxDisplayName(found)}</span>
                 {(foundNote || peerInboxPersonLine(found)) && (
-                  <span className="truncate text-12 leading-[1.43] text-[var(--text-secondary)]">{foundNote ?? peerInboxPersonLine(found)}</span>
+                  <span
+                    className={cn(
+                      'text-12 leading-[1.43] text-[var(--text-secondary)]',
+                      found?.relation === 'incoming'
+                        ? 'whitespace-normal [overflow-wrap:anywhere]'
+                        : 'truncate',
+                    )}
+                  >
+                    {foundNote ?? peerInboxPersonLine(found)}
+                  </span>
                 )}
               </span>
               {found.relation === 'none' && (

@@ -36,6 +36,9 @@ export default defineConfig({
         new URL('./src/__tests__/expo-application.mock.ts', import.meta.url),
       ),
       'expo-constants': fileURLToPath(new URL('./src/__tests__/expo-constants.mock.ts', import.meta.url)),
+      'expo-localization/build/ExpoLocalization': fileURLToPath(
+        new URL('./src/__tests__/expo-localization-locale-listener.mock.ts', import.meta.url),
+      ),
       'expo-localization': fileURLToPath(new URL('./src/__tests__/expo-localization.mock.ts', import.meta.url)),
       'expo-file-system/legacy': fileURLToPath(new URL('./src/__tests__/expo-file-system-legacy.mock.ts', import.meta.url)),
     },

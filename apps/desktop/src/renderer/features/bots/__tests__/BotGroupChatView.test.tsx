@@ -36,6 +36,7 @@ import { BotGroupChatView } from '../BotGroupChatView';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { GroupMaskContext, type GroupMaskPresentation } from '../groupMaskPresentation';
+import { GroupMaskProvider, resetDesktopMentionReadStoreForTests } from '../GroupMaskProvider';
 import { _resetComposerSendShortcutPreferenceForTests, COMPOSER_SEND_SHORTCUT_STORAGE_KEY, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { BotGroupProcess } from '../BotGroupProcess';
 import type {
@@ -45,6 +46,7 @@ import type {
   BotGroupPlanView,
 } from '../../../../shared/botGroupChat';
 import { BOT_GROUP_MESSAGE_MAX_CHARS } from '../../../../shared/botGroupChat';
+import { GHOST_MEDIA_HANDOVER_MIME } from '../../../../shared/ghost';
 
 vi.mock('@/components/chat/FileLightbox', () => ({
   FileLightbox: ({ filePath }: { filePath: string }) => <div data-testid="group-pdf-preview" data-path={filePath} />,
@@ -715,6 +717,40 @@ describe('BotGroupChatView', () => {
     expect(textbox.value).toBe('等待期间写的新内容');
     expect(getBotGroupOutbox('g1')[0]).toMatchObject({ draft: '等待恢复的原文', editHold: { revision: 2 } });
     expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+  });
+
+  it('marks only the current group mentions as read and keeps a new mention unread', async () => {
+    const unread = [
+      { messageId: 'main', sequence: '1', authorName: 'Nana', text: 'Main mention' },
+      { messageId: 'reply', sequence: '2', threadRootId: 'root', authorName: 'Peer', text: 'Topic mention' },
+    ];
+    const next = { messageId: 'next', sequence: '3', authorName: 'Nana', text: 'New mention' };
+    const mentions = vi.fn(async ({ readIds }: { readIds?: string[] }) => {
+      if (!readIds) return { ok: true, mentions: unread, hasMore: false };
+      return { ok: true, mentions: readIds.includes(next.messageId) ? [] : [next], hasMore: false };
+    });
+    Object.assign(window.electronAPI.maker.chatServer, { mentions, mask: vi.fn() });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, supportsPersonalMentionHistory: true }) });
+    onTestFinished(resetDesktopMentionReadStoreForTests);
+    render(<GroupMaskProvider groupId="g1">{groupView()}</GroupMaskProvider>);
+    await screen.findByTestId('bot-group-mentions-unread-dot');
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+    const list = within(screen.getByTestId('group-mention-list'));
+    expect(list.getByText('Main mention')).toBeTruthy();
+    expect(list.getByText('Topic mention')).toBeTruthy();
+    const writes = () => mentions.mock.calls.filter(([input]) => input.readIds);
+    expect(writes()).toHaveLength(0);
+    const markAll = { name: 'bots.groupChat.mask.catchup.markAll' };
+    fireEvent.click(list.getByRole('button', markAll));
+    await list.findByText('New mention');
+    expect(writes()).toEqual([[expect.objectContaining({ groupId: 'g1', readIds: ['main', 'reply'] })]]);
+    expect(list.queryByText('Main mention')).toBeNull();
+    expect(list.queryByText('Topic mention')).toBeNull();
+    expect(screen.getByTestId('bot-group-mentions-unread-dot')).toBeTruthy();
+    fireEvent.click(list.getByRole('button', markAll));
+    await list.findByText('bots.groupChat.mask.catchup.empty');
+    expect(list.queryByRole('button', markAll)).toBeNull();
+    expect(screen.queryByTestId('bot-group-mentions-unread-dot')).toBeNull();
   });
 
   it.each([false, true])('locates a selected personal mention beyond the ordinary quote page limit (deleted=%s)', async deleted => {
@@ -4436,6 +4472,39 @@ describe('BotGroupChatView', () => {
       await user.click(await screen.findByRole('button', { name: 'bots.groupChat.quote.jumpLabel:小满' }));
       await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledWith('bots.groupChat.quote.unavailable'));
       expect(document.querySelector('[data-bot-group-message-id] [data-group-locate-highlight]:not([hidden])')).toBeNull();
+    });
+
+    it('sends the original quote and both attachments after dropping a plugin image into an empty reply', async () => {
+      const url = 'xdt-image://cache/reply.png';
+      Object.assign(window.electronAPI, {
+        ghosts: { resolvePanelMedia: async () => ({ url: 'cindy-media://blobs/reply.png' }) },
+        cacheMediaForSession: async () => ({ name: 'reply.png', ext: '.png', size: 42, url }),
+      });
+      const view = renderView();
+      fireEvent.click(await quoteButton());
+      const input = screen.getByRole('textbox');
+      fireEvent.change(input, { target: { value: '' } });
+      pickFiles([diskFile('reply-note.txt', 'text/plain')]);
+      await screen.findByText('reply-note.txt');
+      const scope = botGroupAttachmentScope('g1');
+      const quote = getDraft(scope)?.botGroupQuote;
+      expect(quote?.messageId).toBe('b1');
+      const uri = `cindy-ghost://helper/preview/${'a'.repeat(64)}.png`;
+      fireEvent.drop(view.container.querySelector('main')!, { dataTransfer: {
+        types: [GHOST_MEDIA_HANDOVER_MIME],
+        getData: (type: string) => type === GHOST_MEDIA_HANDOVER_MIME ? JSON.stringify({ uri, sourceToken: 'source' }) : '',
+      } });
+      await waitFor(() => expect(getDraft(scope)?.attachments).toHaveLength(2));
+      expect(getDraft(scope)?.botGroupQuote).toBe(quote);
+      expect(screen.getByTestId('bot-group-quote-preview').textContent).toContain('周六 8:10 有票');
+      fireEvent.change(input, { target: { value: '那就这班' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce());
+      expect(lastSend()).toMatchObject({
+        text: '那就这班', quote: { messageId: 'b1' },
+        attachments: [{ name: 'reply-note.txt' }, { name: 'reply.png', url }],
+      });
+      expect(screen.queryByTestId('bot-group-quote-preview')).toBeNull();
     });
 
     it.each(['', '那就这班'])('restores its own unsent quote after switching groups (text: %j)', async (draft) => {

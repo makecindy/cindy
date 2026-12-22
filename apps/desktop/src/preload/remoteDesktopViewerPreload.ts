@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 import type { AppearanceSettings } from '../shared/appearanceSettings';
 import type { LocalThemesResult } from '../shared/local-themes';
@@ -84,8 +84,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ice: (generation, attempt, direct) =>
       ipcRenderer.invoke(REMOTE_VIEWER.ICE, generation, attempt, direct),
     linkDirect: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.LINK, generation),
-    clipboard: (generation, action) =>
-      ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action),
+    files: (generation, action) => ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, {
+      kind: 'files',
+      value: typeof action === 'string' ? action : {
+        paths: Array.from(action.files, file => webUtils.getPathForFile(file)),
+        point: action.point,
+      },
+    }),
+    clipboard: (generation, action) => {
+      if (action !== 'copy' && action !== 'paste') throw new Error('INVALID_REQUEST');
+      return ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action);
+    },
     close: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLOSE, generation),
     fullscreen: () => ipcRenderer.invoke(REMOTE_VIEWER.FULLSCREEN),
     resize: (generation, width, height) =>
@@ -110,5 +119,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(REMOTE_VIEWER.CHANNEL_REPLY, generation, id, outcome),
     credential: (generation, action, enabled) =>
       ipcRenderer.invoke(REMOTE_VIEWER.CREDENTIAL, generation, action, enabled),
+    openDisplay: (generation, displayId, position) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, {
+        generation,
+        displayId,
+        ...(position ? { screenX: position.screenX, screenY: position.screenY } : {}),
+      }),
+    mergeDisplay: (generation, displayId) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, { generation, action: 'merge', displayId }),
+    mergeAllDisplays: (generation) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, { generation, action: 'mergeAll' }),
+    dragDisplayHover: (generation, position) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, {
+        generation,
+        action: position ? 'dragHover' : 'dragClear',
+        ...(position ? { screenX: position.screenX, screenY: position.screenY } : {}),
+      }),
   } satisfies RemoteDesktopViewerApi,
 });

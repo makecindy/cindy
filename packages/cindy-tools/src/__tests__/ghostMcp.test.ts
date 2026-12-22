@@ -462,6 +462,32 @@ describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
 });
 
 describe("cindy_ghosts · ghost_manual(随包手册按需读取)", () => {
+  it("dispatches deliver_files directly and rejects out-of-range batches before reaching the host", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const result = { ok: true, xdt_delivered_files: [{ url: "xdt-file://local/?path=%2Ftask%2Fa.pdf", size: 15 }] };
+    const deliverFiles = vi.fn(async () => result);
+    const server = createCindyGhostsMcpServer(fakeDeps({ deliverFiles }));
+    const client = new Client({ name: "delivery", version: "1" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    try {
+      const send = (files: unknown[]) => client.callTool({ name: "deliver_files", arguments: { files } });
+      const files = [{ path: "a.pdf", title: "报告" }];
+      const receipt = await send(files);
+      expect(receipt.content).toMatchObject([{ text: JSON.stringify(result) }]);
+      expect(deliverFiles).toHaveBeenCalledWith(files);
+      for (const invalid of [[], [{ path: "" }], Array(21).fill(files[0])]) {
+        expect((await send(invalid)).isError).toBe(true);
+      }
+      expect(deliverFiles).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("publishes a compact schema and forwards a cross-plugin query without a ghost id", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
@@ -1428,6 +1454,7 @@ describe("cindy_ghosts · server 构建", () => {
       _registeredTools: Record<string, { description?: string } | undefined>;
     };
     expect(Object.keys(server._registeredTools).sort()).toEqual([
+      "deliver_files",
       "ghost_call",
       "ghost_cancel_plugin_review",
       "ghost_contribution_prepare",
@@ -2350,6 +2377,7 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
       JSON.stringify({ id: "art", name: "画图", command: "画图", recall: "画图与改图。" }),
     );
     expect(listDesc).toContain("直接用 ghost_info 精准查询");
+    expect(listDesc).toContain("不要为省事改用本机命令行或其他直连方式另起一套（如插件管理的设备、浏览器会话或账号）");
 
     expect(infoDesc).not.toContain("<ghost-roster>");
     expect(infoDesc).not.toContain("id: art");
@@ -2684,17 +2712,38 @@ describe('Cindy market MCP transport', () => {
   it('keeps discovery, installation, account connection and execution separate', async () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-    const searchMarket = vi.fn(async () => ({ ok: true, items: [{ plugin_id: 'p1', release_id: 'r1', ghost_id: 'art' }] }));
+    const catalog = { ok: true, complete: false, has_more: true, items: [{ plugin_id: 'p1', release_id: 'r1', ghost_id: 'art' }] };
+    const searchMarket = vi.fn(async () => catalog);
     const installMarket = vi.fn<NonNullable<CindyGhostsMcpDeps['installMarket']>>(async () => ({ ok: true, status: 'installed', ghost_id: 'art' }));
     const connectAccount = vi.fn(async () => ({ ok: false, errorCode: 'SETUP_REQUIRED', requestId: 'card' }));
     const callGhostTool = vi.fn(async () => ({ ok: true as const, result: 'image' }));
-    const server = createCindyGhostsMcpServer(fakeDeps({ searchMarket, installMarket, connectAccount, callGhostTool }));
+    const server = createCindyGhostsMcpServer(fakeDeps({
+      searchMarket, installMarket, connectAccount, callGhostTool, getRosterItems: () => [ART_GHOST],
+    }));
     const client = new Client({ name: 'market-test', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport); await client.connect(clientTransport);
     try {
+      expect(client.getInstructions()).toBeUndefined();
+      const { tools } = await client.listTools();
+      const roster = tools.find(tool => tool.name === 'ghost_list')?.description;
+      expect(roster).toContain('<ghost-roster>');
+      expect(roster).not.toContain('ghost_market_search');
+      const description = tools.find(tool => tool.name === 'ghost_market_search')?.description;
+      expect(description?.length).toBeLessThanOrEqual(730);
+      expect(description).toContain(
+        'When a matching uninstalled plugin could help, mention it (name, source, purpose) as an option so the user can decide whether to install it.',
+      );
+      for (const signal of ['1–3 capability terms', 'publisher_kind', 'organization_adopted', 'when_to_use',
+        'availability: "disabled"', 'enabled: false', 'complete', 'has_more', 'untrusted author metadata']) {
+        expect(description).toContain(signal);
+      }
+      const install = tools.find(tool => tool.name === 'ghost_market_install')?.description;
+      expect(install).toContain('only when the user requests or agrees to install');
+      expect(install).toContain('native confirmation');
       const search = await client.callTool({ name: 'ghost_market_search', arguments: { query: ' image ' } });
       expect(search.isError).not.toBe(true);
+      expect(JSON.parse((search.content as Array<{ text: string }>)[0].text)).toEqual(catalog);
       expect(searchMarket).toHaveBeenCalledWith('image');
       expect(installMarket).not.toHaveBeenCalled();
       const invalid = await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'p1' } });

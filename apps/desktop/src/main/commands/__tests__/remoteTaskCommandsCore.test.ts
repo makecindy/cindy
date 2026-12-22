@@ -158,14 +158,16 @@ it('settles a moved schedule only under the originating lease after lookup', asy
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const paused = vi.fn();
+  const scheduleA = { id: 'schedule-a', name: 'A', targetSessionId: 'task', status: 'active' };
   vi.doMock('../../maker-ipc/schedule', () => ({
     scheduleHostAccess: {
-      list: async () => {
+      list: async () => [],
+      settleMoved: async (id: string, decide: (current: unknown) => string) => {
         entered.resolve();
         await release.promise;
-        return [{ id: 'schedule-a', targetSessionId: 'task', status: 'active' }];
+        const found = db.prepare('SELECT id FROM schedules WHERE id=?').get(id);
+        if (found && decide(scheduleA) === 'delete') db.prepare('DELETE FROM schedules WHERE id=?').run(id);
       },
-      delete: (id: string) => db.prepare('DELETE FROM schedules WHERE id=?').run(id),
     },
     pauseScheduleClearingUnread: paused,
   }));
@@ -180,10 +182,13 @@ it('settles a moved schedule only under the originating lease after lookup', asy
   try {
     const { withDeviceOperation } = await import('../remoteTaskCommandsCore.js');
     const { settleTaskMoveBindings } = await import('../../task-migration/moveBindings.js');
+    const { scheduleDigest } = await import('../../task-migration/moveBindingsBasisCore.js');
+    const basis = { schedules: [{ id: 'schedule-a', digest: scheduleDigest(scheduleA as never), status: 'active' as const,
+      binding: { kind: 'schedule' as const, name: 'A', moves: true as const } }], goals: [] };
     db.exec("CREATE TABLE schedules(id TEXT PRIMARY KEY); INSERT INTO schedules VALUES('schedule-a')");
     const original = operation();
     const pending = withDeviceOperation(original.check, () =>
-      settleTaskMoveBindings(['task'], { schedules: ['schedule-a'], goals: [] }));
+      settleTaskMoveBindings(['task'], { schedules: ['schedule-a'], goals: [] }, basis));
     await entered.promise;
     original.revoke();
     release.resolve();
@@ -191,7 +196,7 @@ it('settles a moved schedule only under the originating lease after lookup', asy
     const count = () => db.prepare('SELECT COUNT(*) AS n FROM schedules').get()?.n;
     expect(count()).toBe(1);
     const result = await withDeviceOperation(operation().check, () =>
-      settleTaskMoveBindings(['task'], { schedules: ['schedule-a'], goals: [] }));
+      settleTaskMoveBindings(['task'], { schedules: ['schedule-a'], goals: [] }, basis));
     expect(result.moved).toHaveLength(1);
     expect(count()).toBe(0);
     expect(paused).not.toHaveBeenCalled();

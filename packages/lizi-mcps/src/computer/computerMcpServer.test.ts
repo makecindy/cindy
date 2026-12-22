@@ -150,6 +150,23 @@ describe('createComputerMcpServer', () => {
       }, { sessionId: 'stable-task', signal: expect.any(AbortSignal) });
     } finally { await h.cleanup(); }
   });
+  it('rejects conflicting capture flags before replaying the first action', async () => {
+    const root = await makeWorkingDir();
+    const dispatch = vi.fn();
+    const h = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, {
+      sessionId: 'replay-capture', getSessionContext: () => ({ sessionId: 'replay-capture', agentKind: 'test', workingDir: root }),
+    });
+    try {
+      const dir = await writeTrajectory(root, [
+        { tool: 'click', arguments: { pid: 1, window_id: 2, x: 1, y: 2 } },
+        { tool: 'click', arguments: { pid: 1, window_id: 2, x: 3, y: 4, observe: { include_accessibility_tree: false, include_screenshot: false } } },
+      ]);
+      const payload = textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name: 'replay_trajectory', args: { dir } } }));
+      expect(payload).toMatchObject({ errorCode: 'TRAJECTORY_VALIDATION_FAILED' });
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { await h.cleanup(); await fs.rm(root, { recursive: true, force: true }); }
+  });
+
   it('halts replay after an unknown action effect even with stop_on_error false', async () => {
     const root = await makeWorkingDir();
     const h = await makeHarness({ getStatus: vi.fn(), callTool: vi.fn(async () => ({ effect: 'unverifiable' })) }, {

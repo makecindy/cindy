@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   online: true,
   connectionEpoch: 1,
   invoke: vi.fn(),
+  botChanges: new Set<(device: string, channel: string, payload: unknown) => void>(),
 }));
 
 vi.mock('react-native', () => ({
@@ -53,7 +54,10 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     getPresenceAvailability: () => h.online,
     invoke: h.invoke,
   }),
-  subscribeRemoteBotChanges: () => () => undefined,
+  subscribeRemoteBotChanges: (listener: (device: string, channel: string, payload: unknown) => void) => {
+    h.botChanges.add(listener);
+    return () => { h.botChanges.delete(listener); };
+  },
 }));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
@@ -89,6 +93,52 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     act(() => root.unmount());
     await clearHistoryDisk();
     setMobileAuthOwner(null);
+  });
+
+  it('refreshes visible private topics once after a burst of anchors from the same device and parent', async () => {
+    const channel = 'local-db:bots:dm-thread:list';
+    const args = { botId: 'buddy', rootSessionId: 'main-chat' };
+    const row = { rootClientId: 'summary', sessionId: 'topic', replyCount: 0 };
+    h.invoke.mockResolvedValueOnce([]).mockResolvedValueOnce([row]);
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<typeof row[]>>;
+    function Probe() {
+      latest = useRemoteCompanionQuery<typeof row[]>('pc-1', channel, [args]);
+      return null;
+    }
+    const pushAnchor = (source: string, sessionId: string) => {
+      for (const listener of h.botChanges) listener(source, 'local-db:messages:created', { sessionId });
+    };
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      expect(latest.value).toEqual([]);
+      await act(async () => {
+        pushAnchor('pc-2', 'main-chat');
+        pushAnchor('pc-1', 'different-chat');
+        vi.advanceTimersByTime(300);
+      });
+      expect(h.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        pushAnchor('pc-1', 'main-chat');
+        pushAnchor('pc-1', 'main-chat');
+        vi.advanceTimersByTime(300);
+      });
+      expect(latest.value).toEqual([row]);
+      expect(h.invoke).toHaveBeenCalledTimes(2);
+      expect(h.invoke).toHaveBeenLastCalledWith('pc-1', channel, [args]);
+
+      await act(async () => {
+        pushAnchor('pc-1', 'main-chat');
+        root.render(null);
+      });
+      expect(h.botChanges.size).toBe(0);
+      vi.advanceTimersByTime(300);
+      expect(h.invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('persists companion direct thread queries and restores them offline without flashing an error', async () => {
@@ -172,6 +222,84 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     await act(async () => root.render(createElement(Probe, { refreshKey: 1 })));
     await act(async () => { await Promise.resolve(); });
     expect(latest.value).toBeNull();
+  });
+
+  it('exposes a new settledRevision for an unchanged re-read', async () => {
+    type ThreadResult = { ok: true; thread: { id: string; messages: string[] } };
+    const thread: ThreadResult = { ok: true, thread: { id: 'thread-settle', messages: ['hello'] } };
+    h.invoke.mockImplementation(async () => structuredClone(thread));
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<ThreadResult>>;
+    function Probe() {
+      latest = useRemoteCompanionQuery<ThreadResult>('pc-1', 'maker:bot-direct-message-thread:get', ['thread-settle', 'bot-1']);
+      return createElement('div');
+    }
+
+    await act(async () => root.render(createElement(Probe)));
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(1));
+    const firstValue = latest.value;
+    expect(firstValue).toEqual(thread);
+
+    await act(async () => { latest.refresh(); });
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(2));
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(latest.value).toBe(firstValue);
+    expect(latest.error).toBe(false);
+  });
+
+  it('advances settledRevision when a re-read rejects or returns a logical failure', async () => {
+    type ThreadResult = { ok: true; thread: { id: string } } | { ok: false; errorCode: string };
+    h.invoke
+      .mockResolvedValueOnce({ ok: true, thread: { id: 'thread-fail' } })
+      .mockRejectedValueOnce(new Error('link dropped'))
+      .mockResolvedValueOnce({ ok: false, errorCode: 'NOT_FOUND' });
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<ThreadResult>>;
+    function Probe() {
+      latest = useRemoteCompanionQuery<ThreadResult>('pc-1', 'maker:bot-direct-message-thread:get', ['thread-fail', 'bot-1']);
+      return createElement('div');
+    }
+
+    await act(async () => root.render(createElement(Probe)));
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(1));
+    expect(latest.error).toBe(false);
+
+    await act(async () => { latest.refresh(); });
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(2));
+    expect(latest.error).toBe(true);
+
+    await act(async () => { latest.refresh(); });
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(3));
+    expect(latest.error).toBe(true);
+    expect(h.invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not advance settledRevision for a response that belongs to a superseded read', async () => {
+    type ThreadResult = { ok: true; thread: { id: string; messages: string[] } };
+    let resolveFirst!: (value: ThreadResult) => void;
+    let resolveSecond!: (value: ThreadResult) => void;
+    h.invoke
+      .mockImplementationOnce(() => new Promise<ThreadResult>((resolve) => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise<ThreadResult>((resolve) => { resolveSecond = resolve; }));
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<ThreadResult>>;
+    function Probe({ refreshKey }: { refreshKey: number }) {
+      latest = useRemoteCompanionQuery<ThreadResult>('pc-1', 'maker:bot-direct-message-thread:get', ['thread-stale', 'bot-1'], { refreshKey });
+      return createElement('div');
+    }
+
+    await act(async () => root.render(createElement(Probe, { refreshKey: 0 })));
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => root.render(createElement(Probe, { refreshKey: 1 })));
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => { resolveFirst({ ok: true, thread: { id: 'thread-stale', messages: ['stale'] } }); });
+    for (let round = 0; round < 6; round += 1) await act(async () => { await Promise.resolve(); });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(latest.value).toBeNull();
+    expect(latest.settledRevision).toBe(0);
+
+    await act(async () => { resolveSecond({ ok: true, thread: { id: 'thread-stale', messages: ['fresh'] } }); });
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(1));
+    expect(latest.value).toEqual({ ok: true, thread: { id: 'thread-stale', messages: ['fresh'] } });
   });
 
   it('progressively shrinks oversized chat-server and cloud-companion caches to keep newest messages fresh', async () => {

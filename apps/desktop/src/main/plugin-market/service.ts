@@ -8,7 +8,7 @@ import { assertDetailMatchesSummary, createOfficialModelPager } from './official
 import { retryLedgerAdmission } from './ledgerWriteLock.js';
 import type { ByokProvider } from '@cindy/model-providers';
 import { ServerApiError } from '../serverApiClient.js';
-import { readByokPluginDirectory, readByokPluginInstallState, setByokPluginInstallState, matchesByokBindingId, referencesByokBinding, hasUnidentifiedByokPluginBinding } from '../model-access/byokCredentials.js';
+import { readByokPluginDirectory, readByokPluginInstallState, setByokPluginInstallState, matchesByokBindingId, hasEligibleByokPluginBinding, referencesByokBinding, hasUnidentifiedByokPluginBinding } from '../model-access/byokCredentials.js';
 import { desktopMarketFactory, requireDesktopEffects, type PluginMarketServicePorts } from './servicePorts.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import {
+  GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
@@ -391,14 +392,30 @@ function trustedOrganizationNamespace(
   return auth.user.orgSlug;
 }
 
-function acceptsByokBinding(ports: PluginMarketServicePorts, owner: ActiveAppSession, plugin: VisiblePluginSummary | VisiblePluginDetail, bindingId = plugin.id): boolean {
+function verifiedByokBindings(
+  ports: PluginMarketServicePorts,
+  owner: ActiveAppSession,
+  plugin: VisiblePluginSummary | VisiblePluginDetail,
+  bindingId: string,
+): ByokProvider[] {
   const directory = readByokPluginDirectory();
   const namespace = trustedOrganizationNamespace(ports, plugin, owner);
-  return directory.live && directory.authoritative && plugin.scope === 'organization' && namespace !== undefined
-    && (!hasDeliveryNamespace(plugin) || plugin.namespace === namespace)
-    && directory.organizationId === plugin.organizationId
-    && directory.providers.some(provider => !provider.invalidPluginEngine && provider.pluginEngine?.ghostId === plugin.ghostId
-      && matchesByokBindingId({ pluginId: plugin.id, byokBindingId: bindingId }, provider.pluginEngine.pluginId));
+  if (!directory.live || !directory.authoritative || plugin.scope !== 'organization' || namespace === undefined
+    || (hasDeliveryNamespace(plugin) && plugin.namespace !== namespace)
+    || directory.organizationId !== plugin.organizationId) return [];
+  return directory.providers.filter(provider => !provider.invalidPluginEngine && provider.pluginEngine?.ghostId === plugin.ghostId
+    && matchesByokBindingId({ pluginId: plugin.id, byokBindingId: bindingId }, provider.pluginEngine.pluginId));
+}
+
+function acceptsByokBinding(ports: PluginMarketServicePorts, owner: ActiveAppSession, plugin: VisiblePluginSummary | VisiblePluginDetail, bindingId = plugin.id): boolean {
+  return verifiedByokBindings(ports, owner, plugin, bindingId).some(hasEligibleByokPluginBinding);
+}
+
+function retainedInvalidBindingProviderIds(record: PluginMarketInstallationRecord): string[] {
+  const directory = readByokPluginDirectory();
+  if (!directory.authoritative || directory.organizationId !== record.organizationId) return [];
+  return directory.providers.filter(provider => provider.invalidPluginEngine
+    && record.byokBindingProviderIds?.includes(provider.id) && referencesByokBinding([provider], record)).map(provider => provider.id);
 }
 
 function organizationDeliveryTarget<T extends VisiblePluginSummary | VisiblePluginDetail>(
@@ -548,6 +565,8 @@ export interface PluginIdleUpgradeRuntimeConfig {
   autonomousGraceMs?: number;
   resumeCooldownMs?: number;
   statefulSystemIdleSeconds?: number;
+  runDrain?: (drain: () => Promise<void>) => Promise<void>;
+  isWriteHeld?: () => boolean;
 }
 
 const DEFERRED_MANUAL_UPGRADE_POLL_MS = 5_000;
@@ -1136,6 +1155,7 @@ export class PluginMarketService {
   >();
   private consentHoldsChangedListener: (() => void) | null = null;
   private idleUpgradeCoordinator: PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry> | null = null;
+  private idleUpgradeWriteHeld: (() => boolean) | null = null;
   private readonly deferredManualUpgrades = new Map<string, DeferredManualUpgradeEntry>();
   private readonly deferredManualUpgradeInFlight = new Map<string, DeferredManualUpgradeEntry>();
   private deferredManualUpgradeTimer: ReturnType<typeof setInterval> | null = null;
@@ -1190,14 +1210,19 @@ export class PluginMarketService {
     this.idleUpgradeCoordinator?.dispose();
     if (!config) {
       this.idleUpgradeCoordinator = null;
+      this.idleUpgradeWriteHeld = null;
       return;
     }
+    this.idleUpgradeWriteHeld = config.isWriteHeld ?? null;
     this.idleUpgradeCoordinator = new PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry>({
       ...config,
       readPluginBusy: id => isGhostBusyByRuntimeId(this.ports, id),
       currentOwnerKey: () =>
         canCaptureMarketOwner() ? marketOwnerKey(this.ports, getActiveAppSession()) : null,
-      drainReady: (entries) => this.drainIdleAutomaticUpgrades(entries),
+      drainReady: (entries) => {
+        const run = () => this.drainIdleAutomaticUpgrades(entries);
+        return config.runDrain ? config.runDrain(run) : run();
+      },
       log,
     });
   }
@@ -1241,9 +1266,18 @@ export class PluginMarketService {
     await this.idleUpgradeCoordinator?.tick();
   }
 
+  resolvePendingIdleUpgrade(pluginId: string): void {
+    this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === pluginId);
+  }
+
+  resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {
+    this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.runtimeId === runtimeId);
+  }
+
   disposeIdleUpgradeGate(): void {
     this.idleUpgradeCoordinator?.dispose();
     this.idleUpgradeCoordinator = null;
+    this.idleUpgradeWriteHeld = null;
     this.clearAllDeferredManualUpgrades();
   }
 
@@ -1789,7 +1823,7 @@ export class PluginMarketService {
       : { entries: [], unavailableSourceNames: [] };
     assertCurrent();
     const isInstalled = (item: PluginMarketItem) => item.installState === 'installed' || item.installState === 'update-available';
-    const matches = (item: PluginMarketItem) => `${item.name} ${item.description ?? ''} ${item.ghostId} ${item.author ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase());
+    const matches = (item: PluginMarketItem) => `${item.name} ${item.description ?? ''} ${item.whenToUse ?? ''} ${item.ghostId} ${item.author ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase());
     let custom = this.projectCustomItems(discovery.entries, local).filter(item => matches(item) && (!input.excludeInstalled || !isInstalled(item)));
     const items: PluginMarketItem[] = [];
     let counts: PluginMarketCounts | null = null;
@@ -2992,15 +3026,20 @@ export class PluginMarketService {
     }
     const retryPrefix = this.automaticUpgradeRetryKey(owner, 'byok-binding', '');
     for (const key of this.automaticUpgradeRetries.keys()) {
-      if (key.startsWith(retryPrefix) && !desired.has(key.slice(retryPrefix.length))) this.automaticUpgradeRetries.delete(key);
+      if (key.startsWith(retryPrefix) && !desired.get(key.slice(retryPrefix.length))?.some(hasEligibleByokPluginBinding)) {
+        this.automaticUpgradeRetries.delete(key);
+      }
     }
-    const currentRows = (pluginId: string, deliveryId = pluginId) => {
+    const currentBindingRows = (pluginId: string, deliveryId = pluginId) => {
       requireSameMarketOwner(owner);
       const current = readByokPluginDirectory();
       return current.live && current.authoritative && current.organizationId === directory.organizationId
         ? current.providers.filter(p => !p.invalidPluginEngine
             && matchesByokBindingId({ pluginId: deliveryId, byokBindingId: pluginId }, p.pluginEngine?.pluginId)) : [];
     };
+    const currentRows = (pluginId: string) => currentBindingRows(pluginId).filter(hasEligibleByokPluginBinding);
+    const verifiedBindingProviderIds = (pluginId: string, deliveryId: string, ghostId: string) =>
+      currentBindingRows(pluginId, deliveryId).filter(p => p.pluginEngine?.ghostId === ghostId).map(p => p.id).sort();
     const mayRemove = (record: PluginMarketInstallationRecord) => {
       const current = readByokPluginDirectory();
       return current.authoritative && current.organizationId === directory.organizationId
@@ -3087,7 +3126,7 @@ export class PluginMarketService {
     for (const [pluginId, providers] of desired) {
       if (explicit && pluginId !== explicit.pluginId) continue;
       const retryKey = this.automaticUpgradeRetryKey(owner, 'byok-binding', pluginId);
-      const bindingKey = JSON.stringify(providers.map(p => [p.id, p.pluginEngine, p.models.filter(m => m.pluginEngine).map(m => m.id)]).sort(([a], [b]) => String(a).localeCompare(String(b))));
+      const bindingKey = JSON.stringify(providers.filter(hasEligibleByokPluginBinding).map(p => [p.id, p.pluginEngine, p.models.filter(m => m.pluginEngine).map(m => m.id)]).sort(([a], [b]) => String(a).localeCompare(String(b))));
       let verifiedGhostId: string | undefined;
       const matchesIdentity = (ghostId: string) => {
         const rows = currentRows(pluginId);
@@ -3096,7 +3135,7 @@ export class PluginMarketService {
       };
       try {
         const installBinding = async () => {
-          if (!currentRows(pluginId).length) return;
+          if (!currentBindingRows(pluginId).length) return;
           const local = this.localInstallSnapshot(ledger);
           const mappedRecord = Object.values(local.installations).find(record =>
             record.installed && record.source === 'market' && record.scope === 'organization'
@@ -3105,16 +3144,17 @@ export class PluginMarketService {
           const mappedGhost = mappedRecord && snapshotGhost(local, mappedRecord);
           const rememberBinding = async (record: PluginMarketInstallationRecord) => {
             const bindingId = pluginId === record.pluginId ? record.byokBindingId : pluginId;
-            const matchingProviderIds = () => currentRows(bindingId ?? record.pluginId, record.pluginId)
-              .filter(p => p.pluginEngine?.ghostId === record.ghostId).map(p => p.id).sort();
+            const matchingProviderIds = () => verifiedBindingProviderIds(bindingId ?? record.pluginId, record.pluginId, record.ghostId);
             const providerIds = matchingProviderIds();
             if (!providerIds.length || (record.byokBindingId === bindingId && JSON.stringify(record.byokBindingProviderIds) === JSON.stringify(providerIds))) return;
             await this.withCapturedLedgerMutation(ledger, () => {
               const currentIds = matchingProviderIds();
               if (!currentIds.length) return;
               const latest = ledger.installationForAuthorization(record);
-              if (latest?.installed && latest.pluginId === record.pluginId && latest.sha256 === record.sha256)
-                ledger.upsertInstallation({ ...latest, byokBindingId: bindingId, byokBindingProviderIds: currentIds });
+              if (latest?.installed && latest.pluginId === record.pluginId && latest.sha256 === record.sha256) {
+                ledger.upsertInstallation({ ...latest, byokBindingId: bindingId,
+                  byokBindingProviderIds: [...new Set([...currentIds, ...retainedInvalidBindingProviderIds(latest)])].sort() });
+              }
             });
             this.effects.republishGhostRoster();
           };
@@ -3130,18 +3170,19 @@ export class PluginMarketService {
           const mappedReview = mappedGhost && mappedRecord && needsBindingReview(mappedGhost, mappedRecord, currentRows(pluginId));
           if (mappedGhost && mappedRecord && serverRecordMatchesInstalledGhost(mappedRecord.pluginId, mappedGhost, mappedRecord)) {
             verifiedGhostId = mappedRecord.ghostId;
+            await rememberBinding(mappedRecord);
             assertByokAcpBridgePermissions(mappedGhost.manifest);
             if (!mappedReview) {
-              await rememberBinding(mappedRecord);
               this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
               markInstalled(matchesIdentity(mappedRecord.ghostId), mappedGhost);
               return;
             }
-            if (!explicit) {
+            if (!explicit && currentRows(pluginId).length) {
               setByokPluginInstallState(matchesIdentity(mappedRecord.ghostId), 'confirmation-required');
               return;
             }
           }
+          if (!currentRows(pluginId).length) return;
           if (this.getActiveRateLimitRetryAt(owner, endpoint) !== null
             || (!explicit && (this.byokInstallReviews.has(retryKey) || this.shouldDeferAutomaticUpgrade(retryKey, bindingKey)))) return;
           if (!mappedReview)
@@ -3163,6 +3204,7 @@ export class PluginMarketService {
           if (existing) {
             if (record?.source !== 'market' || record.organizationId !== directory.organizationId || record.namespace !== namespace
               || !serverRecordMatchesInstalledGhost(detail.id, existing, record)) throwIpcError('PRECONDITION_FAILED', 'BYOK binding conflicts with an installed Plugin');
+            await rememberBinding(record);
             assertByokAcpBridgePermissions(existing.manifest);
             if (needsBindingReview(existing, record, eligible)) {
               if (!explicit) {
@@ -3172,7 +3214,7 @@ export class PluginMarketService {
               await this.installDetail(detail, {
                 consent: { mode: 'prompt', initiator: 'user', origin: 'market', prompt: explicit.prompt },
                 byokBindingId: pluginId,
-                byokBindingProviderIds: eligible.map(p => p.id).sort(),
+                byokBindingProviderIds: verifiedBindingProviderIds(pluginId, detail.id, detail.ghostId),
                 grantByokNetwork: record.releaseId === detail.currentRelease.id,
                 installSource: 'organization_assignment',
                 expectedInstalled: true,
@@ -3185,7 +3227,6 @@ export class PluginMarketService {
                 },
               }, owner, ledger, local);
             } else {
-              await rememberBinding(record);
               markInstalled(eligible, existing);
               return;
             }
@@ -3193,7 +3234,7 @@ export class PluginMarketService {
             await this.installDetail(detail, {
               consent: { mode: 'exempt', reason: 'byok-binding' },
               byokBindingId: pluginId,
-              byokBindingProviderIds: eligible.map(p => p.id).sort(),
+              byokBindingProviderIds: verifiedBindingProviderIds(pluginId, detail.id, detail.ghostId),
               byokPrompt: explicit?.prompt,
               installSource: 'organization_assignment',
               expectedInstalled: false,
@@ -4031,6 +4072,7 @@ export class PluginMarketService {
         : !sourceSwitch && (record?.releaseId === releaseId || isPluginDowngrade(plugin.version, ghost))
           ? 'installed'
           : 'update-available';
+    const whenToUse = stripDirectionalControls(plugin.manifest.whenToUse ?? '').trim();
     return withInstallSnapshot({
       pluginId,
       ghostId: plugin.ghostId,
@@ -4040,6 +4082,7 @@ export class PluginMarketService {
         plugin.manifest.description != null
           ? stripDirectionalControls(plugin.manifest.description)
           : null,
+      ...(whenToUse && whenToUse.length <= GHOST_MANIFEST_SUMMARY_MAX_CHARS ? { whenToUse } : {}),
       author:
         plugin.manifest.author != null ? stripDirectionalControls(plugin.manifest.author) : null,
       scope: 'public',
@@ -4136,6 +4179,14 @@ export class PluginMarketService {
       }
       if (namespaceFromLogin && trustedOrganizationNamespace(this.ports, serverPlugin, owner) !== plugin.namespace) {
         throwIpcError('PRECONDITION_FAILED', 'Organization Plugin identity changed during the install');
+      }
+    };
+    const byokBindingId = options.byokBindingId ?? (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding'
+      ? serverInstallation(ledger, plugin)?.byokBindingId ?? plugin.id : undefined);
+    const assertByokBindingCurrent = byokBindingId === undefined ? undefined : () => {
+      requireSameMarketOwner(owner);
+      if (!acceptsByokBinding(this.ports, owner, serverPlugin, byokBindingId)) {
+        throwIpcError('PRECONDITION_FAILED', 'BYOK binding is no longer eligible');
       }
     };
     if (owner.mode === 'local' && plugin.scope !== 'public') {
@@ -4239,6 +4290,7 @@ export class PluginMarketService {
           )
         : undefined;
       requireSameMarketOwner(owner);
+      assertByokBindingCurrent?.();
       const allowDeferAfterEngineTurns =
         options.consent.mode === 'prompt' &&
         !options.remoteOperation &&
@@ -4307,6 +4359,7 @@ export class PluginMarketService {
               : {}),
             sourceReplacementMode,
             beforeRuntimeStopInLock: assertScheduled ?? options.beforeRuntimeStopInLock,
+            assertMutationCurrent: assertByokBindingCurrent,
             beforeCommitInLock: namespaceFromLogin
               ? () => {
                   assertInstallIdentityCurrent();
@@ -4373,6 +4426,7 @@ export class PluginMarketService {
       beforeCommitInLock?: () => void;
       beforeRuntimeStopInLock?: () => void;
       assertCurrent?: () => void;
+      assertMutationCurrent?: () => void;
       expectedInstalled: boolean;
       verifiedServerRoot?: string;
       remoteOperation?: RemoteOperationEvidence;
@@ -4462,6 +4516,7 @@ export class PluginMarketService {
         version: plugin.currentRelease.version,
         consent: options.consent,
         assertCurrent: options.assertCurrent,
+        assertMutationCurrent: options.assertMutationCurrent,
         ...(options.reclaimLegacyBareInstance && !installedNow ? { reclaimLegacyBareInstance: true } : {}),
         ...(sourceChanged ? { sourceChanged: true } : {}),
         ...deliveryNamespaceFields(plugin),
@@ -4498,9 +4553,15 @@ export class PluginMarketService {
             legacyManifestDigests: [],
           };
           const next = await this.withCapturedLedgerMutation(ledger, () => {
+            const priorBinding = currentRecordNow?.installed ? currentRecordNow : undefined;
+            const bindingProviderIds = options.byokBindingId === undefined ? priorBinding?.byokBindingProviderIds : [...new Set([
+              ...(options.byokBindingProviderIds ?? []),
+              ...verifiedByokBindings(this.ports, owner, plugin, options.byokBindingId).map(provider => provider.id),
+              ...(priorBinding ? retainedInvalidBindingProviderIds(priorBinding) : []),
+            ])].sort();
             const next = { ...recordFrom(plugin, 'market', manifestIdentity),
               ...((options.byokBindingId ?? (currentRecordNow?.installed && currentRecordNow.pluginId === plugin.id ? currentRecordNow.byokBindingId : undefined)) ? { byokBindingId: (options.byokBindingId ?? currentRecordNow?.byokBindingId)! } : {}),
-              ...((options.byokBindingProviderIds ?? (currentRecordNow?.installed ? currentRecordNow.byokBindingProviderIds : undefined)) ? { byokBindingProviderIds: (options.byokBindingProviderIds ?? currentRecordNow?.byokBindingProviderIds)! } : {}),
+              ...(bindingProviderIds ? { byokBindingProviderIds: bindingProviderIds } : {}),
               ...((!currentRecordNow?.installed && (options.byokBindingId || (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding'))) || (currentRecordNow?.installed && currentRecordNow.byokManaged) ? { byokManaged: true as const } : {}),
               ...(options.verifiedServerRoot ? { serverRoot: options.verifiedServerRoot } : {}) };
             stageRemoteOperationBinding(options.remoteOperation, ledger, next, committed);
@@ -4713,6 +4774,7 @@ export class PluginMarketService {
       ...deliveryNamespaceFields(target),
       name: plugin.name,
       description: plugin.description,
+      ...(plugin.whenToUse ? { whenToUse: plugin.whenToUse } : {}),
       author,
       ...(plugin.scope === 'public' && plugin.marketCategory ? { marketCategory: plugin.marketCategory } : {}),
       ...(plugin.scope === 'public' && plugin.publisherKind !== undefined ? { publisherKind: plugin.publisherKind } : {}),
@@ -5578,7 +5640,7 @@ export class PluginMarketService {
         }
         if (error instanceof SilentOrganizationDefaultTakeoverSupersededError) {
           completed = false;
-        } else if (error instanceof SilentUpgradeBusyError) {
+        } else if (error instanceof SilentUpgradeBusyError || this.idleUpgradeWriteHeld?.()) {
           if (state === 'conflict' && this.idleUpgradeCoordinator) {
             this.idleUpgradeCoordinator.defer({
               key: takeoverRetryKey,
@@ -5770,6 +5832,8 @@ export class PluginMarketService {
           detail,
           {
             consent,
+            ...(consent.mode === 'exempt' && consent.reason === 'byok-binding'
+              ? { byokBindingId: fresh.record.byokBindingId ?? detail.id } : {}),
             expectedInstalled: true,
             expectedInstalledApproval: ghostInstallApprovalToken(freshInstalled.approval),
             beforeCommitInLock: () => {
@@ -5814,7 +5878,7 @@ export class PluginMarketService {
         if (record?.byokManaged && acceptsByokBinding(this.ports, owner, summary, record.byokBindingId)) {
           const directory = readByokPluginDirectory();
           setByokPluginInstallState(directory.providers.filter(row =>
-            row.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
+            hasEligibleByokPluginBinding(row) && row.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
             && row.pluginEngine.ghostId === record.ghostId), 'confirmation-required');
         }
         this.idleUpgradeCoordinator?.resolve(retryKey);
@@ -5826,7 +5890,7 @@ export class PluginMarketService {
         });
         return 'skipped';
       }
-      if (error instanceof SilentUpgradeBusyError) {
+      if (error instanceof SilentUpgradeBusyError || this.idleUpgradeWriteHeld?.()) {
         if (this.idleUpgradeCoordinator) {
           this.idleUpgradeCoordinator.defer({
             key: retryKey,

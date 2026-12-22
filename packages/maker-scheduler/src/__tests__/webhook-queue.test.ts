@@ -790,6 +790,44 @@ describe('ScheduleWebhookQueue model', () => {
       { seed: Number(process.env.INVARIANT_SEED ?? 0x4c30), numRuns: Number(process.env.INVARIANT_RUNS ?? 80) },
     );
   });
+
+  it('prunes expired receipts on inactive endpoints when another endpoint persists state', async () => {
+    const now = 10_000_000_000;
+    vi.setSystemTime(now);
+    const h = setup({
+      endpoints: {
+        pausedSchedule: {
+          endpointId: 'ep-paused',
+          pending: [],
+          omitted: 0,
+          received: 42,
+          ignored: 3,
+          dispatched: 7,
+          lastReceivedAt: now - LIMITS.receiptTtlMs - 60_000,
+          receipts: {
+            expiredExact: now - LIMITS.receiptTtlMs,
+            expiredOld: now - LIMITS.receiptTtlMs - 1_000,
+            stillFresh: now - LIMITS.receiptTtlMs + 1_000,
+          },
+        },
+      },
+    });
+    await h.queue.start();
+    expect(await h.queue.accept('s1', event('active-1'))).toBe('queued');
+    const savedPaused = h.saved().endpoints.pausedSchedule;
+    expect(savedPaused).toMatchObject({
+      endpointId: 'ep-paused',
+      received: 42,
+      ignored: 3,
+      dispatched: 7,
+      lastReceivedAt: now - LIMITS.receiptTtlMs - 60_000,
+    });
+    expect(savedPaused?.receipts).toEqual({
+      stillFresh: now - LIMITS.receiptTtlMs + 1_000,
+    });
+    expect(h.saved().endpoints.s1?.receipts).toEqual({ 'active-1': now });
+    h.queue.stop();
+  });
 });
 
 describe('scheduleWebhookEventMatches', () => {
