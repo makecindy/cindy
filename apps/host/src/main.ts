@@ -385,6 +385,7 @@ import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../.
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
+import { createHostPluginAutomationAccounts } from './assembly/plugin-automation-account.js';
 import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
 import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.js';
 import { createHostPluginCindyTextModelPorts } from './assembly/plugin-cindy-text-models.js';
@@ -1266,6 +1267,7 @@ const serverApi = createHostServerApi({
   token: () => currentSessionToken, refresh: refreshAuthSession,
   invalidate: invalidateHostSession, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
 });
+const pluginAutomationAccount = createHostPluginAutomationAccounts({ request: serverApi, state: () => ({ realm: account.realm, authenticated: account.authenticated, closed: authClosed, identityReady: remoteIdentityReady, deviceId: currentDeviceId }) });
 let cloudGuestCommands: ReturnType<typeof createCloudGuestCommands> | null | undefined;
 function startCloudGuestCommands(): void {
   if (cloudGuestCommands !== undefined) {
@@ -2026,6 +2028,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       openExternal: async url => { await openSystemBrowser(url); },
     },
     getSession: id => agentGraph?.maker.getSession(id),
+    automationAccount: pluginAutomationAccount,
     confirmConnectionHost: (id, label, host) => {
       const ghost = plugins?.getGhost(id);
       if (!ghost) return Promise.resolve(false);
@@ -3145,7 +3148,7 @@ function readPluginSkillProjection(check?: () => void): SharedWiringServices['pl
   }
 }
 const hostScheduler = createHostScheduler({
-  maintenance,
+  maintenance, automationAccount: pluginAutomationAccount,
   agentLocation: scheduleAgentLocation,
   profileHold: inputQueue.profileHoldReason,
   profileHoldGeneration: inputQueue.profileHoldGeneration,
