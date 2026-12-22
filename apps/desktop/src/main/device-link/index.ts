@@ -2139,6 +2139,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   });
 
   setOrdinaryPeerLinkAcceptedListener((deviceId) => {
+    expireProviderMetadataFreshness(deviceId);
     broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId });
     replayActiveSubscriptions(`inbound-link-accepted:${shortDeviceRef(deviceId)}`, deviceId);
   });

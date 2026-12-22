@@ -17,6 +17,10 @@ vi.mock('@/features/device-link/mirrorCacheClient', () => ({
   scheduleSessionListPersist: vi.fn(),
   sessionListOwnerTokensReady: () => true,
 }));
+vi.mock('../../main/appSessionState.js', () => ({
+  activeOwnerScopeKey: () => 'test-owner', isAppSessionBoundaryPending: () => false,
+}));
+vi.mock('../../main/clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://catalog.invalid' }));
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
@@ -29,6 +33,9 @@ import { useControlledModelLocations } from '@/hooks/useControlledModelLocations
 import { getCachedDeviceProviders, prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { invalidateRemoteCatalogSnapshots } from '@/lib/remoteCatalogSnapshot';
+import {
+  expireProviderMetadataFreshness, invalidateProviderMetadataContinuity, invokeProviderMetadataContinuity,
+} from '../../main/device-link/providerMetadataContinuity';
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 
 type Catalog = Record<string, string[]>;
@@ -508,5 +515,35 @@ describe('remote model catalog after a missed change notice', () => {
     await settle();
     expect(names(ROUTE)).toBeNull();
     expect(fastMode()).toBeNull();
+  });
+
+  it('checks the supplier again when its link reopens inside the fresh window while the relay stays online', async () => {
+    invalidateProviderMetadataContinuity();
+    const physical: Record<string, number> = { supplier: 0, bystander: 0 };
+    const throughMain = async (device: string) => {
+      const result = await invokeProviderMetadataContinuity(device, 'maker:provider:list', [], async () => {
+        physical[device]! += 1;
+        return { ok: true, result: reply(catalog) };
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      return result.result;
+    };
+    readCatalog = () => throughMain('supplier');
+    const shown = await mount();
+    await throughMain('bystander');
+    expect(physical).toEqual({ supplier: 1, bystander: 1 });
+    catalog = { Renamed: ['new'] };
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expireProviderMetadataFreshness('supplier');
+    await emit('onPeerLinkReopened', { deviceId: 'supplier' });
+    await throughMain('bystander');
+    const afterAccept = { ...physical };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+      await prefetchDeviceProviders('supplier', { revalidate: true });
+    });
+    expect(shown()).toEqual({ Renamed: ['new'] });
+    expect(physical.supplier).toBe(2);
+    expect(afterAccept).toEqual({ supplier: 2, bystander: 1 });
   });
 });
