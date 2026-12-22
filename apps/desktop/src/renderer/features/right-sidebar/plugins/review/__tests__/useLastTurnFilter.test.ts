@@ -184,6 +184,47 @@ describe('useLastTurnFilter path collection', () => {
     expect([...paths].sort()).toEqual(['docs/new.md', 'docs/old.md', 'src/new.ts', 'src/old.ts']);
   });
 
+  it.each([
+    ['/repo', '../sibling/file.ts', '/repo/../sibling/file.ts', './src/../inside.ts', ''],
+    ['C:\\repo', '..\\sibling\\file.ts', 'C:\\repo\\..\\sibling\\file.ts', '.\\src\\..\\inside.ts', 'win32'],
+  ])('only counts normalized tool paths inside %s', (root, relativeOutside, absoluteOutside, inside, platform) => {
+    const paths = collectLastTurnPaths([
+      msg({
+        role: 'tool_use',
+        toolName: 'file_change',
+        toolInput: { changes: [{ path: relativeOutside }, { path: absoluteOutside }, { path: inside }] },
+      }),
+    ], root, platform);
+    expect([...paths]).toEqual(['inside.ts']);
+  });
+
+  it.each([
+    String.raw`\\server\share\repo`,
+    '//server/share/repo',
+    String.raw`\\?\UNC\server\share\repo`,
+  ])('keeps review paths relative to the UNC workspace %s', (root) => {
+    const changes = [
+      { path: './src/inside.ts' },
+      { path: String.raw`\\SERVER\SHARE\repo\src\..\another.ts` },
+      { path: '../sibling/outside.ts' },
+      { path: '//server/other/repo/outside.ts' },
+      { path: '/server/share/repo/outside.ts' },
+    ];
+    const paths = collectLastTurnPaths([
+      msg({ role: 'tool_use', toolName: 'file_change', toolInput: { changes } }),
+    ], root, 'win32');
+
+    expect([...paths]).toEqual(['src/inside.ts', 'another.ts']);
+  });
+
+  it('keeps parent segments from crossing the UNC share root', () => {
+    expect(absoluteToRepoRelative(
+      String.raw`\\server\share\..\..\inside.ts`,
+      '//server/share',
+      'win32',
+    )).toBe('inside.ts');
+  });
+
   it('keeps ACP writes and edits in review and HTML reload after compaction', () => {
     const input = { file_path: '/repo/stale.html', content: 'x'.repeat(8192) };
     const acp = { kind: 'edit', path: '/repo/index.html' };
@@ -386,6 +427,33 @@ describe('detached last-turn history', () => {
     renderHook(() => useLastTurnFilter('ssh', '/repo', 'host'));
     renderHook(() => useLastTurnFilter('remote', '/repo', null, true, 'device'));
     expect(chat.enterView).not.toHaveBeenCalled();
+  });
+
+  it('reports outsideWorkspace only when the active last turn includes an outside-workspace change set', () => {
+    chat.snapshot = {
+      messages: [
+        msg({ clientId: 'u-old', role: 'user', content: 'older' }),
+        msg({ clientId: 'a-old', role: 'assistant', content: 'done' }),
+        msg({ clientId: 'u-last', role: 'user', content: 'latest' }),
+        msg({
+          role: 'tool_use',
+          toolName: 'file_change',
+          toolInput: { changes: [{ path: '../sibling/file.ts' }] },
+        }),
+      ],
+    };
+    chat.changeSets = [
+      { ...mkChangeSet('old', 'u-old', '/repo', []), state: 'partial', incompleteReasons: ['outside-workspace'] },
+    ];
+    const { result, rerender } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect(result.current.outsideWorkspace).toBe(false);
+
+    chat.changeSets = [
+      { ...mkChangeSet('latest', 'u-last', '/repo', []), state: 'partial', incompleteReasons: ['outside-workspace'] },
+    ];
+    rerender();
+    expect(result.current.outsideWorkspace).toBe(true);
+    expect([...result.current.paths]).toEqual([]);
   });
 
   it('starts a separate read after switching away from a shared read', () => {

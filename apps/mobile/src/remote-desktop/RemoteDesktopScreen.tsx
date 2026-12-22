@@ -390,6 +390,8 @@ export function RemoteDesktopSession({
   const landscape =
     systemSideRail ||
     (!tableRegion && orientationSize.width > orientationSize.height);
+  const androidLandscapeInsets =
+    Platform.OS === "android" && landscape ? insets : undefined;
   const sideRailWidth = Math.max(60, geometry.insets.right + spacing.md);
   const statusReservation = geometry.regions.filter(
     (r) =>
@@ -474,6 +476,8 @@ export function RemoteDesktopSession({
     width: number;
     height: number;
   } | null>(null);
+  const deviceShapeRef = useRef(deviceShape);
+  deviceShapeRef.current = deviceShape;
   const [windowsOpen, setWindowsOpen] = useState(false);
   useEffect(() => {
     setWindowsOpen(false);
@@ -851,6 +855,7 @@ export function RemoteDesktopSession({
         hostCaps?.deviceId !== deviceId ||
         hostCaps.value.channelRequests !== true ||
         (message.op === "heartbeat" && hostCaps.value.signalingContinuity !== true) ||
+        (message.op === "switchDisplay" && hostCaps.value.multiDisplay !== true) ||
         !("lease" in message) ||
         message.lease !== lease.lease ||
         !isRemoteDesktopChannelRequest(message)
@@ -858,7 +863,13 @@ export function RemoteDesktopSession({
         return relay();
       const outcome = await sendOverChannel(message, preSend);
       if (outcome.kind === "result") return outcome.value as T;
-      if (outcome.kind === "relay") return relay();
+      if (
+        outcome.kind === "relay" ||
+        (message.op === "switchDisplay" &&
+          (outcome.code === "INVALID_REQUEST" ||
+            outcome.code === "DESKTOP_CHANNEL_UNSUPPORTED"))
+      )
+        return relay();
       throw Object.assign(new Error(outcome.code), { code: outcome.code });
     },
     [deviceId, sendOverChannel],
@@ -2033,7 +2044,17 @@ export function RemoteDesktopSession({
       })
         .then((result) => {
           const shape = liveScreenShape(result.shape);
-          if (shape && active.current === current)
+          const known = deviceShapeRef.current;
+          if (
+            shape &&
+            active.current === current &&
+            !(
+              known &&
+              known.lease === current.lease &&
+              known.width === shape.width &&
+              known.height === shape.height
+            )
+          )
             setDeviceShape({ lease: current.lease, ...shape });
           if (
             active.current !== current ||
@@ -2446,7 +2467,12 @@ export function RemoteDesktopSession({
         }
         break;
       case "channelClosed":
-        if (privacyRequired.current && viewerMedia.matches(message.attemptId))
+        if (
+          privacyRequired.current &&
+          !settingInFlight.current &&
+          !viewerMedia.waitingForDisplay &&
+          viewerMedia.matches(message.attemptId)
+        )
           fail(new Error("DESKTOP_STOPPED"));
         break;
       case "channelRequestState":
@@ -3367,6 +3393,11 @@ export function RemoteDesktopSession({
       if (active.current !== current) return;
       if (remoteDesktopErrorCode(cause) === "DESKTOP_DISPLAY_BUSY")
         setWindowTarget(displayId);
+      else if (
+        serial === undefined &&
+        remoteDesktopErrorCode(cause) === "DESKTOP_INPUT_UNSUPPORTED"
+      )
+        void connect(displayId);
       else fail(cause);
     } finally {
       if (active.current === current) {
@@ -4749,12 +4780,13 @@ export function RemoteDesktopSession({
                 StyleSheet.absoluteFill,
                 {
                   bottom:
-                    Platform.OS === "ios" || landscape ? 0 : toolbarSize.height,
+                    androidLandscapeInsets?.bottom ??
+                    (Platform.OS === "ios" || landscape ? 0 : toolbarSize.height),
                   right:
                     Platform.OS === "ios"
                       ? 0
                       : landscape
-                        ? toolbarSize.width
+                        ? toolbarSize.width + (androidLandscapeInsets?.right ?? 0)
                         : 0,
                 },
               ]}
@@ -5028,6 +5060,11 @@ export function RemoteDesktopSession({
                 paddingRight: landscape ? spacing.xs : edgePadding.paddingRight,
                 paddingLeft: landscape ? 0 : edgePadding.paddingLeft,
                 paddingBottom: keyboard || nativeKeyboard ? 0 : insets.bottom,
+              },
+              androidLandscapeInsets && {
+                right: androidLandscapeInsets.right,
+                bottom: androidLandscapeInsets.bottom,
+                paddingBottom: 0,
               },
               Platform.OS === "ios" && {
                 backgroundColor: "transparent",
@@ -5310,6 +5347,7 @@ export function RemoteDesktopSession({
             right: insets.right,
           }}
           hidden={operations}
+          focused={focused}
           labels={{
             menu: t("remoteDesktop.deviceMenu"),
             orientation: t("remoteDesktop.orientation"),

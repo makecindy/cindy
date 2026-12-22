@@ -334,6 +334,38 @@ describe('Bot compact runtime refresh coordinator', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
+  it('only wakes input for the current idle boundary when background work prevents replacement', async () => {
+    const runtime = createSession();
+    const { session } = runtime;
+    const onReady = vi.fn();
+    const refresh = vi.fn(async () => 'refreshed' as const);
+    let interaction = false;
+    const coordinator = createBotCompactRuntimeRefreshCoordinator({
+      hasPendingInteraction: () => interaction, refresh, onReady,
+    });
+    runtime.setBackgroundTasks(1);
+    coordinator.noteBoundary(session);
+    runtime.setTurnActive(true);
+    await expect(coordinator.attempt(session)).resolves.toBe('deferred');
+    runtime.setTurnActive(false);
+    interaction = true;
+    await expect(coordinator.attempt(session)).resolves.toBe('deferred');
+    interaction = false;
+    await expect(coordinator.attemptForSend(session)).resolves.toBe('deferred');
+    const stale = coordinator.attempt(session);
+    coordinator.noteBoundary(session);
+    await stale;
+    expect(onReady).not.toHaveBeenCalled();
+
+    await expect(coordinator.attempt(session)).resolves.toBe('deferred');
+    expect(onReady).toHaveBeenCalledExactlyOnceWith(session.id);
+    expect(refresh).not.toHaveBeenCalled();
+    runtime.setBackgroundTasks(0);
+    await expect(coordinator.attempt(session)).resolves.toBe('refreshed');
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(coordinator.hasPending(session.id)).toBe(false);
+  });
+
   it('is scoped to the exact runtime instance and ignores late events from the old one', async () => {
     const oldRuntime = createSession('bot-session', 'runtime-old');
     const replacement = createSession('bot-session', 'runtime-new');

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, Fragment, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -11,6 +11,8 @@ import {
 import type { ComposerHoldToTalk, ComposerHoldToTalkOptions, HoldToTalkHybridDriver } from '@/session/useComposerHoldToTalk';
 
 const bridge = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  announce: vi.fn(),
   platform: 'ios' as 'ios' | 'android',
   realtimeAudioAvailable: true,
   panHandlers: null as Record<string, (...args: any[]) => any> | null,
@@ -70,6 +72,12 @@ vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'zh-Hans-CN' }],
 }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: bridge.announce },
+  ActivityIndicator: () => null,
+  Pressable: ({ children, onPress, testID }: { children?: ReactNode; onPress?: () => void; testID?: string }) =>
+    createElement('button', { onClick: onPress, 'data-testid': testID }, children),
+  ScrollView: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+  useWindowDimensions: () => ({ width: 390 }),
   AppState: { addEventListener: () => ({ remove: vi.fn() }) },
   BackHandler: { addEventListener: () => ({ remove: vi.fn() }) },
   Keyboard: { dismiss: vi.fn() },
@@ -80,12 +88,28 @@ vi.mock('react-native', () => ({
       return { panHandlers: config };
     },
   },
-  View: (props: Record<string, unknown>) => createElement('div', { 'data-testid': props.testID }),
+  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => createElement('div', { 'data-testid': testID }, children),
   processColor: (value: string) => (value.startsWith('#') ? Number.parseInt(value.slice(1), 16) : null),
-  StyleSheet: { absoluteFill: {} },
+  StyleSheet: { absoluteFill: {}, create: (styles: object) => styles, hairlineWidth: 0.5 },
 }));
+vi.mock('lucide-react-native', () => ({
+  ArrowUp: () => null, ChevronDown: () => null, Pencil: () => null, X: () => null,
+}));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 34 }) }));
+vi.mock('react-native-svg', () => ({
+  default: () => null, Defs: () => null, Ellipse: () => null, LinearGradient: () => null,
+  Rect: () => null, Stop: () => null,
+}));
+vi.mock('@/components/AppText', () => ({
+  Text: ({ children, testID }: { children?: ReactNode; testID?: string }) =>
+    createElement('span', { 'data-testid': testID }, children),
+}));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 vi.mock('@/platform/haptics', () => ({
   playHaptic: vi.fn(),
+}));
+vi.mock('@/device-link/useDeviceLinkActions', () => ({
+  useDeviceLinkActions: () => ({ invoke: bridge.invoke }),
 }));
 vi.mock('@/session/mobileRealtimeAudio', () => ({
   isMobileRealtimeAudioAvailable: () => bridge.realtimeAudioAvailable,
@@ -96,21 +120,25 @@ vi.mock('react-i18next', () => ({
     i18n: { language: 'zh-CN' },
   }),
 }));
-vi.mock('@/theme', () => ({
-  useTheme: () => ({
-    mode: 'dark',
-    colors: {
-      surface: '#121212',
-      surfaceElevated: '#1E1E1E',
-      textPrimary: '#EDEDED',
-      textSecondary: '#BDBDBD',
-      textTertiary: '#999999',
-      border: 'rgba(56, 56, 56, 0.62)',
-      cta: '#EDEDED',
-      ctaText: '#121212',
-    },
-  }),
-}));
+vi.mock('@/theme', async () => {
+  const { darkColors } = await import('@/theme/tokens');
+  return {
+    useThemedStyles: (styles: (colors: typeof darkColors) => object) => styles(darkColors),
+    useTheme: () => ({
+      mode: 'dark',
+      colors: {
+        surface: '#121212',
+        surfaceElevated: '#1E1E1E',
+        textPrimary: '#EDEDED',
+        textSecondary: '#BDBDBD',
+        textTertiary: '#999999',
+        border: 'rgba(56, 56, 56, 0.62)',
+        cta: '#EDEDED',
+        ctaText: '#121212',
+      },
+    }),
+  };
+});
 vi.mock('@/voice-call/mobileVoiceCallStore', () => ({
   mobileVoiceCallStore: {
     subscribe: (listener: () => void) => {
@@ -131,6 +159,7 @@ beforeEach(async () => {
   bridge.overlayActionListeners.clear();
   bridge.props = null;
   bridge.callActive = false;
+  bridge.announce.mockClear();
   bridge.module = { supported: true, availability: vi.fn(async () => 'ready') };
   const overlayStore = await import('@/session/mobileVoiceOverlayStore');
   overlayStore.__testing.reset();
@@ -145,14 +174,14 @@ async function mountHook(options: Partial<ComposerHoldToTalkOptions> = {}) {
   const { useComposerHoldToTalk } = await import('@/session/useComposerHoldToTalk.ios');
   const onAction = vi.fn();
   const state: { current: ComposerHoldToTalk | null } = { current: null };
-  function Probe() {
+  function Probe({ attached = true }: { attached?: boolean }) {
     state.current = useComposerHoldToTalk({ enabled: true, onAction, ...options });
-    return state.current.element as never;
+    return attached ? state.current.element as never : null;
   }
   const root = createRoot(document.createElement('div'));
   await act(async () => { root.render(createElement(Probe)); });
   cleanups.push(() => act(() => root.unmount()));
-  return { state, onAction };
+  return { state, onAction, detach: () => root.render(createElement(Probe, { attached: false })) };
 }
 
 function emitOutcome(payload: unknown) {
@@ -191,11 +220,14 @@ it('keeps the hold active until its result reaches the composer and releases on 
   expect(events).toEqual(['hold', 'dictated', 'release', 'hold', 'release', 'hold', 'release', 'hold', 'release']);
 });
 
-it('shows a short notice when nothing was heard and clears it on the next hold', async () => {
+it('silently releases an empty recording and still reports actual failures', async () => {
   vi.useFakeTimers();
   const { state, onAction } = await mountHook();
+  act(() => bridge.props!.onHoldStart({ nativeEvent: {} }));
   emitOutcome({ kind: 'empty' });
-  expect(state.current?.noticeText).toBe('composer.holdToTalk.notice.notHeard');
+  expect(state.current?.noticeText).toBeNull();
+  emitOutcome({ kind: 'failed', reason: 'recognition' });
+  expect(state.current?.notice).toBe('failed');
   act(() => bridge.props!.onHoldStart({ nativeEvent: {} }));
   expect(state.current?.notice).toBeNull();
   emitOutcome({ kind: 'failed', reason: 'micDenied' });
@@ -272,7 +304,7 @@ it('maps native failures and malformed payloads to safe outcomes', () => {
   expect(parseHoldToTalkOutcome({ kind: 'failed', reason: 'somethingNew' })).toEqual({ kind: 'failed', reason: 'recognition' });
   expect(parseHoldToTalkOutcome({ kind: 'sideways' })).toBeNull();
   expect(parseHoldToTalkOutcome(null)).toBeNull();
-  expect(resolveHoldToTalkAction({ kind: 'send', text: '   ' })).toEqual({ type: 'notice', notice: 'notHeard' });
+  expect(resolveHoldToTalkAction({ kind: 'send', text: '   ' })).toEqual({ type: 'none' });
   expect(resolveHoldToTalkAction({ kind: 'interrupted', text: '' })).toEqual({ type: 'none' });
   expect(resolveHoldToTalkAction({ kind: 'failed', reason: 'unsupported' })).toEqual({ type: 'notice', notice: 'unsupported' });
   expect(resolveHoldToTalkAction({ kind: 'failed', reason: 'micUnavailable' })).toEqual({ type: 'notice', notice: 'failed' });
@@ -346,6 +378,40 @@ it.each([undefined, 'hold-1'])('drives one recording per native hold with unavai
   expect(dismissExternalOverlay).toHaveBeenCalledTimes(1);
   expect(onAction).toHaveBeenCalledTimes(1);
   expect(onAction).toHaveBeenCalledWith({ type: 'send', text: '云端润色后的最终消息' });
+});
+
+it('finishes a detached native hold by session even when the view callback is lost', async () => {
+  bridge.module = {
+    supported: false,
+    externalOverlaySupported: true,
+    availability: vi.fn(async () => 'unsupported'),
+    updateExternalOverlay: vi.fn(),
+    dismissExternalOverlay: vi.fn(),
+    addListener: (_name, listener) => {
+      bridge.overlayActionListeners.add(listener);
+      return { remove: () => bridge.overlayActionListeners.delete(listener) };
+    },
+  };
+  // reset-modules: native capability flags are read once at module load
+  vi.resetModules();
+  const finish = vi.fn(async () => ({ kind: 'interrupted' as const, text: '草稿' }));
+  const { detach, onAction } = await mountHook({
+    hybridDriver: { start: async () => null, finish, cancel: vi.fn() },
+  });
+  const sessionId = 'same-prefix-current';
+  const interrupt = (id: string) => bridge.overlayActionListeners.forEach(listener => {
+    listener({ sessionId: id, kind: 'interrupted' });
+  });
+  await act(async () => bridge.props!.onHoldStart({ nativeEvent: { sessionId } }));
+  act(detach);
+  act(() => interrupt('same-prefix-previous'));
+  expect(finish).not.toHaveBeenCalled();
+  await act(async () => {
+    interrupt(sessionId);
+    interrupt(sessionId);
+  });
+  expect(finish).toHaveBeenCalledExactlyOnceWith('interrupted');
+  expect(onAction).toHaveBeenCalledExactlyOnceWith({ type: 'restore', text: '草稿' });
 });
 
 it('opens the native iOS tap overlay from the mic button and handles limitReached plus send', async () => {
@@ -462,7 +528,7 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   const overlayStore = await import('@/session/mobileVoiceOverlayStore');
   const onAction = vi.fn();
   const onShortPress = vi.fn();
-  const start = vi.fn(async (overlay: { update: (input: { settled: string; pending: string; level: number; phase: 'preparing' | 'listening' | 'finishing' }) => void }) => {
+  const start = vi.fn<HoldToTalkHybridDriver['start']>(async (overlay) => {
     overlay.update({ settled: '安卓混合', pending: '中', level: 0.5, phase: 'listening' });
     return null;
   });
@@ -504,6 +570,7 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   });
   const holdSnapshot = overlayStore.getMobileVoiceOverlaySnapshot();
   expect(holdSnapshot?.tapMode).toBe(false);
+  expect(start.mock.calls[0]?.[1]).toBeUndefined();
   expect(holdSnapshot?.settled).toBe('安卓混合');
 
   overlayStore.setMobileVoiceOverlayZoneRects({
@@ -530,6 +597,11 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   }));
   const tapSnapshot = overlayStore.getMobileVoiceOverlaySnapshot();
   expect(tapSnapshot?.tapMode).toBe(true);
+  const readSound = start.mock.calls[1]?.[1];
+  bridge.invoke.mockResolvedValueOnce({ models: [], playInteractionSound: false });
+  expect(await readSound?.('selected-host')).toBe(false);
+  expect(bridge.invoke).toHaveBeenCalledWith('selected-host', 'device-link:voice:call',
+    [{ op: 'get-settings' }], expect.objectContaining({ noResultCache: true }));
   await act(async () => {
     overlayStore.chooseMobileVoiceOverlayAction(tapSnapshot!.sessionId, 'send');
   });
@@ -680,7 +752,10 @@ it('buffers early updates until native tap overlay is presented and dismisses on
   expect(dismissExternalOverlay).toHaveBeenCalledTimes(2);
 });
 
-async function mountMinimizableTap(platform: 'ios' | 'android') {
+async function mountMinimizableTap(
+  platform: 'ios' | 'android',
+  options: { fallback?: boolean; renderHost?: boolean; limitSeconds?: number } = {},
+) {
   bridge.platform = platform;
   const present = vi.fn(async (_id: string, _limit: number, _strings: object, _palette: object, _elapsed?: number) => true);
   const updateNative = vi.fn();
@@ -689,7 +764,7 @@ async function mountMinimizableTap(platform: 'ios' | 'android') {
     bridge.module = {
       supported: true,
       externalOverlaySupported: true,
-      tapOverlaySupported: true,
+      tapOverlaySupported: !options.fallback,
       tapOverlayMinimizeSupported: true,
       availability: vi.fn(async () => 'ready'),
       presentExternalTapOverlay: present,
@@ -707,10 +782,14 @@ async function mountMinimizableTap(platform: 'ios' | 'android') {
     ? await import('@/session/useComposerHoldToTalk.ios')
     : await import('@/session/useComposerHoldToTalk');
   const store = await import('@/session/mobileVoiceOverlayStore');
+  const Host = options.renderHost ? (await import('@/session/MobileVoiceOverlayHost')).MobileVoiceOverlayHost : null;
   let sink!: Parameters<HoldToTalkHybridDriver['start']>[0];
   const start = vi.fn(async (output: typeof sink) => {
     sink = output;
     return null;
+  });
+  const pauseForLimit = vi.fn(async () => {
+    sink.update({ settled: 'paused words', pending: '', level: 0, phase: 'listening' });
   });
   const finish = vi.fn<HoldToTalkHybridDriver['finish']>(async kind => {
     if (kind === 'cancel') return { kind: 'cancelled' };
@@ -723,24 +802,29 @@ async function mountMinimizableTap(platform: 'ios' | 'android') {
   const state: { current?: ComposerHoldToTalk } = {};
   function Probe() {
     state.current = useComposerHoldToTalk({
-      enabled: true, onAction, onHoldActiveChange, hybridDriver: { start, finish, cancel },
+      enabled: true, onAction, onHoldActiveChange,
+      hybridDriver: { start, finish, cancel, ...(options.limitSeconds ? { limitSeconds: options.limitSeconds, pauseForLimit } : {}) },
     });
-    return state.current.element;
+    if (!Host) return state.current.element;
+    return createElement(Fragment, null, state.current.element, createElement(Host));
   }
-  const root = createRoot(document.createElement('div'));
+  const element = document.createElement('div');
+  const root = createRoot(element);
   cleanups.push(() => act(() => root.unmount()));
   await act(async () => root.render(createElement(Probe)));
-  const sessionId = () => platform === 'ios'
+  const native = platform === 'ios' && !options.fallback;
+  const sessionId = () => native
     ? present.mock.calls.at(-1)![0]
     : store.getMobileVoiceOverlaySnapshot()!.sessionId;
   const minimize = () => {
     const id = sessionId();
-    if (platform === 'ios') bridge.overlayActionListeners.forEach(listener => listener({ sessionId: id, kind: 'minimize' }));
+    if (native) bridge.overlayActionListeners.forEach(listener => listener({ sessionId: id, kind: 'minimize' }));
     else store.chooseMobileVoiceOverlayAction(id, 'minimize');
   };
   await act(async () => expect(state.current?.openTapOverlay()).toBe(true));
   return { state, sessionId, minimize, start, finish, cancel, onAction, onHoldActiveChange,
-    dismissNative, present, updateNative, store, update: sink.update };
+    dismissNative, present, updateNative, store, pauseForLimit, get update() { return sink.update; },
+    button: (id: string) => element.querySelector<HTMLButtonElement>(`[data-testid="mobileVoiceOverlay.${id}"]`) };
 }
 
 it.each(['ios', 'android'] as const)('keeps the %s recording and clock when rapidly reopening the overlay', async platform => {
@@ -857,4 +941,119 @@ it('dismisses only the late native window if recording stops during reopen', asy
   await act(async () => resolve(true));
   expect(run.dismissNative).toHaveBeenCalledExactlyOnceWith(reopenId);
   expect(run.state.current?.minimized).toBeNull();
+});
+
+it.each(['android', 'ios'] as const)('announces once per %s shared recording even after expanding it', async platform => {
+  vi.useFakeTimers();
+  const run = await mountMinimizableTap(platform, { fallback: platform === 'ios', renderHost: true });
+  const frame = { settled: '', pending: '', level: 0.2, phase: 'listening' as const };
+  const listening = 'composer.holdToTalk.listening';
+  const initialId = run.sessionId();
+  expect(bridge.announce).not.toHaveBeenCalled();
+  act(() => run.update(frame));
+  expect(bridge.announce.mock.calls).toEqual([[listening]]);
+  const minimize = run.button('minimize');
+  expect(minimize).not.toBeNull();
+  act(() => minimize!.click());
+  expect(run.store.getMobileVoiceOverlaySnapshot()).toBeNull();
+  expect(run.state.current?.minimized).not.toBeNull();
+  act(() => run.update({ ...frame, pending: 'still the first recording' }));
+  act(() => run.state.current?.minimized?.expand());
+  const restoredId = run.sessionId();
+  if (platform === 'android') expect(restoredId).toBe(initialId);
+  else expect(restoredId).not.toBe(initialId);
+  expect(run.start).toHaveBeenCalledTimes(1);
+  expect(run.finish).not.toHaveBeenCalled();
+  const firstRunAnnouncements = bridge.announce.mock.calls.slice();
+  await act(async () => run.store.chooseMobileVoiceOverlayAction(restoredId, 'cancel'));
+  await act(async () => expect(run.state.current?.openTapOverlay()).toBe(true));
+  expect(run.start).toHaveBeenCalledTimes(2);
+  expect(bridge.announce.mock.calls).toEqual(firstRunAnnouncements);
+  act(() => run.update(frame));
+  expect(firstRunAnnouncements).toEqual([[listening]]);
+  expect(bridge.announce.mock.calls).toEqual([[listening], [listening]]);
+});
+
+it('does not route an iOS native recording through the shared announcement', async () => {
+  vi.useFakeTimers();
+  const run = await mountMinimizableTap('ios', { renderHost: true });
+  act(() => run.update({ settled: '', pending: 'native', level: 0.2, phase: 'listening' }));
+  expect(run.present).toHaveBeenCalledTimes(1);
+  expect(run.store.getMobileVoiceOverlaySnapshot()).toBeNull();
+  expect(run.updateNative).toHaveBeenCalledWith('', 'native', 0.2, 'listening', run.sessionId());
+  expect(bridge.announce).not.toHaveBeenCalled();
+});
+
+it('leaves a failed preparation silent and announces the next recording', async () => {
+  vi.useFakeTimers();
+  const run = await mountMinimizableTap('android', { renderHost: true });
+  await act(async () => run.store.chooseMobileVoiceOverlayAction(run.sessionId(), 'cancel'));
+  run.start.mockRejectedValueOnce(new Error('synthetic voice driver failure'));
+  await act(async () => expect(run.state.current?.openTapOverlay()).toBe(true));
+  expect(run.store.getMobileVoiceOverlaySnapshot()).toBeNull();
+  expect(bridge.announce).not.toHaveBeenCalled();
+  await act(async () => expect(run.state.current?.openTapOverlay()).toBe(true));
+  act(() => run.update({ settled: '', pending: '', level: 0.2, phase: 'listening' }));
+  expect(bridge.announce.mock.calls).toEqual([['composer.holdToTalk.listening']]);
+});
+
+it.each(['android', 'ios'] as const)('keeps an expired %s preparation silent and announces the next actual listening run', async platform => {
+  vi.useFakeTimers();
+  const run = await mountMinimizableTap(platform, { fallback: platform === 'ios', renderHost: true, limitSeconds: 2 });
+  await act(async () => vi.advanceTimersByTime(2100));
+  expect(run.pauseForLimit).toHaveBeenCalledOnce();
+  expect(run.store.getMobileVoiceOverlaySnapshot()).toMatchObject({ held: true, phase: 'listening' });
+  expect(run.button('text')?.textContent).toBe('paused words');
+  const heldAnnouncements = bridge.announce.mock.calls.slice();
+  const staleUpdate = run.update;
+  await act(async () => run.store.chooseMobileVoiceOverlayAction(run.sessionId(), 'cancel'));
+  await act(async () => expect(run.state.current?.openTapOverlay()).toBe(true));
+  act(() => staleUpdate({ settled: 'old', pending: '', level: 1, phase: 'listening' }));
+  expect(bridge.announce.mock.calls).toEqual(heldAnnouncements);
+  act(() => run.update({ settled: '', pending: '', level: 0.2, phase: 'listening' }));
+  expect(heldAnnouncements).toEqual([]);
+  expect(bridge.announce.mock.calls).toEqual([['composer.holdToTalk.listening']]);
+});
+
+it.each(['android', 'ios'] as const)('does not repeat the normal %s listening announcement when its limit is reached', async platform => {
+  vi.useFakeTimers();
+  const run = await mountMinimizableTap(platform, { fallback: platform === 'ios', renderHost: true, limitSeconds: 2 });
+  act(() => run.update({ settled: 'before the limit', pending: '', level: 0.2, phase: 'listening' }));
+  await act(async () => vi.advanceTimersByTime(2100));
+  expect(run.pauseForLimit).toHaveBeenCalledOnce();
+  expect(run.button('text')?.textContent).toBe('paused words');
+  expect(bridge.announce.mock.calls).toEqual([['composer.holdToTalk.listening']]);
+});
+
+it.each(['android', 'ios'] as const)('silences the stopped %s run when it is expanded before the minimized deadline callback', async platform => {
+  vi.useFakeTimers();
+  const run = await mountMinimizableTap(platform, { fallback: platform === 'ios', renderHost: true, limitSeconds: 2 });
+  const startedAt = run.store.getMobileVoiceOverlaySnapshot()?.startedAt;
+  await act(async () => vi.advanceTimersByTime(2100));
+  expect(run.store.getMobileVoiceOverlaySnapshot()).toMatchObject({ held: true, phase: 'listening', startedAt });
+  expect(bridge.announce).not.toHaveBeenCalled();
+
+  act(() => run.button('minimize')!.click());
+  expect(run.state.current?.minimized).not.toBeNull();
+  act(() => run.state.current?.minimized?.expand());
+  expect(run.start).toHaveBeenCalledTimes(1);
+  expect(run.store.getMobileVoiceOverlaySnapshot()).toMatchObject({ held: false, phase: 'listening', startedAt, limitSeconds: 2 });
+  expect(bridge.announce).not.toHaveBeenCalled();
+});
+
+it.each(['android', 'ios'] as const)('announces the first visible %s listening frame when expanded before the recording deadline', async platform => {
+  vi.useFakeTimers();
+  const run = await mountMinimizableTap(platform, { fallback: platform === 'ios', renderHost: true, limitSeconds: 2 });
+  const startedAt = run.store.getMobileVoiceOverlaySnapshot()?.startedAt;
+  act(() => run.button('minimize')!.click());
+  act(() => run.update({ settled: 'first words', pending: '', level: 0.2, phase: 'listening' }));
+  await act(async () => vi.advanceTimersByTime(650));
+  expect(run.state.current?.minimized).not.toBeNull();
+  expect(bridge.announce).not.toHaveBeenCalled();
+
+  act(() => run.state.current?.minimized?.expand());
+  expect(run.start).toHaveBeenCalledTimes(1);
+  expect(run.pauseForLimit).not.toHaveBeenCalled();
+  expect(run.store.getMobileVoiceOverlaySnapshot()).toMatchObject({ held: false, phase: 'listening', startedAt, limitSeconds: 2 });
+  expect(bridge.announce.mock.calls).toEqual([['composer.holdToTalk.listening']]);
 });

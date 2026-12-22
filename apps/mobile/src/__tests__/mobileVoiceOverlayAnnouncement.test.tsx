@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MobileVoiceOverlayHost } from '@/session/MobileVoiceOverlayHost';
 import {
+  chooseMobileVoiceOverlayAction,
   dismissMobileVoiceOverlay,
   presentMobileVoiceOverlay,
   updateMobileVoiceOverlay,
@@ -140,4 +141,80 @@ describe('MobileVoiceOverlayHost announcements', () => {
     expect(announce).toHaveBeenCalledTimes(2);
     expect(announce).toHaveBeenLastCalledWith('Listening');
   });
+});
+
+it('announces a new recording even when the same presentation identifier is reused', () => {
+  vi.useFakeTimers();
+  mount(<MobileVoiceOverlayHost />);
+  const frame = { settled: '', pending: '', level: 0.2, phase: 'listening' as const };
+  present('same', true, 180);
+  act(() => updateMobileVoiceOverlay('same', frame));
+  expect(announce.mock.calls).toEqual([['Listening']]);
+  act(() => {
+    updateMobileVoiceOverlay('same', { ...frame, phase: 'finishing' });
+    dismissMobileVoiceOverlay('same');
+    presentMobileVoiceOverlay({ sessionId: 'same', tapMode: true, limitSeconds: 180, strings, onAction: vi.fn() });
+    updateMobileVoiceOverlay('same', frame);
+  });
+  expect(announce.mock.calls).toEqual([['Listening'], ['Listening']]);
+});
+
+it('does not mix the announcement state of independently interleaved recordings', () => {
+  vi.useFakeTimers();
+  mount(<MobileVoiceOverlayHost />);
+  const first = {};
+  const second = {};
+  const frame = { settled: '', pending: '', level: 0.2, phase: 'listening' as const };
+  const show = (sessionId: string, recordingKey: object, listening: string) => act(() => {
+    dismissMobileVoiceOverlay();
+    presentMobileVoiceOverlay({
+      sessionId, recordingKey, tapMode: true, limitSeconds: 180,
+      strings: { ...strings, listening }, onAction: vi.fn(),
+    });
+    updateMobileVoiceOverlay(sessionId, frame);
+  });
+
+  show('first-presentation', first, 'First');
+  show('second-presentation', second, 'Second');
+  show('first-resumed', first, 'First');
+  expect(announce.mock.calls).toEqual([['First'], ['Second']]);
+});
+
+it('never announces a listening-shaped frame after sending has begun to close the overlay', () => {
+  vi.useFakeTimers();
+  mount(<MobileVoiceOverlayHost />);
+  present('closing', true, 180);
+  act(() => {
+    chooseMobileVoiceOverlayAction('closing', 'send');
+    updateMobileVoiceOverlay('closing', { settled: 'final words', pending: '', level: 0, phase: 'listening' });
+  });
+  expect(announce).not.toHaveBeenCalled();
+});
+
+it('uses the current recording deadline even before a delayed overlay timer is delivered', () => {
+  vi.useFakeTimers();
+  mount(<MobileVoiceOverlayHost />);
+  present('delayed-timer', true, 2);
+  vi.setSystemTime(Date.now() + 2100);
+  act(() => updateMobileVoiceOverlay('delayed-timer', { settled: '', pending: '', level: 0.2, phase: 'listening' }));
+  expect(announce).not.toHaveBeenCalled();
+});
+
+it('does not revive an observed held recording if the wall clock goes backwards', () => {
+  vi.useFakeTimers();
+  mount(<MobileVoiceOverlayHost />);
+  const recordingKey = {};
+  const startedAt = Date.now();
+  const show = (sessionId: string) => presentMobileVoiceOverlay({
+    sessionId, recordingKey, tapMode: true, limitSeconds: 2, startedAt, strings, onAction: vi.fn(),
+  });
+  act(() => show('first'));
+  act(() => chooseMobileVoiceOverlayAction('first', 'limitReached'));
+  vi.setSystemTime(startedAt - 2000);
+  act(() => {
+    dismissMobileVoiceOverlay('first');
+    show('reopened');
+    updateMobileVoiceOverlay('reopened', { settled: 'stopped', pending: '', level: 0, phase: 'listening' });
+  });
+  expect(announce).not.toHaveBeenCalled();
 });

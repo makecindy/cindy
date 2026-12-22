@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Alle teilen / sichern",
+    "showAll": "Alle Dateien anzeigen",
     "titleFallback": "Remote-Dateien",
     "workdirSuffix": " · Arbeitsverzeichnis",
     "footerOnline": "Verbunden · Live-Synchronisierung",

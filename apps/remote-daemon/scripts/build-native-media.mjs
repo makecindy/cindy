@@ -64,6 +64,24 @@ export function macH264CaptureClangArgs(arch, macSrc, macDest, env = process.env
   ];
 }
 
+export function macViewerDisplayClangArgs(arch, src, dest, env = process.env) {
+  const { clangTarget } = macNativeMediaTargets(arch, env);
+  return [
+    'clang',
+    ...clangTarget,
+    src,
+    '-fobjc-arc',
+    '-fblocks',
+    '-O2',
+    '-framework',
+    'Foundation',
+    '-framework',
+    'CoreGraphics',
+    '-o',
+    dest,
+  ];
+}
+
 export function resolveCargoExecutable(
   platform = process.platform,
   homeDir = os.homedir(),
@@ -99,6 +117,7 @@ export function buildNativeMediaCargoPlan({
   const mediaArgs = [
     'build',
     '--release',
+    '--locked',
     ...(cargoTarget ? ['--target', cargoTarget] : []),
     ...(platform === 'win32' ? cargoConfigArgs : []),
   ];
@@ -151,6 +170,31 @@ export function buildNativeMediaCargoPlan({
   };
 }
 
+export function buildNativeMediaCargoEnv(
+  platform = process.platform,
+  env = process.env,
+  homeDir = os.homedir(),
+) {
+  const existingPath = env.PATH ?? env.Path ?? '';
+  const cargoEnv = {
+    ...env,
+    ...(platform === 'win32' ? { CARGO_PROFILE_RELEASE_LTO: 'false' } : {}),
+    ...(platform === 'darwin'
+      ? { MACOSX_DEPLOYMENT_TARGET: env.MACOSX_DEPLOYMENT_TARGET || '12.0' }
+      : {}),
+  };
+  if (platform === 'win32') {
+    for (const key of Object.keys(cargoEnv)) {
+      if (key !== 'PATH' && key.toLowerCase() === 'path') delete cargoEnv[key];
+    }
+  }
+  const cargoHome = env.CARGO_HOME || path.join(homeDir, '.cargo');
+  const cargoBin = path.join(cargoHome, 'bin');
+  const searchPaths = platform === 'win32' ? [cargoBin, existingPath] : [existingPath, cargoBin];
+  cargoEnv.PATH = searchPaths.filter(Boolean).join(path.delimiter);
+  return cargoEnv;
+}
+
 function isMainModule() {
   if (!process.argv[1]) return false;
   const entry = fileURLToPath(import.meta.url);
@@ -183,20 +227,7 @@ function main() {
     hasCargoConfig: fs.existsSync(cargoConfig),
   });
   const cargoExecutable = resolveCargoExecutable();
-  const existingPath = process.env.PATH ?? process.env.Path ?? '';
-  const cargoEnv = {
-    ...process.env,
-    ...(process.platform === 'win32' ? { CARGO_PROFILE_RELEASE_LTO: 'false' } : {}),
-  };
-  if (process.platform === 'win32') {
-    for (const key of Object.keys(cargoEnv)) {
-      if (key !== 'PATH' && key.toLowerCase() === 'path') delete cargoEnv[key];
-    }
-  }
-  const cargoHome = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo');
-  const cargoBin = path.join(cargoHome, 'bin');
-  const searchPaths = process.platform === 'win32' ? [cargoBin, existingPath] : [existingPath, cargoBin];
-  cargoEnv.PATH = searchPaths.filter(Boolean).join(path.delimiter);
+  const cargoEnv = buildNativeMediaCargoEnv(process.platform, process.env);
 
   execFileSync(cargoExecutable, plan.mediaArgs, {
     cwd: nativeMediaDir,
@@ -218,6 +249,15 @@ function main() {
       { stdio: 'inherit' },
     );
     fs.chmodSync(macDest, 0o755);
+
+    const viewerDisplaySrc = path.join(desktopNativeDir, 'macos-viewer-display.m');
+    const viewerDisplayDest = path.join(outNativeDir, 'cindy-viewer-display');
+    execFileSync(
+      'xcrun',
+      macViewerDisplayClangArgs(arch, viewerDisplaySrc, viewerDisplayDest),
+      { stdio: 'inherit' },
+    );
+    fs.chmodSync(viewerDisplayDest, 0o755);
 
     execFileSync('xcrun', ['swiftc', ...swiftTarget, path.join(root, 'native-macos/RemoteDesktopMenu.swift'),
       '-o', path.join(outNativeDir, 'cindy-remote-desktop-menu')], { stdio: 'inherit' });

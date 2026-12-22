@@ -203,7 +203,12 @@ export function createBotCompactRuntimeRefreshCoordinator(
   return {
     noteBoundary,
     async attempt(session: BotCompactRuntimeSession): Promise<BotCompactRuntimeRefreshOutcome> {
+      const entry = pending.get(session.id);
       const outcome = await attemptRefresh(session, true);
+      if (outcome === 'deferred' && entry?.session === session && pending.get(session.id) === entry
+        && isBlockedOnlyByBackgroundTasks(session)) {
+        deps.onReady?.(session.id);
+      }
       return outcome instanceof Error || outcome === 'refresh-failed' ? 'deferred' : outcome;
     },
     async attemptForSend(session: BotCompactRuntimeSession): Promise<BotRuntimeRefreshAttempt> {

@@ -20,6 +20,8 @@ sources:
   - "apps/mobile/app/usage.tsx"
   - "apps/mobile/src/widgets/UsageDashboard.tsx"
   - "apps/mobile/src/widgets/usageWidgetSync.ts"
+  - "apps/mobile/plugins/usage-widgets/ComputerIntent.swift"
+  - "apps/mobile/plugins/usage-widgets/UsageWidgetModel.swift"
 verified: 2026-12-18
 verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
 ---
@@ -50,4 +52,4 @@ Open the sidebar and tap **Usage overview**. Cindy automatically selects one com
 
 If you have multiple computers, tap the computer name at the top to switch computers, view **All computers**, or return to **Automatic**. This choice leaves your widget's automatic selection unchanged. **All devices** on the token chart describes the usage data the selected computer reports.
 
-Widgets normally follow the quota tab selected in the computer's menu bar or system tray. If you pin or hide accounts in a widget, it shows individual accounts.
+Widgets normally follow the quota tab selected in the computer's menu bar or system tray, and several accounts from the same provider share one column. When you edit a phone widget, **Accounts first** and **Hidden accounts** list these combined entries, with the accounts each one includes shown underneath; desktop widgets on a computer still list individual accounts. On an iPhone Home Screen, tap a combined column to see each account, then tap the back button in the top-left corner to return.

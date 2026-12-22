@@ -510,6 +510,7 @@ it('builds structured native context with user memory, active tasks snapshot and
     ALTER TABLE sessions ADD COLUMN workspace_kind TEXT DEFAULT 'project';
     ALTER TABLE sessions ADD COLUMN hidden_at INTEGER;
     ALTER TABLE sessions ADD COLUMN orca_role TEXT;
+    ALTER TABLE sessions ADD COLUMN orca_remote_lead TEXT;
     ALTER TABLE sessions ADD COLUMN summary TEXT;
     ALTER TABLE sessions ADD COLUMN active_turn_started_at INTEGER;
     ALTER TABLE sessions ADD COLUMN last_turn_ended_at INTEGER;
@@ -520,9 +521,11 @@ it('builds structured native context with user memory, active tasks snapshot and
     VALUES
       ('task-voice', '#13880 实时语音转写', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', '已上线生产', 2000, 1000, 5000, 1000),
       ('task-hidden', 'Hidden background task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 6000, 1000),
-      ('task-worker', 'Worker task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 7000, 1000);
+      ('task-worker', 'Worker task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 7000, 1000),
+      ('remote-worker', 'Remote worker', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 8000, 1000);
     UPDATE sessions SET hidden_at = 1 WHERE id = 'task-hidden';
     UPDATE sessions SET orca_role = 'worker' WHERE id = 'task-worker';
+    UPDATE sessions SET orca_remote_lead = '{"leadDeviceId":"other","leadSessionId":"lead","workerLabel":"developer"}' WHERE id = 'remote-worker';
   `);
   const call = new CompanionCallDialogue({
     callId: 'call',

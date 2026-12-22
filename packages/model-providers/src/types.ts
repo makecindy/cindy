@@ -160,6 +160,7 @@ export interface ModelInterfaceSnapshot {
 }
 export interface CatalogModel {
   byokPluginEngine?: import("./byok.js").ByokPluginEngineModel;
+  byokPluginOnly?: boolean;
   supportsChatOutput?: true;
   opaqueModelId?: true;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;

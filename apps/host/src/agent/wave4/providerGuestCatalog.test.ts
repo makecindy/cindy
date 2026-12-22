@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { providerShareHostPeer } from '@cindy/device-link';
-import type { HostShareDirectoryDeps } from '../provider-share-directory.js';
+import { createHostShareDirectory, type HostShareDirectoryDeps } from '../provider-share-directory.js';
+import { createHostProviderShareGuest, type HostProviderShareGuest, type HostReceivedSharesDeps } from '../provider-share-received.js';
+import { createHostShareAccess, type ScopedShareRuntime } from './providerShareAccessCore.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -28,6 +30,7 @@ import { admitHostProfile } from '../handover-admission.js';
 
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { providerShareAgentDeviceId } from '../../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import { createParityServer, PARITY_ENDPOINT } from '../../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, getDataOwnerLifetime, isAppSessionBoundaryPending, ownerScopedUserDataPath }
   from '../../../../desktop/src/main/appSessionState.js';
@@ -61,7 +64,7 @@ function close(server: http.Server) {
   return new Promise<void>(resolve => server.close(() => resolve()));
 }
 
-async function fixture(t: TestContext, boot = true, native = false) {
+async function fixture(t: TestContext, boot = true, native = false, shared: boolean | 'linkless' = false) {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'guest-catalog-')));
   cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
@@ -109,7 +112,7 @@ async function fixture(t: TestContext, boot = true, native = false) {
   const state = {
     closes: 0, guarded: 0, detached: false,
     realm: 'global' as 'global' | 'cn', policy: 0, encrypted: false, epoch: 0, sent: 0, prepared: 0,
-    changes: [] as string[], foreign: undefined as DocumentRegistration | undefined, remote: false, missing: false,
+    changes: [] as string[], foreign: undefined as DocumentRegistration | undefined, remote: false, missing: false, noDirectory: false,
     sending: undefined as Hook | undefined, reading: undefined as Hook | undefined, prepare: undefined as Hook | undefined,
     committed: undefined as Hook | undefined, reply: undefined as Hook | undefined, lease, stamp: owner(),
     runLimits: undefined as ReturnType<typeof createProviderShareRunLimitsLocal> | undefined,
@@ -135,8 +138,62 @@ async function fixture(t: TestContext, boot = true, native = false) {
       return { ok: true as const, result: { providers: [{ id: 'anthropic', name: 'guarded' }] } };
     },
   };
+  const received: HostReceivedSharesDeps = {
+    serverApi: createHostServerApi({ token: () => 'fixture', refresh: async () => false,
+      invalidate: async () => assert.fail('unexpected invalidation'), locale: () => 'en' }),
+    authRealm: () => state.realm, ownerPushStamp: () => state.stamp, endpoint: () => PARITY_ENDPOINT,
+    authorityOwnerKey: activeOwnerScopeKey, ownerScopeKey: activeOwnerScopeKey, ownerLifetime: getDataOwnerLifetime,
+    shareOwnerKey: activeOwnerScopeKey, isAuthenticated: () => !!owner().dataOwnerId,
+    isBoundaryPending: isAppSessionBoundaryPending, isProfileHeld: () => held,
+    encryptedSharing: () => state.encrypted, sharingPolicyGeneration: () => state.policy,
+  };
+  const share = {
+    live: null as ScopedShareRuntime | null, guest: null as HostProviderShareGuest | null, listeners: new Set<() => void>(),
+    starts: 0, stops: 0, reads: 0, linkCalls: 0, refreshes: [] as string[], onRefresh: undefined as ((reason: string) => void) | undefined,
+  };
+  function generationRuntime() {
+    const guest = createHostProviderShareGuest(received);
+    const runtime: ScopedShareRuntime = {
+      current: () => share.live === runtime,
+      receivedShares: {
+        ...guest,
+        requests: {
+          ...guest.requests,
+          refresh(reason) {
+            share.refreshes.push(reason);
+            share.onRefresh?.(reason);
+            return guest.requests.refresh(reason);
+          },
+        },
+      },
+      shareDirectory: createHostShareDirectory({
+        shares: guest, ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending, holdGeneration: () => generation,
+        revocation: () => state.detached ? null : revocation,
+        read(read) { share.reads++; return link.invokeGuardedDeviceRead(read); },
+      }),
+      owned: { loaded: () => [], onChanged: () => () => {} },
+    };
+    return { runtime, guest };
+  }
+  function swap(next: ReturnType<typeof generationRuntime> | null) {
+    if (share.guest) { share.guest.stop(); share.stops++; }
+    share.live = next?.runtime ?? null;
+    share.guest = next?.guest ?? null;
+    if (next) { next.guest.start(); share.starts++; }
+    for (const listener of [...share.listeners]) listener();
+  }
+  const access = createHostShareAccess({
+    live: () => share.live,
+    onRuntimeChanged(listener) {
+      share.listeners.add(listener);
+      return () => { share.listeners.delete(listener); };
+    },
+  });
+  if (shared) cleanup.after(() => { if (share.guest) share.guest.stop(); });
   const service = createProviderGuestCatalog({
-    deviceLink: native ? () => state.detached ? null : link : undefined,
+    deviceLink: shared === 'linkless' ? undefined : shared ? () => { share.linkCalls++; return link; }
+      : native ? () => state.detached ? null : link : undefined,
+    shared: shared ? { ...access, shareDirectory: () => state.noDirectory ? null : access.shareDirectory() } : undefined,
     lifetime: life.signal, holdGeneration: () => generation, sessionControl: { profile, current: () => state.lease },
     captureDocument(ctx, read, admission) {
       const capture = controllers.captureDocument(ctx, read, admission);
@@ -144,15 +201,7 @@ async function fixture(t: TestContext, boot = true, native = false) {
       if (docs.size === 2) queued.resolve();
       return capture;
     },
-    received: {
-      serverApi: createHostServerApi({ token: () => 'fixture', refresh: async () => false,
-        invalidate: async () => assert.fail('unexpected invalidation'), locale: () => 'en' }),
-      authRealm: () => state.realm, ownerPushStamp: () => state.stamp, endpoint: () => PARITY_ENDPOINT,
-      authorityOwnerKey: activeOwnerScopeKey, ownerScopeKey: activeOwnerScopeKey, ownerLifetime: getDataOwnerLifetime,
-      shareOwnerKey: activeOwnerScopeKey, isAuthenticated: () => !!owner().dataOwnerId,
-      isBoundaryPending: isAppSessionBoundaryPending, isProfileHeld: () => held,
-      encryptedSharing: () => state.encrypted, sharingPolicyGeneration: () => state.policy,
-    },
+    received,
     async invokeShare(peer, channel, args, options) {
       assert.equal(peer, 'share:a');
       assert.equal(channel, 'maker:provider:list');
@@ -193,6 +242,7 @@ async function fixture(t: TestContext, boot = true, native = false) {
   cleanup.after(service.close);
   const refresh = async (rows = ['a']) => {
     upstream.reply({ rows });
+    if (shared && !share.live) swap(generationRuntime());
     service.start();
     await service.refresh();
   };
@@ -256,7 +306,7 @@ async function fixture(t: TestContext, boot = true, native = false) {
     };
   }
   return { a: await open(), b: await open(), docs, queued, refresh, state, life, service, upstream, writes, hold, reinstall,
-    release: occupancy.release, resume() { held = false; } };
+    release: occupancy.release, resume() { held = false; }, open, share, swap, generationRuntime };
 }
 
 test('two native documents share one confirmed guest until the last retirement', async t => {
@@ -269,6 +319,15 @@ test('two native documents share one confirmed guest until the last retirement',
   assert.equal(f.state.sent, 2);
   assert.equal(f.service.receivedShares.state(), 'confirmed');
   assert.ok(f.service.receivedShares.list().length);
+  const listed = f.service.receivedShares.list()[0];
+  assert.equal(f.service.receivedShares.requests.find(listed.shareId)?.shareId, listed.shareId);
+  assert.equal(f.service.receivedShares.requests.session().shareOfMember(listed.memberId), listed.shareId);
+  assert.equal(f.service.receivedShares.requests.notifies(), false);
+  f.hold();
+  assert.throws(() => f.service.receivedShares.requests.session());
+  await f.service.receivedShares.requests.refresh('approved');
+  await f.service.receivedShares.requests.refreshAfterCurrent('left');
+  f.resume();
   assert.equal(f.upstream.hits, 1);
   await f.a.retire();
   assert.equal(JSON.stringify(await f.b.read()), first);
@@ -278,12 +337,39 @@ test('two native documents share one confirmed guest until the last retirement',
   assert.equal(shares.state(), 'unavailable');
   assert.deepEqual(shares.list(), []);
   assert.deepEqual(shares.list({ retainUnavailable: true }), []);
+  assert.equal(shares.requests.find('a'), null);
+  assert.throws(() => shares.requests.session(), /no longer available/);
   f.release();
+  assert.throws(() => shares.requests.find('a'));
   assert.throws(() => shares.list());
   assert.throws(() => shares.list({ retainUnavailable: true }));
   assert.throws(() => shares.accessEpoch('a'));
   assert.throws(() => shares.state());
   assert.throws(f.service.start);
+});
+
+test('guest snapshots and read helpers answer during hold, the directory retry does not, and both end with the guest', async t => {
+  const f = await fixture(t);
+  await f.a.read();
+  const shares = f.service.receivedShares;
+  const listed = shares.list()[0];
+  const recovery = { ownerStamp: shares.snapshot().ownerStamp, regions: [] };
+  assert.equal(shares.snapshot(recovery).active, true);
+  const sequence = shares.reads.changeSequence();
+  assert.equal(sequence, shares.snapshot().receivedChangeSequence);
+  f.hold();
+  assert.equal(shares.snapshot().active, true);
+  assert.equal(shares.reads.changeSequence(), sequence);
+  assert.throws(() => shares.reads.resolveWhenReady(providerShareAgentDeviceId(listed.shareId), { retryDirectory: true }),
+    /no longer available|WRITER_STILL_RUNNING/);
+  f.resume();
+  await f.a.retire();
+  await f.b.retire();
+  assert.throws(() => shares.snapshot(), /no longer available/);
+  assert.throws(() => shares.reads.resolveWhenReady(providerShareAgentDeviceId(listed.shareId), { retryDirectory: true }),
+    /no longer available/);
+  f.release();
+  assert.throws(() => shares.reads.changeSequence());
 });
 
 test('management uses the real visibility file and an original document transaction', async t => {
@@ -488,26 +574,32 @@ for (const cause of ['permission', 'lease', 'retire', 'hold', 'resumed']) {
   }
 }
 
-test('native share directory binds the confirmed member and never falls back to general invoke', async t => {
-  const f = await fixture(t, true, true);
-  assert.match(JSON.stringify(await f.a.guarded()), /guarded/);
-  assert.match(JSON.stringify(await f.b.command({ action: 'received-snapshot' })), /owner-mac-a/);
-  f.state.detached = true;
-  await assert.rejects(f.b.guarded());
-  assert.equal(f.state.guarded, 1);
-  assert.equal(f.state.sent, 0);
-});
-
-for (const phase of ['sending', 'reading', 'reply'] as const) {
-  test('native share directory rejects close and reopen at ' + phase, async t => {
-    const f = await fixture(t, true, true);
-    f.state[phase] = () => { f.state.closes++; };
-    await assert.rejects(f.a.guarded());
-    assert.equal(f.state.guarded, phase === 'sending' ? 0 : 1);
+for (const shared of [false, true]) {
+  const label = shared ? ' (shared share runtime)' : '';
+  test('native share directory binds the confirmed member and never falls back to general invoke' + label, async t => {
+    const f = await fixture(t, true, true, shared);
+    assert.match(JSON.stringify(await f.a.guarded()), /guarded/);
+    assert.match(JSON.stringify(await f.b.command({ action: 'received-snapshot' })), /owner-mac-a/);
+    f.state.detached = true;
+    if (shared) assert.deepEqual((await f.b.guarded() as { shares: { shareId: string; catalog: unknown }[] }).shares
+      .map(row => [row.shareId, row.catalog]), [['a', null]]);
+    else await assert.rejects(f.b.guarded());
+    assert.equal(f.state.guarded, 1);
     assert.equal(f.state.sent, 0);
-    f.state[phase] = undefined;
-    assert.match(JSON.stringify(await f.b.guarded()), /guarded/);
+    assert.equal(f.share.linkCalls, 0);
   });
+
+  for (const phase of ['sending', 'reading', 'reply'] as const) {
+    test('native share directory rejects close and reopen at ' + phase + label, async t => {
+      const f = await fixture(t, true, true, shared);
+      f.state[phase] = () => { f.state.closes++; };
+      await assert.rejects(f.a.guarded());
+      assert.equal(f.state.guarded, phase === 'sending' ? 0 : 1);
+      assert.equal(f.state.sent, 0);
+      f.state[phase] = undefined;
+      assert.match(JSON.stringify(await f.b.guarded()), /guarded/);
+    });
+  }
 }
 
 test('run limits go through the Host local core, the real limits file and the original document only', async t => {
@@ -549,4 +641,204 @@ test('run limits go through the Host local core, the real limits file and the or
   await assert.rejects(f.a.command(reset));
   assert.equal(fs.readFileSync(file, 'utf8'), before);
   assert.deepEqual(f.state.changes, ['set-run-limits']);
+});
+
+test('a shared share runtime serves every document without being started, stopped or polled by the catalog', async t => {
+  const f = await fixture(t, true, true, true);
+  assert.equal(f.share.starts, 1);
+  assert.equal(f.upstream.hits, 1);
+  assert.match(JSON.stringify(await f.a.guarded()), /guarded/);
+  assert.match(JSON.stringify(await f.b.guarded()), /guarded/);
+  assert.equal(f.share.reads, 2);
+  assert.equal(f.service.receivedShares.state(), 'confirmed');
+  assert.equal(f.service.receivedShares.list()[0]?.shareId, 'a');
+  assert.equal(f.service.receivedShares.requests.find('a')?.shareId, 'a');
+  assert.equal(f.service.active(), true);
+  await f.a.retire();
+  await f.b.retire();
+  assert.equal(f.service.active(), false);
+  assert.equal(f.service.receivedShares.state(), 'unavailable');
+  assert.throws(() => f.service.receivedShares.snapshot(), /no longer available/);
+  assert.deepEqual(f.service.receivedShares.list(), []);
+  assert.equal(f.service.receivedShares.requests.find('a'), null);
+  assert.equal(f.share.guest?.state(), 'confirmed');
+  assert.equal(f.share.guest?.list()[0]?.shareId, 'a');
+  const c = await f.open();
+  assert.match(JSON.stringify(await c.guarded()), /guarded/);
+  assert.equal(f.upstream.hits, 1, 'a confirmed shared runtime is read as is when the catalog resumes');
+  assert.equal(f.share.refreshes.includes('resume'), false);
+  f.life.abort();
+  await assert.rejects(c.guarded());
+  assert.equal(f.share.stops, 0);
+  assert.equal(f.share.guest?.state(), 'confirmed');
+  assert.equal(f.share.starts, 1);
+  assert.equal(f.share.linkCalls, 0);
+  assert.equal(f.state.sent, 0);
+});
+
+test('an unconfirmed shared runtime gets exactly one refresh when the catalog resumes', async t => {
+  const f = await fixture(t, true, true, true);
+  assert.match(JSON.stringify(await f.a.guarded()), /guarded/);
+  await f.a.retire();
+  assert.equal(f.service.active(), false);
+  f.share.refreshes.length = 0;
+  f.upstream.replyHeld({ rows: ['a'] });
+  f.swap(f.generationRuntime());
+  assert.equal(f.upstream.hits, 2);
+  assert.equal(f.share.guest?.state(), 'unavailable');
+  const c = await f.open();
+  const resumed = new Promise<string>(resolve => { f.share.onRefresh = resolve; });
+  const read = c.guarded();
+  assert.equal(await resumed, 'resume');
+  f.upstream.release();
+  assert.match(JSON.stringify(await read), /guarded/);
+  assert.equal(f.upstream.hits, 2, 'the resume joins the runtime load already in flight');
+  assert.match(JSON.stringify(await c.guarded()), /guarded/);
+  assert.deepEqual(f.share.refreshes, ['resume']);
+  assert.equal(f.upstream.hits, 2);
+  assert.equal(f.share.stops, 1);
+  assert.equal(f.share.starts, 2);
+});
+
+for (const phase of ['sending', 'reading', 'reply'] as const) {
+  test('a share runtime generation change at ' + phase + ' rejects the read and the next one uses the new generation', async t => {
+    const f = await fixture(t, true, true, true);
+    const before = f.share.live;
+    f.state[phase] = async () => {
+      f.state[phase] = undefined;
+      f.upstream.reply({ rows: ['a'] });
+      f.swap(f.generationRuntime());
+      await f.share.guest!.refresh('boot');
+    };
+    await assert.rejects(f.a.guarded());
+    assert.equal(f.state.guarded, phase === 'sending' ? 0 : 1);
+    assert.notEqual(f.share.live, before);
+    assert.match(JSON.stringify(await f.b.guarded()), /guarded/);
+    assert.equal(f.share.reads, 2);
+    assert.equal(f.state.sent, 0);
+  });
+}
+
+test('without a current share runtime the catalog refuses and never falls back to its own guest, link or invoke', async t => {
+  const f = await fixture(t, true, true, true);
+  assert.match(JSON.stringify(await f.a.guarded()), /guarded/);
+  const hits = f.upstream.hits, reads = f.share.reads;
+  f.swap(null);
+  await assert.rejects(f.a.guarded(), /no longer available/);
+  await assert.rejects(f.b.guarded(), /no longer available/);
+  await assert.rejects(f.a.read(), /no longer available/);
+  await assert.rejects(f.a.command({ action: 'received' }), /no longer available/);
+  await assert.rejects(f.a.command({ action: 'received-snapshot' }), /no longer available/);
+  const shares = f.service.receivedShares;
+  assert.equal(shares.state(), 'unavailable');
+  assert.deepEqual(shares.list(), []);
+  assert.equal(shares.requests.find('a'), null);
+  assert.equal(shares.requests.notifies(), false);
+  await shares.requests.refresh('approved');
+  assert.throws(() => shares.accessEpoch('a'), /no longer available/);
+  assert.throws(() => shares.snapshot(), /no longer available/);
+  assert.throws(() => shares.reads.changeSequence(), /no longer available/);
+  assert.throws(() => shares.requests.session(), /no longer available/);
+  assert.throws(() => f.service.refresh(), /no longer available/);
+  assert.equal(f.service.active(), false);
+  assert.equal(f.upstream.hits, hits);
+  assert.equal(f.share.reads, reads);
+  assert.equal(f.state.sent, 0);
+  assert.equal(f.share.linkCalls, 0);
+  await f.refresh();
+  assert.match(JSON.stringify(await f.a.guarded()), /guarded/);
+});
+
+test('a share runtime generation change interrupts the in-flight read before the peer answers', async t => {
+  const f = await fixture(t, true, true, true);
+  const pending = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+  f.state.reading = () => { started.resolve(); return pending.promise; };
+  const rejected = assert.rejects(f.a.guarded());
+  await started.promise;
+  f.state.reading = undefined;
+  f.upstream.reply({ rows: ['a'] });
+  const swapped = performance.now();
+  f.swap(f.generationRuntime());
+  const loaded = f.share.guest!.refresh('boot');
+  try { await rejected; } finally { pending.resolve(); }
+  assert.ok(performance.now() - swapped < 5_000, 'the change subscription cancels the read instead of the 10 second catalog timeout');
+  await loaded;
+  assert.match(JSON.stringify(await f.b.guarded()), /guarded/);
+  assert.equal(f.state.guarded, 2);
+  assert.equal(f.share.reads, 2);
+});
+
+test('a shared runtime without a share directory refuses instead of using general invoke', async t => {
+  const f = await fixture(t, true, true, true);
+  f.state.noDirectory = true;
+  await assert.rejects(f.a.guarded(), /no longer available/);
+  assert.equal(f.state.sent, 0);
+  assert.equal(f.state.guarded, 0);
+  assert.equal(f.share.linkCalls, 0);
+  f.state.noDirectory = false;
+  assert.match(JSON.stringify(await f.a.guarded()), /guarded/);
+});
+
+test('a hold before dispatch through a shared share runtime sends nothing and leaves the runtime running', async t => {
+  const f = await fixture(t, true, true, true);
+  f.state.sending = f.hold;
+  await assert.rejects(f.a.guarded());
+  await assert.rejects(f.b.guarded());
+  assert.equal(f.state.guarded, 0);
+  assert.equal(f.state.sent, 0);
+  assert.equal(f.share.stops, 0);
+  f.state.sending = undefined;
+  f.resume();
+  assert.match(JSON.stringify(await f.b.guarded()), /guarded/);
+  assert.equal(f.state.guarded, 1);
+});
+
+test('catalog requests and reads follow the current share runtime generation', async t => {
+  const f = await fixture(t, true, true, true);
+  const shares = f.service.receivedShares;
+  const first = f.share.guest!;
+  assert.equal(shares.reads.changeSequence(), first.reads.changeSequence());
+  assert.equal(shares.accessEpoch('a'), first.accessEpoch('a'));
+  f.upstream.reply({ rows: ['a'] });
+  await shares.requests.refresh('approved');
+  assert.equal(f.upstream.hits, 2);
+  f.upstream.reply({ rows: ['a', 'b'] });
+  f.swap(f.generationRuntime());
+  await f.share.guest!.refresh('boot');
+  assert.notEqual(f.share.guest, first);
+  assert.deepEqual(shares.list().map(row => row.shareId), ['a', 'b']);
+  assert.equal(shares.reads.changeSequence(), f.share.guest!.reads.changeSequence());
+  f.upstream.reply({ rows: ['a', 'b'] });
+  await f.service.refresh();
+  assert.equal(f.upstream.hits, 4);
+  assert.deepEqual(first.list(), []);
+});
+
+test('received commands read the pinned generation and a generation change voids their reply', async t => {
+  const f = await fixture(t, true, true, 'linkless');
+  assert.match(JSON.stringify(await f.a.command({ action: 'received-snapshot' })), /owner-mac-a/);
+  f.upstream.reply({ rows: ['a'] }, { rows: ['a'] });
+  assert.match(JSON.stringify(await f.a.command({ action: 'received' })), /owner-mac-a/);
+  await f.share.guest!.requests.refreshAfterCurrent('settle');
+  assert.equal(f.upstream.hits, 3);
+  assert.equal(f.share.guest!.state(), 'confirmed');
+  f.state.reply = async () => {
+    f.state.reply = undefined;
+    f.upstream.reply({ rows: ['a'] });
+    f.swap(f.generationRuntime());
+    await f.share.guest!.refresh('boot');
+    assert.equal(f.share.guest!.state(), 'confirmed');
+  };
+  await assert.rejects(f.b.command({ action: 'received-snapshot' }), /PRECONDITION_FAILED|owner_scope_changed|409/);
+  assert.match(JSON.stringify(await f.b.command({ action: 'received-snapshot' })), /owner-mac-a/);
+  f.swap(null);
+  await assert.rejects(f.b.command({ action: 'received-snapshot' }), /no longer available/);
+});
+
+test('only the guest catalog loads its source core', () => {
+  const root = path.resolve(import.meta.dirname, '..', '..');
+  const users = fs.readdirSync(root, { recursive: true, encoding: 'utf8' })
+    .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file))
+    .filter(file => /providerGuestCatalogSourceCore/.test(fs.readFileSync(path.join(root, file), 'utf8')));
+  assert.deepEqual(users, [path.join('agent', 'wave4', 'providerGuestCatalog.ts')]);
 });
