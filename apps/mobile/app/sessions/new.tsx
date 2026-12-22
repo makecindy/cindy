@@ -1821,7 +1821,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setSelectedDeviceName,
   });
 
-  useNewSessionDefaultSelection({
+  const { startingPermissionPending } = useNewSessionDefaultSelection({
     newSessionPreferences,
     newSessionPreferencesLoaded,
     userTouchedRuntimeRef,
@@ -1921,7 +1921,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const recoveredPluginEnginePending = pluginEngineChoice?.recoveryPending === true
     && pluginEngineChoice.controlledDeviceId === selectedDeviceId
     && !activePluginEngineRaw;
-  const creationPending = runtimePending || recoveredPluginEnginePending;
+  const creationPending = runtimePending || recoveredPluginEnginePending || startingPermissionPending;
   const hasResolvedDraftModel = !creationPending && !!draft.model.trim();
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useEffect, useRef, useState } from 'react';
+import { act, createElement, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -18,6 +18,7 @@ vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
 
 let root: Root;
 let container: HTMLDivElement;
+const permissionsWhenReady: string[] = [];
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -109,7 +110,7 @@ function Probe({
     setDraft((current) => ({ ...current, permissionMode: restoredPermission }));
   }, []);
 
-  useNewSessionDefaultSelection({
+  const { startingPermissionPending } = useNewSessionDefaultSelection({
     newSessionPreferences,
     newSessionPreferencesLoaded,
     userTouchedRuntimeRef,
@@ -143,8 +144,9 @@ function Probe({
     carryPermissionToPluginEngine,
   });
 
+  useLayoutEffect(() => { if (!startingPermissionPending) permissionsWhenReady.push(draft.permissionMode); });
   useEffect(() => { container.dataset.returnTo = prePlanPermissionModeRef.current ?? ''; });
-  return createElement('span', { 'data-model': draft.model, 'data-agent': draft.agentKind, 'data-permission': draft.permissionMode });
+  return createElement('span', { 'data-model': draft.model, 'data-agent': draft.agentKind, 'data-permission': draft.permissionMode, 'data-pending': String(startingPermissionPending) });
 }
 
 describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () => {
@@ -413,10 +415,16 @@ describe('starting permission', () => {
       hostDraftDefaults: defaults, touchedRuntime, permissionMode, carryPermissionToPluginEngine,
       preferredDefaultDevice: { deviceId: preferredDevice }, settleRuntime: vi.fn(),
     };
-    if (!cached) await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+    permissionsWhenReady.length = 0;
+    if (!cached) {
+      await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+      expect(container.querySelector('span')!.dataset.pending).toBe('true');
+    }
     await act(async () => {
       root.render(createElement(Probe, { ...props, newSessionPreferences: { ...preferences, agentKind: storedAgent } }));
     });
+    expect(container.querySelector('span')!.dataset.pending).toBe('false');
+    expect(new Set(permissionsWhenReady)).toEqual(new Set([permissionMode === 'plan' ? 'plan' : 'bypassPermissions']));
     expect(carryPermissionToPluginEngine).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
     const { permission, agent } = container.querySelector('span')!.dataset;
     if (touchedRuntime) expect(agent).toBe('claude-code');
@@ -427,11 +435,23 @@ describe('starting permission', () => {
     expect(await open(state, 'auto')).toBe('bypassPermissions');
   });
 
+  it('stops waiting when no preferences could be read', async () => {
+    const props = { hostDraftDefaults, settleRuntime: vi.fn(), touchedRuntime: true };
+    await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+    expect(container.querySelector('span')!.dataset.pending).toBe('true');
+    await act(async () => { root.render(createElement(Probe, props)); });
+    expect(container.querySelector('span')!.dataset).toMatchObject({ pending: 'false', permission: 'auto' });
+  });
+
   it.each([true, false])('leaves a reopened draft and its plugin engine alone (cached preferences: %s)', async (cached) => {
     const carryPermissionToPluginEngine = vi.fn();
     const props = { hostDraftDefaults, carryPermissionToPluginEngine, restoredPermission: 'ask', settleRuntime: vi.fn() };
-    if (!cached) await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+    if (!cached) {
+      await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+      expect(container.querySelector('span')!.dataset.pending).toBe('false');
+    }
     await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferences: preferences })); });
+    expect(container.querySelector('span')!.dataset.pending).toBe('false');
     expect(carryPermissionToPluginEngine).not.toHaveBeenCalled();
     expect(container.querySelector('span')!.dataset.permission).toBe('ask');
     expect(container.dataset.returnTo).toBe('ask');
