@@ -1,4 +1,5 @@
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
+import { warmCatalogSource } from './catalogWarmup.js';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
@@ -489,23 +490,9 @@ async function warmLocalAccounts(
     })
     .map((engine) => engine.providerId);
   if (coldIds.length === 0 && coldPluginIds.length === 0) return;
-  const warmOne = (run: () => Promise<unknown>, onLate: () => void) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let settled = false;
-    const warm = run().then(() => {
-      if (settled) onLate();
-    }, () => undefined);
-    return Promise.race([
-      warm,
-      new Promise<void>((resolve) => { timer = setTimeout(resolve, 1_500); }),
-    ]).finally(() => {
-      settled = true;
-      clearTimeout(timer);
-    });
-  };
   await Promise.all([
-    ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId), desktopModelGroupRuntime.refreshLocalAccounts)),
-    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId), desktopModelGroupRuntime.refreshLocalPluginEngines)),
+    ...coldIds.map((providerId) => warmCatalogSource(readSubscriptionPool(providerId), desktopModelGroupRuntime.refreshLocalAccounts)),
+    ...coldPluginIds.map((providerId) => warmCatalogSource(warmPluginEnginePoolAccounts(providerId), desktopModelGroupRuntime.refreshLocalPluginEngines)),
   ]);
 }
 

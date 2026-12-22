@@ -1,4 +1,5 @@
 import { hostRoutedEngineDescriptors, type PluginEngineHostCatalog } from './pluginEngineHostCatalog.js';
+import { warmCatalogSource } from '../model-groups/catalogWarmup.js';
 import { supportsAccountModels } from '../plugin-engine-accounts/accountModels.js';
 import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
@@ -522,17 +523,16 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       const engines = getPluginHarnessRegistry().list().filter(supportsAccountModels);
       if (!engines.length || !opts.accountProviders.refreshReports) return list();
       const stamp = opts.currentOwnerStamp?.();
-      return (async () => {
+      assertCatalogOwner(stamp);
+      const pending = engines
+        .filter(harness => opts.remoteUse?.read(harness).enabled && !pluginEngineSettingsOf(harness).suspended)
+        .map(harness => refreshCatalog(harness, harness.key))
+        .filter(read => read !== undefined);
+      if (!pending.length) return list();
+      return warmCatalogSource(Promise.allSettled(pending)).then(() => {
         assertCatalogOwner(stamp);
-        for (const harness of engines) {
-          if (!opts.remoteUse?.read(harness).enabled || pluginEngineSettingsOf(harness).suspended) continue;
-          const pending = refreshCatalog(harness, harness.key);
-          if (!pending) continue;
-          await pending;
-          assertCatalogOwner(stamp);
-        }
         return list();
-      })();
+      });
     }
     opts.assertTrusted(event);
     const views = listPluginEngineViewsWithDetails();

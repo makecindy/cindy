@@ -608,6 +608,35 @@ describe('plugin engines with accounts', () => {
     expect(readTaskUsage).toHaveBeenCalledTimes(4);
   });
 
+  it('keeps the remote catalog available when independent account reports share one deadline', async () => {
+    const keys = ['fixture:first', 'fixture:second', 'fixture:slow'];
+    const ready = new Set<string>();
+    const ipc = register(keys.map(key => dsh({
+      key, accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+    })), {
+      list: () => [],
+      sources: id => [ready.has(id) ? { admissible: true, supportedModelIds: new Set(['neon']) } : { needsModelRefresh: true }],
+      refreshReports: async id => {
+        await new Promise<void>(resolve => setTimeout(resolve, id.endsWith(':slow') ? 3_000 : 1_200));
+        ready.add(id);
+      },
+      onChange: () => () => {},
+    });
+    for (const key of keys) remoteAccess.allowed.add('acp-plugin:' + key);
+    vi.useFakeTimers();
+    try {
+      const listed = vi.fn();
+      void Promise.resolve(ipc.listFromAnotherDevice()).then(listed);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(listed).toHaveBeenCalledOnce();
+      const views: PluginEngineView[] = listed.mock.calls[0]![0];
+      expect(views.map(view => view.models.some(model => model.id === 'neon'))).toEqual([true, true, false]);
+      expect(views[2]?.models.map(model => model.id)).toContain('deepseek-v4');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['remote', 'disable', 'withdrawn', 'owner'])('revalidates expired reports for %s', async mode => {
     const provider = 'acp-plugin:' + KEY;
     const models = new Set(['neon']);
