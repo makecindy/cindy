@@ -227,6 +227,7 @@ const PLAN_ACTION_FAILED: Record<MobilePlanAction, string> = {
 type PlanPending = { planId: string; action: MobilePlanAction | 'edit' };
 const STICK_TO_BOTTOM_PX = 48;
 const THREAD_ENTRY_CONTEXT_PX = 64;
+const THREAD_ENTRY_BACKFILL_RETRIES = 2;
 const REPLY_AVATAR_GAP = 10;
 const COMPACT_BUBBLE_MAX_CHARS = 140;
 
@@ -309,6 +310,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const [replyTo, setReplyTo] = useState<BotGroupQuoteView | null>(null);
   const [imageShareBusy, setImageShareBusy] = useState(false);
   const [olderError, setOlderError] = useState(false);
+  const [threadPageRetry, setThreadPageRetry] = useState(0);
   const autoPaging = useRef(false);
   const userScrolled = useRef(false);
   const pagingAnchor = useRef<{ id: string; y: number; offset: number; ids: Set<string>; sequence: string } | null>(null);
@@ -320,6 +322,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     entryMessageId?: string | null;
     entrySettled?: boolean;
     threadPageCursors?: Set<number>;
+    threadPageRetries?: number;
+    threadEntryFloor?: string;
+    threadEntryRevision?: number;
     awaitingEntryLayout?: boolean;
   }>({ owner: '' });
   const [savedRead, setSavedRead] = useState<{ visit: typeof mainUnread.current; at: number | null } | null>(null);
@@ -684,6 +689,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const readBefore = initialRead.current.sequence;
     const index = readBefore === undefined ? -1 : firstUnreadThreadReplyIndex(group.messages, threadRootId, readBefore);
     const id = index < 0 ? null : group.messages[index]!.id;
+    const floor = String(tailFloor);
+    if (id && id === visit.entryMessageId && visit.threadEntryFloor !== undefined && visit.threadEntryFloor !== floor) {
+      visit.threadEntryRevision = (visit.threadEntryRevision ?? 0) + 1;
+      visit.awaitingEntryLayout = true;
+    }
+    visit.threadEntryFloor = floor;
     if (id !== visit.entryMessageId) {
       visit.entryMessageId = id;
       visit.awaitingEntryLayout = !!id;
@@ -702,9 +713,21 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (earlierThreadPage === undefined || !focused || !chat.online || chat.loadingOlder || !chat.loadOlder || visit.entrySettled) return;
     const cursors = visit.threadPageCursors ??= new Set<number>();
     if (cursors.has(earlierThreadPage)) return;
-    cursors.add(earlierThreadPage);
-    void chat.loadOlder().catch(() => { visit.entrySettled = true; });
-  }, [earlierThreadPage, focused, chat.online, chat.loadingOlder, chat.loadOlder, visit]);
+    const requested = earlierThreadPage;
+    cursors.add(requested);
+    let stale = false;
+    void chat.loadOlder({ commit: () => mainUnread.current === visit && !visit.entrySettled, stale: () => { stale = true; } }).then(() => {
+      if (!stale || visit.entrySettled || mainUnread.current !== visit) return;
+      const retries = visit.threadPageRetries ?? 0;
+      if (retries >= THREAD_ENTRY_BACKFILL_RETRIES) {
+        visit.entrySettled = true;
+        return;
+      }
+      visit.threadPageRetries = retries + 1;
+      cursors.delete(requested);
+      setThreadPageRetry(attempt => attempt + 1);
+    }, () => { visit.entrySettled = true; });
+  }, [earlierThreadPage, focused, chat.online, chat.loadingOlder, chat.loadOlder, visit, threadPageRetry]);
   const warmLatestViewport = useRef({
     owner: '',
     measuredGroup: null as typeof latestGroup,
@@ -1842,7 +1865,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
               <MessageListVisibilityContext.Provider value={latestPreviewVisibility}>
               <GroupTimelineScrollContext.Provider value={latestTimelineScroll}>
                 <BotGroupTimeline
-                  key={viewportOwner + '/' + (isReading || reading.dismissed ? 'latest' : visit.entryMessageId ?? '')}
+                  key={viewportOwner + '/' + (isReading || reading.dismissed ? 'latest' : (visit.entryMessageId ?? '') + (visit.threadEntryRevision ? '/' + visit.threadEntryRevision : ''))}
                   {...commonTimelineProps}
                   group={latestGroup}
                   earlierRead={false}

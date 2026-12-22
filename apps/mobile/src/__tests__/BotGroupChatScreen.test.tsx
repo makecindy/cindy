@@ -4989,6 +4989,124 @@ describe('mobile group threads', () => {
       expect(h.chat.loadOlder).toHaveBeenCalledTimes(CHAT_LOAD_MAX_BACKFILL_PAGES);
     });
 
+    const earlierPage = () => threadGroup({ hasMoreBefore: true, pageOldestSequence: 8, messages: [rootMessage(), ...replies().slice(6)] });
+    const flush = async () => { for (let i = 0; i < 4; i++) await act(async () => {}); };
+    const pendingOlder = () => {
+      type Options = { commit?: () => boolean; stale?: () => void };
+      const calls: Array<{ options?: Options; discard: () => void; apply: () => boolean | undefined }> = [];
+      h.chat.loadOlder = vi.fn((options?: Options) => new Promise<void>(resolve => {
+        calls.push({ options, discard: () => { options?.stale?.(); resolve(); }, apply: () => { const committed = options?.commit?.(); resolve(); return committed; } });
+      }));
+      return calls;
+    };
+    const liveUpdate = (page: BotGroupRemoteChatData) => ({ ...page, messages: [...page.messages,
+      message('reply-14', 14, { threadRootId: rootId, serverSequence: '14', isSelf: false, content: 'Live reply' })] });
+
+    it('retries entry backfill after a live update discards the fetched page and then finds the earlier first unread', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      const calls = pendingOlder();
+      await render(earlierPage(), 'ready', rootId, '');
+      expect(calls).toHaveLength(1);
+      await render(liveUpdate(earlierPage()), 'ready', rootId, '');
+      await act(async () => calls[0]!.discard());
+      await flush();
+      expect(calls).toHaveLength(2);
+      expect(entry()).toMatchObject({ index: 1 });
+      await act(async () => { expect(calls[1]!.apply()).toBe(true); });
+      await render(liveUpdate(data()), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(2);
+      expect(entry()).toMatchObject({ index: 3 });
+      expect(byId('botGroup.row.reply-4')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+    });
+
+    it('stops retrying entry backfill after a bounded number of discarded pages', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      const calls = pendingOlder();
+      await render(earlierPage(), 'ready', rootId, '');
+      for (let attempt = 0; attempt < 5 && calls[attempt]; attempt++) {
+        await render(liveUpdate(earlierPage()), 'ready', rootId, '');
+        await act(async () => calls[attempt]!.discard());
+        await flush();
+      }
+      expect(calls).toHaveLength(3);
+      await render(liveUpdate(earlierPage()), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(3);
+      expect(entry()).toMatchObject({ index: 1 });
+    });
+
+    it('drops an entry backfill page that arrives after the reader starts dragging and keeps manual paging anchored', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      const calls = pendingOlder();
+      await render(earlierPage(), 'ready', rootId, '');
+      expect(calls).toHaveLength(1);
+      h.chat.loadingOlder = true;
+      await render(earlierPage(), 'ready', rootId, '');
+      const timeline = byId('botGroup.timeline');
+      const layout = (id: string, y: number) => (byId(`botGroup.row.${id}`) as any).nativeLayout({ nativeEvent: { layout: { y, height: 100 } } });
+      await act(async () => {
+        layout(rootId, 0); layout('reply-8', 200); layout('reply-9', 300);
+        h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } }); h.scroll.onContentSizeChange(390, 1600); h.scroll.onLoad();
+      });
+      const event = { nativeEvent: { contentOffset: { y: 120 }, contentSize: { height: 1600 }, layoutMeasurement: { height: 600 } } };
+      await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(event); });
+      expect(calls).toHaveLength(1);
+      h.chat.loadingOlder = false;
+      await act(async () => { expect(calls[0]!.apply()).toBe(false); });
+      await render(earlierPage(), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(1);
+      expect(byId('botGroup.timeline')).toBe(timeline);
+      await act(async () => h.scroll.onScroll(event));
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.options).toBeUndefined();
+      h.scrollTo.mockClear();
+      await render(data(), 'ready', rootId, '');
+      await act(async () => { layout('reply-8', 800); calls[1]!.apply(); });
+      expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 720, animated: false });
+      expect(byId('botGroup.timeline')).toBe(timeline);
+    });
+
+    it('reapplies the entry position when backfill prepends only read replies before the same first unread', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      h.chat.loadOlder = vi.fn(async () => {});
+      const readOnlyPage = threadGroup({ hasMoreBefore: true, pageOldestSequence: 4, messages: [rootMessage(), ...replies().slice(2, 5), ...replies().slice(6)] });
+      await render(earlierPage(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 1 });
+      expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+      const timeline = byId('botGroup.timeline');
+      await render(readOnlyPage, 'ready', rootId, '');
+      expect(byId('botGroup.timeline')).not.toBe(timeline);
+      expect(entry()).toMatchObject({ index: 4 });
+      expect(byId('botGroup.row.reply-8')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+      expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+      const settled = byId('botGroup.timeline');
+      await render(liveUpdate(readOnlyPage), 'ready', rootId, '');
+      expect(byId('botGroup.timeline')).toBe(settled);
+    });
+
+    it('does not remount the list for a prepend after the reader has interacted', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      h.chat.loadOlder = vi.fn(async () => {});
+      await render(earlierPage(), 'ready', rootId, '');
+      const timeline = byId('botGroup.timeline');
+      await act(async () => { h.scroll.onScrollBeginDrag(); });
+      await render(threadGroup({ hasMoreBefore: true, pageOldestSequence: 4, messages: [rootMessage(), ...replies().slice(2, 5), ...replies().slice(6)] }), 'ready', rootId, '');
+      expect(byId('botGroup.timeline')).toBe(timeline);
+      expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the older-reply paging anchor and live updates after entering at the first unread reply', async () => {
       h.chat.server = true;
       h.chat.threadMeta = { shares: {}, readSeq: '6' };
