@@ -12,7 +12,7 @@ import { createSetupMigrationService } from '../../../desktop/src/main/setup-mig
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import {
   setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
-  type SetupPreviewSkill,
+  type SetupPreviewSkill, type TargetSkillFact,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -74,7 +74,7 @@ export interface SetupHostExecutionSources {
   platform: string;
   userDataDir(): string;
   scanSkills(): Promise<readonly Skill[]>;
-  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, { enabled: boolean }>>;
+  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, TargetSkillFact>>;
   network?: SetupSkillNetwork;
   settingsGroups(ports: Parameters<SetupHostExecutor>[0], source: Parameters<SetupHostExecutor>[1], writer: () => void): readonly SetupSettingsGroup[];
   ownerSettingsGroups?(execution: SetupOwnerExecution): readonly SetupSettingsGroup[];
@@ -138,7 +138,7 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
         listDevices: unsupported, invokeRemote: unsupported,
         targetGhosts: () => transfer ? (check(), setupGhostFacts(transfer.plugins.roster())) : [],
         catalog: async items => transfer ? setupPluginCatalog(transfer.plugins, items, check) : new Map(),
-        marketNames: plugins ? () => plugins.marketNames() : async () => new Set(), localSkills: setupLocalSkillState(() => list()),
+        marketNames: plugins ? () => plugins.marketNames() : async () => new Set(), localSkills: setupLocalSkillState(() => sources.scanSkills()),
         mcpIds: ids(transfer?.secrets.mcpIds), providerIds: ids(transfer?.secrets.providerIds), builtinTools: async () => new Map(),
         access: () => ({ remoteControlEnabled: false, keepAwake: false }), builtinKeys: facts ? facts.builtinKeys : () => new Set(),
         ...(facts ? { pluginSecretsComplete: facts.pluginSecretsComplete } : {}),

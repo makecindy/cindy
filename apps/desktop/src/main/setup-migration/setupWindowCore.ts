@@ -12,6 +12,7 @@ import { errorCode } from './apply.js';
 import type { createSetupApplyFence } from './setupApplyWriterCore.js';
 import type { SetupCheck } from './setupExecutionCore.js';
 import type { SetupMigrationService } from './service.js';
+import type { TargetSkillFact } from './setupLocalSkillPortsCore.js';
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { SetupActionScope } from './setupMigrationActionsCore.js';
 import { createSetupWindowHandoff, SETUP_HOST_EXECUTION_CHANNEL } from './setupWindowHandoffCore.js';
@@ -176,14 +177,18 @@ export function answerSetupWindow(op: Request, signal: AbortSignal) {
   return (requests.get(op.ticket) ?? expired())(op, signal);
 }
 
-function readTargetSkills(skills: readonly { name: string }[], states: unknown) {
-  const result = new Map<string, { enabled: boolean }>();
+function readTargetSkills(skills: readonly { name: string }[], states: unknown, allowConflict = false) {
+  const result = new Map<string, TargetSkillFact>();
   if (!Array.isArray(states) || states.length !== skills.length) return null;
   for (const [index, skill] of skills.entries()) {
-    const enabled = states[index];
-    if (enabled === null) continue;
-    if (typeof enabled !== 'boolean') return null;
-    result.set(skill.name, { enabled });
+    const state = states[index];
+    if (state === null) continue;
+    if (allowConflict && state === 'conflict') {
+      result.set(skill.name, { conflict: true });
+      continue;
+    }
+    if (typeof state !== 'boolean') return null;
+    result.set(skill.name, { enabled: state });
   }
   return result;
 }
@@ -253,7 +258,9 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
     if (op.document !== document.id || op.channel !== channel || op.deviceId !== (guide ? undefined : deviceId)) expired();
     if (op.action === 'open' && !opened) {
       opened = true;
-      return guide ? { legacyMigrated: native.service.legacyMigrated() } : { legacyMigrated: false, targetSkillsVersion: 1 };
+      return guide
+        ? { legacyMigrated: native.service.legacyMigrated() }
+        : { legacyMigrated: false, targetSkillsVersion: 1, targetSkillsMaxVersion: 2 };
     }
     if (!opened || used) expired();
     used = true;
@@ -265,8 +272,11 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
     }
     if (guide || op.action !== 'plan' || typeof deviceId !== 'string' || typeof op.name !== 'string') expired();
     const snapshot = parseSetupSnapshot(op.snapshot);
+    const targetSkills = op.targetSkillsV2 !== undefined
+      ? readTargetSkills(snapshot.skills, op.targetSkillsV2, true)
+      : readTargetSkills(snapshot.skills, op.targetSkillsV1, false);
     plan = await native.service.buildPreview({ deviceId, name: op.name }, snapshot,
-      owner, sender.id, scope, authorize, readTargetSkills(snapshot.skills, op.targetSkillsV1));
+      owner, sender.id, scope, authorize, targetSkills);
     signal.throwIfAborted();
     scope.assertCurrent();
     return { planId: plan.planId, proof };
