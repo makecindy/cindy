@@ -321,6 +321,17 @@ export function createHostConfirmations(options: {
     return connection?.document === registration && !connection.isCaptureTraffic ? target.id : null;
   }
 
+  function documentWindowRole(document: string): HostWindowEndorsement['windowRole'] | undefined {
+    if (!current() || !document) return undefined;
+    for (const [id, connection] of connections) {
+      const registration = connection.document;
+      if (!registration || registration.signal.aborted || registration.document !== document) continue;
+      if (targets.get(registration)?.id !== id) continue;
+      return connection.windowRole;
+    }
+    return undefined;
+  }
+
   function selectPromptDocument(mainOnly = false): HostPromptDocumentTarget | null {
     if (!current()) return null;
     let fallback: HostPromptDocumentTarget | null = null;
@@ -351,6 +362,7 @@ export function createHostConfirmations(options: {
       const id = documentConnectionId(registration);
       if (id === null || !connections.get(id)?.windowRole) throw new Error('PERMISSION_DENIED');
     },
+    documentWindowRole,
     selectPromptDocument: () => selectPromptDocument(),
     selectMainPromptDocument: () => selectPromptDocument(true),
     captureDocument: documents.capture,

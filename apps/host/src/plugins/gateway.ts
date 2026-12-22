@@ -149,6 +149,7 @@ export function guardAnswerDispatcher(dispatcher: GatewayOptions['runtime']['dis
 
 export function createHostPluginGateway(options: GatewayOptions) {
   const { runtime } = options;
+  const imageCache = createImageCacheStore(() => options.profileDir);
   let inFlight = 0;
   let closed = false;
   let closeSettled = false;
@@ -241,7 +242,12 @@ export function createHostPluginGateway(options: GatewayOptions) {
     },
     blobStore: hostBlobStore,
     commitMessageMediaRefs: hostChatAttachments.commitMessageMediaRefs,
-    resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, createImageCacheStore(() => options.profileDir)),
+    resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, imageCache),
+    ...(runtime.evaluation ? {
+      callEvaluate: runtime.evaluation.callEvaluate,
+      readEvaluationImageFile: runtime.evaluation.readEvaluationImageFile,
+      resolveEvaluationImage: (url: string) => imageCache.resolveSafe(url),
+    } : {}),
     getGhostGrantConfirmBridge: () => options.fileConfirmation,
     getGhostSetupCoordinator: () => runtime.authorization.coordinator,
     readGithubConnection: (...args) => runtime.readGithubConnection(...args),
@@ -319,9 +325,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
       listRuntimeGenerations: () => customStore.listCustomMcpRuntimeGenerations(),
       listCustomMcpServers: () => customStore.listCustomMcpServers(),
       customMcpServerExists: (id: string) => customStore.customMcpServerExists(id),
-      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0]) => {
+      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0], admit?: () => void) => {
         options.maintenance?.assertAccepting();
-        return trackGatewayOp(() => customStore.createCustomMcpServer(config));
+        return trackGatewayOp(() => customStore.createCustomMcpServer(config, undefined, admit));
       },
       updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) => {
         options.maintenance?.assertAccepting();

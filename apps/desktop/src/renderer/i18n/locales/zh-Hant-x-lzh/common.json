@@ -3545,6 +3545,7 @@
         "dbSlimmingBackupDirectoryFailed": "未能擇備份目錄，請再試",
         "dbSlimmingScanFailed": "未能掃描資料庫，請再試",
         "dbSlimmingScheduleFailed": "未能安排資料庫清理，請重掃後再試",
+        "dbSlimmingRestartRefused": "此番未能重啟以清理資料庫，資料未易，請稍後再試",
         "dbSlimmingBackupMissing": "未見最近一次清理備份",
         "dbSlimmingBackupOpenFailed": "未能啟清理備份之處，請再試",
         "dbSlimmingReportTasks": "將清軟刪除差事 {{deleted}} 件、封存差事 {{archived}} 件",
@@ -3585,6 +3586,11 @@
         "cancelButton": "罷",
         "confirmCleanup": "清 {{size}}",
         "confirmCleanupNoSize": "清之",
+        "cleanupProtectionUnavailable": "未能查明諸檔所用，暫緩清理。請稍後再試。",
+        "cleanupInterrupted": "未明諸檔所用，清理已止。已騰出 {{size}}，略過 {{skipped}} 項。請稍後再試。",
+        "cleanupTmpDone": "已清臨時檔 {{removed}} 個。",
+        "cleanupTmpIncomplete": "已清臨時檔 {{removed}} 個，尚餘 {{skipped}} 個未清。請稍後再試。",
+        "cleanupPartial": "已騰出 {{size}}，尚有 {{skipped}} 項未清。請稍後再試。",
         "cleanupDoneToast": "已釋 {{size}}",
         "cleanupFailed": "清理未成",
         "cleanupResult": "清理已畢，釋 {{size}}；{{skipped}} 項因狀態有變，已安然略過",
@@ -5532,6 +5538,8 @@
         "codexResetCredits": "限額重計之券 {{count}} 張"
       },
       "localAccount": {
+        "usePi": "用此機 Pi 登入",
+        "piUnavailable": "此機 Pi 登入之憑證已不可用，可用 Google 名籍登入。",
         "useClaude": "以 Claude Code 登門",
         "unavailable": "內建 Claude Code 尚未就緒，請稍候再試。"
       },
@@ -14053,6 +14061,7 @@
         "cancel": "罷之",
         "dismissFailed": "闔舊錄",
         "scheduledToast": "已登遷徙之約，俟下次重啟 Cindy 行之",
+        "restartRefused": "此番未能重啟 Cindy，遷移仍存，可稍後再試",
         "cancelledToast": "已罷工坊遷徙",
         "previewTitle": "工坊遷徙已備",
         "previewSummary": "檔案大小：{{size}}",
@@ -15530,6 +15539,7 @@
       "generate": "造同伴",
       "modelRequired": "請於上方擇可用模型，乃續。",
       "remoteDefaultModelRequired": "請於「{{device}}」先擇同伴可用之預設模型，再試。",
+      "remoteModelSyncRequired": "「{{device}}」之模型設定尚未同步。請接通桌面端，待同步後再試。",
       "remoteCreateUnconfirmed": "「{{device}}」建伴與否未明。可重試，以啟原同伴。",
       "modelFollowsDefault": "從同伴預設模型。",
       "modelForThisBot": "此擇僅用於此同伴。",
@@ -17833,7 +17843,10 @@
         "customTitle": "用前須知",
         "customHint": "欲用先請，點此閱詳",
         "provider": "供應商：{{provider}}",
-        "destination": "將往 {{domain}}"
+        "destination": "將往 {{domain}}",
+        "pluginPreparation": "資格既定，Cindy 自備所需法器。初用或須下載工具並登入。",
+        "pluginPreparationMixed": "資格既定，若用配套法器，Cindy 自備之。初用或須下載工具並登入。",
+        "pluginSettingsLocked": "先獲存取資格，方可設定配套法器。"
       },
       "hidden": "已隱",
       "subscriptionDirectDisabled": {
@@ -19514,6 +19527,7 @@
       "revealImage": "開圖所在目錄",
       "revealImageSidebar": "於卷瀏覽器中示之",
       "openInBrowser": "於瀏覽器開",
+      "openWithPlugin": "以 {{name}} 開之",
       "openWithApp": "以預設應用開之",
       "openWithAppFailed": "開之未成",
       "saveAs": "另存…",
@@ -20934,10 +20948,10 @@
       "savedModel": {
         "loading": "方連所擇模型…",
         "checkFailed": "未能察所擇模型",
-        "engine": "所擇引擎不可用，請為此務另擇模型",
-        "source": "所擇來源不可用，請為此務另擇模型",
-        "model": "所擇模型不可用，請為此務另擇模型",
-        "thisTaskOnly": "所擇模型僅用於此務"
+        "engine": "所擇引擎不可用，請另擇模型",
+        "source": "所擇來源不可用，請另擇模型",
+        "model": "所擇模型不可用，請另擇模型",
+        "recentEffortOnly": "舊思考深度僅用於此務"
       },
       "deviceStillLoading": "遠端裝置猶方載，請稍候",
       "remoteDefaultsLoadFailed": "不能讀遠端裝置之配置。請察連線，Cindy 方再試。",
@@ -23245,6 +23259,7 @@
       }
     },
     "deadline": {
+      "retention": "期滿七日，自動清除此項及執行記錄，所繫任務仍存。若有未閱之敗報，暫緩清理。",
       "label": "截止時刻",
       "clear": "清除",
       "hint": "留空則不限。時依 {{timezone}}；屆期不再自動運行，已啟者仍可完成。",
@@ -29077,7 +29092,8 @@
       "markDone": "標為已理",
       "markOpen": "標為未理",
       "openTask": "啟差事",
-      "recalled": "此書已為彼撤回。"
+      "recalled": "此書已為彼撤回。",
+      "handleHere": "於此機處置"
     },
     "note": {
       "person": "付與 Cindy 後，入 {{name}} 之差事而理。",
@@ -29102,7 +29118,7 @@
       "minutes": "{{n}} 分",
       "cap": "每人自理之限",
       "capValue": "每時辰 {{n}} 次",
-      "hint": "唯此機理書，欲易之須君親為。每人可另設書至後如何。"
+      "hint": "所發之訊得復，自動歸原機原差事。"
     },
     "mode": {
       "person": "一人一差事",
@@ -29148,6 +29164,7 @@
       "request": "請為友",
       "requested": "已請，候彼允之",
       "already": "君與彼已可互致訊",
+      "incoming": "彼已發來申請，請於訊息中同意",
       "self": "此乃君之名帖碼",
       "notFound": "未見此名帖碼",
       "hint": "以名帖碼付之，彼請後君於訊中允之。"

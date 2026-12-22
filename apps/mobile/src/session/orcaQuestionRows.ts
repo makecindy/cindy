@@ -1,16 +1,19 @@
 import { useMemo, useRef } from 'react';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual } from '@/utils/valueEquality';
-import { remoteSessionStore } from './remoteSessionStore';
+import { remoteSessionStore, useRemoteDeviceDirectory } from './remoteSessionStore';
 import type { RemoteSession } from './types';
 
 type SessionSignals = Pick<typeof remoteSessionStore,
-  'getPendingInteractions' | 'getSessionLiveActivity'>;
+  'getPendingInteractions' | 'getSessionLiveActivity'>
+  & Partial<Pick<typeof remoteSessionStore, 'hasKnownPendingInteractions'>>;
 
 export function projectOrcaQuestionRows(
   sessions: readonly RemoteSession[],
   signals: SessionSignals,
   canReadSignals?: (session: RemoteSession) => boolean,
+  showOrphanRemoteWorkers = false,
+  isLeadAvailable?: (session: RemoteSession) => boolean,
 ) {
   const pendingCounts = new Map<string, number>();
   const workerTargets = new Map<string, RemoteSession>();
@@ -24,21 +27,44 @@ export function projectOrcaQuestionRows(
     if (pending.length) pendingCounts.set(session.id, (pendingCounts.get(session.id) ?? 0) + pending.length);
     const remote = session.orcaRemoteLead;
     if (session.status !== 'active' || (!session.orcaRole && !remote)) continue;
-    if (session.orcaHasPendingQuestion === false) continue;
+    if (!showOrphanRemoteWorkers && session.orcaHasPendingQuestion === false) continue;
     const live = signals.getSessionLiveActivity(session.id, device);
-    const waiting = session.orcaHasPendingQuestion ??
-      (live?.phase === 'needs-interaction' && (!live.interactionKind || live.interactionKind === 'ask_user_question'));
+    const leadId = remote?.leadSessionId ?? session.orcaLeadSessionId;
+    const ownerDevice = remote?.leadDeviceId ?? device;
+    const candidate = leadId ? leads.get(leadId) : undefined;
+    const lead = candidate &&
+      (candidate.deviceLinkDeviceId === ownerDevice || candidate.canonicalDeviceId === ownerDevice)
+      ? candidate : undefined;
+    const listRemoteWorker = showOrphanRemoteWorkers && remote && remote.releasedAt == null;
+    const pendingIsKnown = listRemoteWorker && signals.hasKnownPendingInteractions?.(session.id, device);
+    const waiting = !pendingIsKnown && !(listRemoteWorker && live?.phase === 'error')
+      && ((listRemoteWorker && live?.phase === 'needs-interaction' && live.interactionKind === 'ask_user_question')
+        || (session.orcaHasPendingQuestion ??
+          (live?.phase === 'needs-interaction' && (!live.interactionKind || live.interactionKind === 'ask_user_question'))));
     const questions = pending.filter(item => item.request.kind === 'ask_user_question').length || Number(waiting);
+    if (listRemoteWorker) {
+      const isUnhandledInteraction = (kind: string | undefined) =>
+        kind === 'permission' || kind === 'plan_review' || kind === 'input_handoff';
+      const hasUnhandledInteraction = pending.some(item => isUnhandledInteraction(item.request.kind))
+        || (!pendingIsKnown && live?.phase === 'needs-interaction' && isUnhandledInteraction(live.interactionKind));
+      const hasUnhandledError = live?.phase === 'error' && live.attention !== false;
+      const canReachLead = lead && canReadSignals?.(lead) !== false && isLeadAvailable?.(lead) !== false;
+      if (hasUnhandledInteraction || hasUnhandledError || (questions > 0 && !canReachLead)) {
+        visibleWorkers.add(session.id);
+      }
+      if (!canReachLead) {
+        if (questions > 0 && pending.length === 0) pendingCounts.set(session.id, questions);
+        continue;
+      }
+    } else if (session.orcaHasPendingQuestion === false
+        && !(showOrphanRemoteWorkers && session.orcaRole === 'lead' && questions > 0)) continue;
     if (!questions) continue;
     if (session.orcaRole === 'lead') {
       ownQuestions.add(session.id);
       continue;
     }
-    if (remote?.releasedAt) continue;
-    const leadId = remote?.leadSessionId ?? session.orcaLeadSessionId;
-    const lead = leadId ? leads.get(leadId) : undefined;
-    const ownerDevice = remote?.leadDeviceId ?? device;
-    if (!lead || (lead.deviceLinkDeviceId !== ownerDevice && lead.canonicalDeviceId !== ownerDevice)) {
+    if (showOrphanRemoteWorkers ? remote?.releasedAt != null : Boolean(remote?.releasedAt)) continue;
+    if (!lead) {
       if (session.orcaRole === 'worker') {
         visibleWorkers.add(session.id);
         pendingCounts.set(session.id, Math.max(questions, pending.length));
@@ -52,8 +78,17 @@ export function projectOrcaQuestionRows(
   return { pendingCounts, workerTargets, visibleWorkers };
 }
 
-export function useOrcaQuestionRows(sessions: readonly RemoteSession[], homeStatusVersion: number) {
-  const rows = useMemo(() => projectOrcaQuestionRows(sessions, remoteSessionStore), [sessions, homeStatusVersion]);
+export function useOrcaQuestionRows(
+  sessions: readonly RemoteSession[],
+  homeStatusVersion: number,
+  isLeadVisible: (session: RemoteSession) => boolean,
+) {
+  const devices = useRemoteDeviceDirectory();
+  const rows = useMemo(() => {
+    const offline = new Set(devices?.devices.filter(device => device.online === false).map(device => device.deviceId));
+    return projectOrcaQuestionRows(sessions, remoteSessionStore, undefined, true, row =>
+      isLeadVisible(row) && !offline.has(row.deviceLinkDeviceId ?? '') && !offline.has(row.canonicalDeviceId ?? ''));
+  }, [sessions, homeStatusVersion, devices, isLeadVisible]);
   const pendingInteractionIndex = useStableValue(rows.pendingCounts, mapContentEqual);
   const visibleWorkerIds = useStableValue(rows.visibleWorkers, (a, b) => a.size === b.size && [...a].every(id => b.has(id)));
   const workerTargets = useRef(rows.workerTargets);
