@@ -954,6 +954,69 @@ describe('agent-facing Composer projection', () => {
       expect(note!.indexOf(local) < note!.indexOf(remote)).toBe(!reversed);
     });
   });
+
+  describe('session identifiers that share a name with an object prototype member', () => {
+    const matrix = ['toString', 'constructor', 'hasOwnProperty', '__proto__']
+      .flatMap(id => [true, false].flatMap(supportsRemote => [true, false].map(reversed => ({ id, supportsRemote, reversed }))));
+    const readHint = (supportsRemote: boolean) => ({
+      agentKind: 'pi' as const, supportsRemote, supportsTaskDigest: false, selfDeviceId: 'dev-local',
+    });
+    const remoteLine = (id: string, supportsRemote: boolean) =>
+      `"cindy://session/${id}?device=dev-other" -> another computer (device "dev-other", ${supportsRemote ? `use "dev-other::${id}"` : 'unavailable to read in this task'})`;
+
+    it.each(matrix)('treats an unmapped plain link as local beside a remote link: %j', ({ id, supportsRemote, reversed }) => {
+      const parts = [`cindy://session/${id}`, 'cindy://session/B?device=dev-other'];
+      const text = `${(reversed ? parts.reverse() : parts).join('\n')}\nCompare both`;
+      const sessionRead = readHint(supportsRemote);
+      const deviceMaps: Array<Record<string, string>> = [{}, { B: 'dev-other' }];
+      for (const sessionRefDevices of deviceMaps) {
+        const projected = projectAgentFacingText({ text, sessionRefDevices, sessionRead });
+        expect(projected).toBe(projectAgentFacingText({ text, sessionRead }));
+        expect(projected.startsWith(`${text}\n\n`)).toBe(true);
+        const local = `"cindy://session/${id}" -> local task (use session_id "${id}")`;
+        const remote = remoteLine('B', supportsRemote);
+        expect(projected).toContain(local);
+        expect(projected).toContain(remote);
+        expect(projected.indexOf(local) < projected.indexOf(remote)).toBe(!reversed);
+      }
+    });
+
+    it.each(matrix)('projects beside both local and remote links without failing: %j', ({ id, supportsRemote, reversed }) => {
+      const parts = [`cindy://session/${id}`, 'cindy://session/A', 'cindy://session/B'];
+      const projected = projectAgentFacingText({
+        text: (reversed ? parts.reverse() : parts).join('\n'),
+        sessionRefDevices: { B: 'dev-other' },
+        sessionRead: readHint(supportsRemote),
+      });
+      expect(projected).toContain(`"cindy://session/${id}" -> local task (use session_id "${id}")`);
+      expect(projected).toContain('"cindy://session/A" -> local task (use session_id "A")');
+      expect(projected).toContain(remoteLine('B', supportsRemote));
+    });
+
+    it.each(matrix)('keeps a mapped plain link on its known remote device: %j', ({ id, supportsRemote, reversed }) => {
+      const parts = [`cindy://session/${id}`, 'cindy://session/A'];
+      const projected = projectAgentFacingText({
+        text: (reversed ? parts.reverse() : parts).join('\n'),
+        sessionRefDevices: { [id]: 'dev-other' },
+        sessionRead: readHint(supportsRemote),
+      });
+      expect(projected).toContain(remoteLine(id, supportsRemote));
+      expect(projected).toContain('"cindy://session/A" -> local task (use session_id "A")');
+      expect(projected).not.toContain(`"cindy://session/${id}" -> local task`);
+    });
+
+    it.each(matrix.filter(({ reversed }) => !reversed))('resolves conversation chips from own entries only: %j', ({ id, supportsRemote }) => {
+      const href = `cindy://session/${id}`;
+      const source = {
+        text: href,
+        agentReferences: [rangeFor(href, href, { kind: 'session' as const, href, sessionId: id, title: 'Earlier task' })],
+        sessionRead: readHint(supportsRemote),
+      };
+      expect(projectAgentFacingText({ ...source, sessionRefDevices: { B: 'dev-other' } })).toBe(projectAgentFacingText(source));
+      expect(projectAgentFacingText({ ...source, sessionRefDevices: { [id]: 'dev-other' } }))
+        .toContain(`Task link: "${href}?device=dev-other"`);
+    });
+  });
 });
 
 describe('tail recovery', () => {

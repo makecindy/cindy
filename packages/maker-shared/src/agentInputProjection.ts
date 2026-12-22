@@ -893,6 +893,15 @@ export function formatPlainSessionLinksReadNote(
   return `${PROJECTED_SESSION_LINKS_NOTE_MARKER} ${subject} do not include pre-injected history. When needed, ${readCall}.${remoteSuffix}`;
 }
 
+function knownSessionDevice(
+  sessionRefDevices: Readonly<Record<string, string>> | undefined,
+  sessionId: string,
+): string | null {
+  if (!sessionRefDevices || !Object.hasOwn(sessionRefDevices, sessionId)) return null;
+  const deviceId: unknown = sessionRefDevices[sessionId];
+  return typeof deviceId === 'string' ? deviceId : null;
+}
+
 function projectPlainSessionLinksInLiteral(
   literal: string,
   sessionRefDevices: Readonly<Record<string, string>> | undefined,
@@ -916,7 +925,7 @@ function projectPlainSessionLinksInLiteral(
     if (!sessionId) return fullMatch;
     const parsedQuery = parsePlainSessionQuery(rawQuery ?? '');
     if (parsedQuery.messageClientId) return fullMatch;
-    const rawDeviceId = parsedQuery.deviceId ?? sessionRefDevices?.[sessionId] ?? null;
+    const rawDeviceId = parsedQuery.deviceId ?? knownSessionDevice(sessionRefDevices, sessionId);
     const sharedTask = isScopedSharedTaskDeviceId(rawDeviceId);
     const effectiveDeviceId = sharedTask || rawDeviceId !== selfDeviceId ? rawDeviceId : null;
     if (!sharedTask) {
@@ -1056,7 +1065,7 @@ function formatReference(
   }
   if (reference.kind === 'session') {
     const queryDeviceId = sessionReferenceLinkDevice(reference.href);
-    const rawDeviceId = queryDeviceId || sessionRefDevices?.[reference.sessionId] || null;
+    const rawDeviceId = queryDeviceId || knownSessionDevice(sessionRefDevices, reference.sessionId);
     const sharedTask = isScopedSharedTaskDeviceId(rawDeviceId);
     const effectiveDeviceId = rawDeviceId && rawDeviceId !== readHint?.selfDeviceId
       ? rawDeviceId
