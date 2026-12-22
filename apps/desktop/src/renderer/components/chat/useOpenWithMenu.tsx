@@ -1,31 +1,9 @@
-/**
- * useOpenWithMenu
- * ---------------------------------------------------------------------------
- * 消息流里 http(s) 链接的**右键**「打开方式」菜单:在侧边栏浏览器中打开 /
- * 在默认浏览器中打开。左键不再弹菜单——由 openUrlByPreference /
- * openHtmlFileByPreference 按用户偏好(设置 → 个性化 → 链接打开方式)直开。
- * 外部网页与内部网页(本地 HTML / localhost)是两套默认,互不影响。
- *
- * html 文件 chip 的右键不走本 hook——它们已有 useFileChipContextMenu
- * (复制 / 路径 / 目录 / 浏览器查看),「侧边栏打开 / 查看源文件」以可选项
- * 合并进那份菜单,避免同一个元素挂两份右键菜单。
- *
- * sessionId 缺失时仍可右键复制和交给系统浏览器，只省略侧边栏项。
- *
- * 视觉与交互复用 useFileChipContextMenu 的模式:Radix DropdownMenu + 光标处
- * 0×0 虚拟 trigger;menu 渲染一次挂在调用组件旁。
- */
-
 import { useRef, useState, type ReactElement, type MouseEvent } from 'react';
 import { GitPullRequest, Globe, Link2, PanelRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 
-import {
-  MAX_STATUS_QUERIES,
-  parseSessionPrUrl,
-  prStatusKey,
-  type SessionPrRef,
-} from '@cindy/maker-shared';
+import { MAX_STATUS_QUERIES, parseSessionPrUrl, prStatusKey } from '@cindy/maker-shared';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
 import {
   getDataOwnerGeneration,
@@ -38,12 +16,14 @@ import { extractIpcError } from '@/utils/ipcError';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { usePrLinkAdd } from './PrLinkAddScope';
+import { activePrRefs, resolvePrHeaderPlacement } from './prHeaderPlacement';
 import { linkMenuPosition } from './linkInteraction';
 import { openInSidebar } from './messageLinkActions';
 
@@ -72,13 +52,10 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId);
   const triggerRef = useRef<HTMLElement | null>(null);
   const refs = usePrRefsForSession(sessionId ?? '');
-  const { invalidateRemotePrRefs } = usePrActions();
-  const adding = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const { invalidateRemotePrRefs, statusSource } = usePrActions();
   const pr = state ? parseSessionPrUrl(state.url) : null;
-  const activeRefs = refs.filter(
-    (ref) => ref.removedAt == null && ref.associationSource !== 'legacy',
-  );
+  const { busy, begin } = usePrLinkAdd(sessionId, pr ? prStatusKey(pr) : undefined);
+  const activeRefs = activePrRefs(refs);
   const associatedIndex = pr
     ? activeRefs.findIndex((ref) => prStatusKey(ref) === prStatusKey(pr))
     : -1;
@@ -90,7 +67,6 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
       !sessionId ||
       !pr ||
       alreadyAdded ||
-      adding.current ||
       state?.sessionId !== sessionId ||
       !isDataOwnerGenerationCurrent(state.owner)
     )
@@ -98,20 +74,19 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
     const requestSessionId = sessionId;
     const owner = state.owner;
     const input = { sessionId: requestSessionId, action: 'add' as const, url: pr.url };
-    adding.current = true;
-    setBusy(true);
+    const request = begin(prStatusKey(pr));
+    if (!request) return;
+    const current = () => !request.signal.aborted && isDataOwnerGenerationCurrent(owner);
     setState(null);
     try {
       let session = sessionsStore.findById(requestSessionId);
       let deviceId = session?.deviceLinkDeviceId ?? getStickySessionDeviceId(requestSessionId);
       if (!deviceId && !session) {
-        // Absence from the list is not proof of local ownership. Confirm the row
-        // before any write; a missing/disconnected remote task must not fall back.
-        session = await window.electronAPI.localDb.sessions.get(requestSessionId);
+        session = await readLocalSessionInFlight(requestSessionId);
         if (!session) throw new Error('Task unavailable');
         deviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(requestSessionId);
       }
-      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!current()) return;
       let result: unknown;
       if (deviceId) {
         result = await window.electronAPI.deviceLink.invoke(
@@ -123,19 +98,20 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
       } else {
         result = await window.electronAPI.gitContext.managePrRefs(input);
       }
-      if (isDataOwnerGenerationCurrent(owner)) {
-        // Manage returns sorted rows including removed entries, unlike the refs cache.
-        const visible =
-          !Array.isArray(result) ||
-          (result as SessionPrRef[])
-            .filter((ref) => ref.removedAt == null && ref.associationSource !== 'legacy')
-            .slice(0, MAX_STATUS_QUERIES)
-            .some((ref) => prStatusKey(ref) === prStatusKey(pr));
-        if (visible) toast.success(t('chat.markdownRenderer.prAddedToHeader'));
-        else toast.info(t('chat.markdownRenderer.prSavedNotInHeader'));
-      }
+      if (!current()) return;
+      const placement = await resolvePrHeaderPlacement(
+        statusSource,
+        requestSessionId,
+        result,
+        prStatusKey(pr),
+        request.signal,
+      );
+      if (!current()) return;
+      if (placement === 'visible') toast.success(t('chat.markdownRenderer.prAddedToHeader'));
+      else if (placement === 'hidden') toast.info(t('chat.markdownRenderer.prSavedNotInHeader'));
+      else toast.success(t('chat.markdownRenderer.prSaved'));
     } catch (error) {
-      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!current()) return;
       const code = extractIpcError(error)?.code;
       const key =
         code === 'ALREADY_EXISTS'
@@ -151,8 +127,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
                   : 'failed';
       toast.error(t(`ccAgent.gitContext.pr.manage.errors.${key}`));
     } finally {
-      adding.current = false;
-      setBusy(false);
+      request.finish();
     }
   }
 
@@ -205,25 +180,10 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
         if (!open) setState(null);
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <span
-          aria-hidden
-          data-fixed-menu-anchor
-          style={{
-            position: 'fixed',
-            left: state?.x ?? 0,
-            top: state?.y ?? 0,
-            width: 0,
-            height: 0,
-            pointerEvents: 'none',
-          }}
-        />
-      </DropdownMenuTrigger>
+      <DropdownMenuFixedAnchor x={state?.x ?? 0} y={state?.y ?? 0} />
       <DropdownMenuContent
         align="start"
         sideOffset={2}
-        // 同 useFileChipContextMenu:menu portal 到 body 但 React 合成事件仍沿
-        // React 树冒泡,不拦会触发外层元素的 onClick。
         onClick={(e) => e.stopPropagation()}
         onCloseAutoFocus={(event) => {
           event.preventDefault();

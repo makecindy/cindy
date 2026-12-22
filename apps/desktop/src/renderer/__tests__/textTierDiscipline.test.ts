@@ -1,15 +1,3 @@
-/**
- * 文字档位纪律(DESIGN.md §10 规则 6、§7;用户裁决 2026-10-22)。
- *
- * CINDY 的中性文字是一条墨水阶梯,层级只靠档位区分:
- * 1. 占位文字只用占位档(`--text-placeholder` 及其输入框别名),不借三级、说明或次要档——
- *    借来的档比占位档深,读起来像已经填了内容;
- * 2. 中性文字不靠 `opacity-*` 假装层级:同一组 class 里不同时写墨水文字色与静态透明度。
- *    禁用态(DESIGN §4,disabled 60%)和悬停显隐(opacity-0 ↔ 100)不在此列。
- *
- * 判定按真实主题解析:某个颜色 token 在 CINDY 下解析为墨水(浅色黑 / 深色白 + 透明度)
- * 就算中性文字档,不维护手写名单。
- */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 
@@ -23,7 +11,6 @@ import type { Theme } from '../themes/types';
 
 const RENDERER = resolve(__dirname, '..');
 
-/** Tailwind 具名颜色 → token(tailwind.config.ts 里的 HSL 槽位)。 */
 const NAMED: Record<string, string> = {
   foreground: 'foreground',
   'muted-foreground': 'muted-foreground',
@@ -36,7 +23,6 @@ const NAMED: Record<string, string> = {
   'welcome-text': 'welcome-text',
 };
 
-/** 已登记的例外:按文件 + 精确 class 片段匹配,写明理由。 */
 const OPACITY_EXCEPTIONS = [
   {
     file: 'features/right-sidebar/plugins/web-browser/BrowserChrome.tsx',
@@ -51,7 +37,6 @@ function resolveIn(theme: Theme, id: string, depth = 0): string {
   return alias && depth < 10 ? resolveIn(theme, alias, depth + 1) : value;
 }
 
-/** 墨水透明度;不是墨水返回 null。 */
 function inkAlpha(id: string): { light: number; dark: number } | null {
   const light = resolveIn(cindyLight, id);
   const dark = resolveIn(cindyDark, id);
@@ -80,7 +65,6 @@ interface ClassLiteral {
 function classLiterals(): ClassLiteral[] {
   const out: ClassLiteral[] = [];
   for (const file of sourceFiles(RENDERER)) {
-    // 豁免表和诊断使用 `/` 分隔的仓库逻辑路径;实际文件读取仍保留宿主路径。
     const rel = relative(RENDERER, file).split(sep).join('/');
     readFileSync(file, 'utf8')
       .split('\n')
@@ -111,7 +95,7 @@ describe('文字档位纪律(CINDY 墨水阶梯)', () => {
         const match = /^placeholder:(text-.+)$/.exec(className);
         if (!match) continue;
         const token = tokenOf(match[1]);
-        if (token?.startsWith('login-')) continue; // 登录页整族豁免(DESIGN §10/§16)
+        if (token?.startsWith('login-')) continue;
         const alpha = token ? inkAlpha(token) : null;
         if (alpha?.light === placeholder.light && alpha?.dark === placeholder.dark) continue;
         violations.push(`${file}:${line} ${className}`);

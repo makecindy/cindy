@@ -12,12 +12,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 
-/**
- * Runs the speaker filter models (Silero VAD and the voiceprint model) with
- * ONNX Runtime. Feature extraction and gating live in shared TypeScript; this
- * module only loads the two models and runs float32 tensors, one call at a
- * time (calls are serialized on this module's lock).
- */
 class CindySpeakerOnnxModule : Module() {
   private val lock = Any()
   private var sessions: Map<String, OrtSession> = emptyMap()
@@ -26,7 +20,6 @@ class CindySpeakerOnnxModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("CindySpeakerOnnx")
 
-    // Loads (or keeps) both models. Same paths as last time is a no-op.
     AsyncFunction("loadModels") { vadPath: String, embeddingPath: String ->
       synchronized(lock) {
         val wanted = mapOf("vad" to vadPath, "embedding" to embeddingPath)
@@ -41,7 +34,6 @@ class CindySpeakerOnnxModule : Module() {
             }
           }
         } catch (error: Throwable) {
-          // A later model may fail after an earlier native session was opened.
           next.values.forEach { runCatching { it.close() } }
           throw error
         }
@@ -55,9 +47,6 @@ class CindySpeakerOnnxModule : Module() {
       synchronized(lock) { closeSessions() }
     }
 
-    // `packed` holds the little-endian float32 data of every input, in the
-    // order of `names`, each sized by its `dims`. Returns, per output, its dims
-    // and its float32 data as base64.
     AsyncFunction("run") { model: String, names: List<String>, dims: List<List<Int>>, packed: ByteArray ->
       synchronized(lock) {
         val session = sessions[model] ?: throw SpeakerOnnxException("model $model is not loaded")
@@ -98,7 +87,6 @@ class CindySpeakerOnnxModule : Module() {
       }
     }
 
-    // Hex SHA-256 of a downloaded model file, read in chunks.
     AsyncFunction("sha256File") { path: String ->
       val digest = MessageDigest.getInstance("SHA-256")
       File(path.removePrefix("file://")).inputStream().use { input ->

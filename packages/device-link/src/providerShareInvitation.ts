@@ -1,12 +1,8 @@
-/**
- * 供应商分享链接。口令放在 fragment，不进入网页 HTTP 请求；链接里的服务地址只用来在
- * 两个官方区域之间选择，从不直接当作请求目标。
- */
 import { isProviderShareInvitation } from './providerShareApi.js';
 import { sharedTaskInvitationServer, type SharedTaskInvitationApp } from './sharedTaskInvitation.js';
 
 export const PROVIDER_SHARE_INVITATION_PATH = '/provider-share/join';
-export const PROVIDER_SHARE_LINK_TTL_MS = 5 * 60_000;
+export const PROVIDER_SHARE_LINK_TTL_MS = 24 * 60 * 60_000;
 const APPS = new Set(['cindy', 'cindycn', 'cindydev']);
 
 export function buildProviderShareLink(invitation: string, server: string, app: SharedTaskInvitationApp = 'cindy'): string {
@@ -17,11 +13,9 @@ export function buildProviderShareLink(invitation: string, server: string, app: 
 
 export interface ProviderShareInvitationIntent {
   invitation: string;
-  /** Normalized origin + path prefix of the device-link service that issued the link. */
   server: string;
 }
 
-/** Strict custom-scheme handoff: `cindy://provider-share/join?invitation=…&server=…`. */
 export function parseProviderShareInvitationIntent(value: string): ProviderShareInvitationIntent | null {
   if (value.length > 4096) return null;
   try {
@@ -38,7 +32,6 @@ export function parseProviderShareInvitationIntent(value: string): ProviderShare
   }
 }
 
-/** A pasted provider-share link (`https://…/provider-share/join#<token>[?app=…]`). */
 export function parseProviderShareLink(input: string): ProviderShareInvitationIntent | null {
   if (input.length > 8192) return null;
   const links = input.trim().match(/https?:\/\/[^\s<>"'，。！？、（）「」“”‘’[\])]+/g)?.filter((link) => {
@@ -58,10 +51,6 @@ export function parseProviderShareLink(input: string): ProviderShareInvitationIn
   }
 }
 
-/**
- * Which official region issued this link. `servers` maps each official region to its
- * device-link base URL (from the built-in endpoint manifests); anything else is rejected.
- */
 export function providerShareLinkRegion<R extends string>(
   intent: ProviderShareInvitationIntent,
   servers: Readonly<Record<R, string | null | undefined>>,

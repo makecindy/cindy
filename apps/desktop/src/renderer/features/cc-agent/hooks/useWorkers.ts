@@ -1,7 +1,3 @@
-/**
- * useWorkers — 读取 renderer 进程内唯一的 Orca worker 投影。
- */
-
 import { useCallback } from 'react';
 
 import {

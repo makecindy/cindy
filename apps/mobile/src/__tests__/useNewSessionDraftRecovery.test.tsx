@@ -10,7 +10,7 @@ import { useAutoResumeNewSessionDraft, useNewSessionDurableEdit } from '@/sessio
 const outbox = vi.hoisted(() => ({
   records: [] as DurableOutboxRecord[], listeners: new Set<() => void>(),
   ready: vi.fn(), claim: vi.fn(), release: vi.fn(), find: vi.fn(), merge: vi.fn(),
-  saveEdit: vi.fn(),
+  saveEdit: vi.fn(), findFailed: vi.fn(), returnToEdit: vi.fn(), recoverComposer: vi.fn(async () => {}),
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
   getCurrentMobileOutboxRecords: () => outbox.records,
@@ -25,11 +25,14 @@ vi.mock('@/session/mobileDurableOutbox', () => ({
 vi.mock('@/session/newSessionCreation', () => ({
   completeNewSessionDurableEdit: outbox.claim,
   findNewSessionEditDraft: outbox.find,
+  findFailedCreationForEditor: outbox.findFailed,
+  recoverSavedCreationComposer: outbox.recoverComposer,
   subscribeNewSessionCreationTasks: (listener: () => void) => {
     outbox.listeners.add(listener);
     return () => outbox.listeners.delete(listener);
   },
 }));
+vi.mock('@/session/returnNewSessionToEdit', () => ({ returnNewSessionToEdit: outbox.returnToEdit }));
 vi.mock('@/session/mergeNewSessionEditFollowUps', () => ({ mergeNewSessionEditFollowUps: outbox.merge }));
 vi.mock('@/session/persistNewSessionCreationDraft', () => ({ persistNewSessionDraftEdit: outbox.saveEdit }));
 type EditProps = Omit<Parameters<typeof useNewSessionDurableEdit>[0], 'onRestore'>;
@@ -47,7 +50,7 @@ function Editor(props: EditProps) {
 }
 function BlankForm(props: ResumeProps) {
   const [route, setRoute] = useState('');
-  useAutoResumeNewSessionDraft({ ...props, onResume: params => setRoute(`${params.deviceId}/${params.recoverySessionId}`) });
+  useAutoResumeNewSessionDraft({ ...props, onResume: params => setRoute(`${params.deviceId}/${params.recoverySessionId ?? params.editSessionId}`) });
   return <span>{route}</span>;
 }
 let root: Root;
@@ -81,6 +84,8 @@ beforeEach(() => {
       draft: { agentKind: 'codex', workspaceKind: 'dialogue', model: 'model', effort: 'medium',
         permissionMode: 'auto', workingDir: '', providerId: 'openai', fastMode: false, firstMessage: 'Saved draft' } },
   }];
+  outbox.findFailed.mockReset();
+  outbox.returnToEdit.mockReset();
   outbox.find.mockReset().mockImplementation(() => outbox.records[0]);
   outbox.merge.mockReset().mockImplementation(async () => outbox.records[0]);
   outbox.saveEdit.mockReset().mockImplementation(async (record, change) => ({
@@ -88,7 +93,7 @@ beforeEach(() => {
   }));
   edit = { sessionId: 'task', deviceId: 'device', owner, hasInput: () => hasInput, leaveForeignRecovery: () => false, onEdited: vi.fn() };
   hasInput = false;
-  resume = { enabled: true, deviceId: 'device', workingDir: '/repo', owner, hasInput: () => hasInput };
+  resume = { enabled: true, deviceId: 'device', workingDir: '/repo', owner, hasInput: () => hasInput, onError: vi.fn() };
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -98,6 +103,21 @@ afterEach(() => {
   container.remove();
   setMobileAuthOwner(null);
   actEnvironment.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
+});
+
+it.each([false, true])('opens a live failed draft only while the new form is empty (new input: %s)', async typed => {
+  outbox.findFailed.mockReturnValue({ sessionId: 'warm', startedAt: 2 });
+  let finish!: () => void;
+  outbox.returnToEdit.mockImplementation(({ onReady }) => new Promise<void>(resolve => {
+    finish = () => { onReady({ deviceId: 'device', editSessionId: 'warm' }); resolve(); };
+  }));
+  await renderBlank();
+  await act(async () => ready());
+  await notify();
+  expect(outbox.returnToEdit).toHaveBeenCalledOnce();
+  hasInput = typed;
+  await act(async () => finish());
+  expect(container.textContent).toBe(typed ? '' : 'device/warm');
 });
 
 it('restores text and the saved failure once, preserving edits across renders and notifications', async () => {
@@ -223,8 +243,6 @@ it('uses the latest device after a route change while storage is pending', async
   expect(outbox.listeners.size).toBe(0);
 });
 
-// Cold recovery now waits for queued messages to join the draft. That await
-// must not restore stale content, swallow a write failure, or claim twice.
 it.each(['storage', 'merge'] as const)('preserves input entered while waiting for %s and leaves the saved draft unclaimed', async waitingFor => {
   const saved = outbox.records[0];
   let finish!: (record: DurableOutboxRecord) => void;
@@ -237,12 +255,10 @@ it.each(['storage', 'merge'] as const)('preserves input entered while waiting fo
   expect(outbox.claim).not.toHaveBeenCalled();
   expect(outbox.saveEdit).not.toHaveBeenCalled();
   expect(outbox.records).toEqual([saved]);
-  // Clearing the protection later cannot restart this abandoned restoration.
   hasInput = false;
   await notify();
   expect(container.textContent).toBe('New inputEdit');
   expect(outbox.claim).not.toHaveBeenCalled();
-  // A separate blank form can still recover the saved record.
   await act(async () => root.render(null));
   await renderEdit();
   expect(container.textContent).toBe('Saved draftModel unavailableEdit');
@@ -277,7 +293,6 @@ it.each(['complete', 'unmount', 'owner-switch', 'save-fails', 'prepared', 'resum
   },
 );
 
-// #6281: leaving during a delete must not let a blank form claim the old revision.
 it.each(['edited', 'cleared', 'failed'] as const)('keeps the edit claim through pending persistence: %s', async outcome => {
   let claimed = false;
   outbox.claim.mockImplementation(() => {
@@ -311,7 +326,6 @@ it.each(['edited', 'cleared', 'failed'] as const)('keeps the edit claim through 
   }
 });
 
-// Unit: a share for another screen must not claim this form or suppress recovery.
 it.each([undefined, 'device/task', 'companion/task', 'new'])(
   'only protects the new-task draft for its selected share destination: %s', async destination => {
     const received = { current: false };
@@ -319,7 +333,6 @@ it.each([undefined, 'device/task', 'companion/task', 'new'])(
     await renderBlank();
     markNewSessionIncomingShare({}, received);
     if (destination) markNewSessionIncomingShare({ destination }, received);
-    // Cancellation or successful handoff removes the global batch.
     markNewSessionIncomingShare(null, received);
     await act(async () => ready());
     await notify();

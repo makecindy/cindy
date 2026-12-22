@@ -5,10 +5,9 @@ import type { TabKindHostContext } from '../../types';
 
 const mocks = vi.hoisted(() => ({ navigate: vi.fn(), invoke: vi.fn(), subscribe: vi.fn(), pin: vi.fn(), confirm: vi.fn(), archive: vi.fn(), status: vi.fn(), merge: vi.fn(), cache: vi.fn(), closeTab: vi.fn(), clearDraft: vi.fn(), discardDraft: vi.fn(), detached: false, t: (key: string) => key }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
-// Match the stable translation callback; changing it on every render restarts the metadata read.
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({ CCAgentSessionView: (props: { sessionIdProp: string; sessionSnapshotProp: unknown; draftKeyProp?: string; awaitingSessionCreation?: boolean; creationFailed?: boolean }) => <div data-testid="editor">{JSON.stringify(props)}</div> }));
-vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, getDeviceName: () => 'Host' } }));
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceId: () => undefined, remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, getDeviceName: () => 'Host' } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
 vi.mock('@/hooks/useWindowVisible', () => ({ useWindowVisible: () => true, useDocumentVisible: () => true }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() } }));
@@ -16,11 +15,18 @@ vi.mock('@/lib/composerDraftStore', () => ({ clearDraft: mocks.clearDraft, disca
 vi.mock('@/lib/sessionService', () => ({ setStatus: mocks.status }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => mocks.detached }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }), isDataOwnerGenerationCurrent: () => true, isDataOwnerPushCurrent: () => true }));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }), isDataOwnerGenerationCurrent: () => true, isDataOwnerPushCurrent: () => true, subscribeDataOwnerGeneration: () => () => {} }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
 vi.mock('../../lib/mergeSidebarWindowBack', () => ({ mergeSidebarWindowBack: mocks.merge }));
 vi.mock('../../store', () => ({ closeTab: mocks.closeTab }));
 import type { Session } from '@/lib/ccAgent.types';
+import {
+  addSessionAttention,
+  clearSessionAttention,
+  getSessionAttentionKind,
+  isManualUnreadHeld,
+  markSessionUnread,
+} from '@/lib/sessionAttentionStore';
 import { SideChatTabBody } from './SideChatTabBody';
 import {
   __resetPendingSideChatsForTest,
@@ -31,10 +37,6 @@ import {
   resolvePendingSideChat,
 } from './pendingSideChat';
 
-// Unit regression (2026-10-25): opening a side-chat tab used to show only a navigation
-// button. Mount the production panel with one local/remote child and verify it exposes
-// the shared editor in place. The previous tests explicitly required a second navigation.
-// Remote metadata/patch ordering, visibility and deletion must still gate that editor.
 describe('side chat panel lifecycle', () => {
   let close: (() => Promise<boolean>) | null;
   const ctx = { sessionId: 'parent', tabId: 'tab', setCloseInterceptor: (fn: () => Promise<boolean>) => { close = fn; return () => { close = null; }; } } as unknown as TabKindHostContext;
@@ -88,7 +90,6 @@ describe('side chat panel lifecycle', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // Unit: a recovered linked tab derives the dialog from persisted metadata.
   it('deduplicates linked close confirmation and submits the owning parent', async () => {
     vi.mocked(window.electronAPI.localDb.sessions.get).mockResolvedValue({
       id: 'child', parentSessionId: 'parent', source: 'desktop', sideChatPromoted: true, orcaRole: 'lead', status: 'active',
@@ -103,8 +104,6 @@ describe('side chat panel lifecycle', () => {
     expect(mocks.status).not.toHaveBeenCalled();
   });
 
-  // Unit: the real mounted remote panel must distinguish a missing role from an
-  // explicit end. A promotion push can arrive before the initial metadata read.
   it('opens the same remote conversation after collaboration ends and restores reveal when it restarts', async () => {
     let resolve!: (value: unknown) => void;
     mocks.invoke.mockReturnValueOnce(new Promise(done => { resolve = done; }));
@@ -150,7 +149,6 @@ describe('side chat panel lifecycle', () => {
     expect(mocks.status).toHaveBeenCalledExactlyOnceWith('child', 'deleted', { kind: 'device-link', deviceId: 'host' }, undefined, 'side-chat');
   });
 
-  // Unit: a lost delete race must stop and get consent before any archive write.
   it('confirms the archive when a guarded delete finds that the task has since linked', async () => {
     await act(async () => { render(<SideChatTabBody state={{ sessionId: 'child', deviceId: 'host' }} ctx={ctx} active />); });
     const linked = { id: 'child', parentSessionId: 'parent', sideChatPromoted: true, orcaRole: 'lead', status: 'active' };
@@ -192,8 +190,6 @@ describe('side chat panel lifecycle', () => {
     expect(mocks.invoke.mock.calls.some(([, channel]) => channel === 'local-db:sessions:patch-meta')).toBe(false);
   });
 
-  // Unit: explicitly unsupported and unknown outcomes both keep the tab. A later
-  // explicit attempt sends the same scoped request, never an unguarded update.
   it.each(['[INVALID_PARAMS] field not allowed in patch-meta: archiveSideChatParentId', 'timed out'])(
     'preserves the remote follow-up and retries only after another click (%s)', async failure => {
       mocks.invoke.mockImplementation(async (_device, channel) => {
@@ -227,8 +223,6 @@ describe('side chat panel lifecycle', () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
-  // Unit: optimistic pending side chat must mount the editor immediately and keep
-  // the same mounted instance + draftKey when the host returns the forked child.
   it.each([null, 'host'])('mounts immediately while pending and keeps the same editor instance on resolution (%s)', async deviceId => {
     const draftKey = 'side-chat-pending:1';
     registerPendingSideChat({
@@ -250,7 +244,6 @@ describe('side chat panel lifecycle', () => {
       creationFailed: false,
     });
 
-    // patchTabState paints the new tab metadata before the write is accepted.
     rerender(<SideChatTabBody state={{ sessionId: 'child', deviceId }} ctx={ctx} active />);
     expect(screen.getByTestId('editor')).toBe(initialEditor);
     expect(JSON.parse(initialEditor.textContent!)).toMatchObject({
@@ -305,5 +298,61 @@ describe('side chat panel lifecycle', () => {
     expect(mocks.clearDraft).toHaveBeenCalledWith(draftKey);
     expect(mocks.discardDraft).not.toHaveBeenCalled();
     expect(getPendingSideChat('tab')).toBeUndefined();
+  });
+
+  it('enables focusComposerOnOpen only after a pending side-chat becomes visible, and never for restored tabs', () => {
+    const draftKey = 'side-chat-pending:3';
+    registerPendingSideChat({
+      tabId: 'tab',
+      draftKey,
+      parentSessionId: 'parent',
+      deviceId: null,
+      previewSession: buildPreviewSideChatSession('parent', null, draftKey, null),
+      status: 'creating',
+      childSession: null,
+      hasTransferredAttachments: false,
+    });
+    const { rerender } = render(
+      <SideChatTabBody state={{ sessionId: null, deviceId: null }} ctx={ctx} active shellVisible={false} />,
+    );
+    expect(JSON.parse(screen.getByTestId('editor').textContent!)).toMatchObject({
+      disableAutofocus: true,
+      focusComposerOnOpen: false,
+    });
+
+    rerender(<SideChatTabBody state={{ sessionId: null, deviceId: null }} ctx={ctx} active shellVisible />);
+    expect(JSON.parse(screen.getByTestId('editor').textContent!)).toMatchObject({
+      disableAutofocus: false,
+      focusComposerOnOpen: true,
+    });
+
+    cleanup();
+    const restoredCtx = { ...ctx, tabId: 'restored-tab' };
+    render(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={restoredCtx} active shellVisible />);
+    expect(JSON.parse(screen.getByTestId('editor').textContent!)).toMatchObject({
+      disableAutofocus: false,
+      focusComposerOnOpen: false,
+    });
+  });
+
+  it('passively clears unread promoted side-chat attention when visible and holds manual unread until hidden', async () => {
+    addSessionAttention('child', 'done');
+    expect(getSessionAttentionKind('child')).toBe('done');
+    const view = render(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    expect(getSessionAttentionKind('child')).toBeUndefined();
+
+    act(() => {
+      markSessionUnread('child');
+    });
+    expect(getSessionAttentionKind('child')).toBe('done');
+    expect(isManualUnreadHeld('child')).toBe(true);
+
+    view.rerender(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active={false} />);
+    expect(isManualUnreadHeld('child')).toBe(false);
+    expect(getSessionAttentionKind('child')).toBe('done');
+
+    view.rerender(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    expect(getSessionAttentionKind('child')).toBeUndefined();
+    clearSessionAttention('child', { intent: 'explicit' });
   });
 });

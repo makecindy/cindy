@@ -1,10 +1,5 @@
-/**
- * 供应商组与供应商分享之间的接线(组所在电脑这一边)：
- *  - 转分享(provider-sharing.md §4.3)：组里分享来的电脑的主人逐人同意本机分享出去的人，结果按账号放在内存里
- *    (reshare.ts)；组或分享的人变化时重新报给那台；
- *  - 原分享被删除或已退出(provider-groups.md §3)：已收到的分享名单完整可信时，把组里指向它的电脑移出组。
- * 两者都只看本机自己的组；按调用时的账号转发，换账号后另起一份。
- */
+import { desktopProvidersPaused, requireProviderIdle } from './writeBarrierCore.js';
+import { withDesktopSubscriptionWriter } from '../subscription-accounts/quotaWriterCore.js';
 import { REMOTE_AGENT_CHANNEL, parseRemoteAgentCaps } from '@cindy/device-link';
 
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -19,7 +14,6 @@ import {
 } from '../device-link/providerShareGuest.js';
 import { getProviderShareHostLoadedSnapshot, onProviderShareHostChanged } from '../device-link/providerShareHost.js';
 import { createLogger } from '../logger.js';
-import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { pruneProviderGroupBindings } from './bindings.desktop.js';
 import { pruneRemovedShareMembers, recordShareHosts } from './removedShares.js';
 import { createProviderGroupReshare, type ProviderGroupReshare } from './reshare.js';
@@ -50,6 +44,7 @@ function reshareForActiveOwner(): ProviderGroupReshare {
     return reply.result;
   };
   const reshare = createProviderGroupReshare({
+    withWriter: withDesktopSubscriptionWriter,
     listGroups: () => (isCurrent() ? listProviderGroups() : {}),
     ownedShares: () => (isCurrent() ? getProviderShareHostLoadedSnapshot() : null),
     pendingCleanups: () => (isCurrent() ? listProviderGroupReshareCleanups() : {}),
@@ -70,9 +65,14 @@ function reshareForActiveOwner(): ProviderGroupReshare {
     invoke,
     changed: () => {
       if (!isCurrent()) return;
+      let changed = false;
       for (const [providerId, config] of Object.entries(listProviderGroups())) {
-        if (config.members.some((member) => member.kind === 'share')) broadcastChanged(providerId);
+        if (config.members.some((member) => member.kind === 'share')) {
+          broadcastChanged(providerId);
+          changed = true;
+        }
       }
+      if (changed) tapWindowBroadcast(PROVIDER_GROUP_IPC.CHANGED, {});
     },
     now: () => Date.now(),
     log,
@@ -81,48 +81,57 @@ function reshareForActiveOwner(): ProviderGroupReshare {
   return reshare;
 }
 
-/** 转分享：给 guestRelay、设置页与组的变化用的门面(每次按当前账号转发)。 */
 export const providerGroupReshare = {
   allows: (agentDeviceId: string, reshareKey: string | undefined) => reshareForActiveOwner().allows(agentDeviceId, reshareKey),
   needsUpdate: (agentDeviceId: string) => reshareForActiveOwner().needsUpdate(agentDeviceId),
   summary: (providerId: string, agentDeviceId: string) => reshareForActiveOwner().summary(providerId, agentDeviceId),
-  kick: (reason: string) => reshareForActiveOwner().kick(reason),
-  refreshIfStale: () => reshareForActiveOwner().refreshIfStale(),
+  kick: (reason: string) => { if (!desktopProvidersPaused()) reshareForActiveOwner().kick(reason); },
+  refreshIfStale: () => { if (!desktopProvidersPaused()) reshareForActiveOwner().refreshIfStale(); },
   noteDenied: (agentDeviceId: string, reshareKey: string) => reshareForActiveOwner().noteDenied(agentDeviceId, reshareKey),
 };
 
 let registered = false;
 let pruning: Promise<void> | null = null;
 
+requireProviderIdle('reshare', () => {
+  if (pruning) throw new Error('[PRECONDITION_FAILED] Reshare pruning is still running');
+}, () => {
+  const previous = current;
+  previous?.reshare.stop();
+  current = null;
+  return () => {
+    if (previous?.owner === activeOwnerScopeKey()) providerGroupReshare.kick('resume');
+  };
+});
+
 function groupChanged(providerId: string): void {
   broadcastChanged(providerId);
-  // 同账号其他电脑的模型列表按本机目录里的组摘要收起组内电脑：组变化后让它们重读目录。
-  tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {});
+  tapWindowBroadcast(PROVIDER_GROUP_IPC.CHANGED, { refreshProviders: true });
 }
 
 function pruneSoon(): void {
-  if (pruning) return;
-  pruning = pruneRemovedShareMembers({
+  if (pruning || desktopProvidersPaused()) return;
+  pruning = withDesktopSubscriptionWriter(() => pruneRemovedShareMembers({
     confirmedShareIds: getConfirmedReceivedShareIds,
     listGroups: listProviderGroups,
     writeGroup: writeProviderGroup,
     pruneBindings: pruneProviderGroupBindings,
     ownerKey: activeOwnerScopeKey,
     changed: groupChanged,
-  }).then((removed) => {
+  })).then((removed) => {
     if (removed.length > 0) {
       log.info('provider group: removed computers whose share is gone', { count: removed.length });
       providerGroupReshare.kick('share-removed');
     }
   }).catch((error: unknown) => {
     log.warn('provider group: removing gone shares failed', { error: error instanceof Error ? error.message : String(error) });
-  }).then(() => recordShareHosts({
+  }).then(() => withDesktopSubscriptionWriter(() => recordShareHosts({
     shareHosts: () => new Map(getReceivedShares().map((share) => [share.shareId, share.hostDeviceId])),
     listGroups: listProviderGroups,
     updateGroup: updateProviderGroup,
     ownerKey: activeOwnerScopeKey,
     changed: groupChanged,
-  })).then((updated) => {
+  }))).then((updated) => {
     if (updated.length > 0) log.info('provider group: recorded the computers of shared-in members', { count: updated.length });
   }).catch((error: unknown) => {
     log.warn('provider group: recording shared-in computers failed', { error: error instanceof Error ? error.message : String(error) });
@@ -131,7 +140,6 @@ function pruneSoon(): void {
   });
 }
 
-/** 启动时接上：分享快照与已收到的分享变化时，重新报转分享、移出已不在的分享。 */
 export function registerProviderGroupReshare(): void {
   if (registered) return;
   registered = true;

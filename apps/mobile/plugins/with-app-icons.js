@@ -6,8 +6,6 @@ const {
   IOSConfig,
 } = require("@expo/config-plugins");
 
-// The icon choices and their 1024px artwork are shared with Desktop; see
-// packages/maker-shared/app-icons/README.md.
 const SOURCE_DIR = path.join(
   __dirname,
   "..",
@@ -18,7 +16,6 @@ const SOURCE_DIR = path.join(
   "app-icons",
 );
 
-/** Alternate icons to compile: every manifest entry that has artwork. */
 function readAlternateIcons(sourceDir = SOURCE_DIR) {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(sourceDir, "manifest.json"), "utf8"),
@@ -26,7 +23,6 @@ function readAlternateIcons(sourceDir = SOURCE_DIR) {
   return manifest.icons
     .filter((icon) => icon.artwork)
     .map((icon) => ({
-      // Must match appIconAlternateName() in @cindy/maker-shared.
       name: `AppIcon-${icon.id}`,
       light: path.join(sourceDir, icon.artwork.light),
       dark: icon.artwork.dark ? path.join(sourceDir, icon.artwork.dark) : null,
@@ -44,7 +40,6 @@ function iconSetContents(icon) {
   return {
     images: [
       image("light.png"),
-      // iOS 18+ shows this when the home screen is dark; older systems ignore it.
       ...(icon.dark
         ? [image("dark.png", [{ appearance: "luminosity", value: "dark" }])]
         : []),
@@ -53,7 +48,6 @@ function iconSetContents(icon) {
   };
 }
 
-/** Write one .appiconset per alternate icon into the app's asset catalog. */
 function writeIconSets(catalogDir, icons) {
   for (const icon of icons) {
     const setDir = path.join(catalogDir, `${icon.name}.appiconset`);
@@ -68,11 +62,6 @@ function writeIconSets(catalogDir, icons) {
   }
 }
 
-/**
- * iOS alternate app icons for Settings > Appearance > App icon. actool only
- * compiles icon sets named in ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES,
- * and then adds CFBundleAlternateIcons to the built Info.plist itself.
- */
 function withAppIcons(config) {
   const icons = readAlternateIcons();
   config = withDangerousMod(config, [
@@ -96,7 +85,6 @@ function withAppIcons(config) {
     const names = icons.map((icon) => icon.name).join(" ");
     const configurations = mod.modResults.pbxXCBuildConfigurationSection();
     for (const entry of Object.values(configurations)) {
-      // Only the app target has a primary icon; extensions are left alone.
       if (entry?.buildSettings?.ASSETCATALOG_COMPILER_APPICON_NAME === undefined)
         continue;
       entry.buildSettings.ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = `"${names}"`;

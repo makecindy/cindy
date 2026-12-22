@@ -1,3 +1,4 @@
+import { createSingleFlightFlusher, type SingleFlightFlusher } from '../streamingFlush.js';
 import type { StreamingTextHandle } from '../types.js';
 import type { chunkDiscordFinalText } from './chunk.js';
 import type { markdownToDiscord } from './markdown.js';
@@ -26,16 +27,24 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
 
   private buffer = '';
   private flushed = '';
-  private pending: ReturnType<typeof setTimeout> | null = null;
-  private inFlight: Promise<void> | null = null;
   private done = false;
   private extraImageAbsPaths: string[] = [];
+  private readonly flusher: SingleFlightFlusher;
 
   private constructor(
     messageId: string,
     private readonly deps: Parameters<typeof startStreaming>[0],
   ) {
     this.messageId = messageId;
+    this.flusher = createSingleFlightFlusher({
+      throttleMs: UPDATE_THROTTLE_MS,
+      isActive: () => !this.done,
+      hasChanges: () =>
+        this.buffer !== this.flushed &&
+        this.buffer.trim().length > 0 &&
+        this.buffer.length <= INTERMEDIATE_EDIT_LIMIT,
+      run: () => this.flushIntermediate(),
+    });
   }
 
   static async create(
@@ -49,13 +58,13 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
   append(delta: string): void {
     if (this.done) return;
     this.buffer += delta;
-    this.scheduleFlush();
+    this.flusher.markDirty();
   }
 
   replace(fullText: string): void {
     if (this.done) return;
     this.buffer = fullText;
-    this.scheduleFlush();
+    this.flusher.markDirty();
   }
 
   addExtraImageAbsPath(absPath: string): void {
@@ -65,23 +74,15 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
 
   close(): void {
     this.done = true;
-    this.clearPending();
+    this.flusher.cancel();
   }
 
   async finalize(finalText: string): Promise<void> {
     if (this.done) return;
     this.done = true;
-    this.clearPending();
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-        /* swallow */
-      }
-    }
+    const draining = this.flusher.drain();
+    if (draining) await draining;
 
-    // 正文图与 tool_result 账本图按 absPath 去重——同一张图两个来源都到场时
-    // (ghost 读文档 xdt_media_inline 内联场景)只上传一份。
     const imageAbsPaths = [...this.extraImageAbsPaths];
     const seenAbsPaths = new Set(imageAbsPaths);
     const { text, imageUrls } = this.deps.markdownToDiscord(finalText);
@@ -93,7 +94,6 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
         seenAbsPaths.add(absPath);
         imageAbsPaths.push(absPath);
       } catch {
-        /* best-effort */
       }
     }
 
@@ -115,10 +115,6 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
     }
   }
 
-  /**
-   * 终稿首条：优先就地编辑占位消息；编辑不了（消息对象已失效、连接重建后拿不到、频道里
-   * 没有读取历史权限等）就改发新消息，绝不让最终回复静默丢失。占位消息尽力撤掉。
-   */
   private async settleFirstMessage(text: string): Promise<void> {
     try {
       await this.deps.edit(this.messageId, text);
@@ -128,42 +124,9 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
     }
   }
 
-  private scheduleFlush(): void {
-    if (this.pending || this.done) return;
-    this.pending = setTimeout(() => {
-      this.pending = null;
-      void this.flushIntermediate();
-    }, UPDATE_THROTTLE_MS);
-  }
-
   private async flushIntermediate(): Promise<void> {
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-        /* swallow */
-      }
-    }
-    if (this.done || this.buffer === this.flushed) return;
-    if (this.buffer.length > INTERMEDIATE_EDIT_LIMIT) return;
-
     const next = this.buffer;
-    this.inFlight = (async () => {
-      try {
-        await this.deps.edit(this.messageId, next);
-        this.flushed = next;
-      } catch {
-        /* retry on the next scheduled flush */
-      } finally {
-        this.inFlight = null;
-      }
-    })();
-    await this.inFlight;
-  }
-
-  private clearPending(): void {
-    if (!this.pending) return;
-    clearTimeout(this.pending);
-    this.pending = null;
+    await this.deps.edit(this.messageId, next);
+    this.flushed = next;
   }
 }

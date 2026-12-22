@@ -231,4 +231,251 @@ describe('RsbWebviewNetwork', () => {
       vi.useRealTimers();
     }
   });
+
+  it('bounds requests and responses maps to MAX_REQUESTS under high volume and clears inFlight on debugger detach', async () => {
+    const harness = networkHarness();
+    const network = new RsbWebviewNetwork({ warn: vi.fn() });
+    await network.observe(harness.wc);
+
+    for (let i = 0; i < 1500; i += 1) {
+      harness.emit('message', 'Network.requestWillBeSent', {
+        requestId: `unfinished-${i}`,
+        type: 'XHR',
+        request: { method: 'GET', url: `https://example.test/stream/${i}` },
+      });
+    }
+    for (let i = 0; i < 1000; i += 1) {
+      harness.emit('message', 'Network.responseReceived', {
+        requestId: `orphan-${i}`,
+        response: { url: `https://example.test/orphan/${i}`, status: 200 },
+      });
+    }
+
+    const states = (network as unknown as {
+      states: Map<unknown, { requests: unknown[]; byRequestId: Map<string, unknown>; inFlight: Set<string>; responses: Map<string, unknown> }>;
+    }).states;
+    const state = states.get(harness.wc);
+    expect(state).toBeDefined();
+    expect(state!.requests).toHaveLength(500);
+    expect(state!.byRequestId.size).toBe(500);
+    expect(state!.responses.size).toBe(500);
+    expect(state!.responses.has('orphan-0')).toBe(false);
+    expect(state!.responses.has('orphan-999')).toBe(true);
+
+    harness.emit('detach');
+    expect(state!.inFlight.size).toBe(0);
+    network.dispose();
+  });
+
+  it('preserves an in-flight tracked response when orphan responses overflow MAX_REQUESTS', async () => {
+    const harness = networkHarness();
+    const network = new RsbWebviewNetwork({ warn: vi.fn() });
+    await network.observe(harness.wc);
+
+    const pendingBody = network.readResponseBody(harness.wc, {
+      url: '/api/slow',
+      timeoutMs: 1_000,
+    });
+    await Promise.resolve();
+
+    harness.emit('message', 'Network.requestWillBeSent', {
+      requestId: 'slow-1',
+      type: 'XHR',
+      request: { method: 'GET', url: 'https://example.test/api/slow' },
+    });
+    harness.emit('message', 'Network.responseReceived', {
+      requestId: 'slow-1',
+      response: { url: 'https://example.test/api/slow', status: 200 },
+    });
+
+    for (let i = 0; i < 600; i += 1) {
+      harness.emit('message', 'Network.responseReceived', {
+        requestId: `orphan-burst-${i}`,
+        response: { url: `https://example.test/orphan/${i}`, status: 200 },
+      });
+    }
+
+    const states = (network as unknown as {
+      states: Map<unknown, { responses: Map<string, unknown> }>;
+    }).states;
+    const state = states.get(harness.wc)!;
+    expect(state.responses.size).toBe(500);
+    expect(state.responses.has('slow-1')).toBe(true);
+
+    harness.emit('message', 'Network.loadingFinished', { requestId: 'slow-1' });
+    await expect(pendingBody).resolves.toMatchObject({
+      url: 'https://example.test/api/slow',
+      body: '{"ok":true}',
+    });
+    network.dispose();
+  });
+
+  it('tracks live requests exactly across history trimming, >500 bursts, redirects, and orphan completions', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = networkHarness();
+      const network = new RsbWebviewNetwork({ warn: vi.fn() });
+      await network.observe(harness.wc);
+
+      harness.emit('message', 'Network.requestWillBeSent', {
+        requestId: 'slow-aged-out',
+        type: 'XHR',
+        request: { method: 'GET', url: 'https://example.test/slow' },
+      });
+      for (let i = 0; i < 520; i += 1) {
+        const id = `fast-${i}`;
+        harness.emit('message', 'Network.requestWillBeSent', {
+          requestId: id,
+          type: 'Fetch',
+          request: { method: 'GET', url: `https://example.test/fast/${i}` },
+        });
+        harness.emit('message', 'Network.loadingFinished', { requestId: id });
+      }
+
+      let idleSettled = false;
+      const waitingHistoryRing = network
+        .waitForIdle(harness.wc, { timeoutMs: 2_000, idleMs: 100 })
+        .then(() => {
+          idleSettled = true;
+        });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(idleSettled).toBe(false);
+
+      harness.emit('message', 'Network.loadingFinished', { requestId: 'slow-aged-out' });
+      await vi.advanceTimersByTimeAsync(200);
+      await waitingHistoryRing;
+      expect(idleSettled).toBe(true);
+
+      for (let i = 0; i < 501; i += 1) {
+        harness.emit('message', 'Network.requestWillBeSent', {
+          requestId: `burst-${i}`,
+          type: 'Fetch',
+          request: { method: 'GET', url: `https://example.test/burst/${i}` },
+        });
+      }
+      harness.emit('message', 'Network.requestWillBeSent', {
+        requestId: 'burst-0',
+        type: 'Fetch',
+        request: { method: 'GET', url: 'https://example.test/burst/0-redirected' },
+      });
+      harness.emit('message', 'Network.loadingFinished', { requestId: 'pre-observe-orphan' });
+      for (let i = 1; i < 501; i += 1) {
+        harness.emit('message', 'Network.loadingFinished', { requestId: `burst-${i}` });
+      }
+
+      let burstSettled = false;
+      const waitingBurst = network
+        .waitForIdle(harness.wc, { timeoutMs: 2_000, idleMs: 100 })
+        .then(() => {
+          burstSettled = true;
+        });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(burstSettled).toBe(false);
+
+      harness.emit('message', 'Network.loadingFinished', { requestId: 'burst-0' });
+      await vi.advanceTimersByTimeAsync(200);
+      await waitingBurst;
+      expect(burstSettled).toBe(true);
+      network.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps freshly finished aged-out responses ahead of orphans, drops failed responses, and rejects waits on debugger detach', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = networkHarness();
+      const network = new RsbWebviewNetwork({ warn: vi.fn() });
+      await network.observe(harness.wc);
+
+      const pendingBody = network.readResponseBody(harness.wc, {
+        url: '/api/aged-slow',
+        timeoutMs: 2_000,
+      });
+      await Promise.resolve();
+
+      harness.emit('message', 'Network.requestWillBeSent', {
+        requestId: 'aged-slow',
+        type: 'XHR',
+        request: { method: 'GET', url: 'https://example.test/api/aged-slow' },
+      });
+      harness.emit('message', 'Network.responseReceived', {
+        requestId: 'aged-slow',
+        response: { url: 'https://example.test/api/aged-slow', status: 200 },
+      });
+      for (let i = 0; i < 505; i += 1) {
+        const id = `fast-ok-${i}`;
+        harness.emit('message', 'Network.requestWillBeSent', {
+          requestId: id,
+          type: 'Fetch',
+          request: { method: 'GET', url: `https://example.test/ok/${i}` },
+        });
+        harness.emit('message', 'Network.responseReceived', {
+          requestId: id,
+          response: { url: `https://example.test/ok/${i}`, status: 200 },
+        });
+        harness.emit('message', 'Network.loadingFinished', { requestId: id });
+      }
+
+      harness.emit('message', 'Network.requestWillBeSent', {
+        requestId: 'aborted-1',
+        type: 'XHR',
+        request: { method: 'GET', url: 'https://example.test/aborted' },
+      });
+      harness.emit('message', 'Network.responseReceived', {
+        requestId: 'aborted-1',
+        response: { url: 'https://example.test/aborted', status: 200 },
+      });
+      harness.emit('message', 'Network.loadingFailed', {
+        requestId: 'aborted-1',
+        errorText: 'net::ERR_ABORTED',
+      });
+
+      const states = (network as unknown as {
+        states: Map<unknown, { responses: Map<string, unknown> }>;
+      }).states;
+      const state = states.get(harness.wc)!;
+      expect(state.responses.has('aborted-1')).toBe(false);
+
+      harness.emit('message', 'Network.loadingFinished', { requestId: 'aged-slow' });
+      harness.emit('message', 'Network.responseReceived', {
+        requestId: 'orphan-after-finish',
+        response: { url: 'https://example.test/orphan-after', status: 200 },
+      });
+      expect(state.responses.size).toBe(500);
+      expect(state.responses.has('aged-slow')).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(150);
+      await expect(pendingBody).resolves.toMatchObject({
+        url: 'https://example.test/api/aged-slow',
+        body: '{"ok":true}',
+      });
+
+      harness.emit('message', 'Network.requestWillBeSent', {
+        requestId: 'still-loading',
+        type: 'XHR',
+        request: { method: 'GET', url: 'https://example.test/still-loading' },
+      });
+      const idleWhileDetaching = network.waitForIdle(harness.wc, {
+        timeoutMs: 2_000,
+        idleMs: 100,
+      });
+      const bodyWhileDetaching = network.readResponseBody(harness.wc, {
+        url: '/never-arrives',
+        timeoutMs: 2_000,
+      });
+      const idleRejected = expect(idleWhileDetaching).rejects.toThrow('network monitor detached');
+      const bodyRejected = expect(bodyWhileDetaching).rejects.toThrow('network monitor detached');
+      await Promise.resolve();
+
+      harness.emit('detach');
+      await vi.advanceTimersByTimeAsync(200);
+      await idleRejected;
+      await bodyRejected;
+      network.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

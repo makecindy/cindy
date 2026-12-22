@@ -48,14 +48,6 @@ interface ActiveSessionDrag {
 const DEFAULT_INTERVAL_MS = 16;
 const DEFAULT_MAX_DURATION_MS = 30_000;
 
-/**
- * Drives the short-lived native preview shown only outside Cindy windows.
- *
- * The HTML5 drag image is transparent, so this controller owns the visible
- * preview and can hide it while the cursor is over any Cindy app window. Main
- * reads screen coordinates to keep the preview correct across displays and
- * renderer zoom levels.
- */
 export class SessionDragPreviewController {
   private active: ActiveSessionDrag | null = null;
   private nextToken = 1;
@@ -156,16 +148,9 @@ export class SessionDragPreviewController {
     if (active.timer) clearInterval(active.timer);
     const preview = active.preview;
     if (preview && !preview.isDestroyed()) {
-      // Hide synchronously on release. BrowserWindow.close() can spend a
-      // noticeable amount of time in native window teardown, so do not make
-      // the visible drag-end path wait for it.
       preview.hide();
       setTimeout(() => {
-        // A test double or future window implementation may reuse the same
-        // BrowserWindow for a new drag; never tear down that new preview.
         if (this.active?.preview === preview || preview.isDestroyed()) return;
-        // Opacity zero is a second guard for a delayed native close after the
-        // synchronous hide call has already returned.
         preview.setOpacity(0);
         preview.close();
       }, 0);

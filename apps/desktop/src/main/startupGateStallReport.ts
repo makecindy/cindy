@@ -3,16 +3,10 @@ import {
   parseStartupGateStallSnapshot,
 } from '../shared/startupGateStall';
 
-/**
- * 主窗口 renderer 每次加载最多上报一次;重载(boot guard 重试、用户 Ctrl+R)会再来。
- * 进程内封顶,防止 renderer 异常时刷屏。
- */
 const MAX_REPORTS_PER_PROCESS = 3;
 
 export interface StartupGateStallReporterDeps {
-  /** 只认主窗口顶层 frame:只有主窗口挂开屏,其它窗口与 webview 的上报一律丢弃。 */
   isMainWindowTopFrame: (event: unknown) => boolean;
-  /** 写到上传白名单内的 `renderer-guard`(见 log-upload/sourceAllowlist.ts)。 */
   warn: (message: string) => void;
 }
 

@@ -4,8 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { refreshCodexMcpEnvironment } from '../maker-ipc/codexMcpRefresh.js';
 
-// The live computer/android provider snapshot is covered through the real
-// createDesktopMcpProviders entry in collabSendOutcome.test.ts, not source text.
 describe('computer use plugin IPC invariants', () => {
   it('stops the shared Codex host before shutting down its MCP bridge', async () => {
     const calls: string[] = [];
@@ -82,26 +80,8 @@ describe('computer use plugin IPC invariants', () => {
     expect(onDeferred).toHaveBeenCalledOnce();
   });
 
-  // Enable/clear persistence and refresh results now run through the actual IPC
-  // handlers in maker-ipc/__tests__/pluginEnableHandlers.test.ts and the Pi HTTP
-  // bridge regression. The former source-layout assertion is no longer needed.
-
   it('keeps the @ desktop-window gate machine-scoped', () => {
-    const registerSource = fs.readFileSync(
-      path.resolve(__dirname, '../maker-ipc/register.ts'),
-      'utf-8',
-    );
-    const handlerStart = registerSource.indexOf(
-      'ipcMain.handle(MAKER_INVOKE.AT_CONTEXT_LIST',
-    );
-    const handlerEnd = registerSource.indexOf(
-      'ipcMain.handle(MAKER_INVOKE.LIST_CUSTOMIZATIONS',
-      handlerStart,
-    );
-    const handlerBody = registerSource.slice(handlerStart, handlerEnd);
-
-    expect(handlerStart).toBeGreaterThanOrEqual(0);
-    expect(handlerEnd).toBeGreaterThan(handlerStart);
+    const handlerBody = fs.readFileSync(path.resolve(__dirname, '../maker-ipc/atContextListIpc.ts'), 'utf-8');
     expect(handlerBody).toContain("getPluginRegistry().isEnabled('computer')");
     expect(handlerBody).not.toContain(
       "getPluginRegistry().isEnabled('computer', request.workingDir)",
@@ -244,10 +224,10 @@ describe('computer use UI feedback invariants', () => {
       'utf-8',
     );
     const cleanupStart = sectionSource.indexOf(
-      '// Leaving Settings / Plugin detail invalidates the whole enable attempt',
+      'computerUseSectionMountedRef.current = true;',
     );
     const cleanupEnd = sectionSource.indexOf(
-      '// 引导弹窗的取消',
+      'const handleCancelPermissionGuide = useCallback(',
       cleanupStart,
     );
     const toggleStart = sectionSource.indexOf('const handleToggleComputer');
@@ -259,6 +239,7 @@ describe('computer use UI feedback invariants', () => {
     const toggleBody = sectionSource.slice(toggleStart, toggleEnd);
 
     expect(cleanupStart).toBeGreaterThanOrEqual(0);
+    expect(cleanupEnd).toBeGreaterThan(cleanupStart);
     expect(cleanupBody).toContain('computerUseSectionMountedRef.current = false');
     expect(cleanupBody).toContain('computerPermissionFlowSeqRef.current += 1');
     expect(cleanupBody).toContain('computerTogglePendingRef.current');
@@ -282,8 +263,6 @@ describe('computer use platform copy invariants', () => {
       'utf-8',
     );
     expect(sectionSource).toContain("nextStatus.permissionState?.platform === 'macos'");
-    // Actual permission-row visibility is verified by the component tests in
-    // ComputerUseSection.driverUpdate.test.tsx, independent of translation syntax.
 
     for (const locale of ['en', 'ja', 'ko', 'zh-CN']) {
       const messages = JSON.parse(

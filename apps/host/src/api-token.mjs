@@ -1,10 +1,3 @@
-/**
- * Host API token: one random bearer per profile, stored 0600 next to the profile.
- *
- * Never put it in a URL, log line, or HTTP body. Clients read the file (same OS
- * user) or receive it once from an explicit pairing step in a later stage.
- */
-
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,7 +20,6 @@ export function readOrCreateApiToken(userDataDir) {
   return token;
 }
 
-/** Constant-time comparison; a missing header never matches. */
 export function isAuthorized(header, expected) {
   if (typeof header !== 'string' || !header.startsWith('Bearer ') || !expected) return false;
   const provided = Buffer.from(header.slice('Bearer '.length), 'utf8');

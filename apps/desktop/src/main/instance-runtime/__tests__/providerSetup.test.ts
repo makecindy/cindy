@@ -1,5 +1,3 @@
-// Unit: staged cloud provider setup. Secrets only arrive with the ticket, every stage runs once
-// for its owner, and each kind reaches the exact native handler.
 import { describe, expect, it, vi } from 'vitest';
 import { createProviderSetup, hasRuntimeHeaders } from '../providerSetup';
 import type { ManagementExecution } from '../../host-settings/management';

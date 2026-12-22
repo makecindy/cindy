@@ -1,6 +1,3 @@
-// Unit: the settings discovery / attach entry must bind the reviewed directory and identity.
-// Existing pool tests start with a known account id. They cannot catch a removed profile being
-// offered, a changed login between review and connect, or a selection reused by another owner.
 import path from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { SubscriptionPoolConfig } from '../../../shared/subscriptionAccounts.js';
@@ -8,6 +5,9 @@ import type { SubscriptionPoolConfig } from '../../../shared/subscriptionAccount
 const h = vi.hoisted(() => ({
   home: process.cwd(), owner: 'owner-a', identity: 'person@example.test', workspace: 'personal',
   pool: null as SubscriptionPoolConfig | null, attach: vi.fn(), read: vi.fn(),
+}));
+vi.mock('../../subscription-accounts/quotaWriterCore.js', () => ({
+  withDesktopSubscriptionWriter: <T>(work: () => Promise<T>) => work(),
 }));
 vi.mock('node:os', () => ({ homedir: () => h.home, hostname: () => 'fixture' }));
 vi.mock('node:fs/promises', () => ({

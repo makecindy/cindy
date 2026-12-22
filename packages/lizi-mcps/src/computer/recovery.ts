@@ -1,7 +1,6 @@
 import type { ComputerMcpCallContext, ComputerMcpDeps } from "../types.js";
 import { computerResultOutcome } from "./result.js";
 
-/** Recovery may observe, but never replay an action or choose a replacement window. */
 export type RecoveryTool =
   "list_apps" | "list_windows" | "get_window_state" | "verify_state";
 export type RecoveryRead = {
@@ -18,21 +17,12 @@ export function isWindowIdentityFailure(value: unknown): boolean {
     (code) =>
       code === "window_id_not_found" ||
       code === "ax_window_unresolved" ||
-      // The driver appends window diagnostics after this reason's colon.
       (typeof code === "string" && code.startsWith("ax_window_unresolved:")),
   );
 }
 
-// AXError -25211 (kAXErrorAPIDisabled): macOS refused the driver accessibility
-// access to this target. Measured on macOS 27.3 beta 2 (26C5047e): an app
-// outside the person's "Choose Apps" list answers this at once, and so does an
-// "Ask First" app while macOS shows its own prompt (allowed reads work right
-// after). Earlier systems only return it while accessibility is off for the
-// driver. The driver reports it in prose (e.g. ax_window_unresolved evidence),
-// never as a code of its own.
 const AX_API_DISABLED = /\bkAXErrorAPIDisabled\b|\bAXError -25211\b/;
 
-/** Whether a driver result or error says macOS refused control of the target app. */
 export function isAppControlDenied(value: unknown): boolean {
   if (value instanceof Error) return AX_API_DISABLED.test(value.message);
   if (!value || typeof value !== "object") return false;
@@ -45,7 +35,6 @@ export function isAppControlDenied(value: unknown): boolean {
 export const APP_CONTROL_DENIED_HINT =
   "macOS refused CuaDriver accessibility access to this app (kAXErrorAPIDisabled). Call check_permissions once. If accessibility is missing, ask the person to turn it on in Cindy's Computer Use settings. If it is granted, the person has probably allowed CuaDriver to control only selected apps (macOS 27.3 and later: System Settings > Privacy & Security > System & App Protection Override > CuaDriver). If this app is set to Ask First, macOS has just shown its own prompt on this Mac; once the person allows it, the same read works. Otherwise tell them which app needs to be allowed, or continue in an app that is already allowed. Do not retry the same call in a loop, and do not work around it with shell input or by silently switching to another app.";
 
-/** A single best-effort read with its own deadline; failures never replace the primary result. */
 export async function readForRecovery(
   deps: ComputerMcpDeps,
   tool: RecoveryTool,
@@ -118,7 +107,6 @@ export async function readForRecovery(
   }
 }
 
-/** This error is emitted before launching; generic failures must never be retried. */
 export function isAppNameResolutionFailure(
   args: Record<string, unknown>,
   error: unknown,
@@ -134,7 +122,6 @@ export function isAppNameResolutionFailure(
   );
 }
 
-/** Locating a running process cannot satisfy URLs, launch arguments or new-instance intent. */
 export function canLocateRunningApp(
   args: Record<string, unknown>,
   error: unknown,
@@ -168,7 +155,6 @@ export function exactInstalledAppBundle(
       app.name.trim().toLowerCase() === name.trim().toLowerCase()
     );
   });
-  // Do not collapse duplicate names, even if one happens to have a bundle ID.
   if (candidates.length !== 1) return;
   const bundleId = (candidates[0] as { bundle_id?: unknown }).bundle_id;
   return typeof bundleId === "string" && bundleId.trim() ? bundleId : undefined;

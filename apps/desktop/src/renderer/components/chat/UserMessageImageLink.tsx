@@ -2,7 +2,6 @@ import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { activateInlineLinkFromKeyboard } from './linkInteraction';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 
-/** Bare image paths in user messages use the same file actions as Markdown references. */
 export function UserMessageImageLink({
   path,
   onOpen,
@@ -10,7 +9,11 @@ export function UserMessageImageLink({
   path: string;
   onOpen?: (url: string) => void;
 }) {
-  const fileMenu = useFileChipContextMenu({ fileName: path, getAbsPath: () => path });
+  const fileMenu = useFileChipContextMenu({
+    fileName: path,
+    getAbsPath: () => path,
+    location: { absPath: path },
+  });
   const open = () => onOpen?.(toLocalFileUrl(path));
   return (
     <>

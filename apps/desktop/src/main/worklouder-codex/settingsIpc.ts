@@ -1,5 +1,3 @@
-/** Testable business logic behind the Work Louder Codex Micro settings IPC. */
-
 import {
   WORKLOUDER_CODEX_AGENT_SLOT_COUNT,
   WORKLOUDER_CODEX_ANALOG_DIRECTIONS,
@@ -124,9 +122,6 @@ function parseLayout(value: unknown): WorkLouderCodexLayout {
       'analogStick',
       'encoder',
       'encoderMode',
-      // `voiceButtonMode` was dropped: the microphone key follows Cindy's own
-      // microphone and has no mode. Still accepted so a settings object saved
-      // by an older build round-trips instead of being rejected outright.
       'voiceButtonMode',
       'separateMicrophoneKeys',
       'merges',
@@ -318,22 +313,12 @@ export function createWorkLouderCodexSettingsIpc(deps: WorkLouderCodexSettingsIp
       await deps.openInputMonitoringSettings();
     },
 
-    /**
-     * Re-check whether the device is still attached, and return the state that
-     * results. Fire-and-forget at the host layer, so the caller polls this to
-     * notice an unplug rather than waiting for a push that never comes.
-     */
     probe(event: unknown): WorkLouderAccessoriesState {
       deps.assertTrustedSender(event);
       deps.probeDevice();
       return deps.getState();
     },
 
-    /**
-     * Take the sidebar's task list for the agent keys. The renderer is the only
-     * side that sees tasks on linked machines, and the only side that knows
-     * which machine filter is applied.
-     */
     publishTasks(event: unknown, value: unknown): void {
       deps.assertTrustedSender(event);
       if (!Array.isArray(value)) {

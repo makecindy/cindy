@@ -96,6 +96,7 @@ vi.mock("@/theme", () => ({
   }),
 }));
 import { AnchoredPullDownMenu } from "@/platform/chrome/AnchoredPullDownMenu.android";
+import { hasActiveNativeModal } from "@/session/nativeModalPresentation";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -132,7 +133,6 @@ it("keeps groups, check states, disabled choices and repeated selections in the 
             ],
           },
           { id: "locked", title: "Locked", disabled: true },
-          // 2026-10-23 排队菜单要求动作配图标；由真实菜单入口验证原生图标槽。
           { id: "delete", title: "Delete", destructive: true,
             icon: React.forwardRef(() => <i data-icon="delete" />) },
         ]}
@@ -235,7 +235,6 @@ it("creates the host on demand and reuses it across dismiss/reopen without block
   expect(host?.parentElement?.getAttribute("data-pointer-events")).toBe("none");
   expect(container.textContent).toContain("One");
 });
-// 伙伴近况的待办行：长按开菜单（删除），短按要把待办交给对话。触发器接管整块触摸，短按必须经 onPress 转发。
 it("long-press mode opens on long press and forwards a tap to onPress", () => {
   const tap = vi.fn();
   act(() =>
@@ -299,8 +298,6 @@ it.each(["light", "dark"])(
     ).toBe(mode);
   },
 );
-// Companion bubbles: the caller opens the menu on its own long press, so the content
-// (quote, links, tables) must keep its taps instead of sitting under pointer-events none.
 it("keeps the content interactive when the caller controls opening", () => {
   const choose = vi.fn();
   const openChange = vi.fn();
@@ -328,4 +325,44 @@ it("keeps the content interactive when the caller controls opening", () => {
   click("Reply");
   expect(choose).toHaveBeenCalledWith("reply");
   expect(openChange).toHaveBeenLastCalledWith(false);
+});
+
+it("tracks a controlled native popup through keepPresented, dismiss and unmount", () => {
+  const choose = vi.fn();
+  const openChange = vi.fn();
+  const render = (open: boolean) => act(() => root.render(
+    <AnchoredPullDownMenu
+      trackPresentation
+      open={open}
+      onOpenChange={openChange}
+      onAction={choose}
+      actions={[
+        { id: "keep", title: "Keep open", keepPresented: true },
+        { id: "close", title: "Close popup" },
+      ]}
+    >
+      <span>Message</span>
+    </AnchoredPullDownMenu>,
+  ));
+  render(false);
+  expect(hasActiveNativeModal()).toBe(false);
+  render(true);
+  expect(container.querySelector("section")).not.toBeNull();
+  expect(hasActiveNativeModal()).toBe(true);
+  click("Keep open");
+  expect(choose).toHaveBeenLastCalledWith("keep");
+  expect(openChange).not.toHaveBeenCalled();
+  expect(hasActiveNativeModal()).toBe(true);
+  act(() => native.dismiss());
+  expect(openChange).toHaveBeenLastCalledWith(false);
+  expect(hasActiveNativeModal()).toBe(true);
+  render(false);
+  expect(container.querySelector("section")).toBeNull();
+  expect(hasActiveNativeModal()).toBe(false);
+  render(true);
+  click("Close popup");
+  expect(choose).toHaveBeenLastCalledWith("close");
+  expect(openChange).toHaveBeenCalledTimes(2);
+  act(() => root.render(null));
+  expect(hasActiveNativeModal()).toBe(false);
 });

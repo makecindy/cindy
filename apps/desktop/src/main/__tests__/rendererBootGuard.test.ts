@@ -56,13 +56,11 @@ describe('RendererBootGuard', () => {
     vi.advanceTimersByTime(1000);
     expect(target.reloadIgnoringCache).toHaveBeenCalledTimes(2);
 
-    // 第三轮超时:不再 reload,记终局日志
     vi.advanceTimersByTime(1000);
     expect(target.reloadIgnoringCache).toHaveBeenCalledTimes(2);
     expect(logError).toHaveBeenCalledTimes(3);
     expect(String(logError.mock.calls[2][0])).toContain('giving up');
 
-    // 之后彻底静默
     vi.advanceTimersByTime(60_000);
     expect(target.reloadIgnoringCache).toHaveBeenCalledTimes(2);
   });
@@ -78,7 +76,6 @@ describe('RendererBootGuard', () => {
     expect(logInfo).toHaveBeenCalledTimes(1);
     expect(String(logInfo.mock.calls[0][0])).toContain('recovered');
 
-    // 解除后再 start 也不再武装
     guard.start();
     vi.advanceTimersByTime(10_000);
     expect(target.reloadIgnoringCache).toHaveBeenCalledTimes(1);

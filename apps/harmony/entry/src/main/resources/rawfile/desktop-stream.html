@@ -1,0 +1,86 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; base-uri 'none'; form-action 'none'">
+  <style>
+    html, body, video { width: 100%; height: 100%; margin: 0; background: transparent; }
+    video { object-fit: contain; }
+  </style>
+</head>
+<body>
+<video muted autoplay playsinline></video>
+<script>
+'use strict';
+const video = document.querySelector('video');
+let peer;
+let offer = '';
+let state = 'pending';
+let offerTimer;
+
+window.closeStream = () => {
+  const previous = peer;
+  peer = undefined;
+  clearTimeout(offerTimer);
+  offer = '';
+  state = 'failed';
+  video.onplaying = null;
+  video.srcObject = null;
+  previous?.close();
+};
+
+window.startStream = async servers => {
+  window.closeStream();
+  state = 'pending';
+  let current;
+  try {
+    current = new RTCPeerConnection({ iceServers: servers });
+    peer = current;
+    current.addTransceiver('video', { direction: 'recvonly' });
+    current.ontrack = event => {
+      if (current !== peer) return;
+      const stream = event.streams[0] || new MediaStream([event.track]);
+      video.onplaying = () => {
+        if (current === peer && video.srcObject === stream) state = 'playing';
+      };
+      video.srcObject = stream;
+    };
+    current.onconnectionstatechange = () => {
+      if (current === peer && ['failed', 'disconnected', 'closed'].includes(current.connectionState)) state = 'failed';
+    };
+    let published = false;
+    const publish = () => {
+      if (current !== peer || published || !current.localDescription) return;
+      published = true;
+      clearTimeout(offerTimer);
+      offer = current.localDescription.sdp;
+    };
+    current.onicegatheringstatechange = () => {
+      if (current.iceGatheringState === 'complete') publish();
+    };
+    await current.setLocalDescription(await current.createOffer());
+    if (current !== peer || published) return;
+    if (current.iceGatheringState === 'complete') publish();
+    else offerTimer = setTimeout(publish, 4500);
+  } catch {
+    if (!peer || current === peer) state = 'failed';
+  }
+};
+window.takeOffer = () => {
+  const pending = offer;
+  offer = '';
+  return pending;
+};
+window.answerStream = async sdp => {
+  const current = peer;
+  if (!current) return;
+  try {
+    await current.setRemoteDescription({ type: 'answer', sdp });
+  } catch {
+    if (current === peer) state = 'failed';
+  }
+};
+window.streamState = () => state;
+</script>
+</body>
+</html>

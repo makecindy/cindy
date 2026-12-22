@@ -1,4 +1,3 @@
-/** Explicit operator-authorized, append-only SQL upgrade. Unattended switching never uses this. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -10,12 +9,11 @@ import {startupApproval, preflightSharedStartup} from './startup-preflight.mjs';
 
 const check = (v, m) => { if (!v) throw Error(m); };
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const run = (command, args, cwd) => execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 600000, maxBuffer: 4*1024*1024, env: { ...process.env, NODE_OPTIONS: '' } }).trim();
+const run = (command, args, cwd) => execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 1800000, maxBuffer: 4*1024*1024, env: { ...process.env, NODE_OPTIONS: '' } }).trim();
 const drizzle = 'apps/desktop/drizzle';
 const git = (dir, ...args) => run('git', args, dir);
 
 
-/** Explicit exception binds one frozen PR's entire migration tree, never a moving branch. */
 export function migrationSource(directory, build, approvedPr) {
   const main = build.upgradeSnapshot.repositories.app.baseSha;
   const tree = git(directory, 'rev-parse', `HEAD:${drizzle}`);

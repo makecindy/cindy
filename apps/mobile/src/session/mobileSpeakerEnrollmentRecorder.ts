@@ -19,25 +19,16 @@ export class MobileSpeakerEnrollmentNoAudioError extends Error {
   }
 }
 
-/** A stalled microphone fails the clip instead of hanging the screen. */
 const NO_AUDIO_GRACE_MS = 5_000;
 
 type RecordOptions = {
   durationMs: number;
-  /** Elapsed fraction in [0, 1]. */
   onProgress?: (fraction: number) => void;
   signal?: AbortSignal;
-  /** Finish and keep captured audio; `signal` instead cancels and discards it. */
   stopSignal?: AbortSignal;
-  /** Injection point for tests. */
   startAudio?: typeof startMobileRealtimeAudio;
 };
 
-/**
- * Records one read-aloud clip for voiceprint enrollment as PCM16 mono 16 kHz,
- * through the same capture dictation uses, so the voiceprint matches the
- * audio the gate later judges. Stops at `durationMs` or on `stopSignal`.
- */
 export async function recordMobileSpeakerClip(options: RecordOptions): Promise<ArrayBuffer> {
   if (options.signal?.aborted) throw new MobileSpeakerEnrollmentAbortedError();
   if (options.stopSignal?.aborted) throw new MobileSpeakerEnrollmentNoAudioError();

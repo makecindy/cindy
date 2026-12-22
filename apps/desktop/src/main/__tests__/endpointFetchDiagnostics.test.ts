@@ -1,15 +1,5 @@
-/**
- * 分阶段网络诊断的探针编排与摘要格式。
- *
- * 三个探针全部注入(不起 Electron、不碰真实网络),重点验证:
- *  - 任一探针失败不影响其它两段(否则最有价值的组合——「DNS/TCP 都通,Chromium 仍
- *    报 ERR_FAILED」——就永远拿不到);
- *  - 摘要是一行、可直接进日志与弹框。
- */
 import { describe, expect, it, vi } from 'vitest';
 
-// createDefaultProbes 静态 import electron(architecture-invariants.md §2 禁止 main
-// 运行时动态 import);本文件只测注入探针的编排,mock 到能加载模块即可。
 vi.mock('electron', () => ({
   session: { defaultSession: { resolveProxy: vi.fn(async () => 'DIRECT') } },
 }));
@@ -137,7 +127,6 @@ describe('probeEndpointFetch', () => {
   });
 
   describe('每段都必须受 deadline 约束', () => {
-    /** 永不 settle 的 promise:模拟 PAC/代理解析或 OS DNS 查询挂住。 */
     const never = () => new Promise<never>(() => {});
 
     it.each([
@@ -151,13 +140,10 @@ describe('probeEndpointFetch', () => {
         probes(override as Partial<EndpointFetchProbes>),
         30,
       );
-      // 关键不是耗时精确,而是"会返回":这段跑在 app.ready 的阻断路径上,
-      // 挂住就等于阻断框(连同离线出口)永远不出现,表现为启动卡死。
       expect(Date.now() - startedAt).toBeLessThan(2_000);
       const outcome = report[stage];
       expect(outcome.ok).toBe(false);
       expect(outcome.ok === false && outcome.error).toBe(`${stage}-timeout-30ms`);
-      // 其它两段照常出结果。
       for (const other of ['proxy', 'dns', 'tcp'] as const) {
         if (other !== stage) expect(report[other].ok).toBe(true);
       }

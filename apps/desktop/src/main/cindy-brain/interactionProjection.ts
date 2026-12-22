@@ -1,11 +1,80 @@
-/** Remote confirmation projection shared by every Host transport. */
 import { readBotAuthorizationCard } from '../../shared/botAuthorization.js';
 import { isGhostSetupErrorCode } from '../../shared/ghost.js';
+import type { GhostGrantConfirmInteractionSnapshot, GhostGrantFileItem } from './ghostGrantConfirmBridge.js';
 import type { GhostSetupInteractionSnapshot } from './ghostSetupInteractionBridge.js';
 import { isDesktopOnlyConfirmationRequestId, projectDesktopOnlyConfirmationRequestId } from './desktopOnlyConfirmationProjection.js';
 
+const REMOTE_GHOST_GRANT_PREVIEW_MAX_ITEM_BYTES = 64 * 1024;
+const REMOTE_GHOST_GRANT_PREVIEW_MAX_TOTAL_BYTES = 256 * 1024;
+
+interface RemoteGhostGrantPreviewBudget {
+  remainingBytes: number;
+}
+
+function sanitizeGhostGrantSnapshotForRemote(
+  raw: Record<string, unknown>,
+  budget: RemoteGhostGrantPreviewBudget = {
+    remainingBytes: REMOTE_GHOST_GRANT_PREVIEW_MAX_TOTAL_BYTES,
+  },
+): GhostGrantConfirmInteractionSnapshot | null {
+  if (
+    typeof raw.requestId !== 'string' ||
+    raw.requestId.length === 0 ||
+    typeof raw.ghostId !== 'string' ||
+    typeof raw.ghostName !== 'string' ||
+    typeof raw.lane !== 'string' ||
+    !Array.isArray(raw.items)
+  ) {
+    return null;
+  }
+  const items: GhostGrantFileItem[] = [];
+  for (const entry of raw.items) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    if (
+      typeof item.name !== 'string' ||
+      typeof item.absPath !== 'string' ||
+      typeof item.size !== 'number'
+    ) {
+      continue;
+    }
+    let previewDataUrl: string | undefined;
+    if (typeof item.previewDataUrl === 'string' && item.previewDataUrl.startsWith('data:image/')) {
+      const bytes = Buffer.byteLength(item.previewDataUrl, 'utf8');
+      if (
+        bytes <= REMOTE_GHOST_GRANT_PREVIEW_MAX_ITEM_BYTES &&
+        bytes <= budget.remainingBytes
+      ) {
+        previewDataUrl = item.previewDataUrl;
+        budget.remainingBytes -= bytes;
+      }
+    }
+    items.push({
+      name: item.name,
+      absPath: item.absPath,
+      size: item.size,
+      ...(typeof item.mimeType === 'string' ? { mimeType: item.mimeType } : {}),
+      ...(previewDataUrl ? { previewDataUrl } : {}),
+      ...(item.isDirectory === true ? { isDirectory: true } : {}),
+      ...(typeof item.fileCount === 'number' ? { fileCount: item.fileCount } : {}),
+    });
+  }
+  return {
+    kind: 'ghost_grant_confirm',
+    remoteConfirmSupported: true,
+    requestId: raw.requestId,
+    ghostId: raw.ghostId,
+    ghostName: raw.ghostName,
+    lane: raw.lane as GhostGrantConfirmInteractionSnapshot['lane'],
+    ...(typeof raw.sourceTool === 'string' ? { sourceTool: raw.sourceTool } : {}),
+    ...(raw.operation === 'read' || raw.operation === 'write'
+      ? { operation: raw.operation }
+      : {}),
+    items,
+  };
+}
+
 export function createInteractionProjection(supportsRemotePluginOauth: () => boolean) {
-/** Persist only presentation fields, plus validated Desktop credential-page links. */
 function sanitizeGhostSetupSnapshotForDesktop(
   snapshot: GhostSetupInteractionSnapshot,
 ): GhostSetupInteractionSnapshot {
@@ -19,12 +88,11 @@ function sanitizeGhostSetupSnapshotForDesktop(
       const parsed = new URL(url);
       if (parsed.protocol === 'https:' && !parsed.username && !parsed.password)
         step.action.form.fields[0].externalLink = { url };
-    } catch { /* omit invalid credential-page links */ }
+    } catch { }
   });
   return safe;
 }
 
-/** Local durable cards retain Desktop helpers; every remote message path strips them. */
 function sanitizeBotAuthorizationMetaForRemote(meta: Record<string, unknown>): Record<string, unknown> {
   if (!('botAuthorization' in meta)) return meta;
   const { botAuthorization: raw, ...rest } = meta;
@@ -35,14 +103,6 @@ function sanitizeBotAuthorizationMetaForRemote(meta: Record<string, unknown>): R
   } : rest;
 }
 
-/**
- * Device-link only projection of a Host-owned setup snapshot.
- *
- * Desktop keeps richer presentation helpers (for example an external URL next
- * to a Secret field). Remote clients only receive the stable interaction
- * contract. Rebuilding every nested object from an allowlist also keeps future
- * Desktop-only helper metadata from crossing the device-link boundary.
- */
 function sanitizeGhostSetupSnapshotForRemote(
   snapshot: GhostSetupInteractionSnapshot,
 ): GhostSetupInteractionSnapshot {
@@ -103,10 +163,6 @@ function sanitizeGhostSetupSnapshotForRemote(
   };
 }
 
-/**
- * Preserve non-plugin interactions by identity while projecting plugin setup
- * snapshots at a remote transport boundary.
- */
 function sanitizeGhostSetupRequestForRemote<T>(request: T): T {
   if (
     !request ||
@@ -123,42 +179,103 @@ function sanitizeGhostSetupRequestForRemote<T>(request: T): T {
 function isDesktopOnlyConfirmationRequest(request: unknown): boolean {
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
   const kind = (request as { kind?: unknown }).kind;
+  const remoteConfirmSupported = (request as Record<string, unknown>).remoteConfirmSupported === true;
   return (
-    kind === 'mcp_setup' || (kind === 'issue_confirm' && (request as Record<string, unknown>).remoteConfirmSupported !== true) || kind === 'rename_sessions_confirm' || kind === 'ghost_grant_confirm'
+    kind === 'mcp_setup' ||
+    (kind === 'issue_confirm' && !remoteConfirmSupported) ||
+    (kind === 'ghost_grant_confirm' && !remoteConfirmSupported) ||
+    kind === 'rename_sessions_confirm'
   );
 }
-
-// Device Link must not receive a host confirmation's real request id: it is the
-// capability checked by the trusted Desktop resolver. A process-keyed HMAC
-// keeps request/dismissal correlation stable without retaining source ids.
 
 function projectDesktopOnlyConfirmation(request: Record<string, unknown>): Record<string, unknown> | null {
   const requestId = request.requestId;
   if (typeof requestId !== 'string' || requestId.length === 0) return null;
-  // Preserve only the known kind so mobile can render its existing read-only
-  // guidance. Drafts, file paths, previews, identities, and the real id stay
-  // on the controlled Desktop.
   return { kind: request.kind === 'mcp_setup' ? 'ghost_grant_confirm' : request.kind, requestId: projectDesktopOnlyConfirmationRequestId(requestId) };
 }
 
-/**
- * Host-owned confirmations stay on the trusted Desktop. This keeps their
- * request ids and local payload details (for example file paths and previews)
- * out of Device Link while preserving the existing sanitized plugin-setup
- * projection used for remote status/cancellation.
- */
-function projectInteractionRequestForRemote<T>(request: T): T | null {
+function projectInteractionRequestWithBudget<T>(
+  request: T,
+  grantPreviewBudget: RemoteGhostGrantPreviewBudget,
+): T | null {
   if (isDesktopOnlyConfirmationRequest(request)) {
     return projectDesktopOnlyConfirmation(request as Record<string, unknown>) as T | null;
+  }
+  if (
+    request &&
+    typeof request === 'object' &&
+    !Array.isArray(request) &&
+    (request as { kind?: unknown }).kind === 'ghost_grant_confirm'
+  ) {
+    return sanitizeGhostGrantSnapshotForRemote(
+      request as Record<string, unknown>,
+      grantPreviewBudget,
+    ) as T | null;
   }
   return sanitizeGhostSetupRequestForRemote(request);
 }
 
-
-return { sanitizeGhostSetupSnapshotForDesktop, sanitizeBotAuthorizationMetaForRemote, sanitizeGhostSetupSnapshotForRemote, sanitizeGhostSetupRequestForRemote, projectInteractionRequestForRemote };
+function projectInteractionRequestForRemote<T>(request: T): T | null {
+  return projectInteractionRequestWithBudget(request, {
+    remainingBytes: REMOTE_GHOST_GRANT_PREVIEW_MAX_TOTAL_BYTES,
+  });
 }
 
-/** Rewrites a Host-only dismissal to the same opaque id exposed by its request projection. */
+function projectPendingInteractionsForRemote<T extends { request: unknown }>(
+  pending: T[],
+  remote: boolean,
+  options?: { includeGhostGrantPreviews?: boolean },
+): T[] {
+  if (!remote) return pending;
+  const grantPreviewBudget: RemoteGhostGrantPreviewBudget = {
+    remainingBytes:
+      options?.includeGhostGrantPreviews === false ? 0 : REMOTE_GHOST_GRANT_PREVIEW_MAX_TOTAL_BYTES,
+  };
+  return pending.flatMap((entry) => {
+    const request = projectInteractionRequestWithBudget(entry.request, grantPreviewBudget);
+    if (request === null) return [];
+    const projectedRequestId =
+      request && typeof request === 'object' && 'requestId' in request && typeof (request as { requestId?: unknown }).requestId === 'string'
+        ? (request as { requestId: string }).requestId
+        : undefined;
+    return [
+      {
+        ...entry,
+        ...('requestId' in entry && projectedRequestId !== undefined ? { requestId: projectedRequestId } : {}),
+        request,
+      },
+    ];
+  });
+}
+
+
+return { sanitizeGhostSetupSnapshotForDesktop, sanitizeBotAuthorizationMetaForRemote, sanitizeGhostSetupSnapshotForRemote, sanitizeGhostSetupRequestForRemote, projectInteractionRequestForRemote, projectPendingInteractionsForRemote };
+}
+
+export function stripGhostGrantPreviewsForRemote<T>(request: T): T {
+  if (
+    !request ||
+    typeof request !== 'object' ||
+    Array.isArray(request) ||
+    (request as { kind?: unknown }).kind !== 'ghost_grant_confirm' ||
+    !Array.isArray((request as { items?: unknown }).items)
+  ) {
+    return request;
+  }
+  const items = (request as unknown as { items: Array<Record<string, unknown>> }).items;
+  if (!items.some((item) => item && typeof item === 'object' && 'previewDataUrl' in item)) {
+    return request;
+  }
+  return {
+    ...(request as Record<string, unknown>),
+    items: items.map((item) => {
+      if (!item || typeof item !== 'object' || !('previewDataUrl' in item)) return item;
+      const { previewDataUrl: _omitted, ...rest } = item;
+      return rest;
+    }),
+  } as T;
+}
+
 export function projectInteractionDismissedForRemote<T>(payload: T): T {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
   const requestId = (payload as { requestId?: unknown }).requestId;

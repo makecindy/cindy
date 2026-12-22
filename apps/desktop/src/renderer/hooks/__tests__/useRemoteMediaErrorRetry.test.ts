@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * useRemoteMediaErrorRetry.test.ts — 远程媒体加载失败自愈重试:
- *   - 远程媒体 src 失败 → 按 2s/4s/8s 退避清除错误态(触发重挂载重取)
- *   - 重试次数用尽 → 错误态固化,不再自动清除
- *   - 本机 scheme 的失败不重试(文件真没了,重试无意义)
- *   - src 变化 → 错误态与重试计数一并重置
- *   - 卸载 → 清掉挂起的重试 timer(不泄漏)
- */
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -40,14 +32,12 @@ describe('useRemoteMediaErrorRetry', () => {
       act(() => result.current.onLoadError());
       expect(result.current.errored).toBe(true);
       const delay = REMOTE_MEDIA_RETRY_BASE_MS * 2 ** attempt;
-      // 退避未到点不清除
       act(() => vi.advanceTimersByTime(delay - 1));
       expect(result.current.errored).toBe(true);
       act(() => vi.advanceTimersByTime(1));
       expect(result.current.errored).toBe(false);
     }
 
-    // 第 4 次失败:额度用尽,永不自动清除
     act(() => result.current.onLoadError());
     act(() => vi.advanceTimersByTime(60 * 60 * 1000));
     expect(result.current.errored).toBe(true);
@@ -70,7 +60,6 @@ describe('useRemoteMediaErrorRetry', () => {
     rerender({ src: REMOTE_URL });
     expect(result.current.errored).toBe(false);
 
-    // 新地址失败仍可走完整退避重试
     act(() => result.current.onLoadError());
     act(() => vi.advanceTimersByTime(REMOTE_MEDIA_RETRY_BASE_MS));
     expect(result.current.errored).toBe(false);
@@ -81,5 +70,63 @@ describe('useRemoteMediaErrorRetry', () => {
     act(() => result.current.onLoadError());
     unmount();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('手动 retry 与 focus/online 都会重置错误态与重试额度', () => {
+    const { result } = renderHook(() => useRemoteMediaErrorRetry(REMOTE_URL));
+    expect(result.current.manualRetryToken).toBeNull();
+    for (let attempt = 0; attempt < REMOTE_MEDIA_RETRY_MAX; attempt++) {
+      act(() => result.current.onLoadError());
+      expect(result.current.manualRetryToken).toBeNull();
+      act(() => vi.advanceTimersByTime(REMOTE_MEDIA_RETRY_BASE_MS * 2 ** attempt));
+      expect(result.current.manualRetryToken).toBeNull();
+    }
+    act(() => result.current.onLoadError());
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(result.current.errored).toBe(true);
+
+    act(() => result.current.retry());
+    expect(result.current.errored).toBe(false);
+    const firstToken = result.current.manualRetryToken;
+    expect(firstToken).toBeTruthy();
+
+    act(() => result.current.onLoadError());
+    expect(result.current.errored).toBe(true);
+    expect(result.current.manualRetryToken).toBeNull();
+    act(() => vi.advanceTimersByTime(REMOTE_MEDIA_RETRY_BASE_MS));
+    expect(result.current.errored).toBe(false);
+    expect(result.current.manualRetryToken).toBeNull();
+
+    act(() => result.current.onLoadError());
+    expect(result.current.errored).toBe(true);
+    act(() => window.dispatchEvent(new Event('online')));
+    expect(result.current.errored).toBe(false);
+    expect(result.current.manualRetryToken).toBeNull();
+
+    act(() => result.current.onLoadError());
+    act(() => result.current.retry());
+    expect(result.current.manualRetryToken).toBeTruthy();
+    expect(result.current.manualRetryToken).not.toBe(firstToken);
+  });
+
+  it('本机 scheme 手动 retry 不附带远程 manualRetryToken', () => {
+    const { result } = renderHook(() => useRemoteMediaErrorRetry(LOCAL_URL));
+    act(() => result.current.onLoadError());
+    act(() => result.current.retry());
+    expect(result.current.errored).toBe(false);
+    expect(result.current.manualRetryToken).toBeNull();
+  });
+
+  it('disabled 期间不排重试定时器,恢复 enabled 后自动清除错误态', () => {
+    const { result, rerender } = renderHook(
+      ({ enabled }) => useRemoteMediaErrorRetry(REMOTE_URL, enabled),
+      { initialProps: { enabled: false } },
+    );
+    act(() => result.current.onLoadError());
+    expect(result.current.errored).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    rerender({ enabled: true });
+    expect(result.current.errored).toBe(false);
   });
 });

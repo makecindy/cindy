@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// ⚠️ dev-only 工具:把真实 xdt-maker/Cindy SQLite 的会话导出成移动端视觉预览快照。
-// 导出物含真实聊天标题 / 工作目录 / 消息正文 / agentMeta,属敏感数据,安全约束(应 PR-104 review 收口):
-//   1. 不再默认 auto 扫旧 xdt-maker 目录:必须显式 `--db <path>` 或 `--confirm-sensitive` 才导出真实库;
-//   2. 明文 DB 副本与快照落私有目录(0700)+ 文件 0600,并在进程退出时清理(--keep 可保留);
-//   3. serve 模式强制随机 token(路径带 ?token= 或 header),Origin 白名单默认只放 Expo dev 本地源,
-//      不再 `Access-Control-Allow-Origin: *`;缺 token / Origin 不符一律 403。
 import {
   chmodSync,
   copyFileSync,
@@ -29,7 +23,6 @@ const DEFAULT_OUT_DIR = join(tmpdir(), 'cindy-mobile-realdata');
 const DEFAULT_LIMIT = 100;
 const DEFAULT_MESSAGE_LIMIT = 80;
 const DEFAULT_PORT = 3344;
-// serve 模式默认只接受来自 Expo dev server / 本地回环的跨源请求。
 const DEFAULT_ALLOWED_ORIGINS = [
   'http://localhost:8081',
   'http://127.0.0.1:8081',
@@ -42,7 +35,6 @@ const requireFromRepo = createRequire(join(repoRoot, 'package.json'));
 const Database = requireFromRepo('better-sqlite3');
 
 const sourceDb = resolveDbPath(options.db, Boolean(options.confirmSensitive), options.region);
-// 私有输出目录:0700,只有当前用户可进。
 const outDir = resolve(options.outDir ?? DEFAULT_OUT_DIR);
 mkdirSync(outDir, { recursive: true });
 chmodSafe(outDir, 0o700);
@@ -61,8 +53,6 @@ const snapshot = buildSnapshot(dbCopy, {
 writeFileSync(snapshotPath, JSON.stringify(snapshot, null, 2), 'utf8');
 chmodSafe(snapshotPath, 0o600);
 
-// 非 serve 模式:一次性导出,用完即清明文副本(除非 --keep)。
-// serve 模式:进程存活期间保留,SIGINT/SIGTERM 时清理。
 const cleanupPaths = options.keep ? [] : [dbCopy, `${dbCopy}-wal`, `${dbCopy}-shm`, snapshotPath];
 function cleanup() {
   for (const p of cleanupPaths) {
@@ -80,7 +70,6 @@ console.log(`selected session: ${snapshot.selectedSessionId}`);
 
 if (options.serve) {
   const port = positiveInt(options.port, DEFAULT_PORT);
-  // 随机 token:每次启动新生成,client 必须带 ?token= 或 x-realdata-token header。
   const token = options.token ?? randomBytes(24).toString('base64url');
   const allowedOrigins = new Set(
     options.allowOrigin ? options.allowOrigin.split(',').map((s) => s.trim()) : DEFAULT_ALLOWED_ORIGINS,
@@ -89,7 +78,6 @@ if (options.serve) {
 
   const server = createServer((req, res) => {
     const origin = req.headers.origin;
-    // Origin 白名单:带 Origin 头(浏览器跨源)时必须在白名单内;非浏览器(无 Origin)放行到 token 校验。
     const originAllowed = !origin || allowedOrigins.has(origin);
     if (origin && originAllowed) res.setHeader('access-control-allow-origin', origin);
     res.setHeader('vary', 'origin');
@@ -112,7 +100,6 @@ if (options.serve) {
       res.end('not found');
       return;
     }
-    // token 校验(定长比较防时序侧信道):query ?token= 或 header x-realdata-token。
     const provided = url.searchParams.get('token') ?? headerToken(req);
     if (!tokenMatches(provided, token)) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
@@ -139,7 +126,6 @@ if (options.serve) {
     });
   }
 } else {
-  // 一次性导出:如需长期保留供 serve,加 --keep;否则清理明文副本。
   cleanup();
 }
 
@@ -313,8 +299,6 @@ function messageRow(row) {
   };
 }
 
-// DB 来源解析:显式 --db 直接用;auto 扫描属"从真实库导出敏感数据",必须显式 --confirm-sensitive
-// 才允许,避免脚本被无意运行就把整库聊天导出来。
 function resolveDbPath(input, confirmSensitive, region) {
   if (input && input !== 'auto') {
     const explicit = resolve(input);
@@ -345,7 +329,7 @@ function resolveDbPath(input, confirmSensitive, region) {
 function copySqliteBundle(source, target) {
   mkdirSync(dirname(target), { recursive: true });
   copyFileSync(source, target);
-  chmodSafe(target, 0o600); // 明文副本仅当前用户可读写
+  chmodSafe(target, 0o600);
   for (const suffix of ['-wal', '-shm']) {
     if (existsSync(`${source}${suffix}`)) {
       copyFileSync(`${source}${suffix}`, `${target}${suffix}`);

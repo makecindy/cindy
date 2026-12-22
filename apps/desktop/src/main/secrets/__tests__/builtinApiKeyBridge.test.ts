@@ -1,9 +1,3 @@
-/**
- * builtinApiKeyBridge.test.ts — 内置 API-key IPC 业务体的边界回归测试。
- * 这组桥承担 MAIN_ONLY 凭证写删的安全边界:白名单、类型/长度上限、空值拒绝、
- * 存储失败错误路径都在此锁住,防止后续改动回退(此前实审出过长度校验缺口)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -27,7 +21,6 @@ function makeDeps(overrides?: Partial<BuiltinApiKeyBridgeDeps['store']>) {
   return { deps, store, onKeyChanged, logError };
 }
 
-/** 断言抛出的是统一 IPC 协议错误(err.code + [CODE] 前缀话术)。 */
 function expectIpcError(fn: () => void, code: string): void {
   let thrown: unknown;
   try {

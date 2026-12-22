@@ -1,6 +1,5 @@
 import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 
-/** A new object for every error occurrence, even when the text repeats. */
 export interface SessionOperationError {
   message: string;
 }

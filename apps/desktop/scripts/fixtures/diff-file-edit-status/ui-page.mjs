@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict';
 
-// PR #10019: real FileBodyView/PlaintextEditor in Chromium. Unit tests cover
-// hunk parsing but cannot prove generated Tailwind backgrounds or virtualization.
-// Minimum failures: a dirty/saving chip, and +++counter;/---- below an offscreen
-// hunk header. Tier: opt-in UI integration, no filesystem or network activity.
 export default {
   name: 'diff-file-edit-status',
   entry: './fixture.tsx',

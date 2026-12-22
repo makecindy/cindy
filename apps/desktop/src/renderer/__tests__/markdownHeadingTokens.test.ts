@@ -1,23 +1,3 @@
-/**
- * markdownHeadingTokens.test.ts
- * ---------------------------------------------------------------------------
- * Markdown 标题 / 加粗接入颜色 token 后的「字体与观感零影响」守卫。
- *
- * 为支持外部主题导入（Obsidian `--hN-color` / VSCode `markup.heading`），
- * `baseComponents` 的 h1–h6 与 strong 接上了 `--md-*-fg` token。风险是有人顺手
- * 在这些 renderer 上加字号 / 字重 / 间距，或把 h1–h3 原有的排版 class 改掉 ——
- * 那会静默改变现有全部主题下的正文观感，typecheck 与 lint 都拦不住。
- *
- * 因此这里做 source-contract 锚定（与 markdownStrikethrough.test.ts 同思路）：
- *   1. h1–h3 的排版 class 逐字冻结（只允许追加颜色 token）
- *   2. h4–h6 只允许颜色 class；DS-11 的内容 strong 显式封顶 700，避免
- *      相对 bolder 使嵌套层达到900，其字号/行高/间距仍继承。
- *
- * 与 `themes/__tests__/markdownColorTokens.test.ts`（token 默认值恒为 `inherit`、
- * 无内置主题 override）合起来即完整证明：默认主题下这些元素的渲染结果与引入
- * token 之前等价（strong 的 DS-11 有意字重修复单独锁定）。
- */
-
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -27,14 +7,12 @@ const SOURCE = readFileSync(
   'utf8',
 );
 
-/** 取 `<tag className="...">` 里的 class 串（baseComponents 里每个 tag 只出现一次）。 */
 function classNameFor(tag: string): string {
   const match = new RegExp(`<${tag} className="([^"]*)"`).exec(SOURCE);
   if (!match) throw new Error(`no <${tag} className="..."> found in MarkdownRenderer.tsx`);
   return match[1];
 }
 
-/** 排版相关的 class（字号 / 字重 / 行高 / 外边距）。 */
 const TYPOGRAPHY_CLASS = /^(text-\d|text-\[\d|font-|leading-|my-|mt-|mb-|tracking-)/;
 
 describe('Markdown 标题 · h1–h3 排版 class 冻结', () => {

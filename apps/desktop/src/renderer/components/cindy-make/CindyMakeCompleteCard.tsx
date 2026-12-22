@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
 
-/** The same verified completion facts, in history or in the input-area test handoff. */
 export function CindyMakeCompleteCard({
   data,
   composer = false,

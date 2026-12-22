@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-/** A narrow, main-only transport. It never accepts command lines or file paths. */
 export interface WindowsDeepLinkNative {
   isProcessElevated(): boolean;
   startDeepLinkServer(scope: string, receive: (message: string) => void): { close(): void };
@@ -18,7 +17,6 @@ function requestId(data: unknown): string | null {
   return typeof value === 'string' && requestIdPattern.test(value) ? value : null;
 }
 
-/** Separate clicks get separate IDs; only the two deliveries of ONE click coalesce. */
 export function deepLinkRequestData(): { cindyDeepLinkRequest: string } {
   return { cindyDeepLinkRequest: randomUUID() };
 }
@@ -30,8 +28,6 @@ export function createWindowsDeepLinkHandoff(options: {
   dispatch: (url: string, source: string) => void;
   onFailure: (stage: 'listen' | 'send' | 'receive') => void;
 }) {
-  // Match Electron's profile/flavor lock. No profile paths, invitation tokens or
-  // API keys are written to disk, passed to a shell, or included in pipe names.
   const scope = createHash('sha256')
     .update(path.win32.resolve(options.lockScopeDir).toLowerCase())
     .digest('hex');
@@ -45,9 +41,6 @@ export function createWindowsDeepLinkHandoff(options: {
     if (id) {
       if (receipts.has(id)) return;
       if (receipts.size >= MAX_RECEIPTS) receipts.delete(receipts.keys().next().value!);
-      // Record BEFORE dispatch: parsing some links creates an import draft.
-      // No time expiry: Electron may hold second-instance until a slow startup
-      // reaches ready, long after the native handoff has already been queued.
       receipts.add(id);
     }
     options.dispatch(url, source);
@@ -57,7 +50,6 @@ export function createWindowsDeepLinkHandoff(options: {
     dispatch,
     start(): void {
       try {
-        // Normal applications retain Electron's existing single-instance path.
         if (closed || server || !options.native.isProcessElevated()) return;
         server = options.native.startDeepLinkServer(scope, (message) => {
           if (closed || Buffer.byteLength(message) > MAX_MESSAGE_BYTES) return;
@@ -77,7 +69,6 @@ export function createWindowsDeepLinkHandoff(options: {
     },
     forward(url: string, data: unknown): boolean {
       try {
-        // Only the proven failing privilege direction needs compensation.
         if (!requestId(data) || !options.isDeepLink(url) || options.native.isProcessElevated()) return false;
         const message = JSON.stringify({ cindyDeepLinkRequest: requestId(data), url });
         if (Buffer.byteLength(message) > MAX_MESSAGE_BYTES || url.includes('\0')) return false;

@@ -16,6 +16,8 @@ export default {
   },
   async check(page, ui) {
     const key = suffix => ui.t('settings.auxiliaryModels.' + suffix);
+    const subscriptionHint = page.getByText(await key('claudeSubscriptionHint'), { exact: true });
+    if (ui.case !== 'modified') await subscriptionHint.waitFor({ state: 'hidden' });
     if (ui.case === 'modified') {
       await page.getByRole('button', { name: await key('fallback2.ariaLabel') }).click();
       await page.getByText(await key('emptySlot'), { exact: true }).click();
@@ -23,6 +25,7 @@ export default {
       await page.getByRole('combobox', { name: await key('title') }).click();
       await page.getByRole('option', { name: await key('customize') }).click();
     }
+    await subscriptionHint.waitFor({ state: 'visible' });
     await page.getByRole('button', { name: await key('save'), exact: true }).click();
     const feedback = page.locator('[data-auxiliary-save-feedback]');
     await feedback.getByText(await key(ui.case === 'testing' ? 'testingHint' : ui.case === 'modified' ? 'failedKeep' : 'failedAuto')).waitFor();

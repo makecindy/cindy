@@ -1,10 +1,3 @@
-/**
- * 测试价值：§6.2 新增关闭偏好。既有 service fake 不覆盖旧格式兼容、落盘与账号隔离；
- * 从公开读写入口用临时 userData 保存一个旧版 auto 任务，再关闭、重新开启和换账号。
- * 此模块原无测试；与 service 的注入 fake 属于不同隔离环境，单独验证真实偏好存储。
- * tier: unit；不重载模块，不读取真实用户目录。
- * 单文件实测 1.63s（2026-11-03）。
- */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

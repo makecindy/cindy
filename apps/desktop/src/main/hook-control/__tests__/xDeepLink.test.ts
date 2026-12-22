@@ -57,7 +57,6 @@ describe('validateXExternalUrl', () => {
   it('accepts the authorize URL and bare profile URLs, nothing else', () => {
     expect(validateXExternalUrl(VALID_AUTHORIZE)).toContain('/i/oauth2/authorize?');
     expect(validateXExternalUrl('https://x.com/CindyBot')).toBe('https://x.com/CindyBot');
-    // profile URL 不允许携带 query / 编码路径 / 多段路径
     expect(() => validateXExternalUrl('https://x.com/CindyBot?ref=1')).toThrow();
     expect(() => validateXExternalUrl('https://x.com/%43indyBot')).toThrow();
     expect(() => validateXExternalUrl('https://x.com/CindyBot/status/1')).toThrow();

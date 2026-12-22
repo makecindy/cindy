@@ -8,7 +8,9 @@
 cindy.onHostMessage(async (msg) => {
   if (msg.type !== 'tool-call') return;
   const ctx = msg.args.session_context;
-  // ctx = { session_id, workdir, workdir_is_local, workdir_is_read_only }
+  // 基础字段: { session_id, workdir, workdir_is_local, workdir_is_read_only }
+  // 统一只读任务快照（低敏感元信息，不含消息正文、标题正文或标签名）:
+  // { goal_active?, workspace_kind?, task_kind?, has_tags?, title_customized?, pinned?, archived?, hidden?, has_worktree? }
   if (ctx?.workdir_is_local && !ctx.workdir_is_read_only && ctx.workdir) {
     // 只有本地且非只读时才能把 workdir 交给 Node 侧修改
     await cindy.node.request({ method: 'project/build', params: { dir: ctx.workdir } });
@@ -25,5 +27,11 @@ cindy.onHostMessage(async (msg) => {
   目录可能存在,写下去就是事故;
 - `workdir_is_read_only` 来自宿主对会话 permission / plan 状态的统一裁决;
   为 `true` 时只允许检查、列举等只读操作,不得初始化、构建或以其它方式修改 workdir;
-- 这只是"位置信息",不是文件访问权:读写仍走 fs / node 各自的守门;
+- 只读任务快照可选字段由 Desktop 与 Node Host 共用同一份查询铸造，仅暴露形态与状态位：
+  - `workspace_kind`: `'project' | 'dialogue'`
+  - `task_kind`: `'chat' | 'im' | 'scheduler' | 'companion' | 'orca_lead' | 'orca_worker' | 'plugin_task' | 'learn'`
+  - `goal_active`: 仅当当前任务存在活跃 `/goal` 时为 `true`（否则省略）
+  - `has_tags` / `title_customized` / `pinned` / `archived` / `hidden` / `has_worktree`: 布尔状态；旧宿主缺省为 `undefined`，插件需兼容缺省回退；
+  - 若需自动改名（如 PR/MR 卡片发完自动改名），优先让调用使用 `set_current_session_title({ title, mode: 'auto' })`，由宿主原子守门跳过已打标签、用户已手动改名或非活跃任务；
+- 这只是"位置与任务状态只读元信息",不是文件访问权或任务控制权:读写仍走 fs / node / hostTools 各自的守门;
 - 未声明本能力的插件,args 里永远没有 `session_context` 字段。

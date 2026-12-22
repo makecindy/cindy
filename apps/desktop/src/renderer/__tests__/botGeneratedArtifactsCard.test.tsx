@@ -99,8 +99,6 @@ function conversationFiles(path = '/bot/workspace/result.pdf'): RenderItem[] {
   ];
 }
 
-// The same projection/visibility wiring as MessageStream, using the real card's
-// asynchronous checks. Only unrelated lightbox/open-file services are mocked.
 function Conversation({ items, streaming = false, scope = fileScope, mounted = true }: {
   items: RenderItem[]; streaming?: boolean; scope?: ChatSessionFileContextValue; mounted?: boolean;
 }) {
@@ -137,11 +135,6 @@ describe('伙伴成果卡', () => {
     });
   });
 
-  // The module-level local-stat cache is shared process-wide. Several tests
-  // below reuse the same '/bot/workspace/result.pdf' path across different
-  // turn windows; without clearing it, a later test's fresh mount can get
-  // seeded from an earlier test's confirmed stat instead of starting from
-  // unknown visibility, making assertions timing-dependent on the real check.
   afterEach(() => {
     cleanup();
     _clearLocalGeneratedFileStatCache();
@@ -203,7 +196,6 @@ describe('伙伴成果卡', () => {
     const view = render(<Conversation items={items} streaming={ending !== 'history'} />);
     expect(screen.getByTestId('main-prose').textContent).toBe('Generating the report');
     view.rerender(<Conversation items={items} />);
-    // A no-final turn keeps useful text before and after file confirmation.
     expect(screen.getByTestId('main-prose').textContent).toBe('Generating the report');
     await act(async () => finish({ kind: 'file', resolvedPath: '/bot/workspace/result.pdf', birthtimeMs: START + 100, mtimeMs: START + 100 }));
     expect(screen.getByText('result.pdf')).toBeTruthy();
@@ -211,7 +203,6 @@ describe('伙伴成果卡', () => {
     expect(screen.getByTestId('public-process')).toBeTruthy();
     if (ending === 'error') expect(screen.getByTestId('error').textContent).toBe('Generation interrupted');
     expect(stat).toHaveBeenCalledTimes(1);
-    // Virtualized cards leaving the viewport must not change progress visibility.
     view.rerender(<Conversation items={items} mounted={false} />);
     expect(screen.getByTestId('main-prose')).toBeTruthy();
     view.rerender(<Conversation items={items} />);

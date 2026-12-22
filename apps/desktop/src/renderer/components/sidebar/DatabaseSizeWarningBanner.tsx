@@ -41,7 +41,6 @@ export function DatabaseSizeWarningBanner({
         setDisabled(settings.disabled);
         setDatabaseBytes(size.databaseBytes);
       } catch {
-        // The startup snapshot is optional; keep the banner hidden when it is unavailable.
       }
     };
     void refresh();

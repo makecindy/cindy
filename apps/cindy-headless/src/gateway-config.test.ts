@@ -16,6 +16,37 @@ describe('gateway config', () => {
     expect(args.join(' ')).not.toContain('secret');
   });
 
+  it('accepts IPv6 loopback gateway URLs', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-headless-ipv6-config-'));
+    const file = path.join(dir, 'config.json');
+    await writeFile(file, JSON.stringify({ gateway: { baseUrl: 'http://[::1]:8787', apiKey: 'file-secret' } }), 'utf8');
+    const previous = {
+      config: process.env.CINDY_HEADLESS_CONFIG_FILE,
+      key: process.env.CINDY_HEADLESS_API_KEY,
+      anthropicKey: process.env.ANTHROPIC_API_KEY,
+      codexKey: process.env.CINDY_CODEX_API_KEY,
+      baseUrl: process.env.CINDY_HEADLESS_BASE_URL,
+      anthropicBaseUrl: process.env.ANTHROPIC_BASE_URL,
+    };
+    process.env.CINDY_HEADLESS_CONFIG_FILE = file;
+    delete process.env.CINDY_HEADLESS_API_KEY;
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.CINDY_CODEX_API_KEY;
+    delete process.env.CINDY_HEADLESS_BASE_URL;
+    delete process.env.ANTHROPIC_BASE_URL;
+    try {
+      await expect(loadGatewayConfig()).resolves.toMatchObject({ baseUrl: 'http://[::1]:8787', apiKey: 'file-secret' });
+    } finally {
+      const restore = (name: string, value: string | undefined) => value === undefined ? delete process.env[name] : process.env[name] = value;
+      restore('CINDY_HEADLESS_CONFIG_FILE', previous.config);
+      restore('CINDY_HEADLESS_API_KEY', previous.key);
+      restore('ANTHROPIC_API_KEY', previous.anthropicKey);
+      restore('CINDY_CODEX_API_KEY', previous.codexKey);
+      restore('CINDY_HEADLESS_BASE_URL', previous.baseUrl);
+      restore('ANTHROPIC_BASE_URL', previous.anthropicBaseUrl);
+    }
+  });
+
   it('loads the shared gateway config from an explicit local file', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-headless-config-'));
     const file = path.join(dir, 'config.json');

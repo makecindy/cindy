@@ -7,6 +7,11 @@ import {
   type PluginUsageSummary,
   type PluginConfigurationItem,
 } from "@cindy/device-link";
+import {
+  pluginMarketVisualInstalledItems,
+  pluginMarketVisualManagement,
+  pluginMarketVisualResource,
+} from "./pluginMarketVisualFixture";
 export function pluginVisualDemosEnabled() {
   return (
     typeof __DEV__ !== "undefined" &&
@@ -89,7 +94,6 @@ const search = (configured: boolean) => {
     configuration: { items, alternatives: [["secret:brave", "secret:tavily"]] },
   };
 };
-// Fictional values matching the Host shape. Production configuration never comes from this fixture.
 export const pluginVisualScenarios: PluginVisualScenario[] = [
   {
     id: "0",
@@ -411,18 +415,22 @@ export function pluginVisualFixture(channel: string, args: unknown[]): unknown {
     return {
       collectionId: PLUGIN_COLLECTION,
       revision: [...enabled.values()].join(),
-      items: pluginVisualScenarios.map((scenario) => item(scenario.id)),
+      items: [
+        ...pluginVisualScenarios.map((scenario) => item(scenario.id)),
+        ...pluginMarketVisualInstalledItems(),
+      ],
     };
   if (
     channel === REMOTE_RESOURCE_GET_CHANNEL &&
     request?.ref?.collectionId === PLUGIN_COLLECTION
   ) {
+    const installedFromMarket = pluginMarketVisualResource(request.ref.id);
+    if (installedFromMarket !== undefined) return installedFromMarket;
     reads.set(request.ref.id, (reads.get(request.ref.id) ?? 0) + 1);
     const current = item(request.ref.id),
       scenario = pluginVisualScenarios.find(
         (item) => item.id === request.ref!.id,
       )!;
-    // The ready demo also exercises wrapping and the two-row disclosure.
     const tools =
       scenario.usage?.taskUsable === false
         ? []
@@ -455,8 +463,24 @@ export function pluginVisualFixture(channel: string, args: unknown[]): unknown {
   }
   if (
     channel === REMOTE_RESOURCE_INVOKE_CHANNEL &&
+    request?.actionId?.startsWith("management:") &&
+    (request.collectionId === PLUGIN_COLLECTION ||
+      request.resourceRef?.collectionId === PLUGIN_COLLECTION)
+  )
+    return pluginMarketVisualManagement(
+      request.actionId,
+      request.input,
+      request.resourceRef?.id,
+    );
+  if (
+    channel === REMOTE_RESOURCE_INVOKE_CHANNEL &&
     request?.resourceRef?.collectionId === PLUGIN_COLLECTION
   ) {
+    const installedFromMarket = pluginMarketVisualResource(
+      request.resourceRef.id,
+      request.actionId,
+    );
+    if (installedFromMarket !== undefined) return installedFromMarket;
     const id = request.resourceRef.id,
       current = item(id);
     const scenario = pluginVisualScenarios.find(

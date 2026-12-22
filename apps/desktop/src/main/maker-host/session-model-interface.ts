@@ -5,11 +5,20 @@ import { MODEL_INTERFACE_CAPABILITIES } from '@cindy/model-providers';
 import type { AgentKind, CatalogModel, ModelInterfaceSnapshot, ModelRegistry } from '@cindy/model-providers';
 import { getLocalCatalogOverridesSnapshot } from './active-catalog.js';
 
-// Only non-secret interface metadata is pinned. Credentials and provider membership
-// remain live. The owner-scoped root is supplied by the host, never by a request.
 let storageRoot: () => string | null = () => null;
+const MAX_PIN_CACHE_ENTRIES = 512;
 const cache = new Map<string, Pin>();
 interface Pin { providerId: string; agent: AgentKind; modelId: string; selection: ModelInterfaceSnapshot }
+function rememberPin(key: string, value: Pin, fileBacked: boolean): void {
+  cache.delete(key);
+  cache.set(key, value);
+  if (!fileBacked) return;
+  while (cache.size > MAX_PIN_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 export function configureSessionModelInterfaceStorage(root: () => string | null): void {
   storageRoot = root;
   cache.clear();
@@ -21,7 +30,11 @@ function location(sessionId: string, identity: string) {
   return { key: `${root ?? 'memory'}:${name}:${model}`, file: root ? path.join(root, name, `${model}.json`) : null };
 }
 function readPin(key: string, file: string | null): Pin | undefined {
-  if (cache.has(key)) return cache.get(key);
+  if (cache.has(key)) {
+    const hit = cache.get(key)!;
+    rememberPin(key, hit, Boolean(file));
+    return hit;
+  }
   if (!file || !fs.existsSync(file)) return;
   if (fs.statSync(file).size > 65536) throw new Error('MODEL_INTERFACE_SNAPSHOT_INVALID');
   const value: Pin = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -29,12 +42,10 @@ function readPin(key: string, file: string | null): Pin | undefined {
       !['claude-code', 'codex', 'pi'].includes(value.agent) || !value.selection ||
       typeof value.selection.profileId !== 'string' || typeof value.selection.route?.baseUrl !== 'string' ||
       !Array.isArray(value.selection.compatibility)) throw new Error('MODEL_INTERFACE_SNAPSHOT_INVALID');
-  cache.set(key, value);
+  rememberPin(key, value, true);
   return value;
 }
 export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot, modelId: string, registry?: ModelRegistry): void {
-  // An old-server compatibility response cannot revoke a previously accepted V6
-  // snapshot. In V6, deletion/retirement is authoritative; bundled data cannot revive it.
   if (!registry || registry.schemaVersion < 6) return;
   const profile = registry.interfaceProfiles?.find(p => p.id === selection.profileId);
   const matches = registry.models.flatMap(entry => entry.routes
@@ -48,15 +59,10 @@ export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot,
       (!matches[0]?.route.interfaces && profile.modelIds && !profile.modelIds.includes(modelId))) throw new Error('MODEL_INTERFACE_RETIRED');
 }
 
-/** First dispatch captures a complete choice. Catalog refreshes and app restart
- * reuse it; an explicit provider/model change captures a new choice. No network retry. */
 export function sessionModelInterface(
   sessionId: string, providerId: string, agent: AgentKind, model: CatalogModel,
-  registry?: ModelRegistry, legacyWire?: string,
+  registry?: ModelRegistry, legacyWire?: string, options?: { readOnly?: boolean },
 ): ModelInterfaceSnapshot | undefined {
-  // A pinned transport survives catalog refreshes; an explicit local capability
-  // edit remains live. Do not persist the override in the pin: reset must reveal
-  // the accepted interface's original metadata, including after a cold restore.
   const withLocalImageInput = (selection: ModelInterfaceSnapshot): ModelInterfaceSnapshot => {
     const patch = getLocalCatalogOverridesSnapshot().patches[`${encodeURIComponent(providerId)}:${model.id}`];
     const value = patch && (!patch.agents || patch.agents.includes(agent))
@@ -81,13 +87,13 @@ export function sessionModelInterface(
   }
   if (model.interfaceUnavailable) throw new Error('MODEL_INTERFACE_UNAVAILABLE');
   let selection = model.selectedInterface;
-  // A resumed pre-V6 task has no snapshot. Keep its saved transport on first migration.
   if (legacyWire && !model.userModelConfig?.interfaceId && !model.userModelConfig?.api && !model.userModelConfig?.piApi && !model.userModelConfig?.route) {
     const legacy = model.availableInterfaces?.find(p => p.route.wireProtocol === legacyWire);
     if (legacy) selection = { ...legacy, defaults: { ...selection?.defaults, ...legacy.defaults } };
   }
   if (!selection) return;
   assertModelInterfaceAvailable(selection, model.id, registry);
+  if (options?.readOnly) return withLocalImageInput(selection);
   const pin = { providerId, agent, modelId: model.id, selection: structuredClone(selection) };
   if (file) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -97,7 +103,7 @@ export function sessionModelInterface(
       fs.renameSync(temporary, file);
     } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
   }
-  cache.set(key, pin);
+  rememberPin(key, pin, Boolean(file));
   return withLocalImageInput(selection);
 }
 

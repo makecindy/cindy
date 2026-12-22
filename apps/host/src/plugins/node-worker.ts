@@ -3,7 +3,6 @@ import { createPluginControlPipe } from '../../../desktop/src/main/cindy-brain/n
 import { runNodeRuntimeWorker, type NodeWorkerParentPort } from '../../../desktop/src/main/cindy-brain/nodeRuntimeWorkerProcess.js';
 
 const listeners = new Set<(event: { data: unknown }) => void>();
-// A separate inherited descriptor, not process.send or an exposed IPC emitter.
 const pipe = createPluginControlPipe(new Socket({ fd: 3, readable: true, writable: true }),
   message => { for (const listener of listeners) listener({ data: message }); },
   () => { process.exitCode = 1; process.exit(); });
