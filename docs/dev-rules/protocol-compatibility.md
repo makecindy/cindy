@@ -445,6 +445,10 @@ iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，�
 
 - 沿用 `maker:task-copy`，不新增通道、动作或中转帧。约定见[任务复制的图片与 Git 历史](protocol-compatibility/task-copy-media-git.md)。
 
+## Host 间任务移动交接计划与 Goal
+
+- 沿用 `maker:task-copy`，只在 `preflight`、工作区清单 `move` 与 `receipt` 追加可选字段。旧对端在上传前以 `MIGRATION_UNSUPPORTED` 拒绝。约定见[任务移动交接计划与 Goal](protocol-compatibility/task-copy-bindings.md)。
+
 ## 远程 Agent 个人与托管 Skill 文件增量缓存
 
 - 执行端在既有 `maker:remote-agent:v1` 的 `op: 'caps'` 响应中追加可选 `personalFileCache: { version: 1, maxBytes, bucketId?, evictionSeq? }`，无缓存桶时不分配内存、仅声明 `version` 与 `maxBytes`，不暴露文件名、路径或摘要。
