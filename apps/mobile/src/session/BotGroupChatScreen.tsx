@@ -3486,7 +3486,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicCardReplyBlock: { marginHorizontal: spacing.md, marginBottom: spacing.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, gap: spacing.xs + 2, borderRadius: radius.control, backgroundColor: colors.surfaceChip },
   topicCardReplyBlockAlone: { marginTop: spacing.xs },
   topicCardReplyBlockPressed: { opacity: 0.72 },
-  topicCardReplyHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, minHeight: lineHeight.caption + 2 },
+  topicCardReplyHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, minHeight: lineHeight.bodySmall },
   topicCardLatestReply: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, minWidth: 0 },
   topicCardLatestReplyAvatar: { flexShrink: 0 },
   topicCardLatestReplyAuthor: { flexShrink: 1, maxWidth: '40%', fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: colors.textPrimary, fontWeight: fontWeight.semibold },

@@ -149,7 +149,7 @@ function TopicReplyLine({ reply, members, language }: {
   const member = memberFor(members, reply.authorBotId);
   const createdAt = new Date(reply.createdAt).toISOString();
   return (
-    <span data-topic-reply-preview={reply.id} className="flex w-full min-w-0 items-center gap-1.5 text-13 leading-5">
+    <span data-topic-reply-preview={reply.id} className="flex w-full min-w-0 items-center gap-1.5 text-13 leading-[1.54]">
       <span aria-hidden className="flex shrink-0">
         <BotAvatar size="xs" className="h-[18px] w-[18px] text-11"
           bot={{ name: reply.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }} />
