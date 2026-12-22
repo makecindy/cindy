@@ -8037,7 +8037,7 @@
             "requireMention": "@Erwähnung in Gruppenchats erforderlich",
             "requireMentionHint": "Wenn diese Option aktiviert ist, antwortet Cindy in Gruppen nur auf Nachrichten mit einer @Erwähnung von Cindy. Das gilt auch für Nachrichten in Threads und direkte Antworten auf Cindy. Privatchats bleiben unverändert.",
             "alwaysUseThread": "Immer im Thread antworten",
-            "alwaysUseThreadHint": "Wenn aktiviert, nutzt Cindy für jede Antwort einen Thread. Wenn deaktiviert, antwortet Cindy dort, wo die Nachricht gesendet wurde, ohne einen neuen Thread zu starten.",
+            "alwaysUseThreadHint": "Wenn aktiviert, nutzt Cindy für jede Antwort einen Thread. Wenn deaktiviert, antwortet Cindy standardmäßig dort, wo die Nachricht gesendet wurde, ohne einen Thread zu erzwingen.",
             "overrides": "Thread-Antworten je Gruppe",
             "overrideCount_one": "{{count}} Gruppe angepasst",
             "overrideCount_other": "{{count}} Gruppen angepasst",

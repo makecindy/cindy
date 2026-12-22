@@ -7975,7 +7975,7 @@
             "requireMention": "群里必须 @ 才回复",
             "requireMentionHint": "开启后，群里没有 @ Cindy 的消息都不会回复，包括话题里的消息和直接回复 Cindy 的消息。私聊不受影响。",
             "alwaysUseThread": "必须用话题回复",
-            "alwaysUseThreadHint": "开启后，每次都用话题回复。关闭时，按发消息的位置回复（不新开话题）。",
+            "alwaysUseThreadHint": "开启后，每次都用话题回复。关闭时，默认按发消息的位置回复，不强制开话题。",
             "overrides": "按群单独设置话题回复",
             "overrideCount_other": "已设 {{count}} 个群",
             "default": "默认",
