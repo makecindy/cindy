@@ -14,7 +14,7 @@ function lookup(locale: string) {
 describe('review git error copy', () => {
   it('explains every non-interactive SSH refusal in every locale instead of the raw Host message', () => {
     const locales = fs.readdirSync(LOCALES);
-    expect(locales).toHaveLength(13);
+    expect(locales).toHaveLength(14);
     for (const locale of locales) {
       const t = lookup(locale);
       for (const code of ['SSH_HOST_UNVERIFIED', 'SSH_PASSPHRASE_REQUIRED', 'SSH_AGENT_UNAVAILABLE', 'SSH_HOST_KEY_MISMATCH']) {

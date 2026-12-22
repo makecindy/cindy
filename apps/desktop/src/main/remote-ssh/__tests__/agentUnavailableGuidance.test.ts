@@ -94,12 +94,12 @@ describe('SSH_AGENT_UNAVAILABLE opt-in key guidance', () => {
     expect(formatAgentUnavailableError('endpoint-unavailable')).not.toContain('# xdt-maker:auth=key');
   });
 
-  it('keeps ipcError.SSH_AGENT_UNAVAILABLE placeholder-free and brand-clean across all 13 locales', async () => {
+  it('keeps ipcError.SSH_AGENT_UNAVAILABLE placeholder-free and brand-clean across all 14 locales', async () => {
     const locales = (await fs.readdir(LOCALES_DIR, { withFileTypes: true }))
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
       .sort();
-    expect(locales).toHaveLength(13);
+    expect(locales).toHaveLength(14);
 
     for (const locale of locales) {
       const common = JSON.parse(

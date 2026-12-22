@@ -1,0 +1,203 @@
+{
+  "title": "ระบบอัตโนมัติ",
+  "create": "สร้างใหม่",
+  "computer": "คอมพิวเตอร์",
+  "allComputers": "คอมพิวเตอร์ทั้งหมด",
+  "offline": "ออฟไลน์",
+  "searchPlaceholder": "ค้นหาระบบอัตโนมัติ",
+  "partialLoadError": "ไม่สามารถโหลดระบบอัตโนมัติจาก {{devices}}",
+  "expiredRetention": "Cindy จะนำระบบอัตโนมัตินี้และประวัติการทำงานออกหลังหมดอายุ 7 วัน ความล้มเหลวที่ยังไม่ได้อ่านจะทำให้การล้างข้อมูลล่าช้า งานที่ลิงก์ไว้จะยังคงอยู่",
+  "projectManagedHint": "จัดการโดยการกำหนดค่าโปรเจกต์ของรีโพซิทอรีนี้ แก้ไขได้ในไฟล์โปรเจกต์บนคอมพิวเตอร์ของคุณ",
+  "a11y": {
+    "chooseComputer": "กรองตามคอมพิวเตอร์",
+    "toggleSchedule": "เปิด/ปิดระบบอัตโนมัติ {{name}}",
+    "clearSearch": "ล้างการค้นหา"
+  },
+  "filters": {
+    "all": "ทั้งหมด",
+    "active": "ใช้งานอยู่",
+    "paused": "หยุดชั่วคราว"
+  },
+  "actions": {
+    "runNow": "เรียกใช้เลย",
+    "pause": "หยุดชั่วคราว",
+    "resume": "ดำเนินการต่อ",
+    "edit": "แก้ไข",
+    "delete": "ลบ",
+    "cancel": "ยกเลิก",
+    "retry": "ลองใหม่",
+    "markAllRead": "ทำเครื่องหมายว่าอ่านแล้วทั้งหมด"
+  },
+  "delete": {
+    "title": "ลบ {{name}} หรือไม่"
+  },
+  "empty": {
+    "noComputerTitle": "ไม่มีคอมพิวเตอร์ที่เชื่อมต่อ",
+    "noComputerCopy": "เชื่อมต่อคอมพิวเตอร์ที่เปิดใช้การควบคุมระยะไกลเพื่อจัดการระบบอัตโนมัติของคอมพิวเตอร์นั้น",
+    "connectComputer": "จัดการคอมพิวเตอร์",
+    "offlineTitle": "คอมพิวเตอร์ออฟไลน์อยู่",
+    "offlineCopy": "ทำให้คอมพิวเตอร์ออนไลน์เพื่อดูและจัดการระบบอัตโนมัติ",
+    "noneTitle": "ยังไม่มีระบบอัตโนมัติ",
+    "noneCopy": "สร้างระบบอัตโนมัติแบบตั้งเวลาหรือแบบเรียกใช้เองเพื่อทำงานโดยอัตโนมัติบนคอมพิวเตอร์ของคุณ",
+    "filteredTitle": "ไม่มีระบบอัตโนมัติที่ตรงกัน",
+    "filteredCopy": "ลองปรับการค้นหาหรือตัวกรอง",
+    "clearFilters": "ล้างตัวกรอง"
+  },
+  "detail": {
+    "selectPrompt": "เลือกระบบอัตโนมัติเพื่อดูรายละเอียดและประวัติการเรียกใช้",
+    "linkedTask": "งานที่ลิงก์ไว้",
+    "configuration": "การกำหนดค่า",
+    "runs": "การเรียกใช้ล่าสุด",
+    "noRuns": "ยังไม่มีการเรียกใช้",
+    "unread": "ใหม่",
+    "expandPrompt": "แสดงพรอมต์ทั้งหมด",
+    "collapsePrompt": "แสดงน้อยลง",
+    "loadMoreRuns": "โหลดการเรียกใช้เพิ่มเติม",
+    "runsCapped": "แสดงเฉพาะการทำงาน {{count}} ครั้งล่าสุด",
+    "loadConfigError": "ไม่สามารถโหลดการตั้งค่าระบบอัตโนมัติทั้งหมดได้ โปรดลองอีกครั้ง",
+    "groupDelivery": "ส่งไปยังกลุ่ม",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "บัดดี้"
+  },
+  "form": {
+    "createTitle": "ระบบอัตโนมัติใหม่",
+    "editTitle": "แก้ไขระบบอัตโนมัติ",
+    "computer": "คอมพิวเตอร์",
+    "basics": "รายละเอียด",
+    "name": "ชื่อ",
+    "namePlaceholder": "เช่น ตรวจสอบ PR ตอนเช้า",
+    "prompt": "คำสั่ง",
+    "promptPlaceholder": "อธิบายสิ่งที่ระบบอัตโนมัติควรทำ",
+    "scriptModeHint": "ระบบอัตโนมัตินี้เรียกใช้สคริปต์ที่กำหนดค่าไว้บนคอมพิวเตอร์ของคุณ คำสั่งเป็นตัวเลือกเสริม",
+    "schedule": "กำหนดเวลา",
+    "presets": {
+      "daily": "ทุกวัน",
+      "weekdays": "วันธรรมดา",
+      "interval": "ช่วงเวลา",
+      "manual": "เรียกใช้เอง",
+      "custom": "กำหนดเอง"
+    },
+    "time": "เวลา (24 ชม.)",
+    "intervalChip": "{{count}} นาที",
+    "intervalMinutes": "ทุก N นาที",
+    "cron": "นิพจน์ Cron",
+    "timezone": "เขตเวลา",
+    "manualHint": "เรียกใช้เฉพาะเมื่อสั่งด้วยตนเองเท่านั้น",
+    "workspace": "พื้นที่ทำงาน",
+    "workspaceDialogue": "บทสนทนา",
+    "workspaceProject": "โฟลเดอร์โปรเจกต์",
+    "workingDir": "พาธโฟลเดอร์บนคอมพิวเตอร์",
+    "workingDirPlaceholder": "/path/to/project",
+    "options": "ลักษณะการทำงาน",
+    "persistentSession": "ทำต่อในงานเดิม",
+    "silentWhenIdle": "ไม่แจ้งเตือนเมื่อไม่มีอะไรเปลี่ยนแปลง",
+    "optionsHint": "การทำต่อในงานเดิมจะเก็บประวัติไว้ข้ามการเรียกใช้แต่ละครั้ง โหมดเงียบจะไม่แจ้งเตือนเมื่อไม่จำเป็นต้องดำเนินการใด",
+    "save": "บันทึกการเปลี่ยนแปลง",
+    "create": "สร้างระบบอัตโนมัติ",
+    "saving": "กำลังบันทึก…",
+    "unsavedTitle": "ละทิ้งการเปลี่ยนแปลงหรือไม่",
+    "unsavedBody": "ยังไม่ได้บันทึกการเปลี่ยนแปลงของคุณ",
+    "keepEditing": "แก้ไขต่อ",
+    "discard": "ละทิ้งการเปลี่ยนแปลง",
+    "selectComputerRequired": "โปรดเลือกคอมพิวเตอร์ที่ออนไลน์ก่อน",
+    "invalidTime": "ป้อนเวลาที่ถูกต้องในรูปแบบ HH:MM",
+    "selectTime": "เรียกใช้เวลา",
+    "selectInterval": "ทำซ้ำทุก",
+    "hourLabel": "{{value}} ชม.",
+    "minuteLabel": "{{value}} นาที",
+    "intervalHourChip": "{{count}} ชม."
+  },
+  "presentation": {
+    "delete": {
+      "noSessions": "ระบบอัตโนมัตินี้ไม่ได้สร้างงานใด",
+      "sessions": "ระบบอัตโนมัตินี้สร้างงานไว้ {{count}} รายการ งานที่มีอยู่จะยังคงอยู่",
+      "withInflight": "{{sessions}} ยังมีการเรียกใช้ {{count}} รายการที่กำลังดำเนินอยู่"
+    },
+    "duration": {
+      "days": "{{count}} วัน",
+      "hours": "{{count}} ชม.",
+      "minutes": "{{count}} นาที",
+      "minutesSeconds": "{{minutes}} นาที {{seconds}} วินาที",
+      "seconds": "{{count}} วินาที"
+    },
+    "pause": {
+      "title": "หยุด {{name}} ชั่วคราวหรือไม่",
+      "detail": "มีการเรียกใช้ {{count}} รายการที่ใช้งานอยู่ การหยุดชั่วคราวจะหยุดการเรียกใช้เหล่านั้นและป้องกันการทริกเกอร์ในอนาคต",
+      "preview": "การเรียกใช้ที่ใช้งานอยู่: {{count}}"
+    },
+    "relative": {
+      "justNow": "เมื่อสักครู่",
+      "minutesAgo": "{{count}} นาทีที่แล้ว",
+      "hoursAgo": "{{count}} ชม. ที่แล้ว",
+      "daysAgo": "{{count}} วันที่แล้ว"
+    },
+    "run": {
+      "canRestart": "เรียกใช้ซ้ำได้",
+      "delete": "ลบ",
+      "duration": "ใช้เวลา {{duration}}",
+      "durationUnknown": "ไม่ทราบระยะเวลา",
+      "markRead": "ทำเครื่องหมายว่าอ่านแล้ว",
+      "noSession": "ไม่ได้สร้างงาน",
+      "open": "เปิด",
+      "restart": "เรียกใช้ซ้ำ",
+      "runningFor": "กำลังทำงานมา {{duration}}",
+      "session": "งาน {{id}}",
+      "unknownTime": "ไม่ทราบเวลา",
+      "status": {
+        "running": "กำลังทำงาน",
+        "success": "สำเร็จ",
+        "failed": "ล้มเหลว",
+        "aborted": "ยกเลิกแล้ว",
+        "interrupted": "ถูกขัดจังหวะ",
+        "skipped": "ข้ามแล้ว"
+      }
+    },
+    "schedule": {
+      "dialogueWorkspace": "บทสนทนา",
+      "every": "ทุก {{duration}}",
+      "imminent": "ถึงเวลาแล้ว",
+      "lastRun": "ล่าสุด {{relative}}",
+      "manual": "เรียกใช้เอง",
+      "nextRun": "ในอีก {{duration}}",
+      "noDirectory": "ไม่มีโฟลเดอร์",
+      "once": "ครั้งเดียว",
+      "paused": "หยุดชั่วคราว",
+      "recurring": "ตั้งเวลาไว้",
+      "waitingFirstRun": "กำลังรอการเรียกใช้ครั้งแรก",
+      "webhook": "Webhook",
+      "status": {
+        "active": "ใช้งานอยู่",
+        "paused": "หยุดชั่วคราว",
+        "expired": "เสร็จสิ้น"
+      },
+      "session": {
+        "bound": "งานที่ลิงก์ไว้",
+        "boundWithId": "ลิงก์กับ {{id}}",
+        "fresh": "งานใหม่",
+        "persistent": "งานต่อเนื่อง",
+        "persistentDetail": "ทำต่อในงานเดียวหลังการเรียกใช้ครั้งแรก",
+        "persistentWithId": "ต่อเนื่อง {{id}}"
+      }
+    },
+    "validation": {
+      "boundSession": "เลือกงานที่ลิงก์ไว้",
+      "cron": "ป้อนนิพจน์ cron",
+      "effort": "ระดับการให้เหตุผลต้องเป็นค่าใดค่าหนึ่งต่อไปนี้: {{values}}",
+      "intervalPositiveInteger": "ป้อนจำนวนนาทีเป็นจำนวนเต็ม",
+      "intervalUnsupported": "เลือกช่วงเวลาเป็นนาทีที่รองรับ",
+      "name": "ป้อนชื่อ",
+      "preRunHookTimeout": "ระยะหมดเวลาการตรวจสอบต้องเป็นจำนวนเต็มบวกในหน่วยมิลลิวินาที",
+      "prompt": "ป้อนคำสั่ง",
+      "templateParameter": "ป้อนค่าเทมเพลต: {{label}}",
+      "timezone": "ป้อนเขตเวลา",
+      "workingDir": "ป้อนพาธโฟลเดอร์โปรเจกต์"
+    }
+  },
+  "syncingDevices": "กำลังซิงค์ {{devices}}…",
+  "loadMoreItems": "แสดง {{shown}} จาก {{total}} · โหลดเพิ่มเติม",
+  "computerStatus": {
+    "syncing": "กำลังซิงค์…",
+    "failed": "โหลดไม่สำเร็จ",
+    "count": "ระบบอัตโนมัติ {{count}} รายการ"
+  }
+}

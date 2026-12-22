@@ -199,7 +199,7 @@ const core = {
   ...group('computer', { enabled: bool }, 'computer-use', 'ComputerUseSection', 'main/maker-host/plugins/settings-reader.ts', 'owner', 'nextTask'),
 };
 export const SETTINGS_DISPLAY_LOCALES = [
-  'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'id', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
+  'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'id', 'th', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
 ] as const;
 const desktop = {
   ...group('desktop', {
@@ -220,7 +220,7 @@ const desktop = {
 };
 export const SETTINGS_READ_ASR_PROVIDERS = ['custom-realtime-asr', 'elevenlabs-scribe-realtime', 'elevenlabs-scribe-v3-live', 'openai-realtime-whisper', 'litellm-gpt-realtime-whisper', 'litellm-qwen3-asr-flash-realtime', 'litellm-volcengine-sauc-asr', 'litellm-batch', 'local-sherpa-onnx'] as const;
 const voice = {
-  ...group('voice', { language: z.enum(['auto', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko']), microphoneDeviceIdConfigured: bool,
+  ...group('voice', { language: z.enum(['auto', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'th']), microphoneDeviceIdConfigured: bool,
     muteSystemAudio: bool, playInteractionSound: bool, fastActivationEnabled: bool, composerLongPressEnabled: bool, refinementEnabled: bool,
     refinementInstructionsConfigured: bool, autoDictionaryEnabled: bool, dictionarySyncEnabled: bool, shortcutConfigured: bool,
     serviceMode: z.enum(['cindy', 'byok']), customAsrConfigured: bool,

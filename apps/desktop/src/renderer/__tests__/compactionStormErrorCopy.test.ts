@@ -13,6 +13,7 @@ import fr from '@/i18n/locales/fr/common.json';
 import id from '@/i18n/locales/id/common.json';
 import ptBR from '@/i18n/locales/pt-BR/common.json';
 import ptPT from '@/i18n/locales/pt-PT/common.json';
+import th from '@/i18n/locales/th/common.json';
 import lzhHant from '@/i18n/locales/zh-Hant-x-lzh/common.json';
 import lzhHans from '@/i18n/locales/zh-Hans-x-lzh/common.json';
 import { SUPPORTED_LOCALES } from '../../shared/locale';
@@ -22,7 +23,7 @@ const REASON_MODEL_SWITCH = 'codex_compaction_not_converging_model_switch';
 
 const LOCALES = {
   en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, de, es, fr, id,
-  'pt-BR': ptBR, 'pt-PT': ptPT, 'zh-Hant-x-lzh': lzhHant, 'zh-Hans-x-lzh': lzhHans,
+  'pt-BR': ptBR, 'pt-PT': ptPT, th, 'zh-Hant-x-lzh': lzhHant, 'zh-Hans-x-lzh': lzhHans,
 } as Record<
   string,
   { logic: { errors: Record<string, string> } }
@@ -47,6 +48,7 @@ const SWITCH_CLAIMS: Record<string, readonly string[]> = {
   id: ['berganti model', 'model awal'],
   'pt-BR': ['trocou de modelo', 'modelo original'],
   'pt-PT': ['mudou de modelo', 'modelo original'],
+  th: ['สลับโมเดล', 'โมเดลเดิม'],
   'zh-Hant-x-lzh': ['易過模型', '易回原模型'],
   'zh-Hans-x-lzh': ['易过模型', '易回原模型'],
 };
@@ -63,6 +65,7 @@ const GENERIC_EVIDENCE: Record<string, readonly [string, string, string]> = {
   id: ['belum diketahui', 'definisi tool', 'tugas baru'],
   'pt-BR': ['não foi determinada', 'definições de ferramentas', 'nova tarefa'],
   'pt-PT': ['não foi determinada', 'definições de ferramentas', 'nova tarefa'],
+  th: ['ยังไม่ทราบสาเหตุ', 'คำจำกัดความของเครื่องมือ', 'งานใหม่'],
   'zh-Hant-x-lzh': ['其因未明', '工具定義', '新開'],
   'zh-Hans-x-lzh': ['其因未明', '工具定义', '新开'],
 };

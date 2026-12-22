@@ -5,7 +5,7 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[0]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
@@ -13,7 +13,7 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[1]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
@@ -21,7 +21,7 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[2]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
@@ -29,7 +29,7 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[3]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
@@ -37,7 +37,7 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[4]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
@@ -45,7 +45,7 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[5]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
@@ -53,7 +53,7 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[6]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
@@ -61,7 +61,7 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[7]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
@@ -69,7 +69,7 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[8]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
@@ -77,7 +77,7 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[9]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
@@ -85,23 +85,31 @@
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
     "locator": "SUPPORTED_LOCALES[10]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
+   }
+  },
+  {
+   "value": "th",
+   "provenance": {
+    "source": "../../../apps/desktop/src/shared/locale.ts",
+    "locator": "SUPPORTED_LOCALES[11]",
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
    "value": "zh-Hant-x-lzh",
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
-    "locator": "SUPPORTED_LOCALES[11]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "locator": "SUPPORTED_LOCALES[12]",
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   },
   {
    "value": "zh-Hans-x-lzh",
    "provenance": {
     "source": "../../../apps/desktop/src/shared/locale.ts",
-    "locator": "SUPPORTED_LOCALES[12]",
-    "hash": "sha256:5999eb585b2fb1b8926c0ae8aae775bfc968bbd38fe06f2b782f667922d6ef18"
+    "locator": "SUPPORTED_LOCALES[13]",
+    "hash": "sha256:0453a9d7677aeaec08e9f7b365808c0e62a278c43f3197fee23f5308bdbf56a6"
    }
   }
  ],
@@ -1160,6 +1168,64 @@
       "hash": "sha256:c177cd45d4a16a0abb9496e73973846231ae2fbd9a78b92322687b4b9de7cebb"
      }
     }
+   },
+   "th": {
+    "pendingTitle": {
+     "value": "บัญชีถูกกำหนดเวลาให้ลบแล้ว",
+     "provenance": {
+      "source": "../../../apps/desktop/src/renderer/i18n/locales/th/common.json",
+      "locator": "accountDeletion.status(th).pendingTitle",
+      "hash": "sha256:99b0ccab1557c5e56b8ae8d8f26dd5ac30ee8b3294b9cb5db55b5852067f083c"
+     }
+    },
+    "pendingCopy": {
+     "value": "กำหนดลบถาวรในวันที่ {{date}} เข้าสู่ระบบก่อนวันดังกล่าวเพื่อยกเลิกการลบ",
+     "provenance": {
+      "source": "../../../apps/desktop/src/renderer/i18n/locales/th/common.json",
+      "locator": "accountDeletion.status(th).pendingCopy",
+      "hash": "sha256:99b0ccab1557c5e56b8ae8d8f26dd5ac30ee8b3294b9cb5db55b5852067f083c"
+     }
+    },
+    "processingTitle": {
+     "value": "กำลังลบบัญชี",
+     "provenance": {
+      "source": "../../../apps/desktop/src/renderer/i18n/locales/th/common.json",
+      "locator": "accountDeletion.status(th).processingTitle",
+      "hash": "sha256:99b0ccab1557c5e56b8ae8d8f26dd5ac30ee8b3294b9cb5db55b5852067f083c"
+     }
+    },
+    "processingCopy": {
+     "value": "ระยะเวลารอสิ้นสุดแล้ว กำลังนำบัญชีเข้าสู่ระบบ Cindy ของคุณออก",
+     "provenance": {
+      "source": "../../../apps/desktop/src/renderer/i18n/locales/th/common.json",
+      "locator": "accountDeletion.status(th).processingCopy",
+      "hash": "sha256:99b0ccab1557c5e56b8ae8d8f26dd5ac30ee8b3294b9cb5db55b5852067f083c"
+     }
+    },
+    "completedTitle": {
+     "value": "ลบบัญชีแล้ว",
+     "provenance": {
+      "source": "../../../apps/desktop/src/renderer/i18n/locales/th/common.json",
+      "locator": "accountDeletion.status(th).completedTitle",
+      "hash": "sha256:99b0ccab1557c5e56b8ae8d8f26dd5ac30ee8b3294b9cb5db55b5852067f083c"
+     }
+    },
+    "completedCopy": {
+     "value": "นำบัญชีเข้าสู่ระบบ Cindy ของคุณออกแล้ว",
+     "provenance": {
+      "source": "../../../apps/desktop/src/renderer/i18n/locales/th/common.json",
+      "locator": "accountDeletion.status(th).completedCopy",
+      "hash": "sha256:99b0ccab1557c5e56b8ae8d8f26dd5ac30ee8b3294b9cb5db55b5852067f083c"
+     }
+    },
+    "dismissButton": {
+     "value": "รับทราบ",
+     "provenance": {
+      "source": "../../../apps/desktop/src/renderer/i18n/locales/th/common.json",
+      "locator": "accountDeletion.status(th).dismissButton",
+      "hash": "sha256:99b0ccab1557c5e56b8ae8d8f26dd5ac30ee8b3294b9cb5db55b5852067f083c"
+     }
+    }
    }
   }
  },
@@ -2212,6 +2278,64 @@
       "source": "../../../apps/mobile/src/auth/loginMessages.ts",
       "locator": "accountDeletion*(zh-Hans-x-lzh).dismissButton",
       "hash": "sha256:3a89851b6486e3be539679615c05a4485c295542ef9be75d0da2e987eb07dca6"
+     }
+    }
+   },
+   "th": {
+    "pendingTitle": {
+     "value": "บัญชีถูกกำหนดเวลาให้ลบ",
+     "provenance": {
+      "source": "../../../apps/mobile/src/auth/loginMessages.ts",
+      "locator": "accountDeletion*(th).pendingTitle",
+      "hash": "sha256:cf723af3a9f3531dbd5ab9a26b98f2d1588fb5106443b6f08b0aae37d8a1b99c"
+     }
+    },
+    "pendingCopy": {
+     "value": "กำหนดลบถาวรในวันที่ {date} เข้าสู่ระบบตอนนี้เพื่อยกเลิกการลบ",
+     "provenance": {
+      "source": "../../../apps/mobile/src/auth/loginMessages.ts",
+      "locator": "accountDeletion*(th).pendingCopy",
+      "hash": "sha256:cf723af3a9f3531dbd5ab9a26b98f2d1588fb5106443b6f08b0aae37d8a1b99c"
+     }
+    },
+    "processingTitle": {
+     "value": "กำลังลบบัญชี",
+     "provenance": {
+      "source": "../../../apps/mobile/src/auth/loginMessages.ts",
+      "locator": "accountDeletion*(th).processingTitle",
+      "hash": "sha256:cf723af3a9f3531dbd5ab9a26b98f2d1588fb5106443b6f08b0aae37d8a1b99c"
+     }
+    },
+    "processingCopy": {
+     "value": "บัญชีสำหรับเข้าสู่ระบบ Cindy ของคุณกำลังถูกลบ และจะถูกลบถาวรเมื่อดำเนินการเสร็จสิ้น",
+     "provenance": {
+      "source": "../../../apps/mobile/src/auth/loginMessages.ts",
+      "locator": "accountDeletion*(th).processingCopy",
+      "hash": "sha256:cf723af3a9f3531dbd5ab9a26b98f2d1588fb5106443b6f08b0aae37d8a1b99c"
+     }
+    },
+    "completedTitle": {
+     "value": "ลบบัญชีแล้ว",
+     "provenance": {
+      "source": "../../../apps/mobile/src/auth/loginMessages.ts",
+      "locator": "accountDeletion*(th).completedTitle",
+      "hash": "sha256:cf723af3a9f3531dbd5ab9a26b98f2d1588fb5106443b6f08b0aae37d8a1b99c"
+     }
+    },
+    "completedCopy": {
+     "value": "บัญชีสำหรับเข้าสู่ระบบ Cindy ของคุณถูกลบแล้ว",
+     "provenance": {
+      "source": "../../../apps/mobile/src/auth/loginMessages.ts",
+      "locator": "accountDeletion*(th).completedCopy",
+      "hash": "sha256:cf723af3a9f3531dbd5ab9a26b98f2d1588fb5106443b6f08b0aae37d8a1b99c"
+     }
+    },
+    "dismissButton": {
+     "value": "รับทราบ",
+     "provenance": {
+      "source": "../../../apps/mobile/src/auth/loginMessages.ts",
+      "locator": "accountDeletion*(th).dismissButton",
+      "hash": "sha256:cf723af3a9f3531dbd5ab9a26b98f2d1588fb5106443b6f08b0aae37d8a1b99c"
      }
     }
    }

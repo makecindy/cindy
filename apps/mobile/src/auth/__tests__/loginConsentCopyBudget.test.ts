@@ -8,7 +8,7 @@ it.each(Object.keys(loginMessages) as (keyof typeof loginMessages)[])(
   "%s:协议行与弹窗标题在单行长度预算内",
   (locale) => {
     const estimate = (text: string, font: number) =>
-      [...text].reduce((sum, character) => sum + ((character.codePointAt(0) ?? 0) <= 0xff ? 0.5 : 1) * font, 0);
+      [...text].reduce((sum, character) => sum + (/\p{M}/u.test(character) ? 0 : (character.codePointAt(0) ?? 0) <= 0xff ? 0.5 : /\p{Script=Thai}/u.test(character) ? 0.6 : 1) * font, 0);
     const messages = loginMessages[locale];
     const statement = parseLegalSegments(messages.consentStatement).map((s) => s.text).join("");
     const rowWidth = LOGIN_CONSENT_ROW.width - LOGIN_CONSENT_ROW.radio.hitSize - LOGIN_CONSENT_ROW.gap;

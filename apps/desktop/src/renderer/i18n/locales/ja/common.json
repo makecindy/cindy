@@ -3101,6 +3101,7 @@
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
         "id": "Bahasa Indonesia",
+        "th": "ไทย",
         "classical": "文言"
       },
       "classical": {
@@ -3789,7 +3790,8 @@
         "ariaLabel": "言語の選択",
         "options": {
           "auto": "自動",
-          "es": "Español"
+          "es": "Español",
+          "th": "ไทย"
         },
         "optionDescriptions": {
           "auto": "認識サービスが自動判定",
@@ -3798,7 +3800,8 @@
           "en": "英語",
           "ja": "日本語",
           "ko": "韓国語",
-          "es": "スペイン語"
+          "es": "スペイン語",
+          "th": "タイ語"
         }
       },
       "shortcut": {

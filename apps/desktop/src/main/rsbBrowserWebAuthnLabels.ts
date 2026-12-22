@@ -51,6 +51,15 @@ export const RSB_BROWSER_WEBAUTHN_LABELS: Record<
     "unknownRelyingParty": "situs web ini",
     "touchIdPromptReason": "verifikasi identitasmu di $1"
   },
+  "th": {
+    "title": "เลือกพาสคีย์",
+    "message": "เลือกพาสคีย์สำหรับ {{relyingPartyId}}",
+    "detail": "Cindy ส่งเฉพาะตัวเลือกของคุณไปยังตัวยืนยันตัวตน ข้อมูลลับของพาสคีย์จะอยู่ในตัวยืนยันตัวตนเสมอ",
+    "cancel": "ยกเลิกการเข้าสู่ระบบด้วยพาสคีย์",
+    "unknownAccount": "พาสคีย์ {{index}}",
+    "unknownRelyingParty": "เว็บไซต์นี้",
+    "touchIdPromptReason": "ยืนยันตัวตนของคุณบน $1"
+  },
   ja: {
     title: 'パスキーを選択',
     message: '{{relyingPartyId}} で使用するパスキーを選択',
