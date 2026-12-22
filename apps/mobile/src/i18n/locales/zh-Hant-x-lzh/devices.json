@@ -854,6 +854,7 @@
     },
     "viewAllConversations": "盡覽差事 {{count}} 件",
     "viewAllRuns": "盡覽所行 {{count}} 次",
+    "viewAllRunsEntry": "盡覽所行",
     "preview": {
       "needAttention": "{{count}} 件須留意",
       "waiting": "待理 {{count}} 件",

@@ -862,6 +862,7 @@
     },
     "viewAllConversations": "Ver as {{count}} tarefas",
     "viewAllRuns": "Ver as {{count}} execuções",
+    "viewAllRunsEntry": "Ver todas as execuções",
     "preview": {
       "needAttention": "{{count}} precisam de atenção",
       "waiting": "{{count}} em espera",

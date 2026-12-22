@@ -854,6 +854,7 @@
     },
     "viewAllConversations": "Alle {{count}} Aufgaben anzeigen",
     "viewAllRuns": "Alle {{count}} Ausführungen anzeigen",
+    "viewAllRunsEntry": "Alle Ausführungen anzeigen",
     "preview": {
       "needAttention": "{{count}} benötigen Aufmerksamkeit",
       "waiting": "{{count}} warten",
