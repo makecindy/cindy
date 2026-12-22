@@ -361,10 +361,16 @@ export class RemoteAgentRunClient implements PolledRun {
         this.recordInvokeTimeout(error, 'open-invoke-timeout');
         throw error;
       }
-      openOptions?.onOpenAccepted?.(openReply);
       if (this.closed) {
         await this.invoke([{ op: 'close', runId: this.runId, mode: 'close', reason: 'navigation' }]).catch(() => undefined);
         throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
+      }
+      try {
+        openOptions?.onOpenAccepted?.(openReply);
+      } catch (error) {
+        this.started = null;
+        await this.invoke([{ op: 'close', runId: this.runId, mode: 'close', reason: 'navigation' }]).catch(() => undefined);
+        throw error;
       }
       this.registered = true;
       this.poller.register(this);

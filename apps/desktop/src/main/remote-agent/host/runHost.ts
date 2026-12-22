@@ -115,6 +115,7 @@ import {
   managedSkillPluginLayout,
   parseManagedSkillCommand,
   type RemoteAgentOpenPayload,
+  type RemoteAgentPersonalFileCacheReceipt,
   type RemoteAgentWireFile,
   type RemoteAgentWireManagedSkill,
   type RemoteAgentWirePersonal,
@@ -492,6 +493,7 @@ interface Run {
   imageDeliveryEpoch?: number;
   acceptsImageDeliveryReceipts?: boolean;
   acceptsNativeHistoryBackup?: boolean;
+  personalFileCacheReceipt?: RemoteAgentPersonalFileCacheReceipt;
   nativeHistoryCheckpoint?: { token: string; nativeId: string; assistantSha256: string };
   owner: unknown;
   kind: RemoteAgentEngineKind;
@@ -5163,7 +5165,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const existing = runs.get(key(controller, request.runId));
         if (existing) {
           discardPayload(controller, request.payload);
-          return {};
+          return existing.personalFileCacheReceipt ? { personalFileCache: existing.personalFileCacheReceipt } : {};
         }
         const controllerTrust = trustOf(controller);
         const pluginEngine = request.agentKind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
@@ -5438,7 +5440,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         if (runs.has(key(controller, request.runId))) {
           reserved?.release();
-          return {};
+          const existingRun = runs.get(key(controller, request.runId));
+          return existingRun?.personalFileCacheReceipt ? { personalFileCache: existingRun.personalFileCacheReceipt } : {};
         }
         const assertOpenAllowed = () => {
           assertRelayResumeCurrent?.();
@@ -5472,7 +5475,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         try {
           assertOpenAllowed();
           await prepareRunCapacity(controller, trust, request.runId, payload, assertOpenAllowed, onDenied, signal);
-          if (runs.has(key(controller, request.runId))) { reserved?.release(); return {}; }
+          if (runs.has(key(controller, request.runId))) {
+            reserved?.release();
+            const existingRun = runs.get(key(controller, request.runId));
+            return existingRun?.personalFileCacheReceipt ? { personalFileCache: existingRun.personalFileCacheReceipt } : {};
+          }
           if (archiveMarker) {
             await fsp.mkdir(archiveMarker, { recursive: true, mode: 0o700 }).catch(error => {
               if (error.code !== 'ENOENT') throw error;
@@ -5481,7 +5488,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (runs.has(key(controller, request.runId))) {
               await clearArchiveMarker(archiveMarker);
               reserved?.release();
-              return {};
+              const existingRun = runs.get(key(controller, request.runId));
+              return existingRun?.personalFileCacheReceipt ? { personalFileCache: existingRun.personalFileCacheReceipt } : {};
             }
           }
           assertOpenAllowed();
@@ -5572,10 +5580,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           runStarts.set(run, starting);
           void starting;
         }
-        if (rawPersonalForCache && !blockedResumeMember && !disposed && deps.isOwnerCurrent(openOwner)
-          && deps.isControllerAuthorized(controller) && (!guestExecution || guestExecution.current())) {
-          const receipt = personalFileCache.commit(controller, openOwner, rawPersonalForCache);
-          if (receipt) return { personalFileCache: receipt };
+        if (rawPersonalForCache) {
+          const receipt = !blockedResumeMember && !disposed && deps.isOwnerCurrent(openOwner)
+            && deps.isControllerAuthorized(controller) && (!guestExecution || guestExecution.current())
+            ? personalFileCache.commit(controller, openOwner, rawPersonalForCache)
+            : { version: 1 as const, evictionSeq: 0, complete: false };
+          if (receipt) {
+            run.personalFileCacheReceipt = receipt;
+            return { personalFileCache: receipt };
+          }
         }
         return {};
       }

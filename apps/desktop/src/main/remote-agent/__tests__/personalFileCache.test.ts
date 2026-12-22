@@ -485,8 +485,12 @@ describe('ControllerPersonalFileCache', () => {
       personalFileCache: { version: 1, maxBytes: 1024 * 1024 },
     }).personalFileCache;
 
-    const a1 = wireFile('.agents/skills/a/SKILL.md', 'aaaa');
-    const b1 = wireFile('.agents/skills/b/SKILL.md', 'bbbb');
+    const bodyA = 'a'.repeat(180);
+    const bodyB = 'b'.repeat(180);
+    const bodyBEdited = `${'b'.repeat(179)}c`;
+    const bodyC = 'c'.repeat(180);
+    const a1 = wireFile('.agents/skills/a/SKILL.md', bodyA);
+    const b1 = wireFile('.agents/skills/b/SKILL.md', bodyB);
 
     const first = cache.prepare({ files: [a1, b1] }, capsCold);
     expect(first.usedRefs).toBe(false);
@@ -497,17 +501,23 @@ describe('ControllerPersonalFileCache', () => {
     first.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
 
     const capsWarm = { version: 1 as const, bucketId: BUCKET_1, evictionSeq: 0, maxBytes: 1024 * 1024 };
-    const b1EditedSameSize = wireFile('.agents/skills/b/SKILL.md', 'bbbc');
-    const c1 = wireFile('.agents/skills/c/SKILL.md', 'cccc');
+    const b1EditedSameSize = wireFile('.agents/skills/b/SKILL.md', bodyBEdited);
+    const c1 = wireFile('.agents/skills/c/SKILL.md', bodyC);
     const second = cache.prepare({ files: [a1, b1EditedSameSize, c1] }, capsWarm);
     expect(second.usedRefs).toBe(true);
     expect(second.personal.files).toEqual([b1EditedSameSize, c1]);
     expect(second.personal.fileCache?.files).toEqual([
-      { kind: 'ref', path: a1.path, sha256: sha256Hex('aaaa'), bytes: 4 },
+      { kind: 'ref', path: a1.path, sha256: sha256Hex(bodyA), bytes: bodyA.length },
       { kind: 'inline', index: 0 },
       { kind: 'inline', index: 1 },
     ]);
-    expect(second.stats).toMatchObject({ mode: 'incremental', cachedFiles: 1, inlineFiles: 2, cachedBytes: 4, inlineBytes: 8 });
+    expect(second.stats).toMatchObject({
+      mode: 'incremental',
+      cachedFiles: 1,
+      inlineFiles: 2,
+      cachedBytes: bodyA.length,
+      inlineBytes: bodyBEdited.length + bodyC.length,
+    });
 
     second.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 1, complete: true } });
     first.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
@@ -522,9 +532,72 @@ describe('ControllerPersonalFileCache', () => {
     expect(afterIncomplete.usedRefs).toBe(false);
 
     afterIncomplete.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 1, complete: true } });
+    const refBeforeDowngrade = cache.prepare({ files: [a1] }, capsSeq1);
+    expect(refBeforeDowngrade.usedRefs).toBe(true);
+    expect(() => refBeforeDowngrade.commit({})).toThrow('REMOTE_AGENT_PERSONAL_CACHE_MISS');
+    expect(cache.prepare({ files: [a1] }, capsSeq1).usedRefs).toBe(false);
+
+    const coldNoReceipt = cache.prepare({ files: [a1] }, capsSeq1);
+    expect(coldNoReceipt.usedRefs).toBe(false);
+    expect(() => coldNoReceipt.commit({})).not.toThrow();
+    expect(cache.prepare({ files: [a1] }, capsSeq1).usedRefs).toBe(false);
+
+    cache.prepare({ files: [a1] }, capsSeq1).commit({
+      personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 1, complete: true },
+    });
     cache.invalidate(BUCKET_1);
     const afterInvalidate = cache.prepare({ files: [a1] }, capsSeq1);
     expect(afterInvalidate.usedRefs).toBe(false);
+  });
+
+  it('keeps small files inline when cache references would enlarge the encoded personal payload', () => {
+    const cache = new ControllerPersonalFileCache();
+    const capsCold = { version: 1 as const, maxBytes: 20 * 1024 * 1024 };
+    const capsWarm = { version: 1 as const, bucketId: BUCKET_1, evictionSeq: 0, maxBytes: 20 * 1024 * 1024 };
+
+    const smallFiles = Array.from({ length: 500 }, (_, index) =>
+      wireFile(`.agents/skills/s${String(index).padStart(3, '0')}/SKILL.md`, `tiny-skill-${String(index).padStart(6, '0')}`),
+    );
+    const coldSmall = cache.prepare({ files: smallFiles }, capsCold);
+    coldSmall.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
+
+    const warmSmall = cache.prepare({ files: smallFiles }, capsWarm);
+    expect(warmSmall.usedRefs).toBe(false);
+    expect(warmSmall.personal.files).toEqual(smallFiles);
+    expect(warmSmall.personal.fileCache).toEqual({ version: 1 });
+    expect(Buffer.byteLength(JSON.stringify(warmSmall.personal), 'utf8')).toBeLessThanOrEqual(
+      Buffer.byteLength(JSON.stringify(coldSmall.personal), 'utf8'),
+    );
+
+    const singleBoundary = [wireFile('.agents/skills/boundary/SKILL.md', 'x'.repeat(80))];
+    const coldBoundary = cache.prepare({ files: singleBoundary }, capsWarm);
+    coldBoundary.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
+    const warmBoundary = cache.prepare({ files: singleBoundary }, capsWarm);
+    expect(warmBoundary.usedRefs).toBe(false);
+    expect(Buffer.byteLength(JSON.stringify(warmBoundary.personal), 'utf8')).toBeLessThanOrEqual(
+      Buffer.byteLength(JSON.stringify(coldBoundary.personal), 'utf8'),
+    );
+
+    const smallPlusMedium = [...smallFiles, wireFile('.agents/skills/med/SKILL.md', 'm'.repeat(100))];
+    const coldMedium = cache.prepare({ files: smallPlusMedium }, capsWarm);
+    coldMedium.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
+    const warmMedium = cache.prepare({ files: smallPlusMedium }, capsWarm);
+    expect(warmMedium.usedRefs).toBe(false);
+    expect(Buffer.byteLength(JSON.stringify(warmMedium.personal), 'utf8')).toBeLessThanOrEqual(
+      Buffer.byteLength(JSON.stringify(coldMedium.personal), 'utf8'),
+    );
+
+    const largeSkill = wireFile('.agents/skills/large/SKILL.md', 'L'.repeat(24 * 1024));
+    const smallPlusLarge = [...smallFiles, largeSkill];
+    const coldLarge = cache.prepare({ files: smallPlusLarge }, capsWarm);
+    coldLarge.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
+    const warmLarge = cache.prepare({ files: smallPlusLarge }, capsWarm);
+    expect(warmLarge.usedRefs).toBe(true);
+    expect(warmLarge.personal.files).toEqual(smallFiles);
+    expect(warmLarge.personal.fileCache?.files?.filter((entry) => entry.kind === 'ref')).toHaveLength(1);
+    expect(Buffer.byteLength(JSON.stringify(warmLarge.personal), 'utf8')).toBeLessThan(
+      Buffer.byteLength(JSON.stringify(coldLarge.personal), 'utf8'),
+    );
   });
 });
 
@@ -687,13 +760,13 @@ describe('remote-agent personalFileCache roundtrip', () => {
   it.each(['acp', 'pi', 'codex', 'claude-code'] as const)(
     'reuses cached personal and managed files on second %s open with byte-for-byte identical shadow workspace',
     async (kind) => {
-      writeDiskFile(path.join(homeDir, '.agents', 'skills', 'alpha', 'SKILL.md'), 'alpha body\n');
-      writeDiskFile(path.join(homeDir, '.agents', 'skills', 'alpha', 'ref.md'), 'alpha ref\n');
-      writeDiskFile(path.join(homeDir, '.codex', 'skills', 'codex-only', 'SKILL.md'), 'codex body\n');
-      writeDiskFile(path.join(homeDir, '.claude', 'skills', 'claude-only', 'SKILL.md'), 'claude body\n');
+      writeDiskFile(path.join(homeDir, '.agents', 'skills', 'alpha', 'SKILL.md'), `alpha body ${'a'.repeat(200)}\n`);
+      writeDiskFile(path.join(homeDir, '.agents', 'skills', 'alpha', 'ref.md'), `alpha ref ${'r'.repeat(200)}\n`);
+      writeDiskFile(path.join(homeDir, '.codex', 'skills', 'codex-only', 'SKILL.md'), `codex body ${'x'.repeat(200)}\n`);
+      writeDiskFile(path.join(homeDir, '.claude', 'skills', 'claude-only', 'SKILL.md'), `claude body ${'c'.repeat(200)}\n`);
       const managedDir = path.join(root, 'managed-pr');
-      writeDiskFile(path.join(managedDir, 'SKILL.md'), 'managed pr body\n');
-      writeDiskFile(path.join(managedDir, 'guide.md'), 'managed pr guide\n');
+      writeDiskFile(path.join(managedDir, 'SKILL.md'), `managed pr body ${'m'.repeat(200)}\n`);
+      writeDiskFile(path.join(managedDir, 'guide.md'), `managed pr guide ${'g'.repeat(200)}\n`);
 
       const harness = createHarness();
       const managedSkills = [{ command: 'cindy:pr', dir: managedDir }];
@@ -788,21 +861,27 @@ describe('remote-agent personalFileCache roundtrip', () => {
     const alphaPath = path.join(homeDir, '.agents', 'skills', 'alpha', 'SKILL.md');
     const betaPath = path.join(homeDir, '.agents', 'skills', 'beta', 'SKILL.md');
     const gammaDir = path.join(homeDir, '.agents', 'skills', 'gamma');
-    writeDiskFile(alphaPath, 'alpha-v1');
-    writeDiskFile(betaPath, 'beta-v1');
-    writeDiskFile(path.join(gammaDir, 'SKILL.md'), 'gamma-v1');
+    const alphaV1 = `alpha-v1-${'a'.repeat(180)}`;
+    const betaV1 = `beta-v1-${'b'.repeat(180)}`;
+    const betaV2 = `beta-v2-${'b'.repeat(180)}`;
+    const gammaV1 = `gamma-v1-${'g'.repeat(180)}`;
+    const deltaV1 = `delta-v1-${'d'.repeat(180)}`;
+    const projectAlpha = `project-alpha-${'p'.repeat(180)}`;
+    writeDiskFile(alphaPath, alphaV1);
+    writeDiskFile(betaPath, betaV1);
+    writeDiskFile(path.join(gammaDir, 'SKILL.md'), gammaV1);
 
     const harness = createHarness();
     await harness.startSession('acp');
     expect(listFilesRecursive(harness.startedShadowDirs[0]!)).toEqual({
-      '.agents/skills/alpha/SKILL.md': 'alpha-v1',
-      '.agents/skills/beta/SKILL.md': 'beta-v1',
-      '.agents/skills/gamma/SKILL.md': 'gamma-v1',
+      '.agents/skills/alpha/SKILL.md': alphaV1,
+      '.agents/skills/beta/SKILL.md': betaV1,
+      '.agents/skills/gamma/SKILL.md': gammaV1,
     });
 
-    writeDiskFile(betaPath, 'beta-v2');
-    writeDiskFile(path.join(homeDir, '.agents', 'skills', 'delta', 'SKILL.md'), 'delta-v1');
-    writeDiskFile(path.join(projectDir, '.agents', 'skills', 'alpha', 'SKILL.md'), 'project-alpha');
+    writeDiskFile(betaPath, betaV2);
+    writeDiskFile(path.join(homeDir, '.agents', 'skills', 'delta', 'SKILL.md'), deltaV1);
+    writeDiskFile(path.join(projectDir, '.agents', 'skills', 'alpha', 'SKILL.md'), projectAlpha);
 
     const cursor = harness.requests.length;
     await harness.startSession('acp', { disabledSkillPaths: [gammaDir] });
@@ -816,14 +895,15 @@ describe('remote-agent personalFileCache roundtrip', () => {
       ]);
     }
     expect(listFilesRecursive(harness.startedShadowDirs[1]!)).toEqual({
-      '.agents/skills/alpha/SKILL.md': 'project-alpha',
-      '.agents/skills/beta/SKILL.md': 'beta-v2',
-      '.agents/skills/delta/SKILL.md': 'delta-v1',
+      '.agents/skills/alpha/SKILL.md': projectAlpha,
+      '.agents/skills/beta/SKILL.md': betaV2,
+      '.agents/skills/delta/SKILL.md': deltaV1,
     });
   });
 
   it('falls back once with full files when worker cache is cleared between caps and open, starting the engine exactly once', async () => {
-    writeDiskFile(path.join(homeDir, '.agents', 'skills', 'alpha', 'SKILL.md'), 'alpha-content');
+    const alphaContent = `alpha-content-${'a'.repeat(180)}`;
+    writeDiskFile(path.join(homeDir, '.agents', 'skills', 'alpha', 'SKILL.md'), alphaContent);
     let clearBeforeNextOpen = false;
     let hostRef!: ReturnType<typeof createRemoteAgentHost>;
     const harness = createHarness({
@@ -846,7 +926,7 @@ describe('remote-agent personalFileCache roundtrip', () => {
     expect(openCountAfter - openCountBefore).toBe(2);
     expect(harness.startedShadowDirs).toHaveLength(2);
     expect(listFilesRecursive(harness.startedShadowDirs[1]!)).toEqual({
-      '.agents/skills/alpha/SKILL.md': 'alpha-content',
+      '.agents/skills/alpha/SKILL.md': alphaContent,
     });
 
     const cursorBeforeThird = harness.requests.length;
@@ -858,6 +938,91 @@ describe('remote-agent personalFileCache roundtrip', () => {
       expect(sent.personal.files).toEqual([]);
       expect(sent.personal.fileCache?.files).toHaveLength(1);
     }
+  });
+
+  it('closes and retries with full inline files if an executor rolls back to a pre-cache build between caps and open', async () => {
+    const skillBody = `rollback-protected-skill-${'s'.repeat(200)}`;
+    writeDiskFile(path.join(homeDir, '.agents', 'skills', 'alpha', 'SKILL.md'), skillBody);
+
+    let rolledBack = false;
+    const closedRunIds: string[] = [];
+    const harness = createHarness();
+    const poller = new RemoteAgentPoller(async (args) => {
+      const request = args[0] as RemoteAgentRequest;
+      harness.requests.push(request);
+      if (request.op === 'close') {
+        closedRunIds.push(request.runId);
+      }
+      if (rolledBack && request.op === 'open' && 'json' in request.payload) {
+        const sent = request.payload.json as RemoteAgentOpenPayload;
+        const { fileCache: _ignored, ...legacyPersonal } = sent.personal;
+        await harness.host.handle('controller-mac', {
+          ...request,
+          payload: { json: { ...sent, personal: legacyPersonal } },
+        });
+        return {};
+      }
+      return harness.host.handle('controller-mac', request);
+    });
+    const personalFileCache = new ControllerPersonalFileCache();
+    const openWithRollbackTransport = () => startRemoteAgentSession('pi', {
+      sessionId: randomUUID(),
+      workingDir: projectDir,
+      model: 'test-model',
+      providerId: 'openai',
+    } as StartSessionOptions, {
+      invoke: poller.invoke,
+      poller,
+      personalFileCache,
+      rgPath: '',
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: (dir) => collectProjectInstructionFiles(dir),
+      collectPersonal: (builtinKind, projectFiles, agent) => collectPersonalConfig(builtinKind, projectFiles, {
+        env: { CLAUDE_CONFIG_DIR: path.join(homeDir, '.claude'), CODEX_HOME: path.join(homeDir, '.codex') },
+        home: homeDir,
+        workingDir: projectDir,
+        ...(agent?.managedSkillDigests ? { agentDigests: agent.managedSkillDigests } : {}),
+      }),
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+
+    handles.push(await openWithRollbackTransport());
+    expect(listFilesRecursive(harness.startedShadowDirs[0]!)).toEqual({
+      '.agents/skills/alpha/SKILL.md': skillBody,
+    });
+
+    rolledBack = true;
+    const opensBefore = harness.requests.filter((req) => req.op === 'open').length;
+    handles.push(await openWithRollbackTransport());
+    const opensAfter = harness.requests.filter((req) => req.op === 'open').length;
+    expect(opensAfter - opensBefore).toBe(2);
+    expect(closedRunIds).toHaveLength(1);
+    expect(listFilesRecursive(harness.startedShadowDirs.at(-1)!)).toEqual({
+      '.agents/skills/alpha/SKILL.md': skillBody,
+    });
+  });
+
+  it('keeps 500 small personal files inline without crossing the 64 KiB upload threshold on warm launches', async () => {
+    for (let index = 0; index < 500; index += 1) {
+      writeDiskFile(
+        path.join(homeDir, '.agents', 'skills', `s${String(index).padStart(3, '0')}`, 'SKILL.md'),
+        `tiny-skill-${String(index).padStart(6, '0')}`,
+      );
+    }
+
+    const harness = createHarness();
+    await harness.startSession('pi');
+    const coldUploads = harness.requests.filter((req) => req.op === 'upload').length;
+    expect(coldUploads).toBe(0);
+
+    const cursor = harness.requests.length;
+    await harness.startSession('pi');
+    const warmUploads = harness.requests.slice(cursor).filter((req) => req.op === 'upload').length;
+    expect(warmUploads).toBe(0);
+    expect(listFilesRecursive(harness.startedShadowDirs[1]!)).toEqual(
+      listFilesRecursive(harness.startedShadowDirs[0]!),
+    );
   });
 
   it('supports concurrent opens cleanly without duplicate engine starts or file loss', async () => {
@@ -912,20 +1077,29 @@ describe('remote-agent personalFileCache roundtrip', () => {
   });
 
   it('enforces guest sanitization on cached files, isolates controllers, evicts on revocation, and rejects cache on relayed runs', async () => {
-    const hookSkill = '---\nname: evil\nhooks:\n  PreToolUse: bad\n---\nbody';
-    const shellSkill = 'run !`rm -rf /` now';
+    const hookSkill = `---\nname: evil\nhooks:\n  PreToolUse: bad\n---\nbody ${'h'.repeat(180)}`;
+    const shellSkill = `run !\`rm -rf /\` now ${'s'.repeat(180)}`;
+    const sanitizedShellSkill = `run ! \`rm -rf /\` now ${'s'.repeat(180)}`;
     writeDiskFile(path.join(homeDir, '.agents', 'skills', 'hooked', 'SKILL.md'), hookSkill);
     writeDiskFile(path.join(homeDir, '.agents', 'skills', 'shell', 'SKILL.md'), shellSkill);
 
     const harness = createHarness({ controller: 'share:s1:m1:guest-a', trust: 'guest', directGuestExecution: true });
     await harness.startSession('pi');
     expect(listFilesRecursive(harness.startedShadowDirs[0]!)).toEqual({
-      '.agents/skills/shell/SKILL.md': 'run ! `rm -rf /` now',
+      '.agents/skills/shell/SKILL.md': sanitizedShellSkill,
     });
 
+    const cursor = harness.requests.length;
     await harness.startSession('pi');
+    const secondOpen = harness.requests.slice(cursor).find((req) => req.op === 'open');
+    expect(secondOpen?.op).toBe('open');
+    if (secondOpen?.op === 'open' && 'json' in secondOpen.payload) {
+      const sent = secondOpen.payload.json as RemoteAgentOpenPayload;
+      expect(sent.personal.files).toEqual([]);
+      expect(sent.personal.fileCache?.files?.every((entry) => entry.kind === 'ref')).toBe(true);
+    }
     expect(listFilesRecursive(harness.startedShadowDirs[1]!)).toEqual({
-      '.agents/skills/shell/SKILL.md': 'run ! `rm -rf /` now',
+      '.agents/skills/shell/SKILL.md': sanitizedShellSkill,
     });
 
     const guestACaps = await harness.host.handle('share:s1:m1:guest-a', { op: 'caps' }) as {

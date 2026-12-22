@@ -28,6 +28,8 @@ interface InspectedFile {
   data: string;
   sha256: string;
   bytes: number;
+  pathJsonBytes: number;
+  wireJsonBytes: number;
   accountedBytes: number;
 }
 
@@ -40,6 +42,25 @@ export interface PersonalFileCachePrepared {
 
 function entryKey(scope: PersonalFileCacheScope, filePath: string, sha256: string): string {
   return `${scope}\0${filePath}\0${sha256}`;
+}
+
+function jsonWireFileBytes(pathJsonBytes: number, dataLength: number): number {
+  return 19 + pathJsonBytes + dataLength;
+}
+
+function jsonRefEntryBytes(pathJsonBytes: number, rawBytes: number): number {
+  return 107 + pathJsonBytes + String(rawBytes).length;
+}
+
+function jsonInlineManifestEntryBytes(index: number): number {
+  return 26 + String(index).length;
+}
+
+function jsonArrayBytes(itemBytes: readonly number[]): number {
+  if (itemBytes.length === 0) return 2;
+  let total = 2 + itemBytes.length - 1;
+  for (const size of itemBytes) total += size;
+  return total;
 }
 
 function inspectSection(
@@ -61,6 +82,7 @@ function inspectSection(
     totalBytes += raw.length;
     if (totalBytes > maxTotalBytes) return null;
     const sha256 = createHash('sha256').update(raw).digest('hex');
+    const pathJsonBytes = Buffer.byteLength(JSON.stringify(file.path), 'utf8');
     out.push({
       scope,
       key: entryKey(scope, file.path, sha256),
@@ -68,6 +90,8 @@ function inspectSection(
       data: file.data,
       sha256,
       bytes: raw.length,
+      pathJsonBytes,
+      wireJsonBytes: jsonWireFileBytes(pathJsonBytes, file.data.length),
       accountedBytes: raw.length + Buffer.byteLength(file.path, 'utf8') + ENTRY_OVERHEAD_BYTES,
     });
   }
@@ -145,51 +169,116 @@ export class ControllerPersonalFileCache {
       && this.bucketId === caps.bucketId
       && this.evictionSeq === caps.evictionSeq;
 
-    let cachedFiles = 0;
-    let inlineFilesCount = 0;
-    let cachedBytes = 0;
-    let inlineBytes = 0;
-
-    const encodeSection = (items: readonly InspectedFile[]) => {
+    const encodeSection = (items: readonly InspectedFile[], sectionKey: PersonalFileCacheScope) => {
+      const totalRawBytes = items.reduce((sum, item) => sum + item.bytes, 0);
+      if (!canUseRefs || items.length === 0) {
+        return {
+          inline: [] as RemoteAgentWireFile[],
+          manifest: [] as RemoteAgentWirePersonalFileEntry[],
+          refs: 0,
+          savedBytes: 0,
+          cachedFiles: 0,
+          inlineFiles: items.length,
+          cachedBytes: 0,
+          inlineBytes: totalRawBytes,
+        };
+      }
       const inline: RemoteAgentWireFile[] = [];
+      const inlineWireSizes: number[] = [];
       const manifest: RemoteAgentWirePersonalFileEntry[] = [];
+      const manifestEntrySizes: number[] = [];
       let refs = 0;
+      let cachedFiles = 0;
+      let inlineFiles = 0;
+      let cachedBytes = 0;
+      let inlineBytes = 0;
       for (const item of items) {
-        if (canUseRefs && this.knownEntries.get(item.key) === item.bytes) {
+        const refBytes = jsonRefEntryBytes(item.pathJsonBytes, item.bytes);
+        const manifestInlineCost = item.wireJsonBytes
+          + jsonInlineManifestEntryBytes(inline.length)
+          + (inline.length > 0 ? 1 : 0);
+        if (this.knownEntries.get(item.key) === item.bytes && refBytes < manifestInlineCost) {
           manifest.push({ kind: 'ref', path: item.path, sha256: item.sha256, bytes: item.bytes });
+          manifestEntrySizes.push(refBytes);
           refs += 1;
           cachedFiles += 1;
           cachedBytes += item.bytes;
         } else {
-          manifest.push({ kind: 'inline', index: inline.length });
+          const inlineIndex = inline.length;
+          manifest.push({ kind: 'inline', index: inlineIndex });
+          manifestEntrySizes.push(jsonInlineManifestEntryBytes(inlineIndex));
           inline.push({ path: item.path, data: item.data });
-          inlineFilesCount += 1;
+          inlineWireSizes.push(item.wireJsonBytes);
+          inlineFiles += 1;
           inlineBytes += item.bytes;
         }
       }
-      return { inline, manifest, refs };
+      if (refs === 0) {
+        return {
+          inline: [] as RemoteAgentWireFile[],
+          manifest: [] as RemoteAgentWirePersonalFileEntry[],
+          refs: 0,
+          savedBytes: 0,
+          cachedFiles: 0,
+          inlineFiles: items.length,
+          cachedBytes: 0,
+          inlineBytes: totalRawBytes,
+        };
+      }
+      const plainArrayBytes = jsonArrayBytes(items.map((item) => item.wireJsonBytes));
+      const plainTotalBytes = sectionKey === 'managedFiles' ? 16 + plainArrayBytes : plainArrayBytes;
+      const inlineTotalBytes = sectionKey === 'managedFiles'
+        ? (inline.length > 0 ? 16 + jsonArrayBytes(inlineWireSizes) : 0)
+        : jsonArrayBytes(inlineWireSizes);
+      const manifestFieldBytes = (sectionKey === 'files' ? 9 : 16) + jsonArrayBytes(manifestEntrySizes);
+      const savedBytes = plainTotalBytes - (inlineTotalBytes + manifestFieldBytes);
+      if (savedBytes <= 0) {
+        return {
+          inline: [] as RemoteAgentWireFile[],
+          manifest: [] as RemoteAgentWirePersonalFileEntry[],
+          refs: 0,
+          savedBytes: 0,
+          cachedFiles: 0,
+          inlineFiles: items.length,
+          cachedBytes: 0,
+          inlineBytes: totalRawBytes,
+        };
+      }
+      return { inline, manifest, refs, savedBytes, cachedFiles, inlineFiles, cachedBytes, inlineBytes };
     };
 
-    const encodedFiles = encodeSection(inspectedFiles);
-    const encodedManaged = encodeSection(inspectedManaged);
-    const usedRefs = encodedFiles.refs > 0 || encodedManaged.refs > 0;
+    const encodedFiles = encodeSection(inspectedFiles, 'files');
+    const encodedManaged = encodeSection(inspectedManaged, 'managedFiles');
+    const bucketIdOverheadBytes = typeof caps.bucketId === 'string'
+      ? 12 + Buffer.byteLength(JSON.stringify(caps.bucketId), 'utf8')
+      : 0;
+    const totalSavedBytes = encodedFiles.savedBytes + encodedManaged.savedBytes;
+    const usedRefs = (encodedFiles.refs > 0 || encodedManaged.refs > 0) && totalSavedBytes > bucketIdOverheadBytes;
+    const useFilesRefs = usedRefs && encodedFiles.refs > 0;
+    const useManagedRefs = usedRefs && encodedManaged.refs > 0;
 
     const nextPersonal: RemoteAgentWirePersonal = {
       ...personal,
-      files: encodedFiles.refs > 0 ? encodedFiles.inline : personal.files,
+      files: useFilesRefs ? encodedFiles.inline : personal.files,
       fileCache: usedRefs
         ? {
             version: 1,
             bucketId: caps.bucketId!,
-            ...(encodedFiles.refs > 0 ? { files: encodedFiles.manifest } : {}),
-            ...(encodedManaged.refs > 0 ? { managedFiles: encodedManaged.manifest } : {}),
+            ...(useFilesRefs ? { files: encodedFiles.manifest } : {}),
+            ...(useManagedRefs ? { managedFiles: encodedManaged.manifest } : {}),
           }
         : { version: 1 },
     };
-    if (encodedManaged.refs > 0) {
+    if (useManagedRefs) {
       if (encodedManaged.inline.length > 0) nextPersonal.managedFiles = encodedManaged.inline;
       else delete nextPersonal.managedFiles;
     }
+
+    const totalRawBytes = allInspected.reduce((sum, item) => sum + item.bytes, 0);
+    const cachedFiles = (useFilesRefs ? encodedFiles.cachedFiles : 0) + (useManagedRefs ? encodedManaged.cachedFiles : 0);
+    const cachedBytes = (useFilesRefs ? encodedFiles.cachedBytes : 0) + (useManagedRefs ? encodedManaged.cachedBytes : 0);
+    const inlineFilesCount = allInspected.length - cachedFiles;
+    const inlineBytes = totalRawBytes - cachedBytes;
 
     const stats: StartupPersonalCacheStats = {
       mode: usedRefs ? 'incremental' : 'full',
@@ -202,11 +291,19 @@ export class ControllerPersonalFileCache {
 
     const commit = (reply: unknown) => {
       const receipt = parseOpenPersonalFileCacheReceipt(reply);
-      if (!receipt) return;
+      if (!receipt) {
+        this.invalidate(caps.bucketId);
+        if (usedRefs) {
+          throw new Error('[REMOTE_AGENT_PERSONAL_CACHE_MISS] The execution computer did not acknowledge cached personal files.');
+        }
+        return;
+      }
       if (!receipt.complete || !receipt.bucketId) {
         if (receipt.bucketId && receipt.bucketId === this.bucketId) {
           this.knownEntries.clear();
           this.evictionSeq = receipt.evictionSeq;
+        } else if (!receipt.bucketId && usedRefs) {
+          this.invalidate(caps.bucketId);
         }
         return;
       }
