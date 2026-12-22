@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLIPBOARD_CHUNK_CHARS,
@@ -8,9 +11,11 @@ import {
   createLinuxX11Clipboard,
   isLinuxX11ClipboardEnv,
   XCLIP_EXECUTABLE,
+  type LinuxClipboardFailure,
   type LinuxX11ClipboardOptions,
 } from '../platform/linuxClipboard.js';
 import { createDefaultPlatformAdapter } from '../platform/defaultAdapter.js';
+import { createWindowsDiagnosticLog } from '../platform/windowsDiagnostics.js';
 import { RemoteDesktopService } from '../remoteDesktopService.js';
 
 const ONE_PIXEL_PNG_BASE64 =
@@ -19,6 +24,7 @@ const ONE_PIXEL_PNG = Buffer.from(ONE_PIXEL_PNG_BASE64, 'base64');
 
 const services: RemoteDesktopService[] = [];
 afterEach(() => {
+  vi.useRealTimers();
   for (const service of services.splice(0)) service.dispose();
 });
 
@@ -74,6 +80,8 @@ async function createServiceFixture(overrides?: {
   session?: Awaited<ReturnType<NonNullable<LinuxX11ClipboardOptions['resolveSession']>>>;
   unlocked?: boolean;
   initialText?: string;
+  reportFailure?: LinuxClipboardFailure;
+  execRead?: LinuxX11ClipboardOptions['execRead'];
 }) {
   const state = makeFakeX11State();
   if (overrides?.initialText !== undefined) state.setText('clipboard', overrides.initialText);
@@ -90,6 +98,7 @@ async function createServiceFixture(overrides?: {
     platform: 'linux',
     env,
     input,
+    reportFailure: overrides?.reportFailure,
     checkExecutable,
     openSocket: async (socketEnv) => ({
       current: socketCurrent,
@@ -97,7 +106,7 @@ async function createServiceFixture(overrides?: {
     }),
     resolveSession,
     isSessionUnlocked,
-    execRead: state.execRead,
+    execRead: overrides?.execRead ?? state.execRead,
     spawnWrite: state.spawnWrite,
   });
 
@@ -160,10 +169,12 @@ describe('Linux X11 standby clipboard', () => {
     ).toBe(false);
   });
 
-  it('disables clipboard capabilities when xclip is missing', async () => {
-    const h = await createServiceFixture({ xclipAvailable: false });
+  it('disables clipboard capabilities when xclip is missing and records controlled probe failure', async () => {
+    const reportFailure = vi.fn<LinuxClipboardFailure>();
+    const h = await createServiceFixture({ xclipAvailable: false, reportFailure });
     expect(h.caps).not.toHaveProperty('clipboardSync');
     expect(h.caps).not.toHaveProperty('clipboardText');
+    expect(reportFailure).toHaveBeenCalledWith('probe', 'NOT_FOUND');
     await expect(h.sync()).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
     await expect(h.send('clipboard', { action: 'copy' })).rejects.toThrow(
       'DESKTOP_CLIPBOARD_UNAVAILABLE',
@@ -206,17 +217,32 @@ describe('Linux X11 standby clipboard', () => {
     expect(v2).toBe(pasted.version);
   });
 
-  it('syncs PNG images and rejects invalid PNG headers', async () => {
-    const h = await createServiceFixture();
+  it('syncs PNG images (including html+png from browsers), rejects mixed text+png before writing, and validates PNG headers', async () => {
+    const h = await createServiceFixture({ initialText: 'keep-me' });
     await h.sync();
     const { version: initialVersion } = (await h.send('clipboardVersion')) as { version: string };
 
-    const pngData = JSON.stringify({ png: ONE_PIXEL_PNG_BASE64 });
+    const mixedTextAndPng = JSON.stringify({ text: 'alt text', png: ONE_PIXEL_PNG_BASE64 });
+    await expect(
+      h.content('paste', {
+        sync: true,
+        inline: true,
+        version: initialVersion,
+        data: mixedTextAndPng,
+      }),
+    ).rejects.toThrow('CLIPBOARD_UNSUPPORTED');
+    expect(h.state.spawnWrite).not.toHaveBeenCalled();
+    expect(h.state.selections.clipboard.get('UTF8_STRING')?.toString('utf8')).toBe('keep-me');
+
+    const browserImageData = JSON.stringify({
+      html: '<img src="https://example.com/a.png">',
+      png: ONE_PIXEL_PNG_BASE64,
+    });
     const written = (await h.content('paste', {
       sync: true,
       inline: true,
       version: initialVersion,
-      data: pngData,
+      data: browserImageData,
     })) as { version: string };
     expect(h.state.selections.clipboard.get('image/png')?.equals(ONE_PIXEL_PNG)).toBe(true);
 
@@ -236,6 +262,41 @@ describe('Linux X11 standby clipboard', () => {
         data: invalidPng,
       }),
     ).rejects.toThrow('CLIPBOARD_UNSUPPORTED');
+  });
+
+  it('rejects text, html, and rtf fields exceeding 512000 chars before modifying the clipboard', async () => {
+    const h = await createServiceFixture({ initialText: 'untouched' });
+    await h.sync();
+    const { version } = (await h.send('clipboardVersion')) as { version: string };
+
+    for (const oversized of [
+      { text: 'x'.repeat(512_001) },
+      { html: `<b>${'h'.repeat(512_000)}</b>` },
+      { rtf: `{\\rtf1 ${'r'.repeat(512_000)}}` },
+    ]) {
+      const payload = JSON.stringify(oversized);
+      const { id } = (await h.content('begin', {
+        sync: true,
+        version,
+        length: payload.length,
+      })) as { id: string };
+      for (let offset = 0; offset < payload.length; offset += CLIPBOARD_CHUNK_CHARS) {
+        await h.content('write', {
+          sync: true,
+          version,
+          id,
+          offset,
+          data: payload.slice(offset, offset + CLIPBOARD_CHUNK_CHARS),
+        });
+      }
+      await expect(h.content('commit', { sync: true, version, id })).rejects.toThrow(
+        'CLIPBOARD_TOO_LONG',
+      );
+    }
+
+    expect(h.state.spawnWrite).not.toHaveBeenCalled();
+    expect(h.state.selections.clipboard.get('UTF8_STRING')?.toString('utf8')).toBe('untouched');
+    await expect(h.send('clipboardVersion')).resolves.toEqual({ version });
   });
 
   it('uses PRIMARY selection on manual copy and injects Shift+Insert on manual paste', async () => {
@@ -293,13 +354,74 @@ describe('Linux X11 standby clipboard', () => {
     );
   });
 
-  it('returns CLIPBOARD_EMPTY on empty clipboard and rejects oversized payloads', async () => {
-    const h = await createServiceFixture();
+  it('records throttled controlled failure diagnostics without leaking raw stderr or clipboard text', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-22T00:00:00Z'));
+    const logsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-linux-clip-diag-'));
+    try {
+      const logFailure = createWindowsDiagnosticLog(logsDir, 'clipboard');
+      const recorded: Array<[string, string]> = [];
+      let lastWrite: unknown;
+      const reportFailure: LinuxClipboardFailure = (stage, code) => {
+        recorded.push([stage, code]);
+        lastWrite = logFailure(stage, code);
+      };
+      const readError = vi.fn<NonNullable<LinuxX11ClipboardOptions['execRead']>>(async () => {
+        throw Object.assign(new Error('Command failed: secret-token-123'), {
+          code: 1,
+          stderr: Buffer.from("Error: Can't open display: :99 secret-clipboard-body"),
+        });
+      });
+      const h = await createServiceFixture({ reportFailure, execRead: readError });
+      await h.sync();
+      await expect(h.send('clipboardVersion')).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      await expect(h.send('clipboardVersion')).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      expect(recorded).toEqual([['version', 'UNEXPECTED_EXIT']]);
+
+      readError.mockRejectedValueOnce(
+        Object.assign(new Error('timed out'), { killed: true, code: 'ETIMEDOUT' }),
+      );
+      await expect(h.send('clipboardVersion')).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      expect(recorded).toEqual([
+        ['version', 'UNEXPECTED_EXIT'],
+        ['version', 'TIMEOUT'],
+      ]);
+
+      for (let sec = 10; sec <= 60; sec += 10) {
+        vi.setSystemTime(new Date(Date.UTC(2026, 11, 22, 0, 0, sec)));
+        await h.send('heartbeat');
+      }
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, 22, 0, 1, 1)));
+      await expect(h.send('clipboardVersion')).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      expect(recorded).toEqual([
+        ['version', 'UNEXPECTED_EXIT'],
+        ['version', 'TIMEOUT'],
+        ['version', 'UNEXPECTED_EXIT'],
+      ]);
+
+      vi.useRealTimers();
+      await Promise.resolve(lastWrite);
+      const content = await fs.readFile(path.join(logsDir, 'clipboard.log'), 'utf8');
+      expect(content).toContain('"operation":"clipboard"');
+      expect(content).toContain('"stage":"version","code":"UNEXPECTED_EXIT"');
+      expect(content).toContain('"stage":"version","code":"TIMEOUT"');
+      expect(content).not.toContain('secret-token-123');
+      expect(content).not.toContain('secret-clipboard-body');
+      expect(content).not.toContain("Can't open display");
+    } finally {
+      await fs.rm(logsDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+
+  it('returns CLIPBOARD_EMPTY on empty clipboard without failure diagnostics and rejects oversized payloads', async () => {
+    const reportFailure = vi.fn<LinuxClipboardFailure>();
+    const h = await createServiceFixture({ reportFailure });
     await h.sync();
     const { version } = (await h.send('clipboardVersion')) as { version: string };
     await expect(h.content('copy', { sync: true, inline: true, version })).rejects.toThrow(
       'CLIPBOARD_EMPTY',
     );
+    expect(reportFailure).not.toHaveBeenCalled();
     await expect(
       h.content('paste', {
         sync: true,
@@ -316,6 +438,7 @@ describe('Linux X11 standby clipboard', () => {
   it('aborts in-flight sync read when clipboard sync is disabled or lease stops', async () => {
     const state = makeFakeX11State();
     const input = vi.fn(async (_events: DesktopInput[]) => true);
+    const reportFailure = vi.fn<LinuxClipboardFailure>();
     let started!: () => void;
     const ready = new Promise<void>((resolve) => {
       started = resolve;
@@ -335,6 +458,7 @@ describe('Linux X11 standby clipboard', () => {
       platform: 'linux',
       env: { DISPLAY: ':99', XAUTHORITY: '/tmp/xauth' },
       input,
+      reportFailure,
       checkExecutable: async () => true,
       openSocket: async (socketEnv) => ({
         current: async () => true,
@@ -374,6 +498,7 @@ describe('Linux X11 standby clipboard', () => {
     await ready;
     await service.handleRequest('viewer', { op: 'clipboardSync', lease, enabled: false });
     await pending;
+    expect(reportFailure).not.toHaveBeenCalled();
   });
 
   it('wires Linux clipboard into defaultAdapter only when native input is enabled and disables on Wayland', async () => {

@@ -385,6 +385,9 @@ export function createDefaultPlatformAdapter(
           platform,
           env,
           input: (events) => nativeInput.inject(events),
+          reportFailure: options.logsDir
+            ? createWindowsDiagnosticLog(options.logsDir, 'clipboard')
+            : undefined,
         })
       : null;
   const listPublicDisplays = async () =>

@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ExecFileException } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
@@ -24,16 +24,21 @@ import {
   resolveLinuxGraphicalSession,
 } from '../../../desktop/src/main/remote-desktop/linuxSessionLock.js';
 import { isWaylandEnv } from './linuxPlatform.js';
-import type { StandbyClipboard } from './windowsClipboard.js';
+import type { StandbyClipboard, WindowsClipboardFailure } from './windowsClipboard.js';
 
 const execFileAsync = promisify(execFile);
 
 export const XCLIP_EXECUTABLE = '/usr/bin/xclip';
 export const LOGINCTL_EXECUTABLE = '/usr/bin/loginctl';
 
+export type LinuxClipboardFailure = WindowsClipboardFailure;
+type FailureStage = Parameters<LinuxClipboardFailure>[0];
+type FailureCode = Parameters<LinuxClipboardFailure>[1];
+
 const UNAVAILABLE = 'DESKTOP_CLIPBOARD_UNAVAILABLE';
 const EXPIRED = 'DESKTOP_LEASE_EXPIRED';
 const WRITE_FAILED = 'DESKTOP_CLIPBOARD_WRITE_FAILED';
+const REPORT_INTERVAL_MS = 60_000;
 const TARGETS_TIMEOUT_MS = 2_000;
 const TEXT_READ_TIMEOUT_MS = 2_000;
 const IMAGE_READ_TIMEOUT_MS = 4_000;
@@ -58,6 +63,7 @@ export interface LinuxX11ClipboardOptions {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   input: (events: DesktopInput[]) => void | Promise<boolean>;
+  reportFailure?: LinuxClipboardFailure;
   xclipPath?: string;
   loginctlPath?: string;
   checkExecutable?: (filePath: string) => Promise<boolean>;
@@ -102,6 +108,19 @@ function hasLoginSession(env: NodeJS.ProcessEnv): boolean {
   return Boolean(env.XDG_SESSION_ID?.length);
 }
 
+function launchFailureCode(error: unknown): FailureCode {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ENOENT') return 'NOT_FOUND';
+  return code === 'EACCES' || code === 'EPERM' ? 'ACCESS_DENIED' : 'START_FAILED';
+}
+
+function execFailureCode(error: unknown): FailureCode {
+  const failure = error as ExecFileException | undefined;
+  if (failure?.killed || String(failure?.code) === 'ETIMEDOUT') return 'TIMEOUT';
+  if (typeof failure?.code === 'number' || failure?.signal) return 'UNEXPECTED_EXIT';
+  return launchFailureCode(error);
+}
+
 async function defaultCheckExecutable(filePath: string): Promise<boolean> {
   try {
     await access(filePath, constants.X_OK);
@@ -140,16 +159,24 @@ function defaultSpawnWrite(
     timeout: number;
     signal?: AbortSignal;
   },
+  report: LinuxClipboardFailure = () => {},
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     if (options.signal?.aborted) {
       reject(new Error(EXPIRED));
       return;
     }
-    const child = spawn(file, args, {
-      env: options.env,
-      stdio: ['pipe', 'ignore', 'ignore'],
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(file, args, {
+        env: options.env,
+        stdio: ['pipe', 'ignore', 'ignore'],
+      });
+    } catch (error) {
+      report('launch', launchFailureCode(error));
+      reject(new Error(UNAVAILABLE));
+      return;
+    }
     let settled = false;
     const finish = (error?: Error) => {
       if (settled) return;
@@ -163,7 +190,7 @@ function defaultSpawnWrite(
     };
     const killChild = () => {
       try {
-        child.stdin.destroy();
+        child.stdin?.destroy();
       } catch {
       }
       try {
@@ -175,19 +202,29 @@ function defaultSpawnWrite(
       killChild();
       finish(new Error(EXPIRED));
     };
-    const onError = () => finish(new Error(UNAVAILABLE));
-    const onExit = (code: number | null) =>
-      finish(code === 0 ? undefined : new Error(WRITE_FAILED));
+    const onError = (error: unknown) => {
+      report('launch', launchFailureCode(error));
+      finish(new Error(UNAVAILABLE));
+    };
+    const onExit = (code: number | null) => {
+      if (code === 0) {
+        finish();
+      } else {
+        report('transfer', 'UNEXPECTED_EXIT');
+        finish(new Error(WRITE_FAILED));
+      }
+    };
     const timer = setTimeout(() => {
       killChild();
+      report('transfer', 'TIMEOUT');
       finish(new Error(WRITE_FAILED));
     }, options.timeout);
     timer.unref?.();
     options.signal?.addEventListener('abort', onAbort, { once: true });
-    child.stdin.on('error', () => {});
+    child.stdin?.on('error', () => {});
     child.once('error', onError);
     child.once('exit', onExit);
-    child.stdin.end(payload);
+    child.stdin?.end(payload);
   });
 }
 
@@ -266,18 +303,23 @@ function x11PasteShortcut(): DesktopInput[] {
   ];
 }
 
+function validateIncomingTextLimits(content: RemoteClipboardContent): void {
+  for (const field of [content.text, content.url, content.html, content.rtf]) {
+    if (field && field.length > MAX_TEXT_FIELD_CHARS) {
+      throw new Error('CLIPBOARD_TOO_LONG');
+    }
+  }
+}
+
 function resolveWriteSpec(content: RemoteClipboardContent): {
   args: string[];
   payload: Buffer;
   verify: (actual: RemoteClipboardContent) => boolean;
 } {
+  validateIncomingTextLimits(content);
   const text = content.text || content.url;
-  if (text) {
-    return {
-      args: ['-selection', 'clipboard', '-i'],
-      payload: Buffer.from(text, 'utf8'),
-      verify: (actual) => actual.text === text,
-    };
+  if (text && content.png) {
+    throw new Error('CLIPBOARD_UNSUPPORTED');
   }
   if (content.png) {
     const pngBytes = decodeIncomingPng(content.png);
@@ -285,6 +327,13 @@ function resolveWriteSpec(content: RemoteClipboardContent): {
       args: ['-selection', 'clipboard', '-i', '-t', 'image/png'],
       payload: pngBytes,
       verify: (actual) => actual.png === content.png,
+    };
+  }
+  if (text) {
+    return {
+      args: ['-selection', 'clipboard', '-i'],
+      payload: Buffer.from(text, 'utf8'),
+      verify: (actual) => actual.text === text,
     };
   }
   if (content.html) {
@@ -314,19 +363,35 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
   const resolveSession = options.resolveSession ?? resolveLinuxGraphicalSession;
   const isSessionUnlocked = options.isSessionUnlocked ?? isLogindSessionUnlocked;
   const execRead = options.execRead ?? defaultExecRead;
-  const spawnWrite = options.spawnWrite ?? defaultSpawnWrite;
+  const report = options.reportFailure ?? (() => {});
+  const reportedAt = new Map<string, number>();
+  const reportOnce: LinuxClipboardFailure = (stage, code) => {
+    const key = `${stage}:${code}`;
+    const now = Date.now();
+    if (now - (reportedAt.get(key) ?? -Infinity) < REPORT_INTERVAL_MS) return;
+    reportedAt.set(key, now);
+    report(stage, code);
+  };
+  const spawnWrite =
+    options.spawnWrite ??
+    ((file, args, payload, writeOptions) =>
+      defaultSpawnWrite(file, args, payload, writeOptions, reportOnce));
   const input = options.input;
 
   let pending: { sync: boolean; controller: AbortController } | undefined;
 
-  async function openGuard(checkLock: boolean) {
+  async function openGuard(checkLock: boolean, stage: FailureStage) {
     if (!isLinuxX11ClipboardEnv(platform, env)) throw new Error(UNAVAILABLE);
-    if (!(await checkExecutable(xclipPath))) throw new Error(UNAVAILABLE);
+    if (!(await checkExecutable(xclipPath))) {
+      reportOnce(stage, 'NOT_FOUND');
+      throw new Error(UNAVAILABLE);
+    }
     const loginSession = hasLoginSession(env);
     if (
       loginSession &&
       (!SESSION_ID_PATTERN.test(env.XDG_SESSION_ID ?? '') || !(await checkExecutable(loginctlPath)))
     ) {
+      reportOnce(stage, 'NATIVE_FAILURE');
       throw new Error(UNAVAILABLE);
     }
     try {
@@ -334,10 +399,14 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
       const original = checkLock ? await resolveSession(env) : null;
       const check = async () => {
         if (!isLinuxX11ClipboardEnv(platform, env) || !(await display.current())) {
+          reportOnce(stage, 'NATIVE_FAILURE');
           throw new Error(UNAVAILABLE);
         }
         if (!checkLock) return;
-        if (hasLoginSession(env) !== loginSession) throw new Error(UNAVAILABLE);
+        if (hasLoginSession(env) !== loginSession) {
+          reportOnce(stage, 'NATIVE_FAILURE');
+          throw new Error(UNAVAILABLE);
+        }
         const resolved = await resolveSession(env);
         if (
           resolved.kind === 'unavailable' ||
@@ -348,11 +417,13 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
           (resolved.kind === 'session' &&
             !(await isSessionUnlocked({ XDG_SESSION_ID: resolved.id })))
         ) {
+          reportOnce(stage, 'NATIVE_FAILURE');
           throw new Error(UNAVAILABLE);
         }
       };
       return { environment: display.environment, check };
-    } catch {
+    } catch (error) {
+      reportOnce(stage, launchFailureCode(error) === 'ACCESS_DENIED' ? 'ACCESS_DENIED' : 'NATIVE_FAILURE');
       throw new Error(UNAVAILABLE);
     }
   }
@@ -365,6 +436,7 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
     maxBuffer: number,
     signal: AbortSignal,
     maxBufferError: 'CLIPBOARD_TOO_LONG' | 'CLIPBOARD_UNSUPPORTED',
+    stage: FailureStage,
   ): Promise<Buffer | null> {
     try {
       return await execRead(xclipPath, ['-selection', selection, '-o', '-t', target], {
@@ -377,6 +449,7 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
       if (isAbortError(error) || signal.aborted) throw new Error(EXPIRED);
       if (isMaxBufferError(error)) throw new Error(maxBufferError);
       if (isEmptySelectionError(error)) return null;
+      reportOnce(stage, execFailureCode(error));
       throw new Error(UNAVAILABLE);
     }
   }
@@ -385,8 +458,9 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
     primary: boolean,
     checkLock: boolean,
     signal: AbortSignal,
+    stage: FailureStage,
   ): Promise<X11Snapshot> {
-    const guard = await openGuard(checkLock);
+    const guard = await openGuard(checkLock, stage);
     await guard.check();
     if (signal.aborted) throw new Error(EXPIRED);
     const selection = primary ? 'primary' : 'clipboard';
@@ -398,6 +472,7 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
       TARGETS_MAX_BYTES,
       signal,
       'CLIPBOARD_UNSUPPORTED',
+      stage,
     );
     const content: RemoteClipboardContent = {};
     if (!rawTargets) {
@@ -442,6 +517,7 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
           TEXT_READ_MAX_BYTES,
           signal,
           'CLIPBOARD_TOO_LONG',
+          stage,
         );
         if (!raw) continue;
         const value = raw.toString('utf8');
@@ -458,6 +534,7 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
         CLIPBOARD_IMAGE_BYTES + 1,
         signal,
         'CLIPBOARD_TOO_LONG',
+        stage,
       );
       if (rawPng && rawPng.length > 0) {
         validatePngBuffer(rawPng);
@@ -480,21 +557,33 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
     }
     const parsed = parseClipboardContent(JSON.stringify(content));
     const spec = resolveWriteSpec(parsed);
-    const guard = await openGuard(true);
+    const guard = await openGuard(true, 'transfer');
     await guard.check();
     if (!isCurrent() || signal.aborted) throw new Error(EXPIRED);
-    await spawnWrite(xclipPath, spec.args, spec.payload, {
-      env: guard.environment,
-      timeout: WRITE_TIMEOUT_MS,
-      signal,
-    });
+    try {
+      await spawnWrite(xclipPath, spec.args, spec.payload, {
+        env: guard.environment,
+        timeout: WRITE_TIMEOUT_MS,
+        signal,
+      });
+    } catch (error) {
+      if (isAbortError(error) || signal.aborted) throw new Error(EXPIRED);
+      if (error instanceof Error && (error.message === UNAVAILABLE || error.message === WRITE_FAILED)) {
+        throw error;
+      }
+      reportOnce('transfer', execFailureCode(error));
+      throw new Error(WRITE_FAILED);
+    }
     await guard.check();
     if (!isCurrent() || signal.aborted) throw new Error(EXPIRED);
-    const actual = await readSnapshot(false, true, signal);
+    const actual = await readSnapshot(false, true, signal, 'transfer');
     if (!isCurrent() || signal.aborted) throw new Error(EXPIRED);
-    if (!spec.verify(actual.content)) throw new Error(WRITE_FAILED);
+    if (!spec.verify(actual.content)) {
+      reportOnce('transfer', 'NATIVE_FAILURE');
+      throw new Error(WRITE_FAILED);
+    }
     const version = snapshotVersion(actual);
-    const after = await readSnapshot(false, true, signal);
+    const after = await readSnapshot(false, true, signal, 'transfer');
     if (!isCurrent() || signal.aborted) throw new Error(EXPIRED);
     if (snapshotVersion(after) !== version) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
     return { version };
@@ -513,7 +602,7 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
 
   async function tryReadSelection(signal: AbortSignal): Promise<string> {
     try {
-      const selected = await readSnapshot(true, true, signal);
+      const selected = await readSnapshot(true, true, signal, 'transfer');
       const text = selected.content.text ?? '';
       if (text.length > MAX_PRIMARY_SELECTION_CHARS) throw new Error('CLIPBOARD_TOO_LONG');
       return text;
@@ -530,7 +619,7 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
 
   const supported = async (): Promise<boolean> => {
     try {
-      const guard = await openGuard(false);
+      const guard = await openGuard(false, 'probe');
       await guard.check();
       return true;
     } catch {
@@ -545,7 +634,9 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
     },
     ports: {
       clipboardVersion: () =>
-        runTracked(true, async (signal) => snapshotVersion(await readSnapshot(false, true, signal))),
+        runTracked(true, async (signal) =>
+          snapshotVersion(await readSnapshot(false, true, signal, 'version')),
+        ),
       stopClipboardVersion: () => {
         if (pending?.sync) pending.controller.abort();
       },
@@ -564,13 +655,13 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
               await writeContent({ text: selected }, isCurrent, signal);
               return selected;
             }
-            const first = await readSnapshot(false, true, signal);
+            const first = await readSnapshot(false, true, signal, 'transfer');
             if (!isCurrent()) throw new Error(EXPIRED);
             const existing = first.content.text;
             if (!existing || existing.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS) {
               throw new Error('DESKTOP_CLIPBOARD_INVALID');
             }
-            const second = await readSnapshot(false, true, signal);
+            const second = await readSnapshot(false, true, signal, 'transfer');
             if (!isCurrent()) throw new Error(EXPIRED);
             if (snapshotVersion(first) !== snapshotVersion(second)) {
               throw new Error('DESKTOP_CLIPBOARD_CHANGED');
@@ -610,7 +701,7 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
               if (!isCurrent()) throw new Error(EXPIRED);
               if (selected) return { text: selected };
             }
-            const first = await readSnapshot(false, true, signal);
+            const first = await readSnapshot(false, true, signal, 'transfer');
             if (!isCurrent()) throw new Error(EXPIRED);
             const before = snapshotVersion(first);
             if (options?.version && before !== options.version) {
@@ -623,7 +714,7 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
             if (!Object.keys(first.content).length) {
               throw new Error(first.formats.length ? 'CLIPBOARD_UNSUPPORTED' : 'CLIPBOARD_EMPTY');
             }
-            const second = await readSnapshot(false, true, signal);
+            const second = await readSnapshot(false, true, signal, 'transfer');
             if (!isCurrent()) throw new Error(EXPIRED);
             if (snapshotVersion(second) !== before) {
               throw new Error('DESKTOP_CLIPBOARD_CHANGED');
@@ -634,7 +725,7 @@ export function createLinuxX11Clipboard(options: LinuxX11ClipboardOptions): Stan
           }
           if (!content) throw new Error('CLIPBOARD_EMPTY');
           if (options?.version) {
-            const current = await readSnapshot(false, true, signal);
+            const current = await readSnapshot(false, true, signal, 'transfer');
             if (!isCurrent()) throw new Error(EXPIRED);
             if (snapshotVersion(current) !== options.version) {
               throw new Error('DESKTOP_CLIPBOARD_CHANGED');
