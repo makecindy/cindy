@@ -135,7 +135,7 @@ it('reopens a one-day recap at the start after closing its final chapter', async
   const open = () => fireEvent.click(screen.getByText('usageHistory.recap.watch2027'));
   open();
   await waitForPreview();
-  const last = screen.getByLabelText('3 · usageHistory.recap.oneDay');
+  const last = screen.getByLabelText('4 · usageHistory.recap.oneDay');
   fireEvent.click(last);
   expect(last.getAttribute('aria-current')).toBe('step');
   fireEvent.click(screen.getByRole('button', { name: 'titleBar.close' }));
@@ -163,7 +163,7 @@ it('opens the invited year even after a January session, and remembers opening f
   fireEvent.click(await screen.findByText(invitation));
   expect(screen.getByRole('heading').textContent).toBe('usageHistory.recap.watch2026');
   await waitForPreview();
-  fireEvent.click(screen.getByLabelText('3 · usageHistory.recap.fewDays'));
+  fireEvent.click(screen.getByLabelText('4 · usageHistory.recap.fewDays'));
   expect(screen.getByRole('dialog').textContent).toContain('900 tokens');
   fireEvent.click(screen.getByRole('button', { name: 'titleBar.close' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

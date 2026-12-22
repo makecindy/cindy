@@ -2,6 +2,7 @@ import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import type { ConnectionCounts } from '@cindy/maker-shared/recap-connections';
 import type { YearRecap, RecapScene } from './yearRecap';
 import { formatRecapTokens, RECAP_PAGE_MS } from './yearRecap';
+import { LETTER_MS, buildYearLetter } from './recapLetter';
 
 type Rollup = Map<string, number>;
 const add = (map: Rollup, id: string, n: number) => map.set(id, (map.get(id) ?? 0) + n);
@@ -242,7 +243,7 @@ function planDayTimes(days: RankedDay[], modelDurationMs: number) {
     return 70 + (leadChanged ? 180 : ranksChanged ? 70 : 0);
   });
   const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
-  const timelineBudget = 28000 - Math.max(0, modelDurationMs - RECAP_PAGE_MS);
+  const timelineBudget = 28000 - LETTER_MS - Math.max(0, modelDurationMs - RECAP_PAGE_MS);
   const duration = Math.min(timelineBudget, 4000 + Math.round(sum(weights) / 1000) * 1000);
   const smooth = weights.map(
     (weight, i) => ((weights[i - 1] ?? weight) + 2 * weight + (weights[i + 1] ?? weight)) / 4,
@@ -300,12 +301,39 @@ export const storyKeys = [
   'changes',
   'share',
   'tokenUsage',
+  'letterTitle',
+  'letterSign',
+  'letterPresence',
+  'letterPeak',
+  'letterThanks',
+  'letterClosing',
+  'letterFirst',
+  'letterFirstDesc',
+  'letterFree',
+  'letterFreeDesc',
+  'letterSteady',
+  'letterSteadyDesc',
+  'letterCompanion',
+  'letterCompanionDesc',
+  'letterExplorer',
+  'letterExplorerDesc',
+  'letterEveryday',
+  'letterEverydayDesc',
 ] as const;
 export type Words = Record<(typeof storyKeys)[number], string>;
 export const storyWords = (t: (key: string) => string) =>
   Object.fromEntries(storyKeys.map((k) => [k, t('usageHistory.recap.' + k)])) as Words;
 export type StoryPage = {
-  kind: 'intro' | 'lead' | 'models' | 'engines' | 'timeline' | 'pair' | 'setup' | 'end';
+  kind:
+    | 'intro'
+    | 'lead'
+    | 'models'
+    | 'engines'
+    | 'timeline'
+    | 'pair'
+    | 'setup'
+    | 'letter'
+    | 'end';
   words: Words;
   language: string;
   durationMs?: number;
@@ -324,10 +352,10 @@ export function storyFrames(
   const short = data.days.length <= postcardDays;
   const { computers, connections, usedProviders } = data.desk ?? {};
   const hasDesk = connections?.providers || usedProviders || (computers ?? 0) > (short ? 1 : 0);
-  if (!story && !short && !hasDesk) return base;
   const format = (n: number) => formatRecapTokens(n, language);
   const pages: RecapScene[] = [];
   let startMs = 0;
+  const letter = buildYearLetter(data, words, language);
   function push(
     kind: StoryPage['kind'],
     title: string,
@@ -365,11 +393,23 @@ export function storyFrames(
       3500,
     );
   }
+  function addLetter() {
+    push('letter', letter.title, letter.keyword, letter.description, LETTER_MS);
+    pages[pages.length - 1].letter = letter;
+  }
+  if (!story && !short && !hasDesk) {
+    startMs = (base.length - 1) * RECAP_PAGE_MS;
+    addLetter();
+    pages[0].chapter!.totalMs = startMs + RECAP_PAGE_MS;
+    return [...base.slice(0, -1), pages[0], base[4]];
+  }
   if (!story && !short) {
     startMs = (base.length - 1) * RECAP_PAGE_MS;
     addDesk();
+    addLetter();
     pages[0].chapter!.totalMs = startMs + RECAP_PAGE_MS;
-    return [...base.slice(0, -1), pages[0], base[4]];
+    pages[1].chapter!.totalMs = startMs + RECAP_PAGE_MS;
+    return [...base.slice(0, -1), pages[0], pages[1], base[4]];
   }
   const single = data.days.length === 1;
   const title = !short ? base[0].title : single ? words.oneDay : words.fewDays;
@@ -443,6 +483,7 @@ export function storyFrames(
       push('pair', words.pair, combo.model, combo.engine + ' · ' + format(combo.tokens), 2500);
   }
   if (hasDesk) addDesk();
+  addLetter();
   const final = base[4];
   const stats = short ? (single ? [] : final.stats!.filter((_, i) => i !== 1)) : final.stats;
   pages.push({

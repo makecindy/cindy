@@ -293,6 +293,7 @@ describe('Cindy usage story', () => {
       'timeline',
       'engines',
       'setup',
+      'letter',
       'end',
     ]);
     expect(frames.at(-1)?.stats).toEqual([
@@ -431,11 +432,13 @@ describe('Cindy usage story', () => {
         peak: 'peak',
       });
       const pages = storyFrames(data, base, storyWords(String), 'en');
-      const desk = pages.at(-2)!;
-      expect(desk.chapter?.kind).toBe('setup');
+      const desk = pages.find((page) => page.chapter?.kind === 'setup')!;
       expect(desk.value).toContain('usedProviders · 6');
       expect(desk.note).toContain('accounts 5');
-      if (count > 7) expect(pages.filter((page) => page !== desk)).toEqual(base);
+      if (count > 7)
+        expect(pages.filter((page) => page !== desk && page.chapter?.kind !== 'letter')).toEqual(
+          base,
+        );
     },
   );
   it('keeps the five source pages and makes a date card for a single day without ranking a model against itself', () => {
@@ -450,7 +453,13 @@ describe('Cindy usage story', () => {
     });
     const pages = storyFrames({ ...year, story }, base, storyWords(String), 'en');
     expect(base).toHaveLength(5);
-    expect(pages.map((page) => page.chapter?.kind)).toEqual(['intro', 'models', 'setup', 'end']);
+    expect(pages.map((page) => page.chapter?.kind)).toEqual([
+      'intro',
+      'models',
+      'setup',
+      'letter',
+      'end',
+    ]);
     expect(pages[1]).toMatchObject({ value: 'Alpha', note: 'Codex' });
     expect(pages.at(-1)).toMatchObject({ value: '54 tokens', stats: [], note: 'Jan 1' });
     expect(base[4].stats).toHaveLength(3);
@@ -460,11 +469,11 @@ describe('Cindy usage story', () => {
       storyWords(String),
       'en',
     );
-    expect(solo.map((p) => p.chapter?.kind)).toEqual(['intro', 'models', 'end']);
-    expect(solo.reduce((n, p) => n + sceneDuration(p), 0)).toBe(9500);
+    expect(solo.map((p) => p.chapter?.kind)).toEqual(['intro', 'models', 'letter', 'end']);
+    expect(solo.reduce((n, p) => n + sceneDuration(p), 0)).toBe(16000);
     const unknown = storyFrames({ ...year, desk: undefined }, base, storyWords(String), 'en');
-    expect(unknown.map((p) => p.chapter?.kind)).toEqual(['intro', 'end']);
-    expect(unknown[1].exact).toBe('54 tokens');
+    expect(unknown.map((p) => p.chapter?.kind)).toEqual(['intro', 'letter', 'end']);
+    expect(unknown.at(-1)?.exact).toBe('54 tokens');
   });
 });
 
