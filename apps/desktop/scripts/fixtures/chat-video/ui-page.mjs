@@ -27,7 +27,6 @@ export default {
   },
   async check(page, ui) {
     if (ui.case.startsWith('menu-')) {
-      // Playwright evaluation carries a user gesture; use the real Fullscreen API.
       await page.locator('video').evaluate((video) => video.requestFullscreen());
       await page.waitForFunction(() => document.fullscreenElement?.tagName === 'VIDEO');
       await page.locator('video').click({ button: 'right', position: { x: 250, y: 150 } });

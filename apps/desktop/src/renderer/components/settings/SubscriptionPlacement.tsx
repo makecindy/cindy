@@ -1,8 +1,3 @@
-/**
- * Moving subscription accounts between providers of one kind (subscription-account-pools.md
- * 「合并与拿出由用户决定」, 2026-11-13): an account can move to another provider or out on its own,
- * and a provider can merge all its accounts into another one. Tasks keep their accounts.
- */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowRightLeft, GitMerge } from 'lucide-react';
@@ -24,24 +19,19 @@ import {
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
+import { useProvidersPageApi } from './providersPageApi';
 
 export interface PlacementTarget {
   id: string;
   name: string;
 }
 
-/**
- * The toast for a failed placement command. A computer running a Cindy from before 2026-11-13
- * rejects these commands as invalid parameters (the UI never sends malformed ones): say it needs
- * an update instead of falling back to another operation.
- */
 export function placementErrorKey(error: unknown): string {
   return extractIpcError(error)?.code === 'INVALID_PARAMS'
     ? 'subscriptionAccounts.placement.needsUpdate'
     : 'subscriptionAccounts.placement.failed';
 }
 
-/** Connected providers of the same kind an account or provider can move into (never hidden merged ones). */
 export function placementTargets(
   providers: readonly ProviderView[],
   kind: SubscriptionProvider,
@@ -59,28 +49,27 @@ export function useSubscriptionPlacementTargets(kind: SubscriptionProvider | nul
   return useLoadedSubscriptionPlacementTargets(kind, excludeId) ?? [];
 }
 
-/** Same as above, but `null` until the provider list has been read once (a failed read counts as none). */
 export function useLoadedSubscriptionPlacementTargets(
   kind: SubscriptionProvider | null,
   excludeId: string,
 ): PlacementTarget[] | null {
+  const pageApi = useProvidersPageApi();
   const [providers, setProviders] = useState<ProviderView[] | null>(null);
   useEffect(() => {
     if (!kind) return;
     let current = true;
     const load = () => {
-      void window.electronAPI.maker.listProviders()
+      void pageApi.maker.listProviders()
         .then((scope) => { if (current) setProviders(scope.providers); })
         .catch(() => { if (current) setProviders((previous) => previous ?? []); });
     };
     load();
-    const off = window.electronAPI.subscriptionAccounts.onChanged((event) => { if (event.providerId === kind) load(); });
+    const off = pageApi.subscriptionAccounts.onChanged((event) => { if (event.providerId === kind) load(); });
     return () => { current = false; off(); };
   }, [kind]);
   return kind && providers ? placementTargets(providers, kind, excludeId) : null;
 }
 
-/** The account row's 「移到…」 submenu: out on its own, or into another provider of its kind. */
 export function MoveAccountMenu({
   targets,
   canTakeOut,
@@ -117,8 +106,8 @@ export function MoveAccountMenu({
   );
 }
 
-/** Confirm and move one account; the account keeps its login, history and tasks. */
 export function useMoveSubscriptionAccount(providerId: string, onDone?: () => void) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   return async (account: { id: string; name: string }, target: PlacementTarget | null) => {
@@ -131,7 +120,7 @@ export function useMoveSubscriptionAccount(providerId: string, onDone?: () => vo
     });
     if (!ok) return;
     try {
-      await window.electronAPI.subscriptionAccounts.command({
+      await pageApi.subscriptionAccounts.command({
         action: 'place', providerId, accountId: account.id, target: target?.id ?? null,
       });
       onDone?.();
@@ -141,7 +130,6 @@ export function useMoveSubscriptionAccount(providerId: string, onDone?: () => vo
   };
 }
 
-/** Use the existing provider-to-target flow for placement and local scheduling. */
 export function MergeProviderButton({
   kind,
   targets: givenTargets,
@@ -151,9 +139,7 @@ export function MergeProviderButton({
   onDone,
   openAiAccounts,
 }: {
-  /** Built-in pools: targets are the connected providers of this kind. */
   kind?: SubscriptionProvider | null;
-  /** Plugin engines (2026-11-23): the other providers of the same engine. */
   targets?: readonly PlacementTarget[];
   providerId: string;
   providerName: string;
@@ -161,14 +147,13 @@ export function MergeProviderButton({
   onDone?: () => void;
   openAiAccounts?: readonly OpenAiGroupAccount[];
 }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const loadedTargets = useSubscriptionPlacementTargets(givenTargets ? null : kind ?? null, providerId);
   const source = openAiAccounts?.find(account => account.id === providerId);
   const mixedTargets = source?.connected ? openAiAccounts?.filter(account => account.mergeTarget) ?? [] : [];
   const mixedIds = new Set(mixedTargets.map(target => target.id));
-  // An API connection can also own a subscription pool. The mixed-account
-  // command, not whole-subscription placement, is the one for this pair.
   const targets = source?.kind === 'apiKey' ? []
     : (givenTargets ?? loadedTargets).filter(target => !mixedIds.has(target.id));
   const [merging, setMerging] = useState(false);
@@ -184,9 +169,9 @@ export function MergeProviderButton({
     setMerging(true);
     try {
       if (apiKeyName === undefined) {
-        await window.electronAPI.subscriptionAccounts.command({ action: 'merge', providerId, target: target.id });
+        await pageApi.subscriptionAccounts.command({ action: 'merge', providerId, target: target.id });
       } else {
-        const result = await window.electronAPI.providerGroup.command({
+        const result = await pageApi.providerGroup.command({
           action: 'account-merge', providerId, targetProviderId: target.id,
         });
         if (!result.ok) {

@@ -7,11 +7,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
 
 const fetchMock = vi.hoisted(() => vi.fn());
+const warn = vi.hoisted(() => vi.fn());
 const host = vi.hoisted(() => ({ packaged: false, endpoint: 'http://127.0.0.1:43340' }));
 vi.mock('electron', () => ({ app: { get isPackaged() { return host.packaged; } } }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => host.endpoint }));
 vi.mock('../../downloader/http', () => ({ requestResponse: fetchMock }));
-// Exercise the real retry controller and attempt limits without waiting for network backoff.
+vi.mock('../../logger.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => ({ ...actual.createLogger(scope), warn: (...args: unknown[]) => warn(scope, ...args) }),
+  };
+});
 vi.mock('../../downloader/retry', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../downloader/retry')>();
   const withRetry: typeof actual.withRetry = (operation, options) =>
@@ -21,13 +28,13 @@ vi.mock('../../downloader/retry', async (importOriginal) => {
 
 import { downloadVerifiedPlugin } from '../download';
 import * as downloader from '../../downloader/index';
+import { Scheduler } from '../../downloader/scheduler';
 
 const realSetTimeout = globalThis.setTimeout;
-const realDownload = downloader.download;
+const realEnqueue = Scheduler.prototype.enqueue;
 const controllers: AbortController[] = [];
 const transfers: Promise<unknown>[] = [];
 const retryDelays: number[] = [];
-/** Advance backoff only after the real downloader has finished the attempt's I/O. */
 async function settle(result: Promise<unknown>): Promise<void> {
   let done = false;
   void result.then(
@@ -44,10 +51,9 @@ async function settle(result: Promise<unknown>): Promise<void> {
 const files: string[] = [];
 beforeEach(() => {
   host.packaged = false; host.endpoint = 'http://127.0.0.1:43340';
-  // Keep the real scheduler, transport and disk writes; own cancellation at the test boundary.
-  vi.spyOn(downloader, 'download').mockImplementation(options => {
+  vi.spyOn(Scheduler.prototype, 'enqueue').mockImplementation(function (this: Scheduler, options) {
     const controller = new AbortController(); controllers.push(controller);
-    const pending = realDownload({ ...options, signal: controller.signal, onRetry: event => {
+    const pending = realEnqueue.call(this, { ...options, signal: controller.signal, onRetry: event => {
       retryDelays.push(event.delayMs); options.onRetry?.(event);
     } });
     transfers.push(pending);
@@ -65,6 +71,7 @@ afterEach(async () => {
     retryDelays.length = 0;
     vi.restoreAllMocks();
     fetchMock.mockReset();
+    warn.mockClear();
     vi.useRealTimers();
     for (const file of files.splice(0)) fs.rmSync(file, { force: true, recursive: true });
   }
@@ -83,12 +90,46 @@ function expected(bytes: Buffer) {
 }
 
 describe('downloadVerifiedPlugin', () => {
-  it('downloads the exact local development object and still verifies its bytes', async () => {
+  it('verifies local market packages in order while a background download is waiting for headers', async ({ signal }) => {
     const bytes = Buffer.from('local fixture');
-    fetchMock.mockResolvedValue(new Response(bytes));
-    const file = target();
-    await downloadVerifiedPlugin('http://127.0.0.1:43340/dev-local/object?key=fixture', expected(bytes), file);
-    expect(fs.readFileSync(file).equals(bytes)).toBe(true);
+    let releaseBackground!: (response: Response) => void;
+    const headers = new Promise<Response>(resolve => { releaseBackground = resolve; });
+    const backgroundStarted = new Promise<void>(resolve => {
+      fetchMock.mockImplementationOnce(() => {
+        resolve();
+        return headers;
+      });
+    });
+    const finishBackground = () => releaseBackground(new Response(bytes));
+    signal.addEventListener('abort', finishBackground, { once: true });
+    fetchMock.mockResolvedValueOnce(new Response(bytes));
+    const background = downloader.download({
+      url: 'https://downloads.example.test/hotfix',
+      targetPath: target(),
+      sha256: expected(bytes).sha256,
+    });
+    const firstFile = target();
+    const secondFile = target();
+    const localUrl = 'http://127.0.0.1:43340/dev-local/object';
+    fetchMock.mockImplementationOnce(() => {
+      expect(fs.readFileSync(firstFile)).toEqual(bytes);
+      return new Response(bytes);
+    });
+    try {
+      await backgroundStarted;
+      const packages = await Promise.allSettled([
+        downloadVerifiedPlugin(localUrl + '?key=first', expected(bytes), firstFile),
+        downloadVerifiedPlugin(localUrl + '?key=second', expected(bytes), secondFile),
+      ]);
+      signal.throwIfAborted();
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(packages.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect(fs.readFileSync(secondFile)).toEqual(bytes);
+    } finally {
+      signal.removeEventListener('abort', finishBackground);
+      finishBackground();
+      await background;
+    }
   });
   it.each(['packaged', 'remote', 'other-port', 'other-path'] as const)('rejects %s HTTP before making a request', async boundary => {
     host.packaged = boundary === 'packaged';
@@ -108,7 +149,6 @@ describe('downloadVerifiedPlugin', () => {
     fetchMock.mockResolvedValue(new Response(bytes));
     const file = target();
     await downloadVerifiedPlugin('https://downloads.example.test/a', expected(bytes), file);
-    // 不对数百万个字节逐项执行断言，仍核验完整大小和 SHA-256。
     expect(expected(fs.readFileSync(file))).toEqual(expected(bytes));
   });
 
@@ -126,9 +166,6 @@ describe('downloadVerifiedPlugin', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  // #10002 Windows CI: a finite fake-time loop could finish before real I/O,
-  // then await a retry forever and strand the shared queue. Unit, real download entry;
-  // the old tests never held disk work past their timer driver's finite loop.
   it('finishes retrying when disk work outlasts the fake-time driver loop', async () => {
     vi.useFakeTimers();
     const mkdir = fs.promises.mkdir;
@@ -150,7 +187,6 @@ describe('downloadVerifiedPlugin', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  // Retry decision 2026-11-17: market packages get up to 3 tries instead of failing on one blip.
   it('allows the exact archive limit to reach the download boundary and retries a busy server', async () => {
     fetchMock.mockImplementation(async () => new Response(null, { status: 503 }));
     await expect(
@@ -164,6 +200,7 @@ describe('downloadVerifiedPlugin', () => {
       ),
     ).rejects.toMatchObject({ code: 'GHOST_DOWNLOAD_FAILED' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(warn.mock.calls).toEqual([['plugin-market-download', 'plugin market package download failed', { code: 'HTTP_5XX', httpStatus: 503 }]]);
   });
 
   it('recovers when a retry succeeds', async () => {
@@ -174,6 +211,7 @@ describe('downloadVerifiedPlugin', () => {
     const file = target();
     await downloadVerifiedPlugin('https://downloads.example.test/a', expected(bytes), file);
     expect(fs.readFileSync(file).equals(bytes)).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it.each([0, -1, NaN, 1.5])('rejects invalid release size %s', async (sizeBytes) => {
@@ -217,13 +255,16 @@ describe('downloadVerifiedPlugin', () => {
   it('sanitizes native network errors including signed URLs', async () => {
     fetchMock.mockRejectedValue(new Error('net::ERR_FAILED https://private.test/?secret=signed'));
     const file = target();
-    await expect(
-      downloadVerifiedPlugin('https://downloads.example.test/a', expected(Buffer.from('a')), file),
-    ).rejects.toMatchObject({
+    const error = await downloadVerifiedPlugin('https://downloads.example.test/a', expected(Buffer.from('a')), file)
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
       code: 'GHOST_DOWNLOAD_FAILED',
-      message: expect.not.stringContaining('signed'),
+      message: '[GHOST_DOWNLOAD_FAILED] Plugin download failed',
     });
+    expect(error).not.toHaveProperty('cause');
     expect(fs.existsSync(file)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(warn.mock.calls).toEqual([['plugin-market-download', 'plugin market package download failed', { code: 'NETWORK' }]]);
   });
 
   it('times out while waiting for headers', async () => {
@@ -239,7 +280,6 @@ describe('downloadVerifiedPlugin', () => {
       downloadVerifiedPlugin('https://downloads.example.test/a', expected(Buffer.from('a')), file),
     ).rejects.toMatchObject({ code: 'GHOST_DOWNLOAD_TIMEOUT' });
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
-    // Each try waits 60s for headers; retries stop at the 120s total budget.
     await vi.advanceTimersByTimeAsync(125_000);
     await result;
     expect(fs.existsSync(file)).toBe(false);

@@ -1,5 +1,7 @@
 export * from './types';
 export * from './BufferedAsrProvider';
+export * from './HybridAsrProvider';
+export * from './spokenLocale';
 export * from './SpeakerGate';
 export * from './speakerEnrollment';
 export * from './speakerModels';
@@ -8,7 +10,6 @@ export * from './speaker-onnx/onnxSpeakerEngine';
 export * from './VoiceInputController';
 export * from './VoiceTimelineLogger';
 export * from './DictationRefiner';
-export * from './DictationRewriter';
 export * from './dictionaryFuzzyMatch';
 export * from './DictationExternalEditInspector';
 export * from './DictationDictionaryAdvisor';
@@ -35,3 +36,4 @@ export {
 
 export * from './VoiceConversationInput';
 export * from './conversationActivity';
+export * from './voiceInputEndCue';

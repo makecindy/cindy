@@ -5,12 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useRunNowBusyGuard } from '../useRunNowBusyGuard';
 
-/**
- * 回归：runNow 的 busy 守卫必须在 run **派发**(‘fired’)时释放,而不是等 run 跑完
- * (schedule.runNow 的 IPC 要等整个 run 结束才 resolve)。否则「立即运行」按钮会在整个
- * run 期间卡在 disabled + 半透明,永不消失(见 useRunNowBusyGuard 头注)。
- */
-
 type ScheduleEventCb = (ev: unknown) => void;
 
 let listeners: ScheduleEventCb[];
@@ -63,7 +57,7 @@ describe('useRunNowBusyGuard', () => {
     });
 
     expect(first).toBe(true);
-    expect(second).toBe(false); // 派发窗口内不允许再次触发同一 schedule
+    expect(second).toBe(false);
     expect(result.current.busyIds.has('a')).toBe(true);
   });
 
@@ -77,7 +71,6 @@ describe('useRunNowBusyGuard', () => {
     emit({ type: 'fired', scheduleId: 'a', runId: 'r1' });
 
     expect(result.current.busyIds.has('a')).toBe(false);
-    // 释放后应允许再次触发(runNow 是 force-fire,fire 后本就允许并发)
     let again = false;
     act(() => {
       again = result.current.begin('a');
@@ -104,12 +97,10 @@ describe('useRunNowBusyGuard', () => {
       result.current.begin('b');
     });
 
-    // 'session-bound' / 'changed' 等不属于「已派发 / 终态」,不应释放
     emit({ type: 'session-bound', scheduleId: 'a', runId: 'r1', sessionId: 's1' });
     emit({ type: 'changed', scheduleId: 'a' });
     expect(result.current.busyIds.has('a')).toBe(true);
 
-    // 只释放事件里 scheduleId 命中的那条
     emit({ type: 'fired', scheduleId: 'a', runId: 'r1' });
     expect(result.current.busyIds.has('a')).toBe(false);
     expect(result.current.busyIds.has('b')).toBe(true);

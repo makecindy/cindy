@@ -14,6 +14,7 @@ describe("model registry", () => {
   it.each([
     ["openai", "gpt-6-sol", "gpt-5.6-sol"],
     ["openai", "gpt-6-luna", "gpt-5.6-luna"],
+    ["anthropic", "claude-opus-5-6", "claude-opus-5-5"],
     ["anthropic", "claude-opus-5-5", "claude-opus-5"],
   ])("orders %s/%s before its previous generation", (provider, model, previous) => {
     const current = findModelRegistryRoute(registry, provider, model)?.entry.sortOrder;
@@ -74,6 +75,28 @@ describe("model registry", () => {
     },
   );
 
+  it("declares Claude 5.6 capabilities with 1M/128K limits and five effort levels", () => {
+    for (const [modelId, name] of [
+      ["claude-opus-5-6", "Opus 5.6"],
+      ["claude-sonnet-5-6", "Sonnet 5.6"],
+    ] as const) {
+      const resolved = findModelRegistryRoute(registry, "anthropic", modelId, "claude-code");
+      expect(resolved?.entry).toMatchObject({
+        id: `anthropic/${modelId}`,
+        name,
+        contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+        defaultEffort: "high",
+        supportsImageInput: true,
+        nativeApi: "anthropic-messages",
+      });
+      expect(resolved?.entry.supportsFastMode).toBeUndefined();
+      expect(resolved?.entry.perAgent?.["claude-code"]?.supportsFastMode).toBeUndefined();
+      expect(resolved?.route.defaults?.supportsFastMode).toBeUndefined();
+    }
+  });
+
   it("keeps Opus 5.5 cache prices valid across its full window", () => {
     for (const inputTokens of [1, 200_001, 900_000]) {
       for (const variant of ["standard", "fast"] as const) {
@@ -101,7 +124,6 @@ describe("model registry", () => {
   ])(
     "Astra $variant prices are available on the verified UTC day",
     ({ variant, inputPerMtok, cacheWritePerMtok }) => {
-      // The observation starts at UTC midnight, regardless of the local calendar day.
       const options = {
         at: new Date("2026-09-04T00:00:00Z"),
         variant,
@@ -221,7 +243,6 @@ describe("model registry", () => {
   });
 
   it("normalizes the ChatGPT bridge id and selects OpenAI long-context bands", () => {
-    // Subscription and gateway windows belong to distinct server-owned routes.
     expect(
       findModelRegistryRoute(registry, "openai", "gpt-5.6-sol", "codex"),
     ).toMatchObject({

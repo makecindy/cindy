@@ -10,11 +10,6 @@ export interface WorkLouderCodexActionWindowLike {
 
 export type WorkLouderCodexActionWindowTarget = 'task-switch' | 'active-window' | 'system-frontmost';
 
-/**
- * Task switching stays on the primary Cindy window so the six task keys keep
- * one stable owner. Voice, send, and scroll follow the focused Cindy window
- * when Cindy is frontmost; otherwise they go to the system frontmost app.
- */
 const TASK_SWITCH_COMMANDS = new Set(['session.selectPrevious', 'session.selectNext']);
 const SYSTEM_FRONTMOST_COMMANDS = new Set(['composer.submit']);
 
@@ -63,12 +58,6 @@ function isHeldGestureEnd(action: WorkLouderCodexRendererAction): boolean {
   return (action.type === 'voice' && action.phase === 'release') || action.type === 'scroll-stop';
 }
 
-/**
- * Sticky held gestures stay on the window that received the press. A focus
- * change mid-hold must not split press and release across two composers.
- * Voice and scroll keep independent slots so one finishing cannot steal the
- * other's target.
- */
 export function createWorkLouderCodexActiveWindowRouter<
   TWindow extends WorkLouderCodexActionWindowLike,
 >(deps: {

@@ -28,8 +28,6 @@ afterEach(() => {
 });
 
 describe('代输入 channel pointer', () => {
-  // #6754 / input-handoff §2.4 / unit: every step shares the first actual route
-  // decision, including after completion; persisted source is never consulted.
   it('records the actual notice once per request and retains it across route changes until request cleanup', async () => {
     const { session, setStatus } = fakeSession('bot');
     const deliver = vi.fn(async () => true);
@@ -78,7 +76,6 @@ describe('代输入 channel pointer', () => {
     expect(sendInputHandoffChannelNotice('s1', 'pointer', log)).toBe(true);
     expect(old).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(log.warn).toHaveBeenCalled());
-    // The replaced runtime closing later does not drop the newer route.
     first.setStatus('closed');
     expect(sendInputHandoffChannelNotice('s1', 'pointer', log)).toBe(true);
   });

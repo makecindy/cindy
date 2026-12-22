@@ -13,7 +13,6 @@ function script(): string {
     : path.join(app.getAppPath(), 'native', 'remote-desktop', 'linux-viewer-display.py');
 }
 export function supportsLinuxViewerDisplay(): boolean {
-  // Portal capture cannot select the helper's Hyprland-only display IDs.
   if (!supportsHyprlandCapture() || !supportsLinuxDisplay()) return false;
   try {
     accessSync('/usr/bin/python3', constants.X_OK);
@@ -24,8 +23,6 @@ export function supportsLinuxViewerDisplay(): boolean {
   }
 }
 
-/** The independent helper undoes its temporary mirror even when Electron exits.
- * This adapts the existing viewer-display lease, not a second display lifecycle. */
 export async function createLinuxViewerDisplay(
   sourceId: string,
   isCurrent: () => boolean,
@@ -61,8 +58,6 @@ export async function createLinuxViewerDisplay(
     closed = true;
     clearInterval(heartbeat);
     child.stdin.end();
-    // SIGTERM runs the same restoration finally block; never SIGKILL a helper
-    // that may still own a mirrored physical display.
     const timer = setTimeout(() => child.kill('SIGTERM'), 10000);
     timer.unref();
     void exited.then(() => clearTimeout(timer));
@@ -143,7 +138,6 @@ export async function createLinuxViewerDisplay(
         if (code !== 0) throw new Error('DESKTOP_VIEWER_DISPLAY_UNAVAILABLE');
         const monitors = await linuxMonitors();
         if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
-        // An unplugged source has no remaining geometry to restore.
         return linuxDisplay(monitors.find((m) => m.name === original.name) ?? original);
       } finally {
         clearTimeout(timer);

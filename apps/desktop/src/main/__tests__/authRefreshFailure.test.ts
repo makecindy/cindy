@@ -1,11 +1,3 @@
-/**
- * Refresh-token 失效判定回归测试。
- *
- * 守护的核心契约:冷启动 `initialize()` 与运行时 `refresh()` 只能在「确定性凭据失效」时
- * 删除本地 refresh token;429 限流 / 5xx / 断网 / 无识别码的失败必须保留 token,否则一次
- * 冷启动撞上服务端限流(本仓库新加的 auth 限流)或网络抖动就会把有效用户永久登出。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFINITIVE_REFRESH_FAILURE_CODES,
@@ -122,13 +114,10 @@ describe('refresh token replacement detection', () => {
   });
 
   it('多来源候选:按顺序取第一枚「非空且不是本次请求那一枚」', () => {
-    // legacy → v1 迁移窗口里两个实例可能各写一个文件,只认单一来源的一方追不上对方。
     expect(pickRefreshTokenReplacementCandidate('rt-old', ['rt-v1', 'rt-legacy'])).toBe('rt-v1');
-    // v1 还没被别人更新(仍是自己那枚)→ 回退到 legacy 里旧版实例刚轮换出的新 token。
     expect(pickRefreshTokenReplacementCandidate('rt-old', ['rt-old', 'rt-legacy'])).toBe(
       'rt-legacy',
     );
-    // 空洞不阻断后续候选。
     expect(pickRefreshTokenReplacementCandidate('rt-old', [null, undefined, '', 'rt-legacy'])).toBe(
       'rt-legacy',
     );
@@ -152,7 +141,6 @@ describe('refresh token replacement detection', () => {
 
     const result = await runRefreshWithReplacementRetry('rt-old', {
       doRefresh,
-      // 模拟 authManager 的读侧:v1 仍是自己那枚,legacy 才有旧版实例轮换出的新 token。
       readLatestStoredTokens: () => ['rt-old', 'rt-legacy'],
     });
 
@@ -160,9 +148,6 @@ describe('refresh token replacement detection', () => {
   });
 
   it('首选来源存着已拒的 token 时,不得挤掉次选来源里有效的那枚', async () => {
-    // codex #878 P1:v1 存着已拒的 A、legacy 被并发的旧实例轮换成有效的 C。若调用方先按
-    // 优先级折叠成单个候选,交出的永远是 A;A 已被拒 → 整轮以确定性失效收场,C 从未被
-    // 试过,还会连同 C 一起被删。筛选必须在折叠之前发生。
     const okResult: RefreshFetchResult<unknown> = {
       ok: true,
       status: 200,
@@ -174,7 +159,6 @@ describe('refresh token replacement detection', () => {
 
     const result = await runRefreshWithReplacementRetry('rt-a', {
       doRefresh,
-      // v1 始终是已被拒的 rt-a;legacy 在本进程重试期间被另一个实例换成了 rt-c。
       readLatestStoredTokens: () => ['rt-a', 'rt-c'],
     });
 
@@ -341,9 +325,6 @@ describe('refresh token replacement detection', () => {
   });
 
   it('两个凭证来源互指时不来回重试:已拒过的 token 不再算候选,落到确定性失效', async () => {
-    // v1 与 legacy 分叉:各自都是「对方眼里的替换 token」。只排除紧邻的上一枚会让两枚
-    // 来回被选中、耗尽重试后以 replacement-retry 收尾——runtime 于是每 60s 重试一枚
-    // 已知无效的凭证而永不过期,冷启动则保留不可用凭证并以未登录启动。
     const doRefresh = vi.fn(async () => invalidToken);
     const disk = { v1: 'rt-v1', legacy: 'rt-legacy' };
 
@@ -353,7 +334,6 @@ describe('refresh token replacement detection', () => {
       maxReplacementRetries: 5,
     });
 
-    // 两枚都试过一次就收手,不吃满 maxReplacementRetries。
     expect(result).toMatchObject({
       failureAction: { kind: 'definitive-failure' },
       replacementRetries: 1,
@@ -366,8 +346,6 @@ describe('refresh token replacement detection', () => {
 
   it('replacement recheck 期间读回一枚早前已拒过的 token → 同样落到确定性失效', async () => {
     const doRefresh = vi.fn(async () => invalidToken);
-    // 磁盘读取序列:①第一轮读到 rt-2 → 追上去重试;②第二轮读不到替换 → 进 recheck;
-    // ③recheck 期间又读回最初那枚 rt-1(例如镜像把它写进了另一个来源)。
     const diskReads: (string | null)[] = ['rt-2', null, 'rt-1', null];
     const sleepCalls: number[] = [];
 
@@ -381,7 +359,6 @@ describe('refresh token replacement detection', () => {
       },
     });
 
-    // recheck 读回的 rt-1 在第一轮就被拒过,不得据此再发第三次请求。
     expect(result.failureAction).toEqual({ kind: 'definitive-failure' });
     expect(doRefresh).toHaveBeenCalledTimes(2);
     expect(doRefresh).toHaveBeenNthCalledWith(1, 'rt-1');
@@ -411,7 +388,6 @@ describe('runRefreshWithTransientRetry', () => {
     status: 401,
     data: { error: { code: 'DEVICE_MISMATCH' } },
   };
-  /** 立即 resolve 的注入 sleep,记录每次退避时长。 */
   const makeSleep = () => {
     const calls: number[] = [];
     return { calls, sleep: (ms: number) => (calls.push(ms), Promise.resolve()) };

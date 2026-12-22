@@ -3,7 +3,6 @@ import { Spinner } from '@/components/ui/spinner';
 import { useBotTranslation } from './botPronounContext';
 import type { BotSettingsAutosaveController } from './useBotSettingsAutosave';
 
-/** Shared settings header feedback; only a confirmed receipt becomes saved. */
 export function BotSettingsSaveStatus({ autosave, modelPage, sourceTooLong }: {
   autosave: Pick<BotSettingsAutosaveController, 'status' | 'modelSelectionSaved' | 'errorKey' | 'retry'>;
   modelPage: boolean;

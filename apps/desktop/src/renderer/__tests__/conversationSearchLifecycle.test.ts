@@ -8,8 +8,10 @@ import type { ConversationSearchResponse } from '../../shared/conversationSearch
 import type { ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   consumeConversationSearchRequest,
+  getConversationSearchRequest,
   requestConversationSearch,
   useConversationSearchRequest,
 } from '@/state/conversationSearchRequest';
@@ -97,11 +99,31 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'electronAPI');
 });
 
-// Dedicated dialogue menu: the real request store and search hook must send
-// explicit group IDs to the correct local/remote origins. Existing lifecycle
-// tests only cover global/project searches. Minimal input: one local and one
-// remote group member without a project identity. Unit, fake timers.
-// Standalone Vitest: 2.79s (1.86s collection).
+it('retains the search on same-account refresh and clears it on account switch', () => {
+  const previous = getDataOwnerGeneration();
+  try {
+    setDataOwnerGeneration('search-owner-a');
+    const { result } = mount();
+    act(() => {
+      result.current.setQuery('owner A query');
+      result.current.setMatchAll(true);
+      result.current.setProjectSelection(['local:/owner-a']);
+      requestConversationSearch({ kind: 'session-group', groupName: 'Owner A group', sessionIds: ['a-1'] });
+      setDataOwnerGeneration('search-owner-a');
+    });
+    expect(result.current.projectSelection).toEqual(['local:/owner-a']);
+    expect(result.current.query).toBe('owner A query');
+    expect(getConversationSearchRequest()?.sessionIds).toEqual(['a-1']);
+    act(() => setDataOwnerGeneration('search-owner-b'));
+    expect(result.current.projectSelection).toBe('all');
+    expect(result.current.query).toBe('');
+    expect(result.current.matchAll).toBe(false);
+    expect(getConversationSearchRequest()).toBeNull();
+  } finally {
+    act(() => setDataOwnerGeneration(previous.dataOwnerId, previous.generation));
+  }
+});
+
 describe('dialogue group search scope', () => {
   it('keeps mixed group searches scoped through filter reset, then unlocks back to global search', async () => {
     remoteProjectsStore.setDeviceSessions('remote', 'Mac', [{ id: 'remote-dialogue' } as Session]);
@@ -334,8 +356,6 @@ describe('conversation search request lifecycle', () => {
   });
 });
 
-// Regression: closing search used to erase user input. Exercise real hook state,
-// filter changes and remounts without IPC or wall-clock search delays.
 describe('search draft retention', () => {
   it('retains the exact draft on dismiss, filter changes and remount; clears only on editing', () => {
     const view = mount();

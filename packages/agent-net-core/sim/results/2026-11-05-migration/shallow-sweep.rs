@@ -1,7 +1,3 @@
-//! 浅队列扫描用的一次性测试，结果见 `shallow-sweep.txt`。不在测试集里：复制到 `sim/tests/` 后运行
-//! `cargo test --profile sim -p agent-net-sim --test shallow-sweep -- --nocapture`，本机约 24 秒（不含编译）。
-//! 放宽上限那一列是把 `src/congestion.rs` 的 `SATURATED_MAX_RANDOM_LOSS_PPM` 改成 500_000 后跑的。
-
 use agent_net_core::{Config, RecoveryPolicy};
 use agent_net_sim::LinkProfile;
 use agent_net_sim::share::{Flow, FlowKind, jain_index, run_shared_with_timer};

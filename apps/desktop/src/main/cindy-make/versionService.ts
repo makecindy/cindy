@@ -47,7 +47,6 @@ export async function getCindyVersions(): Promise<CindyVersionsState> {
   const original =
     currentId === 'original' ? describeOriginalVersion() : readOriginalVersion(profile);
   let version = original?.version;
-  // Old version registries predate this field. Read the original package, not the running personal app.
   if (!version && original) {
     try {
       version = readVersionJson<{ version?: string }>(
@@ -94,16 +93,11 @@ export async function actCindyVersion(action: unknown, id: unknown): Promise<Cin
   const current = () =>
     isDataOwnerBroadcastScopeCurrent(scope) && app.getPath('userData') === profile;
   try {
-    // An explicit switch may interrupt tasks and tests, but a personal build must
-    // finish or stop first. Normal quit does not replay background build jobs.
-    // Removing the personal version still requires the broad busy guard below.
     if (action === 'switch' && buildBusy())
       throwIpcError('PRECONDITION_FAILED', 'building');
     if ((action === 'remove' && makeBusy()) || isCindyVersionSwitching())
       throwIpcError('PRECONDITION_FAILED', 'busy');
     if (action === 'switch') {
-      // Old completion cards carry generation UUIDs. They now address the same personal
-      // slot instead of resurrecting the application built for that historical task.
       const targetId = id === 'original' ? id : personalVersionId(profile);
       if (!targetId) throwIpcError('PRECONDITION_FAILED', 'unavailable');
       if (getCurrentCindyVersionId() === targetId) return getCindyVersions();
@@ -115,7 +109,6 @@ export async function actCindyVersion(action: unknown, id: unknown): Promise<Cin
           (targetId === 'original' || personalVersionId(profile) === targetId),
       );
       if (!current()) throwIpcError('PRECONDITION_FAILED', 'busy');
-      // Normal quit awaits the existing Maker, plugin, credential and DB disposers.
       setImmediate(() => app.quit());
     } else {
       await withVersionStore(profile, async () => {
@@ -152,7 +145,6 @@ export async function actCindyVersion(action: unknown, id: unknown): Promise<Cin
             retryDelay: 200,
           });
         }
-        // Explicit deletion must not rediscover an older generation from the legacy registry.
         writeVersionJson(path.join(versionsRoot(profile), 'personal.json'), { id: null });
       });
       await cleanupPersonalVersions(profile);

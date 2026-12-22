@@ -3,7 +3,6 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { errorPayload, okPayload } from './_payload.js';
 
 export interface GetCurrentSessionIdDeps {
-  /** Read live membership; cwd can point at an unrelated execution worktree. */
   getSessionProject?: (sessionId: string) => Promise<{
     projectDir: string | null;
     workspaceKind: 'project' | 'dialogue';
@@ -50,8 +49,6 @@ export function registerGetCurrentSessionIdTool(
             remote_host_id: membership.remoteHostId,
           };
         } catch {
-          // Identity handoff remains usable when project storage is unavailable.
-          // Omission means unknown, whereas project_path=null means no project.
           project = { project_lookup_error: '项目归属暂不可用；请用 list_projects 选择项目，不要从 working_dir 推测。' };
         }
       }

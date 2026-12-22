@@ -65,31 +65,33 @@ describe('native declarations for verified catalog identities', () => {
 describe("canonical model APIs in registry v3", () => {
   it("covers every maintained model route without relying on Pi runtime data", () => {
     const bundled = BUNDLED_CATALOG.modelRegistry!;
-    const priceRoutes = bundled.models.filter(
+    const routeOnlyEntries = bundled.models.filter(
       (entry) =>
         entry.nativeApi === undefined &&
         entry.nativeApis === undefined &&
-        entry.routes.length === 1 &&
-        entry.routes.every(
+        (entry.routes.every(
           (route) =>
-            ["volcengine-api", "tokenrhythm"].includes(route.providerId) &&
+            ["stepfun", "volcengine-api", "tokenrhythm"].includes(route.providerId) &&
             route.referencePrices?.length &&
             entry.id === `${route.providerId}/${route.modelId}`,
-        ),
+        ) ||
+          (entry.id === "aliyun-bailian-token-plan/deepseek-v4.1-flash" &&
+            entry.routes.every((route) => route.interfaces?.length))),
     );
     const beforePriceSync = {
       ...bundled,
-      models: bundled.models.filter((entry) => !priceRoutes.includes(entry)),
+      models: bundled.models.filter((entry) => !routeOnlyEntries.includes(entry)),
     };
-    for (const entry of priceRoutes) {
-      const [route] = entry.routes;
-      const resolvedBefore = resolveModelNativeApi(
-        beforePriceSync, route.providerId, route.modelId,
-      );
-      expect(
-        resolveModelNativeApi(bundled, route.providerId, route.modelId),
-        entry.id,
-      ).toBe(resolvedBefore);
+    for (const entry of routeOnlyEntries) {
+      for (const route of entry.routes) {
+        const resolvedBefore = resolveModelNativeApi(
+          beforePriceSync, route.providerId, route.modelId,
+        );
+        expect(
+          resolveModelNativeApi(bundled, route.providerId, route.modelId),
+          entry.id,
+        ).toBe(resolvedBefore);
+      }
       expect(
         resolveCatalogModelNativeApi(bundled, entry.id),
         entry.id,

@@ -10,7 +10,6 @@ import type { DesktopLoginAction } from '../../../shared/authIpc';
 import type { CloudLoginApi, CloudLoginWindowState } from '../../../shared/cloudLoginWindow';
 import { cloudInstanceName } from './instanceName';
 
-/** Same login UI and actions; scoped to an independent window, never local AuthContext. */
 export function CloudInstanceLoginFlow({
   target,
   api,

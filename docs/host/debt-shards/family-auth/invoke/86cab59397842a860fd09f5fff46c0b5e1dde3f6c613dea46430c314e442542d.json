@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "auth:qr-handoff:decide",
+  "row": "| `auth:qr-handoff:decide` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

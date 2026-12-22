@@ -3,9 +3,6 @@ import type { LiziMcpProvider, LiziMcpSessionContext } from '@cindy/mcps';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { HostServiceCatalog, createHostServiceToolExecutor } from '../hostServiceCatalog.js';
 
-// Item 28, unit: discover the actual supplied services, never just a manifest
-// promise. Existing gateway tests only exercised individual calls. Minimal
-// inputs are one supplied browser and a helper lacking history handlers.
 const context: LiziMcpSessionContext = { agentKind: 'claude-code', workingDir: '' };
 function provider(name: string, tools: Array<{ name: string; category: string }>, enabled = () => true) {
   const execute = vi.fn(async () => ({ content: [] }));
@@ -17,9 +14,6 @@ function provider(name: string, tools: Array<{ name: string; category: string }>
 }
 
 describe('Host service discovery', () => {
-  // Unit, performance regression: registering providers at startup built MCP
-  // runtimes even without a discovery consumer. One unused provider suffices;
-  // the existing cases started by discovering services and missed this path.
   it('does not construct or probe unused providers and caches metadata until replacement', () => {
     const enabled = vi.fn(() => true);
     const browser = provider('cindy_browser', [{ name: 'browser', category: 'browser' }], enabled);
@@ -42,7 +36,6 @@ describe('Host service discovery', () => {
     const browser = provider('cindy_browser', [{ name: 'browser', category: 'browser' }], () => enabled);
     const catalog = new HostServiceCatalog();
     expect(catalog.replace([browser.value])).toBe(false);
-    // Once discovery has a consumer, retain change notifications and live defaults.
     catalog.list(context);
     expect(catalog.replace([{ ...browser.value }])).toBe(false);
     enabled = false;
@@ -53,7 +46,11 @@ describe('Host service discovery', () => {
   it('reflects supplied handlers and live enablement without executing tools or retaining a runtime', () => {
     let enabled = true;
     const browser = provider('cindy_browser', [{ name: 'browser', category: 'browser' }], () => enabled);
-    const helper = provider('cindy_helper', [{ name: 'terminal_list', category: 'terminal' }, { name: 'stop_session', category: 'control' }]);
+    const helper = provider('cindy_helper', [
+      { name: 'terminal_list', category: 'terminal' },
+      { name: 'stop_session', category: 'control' },
+      { name: 'find_pr_sessions', category: 'github' },
+    ]);
     const catalog = new HostServiceCatalog();
     catalog.replace([browser.value, helper.value]);
     expect(catalog.list(context)).toEqual(expect.arrayContaining([
@@ -61,6 +58,7 @@ describe('Host service discovery', () => {
       expect.objectContaining({ group: 'terminal', available: true }),
       expect.objectContaining({ group: 'control', available: true, tools: ['stop_session'] }),
       expect.objectContaining({ group: 'history', available: false }),
+      expect.objectContaining({ group: 'github', server: 'cindy_helper', available: true, tools: ['find_pr_sessions'] }),
       expect.objectContaining({ group: 'scheduler', available: false }),
     ]));
     enabled = false;
@@ -102,5 +100,79 @@ describe('Host service discovery', () => {
       expect.objectContaining({ group: 'browser', available: true }),
     ]) });
     expect(JSON.stringify(execute.list(context))).not.toContain('approved');
+  });
+
+  it('projects catalog entries for Tier 0 capabilities with server support gating', () => {
+    const catalog = new HostServiceCatalog();
+    catalog.replace([
+      provider('cindy_browser', [{ name: 'browser', category: 'browser' }]).value,
+      provider('cindy_computer', [{ name: 'click', category: 'computer' }]).value,
+    ]);
+    const projected = catalog.projectForCapabilities((server) => server !== 'cindy_computer');
+    expect(projected.find((entry) => entry.group === 'browser')).toEqual({
+      group: 'browser',
+      server: 'cindy_browser',
+      available: true,
+      tools: ['browser'],
+    });
+    expect(projected.find((entry) => entry.group === 'computer')).toEqual({
+      group: 'computer',
+      server: 'cindy_computer',
+      available: false,
+      reason: 'unsupported',
+      tools: [],
+    });
+  });
+
+  it('verifies plugin discovery approval before and after awaiting host_devices', async () => {
+    const catalog = new HostServiceCatalog();
+    const caller = { kind: 'plugin' as const, pluginId: 'board', dataOwnerId: 'owner', ownerGeneration: 1 };
+    let active = true;
+    const ghost: InstalledGhost = {
+      id: 'board', name: 'Board', description: '', version: '1.0.0', icon: null, dir: '/ghost/board',
+      enabled: true, installedAt: 1,
+      approval: { state: 'approved', digest: 'sha256:board', manifestDigest: 'sha256:board', approvedAt: 1 },
+      manifest: { manifestVersion: 3, id: 'board', name: 'Board', version: '1.0.0', description: '',
+        agent: { hostTools: ['discovery'] } },
+    } as unknown as InstalledGhost;
+    let revokeDuringRead = false;
+    const listDevices = vi.fn(async () => {
+      if (revokeDuringRead) active = false;
+      return {
+        devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+        crossDeviceAvailable: true,
+      };
+    });
+    const execute = createHostServiceToolExecutor(catalog, {
+      pluginCall: () => ({
+        caller,
+        server: 'cindy_helper',
+        tool: 'host_devices',
+        argsJson: '{}',
+        assertCurrent: () => { if (!active) throw new Error('PERMISSION_DENIED'); },
+      }),
+      getGhost: id => (id === 'board' ? ghost : null),
+      listDevices,
+    });
+
+    expect(await execute.listDevices!({ ...context, hostCaller: caller })).toEqual({
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+      crossDeviceAvailable: true,
+    });
+    ghost.manifest.agent!.hostTools = ['usage'];
+    await expect(execute.listDevices!({ ...context, hostCaller: caller })).rejects.toThrow('PERMISSION_DENIED');
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    ghost.manifest.agent!.hostTools = ['discovery'];
+    revokeDuringRead = true;
+    await expect(execute.listDevices!({ ...context, hostCaller: caller })).rejects.toThrow('PERMISSION_DENIED');
+    expect(listDevices).toHaveBeenCalledTimes(2);
+
+    revokeDuringRead = false;
+    active = true;
+    expect(await execute.listDevices!({ ...context, sessionId: 's-local' })).toEqual({
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+      crossDeviceAvailable: true,
+    });
   });
 });

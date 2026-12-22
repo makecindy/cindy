@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 
 import { buildManagedConfig, managedBrowserGuardIdentity } from '../browser-managed-config.js';
 
-/** Netscape PAC `isInNet` over already-resolved IPv4, for the Node PAC harness. */
 function isInNet(host: string, pattern: string, mask: string): boolean {
   const toInt = (value: string): number | null => {
     const parts = value.split('.');
@@ -31,10 +30,6 @@ describe('managed browser runtime config', () => {
     }
     expect(buildManagedConfig({ headless: true, useMockKeychain: true }).browser?.extraArgs).toContain('--use-mock-keychain');
   });
-  // Chromium's launch protocol controls session-cookie restoration after a
-  // clean exit. Previously no route/profile enabled it, even with a persistent
-  // user-data-dir. Unit tier covers config composition; a real Chrome restart
-  // with a local HttpOnly session cookie verifies the browser behavior.
   it.each([
     { useRealProfile: false },
     { useRealProfile: true },
@@ -44,8 +39,6 @@ describe('managed browser runtime config', () => {
     expect(buildManagedConfig(options).browser?.extraArgs).toContain('--restore-last-session');
   });
 
-  // The copied cookies belong to websites, not Chrome's OAuth identity. DICE
-  // must not reconcile them against an incomplete copied browser account list.
   it.each([undefined, 'http://proxy.example.test:8080'])(
     'disables browser-account reconciliation for copied logins with proxy=%s',
     (proxyServer) => {
@@ -92,10 +85,6 @@ describe('managed browser runtime config', () => {
   });
 
   it('maps an explicit proxy server to a PAC-only Chrome launch', () => {
-    // Chromium applies exactly one proxy mode from the command line, and
-    // `--proxy-pac-url` outranks `--proxy-server` (ApplyProxyMode). Emitting
-    // both would leave a dead `--proxy-server` that reads as if fixed-proxy
-    // semantics applied; the proxy address belongs inside the PAC directive.
     for (const [proxyServer, directive] of [
       ['http://127.0.0.1:7890', 'PROXY 127.0.0.1:7890'],
       ['socks5://[::1]:1080', 'SOCKS5 [::1]:1080'],
@@ -113,11 +102,6 @@ describe('managed browser runtime config', () => {
   });
 
   describe('launch-time PAC allowlist', () => {
-    /**
-     * Evaluate the generated PAC with Netscape builtins injected. Default
-     * `dnsResolve` answers a public IPv4 so hostname tests stay independent of
-     * the address gate; pass `dns` to pin a private/empty answer.
-     */
     const evaluatePac = (
       options: Parameters<typeof buildManagedConfig>[0],
       host: string,
@@ -154,8 +138,6 @@ describe('managed browser runtime config', () => {
       ['auth.example.com.', 'PROXY proxy.example.test:8080'],
       ['sub.wild.example', 'PROXY proxy.example.test:8080'],
       ['deep.sub.wild.example', 'PROXY proxy.example.test:8080'],
-      // Apex of a wildcard pattern, unrelated hosts, and suffix-confusion
-      // attempts must all hit the unreachable directive, never DIRECT.
       ['wild.example', 'PROXY 0.0.0.0:0'],
       ['evil.example', 'PROXY 0.0.0.0:0'],
       ['auth.example.com.evil.test', 'PROXY 0.0.0.0:0'],
@@ -173,9 +155,6 @@ describe('managed browser runtime config', () => {
       expect(evaluatePac(proxied, host, scheme)).toBe('PROXY 0.0.0.0:0');
     });
 
-    // Chrome hands PAC the wss:/ws: scheme unrewritten, and CDP Fetch does not
-    // intercept WebSocket handshakes, so the PAC is the only gate these get:
-    // encrypted ones must pass the same hostname rules, cleartext must not.
     it.each([
       ['wss', 'auth.example.com', 'PROXY proxy.example.test:8080'],
       ['wss', 'sub.wild.example', 'PROXY proxy.example.test:8080'],
@@ -264,17 +243,12 @@ describe('managed browser runtime config', () => {
       proxyServer: 'http://127.0.0.1:7890',
       proxyAllowedHostnames: ['*.example.com', 'auth.example.com'],
     }).browser?.ssrfPolicy).toEqual({
-      // IPv4 fake-IP only. IPv6 ULA stays blocked in proxied mode: fc00::/7 is
-      // where real internal services live, so exempting it would contradict the
-      // route's public-host-only contract.
       allowRfc2544BenchmarkRange: true,
       hostnameAllowlist: ['*.example.com', 'auth.example.com'],
     });
   });
 
   it('keeps the intranet-reachable policy for direct starts', () => {
-    // Direct mode is the agent's own browser: reaching the intranet there is a
-    // deliberate product decision and must not be narrowed by proxy support.
     expect(buildManagedConfig({}).browser?.ssrfPolicy).toEqual({
       dangerouslyAllowPrivateNetwork: true,
     });
@@ -289,26 +263,18 @@ describe('managed browser runtime config', () => {
   });
 
   it('blocks non-proxied WebRTC egress on a proxied launch', () => {
-    // WebRTC uses UDP outside the proxy, so neither the PAC nor the CDP request
-    // gate can see it; without this policy an allowlisted page can disclose the
-    // machine's real IP while status reports a proxied route.
     const proxied = buildManagedConfig({
       proxyServer: 'http://proxy.example.test:8080',
       proxyAllowedHostnames: ['auth.example.com'],
     }).browser?.extraArgs ?? [];
     expect(proxied).toContain('--webrtc-ip-handling-policy=disable_non_proxied_udp');
-    // Chrome ignores a --force- prefixed variant; guard against reintroducing it.
     expect(proxied.join(' ')).not.toContain('--force-webrtc-ip-handling-policy');
 
-    // A direct launch has no proxy to bypass, so it keeps default behavior.
     expect(buildManagedConfig().browser?.extraArgs)
       .not.toContain('--webrtc-ip-handling-policy=disable_non_proxied_udp');
   });
 
   it('rejects a credentialed proxy URL before building any launch args', () => {
-    // Authenticated proxies are unsupported, so credentials never reach launch
-    // args by construction: the config builder refuses the URL outright rather
-    // than stripping userinfo and launching a browser that cannot authenticate.
     expect(() => buildManagedConfig({
       proxyServer: 'http://user:p%40ss@proxy.example.test:8080',
       proxyAllowedHostnames: ['auth.example.com'],
@@ -328,8 +294,6 @@ describe('managed browser runtime config', () => {
     ).toString('utf8');
     expect(decodedPac).toContain('proxy.example.test:8080');
     expect(decodedPac).toContain('dnsResolve');
-    // No userinfo can appear in a launch arg — the process command line is
-    // world-readable on every platform we ship.
     expect(extraArgs.join(' ')).not.toContain('@');
   });
 });

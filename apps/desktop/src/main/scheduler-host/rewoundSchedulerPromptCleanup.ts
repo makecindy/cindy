@@ -12,10 +12,6 @@ export type RewoundSchedulerPromptPurge = (
 
 let stopCleanup: (() => void) | null = null;
 
-/**
- * 每轮从头沿 rewind_at 索引分窗口扫；每批的扫描量由 DB 层限定，与命中多少无关。
- * cursor 回到 null 说明隐藏行已全部看过，本轮结束；没扫完的留给十分钟后的下一轮。
- */
 export function startRewoundSchedulerPromptCleanup(
   deps: {
     purge?: RewoundSchedulerPromptPurge;

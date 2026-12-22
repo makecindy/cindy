@@ -36,7 +36,6 @@ describe('capRenderedText', () => {
   ])('嵌套标签按栈序逆序闭合且不超过上限: %s', (maxChars, expected) => {
     const html = `<b><i>${'z'.repeat(40)}</i></b>`;
     const out = capRenderedText(html, maxChars);
-    // 省略号和闭合标签都必须计入长度预算；嵌套标签按栈序逆序闭合。
     expect(out).toBe(expected);
     expect(out.length).toBeLessThanOrEqual(maxChars);
   });

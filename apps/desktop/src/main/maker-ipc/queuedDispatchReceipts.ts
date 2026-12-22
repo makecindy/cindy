@@ -1,4 +1,3 @@
-/** Ephemeral observers only: the input coordinator remains the lifecycle authority. */
 export function createQueuedDispatchReceipts() {
   const pending = new Map<string, { promise: Promise<boolean>; resolve: (accepted: boolean) => void; welcome: boolean }>();
   const keyOf = (sessionId: string, clientId: string) => JSON.stringify([sessionId, clientId]);

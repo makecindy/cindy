@@ -1,0 +1,1 @@
+Document `hostModelRouting` (`protocols`, optional `providers`) and the four injected `CINDY_HOST_MODEL_PROXY_*` environment variables for account-agnostic ACP plugin harnesses in `cindy-plugin-creator`'s `plugin-harnesses.md` reference.

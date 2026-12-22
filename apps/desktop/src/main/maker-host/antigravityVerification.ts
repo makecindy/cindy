@@ -1,4 +1,3 @@
-// The URL and QR are short-lived account material. Keep them out of agent messages and logs.
 type Outcome = 'ready' | 'unavailable' | 'cancelled' | 'unconfirmed';
 
 export interface VerificationUi {
@@ -7,12 +6,15 @@ export interface VerificationUi {
   } | null>;
 }
 
+const LANDING_PARAMS = ['plt', 'continue', 'sarp', 'scc', 'flowName', 'authuser'];
+
 function providerUrl(report: Record<string, unknown>): string | null {
   if (report.status !== 'required' || typeof report.url !== 'string' || report.url.length > 2048) return null;
   try {
     const u = new URL(report.url);
     if (u.origin !== 'https://accounts.google.com' || u.username || u.password || u.hash ||
-        [...u.searchParams.keys()].some(key => !['plt', 'continue', 'sarp', 'scc', 'flowName'].includes(key) || u.searchParams.getAll(key).length !== 1) ||
+        [...u.searchParams.keys()].some(key => !LANDING_PARAMS.includes(key) || u.searchParams.getAll(key).length !== 1) ||
+        (u.searchParams.has('authuser') && !/^\d{0,3}$/.test(u.searchParams.get('authuser')!)) ||
         u.pathname !== '/v3/signin/continue' || !u.searchParams.get('plt') ||
         u.searchParams.getAll('continue').length !== 1 ||
         u.searchParams.get('continue') !== 'https://developers.google.com/gemini-code-assist/auth/auth_success_gemini') return null;

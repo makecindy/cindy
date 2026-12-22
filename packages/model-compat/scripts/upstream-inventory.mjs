@@ -2,8 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-/** Inventory all source files, including adapters not executed by Cindy. A sync must expose
- * new compatibility code outside the imported closure instead of silently overlooking it. */
 export function inventoryUpstream(root) {
   const files = {};
   const visit = relative => {

@@ -1,11 +1,6 @@
 import { MANAGEMENT_KIND_ORDER, groupModelsForManagement } from '@/components/settings/modelManagementPresentation';
 // @vitest-environment jsdom
 
-/**
- * UnifiedModelList 纯逻辑单测:并集构建、按 Agent 计数与分歧判定。
- * 可见性 override 走真实 modelVisibilityPrefs(localStorage 由 jsdom 提供,用例间重置)。
- */
-
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
@@ -23,7 +18,7 @@ import {
 import { __resetForTest, setModelVisibilityOwner } from '@/state/modelVisibilityPrefs';
 
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
-import { BUNDLED_CATALOG, buildRegistry, buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildProviderSections, buildRegistry, buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse } from '@cindy/model-providers';
 
 function model(id: string, contextWindow = 100_000): CatalogModel {
   return { id, name: id, contextWindow, efforts: [], defaultEffort: null } as CatalogModel;
@@ -69,6 +64,47 @@ afterEach(() => {
 });
 
 describe('buildUnionRows', () => {
+  it('keeps discovered embeddings configurable without offering them to new chats', () => {
+    const ids = [
+      'bge-m3', 'qwen3.7-text-embedding', 'qwen3.7-text-embedding-flash',
+      'jina-embeddings-v3', 'google/embeddinggemma-300m',
+      'textembedding-gecko', 'textembedding-gecko-multilingual', 'multimodalembedding@001',
+    ];
+    const discovered = parseModelsListResponse({ data: [
+      ...ids.map(id => ({ id })), { id: 'local-chat', name: 'bge-m3' },
+      { id: 'BAAI/bge-m3', mode: 'chat' }, { id: 'bge-reranker-v2-m3', mode: 'rerank' },
+      { id: 'other/bge-m3', group: 'image' }, { id: 'embeddings/chat' },
+      { id: 'embeddinggemma-300m', mode: 'chat' },
+      { id: 'textembedding-gecko@003', mode: 'responses' },
+    ] })!;
+    const models = mergeDiscoveredRuntimeModels([], discovered);
+    const projected = buildUserProvider({ id: 'demo', name: 'Demo', runtimes: {
+      'claude-code': { baseUrl: 'https://demo.example.test/v1', models },
+    } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const [view] = buildRegistry({ version: 'test', providers: [projected] }, { demo: true }, {}, {
+      disabledModels: { 'demo:bge-m3': true },
+    });
+    expect(view.embeddingModels?.map(m => m.id)).toEqual(ids);
+    expect(view.embeddingModels?.[0].disabled).toBe(true);
+    expect(projected.models['claude-code']?.[0].userModelConfig).toEqual(models[0]);
+    const rows = buildUnionRows(view);
+    for (const id of ids) {
+      const row = rows.find(r => r.id === id)!;
+      expect(managementKindsOfRow(row, true)).toEqual(['embedding']);
+      expect(modelVisibilityTargets(view, row, true)).toEqual([]);
+    }
+    expect(isRowDisabled(rows.find(r => r.id === 'bge-m3')!)).toBe(true);
+    expect(managementKindsOfRow(rows.find(r => r.id === 'bge-reranker-v2-m3')!, true)).toEqual(['rerank']);
+    expect(managementKindsOfRow(rows.find(r => r.id === 'other/bge-m3')!, true)).toEqual(['image']);
+    const sections = buildProviderSections({
+      providers: [view], agent: 'claude-code', isVisible: () => true,
+    });
+    expect(sections.flatMap(section => section.models.map(m => m.id))).toEqual([
+      'local-chat', 'BAAI/bge-m3', 'embeddings/chat', 'embeddinggemma-300m',
+      'textembedding-gecko@003',
+    ]);
+  });
+
   it('classifies ElevenLabs capability declarations as TTS or other in model management', () => {
     const projected = buildUserProvider({ id: 'elevenlabs-byok', name: 'Speech', runtimes: { codex: {
       baseUrl: 'https://api.elevenlabs.io/v1', models: mergeDiscoveredRuntimeModels([], parseModelsListResponse([
@@ -106,7 +142,6 @@ describe('buildUnionRows', () => {
     expect(rows.map((r) => r.id)).toEqual(['shared', 'cc-only', 'codex-only']);
     const shared = rows[0];
     expect(shared.avail).toEqual(['claude-code', 'codex']);
-    // 各 agent 目录条目独立保留(同名模型元数据可不同:cc 100K / codex 272K)。
     expect(shared.byAgent['claude-code']?.contextWindow).toBe(100_000);
     expect(shared.byAgent.codex?.contextWindow).toBe(272_000);
     expect(rows[1].avail).toEqual(['claude-code']);
@@ -136,7 +171,6 @@ describe('buildUnionRows', () => {
 
 describe('buildUnionRows — 桥接命名空间归一', () => {
   it('routing.modelPrefixes 声明的前缀剥掉后合并为一行,byAgent 保留各端真实 id', () => {
-    // OpenAI 形态:codex 原生 gpt-5.5,cc 经 responses-bridge 投影为 chatgpt/gpt-5.5。
     const bridged = {
       id: 'openai',
       name: 'OpenAI',
@@ -154,7 +188,6 @@ describe('buildUnionRows — 桥接命名空间归一', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].id).toBe('gpt-5.5');
     expect(rows[0].avail).toEqual(['claude-code', 'codex']);
-    // 写开关必须用各端真实 id:cc 端仍是带前缀的目录 id。
     expect(rows[0].byAgent['claude-code']?.id).toBe('chatgpt/gpt-5.5');
     expect(rows[0].byAgent.codex?.id).toBe('gpt-5.5');
   });
@@ -234,7 +267,6 @@ describe('停用轴(isRowDisabled / isCapabilityRow)', () => {
     expect(
       modelVisibilityTargets(withMedia, rows.find((r) => r.id === 'seedance-fast')!, false),
     ).toEqual([{ agent: 'claude-code', modelId: 'seedance-fast' }]);
-    // 同 id 去重:'shared' 只保留 agent 清单那行(可见性开关照常)。
     expect(rows.filter((r) => r.id === 'shared')).toHaveLength(1);
     expect(
       isCapabilityRow(
@@ -245,9 +277,6 @@ describe('停用轴(isRowDisabled / isCapabilityRow)', () => {
   });
 
   it('向量清单也合成能力行,可停用(否则停用轴有实现无入口)', () => {
-    // 派生侧(deriveCindyMediaConfig)一直按 isModelDisabled 过滤向量型号,但设置页
-    // 此前只为 image/video 合成行 —— 用户没法单独拦住某个向量型号的付费调用,只能
-    // 整家停用 XD(PR #1707 review)。
     const withEmbedding = {
       ...provider,
       embeddingModels: [
@@ -424,8 +453,6 @@ it('enabling an imported Gemini row enables every engine whose API the supplier 
   expect(modelVisibilityTargets(p, row, false)).toHaveLength(3);
 });
 
-// Unit: settings must retain a decision filter/group, not fold it into chat or other.
-// Existing audio cases did not cover evaluation; these three modes also lock Console parity.
 it('groups and filters decision, OCR and image editing as distinct management kinds', () => {
   const p = { ...provider, agents: ['codex'], models: { codex: [
     { ...model('jev'), mode: 'evaluation' }, { ...model('ocr'), mode: 'ocr' }, { ...model('edit'), mode: 'image_edit' },
@@ -458,8 +485,6 @@ describe('admitted model alias management', () => {
   });
 });
 
-// Unit: the new standalone fields must remain manageable without creating an Agent route.
-// Minimal gap in prior media cases: evaluation/rerank were absent from the union and disable projection.
 it('shows decision and rerank rows with the saved disable state and no chat membership', () => {
   const catalog = { ...BUNDLED_CATALOG, providers: [{ ...BUNDLED_CATALOG.providers[0], id: 'example',
     models: {}, evaluationModels: [

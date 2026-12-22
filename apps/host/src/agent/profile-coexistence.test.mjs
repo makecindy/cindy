@@ -1,17 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：profile-coexistence.ts 的 createDesktopScanner（启动和运行中重扫共用，内部是桌面的
- *   findConcurrentLiveInstancePids）与 createCoexistenceMonitor（10 秒一次加目录监听，main.ts 据此关、开闸门）。
- * - 规则：并存方案 A（审核方 2026-11-17 定）。开库的桌面挡住 Host：没有 `runtime` 字段的旧记录按开库处理，
- *   只放行 `runtime: 'client'`；`passive: true` 的开发实例也开库，照样挡（审核方 2026-11-17 定）；只在 SingletonLock
- *   里出现的 PID 也挡；进程已结束的残留和
- *   PID 被复用的记录不挡。同一份记录只问一次进程身份。闸门遇到桌面立刻关，连续两次干净扫描才报可开，
- *   扫描失败按有桌面处理。
- * - 现有覆盖缺口：桌面的 ownerNamespaceMigration.test.ts 只测这个扫描在迁移里的用法，不测 runtime 的放行与
- *   passive 的阻挡，也没有重扫和闸门状态。
- * - 最小失败输入：一个空转子进程的 PID 加一份记录；监听回调与定时器手动触发。tier：unit（子进程按 PID 结束，
- *   没有 100ms 以上的真实等待）。
- */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -20,7 +6,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createCoexistenceMonitor, createDesktopScanner, nodeProfileScanPorts } from './profile-coexistence.ts';
+import {
+  createCoexistenceMonitor,
+  createDesktopScanner,
+  createHostProfileCoexistenceMonitor,
+  nodeProfileScanPorts,
+} from './profile-coexistence.ts';
 
 async function liveChild(t) {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
@@ -43,7 +34,6 @@ function profile(t) {
   return { dir, write };
 }
 
-/** Counting the OS identity queries, with optional controlled query responses. */
 function countingPorts(readProcessIdentities = nodeProfileScanPorts.readProcessIdentities) {
   const asked = [];
   return { asked, ports: { ...nodeProfileScanPorts, readProcessIdentities: async pids => {
@@ -59,17 +49,14 @@ test('a live desktop record blocks, a passive instance too, unless it is a Host 
   const p = profile(t);
   const { asked, ports } = countingPorts();
   const scan = createDesktopScanner(p.dir, ports);
-  // Written by an older desktop: no `runtime` field. It opens the database.
   p.write(child.pid);
   assert.deepEqual(await scan(), [child.pid]);
   p.write(child.pid, { runtime: 'embedded' });
   assert.deepEqual(await scan(), [child.pid]);
   p.write(child.pid, { runtime: 'client' });
   assert.deepEqual(await scan(), []);
-  // A passive dev instance skips migrations and the scheduler but opens and writes the same database.
   p.write(child.pid, { passive: true });
   assert.deepEqual(await scan(), [child.pid]);
-  // An unreadable record keeps the PID visible through its file name, and blocks.
   fs.writeFileSync(path.join(p.dir, '.dev-instances', `${child.pid}.json`), '{ torn');
   assert.deepEqual(await scan(), [child.pid]);
   assert.ok(asked.length >= 1);
@@ -124,12 +111,9 @@ test('an unidentified live PID is queried again until its identity is known, the
 test('a record whose process ended, or whose PID now belongs to another program, does not block', async t => {
   const child = await liveChild(t);
   const p = profile(t);
-  // This case requires a known identity. An OS query timeout correctly blocks
-  // an unknown live PID (covered above), even when the registration is old.
   const startedAtMs = Date.now();
   const { ports } = countingPorts(new Map([[child.pid, { startedAtMs, command: process.execPath }]]));
   const scan = createDesktopScanner(p.dir, ports);
-  // Recorded an hour before this process started, by a Cindy at another path: the PID was reused.
   p.write(child.pid, { startedAtMs: startedAtMs - 3_600_000, rootDir: path.join(p.dir, 'some-other-cindy') });
   assert.deepEqual(await scan(), []);
   p.write(child.pid, { startedAtMs });
@@ -173,7 +157,6 @@ test('the monitor closes at once, reports clear after two clean scans, and fails
   intervals[0].fn(); await settle();
   assert.equal(reports.length, 1, 'the interval scans');
   assert.deepEqual(reports.at(-1), { state: 'desktop-running', desktops: [42] });
-  // The desktop restarts: one clean scan in between does not open.
   results.push([]);
   watched.listener(); watched.listener();
   assert.equal(timeouts.length, 2);
@@ -184,10 +167,8 @@ test('the monitor closes at once, reports clear after two clean scans, and fails
   results.push([]);
   await monitor.scanNow();
   assert.deepEqual(reports.at(-1), { state: 'clear', desktops: [] });
-  // Clear repeats on each clean scan, so a reopen that waited for a turn is tried again.
   await monitor.scanNow();
   assert.equal(reports.at(-1).state, 'clear');
-  // An unreadable registry: in use, with no PIDs.
   results.push(new Error('EACCES'));
   await monitor.scanNow();
   assert.deepEqual(reports.at(-1), { state: 'desktop-running', desktops: [] });
@@ -196,4 +177,60 @@ test('the monitor closes at once, reports clear after two clean scans, and fails
   const count = reports.length;
   await monitor.scanNow();
   assert.equal(reports.length, count, 'nothing after stop');
+});
+
+test('worktree reconciliation failure still completes the profile release', async t => {
+  let desktops = [42];
+  let inputHeld = false;
+  let pluginsHeld = false;
+  let state;
+  let releases = 0;
+  let refreshes = 0;
+  const warnings = [];
+  const monitor = createHostProfileCoexistenceMonitor({
+    scan: async () => desktops,
+    registryDir: 'unused',
+    watch: () => ({ close() {} }),
+    message: 'profile held',
+    isCurrent: () => true,
+    log: { warn: (message, fields) => warnings.push({ message, fields }) },
+    input: {
+      isHeldForDesktop: () => inputHeld,
+      holdForDesktop: () => { inputHeld = true; },
+      async releaseDesktopHold() { inputHeld = false; return true; },
+    },
+    async reconcileWorktreesAfterRelease() {
+      assert.equal(inputHeld, false);
+      throw new Error('synthetic private path');
+    },
+    getPlugins: () => plugins,
+    refreshPlugins: async () => { refreshes++; },
+    setState: value => { state = value; },
+    onInputReleased: () => { releases++; },
+  });
+  const plugins = {
+    pauseForDesktop() { pluginsHeld = true; },
+    pluginPauseFailure: () => pluginsHeld,
+    async resumeAfterDesktop() { pluginsHeld = false; return true; },
+  };
+  t.after(() => monitor.stop());
+
+  await monitor.scanNow();
+  assert.equal(state.state, 'desktop-running');
+  assert.ok(inputHeld && pluginsHeld);
+  warnings.length = 0;
+
+  desktops = [];
+  await monitor.scanNow();
+  await monitor.scanNow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inputHeld, false);
+  assert.deepEqual(state, { state: 'clear', desktops: [] });
+  assert.equal(releases, 1);
+  assert.equal(pluginsHeld, false);
+  assert.equal(refreshes, 1);
+  assert.deepEqual(warnings, [{
+    message: 'worktree provisioning reconcile after profile release failed',
+    fields: { error: 'Error' },
+  }]);
 });

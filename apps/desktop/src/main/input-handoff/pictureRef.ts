@@ -1,20 +1,11 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import sharp from 'sharp';
 import type { SessionPathAuthorization } from '@cindy/mcps';
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
-
-/**
- * Reads the screenshot an agent passes to request_input_handoff(image): a local
- * image path (relative to the task folder) or a managed media URL. The bytes
- * only feed the host's QR reader; nothing from them goes back to the agent.
- * A file outside the task folder goes through the task's file grant first,
- * as media.import_image does. WebP (what Cindy's own browser screenshots are)
- * is turned into PNG here, since the QR reader only decodes PNG and JPEG.
- */
+import { getSharp } from '../utils/lazySharp.js';
 
 const MAX_BYTES = 20 * 1024 * 1024;
 const IMAGE_MIME: Readonly<Record<string, string>> = {
@@ -31,7 +22,6 @@ const notFound = (): HandoffPictureRead => ({
   message: 'Cindy cannot read that picture. Pass the path of a PNG, JPEG or WebP screenshot (absolute, or relative to the task folder), or a cindy-media:// URL.',
 });
 
-// The agent may run on another computer than Cindy (a remote agent): its own files are not here.
 const missingHere = (file: string): HandoffPictureRead => ({
   ok: false,
   errorCode: 'IMAGE_NOT_FOUND',
@@ -66,7 +56,7 @@ async function readFile(file: string): Promise<HandoffPictureRead> {
   }
   if (!isWebp(bytes)) return { ok: true, bytes };
   try {
-    return { ok: true, bytes: await sharp(bytes, { limitInputPixels: 40_000_000 }).png().toBuffer() };
+    return { ok: true, bytes: await getSharp()(bytes, { limitInputPixels: 40_000_000 }).png().toBuffer() };
   } catch {
     return notAnImage();
   } finally {
@@ -82,11 +72,9 @@ export async function readHandoffPicture(
   const trimmed = ref.trim();
   const file = localPath(trimmed, workingDir);
   if (!file) return notFound();
-  // Host-managed media of this account; resolveSafe already confined it to the store.
   if (trimmed.startsWith('cindy-media://') || trimmed.startsWith('xdt-image://')) return readFile(file);
   const source = classifyLocalAttachmentPath(file, workingDir ?? null, { mimeForExt: (ext) => IMAGE_MIME[ext] ?? null });
   if (source.kind === 'not-local') {
-    // Only a missing file is "not on this computer"; a folder Cindy may not read is a different problem.
     try {
       await fs.stat(file);
       return notFound();

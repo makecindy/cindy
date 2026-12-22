@@ -13,7 +13,6 @@ vi.mock('react-native', async () => {
 });
 vi.mock('@/components/AppText', async () => {
   const { createElement } = await import('react');
-  // Text keeps its onTextLayout so a test can report how many lines a label took.
   return { Text: ({ children, onTextLayout }: { children?: ReactNode; onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void }) => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
     return createElement('span', null, children);

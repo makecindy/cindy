@@ -9,10 +9,11 @@ export default {
   cases: { default: { about: 'Select and paste part of a quote without following it' } },
   async check(page, ui) {
     const quote = page.getByTestId('bot-group-quote');
+    const quoteBox = await quote.boundingBox();
+    assert.ok(quoteBox && quoteBox.height >= 24, `quote jump button keeps a >=24px hit area (${quoteBox?.height}px)`);
     const text = quote.getByText('周六早上 Android 发版');
     const paste = page.getByRole('textbox', { name: 'Paste' });
     const jumps = page.locator('output');
-    // Derive caret positions from the rendered font in either theme.
     const caret = (locator, offset) => locator.evaluate((el, offset) => {
       const range = document.createRange();
       range.setStart(el.firstChild, offset);
@@ -26,7 +27,6 @@ export default {
     const author = await caret(quote.getByText('Ada'), 1);
 
     async function checkPaste(expected) {
-      // Let a mistaken deferred single-click run before moving focus.
       await page.clock.runFor(1000);
       assert.equal(await jumps.textContent(), '0', 'selection must stay at the quote');
       assert.equal(await page.evaluate(() => getSelection().toString()), expected);
@@ -38,7 +38,7 @@ export default {
     }
     await page.clock.install();
     for (const [from, to, expected] of [
-      [start, end, '早上'], [end, start, '早上'], [author, end, 'da\n周六早上'],
+      [start, end, '早上'], [end, start, '早上'], [author, end, 'da: 周六早上'],
     ]) {
       await page.mouse.move(...from);
       await page.mouse.down();

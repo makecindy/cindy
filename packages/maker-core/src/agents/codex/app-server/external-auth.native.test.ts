@@ -1,4 +1,3 @@
-/** Explicit runtime contract: CINDY_CODEX_TEST_BINARY=<absolute binary> vitest run <this file>. */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -106,7 +105,6 @@ async function fixture(archivedParent = false, testRefresh = false, revokedRefre
   }
   const parent = await rollout(undefined, archivedParent);
   const child = await rollout(parent.base);
-  // Deliberately invalid persisted auth proves ephemeral startup never needs it.
   const oldAuth = 'history owner credential sentinel -- never read or replace';
   await fs.writeFile(path.join(historyHome, 'auth.json'), oldAuth);
   const authStat = await fs.stat(path.join(historyHome, 'auth.json'));
@@ -274,9 +272,6 @@ describe.skipIf(!binaryPath)('real Codex history/account isolation contract', ()
     const original = f.host(f.historyHome, 'account-a');
     await f.resume(original, f.parent);
     await original.retire();
-    // 0.156 persists a thread-owned settings snapshot on resume. Original
-    // indexed bytes and ordinals stay unchanged; only this exact native record
-    // is permitted. The rejected cross-home fork must not append anything else.
     const resumedHistory = await fs.readFile(f.parent.file, 'utf8');
     expect(resumedHistory.startsWith(f.parent.text)).toBe(true);
     const appended = resumedHistory.slice(f.parent.text.length).trim().split('\n').map(line => JSON.parse(line));
@@ -305,7 +300,6 @@ describe.skipIf(!binaryPath)('real Codex history/account isolation contract', ()
     const readerCalls: boolean[] = [];
     const authPath = path.join(f.credentialHome, 'auth.json');
     const initial = fakeTokens('account-b').accessToken;
-    // A freshly written managed login must still force-refresh after a rejected request.
     await fs.writeFile(authPath, JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null,
       tokens: { id_token: initial, access_token: initial, refresh_token: 'fixture-refresh-b', account_id: 'account-b' },
       last_refresh: new Date().toISOString() }));

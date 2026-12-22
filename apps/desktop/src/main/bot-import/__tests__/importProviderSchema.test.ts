@@ -7,7 +7,6 @@ import { companionImportEntryRangeSchema, companionImportToolArgs } from '../imp
 
 type JsonSchema = { type?: string; items?: unknown; prefixItems?: unknown; minItems?: number; maxItems?: number; properties?: Record<string, JsonSchema> };
 
-/** Every `items` keyword in the published schema must be a single schema (2020-12 compatible), never a tuple array. */
 function tupleItemPaths(schema: unknown, path = '$'): string[] {
   if (!schema || typeof schema !== 'object') return [];
   const found: string[] = [];

@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { WECOM_MAX_MEDIA_BYTES } from "../outboundLimits.js";
 import type { IMHostFileStaging } from "../types.js";
 
-export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
+export const MAX_MEDIA_BYTES = WECOM_MAX_MEDIA_BYTES;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const WINDOWS_RESERVED_FILENAME_STEMS = new Set([
   "CON",
@@ -60,11 +61,6 @@ function isPathWithin(base: string, target: string): boolean {
   );
 }
 
-/**
- * Resolve a model-authored attachment only when both its lexical path and
- * canonical target stay under a host-approved root. Returning the canonical
- * path keeps the later stat/read on the same symlink-resolved target.
- */
 export async function resolveAllowedWecomOutboundFile(
   absPath: string,
   allowedRoots: readonly string[],
@@ -82,7 +78,6 @@ export async function resolveAllowedWecomOutboundFile(
       ]);
       if (isPathWithin(rootReal, targetReal)) return targetReal;
     } catch {
-      // Missing, unreadable, or cyclic paths fail closed.
     }
   }
   return null;
@@ -120,10 +115,6 @@ export function safeWecomFilename(
     : base;
 }
 
-/**
- * 入站文件交 host 暂存(路由到任务后由 host 移入任务附件目录)。不写 legacy
- * `cc-agent/wecom-media` 目录 —— 它是冻结的历史兼容层, 只读。
- */
 export async function stageWecomDownload(args: {
   files: IMHostFileStaging;
   buffer: Buffer;

@@ -8,9 +8,6 @@ import { buildBotMcpCatalog } from '../botMcpCatalog';
 const context = { agentKind: 'pi' as const, workingDir: '/repo', sessionId: 'task' };
 
 describe('shared runtime capability discovery', () => {
-  // Incident regression: visible native Apps returned UNKNOWN_CAPABILITY and
-  // disappeared from the default Bot catalog. Existing tests only cover providers.
-  // Unit tier, real catalog entry points with a read-only engine status fixture.
   it('discovers native Apps without pretending Cindy registered its transport', async () => {
     const runtime = { ...context, agentKind: 'codex' as const,
       vendorOptions: { [RUNTIME_MCP_NAMES_KEY]: [] } };
@@ -31,7 +28,6 @@ describe('shared runtime capability discovery', () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  // P1: a custom provider silently replaced native metadata in both catalogs.
   it('keeps native Apps authoritative when a provider has the same name', async () => {
     const runtime = { ...context, agentKind: 'codex' as const };
     const factory = vi.fn();
@@ -77,9 +73,6 @@ describe('shared runtime capability discovery', () => {
     expect(factory).not.toHaveBeenCalled();
   });
 
-  // #7629: a session-scoped bridge legitimately has no tools outside its
-  // teammate environment. Unit tier: exercise index and query through the
-  // production catalog, not a second catalog implementation.
   it('awaits session applicability for both the index and a direct query', async () => {
     const provider = { name: 'session_bridge', toClaudeSdkConfig: vi.fn() };
     const unavailable = async () => 'not-applicable-without-companion-environment';
@@ -97,8 +90,6 @@ describe('shared runtime capability discovery', () => {
     expect(JSON.stringify(failed)).not.toContain('private-environment-secret');
   });
 
-  // #7636 review: an unrelated companion read can queue behind environment
-  // writes. Unit tier: only the full index may request every provider's status.
   it.each(['requested', 'codex_apps', 'unknown'])('does not read unrelated availability for a direct query: %s', async (server) => {
     let release!: (reason: null) => void;
     const saving = new Promise<null>((resolve) => { release = resolve; });
@@ -140,8 +131,6 @@ describe('shared runtime capability discovery', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  // Unit: the host forwards schema-only queries through the real SSH registry,
-  // without executing its update callback or treating custom servers as builtins.
   it('reads a nested native tool schema without dispatching a write', async () => {
     const updateHost = vi.fn();
     const providers = createLiziMcpProviders({
@@ -180,8 +169,6 @@ describe('shared runtime capability discovery', () => {
       expect((result as { message: string }).message).not.toMatch(/修正后新建任务|检查该 MCP 的地址/);
     });
 
-    // Live Apps discovery produced ~60K tokens. Page/filter the actual engine
-    // result so discovery stays bounded without hiding the remaining tools.
     it('pages and searches large engine catalogs without dropping access to the tail', async () => {
       const read = async () => ({ state: 'connected' as const, tools: Array.from({ length: 51 }, (_, index) => ({ name: `tool_${index}` })) });
       const first = await readAgentCapabilityCatalog(custom, context, { server: 'custom_omc' }, undefined, read);

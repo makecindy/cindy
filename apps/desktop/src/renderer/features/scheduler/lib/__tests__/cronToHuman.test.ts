@@ -20,8 +20,6 @@ describe('cronToHuman', () => {
   it('localizes month-restricted schedules', () => {
     expect(cronToHuman('0 9 * 1 *', zh, 'zh-CN')).toBe('1月 · 09:00');
   });
-  // Regression: hourly lists fell back to English and elided the actual hours.
-  // Production formatter; prior tests only covered daily templates. Unit tier.
   it.each([
     ['5 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23 * * *', '每小时第 05 分'],
     ['19 0,6,12,23 * * *', '00:19, 06:19, 12:19, 23:19'],
@@ -33,8 +31,6 @@ describe('cronToHuman', () => {
 });
 
 describe('summarizeCron', () => {
-  // Issue 4757 (unit): RunHistoryPane uses this formatter for its header. The template
-  // formatter above never exercised the full weekday list that fell back to raw Cron.
   it.each(['1-5', '1,2,3,4,5'])('localizes the run history summary for %s', (weekdays) => {
     expect(summarizeCron(`0 9 * * ${weekdays}`, i18n.getFixedT('zh-CN'))).toBe('工作日 09:00');
   });

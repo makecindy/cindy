@@ -1,8 +1,3 @@
-// 本机 Android 冷更(release-android-local.mjs)的 helper —— 纯函数为主,便于单测。
-// 涉及 buildNumber/versionCode 单调、CDN 基线、release 记录组装的逻辑与平台无关,直接复用
-// ./ios-local.mjs(不重复实现);本文件只放 Android 特有的:committed versionCode 读取、
-// 生成的 android/app/build.gradle 签名 patch、keystore 签名环境解析。
-
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -51,7 +46,6 @@ export function androidGradleTasksForArtifacts(kinds, { splitGooglePlay = false 
     : (splitGooglePlay ? 'bundlePlayRelease' : 'bundleRelease'));
 }
 
-/** Global APK and Play AAB share one JS-compatible runtime, but only the APK may install packages. */
 export function patchBuildGradleDistributionFlavors(source) {
   if (typeof source !== 'string' || !source) throw new Error('Android build.gradle 为空');
   if (source.includes('flavorDimensions "distribution"')) return source;
@@ -150,10 +144,6 @@ export function assertAndroidUploadCertificateSha256(actual, expected) {
   return actualSha256;
 }
 
-// 签名配置零代码默认值:keystore 路径 / alias / 两个口令全部由 XDT_ANDROID_* 环境变量提供,
-// 缺任一项即抛错(fail-closed)。签名套件本体(CindyMobileCer/Android/,含 signing-info.txt)
-// 在打包机的仓库外目录,口令**绝不**写进代码,只从 env 读。
-
 /**
  * 读 committed android-version.json 的 versionCode(单调递增整数,语义对齐 iOS buildNumber)。
  * app.config.js 不直接读本文件,由发布脚本读后经 env XDT_ANDROID_VERSION_CODE 注入,
@@ -235,7 +225,6 @@ export function resolveAndroidSigningEnv(regionConfig, baseEnv = process.env) {
   const suffix = String(region).toUpperCase();
   const keystorePath = String(s.keystorePath ?? '').trim();
   const keyAlias = String(s.keyAlias ?? '').trim();
-  // 口令走 env(机密不入仓):region 后缀优先;cn 回落到无后缀旧名。
   const pickSecret = (base) => {
     const suffixed = String(baseEnv[`${base}_${suffix}`] ?? '').trim();
     if (suffixed) return suffixed;
@@ -261,8 +250,6 @@ export function resolveAndroidSigningEnv(regionConfig, baseEnv = process.env) {
   };
 }
 
-// 注入进 signingConfigs 块的 release 签名(从 System.getenv 读,gradlew 子进程 env 传入,
-// 口令不落盘、不写进被 patch 的文件——文件里只有 property 名)。
 const RELEASE_SIGNING_CONFIG_SNIPPET = `        release {
             storeFile file(System.getenv("XDT_ANDROID_KEYSTORE_PATH"))
             storePassword System.getenv("XDT_ANDROID_KEYSTORE_PASSWORD")
@@ -282,18 +269,14 @@ const RELEASE_SIGNING_CONFIG_SNIPPET = `        release {
  */
 export function patchBuildGradleSigning(source) {
   if (typeof source !== 'string' || !source) throw new Error('patchBuildGradleSigning: 空 build.gradle');
-  if (source.includes('signingConfigs.release')) return source; // 幂等:已 patch
+  if (source.includes('signingConfigs.release')) return source;
 
-  // 1) 在 signingConfigs { 之后插入 release 配置(只认第一处 signingConfigs 块)。
   const signingBlock = /signingConfigs\s*\{/;
   if (!signingBlock.test(source)) {
     throw new Error('patchBuildGradleSigning: 未找到 signingConfigs { 块(Expo prebuild 模板结构变化?)');
   }
   let patched = source.replace(signingBlock, (m) => `${m}\n${RELEASE_SIGNING_CONFIG_SNIPPET}`);
 
-  // 2) 把 buildTypes 里 release 块的 signingConfig 从 debug 切到 release。
-  //    lazy 匹配确保停在 release 块内首个 signingConfig 行;模板中 debug buildType 在前、release 在后,
-  //    debug 的 signingConfig 不受影响。\brelease\s*\{ 避免误命中 enableProguardInReleaseBuilds 等。
   const flip = /(buildTypes\s*\{[\s\S]*?\brelease\s*\{[\s\S]*?signingConfig\s+signingConfigs\.)debug/;
   if (!flip.test(patched)) {
     throw new Error('patchBuildGradleSigning: 未找到 release buildType 的 signingConfig signingConfigs.debug(模板结构变化?)');

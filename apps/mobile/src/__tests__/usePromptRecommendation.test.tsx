@@ -16,7 +16,6 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   removeItem: vi.fn(async (key: string) => { storage.delete(key); }),
 } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-// Exercise the real settings and prediction hooks with DOM adapters for native rows.
 vi.mock('@/session/SettingsGroupRows', () => ({
   SettingsGroup: ({ children, messages }: any) => createElement('section', null, children,
     messages?.filter(Boolean).map((message: any) => createElement('p', { key: message.text }, message.text))),
@@ -59,11 +58,6 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 
-// Regression: mobile had no persistent opt-out. Existing prediction tests cover
-// task lifecycle only. These unit cases use the actual settings/store/hook to
-// verify no requests or visible suggestions after opt-out, including cold reads
-// and late responses, plus persistence/reset and write errors (in-memory storage).
-// Standalone run: 42 cases, 2.13s wall-clock on the development machine.
 it('preserves the original enabled default, remembers opt-out, and resets back to enabled', async () => {
   showSettings = true;
   await render(); await advance();
@@ -105,8 +99,6 @@ it('does not request anything before a slow saved opt-out is read', async () => 
   expect(value.prompt).toBeNull();
 });
 
-// Review regression: loading is not opt-out. A completed live turn must still
-// generate once when a delayed read confirms the default or explicit opt-in.
 it.each([null, 'true'])('preserves a live completion while preference loading resolves to %s', async (raw) => {
   let resolve!: (raw: string | null) => void;
   vi.mocked(AsyncStorage.getItem).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
@@ -121,8 +113,6 @@ it.each([null, 'true'])('preserves a live completion while preference loading re
   expect(value.prompt).toBe('Suggested next step');
 });
 
-// Review regression: failed removal must leave a usable reset action, so users
-// can persist the default without toggling to an unwanted value first.
 it('keeps reset available after removal fails and lets the user retry', async () => {
   storage.set(preferenceTesting.storageKey, 'false');
   showSettings = true;
@@ -233,7 +223,7 @@ it('does not turn unread preferences into paid requests when storage fails', asy
   expect(value.prompt).toBeNull();
 });
 
-it('historical navigation only requests a cached host result', async () => {
+it('opening with no confirmed reply only requests a cached host result', async () => {
   await render(); await advance();
   expect(request).toHaveBeenCalledWith(expect.objectContaining({ cacheOnly: true, completionRevision: 10 }));
   expect(value.prompt).toBe('Suggested next step');
@@ -276,7 +266,7 @@ it('waits for the new completion revision even when stopped arrives first', asyn
   expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ cacheOnly: false, completionRevision: 20 }));
 });
 
-it('metadata refresh after opening cached history stays cache-only, including retries', async () => {
+it('metadata refresh without a confirmed reply stays cache-only, including retries', async () => {
   request.mockResolvedValue({ prompt: null });
   await render(); await advance();
   await render({ revision: 20 }); await advance();
@@ -499,8 +489,6 @@ it('defers an occupied completion until the draft is cleared', async () => {
   await render({ running: false, revision: 20 }); await advance();
   expect(request).not.toHaveBeenCalled();
   await act(async () => composerSource.setDocument(textComposerDocument('')));
-  // Draft occupancy is published on the next frame; let React commit it before
-  // advancing the prediction's own debounce timer.
   await act(async () => vi.advanceTimersToNextFrame());
   await advance();
   expect(request).toHaveBeenCalledTimes(1);
@@ -573,7 +561,7 @@ it('retains the same recommendation through typing, clearing and attachment chan
   const composerSource = createComposerDraftSource(textComposerDocument(''));
   await render({ composerSource }); await advance();
   await act(async () => composerSource.setDocument(textComposerDocument('My draft')));
-  expect(value.prompt).toBe('Suggested next step'); // Presentation owns temporary hiding.
+  expect(value.prompt).toBe('Suggested next step');
   await render({ hasAttachments: true });
   expect(value.prompt).toBeNull();
   await render({ hasAttachments: false });
@@ -601,4 +589,35 @@ it('retains a prediction arriving during editing without dispatching it twice', 
   expect(request).toHaveBeenCalledTimes(1);
   await act(async () => resolve({ prompt: 'Still relevant' }));
   expect(value.prompt).toBe('Still relevant');
+});
+
+it('recovers the settled assistant reply on cold open after draft hydration', async () => {
+  const composerSource = createComposerDraftSource(textComposerDocument('my draft'));
+  await render({ completedReply: true, composerSource });
+  await advance();
+  expect(request).not.toHaveBeenCalled();
+  await render({ composerSource: createComposerDraftSource(textComposerDocument('')) });
+  await advance();
+  expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    completionRevision: 10, cacheOnly: false,
+  }));
+  expect(value.prompt).toBe('Suggested next step');
+});
+
+it('retries the same recovered revision when the host is still sealing its reply', async () => {
+  request.mockResolvedValueOnce({ prompt: null, retryable: true });
+  await render({ completedReply: true }); await advance();
+  expect(value.prompt).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(value.prompt).toBe('Suggested next step');
+  expect(request.mock.calls.map(([args]) => args.completionRevision)).toEqual([10, 10]);
+});
+
+it('hides a late restored result after the latest message becomes a user message', async () => {
+  let resolve!: (result: { prompt: string }) => void;
+  request.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  await render({ completedReply: true }); await advance();
+  await render({ completedReply: false });
+  await act(async () => resolve({ prompt: 'stale' }));
+  expect(value.prompt).toBeNull();
 });

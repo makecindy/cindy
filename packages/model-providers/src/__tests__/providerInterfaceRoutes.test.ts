@@ -1,36 +1,105 @@
 import { describe, expect, it } from 'vitest';
 import { buildUserProvider } from '../user-provider.js';
-import { alignModelApiRoute, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
+import { alignModelApiRoute, modelWithInterface, providerBaseUrlForApi, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
 import { bindDetectedProvider } from '../providerDetection.js';
 import { BUNDLED_CATALOG, parseCatalog } from '../catalog.js';
+import type { CatalogModel, ModelInterfaceSnapshot } from '../types.js';
 
 describe('documented supplier interfaces', () => {
-  it('retains the public Magpie preset only while its actual runtime endpoint matches', () => {
+  it('keeps local reasoning settings separate from pinned defaults and interface restrictions', () => {
+    const model = buildUserProvider({ id: 'local', name: 'Local', runtimes: { pi: {
+      baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat', models: [{ id: 'unknown', name: 'Unknown' }],
+    } } }).models.pi![0];
+    const selected: ModelInterfaceSnapshot = {
+      profileId: 'chat', providerId: 'local', revision: '1', api: 'openai-completions',
+      wireModelId: model.id, preferred: true, compatibility: [],
+      route: { baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat' },
+      defaults: { efforts: [], defaultEffort: null, contextWindow: 8192, reasoningRequired: true },
+    };
+    const manual: CatalogModel = {
+      ...model, reasoningOverride: 'low-high', efforts: ['low', 'high'], defaultEffort: 'low', supportsReasoning: true,
+    };
+    expect(modelWithInterface(manual, selected)).toMatchObject({
+      efforts: ['low', 'high'], defaultEffort: 'low', supportsReasoning: true, reasoningRequired: true,
+      contextWindow: 8192, route: selected.route,
+    });
+    const threeLevels: CatalogModel = {
+      ...manual, reasoningOverride: 'low-medium-high', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+    };
+    expect(modelWithInterface(threeLevels, selected)).toMatchObject({
+      efforts: threeLevels.efforts, displayEfforts: threeLevels.efforts, defaultEffort: 'medium', supportsReasoning: true,
+    });
+    expect(modelWithInterface(manual, { ...selected, defaults: { supportsReasoning: false } })).toMatchObject({
+      efforts: [], displayEfforts: [], defaultEffort: null, supportsReasoning: false,
+    });
+    const known: ModelInterfaceSnapshot = {
+      ...selected, defaults: { efforts: ['high'], defaultEffort: 'high', supportsReasoning: true },
+    };
+    expect(modelWithInterface({ ...model, reasoningOverride: 'omit', supportsReasoning: false }, known)).toMatchObject({
+      efforts: [], defaultEffort: null, supportsReasoning: false,
+    });
+    expect(modelWithInterface(model, known)).toMatchObject({ efforts: ['high'], defaultEffort: 'high', supportsReasoning: true });
+    expect(selected.defaults.efforts).toEqual([]);
+  });
+
+  it('retains the public Magpie preset only while its actual runtime endpoint matches or Magpie protocol discovery verified it', () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'magpie')!;
     const runtime = { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: [] };
-    const route = (baseUrl: string) => buildUserProvider({
-      id: 'local-connection', name: 'Private connection label', runtimes: { pi: { ...runtime, baseUrl } },
+    const route = (
+      baseUrl: string,
+      models: NonNullable<Parameters<typeof buildUserProvider>[0]['runtimes']['pi']>['models'] = [],
+      catalogPresetId: string | undefined = preset.id,
+    ) => buildUserProvider({
+      id: 'local-connection',
+      name: 'Private connection label',
+      runtimes: { pi: { ...runtime, catalogPresetId, baseUrl, models } },
     }, { presets: [preset] }).routing.pi!;
     expect(route(runtime.baseUrl).usagePresetId).toBe('magpie');
     expect(route('https://my-proxy.example/v1').usagePresetId).toBeUndefined();
+    expect(
+      route(
+        'http://127.0.0.1:18080/v1',
+        [{ id: 'team-router', name: 'Team Router', discoveredSource: { kind: 'magpie' as const, providerId: 'anthropic' } }],
+        undefined,
+      ).usagePresetId,
+    ).toBe('magpie');
+    expect(route('http://127.0.0.1:18080/v1', [
+      { id: 'team-router', name: 'Team Router', discoveredSource: { kind: 'magpie', providerId: 'anthropic' } },
+      { id: 'other-proxy', name: 'Other Proxy', route: { baseUrl: 'https://my-proxy.example/v1', wireProtocol: 'openai-chat' } },
+    ], undefined).usagePresetId).toBeUndefined();
   });
 
-  // #8164: the same key can have Coding Plan quota but no pay-as-you-go balance.
-  // Exercise both saved connections and the URL-first connection setup path.
-  describe('Zhipu Pi automatic endpoint selection', () => {
-    const presetId = 'zhipu-glm-cn';
-    const cases = [
-      ['anthropic', 'anthropic-messages'],
-      ['coding/paas/v4', 'openai-completions'],
-      ['paas/v4', 'openai-completions'],
-    ] as const;
-    it.each(cases)('keeps the saved %s endpoint for automatic and legacy ID-only models', (path, api) => {
-      const baseUrl = `https://open.bigmodel.cn/api/${path}`;
+  describe.each([
+    {
+      presetId: 'zhipu-glm-cn',
+      codingPresetId: 'zhipu-coding-plan-cn',
+      origin: 'https://open.bigmodel.cn',
+      models: ['glm-4.7', 'glm-5.3-flash'],
+      cases: [
+        ['anthropic', 'anthropic-messages', 'anthropic-messages'],
+        ['coding/paas/v4', 'openai-completions', 'openai-chat'],
+        ['paas/v4', 'openai-completions', 'openai-chat'],
+      ] as const,
+    },
+    {
+      presetId: 'zhipu-glm-global',
+      codingPresetId: 'zai-coding-plan-global',
+      origin: 'https://api.z.ai',
+      models: ['glm-5.3-flash', 'glm-5.3-flashx', 'glm-5.4'],
+      cases: [
+        ['anthropic', 'anthropic-messages', 'anthropic-messages'],
+        ['coding/paas/v4', 'openai-completions', 'openai-chat'],
+        ['paas/v4', 'openai-completions', 'openai-chat'],
+        ['v1', 'openai-responses', 'openai-responses'],
+      ] as const,
+    },
+  ])('Zhipu Pi automatic endpoint selection ($presetId)', ({ presetId, codingPresetId, origin, models, cases }) => {
+    it.each(cases)('keeps the saved %s endpoint for automatic and legacy ID-only models', (path, api, wireProtocol) => {
+      const baseUrl = `${origin}/api/${path}`;
       for (const interfaceId of [undefined, 'auto']) {
         const config = { id: 'glm', name: 'GLM', runtimes: { pi: {
-          catalogPresetId: presetId, baseUrl: `${baseUrl}/`,
-          wireProtocol: path === 'anthropic' ? 'anthropic-messages' as const : 'openai-chat' as const,
-          models: ['glm-4.7', 'glm-5.3-flash'].map(id => ({ id, name: id, interfaceId, contextWindow: 64000, defaultEnabled: false })),
+          catalogPresetId: presetId, baseUrl: `${baseUrl}/`, wireProtocol,
+          models: models.map(id => ({ id, name: id, interfaceId, contextWindow: 64000, defaultEnabled: false })),
         } } };
         const before = structuredClone(config);
         const provider = buildUserProvider(config, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
@@ -42,38 +111,36 @@ describe('documented supplier interfaces', () => {
       }
     });
     it.each(cases)('keeps the %s endpoint during URL-first setup and subsequent projection', (path, api) => {
-      const baseUrl = `https://open.bigmodel.cn/api/${path}`;
+      const baseUrl = `${origin}/api/${path}`;
       const preset = BUNDLED_CATALOG.presets!.find(p => p.id === presetId)!;
       const bound = bindDetectedProvider(preset, 'pi', `${baseUrl}/`)!;
       expect(bound.runtimes.pi!.baseUrl).toBe(baseUrl);
       const provider = buildUserProvider({ id: 'glm', name: 'GLM', runtimes: { pi: {
-        ...bound.runtimes.pi!, catalogPresetId: presetId, models: [{ id: 'glm-4.7', name: 'GLM', interfaceId: 'auto' }],
+        ...bound.runtimes.pi!, catalogPresetId: presetId, models: [{ id: models[0], name: 'GLM', interfaceId: 'auto' }],
       } } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
       expect(provider.models.pi![0]).toMatchObject({ api, route: { baseUrl } });
     });
     it('retains explicit interface and API selections, including intentional endpoint changes', () => {
-      const baseUrl = 'https://open.bigmodel.cn/api/anthropic';
+      const baseUrl = `${origin}/api/anthropic`;
       for (const selection of [
-        { interfaceId: 'zhipu-glm-cn-openai-completions' },
+        { interfaceId: `${presetId}-openai-completions` },
         { api: 'openai-completions' as const },
         { piApi: 'openai-completions' as const },
       ]) {
-        const model = providerInterfaceModelRoute({ id: 'glm-4.7', name: 'GLM', ...selection }, 'pi', presetId, baseUrl);
-        expect(model).toMatchObject({ api: 'openai-completions', route: { baseUrl: 'https://open.bigmodel.cn/api/paas/v4' } });
+        const model = providerInterfaceModelRoute({ id: models[0], name: 'GLM', ...selection }, 'pi', presetId, baseUrl);
+        expect(model).toMatchObject({ api: 'openai-completions', route: { baseUrl: `${origin}/api/paas/v4` } });
       }
     });
     it('leaves the dedicated Coding Plan default, custom URLs and custom model paths intact', () => {
-      const baseUrl = 'https://open.bigmodel.cn/api/anthropic';
-      expect(providerInterfaceModelRoute({ id: 'glm-4.7', name: 'GLM', interfaceId: 'auto' }, 'pi', 'zhipu-coding-plan-cn', baseUrl))
-        .toMatchObject({ api: 'openai-completions', route: { baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4' } });
-      const model = { id: 'glm-4.7', name: 'GLM', interfaceId: 'auto' };
+      const baseUrl = `${origin}/api/anthropic`;
+      expect(providerInterfaceModelRoute({ id: models[0], name: 'GLM', interfaceId: 'auto' }, 'pi', codingPresetId, baseUrl))
+        .toMatchObject({ api: 'openai-completions', route: { baseUrl: `${origin}/api/coding/paas/v4` } });
+      const model = { id: models[0], name: 'GLM', interfaceId: 'auto' };
       expect(providerInterfaceModelRoute(model, 'pi', presetId, 'https://proxy.example/api/anthropic')).toBe(model);
       const custom = { ...model, route: { baseUrl, wireProtocol: 'anthropic-messages' as const, requestPath: '/custom/messages' } };
       expect(providerInterfaceModelRoute(custom, 'pi', presetId, baseUrl)).toBe(custom);
     });
   });
-  // Server #1376: the old bundled profile omitted this discovered model. Unit
-  // regression through the saved-connection consumer, preserving user choices.
   it('resolves OpenCode Fable 5.2 through the existing Messages profile', () => {
     const provider = buildUserProvider({ id: 'zen', name: 'Zen', runtimes: { pi: {
       catalogPresetId: 'opencode', baseUrl: 'https://opencode.ai/zen/v1', wireProtocol: 'anthropic-messages',
@@ -84,8 +151,6 @@ describe('documented supplier interfaces', () => {
       selectedInterface: { profileId: 'opencode-anthropic-messages', api: 'anthropic-messages' },
     });
   });
-  // Agnes previously fell back to 200K. Exercise saved connections and preset
-  // import through the production resolver, including an explicit user budget.
   it('resolves Agnes capacity and interfaces without overwriting saved choices', () => {
     const catalog = parseCatalog(JSON.stringify(BUNDLED_CATALOG));
     const preset = catalog.presets!.find(p => p.id === 'agnes')!;
@@ -107,8 +172,6 @@ describe('documented supplier interfaces', () => {
       expect(saved.models.pi?.[0]).toMatchObject({ contextWindow: contextWindow ?? 512000, defaultEnabled: false });
       expect(saved.routing.pi?.upstream).toBe('https://apihub.agnes-ai.com/v1');
     }
-    // Pi auto follows the Chat default even on an old Messages connection;
-    // explicit V6 selections and legacy per-model API choices remain intact.
     for (const [selection, api] of [
       [{ interfaceId: 'auto' }, 'openai-completions'],
       [{ interfaceId: 'agnes-anthropic-messages' }, 'anthropic-messages'],
@@ -122,9 +185,6 @@ describe('documented supplier interfaces', () => {
       expect(saved.models.pi?.[0]).toMatchObject({ api, selectedInterface: { api }, userModelConfig: selection });
     }
   });
-  // r4365890304 (unit): import saved Model Studio connections through the
-  // production resolver. Previous coverage checked protocol shape, not whether
-  // these products actually exposed a selected catalog interface.
   it.each([
     ['aliyun-model-studio-cn', 'https://dashscope.aliyuncs.com'],
     ['aliyun-model-studio-global', 'https://dashscope-intl.aliyuncs.com'],
@@ -136,7 +196,6 @@ describe('documented supplier interfaces', () => {
         models: [{ id: 'qwen3.7-flash', contextWindow: 64000, defaultEnabled: false }],
       }])) });
     for (const agent of provider.agents) {
-      // Codex uses Model Studio's official Responses API for the documented models.
       const api = agent === 'codex' ? 'openai-responses' : 'anthropic-messages';
       expect(provider.models[agent]![0]).toMatchObject({
         api, contextWindow: 64000, defaultEnabled: false,
@@ -164,7 +223,6 @@ describe('documented supplier interfaces', () => {
       });
     }
   });
-  // Z.ai documents a dedicated Responses endpoint for Codex; both saved bases share its credential origin.
   it('moves saved zhipu-glm-global Codex connections to the official Responses endpoint', () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'zhipu-glm-global')!;
     for (const baseUrl of ['https://api.z.ai/api/coding/paas/v4', 'https://api.z.ai/api/paas/v4']) {
@@ -192,10 +250,6 @@ describe('documented supplier interfaces', () => {
       });
     }
   });
-  // Unit: buildUserProvider must preserve each preset's API/route agreement.
-  // PR #7832's Windows CI exceeded 5s with all presets in one test; one preset is
-  // the independent input. Keep every preset, engine and model assertion, with
-  // the default timeout applying separately to each imported connection.
   it.each(BUNDLED_CATALOG.presets ?? [])('keeps $id HTTP APIs consistent with the actual routes after import', preset => {
     const provider = buildUserProvider({ id: 'audit', name: preset.id, runtimes:
       Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [agent, {
@@ -309,8 +363,6 @@ it('keeps a preset API reference with a declared custom request path', () => {
   expect(provider.routing.codex!.requestPath).toBe('/tenant/infer');
 });
 
-// Tier: unit. Production import/projection must follow a new directory revision
-// without materializing automatic choices into saved API overrides.
 describe('V6 remote interface bindings', () => {
   function connection(model: Record<string, unknown> = {}) {
     return { id: 'kimi-v6', name: 'Kimi', runtimes: { codex: {
@@ -353,4 +405,33 @@ describe('V6 remote interface bindings', () => {
     const custom = connection({ route: { baseUrl: 'https://api.kimi.com/coding/v1', wireProtocol: 'openai-chat', requestPath: '/private/chat' } });
     expect(buildUserProvider(custom).models.codex![0].route?.requestPath).toBe('/private/chat');
   });
+});
+
+it('checks declarations once per call and sees in-place route changes', () => {
+  const profile = BUNDLED_CATALOG.modelRegistry!.interfaceProfiles![0];
+  const model = { id: 'local', name: 'Local' };
+  const route = { providerId: profile.providerId, modelId: model.id, agents: [], interfaces: [] };
+  let reads = 0;
+  const routes = [route];
+  const entry = { id: 'entry', name: 'Entry', get routes() { reads += 1; return routes; } };
+  const registry = { ...BUNDLED_CATALOG.modelRegistry!, models: [entry], interfaceProfiles: [{ ...profile, retired: true }] };
+  const resolve = () => providerInterfaceModelRoute(model, 'pi', profile.providerId, profile.baseUrl, false, registry);
+  expect(resolve()).toMatchObject({ interfaceUnavailable: true });
+  expect(reads).toBe(1);
+  routes.pop();
+  expect(resolve()).toBe(model);
+  routes.length = 1;
+  expect(resolve()).toBe(model);
+  routes.push(route);
+  expect(resolve()).toMatchObject({ interfaceUnavailable: true });
+});
+
+it('normalizes Google origins with case, whitespace and percent escapes only after URL parsing', () => {
+  const target = 'https://generativelanguage.googleapis.com/v1/openai?q=1';
+  for (const input of [' HTTPS://GENERATIVELANGUAGE.GOOGLEAPIS.COM/v1/?q=1', 'https://generativelanguage.%67oogleapis.com/v1?q=1']) {
+    expect(providerBaseUrlForApi(input, 'openai-completions')).toBe(target);
+  }
+  for (const input of ['invalid', 'https://example.org/v1/', 'https://generativelanguage.googleapis.com.invalid/v1']) {
+    expect(providerBaseUrlForApi(input, 'openai-completions')).toBe(input);
+  }
 });
