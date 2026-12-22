@@ -205,6 +205,7 @@ export function AskUserHistoryCard({
   const followUpToggle = allowFollowUp ? (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ expanded: followUpOpen }}
       hitSlop={4}
       onPress={() => setFollowUpOpen((open) => !open)}
       style={({ pressed }) => [
