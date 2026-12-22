@@ -588,13 +588,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           const observed = deps.observedHistory?.(record);
           if (isDurableHistoryAnchor(observed)) {
             await finishHistory(false, observed);
-          } else if (!observed && current(record) && deps.canRun(record)) {
-            const history = await readHistory(record);
-            if (history.kind === 'found') {
-              await finishHistory(false, history.anchor);
-            } else if (history.kind === 'missing') {
-              await finish();
-            }
           }
         }
         return;

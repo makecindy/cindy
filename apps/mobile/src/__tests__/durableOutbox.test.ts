@@ -2059,30 +2059,26 @@ describe("app-owned delivery and reconciliation", () => {
     await runner.run();
     expect(store.getSnapshot()[0]?.item.clientId).toBe('still-pending');
   });
-  it('self-heals legacy retrySafe=false historyConfirmed rows without historyAnchor when absent from observedHistory', async () => {
+  it('backfills historyAnchor for legacy retrySafe=false historyConfirmed rows from observedHistory without extra remote reads', async () => {
     const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
-    const aged = await setup();
-    await aged.store.add({ ...message('legacy-aged'), state: 'host-owned', retrySafe: false, historyConfirmed: true });
-    aged.deps.history.mockResolvedValue(anchor);
-    await createDurableOutboxDelivery({
-      ...aged.deps,
-      observedHistory: () => false,
+    const { store, deps } = await setup();
+    await store.add({ ...message('legacy-aged'), state: 'host-owned', retrySafe: false, historyConfirmed: true });
+    let observed: boolean | typeof anchor = false;
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: () => observed,
       cacheHistory: async (record, passedAnchor) => (passedAnchor ?? record.historyAnchor)?.rowid === anchor.rowid,
-    }).run();
-    expect(aged.store.getSnapshot()).toEqual([]);
-    expect(aged.deps.history).toHaveBeenCalledOnce();
-    expect(aged.deps.cleanup).toHaveBeenCalledOnce();
+    });
+    await runner.run();
+    expect(store.getSnapshot()[0]?.item.clientId).toBe('legacy-aged');
+    expect(deps.history).not.toHaveBeenCalled();
 
-    const pruned = await setup();
-    await pruned.store.add({ ...message('legacy-pruned'), state: 'host-owned', retrySafe: false, historyConfirmed: true });
-    pruned.deps.history.mockRejectedValue(Object.assign(new Error('Message 不存在'), { code: 'NOT_FOUND' }));
-    await createDurableOutboxDelivery({
-      ...pruned.deps,
-      observedHistory: () => false,
-      cacheHistory: async () => false,
-    }).run();
-    expect(pruned.store.getSnapshot()).toEqual([]);
-    expect(pruned.deps.cleanup).toHaveBeenCalledOnce();
+    observed = anchor;
+    runner.wake();
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.cleanup).toHaveBeenCalledOnce();
   });
   it('skips a ledger row with a corrupt persisted historyAnchor', async () => {
     const first = await setup();
