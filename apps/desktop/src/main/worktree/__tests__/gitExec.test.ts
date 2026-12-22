@@ -43,6 +43,7 @@ import {
   safeDirectorySpellings,
 } from '../gitExec';
 import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
+import { WorktreeProbeQueue } from '../worktreeProbeQueue';
 import { runWithLowPriorityGit } from '../gitPriority';
 
 const realPlatform = process.platform;
@@ -192,6 +193,118 @@ afterEach(() => {
 });
 
 describe('macOS Git discovery', () => {
+  it.each([true, false])('skips a missing shim interpreter and checks Apple Git before continuing (repair=%s)', async repairSafeDirectory => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/shim:/usr/bin:/healthy');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/no-tools-' + repairSafeDirectory);
+    mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, argv[3] === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(Object.assign(new Error('no tools'), { code: 2 }), '', 'unable to get active developer directory');
+      } else throw new Error('Unexpected helper');
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation((file) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      queueMicrotask(() => {
+        if (file === '/shim/git') {
+          child.emit('error', Object.assign(new Error('missing interpreter'), { code: 'ENOENT', syscall: 'spawn ' + file }));
+          return;
+        }
+        child.stdout.emit('data', Buffer.from('/project\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      for (const dir of ['/project', '/next']) {
+        const probe = () => detectCwd(dir, { repairSafeDirectory });
+        await expect(dir === '/next' ? new WorktreeProbeQueue(() => false).enqueue(probe) : probe()).resolves.toMatchObject({
+          gitInstalled: true, isGitRepo: true, currentBranch: 'main',
+        });
+      }
+      expect(mocks.spawn.mock.calls.map(([file]) => file)).toEqual(['/shim/git', '/healthy/git', '/shim/git', '/healthy/git']);
+      expect(mocks.execFile.mock.calls.filter(([file]) => file === '/usr/bin/xcode-select')).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
+  });
+
+  it('keeps a started Git exit even if its diagnostic mentions ENOENT', async () => {
+    setPlatform('darwin');
+    mocks.execFile.mockImplementation((_file, _args, _opts, callback: ExecCb) => {
+      callback(null, '0 independent\n', '');
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      queueMicrotask(() => {
+        child.stderr.emit('data', Buffer.from('ENOENT in helper'));
+        child.emit('close', 127, null);
+      });
+      return child;
+    });
+    await expect(gitExec(['--version'], undefined, {
+      extraEnv: { PATH: '/shim:/healthy' }, avoidMacGitInstallPrompt: true,
+    })).rejects.toMatchObject({ exitCode: 127, stderr: 'ENOENT in helper' });
+    expect(mocks.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['EAGAIN', 'EPERM'])('leaves a %s selector failure unknown at both probe stages', async code => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/healthy');
+    let selections = 0;
+    mocks.execFile.mockImplementation((_file, _args, _opts, callback: ExecCb) => {
+      selections++;
+      if (selections === 2 || selections === 4) callback(null, '0 independent\n', '');
+      else {
+        const fault = Object.assign(new Error('selector unavailable'), { code });
+        if (code === 'EPERM') throw fault;
+        callback(fault, '', '');
+      }
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      queueMicrotask(() => {
+        if (selections === 2) child.emit('error', Object.assign(new Error('busy'), { code: 'EAGAIN' }));
+        else {
+          child.stdout.emit('data', Buffer.from('/healthy\nmain\n.git\n.git\n'));
+          child.emit('close', 0, null);
+        }
+      });
+      return child;
+    });
+    try {
+      await expect(detectCwd('/healthy')).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(selections).toBe(1);
+      await expect(detectCwd('/healthy')).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(selections).toBe(3);
+      await expect(detectCwd('/healthy')).resolves.toMatchObject({ isGitRepo: true, gitInstalled: true });
+      expect(selections).toBe(4);
+    } finally {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
+  });
+
+  it('preserves caller cancellation when the selector fails on abort', async () => {
+    setPlatform('darwin');
+    const controller = new AbortController();
+    const reason = new Error('cancelled by caller');
+    mocks.execFile.mockImplementation((_file, _args, options, callback: ExecCb) => {
+      options.signal.addEventListener('abort', () => callback(new Error('interrupted'), '', ''));
+      return new EventEmitter();
+    });
+    const pending = gitExec(['--version'], undefined, { avoidMacGitInstallPrompt: true, signal: controller.signal });
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
   it.each([
     { selected: '/usr/bin/git', developerTools: false, blocked: true },
     { selected: '/usr/bin/git', developerTools: true, blocked: false },

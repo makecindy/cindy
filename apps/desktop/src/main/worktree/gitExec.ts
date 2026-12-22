@@ -146,7 +146,8 @@ async function discoverMacGit(
   cwd: string | undefined,
   env: NodeJS.ProcessEnv,
   opts: GitExecOpts,
-): Promise<string | null | undefined> {
+  offset: number,
+): ReturnType<typeof resolveMacGitProbe> {
   const remaining = remainingDeadlineMs(opts.deadlineAtMs, args) ?? opts.timeoutMs;
   const controller = new AbortController();
   const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
@@ -162,7 +163,7 @@ async function discoverMacGit(
     signal.addEventListener('abort', abort, { once: true });
   });
   try {
-    const selected = await Promise.race([cancelled, resolveMacGitProbe(cwd, env, signal)]);
+    const selected = await Promise.race([cancelled, resolveMacGitProbe(cwd, env, signal, offset)]);
     signal.throwIfAborted();
     remainingDeadlineMs(opts.deadlineAtMs, args);
     return selected;
@@ -313,28 +314,53 @@ async function execFileOnce(
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
   const env = opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined;
-  let file = 'git';
-  if (process.platform === 'darwin' && opts?.avoidMacGitInstallPrompt) {
-    const selected = await discoverMacGit(args, cwd, env ?? process.env, opts);
-    if (selected === null) {
+  if (process.platform !== 'darwin' || !opts?.avoidMacGitInstallPrompt) {
+    return execSelectedGit('git', args, cwd, env, opts);
+  }
+  let offset = 0;
+  let developerToolsUnavailable = false;
+  const probeEnv = env ?? { ...process.env };
+  const budget = opts.deadlineAtMs === undefined && opts.timeoutMs && opts.timeoutMs > 0
+    ? { ...opts, deadlineAtMs: performance.now() + opts.timeoutMs } : opts;
+  for (;;) {
+    const selected = await discoverMacGit(args, cwd, probeEnv, budget, offset);
+    if (!selected) {
       throw new GitExecError({
-        args,
-        exitCode: null,
-        stdout: '',
-        stderr: '',
-        cause: Object.assign(new Error('Apple Git requires macOS developer tools'), { code: 'ENOENT' }),
-        developerToolsUnavailable: true,
+        args, exitCode: null, stdout: '', stderr: '', developerToolsUnavailable,
+        cause: Object.assign(new Error(developerToolsUnavailable
+          ? 'Apple Git requires macOS developer tools' : 'No executable Git on PATH'), { code: 'ENOENT' }),
       });
     }
-    file = selected ?? file;
+    offset = selected.next;
+    if (!selected.file) {
+      developerToolsUnavailable = true;
+      continue;
+    }
+    try {
+      return await execSelectedGit(selected.file, args, cwd, probeEnv, budget);
+    } catch (error) {
+      if (!(error instanceof MissingGitExecutable)) throw error;
+    }
   }
+}
+
+class MissingGitExecutable extends GitExecError {}
+
+function execSelectedGit(
+  file: string,
+  args: readonly string[],
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+  opts: GitExecOpts | undefined,
+): Promise<GitExecResult> {
   const pending = new Promise<GitExecResult>((resolve, reject) => {
     opts?.signal?.throwIfAborted();
     opts?.assertBeforeSpawn?.();
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
-    const lowPriority = opts?.lowPriority ?? isLowPriorityGitScope();
+    const directProbe = process.platform === 'darwin' && opts?.avoidMacGitInstallPrompt && isWorktreeProbe();
+    const lowPriority = directProbe || (opts?.lowPriority ?? isLowPriorityGitScope());
     const diagnostic = beginExecFileDiagnostic('worktree.git', { gitArgs: args, lowPriority });
     let settled = false;
     let timedOut = false;
@@ -413,7 +439,7 @@ async function execFileOnce(
       const gitArgs = posixUmask === undefined
         ? [...args]
         : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args];
-      const { command, prefix } = isWorktreeProbe()
+      const { command, prefix } = isWorktreeProbe() && !directProbe
         ? backgroundWorktreeCommand(program)
         : { command: program, prefix: [] };
       child = (process.platform === 'win32' ? execFile : execDetachedGit)(
@@ -452,8 +478,11 @@ async function execFileOnce(
               })));
               return;
             }
+            const Failure = opts?.avoidMacGitInstallPrompt && command === file
+              && errno.code === 'ENOENT' && child?.pid === undefined
+              ? MissingGitExecutable : GitExecError;
             rejectWithGitError(
-              new GitExecError({
+              new Failure({
                 args,
                 exitCode,
                 stderr: stderrStr,

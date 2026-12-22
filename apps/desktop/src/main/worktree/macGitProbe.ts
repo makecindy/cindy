@@ -24,7 +24,7 @@ let developerToolsCheck: {
 
 export class MacGitProbeUncertainError extends Error {
   constructor() {
-    super('Unable to determine Apple developer tools availability');
+    super('Unable to determine macOS Git availability');
     this.name = 'MacGitProbeUncertainError';
   }
 }
@@ -69,28 +69,39 @@ export async function resolveMacGitProbe(
   cwd: string | undefined,
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
-): Promise<string | null | undefined> {
-  const candidates = (env.PATH ?? DEFAULT_PATH).split(path.posix.delimiter).map((directory) => {
+  offset: number,
+): Promise<{ file: string | null; next: number } | undefined> {
+  const candidates = (env.PATH ?? DEFAULT_PATH).split(path.posix.delimiter).slice(offset).map((directory) => {
     return (path.posix.isAbsolute(directory)
       ? [directory, 'git']
       : [path.posix.resolve(cwd ?? process.cwd()), directory, 'git']
     ).filter(Boolean).join(path.posix.sep);
   });
 
+  if (!candidates.length) return undefined;
   const selection = await new Promise<string>((resolve, reject) => {
     execFile('/bin/sh', ['-c', SELECT_GIT, 'git-path-probe', ...candidates],
       { signal }, (error, stdout) => {
         if (error) reject(error);
         else resolve(stdout.trim());
       });
+  }).catch(() => {
+    signal.throwIfAborted();
+    throw new MacGitProbeUncertainError();
   });
   signal.throwIfAborted();
   if (!selection) return undefined;
-  const [index, kind] = selection.split(' ');
+  const match = /^(\d+) (apple|independent)$/.exec(selection);
+  if (!match) throw new MacGitProbeUncertainError();
+  const index = Number(match[1]);
+  const kind = match[2];
+  const file = candidates[index];
+  if (!file) throw new MacGitProbeUncertainError();
+  const next = offset + index + 1;
   if (kind === 'apple') {
     const tools = await checkDeveloperTools(env);
-    if (tools === 'missing') return null;
+    if (tools === 'missing') return { file: null, next };
     if (tools === 'unknown') throw new MacGitProbeUncertainError();
   }
-  return candidates[Number(index)];
+  return { file, next };
 }
