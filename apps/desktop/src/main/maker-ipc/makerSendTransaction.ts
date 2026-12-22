@@ -338,16 +338,78 @@ function extractWireUserMessageText(message: IpcUserMessage): string {
     .join('\n\n');
 }
 
-function replaceWireUserMessageText(message: IpcUserMessage, translatedText: string): IpcUserMessage {
-  if (typeof message === 'string') return translatedText;
-  if (typeof message.content === 'string') {
-    return { ...message, content: translatedText };
+async function translateWireUserMessageInPlace(
+  message: IpcUserMessage,
+  translateText: (text: string) => Promise<TranslationRelayResult>,
+): Promise<{
+  message: IpcUserMessage;
+  status: 'translated' | 'skipped' | 'failed';
+  originalText: string;
+  translatedText?: string;
+  model?: string;
+  errorReason?: string;
+}> {
+  const originalText = extractWireUserMessageText(message);
+  if (typeof message === 'string') {
+    const result = await translateText(message);
+    return {
+      message: result.status === 'translated' ? result.text : message,
+      status: result.status,
+      originalText,
+      ...(result.status === 'translated' ? { translatedText: result.text } : {}),
+      ...(result.model ? { model: result.model } : {}),
+      ...(result.errorReason ? { errorReason: result.errorReason } : {}),
+    };
   }
-  if (!Array.isArray(message.content)) return message;
-  const nonTextBlocks = message.content.filter((block) => block?.type !== 'text');
+  if (typeof message.content === 'string') {
+    const result = await translateText(message.content);
+    return {
+      message: result.status === 'translated' ? { ...message, content: result.text } : message,
+      status: result.status,
+      originalText,
+      ...(result.status === 'translated' ? { translatedText: result.text } : {}),
+      ...(result.model ? { model: result.model } : {}),
+      ...(result.errorReason ? { errorReason: result.errorReason } : {}),
+    };
+  }
+  if (!Array.isArray(message.content)) {
+    return { message, status: 'skipped', originalText };
+  }
+  const nextBlocks = [...message.content];
+  const translatedSegments: string[] = [];
+  let translatedAny = false;
+  let lastModel: string | undefined;
+  for (let idx = 0; idx < message.content.length; idx += 1) {
+    const block = message.content[idx];
+    if (!block || block.type !== 'text' || typeof block.text !== 'string') continue;
+    const result = await translateText(block.text);
+    if (result.model) lastModel = result.model;
+    if (result.status === 'failed') {
+      return {
+        message,
+        status: 'failed',
+        originalText,
+        ...(lastModel ? { model: lastModel } : {}),
+        ...(result.errorReason ? { errorReason: result.errorReason } : {}),
+      };
+    }
+    if (result.status === 'translated') {
+      translatedAny = true;
+      nextBlocks[idx] = { ...block, text: result.text };
+      translatedSegments.push(result.text);
+    } else {
+      translatedSegments.push(block.text);
+    }
+  }
+  if (!translatedAny) {
+    return { message, status: 'skipped', originalText };
+  }
   return {
-    ...message,
-    content: [{ type: 'text', text: translatedText }, ...nonTextBlocks],
+    message: { ...message, content: nextBlocks },
+    status: 'translated',
+    originalText,
+    translatedText: translatedSegments.join('\n\n'),
+    ...(lastModel ? { model: lastModel } : {}),
   };
 }
 
@@ -1975,14 +2037,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ? resolveTranslationRelayTargetLocale(relaySettings.targetLanguage, relayUiLanguage)
           : null;
         if (targetLocale) {
-          const originalUserText = extractWireUserMessageText(normalized);
-          const translated = await deps.translationRelay.translateUserInput({
-            sessionId,
-            text: originalUserText,
-            targetLocale,
-            modelRef: relaySettings.model,
-            signal: relaySendOpts.signal,
-          });
+          const translated = await translateWireUserMessageInPlace(normalized, (text) =>
+            deps.translationRelay!.translateUserInput({
+              sessionId,
+              text,
+              targetLocale,
+              modelRef: relaySettings.model,
+              signal: relaySendOpts.signal,
+            }),
+          );
           if (relaySendOpts.signal?.aborted) {
             await cleanupRejectedMaterialization();
             return toCompatibleMakerSendResult(toDesktopSessionDispatchOutcome(
@@ -1991,13 +2054,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ));
           }
           if (translated.status === 'translated') {
-            normalized = replaceWireUserMessageText(normalized, translated.text);
+            normalized = translated.message;
             userTranslationRelay = {
               direction: 'to-english',
               status: 'done',
               targetLanguage: targetLocale,
-              originalText: originalUserText,
-              translatedText: translated.text,
+              originalText: translated.originalText,
+              translatedText: translated.translatedText,
               ...(translated.model ? { model: translated.model } : {}),
             };
             activeTranslationRelayTurn = {
@@ -2014,7 +2077,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               direction: 'to-english',
               status: 'failed',
               targetLanguage: targetLocale,
-              originalText: originalUserText,
+              originalText: translated.originalText,
               ...(translated.model ? { model: translated.model } : {}),
               ...(translated.errorReason ? { errorReason: translated.errorReason } : {}),
             };

@@ -251,4 +251,39 @@ describe('translationRelayOutputCore', () => {
       text: 'Post-hook English reply.',
     }));
   });
+
+  it('forwards assertCommit and suppresses error broadcast when per-call isCurrent flips false on hold', async () => {
+    let admitted = true;
+    const broadcasts: TranslationRelayUpdatePayload[] = [];
+    const persistAssistantTranslation = vi.fn(
+      async (_sid: string, _cid: string, _update: unknown, assertCommit?: () => void) => {
+        admitted = false;
+        assertCommit?.();
+        return true;
+      },
+    );
+
+    const orchestrator = createTranslationRelayOutputOrchestrator({
+      turnRegistry: createTranslationRelayTurnRegistry(),
+      readSettings: () => ({ enabled: true, targetLanguage: 'zh-CN', model: '' }),
+      getUiLocale: () => 'zh-CN',
+      translateAssistantOutput: vi.fn(async () => ({
+        status: 'translated' as const,
+        text: '被接管后不应写入',
+      })),
+      persistAssistantTranslation,
+      broadcastUpdate: (payload) => broadcasts.push(payload),
+    });
+
+    await orchestrator.translateCompletedAssistantReply('s9', 'a10', 'Completed English reply.', {
+      isCurrent: () => admitted,
+      assertCommit: () => {
+        if (!admitted) throw new Error('Host profile ownership changed');
+      },
+    });
+
+    expect(persistAssistantTranslation).toHaveBeenCalledTimes(1);
+    expect(broadcasts).toHaveLength(1);
+    expect(broadcasts[0].status).toBe('pending');
+  });
 });

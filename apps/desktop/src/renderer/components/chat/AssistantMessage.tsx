@@ -270,7 +270,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
-  const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
+  const copyText = !isStreaming && showActionBar ? richAnswerText(effectiveContent) : '';
   const actionBar = !isStreaming && showActionBar ? (
     <MessageActionBar
       pluginUi={pluginUi}
@@ -282,7 +282,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       align="left"
       simplifiedBotConversation={simplifiedBotConversation}
       readAloudMessage={!sharedGuest && !ghostReplyPending && currentSessionId && messageClientId
-        ? { sessionId: currentSessionId, messageId: messageClientId, text: displayContent === content ? copyText : richAnswerText(displayContent) }
+        ? { sessionId: currentSessionId, messageId: messageClientId, text: displayContent === effectiveContent ? copyText : richAnswerText(displayContent) }
         : undefined}
       companionFooter={botBubble}
       replyAction={dmThread && botBubble ? {

@@ -191,9 +191,11 @@ export function createTurnExecutor(deps) {
         getUiLocale: () => deps.getResolvedMainLocale?.() ?? null,
         translateAssistantOutput: (params) => translationRelayRunner.translateAssistantOutputFromEnglish(params),
         readMessageContent: (sid, cid) => readMessageContentRow(getDbClient(), sid, cid),
-        persistAssistantTranslation: (sid, cid, update) =>
-          behindDurableWrites(sid, `translation-relay:${sid}:${cid}`, () =>
-            applyMessageTranslationRelayRow(getDbClient(), sid, cid, update)),
+        persistAssistantTranslation: (sid, cid, update, assertCommit) =>
+          behindDurableWrites(sid, `translation-relay:${sid}:${cid}`, () => {
+            assertCommit?.();
+            return applyMessageTranslationRelayRow(getDbClient(), sid, cid, update, assertCommit);
+          }),
         broadcastUpdate: publishTranslationRelayUpdate,
         refreshSessionListPreview: (sid) => refreshListPreview(sid),
         isCurrent: () => deps.isCurrent(),
@@ -480,7 +482,20 @@ export function createTurnExecutor(deps) {
           (event.source !== 'codex' || history.isSuccessfulCodexDoneEventData(event.data))
         ) {
           const replyText = typeof event.data?.result === 'string' ? event.data.result : '';
-          void translationRelayOutput.translateCompletedAssistantReply(sessionId, consumed, replyText);
+          const holdGeneration = deps.profileHoldGeneration?.();
+          const ownerStamp = deps.readOwnerStamp?.();
+          const stillAdmitted = () =>
+            deps.isCurrent()
+            && !deps.isStoppingRuntime()
+            && !deps.isProfileHeld?.()
+            && (holdGeneration === undefined || deps.profileHoldGeneration?.() === holdGeneration)
+            && (!ownerStamp || matchesHostIpcOwnerStamp(ownerStamp, deps.readOwnerStamp?.()));
+          void translationRelayOutput.translateCompletedAssistantReply(sessionId, consumed, replyText, {
+            isCurrent: stillAdmitted,
+            assertCommit: () => {
+              if (!stillAdmitted()) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+            },
+          });
         }
       }
       turn.running = false;

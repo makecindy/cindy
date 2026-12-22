@@ -52,6 +52,7 @@ export interface TranslationRelayOutputOrchestratorDeps {
     sessionId: string,
     clientId: string,
     update: { content?: string; translationRelay: MessageTranslationRelayMeta },
+    assertCommit?: () => void,
   ): Promise<boolean | void>;
   broadcastUpdate(payload: TranslationRelayUpdatePayload): void;
   refreshSessionListPreview?(sessionId: string): Promise<void>;
@@ -70,10 +71,17 @@ export function createTranslationRelayOutputOrchestrator(
     sessionId: string,
     clientId: string,
     initialReplyText: string,
-    options?: { preferPersistedContent?: boolean; waitFor?: Promise<unknown> },
+    options?: {
+      preferPersistedContent?: boolean;
+      waitFor?: Promise<unknown>;
+      isCurrent?: () => boolean;
+      assertCommit?: () => void;
+    },
   ): Promise<void> {
+    const stillCurrent = () =>
+      (!deps.isCurrent || deps.isCurrent()) && (!options?.isCurrent || options.isCurrent());
     if (!sessionId || !clientId) return;
-    if (deps.isCurrent && !deps.isCurrent()) return;
+    if (!stillCurrent()) return;
 
     const turnState = deps.turnRegistry.consumeTurn(sessionId);
     let targetLocale: TranslationRelayTargetLocale | null = turnState?.targetLocale ?? null;
@@ -93,7 +101,7 @@ export function createTranslationRelayOutputOrchestrator(
     if (options?.waitFor) {
       await options.waitFor.catch(() => undefined);
     }
-    if (deps.isCurrent && !deps.isCurrent()) return;
+    if (!stillCurrent()) return;
     let replyText = '';
     if (options?.preferPersistedContent && deps.readMessageContent) {
       const persisted = await deps.readMessageContent(sessionId, clientId);
@@ -105,7 +113,7 @@ export function createTranslationRelayOutputOrchestrator(
       replyText = (await deps.readMessageContent(sessionId, clientId)) ?? '';
     }
     if (!replyText.trim()) return;
-    if (deps.isCurrent && !deps.isCurrent()) return;
+    if (!stillCurrent()) return;
     if (!shouldTranslateAssistantTextFromEnglish(replyText, targetLocale)) return;
 
     const dedupeKey = `${sessionId}\u0000${clientId}`;
@@ -135,7 +143,7 @@ export function createTranslationRelayOutputOrchestrator(
         modelRef,
       });
 
-      if (deps.isCurrent && !deps.isCurrent()) return;
+      if (!stillCurrent()) return;
 
       if (result.status === 'skipped') {
         return;
@@ -150,12 +158,15 @@ export function createTranslationRelayOutputOrchestrator(
           translatedText: result.text,
           ...(result.model ? { model: result.model } : {}),
         };
-        const persisted = await deps.persistAssistantTranslation(sessionId, clientId, {
+        const update = {
           content: result.text,
           translationRelay: doneMeta,
-        });
+        };
+        const persisted = options?.assertCommit
+          ? await deps.persistAssistantTranslation(sessionId, clientId, update, options.assertCommit)
+          : await deps.persistAssistantTranslation(sessionId, clientId, update);
         if (persisted === false) return;
-        if (deps.isCurrent && !deps.isCurrent()) return;
+        if (!stillCurrent()) return;
         deps.broadcastUpdate({
           sessionId,
           clientId,
@@ -176,11 +187,14 @@ export function createTranslationRelayOutputOrchestrator(
         ...(result.model ? { model: result.model } : {}),
         ...(result.errorReason ? { errorReason: result.errorReason } : {}),
       };
-      const persisted = await deps.persistAssistantTranslation(sessionId, clientId, {
+      const failedUpdate = {
         translationRelay: failedMeta,
-      });
+      };
+      const persisted = options?.assertCommit
+        ? await deps.persistAssistantTranslation(sessionId, clientId, failedUpdate, options.assertCommit)
+        : await deps.persistAssistantTranslation(sessionId, clientId, failedUpdate);
       if (persisted === false) return;
-      if (deps.isCurrent && !deps.isCurrent()) return;
+      if (!stillCurrent()) return;
       deps.broadcastUpdate({
         sessionId,
         clientId,
@@ -189,27 +203,26 @@ export function createTranslationRelayOutputOrchestrator(
         translationRelay: failedMeta,
       });
     } catch (error) {
+      if (!stillCurrent()) return;
       deps.log?.warn('translation relay output orchestration failed (fail-open)', {
         sessionId,
         clientId,
         error: error instanceof Error ? error.message : String(error),
       });
-      if (!deps.isCurrent || deps.isCurrent()) {
-        const failedMeta: MessageTranslationRelayMeta = {
-          direction: 'from-english',
-          status: 'failed',
-          targetLanguage: targetLocale,
-          originalText: replyText,
-          errorReason: 'unexpected_error',
-        };
-        deps.broadcastUpdate({
-          sessionId,
-          clientId,
-          role: 'assistant',
-          status: 'failed',
-          translationRelay: failedMeta,
-        });
-      }
+      const failedMeta: MessageTranslationRelayMeta = {
+        direction: 'from-english',
+        status: 'failed',
+        targetLanguage: targetLocale,
+        originalText: replyText,
+        errorReason: 'unexpected_error',
+      };
+      deps.broadcastUpdate({
+        sessionId,
+        clientId,
+        role: 'assistant',
+        status: 'failed',
+        translationRelay: failedMeta,
+      });
     } finally {
       inflightByKey.delete(dedupeKey);
     }

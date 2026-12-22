@@ -582,6 +582,7 @@ export function createInputQueue(deps) {
         noteHostTurnContinuationFailed: (id, generation) => coordinator.noteHostTurnContinuationFailed(id, generation),
       },
       isProfileHeld: () => profileHold !== null,
+      profileHoldGeneration: () => profileHoldGeneration,
       isCoordinatorErrorCurrent: (id, instance) => !states.get(id)?.persistenceError &&
         coordinator.getProjection(id).errorInstanceId === instance,
       publishCoordinatorProjection: (id, ownerStamp) => {

@@ -66,14 +66,13 @@ export function protectFencedCodeBlocks(text: string): ProtectedCodeBlocks {
             break;
           }
         }
-        if (closeIdx !== -1) {
-          const block = lines.slice(i, closeIdx + 1).join('\n');
-          const index = blocks.length;
-          blocks.push(block);
-          out.push(`${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`);
-          i = closeIdx + 1;
-          continue;
-        }
+        const endIdx = closeIdx === -1 ? lines.length - 1 : closeIdx;
+        const block = lines.slice(i, endIdx + 1).join('\n');
+        const index = blocks.length;
+        blocks.push(block);
+        out.push(`${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`);
+        i = endIdx + 1;
+        continue;
       }
     }
     out.push(line);
