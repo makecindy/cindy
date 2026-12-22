@@ -85,9 +85,9 @@ export class TaskInputActions {
     }
     const commands = await read('slash',async () => {
       const [builtin,skills,desktop] = await Promise.all([
-        agent === 'acp' ? Promise.resolve({success:true,commands:[]}) : this.call('maker:list-agent-commands',[agent,{sessionId:this.task}]),this.call('maker:list-agent-skills',[agent,{workingDir:dir,sessionId:this.task,forceReload:false}]),
+        agent === 'acp' ? Promise.resolve(undefined) : this.call('maker:list-agent-commands',[agent,{sessionId:this.task}]),this.call('maker:list-agent-skills',[agent,{workingDir:dir,sessionId:this.task,forceReload:false}]),
         this.call('maker:list-desktop-commands',[]).catch(() => undefined)]);
-      if (builtin?.success === false && skills?.success === false) throw unavailable();
+      if ((agent === 'acp' || builtin?.success === false) && skills?.success === false) throw unavailable();
       return mergeSlashCommands(list(builtin?.commands),list(skills?.skills),filterMobileDesktopCommands(list(desktop?.commands)));
     });
     this.ws.slashCommands = commands;

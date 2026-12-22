@@ -3774,6 +3774,81 @@ test('plugin engine tasks map acp away from built-in channels and keep engine-sp
   assert.equal((await ws.taskActions().modes()).plan, false);
 });
 
+test('acp slash completion fails without caching when skill lookup fails and keeps built-in engines unchanged', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#acp-slash-error');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'user' };
+  ws.taskRow = { id: 't-acp', workingDir: '/project', workspaceKind: 'project', agentKind: 'acp', providerId: 'acp-plugin:demo:eng-a', permissionMode: 'ask' };
+  ws.show({ device: 'h', task: 't-acp', taskTools: true, linked: true, agent: 'acp', provider: 'acp-plugin:demo:eng-a', permission: 'ask', taskDirectory: '/project' });
+  let skillCalls = 0;
+  let builtinCalls = 0;
+  let skillOutcome = () => ({ success: false, skills: [], error: 'scan failed' });
+  let builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+  let desktopOutcome = () => ({ success: true, commands: [{ kind: 'desktop', name: 'goal' }] });
+  ws.invoke = async (ch) => {
+    if (ch === 'maker:list-agent-commands') {
+      builtinCalls++;
+      return builtinOutcome();
+    }
+    if (ch === 'maker:list-agent-skills') {
+      skillCalls++;
+      return skillOutcome();
+    }
+    if (ch === 'maker:list-desktop-commands') return desktopOutcome();
+    assert.fail(`unexpected channel: ${ch}`);
+  };
+
+  const actions = ws.taskActions();
+  await assert.rejects(actions.palette('/'));
+  assert.equal(builtinCalls, 0);
+  assert.equal(skillCalls, 1);
+
+  skillOutcome = () => ({ success: true, skills: [{ kind: 'agent-skill', name: 'review', description: 'Review' }] });
+  const recovered = await actions.palette('/');
+  assert.equal(skillCalls, 2);
+  assert.ok(recovered.some((c) => c.title === '/review'));
+
+  ws.paletteCache = undefined;
+  skillOutcome = () => Promise.reject(Object.assign(new Error('offline'), { code: 'OFFLINE' }));
+  await assert.rejects(actions.palette('/'), (err) => err?.code === 'OFFLINE');
+  assert.equal(skillCalls, 3);
+
+  desktopOutcome = () => ({ success: true, commands: [] });
+  skillOutcome = () => ({ success: true, skills: [] });
+  assert.deepEqual(await actions.palette('/'), []);
+  assert.equal(skillCalls, 4);
+  assert.deepEqual(await actions.palette('/'), []);
+  assert.equal(skillCalls, 4);
+
+  for (const engine of ['claude-code', 'codex', 'pi']) {
+    ws.taskRow = { ...ws.taskRow, agentKind: engine };
+    ws.show({ agent: engine });
+    ws.paletteCache = undefined;
+    const beforeBuiltin = builtinCalls;
+    const beforeSkill = skillCalls;
+    builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+    skillOutcome = () => ({ success: false, skills: [] });
+    const builtInOnly = await ws.taskActions().palette('/');
+    assert.equal(builtinCalls, beforeBuiltin + 1);
+    assert.equal(skillCalls, beforeSkill + 1);
+    assert.ok(builtInOnly.some((c) => c.title === '/compact'));
+
+    ws.paletteCache = undefined;
+    builtinOutcome = () => ({ success: false, commands: [] });
+    skillOutcome = () => ({ success: false, skills: [] });
+    await assert.rejects(ws.taskActions().palette('/'));
+    assert.equal(builtinCalls, beforeBuiltin + 2);
+    assert.equal(skillCalls, beforeSkill + 2);
+    builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+    const retried = await ws.taskActions().palette('/');
+    assert.equal(builtinCalls, beforeBuiltin + 3);
+    assert.equal(skillCalls, beforeSkill + 3);
+    assert.ok(retried.some((c) => c.title === '/compact'));
+  }
+});
+
 test('shared task owner sending in an acp task succeeds while guest path and real permission denial stay intact', async t => {
   globalThis.harmonyPorts = {
     request: async (url) => {
