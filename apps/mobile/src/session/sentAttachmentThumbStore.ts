@@ -58,6 +58,8 @@ const listeners = new Set<() => void>();
 let version = 0;
 let cachedDocDir: string | null = null;
 let hydratePromise: Promise<void> | null = null;
+let indexUnread = false;
+let indexRetry: Promise<void> | null = null;
 let fileSeq = 0;
 let persistQueue: Promise<void> = Promise.resolve();
 
@@ -128,13 +130,15 @@ export function ensureSentAttachmentThumbsHydrated(
 
 async function hydrateInternal(deps: SentAttachmentThumbFsDeps): Promise<void> {
   cachedDocDir = await deps.documentDirectory().catch(() => null);
-  const raw = await AsyncStorage.getItem(STORAGE_KEY).catch(() => null);
-  const keep = parseStoredEntries(raw);
-  for (const [ossRef, entry] of keep) {
-    if (!entries.has(scopedKey(entry.accountKey, ossRef))) rememberEntry(ossRef, entry);
-  }
+  const raw = await AsyncStorage.getItem(STORAGE_KEY).catch(() => undefined);
+  const retrying = indexUnread;
+  indexUnread = raw === undefined || (retrying && raw === null);
+  if (indexUnread) return;
+  const recent = [...entries];
+  for (const [ossRef, entry] of parseStoredEntries(raw ?? null)) rememberEntry(ossRef, entry);
+  for (const [key, entry] of recent) rememberEntry((JSON.parse(key) as [string, string])[1], entry);
   const dir = thumbDir();
-  if (dir) {
+  if (dir && !retrying) {
     const kept = new Set([...entries.values()].map((entry) => entry.file));
     const names = await deps.readDirectory(dir).catch(() => [] as string[]);
     for (const name of names) {
@@ -160,6 +164,7 @@ export async function registerSentAttachmentThumb(
   if (!current()) return;
   try {
     await ensureSentAttachmentThumbsHydrated(deps);
+    if (indexUnread) await (indexRetry ??= hydrateInternal(deps).finally(() => { indexRetry = null; }));
     if (!current() || entries.has(scopedKey(owner.accountKey, ossRef))) return;
     const dir = thumbDir();
     if (!dir) return;
@@ -280,6 +285,7 @@ function parseStoredEntries(raw: string | null): Array<[string, ThumbEntry]> {
 }
 
 function schedulePersist(): void {
+  if (indexUnread) return;
   const snapshot = [...entries.entries()].map(([key, entry]) => ({
     ossRef: (JSON.parse(key) as [string, string])[1],
     accountKey: entry.accountKey,
@@ -305,6 +311,8 @@ export const __testing = {
     version = 0;
     cachedDocDir = null;
     hydratePromise = null;
+    indexUnread = false;
+    indexRetry = null;
     fileSeq = 0;
     persistQueue = Promise.resolve();
   },

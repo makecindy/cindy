@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
 import { buildAttachmentOssRef, buildPeerAttachmentRef } from '@cindy/device-link';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { resolveMobileRemoteMedia } from '@/session/remoteMedia';
 import { collectMobileMessageAttachmentPayloads } from '@/session/messageGallery';
 import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
@@ -243,6 +244,97 @@ describe('sentAttachmentThumbStore', () => {
     await __testing.flushPersist();
     const parsed = JSON.parse(storage.get(__testing.storageKey)!) as Array<{ ossRef: string }>;
     expect(parsed.map((entry) => entry.ossRef)).toEqual([OSS_REF, OSS_REF_2]);
+  });
+
+  describe('索引读取失败', () => {
+    const readError = new Error('Row too big to fit into CursorWindow');
+
+    async function setupSavedImage() {
+      const files = new Set<string>();
+      const { deps } = makeFsDeps({
+        copy: async (_from, to) => { files.add(to); },
+        remove: async (uri) => { files.delete(uri); },
+        readDirectory: async (dir) => [...files].map((uri) => uri.slice(dir.length + 1)),
+      });
+      const restart = async () => {
+        await __testing.flushPersist();
+        __testing.reset();
+        await ensureSentAttachmentThumbsHydrated(deps);
+      };
+      await registerSentAttachmentThumb(OSS_REF, 'file:///cache/old.png', deps);
+      const oldUri = getSentAttachmentThumbUri(OSS_REF)!;
+      return { deps, files, oldUri, restart };
+    }
+
+    it('重启时读取失败不删副本，下次读取正常后仍可用', async () => {
+      const { files, oldUri, restart } = await setupSavedImage();
+      vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(readError);
+      await restart();
+      expect(files.has(oldUri)).toBe(true);
+
+      await restart();
+      expect(files.has(oldUri)).toBe(true);
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+    });
+
+    it.each([
+      ['一直报错', () => Promise.reject(readError)],
+      ['重读返回空值', () => Promise.resolve(null)],
+    ])('%s时发新图不覆盖旧索引，重启后旧图仍在', async (_name, retryRead) => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(readError).mockImplementationOnce(retryRead);
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).not.toBeNull();
+
+      await restart();
+      expect(files.has(oldUri)).toBe(true);
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+    });
+
+    it('发图时重读成功，之前和这次的新图都与旧图一起保留', async () => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      const thirdRef = 'cindy-oss-attach://m/ghi789';
+      vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(readError).mockRejectedValueOnce(readError);
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
+      await registerSentAttachmentThumb(thirdRef, 'file:///cache/next.png', deps);
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+
+      await restart();
+      for (const ref of [OSS_REF, OSS_REF_2, thirdRef]) {
+        expect(files.has(getSentAttachmentThumbUri(ref)!)).toBe(true);
+      }
+    });
+
+    it('旧索引已满时重读成功，优先保留刚发的图', async () => {
+      const { accountKey } = getMobileAuthOwner();
+      storage.set(__testing.storageKey, JSON.stringify(Array.from({ length: 256 }, (_, index) => (
+        { ossRef: `cindy-oss-attach://m/old-${index}`, file: `thumb-${index}.png`, at: index, accountKey }
+      ))));
+      const { deps } = makeFsDeps();
+      vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(readError).mockRejectedValueOnce(readError);
+      await registerSentAttachmentThumb(OSS_REF, 'file:///cache/new.png', deps);
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/next.png', deps);
+      expect(getSentAttachmentThumbUri(OSS_REF)).not.toBeNull();
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).not.toBeNull();
+      expect(getSentAttachmentThumbUri('cindy-oss-attach://m/old-255')).not.toBeNull();
+    });
+
+    it('同时发两张图只重读一次，且不删正在保存的副本', async () => {
+      const { deps, files, restart } = await setupSavedImage();
+      const inProgress = `${THUMB_DIR}/thumb-in-progress.png`;
+      files.add(inProgress);
+      vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(readError);
+      await restart();
+      vi.mocked(AsyncStorage.getItem).mockClear();
+      await Promise.all([
+        registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps),
+        registerSentAttachmentThumb('cindy-oss-attach://m/ghi789', 'file:///cache/next.png', deps),
+      ]);
+      expect(AsyncStorage.getItem).toHaveBeenCalledTimes(1);
+      expect(files.has(inProgress)).toBe(true);
+    });
   });
 
   it('损坏的持久化内容按空映射处理', async () => {
