@@ -104,12 +104,12 @@ export function RemoteMediaPlayerWebView({
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
-      if (state !== 'active') {
+      if (state === 'background') {
         lifecycleRef.current.onBackground();
         stopPlaybackAndLoading();
         return;
       }
-      if (lifecycleRef.current.consumeReloadOnActive()) {
+      if (state === 'active' && lifecycleRef.current.consumeReloadOnActive()) {
         setReloadGeneration(generation => generation + 1);
       }
     });

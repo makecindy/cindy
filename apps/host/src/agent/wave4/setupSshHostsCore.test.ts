@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import fsSync, { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +9,7 @@ import type { SetupSnapshotSshHost } from '@cindy/device-link';
 import { createProfileHostKeyStore } from '../../../../desktop/src/main/remote-ssh/profileHostKeyStore.js';
 import { createSshKeyOperations } from '../../../../desktop/src/main/remote-ssh/sshKeyOperationsCore.js';
 import { assembleSshDirectoryOperations } from '../../assembly/ssh-directory-operations-stage5.js';
-import { createSetupSshHostWriter } from './setupSshHostsCore.js';
+import { createSetupSshHostWriter, setupSshKeyGenerator } from './setupSshHostsCore.js';
 
 const SOURCE_KEY = 'SHA256:' + 'A'.repeat(43);
 const TARGET_KEY = 'SHA256:' + 'B'.repeat(43);
@@ -293,4 +293,51 @@ test('setup SSH on Host generates the key through the Host key boundary and writ
   await assert.rejects(retired.writer.generateSshKey(), /retired/);
   assert.deepEqual([retired.state.keys, retired.state.loads], [0, 0]);
   await assert.rejects(fs.access(path.join(retired.ssh, 'cindy')));
+});
+
+async function keyHome(t: TestContext) {
+  const homeDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'setup-ssh-key-')));
+  t.after(() => fs.rm(homeDir, { recursive: true, force: true }));
+  return homeDir;
+}
+
+test('setup SSH key generation on Host writes the same ed25519 key Desktop writes and returns only its public half', { timeout: 20_000 }, async t => {
+  const homeDir = await keyHome(t);
+  const key = await setupSshKeyGenerator(homeDir)(() => {});
+  const ssh = path.join(homeDir, '.ssh');
+  assert.equal(key.privateKeyPath, path.join(ssh, 'cindy'));
+  assert.match(key.publicKey, /^ssh-ed25519 \S+ cindy-setup@\S+$/);
+  assert.deepEqual(Object.keys(key).sort(), ['privateKeyPath', 'publicKey']);
+  const secret = await fs.readFile(key.privateKeyPath, 'utf8');
+  assert.ok(!JSON.stringify(key).includes(secret.split('\n')[1]!));
+  if (process.platform !== 'win32') {
+    assert.equal((await fs.stat(key.privateKeyPath)).mode & 0o777, 0o600);
+    assert.equal((await fs.stat(ssh)).mode & 0o777, 0o700);
+  }
+});
+
+test('setup SSH key generation on Host never overwrites an existing key and refuses when the name is taken', { timeout: 20_000 }, async t => {
+  const homeDir = await keyHome(t);
+  const ssh = path.join(homeDir, '.ssh');
+  await fs.mkdir(ssh, { mode: 0o700 });
+  await fs.writeFile(path.join(ssh, 'cindy'), 'existing private', { mode: 0o600 });
+  await fs.writeFile(path.join(ssh, 'cindy.pub'), 'existing public');
+  const key = await setupSshKeyGenerator(homeDir)(() => {});
+  assert.equal(key.privateKeyPath, path.join(ssh, 'cindy-1'));
+  assert.deepEqual([await fs.readFile(path.join(ssh, 'cindy'), 'utf8'), await fs.readFile(path.join(ssh, 'cindy.pub'), 'utf8')],
+    ['existing private', 'existing public']);
+  let checks = 0;
+  await assert.rejects(setupSshKeyGenerator(homeDir)(() => {
+    if (++checks === 3) return void fsSync.writeFileSync(path.join(ssh, 'cindy-2'), 'raced');
+  }), /SSH key name was taken/);
+  assert.equal(await fs.readFile(path.join(ssh, 'cindy-2'), 'utf8'), 'raced');
+});
+
+test('setup SSH key generation on Host writes nothing once the writer lease is lost', { timeout: 20_000 }, async t => {
+  const homeDir = await keyHome(t);
+  await assert.rejects(setupSshKeyGenerator(homeDir)(() => { throw new Error('lease lost'); }), /lease lost/);
+  assert.equal(fsSync.existsSync(path.join(homeDir, '.ssh')), false);
+  let checks = 0;
+  await assert.rejects(setupSshKeyGenerator(homeDir)(() => { if (++checks === 3) throw new Error('lease lost'); }), /lease lost/);
+  assert.deepEqual(await fs.readdir(path.join(homeDir, '.ssh')).catch(() => []), []);
 });
