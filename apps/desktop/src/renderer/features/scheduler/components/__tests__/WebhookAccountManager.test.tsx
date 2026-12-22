@@ -38,6 +38,38 @@ beforeEach(() => {
   } } } });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+it('edits only the custom signature and restores it within the current edit', () => {
+  const onFormatChange = vi.fn();
+  const onSignedChange = vi.fn();
+  const format = { version: 1, fields: { event: [{ header: 'x-event' }] }, ping: ['ping'],
+    signature: { type: 'token', header: 'x-custom-token' } };
+  const unsigned = { ...format, signature: null };
+  const editor = (formatText: string) => <MemoryRouter>
+    <WebhookSourceFields preset="custom" signed formatText={formatText} events=""
+      onEventsChange={vi.fn()} onPresetChange={vi.fn()} onSignedChange={onSignedChange} onFormatChange={onFormatChange} />
+  </MemoryRouter>;
+  const label = messages.scheduler.editor.webhook;
+  const toggle = () => screen.getByRole('switch', { name: label.signedLabel });
+  const view = render(editor(JSON.stringify(format)));
+  fireEvent.click(screen.getByRole('button', { name: messages.routines.advancedSettings }));
+  fireEvent.click(toggle());
+  expect(JSON.parse(onFormatChange.mock.lastCall![0])).toEqual(unsigned);
+  view.rerender(editor(JSON.stringify(unsigned)));
+  expect(screen.getByText(label.unsignedWarning)).toBeTruthy();
+  expect(toggle().getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(toggle());
+  expect(JSON.parse(onFormatChange.mock.lastCall![0])).toEqual(format);
+  view.rerender(editor('{'));
+  expect(toggle().hasAttribute('disabled')).toBe(true);
+  expect(onSignedChange).not.toHaveBeenCalled();
+  view.unmount();
+  render(editor(JSON.stringify(unsigned)));
+  fireEvent.click(toggle());
+  expect(JSON.parse(onFormatChange.mock.lastCall![0])).toEqual({
+    ...format, signature: expect.objectContaining({ type: 'hmac', algorithm: 'sha256' }),
+  });
+});
+
 const element = () => <MemoryRouter><WebhookAccountManager /></MemoryRouter>;
 async function open() {
   fireEvent.click(await screen.findByRole('button', { name: '管理' }));

@@ -27,6 +27,7 @@ export default {
   },
   cases: { 'gitlab-plugin-project': { about: '装了 GitLab 插件：整个项目默认「通过 GitLab 插件」，填项目、勾事件，不需要 Webhook' },
     'gitlab-plugin-issue': { about: '装了 GitLab 插件：指定 Issue 默认通过插件，条件多「有新评论」' }, 'gitlab-mr': { about: 'GitLab 指定 MR：粘贴链接，状态变化才运行，自动打开定时检查' }, 'gitlab-issue': { about: 'GitLab 指定 Issue：#编号 / 链接，需要选签名方式' }, 'single-issue': { about: '同一个输入框填 owner/repo#7，识别为 Issue 后条件换成 Issue 的选项' }, 'single-pr': { about: '在「事件」的 GitHub 里选择「指定 PR」并配置定时补查' }, 'script-settings': { about: '现有脚本能力选择器分别显示成员与用量读取及完整范围说明' },
+    'custom-signature': { about: '自定义 Webhook 关闭验证后显示无签名风险，重新开启时恢复规则' },
     default: { about: 'Webhook → 手动 → 定时 → Webhook，弹窗及触发选择器不跳动' },
     create: { about: '新建表单使用相同的稳定切换布局' },
     scrolled: { about: '小窗口滚动后切换触发方式，配置区收起不拉回滚动位置', viewport: { width: 780, height: 620 } },
@@ -42,6 +43,17 @@ export default {
     await page.getByRole('button', { name: label, exact: true }).waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'custom-signature') {
+      await page.getByRole('combobox', { name: await ui.t('scheduler.editor.webhook.sourceLabel'), exact: true }).click();
+      await page.getByRole('option', { name: await ui.t('scheduler.editor.webhook.sourceCustom'), exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('routines.advancedSettings'), exact: true }).click();
+      const toggle = page.getByRole('switch', { name: await ui.t('scheduler.editor.webhook.signedLabel') });
+      await toggle.click();
+      await page.getByText(await ui.t('scheduler.editor.webhook.unsignedWarning')).waitFor();
+      assert.equal(await toggle.isChecked(), false);
+      await toggle.evaluate(el => el.scrollIntoView({ block: 'center' }));
+      return;
+    }
     if (ui.case === 'gitlab-plugin-project' || ui.case === 'gitlab-plugin-issue') {
       await page.getByRole('radio', { name: await ui.t('scheduler.editor.trigger.event'), exact: true }).click();
       await page.getByRole('combobox', { name: await ui.t('scheduler.editor.webhook.sourceLabel'), exact: true }).click();

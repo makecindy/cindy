@@ -611,7 +611,7 @@ export function webhookSourceFormFields(
   };
 }
 
-export function parseWebhookFormatText(text: string | undefined): ScheduleWebhookSource | null {
+export function parseWebhookFormatText(text: string | undefined): Extract<ScheduleWebhookSource, { preset: 'custom' }> | null {
   let value: unknown;
   try {
     value = JSON.parse(text ?? '');
