@@ -37,49 +37,25 @@ import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
-function validDefaultEffort(
-  efforts: readonly PluginEngineEffort[] | undefined,
-  candidate: PluginEngineEffort | undefined,
-): PluginEngineEffort | undefined {
-  return efforts?.length && candidate && isPluginEngineEffort(candidate) && efforts.includes(candidate)
-    ? candidate
-    : undefined;
-}
-
 function engineModels(harness: PluginHarness): PluginEngineView['models'] {
   if (harness.models?.length) {
-    const cachedById = harness.models.some((model) => !model.efforts?.length)
-      ? new Map(getCachedPluginHarnessModels(harness.key).map((model) => [model.id, model]))
-      : null;
-    return harness.models.map((model) => {
-      const hasPublishedEfforts = Boolean(model.efforts?.length);
-      const cached = hasPublishedEfforts ? undefined : cachedById?.get(model.id);
-      const efforts = hasPublishedEfforts
-        ? [...model.efforts!]
-        : cached?.efforts?.length ? [...cached.efforts] : undefined;
-      const defaultEffort = validDefaultEffort(efforts, hasPublishedEfforts ? model.defaultEffort : cached?.defaultEffort);
-      return {
-        id: model.id,
-        displayName: model.name,
-        ...(model.description ? { description: model.description } : {}),
-        ...(model.group ? { group: model.group } : {}),
-        ...(efforts ? { efforts } : {}),
-        ...(defaultEffort ? { defaultEffort } : {}),
-      };
-    });
-  }
-  return getCachedPluginHarnessModels(harness.key).map((model) => {
-    const efforts = model.efforts?.length ? [...model.efforts] : undefined;
-    const defaultEffort = validDefaultEffort(efforts, model.defaultEffort);
-    return {
+    return publishedModelsWithDiscoveredEfforts(harness.key, harness.models).map((model) => ({
       id: model.id,
-      displayName: model.displayName,
+      displayName: model.name,
       ...(model.description ? { description: model.description } : {}),
       ...(model.group ? { group: model.group } : {}),
-      ...(efforts ? { efforts } : {}),
-      ...(defaultEffort ? { defaultEffort } : {}),
-    };
-  });
+      ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
+      ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+    }));
+  }
+  return getCachedPluginHarnessModels(harness.key).map((model) => ({
+    id: model.id,
+    displayName: model.displayName,
+    ...(model.description ? { description: model.description } : {}),
+    ...(model.group ? { group: model.group } : {}),
+    ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
+    ...(validDefaultEffort(model.efforts, model.defaultEffort) ? { defaultEffort: model.defaultEffort } : {}),
+  }));
 }
 
 export function pluginEngineModelsOf(harness: PluginHarness): PluginEngineView['models'] {
@@ -95,6 +71,34 @@ function withoutSettingsDetails(view: PluginEngineView): PluginEngineView {
   delete offered.modelEfforts;
   delete offered.reportedModelDetails;
   return offered;
+}
+
+function validDefaultEffort(
+  efforts: readonly PluginEngineEffort[] | undefined,
+  candidate: PluginEngineEffort | undefined,
+): PluginEngineEffort | undefined {
+  return efforts?.length && candidate && isPluginEngineEffort(candidate) && efforts.includes(candidate)
+    ? candidate
+    : undefined;
+}
+
+function publishedModelsWithDiscoveredEfforts(
+  key: string,
+  published: NonNullable<PluginHarness['models']>,
+): NonNullable<PluginHarness['models']> {
+  const discovered = published.some((model) => !model.efforts?.length)
+    ? new Map(getCachedPluginHarnessModels(key).map((model) => [model.id, model]))
+    : null;
+  return published.map((model) => {
+    const source = model.efforts?.length ? model : discovered?.get(model.id);
+    const { efforts: _efforts, defaultEffort: _defaultEffort, ...base } = model;
+    const defaultEffort = validDefaultEffort(source?.efforts, source?.defaultEffort);
+    return {
+      ...base,
+      ...(source?.efforts?.length ? { efforts: [...source.efforts] } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
+    };
+  });
 }
 
 const AGENT_MODE_NAMES: Record<NonNullable<PluginHarness['modes']>[number], string> = {
