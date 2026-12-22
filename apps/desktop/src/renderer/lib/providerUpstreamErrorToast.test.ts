@@ -99,6 +99,19 @@ describe('handleProviderUpstreamError', () => {
     expect(toastMocks.warning).not.toHaveBeenCalled();
   });
 
+  it('shows guidance only for an explicit input count rejection without copying upstream details', () => {
+    mountForeground('fg-session');
+    const detail = JSON.stringify({ error: { message: 'Invalid input: Maximum of 48 items allowed in input.', id: 'private-note' } });
+    handleProviderUpstreamError(makePayload({ code: 'UNKNOWN', status: 400, detail }));
+    expect(toastMocks.error).toHaveBeenLastCalledWith('OpenAI-Codex: chat.errorBanner.inputItemLimit');
+    handleProviderUpstreamError(makePayload({ code: 'WIRE_INCOMPATIBLE', status: 400, detail }));
+    expect(toastMocks.error).toHaveBeenLastCalledWith('OpenAI-Codex: chat.errorBanner.inputItemLimit');
+    handleProviderUpstreamError(makePayload({ code: 'UNKNOWN', status: 400, detail: 'Invalid request' }));
+    expect(toastMocks.error).toHaveBeenLastCalledWith('OpenAI-Codex: providerError.UNKNOWN');
+    handleProviderUpstreamError(makePayload({ code: 'AUTH_INVALID', status: 401, detail }));
+    expect(toastMocks.error).toHaveBeenLastCalledWith('OpenAI-Codex: providerError.AUTH_INVALID');
+  });
+
   it('suppresses retryable 5xx responses (500/502/503/504/529) even for the foreground session', () => {
     mountForeground('fg-session');
     for (const [status, code] of [
