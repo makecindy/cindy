@@ -263,13 +263,11 @@ function recordObservedLocations(
   for (const agentDeviceId of snapshot) {
     const routeKey = modelCatalogKey(agentDeviceId, taskDeviceId);
     if (!routeKey || !parseModelCatalogKey(routeKey)) continue;
-    if (previous !== undefined) {
-      if (!previous.has(agentDeviceId)) {
-        clearRouteInState(state, routeKey);
-      }
-      continue;
+    if (previous !== undefined && !previous.has(agentDeviceId)) {
+      clearRouteInState(state, routeKey);
+    } else {
+      clearAbsenceInState(state, routeKey);
     }
-    clearAbsenceInState(state, routeKey);
   }
 }
 

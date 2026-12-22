@@ -1026,4 +1026,98 @@ describe('unavailable routed share negative caching and recovery', () => {
       offAccess();
     }
   });
+
+  it.each(['complete', 'degraded'] as const)(
+    'clears landed and fences in-flight absence refusals on unchanged %s locations while preserving access refusals',
+    async (mode) => {
+      const host = 'task-host';
+      const accessSource = `share:unchanged-access-${mode}`;
+      const absenceSource = `share:unchanged-absence-${mode}`;
+      const routeAccess = modelCatalogKey(accessSource, host)!;
+      const routeAbsence = modelCatalogKey(absenceSource, host)!;
+      const owner = getDataOwnerGeneration();
+      const applyLocations = (sources: readonly string[]) => {
+        if (mode === 'complete') setControlledLocationsAuthority(owner, host, new Set(sources));
+        else noteControlledLocationsDiscovered(owner, host, new Set(sources));
+      };
+      const accessDenied = new Error('[PROVIDER_ACCESS_DENIED] access denied');
+      const sourceUnavailable = new Error('[PRECONDITION_FAILED] Model source is unavailable on the task computer');
+
+      setControlledLocationsAuthority(owner, host, new Set([accessSource, absenceSource]));
+      noteRoutedCatalogRefusal(captureRoutedCatalogReadTicket(routeAccess), accessDenied);
+      noteRoutedCatalogRefusal(captureRoutedCatalogReadTicket(routeAbsence), sourceUnavailable);
+      expect(isRoutedCatalogNegativelyCached(routeAccess)).toBe(true);
+      expect(isRoutedCatalogNegativelyCached(routeAbsence)).toBe(true);
+
+      applyLocations([accessSource, absenceSource]);
+      expect(isRoutedCatalogNegativelyCached(routeAbsence)).toBe(false);
+      expect(isRoutedCatalogNegativelyCached(routeAccess)).toBe(true);
+
+      clearRoutedCatalogNegativeCacheForTaskDevice(host);
+      setControlledLocationsAuthority(owner, host, new Set([accessSource, absenceSource]));
+
+      const holdAbsence = deferred();
+      const holdAccess = deferred();
+      let absenceCalls = 0;
+      let accessCalls = 0;
+      const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+          const request = args[0] as { agentDeviceId?: string; channel?: string };
+          if (request?.agentDeviceId === absenceSource) {
+            absenceCalls += 1;
+            if (absenceCalls === 1) {
+              await holdAbsence.promise;
+              throw sourceUnavailable;
+            }
+            return request.channel === 'maker:provider:list'
+              ? { providers: [{ id: `recovered-${mode}`, name: 'Recovered', connected: true, agents: ['codex'], models: { codex: [] } }] }
+              : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+          }
+          if (request?.agentDeviceId === accessSource) {
+            accessCalls += 1;
+            if (accessCalls === 1) {
+              await holdAccess.promise;
+              throw accessDenied;
+            }
+            throw accessDenied;
+          }
+        }
+        return channel === 'maker:provider:list'
+          ? { providers: [] }
+          : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+      });
+      vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+      const offAbsence = providers.subscribeDeviceProviders(routeAbsence, () => {});
+      const offAccess = providers.subscribeDeviceProviders(routeAccess, () => {});
+      try {
+        const pendingAbsence = providers.prefetchDeviceProviders(routeAbsence);
+        const pendingAccess = providers.prefetchDeviceProviders(routeAccess);
+        await vi.waitFor(() => {
+          expect(absenceCalls).toBe(1);
+          expect(accessCalls).toBe(1);
+        });
+
+        applyLocations([accessSource, absenceSource]);
+
+        holdAbsence.resolve();
+        holdAccess.resolve();
+        await Promise.all([pendingAbsence, pendingAccess]);
+
+        expect(isRoutedCatalogNegativelyCached(routeAbsence)).toBe(false);
+        expect(isRoutedCatalogNegativelyCached(routeAccess)).toBe(true);
+
+        await refreshRemoteCatalogSnapshot(absenceSource);
+        expect(providers.getCachedDeviceProviders(routeAbsence)?.providers[0]?.id).toBe(`recovered-${mode}`);
+
+        const accessBeforePoll = accessCalls;
+        await refreshRemoteCatalogSnapshot(accessSource);
+        expect(accessCalls).toBe(accessBeforePoll);
+      } finally {
+        holdAbsence.resolve();
+        holdAccess.resolve();
+        offAbsence();
+        offAccess();
+      }
+    },
+  );
 });
