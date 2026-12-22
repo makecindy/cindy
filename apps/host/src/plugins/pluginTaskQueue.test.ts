@@ -221,7 +221,7 @@ async function setup(t: TestContext) {
   };
   const common = { pluginId, client: dbClient, readSession, modelRouteSources };
   const create = () => preparePluginTaskCreation({
-    ...common, check: execution.capture(), execution,
+    ...common, check: execution.capture(), execution, getGhost: () => null,
     request: { type: 'tasks-request', kind: 'create', title: 'Local', requestKey: 'create-local', route },
   })();
   const { taskId, revision } = await create();

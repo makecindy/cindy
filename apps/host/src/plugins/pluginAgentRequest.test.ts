@@ -347,7 +347,7 @@ test('a card click lets the plugin continue its task once through the Host queue
 
   const second = await f.click(target);
   const fork = await f.agent({ userActionToken: second, mode: 'fork', title: 'Elsewhere' }) as { ok: boolean; errorCode?: string };
-  assert.deepEqual([fork.ok, fork.errorCode], [false, 'HOST_NOT_READY']);
+  assert.deepEqual([fork.ok, fork.errorCode], [false, 'FORK_FAILED']);
   assert.deepEqual(await f.agent({ userActionToken: second, userMessage: 'again' }),
     { ok: true, sessionId: target, mode: 'continue', disposition: 'queued' });
   assert.equal(f.queue.hasPendingQueuedWork(target), true);

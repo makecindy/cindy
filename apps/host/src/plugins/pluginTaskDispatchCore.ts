@@ -108,6 +108,7 @@ export function createPluginTaskDispatch() {
     readSession(id: string): Promise<PluginTaskView | null>;
     readLiveSession: PluginTaskServiceDeps['readLiveSession'];
     modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
+    scheduleAutoTitle?(taskId: string, text: string, assertCurrent: () => void): void;
   }) {
     const { request, pluginId, client, queue } = input;
     if (request.lane !== undefined || (request.kind === 'send' && (request.relay !== undefined
@@ -141,6 +142,13 @@ export function createPluginTaskDispatch() {
       },
       readPermissionMode: () => clampPluginTaskPermissionMode(config.permissionMode),
       readModelPreference: () => config,
+      ...(input.scheduleAutoTitle ? {
+        scheduleAutoTitle(id: string, taskId: string, text: string) {
+          check();
+          if (id !== pluginId) unavailable();
+          input.scheduleAutoTitle!(taskId, text, input.check);
+        },
+      } : {}),
       createSession: unavailable,
       readLiveSession: input.readLiveSession,
       async readSession(id) {
