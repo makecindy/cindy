@@ -4432,6 +4432,11 @@
         "unsupported": "此平台暫不支援自動安裝，可透過手動設定連線 llama.cpp。",
         "failed": "操作未完成，請檢查網路和可用磁碟空間後重試。",
         "invalid": "請輸入 owner/model-GGUF 格式的儲存庫名稱並選擇 GGUF 檔案。",
+        "downloadError": {
+          "incomplete": "模型儲存庫中的分片不完整，請選擇其他版本或模型。",
+          "checksum": "下載的模型檔案驗證未通過，請重試。若仍失敗，請選擇其他版本。",
+          "unavailable": "暫時無法取得這個模型的檔案資訊，請稍後重試，或選擇其他模型。"
+        },
         "progress": {
           "install": "正在安裝 llama.cpp…",
           "download": "正在下載模型…",

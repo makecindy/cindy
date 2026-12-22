@@ -4478,6 +4478,11 @@
         "unsupported": "Pemasangan otomatis tidak tersedia di platform ini. Gunakan koneksi llama.cpp yang dikonfigurasi secara manual.",
         "failed": "Operasi tidak selesai. Periksa jaringan dan ruang disk yang tersedia, lalu coba lagi.",
         "invalid": "Masukkan repositori dengan format owner/model-GGUF dan pilih berkas GGUF.",
+        "downloadError": {
+          "incomplete": "Beberapa bagian model ini tidak tersedia di repositori. Pilih versi atau model lain.",
+          "checksum": "Berkas model yang diunduh gagal diverifikasi. Coba lagi, atau pilih versi lain jika tetap gagal.",
+          "unavailable": "Informasi berkas model ini tidak dapat diperoleh. Coba lagi nanti, atau pilih model lain."
+        },
         "progress": {
           "install": "Sedang memasang llama.cpp…",
           "download": "Sedang mengunduh model…",

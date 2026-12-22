@@ -4562,6 +4562,11 @@
         "unsupported": "A instalação automática está indisponível nesta plataforma. Use uma conexão com o llama.cpp configurada manualmente.",
         "failed": "Não foi possível concluir a operação. Verifique sua rede e o espaço disponível em disco e tente novamente.",
         "invalid": "Informe um repositório no formato owner/model-GGUF e selecione um arquivo GGUF.",
+        "downloadError": {
+          "incomplete": "Faltam partes deste modelo no repositório. Escolha outra versão ou outro modelo.",
+          "checksum": "O arquivo do modelo baixado não passou na verificação. Tente novamente ou escolha outra versão se continuar falhando.",
+          "unavailable": "Não foi possível obter as informações dos arquivos deste modelo. Tente novamente mais tarde ou escolha outro modelo."
+        },
         "progress": {
           "install": "Instalando llama.cpp…",
           "download": "Baixando modelo…",

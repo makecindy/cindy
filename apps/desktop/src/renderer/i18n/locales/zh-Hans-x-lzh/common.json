@@ -4432,6 +4432,11 @@
         "unsupported": "此平台暂不支持自动安装，可经手动设置连 llama.cpp。",
         "failed": "操作未竟，请察网络与可用磁盘空间后再试。",
         "invalid": "请输 owner/model-GGUF 格式之仓库名，并择 GGUF 卷。",
+        "downloadError": {
+          "incomplete": "模型仓库之分片未全，请另择版本或模型。",
+          "checksum": "所取模型卷校验未合，请再试。若仍未成，请另择版本。",
+          "unavailable": "此模型之卷讯暂不可得，请稍后再试，或另择模型。"
+        },
         "progress": {
           "install": "方装 llama.cpp…",
           "download": "方取下模型…",

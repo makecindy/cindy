@@ -4492,6 +4492,11 @@
         "unsupported": "Die automatische Installation ist auf dieser Plattform nicht verfügbar. Verwende eine manuell konfigurierte llama.cpp-Verbindung.",
         "failed": "Der Vorgang konnte nicht abgeschlossen werden. Prüfe deine Netzwerkverbindung und den verfügbaren Speicherplatz und versuche es erneut.",
         "invalid": "Gib ein Repository im Format owner/model-GGUF ein und wähle eine GGUF-Datei aus.",
+        "downloadError": {
+          "incomplete": "Im Modell-Repository fehlen Teile dieses Modells. Wähle eine andere Version oder ein anderes Modell.",
+          "checksum": "Die heruntergeladene Modelldatei hat die Prüfung nicht bestanden. Versuche es erneut oder wähle eine andere Version, wenn der Fehler bestehen bleibt.",
+          "unavailable": "Die Dateiinformationen dieses Modells konnten nicht abgerufen werden. Versuche es später erneut oder wähle ein anderes Modell."
+        },
         "progress": {
           "install": "llama.cpp wird installiert…",
           "download": "Modell wird heruntergeladen…",
