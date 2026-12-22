@@ -2301,6 +2301,28 @@ describe('plugin engine account pool', () => {
     expect(readPluginEngineBinding(ENGINE, 'task:original')).toBeUndefined();
   });
 
+  it('refreshes expired account-only models before selection without probing declared or fresh choices', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(B, { state: 'signed-in', models: ['neon'] });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    const read = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
+    const reported = () => listPluginEnginePoolSources(PROVIDER)?.find(source => source.id === B)?.supportedModelIds;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      await warmPluginEnginePoolAccounts(PROVIDER, 'hydrogen');
+      expect(read).not.toHaveBeenCalled();
+      expect(reported()).toBeUndefined();
+      await warmPluginEnginePoolAccounts(PROVIDER, 'neon');
+      expect(reported()).toEqual(new Set(['neon']));
+      read.mockClear();
+      await warmPluginEnginePoolAccounts(PROVIDER, 'neon');
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refreshes an expired bound account before excluding the only account offering Neon', async () => {
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
     h.status.set(A, { state: 'signed-in', models: ['hydrogen', 'neon'] });
@@ -2359,6 +2381,22 @@ describe('plugin engine account pool', () => {
       .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
     expect(rebuild).toHaveBeenCalledOnce();
     expect(readPluginEngineBinding(ENGINE, 'task:disconnect')?.accountId).toBe(A);
+  });
+
+  it('keeps an unstarted binding if access is revoked before the replacement write', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', models: ['hydrogen'] });
+    h.status.set(B, { state: 'signed-in', models: ['neon'] });
+    await writePluginEngineBindings(ENGINE, ['task:revoked'], A, PROVIDER);
+    const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen', sdkSessionId: null };
+    let current = true;
+    const deps = {
+      isRunning: () => false,
+      rebuild: async () => { current = false; },
+      assertSelectionCurrent: () => { if (!current) throw new Error('access revoked'); },
+    };
+    await expect(preparePluginEngineModelSwitch('revoked', row, 'neon', deps)).rejects.toThrow('access revoked');
+    expect(readPluginEngineBinding(ENGINE, 'task:revoked')?.accountId).toBe(A);
   });
 
   it('rebuilds a bound task once on the account reporting the extra model and retains the old native binding', async () => {

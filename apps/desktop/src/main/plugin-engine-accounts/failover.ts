@@ -28,6 +28,7 @@ export interface PluginEngineFailoverSession {
 }
 
 export interface PluginEngineFailoverDeps {
+  assertSelectionCurrent?: () => void;
   readSession(id: string): Promise<PluginEngineFailoverSession | null>;
   isRunning(id: string): boolean;
   rebuild(id: string, assertCurrent: () => void): Promise<void>;
@@ -66,7 +67,7 @@ async function handOff(
   sessionId: string,
   row: PluginEngineFailoverSession,
   task: TaskAccount,
-  deps: Pick<PluginEngineFailoverDeps, 'isRunning' | 'rebuild' | 'log'>,
+  deps: Pick<PluginEngineFailoverDeps, 'isRunning' | 'rebuild' | 'log' | 'assertSelectionCurrent'>,
   reason: 'disabled' | 'blocked' | 'model',
 ): Promise<boolean> {
   const owner = activeOwnerScopeKey();
@@ -76,6 +77,7 @@ async function handOff(
   if (!lease) return false;
   try {
     const assertCurrent = () => {
+      deps.assertSelectionCurrent?.();
       if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
       lease.assertDispatchable();
       if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
@@ -87,7 +89,7 @@ async function handOff(
     assertCurrent();
     if (reason === 'model' && (!task.model || !accountOffersSwitchModel(task.providerId, lease.accountId, task.model)))
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The selected account no longer offers this model');
-    await lease.bind([`task:${sessionId}`], task.routeProviderId);
+    await lease.bind([`task:${sessionId}`], task.routeProviderId, deps.assertSelectionCurrent);
     if (reason !== 'model') lease.reserveForTask(sessionId);
     deps.log?.('plugin engine account: moved task before send', {
       sessionId, engine: task.engineKey, reason, from: task.accountId, to: lease.accountId,
@@ -102,7 +104,7 @@ export async function preparePluginEngineModelSwitch(
   sessionId: string,
   row: PluginEngineFailoverSession,
   model: string,
-  deps: Pick<PluginEngineFailoverDeps, 'isRunning' | 'rebuild'> & { detachModelGroup?: boolean },
+  deps: Pick<PluginEngineFailoverDeps, 'isRunning' | 'rebuild' | 'assertSelectionCurrent'> & { detachModelGroup?: boolean },
 ): Promise<boolean> {
   if (row.remoteHostId || row.agentDeviceId || row.model === model) return false;
   const task = taskAccount(sessionId, row);

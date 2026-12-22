@@ -406,20 +406,22 @@ function isUsageFresh(cached: { usage: GhostHarnessUsage | null; at: number } | 
   return !!cached && now - cached.at < USAGE_FRESH_MS;
 }
 
-export async function warmPluginEnginePoolAccounts(providerId: string): Promise<void> {
+export async function warmPluginEnginePoolAccounts(providerId: string, selectionModel?: string): Promise<void> {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return;
+  if (selectionModel !== undefined && pluginAccountModelSource(ref.engineKey, selectionModel) !== 'reported') return;
   const state = currentRuntime();
   if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
   const pool = effectivePluginEnginePool(ref.engineKey);
   const now = Date.now();
-  const reportsUsage = Boolean(liveEngine(ref.engineKey)?.reportsUsage);
+  const reportsUsage = selectionModel === undefined && Boolean(liveEngine(ref.engineKey)?.reportsUsage);
   const reads = providerAccounts(pool, ref.suffix)
     .filter((account) => !account.paused
       && ![...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id)
       && (!isStatusFresh(state.status.get(accountKey(ref.engineKey, account.id)), now)
         || (reportsUsage && !isUsageFresh(state.usage.get(accountKey(ref.engineKey, account.id)), now))))
-    .map((account) => Promise.all([readStatus(state, ref, account.id), readUsage(state, ref, account.id)]).catch(() => undefined));
+    .map((account) => Promise.all([readStatus(state, ref, account.id),
+      selectionModel === undefined ? readUsage(state, ref, account.id) : undefined]).catch(() => undefined));
   if (reads.length === 0) return;
   await Promise.all(reads);
 }
@@ -1207,7 +1209,7 @@ export interface PluginEngineAccountLease {
   recheckDispatch(model: string | undefined): Promise<unknown> | undefined;
   assertDispatchable(model?: string): void;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
-  bind(keys: string[], via?: string): Promise<void>;
+  bind(keys: string[], via?: string, assertWritable?: () => void): Promise<void>;
   reserveForTask(taskId: string): void;
   prepareQuotaDispatch(): void;
   running(active: boolean, model?: string): void;
@@ -1589,9 +1591,9 @@ export async function acquirePluginEngineAccount(
       changed(engineKey);
       return true;
     },
-    async bind(ids, via = providerId) {
+    async bind(ids, via = providerId, assertWritable) {
       assertCurrent();
-      await writePluginEngineBindings(engineKey, ids, selected, via);
+      await writePluginEngineBindings(engineKey, ids, selected, via, { assertCurrent: assertWritable });
       assertCurrent();
     },
     reserveForTask(taskId) {
