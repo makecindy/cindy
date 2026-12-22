@@ -310,7 +310,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const [replyTo, setReplyTo] = useState<BotGroupQuoteView | null>(null);
   const [imageShareBusy, setImageShareBusy] = useState(false);
   const [olderError, setOlderError] = useState(false);
-  const [threadPageRetry, setThreadPageRetry] = useState(0);
+  const [threadPagePass, setThreadPagePass] = useState(0);
   const autoPaging = useRef(false);
   const userScrolled = useRef(false);
   const pagingAnchor = useRef<{ id: string; y: number; offset: number; ids: Set<string>; sequence: string } | null>(null);
@@ -322,6 +322,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     entryMessageId?: string | null;
     entrySettled?: boolean;
     threadPageCursors?: Set<number>;
+    threadPagePending?: boolean;
     threadPageRetries?: number;
     threadEntryFloor?: string;
     threadEntryRevision?: number;
@@ -702,7 +703,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     }
     if (readBefore !== undefined && chat.verified !== false) {
       if (chat.loadOlder && tailFloor != null && BigInt(tailFloor) > BigInt(readBefore) + BigInt(1)
-        && (visit.threadPageCursors?.has(tailFloor) || (visit.threadPageCursors?.size ?? 0) < CHAT_LOAD_MAX_BACKFILL_PAGES)) {
+        && (visit.threadPagePending || visit.threadPageCursors?.has(tailFloor) || (visit.threadPageCursors?.size ?? 0) < CHAT_LOAD_MAX_BACKFILL_PAGES)) {
         earlierThreadPage = tailFloor;
       } else {
         visit.entrySettled = true;
@@ -710,24 +711,28 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     }
   }
   useEffect(() => {
-    if (earlierThreadPage === undefined || !focused || !chat.online || chat.loadingOlder || !chat.loadOlder || visit.entrySettled) return;
+    if (earlierThreadPage === undefined || !focused || !chat.online || chat.loadingOlder || !chat.loadOlder || visit.entrySettled || visit.threadPagePending) return;
     const cursors = visit.threadPageCursors ??= new Set<number>();
     if (cursors.has(earlierThreadPage)) return;
     const requested = earlierThreadPage;
     cursors.add(requested);
+    visit.threadPagePending = true;
     let stale = false;
     void chat.loadOlder({ commit: () => mainUnread.current === visit && !visit.entrySettled, stale: () => { stale = true; } }).then(() => {
-      if (!stale || visit.entrySettled || mainUnread.current !== visit) return;
-      const retries = visit.threadPageRetries ?? 0;
-      if (retries >= THREAD_ENTRY_BACKFILL_RETRIES) {
-        visit.entrySettled = true;
-        return;
+      visit.threadPagePending = false;
+      if (visit.entrySettled || mainUnread.current !== visit) return;
+      if (stale) {
+        const retries = visit.threadPageRetries ?? 0;
+        if (retries >= THREAD_ENTRY_BACKFILL_RETRIES) {
+          visit.entrySettled = true;
+          return;
+        }
+        visit.threadPageRetries = retries + 1;
+        cursors.delete(requested);
       }
-      visit.threadPageRetries = retries + 1;
-      cursors.delete(requested);
-      setThreadPageRetry(attempt => attempt + 1);
-    }, () => { visit.entrySettled = true; });
-  }, [earlierThreadPage, focused, chat.online, chat.loadingOlder, chat.loadOlder, visit, threadPageRetry]);
+      setThreadPagePass(pass => pass + 1);
+    }, () => { visit.threadPagePending = false; visit.entrySettled = true; });
+  }, [earlierThreadPage, focused, chat.online, chat.loadingOlder, chat.loadOlder, visit, threadPagePass]);
   const warmLatestViewport = useRef({
     owner: '',
     measuredGroup: null as typeof latestGroup,
@@ -1376,7 +1381,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     })();
   }, [chat, report, t, topicMode]);
 
+  const settleThreadEntry = useCallback(() => {
+    if (!threadRootId) return;
+    mainUnread.current.entrySettled = true;
+    mainUnread.current.awaitingEntryLayout = false;
+  }, [threadRootId]);
   const send = async (input: BotGroupSendInput) => {
+    settleThreadEntry();
     pauseReadUntilInteraction.current = false;
     processViewport.resume();
     stickToBottom.current = true;
@@ -1413,12 +1424,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
 
   const sendRichAnswer = useCallback(async (text: string) => {
     if (!group || group.archived || group.dissolvedAt || (!chat.online && !chat.canQueue)) return false;
+    settleThreadEntry();
     stickToBottom.current = true;
     try {
       await chat.act('send', { text, clientId: randomUUID(), mentions: { all: false, botIds: [] } });
       return true;
     } catch { return false; }
-  }, [group?.archived, group?.dissolvedAt, chat.online, chat.canQueue, chat.act]);
+  }, [group?.archived, group?.dissolvedAt, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
 
   const stop = async (scope?: 'all') => {
     if (stopOwnerRef.current !== stopOwner || stopPendingRef.current?.owner === stopOwner) return;

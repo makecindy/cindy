@@ -4989,7 +4989,8 @@ describe('mobile group threads', () => {
       expect(h.chat.loadOlder).toHaveBeenCalledTimes(CHAT_LOAD_MAX_BACKFILL_PAGES);
     });
 
-    const earlierPage = () => threadGroup({ hasMoreBefore: true, pageOldestSequence: 8, messages: [rootMessage(), ...replies().slice(6)] });
+    const pageFrom = (first: number) => threadGroup({ hasMoreBefore: true, pageOldestSequence: first, messages: [rootMessage(), ...replies().slice(first - 2)] });
+    const earlierPage = () => pageFrom(8);
     const flush = async () => { for (let i = 0; i < 4; i++) await act(async () => {}); };
     const pendingOlder = () => {
       type Options = { commit?: () => boolean; stale?: () => void };
@@ -5038,6 +5039,78 @@ describe('mobile group threads', () => {
       await flush();
       expect(calls).toHaveLength(3);
       expect(entry()).toMatchObject({ index: 1 });
+    });
+
+    it('keeps a page cursor published during a pending entry backfill available until that request finishes', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      const calls = pendingOlder();
+      await render(earlierPage(), 'ready', rootId, '');
+      expect(calls).toHaveLength(1);
+      await render(liveUpdate(pageFrom(6)), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(1);
+      await act(async () => calls[0]!.discard());
+      await flush();
+      expect(calls).toHaveLength(2);
+      await act(async () => { expect(calls[1]!.apply()).toBe(true); });
+      await render(liveUpdate(data()), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(2);
+      expect(entry()).toMatchObject({ index: 3 });
+      expect(byId('botGroup.row.reply-4')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+    });
+
+    it('replaces a discarded last backfill page with the current cursor without exceeding the page budget', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '1' };
+      const calls = pendingOlder();
+      const last = 13 - CHAT_LOAD_MAX_BACKFILL_PAGES;
+      for (let first = 12; first >= last; first--) {
+        await render(pageFrom(first), 'ready', rootId, '');
+        expect(calls).toHaveLength(13 - first);
+        if (first > last) await act(async () => { expect(calls.at(-1)!.apply()).toBe(true); });
+      }
+      await render(liveUpdate(pageFrom(last - 1)), 'ready', rootId, '');
+      expect(calls).toHaveLength(CHAT_LOAD_MAX_BACKFILL_PAGES);
+      await act(async () => calls.at(-1)!.discard());
+      await flush();
+      expect(calls).toHaveLength(CHAT_LOAD_MAX_BACKFILL_PAGES + 1);
+      await act(async () => { expect(calls.at(-1)!.apply()).toBe(true); });
+      await render(liveUpdate(pageFrom(last - 2)), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(CHAT_LOAD_MAX_BACKFILL_PAGES + 1);
+    });
+
+    it.each(['composer', 'rich answer'] as const)('stays at the latest reply when sending from the %s during entry backfill', async source => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      const calls = pendingOlder();
+      const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';
+      const withRichAnswer = (page: BotGroupRemoteChatData) => ({ ...page, messages: page.messages.map(item =>
+        item.id === 'reply-9' ? { ...item, authorBotId: 'mimi', content } : item) });
+      await render(withRichAnswer(earlierPage()), 'ready', rootId, '');
+      expect(calls).toHaveLength(1);
+      expect(entry()).toMatchObject({ index: 1 });
+      const timeline = byId('botGroup.timeline');
+      if (source === 'composer') {
+        await act(async () => h.row.onChangeText('My reply'));
+        await click('botGroup.composer.send');
+      } else await click('rich-group-send');
+      expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: source === 'composer' ? 'My reply' : 'Visible rich reply' }));
+      await act(async () => { expect(calls[0]!.apply()).toBe(false); });
+      h.scrollToEnd.mockClear();
+      const latest = withRichAnswer(data());
+      await render({ ...latest, messages: [...latest.messages,
+        message('own-reply', 14, { threadRootId: rootId, serverSequence: '14', authorKind: 'user', isSelf: true, content: 'My reply' })] }, 'ready', rootId, '');
+      await act(async () => h.scroll.onContentSizeChange(390, 2400));
+      expect(byId('botGroup.row.own-reply')).not.toBeNull();
+      expect(byId('botGroup.timeline')).toBe(timeline);
+      expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+      expect(calls).toHaveLength(1);
     });
 
     it('drops an entry backfill page that arrives after the reader starts dragging and keeps manual paging anchored', async () => {
