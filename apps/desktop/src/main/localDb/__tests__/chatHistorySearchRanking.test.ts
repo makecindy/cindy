@@ -380,6 +380,10 @@ describe('history FTS ranking through production search', () => {
     }
     const nlJson = JSON.stringify([{ type: 'text', text: 'Check:\nios_build_manifest' }]);
     const tabJson = JSON.stringify([{ type: 'text', text: 'Path:\tios_build_manifest' }]);
+    const importedSplitJson = JSON.stringify([
+      { type: 'text', text: 'ios_' },
+      { type: 'text', text: 'build_manifest' },
+    ]);
     db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
       .run('json-nl-ident', 'json-nl-ident', 'a', 'assistant', nlJson, 2000, null);
     db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
@@ -388,6 +392,10 @@ describe('history FTS ranking through production search', () => {
       .run('json-tab-ident', 'json-tab-ident', 'a', 'assistant', tabJson, 2100, null);
     db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
       .run('json-tab-ident', 'a', 'assistant', cjkSeg(tabJson));
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('cloud-split-ident', 'cloud-history:cloud-split-ident', 'a', 'assistant', importedSplitJson, 2200, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('cloud-split-ident', 'a', 'assistant', cjkSeg(importedSplitJson));
 
     const result = await searchChatHistoryHybrid({
       ...defaults,
@@ -397,6 +405,10 @@ describe('history FTS ranking through production search', () => {
       fusePoolLimit: 150,
       filterVisibleConversationHits: true,
     });
-    expect(result.hits.map((hit) => hit.messageId).sort()).toEqual(['json-nl-ident', 'json-tab-ident']);
+    expect(result.hits.map((hit) => hit.messageId).sort()).toEqual([
+      'cloud-split-ident',
+      'json-nl-ident',
+      'json-tab-ident',
+    ]);
   });
 });

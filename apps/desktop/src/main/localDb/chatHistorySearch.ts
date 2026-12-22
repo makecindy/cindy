@@ -327,6 +327,13 @@ async function runFtsArm(
     stages.push({
       match: subTokenOrMatch,
       requiredLiterals: queryTokens.length === 1 ? underscoreLiterals : [],
+      stageTier: queryTokens.length === 1 && filterVisible && underscoreLiterals.length > 0 ? 2 : 1,
+    });
+  }
+  if (filterVisible && queryTokens.length === 1 && underscoreLiterals.length > 0) {
+    stages.push({
+      match: subTokenOrMatch ?? orMatch,
+      requiredLiterals: [],
       stageTier: 1,
     });
   }
