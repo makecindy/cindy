@@ -13,7 +13,8 @@ import { captureTaskSnapshot } from './taskSnapshotCore.js';
 import type { TaskWait } from './taskWaitingCore.js';
 
 export type OutgoingCopy = Extract<MigrationRecord, { kind: 'outgoing' }> & {
-  peerCopyDigest?: string; peerMove?: string; peerWait?: TaskWait; peerGit?: RepositoryProof; peerImages?: string[]; peerBindings?: string;
+  peerCopyDigest?: string; peerMove?: string; peerWait?: TaskWait; peerWaitError?: string;
+  peerGit?: RepositoryProof; peerImages?: string[]; peerBindings?: string;
 };
 type Guard = (() => void) & { assertDeliveryCurrent?(): void };
 type Reply = { ok: true; result: unknown } | { ok: false; error?: unknown };
@@ -51,7 +52,15 @@ export function captureTaskPeer(peer: string, current: () => TaskCopySourceLink 
     if (guard.assertDeliveryCurrent) guard.assertDeliveryCurrent();
     else guard();
   }
-  return { delivery, link, peer, writable() { delivery(); guard(); } };
+  function checkWaiting() {
+    if (link !== current()) throw new Error('MIGRATION_TARGET_UNREACHABLE');
+    guard();
+    try { delivery(); } catch (error) {
+      if ((error as { code?: string } | null)?.code !== 'PERMISSION_DENIED') throw error;
+      throw new Error('MIGRATION_TARGET_UNREACHABLE');
+    }
+  }
+  return { delivery, link, peer, checkWaiting, writable() { delivery(); guard(); } };
 }
 
 export type TaskSettlement = ReturnType<typeof captureTaskSettlement>;
