@@ -2,7 +2,7 @@ import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
 import { BotStartedTasksFooter, type BotStartedTask, type ReplyAccessPrompt } from './BotStartedTasks';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
-import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { hasRichAnswer, recoverRichAnswerText, richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { BotLearningFooter } from '@/features/bots/BotLearningFooter';
 import { MemoryReadsFooter } from '@/components/memory/MemoryReadsFooter';
 import { BotStarterOptions } from '@/features/bots/BotStarterOptions';
@@ -256,7 +256,10 @@ export const AssistantMessage = memo(function AssistantMessage({
     && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
-  const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
+  const copyText = useMemo(() => {
+    if (isStreaming || !showActionBar) return '';
+    return hasRichAnswer(content) ? recoverRichAnswerText(displayContent) : richAnswerText(content);
+  }, [content, displayContent, isStreaming, showActionBar]);
   const actionBar = !isStreaming && showActionBar ? (
     <MessageActionBar
       pluginUi={pluginUi}
@@ -268,7 +271,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       align="left"
       simplifiedBotConversation={simplifiedBotConversation}
       readAloudMessage={!sharedGuest && !ghostReplyPending && currentSessionId && messageClientId
-        ? { sessionId: currentSessionId, messageId: messageClientId, text: displayContent === content ? copyText : richAnswerText(displayContent) }
+        ? { sessionId: currentSessionId, messageId: messageClientId, text: richAnswerText(displayContent) }
         : undefined}
       companionFooter={botBubble}
       replyAction={dmThread && botBubble ? {
