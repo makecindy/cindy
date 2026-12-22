@@ -18,7 +18,6 @@ export function cloudBotActionLabel(item: ManagementItem, action: Action) {
     : 'settings.providers.button.authorize';
 }
 
-/** Same native fields, transient inputs; saved secrets are never read back. */
 export function CloudBotConnectionForm({
   item,
   action,

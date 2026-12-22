@@ -3,7 +3,6 @@ import { McpUiResourceTeardownResultSchema } from '@modelcontextprotocol/ext-app
 const key = 'cindy/composer-attachment';
 const failure = code => Object.assign(new Error(code), { code });
 
-/** Add one resource to the local task composer without sending it to the model. */
 export function addToComposer(app, input) {
   const capability = app?.getHostCapabilities?.()?.experimental?.[key];
   if (!capability) return Promise.reject(failure('COMPOSER_ATTACHMENT_UNSUPPORTED'));
@@ -17,15 +16,12 @@ export function addToComposer(app, input) {
   }, McpUiResourceTeardownResultSchema);
 }
 
-// A retained document can outlive its Main-side tickets. One listener per SDK
-// module invalidates cached replies, including requests still in flight.
 let dragEpoch = 0;
 let boundElements = 0;
 const invalidateTickets = event => {
   if (event.source === window.parent && event.data?.method === 'cindy/composer-attachment/tickets-invalidated') dragEpoch++;
 };
 
-/** Bind a granted resource to a native drag. Keep the button available for keyboard users. */
 export function bindComposerAttachmentDrag(app, element, { uri, name }) {
   if (app?.getHostCapabilities?.()?.experimental?.[key]?.drag?.version !== 1) return () => {};
   const previous = element.getAttribute('draggable');
@@ -49,7 +45,7 @@ export function bindComposerAttachmentDrag(app, element, { uri, name }) {
         ticket = result.ticket;
         expires = started + 30_000;
       }
-    } catch { /* The button stays available when drag preparation fails. */ }
+    } catch { }
     finally { if (pendingEpoch === epoch) pendingEpoch = undefined; }
   };
   element.draggable = true;

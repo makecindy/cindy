@@ -1,0 +1,88 @@
+import path from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
+import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
+import { resolveGhostContentPath } from '../cindy-brain/ghostContentTree.js';
+
+import { decodeAssetPath, pluginAssetType } from '@cindy/maker-shared/mcp-apps';
+
+export { decodeAssetPath, pluginAssetType };
+
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_PAGE_BYTES = 32 * 1024 * 1024;
+export const assetPrefix = '/__cindy/assets/';
+
+export function pluginAssetSource(directory: string, root: string) {
+  const installParent = path.dirname(directory);
+  const packageRoot = path.basename(directory) + '/' + root;
+  const expectedRoot = realpath(installParent)
+    .then(async parent => {
+      const rootPath = await resolveGhostContentPath(parent, packageRoot, { expect: 'directory', label: 'plugin asset' });
+      const anchor = await realpath(rootPath);
+      return path.relative(path.join(parent, packageRoot), anchor) === '' ? anchor : undefined;
+    })
+    .catch(() => undefined);
+  return {
+    async resolve(relative: string, expect: 'directory' | 'file') {
+      const anchor = await expectedRoot;
+      if (!anchor) throw new Error('MCP_APP_ASSET_UNAVAILABLE');
+      const file = await resolveGhostContentPath(installParent, relative ? packageRoot + '/' + relative : packageRoot,
+        { expect, label: 'plugin asset' });
+      if (anchor !== await realpath(path.join(directory, root)))
+        throw new Error('MCP_APP_ASSET_UNAVAILABLE');
+      return { file, anchor };
+    },
+  };
+}
+
+export function createPluginAssets(directory: string, root: string, entry: string, htmlBytes: number, assertCurrent: () => Promise<void>) {
+  const source = pluginAssetSource(directory, root);
+  return createPageAssets(assetPrefix + entry.slice(root.length + 1), htmlBytes, assertCurrent, async (relative, reserve) => {
+    const { file, anchor } = await source.resolve(relative, 'file');
+    const size = (await lstat(file)).size;
+    reserve(size);
+    return readBoundedFileNoFollow(file, size, { containWithin: anchor, rejectHardLinks: true, nonBlocking: true });
+  });
+}
+
+export function createPageAssets(entryPath: string, htmlBytes: number, assertCurrent: () => void | Promise<void>,
+  read: (relative: string, reserve: (size: number) => void) => Uint8Array | undefined | null | Promise<Uint8Array | undefined | null>) {
+  let used = htmlBytes;
+  let generation = 0;
+  const tooLarge = new Error('MCP_APP_ASSET_TOO_LARGE');
+  return {
+    invalidatePending() { generation++; },
+    entryPath,
+    async read(pathname: string, request: Request): Promise<Response> {
+      if (request.method !== 'GET') return new Response(null, { status: 404 });
+      const started = generation;
+      let reserved = 0;
+      try {
+        const relative = decodeAssetPath(pathname);
+        if (!relative) return new Response(null, { status: 404 });
+        const type = pluginAssetType(relative);
+        if (!type) return new Response(null, { status: 404 });
+        await assertCurrent();
+        const bytes = await read(relative, size => {
+          if (size > MAX_FILE_BYTES || size > MAX_PAGE_BYTES - used) throw tooLarge;
+          used += size;
+          reserved = size;
+        });
+        await assertCurrent();
+        if (!bytes || bytes.length !== reserved || generation !== started || request.signal.aborted) return new Response(null, { status: 404 });
+        const response = new Response(new Uint8Array(bytes), {
+          headers: {
+            'Content-Type': type,
+            'Cache-Control': 'no-store',
+            'Content-Security-Policy': "default-src 'none'",
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+        reserved = 0;
+        return response;
+      } catch (error) {
+        if (error === tooLarge) return new Response(tooLarge.message, { status: 413 });
+        return new Response(null, { status: 404 });
+      } finally { used -= reserved; }
+    },
+  };
+}

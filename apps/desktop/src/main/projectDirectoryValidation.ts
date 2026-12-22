@@ -47,7 +47,6 @@ async function resolveDirectory(host: string | null, directory: string): Promise
   return resolved;
 }
 
-/** Each entry contains the names of a single root (selected and physical). */
 export function assertDisjointProjectPaths(selections: readonly string[][], remote: boolean): void {
   const paths = remote ? path.posix : path;
   const contains = (parent: string, child: string) => {
@@ -65,7 +64,6 @@ export function assertDisjointProjectPaths(selections: readonly string[][], remo
   }
 }
 
-/** Compare both the selection and its target. Only a trusted SSH confirmation may approve an alias inline. */
 export async function validateProjectDirectories(
   projectKey: string,
   directories: readonly ProjectDirectory[],

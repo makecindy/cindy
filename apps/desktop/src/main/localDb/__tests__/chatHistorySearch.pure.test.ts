@@ -1,14 +1,19 @@
-/**
- * chatHistorySearch.pure 单测 —— RRF 融合 + FTS query 构造的纯逻辑。
- * 不碰 sqlite / embedding / electron, 直接 import 纯模块。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
   fuseRRF,
   buildFtsMatch,
   buildMessagesFtsMatch,
+  buildMessagesFtsPhrase,
+  buildExplicitAllTokensMessagesFtsMatch,
+  buildExplicitFallbackMessagesFtsMatch,
+  buildExplicitMessagesFtsMatch,
+  classifyVisibleFtsMatchTier,
+  extractMessagesFtsTokens,
+  extractSqlLowerLiteralUnderscoreTokens,
+  isSingleUnderscoreIdentifier,
+  visibleTextContainsLiteralQuery,
+  visibleTextMatchesAllMessagesFtsTokens,
   visibleTextMatchesMessagesFtsQuery,
   RRF_K,
 } from '../chatHistorySearch.pure';
@@ -24,7 +29,6 @@ describe('fuseRRF', () => {
     expect(out[0].ftsRank).toBe(1);
     expect(out[1].ftsRank).toBe(2);
     expect(out[0].vectorRank).toBeNull();
-    // 分数严格递减(排名越靠前分越高)
     expect(out[0].score).toBeGreaterThan(out[1].score);
     expect(out[1].score).toBeGreaterThan(out[2].score);
   });
@@ -37,22 +41,18 @@ describe('fuseRRF', () => {
   });
 
   it('两路都命中同一 doc: 分数相加, 双 rank 都填', () => {
-    // 'shared' 在 FTS rank1 + 向量 rank1 → 共识, 应排第一
     const out = fuseRRF(['shared', 'fOnly'], ['shared', 'vOnly']);
     const shared = out.find((e) => e.messageId === 'shared')!;
     expect(shared.ftsRank).toBe(1);
     expect(shared.vectorRank).toBe(1);
-    // shared 分 = 2 * 1/(k+1); 单路 doc 分 = 1/(k+1) 或 1/(k+2)
     expect(shared.score).toBeCloseTo(2 / (RRF_K + 1), 10);
-    expect(out[0].messageId).toBe('shared'); // 共识命中排首位
+    expect(out[0].messageId).toBe('shared');
   });
 
   it('同分按 messageId 字典序兜底(确定性)', () => {
-    // 'b' 和 'a' 都只在 FTS rank1(分别独立两次调用不现实, 用相同 rank 模拟):
-    // 构造两个 doc 同分: fts=['z'], vec=['a'] → 都是各自 arm rank1 → 同分
     const out = fuseRRF(['z'], ['a']);
     expect(out[0].score).toBeCloseTo(out[1].score, 10);
-    expect(out.map((e) => e.messageId)).toEqual(['a', 'z']); // 'a' < 'z'
+    expect(out.map((e) => e.messageId)).toEqual(['a', 'z']);
   });
 
   it('k 越大, 头部分数越低(平滑)', () => {
@@ -72,7 +72,6 @@ describe('buildFtsMatch', () => {
   });
 
   it('剥离 FTS 操作符 / 标点(防注入与语法错)', () => {
-    // -, (), :, * 等都不是 \p{L}\p{N}, 被切掉
     expect(buildFtsMatch('foo-bar (baz):*')).toBe('"foo" OR "bar" OR "baz"');
   });
 
@@ -120,9 +119,7 @@ describe('buildFtsMatch', () => {
 
   it('65~256 字连续汉字整段保留，不截成 64 字前缀', () => {
     const query = '边'.repeat(200) + '界';
-    // messages_fts：cjk_seg 后 201 个单字相邻 phrase，整段精确召回。
     expect(buildMessagesFtsMatch(query)).toBe(`"${'边 '.repeat(200)}界"`);
-    // 群历史整段 token：完整段 quoted 精确匹配，前缀假阳性不再出现。
     expect(buildFtsMatch(query)).toBe(`"${query}"`);
   });
 
@@ -148,5 +145,87 @@ describe('visibleTextMatchesMessagesFtsQuery', () => {
       false,
     );
     expect(visibleTextMatchesMessagesFtsQuery('结论。', 'turn17search1')).toBe(false);
+  });
+
+  it('下划线标识符保持整体短语，不拆成零散子词', () => {
+    expect(extractMessagesFtsTokens('ios_build_manifest')).toEqual(['ios_build_manifest']);
+    expect(extractMessagesFtsTokens('__init__ hotfix')).toEqual(['__init__', 'hotfix']);
+    expect(buildMessagesFtsMatch('ios_build_manifest')).toBe('"ios build manifest"');
+    expect(buildMessagesFtsMatch('ios_build_manifest hotfix')).toBe('"ios build manifest" OR "hotfix"');
+    expect(buildMessagesFtsPhrase('Directory.Build.targets')).toBe('"Directory Build targets"');
+    expect(isSingleUnderscoreIdentifier('ios_build_manifest')).toBe(true);
+    expect(isSingleUnderscoreIdentifier('ios_build_manifest hotfix')).toBe(false);
+    expect(isSingleUnderscoreIdentifier('___')).toBe(false);
+    expect(visibleTextMatchesMessagesFtsQuery('check ios_build_manifest now', 'ios_build_manifest')).toBe(true);
+    expect(visibleTextMatchesMessagesFtsQuery('iOS build manifest without underscore', 'ios_build_manifest')).toBe(false);
+    expect(visibleTextContainsLiteralQuery('edit Directory.Build.targets', 'directory.build.targets')).toBe(true);
+    expect(visibleTextMatchesAllMessagesFtsTokens('Directory and targets for Build', 'Directory.Build.targets')).toBe(true);
+    expect(visibleTextMatchesAllMessagesFtsTokens('Build only', 'Directory.Build.targets')).toBe(false);
+    expect(classifyVisibleFtsMatchTier('hit login error now', 'login error')).toBe(3);
+    expect(classifyVisibleFtsMatchTier('login ok then error', 'login error')).toBe(2);
+    expect(classifyVisibleFtsMatchTier('login fine', 'login error')).toBe(1);
+    expect(classifyVisibleFtsMatchTier('building targets', 'build target', true)).toBe(1);
+    expect(classifyVisibleFtsMatchTier('Done.', 'login error')).toBe(0);
+  });
+
+  it('显式引号检索按词项构造 FTS5 短语预筛，不拆成零散 OR', () => {
+    expect(buildExplicitMessagesFtsMatch([{ text: 'ios_build_manifest' }], 'OR')).toBe(
+      '"ios build manifest"*',
+    );
+    expect(buildExplicitMessagesFtsMatch([{ text: 'ios_build_man' }], 'OR')).toBe(
+      '"ios build man"*',
+    );
+    expect(buildExplicitMessagesFtsMatch([{ text: 'login error' }], 'OR')).toBe('"login error"*');
+    expect(buildExplicitMessagesFtsMatch([{ text: '目录太大了，清理一下' }], 'OR')).toBe(
+      '"目 录 太 大 了 清 理 一 下"',
+    );
+    expect(
+      buildExplicitMessagesFtsMatch([{ text: 'ios_build_manifest' }, { text: 'hotfix' }], 'OR'),
+    ).toBe('"ios build manifest"* OR "hotfix"');
+    expect(
+      buildExplicitMessagesFtsMatch([{ text: 'ios_build_manifest' }, { text: 'hotfix' }], 'AND'),
+    ).toBe('"ios build manifest"* AND "hotfix"');
+    expect(buildExplicitMessagesFtsMatch([{ text: 'running' }], 'OR')).toBe('"running"');
+    expect(buildExplicitMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'OR')).toBeNull();
+    expect(buildExplicitMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'AND')).toBe('"cache"');
+    expect(buildExplicitAllTokensMessagesFtsMatch([{ text: 'login error' }], 'AND')).toBe(
+      '"login" AND "error"',
+    );
+    expect(buildExplicitAllTokensMessagesFtsMatch([{ text: 'login error' }], 'OR')).toBe(
+      '"login" AND "error"',
+    );
+    expect(
+      buildExplicitAllTokensMessagesFtsMatch([{ text: 'login error' }, { text: 'disk full' }], 'OR'),
+    ).toBe('("login" AND "error") OR ("disk" AND "full")');
+    expect(
+      buildExplicitAllTokensMessagesFtsMatch([{ text: 'login error' }, { text: 'cache' }], 'AND'),
+    ).toBe('"login" AND "error" AND "cache"');
+    expect(buildExplicitAllTokensMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'OR')).toBeNull();
+    expect(buildExplicitFallbackMessagesFtsMatch([{ text: 'os_build_manifest' }], 'OR')).toBe(
+      '"os" OR "build" OR "manifest"',
+    );
+    expect(
+      buildExplicitFallbackMessagesFtsMatch([{ text: 'foo runn' }, { text: 'cache' }], 'AND'),
+    ).toBe('("foo" OR "runn") AND "cache"');
+    expect(buildExplicitFallbackMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'OR')).toBeNull();
+    const repeatedEchoNeedle = `${'echo '.repeat(32)}needle`;
+    expect(buildExplicitAllTokensMessagesFtsMatch([{ text: repeatedEchoNeedle }], 'AND')).toBe(
+      '"echo" AND "needle"',
+    );
+    expect(buildExplicitFallbackMessagesFtsMatch([{ text: repeatedEchoNeedle }], 'OR')).toBe(
+      '"echo" OR "needle"',
+    );
+  });
+
+  it('超长下划线标识符在完整子词边界截断且纯下划线长串保持线性返回空', () => {
+    const overlong = `foo_${'a'.repeat(253)}`;
+    expect(extractMessagesFtsTokens(overlong)).toEqual(['foo']);
+    expect(buildMessagesFtsMatch(overlong)).toBe('"foo"');
+    expect(extractMessagesFtsTokens('_'.repeat(40_000))).toEqual([]);
+    expect(extractMessagesFtsTokens(`${'_'.repeat(300)}a`)).toEqual([]);
+    expect(extractSqlLowerLiteralUnderscoreTokens('IOS_Build_Manifest 中文_Tag Ü_Build')).toEqual([
+      'ios_build_manifest',
+      '中文_tag',
+    ]);
   });
 });

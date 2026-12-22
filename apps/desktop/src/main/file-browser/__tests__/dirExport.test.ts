@@ -1,8 +1,3 @@
-/**
- * dirExport.test.ts — 被控端文件夹导出任务(打包 → 分段推送 → 终态)。
- * 锁:超过分段上限时按段推送、进度单调、终态带回分段引用;失败时清掉已传的 OSS
- * 对象;临时目录在任何终态都被删除。
- */
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,9 +32,6 @@ afterEach(async () => {
 });
 
 async function waitTerminal(id: string) {
-  // Await the real transfer and cleanup, rather than impose a second, short
-  // polling deadline on filesystem work (Windows CI can exhaust 200 polls).
-  // A hung job still fails through Vitest's existing test timeout.
   const job = __dirExportTesting.jobs.get(id);
   if (!job?.settled) throw new Error(`missing export completion: ${id}`);
   await job.settled;
@@ -86,7 +78,6 @@ describe('startDirExport', () => {
       expect.any(Function),
       expect.any(AbortSignal),
     );
-    // 成功时 OSS 对象留给控制端取件后删除。
     expect(deps.removeRemote).not.toHaveBeenCalled();
     expect(await fsp.readdir(deps.temps)).toEqual([]);
   });
@@ -108,7 +99,6 @@ describe('startDirExport', () => {
     const status = await waitTerminal(startDirExport(dir, 'ctrl-1', deps));
 
     expect(status).toMatchObject({ state: 'error', message: 'relay down' });
-    // 已推出的分段随失败终态告诉控制端,由它清理收件箱。
     expect(status.parts).toHaveLength(1);
     expect(deps.removeRemote).toHaveBeenCalledWith('first-key');
     expect(await fsp.readdir(deps.temps)).toEqual([]);

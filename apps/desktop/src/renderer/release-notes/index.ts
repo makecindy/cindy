@@ -1,13 +1,3 @@
-/**
- * release-notes/index.ts
- * ---------------------------------------------------------------------------
- * Main fetches one raw JSON per version; renderer selects the requested
- * locale and normalizes it for UpdateNoticeDialog. Raw payloads are cached by
- * version, while normalized results are cached by version + locale so changing
- * the app language never reuses another language's rendered content or causes
- * another CDN request.
- */
-
 import {
   hasRenderableContent,
   isRenderableTopic,
@@ -18,14 +8,11 @@ import {
 } from '../../shared/releaseNotesContent';
 import { DEFAULT_LOCALE, modernLocaleOf } from '../../shared/locale';
 
-/** Per-item shape after flattening: one bullet with its author tag. */
 export interface ReleaseNoteItem {
   text: string;
-  /** Single author derived from the enclosing group's `name`. */
   by: string;
 }
 
-/** Author-grouped raw item as authored in the JSON. */
 export type RawReleaseNoteItem = RawItem;
 
 export interface ReleaseNoteSection {
@@ -33,48 +20,33 @@ export interface ReleaseNoteSection {
   items: ReleaseNoteItem[];
 }
 
-/** Topic-format (v2) block: one user-facing theme with a short narrative. */
 export interface ReleaseNoteTopic {
-  /** Stable internal id shared by every localized version of the topic. */
   id?: string;
-  /** Leading emoji for the topic title. Optional — renderer tolerates absence. */
   emoji?: string;
   title: string;
-  /** 1–2 sentence user-facing narrative for this topic. */
   text: string;
-  /** Contributors credited on this topic (small text next to the title). */
   contributors: string[];
 }
 
 export interface ReleaseNotes {
   version: string;
   date: string;
-  /** Flat contributor list — rendered as a single thanks line. */
   contributors: string[];
-  /** Legacy author-grouped sections. Empty when the payload is topic-format. */
   sections: ReleaseNoteSection[];
-  /** Topic-format blocks. Non-empty ⇒ dialog renders the topic layout. */
   topics: ReleaseNoteTopic[];
-  /** Optional one-line lead above the topics. */
   intro?: string;
 }
 
-/** Fan out one author group into N flat items, one per `list` entry. */
 function expandRawItem(raw: RawReleaseNoteItem): ReleaseNoteItem[] {
   return raw.list.map((text) => ({ text, by: raw.name }));
 }
 
-// Main already caches by version; this renderer raw cache avoids even another
-// IPC round-trip when the user switches locale while the dialog is open.
 const rawCache = new Map<string, RawReleaseNotes>();
 const rawInFlight = new Map<string, Promise<RawReleaseNotes | null>>();
 const localizedCache = new Map<string, ReleaseNotes>();
 
-// Version-index cache — one shot per session; the app version is immutable
-// while the process lives, so a successful fetch never needs to repeat.
 let indexCache: string[] | null = null;
 
-/** Return the legacy/root content in the same shape as a localized block. */
 function legacyContentFromRoot(raw: RawReleaseNotes): RawLocalizedContent {
   return {
     intro: raw.intro,
@@ -87,10 +59,6 @@ function hasUsableContent(content: unknown): content is RawLocalizedContent {
   return content !== null && typeof content === 'object' && hasRenderableContent(content);
 }
 
-/**
- * Select one language from a one-file notice. Empty or malformed localized
- * blocks count as missing and continue through the fallback chain.
- */
 export function selectLocalizedContent(
   raw: RawReleaseNotes,
   locale: NoticeLocale,
@@ -98,7 +66,6 @@ export function selectLocalizedContent(
   const localized = raw.contentByLocale;
   const modern = modernLocaleOf(locale);
   if (modern === 'zh-CN' || modern === 'zh-TW') {
-    // Notices are authored in modern Chinese; a classical edition reads its modern base.
     for (const candidate of [locale, modern, 'zh-CN'] as const) {
       const content = localized?.[candidate];
       if (hasUsableContent(content)) return content;
@@ -180,10 +147,6 @@ async function fetchRawReleaseNotes(version: string): Promise<RawReleaseNotes | 
   }
 }
 
-/**
- * Fetch the sorted version-index from CDN via main. Used to determine which
- * intermediate versions to pull when the user upgrades across releases.
- */
 export async function fetchReleaseNotesIndex(): Promise<string[] | null> {
   if (indexCache) return indexCache;
   const raw = await window.electronAPI.fetchReleaseNotesIndex();
@@ -192,11 +155,6 @@ export async function fetchReleaseNotesIndex(): Promise<string[] | null> {
   return raw;
 }
 
-/**
- * Fetch release notes for one version and select the requested locale.
- * CDN/main/preload still receive only the version because every language is
- * carried by the same raw JSON.
- */
 export async function fetchReleaseNotes(
   version: string,
   locale: NoticeLocale = DEFAULT_LOCALE,

@@ -1,4 +1,3 @@
-/** Serializes SSH config reads, writes, runtime invalidation, and hydration. */
 export class RemoteHostHydrationQueue {
   private tail: Promise<void> = Promise.resolve();
 

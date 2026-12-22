@@ -1,4 +1,3 @@
-/** Compatibility implementation is owned by the shared package; preserve this import contract. */
 export {
   createToolReferenceRecoveryRule,
   createNativeMcpHistoryRecoveryRule,
@@ -29,6 +28,7 @@ export {
   createEncryptedContentRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
+  createResponsesCumulativeAudioRecoveryRule,
   stripResponsesToolAudioFromBody,
   createImageGenerationIdRecoveryRule,
   createToolUseProviderSpecificFieldsRecoveryRule,

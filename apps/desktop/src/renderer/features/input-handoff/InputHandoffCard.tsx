@@ -1,18 +1,4 @@
 import { deviceDisplayName } from '@/lib/deviceName';
-/**
- * InputHandoffCard (代输入)
- * ---------------------------------------------------------------------------
- * A strip above the composer says where the computer needs the owner; 填写
- * (or 扫码) opens the dialog with just what the owner fills in. The Host reads
- * one screen of the target UI and shows it as standard fields. Values the
- * owner types stay in the form's local state and leave only through
- * makerTransport.submitInputHandoff — never the store, the transcript or the
- * model. Each new screen remounts the form, so a stale draft can never be
- * applied to a different screen.
- *
- * Password fields are plain `type="password"` + `autocomplete` hints so the
- * platform password manager (1Password, Passwords) can fill them.
- */
 
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -50,7 +36,6 @@ import {
 export interface InputHandoffCardProps {
   sessionId: string;
   snapshot: InputHandoffSnapshot;
-  /** The task runs on another computer (values go through the signed relay). */
   remote?: boolean;
 }
 
@@ -60,7 +45,6 @@ interface StripAction {
   label: string;
   primary?: boolean;
   onClick: () => void;
-  /** Stands in for the plain button (it needs hooks of its own). */
   element?: ReactNode;
 }
 
@@ -68,16 +52,12 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Stays wanted across steps: after Continue the dialog hides while the
-  // computer types and comes back by itself for the next screen to fill.
   const [dialogWanted, setDialogWanted] = useState(false);
   useEffect(() => {
     if (snapshot.accountVerification) setDialogWanted(true);
   }, [snapshot.requestId, snapshot.accountVerification]);
-  // The owner chose the form over the window (the live view or the window could not be used).
   const [formFor, setFormFor] = useState<string | null>(null);
 
-  // A new screen clears any message about the previous one.
   const stepKey = inputHandoffStepKey(snapshot);
   useEffect(() => {
     setError(null);
@@ -132,8 +112,6 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
     [sessionId, snapshot, t],
   );
 
-  // Starting to type on an unheld screen takes the handoff quietly, so other
-  // devices show "being handled on …". It never blocks the field being typed in.
   const claimQuietly = useCallback(() => {
     if (snapshot.holder) return;
     void makerApiForSticky(sessionId)
@@ -153,8 +131,6 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
   );
   const liveView = liveViewDevice(sessionId, snapshot);
   const dialogContent = inputHandoffDialogHasContent(snapshot, heldElsewhere);
-  // A sign-in happens on the window: here on this computer, through the live view from elsewhere.
-  // Without a live view from another computer, the form stays the way to finish it.
   const onThisComputer = !getStickySessionDeviceId(sessionId);
   const canUseForm = snapshot.controls.length > 0 || snapshot.picture === true;
   const directSignIn = snapshot.directSignIn === true
@@ -191,7 +167,6 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
       },
     ];
   } else if (snapshot.phase === 'ready' && snapshot.qr === 'scanned') {
-    // The code was scanned; the sign-in finishes on the phone that scanned it.
     spinner = true;
     status = t('inputHandoff.qr.scanned');
     actions = [skip, handBack];
@@ -204,7 +179,6 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
         primary: true,
         onClick: () => {
           setError(null);
-          // Working on the window is answering: take the card, so other devices show it as being handled.
           claimQuietly();
           void window.electronAPI.maker
             .raiseInputHandoff(snapshot.requestId)
@@ -226,7 +200,6 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
       },
     ];
   } else if (snapshot.phase === 'ready') {
-    // Nothing left to type here (the owner stayed on, or an action did not take).
     status = snapshot.failure ? t(`inputHandoff.failure.${snapshot.failure}`) : t('inputHandoff.nothingLeft');
     actions = [skip, handBack];
   } else if (snapshot.phase === 'finishing') {
@@ -340,7 +313,6 @@ function InputHandoffStepDialog({
   busy: boolean;
   inputBlocked: boolean;
   error: string | null;
-  /** The computer running the task, when it offers a live view of the window. */
   liveView: string | null;
   onError: (message: string | null) => void;
   onDecide: (action: Decision) => void;
@@ -351,8 +323,6 @@ function InputHandoffStepDialog({
   const { t } = useTranslation();
   const mode = inputHandoffDialogMode(snapshot);
   const formId = `input-handoff-${snapshot.requestId}`;
-  // One picture or code per revision: remount so it is fetched afresh, and never claim
-  // quietly there (that bumps the revision).
   const revisionKey = `${snapshot.requestId}:${snapshot.revision}`;
   let body: ReactNode;
   let footer: ReactNode = null;
@@ -367,7 +337,6 @@ function InputHandoffStepDialog({
         onError={onError}
       />
     );
-    // Cindy cannot see the agent's screen, so the owner says when the scan is done.
     if (snapshot.accountVerification) {
       footer = (
         <div className="flex flex-wrap justify-center gap-2">
@@ -447,7 +416,6 @@ function InputHandoffStepDialog({
       </div>
     );
   }
-  // A terminal prompt has no screen to look at; a picture step already is one, except a QR code cut out of it.
   const canPicture = !snapshot.accountVerification && !snapshot.command && mode !== 'picture' && !snapshot.agentPicture;
   const links =
     canPicture || liveView ? (
@@ -496,11 +464,6 @@ function QuietLink({
   );
 }
 
-/**
- * The host offers a live view of just the target window (remote desktop is on
- * there). Navigation only: the host picks the window from the request id and
- * keeps input inside it; this device never names a window.
- */
 function liveViewDevice(sessionId: string, snapshot: InputHandoffSnapshot): string | null {
   const deviceId = getStickySessionDeviceId(sessionId);
   return deviceId && snapshot.liveView && !snapshot.terminal ? deviceId : null;

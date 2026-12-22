@@ -16,28 +16,18 @@ export type SpeakerProfile = {
 
 type StoredFile = {
   version: 1;
-  /** safeStorage ciphertext of {@link StoredPayload}, base64. */
   data: string;
 };
 
 type StoredPayload = {
   embedding: number[];
   createdAt: number;
-  /** Embedding model that produced the voiceprint; another model cannot compare it. */
   modelSha256: string;
 };
 
 const MAX_FILE_BYTES = 64 * 1024;
 const MAX_EMBEDDING_DIM = 4096;
 
-/**
- * The enrolled voiceprint of this device's user, one per account.
- *
- * It is biometric data: it stays on this device (never synced or uploaded),
- * is encrypted with the OS keychain through safeStorage, and is dropped as
- * soon as the user deletes it. A voiceprint from another embedding model
- * reads as "not enrolled" so the user records again.
- */
 export class SpeakerProfileStore {
   private cache: { file: string; profile: SpeakerProfile } | null = null;
 
@@ -49,16 +39,12 @@ export class SpeakerProfileStore {
   read(): SpeakerProfile | null {
     const file = this.filePath();
     if (this.cache?.file === file) return this.cache.profile;
-    // Recover abandoned atomic writes after a crash. A busy/locked file can be
-    // retried later; it must not make the committed profile unreadable.
-    try { this.removeTemporaryFiles(file, true); } catch { /* Retried on delete/write. */ }
+    try { this.removeTemporaryFiles(file, true); } catch { }
     const profile = this.load(file);
-    // A failed read (e.g. keychain still locked) is retried next time.
     this.cache = profile ? { file, profile } : null;
     return profile;
   }
 
-  /** Throws when the OS keychain is unavailable; nothing is written then. */
   write(embedding: Float32Array, createdAt = Date.now()): SpeakerProfile {
     if (!this.cipher.isAvailable()) throw new SpeakerProfileStorageUnavailableError();
     const payload: StoredPayload = {
@@ -72,15 +58,13 @@ export class SpeakerProfileStore {
     };
     const file = this.filePath();
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    try { this.removeTemporaryFiles(file, true); } catch { /* Explicit delete reports failures. */ }
+    try { this.removeTemporaryFiles(file, true); } catch { }
     const tmp = `${file}.${process.pid}.tmp`;
     try {
       fs.writeFileSync(tmp, JSON.stringify(stored), { mode: 0o600 });
       fs.renameSync(tmp, file);
     } finally {
-      // Includes a partial write or failed rename; preserve the original I/O
-      // error if cleanup also fails. Startup/delete retry any remaining file.
-      try { fs.rmSync(tmp, { force: true }); } catch { /* Retried on read/write/delete. */ }
+      try { fs.rmSync(tmp, { force: true }); } catch { }
     }
     const profile = { embedding: Float32Array.from(embedding), createdAt };
     this.cache = { file, profile };
@@ -115,7 +99,7 @@ export class SpeakerProfileStore {
       if (staleOnly && pid !== process.pid) {
         try {
           process.kill(pid, 0);
-          continue; // Another instance may be in the middle of its atomic write.
+          continue;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
         }
@@ -153,8 +137,6 @@ export class SpeakerProfileStore {
         createdAt: typeof payload.createdAt === 'number' ? payload.createdAt : 0,
       };
     } catch {
-      // Unreadable (keychain locked, other profile's key, corrupt): treat as
-      // not enrolled. The gate stays off; the user can record again.
       return null;
     }
   }

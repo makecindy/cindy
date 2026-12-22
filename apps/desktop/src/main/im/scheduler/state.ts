@@ -1,5 +1,3 @@
-/** Pure state and deterministic election rules for the dormant Discord ingress scheduler. */
-
 import type { SchedulerChannelIdentity } from '@cindy/device-link';
 
 export type { SchedulerChannelIdentity } from '@cindy/device-link';
@@ -16,7 +14,6 @@ export interface SchedulerDevice {
 
 const DESKTOP_PLATFORMS = new Set<SchedulerPlatform>(['darwin', 'linux', 'win32']);
 
-/** Locale-independent ordering for values that participate in election state. */
 export function compareSchedulerStrings(left: string, right: string): number {
   if (left === right) return 0;
   return left < right ? -1 : 1;
@@ -28,10 +25,6 @@ export function isDesktopSchedulerPlatform(
   return typeof platform === 'string' && DESKTOP_PLATFORMS.has(platform as SchedulerPlatform);
 }
 
-/**
- * Pick exactly one ingress owner. Device ids are the only tie-breaker: time,
- * process ordering, and random values must not affect the result.
- */
 export function selectIngressDevice(
   channel: 'discord',
   identity: string,

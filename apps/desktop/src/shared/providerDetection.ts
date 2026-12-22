@@ -3,6 +3,7 @@ import type { ProviderErrorCode } from './providerErrors.js';
 
 export interface DetectionCatalog {
   ok: boolean;
+  complete?: boolean;
   models?: DiscoveredModel[];
   code?: ProviderErrorCode;
   status?: number;
@@ -12,7 +13,6 @@ export interface DeploymentDetectionResult {
   reason: 'matched' | 'conflict' | 'insufficient_evidence' | 'budget_exhausted';
   catalog?: DetectionCatalog;
 }
-/** In-memory handoff only. Never persisted or logged. */
 export interface DetectedProviderDraft {
   preset: ProviderPreset;
   agent: AgentKind;

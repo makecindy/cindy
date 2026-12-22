@@ -84,7 +84,6 @@ describe("structured share fallback", () => {
       layout.bubbles[0]!.textBlocks.find((t) => t.lines.join("") === word);
     expect(find("https://a.example/x")).toMatchObject({ bold: true, decoration: "underline" });
     expect(find("https://b.example/y")).toMatchObject({ italic: true, decoration: "underline" });
-    // SVG 只有一种装饰线:删除线优先于链接下划线。
     expect(find("https://c.example/z")?.decoration).toBe("line-through");
     expect(find("code")).toMatchObject({ bold: true, monospace: true });
   });
@@ -186,7 +185,6 @@ describe("structured share fallback", () => {
   });
 });
 
-// #8603 / unit: compare final SVG text positions, not the parser alone.
 it("retains list hierarchy in shared reply images", () => {
   const colors = { background: "white", surfaceElevated: "white", border: "gray", codeSurface: "gray", inlineCode: "black", surfaceChip: "gray", textPrimary: "black", textSecondary: "gray", textTertiary: "gray", syntax: {} };
   const layout = layoutConversationShareRichBody({ clientId: "nested", kind: "assistant", body: "- A\n  - B\n    - C\n- D" }, colors, 20, 0, 240);

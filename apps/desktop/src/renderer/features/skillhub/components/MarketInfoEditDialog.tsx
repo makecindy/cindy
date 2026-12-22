@@ -1,9 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * MarketInfoEditDialog — 编辑市场展示信息(显示名/描述/分类)。
- * 列表卡片菜单与详情页「编辑信息」共用;弹窗形态,关闭即回到来源页,
- * 替代旧的整页 SkillhubMarketManageView 跳转(取消固定回详情页的问题)。
- */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -31,13 +26,9 @@ function FieldLabel({ children }: { children: React.ReactNode }) {
 type MarketInfoEditDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 已发布 skill 的 slug */
   skillName: string;
-  /** 列表/详情上已经有的当前分类,用于详情接口缺字段时回显兜底 */
   currentCategories?: string[];
-  /** 保存成功后回调(来源页刷新数据) */
   onSaved: () => void;
-  /** viewer 等无写权限时:弹窗只读打开(输入禁用 + 顶部提示),不能保存。 */
   readOnly?: boolean;
 };
 
@@ -50,8 +41,6 @@ export function MarketInfoEditDialog({
   readOnly = false,
 }: MarketInfoEditDialogProps) {
   const { t, i18n } = useTranslation();
-  // loading 初始为 true,且关闭时复位 —— Dialog 在数据就绪前不挂载,
-  // 避免"先弹出矮窗再撑开"的跳变(设计规范:拿到数据后一次成型)。
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -86,8 +75,6 @@ export function MarketInfoEditDialog({
       const platformBySlug = new Map(
         (catRes.success ? catRes.categories ?? [] : []).map((category) => [category.slug, category]),
       );
-      // Preserve current Platform tags that are hidden from this category result
-      // so an unrelated metadata edit does not silently clear them.
       for (const tag of infoRes.info.tags ?? []) {
         if (platformBySlug.has(tag.slug)) continue;
         platformBySlug.set(tag.slug, {
@@ -127,7 +114,6 @@ export function MarketInfoEditDialog({
           displayName: displayName.trim(),
           summary: description,
           description,
-          // The market only stores modern-language content; classical editions write their modern base.
           contentLocale: (() => {
             const language = isClassicalLocale(i18n.resolvedLanguage) ? modernLocaleOf(i18n.resolvedLanguage) : i18n.resolvedLanguage;
             return (['zh-CN', 'zh-TW', 'en', 'ja', 'ko'] as readonly string[]).includes(language ?? '')
@@ -197,7 +183,6 @@ export function MarketInfoEditDialog({
                     {t('skillhub.market.noManagePermission')}
                   </div>
                 ) : null}
-                {/* 显示名 */}
                 <div className="flex flex-col gap-1.5">
                   <FieldLabel>{t('skillhub.publishDialog.displayNameLabel')}</FieldLabel>
                   <input
@@ -221,7 +206,6 @@ export function MarketInfoEditDialog({
                   ) : null}
                 </div>
 
-                {/* 描述 — 计数在标签行右侧,与发布弹窗一致 */}
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
                     <FieldLabel>{t('skillhub.publishDialog.descriptionLabel')}</FieldLabel>
@@ -250,7 +234,6 @@ export function MarketInfoEditDialog({
                   />
                 </div>
 
-                {/* 平台标签 */}
                 <div className="flex flex-col gap-1.5">
                   <FieldLabel>{t('skillhub.publishDialog.categoryLabel')}</FieldLabel>
                   <PlatformTagSelector

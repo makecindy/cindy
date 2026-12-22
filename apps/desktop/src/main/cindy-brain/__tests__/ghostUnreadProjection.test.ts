@@ -1,9 +1,3 @@
-/**
- * ghostUnreadProjection.test.ts — 未读"该不该显示 / 该不该清"的判据。
- * 覆盖:资格审(notify 槽 + badge 声明)、停用只停投影不删记录、能力撤销要清、
- * 以及空清单不误清(启动早期 / 账号切换窗口的 manager 空表)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -48,7 +42,6 @@ describe('ghostUnreadProjection', () => {
     expect(ghostDeclaresBadge(ghost('a'))).toBe(true);
     expect(ghostDeclaresBadge(ghost('a', { enabled: false }))).toBe(true);
     expect(ghostDeclaresBadge(ghost('a', { badge: false }))).toBe(false);
-    // 没有 notify 能力照样算数——绿点与 toast 是并列的两档权限。
     expect(ghostDeclaresBadge(ghost('a', { notify: false }))).toBe(true);
     expect(ghostDeclaresBadge(null)).toBe(false);
   });
@@ -94,7 +87,6 @@ describe('ghostUnreadProjection', () => {
     const entries = [{ ghostId: 'revoked' }, { ghostId: 'noslot' }, { ghostId: 'gone' }, { ghostId: 'ok' }];
     const ids = selectRevokedGhostUnreadIds(entries, [
       ghost('revoked', { badge: false }),
-      // 只丢了 notify 但 badge 还在 → **不算**撤销(两档权限彼此独立)。
       ghost('noslot', { notify: false }),
       ghost('ok'),
     ]);
@@ -107,10 +99,7 @@ describe('ghostUnreadProjection', () => {
   });
 
   it('**权威**空清单必须清孤儿 —— 否则同 id 重装时旧角标会凭空复活', () => {
-    // 卸掉最后一个插件后 manager.list() 就是空表,而且是刚扫完的事实。
-    // 不清的话账本里那条永远留着,用户重装同 id 插件时那颗旧点直接亮回来。
     expect(selectRevokedGhostUnreadIds([{ ghostId: 'a' }], [], true)).toEqual(['a']);
-    // 权威但非空:照旧只清不再声明能力的那些。
     expect(selectRevokedGhostUnreadIds([{ ghostId: 'a' }, { ghostId: 'b' }], [ghost('b')], true))
       .toEqual(['a']);
   });

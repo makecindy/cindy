@@ -62,7 +62,6 @@ describe('shared scheduler event projection', () => {
       refresh: {
         runRefresh: { mode: 'schedule', scheduleId: 'sched-1' },
         scheduleList: false,
-        // 认领清空了 nextFireAt 并插入 running run,远端侧栏索引要立刻重拉。
         sessionIndex: true,
         unreadSummary: false,
       },
@@ -156,7 +155,6 @@ describe('shared scheduler event projection', () => {
       runId: 'r1',
       sessionId: 'trace-1',
     });
-    // 留痕失败时 desktop emit sessionId='':仍是合法 skipped 事件,不得降级 unknown 全量刷新
     expect(normalizeSchedulerEvent({ type: 'skipped', scheduleId: 's1', runId: 'r1', sessionId: '' })).toEqual({
       type: 'skipped',
       scheduleId: 's1',
@@ -178,12 +176,6 @@ describe('shared scheduler event projection', () => {
       runPatch: { scheduleId: 'sched-1', runId: 'run-1', sessionId: 'trace-1', status: 'terminal' },
       unreadImpact: 'none',
     });
-    // 测试价值
-    // - 生产入口与可观察结果：normalizeSchedulerEvent / projectScheduleEvent 对新旧主机 skipped 事件的兼容投影。
-    // - 规则依据：docs/dev-rules/protocol-compatibility.md 与 docs/dev-rules/remote-and-mobile-adaptation.md —— 新主机携带排期时间戳与 preRunCheckSucceeded，旧主机缺省仍合法；fired 置 running 后 skipped 必须保持 sessionIndex=true 收口运行态与下次时间。
-    // - 现有覆盖缺口：既有测试未校验 skipped 的时间戳字段保留、preRunCheckSucceeded 对 unreadSummary 的驱动及旧主机缺省兼容。
-    // - 最小失败输入：新主机带时间戳 + preRunCheckSucceeded 的 skipped 与旧主机仅含 sessionId='' 的 skipped。
-    // - tier：unit。
     expect(projectScheduleEvent({
       type: 'skipped',
       scheduleId: 'sched-1',
@@ -278,7 +270,6 @@ describe('shared scheduler event projection', () => {
       },
     };
     expect(normalizeSchedulerEvent(payload)).toEqual({ type: 'runtime-state' });
-    // snapshot 形状不参与投影:缺失或畸形都不能退回 unknown 的全量刷新。
     expect(normalizeSchedulerEvent({ type: 'runtime-state' })).toEqual({ type: 'runtime-state' });
     expect(projectScheduleEvent(payload)).toEqual({
       event: { type: 'runtime-state' },

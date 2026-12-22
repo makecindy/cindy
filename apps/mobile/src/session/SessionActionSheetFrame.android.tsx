@@ -11,7 +11,6 @@ import { useTheme } from "@/theme";
 import { spacing } from "@/theme/tokens";
 import type { SessionActionSheetFrameProps } from "./SessionActionSheetFrame";
 
-/** Native dialog owns dragging, the scrim, Back and its dismiss animation. */
 export function SessionActionSheetFrame({
   visible,
   onClose,
@@ -34,12 +33,10 @@ export function SessionActionSheetFrame({
       return;
     }
     let cancelled = false;
-    // hide resolves after the native animation; never use a guessed timer.
     const closingSheet = sheet.current;
     void closingSheet?.hide().then(() => {
       if (!cancelled) setMounted(false);
       else if (visibleRef.current && sheet.current === closingSheet) {
-        // A new open can overtake hide(); restore the existing native dialog.
         void closingSheet.expand();
       }
     });
@@ -51,8 +48,6 @@ export function SessionActionSheetFrame({
   useEffect(() => {
     const closed = wasMounted.current && !mounted;
     wasMounted.current = mounted;
-    // Let the native unmount commit reach the UI thread before presenting a
-    // sibling dialog; presenting in this effect can leave RN Modal invisible.
     if (closed && !visible) {
       const frame = requestAnimationFrame(() => onClosedRef.current?.());
       return () => cancelAnimationFrame(frame);
@@ -64,8 +59,6 @@ export function SessionActionSheetFrame({
     <Host
       colorScheme={mode}
       seedColor={colors.textPrimary}
-      // Material's modal sheet caps its width at 640dp on wide windows. Match
-      // the RN layout root to it so embedded actions cannot extend off-sheet.
       style={[styles.host, { width: Math.min(width, 640) }]}
     >
       <ModalBottomSheet
@@ -75,19 +68,12 @@ export function SessionActionSheetFrame({
         contentColor={colors.textPrimary}
         scrimColor={colors.overlay}
         onDismissRequest={() => {
-          // The native sheet has already started its dismiss animation. Keep
-          // the host mounted until the controlled visible=false path awaits
-          // hide(), then let onClosed run after the animation completes.
           onClose();
         }}
       >
-        {/* Width follows the sheet; only the height comes from the content (see NativeBottomSheet). */}
         <RNHostView matchContents={{ vertical: true }}>
           <GestureHandlerRootView style={{ maxHeight: height * 0.8 }}>
             <ScrollView
-              // Task tags and other expanded controls may host their own
-              // vertical lists. Let Android negotiate the child scroll first
-              // instead of locking gestures to the sheet viewport.
               nestedScrollEnabled
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.content}

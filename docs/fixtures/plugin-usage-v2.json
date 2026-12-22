@@ -1,0 +1,669 @@
+{
+  "contractStatus": "draft",
+  "paths": {
+    "capabilities": "/api/plugins/usage/capabilities",
+    "legacyEvents": "/api/plugins/:pluginId/usage-events",
+    "buckets": "/api/plugins/:pluginId/usage-buckets",
+    "authorUsage": "/api/plugins/:pluginId/author-usage"
+  },
+  "handshake": {
+    "supported": {
+      "status": 200,
+      "body": {
+        "schemaVersion": 1,
+        "bucketFormat": "usage-buckets-v2",
+        "authorUsageSchemaVersion": 1
+      }
+    },
+    "oldServer": {
+      "status": 404,
+      "body": {
+        "error": {
+          "code": "NOT_FOUND",
+        "message": "资源不存在"
+        }
+      }
+    },
+    "probeUnavailable": {
+      "status": 503,
+      "body": {
+        "error": {
+          "code": "RATE_LIMIT_UNAVAILABLE",
+          "message": "限流服务暂不可用"
+        }
+      }
+    },
+    "v2BatchOnOldReplica": {
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "INVALID_PARAMS",
+          "message": "usage-buckets-v1 必须包含 1–100 条记录"
+        }
+      }
+    }
+  },
+  "bucketV1": {
+    "request": {
+      "format": "usage-buckets-v1",
+      "buckets": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000001",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 2
+        }
+      ]
+    },
+    "accepted": {
+      "format": "usage-buckets-v1",
+      "accepted": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000001",
+          "count": 2
+        }
+      ],
+      "duplicate": [],
+      "rejected": []
+    },
+    "duplicate": {
+      "format": "usage-buckets-v1",
+      "accepted": [],
+      "duplicate": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000001",
+          "count": 2
+        }
+      ],
+      "rejected": []
+    }
+  },
+  "bucketV2": {
+    "request": {
+      "format": "usage-buckets-v2",
+      "buckets": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000002",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 3,
+          "kind": "tool",
+          "source": "unspecified"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000003",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 4,
+          "kind": "execution",
+          "source": "unspecified"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000004",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 5,
+          "kind": "main-view",
+          "source": "user"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000005",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 6,
+          "kind": "panel",
+          "source": "automatic"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000006",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 7,
+          "kind": "task-view",
+          "source": "user"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000007",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 8,
+          "kind": "card-action",
+          "source": "user"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000008",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 9,
+          "kind": "control-point",
+          "source": "unspecified"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000009",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 10,
+          "kind": "engine-turn",
+          "source": "automatic"
+        }
+      ]
+    },
+    "requestWithIdenticalDuplicate": {
+      "format": "usage-buckets-v2",
+      "buckets": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000004",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 5,
+          "kind": "main-view",
+          "source": "user"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000004",
+          "releaseId": "example-release",
+          "bucketStart": "2027-01-12T23:50:00.000Z",
+          "count": 5,
+          "kind": "main-view",
+          "source": "user"
+        }
+      ]
+    },
+    "accepted": {
+      "format": "usage-buckets-v2",
+      "accepted": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000002",
+          "count": 3
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000003",
+          "count": 4
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000004",
+          "count": 5
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000005",
+          "count": 6
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000006",
+          "count": 7
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000007",
+          "count": 8
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000008",
+          "count": 9
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000009",
+          "count": 10
+        }
+      ],
+      "duplicate": [],
+      "rejected": []
+    },
+    "duplicate": {
+      "format": "usage-buckets-v2",
+      "accepted": [],
+      "duplicate": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000002",
+          "count": 3
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000003",
+          "count": 4
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000004",
+          "count": 5
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000005",
+          "count": 6
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000006",
+          "count": 7
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000007",
+          "count": 8
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000008",
+          "count": 9
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000009",
+          "count": 10
+        }
+      ],
+      "rejected": []
+    },
+    "differentSourceSameBatch": {
+      "request": {
+        "format": "usage-buckets-v2",
+        "buckets": [
+          {
+            "eventId": "00000000-0000-4000-8000-000000000004",
+            "releaseId": "example-release",
+            "bucketStart": "2027-01-12T23:50:00.000Z",
+            "count": 5,
+            "kind": "main-view",
+            "source": "user"
+          },
+          {
+            "eventId": "00000000-0000-4000-8000-000000000004",
+            "releaseId": "example-release",
+            "bucketStart": "2027-01-12T23:50:00.000Z",
+            "count": 5,
+            "kind": "main-view",
+            "source": "automatic"
+          }
+        ]
+      },
+      "status": 400,
+      "code": "INVALID_PARAMS"
+    },
+    "differentKindSameBatch": {
+      "request": {
+        "format": "usage-buckets-v2",
+        "buckets": [
+          {
+            "eventId": "00000000-0000-4000-8000-000000000004",
+            "releaseId": "example-release",
+            "bucketStart": "2027-01-12T23:50:00.000Z",
+            "count": 5,
+            "kind": "main-view",
+            "source": "user"
+          },
+          {
+            "eventId": "00000000-0000-4000-8000-000000000004",
+            "releaseId": "example-release",
+            "bucketStart": "2027-01-12T23:50:00.000Z",
+            "count": 5,
+            "kind": "task-view",
+            "source": "user"
+          }
+        ]
+      },
+      "status": 400,
+      "code": "INVALID_PARAMS"
+    },
+    "differentFormatAfterAccept": {
+      "request": {
+        "format": "usage-buckets-v1",
+        "buckets": [
+          {
+            "eventId": "00000000-0000-4000-8000-000000000004",
+            "releaseId": "example-release",
+            "bucketStart": "2027-01-12T23:50:00.000Z",
+            "count": 5
+          }
+        ]
+      },
+      "rejected": {
+        "format": "usage-buckets-v1",
+        "accepted": [],
+        "duplicate": [],
+        "rejected": [
+          {
+            "eventId": "00000000-0000-4000-8000-000000000004",
+            "code": "EVENT_ID_CONFLICT"
+          }
+        ]
+      }
+    },
+    "differentSourceAfterAccept": {
+      "request": {
+        "format": "usage-buckets-v2",
+        "buckets": [
+          {
+            "eventId": "00000000-0000-4000-8000-000000000004",
+            "releaseId": "example-release",
+            "bucketStart": "2027-01-12T23:50:00.000Z",
+            "count": 5,
+            "kind": "main-view",
+            "source": "automatic"
+          }
+        ]
+      },
+      "rejected": {
+        "format": "usage-buckets-v2",
+        "accepted": [],
+        "duplicate": [],
+        "rejected": [
+          {
+            "eventId": "00000000-0000-4000-8000-000000000004",
+            "code": "EVENT_ID_CONFLICT"
+          }
+        ]
+      }
+    },
+    "invalidPrivacyFields": {
+      "request": {
+        "format": "usage-buckets-v2",
+        "buckets": [
+          {
+            "eventId": "00000000-0000-4000-8000-000000000004",
+            "releaseId": "example-release",
+            "bucketStart": "2027-01-12T23:50:00.000Z",
+            "count": 5,
+            "kind": "main-view",
+            "source": "user",
+            "taskId": "example-task",
+            "url": "https://example.invalid/"
+          }
+        ]
+      },
+      "status": 400,
+      "code": "INVALID_PARAMS"
+    },
+    "lackingDevice": {
+      "ack": "accepted",
+      "daily": "no_verified_device",
+      "heat": "ineligible"
+    },
+    "unavailable": {
+      "status": 503,
+      "body": {
+        "error": {
+          "code": "USAGE_STORAGE_UNAVAILABLE",
+          "message": "调用回执存储暂不可用"
+        }
+      }
+    }
+  },
+  "authorUsage": {
+    "authorized": {
+      "status": 200,
+      "body": {
+        "schemaVersion": 1,
+        "timeZone": "UTC",
+        "asOf": "2027-01-15T10:00:00.000Z",
+        "days": [
+          {
+            "date": "2027-01-08",
+            "total": { "state": "exact", "value": "6" },
+            "byKind": {
+              "tool": { "state": "exact", "value": "0" },
+              "execution": { "state": "exact", "value": "0" },
+              "main-view": { "state": "exact", "value": "6" },
+              "panel": { "state": "exact", "value": "0" },
+              "task-view": { "state": "exact", "value": "0" },
+              "card-action": { "state": "exact", "value": "0" },
+              "control-point": { "state": "exact", "value": "0" },
+              "engine-turn": { "state": "exact", "value": "0" }
+            }
+          },
+          {
+            "date": "2027-01-09",
+            "total": { "state": "exact", "value": "0" },
+            "byKind": {
+              "tool": { "state": "exact", "value": "0" },
+              "execution": { "state": "exact", "value": "0" },
+              "main-view": { "state": "exact", "value": "0" },
+              "panel": { "state": "exact", "value": "0" },
+              "task-view": { "state": "exact", "value": "0" },
+              "card-action": { "state": "exact", "value": "0" },
+              "control-point": { "state": "exact", "value": "0" },
+              "engine-turn": { "state": "exact", "value": "0" }
+            }
+          },
+          {
+            "date": "2027-01-10",
+            "total": { "state": "exact", "value": "0" },
+            "byKind": {
+              "tool": { "state": "exact", "value": "0" },
+              "execution": { "state": "exact", "value": "0" },
+              "main-view": { "state": "exact", "value": "0" },
+              "panel": { "state": "exact", "value": "0" },
+              "task-view": { "state": "exact", "value": "0" },
+              "card-action": { "state": "exact", "value": "0" },
+              "control-point": { "state": "exact", "value": "0" },
+              "engine-turn": { "state": "exact", "value": "0" }
+            }
+          },
+          {
+            "date": "2027-01-11",
+            "total": { "state": "exact", "value": "0" },
+            "byKind": {
+              "tool": { "state": "exact", "value": "0" },
+              "execution": { "state": "exact", "value": "0" },
+              "main-view": { "state": "exact", "value": "0" },
+              "panel": { "state": "exact", "value": "0" },
+              "task-view": { "state": "exact", "value": "0" },
+              "card-action": { "state": "exact", "value": "0" },
+              "control-point": { "state": "exact", "value": "0" },
+              "engine-turn": { "state": "exact", "value": "0" }
+            }
+          },
+          {
+            "date": "2027-01-12",
+            "total": { "state": "suppressed" },
+            "byKind": {
+              "tool": { "state": "exact", "value": "0" },
+              "execution": { "state": "exact", "value": "0" },
+              "main-view": { "state": "exact", "value": "0" },
+              "panel": { "state": "exact", "value": "5" },
+              "task-view": { "state": "exact", "value": "0" },
+              "card-action": { "state": "exact", "value": "0" },
+              "control-point": { "state": "exact", "value": "0" },
+              "engine-turn": { "state": "below_minimum" }
+            }
+          },
+          {
+            "date": "2027-01-13",
+            "total": { "state": "exact", "value": "0" },
+            "byKind": {
+              "tool": { "state": "exact", "value": "0" },
+              "execution": { "state": "exact", "value": "0" },
+              "main-view": { "state": "exact", "value": "0" },
+              "panel": { "state": "exact", "value": "0" },
+              "task-view": { "state": "exact", "value": "0" },
+              "card-action": { "state": "exact", "value": "0" },
+              "control-point": { "state": "exact", "value": "0" },
+              "engine-turn": { "state": "exact", "value": "0" }
+            }
+          },
+          {
+            "date": "2027-01-14",
+            "total": { "state": "exact", "value": "0" },
+            "byKind": {
+              "tool": { "state": "exact", "value": "0" },
+              "execution": { "state": "exact", "value": "0" },
+              "main-view": { "state": "exact", "value": "0" },
+              "panel": { "state": "exact", "value": "0" },
+              "task-view": { "state": "exact", "value": "0" },
+              "card-action": { "state": "exact", "value": "0" },
+              "control-point": { "state": "exact", "value": "0" },
+              "engine-turn": { "state": "exact", "value": "0" }
+            }
+          }
+        ],
+        "dailyAverage": {
+          "total": { "state": "suppressed" },
+          "byKind": {
+            "tool": { "state": "exact", "value": "0.0" },
+            "execution": { "state": "exact", "value": "0.0" },
+            "main-view": { "state": "exact", "value": "0.9" },
+            "panel": { "state": "exact", "value": "0.7" },
+            "task-view": { "state": "exact", "value": "0.0" },
+            "card-action": { "state": "exact", "value": "0.0" },
+            "control-point": { "state": "exact", "value": "0.0" },
+            "engine-turn": { "state": "suppressed" }
+          }
+        }
+      }
+    },
+    "partiallyUnavailable": {
+      "status": 200,
+      "body": {
+        "schemaVersion": 1,
+        "timeZone": "UTC",
+        "asOf": "2027-01-15T00:03:00.000Z",
+        "days": [
+          {
+            "date": "2027-01-08",
+            "total": { "state": "exact", "value": "6" },
+            "byKind": {
+              "tool": { "state": "exact", "value": "0" },
+              "execution": { "state": "exact", "value": "0" },
+              "main-view": { "state": "exact", "value": "6" },
+              "panel": { "state": "exact", "value": "0" },
+              "task-view": { "state": "exact", "value": "0" },
+              "card-action": { "state": "exact", "value": "0" },
+              "control-point": { "state": "exact", "value": "0" },
+              "engine-turn": { "state": "exact", "value": "0" }
+            }
+          },
+          {
+            "date": "2027-01-09",
+            "total": { "state": "unavailable" },
+            "byKind": {
+              "tool": { "state": "unavailable" },
+              "execution": { "state": "unavailable" },
+              "main-view": { "state": "unavailable" },
+              "panel": { "state": "unavailable" },
+              "task-view": { "state": "unavailable" },
+              "card-action": { "state": "unavailable" },
+              "control-point": { "state": "unavailable" },
+              "engine-turn": { "state": "unavailable" }
+            }
+          },
+          {
+            "date": "2027-01-10",
+            "total": { "state": "unavailable" },
+            "byKind": {
+              "tool": { "state": "unavailable" },
+              "execution": { "state": "unavailable" },
+              "main-view": { "state": "unavailable" },
+              "panel": { "state": "unavailable" },
+              "task-view": { "state": "unavailable" },
+              "card-action": { "state": "unavailable" },
+              "control-point": { "state": "unavailable" },
+              "engine-turn": { "state": "unavailable" }
+            }
+          },
+          {
+            "date": "2027-01-11",
+            "total": { "state": "unavailable" },
+            "byKind": {
+              "tool": { "state": "unavailable" },
+              "execution": { "state": "unavailable" },
+              "main-view": { "state": "unavailable" },
+              "panel": { "state": "unavailable" },
+              "task-view": { "state": "unavailable" },
+              "card-action": { "state": "unavailable" },
+              "control-point": { "state": "unavailable" },
+              "engine-turn": { "state": "unavailable" }
+            }
+          },
+          {
+            "date": "2027-01-12",
+            "total": { "state": "unavailable" },
+            "byKind": {
+              "tool": { "state": "unavailable" },
+              "execution": { "state": "unavailable" },
+              "main-view": { "state": "unavailable" },
+              "panel": { "state": "unavailable" },
+              "task-view": { "state": "unavailable" },
+              "card-action": { "state": "unavailable" },
+              "control-point": { "state": "unavailable" },
+              "engine-turn": { "state": "unavailable" }
+            }
+          },
+          {
+            "date": "2027-01-13",
+            "total": { "state": "unavailable" },
+            "byKind": {
+              "tool": { "state": "unavailable" },
+              "execution": { "state": "unavailable" },
+              "main-view": { "state": "unavailable" },
+              "panel": { "state": "unavailable" },
+              "task-view": { "state": "unavailable" },
+              "card-action": { "state": "unavailable" },
+              "control-point": { "state": "unavailable" },
+              "engine-turn": { "state": "unavailable" }
+            }
+          },
+          {
+            "date": "2027-01-14",
+            "total": { "state": "unavailable" },
+            "byKind": {
+              "tool": { "state": "unavailable" },
+              "execution": { "state": "unavailable" },
+              "main-view": { "state": "unavailable" },
+              "panel": { "state": "unavailable" },
+              "task-view": { "state": "unavailable" },
+              "card-action": { "state": "unavailable" },
+              "control-point": { "state": "unavailable" },
+              "engine-turn": { "state": "unavailable" }
+            }
+          }
+        ],
+        "dailyAverage": {
+          "total": { "state": "unavailable" },
+          "byKind": {
+            "tool": { "state": "unavailable" },
+            "execution": { "state": "unavailable" },
+            "main-view": { "state": "unavailable" },
+            "panel": { "state": "unavailable" },
+            "task-view": { "state": "unavailable" },
+            "card-action": { "state": "unavailable" },
+            "control-point": { "state": "unavailable" },
+            "engine-turn": { "state": "unavailable" }
+          }
+        }
+      }
+    },
+    "justBelowThreshold": {
+      "date": "2027-01-12",
+      "byKind": "engine-turn",
+      "devices": { "state": "below_minimum" },
+      "complementaryTotal": { "state": "suppressed" }
+    },
+    "belowOverallThreshold": {
+      "date": "2027-01-13",
+      "total": { "state": "below_minimum" },
+      "byKind": {
+        "tool": { "state": "exact", "value": "0" },
+        "execution": { "state": "exact", "value": "0" },
+        "main-view": { "state": "exact", "value": "0" },
+        "panel": { "state": "exact", "value": "0" },
+        "task-view": { "state": "exact", "value": "0" },
+        "card-action": { "state": "below_minimum" },
+        "control-point": { "state": "exact", "value": "0" },
+        "engine-turn": { "state": "exact", "value": "0" }
+      }
+    },
+    "unauthorized": {
+      "status": 401
+    },
+    "notAnAuthor": {
+      "status": 404,
+      "body": {
+        "error": {
+          "code": "PLUGIN_NOT_FOUND",
+          "message": "Plugin 不存在"
+        }
+      }
+    },
+    "unavailable": {
+      "status": 503,
+      "body": {
+        "error": {
+          "code": "USAGE_QUERY_UNAVAILABLE",
+          "message": "用量查询暂不可用"
+        }
+      }
+    }
+  }
+}

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
+import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import type { BotGroupAttachment } from '../../../../shared/botGroupChat';
-import { BotGroupMessageAttachments } from '../BotGroupMessageAttachments';
+import { BotGroupMessageAttachments, useBotGroupInlineAttachments } from '../BotGroupMessageAttachments';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -17,7 +18,6 @@ const image = (id: string, name: string): BotGroupAttachment =>
 const file = (id: string, name: string): BotGroupAttachment =>
   ({ id, name, category: 'text', mimeType: 'text/plain', size: 1, url: null, path: `/tmp/${name}` });
 const view = (attachments: BotGroupAttachment[]) => <Tooltip.Provider><BotGroupMessageAttachments attachments={attachments} align="start" /></Tooltip.Provider>;
-/** The attachment names in the order they appear, read from whatever currently stands in for each. */
 const sequence = (names: string[]) => names
   .map((name) => ({ name, node: screen.queryByAltText(name) ?? screen.getByText(name) }))
   .sort((a, b) => (a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
@@ -26,13 +26,24 @@ const sequence = (names: string[]) => names
 afterEach(cleanup);
 
 describe('BotGroupMessageAttachments order', () => {
+  it('opens a clicked HTML attachment in the browser', async () => {
+    const openFileInBrowser = vi.fn().mockResolvedValue({ success: true });
+    vi.stubGlobal('electronAPI', { openFileInBrowser });
+    try {
+      render(view([file('report', 'report.html')]));
+      fireEvent.click(screen.getByRole('button', { name: 'report.html' }));
+      await waitFor(() => expect(openFileInBrowser).toHaveBeenCalledWith('/tmp/report.html'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps two pictures in the sent order while the first is still arriving, then becomes ready or fails', () => {
     const { rerender } = render(view([pending('a', 'a.png', 'loading'), image('b', 'b.png')]));
     expect(sequence(['a.png', 'b.png'])).toEqual(['a.png', 'b.png']);
     const shown = screen.getByAltText('b.png');
     rerender(view([image('a', 'a.png'), image('b', 'b.png')]));
     expect(sequence(['a.png', 'b.png'])).toEqual(['a.png', 'b.png']);
-    // Same key: the picture already on screen is not remounted when its neighbour arrives.
     expect(screen.getByAltText('b.png')).toBe(shown);
     rerender(view([pending('a', 'a.png', 'unavailable'), image('b', 'b.png')]));
     expect(sequence(['a.png', 'b.png'])).toEqual(['a.png', 'b.png']);
@@ -72,5 +83,86 @@ describe('BotGroupMessageAttachments order', () => {
     expect(retryButtons).toHaveLength(1);
     fireEvent.click(retryButtons[0]!);
     expect(onRetryAttachment).toHaveBeenCalledWith(failed);
+  });
+
+  it('lets a file that failed to arrive be fetched again without opening the row around it', () => {
+    const onRetryAttachment = vi.fn();
+    const onRow = vi.fn();
+    const failed = pending('failed-file', 'report.pdf', 'unavailable');
+    const attachments = [pending('loading-file', 'notes.txt', 'loading'), failed, file('ready-file', 'ready.txt')];
+    const row = (retry?: (attachment: BotGroupAttachment) => void) => (
+      <Tooltip.Provider>
+        <div onClick={onRow} onKeyDown={onRow}>
+          <BotGroupMessageAttachments attachments={attachments} align="start" onRetryAttachment={retry} />
+        </div>
+      </Tooltip.Provider>
+    );
+    const { rerender } = render(row(onRetryAttachment));
+    const retryButton = screen.getByRole('button', { name: 'commonUi.retry', description: 'report.pdf' });
+    expect(screen.getAllByRole('button', { name: /commonUi\.retry/ })).toEqual([retryButton]);
+    fireEvent.keyDown(retryButton, { key: 'Enter' });
+    fireEvent.click(retryButton);
+    expect(onRetryAttachment).toHaveBeenCalledExactlyOnceWith(failed);
+    expect(onRow).not.toHaveBeenCalled();
+    rerender(row());
+    expect(screen.queryByRole('button', { name: /commonUi\.retry/ })).toBeNull();
+    expect(screen.getByText('report.pdf')).toBeTruthy();
+  });
+
+  it('opens matching inline attachment links, retries unavailable ones, and keeps unknown ids as plain text', async () => {
+    const openFileInBrowser = vi.fn().mockResolvedValue({ success: true });
+    const onRetryAttachment = vi.fn();
+    vi.stubGlobal('electronAPI', { openFileInBrowser });
+    const htmlFile = file('60000000-0000-4000-8000-000000000001', 'report.html');
+    const failedFile = pending('60000000-0000-4000-8000-000000000002', 'shot.png', 'unavailable');
+    const loadingFile = pending('60000000-0000-4000-8000-000000000003', 'log.txt', 'loading');
+
+    function InlineHarness() {
+      const inline = useBotGroupInlineAttachments({
+        attachments: [htmlFile, failedFile, loadingFile],
+        onRetryAttachment,
+      });
+      const content = [
+        '| 项 | 链接 |',
+        '| --- | --- |',
+        `| 报告 | [查看报告](cindy-attachment://${htmlFile.id}) |`,
+        `| 截图 | [重试截图](cindy-attachment://${failedFile.id}) |`,
+        `| 日志 | [加载日志](cindy-attachment://${loadingFile.id}) |`,
+        '| 伪造 | [越界链接](cindy-attachment://60000000-0000-4000-8000-999999999999) |',
+      ].join('\n');
+      return (
+        <Tooltip.Provider>
+          <MarkdownRenderer
+            workingDir=""
+            content={content}
+            allowPrivilegedLinks={false}
+            resolveInlineAttachment={inline.resolveInlineAttachment}
+            onOpenInlineAttachment={inline.openInlineAttachment}
+          />
+          {inline.previewNode}
+        </Tooltip.Provider>
+      );
+    }
+
+    try {
+      render(<InlineHarness />);
+      const readyButton = screen.getByRole('button', { name: '查看报告' });
+      expect(readyButton.getAttribute('data-attachment-id')).toBe(htmlFile.id);
+      fireEvent.click(readyButton);
+      await waitFor(() => expect(openFileInBrowser).toHaveBeenCalledWith('/tmp/report.html'));
+
+      const retryButton = screen.getByRole('button', { name: '重试截图' });
+      expect(retryButton.getAttribute('data-state')).toBe('unavailable');
+      fireEvent.click(retryButton);
+      expect(onRetryAttachment).toHaveBeenCalledWith(failedFile);
+
+      const loadingNode = screen.getByRole('status');
+      expect(loadingNode.textContent).toContain('加载日志');
+
+      expect(screen.getByText('越界链接').closest('button')).toBeNull();
+      expect(screen.getByText('越界链接').closest('a')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -1,5 +1,3 @@
-// Unit: one model edit shared by the local model panel and the cloud instance, so both
-// save the same config for the same choice.
 import { describe, expect, it } from 'vitest';
 import type { CustomProviderConfig } from '@cindy/model-providers';
 import { applyCustomModelEdit } from '../customModelEdit';

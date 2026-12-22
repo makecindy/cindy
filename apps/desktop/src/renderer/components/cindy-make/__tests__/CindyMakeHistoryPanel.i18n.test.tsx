@@ -26,11 +26,11 @@ const cases = [
   {
     locale: 'en',
     resource: en,
-    title: 'Make history · Tasks: 1',
+    title: 'Make history · Sessions: 1',
     conflict: 'Resolving conflicts…',
     build: 'Rebuild personal version',
     integrate: 'Integrate into personal version',
-    counts: '1 make tasks · 1 pending integration · 0 integrated',
+    counts: '1 make sessions · 1 pending integration · 0 integrated',
     script: /[a-z]/i,
   },
   {

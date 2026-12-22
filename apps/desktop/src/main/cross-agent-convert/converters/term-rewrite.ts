@@ -1,10 +1,3 @@
-/**
- * 跨 agent 文本中"claude code" ↔ "codex" 的术语互换。
- *
- * 单词边界感知（前后都不是 word char），保留首字母大小写。
- * 多变体按长度倒序：preserve "claude code" > "claude-code" > "claude" 优先级。
- */
-
 import type { MigrationDirection } from '../types.js';
 
 const WORD_CHAR = /[A-Za-z0-9_]/;

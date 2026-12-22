@@ -1,4 +1,3 @@
-/** The remote Claude account uses the same snapshot contract as a local account. */
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage';
 import { createRemoteDeviceUsageMirror } from './remoteDeviceUsageMirror';
 import { DEFAULT_ACCOUNT_USAGE_SCOPE } from '../../shared/subscriptionAccounts';

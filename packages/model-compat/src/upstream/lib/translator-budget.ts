@@ -71,11 +71,6 @@ export interface TranslatorBudget {
 
 const retainedEventOwnership = new WeakMap<object, { budget: TranslatorBudget; bytes: number }>();
 
-/**
- * Charge one event appended to an incrementally materialized adapter-event batch.
- * The newest event owns the closing array bracket; moving that byte from the old
- * tail keeps in-order release accounting equal to the still-retained JSON array.
- */
 export function retainTranslatedEvent<T extends object>(
   event: T,
   budget: TranslatorBudget,
@@ -105,11 +100,6 @@ export function retainTranslatedEvent<T extends object>(
   retainedEventOwnership.set(event, { budget, bytes: serializedBytes + 2 });
 }
 
-/**
- * Charge a materialized adapter-event batch and attach its lease to the events themselves.
- * A copied event array (for example terminal-guard collection) preserves the event objects, so
- * the response builder can consume each source lease immediately after its replacement lands.
- */
 export function retainTranslatedEventBatch<T extends object>(events: T[], budget: TranslatorBudget): void {
   if (events.length === 0) return;
   const serialized = events.map(event => JSON.stringify(event));
@@ -124,7 +114,6 @@ export function retainTranslatedEventBatch<T extends object>(events: T[], budget
   }
 }
 
-/** Transfer one charged adapter event to the response builder's newly materialized owner. */
 export function releaseTranslatedEvent(event: object, budget: TranslatorBudget): void {
   const ownership = retainedEventOwnership.get(event);
   if (!ownership || ownership.budget !== budget) return;
@@ -344,22 +333,18 @@ export function translatorObservedBufferSnapshot(): {
   };
 }
 
-/** Internal diagnostics used by focused tests; never registered with app-owned memory. */
 export function translatorObservedOverflowCount(): number {
   return aggregateOverflows;
 }
 
-/** Test-only: proves owned default budgets are disposed on every stream-death path. */
 export function translatorLiveBudgetCountForTests(): number {
   return liveBudgets.size;
 }
 
-/** Test-only: proves no charge survives against a disposed budget (cancel race). */
 export function translatorAggregateCurrentBytesForTests(): number {
   return aggregateCurrentBytes;
 }
 
-/** Clears process-wide translator diagnostics and disposes leaked test budgets. */
 export function resetTranslatorAggregateForTests(): void {
   for (const budget of liveBudgets) budget.dispose();
   aggregateCurrentBytes = 0;

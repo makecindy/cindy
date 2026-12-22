@@ -6,7 +6,6 @@ import { randomUUID } from 'node:crypto';
 
 const isolated = vi.hoisted(() => ({ root: '', generation: 1 }));
 vi.mock('electron', () => ({ app: { getPath: () => isolated.root }, net: { fetch: vi.fn() } }));
-// Appearance saves through its settings section; keep the real store write without window side effects.
 vi.mock('../../appearance-settings-ipc.js', async () => {
   const store = await vi.importActual<typeof import('../../appearance-settings-store.js')>('../../appearance-settings-store.js');
   return {
@@ -14,7 +13,6 @@ vi.mock('../../appearance-settings-ipc.js', async () => {
     resetAppearanceFromSettings: async () => { return store.resetAppearanceSettings(); },
   };
 });
-// Custom instructions live in the app window; this stands in for that window.
 const appWindow = vi.hoisted(() => ({ userPrompt: '' }));
 vi.mock('../../app-settings/preferences.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../app-settings/preferences.js')>(),
@@ -24,15 +22,12 @@ vi.mock('../../app-settings/preferences.js', async (importOriginal) => ({
     return { value: {}, userPrompt: appWindow.userPrompt };
   },
 }));
-// New-task defaults are Host-owned only on a managed cloud instance.
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }) }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => ({ info() {}, warn() {}, error() {}, debug() {} }) } }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => String(isolated.generation), peekCommittedAppSession: () => ({ mode: 'cloud', dataOwnerId: 'fixture-owner', generation: isolated.generation }), isAppSessionBoundaryPending: () => false, dataOwnerStorageKey: () => 'fixture-owner' }));
 vi.mock('../snapshotRuntime.js', () => ({ getCloudSettingsSnapshotContext: () => null }));
-// This suite exercises real settings files and CAS; account-management services
-// (OAuth, IM, contacts) are covered separately and must not start here.
 vi.mock('../managementRuntime.js', () => ({
   executeCloudManagement: vi.fn(() => { throw new Error('Unexpected management request'); }),
   startCloudManagementMaintenance: vi.fn(() => () => {}),
@@ -43,7 +38,6 @@ import { executeWebSettingsRequest } from '../webRuntime.js';
 import { configureHostSettingsApplication } from '../index.js';
 import { settingsWebResultSchema, type SettingsWebCommand, type SettingsWebEnvelope } from '../../../shared/settingsWeb.js';
 import { connectInstanceMaintenance, type InstanceMaintenanceGate } from '../../instance-runtime/maintenance.js';
-/** A maintenance gate that refuses new work once maintenance begins and counts what it runs. */
 function maintenanceGate() {
   const state = { preparing: false, inFlight: 0 };
   const gate: InstanceMaintenanceGate = {
@@ -62,8 +56,6 @@ beforeEach(() => {
 });
 afterEach(() => { fs.rmSync(isolated.root, { recursive: true, force: true }); connectInstanceMaintenance(noMaintenance); });
 describe('web adapter uses actual Host settings files', () => {
-  // Unit: an accepted save counts as in flight until it is persisted; once maintenance has begun a
-  // new save is refused before it starts, and succeeds when retried after maintenance.
   it('keeps an accepted save in flight until persisted and refuses new ones during maintenance', async () => {
     const gate = maintenanceGate();
     let inFlightWhenSaved = -1;

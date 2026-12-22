@@ -1,14 +1,15 @@
 import path from 'node:path';
 import { app, ipcMain } from 'electron';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { isLocalePreference, type LocalePreference } from '../shared/locale';
 import { createLogger } from './logger';
-import { createOverrideSettingsFile } from './maker-host/override-settings-file';
+import { createOverrideSettingsFile, portableOverrideSettings } from './maker-host/override-settings-file';
 import { isTrustedAppRendererEvent } from './security/trustedAppRenderer';
 import { throwIpcError } from './utils/ipcValidate';
 
 const log = createLogger('display-language');
 const store = createOverrideSettingsFile<{ language: LocalePreference | null }>({
-  filePath: () => path.join(app.getPath('userData'), 'display-language.json'),
+  filePath: () => path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'display-language.json'),
   defaults: { language: null },
   normalize: raw => {
     const language = raw && typeof raw === 'object' && 'language' in raw ? raw.language : null;
@@ -29,7 +30,6 @@ export function registerDisplayLanguagePreference(): void {
   let pending: Promise<unknown> = Promise.resolve();
   ipcMain.handle('app-locale:preference', (event, operation: unknown, value: unknown) => {
     if (!isTrustedAppRendererEvent(event)) return null;
-    // Preserve the order of requests from this process even when the file lock is busy.
     const result = pending.then(() => applyPreference(operation, value)).catch(() => {
       log.warn('Could not persist the display language preference');
       throwIpcError('INTERNAL', 'Could not persist the display language preference');
@@ -56,3 +56,5 @@ async function applyPreference(operation: unknown, value: unknown): Promise<Loca
   if (saved !== value) await store.writePatchAtomic({ language: value });
   return value;
 }
+
+export const displayLanguagePortableSettings = portableOverrideSettings(store);

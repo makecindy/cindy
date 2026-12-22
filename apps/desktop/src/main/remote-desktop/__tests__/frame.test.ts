@@ -40,8 +40,6 @@ describe('desktop fallback frames', () => {
     decode.mockReturnValue(image(false, Buffer.alloc(REMOTE_DESKTOP_MAX_FRAME_BYTES + 1)));
     expect(encodeNativeRelayFrame(frame, decode)).toBeNull();
   });
-  // Unit regression: a valid 130 KB JPEG became a 174 KB base64 reply and
-  // stalled a fragmented relay stream. Existing tests only covered the wire maximum.
   it('shrinks wire-valid captures before they occupy multiple relay chunks', () => {
     const original = image(false, Buffer.alloc(130_000));
     const smaller = image(false, Buffer.alloc(40_000));

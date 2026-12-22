@@ -86,9 +86,6 @@ it('prioritizes typed confirmation over explicit main focus and blocks busy clos
   expect(close).not.toHaveBeenCalled();
 });
 
-// CountBadge replaced the sidebar-only NavigationCountBadge (DESIGN.md §4 Badges). Screen readers
-// must hear the full count label as part of the row's name, not the clipped "99+", and an empty
-// count must leave no badge behind.
 it('reads a count badge by its label, caps the visible count and hides it at zero', () => {
   const { rerender } = render(
     <button type="button">

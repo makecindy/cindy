@@ -24,7 +24,6 @@ let view: ProviderGroupView = {
   config: { strategy: 'expiring', autoSwitch: true, members },
   members: members.map((member, index) => ({ ...member, ...cases[index], appVersion: '0.1.113' })),
 };
-// The orders the page asked to save, for the `reorder` case to read back.
 const saved: string[][] = [];
 Object.assign(window, { groupStatusFixture: { saved } });
 
@@ -48,7 +47,13 @@ void mountPage({
       command: async (command: { action: string; config?: NonNullable<ProviderGroupView['config']> }) => {
         if (command.action === 'list') return { openai: view.config };
         if (command.action === 'get' || command.action === 'remote-view') return view;
-        // Reordering the computers saves the whole group with its members in the new order.
+        if (command.action === 'candidates') {
+          return Array.from({ length: 30 }, (_, index) => ({
+            key: `device:available-${index + 1}:openai`, kind: 'device',
+            agentDeviceId: `available-${index + 1}`, providerId: 'openai',
+            label: `Computer ${index + 1}`, providerName: 'OpenAI',
+          }));
+        }
         if (command.action === 'save-if-current' && command.config) {
           saved.push(command.config.members.map((member) => member.key));
           view = { ...view, config: command.config };

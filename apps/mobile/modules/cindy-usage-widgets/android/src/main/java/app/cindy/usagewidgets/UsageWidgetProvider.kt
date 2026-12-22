@@ -7,19 +7,106 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.util.SizeF
 import android.widget.RemoteViews
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
-/**
- * Home-screen widgets. Each is one bitmap drawn at the launcher cell's size ([WidgetRenderer]),
- * redrawn when the app hands over new data, when the widget is resized, and every 30 minutes so
- * reset countdowns and the "updated" age stay current.
- */
+internal const val WIDGET_DEFAULT_DIMENSION_DP = 160f
+internal const val WIDGET_FALLBACK_DENSITY_SCALE = 0.5f
+internal const val WIDGET_FALLBACK_MAX_DENSITY = 1.5f
+internal const val WIDGET_FALLBACK_BITMAP_BUDGET_BYTES = 256L * 1024L
+
+internal fun sanitizeWidgetDimensionDp(
+  value: Float?,
+  fallback: Float = WIDGET_DEFAULT_DIMENSION_DP,
+): Float {
+  if (value != null && value.isFinite() && value > 0f) return value
+  return if (fallback.isFinite() && fallback > 0f) fallback else WIDGET_DEFAULT_DIMENSION_DP
+}
+
+internal fun sanitizeWidgetDimensionsDp(
+  widthDp: Float?,
+  heightDp: Float?,
+  fallbackWidth: Float = WIDGET_DEFAULT_DIMENSION_DP,
+  fallbackHeight: Float = WIDGET_DEFAULT_DIMENSION_DP,
+): Pair<Float, Float> =
+  sanitizeWidgetDimensionDp(widthDp, fallbackWidth) to sanitizeWidgetDimensionDp(heightDp, fallbackHeight)
+
+internal fun widgetBitmapPixelSize(widthDp: Float, heightDp: Float, density: Float): Pair<Int, Int> {
+  val (safeWidth, safeHeight) = sanitizeWidgetDimensionsDp(widthDp, heightDp)
+  val safeDensity = if (density.isFinite() && density > 0f) density else Float.MIN_VALUE
+  val pxWidth = maxOf(1, (safeWidth * safeDensity).roundToInt())
+  val pxHeight = maxOf(1, (safeHeight * safeDensity).roundToInt())
+  return pxWidth to pxHeight
+}
+
+internal fun widgetBitmapByteSize(widthDp: Float, heightDp: Float, density: Float): Long {
+  val (pxWidth, pxHeight) = widgetBitmapPixelSize(widthDp, heightDp, density)
+  return pxWidth.toLong() * pxHeight.toLong() * 4L
+}
+
+internal fun computeWidgetDrawDensity(
+  widthDp: Float,
+  heightDp: Float,
+  displayDensity: Float,
+  budgetBytes: Long,
+  maxDensity: Float = displayDensity,
+): Float {
+  val (safeWidth, safeHeight) = sanitizeWidgetDimensionsDp(widthDp, heightDp)
+  val safeDisplay = if (displayDensity.isFinite() && displayDensity > 0f) displayDensity else 1f
+  val safeMax = if (maxDensity.isFinite() && maxDensity > 0f) maxDensity else safeDisplay
+  val safeBudget = budgetBytes.coerceAtLeast(4L)
+  var density = minOf(safeDisplay, safeMax)
+  if (widgetBitmapByteSize(safeWidth, safeHeight, density) <= safeBudget) return density
+
+  val target = sqrt(safeBudget.toDouble() / (4.0 * safeWidth.toDouble() * safeHeight.toDouble())).toFloat()
+  if (target.isFinite() && target > 0f && target < density) {
+    density = target
+  }
+
+  while (widgetBitmapByteSize(safeWidth, safeHeight, density) > safeBudget) {
+    val (pxWidth, pxHeight) = widgetBitmapPixelSize(safeWidth, safeHeight, density)
+    if (pxWidth <= 1 && pxHeight <= 1) break
+    val next = density * 0.95f
+    if (!next.isFinite() || next <= 0f || next >= density) break
+    density = next
+  }
+  return density
+}
+
+internal fun <T, B> runWidgetUpdateWithFallback(
+  renderPrimary: (track: (B) -> Unit) -> T,
+  renderFallback: (track: (B) -> Unit) -> T,
+  applyUpdate: (T) -> Unit,
+  recycle: (B) -> Unit,
+  onFailure: (phase: String, error: Throwable) -> Unit = { _, _ -> },
+): Boolean {
+  fun execute(phase: String, render: (track: (B) -> Unit) -> T): Boolean {
+    val bitmaps = mutableListOf<B>()
+    return try {
+      val views = render { bitmaps.add(it) }
+      applyUpdate(views)
+      true
+    } catch (error: Throwable) {
+      runCatching { onFailure(phase, error) }
+      false
+    } finally {
+      for (bitmap in bitmaps) {
+        runCatching { recycle(bitmap) }
+      }
+      bitmaps.clear()
+    }
+  }
+  if (execute("primary", renderPrimary)) return true
+  return execute("fallback", renderFallback)
+}
+
 abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidgetProvider() {
-  // Drawing is the slow part (a bitmap per size and theme), so no update runs on the receiver's thread: it
-  // goes to the one drawing thread and the broadcast stays pending until the widgets are done.
   override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
     updateAsync(context, appWidgetIds, kind, goAsync())
   }
@@ -28,10 +115,6 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
     updateAsync(context, intArrayOf(appWidgetId), kind, goAsync())
   }
 
-  /**
-   * Debug builds only: `adb shell am broadcast -a app.cindy.usagewidgets.RENDER_PREVIEWS -n <provider>` writes the
-   * widgets, drawn from sample data at every layout in both themes, to `cache/widget-previews`.
-   */
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action == ACTION_RENDER_PREVIEWS && context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
       renderPreviews(context, intent.getStringExtra("variant") ?: "multi", intent.getFloatExtra("width", 0f), intent.getFloatExtra("height", 0f))
@@ -45,7 +128,7 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
   }
 
   companion object {
-    private const val MIN_DRAW_DENSITY = 0.3f
+    private const val TAG = "CindyUsageWidgets"
 
     const val ACTION_RENDER_PREVIEWS = "app.cindy.usagewidgets.RENDER_PREVIEWS"
 
@@ -66,11 +149,14 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
     private val redraw = java.util.concurrent.Executors.newSingleThreadExecutor { task -> Thread(task, "cindy-usage-widgets").apply { isDaemon = true } }
     private val redrawQueued = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /**
-     * Redraws on a background thread, so the app's JS thread never waits for the bitmaps. One thread runs
-     * the draws in order and every draw reads the file as it is then, so a draw that started before a
-     * sign-out cannot leave old data behind: the redraw queued after the sign-out runs last.
-     */
+    private fun logWidgetFailure(stage: String, error: Throwable) {
+      runCatching {
+        val causeName = error.cause?.javaClass?.simpleName
+        val summary = if (causeName != null) "${error.javaClass.simpleName}($causeName)" else error.javaClass.simpleName
+        Log.w(TAG, "widget update failed at $stage: $summary")
+      }
+    }
+
     fun updateAllAsync(context: Context) {
       val app = context.applicationContext
       if (!redrawQueued.compareAndSet(false, true)) return
@@ -78,42 +164,40 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
         redrawQueued.set(false)
         try {
           updateAll(app)
-        } catch (_: Exception) {
-          // A launcher that went away mid-update; the next update draws again.
+        } catch (error: Throwable) {
+          logWidgetFailure("updateAllAsync", error)
         }
       }
     }
 
-    /** Draws the given widgets of one kind on the drawing thread, then releases the broadcast, if any. */
     fun updateAsync(context: Context, appWidgetIds: IntArray, kind: WidgetKind, pending: PendingResult? = null) {
       val app = context.applicationContext
       redraw.execute {
         try {
           val manager = AppWidgetManager.getInstance(app)
           for (id in appWidgetIds) {
-            // One widget the launcher refuses must not stop the others from being drawn.
             try {
               update(app, manager, id, kind)
-            } catch (_: Exception) {
-              // Drawn again at the next update.
+            } catch (error: Throwable) {
+              logWidgetFailure("updateAsync", error)
             }
           }
+        } catch (error: Throwable) {
+          logWidgetFailure("updateAsync.init", error)
         } finally {
           pending?.finish()
         }
       }
     }
 
-    /** Redraws every widget of both kinds, for example after the app wrote new data. */
     fun updateAll(context: Context) {
       val manager = AppWidgetManager.getInstance(context)
       for ((provider, kind) in listOf(QuotaWidgetProvider::class.java to WidgetKind.Quota, UsageWidgetProvider::class.java to WidgetKind.Usage)) {
         for (id in manager.getAppWidgetIds(ComponentName(context, provider))) {
-          // One widget the launcher refuses must not stop the others from being redrawn.
           try {
             update(context, manager, id, kind)
-          } catch (_: Exception) {
-            // Drawn again at the next update.
+          } catch (error: Throwable) {
+            logWidgetFailure("updateAll", error)
           }
         }
       }
@@ -132,49 +216,84 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       val state = arranged?.first ?: loaded
       val pinnedCount = arranged?.second ?: 0
       val now = System.currentTimeMillis()
-      // Android 12+ lists every size the launcher may show (portrait / landscape, folded / unfolded): one
-      // drawing per size, and the launcher picks. Older systems only give a min/max range of the current
-      // orientation, so one drawing for that.
       val sizes = if (Build.VERSION.SDK_INT >= 31) {
-        options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)?.filter { it.width > 0 && it.height > 0 }
+        options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)?.filter {
+          it.width.isFinite() && it.width > 0f && it.height.isFinite() && it.height > 0f
+        }
       } else {
         null
       }
-      val views = if (!sizes.isNullOrEmpty()) {
-        val distinct = sizes.distinctBy { "${it.width.toInt()}x${it.height.toInt()}" }.take(4)
-        RemoteViews(distinct.associateWith { buildViews(context, kind, state, it.width, it.height, distinct.size, now, pinnedCount) })
-      } else {
-        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val width = (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH))
-          .takeIf { it > 0 }?.toFloat() ?: 160f
-        val height = (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT))
-          .takeIf { it > 0 }?.toFloat() ?: 160f
-        buildViews(context, kind, state, width, height, 1, now, pinnedCount)
-      }
-      try {
-        manager.updateAppWidget(appWidgetId, views)
-      } catch (_: IllegalArgumentException) {
-        // Still over the launcher's bitmap memory limit (it counts every size and both themes): one size, smaller.
-        val width = sizes?.firstOrNull()?.width ?: 160f
-        val height = sizes?.firstOrNull()?.height ?: 160f
-        manager.updateAppWidget(appWidgetId, buildViews(context, kind, state, width, height, 4, now, pinnedCount))
-      }
+      val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+      val resolvedWidth = sanitizeWidgetDimensionDp(
+        (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)).toFloat(),
+      )
+      val resolvedHeight = sanitizeWidgetDimensionDp(
+        (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)).toFloat(),
+      )
+      val firstSize = sizes?.firstOrNull()
+      val (fallbackWidth, fallbackHeight) = sanitizeWidgetDimensionsDp(
+        firstSize?.width,
+        firstSize?.height,
+        resolvedWidth,
+        resolvedHeight,
+      )
+      val fallbackMaxDensity = minOf(context.resources.displayMetrics.density * WIDGET_FALLBACK_DENSITY_SCALE, WIDGET_FALLBACK_MAX_DENSITY)
+      runWidgetUpdateWithFallback(
+        renderPrimary = { track ->
+          if (!sizes.isNullOrEmpty() && Build.VERSION.SDK_INT >= 31) {
+            val distinct = sizes.distinctBy { "${it.width.toInt()}x${it.height.toInt()}" }.take(4)
+            RemoteViews(distinct.associateWith {
+              buildViews(context, kind, state, it.width, it.height, distinct.size, now, pinnedCount, track)
+            })
+          } else {
+            buildViews(context, kind, state, resolvedWidth, resolvedHeight, 1, now, pinnedCount, track)
+          }
+        },
+        renderFallback = { track ->
+          buildViews(
+            context,
+            kind,
+            state,
+            fallbackWidth,
+            fallbackHeight,
+            4,
+            now,
+            pinnedCount,
+            track,
+            maxDensity = fallbackMaxDensity,
+            maxBudgetBytes = WIDGET_FALLBACK_BITMAP_BUDGET_BYTES,
+          )
+        },
+        applyUpdate = { views -> manager.updateAppWidget(appWidgetId, views) },
+        recycle = { bitmap -> if (!bitmap.isRecycled) bitmap.recycle() },
+        onFailure = { phase, error -> logWidgetFailure("update.$phase", error) },
+      )
     }
 
-    /** One drawing at one size: both themes as bitmaps, kept under the launcher's memory budget for `sharedBy` sizes. */
     private fun buildViews(
-      context: Context, kind: WidgetKind, state: WidgetState, width: Float, height: Float, sharedBy: Int, now: Long, pinnedCount: Int,
+      context: Context,
+      kind: WidgetKind,
+      state: WidgetState,
+      width: Float,
+      height: Float,
+      sharedBy: Int,
+      now: Long,
+      pinnedCount: Int,
+      trackBitmap: (Bitmap) -> Unit,
+      maxDensity: Float = context.resources.displayMetrics.density,
+      maxBudgetBytes: Long = Long.MAX_VALUE,
     ): RemoteViews {
+      val (safeWidth, safeHeight) = sanitizeWidgetDimensionsDp(width, height)
       val metrics = context.resources.displayMetrics
-      var density = metrics.density
-      // A remote bitmap above the launcher's memory budget is rejected (two per size are sent, one per theme).
-      val budget = metrics.widthPixels.toLong() * metrics.heightPixels * 4 * 3 / 2 / (2 * sharedBy)
-      // Below 1 px/dp when it has to be: a rejected update leaves the widget stale, a softer picture does not.
-      while (width * density * height * density * 4 > budget && density > MIN_DRAW_DENSITY) density *= 0.9f
+      val normalBudget = maxOf(1L, metrics.widthPixels.toLong() * metrics.heightPixels * 4 * 3 / 2 / (2 * sharedBy))
+      val budget = minOf(normalBudget, maxBudgetBytes)
+      val density = computeWidgetDrawDensity(safeWidth, safeHeight, metrics.density, budget, maxDensity)
       val views = RemoteViews(context.packageName, R.layout.cindy_usage_widget)
       val description = describe(context, kind, state)
       for ((dark, id) in listOf(false to R.id.cindy_usage_widget_image, true to R.id.cindy_usage_widget_image_dark)) {
-        views.setImageViewBitmap(id, WidgetRenderer.render(context, kind, state, width, height, density, dark, now, pinnedCount = pinnedCount))
+        val bitmap = WidgetRenderer.render(context, kind, state, safeWidth, safeHeight, density, dark, now, pinnedCount = pinnedCount)
+        trackBitmap(bitmap)
+        views.setImageViewBitmap(id, bitmap)
         views.setContentDescription(id, description)
       }
       openAppIntent(context)?.let { views.setOnClickPendingIntent(R.id.cindy_usage_widget_root, it) }

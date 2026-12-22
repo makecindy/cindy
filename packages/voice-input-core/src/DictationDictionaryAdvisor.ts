@@ -57,11 +57,6 @@ export type DictationDictionaryLearningContext = {
 export type DictationDictionaryAdviceInput = {
   source?: 'in_app' | 'external_overlay';
   debug?: boolean;
-  /**
-   * Direct ASR output before refinement. Dictionary learning is still triggered
-   * by the user's edit from beforeText to afterText, but this gives the advisor
-   * the original misrecognition when refinement itself changed it first.
-   */
   rawTranscriptText?: string;
   beforeText: string;
   afterText: string;
@@ -239,9 +234,6 @@ function isLargeRewrite(beforeText: string, afterText: string): boolean {
 }
 
 function tokenizeContentUnits(text: string): string[] {
-  // Keep ASCII words atomic so unrelated English sentences cannot match on
-  // scattered common letters, while splitting CJK and other scripts per
-  // character so local Chinese/Japanese/Korean edits remain granular.
   return removeSentencePunctuation(text).match(/[A-Za-z0-9]+|[^\s]/gu) ?? [];
 }
 
@@ -276,10 +268,6 @@ function measureChangedContentChars(beforeText: string, afterText: string): numb
   if (a.length === 0) return sumTokenChars(b);
   if (b.length === 0) return sumTokenChars(a);
 
-  // Every edit hunk deleting `del` tokens and inserting `ins` tokens adds at
-  // least max(del, ins) >= (del + ins) / 2 changed chars. Therefore any token
-  // edit distance D > 2 * MAX_DIRECT_REPLACEMENT_CHARS is guaranteed to exceed
-  // MAX_DIRECT_REPLACEMENT_CHARS.
   const maxD = Math.min(a.length + b.length, MAX_DIRECT_REPLACEMENT_CHARS * 2);
   const ops = diffTokensBounded(a, b, maxD);
   if (!ops) return MAX_DIRECT_REPLACEMENT_CHARS + 1;
@@ -389,9 +377,6 @@ function sameIgnoringSentencePunctuation(beforeText: string, afterText: string):
 }
 
 function removeSentencePunctuation(text: string): string {
-  // Keep hyphen/underscore/slash/etc. because they are meaningful in model,
-  // command, file, and product names. This skip gate is only for sentence
-  // punctuation edits that cannot usefully teach the dictionary.
   return normalizeText(text).replace(/[，。！？、,.!?:：;；"'“”‘’`()[\]{}<>《》【】]/g, '');
 }
 

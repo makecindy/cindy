@@ -3,7 +3,6 @@ import { readImRuntimePorts } from './runtimePorts.js';
 
 const log = createLogger('im:plugin-engine-catalog');
 
-/** The task's execution computer owns the catalog, even when provider IDs match across computers. */
 export async function readImPluginEngine(route: {
   providerId?: string | null;
   agentDeviceId?: string | null;

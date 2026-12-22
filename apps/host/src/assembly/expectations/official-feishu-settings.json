@@ -1,0 +1,6 @@
+{
+  "replyChannels": [
+    "maker:hook-control:feishu-group-settings-set",
+    "maker:hook-control:feishu-groups-list"
+  ]
+}

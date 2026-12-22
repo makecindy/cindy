@@ -1,0 +1,728 @@
+---
+import { getCollection } from 'astro:content';
+import { resolveMarket } from '../lib/market.mjs';
+import { DOC_SECTIONS, resolveDocMeta } from '../lib/sections.mjs';
+
+interface Props {
+  locale: 'zh-cn' | 'en';
+}
+
+const { locale } = Astro.props;
+const isZh = locale === 'zh-cn';
+const market = resolveMarket(process.env.CINDY_DOCS_MARKET);
+
+const scenarios = isZh
+  ? [
+      {
+        num: '01',
+        tag: 'INSTALL',
+        title: '安装与更新 Cindy',
+        desc: '按 macOS、Windows 与 Linux 架构挑选安装包，完成首次启动与后续更新。',
+        href: '/docs/zh-cn/start/install/',
+        featured: true,
+        icon: 'download',
+      },
+      {
+        num: '02',
+        tag: 'FIRST TASK',
+        title: '开始第一个任务',
+        desc: '登录或跳过登录，选定项目目录，让 Cindy 开始执行你的第一件工作。',
+        href: '/docs/zh-cn/start/first-task/',
+        featured: false,
+        icon: 'spark',
+      },
+      {
+        num: '03',
+        tag: 'MODELS',
+        title: '接入模型与路由',
+        desc: '使用 Cindy AI、已有订阅账号、自定义 API Key 或本机模型，并配置智能模型组。',
+        href: '/docs/zh-cn/models/overview/',
+        featured: true,
+        icon: 'layers',
+      },
+      {
+        num: '04',
+        tag: 'DEVICES',
+        title: '用手机连接电脑',
+        desc: '扫码配对你的主力电脑，在手机上续跑任务、审批操作或直接开启远程桌面。',
+        href: '/docs/zh-cn/devices/mobile/',
+        featured: true,
+        icon: 'phone',
+      },
+      {
+        num: '05',
+        tag: 'CHANNELS',
+        title: '接入聊天渠道',
+        desc: '连接微信、飞书、Slack、Telegram 或 Discord，在日常群聊里随时给 Cindy 派活。',
+        href: '/docs/zh-cn/channels/overview/',
+        featured: false,
+        icon: 'chat',
+      },
+      {
+        num: '06',
+        tag: 'TROUBLESHOOT',
+        title: '按报错查找解法',
+        desc: '按桌面端错误代码定位原因，排查模型、SSH 代理或设备离线，必要时导出日志反馈。',
+        href: '/docs/zh-cn/troubleshooting/overview/',
+        featured: false,
+        icon: 'wrench',
+      },
+    ]
+  : [
+      {
+        num: '01',
+        tag: 'INSTALL',
+        title: 'Install & update Cindy',
+        desc: 'Pick the right package for macOS, Windows, or Linux and keep your desktop app current.',
+        href: '/docs/en/start/install/',
+        featured: true,
+        icon: 'download',
+      },
+      {
+        num: '02',
+        tag: 'FIRST TASK',
+        title: 'Run your first task',
+        desc: 'Sign in or skip sign-in, choose a project folder, and hand off your first piece of work.',
+        href: '/docs/en/start/first-task/',
+        featured: false,
+        icon: 'spark',
+      },
+      {
+        num: '03',
+        tag: 'MODELS',
+        title: 'Connect models & routing',
+        desc: 'Use Cindy AI, existing subscriptions, custom API keys, or local models with smart model groups.',
+        href: '/docs/en/models/overview/',
+        featured: true,
+        icon: 'layers',
+      },
+      {
+        num: '04',
+        tag: 'DEVICES',
+        title: 'Connect your phone',
+        desc: 'Pair via QR code to continue computer tasks from your phone or take over with remote desktop.',
+        href: '/docs/en/devices/mobile/',
+        featured: true,
+        icon: 'phone',
+      },
+      {
+        num: '05',
+        tag: 'CHANNELS',
+        title: 'Connect chat channels',
+        desc: 'Wire up Slack, Telegram, Discord, Feishu, or WeChat to send Cindy tasks from chat.',
+        href: '/docs/en/channels/overview/',
+        featured: false,
+        icon: 'chat',
+      },
+      {
+        num: '06',
+        tag: 'TROUBLESHOOT',
+        title: 'Troubleshoot by error',
+        desc: 'Look up exact error codes, diagnose model or SSH issues, and export clean logs for reports.',
+        href: '/docs/en/troubleshooting/overview/',
+        featured: false,
+        icon: 'wrench',
+      },
+    ];
+
+const allDocs = await getCollection('docs');
+const localeDocs = allDocs.filter((doc) => {
+  const norm = doc.id.replace(/\\/g, '/');
+  return norm.startsWith(`${locale}/`) && norm !== `${locale}` && norm !== `${locale}/index`;
+});
+
+const atlasChapters = DOC_SECTIONS.map((sec) => {
+  const items = localeDocs
+    .filter((doc) => resolveDocMeta(doc.id).section?.id === sec.id)
+    .sort((a, b) => {
+      const oa = a.data.sidebar?.order ?? 50;
+      const ob = b.data.sidebar?.order ?? 50;
+      if (oa !== ob) return oa - ob;
+      return a.data.title.localeCompare(b.data.title, isZh ? 'zh-CN' : 'en');
+    })
+    .map((doc) => {
+      const slug = doc.id.replace(/\\/g, '/').replace(/\.(md|mdx)$/, '');
+      return {
+        title: doc.data.title,
+        href: `/docs/${slug}/`,
+      };
+    });
+  return { ...sec, items };
+}).filter((sec) => sec.items.length > 0);
+---
+
+<div class="cindy-home-body">
+  {/* Band 1: Scenario Bento Grid */}
+  <section class="cindy-band">
+    <div class="cindy-sec-head" aria-hidden="true">
+      <span class="cindy-sec-index">// 01</span>
+      <span class="cindy-sec-name">START BY SCENARIO</span>
+      <span class="cindy-sec-rule"></span>
+    </div>
+
+    <div class="cindy-band-intro">
+      <h2>{isZh ? '按你正在处理的问题开始' : 'Start with what you need to do'}</h2>
+      <p>
+        {isZh
+          ? '每篇指南都按实际界面按钮与操作顺序核对，写清先点哪里、会看到什么，以及出问题怎么排查。'
+          : 'Every guide follows the real product controls step by step—what to click, what to expect, and how to recover.'}
+      </p>
+    </div>
+
+    <div class="cindy-scenario-grid">
+      {scenarios.map((item) => (
+        <a
+          href={item.href}
+          class:list={['cindy-card', 'cindy-scenario-card', item.featured && 'is-featured']}
+        >
+          <div class="cindy-card-top" aria-hidden="true">
+            <span class="cindy-card-icon">
+              {item.icon === 'download' && (
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square">
+                  <path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 20h16" />
+                </svg>
+              )}
+              {item.icon === 'spark' && (
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square">
+                  <path d="M5 12h14M13 5l7 7-7 7" />
+                </svg>
+              )}
+              {item.icon === 'layers' && (
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square">
+                  <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z" />
+                  <path d="m3 12 9 4.5 9-4.5" />
+                  <path d="m3 16.5 9 4.5 9-4.5" />
+                </svg>
+              )}
+              {item.icon === 'phone' && (
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square">
+                  <rect x="6" y="2.5" width="12" height="19" rx="1" />
+                  <path d="M10.5 18h3" />
+                </svg>
+              )}
+              {item.icon === 'chat' && (
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square">
+                  <path d="M4 5h16v11H9l-5 4V5Z" />
+                </svg>
+              )}
+              {item.icon === 'wrench' && (
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square">
+                  <path d="M12 9v4m0 4h.01" />
+                  <path d="M10.3 3.9 2.5 18a1.5 1.5 0 0 0 1.3 2.2h16.4a1.5 1.5 0 0 0 1.3-2.2L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+                </svg>
+              )}
+            </span>
+            <span class="cindy-card-tag">{item.tag}</span>
+            <span class="cindy-card-num">{item.num}</span>
+          </div>
+
+          <h3>{item.title}</h3>
+          <p>{item.desc}</p>
+
+          <span class="cindy-card-foot" aria-hidden="true">
+            <span>{isZh ? '阅读指南' : 'Read guide'}</span>
+            <span class="cindy-card-arrow">→</span>
+          </span>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  {/* Band 2: Complete Documentation Atlas */}
+  <section class="cindy-band cindy-band-atlas">
+    <div class="cindy-sec-head" aria-hidden="true">
+      <span class="cindy-sec-index">// 02</span>
+      <span class="cindy-sec-name">DOCUMENTATION ATLAS</span>
+      <span class="cindy-sec-rule"></span>
+    </div>
+
+    <div class="cindy-band-intro">
+      <h2>{isZh ? '完整文档目录' : 'Browse all chapters'}</h2>
+      <p>
+        {isZh
+          ? '按功能模块组织的全部使用说明、参考与排障文档。'
+          : 'Every user guide, troubleshooting playbook, and reference page in one place.'}
+      </p>
+    </div>
+
+    <div class="cindy-atlas-grid">
+      {atlasChapters.map((chapter) => (
+        <div class="cindy-atlas-col">
+          <div class="cindy-atlas-head">
+            <span class="cindy-atlas-num" aria-hidden="true">{chapter.index}</span>
+            <div>
+              <span class="cindy-atlas-code" aria-hidden="true">{chapter.enCode}</span>
+              <h3>{isZh ? chapter.zh : chapter.en}</h3>
+            </div>
+          </div>
+
+          <ul class="cindy-list-reset cindy-atlas-list">
+            {chapter.items.map((page) => (
+              <li>
+                <a href={page.href}>
+                  <span>{page.title}</span>
+                  <span class="cindy-atlas-arrow" aria-hidden="true">→</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  {/* Band 3: Agent & Developer Access Strip */}
+  <section class="cindy-band cindy-band-strip">
+    <div class="cindy-dev-strip">
+      <div class="cindy-dev-copy">
+        <span class="cindy-dev-kicker" aria-hidden="true">// 03 · AGENT &amp; DEVELOPER ACCESS</span>
+        <h3>{isZh ? '同时为人类阅读与 AI Agent 检索设计' : 'Built for human readers and AI agents alike'}</h3>
+        <p>
+          {isZh
+            ? '本站每一页都同步输出纯净 Markdown（路径后加 index.md）并汇总为 llms.txt，方便你把文档直接交给 Cindy 或其他 Agent 阅读；需要架构与贡献规范请前往开发者文档。'
+            : 'Every guide also publishes clean Markdown (append index.md) plus a full llms.txt index for AI agents. Looking for internals or contribution rules? Head to developer docs.'}
+        </p>
+      </div>
+
+      <ul class="cindy-list-reset cindy-dev-links">
+        <li>
+          <a href={`${market.site}/docs/llms.txt`} class="cindy-dev-link">
+            <span class="cindy-dev-link-label">llms.txt</span>
+            <span class="cindy-dev-link-sub" aria-hidden="true">{isZh ? '站点文档索引' : 'Site docs index'}</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        </li>
+        <li>
+          <a href={`${market.site}/docs/llms-full.txt`} class="cindy-dev-link">
+            <span class="cindy-dev-link-label">llms-full.txt</span>
+            <span class="cindy-dev-link-sub" aria-hidden="true">{isZh ? '全站全文合集' : 'Full docs bundle'}</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        </li>
+        <li>
+          <a href="https://github.com/makecindy/cindy/tree/main/docs" class="cindy-dev-link" rel="noreferrer" target="_blank">
+            <span class="cindy-dev-link-label">{isZh ? '开发者文档' : 'Developer docs'}</span>
+            <span class="cindy-dev-link-sub" aria-hidden="true">github.com/makecindy/cindy/docs</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        </li>
+        <li>
+          <a href="https://github.com/makecindy/cindy/issues/new/choose" class="cindy-dev-link" rel="noreferrer" target="_blank">
+            <span class="cindy-dev-link-label">{isZh ? '提交问题反馈' : 'Report an issue'}</span>
+            <span class="cindy-dev-link-sub" aria-hidden="true">GitHub Issues</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        </li>
+      </ul>
+    </div>
+  </section>
+</div>
+
+<style>
+  .cindy-home-body {
+    max-width: 78rem;
+    margin-inline: auto;
+    padding-inline: clamp(1.25rem, 3.2vw, 2.5rem);
+    display: flex;
+    flex-direction: column;
+    gap: clamp(3.25rem, 5.5vw, 4.75rem);
+    padding-top: clamp(2.5rem, 4.5vw, 3.75rem);
+  }
+
+  .cindy-band {
+    margin: 0 !important;
+  }
+
+  .cindy-band-intro {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem 2rem;
+    margin-bottom: 1.75rem;
+  }
+
+  .cindy-band-intro h2 {
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    font-family: var(--cindy-font-sans);
+    font-size: clamp(1.5rem, 2.5vw, 2.05rem) !important;
+    font-weight: 750 !important;
+    letter-spacing: -0.024em;
+    line-height: 1.2 !important;
+    color: var(--cindy-fg-strong) !important;
+  }
+
+  .cindy-band-intro p {
+    margin: 0 !important;
+    max-width: 44ch;
+    font-size: 0.925rem;
+    line-height: 1.68;
+    color: var(--cindy-fg-muted);
+  }
+
+  /* Band 1 — 3x2 Architectural Scenario Grid */
+  .cindy-scenario-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .cindy-scenario-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    padding: 1.55rem 1.5rem 1.35rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: var(--cindy-surface);
+    text-decoration: none !important;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease, background-color 0.2s ease;
+  }
+
+  /* Echoing cindy-site's .harness-card::before crimson architectural notch */
+  .cindy-scenario-card::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    inset-inline-start: -1px;
+    width: 2.5rem;
+    height: 2px;
+    background: var(--cindy-red);
+    opacity: 0.45;
+    transition: width 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+  }
+
+  .cindy-scenario-card.is-featured::before {
+    width: 3.75rem;
+    opacity: 1;
+  }
+
+  .cindy-scenario-card:hover {
+    transform: translateY(-3px);
+    border-color: var(--cindy-red);
+    background: var(--cindy-surface-2);
+  }
+
+  .cindy-scenario-card:hover::before {
+    width: calc(100% + 2px);
+    opacity: 1;
+  }
+
+  .cindy-card-top {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    margin-bottom: 1.2rem;
+  }
+
+  .cindy-card-icon {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid var(--cindy-line-strong);
+    border-radius: 2px;
+    background: var(--cindy-bg);
+    color: var(--cindy-fg-strong);
+    flex-shrink: 0;
+    transition: border-color 0.18s ease, color 0.18s ease, background-color 0.18s ease;
+  }
+
+  .cindy-scenario-card:hover .cindy-card-icon {
+    border-color: var(--cindy-red);
+    color: var(--cindy-red);
+    background: var(--cindy-red-soft);
+  }
+
+  .cindy-card-tag {
+    font-family: var(--cindy-font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    color: var(--cindy-fg-subtle);
+  }
+
+  .cindy-card-num {
+    margin-inline-start: auto;
+    font-family: var(--cindy-font-display);
+    font-size: 1.55rem;
+    line-height: 1;
+    color: var(--cindy-fg-subtle);
+    opacity: 0.36;
+    transition: color 0.18s ease, opacity 0.18s ease;
+  }
+
+  .cindy-scenario-card:hover .cindy-card-num {
+    color: var(--cindy-red);
+    opacity: 0.9;
+  }
+
+  .cindy-scenario-card h3 {
+    margin: 0 !important;
+    font-family: var(--cindy-font-sans);
+    font-size: 1.125rem !important;
+    font-weight: 650 !important;
+    letter-spacing: -0.015em;
+    line-height: 1.32 !important;
+    color: var(--cindy-fg-strong) !important;
+  }
+
+  .cindy-scenario-card p {
+    margin: 0.6rem 0 0 !important;
+    font-size: 0.875rem;
+    line-height: 1.72;
+    color: var(--cindy-fg-muted);
+    flex: 1;
+  }
+
+  .cindy-card-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 1.35rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--cindy-line);
+    font-family: var(--cindy-font-mono);
+    font-size: 0.725rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--cindy-fg-muted);
+    transition: color 0.18s ease;
+  }
+
+  .cindy-card-arrow {
+    color: var(--cindy-red);
+    transition: transform 0.18s ease;
+  }
+
+  .cindy-scenario-card:hover .cindy-card-foot {
+    color: var(--cindy-fg-strong);
+  }
+
+  .cindy-scenario-card:hover .cindy-card-arrow {
+    transform: translateX(4px);
+  }
+
+  /* Band 2 — Complete Documentation Atlas */
+  .cindy-atlas-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-top: 1px solid var(--cindy-line);
+    border-inline-start: 1px solid var(--cindy-line);
+    background: var(--cindy-surface);
+  }
+
+  .cindy-atlas-col {
+    padding: 1.45rem 1.35rem 1.55rem;
+    border-inline-end: 1px solid var(--cindy-line);
+    border-bottom: 1px solid var(--cindy-line);
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+
+  .cindy-atlas-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.7rem;
+    padding-bottom: 0.85rem;
+    border-bottom: 1px solid var(--cindy-line);
+  }
+
+  .cindy-atlas-num {
+    font-family: var(--cindy-font-display);
+    font-size: 1.6rem;
+    line-height: 0.95;
+    color: var(--cindy-red);
+    flex-shrink: 0;
+  }
+
+  .cindy-atlas-code {
+    display: block;
+    font-family: var(--cindy-font-mono);
+    font-size: 0.65rem;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    color: var(--cindy-fg-subtle);
+    line-height: 1.2;
+    margin-bottom: 0.2rem;
+  }
+
+  .cindy-atlas-head h3 {
+    margin: 0 !important;
+    font-size: 0.975rem !important;
+    font-weight: 650 !important;
+    line-height: 1.3 !important;
+    color: var(--cindy-fg-strong) !important;
+  }
+
+  .cindy-atlas-list {
+    list-style: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .cindy-atlas-list li {
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .cindy-atlas-list a {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.4rem 0.5rem;
+    margin-inline: -0.5rem;
+    border-radius: 2px;
+    font-size: 0.85rem;
+    line-height: 1.45;
+    color: var(--cindy-fg-muted) !important;
+    text-decoration: none !important;
+    transition: color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .cindy-atlas-list a:hover {
+    color: var(--cindy-fg-strong) !important;
+    background: var(--cindy-surface-hover);
+  }
+
+  .cindy-atlas-arrow {
+    font-family: var(--cindy-font-mono);
+    font-size: 0.75rem;
+    color: var(--cindy-red);
+    opacity: 0;
+    transform: translateX(-4px);
+    transition: opacity 0.15s ease, transform 0.15s ease;
+    flex-shrink: 0;
+  }
+
+  .cindy-atlas-list a:hover .cindy-atlas-arrow {
+    opacity: 1;
+    transform: translateX(0);
+  }
+
+  /* Band 3 — Agent & Developer Strip */
+  .cindy-dev-strip {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+    gap: 2rem 2.75rem;
+    align-items: center;
+    padding: clamp(1.75rem, 3vw, 2.5rem);
+    border: 1px solid var(--cindy-line-strong);
+    border-inline-start: 3px solid var(--cindy-red);
+    background: var(--cindy-surface);
+    clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 0 100%);
+  }
+
+  .cindy-dev-kicker {
+    display: block;
+    font-family: var(--cindy-font-mono);
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    color: var(--cindy-red-text);
+    margin-bottom: 0.7rem;
+  }
+
+  .cindy-dev-copy h3 {
+    margin: 0 !important;
+    font-size: clamp(1.2rem, 1.8vw, 1.45rem) !important;
+    font-weight: 650 !important;
+    line-height: 1.3 !important;
+    color: var(--cindy-fg-strong) !important;
+  }
+
+  .cindy-dev-copy p {
+    margin: 0.7rem 0 0 !important;
+    font-size: 0.875rem;
+    line-height: 1.75;
+    color: var(--cindy-fg-muted);
+  }
+
+  .cindy-dev-links {
+    list-style: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+
+  .cindy-dev-links li {
+    margin: 0 !important;
+    padding: 0 !important;
+    display: flex;
+  }
+
+  .cindy-dev-link {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 0.15rem 0.5rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: var(--cindy-bg);
+    text-decoration: none !important;
+    transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease;
+  }
+
+  .cindy-dev-link:hover {
+    border-color: var(--cindy-red);
+    background: var(--cindy-surface-2);
+    transform: translateY(-2px);
+  }
+
+  .cindy-dev-link-label {
+    font-family: var(--cindy-font-mono);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--cindy-fg-strong);
+  }
+
+  .cindy-dev-link-sub {
+    grid-column: 1;
+    font-size: 0.75rem;
+    color: var(--cindy-fg-subtle);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cindy-dev-link > span:last-child {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    font-family: var(--cindy-font-mono);
+    font-size: 0.85rem;
+    color: var(--cindy-red);
+  }
+
+  @media (max-width: 66rem) {
+    .cindy-scenario-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .cindy-atlas-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .cindy-dev-strip {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 40rem) {
+    .cindy-scenario-grid,
+    .cindy-atlas-grid,
+    .cindy-dev-links {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

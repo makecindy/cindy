@@ -1,11 +1,3 @@
-/**
- * Static assembly seam for the ChatGPT subscription image channel.
- *
- * cindy-brain must not runtime-import the full maker-host auth graph: Rollup would
- * emit a lazy chunk that can re-enter the Desktop Main bundle. bootstrap-electron
- * wires these callbacks from its existing static maker-host imports before IPC
- * registration, while tests can exercise the image channel without that graph.
- */
 import { isOpenAiSubscriptionProvider, isOrganizationManagedProvider, type Provider } from '@cindy/model-providers';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
 import { createCodexImageChannel, type CreateCodexImageChannelOptions } from './codexImageClient.js';
@@ -60,8 +52,6 @@ export function createCodexImageAuthAcquirer(ports: {
     return {
       async getAuth() {
         if (created) lease?.assertDispatchable();
-        // For a created pool, `openai` identifies the OAuth family to the bridge.
-        // The required lease is the only credential source; no built-in login lookup.
         const auth = await ports.getChatgptBridgeAuthForDispatch(created ? 'openai' : providerId, lease?.account);
         if (created && (!auth.accessToken.trim() || !auth.accountId?.trim()))
           throw new Error('OpenAI image account credentials are unavailable');
@@ -88,7 +78,6 @@ export function codexImageAccountKind(provider: Provider | undefined): 'pool' | 
   if (provider.auth.native === 'codex') return 'legacy';
 }
 
-/** Keep the catalog model unchanged; only the standalone Images serializer chooses its wire ID. */
 export function createAccountCodexImageChannel(
   providerId: string,
   getProvider: () => Provider | undefined,
@@ -132,7 +121,7 @@ export function createAccountCodexImageChannel(
       return await invoke(createCodexImageChannel({
         ...options,
         providerId,
-        hasOAuthLogin: () => true, // An exact account is already leased for this invocation.
+        hasOAuthLogin: () => true,
         getAuth: lease.getAuth,
         onAuthFailure: async failure => { await lease.onAuthFailure(failure); },
         fetchImplementation: fetchImplementation
