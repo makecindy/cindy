@@ -1664,11 +1664,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
   });
 
   it.each(['ended', 'completed', 'failed', 'cancelled', 'expired', 'reported', 'changed link', 'new turn',
-    'cold abort', 'clear error', 'rejected read retry', 'invalid', 'unresolved-request', 'lead takeover', 'lead rollback', 'new input same marker', 'failed then restarted', 'reported then restarted', 'manual stop then restarted', 'completion interrupted', 'failure interrupted'] as const)(
+    'cold abort', 'clear error', 'rejected read retry', 'invalid', 'unresolved-request', 'lead takeover', 'lead rollback', 'new input same marker', 'failed then restarted', 'reported then restarted', 'manual stop then restarted', 'completion interrupted', 'failure interrupted', 'lead enqueues during completion'] as const)(
     'restores only the owning Worker assignment and settles remote read outcome %s', async mode => {
       const sessionId = 'worker-on-restart';
       const now = Date.now();
-      const terminalOutcome = mode === 'completion interrupted' ? 'completed' : mode === 'failure interrupted' ? 'failed' : mode;
+      const leadEnqueuesDuringCompletion = mode === 'lead enqueues during completion';
+      const terminalOutcome = mode === 'completion interrupted' || leadEnqueuesDuringCompletion
+        ? 'completed' : mode === 'failure interrupted' ? 'failed' : mode;
       const interrupt = mode === 'completion interrupted' || mode === 'failure interrupted';
       const holdTerminal = ['completed', 'failed', 'cancelled', 'unresolved-request'].includes(terminalOutcome);
       const settlementStarted = Promise.withResolvers<void>();
@@ -1699,10 +1701,12 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       let settleDispatch: ((id: string, clientId: string) => void) | undefined;
       let bindRetry: ((id: string, token: number, retryClientId: string) => void) | undefined;
       const submitted = vi.fn();
+      let onDrainStarted: (() => void) | undefined;
       const queuedDispatches = new Map<string, Parameters<OrcaTeamServiceDeps['dispatchWorkerMessage']>[0]>();
       const acceptedIdentities: (object | null)[] = [];
       const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
         getSdkSessionId: async () => 'native',
+        mayStartQueuedDispatch: () => { onDrainStarted?.(); return true; },
         emitProjection: projection => reconcile?.(projection.sessionId),
         onInputReplacingRemoteRecovery: (id, item, automatic) => replacing?.(id, item, automatic),
         onRejectedUserTurn: (id, item) => settleInput?.(id, item),
@@ -1912,6 +1916,19 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           });
           expect(status).toBe('running');
           expect(sendAutoBridgeToLead).not.toHaveBeenCalled();
+          if (leadEnqueuesDuringCompletion) {
+            const firstDrain = Promise.withResolvers<void>();
+            onDrainStarted = firstDrain.resolve;
+            await expect(team.sendToWorker({ callerLeadSessionId: link.leadSessionId,
+              targetSessionId: sessionId, message: 'New assignment during settlement' }))
+              .resolves.toMatchObject({ ok: true, queuedMessageId: 'new-assignment' });
+            await firstDrain.promise;
+            onDrainStarted = undefined;
+            expect(submitted).not.toHaveBeenCalled();
+            expect(coordinator.isNetworkRecoveryWaitCurrent(sessionId, token)).toBe(true);
+            expect(coordinator.getProjection(sessionId).pendingQueue.map(item => item.clientId))
+              .toEqual([record.item.clientId, 'new-assignment']);
+          }
         } finally {
           continueSettlement.resolve();
         }
@@ -1956,6 +1973,16 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           expect(restartedStore.readAll()[0].remoteWorkerFailurePending).toBeUndefined();
           expect(restartedCoordinator.getProjection(sessionId).error).toContain('original remote run failed');
         }
+        return;
+      }
+      if (leadEnqueuesDuringCompletion) {
+        await vi.waitFor(() => expect(submitted).toHaveBeenCalledExactlyOnceWith(sessionId,
+          expect.objectContaining({ content: 'New assignment during settlement' }), undefined));
+        expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+        expect(coordinator.hasNetworkRecoveryCandidate(sessionId)).toBe(false);
+        expect(continueAfterNetworkRecovery).not.toHaveBeenCalled();
+        expect(sendAutoBridgeToLead).toHaveBeenCalledOnce();
+        expect(fileStore.readAll()).toEqual([]);
         return;
       }
       if (mode === 'completed') expect(fileStore.readAll()).toEqual([]);

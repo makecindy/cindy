@@ -4243,7 +4243,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
           if (settled && !taken) log.warn('Could not remove completed remote Worker recovery checkpoint');
           savedNetworkRecoveryWaits.delete(sessionId);
           releaseInterruptedRemoteRead(saved.record);
-          coordinator.discardRemoteReadRecovery(sessionId, token, true);
+          coordinator.discardRemoteReadRecovery(sessionId, token, true, { resumeQueue: settled === true });
         }
         return 'superseded';
       }

@@ -10858,7 +10858,9 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
   }
 
-  discardRemoteReadRecovery(sessionId: string, token: number, completedOrError: boolean | string): void {
+  discardRemoteReadRecovery(
+    sessionId: string, token: number, completedOrError: boolean | string, opts?: { resumeQueue: boolean },
+  ): void {
     const state = this.getState(sessionId);
     if (!isNetworkRecoveryCandidateCurrent(state, token)) return;
     const recovery = state.recovery;
@@ -10873,6 +10875,9 @@ export class AgentInputCoordinator {
     if (typeof completedOrError === 'string') state.error = completedOrError;
     else if (completedOrError) state.error = null;
     this.emit(sessionId);
+    if (opts?.resumeQueue && discarded && state.pendingQueue.length > 0) {
+      this.scheduleDrain(sessionId, 'remote-read-completed');
+    }
   }
 
   cancelNetworkRecoveryWait(sessionId: string, token?: number): AgentInputProjection {
