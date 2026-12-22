@@ -694,6 +694,19 @@ describe('outline history reads', () => {
       expect(shown(received).map((message) => message.id)).toEqual(source.filter((message) => message.role !== 'thinking').map((message) => message.id));
     });
 
+    it.each<{ name: string; parts: Parts; steps: number }>([
+      { name: 'the call', parts: [[1000, {}], [1, call()], [50, child()], [1, user], [11500, child()]], steps: 11550 },
+      { name: 'the outer call of a nested subagent', parts: [[1000, {}], [1, call()], [1, call('toolu_nested', 'Agent', agent)],
+        [50, child('toolu_nested')], [1, user], [11500, child('toolu_nested')]], steps: 11551 },
+    ])('keeps the steps when the page is cut after $name was read', async ({ parts, steps }) => {
+      const { api, list } = outlined(build(parts));
+      const page = await api.page('s', undefined, true);
+      expect(list).toHaveBeenCalledTimes(12);
+      const cards = page.items.filter((item) => item.type === 'messages' && item.deferred?.parentToolUseId === agent);
+      expect(cards).toHaveLength(1);
+      expect(cards[0].type === 'messages' && cards[0].deferred?.messageCount).toBe(steps);
+    });
+
     it('leaves out only the steps when the call is out of reach', async () => {
       const { api, list } = outlined(build([[1, user], [1, call()], [12500, child()], [1, user], [300, child()],
         [1, call('toolu_card', 'mcp__cindy__card', agent)], [1, result('toolu_card', '{"xdt_card_id":"card"}')], [20, child()]]));

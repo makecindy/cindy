@@ -199,8 +199,17 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       const project = (live: T[], split = false) => {
         const rows = [...raw, ...live];
         const calls = historyCallIndexes(rows);
-        const boundary = exhausted ? 0 : split ? raw.findIndex(isHistoryPageBoundary) : historyPageBoundary(rows, calls);
+        let boundary = exhausted ? 0 : split ? raw.findIndex(isHistoryPageBoundary) : historyPageBoundary(rows, calls);
         if (boundary < 0) return [];
+        if (split) {
+          // Pull the start back to every subagent call we did scan, so its card keeps its steps.
+          for (let reach = boundary; ; boundary = reach) {
+            for (let index = boundary; index < rows.length; index++) {
+              if (calls[index].subagent >= 0) reach = Math.min(reach, calls[index].subagent);
+            }
+            if (reach === boundary) break;
+          }
+        }
         const context = beforeAnchor?.role === 'assistant' && completesHistoryTurn(beforeAnchor)
           ? beforeAnchor : undefined;
         const projected = projectHistoryView(
