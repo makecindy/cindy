@@ -388,23 +388,36 @@ async function putAttachmentWithRecovery(
         : undefined;
       let lastBytesSent = 0;
       let settled = false;
-      let slowProbeTimer: ReturnType<typeof setTimeout> | undefined = probingPrimary && reportsProgress && (!backgroundManaged || isAppActive())
-        ? setTimeout(() => {
-            if (settled || controller.signal.aborted) return;
-            if (backgroundManaged && !isAppActive()) return;
-            const elapsedMs = Date.now() - attemptStartedAt;
-            const fullySent = opts.sizeBytes !== undefined && lastBytesSent >= opts.sizeBytes;
-            if (!fullySent && (lastBytesSent === 0 || isSlowDirectUpload(lastBytesSent, elapsedMs))) {
-              expire();
-            }
-          }, DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS)
-        : undefined;
+      let foreground = !backgroundManaged || isAppActive();
+      let interruptedSample = !foreground;
+      let sampleStartedAt = attemptStartedAt;
+      let sampleStartBytes = 0;
+      let slowProbeTimer: ReturnType<typeof setTimeout> | undefined;
+      const checkPrimarySpeed = () => {
+        if (settled || controller.signal.aborted || !probingPrimary || !foreground) return;
+        const elapsedMs = Date.now() - sampleStartedAt;
+        const fullySent = opts.sizeBytes !== undefined && lastBytesSent >= opts.sizeBytes;
+        if (!fullySent && elapsedMs >= DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS
+          && isSlowDirectUpload(lastBytesSent - sampleStartBytes, elapsedMs)) expire();
+      };
+      const armSlowProbe = () => {
+        if (probingPrimary && reportsProgress && foreground) {
+          slowProbeTimer = setTimeout(checkPrimarySpeed, DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS);
+        }
+      };
+      armSlowProbe();
       const appStateSub = backgroundManaged
         ? subscribeAppStateChange((state) => {
-            if (settled || controller.signal.aborted) return;
-            if (state === 'active') {
+            const active = state === 'active';
+            if (settled || controller.signal.aborted || active === foreground) return;
+            foreground = active;
+            if (foreground) {
+              sampleStartedAt = Date.now();
+              sampleStartBytes = lastBytesSent;
+              armSlowProbe();
               if (!idleTimer) idleTimer = setTimeout(expire, idleTimeoutMs);
             } else {
+              interruptedSample = true;
               if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
               if (slowProbeTimer) { clearTimeout(slowProbeTimer); slowProbeTimer = undefined; }
             }
@@ -418,13 +431,7 @@ async function putAttachmentWithRecovery(
         }
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = (!backgroundManaged || isAppActive()) ? setTimeout(expire, idleTimeoutMs) : undefined;
-        if (probingPrimary && (!backgroundManaged || isAppActive())) {
-          const elapsedMs = Date.now() - attemptStartedAt;
-          const fullySent = opts.sizeBytes !== undefined && bytesSent >= opts.sizeBytes;
-          if (!fullySent && elapsedMs >= DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS && isSlowDirectUpload(bytesSent, elapsedMs)) {
-            expire();
-          }
-        }
+        checkPrimarySpeed();
       };
       let result: { status: number; body?: string };
       try {
@@ -466,7 +473,7 @@ async function putAttachmentWithRecovery(
         } else if (attempt > 0) {
           opts.mediaRoute?.notePrimaryHealthy();
         } else if (opts.sizeBytes !== undefined) {
-          opts.mediaRoute?.notePrimaryUploadOutcome(opts.sizeBytes, elapsedMs, hasAccelerate);
+          if (!interruptedSample) opts.mediaRoute?.notePrimaryUploadOutcome(opts.sizeBytes, elapsedMs, hasAccelerate);
         } else {
           opts.mediaRoute?.notePrimaryHealthy();
         }

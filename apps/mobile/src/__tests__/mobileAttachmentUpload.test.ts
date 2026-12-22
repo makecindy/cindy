@@ -1,3 +1,4 @@
+import { DirectMediaRouteState } from '@cindy/agent-net-protocol';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { apiFetchRaw } from '@/api/client';
@@ -719,6 +720,64 @@ describe('mobileAttachmentUpload', () => {
       expect(uploadFile).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
   });
+
+  it.each(['resume-progress', 'background-completion', 'resume-stall'] as const)(
+    'uses foreground observations for a managed file upload: %s', async scenario => {
+      vi.useFakeTimers();
+      let state = 'active';
+      let stateListener: ((value: string) => void) | undefined;
+      const setState = (value: string) => { state = value; stateListener?.(value); };
+      configureNativeBackgroundUploadRuntime({
+        platform: 'android', native: { startUpload: vi.fn() }, getAppState: () => state,
+        addAppStateListener: callback => { stateListener = callback; return { remove() { stateListener = undefined; } }; },
+      });
+      const urls: string[] = [];
+      let progress!: (sent: number) => void;
+      let finish!: (value: { status: number }) => void;
+      const route = new DirectMediaRouteState();
+      const primary = 'https://oss.example/primary';
+      const accelerateUrl = 'https://oss.example/accelerate';
+      const sizeBytes = 2 * 1024 * 1024;
+      try {
+        const pending = putMobileAttachmentUploadFromFile(primary, 'file:///clip.bin', undefined, {
+          uploadFile: (url, _uri, _headers, opts) => {
+            urls.push(url);
+            if (url !== primary) return Promise.resolve({ status: 200 });
+            progress = opts!.onProgress!;
+            return new Promise(resolve => { finish = resolve; });
+          },
+        }, { sizeBytes, backgroundManaged: true, accelerateUrl, mediaRoute: route });
+        progress(256 * 1024);
+        await vi.advanceTimersByTimeAsync(1_000);
+        setState('background');
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(urls).toEqual([primary]);
+        if (scenario === 'background-completion') {
+          progress(sizeBytes);
+          finish({ status: 200 });
+        } else {
+          setState('active');
+          await vi.advanceTimersByTimeAsync(200);
+          if (scenario === 'resume-progress') {
+            progress(512 * 1024);
+            finish({ status: 200 });
+          } else {
+            setState('active');
+            await vi.advanceTimersByTimeAsync(5_800);
+            expect(urls).toEqual([primary, accelerateUrl]);
+          }
+        }
+        await pending;
+        expect(urls).toEqual(scenario === 'resume-stall' ? [primary, accelerateUrl] : [primary]);
+        expect(route.prefersAccelerate()).toBe(scenario === 'resume-stall');
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        finish?.({ status: 200 });
+        configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('persists the new native attempt before switching to the accelerate URL', async () => {
     const ids: string[] = [];
