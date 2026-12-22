@@ -16,6 +16,7 @@ export default {
     expired: { about: '已到期的一次性自动化显示保留期限与未读失败保护', data: {} },
     'feishu-delivery': { about: '官方飞书旧计划只在详情显示一个具名确认按钮', data: {} },
     'single-pr': { about: '特定 PR 的合并触发条件与运行记录', data: {} },
+    'pr-polling': { about: '未配置脚本时，连续两次 PR 定时检查只显示跳过状态', data: {} },
     'app-editing': { about: '编辑时背景详情停止账号读取：返回窗口仅一次读取', data: {} },
     'app-source': { about: 'GitHub App 仓库和事件选择：无需独立地址或密钥', data: {} },
     'app-connected': { about: 'GitHub App 已连接的自动任务', data: {} },
@@ -57,6 +58,21 @@ export default {
       await confirm.focus();
       const ring = await confirm.evaluate(node => node.matches(':focus-visible') && getComputedStyle(node).boxShadow !== 'none');
       if (!ring) throw new Error('Missing keyboard focus ring');
+      return;
+    }
+    if (ui.case === 'pr-polling') {
+      const group = page.getByRole('button').filter({ hasText: await ui.t('scheduler.runs.expandSkippedGroup') });
+      await group.waitFor();
+      const summary = await group.innerText();
+      await group.click();
+      const skipped = page.getByText(await ui.t('scheduler.runs.status.skipped'), { exact: true });
+      await skipped.nth(1).waitFor();
+      await ui.capture('poll-history');
+      if (ui.role !== 'before') {
+        if (/条件不满足|條件不符/.test(summary)) throw new Error('Group assumes a script condition');
+        const reason = await ui.t('scheduler.runs.preRun.status.skipped');
+        if (await page.getByText(reason, { exact: false }).count()) throw new Error('Unexpected script decision');
+      }
       return;
     }
     if (ui.case === 'single-pr') {
