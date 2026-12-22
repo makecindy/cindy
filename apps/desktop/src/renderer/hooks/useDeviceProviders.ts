@@ -210,10 +210,24 @@ function notifyDeviceProviders(deviceId: string, event: DeviceProvidersEvent): v
   if (bucket) {
     const generation = getDeviceProvidersGeneration(deviceId);
     trackCatalogRecovery(bucket, event, deviceId, () => getDeviceProvidersGeneration(deviceId) === generation,
-      () => fetchDeviceProviders(deviceId));
+      () => fetchDeviceProviders(deviceId, true));
     for (const listener of bucket) listener(event);
   }
   for (const observer of observers.get(deviceId) ?? []) observer(event);
+}
+
+function recheckWhenRecovered(deviceId: string): void {
+  const bucket = listeners.get(deviceId);
+  if (!bucket) return;
+  const generation = getDeviceProvidersGeneration(deviceId);
+  trackCatalogRecovery(bucket, { status: 'stale' }, deviceId,
+    () => getDeviceProvidersGeneration(deviceId) === generation, () => fetchDeviceProviders(deviceId, true));
+}
+
+function keepCachedAfterFailedCheck(deviceId: string, cached: DeviceProvidersPayload): DeviceProvidersPayload {
+  if (lastCheckedAt.has(cached)) lastCheckedAt.set(cached, Date.now());
+  else recheckWhenRecovered(deviceId);
+  return cached;
 }
 
 export function subscribeDeviceProviders(
@@ -274,8 +288,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
     }
     if (status !== 'ready') {
       if (refreshedCache && (status === 'unavailable' || status === 'not-connected')) {
-        lastCheckedAt.set(refreshedCache, Date.now());
-        return refreshedCache;
+        return keepCachedAfterFailedCheck(deviceId, refreshedCache);
       }
       const message = modelCatalogTransportErrorMessage(status);
       if (refreshedCache) evictDeviceProviders(deviceId, { keepIdle: true });
@@ -326,7 +339,8 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
         noteRoutedCatalogSuccess(availabilityTicket);
-        lastCheckedAt.set(payload, Date.now());
+        const stillUnchecked = !!cached && !lastCheckedAt.has(cached) && payload.providerContinuity?.stale === true;
+        if (!stillUnchecked) lastCheckedAt.set(payload, Date.now());
         cache.set(deviceId, payload);
         displayCache.set(deviceId, payload);
         if (deviceId.startsWith('share:') && payload.providers.some(provider => !!provider.subscriptionFastPolicy))
@@ -334,6 +348,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
         else subscriptionFetchedAt.delete(deviceId);
         inflight.delete(deviceId);
         notifyDeviceProviders(deviceId, { status: 'ready', ...payload });
+        if (stillUnchecked) recheckWhenRecovered(deviceId);
       }
       return payload;
     })
@@ -348,8 +363,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           displayCache.delete(deviceId);
           if (isProviderAccessDeniedError(e)) expiry.forget(deviceId);
         } else if (cached && getCachedDeviceProviders(deviceId) === cached) {
-          lastCheckedAt.set(cached, Date.now());
-          return cached;
+          return keepCachedAfterFailedCheck(deviceId, cached);
         }
         notifyDeviceProviders(deviceId, {
           status: 'error',
@@ -596,6 +610,7 @@ export function evictDeviceProviders(
     directOnly?: boolean;
     deferNotify?: boolean;
     keepIdle?: boolean;
+    keepCached?: boolean;
     skipRoutedKeys?: ReadonlySet<string>;
     error?: string;
   },
@@ -622,7 +637,9 @@ export function evictDeviceProviders(
     && options?.retainDisplaySnapshot === true
     && displayCache.has(deviceId)
     && expiry.valid(deviceId);
-  cache.delete(deviceId);
+  const kept = options?.keepCached ? getCachedDeviceProviders(deviceId) : null;
+  if (kept) lastCheckedAt.delete(kept);
+  else cache.delete(deviceId);
   if (!options?.retainDisplaySnapshot || options?.keepIdle) {
     clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
   }
@@ -650,7 +667,7 @@ export function evictDeviceProviders(
     queueMicrotask(() => {
       if (!cache.has(deviceId)) notifyDeviceProviders(deviceId, event);
     });
-  } else notifyDeviceProviders(deviceId, event);
+  } else if (!kept) notifyDeviceProviders(deviceId, event);
   if (routedInvalidated) notifyRoutedProviderInvalidation(deviceId, options?.keepIdle ? undefined : options);
   return deviceGen.get(deviceId)!;
 }

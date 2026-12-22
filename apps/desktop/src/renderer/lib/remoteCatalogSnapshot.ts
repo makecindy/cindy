@@ -232,7 +232,7 @@ export function invalidateRemoteCatalogSnapshots(): void {
 }
 
 export async function refreshRemoteCatalogSnapshot(deviceId: string, notification?: unknown,
-  options?: { retireOnly?: boolean; ignoreRouteSuppression?: boolean; skipRoutedKeys?: ReadonlySet<string> }): Promise<void> {
+  options?: { retireOnly?: boolean; ignoreRouteSuppression?: boolean; keepCached?: boolean; skipRoutedKeys?: ReadonlySet<string> }): Promise<void> {
   const ignoreRouteSuppression = options?.ignoreRouteSuppression === true;
   let retireOnly = options?.retireOnly === true;
   shareCatalogRecoverySequences.delete(deviceId);
@@ -264,6 +264,10 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
   }
   const retainDisplaySnapshot = !retireOnly
     && readProviderMetadataContinuity(notification)?.remainingMs !== 0;
+  const keepCached = !retireOnly && options?.keepCached === true;
+  const recheck = (key: string) => Promise.all([
+    prefetchDeviceProviders(key, { revalidate: true }), prefetchDeviceCapabilities(key, undefined, { revalidate: true }),
+  ]);
   const skipRoutedKeys = new Set<string>([
     ...(options?.skipRoutedKeys ?? []),
     ...suppressedRoutedKeys,
@@ -271,6 +275,7 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
   const previous = getCurrentRefresh(deviceId);
   const evictOptions = {
     retainDisplaySnapshot,
+    ...(keepCached ? { keepCached } : {}),
     ...(retireOnly ? { keepIdle: true as const } : {}),
     ...(skipRoutedKeys.size > 0 ? { skipRoutedKeys } : {}),
   };
@@ -290,7 +295,8 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
     const providers = getDeviceProvidersGeneration(key);
     const capabilities = getDeviceCapabilitiesGeneration(key);
     const endpointsAreCurrent = captureRouteEndpoints(key);
-    const read = () => Promise.all([prefetchDeviceProviders(key), prefetchDeviceCapabilities(key)]);
+    const read = () => keepCached ? recheck(key)
+      : Promise.all([prefetchDeviceProviders(key), prefetchDeviceCapabilities(key)]);
     if (target.previous) {
       activeRoutes.push(scheduleRefresh(
         key, providers, capabilities, target.previous.schedule, read, { ignoreRouteSuppression },
@@ -308,7 +314,7 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
   const direct = scheduleRefresh(
     deviceId, generation, getDeviceCapabilitiesGeneration(deviceId),
     previous?.schedule ?? createCoalescedRefresh<void>(),
-    () => Promise.all([
+    () => keepCached ? Promise.all([recheck(deviceId), ...idleRoutes.map(read => read())]) : Promise.all([
       prefetchDeviceProviders(deviceId), prefetchDeviceCapabilities(deviceId),
       ...idleRoutes.map(read => read()),
     ]),

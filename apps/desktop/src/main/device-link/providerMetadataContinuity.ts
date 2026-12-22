@@ -128,13 +128,13 @@ const directoryReader = new MetadataContinuityReader({
 });
 let generation = 0;
 const TARGET_GENERATION_CAP = 1024;
-interface TargetGeneration { permission: number; source: number; routedSource: number }
+interface TargetGeneration { permission: number; source: number; routedSource: number; connection: number }
 const targetGenerations = new Map<string, TargetGeneration>();
 function ensureTargetGeneration(target: string): TargetGeneration | undefined {
   const existing = targetGenerations.get(target);
   if (existing !== undefined) return existing;
   if (targetGenerations.size >= TARGET_GENERATION_CAP) return undefined;
-  const initial = { permission: 0, source: 0, routedSource: 0 };
+  const initial = { permission: 0, source: 0, routedSource: 0, connection: 0 };
   targetGenerations.set(target, initial);
   return initial;
 }
@@ -199,6 +199,17 @@ export function handleProviderMetadataSourcePush(env: Envelope): boolean {
     }
   }
   return true;
+}
+
+export function expireProviderMetadataFreshness(deviceId?: string, uninterruptedDeviceIds: readonly string[] = []): void {
+  const sourceId = deviceId === undefined ? undefined : sourceDeviceId(deviceId);
+  for (const [target, current] of [...targetGenerations]) {
+    const route = parseModelCatalogKey(target);
+    if (deviceId !== undefined && target !== deviceId && route?.agentDeviceId !== sourceId) continue;
+    if (uninterruptedDeviceIds.includes(route?.taskDeviceId ?? target)) continue;
+    invalidateLiveFences(target);
+    targetGenerations.set(target, { ...current, connection: current.connection + 1 });
+  }
 }
 
 const LIVE_FENCE_LIMIT = 256;
@@ -389,10 +400,11 @@ function isProviderMetadataBudgetExpired(error: unknown): boolean {
   return error instanceof ProviderMetadataBudgetExpiredError;
 }
 
-function notifyTargetDenial(target: string, resource: string): void {
+function notifyTargetDenial(target: string, resource: string, crossedReconnect = false): void {
   const duplicate = denialMarked(target, resource);
   fenceTarget(target);
-  if (!markDenial(target, resource) || duplicate) return;
+  const marked = markDenial(target, resource);
+  if (!crossedReconnect && (!marked || duplicate)) return;
   for (const listener of denialListeners) {
     try { listener(target); } catch { }
   }
@@ -422,7 +434,7 @@ export function invalidateProviderMetadataContinuity(
 function scope(
   allowed: () => boolean = () => true,
   target?: string,
-  options?: { liveFallback?: boolean; ignoreSourceChanges?: boolean; hostTarget?: string },
+  options?: { liveFallback?: boolean; ignoreSourceChanges?: boolean; ignoreReconnects?: boolean; hostTarget?: string },
 ): LiveOnlyScope {
   const owner = activeOwnerScopeKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
@@ -445,7 +457,11 @@ function scope(
     return { key: JSON.stringify([owner, endpoint, epoch, hostTarget ?? null, target, 'capacity']),
       current: () => false, signalingAvailable: () => true };
   }
+  const connectionRevision = () => (target === undefined ? 0 : targetGenerations.get(target)?.connection ?? 0)
+    + (hostTarget === undefined ? 0 : targetGenerations.get(hostTarget)?.connection ?? 0);
+  const revision = connectionRevision();
   return {
+    revision,
     key: hostTarget === undefined
       ? JSON.stringify([owner, endpoint, epoch, target, targetEpoch ? { permission: targetEpoch.permission, source: targetEpoch.source } : undefined])
       : JSON.stringify([owner, endpoint, epoch, hostTarget, hostEpoch?.permission, hostEpoch?.routedSource, target, targetEpoch ? { permission: targetEpoch.permission, source: targetEpoch.source } : undefined]),
@@ -455,7 +471,8 @@ function scope(
           && (options?.ignoreSourceChanges || targetGenerations.get(hostTarget)?.routedSource === hostEpoch?.routedSource)))
       && (target === undefined
         || (targetGenerations.get(target)?.permission === targetEpoch?.permission
-          && (options?.ignoreSourceChanges || targetGenerations.get(target)?.source === targetEpoch?.source))),
+          && (options?.ignoreSourceChanges || targetGenerations.get(target)?.source === targetEpoch?.source)))
+      && (options?.ignoreReconnects || connectionRevision() === revision),
     ),
     signalingAvailable: () => true,
   };
@@ -491,7 +508,7 @@ function directoryScope(): MetadataContinuityScope {
 }
 
 export function captureProviderMetadataContinuityScope(target: string): () => boolean {
-  return scope(() => true, target).current;
+  return scope(() => true, target, { ignoreReconnects: true }).current;
 }
 
 export interface ProviderMetadataReadOptions {
@@ -508,26 +525,34 @@ export async function invokeProviderMetadataContinuity(
   if (!resolved) return request();
   const permissionScope = scope(allowed, resolved.target, {
     ignoreSourceChanges: true,
+    ignoreReconnects: true,
     ...(resolved.hostTarget ? { hostTarget: resolved.hostTarget } : {}),
   });
   const sourceVersion = () => ({
     source: targetGenerations.get(resolved.target)?.source,
     hostRoutedSource: resolved.hostTarget ? targetGenerations.get(resolved.hostTarget)?.routedSource : undefined,
   });
-  const originalSource = sourceVersion();
+  const connectionVersion = () => (targetGenerations.get(resolved.target)?.connection ?? 0)
+    + (resolved.hostTarget ? targetGenerations.get(resolved.hostTarget)?.connection ?? 0 : 0);
   const captured = scopeFacts(resolved.target, resolved.hostTarget);
-  try {
-    return await readProviderMetadataOnce(target, channel, args, resolved, request, allowed, options);
-  } catch (error) {
-    if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
-    const latestSource = sourceVersion();
-    const sourceChanged = latestSource.source !== originalSource.source
-      || latestSource.hostRoutedSource !== originalSource.hostRoutedSource;
-    if (!permissionScope.current() || !sourceChanged) {
-      logScopeChange(resolved.target, resolved.channel, captured, allowed, resolved.hostTarget);
-      throw error;
+  let sourceReplaced = false;
+  for (;;) {
+    const originalSource = sourceVersion();
+    const originalConnection = connectionVersion();
+    try {
+      return await readProviderMetadataOnce(target, channel, args, resolved, request, allowed, options);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
+      const latestSource = sourceVersion();
+      const sourceChanged = latestSource.source !== originalSource.source
+        || latestSource.hostRoutedSource !== originalSource.hostRoutedSource;
+      const reconnected = connectionVersion() !== originalConnection;
+      if (!permissionScope.current() || (sourceChanged ? sourceReplaced : !reconnected)) {
+        logScopeChange(resolved.target, resolved.channel, captured, allowed, resolved.hostTarget);
+        throw error;
+      }
+      sourceReplaced ||= sourceChanged;
     }
-    return readProviderMetadataOnce(target, channel, args, resolved, request, allowed, options);
   }
 }
 
@@ -637,6 +662,10 @@ async function readProviderMetadataOnce(
       endLiveFence(fence);
     }
   }
+  const authorizationScope = scope(allowed, target, {
+    ignoreReconnects: true,
+    ...(hostTarget ? { hostTarget } : {}),
+  });
   capturedScope.remainingTrustMs = (value: unknown): number => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
     return resolved.liveShareCatalog ? 0 : (readProviderMetadataContinuity(value)?.remainingMs ?? 0);
@@ -656,7 +685,9 @@ async function readProviderMetadataOnce(
         }
         return result.result;
       } catch (error) {
-        if (capturedScope.current() && isProviderMetadataDenial(error)) notifyTargetDenial(target, resource);
+        if (isProviderMetadataDenial(error) && authorizationScope.current()) {
+          notifyTargetDenial(target, resource, !capturedScope.current());
+        }
         throw error;
       }
     });

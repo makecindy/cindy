@@ -486,6 +486,8 @@ export function useDeviceLinkRemoteProjects(
     const sessionsSubscribeRetry = new Set<string>();
     let ensureRecoveryTimer: () => void = () => undefined;
     const directoryRecoverAt = new Map<string, number>();
+    const unverifiedCatalogs = new Set<string>();
+
     const isDeviceConnected = (deviceId: string): boolean =>
       remoteProjectsStore.getDeviceIds().includes(deviceId);
 
@@ -713,9 +715,13 @@ export function useDeviceLinkRemoteProjects(
           firstRemoteDeviceBootstrapLogged = true;
           log.info(`startup milestone first-remote-device-bootstrapped +${Math.round(performance.now())}ms since renderer start peer=${deviceId.slice(0, 8)}`);
         }
-        await prefetchDeviceCapabilities(deviceId);
-        if (!canBootstrap(deviceId, lifecycleEpoch)) return;
-        await prefetchDeviceProviders(deviceId);
+        if (unverifiedCatalogs.delete(deviceId)) {
+          await refreshRemoteCatalogSnapshot(deviceId, undefined, { keepCached: true });
+        } else {
+          await prefetchDeviceCapabilities(deviceId);
+          if (!canBootstrap(deviceId, lifecycleEpoch)) return;
+          await prefetchDeviceProviders(deviceId);
+        }
         if (!canBootstrap(deviceId, lifecycleEpoch)) return;
         await prefetchDeviceGitSafetySettings(deviceId);
         if (!canBootstrap(deviceId, lifecycleEpoch)) return;
@@ -1459,6 +1465,7 @@ export function useDeviceLinkRemoteProjects(
       if (p.dataPathChangedDeviceId) {
         const deviceId = p.dataPathChangedDeviceId;
         if (!linkOnline && !directDataDevices.has(deviceId)) {
+          unverifiedCatalogs.add(deviceId);
           clearArchivedSessionRetry(deviceId);
           clearPeerUpstreamDisconnected(deviceId);
           remoteProjectsStore.markDeviceDisconnected(deviceId);
@@ -1476,6 +1483,7 @@ export function useDeviceLinkRemoteProjects(
         stopDirectoryRetry();
         for (const deviceId of eligible.keys()) {
           if (!directDataDevices.has(deviceId)) {
+            if (wasOnline) unverifiedCatalogs.add(deviceId);
             if (!isSharedTaskPeer(deviceId)) clearPeerUpstreamDisconnected(deviceId);
             remoteProjectAliases.suspend(deviceId);
           }
@@ -1547,6 +1555,7 @@ export function useDeviceLinkRemoteProjects(
 
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
       if (isDeviceConnected(deviceId)) {
+        if (eligible.has(deviceId)) void refreshRemoteCatalogSnapshot(deviceId, undefined, { keepCached: true });
         if (isPeerUpstreamDisconnected(deviceId) && eligible.has(deviceId)) {
           periodicReconcile.wakeDevice(deviceId);
           return;
