@@ -89,7 +89,9 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
     const model = mediaGuideModel(catalog.providers.find(provider => provider.id === target.providerId), target);
     const connectionScope = providerMediaGuideScope(target);
     if (!model || !connectionScope) return { ok: false, errorCode: 'MEDIA_DECLARATION_REQUIRED',
-      message: '先通过 configure_model_connection 为这个实际连接的型号声明 image_generation/video_generation/audio_speech 和 modalities。' };
+      message: '先通过 configure_model_connection 为这个实际连接的型号声明 image_generation/video_generation 和 modalities。' };
+    if (model.mode === 'audio_speech' && !('presetMedia' in model && model.presetMedia)) return { ok: false, errorCode: 'AUDIO_GUIDE_UNSUPPORTED',
+      message: '自定义连接的配音型号只用于语音对话，media 工具不能调用；媒体配音目前只支持腾讯云 TokenHub 预设型号。' };
     try {
       if (change.action === 'get') {
         const result = await getMediaGuide(target, change.source);
