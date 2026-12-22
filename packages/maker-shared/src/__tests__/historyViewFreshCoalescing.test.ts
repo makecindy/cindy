@@ -178,6 +178,7 @@ describe('HistoryViewController scoped fresh-key coalescing', () => {
           view.invalidate();
         } else if (trigger === 'work-patch') {
           const patch: HistoryWorkPatch = {
+            version: 1,
             sessionId: 's1',
             baseRevision: 'rev-old',
             item: makeWorkPage(1, 'rev-new').items[0] as HistoryWorkPatch['item'],
@@ -232,6 +233,7 @@ describe('HistoryViewController scoped fresh-key coalescing', () => {
           view.invalidate();
         } else {
           const patch: HistoryWorkPatch = {
+            version: 1,
             sessionId: 's1',
             baseRevision: 'rev-old',
             item: makeWorkPage(1, 'rev-new').items[0] as HistoryWorkPatch['item'],

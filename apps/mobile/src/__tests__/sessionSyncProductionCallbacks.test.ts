@@ -943,6 +943,27 @@ describe('production session recovery callbacks', () => {
       { preserveFields: ['model', 'providerId', 'modelGroupBinding'] },
     );
   });
+
+  it('invalidates keyed history reuse before consuming a resync-required pending refresh', () => {
+    const invalidate = vi.fn();
+    const consumePendingRefresh = vi.fn(() => true);
+    const load = vi.fn();
+    const refreshPendingHistory = pageCallback('refreshPendingHistory', {
+      hasPendingRefresh: true,
+      loading: false,
+      deviceId: 'd1',
+      sessionId: 's1',
+      historyView: { view: { invalidate } },
+      remoteSessionStore: { consumePendingRefresh },
+      load,
+    });
+
+    refreshPendingHistory();
+
+    expect(consumePendingRefresh).toHaveBeenCalledWith('s1');
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('destructive remote history pushes', () => {

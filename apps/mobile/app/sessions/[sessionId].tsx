@@ -5249,11 +5249,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     remoteSessionStore.subscribe,
     () => remoteSessionStore.hasPendingRefresh(sessionId ?? ''),
   );
-  useEffect(() => {
+  useEffect(function refreshPendingHistory() {
     if (!hasPendingRefresh || loading || !deviceId || !sessionId) return;
-    remoteSessionStore.consumePendingRefresh(sessionId);
+    if (!remoteSessionStore.consumePendingRefresh(sessionId)) return;
+    historyView.view.invalidate();
     void load();
-  }, [hasPendingRefresh, load, loading, deviceId, sessionId]);
+  }, [hasPendingRefresh, historyView.view, load, loading, deviceId, sessionId]);
 
   const isSessionStreaming = useMemo(
     () => sending || canStopQueue || remoteSessionRunning || currentTurnStreaming,
