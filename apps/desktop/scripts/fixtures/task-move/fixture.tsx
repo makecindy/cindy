@@ -84,6 +84,8 @@ mountPage({
       ) => {
         const id = deviceId ?? 'laptop';
         const gitMove = ctx.data.changesOnly === true;
+        if (command.action === 'start' && ctx.data.refusal)
+          throw new Error('[PRECONDITION_FAILED] ' + ctx.data.refusal);
         if (command.action === 'caps')
           return { supported: true, deviceId: id, ...caps[id], ...(gitMove && id === 'studio' ? { gitMove: true } : {}) };
         if (command.action === 'move-info')
@@ -144,7 +146,7 @@ mountPage({
     ) : ctx.data.view === 'cancel-refused' ? (
       <main className="flex flex-col gap-3 p-4" data-fixture-view="cancel-refused">
         <TaskMoveBanner session={session('MIGRATION_HOST_NOT_READY')} />
-        <TaskMoveBanner session={session('MIGRATION_TARGET_UNKNOWN')} />
+        <TaskMoveBanner session={session('MIGRATION_OUTCOME_UNKNOWN')} />
       </main>
     ) : ctx.data.view === 'wait-failures' ? (
       <main className="flex flex-col gap-3 p-4">
@@ -163,6 +165,7 @@ mountPage({
     ) : (
       <>
         {ctx.data.picked ? <span hidden data-fixture-view="picked" /> : null}
+        {ctx.data.refusal ? <span hidden data-fixture-view="refusal" /> : null}
         <TaskMoveDialog
           session={session('dialog')}
           initialDeviceId={typeof ctx.data.picked === 'string' ? ctx.data.picked : undefined}

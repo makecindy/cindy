@@ -526,6 +526,7 @@ import {
   type MermaidDiagramWebViewHandle,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
+import { HorizontalSwipeScrollBlock } from '@/session/horizontalSwipeClaim';
 import { MarkdownViewportRowContext, useMarkdownBlockViewport, useMarkdownViewportRow } from '@/session/useMarkdownBlockViewport';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
@@ -8012,57 +8013,56 @@ function MarkdownBodyBase({
         linkText: groupExternalLinks ? groupExternalLinkText : undefined,
       });
       return (
-        <View key={block.key} style={styles.markdownTableScroll}>
-          <ScrollView
-            horizontal
-            style={styles.markdownTableScroll}
-            testID="message.markdownTable"
-          >
-            <View style={[styles.markdownTable, tableSurface && { backgroundColor: tableSurface.bodyFill }]}>
-              <View style={[styles.markdownTableRow, styles.markdownTableHeaderRow, tableSurface && { backgroundColor: tableSurface.headerFill }]}>
+        <HorizontalSwipeScrollBlock
+          key={block.key}
+          style={styles.markdownTableScroll}
+          scrollStyle={styles.markdownTableScroll}
+          scrollTestID="message.markdownTable"
+          footer={codeCopyEnabled && !streaming ? (
+            <MarkdownBlockCopyButton kind="table" text={mobileMarkdownTableToTsv(block)} />
+          ) : null}
+        >
+          <View style={[styles.markdownTable, tableSurface && { backgroundColor: tableSurface.bodyFill }]}>
+            <View style={[styles.markdownTableRow, styles.markdownTableHeaderRow, tableSurface && { backgroundColor: tableSurface.headerFill }]}>
+              {columnWidths.map((columnWidth, index) => {
+                const cell = block.header[index] ?? [];
+                return (
+                  <MarkdownSelectableText
+                    adjustVerticalAlignment={false}
+                    allowIosUITextView={singleBlockAllowsIosUITextView}
+                    key={`${block.key}:th:${index}`}
+                    selectable={inlinesSelectable(cell)}
+                    style={[
+                      styles.markdownTableCell,
+                      { width: columnWidth },
+                      styles.markdownTableHeaderCell,
+                    ]}
+                  >
+                    {renderInlines(cell, singleBlockSpanFor(inlinesSelectable(cell)), [styles.markdownTableCell, styles.markdownTableHeaderCell])}
+                  </MarkdownSelectableText>
+                );
+              })}
+            </View>
+            {block.rows.map((row) => (
+              <View key={row.key} style={styles.markdownTableRow}>
                 {columnWidths.map((columnWidth, index) => {
-                  const cell = block.header[index] ?? [];
+                  const cell = row.cells[index] ?? [];
                   return (
                     <MarkdownSelectableText
                       adjustVerticalAlignment={false}
                       allowIosUITextView={singleBlockAllowsIosUITextView}
-                      key={`${block.key}:th:${index}`}
+                      key={`${row.key}:td:${index}`}
                       selectable={inlinesSelectable(cell)}
-                      style={[
-                        styles.markdownTableCell,
-                        { width: columnWidth },
-                        styles.markdownTableHeaderCell,
-                      ]}
+                      style={[styles.markdownTableCell, { width: columnWidth }]}
                     >
-                      {renderInlines(cell, singleBlockSpanFor(inlinesSelectable(cell)), [styles.markdownTableCell, styles.markdownTableHeaderCell])}
+                      {renderInlines(cell, singleBlockSpanFor(inlinesSelectable(cell)), styles.markdownTableCell)}
                     </MarkdownSelectableText>
                   );
                 })}
               </View>
-              {block.rows.map((row) => (
-                <View key={row.key} style={styles.markdownTableRow}>
-                  {columnWidths.map((columnWidth, index) => {
-                    const cell = row.cells[index] ?? [];
-                    return (
-                      <MarkdownSelectableText
-                        adjustVerticalAlignment={false}
-                        allowIosUITextView={singleBlockAllowsIosUITextView}
-                        key={`${row.key}:td:${index}`}
-                        selectable={inlinesSelectable(cell)}
-                        style={[styles.markdownTableCell, { width: columnWidth }]}
-                      >
-                        {renderInlines(cell, singleBlockSpanFor(inlinesSelectable(cell)), styles.markdownTableCell)}
-                      </MarkdownSelectableText>
-                    );
-                  })}
-                </View>
-              ))}
-            </View>
-          </ScrollView>
-          {codeCopyEnabled && !streaming ? (
-            <MarkdownBlockCopyButton kind="table" text={mobileMarkdownTableToTsv(block)} />
-          ) : null}
-        </View>
+            ))}
+          </View>
+        </HorizontalSwipeScrollBlock>
       );
     }
     return (

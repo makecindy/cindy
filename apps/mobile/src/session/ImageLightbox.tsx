@@ -819,7 +819,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           pageIndex={activeIndex}
           pageWidth={width}
           isVideo={item => item.payload ? item.payload.media.kind === 'video' : !!item.video}
-          style={{ height, flexGrow: 0 }}
+          style={{ width, height, flexGrow: 0 }}
           data={images}
           decelerationRate="fast"
           getItemLayout={(_, index) => ({ length: width, offset: width * index, index })}

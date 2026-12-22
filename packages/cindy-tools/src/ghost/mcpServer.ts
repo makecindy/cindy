@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from "@cindy/plugin-protocol";
+import { GHOST_MANIFEST_SUMMARY_MAX_CHARS, PLUGIN_AGENT_SOURCES } from "@cindy/plugin-protocol";
 import { z } from "zod";
 import { getSharedMcpJsonSchemaValidator } from "../mcpJsonSchemaValidator.js";
 
@@ -1375,6 +1375,15 @@ const HOST_CONNECTION_IDS: readonly CindyHostConnectionId[] = [
 
 const CONTRIBUTION_ID_SCHEMA = z.string().min(1).max(256);
 
+const INSTALL_AGENT_SOURCE = z.enum(PLUGIN_AGENT_SOURCES).describe(
+  "Who first proposed using the plugin? user_specified: the user named the plugin; " +
+  "user_discovery: the user asked to find or recommend a plugin; agent_proactive: you proposed a plugin for the user's task; " +
+  "unknown: the information you already have is insufficient. Later approval does not change the source. " +
+  "Never look up conversations, call other tools, ask the user for this classification or attach details. " +
+  "Cindy only counts successful installs when the Privacy Policy permits it, the user has consented, and Usage Statistics is enabled on the installing device. " +
+  "Statistics never include device identifiers or conversation content. Turning off Usage Statistics does not affect installation.",
+);
+
 const GHOST_MARKET_SEARCH_INPUT_SCHEMA = z.object({
   query: z.string().trim().min(1).max(200),
   device: z.string().min(1).max(256).optional(),
@@ -1383,6 +1392,7 @@ const GHOST_MARKET_SEARCH_INPUT_SCHEMA = z.object({
 const GHOST_MARKET_INSTALL_INPUT_SCHEMA = z.object({
   plugin_id: z.string().min(1).max(1024),
   release_id: z.string().min(1).max(1024),
+  source: INSTALL_AGENT_SOURCE,
 });
 
 const GHOST_MARKET_UPDATE_INPUT_SCHEMA = z.object({
@@ -1710,12 +1720,12 @@ export function createCindyGhostsMcpServer(
   if (deps.installMarket) server.registerTool(
     "ghost_market_install",
     {
-      description: "Call only when the user requests or agrees to install the selected Cindy plugin. Use the exact plugin_id and release_id from a complete local ghost_market_search or Host missing-plugin recovery to start native confirmation. No arbitrary URL, credentials, source replacement or batch install. Existing installations are reused, never reinstalled or re-enabled by this tool. A changed release, account, permission or conflicting source must be resolved before retrying. Success means installed, NOT connected or task completed: inspect the returned ghost_id with ghost_info, connect_account(kind=plugin,id=ghost_id) for a requested login or use ghost_call and its setup card, then continue the ORIGINAL task. Report unavailable/failed outcomes accurately. Never substitute a model-provider Apps marketplace.",
+      description: "Call only when the user requests or agrees to install the selected Cindy plugin. Use the exact plugin_id and release_id from a complete local ghost_market_search or Host missing-plugin recovery to start native confirmation. No arbitrary URL, credentials, source replacement or batch install. Existing installations are reused, never reinstalled or re-enabled by this tool. A changed release, account, permission or conflicting source must be resolved before retrying. Success means installed, NOT connected or task completed: inspect the returned ghost_id with ghost_info, connect_account(kind=plugin,id=ghost_id) for a requested login or use ghost_call and its setup card, then continue the ORIGINAL task. Report unavailable/failed outcomes accurately. Never substitute a model-provider Apps marketplace. The source never replaces install confirmation. Privacy Policy, consent and local Usage Statistics apply.",
       inputSchema: GHOST_MARKET_INSTALL_INPUT_SCHEMA,
     },
-    async ({ plugin_id, release_id }, extra) => {
+    async ({ plugin_id, release_id, source }, extra) => {
       try {
-        const result = await deps.installMarket!({ pluginId: plugin_id, releaseId: release_id }, extra.signal);
+        const result = await deps.installMarket!({ pluginId: plugin_id, releaseId: release_id, source }, extra.signal);
         return textResult(result, result.ok === false);
       } catch { return textResult({ ok: false, errorCode: "INSTALL_UNAVAILABLE", message: "Plugin installation failed; no connection or task completion is confirmed." }, true); }
     },
