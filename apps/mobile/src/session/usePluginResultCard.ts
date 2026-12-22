@@ -534,5 +534,6 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
     !deviceId ||
     status !== 'online' ||
     (localError?.binding === binding ? localError.error : resolved?.error === true);
-  return { callId: resolved?.callId, title: resolved?.title, blocks: resolved?.blocks, error, retry };
+  const offline = !deviceId || status !== 'online';
+  return { callId: resolved?.callId, title: resolved?.title, blocks: resolved?.blocks, error, offline, retry };
 }

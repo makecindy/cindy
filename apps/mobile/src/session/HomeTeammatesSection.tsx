@@ -517,7 +517,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     if (groups.error) void groups.refresh();
     if (cloud.error) void refreshCloud();
   }, [cloud.error, groups, refreshCloud, roster]);
-  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [optionsPresentation, setOptionsPresentation] = useState<symbol | null>(null);
+  const optionsOpen = optionsPresentation !== null;
   const [hiddenGroupsOwner, setHiddenGroupsOwner] = useState<string | null>(null);
   const hiddenGroupsOpen = canRecoverGroups && hiddenGroupsOwner === owner;
   const openHiddenGroups = useCallback(() => {
@@ -533,10 +534,11 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, [owner, closeHiddenGroups]);
   const openOptions = useCallback(() => {
     swipeRegistry?.closeOpenRow();
-    setOptionsOpen(true);
+    pendingOptionsAction.current = null;
+    setOptionsPresentation(Symbol());
   }, [swipeRegistry]);
   const closeOptions = useCallback(() => {
-    setOptionsOpen(false);
+    setOptionsPresentation(null);
   }, []);
   const handleOptionsClosed = useCallback(() => {
     const action = pendingOptionsAction.current;
@@ -545,7 +547,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, []);
   const runAfterOptionsClose = useCallback((action: () => void) => {
     pendingOptionsAction.current = action;
-    setOptionsOpen(false);
+    setOptionsPresentation(null);
   }, []);
   const selectViewMode = useCallback((mode: HomeTeammatesViewMode) => {
     if (!onChangeViewMode) return;
@@ -594,6 +596,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           sfSymbol: 'eye',
           icon: Eye,
           testID: 'home.teammatesOptions.hiddenGroups',
+          closesOnSelect: true,
           onPress: () => runAfterOptionsClose(openHiddenGroups),
         }],
       });
@@ -609,6 +612,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           icon: RefreshCw,
           disabled: retrying,
           testID: 'home.teammatesOptions.retry',
+          closesOnSelect: true,
           onPress: () => runAfterOptionsClose(retry),
         }],
       });
@@ -812,6 +816,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             title={title}
             sections={optionSections}
             testID="home.teammatesOptionsSheet"
+            presentationKey={optionsPresentation}
             onClose={closeOptions}
             onClosed={handleOptionsClosed}
           />
