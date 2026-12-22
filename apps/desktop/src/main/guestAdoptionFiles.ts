@@ -20,16 +20,26 @@ export const GUEST_ADOPTION_PROJECT_FILES = [
 
 export const GUEST_ADOPTION_MEMORY_FILES = ['memory-settings.json'] as const;
 export const GUEST_ADOPTION_MEMORY_DIRS = ['user-memory', 'maker-memory'] as const;
+export const GUEST_ADOPTION_PARTNER_DIRS = ['bots'] as const;
 
 const MEMORY_INDEX_FILE = 'MEMORY.md';
 const GUEST_ADOPTION_COPY_JOURNAL = 'guest-adoption-copied-files.jsonl';
 const GUEST_ADOPTION_STAGING_DIR = 'guest-adoption-staging';
-const SKIPPED_ENTRY_PATTERNS = [/^fts\.db/, /\.tmp$/, /\.tmp-\d+$/, /\.lock$/, /^\.cindy-merge-/];
+const SKIPPED_ENTRY_PATTERNS = [
+  /^fts\.db/,
+  /\.tmp$/,
+  /\.tmp-\d+$/,
+  /\.tmp-\d+-\d+$/,
+  /\.migrating-\d+-\d+$/,
+  /\.lock$/,
+  /^\.cindy-merge-/,
+];
 const HARD_LINK_UNSUPPORTED = ['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'];
 
 export interface GuestAdoptionFileSelection {
   projects: boolean;
   memory: boolean;
+  partners: boolean;
 }
 
 function directoryEntries(directory: string): fs.Dirent[] {
@@ -213,6 +223,11 @@ export async function copyGuestOwnerFiles(
     for (const file of files) await copyFileIfAbsent(from(file), to(file), journal);
     if (selection.memory) {
       for (const directory of GUEST_ADOPTION_MEMORY_DIRS) {
+        await copyDirectoryIfPresent(from(directory), to(directory), journal);
+      }
+    }
+    if (selection.partners) {
+      for (const directory of GUEST_ADOPTION_PARTNER_DIRS) {
         await copyDirectoryIfPresent(from(directory), to(directory), journal);
       }
     }

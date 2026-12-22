@@ -320,6 +320,7 @@ async function applyAdoption(
         deps.copyOwnerFiles(deps.guestOwnerId, ownerId, {
           projects: selection.projects,
           memory: selection.memory,
+          partners: selection.partners,
         }),
       );
       await atStep('database', () =>

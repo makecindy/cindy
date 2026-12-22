@@ -54,7 +54,7 @@ describe('guest adoption files', () => {
     write(guest('maker-memory', '-work-app', 'fts.db-wal'), 'index');
     write(owner('model-groups.json'), 'owner-groups');
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
 
     expect(fs.readFileSync(owner('model-groups.json'), 'utf8')).toBe('owner-groups');
     expect(fs.existsSync(owner('project-icons.json'))).toBe(false);
@@ -67,7 +67,7 @@ describe('guest adoption files', () => {
     expect(fs.existsSync(owner('maker-memory', '-work-app', 'fts.db-wal'))).toBe(false);
     expect(fs.readFileSync(guest('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: true, memory: false });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: true, memory: false, partners: false });
     expect(fs.readFileSync(owner('project-icons.json'), 'utf8')).toBe('guest-icons');
   });
 
@@ -81,7 +81,7 @@ describe('guest adoption files', () => {
     write(guest('maker-memory', '-work-app', 'project_notes.md'), 'guest-project-memory');
     write(owner('model-groups.json'), 'owner-groups');
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: true, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: true, memory: true, partners: false });
     expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(true);
     fs.appendFileSync(
       owner('guest-adoption-copied-files.jsonl'),
@@ -115,7 +115,7 @@ describe('guest adoption files', () => {
     fs.mkdirSync(owner('guest-adoption-copied-files.jsonl'), { recursive: true });
 
     await expect(
-      copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true }),
+      copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false }),
     ).rejects.toThrow();
 
     expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
@@ -129,11 +129,11 @@ describe('guest adoption files', () => {
     vi.spyOn(fs.promises, 'link').mockRejectedValueOnce(Object.assign(new Error('fixture'), { code: 'EIO' }));
 
     await expect(
-      copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true }),
+      copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false }),
     ).rejects.toMatchObject({ code: 'EIO' });
     expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
     expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
 
     await discardGuestOwnerFileCopies(userData, 'owner-a');
@@ -147,7 +147,7 @@ describe('guest adoption files', () => {
     write(guest('user-memory', 'user_role.md'), 'guest-memory');
     write(owner('guest-adoption-copied-files.jsonl'), '{"copy":"');
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
     expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
 
     await discardGuestOwnerFileCopies(userData, 'owner-a');
@@ -165,7 +165,7 @@ describe('guest adoption files', () => {
       return link(existing, created);
     });
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
     await discardGuestOwnerFileCopies(userData, 'owner-a');
 
     expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('owner-memory');
@@ -182,7 +182,7 @@ describe('guest adoption files', () => {
     write(owner('model-groups.json'), 'owner-groups');
     vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('fixture'), { code: 'EPERM' }));
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
     expect(fs.readFileSync(owner('model-groups.json'), 'utf8')).toBe('owner-groups');
     expect(fs.readFileSync(owner('provider-order-prefs.json'), 'utf8')).toBe('guest-order');
     expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
@@ -204,7 +204,7 @@ describe('guest adoption files', () => {
       throw Object.assign(new Error('fixture'), { code: 'EOPNOTSUPP' });
     });
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
     await discardGuestOwnerFileCopies(userData, 'owner-a');
 
     expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('owner-memory');
@@ -217,9 +217,9 @@ describe('guest adoption files', () => {
     write(guest('user-memory', 'user_role.md'), 'guest-memory');
     vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('fixture'), { code: 'EPERM' }));
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
     fs.truncateSync(owner('user-memory', 'user_role.md'), 'guest-'.length);
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
     expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
 
     await discardGuestOwnerFileCopies(userData, 'owner-a');
@@ -236,8 +236,8 @@ describe('guest adoption files', () => {
       throw Object.assign(new Error('fixture'), { code: 'EPERM' });
     });
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
     expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-');
 
     await discardGuestOwnerFileCopies(userData, 'owner-a');
@@ -263,9 +263,39 @@ describe('guest adoption files', () => {
     });
 
     await expect(
-      copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true }),
+      copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false }),
     ).rejects.toMatchObject({ code: 'ENOSPC' });
     expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
+  });
+
+  it('brings each buddy’s own folder only when buddies are picked, and can undo it', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(guest('bots', 'bot-1', 'SOUL.md'), 'guest-soul');
+    write(guest('bots', 'bot-1', 'memories', 'USER.md'), 'guest-buddy-memory');
+    write(guest('bots', 'bot-1', 'skills', 'notes', 'SKILL.md'), 'guest-buddy-skill');
+    write(guest('bots', 'bot-1', 'workspace', 'draft.md'), 'guest-buddy-file');
+    write(guest('bots', 'bot-1', 'workbench.json'), '{}');
+    write(guest('bots', 'bot-1', 'SOUL.md.tmp-41-2'), 'partial');
+    write(guest('bots', 'bot-1.migrating-41-3', 'SOUL.md'), 'staging');
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: true, memory: true, partners: false });
+    expect(fs.existsSync(owner('bots'))).toBe(false);
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: false, partners: true });
+    expect(fs.readFileSync(owner('bots', 'bot-1', 'SOUL.md'), 'utf8')).toBe('guest-soul');
+    expect(fs.readFileSync(owner('bots', 'bot-1', 'memories', 'USER.md'), 'utf8')).toBe('guest-buddy-memory');
+    expect(fs.readFileSync(owner('bots', 'bot-1', 'skills', 'notes', 'SKILL.md'), 'utf8')).toBe('guest-buddy-skill');
+    expect(fs.readFileSync(owner('bots', 'bot-1', 'workspace', 'draft.md'), 'utf8')).toBe('guest-buddy-file');
+    expect(fs.existsSync(owner('bots', 'bot-1', 'workbench.json'))).toBe(true);
+    expect(fs.existsSync(owner('bots', 'bot-1', 'SOUL.md.tmp-41-2'))).toBe(false);
+    expect(fs.existsSync(owner('bots', 'bot-1.migrating-41-3'))).toBe(false);
+
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+    expect(fs.existsSync(owner('bots', 'bot-1', 'SOUL.md'))).toBe(false);
+    expect(fs.existsSync(owner('bots', 'bot-1', 'workspace', 'draft.md'))).toBe(false);
+    expect(fs.readFileSync(guest('bots', 'bot-1', 'SOUL.md'), 'utf8')).toBe('guest-soul');
   });
 
   it('keeps copied files once the adoption finishes', async () => {
@@ -274,7 +304,7 @@ describe('guest adoption files', () => {
     const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
     write(guest('user-memory', 'user_role.md'), 'guest-memory');
 
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
     await forgetGuestOwnerFileCopies(userData, 'owner-a');
     await discardGuestOwnerFileCopies(userData, 'owner-a');
 

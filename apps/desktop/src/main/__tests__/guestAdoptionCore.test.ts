@@ -117,6 +117,17 @@ describe('resolveGuestAdoption', () => {
     expect(guestAdoptionDefersNativeTransfer(deps, OWNER)).toBe(true);
   });
 
+  it('brings the buddies’ own folders along when buddies are picked', async () => {
+    const { deps } = harness({
+      readDbSummary: () => ({ tasks: 0, projects: 0, schedules: 0, partners: 2, customProviders: 0 }),
+    });
+    const onlyBuddies = { ...ALL, tasks: false, projects: false, schedules: false, memory: false, customProviders: false, nativeSubscriptions: false };
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: true, selection: onlyBuddies })).resolves.toEqual({
+      kind: 'adopted',
+    });
+    expect(deps.copyOwnerFiles).toHaveBeenCalledWith(GUEST, OWNER, { projects: false, memory: false, partners: true });
+  });
+
   it('copies only what was picked and reports steady progress', async () => {
     const { deps, records } = harness();
     const progress = vi.fn();
@@ -133,7 +144,7 @@ describe('resolveGuestAdoption', () => {
         selection: { tasks: false, projects: true, schedules: false, partners: false, customProviders: true },
       }),
     );
-    expect(deps.copyOwnerFiles).toHaveBeenCalledWith(GUEST, OWNER, { projects: true, memory: true });
+    expect(deps.copyOwnerFiles).toHaveBeenCalledWith(GUEST, OWNER, { projects: true, memory: true, partners: false });
     expect(deps.transferNativeSubscriptions).not.toHaveBeenCalled();
     expect(deps.keepNativeSubscriptionsWithGuest).toHaveBeenCalledWith(OWNER);
     expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)).toMatchObject({
