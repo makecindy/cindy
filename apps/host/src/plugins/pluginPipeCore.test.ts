@@ -41,8 +41,10 @@ import { getGhostPickedDirectory, isGhostPickedDir } from '../../../desktop/src/
 import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
 import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
+import { createHostPluginCindyImagePorts } from '../assembly/plugin-cindy-images.js';
 import { createHostPluginOneshotTextPorts } from '../assembly/plugin-oneshot-text.js';
 import type { HostPluginOneshotAgent } from './pluginOneshotTextCore.js';
+import type { HostPluginEvaluation } from './pluginCindyEvaluateCore.js';
 import {
   setPluginEventSink,
   setPluginEventSubscriptions,
@@ -67,6 +69,7 @@ const silentLog = {
 
 interface SubstitutePage {
   isClosed(): boolean;
+  simulateGone(reason: 'close' | 'crash'): void;
   send(kind: 'ping' | 'send', payload?: unknown): Promise<unknown>;
 }
 
@@ -105,9 +108,14 @@ function installSandboxSubstitute(t: TestContext) {
             let scriptCalls = 0;
             let entryLoaded = false;
             const frame = { url: () => loadUrl };
+            const listeners = new Map<string, () => void>();
             const page = {
-              on() {},
+              on(event: string, listener: () => void) { listeners.set(event, listener); },
               isClosed: () => closed,
+              simulateGone(reason: 'close' | 'crash') {
+                if (reason === 'close') closed = true;
+                listeners.get(reason)?.();
+              },
               mainFrame: () => frame,
               route() {},
               async close() { closed = true; pagesClosed += 1; },
@@ -170,7 +178,9 @@ async function createRuntimeFixture(
     changeChecks?: boolean | 'on-demand';
     windowOpens?: boolean;
     media?: boolean;
+    imageCatalog?: Pick<ReturnType<typeof createHostPluginCindyImagePorts>, 'prepare' | 'config'>;
     oneshot?: HostPluginOneshotAgent['requestUtilityText'];
+    textModels?: { fetch: typeof fetch; evaluate: HostPluginEvaluation['callEvaluate'] };
     search?: Omit<HostPluginCindySearchPorts, 'claims'>;
     pickPlatform?: HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>;
     workspace?: boolean;
@@ -234,10 +244,12 @@ async function createRuntimeFixture(
     panel: { html: 'panel.html' },
     subscribe: { topics: ['session', 'turn'] },
     tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
-    ...(opts.media || opts.oneshot || opts.search
+    ...(opts.media || opts.oneshot || opts.textModels || opts.search || opts.imageCatalog
       ? { cindy: {
+        ...(opts.imageCatalog ? { image: ['generate'] } : {}),
         ...(opts.media ? { media: ['deposit'] } : {}),
         ...(opts.oneshot ? { text: ['oneshot'] } : {}),
+        ...(opts.textModels ? { embed: ['text'], models: ['decisions', 'rerank'] } : {}),
         ...(opts.search ? { search: ['web'] } : {}),
       } }
       : {}),
@@ -313,6 +325,19 @@ async function createRuntimeFixture(
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish(channel, payload) { pushes.push({ channel, payload }); },
     ...(pluginWindowPrompts ? { pluginWindowPrompts } : {}),
+    ...(opts.textModels ? { cindyTextModels: {
+      embed: {
+        config: () => ({ models: [{ id: 'text-embedding-3-small', label: 'Small', providerId: 'xd', supportsEdit: false }],
+          defaults: { standard: 'text-embedding-3-small', draft: 'text-embedding-3-small', best: 'text-embedding-3-small' } }),
+        gateway: () => ({ endpoint: 'https://gateway.fixture.invalid', credential: 'pipe-key', reportRejected() {} }),
+        isRouteDisabled: () => false,
+        fetch: opts.textModels.fetch,
+        usageRecorder: () => ({ observe: async () => {}, close() {} }),
+        modelAccess: { ready: () => true, transient: () => false },
+        inflightLimit: () => null,
+      },
+      evaluation: { callEvaluate: opts.textModels.evaluate, readEvaluationImageFile: async () => Buffer.alloc(0) },
+    } } : {}),
     ...(opts.oneshot ? { oneshotText: createHostPluginOneshotTextPorts({
       graph: () => oneshotGraph,
       modelAccess: () => null,
@@ -320,6 +345,10 @@ async function createRuntimeFixture(
       auxiliaryModels: () => ({ hasOneshotProviderCredential: () => true }),
     }) } : {}),
     ...(opts.search ? { cindySearch: opts.search } : {}),
+    ...(opts.imageCatalog ? { cindyImages: {
+      ...createHostPluginCindyImagePorts({ modelAccess: () => null, holdGeneration: () => 0, assertWritable() {} }),
+      ...opts.imageCatalog,
+    } } : {}),
   });
   cleanup.after(() => runtime.close());
   const windowPushes: Array<{ document: string; channel: string; payload: Record<string, unknown> }> = [];
@@ -1983,6 +2012,39 @@ test('plugin oneshot text runs once on the Host with the saved plugin model and 
   }
 });
 
+test('plugin text vectors and decisions reach the Host services through the page pipe', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const evaluated: unknown[] = [];
+  const f = await createRuntimeFixture(t, { textModels: {
+    fetch: async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { input: string[] } & Record<string, unknown>;
+      posts.push({ url: String(input), body });
+      return new Response(JSON.stringify({ object: 'list', model: body.model, usage: { total_tokens: 3 },
+        data: body.input.map((_, index) => ({ object: 'embedding', index, embedding: [index, 1] })) }), { status: 200 });
+    },
+    evaluate: async request => { evaluated.push(request); return { ok: true, models: [] }; },
+  } });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+
+  const vectors = await page.send('send', { type: 'cindy-request', kind: 'embed_text', texts: ['a', 'b'] }) as Record<string, unknown>;
+  assert.equal(vectors.ok, true, JSON.stringify(vectors));
+  assert.deepEqual(vectors.embeddings, [[0, 1], [1, 1]]);
+  assert.deepEqual(posts.map(post => post.url), ['https://gateway.fixture.invalid/v1/embeddings']);
+
+  for (const payload of [{ kind: 'decisions', model: 'm', questions: {}, state: 'x' }, { kind: 'list_models', api: 'rerank' }]) {
+    const refused = await page.send('send', { type: 'cindy-request', ...payload }) as Record<string, unknown>;
+    assert.equal(refused.errorCode, 'PERMISSION_DENIED', 'the user has not approved model actions for this plugin');
+  }
+  assert.deepEqual(evaluated, [], 'unapproved model actions never reach the evaluation service');
+  for (const kind of ['gen_image', 'edit_video', 'query_job', 'media_request', 'search_web']) {
+    await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
+      `${kind} is not served by the text model package`);
+  }
+});
+
 function fakeSearchGateway() {
   const requests: Array<{ query: string; aborted: boolean; answer(): void }> = [];
   const receipts: unknown[] = [];
@@ -2196,6 +2258,255 @@ test('a Desktop handover aborts an in-flight plugin oneshot so the pause cleanup
   assert.equal(chain.calls.filter(call => call.dispatched).length, 1);
   assertSlowFsObserved(t);
 });
+
+for (const outcome of ['success', 'failure'] as const) {
+  test(`Desktop handover rejects a pending media preference before late catalog ${outcome}`, async t => {
+    const browser = installSandboxSubstitute(t);
+    const catalogStarted = Promise.withResolvers<void>();
+    const finishCatalog = Promise.withResolvers<void>();
+    const model = { id: 'fixture-image', label: 'Fixture image', providerId: 'xd', supportsEdit: false };
+    let preparations = 0;
+    let configReads = 0;
+    const f = await createRuntimeFixture(t, {
+      requiresCindyAccount: true,
+      imageCatalog: {
+        async prepare() {
+          preparations += 1;
+          if (preparations === 1) {
+            catalogStarted.resolve();
+            return finishCatalog.promise;
+          }
+          if (outcome === 'failure') throw new Error('fixture refresh unavailable');
+        },
+        config() {
+          configReads += 1;
+          return { models: [model], defaults: { standard: model.id, best: model.id, draft: model.id } };
+        },
+      },
+    });
+    const loaded = browser.waitForPage(1);
+    await f.runtime.reconcile();
+    const page = await loaded;
+    const request = { type: 'host-request', kind: 'cindy-preference', capability: 'image.generate' };
+    const inFlight = page.send('send', request);
+    const reply = inFlight.then(() => 'resolved', () => 'rejected');
+    try {
+      await catalogStarted.promise;
+      assert.equal(f.runtime.isPluginBusy(f.id), true);
+
+      f.setHeld(true);
+      f.runtime.pauseForDesktop(HOLD_MESSAGE);
+      const nextTick = new Promise<string>(resolve => setImmediate(() => resolve('still waiting for catalog')));
+      assert.equal(await Promise.race([reply, nextTick]), 'rejected');
+      await assert.rejects(inFlight, { code: 'PERMISSION_DENIED' });
+
+      f.setHeld(false);
+      const resumedPage = browser.waitForPage(2);
+      assert.equal(await f.runtime.resumeAfterDesktop(), true);
+      assert.equal(f.runtime.isPluginBusy(f.id), false);
+      const restarted = await resumedPage;
+      await assert.rejects(page.send('send', request), /PLUGIN_PAGE_UNAVAILABLE/);
+      assert.deepEqual(await restarted.send('send', request),
+        { ok: true, capability: 'image.generate', modelId: model.id, providerId: model.providerId });
+      assert.equal(configReads, 1);
+
+      if (outcome === 'success') finishCatalog.resolve();
+      else finishCatalog.reject(new Error('fixture old catalog read failed'));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(configReads, 1);
+      assert.equal(f.runtime.isPluginBusy(f.id), false);
+    } finally {
+      finishCatalog.resolve();
+      f.setHeld(false);
+      await reply;
+    }
+  });
+}
+
+test('disabling a plugin does not wait for an in-flight media preference catalog', async t => {
+  const browser = installSandboxSubstitute(t);
+  const catalogStarted = Promise.withResolvers<void>();
+  const catalog = Promise.withResolvers<void>();
+  let configReads = 0;
+  const f = await createRuntimeFixture(t, {
+    requiresCindyAccount: true,
+    imageCatalog: {
+      async prepare() {
+        catalogStarted.resolve();
+        return catalog.promise;
+      },
+      config() {
+        configReads += 1;
+        return { models: [], defaults: null };
+      },
+    },
+  });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const request = page.send('send', { type: 'host-request', kind: 'cindy-preference', capability: 'image.generate' });
+  const reply = request.then(() => 'resolved', () => 'rejected');
+  let disabling: ReturnType<typeof f.runtime.setEnabled> | undefined;
+  try {
+    await catalogStarted.promise;
+    const deadline = Promise.withResolvers<string>();
+    // real-wait: bound the test without resolving the catalog required by the old path
+    const timeout = setTimeout(() => deadline.resolve('still waiting for catalog'), 10_000);
+    try {
+      disabling = f.runtime.setEnabled(f.id, false);
+      assert.deepEqual(await Promise.race([disabling, deadline.promise]), { ok: true });
+    } finally {
+      clearTimeout(timeout);
+    }
+    assert.equal(await reply, 'rejected');
+    assert.equal(f.runtime.isPluginBusy(f.id), false);
+  } finally {
+    catalog.resolve();
+    await Promise.allSettled([reply, disabling]);
+  }
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(configReads, 0);
+});
+
+test('retiring a plugin leaves a legacy plugin waiting for the shared media catalog and lets the first plugin restart', async t => {
+  const browser = installSandboxSubstitute(t);
+  const firstCatalog = Promise.withResolvers<void>();
+  const restartedCatalog = Promise.withResolvers<void>();
+  const bothWaiting = Promise.withResolvers<void>();
+  const restartedWaiting = Promise.withResolvers<void>();
+  const sharedModel = { id: 'shared-image', label: 'Shared image', providerId: 'xd', supportsEdit: false };
+  const nextModel = { ...sharedModel, id: 'next-image', label: 'Next image' };
+  let model = sharedModel;
+  let preparations = 0;
+  let configReads = 0;
+  const f = await createRuntimeFixture(t, {
+    requiresCindyAccount: true,
+    imageCatalog: {
+      prepare() {
+        preparations += 1;
+        if (preparations <= 2) {
+          if (preparations === 2) bothWaiting.resolve();
+          return firstCatalog.promise;
+        }
+        restartedWaiting.resolve();
+        return restartedCatalog.promise;
+      },
+      config() {
+        configReads += 1;
+        return { models: [model], defaults: { standard: model.id, best: model.id, draft: model.id } };
+      },
+    },
+  });
+  const firstLoaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const first = await firstLoaded;
+  const legacy = await f.manager.install(await writeTestCindyPackage(path.join(f.profile, 'legacy-media.cindy'), {
+    schemaVersion: 2, slots: ['model'], model: { image: ['generate'] },
+    id: 'legacy-media', name: 'Legacy Media', kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+  }, { 'main.js': '' }), { namespace: 'local', uiCapabilityApproved: true });
+  assert.ok('ghost' in legacy && legacy.ghost, JSON.stringify(legacy));
+  assert.equal(legacy.ghost.manifest.schemaVersion, 2);
+  const legacyId = installedGhostStoragePart(legacy.ghost);
+  const legacyLoaded = browser.waitForPage(2);
+  await f.runtime.reconcile();
+  const other = await legacyLoaded;
+  const request = { type: 'host-request', kind: 'cindy-preference', capability: 'image.generate' };
+  const original = assert.rejects(first.send('send', request), { code: 'PERMISSION_DENIED' });
+  const shared = other.send('send', request);
+  void original.catch(() => {});
+  void shared.catch(() => {});
+  let restarted: Promise<unknown> | undefined;
+  try {
+    await bothWaiting.promise;
+    assert.equal(f.runtime.isPluginBusy(f.id), true);
+    assert.equal(f.runtime.isPluginBusy(legacyId), true);
+    assert.deepEqual(await f.runtime.setEnabled(f.id, false), { ok: true });
+    await original;
+    assert.equal(f.runtime.isPluginBusy(f.id), false);
+    assert.equal(f.runtime.isPluginBusy(legacyId), true);
+    assert.equal(configReads, 0);
+    assert.deepEqual(await other.send('ping'), { ok: true, id: legacyId });
+
+    const restartedLoaded = browser.waitForPage(3);
+    assert.deepEqual(await f.runtime.setEnabled(f.id, true), { ok: true });
+    const fresh = await restartedLoaded;
+    await assert.rejects(first.send('send', request), /PLUGIN_PAGE_UNAVAILABLE/);
+    restarted = fresh.send('send', request);
+    void restarted.catch(() => {});
+    await restartedWaiting.promise;
+
+    firstCatalog.resolve();
+    assert.deepEqual(await shared, {
+      ok: true, capability: 'image.generate', modelId: sharedModel.id, providerId: sharedModel.providerId,
+    });
+    assert.equal(f.runtime.isPluginBusy(legacyId), false);
+    assert.equal(f.runtime.isPluginBusy(f.id), true);
+    assert.equal(configReads, 1);
+
+    model = nextModel;
+    restartedCatalog.resolve();
+    assert.deepEqual(await restarted, {
+      ok: true, capability: 'image.generate', modelId: nextModel.id, providerId: nextModel.providerId,
+    });
+    assert.equal(f.runtime.isPluginBusy(f.id), false);
+    assert.equal(configReads, 2);
+  } finally {
+    firstCatalog.resolve();
+    restartedCatalog.resolve();
+    await Promise.allSettled([original, shared, restarted]);
+  }
+});
+
+for (const reason of ['close', 'crash'] as const) {
+  test(`sandbox page ${reason} releases its pending media preference before the plugin restarts`, async t => {
+    const browser = installSandboxSubstitute(t);
+    const initialRead = Promise.withResolvers<void>();
+    const finishInitialRead = Promise.withResolvers<void>();
+    const model = { id: 'fixture-image', label: 'Fixture image', providerId: 'xd', supportsEdit: false };
+    let prepares = 0;
+    let configReads = 0;
+    const f = await createRuntimeFixture(t, {
+      requiresCindyAccount: true,
+      imageCatalog: {
+        async prepare() {
+          if (++prepares === 1) {
+            initialRead.resolve();
+            return finishInitialRead.promise;
+          }
+        },
+        config() {
+          configReads += 1;
+          return { models: [model], defaults: { standard: model.id, draft: model.id, best: model.id } };
+        },
+      },
+    });
+    const loaded = browser.waitForPage(1);
+    await f.runtime.reconcile();
+    const first = await loaded;
+    const request = { type: 'host-request', kind: 'cindy-preference', capability: 'image.generate' };
+    const oldReply = first.send('send', request).then(() => 'resolved', () => 'rejected');
+    try {
+      await initialRead.promise;
+      assert.equal(f.runtime.isPluginBusy(f.id), true);
+      first.simulateGone(reason);
+      const nextPage = browser.waitForPage(2);
+      assert.deepEqual(await f.runtime.reload(f.id), { state: 'running' });
+      const restarted = await nextPage;
+      const nextTick = new Promise<string>(resolve => setImmediate(() => resolve('still waiting for catalog')));
+      assert.equal(await Promise.race([oldReply, nextTick]), 'rejected');
+      assert.equal(f.runtime.isPluginBusy(f.id), false);
+      assert.deepEqual(await restarted.send('send', request),
+        { ok: true, capability: 'image.generate', modelId: model.id, providerId: model.providerId });
+      finishInitialRead.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(configReads, 1);
+      assert.equal(f.runtime.isPluginBusy(f.id), false);
+    } finally {
+      finishInitialRead.resolve();
+      await oldReply;
+    }
+  });
+}
 
 function pickPlatformFake(target: string) {
   const requests: Array<Parameters<HostPluginPickPlatform['requestPluginPickDialog']>[0]> = [];

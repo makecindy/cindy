@@ -18,7 +18,7 @@ export type SetupLink = Pick<ReturnType<typeof createHostDeviceLink>,
 type Plan = { proof: string; planId: string; peer: string; expires: number; check(delivering?: boolean): void };
 type Request = { ticket?: string; deviceId?: string; consume?: string; planId?: string; recheck?: boolean; pendingOnly?: boolean };
 export type SetupHostExecutor = (ports: Omit<SetupHostExecutionPorts, 'service'>,
-  source: { link: SetupLink; peer: string; owner: string }) => Promise<SetupMigrationApplyResponse>;
+  source: { link: SetupLink; peer: string; owner: string; req: HostIpcHandlerContext; grant: Wave4Scope }) => Promise<SetupMigrationApplyResponse>;
 
 function expired(): never {
   return throwIpcError('SETUP_PLAN_EXPIRED', 'Original migration request unavailable');
@@ -55,6 +55,7 @@ export function createSetupMigrationHost(input: {
   device(): string | null;
   link?(): SetupLink | null;
   holdGeneration(): number;
+  previewSkills(): Promise<ReadonlyMap<string, { enabled: boolean }>>;
   execute?: SetupHostExecutor;
 }) {
   const running = new WeakMap<object, Plan>();
@@ -124,7 +125,7 @@ export function createSetupMigrationHost(input: {
         retain(retire) { retiring.set(root, { retire }); },
         window: async op => await bridge.call({ ...op, channel, ticket: body.ticket, document: registration.document,
           deviceId: peer }, grant.signal) as Record<string, unknown>,
-      }, { link, peer, owner });
+      }, { link, peer, owner, req, grant });
       committed = true;
       delivery();
       if (continues) {
@@ -150,7 +151,7 @@ export function createSetupMigrationHost(input: {
       write();
       return reply as Record<string, unknown>;
     };
-    const { legacyMigrated, verifyPlan, proof, finish } = await windowCall('open');
+    const { legacyMigrated, verifyPlan, proof, finish, targetSkillsVersion } = await windowCall('open');
     if (verifyPlan !== undefined) {
       const selected = running.get(registration) ?? expired();
       if (guide || selected.peer !== peer || selected.planId !== verifyPlan || selected.proof !== proof) expired();
@@ -217,7 +218,7 @@ export function createSetupMigrationHost(input: {
           admission();
           pin = link.captureRemoteAgentAccess(id, true);
         };
-        const reply = await link.invokeRemoteWorker(id, SETUP_SNAPSHOT_CHANNEL, [request], before, true);
+        const reply = await link.invokeRemoteWorker(id, SETUP_SNAPSHOT_CHANNEL, [request], before, true, registration.signal);
         const sent = pin ?? expired();
         if (request.action === 'caps') guards.set(id, sent);
         write();
@@ -236,7 +237,14 @@ export function createSetupMigrationHost(input: {
     }
     const { device, snapshot } = await reader.readPreview(peer ?? expired(), { forceRefresh: true }, scope);
     requirePortable(snapshot);
-    const { planId, proof: binding } = await windowCall('plan', { name: device.name, snapshot });
+    const target: { targetSkillsV1?: (boolean | null)[] | null } = {};
+    if (targetSkillsVersion === 1 && snapshot.skills.length) {
+      write();
+      const local = await input.previewSkills().catch(() => null);
+      write();
+      target.targetSkillsV1 = local && snapshot.skills.map(skill => local.get(skill.name)?.enabled ?? null);
+    }
+    const { planId, proof: binding } = await windowCall('plan', { name: device.name, snapshot, ...target });
     if (typeof binding !== 'string' || binding.length !== 36) expired();
     if (typeof planId !== 'string' || !planId || planId.length > 64) expired();
     const list = (pending.get(registration) ?? []).filter(item => item.expires > Date.now()).slice(-3);

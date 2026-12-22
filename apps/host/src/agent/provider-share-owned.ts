@@ -3,7 +3,9 @@ import type { ProviderShareListing, ProviderShareOwned } from '@cindy/device-lin
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { ProviderShareListContinuity, onProviderShareAuthorityObservation }
   from '../../../desktop/src/main/device-link/providerShareListContinuity.js';
+import type { ProviderShareMemberCommit } from '../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import {
+  applyOwnedShareLinkRevocation, applyOwnedShareMemberChange, applyOwnedShareRequestDecision, OWNED_SHARE_HOT_AFTER_LINK_MS,
   ownedSharePollDelay, revokeChangedShareMembers,
   checkOwnedShareGuestAccess, observeOwnedShareAuthority, readOwnedShares, withdrawOwnedShares,
   type OwnedShareGuestAccessCheck, type OwnedShareMemberRef, type OwnedShareSnapshotPorts, type OwnedShareSnapshotState,
@@ -35,6 +37,7 @@ interface Snapshot extends OwnedShareSnapshotState {
   lifetime: number;
   hold: number;
   stopped: boolean;
+  hotUntil: number;
   refreshing: Promise<void> | null;
   stopAuthority(): void;
 }
@@ -53,9 +56,9 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
     && deps.ownerLifetime() === rt.lifetime && deps.profileHoldGeneration() === rt.hold;
   function schedule(rt: Snapshot, reset: boolean) {
     if (!deps.lifecycle || !current(rt)) return;
-    const pending = rt.shares.some(share => share.requests.length > 0);
-    const idle = rt.fetchedAt > 0 && rt.complete && !rt.shares.length && !rt.retryAfterMs;
-    deps.lifecycle.schedule(idle ? undefined : ownedSharePollDelay(rt, pending), reset);
+    const hot = Date.now() < rt.hotUntil || rt.shares.some(share => share.requests.length > 0);
+    const idle = !hot && rt.fetchedAt > 0 && rt.complete && !rt.shares.length && !rt.retryAfterMs;
+    deps.lifecycle.schedule(idle ? undefined : ownedSharePollDelay(rt, hot), reset);
   }
   const ports: OwnedShareSnapshotPorts<Snapshot> = {
     prepareSnapshot: deps.lifecycle?.events.prepareSnapshot,
@@ -102,7 +105,7 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
         if (current(rt)) withdrawOwnedShares(ports, rt, new Set([...rt.unavailable, ...rt.continuity.unavailable()]));
       }),
       scope: deps.shareOwnerKey(), lifetime: deps.ownerLifetime(), hold: deps.profileHoldGeneration(),
-      stopped: false, refreshing: null, stopAuthority: () => {},
+      stopped: false, hotUntil: 0, refreshing: null, stopAuthority: () => {},
     };
     snapshot = rt;
     rt.stopAuthority = onProviderShareAuthorityObservation(event => observeOwnedShareAuthority(ports, rt, event));
@@ -151,6 +154,24 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
     onChanged(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
+    },
+    markActive(durationMs = OWNED_SHARE_HOT_AFTER_LINK_MS) {
+      const rt = live();
+      if (!rt) return;
+      rt.hotUntil = Math.max(rt.hotUntil, Date.now() + durationMs);
+      schedule(rt, false);
+    },
+    applyLinkRevocation(linkId: string) {
+      const rt = live();
+      if (rt) applyOwnedShareLinkRevocation(ports, rt, linkId);
+    },
+    applyRequestDecision(requestId: string) {
+      const rt = live();
+      if (rt) applyOwnedShareRequestDecision(ports, rt, requestId);
+    },
+    applyMemberChange(memberId: string, status: 'active' | 'paused' | 'removed', proof?: ProviderShareMemberCommit) {
+      const rt = live();
+      if (rt) applyOwnedShareMemberChange(ports, rt, memberId, status, proof);
     },
     stop: () => retire(snapshot),
   };

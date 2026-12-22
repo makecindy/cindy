@@ -3,12 +3,14 @@ import * as grants from '../../../scheduler-host/feishuDeliveryStore.js';
 import { scheduleReplyOrigins } from '../../../scheduler-host/replyOriginFilesCore.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { DbClient } from '../../client/DbClient.js';
 import { currentDbRpcAdmissionClass } from '../../client/rpcAdmission.js';
 import type { DbTxName } from '../../client/tx/types.js';
 import { tx } from '../../worker/opHandlers/tx.js';
+import { createAgentHandoffPendingRegistry } from '../../../maker-ipc/agentHandoff.js';
 import { configureBotCanonicalReplacementCoordinator } from '../../../maker-ipc/botCanonicalReplacementCoordinator.js';
+import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js';
 import { throwIpcError } from '../../../utils/ipcValidate.js';
 import {
   BOT_CANONICAL_ROTATE_AGE_MIN_MESSAGES,
@@ -33,8 +35,13 @@ import {
 } from '../botCanonicalRotationHandoff.js';
 import { bindingStore, SqliteBindingStore } from '../../../im/binding.js';
 
+function createPendingHandoff() {
+  return createAgentHandoffPendingRegistry(async () => null);
+}
+
 function idleRestorePorts() {
   return {
+    pendingHandoff: createPendingHandoff(),
     ensureQueueRestored: async () => true,
     hasPendingInput: () => false,
     onScheduleChanged: vi.fn(),
@@ -322,7 +329,11 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       const closeSession = vi.fn(async () => {});
       const onSessionPatched = vi.fn();
 
+      const query = vi.fn(async () => null);
+      const pendingHandoff = createAgentHandoffPendingRegistry(query);
+      expect(await pendingHandoff.peek('sess-rotate')).toBeNull();
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff,
         client,
         assertCurrent: () => {},
         closeSession,
@@ -380,10 +391,84 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       expect(parsed.reason).toBe('canonical-rotation');
       expect(parsed.sourceSdkSessionId).toBe('sdk-sess-rotate');
       expect(parsed.handoff).toContain('full conversation history intact');
+      expect(await pendingHandoff.peek('sess-rotate')).toBe(parsed.handoff);
+      pendingHandoff.consume('sess-rotate');
+      expect(await pendingHandoff.peek('sess-rotate')).toBeNull();
+      expect(query).toHaveBeenCalledTimes(1);
     } finally {
       sqlite.close();
     }
   });
+
+  it('leaves a session alone during clear and abandons a rotation cleared while closing', async () => {
+    const { sqlite, client } = createFixtureDb();
+    const id = 'clearing';
+    const pendingHandoff = createPendingHandoff();
+    const closeSession = vi.fn(async () => pendingHandoff.sealClearBoundary(id));
+    const rotate = () => rotateOversizedBotCanonicalSessions({
+      client, pendingHandoff, policy, closeSession, assertCurrent() {}, now: () => 50_000,
+    });
+    try {
+      seedCompanion(sqlite, { botId: 'bot', sessionId: id, createdAt: 1, lastActivityAt: 2, messageCount: 10 });
+      const release = tryBeginSessionWrite(id, 'clear');
+      if (!release) throw new Error('Could not start clear');
+      try {
+        expect(await rotate()).toEqual([]);
+        expect(closeSession).not.toHaveBeenCalled();
+      } finally {
+        release();
+      }
+      expect(await rotate()).toEqual([]);
+      expect(closeSession).toHaveBeenCalledOnce();
+      expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE role = 'context_rebuild'").pluck().get()).toBe(0);
+      expect(await pendingHandoff.peek(id)).toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each(['rollback', 'clear started', 'clear sealed', 'owner changed', 'link moved'])(
+    'never publishes a stale handoff when the rotation is interrupted (%s)', async interruption => {
+      const { sqlite, client } = createFixtureDb();
+      const id = 'rotating';
+      const pendingHandoff = createPendingHandoff();
+      let current = true;
+      try {
+        seedCompanion(sqlite, { botId: 'bot', sessionId: id, createdAt: 1, lastActivityAt: 2, messageCount: 10 });
+        expect(await pendingHandoff.peek(id)).toBeNull();
+        if (interruption === 'rollback') {
+          sqlite.exec(`CREATE TRIGGER reject_marker BEFORE INSERT ON messages WHEN NEW.role = 'context_rebuild'
+            BEGIN SELECT RAISE(ABORT, 'marker failed'); END`);
+        }
+        const commit = client.tx.bind(client);
+        vi.spyOn(client, 'tx').mockImplementationOnce(async (...args) => {
+          const result = await commit(...args);
+          if (interruption === 'owner changed') current = false;
+          if (interruption === 'link moved') sqlite.prepare("UPDATE bot_session_links SET role = 'history'").run();
+          if (interruption === 'clear started') {
+            const release = tryBeginSessionWrite(id, 'clear');
+            if (!release) throw new Error('Could not start clear');
+            onTestFinished(release);
+            pendingHandoff.invalidate(id);
+          }
+          if (interruption === 'clear sealed') pendingHandoff.sealClearBoundary(id);
+          return result;
+        });
+        const rotation = rotateOversizedBotCanonicalSessions({
+          client, pendingHandoff, policy, closeSession: async () => {}, now: () => 50_000,
+          assertCurrent() { if (!current) throw new Error('Account changed'); },
+        });
+        if (interruption === 'owner changed') await expect(rotation).rejects.toThrow('Account changed');
+        else await rotation;
+        expect(client.tx).toHaveBeenCalledOnce();
+        expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE role = 'context_rebuild'").pluck().get())
+          .toBe(interruption === 'rollback' ? 0 : 1);
+        expect(await pendingHandoff.peek(id)).toBeNull();
+      } finally {
+        sqlite.close();
+      }
+    },
+  );
 
   it('measures message counts and age strictly after the latest context_rebuild boundary', async () => {
     const { sqlite, client } = createFixtureDb();
@@ -407,6 +492,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
       const closeSession = vi.fn(async () => {});
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -431,6 +517,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
       const closeSession = vi.fn(async () => {});
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -469,6 +556,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       });
 
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -515,7 +603,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
         return result;
       });
       const closeSession = vi.fn(async () => {});
-      const ports = { client, assertCurrent: () => {}, closeSession, now: () => 50_000, policy };
+      const ports = { client, pendingHandoff: createPendingHandoff(), assertCurrent: () => {}, closeSession, now: () => 50_000, policy };
 
       expect(await rotateOversizedBotCanonicalSessions(ports)).toEqual([]);
       expect(await rotateOversizedBotCanonicalSessions(ports)).toEqual([]);
@@ -539,6 +627,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
         active = false;
       });
       await expect(rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {
           if (!active) throw new Error('Account changed');
@@ -614,6 +703,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       ).run(utf8Payload, utf8Payload);
 
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {},
         closeSession: vi.fn(async () => {}),
@@ -665,6 +755,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       } as unknown as DbClient;
 
       await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client: wrappedClient,
         assertCurrent: () => {},
         closeSession: vi.fn(async () => {}),
@@ -691,6 +782,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       } as unknown as DbClient;
 
       await expect(rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client: abortClient,
         assertCurrent: () => {
           if (!active) throw new Error('Account switched mid-sweep');
@@ -796,6 +888,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
       const closeSession = vi.fn(async () => {});
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {},
         closeSession,

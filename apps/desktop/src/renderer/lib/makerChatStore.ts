@@ -3101,6 +3101,7 @@ const rendererClearGenerationBySession = new Map<string, number>();
 interface LocalHistoryClear {
   pending: boolean;
   boundary: number;
+  deferredPatch?: string;
   received: Set<string>;
   owner: DataOwnerGeneration;
 }
@@ -3117,6 +3118,42 @@ function visibleHistoryRows(sessionId: string, rows: Message[]): Message[] {
   const clear = currentLocalHistoryClear(sessionId);
   if (!clear) return rows;
   return rows.filter(row => Date.parse(row.createdAt) > clear.boundary);
+}
+
+function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void {
+  const boundary = normalizeAgentInputClearBoundaryMs(clearedAt);
+  if (typeof boundary !== 'number' || !sessions.has(sessionId) || getStickySessionDeviceId(sessionId)) return;
+  const current = currentLocalHistoryClear(sessionId);
+  if (current?.pending) {
+    if (!current.deferredPatch || boundary > Date.parse(current.deferredPatch)) current.deferredPatch = clearedAt;
+    return;
+  }
+  if (current && boundary <= current.boundary) return;
+
+  localHistoryClears.set(sessionId, {
+    pending: false, boundary, owner: getDataOwnerGeneration(), received: new Set(),
+  });
+  noteRendererClearBoundary(sessionId, clearedAt);
+  const afterClear = (row: ChatMessage) => Date.parse(row.createdAt ?? '') > boundary;
+  const cards = windowSystemCards.get(sessionId);
+  if (cards) {
+    for (const [id, card] of cards) if (!afterClear(card)) cards.delete(id);
+    if (!cards.size) windowSystemCards.delete(sessionId);
+  }
+  invalidateMessageHistoryWindow(sessionId);
+  _historyFetchToken.delete(sessionId);
+  _historyFetchInFlight.delete(sessionId);
+  const view = getRemoteHistoryView(sessionId);
+  setState(sessionId, state => ({
+    ...state,
+    messages: state.messages.filter(afterClear),
+    historyWindowIslands: EMPTY_WINDOW_ISLANDS,
+    isLoadingMore: false,
+    hasMoreMessages: false,
+    oldestMessageId: null,
+    historyLoaded: !!view && state.historyLoaded,
+  }));
+  if (!view && _activeViewSessions.has(sessionId)) ensureInitialMessages(sessionId);
 }
 
 type RemoteInputClearBoundary = number | null | undefined;
@@ -9800,6 +9837,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     },
     'device-link-presence-changed-for-outbox',
   );
+
+  const offSessionPatch = window.electronAPI.localDb.sessionsPush?.onPatched?.(({ sessionId, patch }, ownerStamp) => {
+    if (!isCurrentLocalLiveIngress(ownerStamp) || typeof patch.clearedAt !== 'string') return;
+    applyLocalHistoryClearPatch(sessionId, patch.clearedAt);
+  });
+  if (offSessionPatch) ipcUnsubscribers.push(offSessionPatch);
 
   bindIpc(
     window.electronAPI.localDb.messages.onCreated,
@@ -16631,7 +16674,6 @@ async function persistLocalHistoryClear(
   clear.pending = false;
   clear.received.clear();
   if (result.kind === 'value') {
-    localHistoryClears.delete(sessionId);
     notify();
   } else if (result.kind === 'error') {
     if (onWriteError(result.error)) return;
@@ -16645,6 +16687,7 @@ async function persistLocalHistoryClear(
       log.error('clearSession failed:', err);
     });
   }
+  if (clear.deferredPatch) applyLocalHistoryClearPatch(sessionId, clear.deferredPatch);
   if (!sessions.has(sessionId) || remoteHistoryViews.get(sessionId)?.mirrorPaused) return;
   getRemoteHistoryView(sessionId)?.setActive(true);
   if (!sessions.get(sessionId)?.historyLoaded) ensureInitialMessages(sessionId);
@@ -16670,9 +16713,10 @@ async function clearSessionAfterGuard(sessionId: string, clearedAt: string): Pro
 async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string): Promise<void> {
   const remoteDeviceId = getStickySessionDeviceId(sessionId);
   const previousBoundary = rendererClearBoundaryBySession.get(sessionId);
+  const previousLocalClear = currentLocalHistoryClear(sessionId);
   windowSystemCards.delete(sessionId);
   noteRendererClearBoundary(sessionId, clearedAt);
-  const localClear = remoteDeviceId ? undefined : {
+  const localClear: LocalHistoryClear | undefined = remoteDeviceId ? undefined : {
     pending: true, boundary: Date.parse(clearedAt), owner: getDataOwnerGeneration(), received: new Set<string>(),
   };
   if (localClear) {
@@ -16693,7 +16737,11 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       if (previousBoundary === undefined) rendererClearBoundaryBySession.delete(sessionId);
       else rendererClearBoundaryBySession.set(sessionId, previousBoundary);
     }
-    if (localClear) localHistoryClears.delete(sessionId);
+    if (localClear) {
+      if (previousLocalClear) localHistoryClears.set(sessionId, previousLocalClear);
+      else localHistoryClears.delete(sessionId);
+      if (localClear.deferredPatch) applyLocalHistoryClearPatch(sessionId, localClear.deferredPatch);
+    }
     if (remoteDeviceId) clearRemoteClearFence(sessionId);
     if (sessions.has(sessionId) && !remoteHistoryViews.get(sessionId)?.mirrorPaused) {
       getRemoteHistoryView(sessionId)?.setActive(true);

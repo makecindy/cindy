@@ -9,10 +9,14 @@ import { i18n } from '@/i18n';
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
-  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityHint, accessibilityState }: {
+  const flatten = (style: unknown) => Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style]
+    .flat(Infinity).filter((part) => typeof part === 'object'));
+  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityHint, accessibilityState, hitSlop, style }: {
     children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityHint?: string;
-    accessibilityState?: { busy?: boolean };
-  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, title: accessibilityHint, 'aria-busy': accessibilityState?.busy }, children);
+    accessibilityState?: { busy?: boolean }; hitSlop?: unknown; style?: unknown;
+  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, title: accessibilityHint, 'aria-busy': accessibilityState?.busy,
+    'data-hitslop': hitSlop === undefined ? undefined : JSON.stringify(hitSlop),
+    'data-style': style === undefined ? undefined : JSON.stringify(flatten(style)) }, children);
   return { View: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: () => null,
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
@@ -307,4 +311,32 @@ it('shows the paused banner for execution-pause and disables Resume when a block
 
   await show({ projection: { ...base, pendingQueue: [] }, isRunning: false });
   expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).toBeNull();
+});
+
+const paused = {
+  sessionId: 's1',
+  pendingQueue: [{ clientId: 'q1' }],
+  queueInteractionLocks: ['execution-pause'],
+  queueAbortPending: false,
+  error: null,
+  errorRetryText: null,
+  credentialSwitchWait: null,
+} as unknown as InputProjection;
+const hitSlopOf = (el: HTMLElement) => JSON.parse(el.dataset.hitslop ?? 'null') as { top?: number; bottom?: number } | null;
+const minHeightOf = (el: HTMLElement) => (JSON.parse(el.dataset.style ?? '{}') as { minHeight?: number }).minHeight ?? 0;
+
+it('gives the paused-queue Resume pill a 44 pt tall hit area without resizing it', async () => {
+  await show({ projection: paused });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
+  const { top = 0, bottom = 0 } = hitSlopOf(button('resume')) ?? {};
+  expect(top + bottom).toBeGreaterThanOrEqual(14);
+  expect(minHeightOf(button('resume')) + top + bottom).toBeGreaterThanOrEqual(44);
+});
+
+it('leaves the 44 pt auto-continue resume action without hit slop', async () => {
+  await show({ projection: { ...paused, error: 'network error',
+    networkRecoveryWait: { expiresAt: Date.now() + 60000, reason: 'remote-device' } } });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
+  expect(hitSlopOf(button('resume'))).toBeNull();
+  expect(minHeightOf(button('resume'))).toBeGreaterThanOrEqual(44);
 });

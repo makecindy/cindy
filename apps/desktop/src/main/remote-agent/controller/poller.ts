@@ -55,7 +55,13 @@ interface OutageTime {
   shareRefusal: number;
 }
 
+interface PollAdmission {
+  current(): void;
+  admit(): void;
+}
+
 interface Entry {
+  admission?: PollAdmission;
   run: PolledRun;
   cursor: number;
   interruptedAt?: number;
@@ -146,10 +152,10 @@ export class RemoteAgentPoller {
     private readonly sleepGate?: RemoteReadSleepGate,
   ) {}
 
-  register(run: PolledRun): void {
+  register(run: PolledRun, admission?: PollAdmission): void {
     if (this.entries.has(run.runId)) return;
     const wasEmpty = this.entries.size === 0;
-    this.entries.set(run.runId, { run, cursor: 0 });
+    this.entries.set(run.runId, { run, cursor: 0, admission });
     if (wasEmpty && this.onPeerRecovered && !this.unsubscribeRecovery) {
       this.unsubscribeRecovery = this.onPeerRecovered(() => this.wake());
     }
@@ -203,8 +209,33 @@ export class RemoteAgentPoller {
     void runTaskActionRequest(() => this.pollOnce());
   }
 
-  private snapshot() {
-    const all = [...this.entries.values()].map((entry) => {
+  private current(entry: Entry): boolean {
+    if (this.entries.get(entry.run.runId) !== entry) return false;
+    if (!entry.admission) return true;
+    try {
+      entry.admission.current();
+      return this.entries.get(entry.run.runId) === entry;
+    } catch {
+      this.lose(entry, 'expired', {
+        code: 'REMOTE_AGENT_EXPIRED',
+        message: '[REMOTE_AGENT_EXPIRED] The task is no longer available.',
+      });
+      return false;
+    }
+  }
+
+  private admitted(entry: Entry): boolean {
+    try {
+      entry.admission?.admit();
+      return this.entries.get(entry.run.runId) === entry;
+    } catch {
+      return false;
+    }
+  }
+
+  private snapshot(selected: Map<string, Entry>) {
+    const all = [...this.entries.values()].filter(entry => this.current(entry) && this.admitted(entry)).map((entry) => {
+      selected.set(entry.run.runId, entry);
       let hold = false;
       let walkApproval: RemoteAgentWalkApproval | undefined;
       try {
@@ -236,22 +267,53 @@ export class RemoteAgentPoller {
   }
 
   private async pollOnce(): Promise<void> {
-    const wanted = this.snapshot();
+    const selected = new Map<string, Entry>();
+    const requested = this.snapshot(selected);
+    if (!requested.length) {
+      if (this.entries.size) this.retryLater(RETRY_BASE_MS);
+      return;
+    }
+    const guarded = requested.some(({ runId }) => selected.get(runId)?.admission);
+    let paused = false;
+    const check = () => {
+      for (const { runId } of requested) {
+        const entry = selected.get(runId)!;
+        if (entry.admission && !this.admitted(entry)) {
+          paused = true;
+          throw new Error('Remote poll admission changed');
+        }
+      }
+    };
     const startedAt = this.now();
-    const coverage: ReadonlySet<string> = new Set(wanted.map((item) => item.runId));
+    const coverage: ReadonlySet<string> = new Set(requested.map((item) => item.runId));
     const waitMs = this.inflight >= MAX_INFLIGHT_POLLS ? FRESH_RUN_WAIT_MS : REMOTE_AGENT_READ_WAIT_MS;
     this.inflight += 1;
     this.inflightCoverage.add(coverage);
     let raw: unknown;
     let failure: unknown = null;
     try {
-      raw = await this.invoke([{ op: 'poll', runs: wanted, waitMs, maxBytes: this.pollBytes }]);
+      const args = [{ op: 'poll', runs: requested, waitMs, maxBytes: this.pollBytes }];
+      if (guarded) {
+        check();
+        raw = await this.invoke(args, { beforeDispatch: check, preSend: check });
+      } else {
+        raw = await this.invoke(args);
+      }
     } catch (error) {
       failure = error;
       if (isTimeoutError(error)) this.pollBytes = Math.max(REMOTE_AGENT_POLL_MIN_BYTES, Math.floor(this.pollBytes / 2));
     } finally {
       this.inflight -= 1;
       this.inflightCoverage.delete(coverage);
+    }
+    const wanted = requested.filter(({ runId }) => this.current(selected.get(runId)!));
+    if (paused) {
+      if (this.entries.size) this.retryLater(RETRY_BASE_MS);
+      return;
+    }
+    if (!wanted.length) {
+      this.ensureAfterReturn();
+      return;
     }
     let result: RemoteAgentPollResult | null = null;
     if (!failure) {
@@ -277,10 +339,10 @@ export class RemoteAgentPoller {
         if (entry) this.completedForcedReauth.delete(entry.run);
       }
       this.onPollSucceeded?.();
-      const delivered = this.apply(wanted, result);
+      const delivered = this.apply(wanted, result, selected);
       for (const { runId } of wanted) {
         const entry = this.entries.get(runId);
-        if (entry?.interruptedAt !== undefined) {
+        if (entry?.interruptedAt !== undefined && selected.get(runId) === entry && this.current(entry)) {
           delete entry.interruptedAt;
           entry.run.onReadRestored?.();
         }
@@ -295,7 +357,7 @@ export class RemoteAgentPoller {
       this.ensureAfterReturn();
       return;
     }
-    this.handleFailure(wanted, failure);
+    this.handleFailure(wanted.map(({ runId }) => selected.get(runId)!), failure);
   }
 
   private measureDelivery(result: RemoteAgentPollResult, elapsedMs: number): void {
@@ -312,8 +374,8 @@ export class RemoteAgentPoller {
   }
 
   private hasUncoveredRun(): boolean {
-    for (const runId of this.entries.keys()) {
-      if (!this.isCovered(runId)) return true;
+    for (const [runId, entry] of this.entries) {
+      if (!this.isCovered(runId) && this.admitted(entry)) return true;
     }
     return false;
   }
@@ -325,13 +387,14 @@ export class RemoteAgentPoller {
     return false;
   }
 
-  private apply(wanted: ReadonlyArray<{ runId: string; cursor: number }>, result: RemoteAgentPollResult): boolean {
+  private apply(wanted: ReadonlyArray<{ runId: string; cursor: number }>, result: RemoteAgentPollResult,
+    selected: ReadonlyMap<string, Entry>): boolean {
     const requested = new Map(wanted.map((item) => [item.runId, item.cursor]));
     let delivered = false;
     for (const item of result.runs) {
       const entry = this.entries.get(item.runId);
       const requestedCursor = requested.get(item.runId);
-      if (!entry || requestedCursor === undefined) continue;
+      if (!entry || requestedCursor === undefined || selected.get(item.runId) !== entry || !this.current(entry)) continue;
       if (item.missing) {
         delivered = true;
         this.lose(entry, 'missing', {
@@ -367,8 +430,9 @@ export class RemoteAgentPoller {
     return delivered;
   }
 
-  private handleFailure(wanted: ReadonlyArray<{ runId: string; cursor: number }>, error: unknown): void {
-    if (!wanted.some(({ runId }) => this.entries.has(runId))) {
+  private handleFailure(wanted: readonly Entry[], error: unknown): void {
+    const affected = wanted.filter(entry => this.current(entry));
+    if (!affected.length) {
       this.ensureAfterReturn();
       return;
     }
@@ -380,9 +444,7 @@ export class RemoteAgentPoller {
     const shareRefused = shareRefusal(reportedCode) || shareRefusal(code);
     const temporaryShareUnavailable = (reportedCode === 'REMOTE_AGENT_SHARE_UNAVAILABLE' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE')
       && (code === undefined || code === 'IPC_ERROR' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE');
-    const affected = wanted.filter(({ runId }) => this.entries.has(runId));
-    const hasRecoverableShareRun = affected.some(({ runId }) => {
-      const run = this.entries.get(runId)?.run;
+    const hasRecoverableShareRun = affected.some(({ run }) => {
       if (!run?.recoverAuthorization) return false;
       return run.canRecoverAuthorization ? run.canRecoverAuthorization() : true;
     });
@@ -398,9 +460,8 @@ export class RemoteAgentPoller {
         code: info.code,
         runCount: affected.length,
       });
-      for (const { runId } of affected) {
-        const entry = this.entries.get(runId);
-        if (entry) this.lose(entry, 'read-failed', info);
+      for (const entry of affected) {
+        if (this.current(entry)) this.lose(entry, 'read-failed', info);
       }
       this.ensureAfterReturn();
       return;
@@ -425,7 +486,7 @@ export class RemoteAgentPoller {
       this.congestedSince = null;
       this.attempt = 0;
       const info = remoteAgentErrorFrom(error);
-      const affected = [...this.entries.values()];
+      const affected = [...this.entries.values()].filter(entry => !entry.admission || wanted.includes(entry));
       this.log?.warn('remote agent poller giving up after prolonged outage', {
         reason: 'unreachable',
         code: info.code,
@@ -435,6 +496,7 @@ export class RemoteAgentPoller {
       });
       let waiting = false;
       for (const entry of affected) {
+        if (!this.current(entry)) continue;
         if (!shareRefused && (entry.interruptedAt !== undefined
           ? this.now() - entry.interruptedAt < MAX_REMOTE_READ_RECOVERY_MS
           : entry.run.onReadInterrupted?.(entry.cursor))) {
@@ -445,27 +507,25 @@ export class RemoteAgentPoller {
         this.lose(entry, 'unreachable', info);
       }
       if (waiting) this.retryLater(RETRY_MAX_MS);
+      else if (this.entries.size) this.ensureAfterReturn();
       return;
     }
     if (shareRefused) {
-      for (const { runId } of wanted) {
-        const run = this.entries.get(runId)?.run;
-        if (!run?.recoverAuthorization || this.recoveringAuthorization.has(run)) continue;
+      for (const entry of affected) {
+        const { run } = entry;
+        if (!run.recoverAuthorization || this.recoveringAuthorization.has(run)) continue;
         const forceReauth = accessRevoked
           && (this.completedForcedReauth.get(run) ?? 0) < MAX_COMPLETED_FORCED_REAUTH_PER_OUTAGE;
         if (accessRevoked && !forceReauth) continue;
         this.recoveringAuthorization.add(run);
-        void Promise.resolve().then(() => {
-          if (this.entries.get(runId)?.run === run) {
-            return run.recoverAuthorization!(forceReauth ? { force: true } : undefined);
-          }
-        }).then(() => {
-          if (!forceReauth || this.entries.get(runId)?.run !== run) return;
+        void Promise.resolve().then(async () => {
+          if (!this.current(entry) || !this.admitted(entry)) return;
+          await run.recoverAuthorization!(forceReauth ? { force: true } : undefined);
+          if (!forceReauth || !this.current(entry)) return;
           this.completedForcedReauth.set(run, (this.completedForcedReauth.get(run) ?? 0) + 1);
           this.wake();
         }).catch((authErr: unknown) => {
-          const entry = this.entries.get(runId);
-          if (!entry || entry.run !== run) return;
+          if (!this.current(entry)) return;
           if (isAuthoritativeShareAuthRevocation(authErr) || run.canRecoverAuthorization?.() === false) {
             this.onAuthoritativeShareRevoked?.();
             this.lose(entry, 'read-failed', remoteAgentErrorFrom(authErr));

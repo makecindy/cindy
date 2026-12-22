@@ -336,6 +336,14 @@ describe('companion conversation mirror', () => {
       expect(noUpload.imported()[0]![0]!.content).toEqual([{ type: 'text', text: 'documents/report.docx' }]);
     });
 
+    it('reports unavailable explicit files without including a local path', async () => {
+      const answer = reply('done');
+      const gone = setup([answer], undefined, vi.fn(async () => { throw new Error('ATTACHMENT_UNAVAILABLE'); }),
+        async () => [{ ...report, delivered: true }]);
+      await gone.mirror.syncBot('bot', 'actor', 'Mia');
+      expect(gone.imported()[0]![0]!.content).toEqual([{ type: 'text', text: 'done\n[附件未同步: report.docx]' }]);
+    });
+
     it('keeps the reply text only for a file that never uploads, and retries one that may still go up', async () => {
       const answer = reply('see documents/report.docx');
       const find = async () => [{ ...report, id: `${answer.id}:reply:0` }];
