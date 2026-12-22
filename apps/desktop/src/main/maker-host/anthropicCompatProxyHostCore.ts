@@ -31,6 +31,7 @@ import {
   stripToolUseProviderSpecificFields,
   type ProxyHandle,
   type RequestTransformCtx,
+  type ResponseObserver,
   type RoutingDecision,
   type RoutingTransform,
 } from '@cindy/anthropic-compat-proxy';
@@ -110,6 +111,7 @@ import {
   createClaudeFastModeResponseObserver,
 } from './claude-fast-mode-log.js';
 import {
+  claudeSubagentUsageBridge,
   createClaudeSubagentUsageRequestTransform,
   createClaudeSubagentUsageResponseObserver,
 } from './claude-subagent-usage-bridge.js';
@@ -1009,7 +1011,9 @@ function createModelRoutingTransform(): RoutingTransform {
       if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
       const headersKey = ctx.headers;
       const stampDispatch = () => {
-        claudeRequestDispatchedAt.set(headersKey, Date.now());
+        const now = Date.now();
+        claudeRequestDispatchedAt.set(headersKey, now);
+        claudeSubagentUsageBridge.markDispatched(ctx.reqId, now);
       };
       requestSizeProviders.set(ctx.headers, fastIdentities.get(ctx.headers)?.providerId ?? 'xd');
       resolved = withSubscriptionFastRequestPolicy(resolved, fastIdentities.get(ctx.headers) ?? {}, ctx);
@@ -1107,6 +1111,36 @@ async function ensureAnthropicCompatProxyReady(): Promise<void> {
 
 async function startAnthropicCompatProxy(generation: number): Promise<void> {
   try {
+    const observeClaudeRequestDispatchTimestamp: ResponseObserver = (ctx) => {
+      const startedAt = claudeRequestDispatchedAt.get(ctx.requestHeaders);
+      claudeRequestDispatchedAt.delete(ctx.requestHeaders);
+      if (startedAt === undefined || ctx.status < 200 || ctx.status >= 300) return null;
+      const sdkSessionId = ctx.requestHeaders['x-claude-code-session-id'];
+      const sessionId = sdkSessionId ? observeCcSessionId(sdkSessionId) : null;
+      if (!sessionId) return null;
+      let recorded = false;
+      return createUsagePricingObserver(
+        ctx.responseHeaders['content-type'] ?? '',
+        (value) => {
+          if (recorded || !value || typeof value !== 'object') return;
+          const event = value as Record<string, unknown>;
+          const rawId =
+            event.type === 'message_start' && event.message && typeof event.message === 'object'
+              ? (event.message as Record<string, unknown>).id
+              : event.id;
+          if (
+            typeof rawId === 'string' &&
+            rawId.trim() &&
+            (!event.type || event.type === 'message_start' || event.type === 'message')
+          ) {
+            recorded = true;
+            captureClaudeRequestStartedAt(sessionId, rawId.trim(), startedAt);
+          }
+        },
+        ctx.responseHeaders['content-encoding'] ?? '',
+        'id',
+      );
+    };
     const handle = await createAnthropicCompatProxy({
       upstream: () => claudeUpstreamEndpoint(),
       ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
@@ -1140,36 +1174,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         ownerBoundDispatchUnsafe(ctx) ? ownerBoundaryPendingRoute() : null,
       responseObserver: composeResponseObservers(
         observeClaudeModelResponse,
-        (ctx) => {
-          const startedAt = claudeRequestDispatchedAt.get(ctx.requestHeaders);
-          claudeRequestDispatchedAt.delete(ctx.requestHeaders);
-          if (startedAt === undefined || ctx.status < 200 || ctx.status >= 300) return null;
-          const sdkSessionId = ctx.requestHeaders['x-claude-code-session-id'];
-          const sessionId = sdkSessionId ? observeCcSessionId(sdkSessionId) : null;
-          if (!sessionId) return null;
-          let recorded = false;
-          return createUsagePricingObserver(
-            ctx.responseHeaders['content-type'] ?? '',
-            (value) => {
-              if (recorded || !value || typeof value !== 'object') return;
-              const event = value as Record<string, unknown>;
-              const rawId =
-                event.type === 'message_start' && event.message && typeof event.message === 'object'
-                  ? (event.message as Record<string, unknown>).id
-                  : event.id;
-              if (
-                typeof rawId === 'string' &&
-                rawId.trim() &&
-                (!event.type || event.type === 'message_start' || event.type === 'message')
-              ) {
-                recorded = true;
-                captureClaudeRequestStartedAt(sessionId, rawId.trim(), startedAt);
-              }
-            },
-            ctx.responseHeaders['content-encoding'] ?? '',
-            'id',
-          );
-        },
+        observeClaudeRequestDispatchTimestamp,
         createClaudeSubagentUsageResponseObserver(),
         createClaudeFastModeResponseObserver(log),
         createClaudeRateLimitHeadersObserver(),
@@ -1210,7 +1215,10 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
           },
         }),
       ),
-      localResponseObserver: observeClaudeModelResponse,
+      localResponseObserver: composeResponseObservers(
+        observeClaudeModelResponse,
+        observeClaudeRequestDispatchTimestamp,
+      ),
       transformRequest: [
         createPiResponsesVerbosityTransform(getPiProxySessionProvider),
         createClaudeSubagentUsageRequestTransform(),

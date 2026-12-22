@@ -287,6 +287,12 @@ export class ClaudeSubagentUsageBridge {
     return taskId;
   }
 
+  markDispatched(reqId: number, dispatchedAt: number = Date.now()): void {
+    const billing = this.reservations.get(reqId)?.billing;
+    if (!billing || !Number.isFinite(dispatchedAt) || dispatchedAt <= 0) return;
+    billing.requestedAt = dispatchedAt;
+  }
+
   billingForRequest(reqId: number) {
     return this.reservations.get(reqId)?.billing;
   }

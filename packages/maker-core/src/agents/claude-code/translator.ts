@@ -413,8 +413,10 @@ function mergeProxyUsage(
         }
         continue;
       }
-      const proxyRequestedAt = requestedAtById.get(id) ?? (request.id ? ctx.resolveRequestStartedAt?.(request.id) : undefined);
+      const resolveProxyRequestedAt = () =>
+        (request.id ? ctx.resolveRequestStartedAt?.(request.id) : undefined) ?? requestedAtById.get(id);
       if (index === undefined) {
+        const proxyRequestedAt = resolveProxyRequestedAt();
         merged.push({ ...request, id, ...(proxyRequestedAt !== undefined ? { requestedAt: proxyRequestedAt } : {}) });
       } else if (!merged[index]?.complete) {
         const previous = merged[index]!;
@@ -425,7 +427,7 @@ function mergeProxyUsage(
         if (request.model !== previous.model || request.priceVariant !== previous.priceVariant ||
             proxy1h < sdk1h || proxy5m < sdk5m) continue;
         if (!compatibleReceiptCounts(request, previous)) continue;
-        const mergedRequestedAt = previous.requestedAt ?? proxyRequestedAt;
+        const mergedRequestedAt = previous.requestedAt ?? resolveProxyRequestedAt();
         merged[index] = request.complete ? {
           ...request,
           id,
