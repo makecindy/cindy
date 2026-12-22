@@ -8659,18 +8659,28 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [applyProjectionIfCurrent, outboxConnectionDispatchBlocked, queueBusy, sessionId]);
 
   const [stopPending, setStopPending] = useState(false);
+  const androidStopInFlightRef = useRef(false);
   const stopSession = () => {
-    if (queueBusy) return;
+    const isAndroid = Platform.OS === 'android';
+    if (queueBusy || (isAndroid && (androidStopInFlightRef.current
+      || outboxSessionAliveRef.current !== sessionId
+      || deviceIdRef.current !== deviceId
+      || !navigation.isFocused()
+      || !isMobileAuthOwnerCurrent(outboxOwner)))) return;
     if (remoteStopUnavailable) {
       setError(status === 'online'
         ? '[DEVICE_OFFLINE]'
         : '[NOT_CONNECTED]');
       return;
     }
+    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true });
+    if (isAndroid) androidStopInFlightRef.current = true;
     playHaptic('commit');
     setStopPending(true);
-    void runQueueAction(captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true }))
-      .finally(() => setStopPending(false));
+    void runQueueAction(requestStop).finally(() => {
+      if (isAndroid) androidStopInFlightRef.current = false;
+      setStopPending(false);
+    });
   };
 
   const pendingImagePreview = useComposerPendingImagePreview(
