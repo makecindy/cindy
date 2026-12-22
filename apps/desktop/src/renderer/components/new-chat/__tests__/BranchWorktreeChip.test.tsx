@@ -2668,4 +2668,22 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     expect(detect).toHaveBeenCalledTimes(3);
     expect(screen.queryByTestId('worktree-detect-error')).toBeNull();
   });
+
+  it('does not steal focus to branch search when branches finish loading after interacting with the worktree switch', async () => {
+    const onToggle = vi.fn();
+    const { rerender } = render(
+      <BranchWorktreeChip {...props} branches={[]} branchesLoading onToggle={onToggle} />,
+    );
+    fireEvent.click(branchButton());
+    const toggle = await screen.findByRole('switch', { name: 'newChat.worktree.toggleAria' });
+    fireEvent.pointerDown(toggle, { button: 0, pointerId: 1 });
+    act(() => toggle.focus());
+    rerender(<BranchWorktreeChip {...props} branchesLoading={false} onToggle={onToggle} />);
+    const searchInput = await screen.findByRole('combobox');
+    expect(document.activeElement).toBe(toggle);
+    expect(document.activeElement).not.toBe(searchInput);
+    fireEvent.pointerUp(toggle, { pointerId: 1 });
+    fireEvent.click(toggle, { detail: 1 });
+    expect(onToggle).toHaveBeenCalledWith(false);
+  });
 });

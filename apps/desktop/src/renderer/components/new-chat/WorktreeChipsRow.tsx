@@ -1264,8 +1264,10 @@ export function BranchWorktreeChip({
   const [activeBranchIndex, setActiveBranchIndex] = useState(0);
   const listboxId = useId();
   const listboxRef = useRef<HTMLDivElement>(null);
+  const popoverInteractedRef = useRef(false);
   const focusBranchSearch = useCallback((el: HTMLInputElement | null) => {
-    el?.focus({ preventScroll: true });
+    if (!el || popoverInteractedRef.current) return;
+    el.focus({ preventScroll: true });
   }, []);
   const noticesRef = useRef<HTMLDivElement>(null);
   const autoLocate = useRef(true);
@@ -1616,6 +1618,7 @@ export function BranchWorktreeChip({
       onOpenChange={(open) => {
         setBranchMenuOpen(open);
         if (open) {
+          popoverInteractedRef.current = false;
           setSecondaryPane(null);
           setBusyChoicePath(null);
           autoLocate.current = true;
@@ -1635,6 +1638,12 @@ export function BranchWorktreeChip({
         style={WINDOW_NO_DRAG_STYLE}
         align="end"
         sideOffset={6}
+        onPointerDownCapture={() => {
+          popoverInteractedRef.current = true;
+        }}
+        onKeyDownCapture={() => {
+          popoverInteractedRef.current = true;
+        }}
         onEscapeKeyDown={(e) => {
           if (e.isComposing) {
             e.preventDefault();
