@@ -593,6 +593,27 @@ describe('AgentActionRow — 行主文案', () => {
     expect(screen.getByText('fixture result')).toBeTruthy();
   });
 
+  it('shows the unknown Pi result in the timeline until even an empty result arrives', () => {
+    const props = {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      message: { ...mkTool('pi-1', 'bash', {}), piToolResultUnconfirmed: true as const },
+      timelineState: 'empty' as const,
+    };
+    const { rerender } = render(createElement(AgentActionRow, props));
+    const row = screen.getByRole('button');
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(row.getAttribute('aria-description')).toBe('chat.agentActionRow.status.resultUnknown');
+    expect(screen.getAllByText('chat.agentActionRow.status.resultUnknown')).toHaveLength(1);
+    fireEvent.click(row);
+    expect(screen.getAllByText('chat.agentActionRow.status.resultUnknown')).toHaveLength(2);
+    expect(screen.queryByText('chat.agentActionRow.noContent')).toBeNull();
+
+    rerender(createElement(AgentActionRow, { ...props, toolResult: '' }));
+    expect(screen.queryByText('chat.agentActionRow.status.resultUnknown')).toBeNull();
+    expect(row.getAttribute('aria-description')).toBe('chat.agentActionRow.noContent');
+    expect(screen.getByText('chat.agentActionRow.noContent')).toBeTruthy();
+  });
+
   it('就地展开区:命令原文保留,不再出现 # description 重复行', () => {
     render(
       createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
