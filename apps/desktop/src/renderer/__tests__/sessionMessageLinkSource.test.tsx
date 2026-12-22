@@ -28,6 +28,7 @@ import { SessionLinkChip } from '../components/chat/SessionLinkChip';
 import {
   pastedSessionChipAttrs,
   resolveSerializedSessionMessageReferencesForSend,
+  resolveSessionChipTitles,
   resolveSessionMessageReferencesForSend,
 } from '../components/new-chat/sessionLinkPaste';
 
@@ -558,6 +559,233 @@ describe('message link source', () => {
     view.unmount();
     act(() => setDataOwnerGeneration('owner', 2));
     await settle();
+    expect(requests).toHaveLength(1);
+  });
+
+  const paused = (deviceId?: string) => {
+    if (deviceId !== 'self') mirror('target');
+    const requests = sequence(deviceId === 'self' ? mocks.local : mocks.remote);
+    const editor = paste(link(deviceId));
+    const pasteLink = () => resolveSessionChipTitles(editor);
+    const send = () => resolveSessionMessageReferencesForSend(editor);
+    const sent = () => serializeEditorContent(editor).agentReferences[0];
+    return { requests, pasteLink, send, sent };
+  };
+
+  it.each(['self', 'target'])('sends the current body for %s when the same account advances after a paste', async (deviceId) => {
+    const { requests, pasteLink, send, sent } = paused(deviceId);
+    pasteLink();
+    await settle();
+    const before = requests.length;
+    act(() => setDataOwnerGeneration('owner', 2));
+    await settle();
+    expect(requests).toHaveLength(before);
+    const first = send();
+    const second = send();
+    await settle();
+    expect(requests).toHaveLength(before + 1);
+    await reply(() => requests.slice(0, before).forEach((request) => request.release(rows('Previous body'))));
+    expect(sent()).not.toHaveProperty('text');
+    const third = send();
+    await settle();
+    expect(requests).toHaveLength(before + 1);
+    await reply(() => requests[before]!.release(rows('Current body')));
+    await Promise.all([first, second, third]);
+    expect(sent()).toHaveProperty('text', 'Current body');
+    await send();
+    expect(requests).toHaveLength(before + 1);
+  });
+
+  it('keeps the current read shared after the previous read settles last', async () => {
+    const { requests, pasteLink, send, sent } = paused('target');
+    pasteLink();
+    await settle();
+    const before = requests.length;
+    act(() => setDataOwnerGeneration('owner', 2));
+    const current = send();
+    await settle();
+    await reply(() => requests[before]!.release([]));
+    await current;
+    const retry = send();
+    await settle();
+    expect(requests).toHaveLength(before + 2);
+    await reply(() => requests.slice(0, before).forEach((request) => request.release(rows('Previous body'))));
+    const joined = send();
+    await settle();
+    expect(requests).toHaveLength(before + 2);
+    await reply(() => requests[before + 1]!.release(rows('Current body')));
+    await Promise.all([retry, joined]);
+    expect(sent()).toHaveProperty('text', 'Current body');
+  });
+
+  it('does not send a body read for a previous account', async () => {
+    const { requests, send, sent } = paused('target');
+    const pasted = send();
+    await settle();
+    const before = requests.length;
+    act(() => setDataOwnerGeneration('another-owner', 2));
+    const current = send();
+    await settle();
+    await reply(() => requests.slice(0, before).forEach((request) => request.release(rows('Previous body'))));
+    await pasted;
+    expect(sent()).not.toHaveProperty('text');
+    expect(requests).toHaveLength(before + 1);
+    await reply(() => requests[before]!.release(rows('Another body')));
+    await current;
+    expect(sent()).toHaveProperty('text', 'Another body');
+  });
+
+  it('reads nothing on send after the task moved to another remote', async () => {
+    const { requests, send, sent } = paused('target');
+    const pasted = send();
+    await settle();
+    const before = requests.length;
+    offline();
+    online('other');
+    act(() => setDataOwnerGeneration('owner', 2));
+    const current = send();
+    await settle();
+    await reply(() => requests.forEach((request) => request.release(rows('Previous body'))));
+    await Promise.all([pasted, current]);
+    expect(requests).toHaveLength(before);
+    expect(sent()).not.toHaveProperty('text');
+  });
+
+  it.each([
+    ['the account is unchanged', 'target', 1],
+    ['the link has no device', undefined, 2],
+  ])('joins the pasted read on send when %s', async (_name, deviceId, generation) => {
+    const { requests, send, sent } = paused(deviceId);
+    const pasted = send();
+    await settle();
+    const before = requests.length;
+    act(() => setDataOwnerGeneration('owner', generation));
+    const current = send();
+    await settle();
+    expect(requests).toHaveLength(before);
+    await reply(() => requests.forEach((request) => request.release(rows('Pasted body'))));
+    await Promise.all([pasted, current]);
+    expect(sent()).toHaveProperty('text', 'Pasted body');
+  });
+
+  const advance = (...steps: (readonly [string | null, number])[]) => act(() => {
+    for (const [ownerId, generation] of steps) setDataOwnerGeneration(ownerId, generation);
+  });
+
+  it.each([
+    ['once', [['owner', 2]]],
+    ['repeatedly', [['owner', 2], ['owner', 3], ['owner', 4]]],
+  ] as const)('reads another device once more when the same account advances %s during a send', async (_name, steps) => {
+    const { requests, send, sent } = paused('target');
+    const current = send();
+    await settle();
+    expect(requests).toHaveLength(1);
+    advance(...steps);
+    await settle();
+    expect(requests).toHaveLength(1);
+    await reply(() => requests[0]!.release(rows('Previous body')));
+    expect(sent()).not.toHaveProperty('text');
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[1]!.release(rows('Current body')));
+    await current;
+    expect(sent()).toHaveProperty('text', 'Current body');
+    expect(requests).toHaveLength(2);
+  });
+
+  it('ends the send without a body when the account advances again during the extra read', async () => {
+    const { requests, send, sent } = paused('target');
+    const current = send();
+    await settle();
+    advance(['owner', 2]);
+    await reply(() => requests[0]!.release(rows('Previous body')));
+    expect(requests).toHaveLength(2);
+    advance(['owner', 3]);
+    await reply(() => requests[1]!.release(rows('Late body')));
+    await current;
+    expect(requests).toHaveLength(2);
+    expect(sent()).not.toHaveProperty('text');
+  });
+
+  it.each([
+    ['another account is active', [['another-owner', 2]]],
+    ['another account was active in between', [['another-owner', 2], ['owner', 3]]],
+    ['no account was active in between', [[null, 2], ['owner', 3]]],
+    ['another account was active between two advances', [['owner', 2], ['another-owner', 3], ['owner', 4]]],
+  ] as const)('does not read again during a send when %s', async (_name, steps) => {
+    const { requests, send, sent } = paused('target');
+    const current = send();
+    await settle();
+    advance(...steps);
+    await reply(() => requests[0]!.release(rows('Previous body')));
+    await current;
+    expect(requests).toHaveLength(1);
+    expect(sent()).not.toHaveProperty('text');
+  });
+
+  it('does not read again during a send that started without an account', async () => {
+    advance([null, 1]);
+    const { requests, send, sent } = paused('target');
+    const current = send();
+    await settle();
+    advance([null, 2]);
+    await reply(() => requests[0]!.release(rows('Previous body')));
+    await current;
+    expect(requests).toHaveLength(1);
+    expect(sent()).not.toHaveProperty('text');
+  });
+
+  it.each([
+    ['its device is gone', () => {}],
+    ['another device owns the task', () => mirror('other')],
+  ])('does not read again during a send once %s', async (_name, next) => {
+    const { requests, send, sent } = paused('target');
+    const current = send();
+    await settle();
+    offline();
+    act(next);
+    advance(['owner', 2]);
+    await reply(() => requests[0]!.release(rows('Previous body')));
+    await current;
+    expect(requests).toHaveLength(1);
+    expect(sent()).not.toHaveProperty('text');
+  });
+
+  it.each([
+    ['the account did not change', 'target', 1, undefined],
+    ['the message is on this device', 'self', 2, undefined],
+    ['the link has no device', undefined, 2, 'Sent body'],
+  ])('does not read again during a send when %s', async (_name, deviceId, generation, body) => {
+    const { requests, send, sent } = paused(deviceId);
+    const current = send();
+    await settle();
+    advance(['owner', generation]);
+    await reply(() => requests[0]!.release(body ? rows(body) : generation === 1 ? [] : rows('Previous body')));
+    await current;
+    expect(requests).toHaveLength(1);
+    expect((sent() as { text?: string }).text).toBe(body);
+  });
+
+  it('does not read a link again after it left the message being sent', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const editor = paste(link('target'));
+    const current = resolveSessionMessageReferencesForSend(editor);
+    await settle();
+    editor.commands.clearContent();
+    advance(['owner', 2]);
+    await reply(() => requests[0]!.release(rows('Previous body')));
+    await current;
+    expect(requests).toHaveLength(1);
+  });
+
+  it('does not read a pasted link again until it is sent', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const editor = paste(link('target'));
+    resolveSessionChipTitles(editor);
+    await settle();
+    advance(['owner', 2]);
+    await reply(() => requests[0]!.release(rows('Previous body')));
     expect(requests).toHaveLength(1);
   });
 });
