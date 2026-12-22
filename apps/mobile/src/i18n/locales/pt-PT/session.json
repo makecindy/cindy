@@ -617,6 +617,7 @@
     "worktreeBranchSyncFailed": "Não foi possível confirmar a branch de origem guardada — tente selecionar a branch novamente",
     "worktreeSettingsSyncFailed": "Não foi possível guardar a predefinição do worktree. Pode continuar a utilizar esta seleção.",
     "worktreeBranchesRetry": "Não foi possível carregar as branches. Toque para tentar novamente",
+    "worktreeBranchesEmpty": "Não há branches disponíveis. Toque para atualizar",
     "worktreeDetecting": "A detetar o ambiente…",
     "worktreeRecovering": "A restabelecer a ligação e a tentar novamente automaticamente…",
     "worktreeGitMissing": "git não detetado — instale-o primeiro",

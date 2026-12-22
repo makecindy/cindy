@@ -613,6 +613,7 @@
     "worktreeBranchSyncFailed": "未能確認已存之源分支，請重擇分支",
     "worktreeSettingsSyncFailed": "worktree 常例未能存，仍可依今之所擇續行",
     "worktreeBranchesRetry": "分支未能讀取，點之再試",
+    "worktreeBranchesEmpty": "暫無分支可擇，點之重整",
     "worktreeDetecting": "方察環境…",
     "worktreeRecovering": "連線方復，自動再試中…",
     "worktreeGitMissing": "未察得 git，請先安裝",
