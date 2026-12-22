@@ -213,6 +213,47 @@ describe('context overflow recovery', () => {
     expect(current).toContain('3 passed');
   });
 
+  it('keeps the successful rerun of a project command after a fix, not a similar command', () => {
+    const failed = tool('first', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
+    const retry = tool('retry', 'Bash', { command: './ci/cart-check' }, { exitCode: 0, fullText: 'Correct quantity' });
+    const other = tool('other', 'Bash', { command: './ci/cart-check-docs' }, { exitCode: 0, fullText: 'Docs valid' });
+    const history = replay(recover([...failed, ...edit, ...retry, ...other]).handoff);
+    expect(history).toMatch(/Wrong quantity[\s\S]*Updated cart\.ts[\s\S]*id=retry\)[\s\S]*Correct quantity/);
+  });
+
+  it('preserves the last completed retry after multiple failures and intervening calls', () => {
+    const run = (id: string, exitCode: number) => tool(id, 'Bash', { command: 'make check-cart' }, { exitCode, fullText: id + ' result' });
+    const history = replay(recover([
+      ...run('early', 1), ...run('again', 1), ...edit, ...run('verified', 0),
+      ...tool('preview', 'Read', { file_path: 'usage.md' }, 'documentation'),
+    ]).handoff);
+    expect(history).toMatch(/again result[\s\S]*Updated cart\.ts[\s\S]*verified result/);
+  });
+
+  it.each(['Edit', 'Write'])('does not let a rejected %s obscure a change after passing tests', toolName => {
+    const rejected = tool('rejected', toolName, { file_path: 'limits.ts' }, { isError: true, fullText: 'String to replace not found' });
+    const history = replay(recover([...verify, ...edit, ...rejected]).handoff);
+    expect(history).toMatch(/3 passed[\s\S]*Updated cart\.ts[\s\S]*String to replace not found/);
+  });
+
+  it('preserves an existing unrelated command result when prioritizing a retry', () => {
+    const run = (id: string, command: string, exitCode: number) => tool(id, 'Bash', { command },
+      { isError: exitCode !== 0, exitCode, fullText: 'DIAG-' + id + '-END' });
+    const rows: HandoffSourceMessage[] = [
+      { role: 'user', content: 'Fix the cart and test. Do not publish.', createdAt: 0 },
+      ...run('runfailed', './ci/cart-check', 1),
+      ...tool('editA', 'Edit', { file_path: 'A.ts' }, { isError: false, fullText: 'DIAG-editA-END' }),
+      ...run('runretry', './ci/cart-check', 0),
+      ...run('runnext', './ci/price-check', 0),
+      ...Array.from({ length: 7 }, (_, i) =>
+        tool('q' + i, 'Read', { file_path: 'docs/' + i + '.md' }, 'guide.md ' + 'g'.repeat(190))).flat(),
+      { role: 'assistant', content: 'I will update docs/cart.md next.', createdAt: 0 },
+    ];
+    const result = buildHandoff(rows.map((row, createdAt) => ({ ...row, createdAt })), { ...options, targetContextWindow: 6_300 });
+    expect(result.handoffCoverage).toBe('condensed');
+    expect(replay(result.handoff)).toContain('DIAG-runnext-END');
+  });
+
   it('skips ambiguous or unpaired failures without losing the last matching result', () => {
     const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
     const other = tool('reused', 'Bash', { command: './ci/ambiguous' }, { exitCode: 1, fullText: 'Unrelated failure' });

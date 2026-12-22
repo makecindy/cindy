@@ -1108,6 +1108,7 @@ const REPLAY_ATTACHMENT_OMITTED = '\n[Attachment references omitted]';
 
 interface ReplayEntry {
   recovery?: 'edit' | 'check' | 'plan' | 'command' | 'background';
+  command?: string;
   role: string;
   record?: ReplayRecord;
 }
@@ -1263,19 +1264,20 @@ function isRecoveryCheck(command: string): boolean {
   return args[i] === 'vitest' || args[i] === 'jest' || (args[i] === 'tsc' && args[i + 1] === '--noEmit');
 }
 
-function recoveryOperation(value: unknown): ReplayEntry['recovery'] {
+function recoveryOperation(value: unknown): Pick<ReplayEntry, 'recovery' | 'command'> | undefined {
   const content = asRecord(parseJsonObjectString(value));
   if (!content) return;
   const input = asRecord(content.input) ?? {};
   const tool = typeof content.toolName === 'string' ? content.toolName.toLowerCase() : '';
   const kind = typeof content.acpKind === 'string' ? content.acpKind.trim().toLowerCase() : '';
-  if (tool === 'bashoutput' || tool === 'taskoutput') return 'background';
-  if (tool === 'update_plan' && Array.isArray(input.plan)) return 'plan';
-  if (kind ? ['edit', 'move', 'delete'].includes(kind) : FILE_EDIT_TOOL_NAMES_LOWER.has(tool)) return 'edit';
+  if (tool === 'bashoutput' || tool === 'taskoutput') return { recovery: 'background' };
+  if (tool === 'update_plan' && Array.isArray(input.plan)) return { recovery: 'plan' };
+  if (kind ? ['edit', 'move', 'delete'].includes(kind) : FILE_EDIT_TOOL_NAMES_LOWER.has(tool)) return { recovery: 'edit' };
   if (kind ? kind !== 'execute' : !COMMAND_TOOL_NAMES_LOWER.has(tool)) return;
-  if (input.run_in_background === true || input.background === true) return 'background';
+  if (input.run_in_background === true || input.background === true) return { recovery: 'background' };
   const title = content.title ?? (kind === 'execute' ? content.toolName : undefined);
-  return isRecoveryCheck(commandTextOf(input, { title })) ? 'check' : 'command';
+  const command = commandTextOf(input, { title });
+  return { recovery: isRecoveryCheck(command) ? 'check' : 'command', command };
 }
 
 function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
@@ -1316,7 +1318,7 @@ function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
     if (!pair || pair.result < 0) return priority;
     evidence.add(pair);
   }
-  const lastFinished = new Map<'edit' | 'check', Pair>();
+  const lastFinished = new Map<'edit' | 'check' | 'nonfailedEdit', Pair>();
   let failure: Pair | undefined;
   for (const pair of pairs.values()) {
     if (!pair || pair.result < first) continue;
@@ -1324,12 +1326,27 @@ function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
     if (operation === 'edit' || operation === 'check') {
       if (pair.result > (lastFinished.get(operation)?.result ?? -1)) lastFinished.set(operation, pair);
     }
+    const failed = isFailedOutcome(entries[pair.result]!.record?.outcome);
+    if (operation === 'edit' && !failed && pair.result > (lastFinished.get('nonfailedEdit')?.result ?? -1)) {
+      lastFinished.set('nonfailedEdit', pair);
+    }
     if (operation !== 'command' && operation !== 'check') continue;
     if (pair.call === check || pair.result <= (failure?.result ?? check)) continue;
-    if (isFailedOutcome(entries[pair.result]!.record?.outcome)) failure = pair;
+    if (failed) failure = pair;
   }
   for (const pair of lastFinished.values()) evidence.add(pair);
-  if (failure) evidence.add(failure);
+  if (failure) {
+    evidence.add(failure);
+    const command = entries[failure.call]!.command;
+    if (command) {
+      let retry = failure;
+      for (const pair of pairs.values()) {
+        if (!pair || pair.call <= failure.call || pair.result <= retry.result) continue;
+        if (entries[pair.call]!.command === command) retry = pair;
+      }
+      evidence.add(retry);
+    }
+  }
   for (const { call, result } of evidence) priority.push(call, result);
   return priority;
 }
@@ -1608,8 +1625,9 @@ function selectReplay(
   };
   for (let index = entries.length - 1; index >= recentStart; index--) keepAssistant(index, true);
   for (let index = entries.length - 1; index >= recentStart; index--) keepTool(index, true);
-  for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, priority.includes(index));
-  for (let index = recentStart - 1; index >= 0; index--) keepTool(index, priority.includes(index));
+  const prioritized = new Set(priority);
+  for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, prioritized.has(index));
+  for (let index = recentStart - 1; index >= 0; index--) keepTool(index, prioritized.has(index));
   for (const index of assistantsToExpand) keepExcerpt(index, Infinity);
   for (const index of toolsToExpand) {
     keepExcerpt(index, largeRecordLimit - entries[index]!.record!.label.length - 1);
@@ -1657,8 +1675,18 @@ function condenseReplay(
   const agentSwitch = opts.reason === 'agent-switch';
   const anchors = isOverflowRecovery(opts) ? overflowRecoveryIndexes(entries) : [];
   if (!agentSwitch && !anchors.length) return baseline.lines;
-  const priority = latestHandoffIndexes(entries);
-  for (const i of anchors) if (!priority.includes(i)) priority.push(i);
+  const preserve = new Set([...latestHandoffIndexes(entries), ...anchors]);
+  if (anchors.length) {
+    const ids = new Set<string>();
+    for (const entry of entries) {
+      if (entry.recovery && entry.record?.toolId) ids.add(entry.record.toolId);
+    }
+    for (const [i, entry] of entries.entries()) {
+      if (!baseline.selected[i]) continue;
+      if (entry.recovery || (entry.record?.toolId && ids.has(entry.record.toolId))) preserve.add(i);
+    }
+  }
+  const priority = [...preserve];
   const { revised, repeats } = agentSwitch ? abbreviateScheduledRepeats(entries)
     : { revised: entries, repeats: new Map<number, number>() };
   if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
@@ -1751,7 +1779,7 @@ function buildHandoffWithReplayUser(
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
       const recovery = message.role === 'tool_use' && isOverflowRecovery(opts)
         ? recoveryOperation(message.content) : undefined;
-      entries.push({ role: message.role, record, recovery });
+      entries.push({ role: message.role, record, ...recovery });
     }
   }
 
