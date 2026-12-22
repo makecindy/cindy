@@ -33,6 +33,7 @@ function isTimeoutError(error: unknown): boolean {
 
 export interface PolledRun {
   readonly runId: string;
+  readonly awaitingStart?: boolean;
   onData(data: Buffer, done: boolean): void;
   onLost(reason: string, error: RemoteAgentErrorInfo): void;
   holdsRemote?(): boolean;
@@ -460,18 +461,23 @@ export class RemoteAgentPoller {
     const upstreamUpgrading = (code === undefined || code === 'IPC_ERROR' || code === 'CINDY_APP_UPGRADING')
       && /^(?:\[REMOTE_AGENT_UNAVAILABLE\] )?CINDY_APP_UPGRADING(?:$|\nrequestedTarget=)/.test(message);
     const retryableRead = upstreamUpgrading || isRetryableLinkError(error);
-    if (ownerRefused || (shareRefused ? nonRetryableShareRefusal : !retryableRead)) {
-      const info = remoteAgentErrorFrom(error);
+    const terminating = ownerRefused || (shareRefused ? nonRetryableShareRefusal : !retryableRead)
+      ? affected
+      : upstreamUpgrading ? affected.filter(({ run }) => run.awaitingStart) : [];
+    if (terminating.length) {
+      const info = { code: reportedCode, message };
       this.log?.warn('remote agent poller terminating runs after non-retryable poll failure', {
         reason: 'read-failed',
         code: info.code,
-        runCount: affected.length,
+        runCount: terminating.length,
       });
-      for (const entry of affected) {
+      for (const entry of terminating) {
         if (this.current(entry)) this.lose(entry, 'read-failed', info);
       }
-      this.ensureAfterReturn();
-      return;
+      if (terminating.length === affected.length) {
+        this.ensureAfterReturn();
+        return;
+      }
     }
     const wallNow = this.now();
     const transport = this.sleepGate?.now() ?? wallNow;
@@ -495,7 +501,8 @@ export class RemoteAgentPoller {
       this.congestedSince = null;
       this.attempt = 0;
       const info = remoteAgentErrorFrom(error);
-      const affected = [...this.entries.values()].filter(entry => !entry.admission || wanted.includes(entry));
+      const affected = [...this.entries.values()].filter(entry =>
+        (!entry.admission || wanted.includes(entry)) && (!upstreamUpgrading || !entry.run.awaitingStart));
       this.log?.warn('remote agent poller giving up after prolonged outage', {
         reason: 'unreachable',
         code: info.code,

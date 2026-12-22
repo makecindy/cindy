@@ -14,7 +14,7 @@ import {
   RemoteAgentPoller,
   type PolledRun,
 } from '../controller/poller';
-import { remoteAgentInvoker } from '../controller/runClient';
+import { remoteAgentInvoker, RemoteAgentRunClient } from '../controller/runClient';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
 import { admitTaskAction, assertTaskActionCurrent, hasTaskActionAuthorization, TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization';
 import { EventLog } from '../eventLog';
@@ -440,6 +440,88 @@ describe('multiplexed poll', () => {
       poller.unregister(sink.run.runId);
     }
   });
+
+  it.each(['claude-code', 'acp', 'mixed', 'empty-then-running', 'offline', 'timeout'] as const)(
+    'preserves startup and running poll boundaries (%s)', async mode => {
+      vi.useFakeTimers();
+      const host = fakeHost();
+      const polls: string[][] = [];
+      const startupTransportError = mode === 'offline' ? 'DEVICE_OFFLINE' : mode === 'timeout' ? 'INVOKE_TIMEOUT' : null;
+      let pollError: string | null = null;
+      const poller = new RemoteAgentPoller(remoteAgentInvoker('host', async (_peer, _channel, args) => {
+        const req = args[0] as { op: string; runId: string; runs: { runId: string }[] };
+        if (req.op === 'open') {
+          host.add(req.runId);
+          return { ok: true };
+        }
+        polls.push(req.runs.map(run => run.runId));
+        return pollError
+          ? { ok: false, error: { code: pollError === 'CINDY_APP_UPGRADING' ? 'IPC_ERROR' : pollError, message: pollError } }
+          : { ok: true, result: await host.invoke(args) };
+      }));
+      const makeRun = () => {
+        const closed = vi.fn();
+        const client = new RemoteAgentRunClient(randomUUID(), poller, {
+          onClosed: closed, onEvent() {}, onState() {}, onWs() {},
+          onRequest: async () => ({ type: 'callback' }),
+        }, randomUUID);
+        return { client, closed };
+      };
+      const running = makeRun();
+      const starting = makeRun();
+      const startRunning = async () => {
+        const result = running.client.open('claude-code', {});
+        await vi.advanceTimersByTimeAsync(1);
+        host.runs.get(running.client.runId)!.log.append({ t: 'started', handle: { id: 'native-fixture' } });
+        await vi.advanceTimersByTimeAsync(300);
+        await expect(result).resolves.toEqual({ id: 'native-fixture' });
+      };
+      try {
+        if (mode === 'mixed') await startRunning();
+        pollError = startupTransportError ?? 'CINDY_APP_UPGRADING';
+        const result = starting.client.open(mode === 'claude-code' ? mode : 'acp', {}).catch(error => error);
+        await vi.advanceTimersByTimeAsync(10);
+        if (startupTransportError) {
+          expect(polls).toContainEqual([starting.client.runId]);
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(starting.closed).not.toHaveBeenCalled();
+          pollError = null;
+          host.runs.get(starting.client.runId)!.log.append({ t: 'started', handle: { id: 'native-fixture' } });
+          poller.wake();
+          await vi.advanceTimersByTimeAsync(1);
+          await expect(result).resolves.toEqual({ id: 'native-fixture' });
+          return;
+        }
+        expect(starting.closed).toHaveBeenCalledExactlyOnceWith('read-failed',
+          expect.objectContaining({ message: expect.stringContaining('CINDY_APP_UPGRADING') }), false);
+        expect(await result).toMatchObject({ message: expect.stringContaining('CINDY_APP_UPGRADING') });
+        if (mode === 'mixed') {
+          expect(polls).toContainEqual([running.client.runId, starting.client.runId]);
+          expect(poller.size).toBe(1);
+          expect(running.closed).not.toHaveBeenCalled();
+          pollError = null;
+          host.runs.get(running.client.runId)!.log.end();
+          poller.wake();
+          await vi.advanceTimersByTimeAsync(1);
+          expect(running.closed).toHaveBeenCalledExactlyOnceWith('ended', undefined, false);
+        } else {
+          expect(poller.size).toBe(0);
+        }
+        if (mode === 'empty-then-running') {
+          await vi.advanceTimersByTimeAsync(90_000);
+          host.add(running.client.runId);
+          poller.register(running.client);
+          await vi.advanceTimersByTimeAsync(100_000);
+          expect(running.closed).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(running.closed).toHaveBeenCalledWith('unreachable', expect.anything(), false);
+        }
+      } finally {
+        starting.client.abandon('test cleanup');
+        running.client.abandon('test cleanup');
+      }
+    },
+  );
 
   it.each(['DEVICE_OFFLINE', 'DEVICE_UNRESPONSIVE'])('ends refused polls and bounds a persistent %s outage', async code => {
     const refused = collector(randomUUID());
