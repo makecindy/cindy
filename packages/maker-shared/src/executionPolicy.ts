@@ -273,15 +273,17 @@ export function resolveHostExecutionSubject(attestation: HostSubjectAttestation)
     });
   }
   if (attestation.botLinkRole === 'group' && attestation.botRouteKey != null) {
-    const parsedGroup = parseCloudGroupRouteAccess(attestation.botRouteKey);
-    if (parsedGroup?.mode !== 'owner') {
-      return adaptCloudGroupToExecutionSubject({
-        routeKey: attestation.botRouteKey,
-        mode: attestation.cloudGroupMode ?? parsedGroup?.mode ?? 'chat',
-        guestPolicy: attestation.cloudGroupGuestPolicy ?? parsedGroup?.guestPolicy ?? undefined,
-        sessionId: attestation.sessionId,
-        botId: attestation.botId,
-      });
+    if (!isLocalOnlyBotGroupRouteKey(attestation.botRouteKey)) {
+      const parsedGroup = parseCloudGroupRouteAccess(attestation.botRouteKey);
+      if (parsedGroup?.mode !== 'owner') {
+        return adaptCloudGroupToExecutionSubject({
+          routeKey: attestation.botRouteKey,
+          mode: attestation.cloudGroupMode ?? parsedGroup?.mode ?? 'chat',
+          guestPolicy: attestation.cloudGroupGuestPolicy ?? parsedGroup?.guestPolicy ?? undefined,
+          sessionId: attestation.sessionId,
+          botId: attestation.botId,
+        });
+      }
     }
   }
   if (attestation.botLinkRole === 'channel' && attestation.botRouteKey?.startsWith('im:plugin:')) {
@@ -432,6 +434,12 @@ export interface CloudGroupAdapterInput {
   readonly routeKey?: string | null;
   readonly sessionId?: string;
   readonly botId?: string | null;
+}
+
+const LOCAL_GROUP_ROUTE_RE = /^group:[^:]+(?::plan:[^:]+)?$/;
+
+function isLocalOnlyBotGroupRouteKey(routeKey: string | null | undefined): boolean {
+  return typeof routeKey === 'string' && LOCAL_GROUP_ROUTE_RE.test(routeKey);
 }
 
 function parseCloudGroupRouteAccess(routeKey: string | null | undefined): {

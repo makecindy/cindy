@@ -1747,6 +1747,7 @@ describe('restorable local task action delivery authorization', () => {
     for (const guestLane of [
       { role: 'group', routeKey: 'group:g1:access:tools:1:policy:auto' },
       { role: 'group', routeKey: 'group:g1:access:chat:1' },
+      { role: 'group', routeKey: 'group:g1:unknown' },
       { role: 'channel', routeKey: `im:plugin:abcdef123456:guest:${pluginHash}` },
     ]) {
       const h = desktopFixture('automatic');
@@ -1769,6 +1770,8 @@ describe('restorable local task action delivery authorization', () => {
     }
 
     for (const ownerLane of [
+      { role: 'group', routeKey: 'group:g1' },
+      { role: 'group', routeKey: 'group:g1:plan:p1' },
       { role: 'group', routeKey: 'group:g1:access:owner:1' },
       { role: 'channel', routeKey: `im:plugin:abcdef123456:owner:${pluginHash}` },
     ]) {
@@ -1903,12 +1906,12 @@ describe('restorable local task action delivery authorization', () => {
     const cases: Array<{ name: string; item: AgentInputQueuedMessage; expected: boolean }> = [
       {
         name: 'cloud-group-guest-companion',
-        item: { ...input(), clientId: 'bot-group:g1:t1:b1', autoReviewUserText: undefined },
+        item: { ...input(), clientId: 'bot-group:g1:t1:b1', channelGuestInput: true, autoReviewUserText: '' },
         expected: false,
       },
       {
         name: 'cloud-group-guest-retry',
-        item: { ...input(), clientId: 'retry-1', retrySourceClientId: 'bot-group:g1:t1:b1', autoReviewUserText: undefined },
+        item: { ...input(), clientId: 'retry-1', retrySourceClientId: 'bot-group:g1:t1:b1', channelGuestInput: true, autoReviewUserText: '' },
         expected: false,
       },
       {
@@ -1916,6 +1919,7 @@ describe('restorable local task action delivery authorization', () => {
         item: {
           ...input(),
           clientId: 'group-cindy:g1:1',
+          channelGuestInput: true,
           autoReviewUserText: undefined,
           origin: {
             kind: 'session',
@@ -1955,8 +1959,18 @@ describe('restorable local task action delivery authorization', () => {
         expected: false,
       },
       {
+        name: 'cloud-group-owner-attachment-only',
+        item: { ...input(), clientId: 'bot-group:g1:t2:b1', autoReviewUserText: '' },
+        expected: true,
+      },
+      {
+        name: 'local-group-owner-companion',
+        item: { ...input(), clientId: 'bot-group:g1:t3:b1', autoReviewUserText: undefined },
+        expected: true,
+      },
+      {
         name: 'cloud-group-owner-companion',
-        item: { ...input(), clientId: 'bot-group:g1:t2:b1', autoReviewUserText: 'owner request' },
+        item: { ...input(), clientId: 'bot-group:g1:t4:b1', autoReviewUserText: 'owner request' },
         expected: true,
       },
       {

@@ -900,7 +900,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           : t('bots.groupChat.assistant.modelFallbackUnnamed');
       }
       const dispatched = await dispatchWithRestartRetry(run, { groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
-        ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
+        ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : { channelGuestInput: true as const }),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
             speakerName: speaker ? agentMemberName(speaker, activeRoster(s)) : source.author.name,
@@ -1448,10 +1448,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const fullPrompt = buildPrompt(recoveryConversation, textHistory, false);
       const prompt = previous ? buildPrompt(conversation, additions, true) : fullPrompt;
       let autoReviewUserText = '';
-      if (!execution.mask_owner_id && !digest
+      const ownerTurn = !execution.mask_owner_id && !digest
         && execution.access_mode === 'owner' && execution.requester_id === ports.selfId
         && source?.authorId === ports.selfId && source.author.kind === 'human'
-        && source.origin === 'user' && !source.deleted && !source.maskAttribution) {
+        && source.origin === 'user' && !source.deleted && !source.maskAttribution;
+      if (ownerTurn) {
         await validateExecutionAuthority(run);
         autoReviewUserText = source.content.filter(block => block.type === 'text')
           .map(block => block.text ?? '').join('\n');
@@ -1464,6 +1465,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const stillContinuous = previous && laneContext(lane.sessionId)?.key === runtime?.key;
       const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: lane.sessionId, clientId: run.clientId, message: stillContinuous ? prompt : fullPrompt,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${fullPrompt}`, autoReviewUserText,
+        ...(ownerTurn ? {} : { channelGuestInput: true as const }),
         attachments, toolsDisabled: toolsOff,
         assertDispatchCurrent: () => {
           if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');

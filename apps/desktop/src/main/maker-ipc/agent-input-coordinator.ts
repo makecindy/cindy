@@ -37,7 +37,7 @@ import {
   type PersistedLocalTaskActionAuth,
   type TaskActionDeliveryGuard,
 } from './taskActionAuthorization.js';
-import { isBotGroupClientId, isBotGroupInTaskClientId } from '../../shared/botGroupChat.js';
+import { isBotGroupClientId } from '../../shared/botGroupChat.js';
 import { readPeerSource } from '@cindy/maker-shared/message-source';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
 import { deriveSafetyRefusalRetryIds } from '../model-groups/switchApplyCore.js';
@@ -1516,21 +1516,14 @@ export class AgentInputCoordinator {
 
   isActiveInputAccountScoped(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    if (!item) return false;
-    const groupOrigin =
-      (item.origin?.kind === 'session' && Boolean(item.origin.groupRequest))
-      || isBotGroupClientId(item.clientId)
-      || isBotGroupClientId(item.retrySourceClientId)
-      || isBotGroupInTaskClientId(item.clientId)
-      || isBotGroupInTaskClientId(item.retrySourceClientId);
-    return !item.sharedTaskAuthor
+    return !!item
+      && !item.sharedTaskAuthor
       && !item.directSessionRecovery
       && !item.feishuGuestScope
       && !item.peerInbox
       && !item.channelGuestInput
       && item.sourcePlugin?.relay?.sender?.isOwner !== false
-      && !(item.sourcePlugin?.pluginId && readPeerSource(item.sourcePlugin.pluginId))
-      && !(groupOrigin && !item.autoReviewUserText);
+      && !(item.sourcePlugin?.pluginId && readPeerSource(item.sourcePlugin.pluginId));
   }
 
   isActiveInputOwnerAuthored(sessionId: string, vendorGeneration?: number): boolean {
@@ -4383,6 +4376,9 @@ export class AgentInputCoordinator {
       if (continueItem && reconnectNote) this.reconnectRecoveryNotes.set(item, reconnectNote);
       if (recovery.item.feishuGuestScope && !item.feishuGuestScope) {
         item.feishuGuestScope = recovery.item.feishuGuestScope;
+      }
+      if (recovery.item.channelGuestInput && !item.channelGuestInput) {
+        item.channelGuestInput = true;
       }
       if (recovery.item.peerInbox) {
         item.peerInbox = {

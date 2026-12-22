@@ -102,7 +102,7 @@ function requireTailRecoveryGuard(opts) {
 }
 
 function canSteerStoredRow(row) {
-  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope || row.peerInbox) return false;
+  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope || row.peerInbox || row.channelGuestInput) return false;
   if (row.origin?.kind !== 'orca' && row.sourcePlugin?.pluginId) return false;
   return !row.text.startsWith(UI_ACTION_TRIGGER_PREFIX) && !isHiddenPendingQueueClientId(row.clientId);
 }
@@ -164,6 +164,7 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
     if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
     if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
     if (handoff.peerInbox) result.peerInbox = handoff.peerInbox;
+    if (handoff.channelGuestInput) result.channelGuestInput = true;
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     if (handoff.silent === true) result.silent = true;
@@ -1671,6 +1672,7 @@ export function createInputQueue(deps) {
             origin: input.origin, autoReviewUserText: input.autoReviewUserText, inheritTargetPlanMode: !input.toolsDisabled,
           });
           if (input.toolsDisabled) queued.toolsDisabled = true;
+          if (input.channelGuestInput) queued.channelGuestInput = true;
           bindTaskActionInput(id, queued, async () => { assertLive(); });
           const prepared = await prepareAttachments(id, queued, admission);
           const run = { clientId, assertCurrent: assertLive, toolsDisabled: input.toolsDisabled === true };

@@ -389,7 +389,7 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
       'group:g1:access:tools:1:mask:u1:policy:ro',
       'group:g1:access:tools:2:mask:u1:policy:auto:talk:m1',
       'group:g1:access:tools:2:policy:full:plan:p1',
-      'group:g1',
+      'group:g1:unknown',
       '',
     ]) {
       const subject = resolveHostExecutionSubject({
@@ -555,5 +555,38 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
     expect(peerNow.zone === 'external' && peerNow.policy.admission).toBe('now');
     expect(peerAsk.zone === 'external' && peerAsk.policy.admission).toBe('ask');
     expect(peerScheduled.zone === 'external' && peerScheduled.policy.admission).toBe('scheduled');
+  });
+
+  it('preserves Self Zone for local-only group routes while failing closed on unknown group routes', () => {
+    for (const localRoute of ['group:g1', 'group:g1:plan:p1']) {
+      const ownerLocal = resolveHostExecutionSubject({
+        accountScopeActive: true,
+        outlet: 'companion',
+        botId: 'bot-1',
+        botLinkRole: 'group',
+        botRouteKey: localRoute,
+      });
+      expect(ownerLocal.zone).toBe('self');
+
+      const unscopedLocal = resolveHostExecutionSubject({
+        accountScopeActive: false,
+        outlet: 'companion',
+        botId: 'bot-1',
+        botLinkRole: 'group',
+        botRouteKey: localRoute,
+      });
+      expect(unscopedLocal.zone).toBe('external');
+    }
+
+    for (const unknownRoute of ['group:g1:access:bogus:1', 'group:g1:unknown', 'group:g1:plan:', 'group:', '']) {
+      const subject = resolveHostExecutionSubject({
+        accountScopeActive: true,
+        outlet: 'companion',
+        botId: 'bot-1',
+        botLinkRole: 'group',
+        botRouteKey: unknownRoute,
+      });
+      expect(subject.zone, unknownRoute).toBe('external');
+    }
   });
 });
