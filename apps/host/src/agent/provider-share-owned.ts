@@ -39,7 +39,14 @@ interface Snapshot extends OwnedShareSnapshotState {
   stopped: boolean;
   hotUntil: number;
   refreshing: Promise<void> | null;
+  lastRead: number;
   stopAuthority(): void;
+}
+
+let readSequence = 0;
+
+export function providerShareOwnedReadSequence(): number {
+  return readSequence;
 }
 
 export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
@@ -105,7 +112,7 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
         if (current(rt)) withdrawOwnedShares(ports, rt, new Set([...rt.unavailable, ...rt.continuity.unavailable()]));
       }),
       scope: deps.shareOwnerKey(), lifetime: deps.ownerLifetime(), hold: deps.profileHoldGeneration(),
-      stopped: false, hotUntil: 0, refreshing: null, stopAuthority: () => {},
+      stopped: false, hotUntil: 0, refreshing: null, lastRead: 0, stopAuthority: () => {},
     };
     snapshot = rt;
     rt.stopAuthority = onProviderShareAuthorityObservation(event => observeOwnedShareAuthority(ports, rt, event));
@@ -124,10 +131,13 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
     refresh(reason = 'host-read'): Promise<void> {
       const rt = open();
       if (!rt) return Promise.resolve();
-      rt.refreshing ??= readOwnedShares(ports, rt, reason).finally(() => {
-        rt.refreshing = null;
-        schedule(rt, true);
-      });
+      if (!rt.refreshing) {
+        const sequence = ++readSequence;
+        rt.refreshing = readOwnedShares(ports, rt, reason).then(() => { rt.lastRead = sequence; }).finally(() => {
+          rt.refreshing = null;
+          schedule(rt, true);
+        });
+      }
       return rt.refreshing;
     },
     loaded(): readonly ProviderShareOwned[] | null {
@@ -151,6 +161,7 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
       return checkOwnedShareGuestAccess(ports, rt, controller);
     },
     revision: () => revision,
+    lastReadFinished: () => live()?.lastRead ?? 0,
     onChanged(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
