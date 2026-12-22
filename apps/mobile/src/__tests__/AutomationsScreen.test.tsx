@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
+import { AutomationFormSheet } from '@/scheduler/AutomationFormSheet';
 import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/AutomationsScreen';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { clearAutomationsMemoryCache, MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
@@ -505,6 +506,21 @@ const flush = async () => {
     await Promise.resolve();
   });
 };
+
+const optionsSchedule: RemoteSchedule = {
+  id: 'options',
+  name: 'Options',
+  prompt: 'Check',
+  kind: 'cron',
+  cronExpr: '0 9 * * *',
+  timezone: 'Asia/Shanghai',
+  recurring: true,
+  status: 'active',
+  workspaceKind: 'project',
+  workingDir: '/repo/example',
+  persistentSession: true,
+  silentWhenIdle: true,
+} as RemoteSchedule;
 
 describe('AutomationsScreen', () => {
   let root: Root;
@@ -1588,5 +1604,35 @@ describe('AutomationsScreen', () => {
     const search = container.querySelector('[data-testid="automations.search"]');
     expect(search?.getAttribute('data-autocapitalize')).toBe('none');
     expect(search?.getAttribute('data-autocorrect')).toBe('false');
+  });
+
+  it.each([
+    { executionMode: 'script' as const, shown: false },
+    { executionMode: 'agent' as const, shown: true },
+  ])('shows reuse and silent options only when they apply ($executionMode)', async ({ executionMode, shown }) => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    await act(async () => root.render(
+      <AutomationFormSheet
+        visible
+        mode="edit"
+        initialDeviceId="mac-1"
+        initialSchedule={{ ...optionsSchedule, executionMode }}
+        targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />,
+    ));
+    await flush();
+
+    expect(container.querySelector('[data-testid="automations.form.persistent"]') !== null).toBe(shown);
+    expect(container.querySelector('[data-testid="automations.form.silentWhenIdle"]') !== null).toBe(shown);
+    expect(container.textContent?.includes('automations.form.optionsHint')).toBe(shown);
+
+    await act(async () => (container.querySelector('[data-testid="automations.form.submit"]') as HTMLButtonElement).click());
+    await flush();
+    expect(onSubmit).toHaveBeenCalledWith('mac-1', expect.objectContaining({
+      persistentSession: shown,
+      silentWhenIdle: shown,
+    }));
   });
 });
