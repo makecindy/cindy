@@ -60,11 +60,13 @@ export function installHostByokMediaRuntime(ports: HostByokMediaPorts): HostEnte
   };
   const findModel = (providerId: string | undefined, modelId: string) =>
     models().find(model => (providerId === undefined || model.providerId === providerId) && model.id === modelId);
+  const publishedModel = (providerId: string, modelId: string) =>
+    connection(providerId)?.provider.mediaModels?.find(model => model.id === modelId);
   configureProviderMediaRuntime({
-    guideScope: target => findModel(target.providerId, target.modelId) ? byokMediaGuideScope(target.providerId, target.modelId) : null,
-    guideProtocol: target => findModel(target.providerId, target.modelId)?.guideProtocol,
-    guideOfficialOnly: target => findModel(target.providerId, target.modelId) !== undefined,
-    resolveHttpConnection: (providerId, modelId, capability, agent) => findModel(providerId, modelId)
+    guideScope: target => publishedModel(target.providerId, target.modelId) ? byokMediaGuideScope(target.providerId, target.modelId) : null,
+    guideProtocol: target => publishedModel(target.providerId, target.modelId)?.nativeApi,
+    guideOfficialOnly: target => publishedModel(target.providerId, target.modelId) !== undefined,
+    resolveHttpConnection: (providerId, modelId, capability, agent) => publishedModel(providerId, modelId)
       ? resolveByokMediaConnection(providerId, modelId, capability, agent, ownerScope, source) : null,
     listModels: () => [],
     listExecutableModels: () => [],

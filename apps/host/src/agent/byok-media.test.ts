@@ -7,6 +7,11 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { callCindyMedia, readMediaInvocationBinding } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
+import {
+  providerMediaGuideOfficialOnly,
+  providerMediaGuideProtocol,
+  resolveProviderHttpConnection,
+} from '../../../desktop/src/main/cindy-media/providerMediaRuntime.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
@@ -234,6 +239,12 @@ test('disabled models and a missing snapshot remove enterprise media, and a reje
   assert.equal((await f.call({ action: 'list_models', capability: 'image.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
   assert.equal((await f.call({ action: 'prepare', capability: 'image.generate', providerId, modelId: enterpriseModel })).errorCode,
     'MODEL_NOT_AVAILABLE');
+  const target = { providerId, agent: 'pi' as const, modelId: enterpriseModel };
+  assert.equal(providerMediaGuideOfficialOnly(target), true, 'a disabled model still never reads a local Guide');
+  assert.equal(providerMediaGuideProtocol(target), 'tokenhub-si-image');
+  assert.ok(await resolveProviderHttpConnection(providerId, enterpriseModel, 'image.generate', 'pi'),
+    'tasks submitted before the switch can still be queried');
+  assert.equal(await resolveProviderHttpConnection(providerId, enterpriseModel, 'image.generate', 'codex'), null);
   f.disabled.clear();
 
   const prepared = await f.call({ action: 'prepare', capability: 'image.generate', providerId, modelId: enterpriseModel });
