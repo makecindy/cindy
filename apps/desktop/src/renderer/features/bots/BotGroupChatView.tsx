@@ -633,13 +633,22 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       const api = botGroupApi();
       const isCurrent = () => !cancelled && current === version && isDataOwnerGenerationCurrent(owner);
       const isApplicable = () => !cancelled && isDataOwnerGenerationCurrent(owner) && current <= version;
+      const displayed = stateRef.current;
+      let refused = false;
+      let cachedDetail: BotGroupDetail | undefined;
+      const refuseDetail = () => {
+        if (direct || !isDataOwnerGenerationCurrent(owner)) return;
+        refused = true;
+        const shown = cancelled ? displayed : stateRef.current;
+        const detail = shown.kind === 'ready' ? shown.group : cachedDetail;
+        if (detail) refuseRead(refusedReadScope(owner, groupId, direct, detail.historyRevision));
+      };
       try {
         if (!api || !groupId) {
           if (isApplicable()) setState({ kind: groupId ? 'error' : 'missing' });
           return;
         }
         const cacheDetail = beginBotGroupDetailRead(owner, groupId, direct);
-        const displayed = stateRef.current;
         const readAttachmentSeq = attachmentSeqRef.current;
         const listedGroup = !direct
           ? getBotGroupListSnapshot().groups.find((item) => item.id === groupId)
@@ -649,6 +658,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           if (!cached || hasTimeline || !isCurrent()) return;
           hasTimeline = true;
           const cachedGroup = applyBufferedAttachmentsToGroup(cached, readAttachmentSeq);
+          cachedDetail = cachedGroup;
+          if (refused) refuseDetail();
           cacheDetail(cachedGroup);
           syncBotGroupSummaryFromDetail(cachedGroup, 'cache');
           setState({ kind: 'ready', group: cachedGroup, older: [], olderPlans: [], olderHasMore: cachedGroup.hasMoreBefore, readToken: 0 });
@@ -672,6 +683,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               ...(shownShares.length ? { shownShares } : {}),
             })
           : await api.getBotGroup(groupId, direct ? { conversationKind: 'direct' } : undefined);
+        if (!result.ok && REFUSED_READ_ERRORS.includes(result.errorCode)) refuseDetail();
         if (!isApplicable()) return;
         if (result.ok && readDeltaVersion !== deltaVersion) return;
         if (result.ok) {
@@ -724,6 +736,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               const page = await api.getBotGroup(groupId, { ...(direct ? { conversationKind: 'direct' as const } : {}), beforeSequence: before });
               if (!isCurrent()) return null;
               if (!page.ok) {
+                if (REFUSED_READ_ERRORS.includes(page.errorCode)) refuseDetail();
                 if (isRecoverableOnAuthStateChange(page.errorCode)) settleAuthFailure(page.errorCode);
                 return null;
               }
@@ -763,6 +776,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           }
         }
       } catch (error) {
+        if (isRefusedRead(error)) refuseDetail();
         if (isApplicable()) {
           setServerDetailFailed(true);
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
@@ -1678,11 +1692,18 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return () => observer.disconnect();
   }, [ready, separate, pinToBottom]);
 
+  const refuseEarlierPage = (readOwner: ReturnType<typeof getDataOwnerGeneration>, revision: string | undefined) => {
+    if (!direct && isDataOwnerGenerationCurrent(readOwner)) refuseRead(refusedReadScope(readOwner, groupId, direct, revision));
+  };
   const loadReadingHistory = () => reading.loadBefore(async before => {
     const beforeSequence = Number(before);
     const readAttachmentSeq = attachmentSeqRef.current;
     const readMessageSeq = messageUpdateSeqRef.current;
-    const result = await botGroupApi()?.getBotGroup(groupId, { beforeSequence, limit: GROUP_READING_PAGE_SIZE });
+    const result = await botGroupApi()?.getBotGroup(groupId, { beforeSequence, limit: GROUP_READING_PAGE_SIZE }).catch((error: unknown) => {
+      if (isRefusedRead(error)) refuseEarlierPage(owner, historyRevision);
+      throw error;
+    });
+    if (result?.ok === false && REFUSED_READ_ERRORS.includes(result.errorCode)) refuseEarlierPage(owner, historyRevision);
     if (!result?.ok || !isDataOwnerGenerationCurrent(owner) || !acceptHistoryPage(result.group, historyRevision)) throw new Error('STALE_HISTORY');
     const { messages, plans, executionFailures, hasMoreBefore, pageOldestSequence } = result.group;
     const oldest = pageOldestSequence ?? messages[0]?.sequence;
@@ -1716,6 +1737,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       const result = await api.getBotGroup(groupId, { ...(direct ? { conversationKind: 'direct' as const } : {}), beforeSequence: before, sourceMessageIds });
       if (!isDataOwnerGenerationCurrent(owner)) return null;
       if (!result.ok) {
+        if (REFUSED_READ_ERRORS.includes(result.errorCode)) refuseEarlierPage(owner, base.group.historyRevision);
         if (isCurrent()) toast.error(t('bots.groupChat.timeline.loadEarlierFailed'));
         return null;
       }
@@ -1759,7 +1781,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       });
       if (newerRefresh) loadRef.current(nextGroup.messages.map(message => message.id));
       return { messages: nextGroup.messages, nextBefore };
-    } catch {
+    } catch (error) {
+      if (isRefusedRead(error)) refuseEarlierPage(owner, base.group.historyRevision);
       if (isCurrent()) toast.error(t('bots.groupChat.timeline.loadEarlierFailed'));
       return null;
     } finally {

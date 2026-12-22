@@ -10580,6 +10580,368 @@ describe('sidebar topic reply navigation', () => {
         });
       });
 
+      describe('when a group refresh is refused', () => {
+        const refusals = ['NOT_FOUND', 'PERMISSION_DENIED', 'FORBIDDEN', 'OWNER_CHANGED', 'AUTH_REQUIRED', 'ACCOUNT_REAUTH_REQUIRED', 'INVALID_TOKEN', 'TOKEN_EXPIRED'];
+        const readable = () => ({ ok: true, group: latest() }) as const;
+        const timedOut = () => failure('REQUEST_TIMEOUT');
+        const showFallback = async () => {
+          live = readable;
+          forward = timedOut;
+          const view = await open();
+          expect(screen.getByText('Latest 1101')).toBeTruthy();
+          return view;
+        };
+        const refuseRefresh = async (code = 'AUTH_REQUIRED') => {
+          const view = await showFallback();
+          live = () => failure(code);
+          await push();
+          expectHidden();
+          return view;
+        };
+
+        it.each(refusals.flatMap(code => [[code, 'returned'], [code, 'thrown']] as const))('keeps the tail hidden across unread timeouts after %s is %s', async (code, shape) => {
+          const view = await showFallback();
+          live = () => { if (shape === 'thrown') throw new Error(code); return failure(code); };
+          await push();
+          expectHidden();
+          live = timedOut;
+          const retryButton = screen.queryByRole('button', { name: 'bots.retry' });
+          expect(retryButton !== null).toBe(shape === 'thrown' || code !== 'NOT_FOUND' && code !== 'PERMISSION_DENIED');
+          if (retryButton) {
+            await retry();
+            await retry();
+            expectHidden();
+          }
+          view.unmount();
+          clearBotGroupDetails();
+          await open();
+          expectHidden();
+          live = readable;
+          await retry();
+          expect(screen.getByText('Latest 1101')).toBeTruthy();
+        });
+
+        it.each([
+          ['REQUEST_TIMEOUT', timedOut],
+          ['Host read timeout', () => { throw ipcFailure('CONNECTION_TIMEOUT'); }],
+          ['unclassified', () => { throw new Error('UNCLASSIFIED'); }],
+        ] as const)('keeps the latest messages when the refresh only fails with %s', async (_name, fail) => {
+          await showFallback();
+          live = fail;
+          forward = () => { throw ipcFailure('CONNECTION_TIMEOUT'); };
+          await push();
+          await retry();
+          expect(screen.getByText('Latest 1101')).toBeTruthy();
+        });
+
+        it('hides loaded unread messages and reveals them after the next successful refresh', async () => {
+          live = readable;
+          forward = () => forwardPage({ forwardCursor: null });
+          await open();
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+          live = () => failure('AUTH_REQUIRED');
+          await push();
+          expectHidden();
+          live = readable;
+          await push();
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+        });
+
+        it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'OWNER_CHANGED', 'ACCOUNT_REAUTH_REQUIRED'] as const)('recognizes %s from the Host envelope', async code => {
+          await showFallback();
+          live = () => { throw ipcFailure(code); };
+          await push();
+          expectHidden();
+          await retry();
+          expectHidden();
+        });
+
+        it('recovers when the same account signs in again', async () => {
+          await refuseRefresh();
+          live = readable;
+          const calls = liveCalls();
+          await act(async () => mocks.authListeners.forEach(cb => cb({ isAuthenticated: true, ...mocks.ownerGeneration, ownerGeneration: 1 })));
+          await flush();
+          expect(liveCalls()).toBe(calls + 1);
+          expect(screen.getByText('Latest 1101')).toBeTruthy();
+        });
+
+        it('does not let an unread read that started earlier lift the refusal', async () => {
+          await showFallback();
+          let finish!: (reply: ForwardReply) => void;
+          forward = () => new Promise(resolve => { finish = resolve; });
+          await retry();
+          live = () => failure('AUTH_REQUIRED');
+          await push();
+          await act(async () => finish(forwardPage()));
+          await flush();
+          expectHidden();
+          forward = timedOut;
+          await retry();
+          expectHidden();
+          forward = () => forwardPage();
+          await retry();
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+        });
+
+        it('sends one unread read for repeated retry clicks', async () => {
+          await refuseRefresh();
+          let finish!: (reply: ForwardReply) => void;
+          forward = () => new Promise(resolve => { finish = resolve; });
+          const calls = forwardCalls();
+          const button = screen.getByRole('button', { name: 'bots.retry' });
+          for (let click = 0; click < 3; click += 1) fireEvent.click(button);
+          await flush();
+          expect(forwardCalls()).toBe(calls + 1);
+          await act(async () => finish(forwardPage()));
+          await flush();
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+        });
+
+        it('remembers a refusal that arrives after leaving the group', async () => {
+          const view = await showFallback();
+          let finish!: (reply: ForwardReply) => void;
+          live = () => new Promise(resolve => { finish = resolve; });
+          await push();
+          view.unmount();
+          await act(async () => finish(failure('AUTH_REQUIRED')));
+          clearBotGroupDetails();
+          live = timedOut;
+          await open();
+          expectHidden();
+        });
+
+        it.each(['after', 'together with'] as const)('hides a cached copy that arrives %s the refusal of the first read', async order => {
+          let finish: ((reply: ForwardReply) => void) | undefined;
+          live = () => failure('AUTH_REQUIRED');
+          forward = timedOut;
+          if (order === 'after') {
+            Object.assign(window.electronAPI.maker, { getBotGroup: (groupId: string, options?: { cacheOnly?: boolean }) => options?.cacheOnly
+              ? new Promise(resolve => { finish = resolve; }) : mocks.getBotGroup(groupId, options) });
+          }
+          await open();
+          if (order === 'after') {
+            expect(finish).toBeTypeOf('function');
+            await act(async () => finish!(readable()));
+            await flush();
+          }
+          expectHidden();
+          live = readable;
+          await retry();
+          expect(screen.getByText('Latest 1101')).toBeTruthy();
+        });
+
+        it.each(['returned', 'thrown'] as const)('hides messages when an attachment page of the refresh is refused (%s)', async shape => {
+          await showFallback();
+          const pending = msg({ id: 'm1100', sequence: 1100, content: 'Earlier 1100', attachments: [{ id: 'file', name: 'pending.pdf', category: 'file',
+            mimeType: 'application/pdf', size: 0, url: null, path: null, state: 'loading' }] });
+          let page: () => ForwardReply = () => ({ ok: true, group: latest({ messages: [pending], hasMoreBefore: false, pageOldestSequence: undefined }) });
+          mocks.getBotGroup.mockImplementation(async (_groupId: string, options?: { afterSequence?: string; beforeSequence?: number }) =>
+            options?.afterSequence !== undefined ? forward() : options?.beforeSequence !== undefined ? page() : live());
+          fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
+          await flush();
+          expect(screen.getByText('Earlier 1100')).toBeTruthy();
+          page = () => { if (shape === 'thrown') throw new Error('AUTH_REQUIRED'); return failure('AUTH_REQUIRED'); };
+          await push();
+          expectHidden();
+          await retry();
+          expectHidden();
+        });
+
+        it.each(['group', 'account', 'generation'] as const)('ignores a late refusal after switching the %s', async target => {
+          const view = await showFallback();
+          let finish!: (reply: ForwardReply) => void;
+          live = () => new Promise(resolve => { finish = resolve; });
+          await push();
+          const finishOld = finish;
+          const other = latest({ ...(target === 'group' ? { id: 'g2' } : {}), messages: [msg({ id: 'other', sequence: 1101, content: 'Other scope' })] });
+          if (target === 'group') mocks.groupId = 'g2';
+          else if (target === 'account') mocks.ownerGeneration = { dataOwnerId: `refused-${++scope}`, generation: 2 };
+          else mocks.ownerGeneration = { ...mocks.ownerGeneration, generation: 2 };
+          mocks.cachedGroup = other;
+          clearBotGroupDetails();
+          live = () => ({ ok: true, group: other });
+          view.rerender(groupView());
+          await flush();
+          expect(screen.getByText('Other scope')).toBeTruthy();
+          await act(async () => finishOld(failure('AUTH_REQUIRED')));
+          await flush();
+          await retry();
+          expect(screen.getByText('Other scope')).toBeTruthy();
+        });
+      });
+
+      describe('when earlier messages are refused', () => {
+        const earlierLabel = 'bots.groupChat.timeline.loadEarlier';
+        const readable = (): ForwardReply => ({ ok: true, group: latest() });
+        const timedOut = () => failure('REQUEST_TIMEOUT');
+        const earlierPage = (): ForwardReply => ({ ok: true, group: latest({ pageOldestSequence: 1100,
+          messages: [msg({ id: 'm1100', sequence: 1100, content: 'Earlier 1100' })] }) });
+        let earlier: () => ForwardReply | Promise<ForwardReply>;
+        const openWithEarlier = async (cached?: BotGroupDetail) => {
+          const view = await open(cached);
+          mocks.getBotGroup.mockImplementation(async (_groupId: string, options?: { afterSequence?: string; beforeSequence?: number }) =>
+            options?.afterSequence !== undefined ? forward() : options?.beforeSequence !== undefined ? earlier() : live());
+          return view;
+        };
+        const showFallback = async () => {
+          live = readable;
+          forward = timedOut;
+          const view = await openWithEarlier();
+          expect(screen.getByText('Latest 1101')).toBeTruthy();
+          return view;
+        };
+        const loadEarlier = async () => { fireEvent.click(screen.getByRole('button', { name: earlierLabel })); await flush(); };
+        const holdEarlier = () => {
+          let finish!: (reply: ForwardReply | Error) => void;
+          earlier = async () => {
+            const reply = await new Promise<ForwardReply | Error>(resolve => { finish = resolve; });
+            if (reply instanceof Error) throw reply;
+            return reply;
+          };
+          return async (reply: ForwardReply | Error) => { await act(async () => finish(reply)); await flush(); };
+        };
+        const refusals = [
+          ...['NOT_FOUND', 'PERMISSION_DENIED', 'FORBIDDEN', 'OWNER_CHANGED', 'AUTH_REQUIRED', 'ACCOUNT_REAUTH_REQUIRED', 'INVALID_TOKEN', 'TOKEN_EXPIRED']
+            .map(code => [code, 'returned', () => failure(code)] as const),
+          ...(['NOT_FOUND', 'PERMISSION_DENIED', 'OWNER_CHANGED', 'ACCOUNT_REAUTH_REQUIRED'] as const)
+            .map(code => [code, 'thrown', (): ForwardReply => { throw ipcFailure(code); }] as const),
+        ];
+
+        it.each(refusals)('drops the fallback after %s is %s and keeps it hidden across timeouts and reopening', async (_code, _shape, refused) => {
+          const view = await showFallback();
+          live = timedOut;
+          earlier = refused;
+          await loadEarlier();
+          expectHidden();
+          expect(screen.queryByRole('button', { name: earlierLabel })).toBeNull();
+          await retry();
+          await retry();
+          expectHidden();
+          view.unmount();
+          clearBotGroupDetails();
+          await openWithEarlier();
+          expectHidden();
+          live = readable;
+          await retry();
+          expect(screen.getByText('Latest 1101')).toBeTruthy();
+        });
+
+        it.each([
+          ['REQUEST_TIMEOUT', timedOut],
+          ['Host read timeout', (): ForwardReply => { throw ipcFailure('CONNECTION_TIMEOUT'); }],
+          ['unclassified', (): ForwardReply => { throw new Error('UNCLASSIFIED'); }],
+        ] as const)('keeps the fallback when earlier messages only fail with %s', async (_name, fail) => {
+          await showFallback();
+          earlier = fail;
+          await loadEarlier();
+          await retry();
+          expect(screen.getByText('Latest 1101')).toBeTruthy();
+          earlier = earlierPage;
+          await loadEarlier();
+          expect(screen.getByText('Earlier 1100')).toBeTruthy();
+        });
+
+        it('hides earlier messages that were already loaded and recovers through the unread window', async () => {
+          await showFallback();
+          earlier = earlierPage;
+          await loadEarlier();
+          expect(screen.getByText('Earlier 1100')).toBeTruthy();
+          earlier = () => failure('PERMISSION_DENIED');
+          await loadEarlier();
+          expectHidden();
+          expect(screen.queryByText('Earlier 1100')).toBeNull();
+          const calls = mocks.getBotGroup.mock.calls.length;
+          forward = () => forwardPage();
+          await retry();
+          expect(mocks.getBotGroup.mock.calls.length).toBe(calls + 1);
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+        });
+
+        it.each(['group', 'unread'] as const)('does not let a %s read that started earlier lift the refusal', async kind => {
+          await showFallback();
+          const finishEarlier = holdEarlier();
+          await loadEarlier();
+          let finish!: (reply: ForwardReply) => void;
+          const held = () => new Promise<ForwardReply>(resolve => { finish = resolve; });
+          if (kind === 'group') { live = held; await push(); }
+          else { forward = held; await retry(); }
+          await finishEarlier(failure('PERMISSION_DENIED'));
+          expectHidden();
+          live = timedOut;
+          await act(async () => finish(kind === 'group' ? readable() : forwardPage()));
+          await flush();
+          expectHidden();
+        });
+
+        it('remembers a refusal that arrives after leaving the group', async () => {
+          const view = await showFallback();
+          const finishEarlier = holdEarlier();
+          await loadEarlier();
+          view.unmount();
+          await finishEarlier(failure('PERMISSION_DENIED'));
+          clearBotGroupDetails();
+          live = timedOut;
+          await openWithEarlier();
+          expectHidden();
+        });
+
+        it.each((['group', 'account', 'generation'] as const).flatMap(target => [[target, 'returned'], [target, 'thrown']] as const))('ignores a late refusal after switching the %s when it is %s', async (target, shape) => {
+          const view = await showFallback();
+          const finishEarlier = holdEarlier();
+          await loadEarlier();
+          const other = latest({ ...(target === 'group' ? { id: 'g2' } : {}), messages: [msg({ id: 'other', sequence: 1101, content: 'Other scope' })] });
+          if (target === 'group') mocks.groupId = 'g2';
+          else if (target === 'account') mocks.ownerGeneration = { dataOwnerId: `refused-${++scope}`, generation: 2 };
+          else mocks.ownerGeneration = { ...mocks.ownerGeneration, generation: 2 };
+          mocks.cachedGroup = other;
+          clearBotGroupDetails();
+          live = () => ({ ok: true, group: other });
+          view.rerender(groupView());
+          await flush();
+          await finishEarlier(shape === 'thrown' ? ipcFailure('PERMISSION_DENIED') : failure('PERMISSION_DENIED'));
+          await retry();
+          expect(screen.getByText('Other scope')).toBeTruthy();
+        });
+
+        it.each(['returned', 'thrown'] as const)('leaves a direct chat unchanged when the refusal is %s', async shape => {
+          mocks.locationSearch = '?conversationKind=direct';
+          live = readable;
+          forward = timedOut;
+          await openWithEarlier();
+          earlier = () => { if (shape === 'thrown') throw ipcFailure('PERMISSION_DENIED'); return failure('PERMISSION_DENIED'); };
+          await loadEarlier();
+          expect(screen.getByText('Latest 1101')).toBeTruthy();
+          expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+        });
+
+        it.each(['returned', 'thrown'] as const)('hides the unread window when history before it is refused (%s)', async shape => {
+          live = readable;
+          forward = () => forwardPage();
+          await openWithEarlier();
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+          live = timedOut;
+          forward = timedOut;
+          earlier = () => { if (shape === 'thrown') throw ipcFailure('PERMISSION_DENIED'); return failure('PERMISSION_DENIED'); };
+          await loadEarlier();
+          expectHidden();
+          await retry();
+          expectHidden();
+          forward = () => forwardPage({ forwardCursor: null, messages: [msg({ id: 'm251', sequence: 251, content: 'Next unread 251' })] });
+          await retry();
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+        });
+
+        it('keeps the unread window when history before it times out', async () => {
+          live = readable;
+          forward = () => forwardPage();
+          await openWithEarlier();
+          earlier = timedOut;
+          await loadEarlier();
+          expect(screen.getByText('First unread 201')).toBeTruthy();
+        });
+      });
+
       it('does not acknowledge hidden messages as read', async () => {
         const manage = vi.fn(async () => ({ ok: true }));
         Object.assign(window.electronAPI.maker.chatServer, { manage });
