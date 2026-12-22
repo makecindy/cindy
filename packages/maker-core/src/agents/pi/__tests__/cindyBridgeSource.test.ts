@@ -2605,7 +2605,9 @@ describe('cindy-bridge extension source', () => {
       "enum: ['status', 'notify', 'call', 'reply', 'cancel']",
     );
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("const CINDY_BOT_MEMORY_TOOL = 'bot_memory'");
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true });');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true, directGhostCall: cfg.directGhostCall !== false });');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('const ghostCall = options.directGhostCall === false ? null : this.resolveDirectGhostCall({});');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('...(nextDirectGhostCall === false ? { directGhostCall: false } : {}),');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("qualifiedName: 'mcp__' + serverName + '__' + toolName");
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('private readonly disclosedSchemas');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("pi.on?.('session_compact'");
@@ -4111,4 +4113,56 @@ it('retries failed MCP server connects on subsequent mcp-sync instead of caching
     token: 'tok-2',
     servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
   });
+});
+
+it('persists direct ghost-call disablement when mcp-sync omits the flag', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const gatewayStart = source.indexOf('const CINDY_MCP_LIST_TOOLS');
+  const gatewayEnd = source.indexOf('async function connectServer', gatewayStart);
+  const gatewayCompiled = ts.transpileModule(
+    source.slice(gatewayStart, gatewayEnd) + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const gatewaySandbox: Record<string, any> = { createHash, console, process: { env: {} } };
+  runInNewContext(gatewayCompiled, gatewaySandbox);
+  const mcpGateway = new gatewaySandbox.Gateway();
+  mcpGateway.add('cindy', { request: async () => ({ content: [] }), close: async () => {} }, [
+    { name: 'ghost_call', description: 'ghost', inputSchema: { type: 'object', properties: {} } },
+  ], 'Cindy');
+
+  const syncStart = source.indexOf('const mcpServerFingerprints = new Map<string, string>();');
+  const syncEnd = source.indexOf("console.error('[cindy-bridge] MCP gateway ready", syncStart);
+  const syncCompiled = ts.transpileModule(
+    `async function run(ctx: any) {\n`
+      + `const { mcpGateway, connectServer, safeMcpFailure, pi, cfg, token, servers, SECRET_ENV_NAMES, createHash } = ctx;\n`
+      + `let syncMcpGateway: any = null;\n`
+      + source.slice(syncStart, syncEnd)
+      + `\nreturn { syncMcpGateway };\n}\n(globalThis as any).run = run;`,
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const env: Record<string, string> = {};
+  const registered: string[] = [];
+  const sandbox: Record<string, any> = { process: { env }, console: { error: () => {} }, createHash };
+  runInNewContext(syncCompiled, sandbox);
+  const pi = { on: () => {}, registerTool: (tool: { name: string }) => registered.push(tool.name) };
+  const connectServer = async () => ({
+    client: { request: async () => ({ content: [] }), close: async () => {} },
+    tools: [{ name: 'ghost_call', description: 'ghost', inputSchema: { type: 'object', properties: {} } }],
+  });
+  const { syncMcpGateway } = await sandbox.run({
+    mcpGateway,
+    connectServer,
+    safeMcpFailure: (err: unknown) => String(err),
+    pi,
+    cfg: { directGhostCall: false },
+    token: 'tok-1',
+    servers: [{ name: 'cindy', url: 'http://127.0.0.1:9000/mcp/cindy' }],
+    SECRET_ENV_NAMES: new Set<string>(),
+    createHash,
+  });
+  await syncMcpGateway({ token: 'tok-2', servers: [{ name: 'cindy', url: 'http://127.0.0.1:9000/mcp/cindy' }] }, {});
+  expect(JSON.parse(env.CINDY_PI_MCP_BRIDGE).directGhostCall).toBe(false);
+  registered.length = 0;
+  mcpGateway.register(pi, { directGhostCall: JSON.parse(env.CINDY_PI_MCP_BRIDGE).directGhostCall });
+  expect(registered).not.toContain('mcp__cindy__ghost_call');
 });
