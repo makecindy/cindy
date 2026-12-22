@@ -1,5 +1,5 @@
 import { ChevronRight, Moon, Sun } from "lucide-react-native";
-import { Redirect, Stack, useRouter } from "expo-router";
+import { Redirect, Stack } from "expo-router";
 import {
   Animated,
   Image,
@@ -57,7 +57,6 @@ export default function OnboardingScreen() {
   const { t } = useTranslation();
   const { colors, mode, setPreference } = useTheme();
   const { user } = useAuth();
-  const router = useRouter();
   const accountId = user?.id ?? null;
   const onboardingState = useMobileOnboardingState(accountId);
   const { width, height } = useWindowDimensions();
@@ -142,8 +141,7 @@ export default function OnboardingScreen() {
     if (!accountId) return;
     stopDemo();
     await completeMobileOnboarding(accountId);
-    router.replace("/");
-  }, [accountId, router, stopDemo]);
+  }, [accountId, stopDemo]);
 
   useEffect(() => {
     translateX.setValue(-activePageRef.current * width);
