@@ -610,6 +610,13 @@ function sendRemoteReceipt(
   });
 }
 
+export function hasPendingRemoteReceiptRetry(deviceId: string): boolean {
+  for (const pending of pendingRemoteReceipts.values()) {
+    if (pending.transportRetry?.deviceId === deviceId) return true;
+  }
+  return false;
+}
+
 export function flushPendingRemoteReceiptsForDevice(deviceId: string): void {
   if (!deviceId || unresponsiveDevicesStore.has(deviceId)) return;
   receiptFlushSeqByDevice.set(deviceId, (receiptFlushSeqByDevice.get(deviceId) ?? 0) + 1);
