@@ -17,7 +17,15 @@ import {
   resetControlledPluginEnginesBackoff,
   setMobileAppForegroundForPluginEngines,
 } from '@/session/pluginEngines';
-import { BACKGROUND_STOP_GRACE_MS, createBackgroundConnection } from './backgroundConnection';
+import {
+  BACKGROUND_SHORT_KEEPALIVE_MS,
+  BACKGROUND_STOP_GRACE_MS,
+  createBackgroundConnection,
+} from './backgroundConnection';
+import {
+  beginExpiringBackgroundWork,
+  supportsExpiringBackgroundWork,
+} from '@/notifications/backgroundWork';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { invokeSendEvidence } from './invokeSendEvidence';
 import { invokeWithHistoryViewCapability } from './historyViewCapability';
@@ -1866,7 +1874,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         ) : () => {};
     meterDeviceLinkInvokes(client);
     const offOwnerChange = subscribeMobileAuthOwner(() => {
-      if (!isMobileAuthOwnerCurrent(clientOwner)) lowPriorityReadGates.get(client)?.dispose();
+      if (!isMobileAuthOwnerCurrent(clientOwner)) {
+        if (client === clientRef.current) backgroundConnectionRef.current?.dispose();
+        lowPriorityReadGates.get(client)?.dispose();
+      }
       if (clientOwner.accountKey !== '' && !getMobileAuthOwner().accountKey) {
         client.stop();
       }
@@ -2106,6 +2117,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       if (next !== 'online') {
         foregroundRecoveryNetworkRevision = null;
         invalidateConnectionPeers(routed);
+        if (!client.hasOnlineConnection()) backgroundConnectionRef.current?.noteConnectionLost();
         return;
       }
       networkPathChanged = false;
@@ -2557,6 +2569,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       pendingTransitions: () => [...backgroundTransitions.current],
       stop: () => client.stop({ retainResultCache: true }),
       isHeld: () => backgroundHoldsRef.current > 0,
+      canKeepAlive: () => client.hasOnlineConnection() && supportsExpiringBackgroundWork(),
+      shortKeepAliveMs: BACKGROUND_SHORT_KEEPALIVE_MS,
+      beginKeepAliveLease: (maxMs, leaseOptions) => beginExpiringBackgroundWork(maxMs, {
+        name: 'cindy.connection-keepalive',
+        onExpiring: leaseOptions.onExpiring,
+      }),
       connect: (reason) => {
         sessionLinks?.start();
         client.connectAllNow(reason === 'hold' ? 'notification-action' : 'appstate-active', {
@@ -2576,6 +2594,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     });
     backgroundConnectionRef.current = backgroundConnection;
     const initialAppState = getEffectiveAppState();
+    let wasActiveBeforeBackground = initialAppState === 'active';
     if (initialAppState) {
       noteAppLifecycleState(initialAppState);
       setMobileAppForegroundForPluginEngines(initialAppState === 'active');
@@ -2585,6 +2604,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       noteAppLifecycleState(next);
       setMobileAppForegroundForPluginEngines(next === 'active');
       if (next === 'active') {
+        wasActiveBeforeBackground = true;
         if (isRecoveringTaskScreen()) lowPriorityReadGateFor(client).beginTaskRecovery();
         const refreshRevision = refreshNetworkState();
         diagnostics.foreground();
@@ -2625,11 +2645,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         }
       }
       if (next === 'background') {
-        enterBackground();
+        const allowShortKeepAlive = wasActiveBeforeBackground;
+        wasActiveBeforeBackground = false;
+        enterBackground(allowShortKeepAlive);
         void reconcileForegroundStateFromNative('appstate-background', { force: true });
       }
     });
-    function enterBackground() {
+    function enterBackground(allowShortKeepAlive: boolean) {
       foregroundRecoveryNetworkRevision = null;
       diagnostics.background();
       backgroundReleaseInFlightRef.current = true;
@@ -2639,10 +2661,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       suspendRemoteProjectAliases();
       markPluginResultCardCacheStaleForDevice();
       peerRecoverySchedulerRef.current?.pause();
-      backgroundConnection.background();
+      backgroundConnection.background({ allowShortKeepAlive });
     }
     if (getEffectiveAppState() === 'background') {
-      enterBackground();
+      wasActiveBeforeBackground = false;
+      enterBackground(false);
       void reconcileForegroundStateFromNative('device-link-init', { force: true });
     }
 
@@ -2708,7 +2731,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
           return;
         }
-        if (network.isConnected === false) networkPathChanged = true;
+        if (network.isConnected === false) {
+          networkPathChanged = true;
+          backgroundConnection.noteConnectionLost();
+        }
         if (network.isConnected === true && network.type !== 'NONE') {
           if (lastConnectedNetworkType !== undefined && lastConnectedNetworkType !== network.type) {
             networkPathChanged = true;
