@@ -50,6 +50,7 @@ function Probe({
   touchedRuntime = false,
   permissionMode = DEFAULT_NEW_SESSION_DRAFT.permissionMode,
   carryPermissionToPluginEngine = () => {},
+  restoredPermission,
   settleRuntime,
 }: {
   hostDraftDefaults: NewSessionHostDefaults | null;
@@ -61,6 +62,7 @@ function Probe({
   touchedRuntime?: boolean;
   permissionMode?: string;
   carryPermissionToPluginEngine?: (mode: string) => void;
+  restoredPermission?: string;
   settleRuntime: (source: string, deviceId: string) => void;
 }) {
   const [draft, setDraft] = useState<NewSessionDraft>({ ...DEFAULT_NEW_SESSION_DRAFT, agentKind, permissionMode });
@@ -98,6 +100,14 @@ function Probe({
   const prePlanPermissionModeRef = useRef<string | null>('auto');
   const selectedDeviceRef = useRef(selectedDeviceId);
   selectedDeviceRef.current = selectedDeviceId;
+
+  useEffect(() => {
+    if (!restoredPermission) return;
+    userTouchedRuntimeRef.current = true;
+    appliedPermissionMemoryRef.current = true;
+    prePlanPermissionModeRef.current = restoredPermission;
+    setDraft((current) => ({ ...current, permissionMode: restoredPermission }));
+  }, []);
 
   useNewSessionDefaultSelection({
     newSessionPreferences,
@@ -415,6 +425,16 @@ describe('starting permission', () => {
 
   it.each(cases)('applies whatever else is being restored: %j', async (state) => {
     expect(await open(state, 'auto')).toBe('bypassPermissions');
+  });
+
+  it.each([true, false])('leaves a reopened draft and its plugin engine alone (cached preferences: %s)', async (cached) => {
+    const carryPermissionToPluginEngine = vi.fn();
+    const props = { hostDraftDefaults, carryPermissionToPluginEngine, restoredPermission: 'ask', settleRuntime: vi.fn() };
+    if (!cached) await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+    await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferences: preferences })); });
+    expect(carryPermissionToPluginEngine).not.toHaveBeenCalled();
+    expect(container.querySelector('span')!.dataset.permission).toBe('ask');
+    expect(container.dataset.returnTo).toBe('ask');
   });
 
   it.each(cases)('keeps plan mode and updates what it returns to: %j', async (state) => {

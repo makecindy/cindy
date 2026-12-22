@@ -155,6 +155,19 @@ export function useNewSessionDefaultSelection({
     }
   }, [appliedPermissionMemoryRef, autoDefaultDeviceRef]);
 
+  const carriedStartingPermissionRef = useRef(false);
+  useEffect(() => {
+    if (!newSessionPreferencesLoaded || carriedStartingPermissionRef.current) return;
+    carriedStartingPermissionRef.current = true;
+    if (appliedPermissionMemoryRef.current) return;
+    const mode = newSessionPreferences?.lastPermissionMode;
+    if (!mode) return;
+    carryPermissionToPluginEngine(mode);
+    if (draft.permissionMode === 'plan') {
+      prePlanPermissionModeRef.current = resolvePermissionModeForNewSessionAgent(draft.agentKind, mode);
+    }
+  }, [draft.agentKind, draft.permissionMode, newSessionPreferences, newSessionPreferencesLoaded]);
+
   useEffect(() => {
     const storedAgentKind = newSessionPreferences?.agentKind;
     const cancelPendingStoredRestore = () => {
@@ -358,18 +371,6 @@ export function useNewSessionDefaultSelection({
     preferredDefaultDevice?.deviceId,
     selectedDeviceId,
   ]);
-
-  const carriedStartingPermissionRef = useRef(false);
-  useEffect(() => {
-    if (!newSessionPreferencesLoaded || carriedStartingPermissionRef.current) return;
-    carriedStartingPermissionRef.current = true;
-    const mode = newSessionPreferences?.lastPermissionMode;
-    if (!mode) return;
-    carryPermissionToPluginEngine(mode);
-    if (draft.permissionMode === 'plan') {
-      prePlanPermissionModeRef.current = resolvePermissionModeForNewSessionAgent(draft.agentKind, mode);
-    }
-  }, [draft.agentKind, draft.permissionMode, newSessionPreferences, newSessionPreferencesLoaded]);
 
   useEffect(() => {
     if (!newSessionPreferencesLoaded || appliedPermissionMemoryRef.current) return;
