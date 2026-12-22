@@ -221,7 +221,7 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
   }
 
   function preflightFailure(attempt: UtilityTextAttempt) {
-    return attempt.status === 'skipped' && !attempt.paused &&
+    return attempt.status === 'skipped' && !attempt.paused && !attempt.incompatibleInput &&
       (transientPreparationFailure(attempt) || ['not_authenticated', 'api_key_missing', 'endpoint_missing', 'model_unavailable', 'unsupported_transport'].includes(attempt.reason));
   }
 

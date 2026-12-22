@@ -36,7 +36,7 @@ export async function normalizeOneshotImages(parts: OneShotPart[], current: () =
     if (png ? bytes.toString('hex', 0, 8) !== '89504e470d0a1a0a' : bytes.toString('hex', 0, 3) !== 'ffd8ff') return false;
     const image = await desktopAnthropicImageCodec.normalize({
       data: bytes.toString('base64'), mediaType: '', maxEdge: 1568,
-      qualities: [85, 70, 55, 40], hardCap: 8 * 1024 * 1024, allowedMediaTypes: ['image/png', 'image/jpeg'],
+      qualities: [85, 70, 55, 40], hardCap: 5 * 1024 * 1024, allowedMediaTypes: ['image/png', 'image/jpeg'],
     });
     if (!image) return false;
     part.url = `data:${image.mediaType};base64,${image.data}`;

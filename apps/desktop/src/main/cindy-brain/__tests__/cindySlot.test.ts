@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { getSharp } from '../../utils/lazySharp.js';
 import { importPickedFiles } from '../pickedFiles.js';
 
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
@@ -1946,6 +1947,25 @@ describe('快问快答(oneshot_text)', () => {
       parts: [part, question, part, { type: 'text', text: expect.stringContaining('只输出 JSON') }],
       maxTokens: 100,
     }));
+  });
+
+  it('在发送前压缩超过 Anthropic 单图上限的 PNG', async () => {
+    const png = await getSharp()({ create: { width: 1400, height: 1400, channels: 3, background: 'red' } })
+      .png({ compressionLevel: 0 }).toBuffer();
+    const encoded = png.toString('base64');
+    expect(encoded.length).toBeGreaterThan(5 * 1024 * 1024);
+    expect(encoded.length).toBeLessThan(8 * 1024 * 1024);
+    let size = 0;
+    const { slot } = withText({ oneshotText: async ({ parts }) => {
+      const part = parts?.[1];
+      if (part?.type === 'image') size = part.url.slice(part.url.indexOf(',') + 1).length;
+      return { ok: true, text: 'ok' };
+    } });
+    expect(await slot.handleModelRequest('art', { ...ONESHOT, prompt: [question,
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,' + encoded } },
+    ] })).toMatchObject({ ok: true });
+    expect(size).toBeGreaterThan(0);
+    expect(size).toBeLessThanOrEqual(5 * 1024 * 1024);
   });
 
   it('图片处理期间切换账号会停止请求', async () => {

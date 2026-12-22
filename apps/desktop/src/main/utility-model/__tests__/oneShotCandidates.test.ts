@@ -253,6 +253,27 @@ describe('utility one-shot candidates', () => {
     expect(body.messages[0].content).toEqual([parts[0], { type: 'image_url', image_url: { url } }]);
   });
 
+  it.each(['codex-gpt-5.4-mini', 'cat:openai-test:codex:small'])(
+    '图文请求跳过 %s 后，紧接着的文字请求仍能使用它', async ref => {
+      const catalog = ref.startsWith('cat:');
+      chainState.refs = [ref];
+      activeCatalog.mockReturnValue({ providers: [{
+        id: catalog ? 'openai-test' : 'openai', name: 'Text', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://model.example', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' } },
+        models: { codex: [{ id: catalog ? 'small' : 'gpt-5.4-mini', name: 'Text', mode: 'chat', supportsImageInput: false }] },
+      }] } as never);
+      readCustomKey.mockReturnValue('test-key');
+      const maker = makerMock(true);
+      expect(await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' })).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(maker.oneShot).not.toHaveBeenCalled();
+      if (catalog) fetchMock.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({
+        choices: [{ message: { content: 'answer' } }],
+      }) } as never);
+      expect(await requestUtilityText(maker, 'p', { source: 'plugin-text' })).toMatchObject({ ok: true });
+      expect(catalog ? fetchMock : maker.oneShot).toHaveBeenCalledOnce();
+    });
+
   it('默认链跳过纯文字模型，Codex 接收图文输入', async () => {
     chainState.refs.reverse();
     readKey.mockReturnValue('test-key');

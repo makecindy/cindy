@@ -749,7 +749,7 @@ async function runDefaultProfileCandidates(
 ): Promise<Extract<UtilityTextResult, { ok: true }> | null> {
   for (const candidate of candidates) {
     if (opts?.parts && !profileAcceptsImages(candidate.profile)) {
-      attempts.push(skippedAttempt(candidate.profile, 'model_unavailable'));
+      attempts.push({ ...skippedAttempt(candidate.profile, 'model_unavailable'), incompatibleInput: true });
       continue;
     }
     if (isUtilityRouteDisabled(candidate.profile)) {
@@ -1001,7 +1001,7 @@ async function requestExplicitProviderText(
   }
   if (opts.parts && !acceptsImages(catalogModel)) {
     return { ok: false, reason: 'no_candidate', attempts: [{
-      providerId: provider.id, model, transport, status: 'skipped', reason: 'model_unavailable',
+      providerId: provider.id, model, transport, status: 'skipped', reason: 'model_unavailable', incompatibleInput: true,
     }] };
   }
   if (requestedModel && !configuredModels.some((item) =>
