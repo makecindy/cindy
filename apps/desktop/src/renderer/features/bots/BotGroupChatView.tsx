@@ -725,7 +725,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const changed = shown.older.filter((message) => changedIds.includes(message.id)
               && !latestIds.has(message.id) && !quoted.some((target) => target.id === message.id));
             const targets = [...quoted, ...changed].sort((a, b) => b.sequence - a.sequence);
-            if (targets.length > 0) void recheckOlderCopies(api, targets, nextGroup.historyRevision, isCurrent);
+            if (targets.length > 0) void recheckOlderCopies(api, targets, nextGroup.historyRevision, isCurrent, settleAuthFailure);
           }
           if (displayed.kind === 'ready' && displayed.group.id === groupId && nextGroup.messages.length > 0) {
             const latestFrom = Math.min(...nextGroup.messages.map((message) => message.sequence));
@@ -810,7 +810,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       targets: BotGroupMessageView[],
       historyRevision: string | undefined,
       isCurrent: () => boolean,
+      settleAuthFailure: (code: string) => void,
     ) => {
+      const owner = getDataOwnerGeneration();
+      const refuseRecheck = (code: string | undefined) => {
+        if (direct || !isDataOwnerGenerationCurrent(owner)) return;
+        refuseRead(refusedReadScope(owner, groupId, direct, historyRevision));
+        if (code !== undefined && isRecoverableOnAuthStateChange(code) && isCurrent()) settleAuthFailure(code);
+      };
       setUnverifiedOriginals((previous) => new Set([...previous, ...targets.map((target) => target.id)]));
       let remaining = targets;
       for (let page = 0; remaining.length > 0 && page < targets.length; page += 1) {
@@ -819,10 +826,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           const pageSeq = attachmentSeqRef.current;
           const settlePage = reactionReads.beginRead();
           const read = await api.getBotGroup(groupId, { ...(direct ? { conversationKind: 'direct' as const } : {}), beforeSequence: remaining[0]!.sequence + 1 });
+          if (!read.ok && REFUSED_READ_ERRORS.includes(read.errorCode)) refuseRecheck(read.errorCode);
           messages = read.ok && isCurrent() && acceptHistoryPage(read.group, historyRevision)
             ? applyBufferedAttachments(read.group.messages, pageSeq) : null;
           if (messages) settlePage(messages);
-        } catch {
+        } catch (error) {
+          if (isRefusedRead(error)) refuseRecheck(nonRetryableChatAuthErrorCode(error));
           messages = null;
         }
         if (!isCurrent() || !messages) return;
@@ -945,7 +954,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         haltedAuthCode = null;
         authRecoveryEpoch += 1;
         load();
-      } else if (inFlight) {
+      } else {
         authRecoveryEpoch += 1;
       }
     }) ?? (() => {});
