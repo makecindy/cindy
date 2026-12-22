@@ -551,10 +551,12 @@ test('synchronous preload reads stay synchronous when the Host has no value for 
   assert.equal(b.window.__cindyRpcFailures?.length ?? 0, 0);
 });
 
-function accountPage(respond, { ownerId = 'owner-a', generation = 1, bootVoice, onAuthState } = {}) {
+function accountPage(respond, { ownerId = 'owner-a', generation = 1, bootVoice, onAuthState, legacyStream = false } = {}) {
   const signedIn = (id, ownerGeneration) => ({ authenticated: true, isAuthenticated: true, user: { id }, dataOwnerId: id, ownerGeneration, realm: 'global' });
   const boot = { auth: { user: { id: ownerId }, ownerId, realm: 'global' }, sidebar: { pinnedOrder: ['pin-a'], hiddenProjectKeys: ['hidden-a'], hiddenMainViewGhostIds: ['view-a'] }, voiceInput: bootVoice };
   let stream;
+  let seq = 0;
+  let recovery = 'initial';
   let state = signedIn(ownerId, generation);
   const push = frame => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
   const b = browser((url, body) => {
@@ -563,10 +565,10 @@ function accountPage(respond, { ownerId = 'owner-a', generation = 1, bootVoice, 
     return respond(url, body);
   }, `window.__cindyBoot = ${JSON.stringify(boot)};\n${source}`, () => new Response(new ReadableStream({ start(controller) {
     stream = controller;
-    for (const phase of ['start', 'ready']) push({ type: 'host_stream', phase, runtime: 'fixture', seq: 0, reason: 'initial' });
-  } }), { headers: { 'x-cindy-event-protocol': '2' } }));
+    if (legacyStream) return;
+    for (const phase of ['start', 'ready']) push({ type: 'host_stream', phase, runtime: 'fixture', seq, reason: recovery });
+  } }), { headers: legacyStream ? {} : { 'x-cindy-event-protocol': '2' } }));
   cleanups.push(() => { try { stream?.close(); } catch {} });
-  let seq = 0;
   const settle = async () => { for (let n = 0; n < 80; n++) await Promise.resolve(); };
   return { ...b, settle,
     sidebar: () => JSON.parse(JSON.stringify(b.api.sidebarSettings.loadSnapshot())),
@@ -576,8 +578,9 @@ function accountPage(respond, { ownerId = 'owner-a', generation = 1, bootVoice, 
     },
     announce: () => push({ seq: ++seq, type: 'auth_changed', ...state }),
     sidebarEvent: value => push({ seq: ++seq, type: 'settings_changed', domain: 'sidebar', value }),
-    reconnect: async () => {
-      seq = 0;
+    reconnect: async (reason = 'initial') => {
+      recovery = reason;
+      if (reason !== null) seq = 0;
       b.api.hostConnection.retry();
       for (let n = 0; n < 5; n++) { await new Promise(resolve => setTimeout(resolve, 0)); await settle(); }
     },
@@ -896,4 +899,75 @@ test('repeated failures to apply account data are registered once until one is a
   assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
   await readAgain(unusable, 2);
   assert.deepEqual(failuresOf(page), [applyFailure, applyFailure]);
+});
+
+test('a reconnect that lost Host events reads the same account again', async () => {
+  for (const reason of ['history-lost', 'restarted', 'invalid-cursor', 'initial']) {
+    let reads = 0;
+    const page = accountPage(url => {
+      if (url !== '/api/profile') return null;
+      reads++;
+      return { sidebar: sidebarOf('new') };
+    });
+    await page.settle();
+    assert.equal(reads, 0);
+    await page.reconnect(reason);
+    assert.equal(reads, 1, reason);
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('new')));
+    await page.reconnect(null);
+    assert.equal(reads, 1, reason);
+  }
+});
+
+test('reconnects without a known loss or a confirmed account read nothing', async () => {
+  for (const [options, prepare, reason] of [
+    [{}, () => {}, null],
+    [{ legacyStream: true }, () => {}, 'initial'],
+    [{}, page => page.commit(null, 1), 'restarted'],
+    [{ generation: undefined, onAuthState: () => ({ authenticated: true, user: { id: 'owner-a' }, dataOwnerId: 'owner-a', realm: 'global' }) }, () => {}, 'restarted'],
+  ]) {
+    let reads = 0;
+    const page = accountPage(url => {
+      if (url === '/api/profile') reads++;
+      return url === '/api/profile' ? { sidebar: sidebarOf('new') } : null;
+    }, options);
+    await page.settle();
+    prepare(page);
+    for (let n = 0; n < 3; n++) await page.reconnect(reason);
+    assert.equal(page.window.__cindyBoot.auth.ownerId === null, reason === 'restarted' && !options.onAuthState);
+    assert.equal(reads, 0);
+  }
+});
+
+test('a recovery read yields to a newer account and to newer events', async () => {
+  const reads = [];
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    const read = Promise.withResolvers();
+    reads.push(read);
+    return read.promise;
+  });
+  await page.settle();
+  await page.reconnect('restarted');
+  assert.equal(reads.length, 1);
+  page.sidebarEvent(null);
+  await page.settle();
+  reads[0].resolve({ sidebar: sidebarOf('early') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('a')));
+  assert.equal(reads.length, 2);
+  reads[1].resolve({ sidebar: sidebarOf('current') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('current')));
+  await page.reconnect('history-lost');
+  assert.equal(reads.length, 3);
+  page.commit('owner-b', 2);
+  await page.reconnect('history-lost');
+  assert.equal(reads.length, 4);
+  reads[3].resolve({ sidebar: sidebarOf('b') });
+  await page.settle();
+  reads[2].resolve({ sidebar: sidebarOf('late') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+  assert.equal(reads.length, 4);
 });

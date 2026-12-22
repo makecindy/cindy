@@ -1035,7 +1035,9 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         applyAuthState(auth);
       },
       onState: (state) => {
+        const lostEvents = state.recovery > 1 && state.recovery !== connectionState.recovery && state.reason !== 'legacy';
         connectionState = state;
+        if (lostEvents && ownerGenerationKnown && !ownerRead) refreshOwnerData();
         emit('hostConnection.onStateChanged', state);
       },
       onEvent: (parsed) => {
