@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
+import { partnerSessionIdentityKey } from '@cindy/maker-shared/partner-workspace-tasks';
 import { executeMobileGoalCommand, parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, type RetainedProviderCatalog } from '@/device-link/deviceProvidersCache';
@@ -15,6 +16,8 @@ import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutb
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
+import * as goalDraft from '@/session/contextSheetGoalDraft';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeReconciliation';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
@@ -1017,5 +1020,49 @@ describe('existing task /goal send boundary', () => {
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
       resourceRef: { collectionId: 'companions', kind: 'bot', id: 'bot-1' },
     }));
+  });
+});
+
+function goalViewDraftKeyAttribute(): string {
+  let text = '';
+  const visit = (node: ts.Node) => {
+    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(sessionSource) === 'ContextSheetGoalView') {
+      for (const attribute of node.attributes.properties) {
+        if (ts.isJsxAttribute(attribute) && attribute.name.getText(sessionSource) === 'draftKey') {
+          text = attribute.initializer?.getText(sessionSource) ?? '';
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sessionSource);
+  return text;
+}
+
+describe('goal form draft', () => {
+  const taskKey = partnerSessionIdentityKey({ id: 'existing-task', deviceLinkDeviceId: 'host' });
+  const DRAFT = { objective: 'typed before the command', limits: { maxTurns: 20, budgetTokens: null, noProgressLimit: 3 }, limitsTouched: true };
+
+  it('is keyed by the device and the task, not the task id alone', () => {
+    expect(goalViewDraftKeyAttribute()).toBe('{goalFormDraftKey(deviceId, sessionId)}');
+  });
+
+  it('is dropped when /goal sets and then clears the goal without opening the sheet', async () => {
+    const h = existingHarness('target');
+    remoteSessionStore.clear();
+    const setGoalStatus = vi.fn(remoteSessionStore.setGoalStatus.bind(remoteSessionStore));
+    Object.assign(h.bindings.remoteSessionStore, { setGoalStatus });
+    goalDraft.writeGoalFormDraft(taskKey, DRAFT);
+    await h.run();
+    expect(h.bindings.maker.goal.set).toHaveBeenCalledExactlyOnceWith({ sessionId: 'existing-task', objective: 'target' });
+    expect(h.bindings.setContextSheetOpen).not.toHaveBeenCalled();
+    expect(goalDraft.readGoalFormDraft(taskKey)).toBeNull();
+    h.bindings.composerDocumentRef.current = textComposerDocument('/goal clear');
+    Object.assign(h.bindings.maker, { goal: { ...h.bindings.maker.goal, getStatus: vi.fn(async () => null) } });
+    await h.run();
+    expect(h.bindings.maker.goal.clear).toHaveBeenCalledExactlyOnceWith('existing-task');
+    expect(setGoalStatus).toHaveBeenLastCalledWith('existing-task', null);
+    expect(h.bindings.setContextSheetOpen).not.toHaveBeenCalled();
+    expect(goalDraft.readGoalFormDraft(taskKey)).toBeNull();
   });
 });

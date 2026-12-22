@@ -503,6 +503,7 @@ import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUp
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
 import { useRecentPhotosPrefetch } from '@/session/useRecentPhotosPrefetch';
 import { ContextSheetGoalView, goalStatusLabel } from '@/session/ContextSheetGoalView';
+import { goalFormDraftKey } from '@/session/contextSheetGoalDraft';
 import { parseGoalLimitsRouteParam } from '@/session/goalLimitsRouteParam';
 import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/session/ComposerAttachmentTray';
 import { useComposerPendingImagePreview } from '@/session/useComposerPendingImagePreview';
@@ -14099,6 +14100,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : (
             <ContextSheetGoalView
               key={sessionId}
+              draftKey={goalFormDraftKey(deviceId, sessionId)}
               busy={goalBusy}
               error={goalError}
               goal={goalStatus}

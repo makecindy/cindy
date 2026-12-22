@@ -1,6 +1,6 @@
 import { NativeErrorNotice } from '@/components/NativeErrorNotice.ios';
 import { useNativeGlassButtonStyle } from "@/platform/chrome/nativeGlassButtonStyle.ios";
-import { useState, type ComponentProps } from 'react';
+import { useEffect, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, DisclosureGroup, Picker, ProgressView, Section as NativeSection, Text, TextField, VStack, useNativeState } from '@expo/ui/swift-ui';
 import { accessibilityHint, accessibilityLabel, buttonStyle, contentShape, disabled as disable, font, foregroundStyle, frame, lineLimit, listRowBackground, listRowInsets, listRowSeparator, pickerStyle, shapes, tag, tint } from '@expo/ui/swift-ui/modifiers';
@@ -9,12 +9,15 @@ import type { MobileGoalLimitsInput } from '@cindy/maker-shared/device-link-cont
 import type { ContextSheetGoalViewProps, ContextSheetGoalCreateForm as GoalCreateForm } from './ContextSheetGoalView';
 import { ComposerNativeSection as Section } from './ComposerNativeSection';
 import { goalReasonText, goalStatusLabel } from './goalStatusLabel';
+import { clearGoalFormDraft, readGoalFormDraft, writeGoalFormDraft } from './contextSheetGoalDraft';
 export { GOAL_STATUS_LABEL, goalReasonText, goalStatusLabel } from './goalStatusLabel';
 
-export function ContextSheetGoalCreateForm({ busy, disabled = false, disabledHint, error, initial, onSetGoal, testID }: ComponentProps<typeof GoalCreateForm>) {
+export function ContextSheetGoalCreateForm({ busy, disabled = false, disabledHint, error, initial: initialProp, onSetGoal, testID, draftKey }: ComponentProps<typeof GoalCreateForm>) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const glassStyle = useNativeGlassButtonStyle({ prominent: true });
+  const draft = draftKey ? readGoalFormDraft(draftKey) : null;
+  const initial = draft ? { objective: draft.objective, limits: draft.limitsTouched ? draft.limits : undefined } : initialProp;
   const text = useNativeState(initial?.objective ?? '');
   const [objective, setObjective] = useState(initial?.objective ?? '');
   const [limits, setLimits] = useState<MobileGoalLimitsInput>(initial?.limits ?? { maxTurns: null, budgetTokens: null, noProgressLimit: 3 });
@@ -23,15 +26,21 @@ export function ContextSheetGoalCreateForm({ busy, disabled = false, disabledHin
   const patch = (value: Partial<MobileGoalLimitsInput>) => {
     setLimitsTouched(true);
     setLimits(current => ({ ...current, ...value }));
+    if (draftKey) writeGoalFormDraft(draftKey, { objective: text.get(), limits: { ...limits, ...value }, limitsTouched: true });
+  };
+  const changeObjective = (next: string) => {
+    setObjective(next);
+    if (draftKey) writeGoalFormDraft(draftKey, { objective: next, limits, limitsTouched });
   };
   const submit = () => {
     const value = text.get().trim();
     if (!value || busy || disabled) return;
     onSetGoal({ objective: value, ...(limitsTouched ? { limits } : {}) });
+    if (draftKey) clearGoalFormDraft(draftKey);
   };
   return <>
     <Section title={t('interaction.contextSheet.goalLabel')}>
-      <TextField text={text} onTextChange={setObjective} axis="vertical"
+      <TextField text={text} onTextChange={changeObjective} axis="vertical"
         placeholder={t('interaction.contextSheet.goalPlaceholder')}
         testID="contextSheet.goalObjectiveInput"
         modifiers={[lineLimit({ min: 3, max: 6 }), tint(colors.inputCaret), disable(busy), accessibilityLabel(t('interaction.contextSheet.goalObjectiveAccessibility'))]} />
@@ -82,7 +91,11 @@ function LimitPicker({ label, value, presets, busy, onChange, format = String, t
 export function ContextSheetGoalView(props: ContextSheetGoalViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const { goal, busy, error } = props;
+  const { goal, busy, error, draftKey } = props;
+  const hasGoal = goal != null;
+  useEffect(() => {
+    if (hasGoal && draftKey) clearGoalFormDraft(draftKey);
+  }, [draftKey, hasGoal]);
   if (!goal) return <ContextSheetGoalCreateForm {...props}
     initial={props.initial ?? (props.initialObjective ? { objective: props.initialObjective } : undefined)} />;
   const reason = goalReasonText(goal.lastReason);

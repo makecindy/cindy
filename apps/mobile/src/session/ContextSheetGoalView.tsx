@@ -1,5 +1,5 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, ChevronRight, ChevronsUpDown } from 'lucide-react-native';
 import {
@@ -17,6 +17,7 @@ import type {
   MobileGoalStatusPayload,
 } from '@cindy/maker-shared/device-link-contract';
 import { GOAL_STATUS_LABEL, goalReasonText, goalStatusLabel } from '@/session/goalStatusLabel';
+import { clearGoalFormDraft, readGoalFormDraft, writeGoalFormDraft } from '@/session/contextSheetGoalDraft';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
 const MAX_TURNS_PRESETS = [10, 20, 50, 100];
@@ -47,6 +48,7 @@ export interface ContextSheetGoalViewProps {
   onClearGoal: () => void;
   initialObjective?: string;
   initial?: { objective: string; limits?: MobileGoalLimitsInput };
+  draftKey?: string;
   testID?: string;
 }
 
@@ -61,7 +63,12 @@ export function ContextSheetGoalView({
   initialObjective,
   initial,
   testID,
+  draftKey,
 }: ContextSheetGoalViewProps) {
+  const hasGoal = goal != null;
+  useEffect(() => {
+    if (hasGoal && draftKey) clearGoalFormDraft(draftKey);
+  }, [draftKey, hasGoal]);
   return goal ? (
     <GoalStatusView
       busy={busy}
@@ -75,6 +82,7 @@ export function ContextSheetGoalView({
   ) : (
     <ContextSheetGoalCreateForm
       busy={busy}
+      draftKey={draftKey}
       error={error}
       initial={initial ?? (initialObjective ? { objective: initialObjective } : undefined)}
       onSetGoal={onSetGoal}
@@ -90,8 +98,9 @@ export function ContextSheetGoalCreateForm({
   error,
   onSetGoal,
   testID,
-  initial,
-}: Pick<ContextSheetGoalViewProps, 'busy' | 'error' | 'onSetGoal' | 'testID'> & {
+  draftKey,
+  initial: initialProp,
+}: Pick<ContextSheetGoalViewProps, 'busy' | 'draftKey' | 'error' | 'onSetGoal' | 'testID'> & {
   initial?: { objective: string; limits?: MobileGoalLimitsInput };
   disabled?: boolean;
   disabledHint?: string;
@@ -99,6 +108,10 @@ export function ContextSheetGoalCreateForm({
   const styles = useThemedStyles(makeGoalStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const draft = draftKey ? readGoalFormDraft(draftKey) : null;
+  const initial = draft
+    ? { objective: draft.objective, limits: draft.limitsTouched ? draft.limits : undefined }
+    : initialProp;
   const [objective, setObjective] = useState(initial?.objective ?? '');
   const [limits, setLimits] = useState<MobileGoalLimitsInput>(initial?.limits ?? DEFAULT_GOAL_LIMITS);
   const [limitsTouched, setLimitsTouched] = useState(initial?.limits != null);
@@ -107,12 +120,19 @@ export function ContextSheetGoalCreateForm({
   const patchLimits = (patch: Partial<MobileGoalLimitsInput>) => {
     setLimitsTouched(true);
     setLimits((current) => ({ ...current, ...patch }));
+    if (draftKey) writeGoalFormDraft(draftKey, { objective, limits: { ...limits, ...patch }, limitsTouched: true });
+  };
+
+  const changeObjective = (next: string) => {
+    setObjective(next);
+    if (draftKey) writeGoalFormDraft(draftKey, { objective: next, limits, limitsTouched });
   };
 
   const submit = () => {
     const trimmed = objective.trim();
     if (!trimmed || busy || disabled) return;
     onSetGoal({ objective: trimmed, ...(limitsTouched ? { limits } : {}) });
+    if (draftKey) clearGoalFormDraft(draftKey);
   };
 
   return (
@@ -122,7 +142,7 @@ export function ContextSheetGoalCreateForm({
         accessibilityLabel={t('interaction.contextSheet.goalObjectiveAccessibility')}
         editable={!busy}
         multiline
-        onChangeText={setObjective}
+        onChangeText={changeObjective}
         placeholder={t('interaction.contextSheet.goalPlaceholder')}
         placeholderTextColor={colors.textPlaceholder}
         selectionColor={colors.inputCaret}
