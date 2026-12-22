@@ -167,12 +167,6 @@ export async function resolveGuestAdoptionBeforeEnsure(
     };
   }
   if (resolution.kind === 'skipped') {
-    if (resolution.inspectErrorCode) {
-      createLogger('guestAdoption').warn('guest content inspection failed; skipping guest adoption', {
-        step: 'inspect',
-        code: resolution.inspectErrorCode,
-      });
-    }
     return { kind: 'handled' };
   }
   if (resolution.kind === 'adopted' && resolution.databaseCheckErrorCode) {

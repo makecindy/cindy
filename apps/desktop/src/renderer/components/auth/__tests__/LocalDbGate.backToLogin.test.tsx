@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   warn: vi.fn(),
   confirm: vi.fn(),
   runningSnapshot: new Map<string, { isRunning: boolean }>(),
+  getRunningSnapshot: vi.fn(),
   listSchedules: vi.fn(),
 }));
 
@@ -33,12 +34,8 @@ vi.mock('@/lib/logger', () => ({
 
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
-    getRunningSnapshot: () => mocks.runningSnapshot,
+    getRunningSnapshot: () => mocks.getRunningSnapshot(),
   },
-}));
-
-vi.mock('@/features/scheduler/lib/schedulerTransport', () => ({
-  listSchedulesOnDevice: (...args: unknown[]) => mocks.listSchedules(...args),
 }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
@@ -59,6 +56,7 @@ describe('LocalDbGate fatal recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.runningSnapshot.clear();
+    mocks.getRunningSnapshot.mockImplementation(() => mocks.runningSnapshot);
     mocks.listSchedules.mockResolvedValue([]);
     mocks.confirm.mockResolvedValue(true);
     mocks.exitLocalMode.mockRejectedValue(new Error('owner teardown failed'));
@@ -69,6 +67,11 @@ describe('LocalDbGate fatal recovery', () => {
           ready: false,
           error: { code: 'DB_INIT_FAILED', message: 'broken database' },
         }),
+      },
+      maker: {
+        schedule: {
+          list: mocks.listSchedules,
+        },
       },
       appReadyForBot: vi.fn().mockResolvedValue(undefined),
     };
@@ -149,5 +152,54 @@ describe('LocalDbGate fatal recovery', () => {
     fireEvent.click(button);
     await waitFor(() => expect(screen.getByText('login page')).toBeTruthy());
     expect(mocks.exitLocalMode).toHaveBeenCalledOnce();
+  });
+
+  it('leaves local mode immediately even when maker.schedule.list never resolves', async () => {
+    mocks.exitLocalMode.mockResolvedValue(undefined);
+    mocks.listSchedules.mockImplementation(() => new Promise(() => {}));
+
+    render(
+      <MemoryRouter initialEntries={['/app']}>
+        <Routes>
+          <Route path="/app" element={<LocalDbGate />}>
+            <Route index element={<div>main</div>} />
+          </Route>
+          <Route path="/login" element={<div>login page</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'back to login' }));
+
+    await waitFor(() => expect(screen.getByText('login page')).toBeTruthy(), { timeout: 300 });
+    expect(mocks.exitLocalMode).toHaveBeenCalledOnce();
+    expect(mocks.listSchedules).not.toHaveBeenCalled();
+  });
+
+  it('still leaves local mode when checking running tasks throws', async () => {
+    mocks.exitLocalMode.mockResolvedValue(undefined);
+    mocks.getRunningSnapshot.mockImplementation(() => {
+      throw new Error('store unavailable');
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app']}>
+        <Routes>
+          <Route path="/app" element={<LocalDbGate />}>
+            <Route index element={<div>main</div>} />
+          </Route>
+          <Route path="/login" element={<div>login page</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'back to login' }));
+
+    await waitFor(() => expect(screen.getByText('login page')).toBeTruthy(), { timeout: 300 });
+    expect(mocks.exitLocalMode).toHaveBeenCalledOnce();
+    expect(mocks.warn).toHaveBeenCalledWith(
+      'failed to check running tasks from local-db fatal screen',
+      expect.any(Error),
+    );
   });
 });

@@ -60,7 +60,7 @@ export type GuestAdoptionProgressListener = (
 
 export type GuestAdoptionResolution =
   | { kind: 'not-applicable' }
-  | { kind: 'skipped'; inspectErrorCode?: string }
+  | { kind: 'skipped' }
   | { kind: 'publication-recovery-failed'; code: string }
   | { kind: 'decision-required'; offer: GuestAdoptionOffer }
   | { kind: 'waiting' }
@@ -477,10 +477,8 @@ export async function resolveGuestAdoption(
   try {
     inspection = inspectAdoptionCandidate(deps, ownerId);
   } catch (error) {
-    if (decision) throw new GuestAdoptionStepError('inspect', guestAdoptionFailureCode(error));
     if (observe) return { kind: 'waiting' };
-    writeRecord(deps, ownerId, 'skipped');
-    return { kind: 'skipped', inspectErrorCode: guestAdoptionFailureCode(error) };
+    throw new GuestAdoptionStepError('inspect', guestAdoptionFailureCode(error));
   }
   if (inspection.kind === 'not-applicable') return { kind: 'not-applicable' };
   if (inspection.kind === 'skipped') {

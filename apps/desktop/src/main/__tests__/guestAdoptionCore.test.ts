@@ -553,16 +553,38 @@ describe('resolveGuestAdoption', () => {
     expect(guestAdoptionDefersNativeTransfer(deps, OWNER)).toBe(false);
   });
 
-  it('does not block startup when the guest data cannot be inspected', async () => {
-    const { deps } = harness({
+  it('surfaces inspection failures as retryable step errors without persisting skip or falling back to legacy', async () => {
+    let locked = true;
+    const { deps, records, files } = harness({
       readDbSummary: () => {
-        throw new Error('database disk image is malformed');
+        if (locked) throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+        return { tasks: 2, projects: 1, schedules: 0, partners: 0, customProviders: 0 };
       },
     });
-    await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toEqual({
-      kind: 'skipped',
-      inspectErrorCode: 'UNKNOWN',
+    await expect(resolveGuestAdoption(deps, OWNER, { observe: true })).resolves.toEqual({
+      kind: 'waiting',
     });
+    await expect(resolveGuestAdoption(deps, OWNER, undefined)).rejects.toMatchObject({
+      step: 'inspect',
+      code: 'SQLITE_BUSY',
+    });
+    expect(records.get(OWNER)).toBeUndefined();
+
+    locked = false;
+    await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toMatchObject({
+      kind: 'decision-required',
+      offer: { counts: { tasks: 2, projects: 1 } },
+    });
+
+    locked = true;
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'declined',
+    });
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.status).toBe('declined');
+    files.add(`/data/${OWNER}.db`);
+    deps.isOwnerDbOpen = () => true;
+    deps.isDbEmpty = () => false;
+    expect(guestAdoptionDefersNativeTransfer(deps, OWNER)).toBe(true);
   });
 
   it('lets the person opt out even when the guest content can no longer be read', async () => {
@@ -637,26 +659,6 @@ describe('resolveGuestAdoption', () => {
     targetMemoryWithoutGuestDb.deps.isOwnerDbOpen = () => true;
     targetMemoryWithoutGuestDb.deps.isDbEmpty = () => false;
     expect(guestAdoptionDefersNativeTransfer(targetMemoryWithoutGuestDb.deps, OWNER)).toBe(true);
-  });
-
-  it('skips with a safe error code instead of falling back to legacy adoption when inspection throws', async () => {
-    const { deps, records, files } = harness({
-      readDbSummary: () => {
-        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
-      },
-    });
-    await expect(resolveGuestAdoption(deps, OWNER, { observe: true })).resolves.toEqual({
-      kind: 'waiting',
-    });
-    await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toEqual({
-      kind: 'skipped',
-      inspectErrorCode: 'SQLITE_BUSY',
-    });
-    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.status).toBe('skipped');
-    files.add(`/data/${OWNER}.db`);
-    deps.isOwnerDbOpen = () => true;
-    deps.isDbEmpty = () => false;
-    expect(guestAdoptionDefersNativeTransfer(deps, OWNER)).toBe(true);
   });
 
   it('keeps copied memory files when memory-only adoption publishes an empty database and cleanup fails', async () => {

@@ -77,8 +77,9 @@ describe('guest adoption before ensure', () => {
     });
   });
 
-  it('treats skipped resolutions as handled and logs safe diagnostics without falling back to legacy', async () => {
+  it('treats skipped resolutions as handled and routes inspect errors to the retry or skip screen', async () => {
     logged.warn.mockClear();
+    logged.error.mockClear();
     const skippedQuiet = await resolveGuestAdoptionBeforeEnsure(
       'owner-a',
       migrationDeps,
@@ -89,18 +90,32 @@ describe('guest adoption before ensure', () => {
     expect(skippedQuiet).toEqual({ kind: 'handled' });
     expect(logged.warn).not.toHaveBeenCalled();
 
-    const skippedInspectFailure = await resolveGuestAdoptionBeforeEnsure(
+    const inspectFailed = await resolveGuestAdoptionBeforeEnsure(
       'owner-a',
       migrationDeps,
       undefined,
       () => undefined,
-      async () => ({ kind: 'skipped', inspectErrorCode: 'SQLITE_BUSY' }),
+      async () => {
+        throw new GuestAdoptionStepError('inspect', 'SQLITE_BUSY');
+      },
     );
-    expect(skippedInspectFailure).toEqual({ kind: 'handled' });
-    expect(logged.warn).toHaveBeenCalledWith(
-      'guest content inspection failed; skipping guest adoption',
+    expect(inspectFailed).toEqual({
+      kind: 'blocked',
+      result: { ready: false, error: { code: GUEST_ADOPTION_FAILED, message: GUEST_ADOPTION_FAILED_MESSAGE } },
+    });
+    expect(logged.error).toHaveBeenCalledWith(
+      'guest content adoption failed; waiting for retry or skip',
       { step: 'inspect', code: 'SQLITE_BUSY' },
     );
+
+    const skippedAfterFailure = await resolveGuestAdoptionBeforeEnsure(
+      'owner-a',
+      migrationDeps,
+      { accept: false },
+      () => undefined,
+      async () => ({ kind: 'declined' }),
+    );
+    expect(skippedAfterFailure).toEqual({ kind: 'handled' });
 
     logged.warn.mockClear();
     const escapedAdopted = await resolveGuestAdoptionBeforeEnsure(

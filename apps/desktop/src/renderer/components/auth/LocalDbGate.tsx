@@ -15,7 +15,7 @@ import { LocalDbFatalScreen } from '@/components/error/LocalDbFatalScreen';
 import { GuestAdoptionPrompt, type GuestAdoptionView } from '@/components/auth/GuestAdoptionPrompt';
 import { BetaRecoveryStartup } from '@/components/beta-recovery/BetaRecoveryHistory';
 import { useOptionalConfirmDialog, type ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
-import { checkAccountLeave } from '@/lib/accountLeaveNotice';
+import { hasLocalRunningTask, promptRunningTaskInterruption } from '@/lib/accountLeaveNotice';
 import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
@@ -329,10 +329,21 @@ export function LocalDbGate() {
           void (async () => {
             try {
               if (mode === 'local') {
-                const confirmLeave = confirmDialog
-                  ? (options: ConfirmOptions) => confirmDialog.confirm({ ...options, blocking: true })
-                  : undefined;
-                if ((await checkAccountLeave(confirmLeave, t, 'add-account')) === 'cancelled') return;
+                let cancelled = false;
+                try {
+                  if (await hasLocalRunningTask()) {
+                    if (!confirmDialog) {
+                      cancelled = true;
+                    } else {
+                      const confirmLeave = (options: ConfirmOptions) =>
+                        confirmDialog.confirm({ ...options, blocking: true });
+                      cancelled = !(await promptRunningTaskInterruption(confirmLeave, t));
+                    }
+                  }
+                } catch (err) {
+                  log.warn('failed to check running tasks from local-db fatal screen', err);
+                }
+                if (cancelled) return;
               }
               try {
                 await (mode === 'local' ? exitLocalMode() : logout());
@@ -340,8 +351,6 @@ export function LocalDbGate() {
                 log.warn('failed to leave the current session from local-db fatal screen', err);
               }
               navigate('/login', { replace: true });
-            } catch (err) {
-              log.warn('failed to check leave notice from local-db fatal screen', err);
             } finally {
               leavingFatalRef.current = false;
             }

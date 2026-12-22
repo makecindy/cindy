@@ -280,4 +280,26 @@ describe('LocalDbGate guest adoption', () => {
     expect(switched.api.localDb.ensureReady).toHaveBeenNthCalledWith(3, 'user-1');
     expect(screen.getByTestId('main-content')).toBeTruthy();
   });
+
+  it('re-inspects on retry after an inspect failure and lets skip enter the app cleanly', async () => {
+    const { api } = stubElectronApi();
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: false, error: { code: 'GUEST_ADOPTION_FAILED', message: 'fixture inspect failure' } })
+      .mockResolvedValueOnce({ ready: false, guestAdoption: OFFER })
+      .mockResolvedValueOnce({ ready: true });
+    renderGate();
+    await flushAsync();
+
+    expect(screen.getByText('localDbGate.guestAdoption.failedTitle')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.retry' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(2, 'user-1');
+    expect(screen.getByRole('button', { name: 'localDbGate.guestAdoption.accept' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.decline' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(3, 'user-1', undefined, { accept: false });
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
 });
