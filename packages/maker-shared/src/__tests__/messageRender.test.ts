@@ -618,7 +618,7 @@ describe('message render shared model', () => {
     ]);
     const update = { taskId: 'child', provider: 'acp', status: 'completed' } as const;
     const linked = buildMessageRenderItems([tool], {}, new Map([['t1', update]]));
-    expect(expectType(linked[0], 'work_group').children).toMatchObject([{ type: 'agent_task', update }]);
+    expect(linked).toMatchObject([{ type: 'agent_task', update }]);
   });
 
   it('renders a Task tool-call as an agent_task card linked to its live update by toolUseId', () => {
@@ -641,8 +641,8 @@ describe('message render shared model', () => {
       taskUpdates,
     );
 
-    expect(items.map((item) => item.type)).toEqual(['work_group']);
-    const task = expectType(expectType(items[0], 'work_group').children[0], 'agent_task');
+    expect(items.map((item) => item.type)).toEqual(['agent_task']);
+    const task = expectType(items[0], 'agent_task');
     expect(task.toolCall?.source.id).toBe('task-tool');
     expect(task.update?.status).toBe('completed');
     expect(task.update?.summary).toBe('Done auditing');
@@ -721,8 +721,8 @@ describe('message render shared model', () => {
       taskUpdates,
     );
 
-    expect(items.map((item) => item.type)).toEqual(['work_group']);
-    const task = expectType(expectType(items[0], 'work_group').children[0], 'agent_task');
+    expect(items.map((item) => item.type)).toEqual(['agent_task']);
+    const task = expectType(items[0], 'agent_task');
     expect(task.update?.usage?.totalTokens).toBe(500);
   });
 
@@ -936,7 +936,7 @@ describe('message render shared model', () => {
     expect(expectType(items[1], 'work_group').children.map((child) => child.type)).toEqual(['thinking']);
   });
 
-  it('folds a finished agent_task into the work group (update status or paired result both count)', () => {
+  it('keeps finished subagent cards surfaced while still folding finished local_bash tasks', () => {
     const build = (patch: {
       update?: AgentTaskUpdate;
       secondaryBody?: string;
@@ -967,14 +967,25 @@ describe('message render shared model', () => {
         status: 'completed',
       },
     });
-    expect(byUpdate.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
-    expect(expectType(byUpdate[1], 'work_group').children.map((child) => child.type)).toEqual(['agent_task']);
+    expect(byUpdate.map((item) => item.type)).toEqual(['message', 'agent_task', 'message']);
 
     const byResult = build({ secondaryBody: 'sub agent final report' });
-    expect(byResult.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
+    expect(byResult.map((item) => item.type)).toEqual(['message', 'agent_task', 'message']);
 
     const stillRunning = build({});
     expect(stillRunning.map((item) => item.type)).toEqual(['message', 'agent_task', 'message']);
+
+    const finishedBash = build({
+      update: {
+        provider: 'claude-code',
+        taskId: 'bash-done',
+        parentToolUseId: 'tu-done',
+        taskType: 'local_bash',
+        status: 'completed',
+      },
+    });
+    expect(finishedBash.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
+    expect(expectType(finishedBash[1], 'work_group').children.map((child) => child.type)).toEqual(['agent_task']);
   });
 
   it('formats work durations with the desktop convention', () => {

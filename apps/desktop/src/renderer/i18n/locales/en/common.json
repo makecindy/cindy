@@ -19336,7 +19336,18 @@
       "startedAt": "Started at {{time}}",
       "recentOutput": "Recent output · updated {{time}} ago",
       "noOutputYet": "No output yet",
-      "recentActivity": "Recent activity"
+      "recentActivity": "Recent activity",
+      "viewProcess": "View process",
+      "batch": {
+        "count_one": "{{count}} Subagent",
+        "count_other": "{{count}} Subagents",
+        "completedCount": "{{count}} completed",
+        "failedCount": "{{count}} failed",
+        "stoppedCount": "{{count}} stopped",
+        "expandAll": "Expand all",
+        "collapseAll": "Collapse",
+        "openPanel": "View in panel"
+      }
     },
     "planPill": {
       "step": "Step {{current}} of {{total}}",

@@ -19486,7 +19486,19 @@
       "recentOutput": "Saída recente · atualizada há {{time}}",
       "noOutputYet": "Nenhuma saída ainda",
       "toolUses_many": "{{count}} usos de ferramentas",
-      "recentActivity": "Atividade recente"
+      "recentActivity": "Atividade recente",
+      "viewProcess": "Ver processo",
+      "batch": {
+        "count_one": "{{count}} Subagent",
+        "count_other": "{{count}} Subagents",
+        "count_many": "{{count}} Subagents",
+        "completedCount": "{{count}} concluídos",
+        "failedCount": "{{count}} com falha",
+        "stoppedCount": "{{count}} interrompidos",
+        "expandAll": "Expandir tudo",
+        "collapseAll": "Recolher",
+        "openPanel": "Ver no painel"
+      }
     },
     "planPill": {
       "step": "Etapa {{current}} de {{total}}",

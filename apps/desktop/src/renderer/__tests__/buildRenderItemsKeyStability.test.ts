@@ -1824,17 +1824,15 @@ describe('groupWorkRuns — work-group collapsing', () => {
     expect(items.map((it) => it.type)).toEqual(['message', 'work_group', 'message']);
   });
 
-  it('folds agent task tool cards into the worked group before the final answer', () => {
+  it('keeps completed subagent task cards surfaced before the final answer', () => {
     const task = mkTool('task1', 'Agent', { description: 'Review auth flow', prompt: 'Check auth' });
     const items = build([mkUser('u1'), task, mkResult('r1', 'tu-task1', 'done'), mkAssistant('a1', 'ok')], false);
 
-    expect(items.map((it) => it.type)).toEqual(['message', 'work_group', 'message']);
-    const group = items[1] as Extract<RenderItem, { type: 'work_group' }>;
-    expect(group.key).toBe('work-task1');
-    expect(group.children.map((c) => c.type)).toEqual(['agent_task']);
+    expect(items.map((it) => it.type)).toEqual(['message', 'agent_task', 'message']);
+    expect(items[1]?.key).toBe('task-task1');
   });
 
-  it('folds orphan agent task updates into the worked group before the final answer', () => {
+  it('keeps completed orphan subagent updates surfaced while still folding finished local_bash tasks', () => {
     const updates = new Map([
       [
         'task-1',
@@ -1854,10 +1852,33 @@ describe('groupWorkRuns — work-group collapsing', () => {
       withTs(mkAssistant('a1', 'done'), '2026-06-24T00:00:05.000Z'),
     ], false, updates);
 
-    expect(items.map((it) => it.type)).toEqual(['message', 'work_group', 'message']);
-    const group = items[1] as Extract<RenderItem, { type: 'work_group' }>;
-    expect(group.key).toBe('work-task-1');
-    expect(group.children.map((c) => c.type)).toEqual(['agent_task']);
+    expect(items.map((it) => it.type)).toEqual(['message', 'agent_task', 'message']);
+    expect(items[1]?.key).toBe('task-update-task-1');
+
+    const bashCall = mkTool('b1', 'Bash', { command: 'pnpm test', run_in_background: true });
+    const bashUpdates = new Map([
+      [
+        'tu-b1',
+        {
+          provider: 'claude-code' as const,
+          taskId: 'bash-1',
+          parentToolUseId: 'tu-b1',
+          taskType: 'local_bash',
+          status: 'completed' as const,
+          title: 'pnpm test',
+          createdAt: '2026-06-24T00:00:02.000Z',
+          updatedAt: '2026-06-24T00:00:04.000Z',
+        },
+      ],
+    ]);
+    const bashItems = build([
+      withTs(mkUser('u1'), '2026-06-24T00:00:01.000Z'),
+      withTs(bashCall, '2026-06-24T00:00:02.000Z'),
+      withTs(mkAssistant('a1', 'done'), '2026-06-24T00:00:05.000Z'),
+    ], false, bashUpdates);
+    expect(bashItems.map((it) => it.type)).toEqual(['message', 'work_group', 'message']);
+    const group = bashItems[1] as Extract<RenderItem, { type: 'work_group' }>;
+    expect(group.children.some((c) => c.type === 'agent_task')).toBe(true);
   });
 
   it('folds the finished phase under a running summary and keeps the current text below it', () => {
