@@ -536,6 +536,7 @@ async function searchContentUntilUniqueSessions({
     excludeCleared: true,
     sessionActivityFromMs: activityCutoff,
     skipVector,
+    filterVisibleConversationHits: true,
     ftsPoolLimit: CONTENT_POOL_LIMIT + 1,
     vectorPoolLimit: CONTENT_POOL_LIMIT + 1,
     fusePoolLimit: CONTENT_POOL_LIMIT,

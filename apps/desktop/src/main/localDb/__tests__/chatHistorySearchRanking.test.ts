@@ -188,4 +188,27 @@ describe('history FTS ranking through production search', () => {
     expect(result.hits[0]?.messageId).toBe('exact-phrase');
     expect(result.hits[1]?.messageId).toBe('all-tokens');
   });
+
+  it('does not let hidden attachment phrase hits exhaust the visible conversation FTS pool', async () => {
+    for (let i = 0; i < 151; i++) {
+      const hidden = JSON.stringify({
+        text: 'Done.',
+        files: [{ name: `login error ${i}.log` }],
+      });
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(`hidden-phrase-${i}`, `hidden-phrase-${i}`, 'a', 'user', hidden, 5000 + i, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(`hidden-phrase-${i}`, 'a', 'user', cjkSeg(hidden));
+    }
+    add('visible-and', 'a', 'user', 2000, 'login worked but error occurred');
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'login error',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(result.hits.map(hit => hit.messageId)).toContain('visible-and');
+    expect(result.hits.some(hit => hit.messageId.startsWith('hidden-phrase-'))).toBe(false);
+  });
 });

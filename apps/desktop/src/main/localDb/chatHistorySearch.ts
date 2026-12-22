@@ -21,7 +21,12 @@ import {
   buildMessagesFtsPhrase,
   extractMessagesFtsTokens,
   extractSqlLowerLiteralUnderscoreTokens,
+  visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure';
+import {
+  normalizeConversationContentPreview,
+  visibleMessageTextForConversationSearch,
+} from './conversationSearch.pure';
 import { buildSnippetFromContent, SNIPPET_SOURCE_MAX_CHARS } from './cjkSeg';
 import { resolveStoredWorkingDirCandidates } from './workingDirHistoryFilter';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
@@ -73,6 +78,7 @@ interface SearchChatHistoryEngineArgs extends SearchChatHistoryArgs {
   excludeCleared?: boolean;
   sessionActivityFromMs?: number | null;
   skipVector?: boolean;
+  filterVisibleConversationHits?: boolean;
   ftsPoolLimit?: number;
   vectorPoolLimit?: number;
   fusePoolLimit?: number;
@@ -303,6 +309,7 @@ async function runFtsArm(
   pushStage(orMatch, underscoreLiterals.length > 0 && queryTokens.length === 1);
   const { clause, params } = buildFilterClause(args, workdirCandidates);
   const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
+  const filterVisible = args.filterVisibleConversationHits === true;
   try {
     const client = (readClient ?? getDbClient)();
     const collected: ArmRow[] = [];
@@ -310,12 +317,15 @@ async function runFtsArm(
     for (const stage of stages) {
       if (collected.length >= limit) break;
       const literalClause = stage.requiredLiterals.map(() => 'AND instr(lower(m.content), ?) > 0').join('\n       ');
+      const extraSelect = filterVisible
+        ? ',\n           m.agent_meta  AS agentMeta,\n           length(m.content) AS contentLength'
+        : '';
       const sql = `
     SELECT m.id          AS messageId,
            m.session_id  AS sessionId,
            m.role        AS role,
            m.created_at  AS createdAt,
-           substr(m.content, 1, ?) AS content
+           substr(m.content, 1, ?) AS content${extraSelect}
       FROM messages_fts
       JOIN messages m ON m.id = messages_fts.message_id
       JOIN sessions s ON s.id = m.session_id
@@ -331,10 +341,24 @@ async function runFtsArm(
         role: string;
         createdAt: number;
         content: string;
+        agentMeta?: string | null;
+        contentLength?: number;
       }>(sql, [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...stage.requiredLiterals, limit]);
       for (const r of rows) {
         if (seen.has(r.messageId)) continue;
         seen.add(r.messageId);
+        if (filterVisible && (r.contentLength ?? 0) <= SNIPPET_SOURCE_MAX_CHARS) {
+          const preview = normalizeConversationContentPreview(r.role, r.content, args.query, 180, r.agentMeta);
+          if (
+            !preview.keywordMatchedVisibleText &&
+            !visibleTextMatchesMessagesFtsQuery(
+              visibleMessageTextForConversationSearch(r.role, r.content, r.agentMeta),
+              args.query,
+            )
+          ) {
+            continue;
+          }
+        }
         collected.push({
           messageId: r.messageId,
           sessionId: r.sessionId,
