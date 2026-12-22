@@ -360,6 +360,90 @@ describe('foreground reads without a network transition', () => {
     capped.dispose();
   });
 
+  it('keeps ownership with the latest page sync across overlapping reads, pushes and a new cellular window', async () => {
+    const gate = createLowPriorityReadGate();
+    gate.noteTaskFocus('visible', yes, no);
+    const early = gate.captureLatestRead()!;
+    const stale = gate.beginTaskSync('visible', yes)!;
+    const start = vi.fn(async () => 1);
+    const list = gate.run(null, start, prs);
+    gate.notePeerPush(prs.deviceId);
+    await vi.advanceTimersByTimeAsync(1_000);
+    gate.notePeerPush(prs.deviceId);
+    const sync = gate.beginTaskSync('visible', yes)!;
+    gate.noteTaskFocus('visible', yes, no);
+    early();
+    stale();
+    gate.captureLatestRead()?.();
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(start).not.toHaveBeenCalled();
+    gate.beginCellularRecovery(yes);
+    sync.sending();
+    gate.beginCellularRecovery(yes);
+    sync();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(start).not.toHaveBeenCalled();
+    const retry = gate.beginTaskSync('visible', yes)!;
+    retry(false);
+    retry();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(start).not.toHaveBeenCalled();
+    gate.beginTaskSync('visible', yes)!();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(list).resolves.toBe(1);
+    gate.dispose();
+  });
+
+  it('limits even a late large list to 40 seconds from sync start and accepts the next recovery', async () => {
+    const summary = vi.fn();
+    const gate = createLowPriorityReadGate(undefined, undefined, Date.now, summary);
+    const late = gate.beginTaskSync('visible', yes)!;
+    await vi.advanceTimersByTimeAsync(39_700);
+    const start = vi.fn(async () => 1);
+    const list = gate.run('pr', start, prs);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(list).resolves.toBe(1);
+    expect(summary).toHaveBeenCalledExactlyOnceWith({ trigger: 'task-sync', heldReads: 1, durationMs: 300, releasedBy: 'deadline' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    gate.beginCellularRecovery(yes);
+    const next = gate.run(null, start, groups);
+    late();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(start).toHaveBeenCalledOnce();
+    gate.captureLatestRead()!();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(next).resolves.toBe(1);
+    gate.dispose();
+  });
+
+  it('reports each pause once, counts coalesced requests once and excludes small polls allowed during the extension', async () => {
+    const summary = vi.fn();
+    const gate = createLowPriorityReadGate(undefined, undefined, Date.now, summary);
+    let current = true;
+    const ready = gate.beginTaskSync('visible', () => current)!;
+    const read = vi.fn(async () => 1);
+    const lists = [gate.run('pr', read, prs), gate.run('pr', read, prs), gate.run(null, read, groups)];
+    await vi.advanceTimersByTimeAsync(15_000);
+    await expect(gate.run(null, async () => 'poll')).resolves.toBe('poll');
+    current = false;
+    ready();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await Promise.all(lists);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(summary).toHaveBeenCalledExactlyOnceWith({ trigger: 'task-sync', heldReads: 2, durationMs: 15_500, releasedBy: 'inactive' });
+    gate.beginTaskRecovery();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(summary).toHaveBeenLastCalledWith({ trigger: 'foreground', heldReads: 0, durationMs: 2_000, releasedBy: 'deadline' });
+    gate.beginCellularRecovery(yes);
+    gate.dispose();
+    gate.dispose();
+    expect(summary).toHaveBeenCalledTimes(3);
+    expect(summary).toHaveBeenLastCalledWith({ trigger: 'cellular', heldReads: 0, durationMs: 0, releasedBy: 'disposed' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('keeps a pending read protected across a focus change and ignores stale, repeated and failed completions', async () => {
     const gate = createLowPriorityReadGate();
     gate.noteTaskFocus('first', yes, no);

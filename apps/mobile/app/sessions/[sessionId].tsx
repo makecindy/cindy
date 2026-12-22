@@ -1439,6 +1439,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     readDeviceList,
     holdBackgroundConnection,
     recoverWaitingPeer,
+    beginTaskSync,
     invoke,
     openLink,
     reopenLink,
@@ -4618,6 +4619,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const snapshot = historyView.view.getSnapshot();
         if (snapshot.ready && snapshot.stale && !snapshot.loading && !snapshot.error && historyView.view.isActive()
           && newest > historyViewEndMs(snapshot)) {
+          finishTaskSync?.sending();
           earlyPage = historyView.view.refreshLatest();
         }
       };
@@ -4670,6 +4672,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return { projection, authorityEpochAtStart };
     };
     if (syncRun.isStale()) return;
+    const finishTaskSync = beginTaskSync?.(deviceId, sessionId);
     const operationErrorAtSyncStart = operationErrorRef.current;
     setLoading(true);
     try {
@@ -4685,6 +4688,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const pushRefresh = notificationResponse !== null
         && syncedNotificationResponseRef.current !== notificationResponse;
       let usedHistoryView = false;
+      if (!earlyPage || ackAtReadStart !== null) finishTaskSync?.sending();
       const messageRead = syncSessionMessageWindow({
         historyConfirmation: {
           key: subscriptionIdentityAtStart,
@@ -4692,7 +4696,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           generation: readAckGateGenAtStart,
           generationRef: readAckGateGenRef,
           source: () => usedHistoryView ? 'outline' : 'raw',
-          commit: setMessageHistoryRead,
+          commit: (receipt) => {
+            setMessageHistoryRead(receipt);
+            finishTaskSync?.();
+          },
         },
         readMetadata: () => retryRead(fetchSessionMetadata),
         isReopen,
@@ -4825,9 +4832,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         throw err;
       }
     } finally {
+      finishTaskSync?.(false);
       if (!syncRun.isStale() && messageAuthorityCurrent()) setLoading(false);
     }
-  }, [deviceId, deviceName, exitQuestionReading, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
+  }, [beginTaskSync, deviceId, deviceName, exitQuestionReading, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
   const remoteSyncContextKey = JSON.stringify([
     deviceId,
     sessionId,

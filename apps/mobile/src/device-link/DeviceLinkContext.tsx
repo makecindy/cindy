@@ -334,7 +334,7 @@ import { meterDeviceLinkInvokes, recordDeviceLinkPush } from '@/debug/deviceLink
 import { decodeDeflateRawBase64TextBounded, decodeGzipBase64TextBounded } from '@/utils/gzipBase64';
 import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
 import { isFocusedRecoverySession, isRecoveringTaskScreen, subscribeRecoveryFocus } from './foregroundRecovery';
-import { createLowPriorityReadGate, isLowPriorityRead, type LowPriorityReadGate } from './lowPriorityReadGate';
+import { createLowPriorityReadGate, isLowPriorityRead, type LatestReadHandle, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { createReadInvokeDeduplicator, isDeduplicatedReadInvoke, type ReadInvokeDeduplicator } from './readInvokeDeduplicator';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
@@ -442,6 +442,7 @@ export interface DeviceLinkContextValue {
   readDeviceList(options?: { fresh?: boolean }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
     accountDirectory?: true;
     displayBudget?: { remainingMs: number } }>;
+  beginTaskSync?(deviceId: string, sessionId: string): LatestReadHandle | undefined;
   openLink(deviceId: string): Promise<LinkAcceptPayload>;
   reopenLink(deviceId: string): Promise<LinkAcceptPayload>;
   recoverWaitingPeer(deviceId: string): Promise<boolean>;
@@ -471,7 +472,11 @@ const lowPriorityReadGates = new WeakMap<PeerLinks, LowPriorityReadGate>();
 function lowPriorityReadGateFor(client: PeerLinks): LowPriorityReadGate {
   let gate = lowPriorityReadGates.get(client);
   if (!gate) {
-    gate = createLowPriorityReadGate();
+    gate = createLowPriorityReadGate(undefined, undefined, Date.now, summary => {
+      mobileDebugLog('debug', 'recovery', 'background read protection ended', {
+        ...summary, appVersion: mobileRuntimeIdentity().version,
+      });
+    });
     lowPriorityReadGates.set(client, gate);
   }
   return gate;
@@ -2540,10 +2545,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       void rehydrate(deviceId);
     });
 
-    const offRecoveryFocus = subscribeRecoveryFocus(deviceId => {
+    const offRecoveryFocus = subscribeRecoveryFocus((deviceId, sessionId) => {
       if (getEffectiveAppState() !== 'active' || !scopeCurrent()) return;
       lowPriorityReadGateFor(client).noteTaskFocus(deviceId,
-        () => getEffectiveAppState() === 'active' && isRecoveringTaskScreen(),
+        () => getEffectiveAppState() === 'active' && isFocusedRecoverySession(sessionId, deviceId),
         () => openLinkInFlightRef.current.get(deviceId)?.pending === true);
       if (!unresponsiveDevicesStore.has(deviceId) || isScopedPeer(deviceId) || !canUsePeerData(client, deviceId) || revokedDevicesStore.has(deviceId)
         || localNetworkStore.getSnapshot().status === 'unavailable'
@@ -3221,6 +3226,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const beginTaskSync = useCallback((deviceId: string, sessionId: string) => {
+    const client = clientRef.current;
+    if (!client) return;
+    return lowPriorityReadGateFor(client).beginTaskSync(deviceId, () =>
+      clientRef.current === client && getEffectiveAppState() === 'active' && isFocusedRecoverySession(sessionId, deviceId));
+  }, []);
+
   const actionsValue = useMemo<DeviceLinkActionsValue>(() => ({
     beginBackgroundTransition,
     holdBackgroundConnection,
@@ -3232,6 +3244,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPresenceSnapshots,
     getDevicePresenceEpoch,
     readDeviceList,
+    beginTaskSync,
     openLink,
     recoverWaitingPeer,
     reopenLink,
@@ -3255,6 +3268,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPresenceSnapshots,
     getDevicePresenceEpoch,
     readDeviceList,
+    beginTaskSync,
     openLink,
     recoverWaitingPeer,
     reopenLink,

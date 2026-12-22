@@ -68,6 +68,8 @@ import { useMobileMakerTransport } from '../device-link/useMobileMakerTransport'
 import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { createMobileMakerTransport, type MobileMakerTransport } from '../device-link/mobileMakerTransport';
 import { focusRecoverySession } from '../device-link/foregroundRecovery';
+import { mobileDebugLog } from '../debug/mobileDebugLog';
+import { mobileRuntimeIdentity } from '../debug/mobileRuntimeIdentity';
 import { acquireDeviceSendSlot, resetDeviceResponsivenessTracking, settleDeviceSend, unresponsiveDevicesStore } from '../device-link/unresponsiveDevicesStore';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { localNetworkStore, type NetworkState } from '../device-link/localNetworkStatus';
@@ -2382,6 +2384,70 @@ describe('Provider shared-task relay compatibility', () => {
 });
 
 describe('Provider network recovery priority', () => {
+  it('holds background reads until the focused screen commits, logging only summary fields and the app version', async () => {
+    vi.useFakeTimers();
+    const release = focusRecoverySession('host', 'visible');
+    const client = transport.clients[0]!;
+    const channel = 'git-context:pr-refs:list-all';
+    const requested = () => client.invoke.mock.calls.some(([, payload]) => payload.channel === channel);
+    client.openLink.mockResolvedValue(accepted(supported));
+    vi.mocked(mobileDebugLog).mockClear();
+    try {
+      expect(context.beginTaskSync?.('host', 'elsewhere')).toBeUndefined();
+      expect(context.beginTaskSync?.('other', 'visible')).toBeUndefined();
+      const finish = context.beginTaskSync!('host', 'visible')!;
+      let list!: Promise<unknown>;
+      await act(async () => {
+        list = context.invoke('other', channel);
+        await context.openLink('host');
+        await vi.advanceTimersByTimeAsync(8_000);
+        await context.invoke('host', historyChannel, ['visible', {}]);
+        await vi.advanceTimersByTimeAsync(1_200);
+      });
+      expect(requested()).toBe(false);
+      await act(async () => {
+        finish();
+        finish();
+        await vi.advanceTimersByTimeAsync(249);
+      });
+      expect(requested()).toBe(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); await list; });
+      expect(requested()).toBe(true);
+      const records = vi.mocked(mobileDebugLog).mock.calls.filter(call => call[2] === 'background read protection ended');
+      expect(records).toEqual([['debug', 'recovery', 'background read protection ended', {
+        trigger: 'task-sync', heldReads: 1, durationMs: 9_450, releasedBy: 'latest', appVersion: mobileRuntimeIdentity().version,
+      }]]);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores the previous screen on the same computer while its replacement waits for the subscription', async () => {
+    vi.useFakeTimers();
+    const leaveFirst = focusRecoverySession('host', 'first');
+    const first = context.beginTaskSync!('host', 'first')!;
+    const leaveSecond = focusRecoverySession('host', 'second');
+    leaveFirst();
+    const channel = 'git-context:pr-refs:list-all';
+    const requested = () => transport.clients[0]!.invoke.mock.calls.some(([, payload]) => payload.channel === channel);
+    try {
+      const list = context.invoke('other', channel);
+      first();
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(requested()).toBe(false);
+      const second = context.beginTaskSync!('host', 'second')!;
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(requested()).toBe(false);
+      second();
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); await list; });
+      expect(requested()).toBe(true);
+    } finally {
+      leaveSecond();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['early', 'late'] as const)('protects a %s task open through a pending handshake without a network event', async timing => {
     vi.useFakeTimers();
     let unfocus = () => {};

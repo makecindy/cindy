@@ -1,8 +1,8 @@
 let focused: { deviceId: string; sessionId: string } | undefined;
 
-const focusListeners = new Set<(deviceId: string) => void>();
+const focusListeners = new Set<(deviceId: string, sessionId: string) => void>();
 
-export function subscribeRecoveryFocus(listener: (deviceId: string) => void): () => void {
+export function subscribeRecoveryFocus(listener: (deviceId: string, sessionId: string) => void): () => void {
   focusListeners.add(listener);
   return () => { focusListeners.delete(listener); };
 }
@@ -10,7 +10,7 @@ export function subscribeRecoveryFocus(listener: (deviceId: string) => void): ()
 export function focusRecoverySession(deviceId: string, sessionId: string): () => void {
   const next = { deviceId, sessionId };
   focused = next;
-  if (deviceId && sessionId) for (const listener of focusListeners) listener(deviceId);
+  if (deviceId && sessionId) for (const listener of focusListeners) listener(deviceId, sessionId);
   return () => { if (focused === next) focused = undefined; };
 }
 

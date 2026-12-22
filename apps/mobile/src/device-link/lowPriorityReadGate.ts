@@ -43,7 +43,8 @@ interface TaskFocus {
   deviceId: string;
   until: number;
   isCurrent: () => boolean;
-  isOpening: () => boolean;
+  isOpening?: () => boolean;
+  pageSync?: boolean;
   pendingReads: number;
   served?: boolean;
   other?: { id: string; at: number };
@@ -76,7 +77,15 @@ interface QueuedRead {
 
 export type LatestReadHandle = ((success?: boolean) => void) & { sending(): void };
 
+interface ReadProtectionSummary {
+  trigger: 'foreground' | 'cellular' | 'focus' | 'task-sync';
+  heldReads: number;
+  durationMs: number;
+  releasedBy: 'latest' | 'inactive' | 'idle' | 'deadline' | 'disposed';
+}
+
 export interface LowPriorityReadGate {
+  beginTaskSync(deviceId: string, isCurrent: () => boolean): LatestReadHandle | undefined;
   beginTaskRecovery(): void;
   beginCellularRecovery(hasFocusedTask: () => boolean): void;
   noteTaskFocus(deviceId: string, isCurrent: () => boolean, isOpening: () => boolean): void;
@@ -90,6 +99,7 @@ export function createLowPriorityReadGate(
   maxActive = LOW_PRIORITY_READ_MAX_ACTIVE,
   waitLimitMs?: number,
   now: () => number = Date.now,
+  onProtectionEnd?: (summary: ReadProtectionSummary) => void,
 ): LowPriorityReadGate {
   const maxWaitMs = waitLimitMs ?? LOW_PRIORITY_READ_MAX_WAIT_MS;
   const bulkWaitMs = waitLimitMs ?? LOW_PRIORITY_READ_MAX_WAIT_MS + FOCUS_WINDOW_MS;
@@ -115,6 +125,16 @@ export function createLowPriorityReadGate(
   let pacedUntil = 0;
   let collecting: QueuedRead | undefined;
   let lastPush = -Infinity;
+  let protection: { trigger: ReadProtectionSummary['trigger']; heldReads: number; startedAt: number } | undefined;
+  const startProtection = (trigger: ReadProtectionSummary['trigger']) => {
+    protection ??= { trigger, startedAt: now(), heldReads: queue.length };
+  };
+  const endProtection = (releasedBy: ReadProtectionSummary['releasedBy']) => {
+    if (!protection) return;
+    const { trigger, startedAt, heldReads } = protection;
+    protection = undefined;
+    onProtectionEnd?.({ trigger, heldReads, durationMs: Math.max(0, now() - startedAt), releasedBy });
+  };
 
   const expiredError = () => new DeviceLinkError('BACKPRESSURE', 'low-priority read waited too long for a slot');
   const leaveQueue = (read: QueuedRead) => {
@@ -194,13 +214,27 @@ export function createLowPriorityReadGate(
     drain();
   };
 
+  const pendingWork = (task: TaskFocus) => task.pageSync
+    ? now() < task.until : task.isOpening?.() || task.pendingReads > 0;
+  const waitingForTask = () => !!focus && focus.isCurrent() && (now() < focus.until || pendingWork(focus));
+  const clearExpiredSync = () => {
+    if (focus?.pageSync && (!focus.isCurrent() || now() >= focus.until)) focus = undefined;
+  };
+  const resume = (reason: ReadProtectionSummary['releasedBy']) => {
+    clearExpiredSync();
+    endProtection(reason);
+    ramp();
+  };
   const protect = (isCurrent: () => boolean, cellular: boolean) => {
     if (disposed) return;
+    clearExpiredSync();
+    const trigger = cellular ? 'cellular' : focus?.pageSync ? 'task-sync' : 'focus';
     if (hold) {
-      if (cellular && !hold.cellular) hold = { ...hold, cellular: true, isCurrent };
+      if (cellular && (!hold.cellular || focus?.pageSync)) hold = { ...hold, cellular: true, isCurrent };
       const remaining = hold.until - now();
       if ((hold.releasing || limit > 0) && remaining > 0 && (focus?.isCurrent() || cellular)) {
         clearTimeout(recoveryTimer);
+        startProtection(trigger);
         hold.releasing = false;
         limit = 0;
         recoveryTimer = setTimeout(hold.check, Math.min(remaining, FOCUS_WINDOW_MS));
@@ -209,20 +243,23 @@ export function createLowPriorityReadGate(
     }
     const earliestExpiry = queue.reduce((earliest, read) => Math.min(earliest, read.expiresAt), Infinity);
     const reserve = Math.min(Math.ceil(maxWaitMs / 10), (Math.min(queue.length, maxActive) + 1) * RAMP_STEP_MS);
-    const holdMs = Math.min(MAX_HOLD_MS, Math.floor(maxWaitMs * 0.9), earliestExpiry - now() - reserve);
+    const pendingUntil = Math.min(now() + PENDING_TASK_HOLD_MS, focus?.pageSync ? focus.until : Infinity);
+    const holdMs = Math.min(MAX_HOLD_MS, Math.floor(maxWaitMs * 0.9), earliestExpiry - now() - reserve, pendingUntil - now());
     if (holdMs <= 0) return;
     clearBatch();
     clearTimeout(recoveryTimer);
-    const pendingUntil = now() + PENDING_TASK_HOLD_MS;
+    startProtection(trigger);
     let lastPending = -Infinity;
     limit = 0;
     const check = () => {
       if (!hold) return;
-      const pending = focus?.isCurrent() && (focus.isOpening() || focus.pendingReads > 0);
+      const current = focus?.isCurrent() === true;
+      const pending = !!focus && current && pendingWork(focus);
       if (pending) lastPending = now();
-      const betweenAttempts = hold.extended && !hold.cellular && focus?.isCurrent() && now() - lastPending < FOCUS_WINDOW_MS;
-      if (!betweenAttempts && (!hold.isCurrent() || (hold.extended && !pending))) {
-        ramp();
+      const betweenAttempts = hold.extended && !hold.cellular && !focus?.pageSync && current && now() - lastPending < FOCUS_WINDOW_MS;
+      const waiting = focus?.pageSync ? pending : hold.isCurrent() && (!hold.extended || pending);
+      if (!waiting && !betweenAttempts) {
+        resume(now() >= hold.until ? 'deadline' : current ? 'idle' : 'inactive');
         return;
       }
       if (now() >= hold.until && !hold.extended && waitLimitMs === undefined && pending && now() < pendingUntil) {
@@ -234,15 +271,13 @@ export function createLowPriorityReadGate(
         drain();
       }
       const remaining = hold.until - now();
-      if (remaining <= 0) ramp();
+      if (remaining <= 0) resume('deadline');
       else recoveryTimer = setTimeout(check, Math.min(remaining, 1_000));
     };
     hold = { until: now() + holdMs, isCurrent, cellular, check };
     recoveryTimer = setTimeout(check, Math.min(holdMs, FOCUS_WINDOW_MS));
   };
 
-  const waitingForTask = () => !!focus && focus.isCurrent()
-    && (now() < focus.until || focus.isOpening() || focus.pendingReads > 0);
   const protectFocus = () => {
     if (!waitingForTask()) return;
     if (queue.some(read => read.bulk && read.bulk.deviceId !== focus?.deviceId)) {
@@ -274,9 +309,37 @@ export function createLowPriorityReadGate(
     }, grace);
   };
 
+  const trackLatestRead = () => {
+    let window = hold;
+    const opened = focus;
+    if (!window && !opened) return;
+    if (opened) opened.pendingReads += 1;
+    let settled = false;
+    const finish = (success = true) => {
+      if (settled) return;
+      settled = true;
+      const superseded = !!hold && hold !== window && (hold.cellular || !opened);
+      if (opened) {
+        opened.pendingReads -= 1;
+        opened.served ||= success && !superseded;
+      }
+      if (focus !== opened || (opened && !opened.isCurrent())) return;
+      if (opened ? opened.pendingReads > 0 || !opened.served : !success) return;
+      if (superseded) return;
+      focus = undefined;
+      if (!hold || limit !== 0) return;
+      clearTimeout(recoveryTimer);
+      hold.releasing = true;
+      recoveryTimer = setTimeout(() => resume('latest'), Math.max(0, Math.min(RAMP_STEP_MS, hold.until - now())));
+    };
+    finish.sending = () => { window = hold; };
+    return finish;
+  };
+
   return {
     dispose() {
       disposed = true;
+      endProtection('disposed');
       clearTimeout(recoveryTimer);
       recoveryTimer = undefined;
       clearBatch();
@@ -289,11 +352,13 @@ export function createLowPriorityReadGate(
     },
     beginTaskRecovery() {
       if (disposed || recoveryTimer !== undefined) return;
+      startProtection('foreground');
       clearBatch();
       limit = 0;
       recoveryTimer = setTimeout(() => {
         recoveryTimer = undefined;
         limit = maxActive;
+        endProtection('deadline');
         drain();
       }, Math.min(2_000, Math.floor(maxWaitMs / 2)));
     },
@@ -302,6 +367,8 @@ export function createLowPriorityReadGate(
     },
     noteTaskFocus(deviceId, isCurrent, isOpening) {
       if (disposed) return;
+      clearExpiredSync();
+      if (focus?.pageSync && focus.deviceId === deviceId) return;
       const until = now() + FOCUS_WINDOW_MS;
       if (focus && focus.deviceId === deviceId && focus.isCurrent()) {
         focus.until = until;
@@ -316,7 +383,7 @@ export function createLowPriorityReadGate(
     },
     notePeerPush(deviceId) {
       lastPush = now();
-      if (!hold || hold.cellular || hold.borrowed || !focus || limit !== 0) return;
+      if (!hold || hold.cellular || hold.borrowed || !focus || focus.pageSync || limit !== 0) return;
       if (deviceId === focus.deviceId) {
         focus.other = undefined;
         return;
@@ -330,31 +397,16 @@ export function createLowPriorityReadGate(
         dispatch(queue.splice(index, 1)[0]!);
       }
     },
+    beginTaskSync(deviceId, isCurrent) {
+      if (disposed || !isCurrent()) return;
+      focus = { deviceId, isCurrent, pageSync: true, until: now() + PENDING_TASK_HOLD_MS, pendingReads: 0 };
+      protectFocus();
+      return trackLatestRead();
+    },
     captureLatestRead() {
-      let window = hold;
-      const opened = focus;
-      if (!window && !opened) return;
-      if (opened) opened.pendingReads += 1;
-      let settled = false;
-      const finish = (success = true) => {
-        if (settled) return;
-        settled = true;
-        const superseded = !!hold && hold !== window && (hold.cellular || !opened);
-        if (opened) {
-          opened.pendingReads -= 1;
-          opened.served ||= success && !superseded;
-        }
-        if (focus !== opened) return;
-        if (opened ? opened.pendingReads > 0 || !opened.served : !success) return;
-        if (superseded) return;
-        focus = undefined;
-        if (!hold || limit !== 0) return;
-        clearTimeout(recoveryTimer);
-        hold.releasing = true;
-        recoveryTimer = setTimeout(ramp, Math.max(0, Math.min(RAMP_STEP_MS, hold.until - now())));
-      };
-      finish.sending = () => { window = hold; };
-      return finish;
+      clearExpiredSync();
+      if (focus?.pageSync) return;
+      return trackLatestRead();
     },
     run<T>(key: string | null, task: () => Promise<T>, source?: ReadSource): Promise<T> {
       if (disposed) return Promise.reject(closedError());
@@ -374,6 +426,7 @@ export function createLowPriorityReadGate(
         const waitMs = bulk ? bulkWaitMs : maxWaitMs;
         const read: QueuedRead = { key, task, bulk, enqueuedAt, expiresAt: enqueuedAt + waitMs, expiry: undefined, waiters: [waiter] };
         read.expiry = setTimeout(() => expire(read), waitMs);
+        if (protection && (!hold?.extended || bulk)) protection.heldReads += 1;
         queue.push(read);
         if (key !== null) queuedByKey.set(key, read);
         if (bulk) {
