@@ -1268,4 +1268,145 @@ describe('Remote plugin call Astra P0/P1 hardening regressions', () => {
       response: { ok: false, errorCode: 'PAYLOAD_TOO_LARGE' },
     });
   });
+
+  it('recovers revokedByRemote only after a verified authorize/authorized nonce challenge-response while ignoring stale frames', async () => {
+    const dirA = await makePluginDir('recover-a');
+    const pluginA = makePlugin(dirA, { manifest: { ...makePlugin(dirA).manifest, name: 'A-Feishu' } });
+
+    const aRevokedControllers = new Set<string>();
+    const bRevokedByRemote = new Set<string>();
+    let bPeerAccessRevision = 0;
+    let bRemoteControlEnabled = false;
+    let clock = 10_000;
+
+    let serviceA!: RemotePluginCallService;
+    let serviceB!: RemotePluginCallService;
+
+    const fixtureA = createGatewayFixture({
+      ghosts: [pluginA],
+      getRemoteService: () => serviceA,
+    });
+    const fixtureB = createGatewayFixture({
+      ghosts: [],
+      getRemoteService: () => serviceB,
+      captureCaller: () => ({ allowed: true, assertCurrent: () => {} }),
+    });
+
+    serviceA = createRemotePluginCallService({
+      isPeerEligible: (peer) => peer === 'dev-b' && bRemoteControlEnabled && !aRevokedControllers.has(peer),
+      canAcceptInboundFrom: (peer) => peer === 'dev-b' && !aRevokedControllers.has(peer),
+      listOnlinePeerIds: () => ['dev-b'],
+      sendPush: (_to, ch, payload) => {
+        if (ch === REMOTE_PLUGIN_CATALOG_CHANNEL) serviceB.handleCatalogPush('dev-a', payload);
+      },
+      invokePeer: async () => ({ ok: false }),
+      listLocalReadyPlugins: () => fixtureA.gateway.listLocalReadyPluginSnapshots(),
+      readRemoteGhostManual: (req) => fixtureA.gateway.readRemoteGhostManual(req),
+      executeRemoteGhostCall: (req) => fixtureA.gateway.executeRemoteGhostCall(req),
+      now: () => clock,
+    });
+
+    serviceB = createRemotePluginCallService({
+      getPeerStatus: (peer) => {
+        if (peer !== 'dev-a') return 'offline';
+        return bRevokedByRemote.has(peer) ? 'revoked' : 'eligible';
+      },
+      isPeerEligible: (peer) => peer === 'dev-a' && !bRevokedByRemote.has(peer),
+      canRecoverRevokedPeer: (peer) => peer === 'dev-a' && bRevokedByRemote.has(peer),
+      onPeerRemoteAccessRestored: (peer) => {
+        if (bRevokedByRemote.delete(peer)) bPeerAccessRevision += 1;
+      },
+      canAcceptInboundFrom: (peer) => peer === 'dev-a' && bRemoteControlEnabled,
+      listOnlinePeerIds: () => ['dev-a'],
+      sendPush: (_to, ch, payload) => {
+        if (ch === REMOTE_PLUGIN_CATALOG_CHANNEL) serviceA.handleCatalogPush('dev-b', payload);
+      },
+      invokePeer: async (_to, _ch, args) => serviceA.handleInvoke('dev-b', args[0]),
+      listLocalReadyPlugins: async () => [],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'INTERNAL', message: 'unused' }),
+      now: () => clock,
+    });
+
+    serviceB.onPeerOnline('dev-a');
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    expect(serviceB.isPeerSupported('dev-a')).toBe(true);
+    expect(serviceB.catalogStore.listAll('dev-a')).toHaveLength(1);
+
+    aRevokedControllers.add('dev-b');
+    serviceA.onPeerRevoked('dev-b');
+    bRevokedByRemote.add('dev-a');
+    serviceB.onPeerRevoked('dev-a');
+    expect(serviceB.isPeerSupported('dev-a')).toBe(false);
+    expect(serviceB.catalogStore.listAll('dev-a')).toHaveLength(0);
+
+    serviceB.handleCatalogPush('dev-a', { version: 1, kind: 'authorized', nonce: 'stale-nonce' });
+    serviceB.handleCatalogPush('dev-a', {
+      version: 1,
+      kind: 'snapshot',
+      catalogVersion: 'stale-ver',
+      revocationEpoch: 99,
+      plugins: [],
+    });
+    expect(bRevokedByRemote.has('dev-a')).toBe(true);
+    expect(serviceB.isPeerSupported('dev-a')).toBe(false);
+
+    serviceB.handleCatalogPush('dev-a', { version: 1, kind: 'authorize', nonce: 'late-while-revoked' });
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    expect(bRevokedByRemote.has('dev-a')).toBe(true);
+    expect(serviceB.isPeerSupported('dev-a')).toBe(false);
+
+    clock += 6_000;
+    aRevokedControllers.delete('dev-b');
+    serviceA.onPeerRestored('dev-b');
+    for (let turn = 0; turn < 8; turn += 1) await new Promise((r) => setImmediate(r));
+
+    expect(bRevokedByRemote.has('dev-a')).toBe(false);
+    expect(bPeerAccessRevision).toBe(1);
+    expect(serviceB.isPeerSupported('dev-a')).toBe(true);
+    expect(serviceB.catalogStore.listAll('dev-a')).toHaveLength(1);
+
+    bRemoteControlEnabled = true;
+    aRevokedControllers.add('dev-b');
+    serviceA.onPeerRevoked('dev-b');
+    bRevokedByRemote.add('dev-a');
+    serviceB.onPeerRevoked('dev-a');
+    clock += 6_000;
+    aRevokedControllers.delete('dev-b');
+    serviceA.onPeerRestored('dev-b');
+    for (let turn = 0; turn < 8; turn += 1) await new Promise((r) => setImmediate(r));
+
+    expect(bRevokedByRemote.has('dev-a')).toBe(false);
+    expect(bPeerAccessRevision).toBe(2);
+    expect(serviceB.isPeerSupported('dev-a')).toBe(true);
+    expect(serviceB.catalogStore.listAll('dev-a')).toHaveLength(1);
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(clock);
+      bRemoteControlEnabled = false;
+      aRevokedControllers.add('dev-b');
+      serviceA.onPeerRevoked('dev-b');
+      bRevokedByRemote.add('dev-a');
+      serviceB.onPeerRevoked('dev-a');
+
+      serviceB.handleCatalogPush('dev-a', { version: 1, kind: 'authorize', nonce: 'late-before-fast-restore' });
+      expect(bRevokedByRemote.has('dev-a')).toBe(true);
+
+      clock += 2_000;
+      vi.advanceTimersByTime(2_000);
+      aRevokedControllers.delete('dev-b');
+      serviceA.onPeerRestored('dev-b');
+      expect(bRevokedByRemote.has('dev-a')).toBe(true);
+
+      clock += 3_000;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(bRevokedByRemote.has('dev-a')).toBe(false);
+      expect(bPeerAccessRevision).toBe(3);
+      expect(serviceB.isPeerSupported('dev-a')).toBe(true);
+      expect(serviceB.catalogStore.listAll('dev-a')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

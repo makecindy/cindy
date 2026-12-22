@@ -356,9 +356,27 @@ test('standalone Host A discovers and invokes ready plugins on standalone Host B
   hostA.handleDaemonRemotePush({
     srcDeviceId: 'host-b',
     channel: REMOTE_PLUGIN_CATALOG_CHANNEL,
+    payload: { version: 1, kind: 'authorized', nonce: 'stale-unmatched-nonce' },
+  });
+  hostA.handleDaemonRemotePush({
+    srcDeviceId: 'host-b',
+    channel: REMOTE_PLUGIN_CATALOG_CHANNEL,
+    payload: { version: 1, kind: 'snapshot', catalogVersion: 'stale-v', revocationEpoch: 99, plugins: [] },
+  });
+  const stillRevokedAfterStaleFrames = await hostA.remotePluginCallService.callRemotePluginTool(
+    'host-b',
+    { ghostId: 'feishu', namespace: null, tool: 'read_messages', args: {} },
+    new AbortController().signal,
+  );
+  assert.equal(stillRevokedAfterStaleFrames.ok, false);
+  assert.equal(stillRevokedAfterStaleFrames.errorCode, 'PERMISSION_DENIED');
+  assert.match(stillRevokedAfterStaleFrames.message, /目标电脑已撤销/);
+
+  hostA.handleDaemonRemotePush({
+    srcDeviceId: 'host-b',
+    channel: REMOTE_PLUGIN_CATALOG_CHANNEL,
     payload: { version: 1, kind: 'authorize', nonce: 'recover-nonce' },
   });
-  hostA.remotePluginCallService.onPeerOnline('host-b');
   await waitFor(() => hostA.remotePluginCallService.isPeerSupported('host-b'));
   const recoveredCall = await hostA.remotePluginCallService.callRemotePluginTool(
     'host-b',

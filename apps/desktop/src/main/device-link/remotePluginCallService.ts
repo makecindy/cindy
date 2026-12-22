@@ -47,6 +47,8 @@ export type RemotePluginPeerStatus =
 export interface RemotePluginCallServiceDeps {
   getSelfDeviceName?(): string | undefined;
   isPeerEligible(deviceId: string): boolean;
+  canRecoverRevokedPeer?(deviceId: string): boolean;
+  onPeerRemoteAccessRestored?(deviceId: string): void;
   getPeerStatus?(deviceId: string): RemotePluginPeerStatus;
   canAcceptInboundFrom(deviceId: string): boolean;
   listOnlinePeerIds(): string[];
@@ -168,6 +170,10 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
   const handshake = new RemotePluginHandshake({
     eligible: (peer) => deps.isPeerEligible(peer),
     canRespondToAuthorize: (peer) => deps.canAcceptInboundFrom(peer),
+    canRecoverRevokedPeer: (peer) => Boolean(deps.canRecoverRevokedPeer?.(peer)),
+    onPeerRemoteAccessRestored: (peer) => {
+      deps.onPeerRemoteAccessRestored?.(peer);
+    },
     send: (peer, frame) => {
       deps.sendPush(peer, REMOTE_PLUGIN_CATALOG_CHANNEL, frame);
     },
@@ -177,6 +183,9 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
       catalogStore.resetPeerSession(peer);
       infoCache.invalidateDevice(peer);
       invalidateApprovalBindingsForDevice(peer);
+      void pushLocalSnapshotToPeer(peer);
+    },
+    onPeerRequestedSnapshot: (peer) => {
       void pushLocalSnapshotToPeer(peer);
     },
     now: deps.now,
@@ -985,6 +994,8 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     invalidateApprovalBindingsForDevice(peerId);
     if (deps.isPeerEligible(peerId)) {
       handshake.probe(peerId);
+    } else if (deps.canAcceptInboundFrom(peerId) && deps.listOnlinePeerIds().includes(peerId)) {
+      handshake.notifyRestored(peerId);
     }
   }
 

@@ -2917,12 +2917,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const handleRemotePushFrame = (src: string, channel: string, payload: unknown): void => {
     if (!src || !current() || isScopedPeer(src)) return;
     if (channel === REMOTE_PLUGIN_CATALOG_CHANNEL) {
-      const kind = payload && typeof payload === 'object' && !Array.isArray(payload)
-        ? (payload as { kind?: unknown }).kind
-        : undefined;
-      if (kind === 'authorize' || kind === 'authorized' || kind === 'snapshot') {
-        revokedByRemote.delete(src);
-      }
       remotePluginCallService.handleCatalogPush(src, payload);
       return;
     }
@@ -3339,6 +3333,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let lastRemotePluginControlEnabled: boolean | null = null;
   let lastRemotePluginRevoked = new Set<string>();
 
+  const isRemotePluginPeerBaseEligible = (peerId: string): boolean => {
+    const localSettings = settings.readDeviceLinkSettings();
+    return (
+      current()
+      && !closed
+      && Boolean(deps.remotePluginCalls)
+      && !deps.profileHold?.()
+      && !isScopedPeer(peerId)
+      && peerId !== client.getSelfDeviceId()
+      && onlinePeers.has(peerId)
+      && isDesktopPlatform(onlinePeers.get(peerId) ?? null)
+      && !presenceDisabledPeers.has(peerId)
+      && !localSettings.revokedControllers.includes(peerId)
+      && !localSettings.disabledControlDeviceIds.includes(peerId)
+    );
+  };
+
   const remotePluginCallService: RemotePluginCallService = createRemotePluginCallService({
     getSelfDeviceName: () => deviceName() || undefined,
     getPeerStatus: (peerId) => {
@@ -3361,22 +3372,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (presenceDisabledPeers.has(peerId)) return 'control_disabled';
       return 'eligible';
     },
-    isPeerEligible: (peerId) => {
-      const localSettings = settings.readDeviceLinkSettings();
-      return (
-        current()
-        && !closed
-        && Boolean(deps.remotePluginCalls)
-        && !deps.profileHold?.()
-        && !isScopedPeer(peerId)
-        && peerId !== client.getSelfDeviceId()
-        && onlinePeers.has(peerId)
-        && isDesktopPlatform(onlinePeers.get(peerId) ?? null)
-        && !presenceDisabledPeers.has(peerId)
-        && !revokedByRemote.has(peerId)
-        && !localSettings.revokedControllers.includes(peerId)
-        && !localSettings.disabledControlDeviceIds.includes(peerId)
-      );
+    isPeerEligible: (peerId) =>
+      isRemotePluginPeerBaseEligible(peerId) && !revokedByRemote.has(peerId),
+    canRecoverRevokedPeer: (peerId) =>
+      revokedByRemote.has(peerId) && isRemotePluginPeerBaseEligible(peerId),
+    onPeerRemoteAccessRestored: (peerId) => {
+      revokedByRemote.delete(peerId);
     },
     canAcceptInboundFrom: (peerId) => {
       if (!current() || closed || !deps.remotePluginCalls || !deps.canRegister() || deps.profileHold?.() || isScopedPeer(peerId) || peerId === client.getSelfDeviceId()) return false;

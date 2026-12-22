@@ -142,14 +142,18 @@ export function remotePluginNamespaceKey(namespace: string | null | undefined): 
 export interface RemotePluginHandshakeDeps {
   eligible(peer: string): boolean;
   canRespondToAuthorize?(peer: string): boolean;
+  canRecoverRevokedPeer?(peer: string): boolean;
+  onPeerRemoteAccessRestored?(peer: string): void;
   send(peer: string, frame: RemotePluginCatalogPushFrame): void;
   onPeerReady?(peer: string): void;
+  onPeerRequestedSnapshot?(peer: string): void;
   now?(): number;
 }
 
 interface PendingHandshake {
   nonce: string;
   sentAt: number;
+  recovery?: boolean;
 }
 
 export class RemotePluginHandshake {
@@ -158,8 +162,16 @@ export class RemotePluginHandshake {
   private readonly inboundReady = new Set<string>();
   private readonly lastProbeAt = new Map<string, number>();
   private readonly firstProbeAt = new Map<string, number>();
+  private readonly recoveryRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly deps: RemotePluginHandshakeDeps) {}
+
+  private clearRecoveryRetryTimer(peer: string): void {
+    const timer = this.recoveryRetryTimers.get(peer);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.recoveryRetryTimers.delete(peer);
+  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now();
@@ -223,6 +235,53 @@ export class RemotePluginHandshake {
     this.probe(peer);
   }
 
+  private probeForRecovery(peer: string): void {
+    if (!this.deps.canRecoverRevokedPeer?.(peer)) {
+      this.clearRecoveryRetryTimer(peer);
+      return;
+    }
+    const now = this.now();
+    const last = this.lastProbeAt.get(peer) ?? 0;
+    const elapsed = now - last;
+    if (elapsed < REMOTE_PLUGIN_HANDSHAKE_RETRY_MS) {
+      if (!this.recoveryRetryTimers.has(peer)) {
+        const delayMs = Math.max(1, REMOTE_PLUGIN_HANDSHAKE_RETRY_MS - elapsed);
+        const timer = setTimeout(() => {
+          this.recoveryRetryTimers.delete(peer);
+          this.probeForRecovery(peer);
+        }, delayMs);
+        timer.unref?.();
+        this.recoveryRetryTimers.set(peer, timer);
+      }
+      return;
+    }
+    this.clearRecoveryRetryTimer(peer);
+    const nonce = randomUUID();
+    this.pending.set(peer, { nonce, sentAt: now, recovery: true });
+    this.lastProbeAt.set(peer, now);
+    try {
+      this.deps.send(peer, {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        kind: 'authorize',
+        nonce,
+      });
+    } catch {
+      this.pending.delete(peer);
+    }
+  }
+
+  notifyRestored(peer: string): void {
+    if (this.deps.canRespondToAuthorize && !this.deps.canRespondToAuthorize(peer)) return;
+    try {
+      this.deps.send(peer, {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        kind: 'authorize',
+        nonce: randomUUID(),
+      });
+    } catch {
+    }
+  }
+
   receive(peer: string, raw: unknown): boolean {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
     const frame = raw as Partial<RemotePluginCatalogPushFrame>;
@@ -232,27 +291,35 @@ export class RemotePluginHandshake {
       if (typeof frame.nonce !== 'string' || !frame.nonce || frame.nonce.length > 128) return true;
       const canTarget = this.deps.eligible(peer);
       const canInbound = this.deps.canRespondToAuthorize ? this.deps.canRespondToAuthorize(peer) : canTarget;
-      if (!canTarget && !canInbound) return true;
-      try {
-        this.deps.send(peer, {
-          version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
-          kind: 'authorized',
-          nonce: frame.nonce,
-        });
-      } catch {
-        return true;
+      const canRecover = !canTarget && Boolean(this.deps.canRecoverRevokedPeer?.(peer));
+      if (!canTarget && !canInbound && !canRecover) return true;
+      if (canTarget || canInbound) {
+        try {
+          this.deps.send(peer, {
+            version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+            kind: 'authorized',
+            nonce: frame.nonce,
+          });
+        } catch {
+          return true;
+        }
+        let becameReady = false;
+        if (canTarget && !this.supported.has(peer)) {
+          this.supported.add(peer);
+          becameReady = true;
+        }
+        if (canInbound && !this.inboundReady.has(peer)) {
+          this.inboundReady.add(peer);
+          becameReady = true;
+        }
+        if (becameReady) {
+          this.deps.onPeerReady?.(peer);
+        } else if (canInbound) {
+          this.deps.onPeerRequestedSnapshot?.(peer);
+        }
       }
-      let becameReady = false;
-      if (canTarget && !this.supported.has(peer)) {
-        this.supported.add(peer);
-        becameReady = true;
-      }
-      if (canInbound && !this.inboundReady.has(peer)) {
-        this.inboundReady.add(peer);
-        becameReady = true;
-      }
-      if (becameReady) {
-        this.deps.onPeerReady?.(peer);
+      if (canRecover) {
+        this.probeForRecovery(peer);
       }
       return true;
     }
@@ -263,6 +330,11 @@ export class RemotePluginHandshake {
       if (!pending || pending.nonce !== frame.nonce) return true;
       this.pending.delete(peer);
       if (this.now() - pending.sentAt > REMOTE_PLUGIN_HANDSHAKE_TTL_MS) return true;
+      if (pending.recovery) {
+        if (!this.deps.canRecoverRevokedPeer?.(peer)) return true;
+        this.clearRecoveryRetryTimer(peer);
+        this.deps.onPeerRemoteAccessRestored?.(peer);
+      }
       if (!this.deps.eligible(peer)) return true;
       const becameReady = !this.supported.has(peer);
       this.supported.add(peer);
@@ -274,6 +346,7 @@ export class RemotePluginHandshake {
   }
 
   invalidate(peer: string): void {
+    this.clearRecoveryRetryTimer(peer);
     this.pending.delete(peer);
     this.supported.delete(peer);
     this.inboundReady.delete(peer);
@@ -282,6 +355,7 @@ export class RemotePluginHandshake {
   }
 
   invalidateTargetOnly(peer: string): void {
+    this.clearRecoveryRetryTimer(peer);
     this.pending.delete(peer);
     this.supported.delete(peer);
     this.lastProbeAt.delete(peer);
@@ -289,6 +363,8 @@ export class RemotePluginHandshake {
   }
 
   reset(): void {
+    for (const timer of this.recoveryRetryTimers.values()) clearTimeout(timer);
+    this.recoveryRetryTimers.clear();
     this.pending.clear();
     this.supported.clear();
     this.inboundReady.clear();

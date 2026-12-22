@@ -1095,6 +1095,17 @@ const pluginSyncAccess = new PluginSyncAccess({
   },
 });
 
+const isRemotePluginPeerBaseEligible = (deviceId: string): boolean =>
+  (!!client || isDelegatedToLiveDaemon())
+  && !isAppSessionBoundaryPending()
+  && !isScopedPeer(deviceId)
+  && deviceId !== (client?.getSelfDeviceId() ?? authManager.getDeviceId())
+  && presenceOnlineByDevice.get(deviceId) === true
+  && !presenceControlDisabledByDevice.has(deviceId)
+  && !readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId)
+  && isDesktopPlatform(getControllerPlatform(deviceId))
+  && !isDeviceRevoked(deviceId);
+
 const remotePluginCallService = createRemotePluginCallService({
   getSelfDeviceName: () => deviceName() || undefined,
   getPeerStatus: (deviceId) => {
@@ -1115,16 +1126,14 @@ const remotePluginCallService = createRemotePluginCallService({
     return 'eligible';
   },
   isPeerEligible: (deviceId) =>
-    (!!client || isDelegatedToLiveDaemon())
-    && !isAppSessionBoundaryPending()
-    && !isScopedPeer(deviceId)
-    && deviceId !== (client?.getSelfDeviceId() ?? authManager.getDeviceId())
-    && presenceOnlineByDevice.get(deviceId) === true
-    && !presenceControlDisabledByDevice.has(deviceId)
-    && !readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId)
-    && isDesktopPlatform(getControllerPlatform(deviceId))
-    && !isDeviceRevoked(deviceId)
-    && !revokedByRemote.has(deviceId),
+    isRemotePluginPeerBaseEligible(deviceId) && !revokedByRemote.has(deviceId),
+  canRecoverRevokedPeer: (deviceId) =>
+    revokedByRemote.has(deviceId) && isRemotePluginPeerBaseEligible(deviceId),
+  onPeerRemoteAccessRestored: (deviceId) => {
+    if (revokedByRemote.delete(deviceId)) {
+      peerAccessRevision++;
+    }
+  },
   canAcceptInboundFrom: (deviceId) =>
     (!!client || isDelegatedToLiveDaemon())
     && !isAppSessionBoundaryPending()
