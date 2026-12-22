@@ -5,6 +5,7 @@ import type { InstalledGhost } from '../../../shared/ghost.js';
 import * as lifecycle from '../../lifecycle.js';
 import { createPluginWebContentsView } from '../pluginWebContentsViewFactory.desktop.js';
 import { pluginSurfaceRegistry } from '../pluginSurfaceRegistry.desktop.js';
+import { GhostPanelGuestRegistry } from '../ghostPanelSlotCore.js';
 import type { resolveGhostWebviewAttach } from '../index.js';
 import type { resolveRemoteSettingsAttach } from '../remotePluginSettingsController.js';
 
@@ -14,7 +15,8 @@ const f = vi.hoisted(() => ({
   invalidation: new Set<() => void>(),
   local: vi.fn<typeof resolveGhostWebviewAttach>(),
   remote: vi.fn<typeof resolveRemoteSettingsAttach>(),
-  attach: vi.fn(() => true),
+  attach: vi.fn<typeof import('../index.js').attachGhostPanelGuestWebContents>(() => true),
+  registry: vi.fn<() => GhostPanelGuestRegistry>(),
   construct: vi.fn(),
 }));
 
@@ -32,6 +34,7 @@ vi.mock('../../appSessionState.js', async importOriginal => ({
 vi.mock('../index.js', () => ({
   resolveGhostWebviewAttach: f.local,
   attachGhostPanelGuestWebContents: f.attach,
+  getGhostPanelGuestRegistry: f.registry,
 }));
 
 vi.mock('../remotePluginSettingsController.js', () => ({ resolveRemoteSettingsAttach: f.remote }));
@@ -87,6 +90,7 @@ beforeEach(() => {
   f.local.mockReset().mockReturnValue({ ghost, partition, owner: { mode: 'cloud', dataOwnerId: 'owner' } });
   f.remote.mockReset().mockReturnValue(null);
   f.attach.mockReset().mockReturnValue(true);
+  f.registry.mockReset().mockReturnValue(new GhostPanelGuestRegistry());
   f.construct.mockReset().mockImplementation(fakeView);
 });
 
@@ -181,33 +185,46 @@ it('holds the same slot until destroyed even after the legacy timeout has passed
 
 it('uses the declared kind, main view multiplicity, and the trusted task context for slot selection', async () => {
   const main = fixture();
-  await createPluginWebContentsView(main.request);
-  expect(main.acquireSlot).toHaveBeenCalledExactlyOnceWith(instanceId, main.host.id, 'view:main.html', expect.any(AbortSignal));
-  expect(f.attach).toHaveBeenCalledWith(instanceId, main.host.id, views[0].webContents, { token: 'lease-a', scope: 'view:main.html' });
+  const openedMain = await createPluginWebContentsView(main.request);
+  expect(main.acquireSlot).toHaveBeenCalledExactlyOnceWith(instanceId, main.host.id, 'view:main.html', expect.any(AbortSignal), expect.any(Object));
+  expect(f.attach).toHaveBeenCalledWith(instanceId, main.host.id, views[0].webContents, { token: 'lease-a', scope: 'view:main.html', native: expect.any(Object) });
 
   const task = fixture();
   const taskRequest = { ...task.request, surfaceKind: 'taskView', sessionId: 'real', src: 'cindy-ghost://notes/task.html?session=wrong' } as const;
   await expect(createPluginWebContentsView(taskRequest)).rejects.toThrow('PLUGIN_SURFACE_UNAVAILABLE');
   expect(task.acquireSlot).not.toHaveBeenCalled();
   await createPluginWebContentsView({ ...taskRequest, src: 'cindy-ghost://notes/task.html?session=real' });
-  expect(task.acquireSlot).toHaveBeenCalledExactlyOnceWith(instanceId, task.host.id, 'task:real', expect.any(AbortSignal));
+  expect(task.acquireSlot).toHaveBeenCalledExactlyOnceWith(instanceId, task.host.id, 'task:real', expect.any(AbortSignal), expect.any(Object));
 
   const panel = fixture();
   await createPluginWebContentsView({ ...panel.request, surfaceKind: 'panel', src: 'cindy-ghost://notes/panel.html?session=wrong' });
-  expect(panel.acquireSlot).toHaveBeenCalledExactlyOnceWith(instanceId, panel.host.id, 'view:panel.html', expect.any(AbortSignal));
+  expect(panel.acquireSlot).toHaveBeenCalledExactlyOnceWith(instanceId, panel.host.id, 'view:panel.html', expect.any(AbortSignal), expect.any(Object));
 
   const settings = fixture();
   await createPluginWebContentsView({ ...settings.request, surfaceKind: 'settingsLocal', src: 'cindy-ghost://notes/settings.html?session=wrong' });
   expect(settings.acquireSlot).not.toHaveBeenCalled();
 
+  openedMain.close();
+  views[0].webContents.destroy();
   f.local.mockReturnValue({ ghost: { ...ghost, manifest: { ...manifest, mainView: { html: 'main.html', multiple: true } } },
     partition, owner: { mode: 'cloud', dataOwnerId: 'owner' } });
   const secondMain = fixture();
   const thirdMain = fixture();
-  await createPluginWebContentsView(secondMain.request);
-  await createPluginWebContentsView(thirdMain.request);
+  const second = await createPluginWebContentsView(secondMain.request);
+  const third = await createPluginWebContentsView(thirdMain.request);
   expect(secondMain.acquireSlot).not.toHaveBeenCalled();
   expect(thirdMain.acquireSlot).not.toHaveBeenCalled();
+  const siblings = views.slice(-2);
+  f.local.mockReturnValue({ ghost, partition, owner: { mode: 'cloud', dataOwnerId: 'owner' } });
+  pluginSurfaceRegistry.revalidate();
+  expect(second.isCurrent()).toBe(false);
+  expect(third.isCurrent()).toBe(false);
+  await expect(createPluginWebContentsView(main.request)).rejects.toThrow('PLUGIN_SURFACE_UNAVAILABLE');
+  siblings[0].webContents.destroy();
+  await expect(createPluginWebContentsView(main.request)).rejects.toThrow('PLUGIN_SURFACE_UNAVAILABLE');
+  siblings[1].webContents.destroy();
+  const single = await createPluginWebContentsView(main.request);
+  single.close();
 });
 
 it('drops a late slot grant after disconnect without leaving a freeze reservation', async () => {
@@ -253,11 +270,12 @@ it('detaches after load rejection while holding the slot until guest destruction
   expectUnfrozen();
 });
 
-it.each(['reject', 'destroyed', 'owner change', 'same-owner generation', 'disabled', 'host reload', 'window closed'] as const)(
+it.each(['reject', 'truthy non-boolean', 'destroyed', 'owner change', 'same-owner generation', 'disabled', 'host reload', 'window closed'] as const)(
   'stops before load and retires the guest on %s',
   async failure => {
     const fixtureState = fixture();
     if (failure === 'reject') f.attach.mockReturnValueOnce(false);
+    if (failure === 'truthy non-boolean') f.attach.mockReturnValueOnce(1 as unknown as boolean);
     if (failure === 'destroyed') f.attach.mockImplementationOnce(() => {
       views[0].webContents.destroy();
       return true;
@@ -381,4 +399,125 @@ it('registers the new guest with real lifecycle crash isolation before loading',
       }
     }
   }
+});
+
+it('retries a failed native detach and close and preserves the reservation until destroyed', async () => {
+  vi.useFakeTimers();
+  const f1 = fixture();
+  const surface = await createPluginWebContentsView(f1.request);
+  const view = views[0];
+  f1.window.contentView.removeChildView.mockImplementationOnce(() => { throw Error('detach failed'); });
+  view.webContents.close.mockImplementationOnce(() => { throw Error('close failed'); });
+  surface.close();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(view.setVisible).toHaveBeenLastCalledWith(false);
+  expect(f1.window.contentView.removeChildView).toHaveBeenCalledTimes(2);
+  expect(view.webContents.close.mock.calls.length).toBeGreaterThan(1);
+  expect(pluginSurfaceRegistry.tryFreeze()).toBeNull();
+  expect(view.webContents.listenerCount('will-redirect')).toBe(1);
+  const attempts = view.webContents.close.mock.calls.length;
+  view.webContents.close.mockImplementationOnce(() => view.webContents.destroy());
+  surface.close();
+  expect(view.webContents.close).toHaveBeenCalledTimes(attempts + 1);
+  expect(view.webContents.listenerCount('will-redirect')).toBe(0);
+  expect(f1.release).toHaveBeenCalledOnce();
+  expectUnfrozen();
+});
+
+it('still closes the guest when the parent window has already been destroyed', async () => {
+  const f1 = fixture();
+  const surface = await createPluginWebContentsView(f1.request);
+  const guest = views[0].webContents;
+  f1.window.isDestroyed.mockReturnValue(true);
+  f1.window.emit('closed');
+  expect(surface.isCurrent()).toBe(false);
+  expect(f1.window.contentView.removeChildView).not.toHaveBeenCalled();
+  expect(guest.close).toHaveBeenCalledExactlyOnceWith({ waitForBeforeUnload: false });
+  expect(pluginSurfaceRegistry.tryFreeze()).toBeNull();
+  guest.destroy();
+  expectUnfrozen();
+});
+
+it('retries immediately when the parent is destroyed during a failed detach', async () => {
+  vi.useFakeTimers();
+  const f1 = fixture();
+  const surface = await createPluginWebContentsView(f1.request);
+  const guest = views[0].webContents;
+  f1.window.contentView.removeChildView.mockImplementationOnce(() => { throw Error('detach failed'); });
+  surface.close();
+  expect(guest.close).not.toHaveBeenCalled();
+  f1.window.isDestroyed.mockReturnValue(true);
+  f1.window.emit('closed');
+  expect(f1.window.contentView.removeChildView).toHaveBeenCalledOnce();
+  expect(guest.close).toHaveBeenCalledExactlyOnceWith({ waitForBeforeUnload: false });
+  guest.destroy();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(guest.close).toHaveBeenCalledOnce();
+  expectUnfrozen();
+});
+
+it('cancels a stalled load and ignores its later resolution', async () => {
+  vi.useFakeTimers();
+  const f1 = fixture();
+  const load = Promise.withResolvers<void>();
+  f.construct.mockImplementationOnce(() => {
+    const view = fakeView();
+    view.webContents.loadURL.mockReturnValueOnce(load.promise);
+    return view;
+  });
+  const opening = createPluginWebContentsView(f1.request).then(
+    () => 'opened',
+    () => 'canceled',
+  );
+  await vi.advanceTimersByTimeAsync(30_000);
+  const guest = views[0].webContents;
+  const attempts = guest.close.mock.calls.length;
+  expect(attempts).toBeGreaterThan(0);
+  expect(await opening).toBe('canceled');
+  load.resolve();
+  expect(pluginSurfaceRegistry.tryFreeze()).toBeNull();
+  guest.close.mockImplementationOnce(() => guest.destroy());
+  pluginSurfaceRegistry.retryClosing();
+  expect(guest.close).toHaveBeenCalledTimes(attempts + 1);
+  expectUnfrozen();
+});
+
+it('rejects a second task session parameter even when the first matches', async () => {
+  const task = fixture();
+  await expect(createPluginWebContentsView({
+    ...task.request, surfaceKind: 'taskView', sessionId: 'real',
+    src: 'cindy-ghost://notes/task.html?session=real&session=other',
+  })).rejects.toThrow('PLUGIN_SURFACE_UNAVAILABLE');
+  expect(task.acquireSlot).not.toHaveBeenCalled();
+});
+
+it('interlocks both container directions across the real legacy eviction deadline', async () => {
+  vi.useFakeTimers();
+  const registry = f.registry();
+  const scope = 'view:main.html';
+  f.attach.mockImplementation((id, owner, guest, options) => registry.attachGuest(id, owner, guest, options));
+  const native = fixture();
+  native.acquireSlot.mockImplementation(async (id, ownerId, scope, signal, native) => {
+    const { token } = await registry.acquire(id, { ownerId, scope, signal, native });
+    return token ? { token, release: () => { registry.release(id, token, ownerId, scope); } } : null;
+  });
+  const first = await createPluginWebContentsView(native.request);
+  first.close();
+  const legacyDuringClose = registry.acquire(instanceId, { ownerId: 20, scope });
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(await legacyDuringClose).toEqual({ acquired: false, token: null });
+  views[0].webContents.destroy();
+
+  const legacy = await registry.acquire(instanceId, { ownerId: 20, scope });
+  const oldGuest = makeContents();
+  expect(registry.attachGuest(instanceId, 20, oldGuest, { token: legacy.token!, scope })).toBe(true);
+  const pending = createPluginWebContentsView(native.request).then(() => true, () => false);
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(await pending).toBe(false);
+  expect(oldGuest.isDestroyed()).toBe(false);
+  registry.release(instanceId, legacy.token!, 20, scope);
+  oldGuest.destroy();
+
+  const recovered = await createPluginWebContentsView(native.request);
+  recovered.close();
 });

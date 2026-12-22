@@ -140,6 +140,28 @@ describe('createHostPanelSlotClient', () => {
     registry.dispose();
   });
 
+  it('refuses an external grant that arrives after a native reservation and returns the exact token', async () => {
+    const registry = new GhostPanelGuestRegistry();
+    const client = createHostPanelSlotClient({ registry: () => registry, readOwner: () => ownerA });
+    const reply = Promise.withResolvers<{ acquired: boolean; token: string }>();
+    const invoke = vi.fn(() => reply.promise);
+    const release = vi.fn(async () => ({ released: true }));
+    const sender = { id: 42, isDestroyed: () => false };
+    const document = { id: 'doc', signal: new AbortController().signal };
+    const args = ['notes', 'request', 'view:main.html'];
+    const pending = client.acquire(sender, document, args, invoke, release);
+    const native = registry.reserveNativeSlot('notes', 'view:main.html', false)!;
+    await expect(client.acquire(sender, document, args, invoke, release)).resolves.toEqual({ acquired: false, token: null });
+    expect(invoke).toHaveBeenCalledOnce();
+    reply.resolve({ acquired: true, token: 'late-host-grant' });
+    await expect(pending).resolves.toEqual({ acquired: false, token: null });
+    expect(release).toHaveBeenCalledExactlyOnceWith(['notes', 'late-host-grant', 'view:main.html']);
+    expect(registry.activeToken('notes', 'view:main.html')).toBeNull();
+    native.release();
+    await expect(client.acquire(sender, document, args, async () => ({ acquired: true, token: 'recovered' }), release))
+      .resolves.toEqual({ acquired: true, token: 'recovered' });
+  });
+
   it('drops the expired slot record without closing the wedged guest and cleans up the next holder on abort', async () => {
     vi.useFakeTimers();
     const warn = vi.fn();

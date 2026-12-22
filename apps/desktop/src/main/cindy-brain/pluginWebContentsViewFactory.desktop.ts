@@ -4,7 +4,8 @@ import { trackIsolatedRenderer } from '../lifecycle.js';
 import { createLogger } from '../logger.js';
 import { createSecureWebPreferences } from '../security/secureWebPreferences.js';
 import { onWebContentsEvent } from '../webContentsEventHubCore.js';
-import { attachGhostPanelGuestWebContents, resolveGhostWebviewAttach } from './index.js';
+import type { GhostPanelNativeReservation } from './ghostPanelSlotCore.js';
+import { attachGhostPanelGuestWebContents, getGhostPanelGuestRegistry, resolveGhostWebviewAttach } from './index.js';
 import { resolvePluginSurfacePolicy, type LocalPluginSurfaceKind } from './pluginSurfacePolicy.js';
 import { pluginSurfaceRegistry } from './pluginSurfaceRegistry.desktop.js';
 import { resolveRemoteSettingsAttach } from './remotePluginSettingsController.js';
@@ -26,10 +27,12 @@ type PluginSurfaceRequest = TrustedPluginSurface & {
   src: string;
   signal: AbortSignal;
   isContextCurrent(): boolean;
-  acquireSlot?(instanceId: string, ownerId: number, scope: string, signal: AbortSignal): Promise<SlotLease | null>;
+  acquireSlot?(instanceId: string, ownerId: number, scope: string, signal: AbortSignal, native: GhostPanelNativeReservation): Promise<SlotLease | null>;
 };
 
 const unavailable = () => new Error('PLUGIN_SURFACE_UNAVAILABLE');
+const OPEN_TIMEOUT_MS = 15_000;
+const CLOSE_RETRY_MS = [100, 500, 1_500] as const;
 const log = createLogger('plugin-web-contents-view');
 
 type Policy = NonNullable<ReturnType<typeof resolvePluginSurfacePolicy>>;
@@ -39,12 +42,13 @@ function leaseScope(request: PluginSurfaceRequest, policy: Policy): string | und
     case 'settingsLocal':
     case 'settingsRemote':
       return;
-    case 'taskView':
+    case 'taskView': {
+      const sessions = new URL(policy.src).searchParams.getAll('session');
       if (request.surfaceKind !== 'taskView' || !request.sessionId || request.sessionId.length > 507 ||
-        new URL(policy.src).searchParams.get('session') !== request.sessionId) throw unavailable();
+        sessions.length !== 1 || sessions[0] !== request.sessionId) throw unavailable();
       return `task:${request.sessionId}`;
+    }
     case 'mainView':
-      if (policy.multiple) return;
       return `view:${policy.entryPath.slice(1)}`;
     case 'panel':
       return `view:${policy.entryPath.slice(1)}`;
@@ -64,6 +68,12 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
   let constructing = false;
   let attaching = false;
   let attached = false;
+  let nativeSlot: GhostPanelNativeReservation | null = null;
+  let openDeadline: ReturnType<typeof setTimeout> | undefined;
+  let closeRetry: ReturnType<typeof setTimeout> | undefined;
+  let closeAttempt = 0;
+  let cleaning = false;
+  let navigationCleanup: (() => void) | undefined;
 
   const reservation = pluginSurfaceRegistry.reserve(() => {
     if (!isCurrent()) close();
@@ -103,55 +113,86 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
   }
 
   function finish() {
+    clearTimeout(closeRetry);
+    closeRetry = undefined;
+    clean(() => window.removeListener('closed', close));
+    clean(() => navigationCleanup?.());
+    navigationCleanup = undefined;
     record.finish();
     const previousLease = lease.current;
     lease.current = null;
     if (previousLease) releaseSlot(previousLease);
+    const previousSlot = nativeSlot;
+    nativeSlot = null;
+    if (previousSlot) clean(() => previousSlot.release());
   }
 
   function detach() {
     if (!view || !attached) return;
-    attached = false;
     if (!window.isDestroyed()) window.contentView.removeChildView(view);
+    attached = false;
   }
 
   function closeContents() {
-    if (attaching) return;
-    if (!guest) {
-      if (!constructing) finish();
+    if (attaching || constructing || cleaning) return;
+    const contents = guest;
+    if (!contents) {
+      finish();
       return;
     }
-    const contents = guest;
-    const currentPolicy = policy;
-    if (currentPolicy?.surfaceKind === 'settingsRemote') {
-      clean(() => currentPolicy.closeAttachedGuest(contents));
-    }
-    clean(() => {
-      if (!contents.isDestroyed() && contents.isFocused() && !window.isDestroyed() &&
-        window.isFocused() && !host.isDestroyed() && window.webContents === host) host.focus();
-    });
-    clean(detach);
-    if (contents.isDestroyed()) {
-      finish();
-    } else {
-      clean(() => contents.close({ waitForBeforeUnload: false }));
+    cleaning = true;
+    clearTimeout(closeRetry);
+    closeRetry = undefined;
+    try {
+      const currentPolicy = policy;
+      if (currentPolicy?.surfaceKind === 'settingsRemote') {
+        clean(() => currentPolicy.closeAttachedGuest(contents));
+      }
+      clean(() => view?.setVisible(false));
+      clean(() => {
+        if (!contents.isDestroyed() && contents.isFocused() && !window.isDestroyed() &&
+          window.isFocused() && !host.isDestroyed() && window.webContents === host) host.focus();
+      });
+      clean(detach);
+      if (!attached && !contents.isDestroyed()) {
+        clean(() => contents.close({ waitForBeforeUnload: false }));
+      }
+      if (contents.isDestroyed()) {
+        if (!attached) finish();
+        return;
+      }
+      const delay = CLOSE_RETRY_MS[closeAttempt++];
+      if (delay === undefined) {
+        log.warn('Plugin surface guest remains alive after close attempts');
+        return;
+      }
+      closeRetry = setTimeout(closeContents, delay);
+      closeRetry.unref();
+    } finally {
+      cleaning = false;
     }
   }
 
   function close() {
-    if (!record.beginClose()) return;
-    cancellation.abort();
-    canceled.resolve(null);
-    for (const unsubscribe of subscriptions.splice(0)) clean(unsubscribe);
+    if (record.state() === 'destroyed') return;
+    if (record.beginClose()) {
+      clearTimeout(openDeadline);
+      cancellation.abort();
+      canceled.resolve(null);
+      for (const unsubscribe of subscriptions.splice(0)) clean(unsubscribe);
+    } else if (closeRetry !== undefined && !guest?.isDestroyed() && !window.isDestroyed()) {
+      return;
+    }
     closeContents();
   }
 
   try {
     assertCurrent();
+    openDeadline = setTimeout(close, OPEN_TIMEOUT_MS);
+    openDeadline.unref();
     signal.addEventListener('abort', close, { once: true });
     subscriptions.push(() => signal.removeEventListener('abort', close));
     window.once('closed', close);
-    subscriptions.push(() => window.removeListener('closed', close));
     subscriptions.push(onAppSessionInvalidated(close));
     subscriptions.push(onWebContentsEvent(host, 'destroyed', close));
     subscriptions.push(onWebContentsEvent(host, 'render-process-gone', close));
@@ -167,10 +208,15 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     assertCurrent();
     const scope = leaseScope(request, policy);
     const instanceId = policy.surfaceKind === 'settingsRemote' ? undefined : policy.instanceId;
-    if (scope !== undefined) {
-      if (!instanceId || !request.acquireSlot || !record.reserveSlot(instanceId, scope)) throw unavailable();
+    const multiple = policy.surfaceKind === 'mainView' && policy.multiple === true;
+    if (scope !== undefined && instanceId) {
+      nativeSlot = getGhostPanelGuestRegistry().reserveNativeSlot(instanceId, scope, multiple);
+      if (!nativeSlot) throw unavailable();
+    }
+    if (scope !== undefined && !multiple) {
+      if (!instanceId || !request.acquireSlot || !nativeSlot) throw unavailable();
       await Promise.race([
-        request.acquireSlot(instanceId, host.id, scope, cancellation.signal).then(result => {
+        request.acquireSlot(instanceId, host.id, scope, cancellation.signal, nativeSlot).then(result => {
           if (!isCurrent()) {
             if (result) releaseSlot(result);
             return null;
@@ -202,6 +248,7 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     const contents = guest;
     trackIsolatedRenderer(contents, 'Plugin page');
     contents.once('destroyed', () => {
+      clearTimeout(closeRetry);
       close();
       finish();
     });
@@ -227,13 +274,19 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
       }
       event.preventDefault();
     };
+    navigationCleanup = () => {
+      clean(() => { contents.removeListener('will-navigate', guardNavigation); });
+      clean(() => { contents.removeListener('will-redirect', guardNavigation); });
+    };
     contents.on('will-navigate', guardNavigation);
     contents.on('will-redirect', guardNavigation);
 
     assertCurrent();
     if (policy.surfaceKind === 'settingsRemote') {
       if (!policy.attach(contents, close)) throw unavailable();
-    } else if (lease.current && !attachGhostPanelGuestWebContents(policy.instanceId, host.id, contents, { token: lease.current.token, scope })) {
+    } else if (lease.current && attachGhostPanelGuestWebContents(policy.instanceId, host.id, contents, {
+      token: lease.current.token, scope, native: nativeSlot ?? undefined,
+    }) !== true) {
       throw unavailable();
     }
     assertCurrent();
@@ -249,10 +302,11 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     await Promise.race([contents.loadURL(policy.src), canceled.promise]);
     assertCurrent();
     if (!record.markReady()) throw unavailable();
+    clearTimeout(openDeadline);
     return { view, isCurrent, close };
   } catch (error) {
-    close();
-    if (!guest) finish();
+    if (!cancellation.signal.aborted) close();
+    else if (!guest) finish();
     throw error;
   }
 }

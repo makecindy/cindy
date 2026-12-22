@@ -262,6 +262,7 @@ export function connectHostPlatformClient(
         default: throw Error('PLATFORM_OPERATION_INVALID');
       }
     };
+  let closeCurrentMedia: (() => void) | undefined;
   const connect = () => {
     check();
     socket = new WebSocket(`${config.baseUrl.replace(/^http:/, 'ws:')}/control/platform/socket`, {
@@ -280,8 +281,14 @@ export function connectHostPlatformClient(
     });
     const peer = rpc = createHostPlatformRpc(socket, { assertCurrent: check, execute: (op, signal) => execute(op, signal, media) });
     socket.on('error', () => { });
-    socket.once('close', () => {
+    const closeMedia = () => {
+      if (closeCurrentMedia !== closeMedia) return;
+      closeCurrentMedia = undefined;
       media.close();
+    };
+    closeCurrentMedia = closeMedia;
+    socket.once('close', () => {
+      try { closeMedia(); } catch {}
       void peer.whenDrained().then(() => {
         if (closed) return;
         try { check(); } catch { return; }
@@ -293,22 +300,41 @@ export function connectHostPlatformClient(
   let closing: Promise<void> | undefined;
   const close = () => closing ??= (async () => {
     if (closed) return;
-    closed = true; clearTimeout(retryTimer); rpc.close(); socket.terminate();
-    await rpc.whenDrained();
-    const cleanup = await Promise.allSettled([browser.dispose(),
-      ...[...computerSessions].map(sessionId => cleanupComputerDriverSession(sessionId))]);
-    computerSessions.clear();
-    resume();
-    app.removeListener('web-contents-created', created);
-    for (const [contents, dispose] of guarded) {
-      dispose();
-      if (!contents.isDestroyed()) contents.removeListener('will-attach-webview', beforeAttach);
+    closed = true;
+    clearTimeout(retryTimer);
+    const failures: unknown[] = [];
+    const attempt = (action: () => void) => {
+      try { action(); } catch (error) { failures.push(error); }
+    };
+    try {
+      attempt(() => rpc.close());
+      attempt(() => socket.terminate());
+      try { await rpc.whenDrained(); } catch (error) { failures.push(error); }
+      attempt(() => closeCurrentMedia?.());
+      const cleanup = await Promise.allSettled([
+        Promise.resolve().then(() => browser.dispose()),
+        ...[...computerSessions].map(sessionId => Promise.resolve().then(() => cleanupComputerDriverSession(sessionId))),
+      ]);
+      for (const result of cleanup) if (result.status === 'rejected') failures.push(result.reason);
+    } finally {
+      computerSessions.clear();
+      attempt(resume);
+      attempt(() => releaseSurfaceFreeze?.());
+      releaseSurfaceFreeze = undefined;
+      attempt(() => app.removeListener('before-quit', beforeQuit));
+      attempt(() => app.removeListener('web-contents-created', created));
+      for (const [contents, dispose] of guarded) {
+        attempt(dispose);
+        attempt(() => {
+          if (!contents.isDestroyed()) contents.removeListener('will-attach-webview', beforeAttach);
+        });
+      }
+      guarded.clear();
     }
-    guarded.clear();
-    const failures = cleanup.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, 'Platform client cleanup failed');
   })();
+  const beforeQuit = () => { void close().catch(() => {}); };
   connect();
-  app.once('before-quit', () => { void close(); });
+  app.once('before-quit', beforeQuit);
   return { close, id };
 }

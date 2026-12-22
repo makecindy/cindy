@@ -480,6 +480,13 @@ export async function openRemotePluginSettings(
   };
   const attachDeadline = setTimeout(retireUnavailable, 30_000);
   attachDeadline.unref();
+  const clean = (action: () => void | Promise<unknown>) => {
+    try {
+      void action()?.catch(() => {});
+    } catch {
+    }
+  };
+  let closing = false;
   let closeAttachedContents: (() => void) | undefined;
   const view: View = {
     id,
@@ -497,20 +504,23 @@ export async function openRemotePluginSettings(
       return result;
     },
     close: () => {
-      if (closed) return;
-      void exchange?.({ op: 'settings', id: doc.pageId, command: { kind: 'close' } }).catch(() => {});
+      if (closing || closed) return;
+      closing = true;
+      clean(() => exchange?.({ op: 'settings', id: doc.pageId, command: { kind: 'close' } }));
       closed = true;
-      for (const requestId of [...modelPickers]) dismissModelPicker(requestId);
       clearTimeout(keepAlive);
       clearTimeout(attachDeadline);
       views.delete(partition);
-      offDestroyed();
-      ses.protocol.unhandle('cindy-ghost');
-      if (guest && !guest.isDestroyed()) {
+      clean(offDestroyed);
+      for (const requestId of [...modelPickers]) clean(() => dismissModelPicker(requestId));
+      clean(() => { ses.protocol.unhandle('cindy-ghost'); });
+      const attached = guest;
+      if (attached) clean(() => {
+        if (attached.isDestroyed()) return;
         if (closeAttachedContents) closeAttachedContents();
-        else guest.close();
-      }
-      void ses.clearStorageData().catch(() => {});
+        else attached.close();
+      });
+      clean(() => ses.clearStorageData());
     },
     closeAttachedGuest: (attached) => {
       if (guest === attached) view.close();

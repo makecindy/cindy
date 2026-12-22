@@ -129,6 +129,7 @@ export function createHostPanelSlotClient(deps: {
       document: HostPanelDocumentLike,
       args: readonly unknown[],
       invoke: (wireArgs: readonly unknown[]) => Promise<unknown>,
+      releaseLate?: (wireArgs: readonly unknown[]) => Promise<unknown>,
     ): Promise<GhostPanelSlotAcquireResult> {
       const [rawInstanceKey, rawRequestId, rawScope] = args;
       if (!isPluginInstanceKey(rawInstanceKey)) {
@@ -136,18 +137,29 @@ export function createHostPanelSlotClient(deps: {
       }
       const requestId = rawRequestId === undefined ? undefined : panelSlotToken(rawRequestId, 'requestId');
       const scope = rawScope === undefined ? undefined : panelSlotToken(rawScope, 'scope', MAX_PANEL_SCOPE_LENGTH);
-      if (sender.isDestroyed() || document.signal.aborted) {
+      if (sender.isDestroyed() || document.signal.aborted ||
+          deps.registry()?.hasNativeReservation(rawInstanceKey, scope)) {
         return { acquired: false, token: null };
       }
       const owner = ownerKey(deps.readOwner());
       const wireArgs = trimTrailingUndefined([rawInstanceKey, requestId, scope]);
       const result = (await invoke(wireArgs)) as GhostPanelSlotAcquireResult;
       if (!result?.acquired || !result.token) return result;
-      if (sender.isDestroyed() || document.signal.aborted || !owner ||
-          !matchesHostIpcOwnerStamp(owner, deps.readOwner() ?? { dataOwnerId: null, ownerGeneration: -1 })) {
+      const current = owner && matchesHostIpcOwnerStamp(owner, deps.readOwner() ?? { dataOwnerId: null, ownerGeneration: -1 });
+      const registry = deps.registry();
+      if (registry?.hasNativeReservation(rawInstanceKey, scope)) {
+        if (current) {
+          try {
+            await releaseLate?.(trimTrailingUndefined([rawInstanceKey, result.token, scope]));
+          } catch {
+          }
+        }
         return { acquired: false, token: null };
       }
-      deps.registry()?.trackExternalHolder(rawInstanceKey, result.token, sender.id, scope);
+      if (sender.isDestroyed() || document.signal.aborted || !current ||
+          registry?.trackExternalHolder(rawInstanceKey, result.token, sender.id, scope) === false) {
+        return { acquired: false, token: null };
+      }
       remember(document.signal, { instanceKey: rawInstanceKey, token: result.token, ownerId: sender.id, scope });
       return result;
     },

@@ -1,13 +1,16 @@
 import { expect, it, vi } from 'vitest';
+import { GhostPanelGuestRegistry } from '../ghostPanelSlotCore.js';
 import { PluginSurfaceRegistry } from '../pluginSurfaceRegistry.desktop.js';
 
 it('holds freeze and slot exclusion until a closing reservation is finished', async () => {
   vi.useFakeTimers();
   try {
     const registry = new PluginSurfaceRegistry();
+    const slots = new GhostPanelGuestRegistry();
+    const slot = slots.reserveNativeSlot('notes', 'task:one', false)!;
     const creating = registry.reserve(vi.fn())!;
     expect(creating.state()).toBe('creating');
-    expect(creating.reserveSlot('notes', 'task:one')).toBe(true);
+    expect(slot).not.toBeNull();
     expect(registry.tryFreeze()).toBeNull();
     expect(creating.markReady()).toBe(true);
     expect(creating.state()).toBe('ready');
@@ -17,14 +20,17 @@ it('holds freeze and slot exclusion until a closing reservation is finished', as
     expect(creating.markReady()).toBe(false);
     await vi.advanceTimersByTimeAsync(10_000);
     const next = registry.reserve(vi.fn())!;
-    expect(next.reserveSlot('notes', 'task:one')).toBe(false);
+    expect(slots.reserveNativeSlot('notes', 'task:one', false)).toBeNull();
     expect(registry.tryFreeze()).toBeNull();
     creating.finish();
-    expect(next.reserveSlot('notes', 'task:one')).toBe(true);
+    slot.release();
+    const nextSlot = slots.reserveNativeSlot('notes', 'task:one', false)!;
+    expect(nextSlot).not.toBeNull();
     creating.finish();
     const another = registry.reserve(vi.fn())!;
-    expect(another.reserveSlot('notes', 'task:one')).toBe(false);
+    expect(slots.reserveNativeSlot('notes', 'task:one', false)).toBeNull();
     next.finish();
+    nextSlot.release();
     another.finish();
 
     const release = registry.tryFreeze()!;

@@ -118,6 +118,7 @@ export function registerGhostPanelGuestRegistryIpc(opts: {
       const generation = watchedOwners.get(event.sender.id);
       const current = () => !event.sender.isDestroyed?.() && !isAppSessionBoundaryPending() &&
         generation === watchedOwners.get(event.sender.id) && activeOwnerScopeKey() === owner &&
+        !registry.hasNativeReservation(instanceKey, scope) &&
         event.senderFrame === event.sender.mainFrame;
       return acquireDocumentPanelSlot(current, () => registry.acquire(instanceKey, {
         ...(requestId !== undefined ? { requestId } : {}),

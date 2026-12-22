@@ -86,6 +86,7 @@ export function authorizeGhostWebviewAttach(
   const directory = resolved.ghost.dir;
   const version = resolved.ghost.manifest.version;
   const { owner, partition } = resolved;
+  const multiple = resolved.ghost.manifest.mainView?.multiple === true;
 
   params.partition = partition;
   webPreferences.partition = partition;
@@ -97,7 +98,7 @@ export function authorizeGhostWebviewAttach(
     owner: resolved.owner,
     ...(surface && {
       entryPath: pluginSurfaceEntryPaths(resolved.ghost.manifest, surface.surfaceKind)[0],
-      multiple: surface.surfaceKind === 'mainView' && resolved.ghost.manifest.mainView?.multiple === true,
+      multiple: surface.surfaceKind === 'mainView' && multiple,
     }),
     isCurrent: () => {
       const active = getActiveAppSession();
@@ -107,6 +108,7 @@ export function authorizeGhostWebviewAttach(
           ? resolver(partitionClaim, entryUrl, surface)
           : resolver(partitionClaim, entryUrl);
         return current !== null && (!surface || current.partition === partition)
+          && (surface?.surfaceKind !== 'mainView' || multiple === (current.ghost.manifest.mainView?.multiple === true))
           && current.owner.mode === owner.mode && current.owner.dataOwnerId === owner.dataOwnerId
           && installedGhostStoragePart(current.ghost) === instanceId && current.ghost.dir === directory
           && current.ghost.manifest.version === version && ghostInstallApprovalToken(current.ghost.approval) === approval;

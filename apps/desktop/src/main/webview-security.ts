@@ -31,6 +31,7 @@ import { getAppShortcutStore, isAppShortcutRecordingActive } from './app-shortcu
 import { voiceInputDataStore } from './voice-input/VoiceInputDataStore.js';
 import {
   attachGhostPanelGuestWebContents,
+  getGhostPanelGuestRegistry,
   handleGhostExternalLinkNavigation,
   handleGhostPreviewNavigation,
   noteGhostUserGesture,
@@ -764,9 +765,19 @@ export function installWebviewHardener(): void {
     let pendingGhostAttach: ReturnType<typeof authorizeGhostWebviewAttach> = null;
     let pendingGhostScope: string | undefined;
     let pendingGhostSlotToken: string | undefined;
+    let pendingLegacy: ReturnType<ReturnType<typeof getGhostPanelGuestRegistry>['beginLegacyAttachment']> = null;
+    const releasePendingLegacy = () => {
+      pendingLegacy?.release();
+      pendingLegacy = null;
+    };
+    onceWebContentsEvent(contents, 'destroyed', releasePendingLegacy);
+    contents.on('did-start-navigation', (details, _url, same, main) => {
+      if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? same)) releasePendingLegacy();
+    });
     let pendingCaptchaAttach = false;
     let pendingRemoteSettings: ReturnType<typeof authorizeRemotePluginSettingsAttach> = null;
     contents.on('will-attach-webview', (e, webPreferences, params) => {
+      releasePendingLegacy();
       pendingCaptchaAttach = false;
       pendingRemoteSettings = null;
       pendingGhostAttach = null;
@@ -790,13 +801,18 @@ export function installWebviewHardener(): void {
           params,
           resolveGhostWebviewAttach,
         );
-        if (!authorized) {
+        const admission = authorized && getGhostPanelGuestRegistry().beginLegacyAttachment(authorized.instanceId, extracted.scope);
+        if (!authorized || !admission) {
           e.preventDefault();
           pendingGhostAttach = null;
           pendingGhostScope = undefined;
           pendingGhostSlotToken = undefined;
           return;
         }
+        pendingLegacy = admission;
+        queueMicrotask(() => {
+          if (e.defaultPrevented && pendingLegacy === admission) releasePendingLegacy();
+        });
         pendingGhostAttach = authorized;
         pendingGhostScope = extracted.scope;
         pendingGhostSlotToken = extracted.slotToken;
@@ -850,6 +866,12 @@ export function installWebviewHardener(): void {
         pendingGhostAttach = null;
         pendingGhostScope = undefined;
         pendingGhostSlotToken = undefined;
+        const admission = pendingLegacy ?? getGhostPanelGuestRegistry().beginLegacyAttachment(authorized.instanceId, ghostScope);
+        pendingLegacy = null;
+        if (!admission?.attach(guestContents)) {
+          guestContents.close();
+          return;
+        }
         registerGhostWebContents(guestContents.id);
         if (ghostSlotToken) {
           attachGhostPanelGuestWebContents(authorized.instanceId, contents.id, guestContents, {

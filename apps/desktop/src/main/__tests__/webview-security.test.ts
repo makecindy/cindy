@@ -36,6 +36,7 @@ import {
 } from '../cindy-brain/pluginSurfacePolicy.js';
 import { getEffectiveAppShortcuts } from '../../shared/appShortcuts';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
+import { GhostPanelGuestRegistry } from '../cindy-brain/ghostPanelSlotCore.js';
 import * as pluginRuntime from '../cindy-brain/index.js';
 import * as remoteSettings from '../cindy-brain/remotePluginSettingsController.js';
 import * as appSessionState from '../appSessionState';
@@ -216,6 +217,38 @@ it('keeps the registered remote settings document in its own partition without a
     app.removeListener('web-contents-created', listener as () => void);
     fromPartition.mockRestore();
     resolve.mockRestore();
+  }
+});
+
+it('blocks an old plugin webview during native ownership at will-attach', () => {
+  const registry = new GhostPanelGuestRegistry();
+  const getRegistry = vi.spyOn(pluginRuntime, 'getGhostPanelGuestRegistry').mockReturnValue(registry);
+  const native = registry.reserveNativeSlot('notes', 'view:main.html', false)!;
+  const resolve = vi.spyOn(pluginRuntime, 'resolveGhostWebviewAttach').mockReturnValue({
+    ghost: { manifest: { id: 'notes' }, instanceKey: 'notes' },
+    partition: 'cindy-ghost-owner:cloud:owner:notes',
+    owner: { mode: 'cloud', dataOwnerId: 'owner' },
+  } as unknown as ReturnType<typeof pluginRuntime.resolveGhostWebviewAttach>);
+  installWebviewHardener();
+  const listener = app.listeners('web-contents-created').at(-1)!;
+  const host = new EventEmitter();
+  try {
+    app.emit('web-contents-created', {}, host as unknown as WebContents);
+    const attach = () => {
+      const event = { preventDefault: vi.fn(), defaultPrevented: false };
+      host.emit('will-attach-webview', event, {}, { partition: 'cindy-ghost-notes', src: 'cindy-ghost://notes/main.html' });
+      return event.preventDefault;
+    };
+    expect(attach()).toHaveBeenCalledOnce();
+    native.release();
+    expect(attach()).not.toHaveBeenCalled();
+    expect(registry.reserveNativeSlot('notes', 'view:main.html', false)).toBeNull();
+  } finally {
+    host.emit('destroyed');
+    native.release();
+    app.removeListener('web-contents-created', listener as () => void);
+    resolve.mockRestore();
+    getRegistry.mockRestore();
   }
 });
 

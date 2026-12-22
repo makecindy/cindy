@@ -2513,7 +2513,12 @@ function installHostClientMode(): boolean {
         );
       }
       if (entry.channel === 'ghosts:acquire-panel-slot') {
-        return hostPanelSlots.acquire(event.sender, document, args, wireArgs => ipcProxy.invoke(entry, wireArgs, document));
+        return hostPanelSlots.acquire(event.sender, document, args,
+          wireArgs => ipcProxy.invoke(entry, wireArgs, document),
+          wireArgs => {
+            const release = findHostIpcEntry('ghosts:release-panel-slot')!;
+            return ipcProxy.invoke(release, wireArgs, { ...document, signal: new AbortController().signal });
+          });
       }
       if (entry.channel === 'ghosts:release-panel-slot') {
         return hostPanelSlots.release(event.sender, document, args, wireArgs => ipcProxy.invoke(entry, wireArgs, document));

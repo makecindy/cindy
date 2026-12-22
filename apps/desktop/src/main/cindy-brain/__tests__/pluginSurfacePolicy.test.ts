@@ -184,3 +184,14 @@ it('admits the exact remote settings document without borrowing local authorizat
   expect(close).toHaveBeenCalledOnce();
   expect(attach).not.toHaveBeenCalled();
 });
+
+it('revokes the strict main view when its multiple mode changes', () => {
+  const f = fixture();
+  f.update({ manifest: { ...manifest, mainView: { html: 'main.html', multiple: true } } });
+  const policy = resolvePluginSurfacePolicy({
+    surfaceKind: 'mainView', instanceId, src: origin + '/main.html',
+  }, f);
+  expect(policy?.isCurrent()).toBe(true);
+  f.update({ manifest });
+  expect(policy?.isCurrent()).toBe(false);
+});

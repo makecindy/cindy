@@ -170,6 +170,60 @@ describe('client embedded browser lifecycle', () => {
     }
   });
 
+  it('keeps native creation frozen across a reconnect until the replacement peer resumes', async () => {
+    vi.useFakeTimers();
+    f.inputPauseResult = { release: vi.fn() };
+    resetComputerDriverMaintenanceLeaseForTests();
+    const client = connectHostPlatformClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', instanceId: 'host' });
+    try {
+      const signal = new AbortController().signal;
+      const socket = f.sockets.at(-1);
+      await f.execute({ method: 'identity', ownerId: 'owner' }, signal);
+      expect(await f.execute({ method: 'freeze' }, signal)).toBe(true);
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(250);
+      expect(f.sockets.at(-1)).not.toBe(socket);
+      expect(await f.execute({ method: 'identity', ownerId: 'owner' }, signal)).toMatchObject({ frozen: true });
+      expect(pluginSurfaceRegistry.reserve(vi.fn())).toBeNull();
+      expect(await f.execute({ method: 'resume' }, signal)).toBe(true);
+      const reservation = pluginSurfaceRegistry.reserve(vi.fn());
+      expect(reservation).not.toBeNull();
+      reservation?.finish();
+    } finally {
+      await client.close();
+      resetComputerDriverMaintenanceLeaseForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it('drains the current peer and releases a frozen registry even when transport close throws', async () => {
+    f.inputPauseResult = { release: vi.fn() };
+    resetComputerDriverMaintenanceLeaseForTests();
+    const client = connectHostPlatformClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', instanceId: 'host' });
+    const peer = f.peers.at(-1);
+    const socket = f.sockets.at(-1);
+    const drain = Promise.withResolvers<void>();
+    peer.whenDrained = vi.fn(() => drain.promise);
+    peer.close.mockImplementationOnce(() => { throw Error('RPC close failed'); });
+    const terminate = vi.spyOn(socket, 'terminate').mockImplementationOnce(() => { throw Error('socket close failed'); });
+    const signal = new AbortController().signal;
+    await f.execute({ method: 'identity', ownerId: 'owner' }, signal);
+    expect(await f.execute({ method: 'freeze' }, signal)).toBe(true);
+    const closing = client.close();
+    const observed = closing.catch(error => error);
+    await Promise.resolve();
+    expect(pluginSurfaceRegistry.reserve(vi.fn())).toBeNull();
+
+    drain.resolve();
+    const error = await observed;
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(peer.whenDrained).toHaveBeenCalledOnce();
+    const reservation = pluginSurfaceRegistry.reserve(vi.fn());
+    expect(reservation).not.toBeNull();
+    reservation?.finish();
+  });
+
   it('refuses freeze during CuaDriver maintenance or permission guide and blocks new maintenance until resume/close', async () => {
     f.driverOpsActive = false;
     f.permissionGuideActive = false;

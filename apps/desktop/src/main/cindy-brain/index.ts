@@ -1957,7 +1957,7 @@ let ipcRegistered = false;
 type DesktopPluginHostToolReaders = Pick<PluginHostToolPorts, 'modelPriceOverrides' | 'providerInfo'>;
 let desktopPluginHostToolReaders: DesktopPluginHostToolReaders = {};
 let panelGuestRegistrySingleton: GhostPanelGuestRegistry | null = null;
-function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
+export function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
   if (!panelGuestRegistrySingleton) {
     panelGuestRegistrySingleton = new GhostPanelGuestRegistry({ log });
   }
@@ -1968,7 +1968,7 @@ export function attachGhostPanelGuestWebContents(
   instanceKey: string,
   ownerId: number,
   guest: GhostPanelGuestWebContentsLike,
-  options: { token?: string; scope?: string },
+  options: Parameters<GhostPanelGuestRegistry['attachGuest']>[3],
 ): boolean {
   return panelGuestRegistrySingleton?.attachGuest(instanceKey, ownerId, guest, options) ?? false;
 }
