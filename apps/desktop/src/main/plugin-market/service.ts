@@ -1462,6 +1462,15 @@ export class PluginMarketService {
       } catch (error) {
         if (error instanceof DeferredManualUpgradeBusyError) continue;
         if (this.removeDeferredManualUpgrade(entry)) {
+          if (entry.kind === 'server') {
+            this.holdAutomaticUpgradeForConsent(
+              this.automaticUpgradeRetryKey(entry.owner, 'server', entry.pluginId),
+              entry.releaseId,
+              entry.releaseId,
+              entry.owner.generation,
+              entry.runtimeId,
+            );
+          }
           entry.progress?.reportDeferredFailure(entry.pluginName);
           this.consentHoldsChangedListener?.();
           log.warn('deferred manual Plugin update cancelled due to state change or error', {
@@ -2445,7 +2454,12 @@ export class PluginMarketService {
     requireSameMarketOwner(owner);
     if (marketOwnerKey(this.ports, owner) !== key) throwIpcError('PRECONDITION_FAILED', 'Plugin market endpoint changed');
     const fingerprint = catalogReconciliationFingerprint(catalog);
-    const inFlight = this.snapshotFlights.get(JSON.stringify([key, false, false]));
+    let outcome: 'completed' | 'failed' = 'completed';
+    const snapshotOptions: PluginMarketSnapshotOptions = {
+      trigger: 'foreground',
+      onDefaultReconciliationOutcome: (value) => { outcome = value; },
+    };
+    const inFlight = this.snapshotFlights.get(this.snapshotFlightKey(key, snapshotOptions));
     if (inFlight) {
       await inFlight.promise;
       requireSameMarketOwner(owner);
@@ -2459,17 +2473,29 @@ export class PluginMarketService {
       discoveredServerPlugins: visiblePluginsForOwner(owner, catalog.plugins),
     });
     if (this.lastMaintenanceCatalog?.owner === key && this.lastMaintenanceCatalog.fingerprint === fingerprint) return 'completed';
-    let outcome: 'completed' | 'failed' = 'completed';
-    await this.requestSnapshot({ trigger: 'foreground', onDefaultReconciliationOutcome: (value) => { outcome = value; } }, catalog);
+    await this.requestSnapshot(snapshotOptions, catalog);
     return outcome;
+  }
+
+  private snapshotFlightKey(
+    ownerKey: string,
+    options: Pick<PluginMarketSnapshotOptions, 'discoveryOnly' | 'deferReconciliation' | 'includeAttentionIdentity' | 'legacyCatalog' | 'customSourcesOnly'>,
+  ): string {
+    return JSON.stringify([
+      ownerKey,
+      !!options.discoveryOnly,
+      !!options.deferReconciliation,
+      !!options.includeAttentionIdentity,
+      ...(options.legacyCatalog ? [true] : []),
+      ...(options.customSourcesOnly ? ['custom-only'] : []),
+    ]);
   }
 
   private requestSnapshot(options: PluginMarketSnapshotOptions, catalog?: MarketCatalog): Promise<PluginMarketSnapshot> {
     if (options.onConsentHoldsChanged) this.consentHoldsChangedListener = options.onConsentHoldsChanged;
     const owner = getActiveAppSession();
     const ownerKey = marketOwnerKey(this.ports, owner);
-    const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation, !!options.includeAttentionIdentity,
-      ...(options.legacyCatalog ? [true] : []), ...(options.customSourcesOnly ? ['custom-only'] : [])]);
+    const key = this.snapshotFlightKey(ownerKey, options);
     const generation = this.installGeneration();
     const existing = marketOperation() ? undefined : this.snapshotFlights.get(key);
     if (existing && (!options.discoveryOnly || existing.generation === generation)) {
@@ -3612,6 +3638,7 @@ export class PluginMarketService {
           const target = { ghostId: detail.ghostId, namespace, scope: 'organization' };
           const existing = snapshotGhost(local, target);
           const record = snapshotInstallation(local, target);
+          let installedResult: PluginMarketInstallResult | undefined;
           if (existing) {
             if (record?.source !== 'market' || record.organizationId !== directory.organizationId || record.namespace !== namespace
               || !serverRecordMatchesInstalledGhost(detail.id, existing, record)) throwIpcError('PRECONDITION_FAILED', 'BYOK binding conflicts with an installed Plugin');
@@ -3622,7 +3649,7 @@ export class PluginMarketService {
                 setByokPluginInstallState(eligible, 'confirmation-required');
                 return;
               }
-              await this.installDetail(detail, {
+              installedResult = await this.installDetail(detail, {
                 consent: { mode: 'prompt', initiator: 'user', origin: 'market', prompt: explicit.prompt },
                 byokBindingId: pluginId,
                 byokBindingProviderIds: verifiedBindingProviderIds(pluginId, detail.id, detail.ghostId),
@@ -3642,7 +3669,7 @@ export class PluginMarketService {
               return;
             }
           } else {
-            await this.installDetail(detail, {
+            installedResult = await this.installDetail(detail, {
               consent: { mode: 'exempt', reason: 'byok-binding' },
               byokBindingId: pluginId,
               byokBindingProviderIds: verifiedBindingProviderIds(pluginId, detail.id, detail.ghostId),
@@ -3655,7 +3682,9 @@ export class PluginMarketService {
           const installedRows = matchesIdentity(detail.ghostId);
           if (installedRows.length) {
             this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
-            this.settleCompletedInstallAttention(detail.id, detail.ghostId, detail.currentRelease.id);
+            if (!installedResult?.deferred) {
+              this.settleCompletedInstallAttention(detail.id, detail.ghostId, detail.currentRelease.id);
+            }
             setByokPluginInstallState(installedRows, 'installed');
           }
         };

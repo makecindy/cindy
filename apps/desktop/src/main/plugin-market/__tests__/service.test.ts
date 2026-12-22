@@ -8713,6 +8713,96 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it('keeps a BYOK consent hold when the confirmed update is deferred and then cancelled', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byok-attention-defer-'));
+    roots.push(root);
+    const manager = new GhostManager({
+      getRootDir: () => path.join(root, 'ghosts'),
+      mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir),
+    });
+    runtime.receiptManager = manager;
+    setCurrentOrganization();
+    const raw = {
+      schemaVersion: 3, id: 'cindy-org-factory-droid', name: 'Factory Droid', version: '0.1.0',
+      minCindyVersion: '0.1.170', entry: 'main.js', launch: 'resident', settingsHtml: 'settings.html',
+      confirm: true, network: { hosts: ['downloads.factory.ai'] },
+      node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['node/entry.cjs'] },
+      harnesses: [{ id: 'droid', name: 'Factory Droid', protocol: 'acp', entry: 'node/entry.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' } }],
+    };
+    const item = summary({ ghostId: raw.id, name: raw.name, description: null, author: null,
+      scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
+    let file = await writeTestCindyPackage(path.join(root, 'bridge.cindy'), raw, {
+      'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+    });
+    const bytes = fs.readFileSync(file);
+    item.currentRelease = { ...item.currentRelease, version: raw.version,
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
+    const h = harness([item]);
+    let latest = raw;
+    h.api.detail.mockImplementation(async () => parsedDetail(item, { ...latest, namespace: 'acme' }));
+    h.api.download.mockImplementation(async () => ({ url: 'https://downloads.test.invalid/plugin.cindy', expiresAt: '2099-01-01T00:00:00.000Z',
+      sha256: item.currentRelease.sha256, sizeBytes: item.currentRelease.sizeBytes, pluginId: item.id, releaseId: item.currentRelease.id,
+      ghostId: item.ghostId, namespace: 'acme' }));
+    vi.mocked(downloadVerifiedPlugin).mockImplementation(async (_url, _expected, target) => { fs.copyFileSync(file, target); });
+    runtime.install.mockImplementation(async (packagePath: string, opts: { consent: GhostInstallConsentDecision; assertCurrent?: () => void }) => {
+      opts.assertCurrent?.();
+      const inspected = await manager.inspect(packagePath, 'stored-release');
+      if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
+      const existing = manager.list()[0];
+      const approved = verifyGhostPackageApproval(opts.consent, existing ?? null, inspected.manifest, inspected.packageSha256);
+      const result = existing
+        ? await manager.update(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release',
+          expectedInstalledApproval: ghostInstallApprovalToken(existing.approval) })
+        : await manager.install(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release', initiallyEnabled: true });
+      if ('rejection' in result) throw new Error(result.rejection.reason);
+      return result.ghost;
+    });
+    const supplier: ByokProvider = { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1,
+      pluginEngine: { market: 'organization', pluginId: item.id, ghostId: item.ghostId, name: item.name },
+      models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, authoritative: true, providers: [supplier] }));
+    const defer = Object.assign(vi.fn(async () => false), {
+      requestOutcome: vi.fn(async () => 'defer' as const),
+    });
+    let untrack = () => {};
+    try {
+      await h.service.reconcileByokBindings();
+      latest = { ...raw, version: '0.1.1', network: { hosts: ['downloads.factory.ai', 'factory.ai'] } };
+      file = await writeTestCindyPackage(path.join(root, 'bridge-0.1.1.cindy'), latest, {
+        'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+      });
+      const next = fs.readFileSync(file);
+      item.currentRelease = { ...item.currentRelease, id: 'c' + 'e'.repeat(24), version: '0.1.1',
+        sha256: crypto.createHash('sha256').update(next).digest('hex'), sizeBytes: next.length };
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({
+        releaseKey: item.currentRelease.id,
+      })]);
+      const installed = manager.list()[0];
+      expect(installed).toBeTruthy();
+      untrack = trackPluginEngineSession(installedGhostStoragePart(installed!), { isTurnRunning: () => true });
+      runtime.install.mockImplementation(async () => { throw new Error('deferred commit failed'); });
+      await h.service.retryByokBinding(item.id, defer);
+      expect(defer.requestOutcome).toHaveBeenCalled();
+      expect(h.service.pendingManualUpgradeCount()).toBe(1);
+      expect(manager.list()[0]?.manifest.version).toBe('0.1.0');
+      untrack();
+      untrack = () => {};
+      await h.service.drainDeferredManualUpgrades(installedGhostStoragePart(installed!));
+      expect(h.service.pendingManualUpgradeCount()).toBe(0);
+      expect(manager.list()[0]?.manifest.version).toBe('0.1.0');
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({
+        releaseKey: item.currentRelease.id,
+      })]);
+    } finally {
+      untrack();
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('keeps a newer consent hold when an older install settles or an older discovery returns', async () => {
     const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     try {
@@ -8754,6 +8844,64 @@ describe('PluginMarketService install consent', () => {
       await h.service.snapshot({ discoveryOnly: true });
       expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
     } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('reconciles a newer foreground catalog instead of joining an older in-flight snapshot', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const releaseDetail = deferred();
+    let sawBackgroundDetail = false;
+    const v2Manifest = manifest(item.ghostId, '2.0.0', ['notify', 'fs']);
+    const v3Manifest = manifest(item.ghostId, '3.0.0', ['notify', 'fs']);
+    const v2Detail = {
+      ...item,
+      currentRelease: { ...item.currentRelease, id: 'release-2', version: '2.0.0', manifest: v2Manifest },
+    };
+    h.api.detail.mockImplementation(async () => {
+      if (!sawBackgroundDetail) {
+        sawBackgroundDetail = true;
+        await releaseDetail.promise;
+        runtime.inspectedManifest = v2Manifest;
+        return v2Detail;
+      }
+      runtime.inspectedManifest = v3Manifest;
+      return {
+        ...item,
+        currentRelease: { ...item.currentRelease, id: 'release-3', version: '3.0.0', manifest: v3Manifest },
+      };
+    });
+    const originalRead = h.api.read.getMockImplementation()!;
+    let catalogRelease = 'release-2';
+    h.api.read.mockImplementation(async () => {
+      const state = await originalRead();
+      return {
+        ...state,
+        plugins: state.plugins.map(plugin => plugin.id === item.id
+          ? {
+              ...plugin,
+              currentRelease: {
+                ...plugin.currentRelease,
+                id: catalogRelease,
+                version: catalogRelease === 'release-3' ? '3.0.0' : '2.0.0',
+              },
+            }
+          : plugin),
+      };
+    });
+    try {
+      const background = h.service.snapshot();
+      await vi.waitFor(() => expect(sawBackgroundDetail).toBe(true));
+      catalogRelease = 'release-3';
+      item.currentRelease = { ...item.currentRelease, id: 'release-3', version: '3.0.0' };
+      const foreground = h.service.refreshCatalogForForeground();
+      releaseDetail.resolve();
+      await Promise.all([background, foreground]);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([
+        expect.objectContaining({ releaseKey: 'release-3' }),
+      ]);
+    } finally {
+      releaseDetail.resolve();
       h.service.disposeIdleUpgradeGate();
     }
   });
