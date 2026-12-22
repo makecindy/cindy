@@ -467,6 +467,56 @@ it('omits the recommended effort suffix in iOS model and plugin-engine quick men
   expect(pluginEffortMenu.textContent).not.toContain('models.unified.recommended');
 });
 
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'offers the favorite right above more settings in every row menu on %s', async (platform, Component) => {
+    nativeMenus.byId.clear();
+    const savedOf = (row: any) => ({ saved: true, unsaved: false } as Record<string, boolean>)[row.key] ?? null;
+    const favorite = { savedOf, onToggle: vi.fn() };
+    const pluginFavorite = { savedOf, onToggle: vi.fn() };
+    const other = vi.fn();
+    const keys = ['saved', 'unsaved', 'unsupported'];
+    await act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', title: 'Models', query: '', filter: 'all', filters: [{ id: 'all', label: 'All' }], busy: false,
+      groups: [{
+        key: 'provider', title: 'Provider',
+        rows: keys.map((key) => ({
+          key, entry: { displayName: key, capabilities: {} }, effortLabel: 'High', subtitle: '', providerMark: {},
+          config: { agent: 'codex', providerId: 'p', modelId: key, effort: 'high', fast: false },
+        })),
+      }],
+      pluginEngines: {
+        groups: [{
+          key: 'plugin', title: 'Plugin',
+          rows: keys.map((key) => ({ key, title: key, efforts: ['low', 'high'], effort: 'high', effortLabel: 'High' })),
+        }],
+        onSelect: other, onOptions: other, onQuickEffort: other, favorite: pluginFavorite,
+      },
+      rowQuick: { optionsOf: () => ({ efforts: ['low', 'high'], speeds: [] }), onChange: other, favorite },
+      onClose: other, onSelect: other, onOptions: other,
+    } as any)));
+    const commands = (row: string) => {
+      if (platform === 'iOS') {
+        return [...host.querySelectorAll<HTMLElement>(`[data-testid="picker.${row}.quick"] button`)]
+          .map((button) => ({ title: button.textContent, tap: () => button.click() }));
+      }
+      const { actions, onAction } = nativeMenus.byId.get(`picker.${row}.quickMenu`)!;
+      return actions.filter((action) => !action.subactions).map(({ id, title }) => ({ title, tap: () => onAction(id) }));
+    };
+    for (const kind of ['model', 'pluginEngine']) {
+      expect(keys.map((key) => commands(`${kind}.${key}`).map(({ title }) => title))).toEqual([
+        ['models.unified.removeFavorite', 'models.unified.moreSettings'],
+        ['models.unified.addFavorite', 'models.unified.moreSettings'],
+        ['models.unified.moreSettings'],
+      ]);
+    }
+    await act(async () => commands('model.unsaved')[0]!.tap());
+    await act(async () => commands('pluginEngine.saved')[0]!.tap());
+    expect(favorite.onToggle.mock.calls.map(([row]) => row.key)).toEqual(['unsaved']);
+    expect(pluginFavorite.onToggle.mock.calls.map(([row]) => row.key)).toEqual(['saved']);
+    expect(other).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
   ['Android', UnifiedModelPickerView],
   ['iOS', IosModelPickerView],
