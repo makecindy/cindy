@@ -78,7 +78,7 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
   type Policy = { generation: number; seen: number; encrypted: boolean };
   const lists = createProviderShareListMerge({ authorityOwnerKey: deps.authorityOwnerKey, ownerScopeKey: deps.ownerScopeKey,
     endpoint: deps.endpoint, encryptedSharing: deps.encryptedSharing, agentNet: deps.agentNet, log });
-  let fresh: { epoch: object; policy: Policy } | null = null;
+  const fresh = new Map<string, { epoch: object; policy: Policy }>();
   let seenEncrypted = deps.encryptedSharing(), seenChanges = 0;
   const policy = (): Policy => {
     const encrypted = deps.encryptedSharing();
@@ -94,6 +94,10 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
       isCurrent: () => deps.isAuthenticated() && !deps.isBoundaryPending() && deps.ownerScopeKey() === key
         && deps.endpoint() === endpoint && samePolicy(captured, policy()),
     };
+  };
+  const sourceConfirmed = (source: string) => {
+    const entry = fresh.get(source);
+    return entry !== undefined && entry.epoch === lists.epoch() && samePolicy(entry.policy, policy());
   };
   let deferredUnauthorized: string | null = null;
   const readList = async (path: string, options: { method?: string; body?: unknown; isCurrent(): boolean }) => {
@@ -120,9 +124,11 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
   const listingApi = createProviderShareApi({ captureScope, request: async (path, options) => {
     if (path !== RECEIVED_PATH && path !== OWNED_PATH || (options.method ?? 'GET') !== 'GET') throw new Error('PROVIDER_SHARE_HOST_READ_ONLY');
     const scope = captureScope();
-    return lists.aggregate(path === RECEIVED_PATH, () => readList(path, options), scope, () => {
+    return lists.aggregate(path === RECEIVED_PATH, () => readList(path, options), scope, sources => {
       const epoch = lists.epoch();
-      if (epoch) fresh = { epoch, policy: scope.policy };
+      if (!epoch) return;
+      for (const [key, entry] of fresh) if (entry.epoch !== epoch) fresh.delete(key);
+      for (const key of sources) fresh.set(key, { epoch, policy: scope.policy });
     });
   } });
 
@@ -141,7 +147,16 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
   return {
     deferredUnauthorized: () => deferredUnauthorized,
     policyEpoch: () => { const current = policy(); return current.generation + current.seen; },
-    policyConfirmed: () => fresh !== null && fresh.epoch === lists.epoch() && samePolicy(fresh.policy, policy()),
+    policyConfirmed: () => [...fresh.keys()].some(sourceConfirmed),
+    confirmedShares: () => {
+      const owners = lists.sources(true), confirmed = new Map<string, boolean>();
+      return (shareId: string) => {
+        const source = owners.get(shareId);
+        if (source === undefined) return false;
+        if (!confirmed.has(source)) confirmed.set(source, sourceConfirmed(source));
+        return confirmed.get(source)!;
+      };
+    },
     listReceived: () => readListing(true, () => listingApi.listReceived()),
     listOwned: () => readListing(false, () => listingApi.listOwned()),
     forgetMember: lists.forgetMember,
@@ -151,6 +166,19 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
 
 export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, authority = createHostReceivedShareAuthority(deps)) {
   const unconfirmedByPolicy = () => !authority.policyConfirmed();
+  const visibility = () => {
+    if (unconfirmedByPolicy()) return () => true;
+    const confirmed = authority.confirmedShares();
+    return (shareId: string) => !confirmed(shareId);
+  };
+  const snapshot = (recovery?: ProviderShareFavoriteRecovery) => {
+    const current = guest.getReceivedSharesSnapshot(recovery);
+    const unconfirmed = unconfirmedByPolicy(), hidden = visibility();
+    const held = current.received.filter(share => hidden(share.shareId)).map(share => share.shareId);
+    if (!unconfirmed && !held.length) return current;
+    const unavailable = new Set([...current.unavailableShareIds ?? [], ...held]);
+    return { ...current, ...(unconfirmed ? { confirmedRegions: [] } : {}), ...(unavailable.size ? { unavailableShareIds: [...unavailable] } : {}) };
+  };
   const guest = createProviderShareGuestCore({
     isAuthenticated: deps.isAuthenticated,
     authRealm: deps.authRealm,
@@ -176,13 +204,9 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     stop: guest.stopProviderShareGuest,
     refresh: guest.refreshReceivedShares,
     refreshAfterAccessFailure: guest.refreshAfterProviderShareAccessFailure,
-    snapshot(recovery?: ProviderShareFavoriteRecovery) {
-      const snapshot = guest.getReceivedSharesSnapshot(recovery);
-      if (!unconfirmedByPolicy()) return snapshot;
-      const unavailable = new Set([...snapshot.unavailableShareIds ?? [], ...snapshot.received.map(share => share.shareId)]);
-      return { ...snapshot, confirmedRegions: [], ...(unavailable.size ? { unavailableShareIds: [...unavailable] } : {}) };
-    },
-    list: (options?: { retainUnavailable: true }) => !options?.retainUnavailable && unconfirmedByPolicy() ? [] : guest.getReceivedShares(options),
+    snapshot,
+    list: (options?: { retainUnavailable: true }) => options?.retainUnavailable ? guest.getReceivedShares(options)
+      : unconfirmedByPolicy() ? [] : (hidden => guest.getReceivedShares().filter(share => !hidden(share.shareId)))(visibility()),
     accessEpoch: (shareId: string) => guest.providerShareAccessEpoch(shareId) + authority.policyEpoch(),
     onChanged: guest.onProviderShareReceivedChanged,
     requests: {
@@ -190,7 +214,7 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
       session: () => guest.requireSession(),
       refresh: (reason: string) => guest.refreshReceivedShares(reason),
       refreshAfterCurrent: (reason: string) => guest.refreshReceivedSharesAfterCurrent(reason),
-      find: (shareId: string) => unconfirmedByPolicy() ? null : guest.findReceivedShare(shareId),
+      find: (shareId: string) => visibility()(shareId) ? null : guest.findReceivedShare(shareId),
       directoryRegion: (share: ProviderShareReceived) => guest.providerShareDirectoryRegion(share),
     },
     reads: {
@@ -200,8 +224,8 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     },
     state(): HostReceivedShareState {
       if (unconfirmedByPolicy()) return 'unavailable';
-      const snapshot = guest.getReceivedSharesSnapshot();
-      return snapshot.active && snapshot.confirmedRegions.includes(deps.authRealm()) && !snapshot.unavailableShareIds?.length
+      const current = snapshot();
+      return current.active && current.confirmedRegions.includes(deps.authRealm()) && !current.unavailableShareIds?.length
         ? 'confirmed' : 'unavailable';
     },
   };
