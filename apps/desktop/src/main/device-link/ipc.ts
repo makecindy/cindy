@@ -31,6 +31,7 @@ import { isGithubPluginWriteInvoke } from '../../shared/githubReadInvoke.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import { currentOauthIdentityScope, trustOauthPeer } from '../plugin-oauth/desktopIdentity.js';
 import { RemotePluginOauthUnsupportedError, resolveOauthPeerIdentity } from '../plugin-oauth/identityResolver.js';
+import { deviceRejoinHints } from './rejoinHints.js';
 import { getDeviceId } from '../authManager.js';
 import { markStartupMilestone } from '../startupTimeline.js';
 import { copyPrivateDeviceCode } from '../plugin-oauth/deviceCodeClipboard.js';
@@ -629,6 +630,7 @@ export async function handleSetDeviceControlEnabled(
 }
 
 type DeviceListResult = {
+  rejoinHints?: import('../../shared/deviceLinkIpc.js').DeviceRejoinHints;
   devices: DeviceLinkDeviceView[];
   accountDirectory?: true;
   stale?: true;
@@ -808,7 +810,7 @@ export function handleListDevices(
       const wolDirectoryScope = wolRowAuthoritative ? result.wolDirectoryScope : undefined;
       const wolPruneAuthoritative = Boolean(wolDirectoryScope);
       const wolDevices: WolAccountDevice[] = [];
-      const projected = {
+      const projected: DeviceListResult = {
         devices: reconciled.devices.map(device => {
           const deviceId = device.deviceId;
           const nonMobile = !isMobilePlatform(device.platform);
@@ -915,6 +917,10 @@ export function handleListDevices(
         displayBudget: { remainingMs: Math.max(0, remainingMs) },
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
+      if (authoritative && isLatestDirectorySnapshot && result.accountDirectory && remainingMs > 0
+        && projected.devices.some(row => row.isSelf) && activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()) {
+        projected.rejoinHints = deviceRejoinHints(result.devices, projected.devices);
+      }
       wolDevicesByListResult.set(projected, {
         devices: wolDevices,
         authoritative: wolAccountAuthoritative,

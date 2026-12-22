@@ -422,6 +422,26 @@ describe('device-link IPC handlers', () => {
     expect(apiFetch).toHaveBeenCalledTimes(2);
   });
 
+  it('only includes rejoin names from a fresh, complete account directory', async () => {
+    const devices = [
+      { deviceId: 'local', isSelf: true, name: 'Studio', platform: 'darwin', online: true },
+      { deviceId: 'mobile', isSelf: false, name: 'Pocket', platform: 'ios', online: true },
+      { deviceId: 'desktop', isSelf: false, name: 'Office', platform: 'win32', online: false },
+    ];
+    const read = (flags: Record<string, boolean>) => {
+      __resetDeviceListCoalescingForTests();
+      return handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({ devices, ...flags }),
+        hasOfflineDirectPath: id => id === 'desktop',
+      }));
+    };
+    expect((await read({})).rejoinHints).toEqual({
+      target: 'Studio', phones: ['Pocket'], computers: [], uncertain: true,
+    });
+    expect((await read({ encryptedOnly: true })).rejoinHints).toBeUndefined();
+    expect((await read({ partial: true })).rejoinHints).toBeUndefined();
+  });
+
   it('does not mark the encrypted-only directory as an account directory', async () => {
     __resetDeviceListCoalescingForTests();
     const apiFetch = vi.fn().mockResolvedValue({ devices: [], encryptedOnly: true });
