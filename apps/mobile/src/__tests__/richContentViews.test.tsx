@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
 vi.mock('react-native', async () => {
   const { useEffect } = await import('react');
   return {
+    Platform: { OS: 'android' },
     View: (props: any) => {
       if (props.onLayout) state.layout = props.onLayout;
       state.height = props.style?.find((style: any) => typeof style?.height === 'number')?.height;
@@ -104,11 +105,13 @@ it('preserves one video renderer retry after resuming an interrupted load and re
     kind: 'video', url: `https://fixture.invalid/${name}.mp4`, onStatusChange,
   })));
   show('first');
+  expect(state.props.allowsFullscreenVideo).toBe(true);
   act(() => state.onAppStateChange!('background'));
   act(() => state.onAppStateChange!('active'));
   expect(state.mounts).toBe(2);
   act(() => state.props.onRenderProcessGone());
   expect(state.mounts).toBe(3);
+  expect(state.props.allowsFullscreenVideo).toBe(true);
   expect(onStatusChange).not.toHaveBeenCalled();
   act(() => state.props.onRenderProcessGone());
   expect(state.mounts).toBe(3);
@@ -163,6 +166,7 @@ it('uses the loopback HTTP origin as baseUrl for local audio streams to avoid An
     url: loopbackUrl,
   })));
   expect(state.props.source.baseUrl).toBe('http://127.0.0.1:41234/');
+  expect(state.props.allowsFullscreenVideo).toBeUndefined();
 
   act(() => root.render(createElement(RemoteMediaPlayerWebView, {
     kind: 'audio',
