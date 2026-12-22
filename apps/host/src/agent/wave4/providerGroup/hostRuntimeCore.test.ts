@@ -15,7 +15,7 @@ function harness(t: TestContext) {
   t.after(() => clearCurrentDbClient(client));
   let holdGeneration = 0, link: unknown = null;
   const listeners = new Set<() => void>();
-  const captured = { runtime: [] as HostProviderGroupRuntimeDeps[], command: [] as HostProviderGroupCommandSources[], warnings: [] as string[] };
+  const captured = { runtime: [] as HostProviderGroupRuntimeDeps[], command: [] as HostProviderGroupCommandSources[], warnings: [] as string[], poolViews: [] as string[] };
   const invalidated: string[] = [];
   const guestAccess = {
     shareId: 'share-1', memberId: 'member-1', hostDeviceId: 'host-1', accessEpoch: 1, refusal: 0,
@@ -74,6 +74,14 @@ function harness(t: TestContext) {
       shareDirectory,
       onReceivedChanged(listener) { shareListeners.add(listener); return () => { shareListeners.delete(listener); }; },
       shareChanged: providerId => { shares.changed.push(providerId); },
+    },
+    session: {
+      isTurnRunning: () => false, isEligible: async () => true, movesSessions: () => false,
+      captureSessionPatch: () => () => {},
+    },
+    quota: {
+      readCodexRateLimits: async () => ({}),
+      readPoolView: async providerId => { captured.poolViews.push(providerId); return { accounts: [{ id: 'default' }] }; },
     },
     cutover: () => ({ remote: {} }) as unknown as ProviderGroupCutoverSources,
     createRuntime(deps) {
@@ -134,6 +142,36 @@ test('share members, catalog reads and remote members handed to an owner are ref
   await runtime.drained();
   assert.ok(runtime.providerGroupCommand());
   assert.equal(h.captured.runtime.length, 2);
+});
+
+test('each owner keeps its own rebalance decisions, shared by its command and bundle and refused once it retires', async t => {
+  const h = harness(t);
+  const runtime = createProviderGroupHostRuntime(h.sources);
+  const first = runtime.current()!;
+  assert.equal(h.captured.command[0]!.rebalance, first.rebalance);
+  assert.equal(first.rebalance.take('s1', 'm1'), null);
+  first.rebalance.failed('anthropic', 'local');
+  h.retire();
+  assert.throws(() => first.rebalance.take('s1', 'm1'), /PRECONDITION_FAILED\] Provider group owner retired/);
+  assert.throws(() => first.rebalance.failed('anthropic', 'local'), /PRECONDITION_FAILED/);
+  await runtime.drained();
+  const second = runtime.current()!;
+  assert.notEqual(second.rebalance, first.rebalance);
+  assert.equal(h.captured.command[1]!.rebalance, second.rebalance);
+  assert.equal(second.rebalance.take('s1', 'm1'), null);
+});
+
+test('each owner gets its own quota refresh, which is refused once that owner retires', async t => {
+  const h = harness(t);
+  const runtime = createProviderGroupHostRuntime(h.sources);
+  assert.ok(runtime.current());
+  const first = h.captured.command[0]!.quota;
+  h.retire();
+  await assert.rejects(first.refreshAccountQuota('openai', true), /PRECONDITION_FAILED\] Provider group owner retired/);
+  assert.deepEqual(h.captured.poolViews, []);
+  await runtime.drained();
+  assert.ok(runtime.current());
+  assert.notEqual(h.captured.command[1]!.quota, first);
 });
 
 test('share reads reach whichever share generation is live at the call, while a guest access captured under the old one expires', async t => {

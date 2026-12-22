@@ -101,6 +101,8 @@ import type {
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';
 import { createHostPluginDeviceSync } from './pluginDeviceSyncCore.js';
+import { createPluginAutomationHostAccess } from '../../../desktop/src/main/cindy-brain/pluginAutomationHostAccessCore.js';
+import type { PluginAutomationAccountFactory } from '../../../desktop/src/main/device-link/pluginAutomationHostCore.js';
 import { attachHostPluginDeviceSync } from './pluginDeviceSyncAssembly.js';
 import { DEVICE_SYNC_KEY_FILE_NAME } from '../../../desktop/src/main/device-sync-keys/keyStoreCore.js';
 import { createHostPluginIdentity } from './identity.js';
@@ -146,6 +148,7 @@ import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
 import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import type { PluginPageBinding } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import type { HostPluginTaskControlPorts } from './pluginTaskControlsCore.js';
 import type { HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
@@ -186,6 +189,7 @@ interface PluginRuntimeOptions {
     readonly taskFocus?: HostPluginTaskFocus;
   };
   taskControls?: HostPluginTaskControlPorts;
+  automationAccount?: PluginAutomationAccountFactory;
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
@@ -798,6 +802,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     log,
   });
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
+  let pageViews: ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
   const agentRequests = createHostPluginAgentRequests({
     getGhost: id => (current() ? getGhost(id) ?? null : null),
     userActions: cardDelivery.userActions,
@@ -829,6 +834,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     getSession: sessionId => options.getSession(sessionId),
     setSessionHidden: input => setSessionHidden(input),
     sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
+    pageViews: () => (current() ? pageViews : undefined),
     hostRequests: {
       media: type => (type === 'image' ? options.cindyImages : options.cindyVideos) ?? null,
       machineStatus: () => readLocalMachineStatusCore({ readRunningTasks: () => null }),
@@ -866,7 +872,17 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     startResident: ghost => startResident(ghost),
   });
   const { encrypt, decrypt } = options.credentials;
+  const automationAccount = options.automationAccount;
+  const accessAutomationHost = automationAccount && createPluginAutomationHostAccess({
+    account: automationAccount,
+    confirm: (ghost, dialog, isCurrent) => options.pluginWindowPrompts?.confirmInMainWindow(ghost, dialog, isCurrent) ?? Promise.resolve(null),
+    t: authorization.i18n.t,
+  });
   const deviceSync = createHostPluginDeviceSync({
+    ...(accessAutomationHost ? {
+      automationHost: (ghost, key, choice, isCurrent) =>
+        accessAutomationHost(ghost, key, choice, () => isCurrent() && canWritePluginProjection(), true),
+    } : {}),
     scope: activeOwnerScopeKey,
     active: canWritePluginProjection,
     keyFile: () => root(DEVICE_SYNC_KEY_FILE_NAME),
@@ -929,9 +945,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         if (isMailCurrent()) noteAutonomousActivity(id);
         return mailCards.handleRecords(id, payload, isMailCurrent);
       },
-      handle: (id, payload, isMailCurrent) => {
+      handle: async (ghost, payload, isMailCurrent) => {
+        const id = installedGhostStoragePart(ghost);
         if (isMailCurrent()) noteAutonomousActivity(id);
-        return mailCards.handle(id, payload, isMailCurrent);
+        const confirm = cardDelivery.captureMailUpdate(ghost, payload);
+        const result = await mailCards.handle(id, payload, isMailCurrent);
+        if (confirm && result.ok && isMailCurrent()) {
+          await confirm().catch(() => log.warn('mail attachment confirmation read failed'));
+        }
+        return result;
       },
     },
     cards: {
@@ -2211,6 +2233,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       assertCurrent();
       pipeQueries.bindTaskQueue(ports);
       taskExecution = ports;
+    },
+    bindPluginPageViews(resolve: (pluginId: string, viewId: string) => PluginPageBinding) {
+      assertCurrent();
+      pageViews = resolve;
+      return () => { if (pageViews === resolve) pageViews = undefined; };
     },
     manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),

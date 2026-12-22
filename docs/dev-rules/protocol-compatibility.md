@@ -12,6 +12,12 @@
 
 仅在被控端声明 `desktopFiles: true` 且获得完整桌面控制权后使用[文件清单、分块与取消协议](protocol-compatibility/remote-desktop-files.md)。旧端继续原有图文剪贴板流程。
 
+## 远程桌面多显示器独立窗口（多屏控多屏）
+
+- `RemoteDesktopCapabilities` 追加可选能力位 `multiDisplay?: true`（仅当被控端启用远程桌面、支持多路采集与按屏输入隔离且物理显示器数 > 1 时声明；Desktop Host 仅在 macOS/Windows 声明；handoff 与 liveScreen 能力裁剪白名单不包含该字段）。`op: "start"` 追加可选字段 `multiDisplay?: true`（禁止与 `handoff` 或 `screen` 同时传入）。
+- 仅当被控端声明 `capabilities.multiDisplay === true` 时，新版控制端才展示多屏标签页与独立窗口分离/合并入口，并在 `start` 请求中携带 `multiDisplay: true`，为同一被控主机的不同显示器并行持有独立租约与 WebRTC 会话；跨控制端互斥与抢占语义保持不变。
+- 滚动兼容：新版控制端连接未声明 `multiDisplay` 的旧被控端时不发送 `multiDisplay` 且隐藏多窗口入口，保持原有单窗口切换显示器流程；旧控制端连接新版被控端时忽略 `capabilities.multiDisplay` 且 `start` 不带 `multiDisplay`，被控端照旧走单租约逻辑。仅当被控端同时声明 `capabilities.channelRequests === true` 与 `capabilities.multiDisplay === true` 时，`switchDisplay` 才走既有 WebRTC 控制数据通道；不支持无感视频切换的被控端返回 `DESKTOP_CHANNEL_UNSUPPORTED`（旧端返回 `INVALID_REQUEST`），控制端均自动回退信令转发，旧端不受影响。无新增中转帧、独立 IPC 通道或数据库迁移。
+
 ## 跨区供应商分享目录的只读核验
 
 - 官方签发区域的 `POST /api/device-link/provider-shares/x/session` 可追加 `directoryReadSupported: true`。仅当明确声明支持时，客户端向同一签发区域发送 `POST /x/directory`，请求体为 `{}`，认证为现有的 `ProviderShareGuest` 凭证，响应为 `{ shares: ReceivedShare[] }`。
@@ -438,3 +444,12 @@ iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，�
 ## Host 间任务复制携带授权图片与本地 Git 历史
 
 - 沿用 `maker:task-copy`，不新增通道、动作或中转帧。约定见[任务复制的图片与 Git 历史](protocol-compatibility/task-copy-media-git.md)。
+
+## Host 间任务移动交接计划与 Goal
+
+- 沿用 `maker:task-copy`，只在 `preflight`、工作区清单 `move` 与 `receipt` 追加可选字段。旧对端在上传前以 `MIGRATION_UNSUPPORTED` 拒绝。约定见[任务移动交接计划与 Goal](protocol-compatibility/task-copy-bindings.md)。
+
+## 远程桌面远端输入法、扩展键位与输入源切换
+
+- `RemoteDesktopCapabilities` 追加可选 append-only 字段 `extendedKeys?: boolean` 与 `switchInputSource?: boolean`；`DESKTOP_KEY_CODES` 追加 `DESKTOP_EXTENDED_KEY_CODES`（`CapsLock`、`ShiftRight`、`ControlRight`、`AltRight`、`MetaRight`）；`RemoteDesktopRequest` 与 `REMOTE_DESKTOP_CHANNEL_OPS` 追加 `{ op: "switchInputSource", lease }`（归入既有 `device-link:remote-desktop:v1` 通道与数据通道，不进入原始 `DesktopInput` 事件联合类型，不新增 relay 帧）。`handoffWindowCapabilities` 透传两项能力，`liveScreenCapabilities` 不声明这两项。
+- 新控制端连接旧被控端（未声明 `extendedKeys: true`）时：桌面物理键直通仅发送原有基础键位，仍将 `*Right` 折叠为 `*Left` 且不发送 `CapsLock`；未声明 `switchInputSource: true` 时，「切换远端输入法」动作按被控端平台回退发送标准快捷键（Windows 为 `MetaLeft+Space`，macOS/Linux 为 `ControlLeft+Space`），不发新 op。旧控制端安全忽略新增能力字段，行为不变。

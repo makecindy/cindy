@@ -205,6 +205,11 @@ export function createStorageMaintenance(ports: {
         }
         const db = database();
         const { live, complete, assertCurrent } = await protection(params.draftUrls ?? []);
+        let tmpFiles = { removed: 0, skipped: 0, freedBytes: 0 };
+        if (params.cleanTmpFiles) {
+          if (complete) tmpFiles = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', assertCurrent);
+          else tmpFiles.skipped = (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length;
+        }
         const zeroRef = complete ? await recycler.deleteZeroRefBlobs(
           { hashes: params.zeroRefHashes ?? [], live, assertStillValid: assertCurrent },
           db,
@@ -216,11 +221,6 @@ export function createStorageMaintenance(ports: {
         const deadDirs = complete
           ? await legacyDeadDirs.cleanDeadDirs(params.deadDirNames ?? [], legacyRoot(), assertCurrent)
           : { removed: [], skipped: params.deadDirNames ?? [], freedBytes: 0 };
-        let tmpFiles = { removed: 0, skipped: 0 };
-        if (params.cleanTmpFiles) {
-          if (complete) tmpFiles = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', assertCurrent);
-          else tmpFiles.skipped = (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length;
-        }
         const result: StorageCleanupResult = {
           protectionComplete: complete,
           zeroRef,
@@ -228,7 +228,7 @@ export function createStorageMaintenance(ports: {
           deadDirs,
           tmpFilesRemoved: tmpFiles.removed,
           tmpFilesSkipped: tmpFiles.skipped,
-          freedBytes: zeroRef.freedBytes + cacheEvicted.freedBytes + deadDirs.freedBytes,
+          freedBytes: zeroRef.freedBytes + cacheEvicted.freedBytes + deadDirs.freedBytes + tmpFiles.freedBytes,
         };
         log.info('storage cleanup done', {
           zeroRefDeleted: zeroRef.deleted,

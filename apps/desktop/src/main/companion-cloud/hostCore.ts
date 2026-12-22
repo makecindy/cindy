@@ -31,7 +31,7 @@ import { companionHasLocalData } from './localData.js';
 import { companionCapabilitiesPatch, portableCompanionCapabilities, type CompanionArrivalNotice } from './capabilities.js';
 import { MIRROR_ATTACHMENT_MAX_BYTES, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import { replyArtifactAttachments, replyTextWithFiles } from './replyArtifacts.js';
-import { mirrorColumns, readTurnImageUrls, visibleRows } from './turnImages.js';
+import { mirrorColumns, readTurnReplyArtifacts, visibleRows } from './turnImages.js';
 import type { CompanionCloudHost } from './runtime.js';
 import { companionInstallationId, companionShadowStore, createCompanionCloudState } from './state.js';
 import { CompanionProfileRepairError } from './profileRepair.js';
@@ -528,10 +528,11 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
     rowsAfter: (sessionId, cursor, limit) => samplingRows(sessionId, () => readMirrorRowsAfter(sessionId, cursor, limit)),
     latestRows: (sessionId, limit, options) => samplingRows(sessionId, () => readLatestMirrorRows(sessionId, limit, options)),
     pruneHotWindowBatch: args => runAsBackgroundDbRpc(() => getDbClient().tx('messages.pruneCompanionHotWindow', args)),
-    replyAttachments: (_botId, sessionId, row, text) => replyArtifactAttachments(row, text, sessionId, {
+    replyAttachments: (_botId, sessionId, row, text, unavailable) => replyArtifactAttachments(row, text, sessionId, {
       roots: readTaskFileRoots,
       blob: (url, sessionId) => readReplyBlob(input, url, sessionId),
-      turnImages: (sessionId, row) => readTurnImageUrls(getDbClient().drizzle, sessionId, row),
+      unavailable,
+      turnArtifacts: (sessionId, row) => readTurnReplyArtifacts(getDbClient().drizzle, sessionId, row),
       maxBytes: MIRROR_ATTACHMENT_MAX_BYTES,
       ...(input.log ? { log: input.log } : {}),
     }),

@@ -805,7 +805,7 @@ export function classifyCodexError(
   if (observedRequestBudgetExceeded) {
     const message = 'This request exceeds the available budget.';
     const reason = REQUEST_BUDGET_EXCEEDED_REASON;
-    return { message, reason, usageLimit: false, isCapacityError: false, data: { message, reason, willRetry: false } };
+    return { message, reason, usageLimit: false, isCapacityError: false, data: { message, reason, errorStatus: 429, willRetry: false } };
   }
   const errorInfoTag = codexErrorInfoTag(error?.codexErrorInfo);
   if (observedUpstreamServerError && (!errorInfoTag || errorInfoTag === 'other')
