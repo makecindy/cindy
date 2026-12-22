@@ -1,12 +1,3 @@
-/**
- * SQLite migration 冻结校验。
- *
- * 从旧仓迁入的 migration SQL，以及迁仓首个 commit 已存在的 companion TS，
- * 由 drizzle/migration-baseline.json 固定内容 hash，不再依赖 notice 或旧仓
- * Git 历史。之后进入新仓 main 的 migration 继续用 Git tree 做增量冻结，
- * 因此只允许追加新 migration，不允许改写或删除历史 SQL，也不允许增删或
- * 改写已经发布的 companion TS runtime script。
- */
 /* global process */
 
 import crypto from 'node:crypto';
@@ -19,24 +10,61 @@ const MIGRATION_SCRIPT_PATH_RE = /^apps\/desktop\/drizzle\/scripts\/\d{4}_.+\.ts
 const BASELINE_GIT_PATH = 'apps/desktop/drizzle/migration-baseline.json';
 const BASELINE_FILE = path.join('apps', 'desktop', 'drizzle', 'migration-baseline.json');
 
-function runGit(repoRoot, args) {
+function runGit(repoRoot, args, input) {
   const result = spawnSync('git', args, {
     cwd: repoRoot,
-    encoding: 'utf-8',
-    stdio: ['ignore', 'pipe', 'pipe'],
+    input,
+    maxBuffer: 32 * 1024 * 1024,
+    stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   });
   if (result.status !== 0) {
-    const detail = (result.stderr || result.stdout || '').trim();
+    const detail = result.error?.message ?? result.stderr?.toString().trim();
     throw new Error(`git ${args.join(' ')} failed${detail ? `: ${detail}` : ''}`);
   }
-  return result.stdout;
+  return input ? result.stdout : result.stdout.toString();
+}
+
+function migrationTree(repoRoot, commit, dir) {
+  const tree = new Map();
+  const entries = runGit(repoRoot, ['ls-tree', '-rz', commit, '--', dir]);
+  for (const entry of entries.split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    const [, type, oid] = entry.slice(0, tab).split(' ');
+    const name = entry.slice(tab + 1);
+    if (name !== BASELINE_GIT_PATH && !MIGRATION_PATH_RE.test(name) && !MIGRATION_SCRIPT_PATH_RE.test(name)) continue;
+    if (type !== 'blob' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid)) {
+      throw new Error('Invalid frozen migration entry: ' + name);
+    }
+    tree.set(name, oid);
+  }
+  return tree;
+}
+
+function readFrozenBlobs(repoRoot, tree) {
+  const objects = new Map();
+  if (!tree.size) return objects;
+  const bytes = runGit(repoRoot, ['cat-file', '--batch'], [...tree.values()].join('\n') + '\n');
+  let offset = 0;
+  for (const [name, oid] of tree) {
+    const headerEnd = bytes.indexOf(10, offset);
+    const header = bytes.toString('ascii', offset, headerEnd);
+    const match = /^([0-9a-f]+) blob (\d+)$/.exec(header);
+    if (headerEnd === -1 || match?.[1] !== oid) throw new Error('Missing frozen migration blob: ' + name);
+    const start = headerEnd + 1;
+    const end = start + Number(match[2]);
+    if (bytes[end] !== 10) throw new Error('Truncated frozen migration blob: ' + name);
+    objects.set(name, bytes.toString('utf8', start, end));
+    offset = end + 1;
+  }
+  if (offset !== bytes.length) throw new Error('Unexpected trailing migration data');
+  return objects;
 }
 
 export function normalizedSha256(content) {
   return crypto.createHash('sha256').update(content.replace(/\r\n/g, '\n')).digest('hex');
 }
 
-/** 读取并严格校验新仓固定的迁移基线。 */
 export function readMigrationBaseline(repoRoot) {
   const baselinePath = path.join(repoRoot, BASELINE_FILE);
   let baseline;
@@ -91,17 +119,8 @@ export function readMigrationBaseline(repoRoot) {
     }
   }
   const runtimeSourceCommit = resolveCommit(repoRoot, baseline.runtimeSourceCommit);
-  const sourceScriptPaths = runGit(repoRoot, [
-    'ls-tree',
-    '-r',
-    '--name-only',
-    runtimeSourceCommit,
-    '--',
-    'apps/desktop/drizzle/scripts',
-  ])
-    .split(/\r?\n/)
-    .filter((gitPath) => MIGRATION_SCRIPT_PATH_RE.test(gitPath))
-    .sort();
+  const sourceTree = migrationTree(repoRoot, runtimeSourceCommit, 'apps/desktop/drizzle/scripts');
+  const sourceScriptPaths = [...sourceTree.keys()].filter(name => MIGRATION_SCRIPT_PATH_RE.test(name)).sort();
   const declaredScriptPaths = runtimeEntries
     .map(([fileName]) => `apps/desktop/drizzle/scripts/${fileName}`)
     .sort();
@@ -110,11 +129,10 @@ export function readMigrationBaseline(repoRoot) {
       `${BASELINE_FILE} runtime script 集合与 ${runtimeSourceCommit.slice(0, 10)} 不一致`,
     );
   }
+  const scripts = readFrozenBlobs(repoRoot, sourceTree);
   for (const [fileName, expectedHash] of runtimeEntries) {
     const gitPath = `apps/desktop/drizzle/scripts/${fileName}`;
-    const sourceHash = normalizedSha256(
-      runGit(repoRoot, ['show', `${runtimeSourceCommit}:${gitPath}`]),
-    );
+    const sourceHash = normalizedSha256(scripts.get(gitPath));
     if (sourceHash !== expectedHash) {
       throw new Error(
         `${BASELINE_FILE} runtime script 指纹与 ${runtimeSourceCommit.slice(0, 10)} 不一致: ${fileName}`,
@@ -124,7 +142,6 @@ export function readMigrationBaseline(repoRoot) {
   return baseline;
 }
 
-/** 校验从旧仓迁入的固定 migration 快照。 */
 export function findBaselineMigrationChanges(repoRoot) {
   const baseline = readMigrationBaseline(repoRoot);
   const violations = [];
@@ -164,7 +181,6 @@ export function findBaselineMigrationChanges(repoRoot) {
   };
 }
 
-/** 把任意可解析 ref 固定成完整 commit SHA。 */
 export function resolveCommit(repoRoot, ref) {
   if (!ref || typeof ref !== 'string') throw new Error('migration freeze ref is empty');
   return runGit(repoRoot, ['rev-parse', '--verify', `${ref}^{commit}`]).trim();
@@ -175,24 +191,11 @@ function companionScriptPath(sqlPath) {
   return `apps/desktop/drizzle/scripts/${fileName}`;
 }
 
-/**
- * 比较某个新仓 commit 中已有的 migration SQL + companion TS 与当前工作树。
- *
- * 从迁仓首个 commit 起就存在的 companion 由固定基线保护；这里跳过这些路径，
- * 避免 main 曾误改历史脚本后，正确恢复反而被错误的 main tree 阻断。
- */
 export function findFrozenMigrationChanges(repoRoot, ref, authoritativeRuntimePaths = new Set()) {
   const commit = resolveCommit(repoRoot, ref);
-  const treePaths = runGit(repoRoot, [
-    'ls-tree',
-    '-r',
-    '--name-only',
-    commit,
-    '--',
-    'apps/desktop/drizzle',
-  ])
-    .split(/\r?\n/)
-    .filter(Boolean);
+  const tree = migrationTree(repoRoot, commit, 'apps/desktop/drizzle');
+  const treePaths = [...tree.keys()];
+  const blobs = readFrozenBlobs(repoRoot, tree);
   const migrationPaths = treePaths.filter((gitPath) => MIGRATION_PATH_RE.test(gitPath));
   const frozenScriptPaths = new Set(
     treePaths.filter((gitPath) => MIGRATION_SCRIPT_PATH_RE.test(gitPath)),
@@ -200,7 +203,7 @@ export function findFrozenMigrationChanges(repoRoot, ref, authoritativeRuntimePa
 
   const violations = [];
   try {
-    const frozenBaseline = JSON.parse(runGit(repoRoot, ['show', `${commit}:${BASELINE_GIT_PATH}`]));
+    const frozenBaseline = JSON.parse(blobs.get(BASELINE_GIT_PATH));
     if (frozenBaseline.version >= 2) {
       const currentBaseline = JSON.parse(
         fs.readFileSync(path.join(repoRoot, BASELINE_FILE), 'utf-8'),
@@ -232,7 +235,7 @@ export function findFrozenMigrationChanges(repoRoot, ref, authoritativeRuntimePa
       violations.push({ path: gitPath, kind: 'deleted' });
       continue;
     }
-    const frozenContent = runGit(repoRoot, ['show', `${commit}:${gitPath}`]);
+    const frozenContent = blobs.get(gitPath);
     const currentContent = fs.readFileSync(currentPath, 'utf-8');
     if (normalizedSha256(frozenContent) !== normalizedSha256(currentContent)) {
       violations.push({ path: gitPath, kind: 'modified' });
@@ -252,7 +255,7 @@ export function findFrozenMigrationChanges(repoRoot, ref, authoritativeRuntimePa
       continue;
     }
     if (scriptExistsAtBaseline) {
-      const frozenScript = runGit(repoRoot, ['show', `${commit}:${scriptPath}`]);
+      const frozenScript = blobs.get(scriptPath);
       const currentScript = fs.readFileSync(currentScriptPath, 'utf-8');
       if (normalizedSha256(frozenScript) !== normalizedSha256(currentScript)) {
         violations.push({ path: scriptPath, kind: 'modified' });
@@ -279,7 +282,6 @@ function githubPullRequestBase(env) {
   }
 }
 
-/** 新仓尚无首个 commit 时允许无 main 基线；固定 manifest 仍会保护迁入历史。 */
 export function resolveMainBaseline(repoRoot, env = process.env) {
   const candidates = [
     env.XDT_MIGRATION_BASE_REF,
@@ -291,7 +293,6 @@ export function resolveMainBaseline(repoRoot, env = process.env) {
     try {
       return { ref: candidate, commit: resolveCommit(repoRoot, candidate) };
     } catch {
-      // 尝试下一个本地可用基线；本函数不做网络 fetch。
     }
   }
   return null;

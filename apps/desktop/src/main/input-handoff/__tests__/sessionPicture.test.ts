@@ -11,7 +11,6 @@ const node = (ref: string, role: string, extra: Partial<NativeAxNode> = {}): Nat
 
 type Stage = 'canvas' | 'password' | 'form' | 'done';
 
-/** A self-drawn sign-in (canvas): nothing to read until the owner gets past it on the picture. */
 function canvasDesktop(options: { capture?: boolean; covered?: boolean } = {}) {
   let stage: Stage = 'canvas';
   const pointers: PointerRequest[] = [];
@@ -92,7 +91,6 @@ describe('代输入 screenshot steps', () => {
     const picture = session.pictureFor(step.revision)!;
     expect(picture).toMatchObject({ mime: 'image/jpeg', width: 1600, height: 1200 });
     expect(Buffer.from(picture.data, 'base64').toString()).toBe('shot-canvas');
-    // Pixels are handed out only for the step they belong to.
     expect(session.pictureFor(step.revision - 1)).toBeNull();
 
     expect(await session.submit({ expectedRevision: step.revision, values: {}, action: { kind: 'tap', x: 0.5, y: 0.25 } })).toBe(true);
@@ -109,7 +107,6 @@ describe('代输入 screenshot steps', () => {
     expect(step.stepNumber).toBe(2);
     expect(step.controls.some((control) => control.kind === 'text' && control.label === 'Nickname')).toBe(true);
     expect(session.pictureFor(step.revision)).toBeNull();
-    // Earlier pictures are wiped once the step moves on; no value or pixels are ever published.
     expect(desktop.jpegs.every((jpeg) => jpeg.every((byte) => byte === 0))).toBe(true);
     expect(JSON.stringify(published)).not.toContain('hunter2');
     expect(JSON.stringify(published)).not.toContain(picture.data);
@@ -122,7 +119,6 @@ describe('代输入 screenshot steps', () => {
     const step = latest();
     expect(await session.submit({ expectedRevision: step.revision, values: { typed: 'x' }, action: { kind: 'submit' } })).toBe(false);
     expect(await session.submit({ expectedRevision: step.revision, values: {}, action: { kind: 'fill' } })).toBe(true);
-    // Typing with no focused field does nothing on the target.
     expect(desktop.pointers).toHaveLength(0);
     expect(latest().failure).toBe('action_failed');
   });

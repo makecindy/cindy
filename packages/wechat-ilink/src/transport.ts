@@ -17,6 +17,7 @@ import type {
 import {
   downloadWechatMedia,
   expectedWechatCiphertextSize,
+  prepareWechatStream,
   prepareWechatUpload,
   uploadWechatCiphertext,
 } from "./mediaTransfer.js";
@@ -61,7 +62,6 @@ export interface TencentIlinkTransportOptions extends IlinkApiClientOptions {
   authorizationObserver?: WechatAuthorizationObserver;
 }
 
-/** Default pure transport; the Desktop host owns all persistence and lifecycle. */
 export class TencentIlinkTransport implements WechatTransport {
   private readonly api: IlinkApiClient;
   private readonly authorization: IlinkAuthorization;
@@ -201,7 +201,10 @@ export class TencentIlinkTransport implements WechatTransport {
         false,
       );
     }
-    const prepared = prepareWechatUpload(request.bytes);
+    const prepared = request.bytes instanceof Uint8Array
+      ? prepareWechatUpload(request.bytes)
+      : await prepareWechatStream(request.bytes, signal);
+    const encryptedSize = expectedWechatCiphertextSize(request.bytes.byteLength);
     const mediaType =
       request.kind === "image" ? 1 : request.kind === "video" ? 2 : 3;
     const upload = await this.api.getUploadUrl(
@@ -211,7 +214,7 @@ export class TencentIlinkTransport implements WechatTransport {
         mediaType,
         rawSize: request.bytes.byteLength,
         rawMd5: prepared.md5Hex,
-        encryptedSize: expectedWechatCiphertextSize(request.bytes.byteLength),
+        encryptedSize,
         aesKeyHex: prepared.aesKeyHex,
       },
       signal,
@@ -222,20 +225,21 @@ export class TencentIlinkTransport implements WechatTransport {
         uploadParam: upload.uploadParam,
         fileKey: prepared.fileKey,
         ciphertext: prepared.ciphertext,
+        encryptedSize,
       },
       this.options.fetch,
       signal,
     );
+    if ("assertComplete" in prepared) prepared.assertComplete();
     return {
       fileName: request.fileName,
       ref: {
         kind: request.kind,
+        ...(request.kind === "video" && request.durationMs ? { durationMs: request.durationMs } : {}),
         encryptedQuery,
-        // iLink's sendmessage media.aes_key uses base64(hex-text), while the
-        // upload request above still uses the raw AES key as a hex string.
         aesKeyBase64: Buffer.from(prepared.aesKeyHex).toString("base64"),
         byteLength: request.bytes.byteLength,
-        encryptedByteLength: prepared.ciphertext.byteLength,
+        encryptedByteLength: encryptedSize,
       },
     };
   }

@@ -64,6 +64,7 @@ describe('read-only personal-build diagnostics', () => {
   });
   it.each([
     ['win32', 'x64'],
+    ['win32', 'arm64'],
     ['darwin', 'x64'],
     ['darwin', 'arm64'],
     ['linux', 'x64'],
@@ -87,7 +88,7 @@ describe('read-only personal-build diagnostics', () => {
   });
 
   it.each([
-    ['win32', 'arm64'],
+    ['win32', 'ia32'],
     ['linux', 'ia32'],
     ['freebsd', 'x64'],
   ])('does not claim unsupported %s/%s can build', (platform, arch) => {

@@ -6,16 +6,23 @@ import { getLocalThemesDir, loadLocalThemesSync } from '../local-themes/loader.j
 import { readThemePackageResource } from '../local-themes/packages.js';
 import { ingestClientWallpaper } from '../cindy-media/ingest.js';
 import { withClientWallpaperLock } from '../cindy-media/clientWallpaperLock.js';
+import { isHostClientMode } from '../host-client-mode.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { appearanceDefinitionToOverrides, APPEARANCE_FONT_ROLES } from './definition.js';
 import { prepareAppearanceResource } from './resources.js';
 
-/** Built-ins have no extra appearance defaults; all supplied definitions use this owner. */
-export async function resolveThemeAppearance(selection: ThemeSelection, retainWallpaper: (url: string) => void): Promise<ThemeAppearanceDefaults> {
-  if (!selection.familyId.endsWith(LOCAL_THEME_SUFFIX)) return {};
+export interface PreparedLocalThemePackage {
+  readonly defaults: ThemeAppearanceDefaults;
+  readonly wallpaper?: { readonly buffer: Buffer; readonly mimeType: 'image/webp' | 'video/mp4' };
+  readonly fallbackWallpaper?: { readonly buffer: Buffer; readonly mimeType: 'image/webp' };
+}
+
+export async function prepareLocalThemePackage(selection: ThemeSelection): Promise<PreparedLocalThemePackage> {
+  if (!selection.familyId.endsWith(LOCAL_THEME_SUFFIX)) return { defaults: {} };
   const requested = selection.mode === 'system' ? nativeTheme?.shouldUseDarkColors ? 'dark' : 'light' : selection.mode;
   const family = loadLocalThemesSync().themes.filter(theme => (theme.family ? `${theme.family}${LOCAL_THEME_SUFFIX}` : theme.id) === selection.familyId);
   const theme = family.find(value => value.type === requested) ?? family[0];
-  if (!theme?.packageSha256 || !theme.appearance) return {};
+  if (!theme?.packageSha256 || !theme.appearance) return { defaults: {} };
   const assets: Partial<Record<typeof APPEARANCE_FONT_ROLES[number], ThemeFontResource>> = {};
   const fonts = new Map<string, Promise<{ hash: string; packageSha256: string }>>();
   let packageSha256: string | undefined;
@@ -38,17 +45,28 @@ export async function resolveThemeAppearance(selection: ThemeSelection, retainWa
   }
   const defaults: ThemeAppearanceDefaults = appearanceDefinitionToOverrides({}, theme.appearance, assets);
   const wallpaper = theme.appearance.wallpaper;
-  if (wallpaper?.resource) {
-    const loaded = await read(wallpaper.resource);
-    const prepared = loaded.resource.kind === 'video' ? { bytes: loaded.bytes, kind: 'video' } : await prepareAppearanceResource(loaded.bytes, 'image');
-    const fallback = wallpaper.fallbackResource === wallpaper.resource ? prepared :
-      wallpaper.fallbackResource ? await prepareAppearanceResource((await read(wallpaper.fallbackResource)).bytes, 'image') : undefined;
+  if (!wallpaper?.resource) return { defaults };
+  const loaded = await read(wallpaper.resource);
+  const prepared = loaded.resource.kind === 'video' ? { bytes: loaded.bytes, kind: 'video' as const } : await prepareAppearanceResource(loaded.bytes, 'image');
+  const fallback = wallpaper.fallbackResource === wallpaper.resource ? prepared :
+    wallpaper.fallbackResource ? await prepareAppearanceResource((await read(wallpaper.fallbackResource)).bytes, 'image') : undefined;
+  return {
+    defaults,
+    wallpaper: { buffer: prepared.bytes, mimeType: prepared.kind === 'video' ? 'video/mp4' : 'image/webp' },
+    ...(fallback && fallback.kind === 'image' ? { fallbackWallpaper: { buffer: fallback.bytes, mimeType: 'image/webp' as const } } : {}),
+  };
+}
+
+export async function resolveThemeAppearance(selection: ThemeSelection, retainWallpaper: (url: string) => void): Promise<ThemeAppearanceDefaults> {
+  if (isHostClientMode()) throwIpcError('PRECONDITION_FAILED', 'Host owns theme wallpaper storage');
+  const { defaults, wallpaper, fallbackWallpaper } = await prepareLocalThemePackage(selection);
+  if (wallpaper) {
     await withClientWallpaperLock(async () => {
-      const media = await ingestClientWallpaper({ buffer: prepared.bytes, mimeType: prepared.kind === 'video' ? 'video/mp4' : 'image/webp' });
+      const media = await ingestClientWallpaper(wallpaper);
       retainWallpaper(media.url);
       defaults.customWallpaperUrl = media.url;
-      if (fallback) {
-        const image = await ingestClientWallpaper({ buffer: fallback.bytes, mimeType: 'image/webp' });
+      if (fallbackWallpaper) {
+        const image = await ingestClientWallpaper(fallbackWallpaper);
         retainWallpaper(image.url);
         defaults.customWallpaperFallbackUrl = image.url;
       }

@@ -7,10 +7,10 @@ import { Text } from '@/components/AppText';
 import { useTranslation } from 'react-i18next';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { iconSize, iconStroke, radius, lineHeight, spacing, typeScale, useTheme } from '@/theme';
+import { MAX_REMOTE_ICON_DATA_URL_CHARS } from '@/device-link/remoteResources';
 import { useSessionPluginResource } from './usePluginResultCard';
 import type { PluginInvocation } from './pluginInvocations';
 
-// Registered summon-seal cycle: DESIGN §14.4, identical to Desktop.
 const SUMMON_CYCLE_MS = 2400;
 
 export function PluginInvocationHeader({ plugins, running, deviceId, sessionId, showCompletionBadge = true }: {
@@ -26,7 +26,7 @@ function PluginInvocationRow({ plugin, running, deviceId, sessionId, showComplet
   const identity = useSessionPluginResource(deviceId, sessionId, resourceId, 'plugin-identities', 'plugin');
   const name = identity.title || plugin.name;
   const icon = (identity.blocks?.find((block) => block.id === 'icon')?.data as { url?: unknown } | undefined)?.url;
-  const iconUrl = typeof icon === 'string' && icon.length <= 256_000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(icon) ? icon : undefined;
+  const iconUrl = typeof icon === 'string' && icon.length <= MAX_REMOTE_ICON_DATA_URL_CHARS && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(icon) ? icon : undefined;
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [expanded, setExpanded] = useRecyclingState(false);

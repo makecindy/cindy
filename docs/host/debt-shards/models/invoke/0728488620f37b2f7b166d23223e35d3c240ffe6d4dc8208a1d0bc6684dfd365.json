@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "model-access:rotate",
+  "row": "| `model-access:rotate` | invoke | contract | — | 0 | `model-access/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

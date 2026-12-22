@@ -5,11 +5,6 @@ import type { VoiceSpeakerFilterStatus } from '../../shared/voiceSpeakerFilter';
 
 const log = createLogger('useVoiceSpeakerFilterStatus');
 
-/**
- * Model download and enrollment state of "recognize my voice". Main pushes every
- * change (download progress, enroll, delete), so this only seeds the first
- * value and then follows the push.
- */
 export function useVoiceSpeakerFilterStatus(enabled = true): {
   status: VoiceSpeakerFilterStatus | null;
   setStatus: (status: VoiceSpeakerFilterStatus) => void;

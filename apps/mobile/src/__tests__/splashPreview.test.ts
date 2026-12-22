@@ -8,8 +8,6 @@ vi.mock('@/config/env', () => ({
 }));
 import SplashPreviewScreen from '../../app/splash-preview';
 
-// Unit: execute the production route. The dev-only preview must redirect when
-// disabled; source/import/style assertions did not verify either route result.
 describe('mobile splash preview route', () => {
   it.each([false, true])('gates the rendered preview when enabled=%s', (enabled) => {
     state.enabled = enabled;

@@ -6,7 +6,6 @@ import { rendererProjectRequest } from '../projectConfirmation.desktop.js';
 import type { ProjectRendererCheck } from '../projectInfoAuthorization.js';
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
 
-// Only the in-flight Main → Host invocation knows its id. Nothing is returned to the page.
 const requests = new Map<string, ReturnType<typeof rendererProjectRequest>>();
 
 export async function forwardProjectWrite(
@@ -35,7 +34,6 @@ export async function forwardProjectWrite(
   }
 }
 
-/** Called only by the owner- and instance-bound platform socket. */
 export async function checkForwardedProjectWrite(
   requestId: string,
   check: ProjectRendererCheck,

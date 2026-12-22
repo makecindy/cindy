@@ -1,7 +1,3 @@
-/**
- * 已降级的本机副本（docs/product-rules/cloud-companions.md §3.1）：伙伴在主力电脑上运行，这里的
- * 主任务只读；横幅提供「打开主力电脑上的伙伴」与「在这台电脑继续」。
- */
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -12,8 +8,10 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import type { CompanionTakeOverOptions } from '../../../shared/companionCloud';
-import { ensureBotProfilesLoaded } from './botStore';
-import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
+import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
+import { canonicalBotSession } from './botSessionOwners';
+import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
+import { isCompanionOutcomeUnknown, companionCloudApi, getCompanionCloudSnapshot, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 
 export function CompanionShadowBanner({ botId, name }: { botId: string; name: string }) {
   const { t } = useTranslation();
@@ -22,13 +20,24 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
   const conflict = useCompanionCindyConflictAction();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [modelUnavailable, setModelUnavailable] = useState(false);
   const [missingProfileOpen, setMissingProfileOpen] = useState(false);
   useEffect(() => {
     setMissingProfileOpen(false);
     setError(null);
+    setModelUnavailable(false);
   }, [botId]);
   const actor = cloud.actors.find((candidate) => candidate.externalId === botId);
-  const home = actor?.homeDeviceId && actor.homeDeviceId !== cloud.selfDeviceId ? actor.homeDeviceId : null;
+  useEffect(() => {
+    setModelUnavailable(false);
+    if (actor?.needsModelSetup) setError(null);
+  }, [actor?.id, actor?.needsModelSetup, actor?.homeDeviceId]);
+  const needsModelSetup = Boolean(actor?.needsModelSetup || modelUnavailable);
+  const isSelfHome = Boolean(
+    (actor?.homeDeviceId && cloud.selfDeviceId && actor.homeDeviceId === cloud.selfDeviceId)
+    || actor?.homeDevice?.isSelf,
+  );
+  const home = actor?.homeDeviceId && !isSelfHome ? actor.homeDeviceId : null;
   const device = actor?.homeDevice?.name?.trim() || t('bots.cloud.unknownDevice');
 
   const takeOver = async (options?: CompanionTakeOverOptions) => {
@@ -36,6 +45,7 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
     if (!api || busy) return;
     setBusy(true);
     setError(null);
+    setModelUnavailable(false);
     setMissingProfileOpen(false);
     conflict.clear();
     const owner = getDataOwnerGeneration();
@@ -48,13 +58,23 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
       if (result.code === 'PROFILE_SNAPSHOT_MISSING' && !options?.allowMissingProfile) {
         setMissingProfileOpen(true);
       } else if (result.code === 'HOME_CONFLICT') toast.info(t('bots.cloud.takeOverConflict', { name, device }));
-      else setError(t(result.code === 'OFFLINE' ? 'bots.cloud.takeOverOffline'
+      else if (result.code === 'MODEL_UNAVAILABLE') {
+        const currentCloud = getCompanionCloudSnapshot();
+        const currentActor = currentCloud.actors.find(candidate => candidate.externalId === botId);
+        if (actor && currentActor?.id === actor.id
+          && (currentActor.homeDeviceId === actor.homeDeviceId
+            || (currentCloud.selfDeviceId && currentActor.homeDeviceId === currentCloud.selfDeviceId))) {
+          setModelUnavailable(true);
+        }
+      } else setError(t(result.code === 'OFFLINE' ? 'bots.cloud.takeOverOffline'
         : result.code === 'NOT_ENABLED' ? 'bots.cloud.notEnabled'
         : result.code === 'LOCAL_CINDY_CONFLICT' ? 'bots.cloud.localCindyConflict'
         : result.code === 'PROFILE_SNAPSHOT_MISSING' ? 'bots.cloud.missingProfileFailed'
+        : result.code === 'REMOTE_RESULT_UNKNOWN' ? 'bots.cloud.operationResultUnknown'
         : 'bots.cloud.takeOverFailed', { name }));
-    } catch {
-      if (isDataOwnerGenerationCurrent(owner)) setError(t('bots.cloud.takeOverFailed', { name }));
+    } catch (error) {
+      if (isDataOwnerGenerationCurrent(owner)) setError(t(isCompanionOutcomeUnknown(error)
+        ? 'bots.cloud.operationResultUnknown' : 'bots.cloud.takeOverFailed', { name }));
     } finally {
       setBusy(false);
     }
@@ -78,9 +98,21 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
       className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3"
     >
       <div className={`min-w-0 flex-1${conflict.action ? ' basis-full' : ''}`}>
-        <p className="text-14 font-medium text-[var(--text-primary)]">{t('bots.cloud.shadowTitle', { device })}</p>
+        <p className="text-14 font-medium text-[var(--text-primary)]">
+          {needsModelSetup
+            ? t('bots.cloud.takeOverFailed', { name })
+            : isSelfHome
+              ? t('bots.cloud.localRestorePendingTitle')
+              : t('bots.cloud.shadowTitle', { device })}
+        </p>
         <p className="mt-0.5 text-12 text-[var(--text-secondary)]">
-          {busy ? t('bots.cloud.takingOver', { name }) : error ?? t('bots.cloud.shadowHint')}
+          {busy
+            ? t('bots.cloud.takingOver', { name })
+            : error ?? t(needsModelSetup
+              ? 'bots.cloud.modelSetupHint'
+              : isSelfHome
+                ? 'bots.cloud.localRestorePendingHint'
+                : 'bots.cloud.shadowHint')}
         </p>
       </div>
       <CompanionCindyConflictAction action={conflict.action} />
@@ -90,10 +122,28 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
           {t('bots.cloud.openOnHome', { device })}
         </Button>
       ) : null}
-      <Button variant="primary" size="md" type="button" loading={busy} disabled={busy} onClick={() => void takeOver()}>
+      {needsModelSetup ? (
+        <Button variant="primary" size="md" type="button" disabled={busy}
+          onClick={() => navigate('/settings?tab=model-groups&section=buddies')}>
+          {t('bots.model.openSettings')}
+        </Button>
+      ) : null}
+      <Button variant={needsModelSetup ? 'secondary' : 'primary'} size="md" type="button"
+        loading={busy} disabled={busy} onClick={() => void takeOver()}>
         {t('bots.cloud.continueHere')}
       </Button>
     </section>
     </>
   );
+}
+
+export function RejectedCompanionSessionBanner({ sessionId }: { sessionId: string }) {
+  const profiles = useBotProfiles();
+  const cloud = useCompanionCloud();
+  useEffect(() => { void ensureBotProfilesLoaded(true).catch(() => undefined); }, [sessionId]);
+  const bot = profiles.find(profile => canonicalBotSession(profile)?.id === sessionId
+    || profile.sessions.some(session => session.id === sessionId && session.role === 'routine'));
+  if (!bot || !companionCopyIsReadOnly(cloud, bot.id)) return null;
+  const actor = cloud.actors.find(candidate => candidate.externalId === bot.id);
+  return <CompanionShadowBanner botId={bot.id} name={actor?.name || bot.name} />;
 }

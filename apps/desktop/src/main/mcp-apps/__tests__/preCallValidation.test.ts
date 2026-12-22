@@ -45,6 +45,7 @@ async function fixture() {
     callTool,
   } as unknown as Client);
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => config,
     readCard: async (_session, id) => {
@@ -165,7 +166,7 @@ describe('MCP App pre-call validation and card finalization', () => {
         expect.objectContaining({
           result: {
             isError: true,
-            content: [{ type: 'text', text: 'MCP App tool execution failed' }],
+            content: [{ type: 'text', text: 'Interactive view tool execution failed' }],
           },
         }),
       ]);

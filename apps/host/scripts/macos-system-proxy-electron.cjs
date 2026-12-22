@@ -1,7 +1,3 @@
-// Run by macos-system-proxy-compare.mjs (macOS CI only) with the repository's Electron: prints, as one
-// JSON line, Chromium's PAC result (session.defaultSession.resolveProxy) for each URL in the JSON array
-// given as the last argument. The default session uses the system proxy settings, as the desktop's does
-// (the desktop never calls setProxy). Reads settings only; changes nothing.
 const { app, session } = require('electron');
 
 if (process.env.CINDY_COMPARE_USER_DATA) app.setPath('userData', process.env.CINDY_COMPARE_USER_DATA);

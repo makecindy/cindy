@@ -1,8 +1,6 @@
 import Bonjour, { type Service, type Browser } from 'bonjour-service';
 import { randomBytes } from 'node:crypto';
 import type { LanDiscovery } from './lan.js';
-/** DNS-SD interop with iOS Bonjour / Android NSD. Public, short-lived signed
- * beacons use the same verifier as the original UDP discovery protocol. */
 export class BonjourDiscovery {
   private bonjour: Bonjour | null = null;
   private service: Service | null = null;
@@ -10,8 +8,18 @@ export class BonjourDiscovery {
   private timer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
   private refreshing = false;
+  private republishQueued = false;
   private readonly name = 'cindy-' + randomBytes(12).toString('hex');
-  constructor(private readonly lan: LanDiscovery, private readonly port: number) {}
+  constructor(private readonly lan: LanDiscovery, private port: number) {}
+  updatePort(port: number): void {
+    if (this.closed || !Number.isInteger(port) || port < 1 || port > 65535 || this.port === port) return;
+    this.port = port;
+    if (this.refreshing) {
+      this.republishQueued = true;
+      return;
+    }
+    this.publish();
+  }
   start(): void {
     if (this.bonjour || this.closed) return;
     try {
@@ -48,6 +56,10 @@ export class BonjourDiscovery {
       const service = this.service = this.bonjour.publish({ name: this.name, host: this.name + '.local',
         type: 'cindy-agentnet', protocol: 'udp', port: this.port, txt, probe: false, disableIPv6: true });
       service.on('error', () => this.close());
+      if (this.republishQueued) {
+        this.republishQueued = false;
+        this.publish();
+      }
     };
     if (previous) { previous.stop(() => { previous.destroyed = true; publish(); }); } else publish();
   }

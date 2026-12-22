@@ -10,10 +10,11 @@ import {
 } from '@/lib/issueConfirmPayload';
 
 describe('issue runtime metadata parsers', () => {
-  it('只接受三个公开 Harness 全名', () => {
+  it('只接受公开 Harness 标识并保留 ACP 反馈环境', () => {
     expect(parseIssueEnvHarness('Claude Code')).toBe('Claude Code');
     expect(parseIssueEnvHarness('Codex')).toBe('Codex');
     expect(parseIssueEnvHarness('Pi')).toBe('Pi');
+    expect(parseIssueEnvHarness('ACP')).toBe('ACP');
     expect(parseIssueEnvHarness('cc')).toBeUndefined();
     expect(parseIssueEnvHarness('cx')).toBeUndefined();
     expect(parseIssueEnvHarness(undefined)).toBeUndefined();
@@ -67,7 +68,6 @@ describe('parseIssueEnvRegion', () => {
   });
 
   it('未知 / 缺失 / 非字符串一律 undefined,不猜区域', () => {
-    // 猜错的代价是把中国版用户的反馈标成国际版,宁可不展示。
     expect(parseIssueEnvRegion('CN')).toBeUndefined();
     expect(parseIssueEnvRegion('china')).toBeUndefined();
     expect(parseIssueEnvRegion(undefined)).toBeUndefined();

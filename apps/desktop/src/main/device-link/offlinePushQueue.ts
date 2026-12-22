@@ -1,9 +1,8 @@
 export interface OfflinePushQueueItem {
   channel: string;
   payload: unknown;
-  /** The topic that controls whether this item may be replayed. */
   topic: string;
-  /** Source app-session boundary for late-frame ingress fencing. */
+  requiresOrcaWorkerActivity?: true;
   ownerStamp?: { dataOwnerId: string | null; ownerGeneration: number };
 }
 
@@ -46,32 +45,86 @@ function defaultEstimateBytes(item: OfflinePushQueueItem): number {
   }
 }
 
-/**
- * 被控端到单个控制端的短时断线 push 补发队列。只在进程内保存、按设备隔离并严格限量；
- * 断线超过 TTL 或进程退出后仍需由权威 snapshot 补齐，不能把本队列当持久真相。
- */
+interface DevicePushBucket {
+  items: QueuedPush[];
+  totalBytes: number;
+}
+
 export function createOfflinePushQueue(options: OfflinePushQueueOptions = {}): OfflinePushQueue {
   const maxItems = options.maxItems ?? DEFAULT_MAX_ITEMS;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
   const now = options.now ?? Date.now;
+  const autoSweep = options.now === undefined || options.now === Date.now;
   const estimateBytes = options.estimateBytes ?? defaultEstimateBytes;
-  const byDevice = new Map<string, QueuedPush[]>();
+  const byDevice = new Map<string, DevicePushBucket>();
+  let sweepTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const prune = (deviceId: string): QueuedPush[] => {
-    const cutoff = now() - ttlMs;
-    const current = (byDevice.get(deviceId) ?? []).filter((item) => item.queuedAt >= cutoff);
-    if (current.length === 0) byDevice.delete(deviceId);
-    else byDevice.set(deviceId, current);
-    return current;
+  const clearSweepTimer = (): void => {
+    if (sweepTimer !== null) {
+      clearTimeout(sweepTimer);
+      sweepTimer = null;
+    }
+  };
+
+  const pruneBucket = (deviceId: string, cutoff: number): DevicePushBucket | undefined => {
+    const bucket = byDevice.get(deviceId);
+    if (!bucket) return undefined;
+    const { items } = bucket;
+    let dropCount = 0;
+    let droppedBytes = 0;
+    while (dropCount < items.length && items[dropCount]!.queuedAt < cutoff) {
+      droppedBytes += items[dropCount]!.bytes;
+      dropCount += 1;
+    }
+    if (dropCount > 0) {
+      items.splice(0, dropCount);
+      bucket.totalBytes = Math.max(0, bucket.totalBytes - droppedBytes);
+    }
+    if (items.length === 0) {
+      byDevice.delete(deviceId);
+      return undefined;
+    }
+    return bucket;
+  };
+
+  const scheduleSweep = (): void => {
+    clearSweepTimer();
+    if (!autoSweep || byDevice.size === 0 || ttlMs <= 0 || !Number.isFinite(ttlMs)) return;
+    let earliestQueuedAt = Infinity;
+    for (const bucket of byDevice.values()) {
+      const head = bucket.items[0];
+      if (head && head.queuedAt < earliestQueuedAt) earliestQueuedAt = head.queuedAt;
+    }
+    if (!Number.isFinite(earliestQueuedAt)) return;
+    const delayMs = Math.max(1, earliestQueuedAt + ttlMs - now() + 1);
+    sweepTimer = setTimeout(() => {
+      sweepTimer = null;
+      const cutoff = now() - ttlMs;
+      for (const deviceId of [...byDevice.keys()]) pruneBucket(deviceId, cutoff);
+      scheduleSweep();
+    }, delayMs);
+    (sweepTimer as { unref?: () => void }).unref?.();
+  };
+
+  const prune = (deviceId: string): DevicePushBucket | undefined => {
+    const bucket = pruneBucket(deviceId, now() - ttlMs);
+    if (!bucket && byDevice.size === 0) clearSweepTimer();
+    return bucket;
   };
 
   return {
     enqueue(deviceId, item): void {
       const bytes = Math.max(0, estimateBytes(item));
       if (!deviceId || !item.topic || bytes === 0 || bytes > maxBytes) return;
-      const queue = prune(deviceId);
-      // 只有明确列出的状态型 channel 才保留最新值；事件型 push 必须按顺序追加。
+      const currentNow = now();
+      const cutoff = currentNow - ttlMs;
+      let bucket = pruneBucket(deviceId, cutoff);
+      if (!bucket) {
+        bucket = { items: [], totalBytes: 0 };
+        byDevice.set(deviceId, bucket);
+      }
+      const queue = bucket.items;
       if (STATE_COALESCE_CHANNELS.has(item.channel)) {
         const sessionId = typeof item.payload === 'object' && item.payload !== null
           ? (item.payload as { sessionId?: unknown }).sessionId
@@ -86,54 +139,83 @@ export function createOfflinePushQueue(options: OfflinePushQueueOptions = {}): O
             ) return false;
             return (queued.payload as { sessionId?: unknown }).sessionId === sessionId;
           });
-          if (duplicateIndex >= 0) queue.splice(duplicateIndex, 1);
+          if (duplicateIndex >= 0) {
+            bucket.totalBytes -= queue[duplicateIndex]!.bytes;
+            queue.splice(duplicateIndex, 1);
+          }
         }
       }
-      queue.push({ ...item, queuedAt: now(), bytes });
-      let totalBytes = queue.reduce((sum, queued) => sum + queued.bytes, 0);
-      while (queue.length > maxItems || totalBytes > maxBytes) {
-        totalBytes -= queue.shift()?.bytes ?? 0;
+      queue.push({ ...item, queuedAt: currentNow, bytes });
+      bucket.totalBytes += bytes;
+      while (queue.length > maxItems || bucket.totalBytes > maxBytes) {
+        bucket.totalBytes -= queue.shift()?.bytes ?? 0;
       }
-      if (queue.length > 0) byDevice.set(deviceId, queue);
-      else byDevice.delete(deviceId);
+      if (queue.length === 0) byDevice.delete(deviceId);
+      if (byDevice.size === 0) clearSweepTimer();
+      else if (sweepTimer === null) scheduleSweep();
     },
     drain(deviceId, topics): OfflinePushQueueItem[] {
-      const queue = prune(deviceId);
+      const bucket = prune(deviceId);
+      if (!bucket) return [];
+      const queue = bucket.items;
       if (!topics || topics.includes(LEGACY_TOPIC)) {
         byDevice.delete(deviceId);
-        return queue.map(({ channel, payload, topic, ownerStamp }) => ({
+        if (byDevice.size === 0) clearSweepTimer();
+        else scheduleSweep();
+        return queue.map(({ channel, payload, topic, ownerStamp, requiresOrcaWorkerActivity }) => ({
           channel,
           payload,
           topic,
+          ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity } : {}),
           ...(ownerStamp ? { ownerStamp } : {}),
         }));
       }
       const allowed = new Set(topics);
-      const selected = queue.filter((item) => allowed.has(item.topic));
-      const remaining = queue.filter((item) => !allowed.has(item.topic));
-      if (remaining.length > 0) byDevice.set(deviceId, remaining);
-      else byDevice.delete(deviceId);
-      return selected.map(({ channel, payload, topic, ownerStamp }) => ({
+      const selected: QueuedPush[] = [];
+      const remaining: QueuedPush[] = [];
+      let remainingBytes = 0;
+      for (const entry of queue) {
+        if (allowed.has(entry.topic)) selected.push(entry);
+        else {
+          remaining.push(entry);
+          remainingBytes += entry.bytes;
+        }
+      }
+      if (remaining.length > 0) {
+        bucket.items = remaining;
+        bucket.totalBytes = remainingBytes;
+      } else {
+        byDevice.delete(deviceId);
+      }
+      if (byDevice.size === 0) clearSweepTimer();
+      else scheduleSweep();
+      return selected.map(({ channel, payload, topic, ownerStamp, requiresOrcaWorkerActivity }) => ({
         channel,
         payload,
         topic,
+        ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity } : {}),
         ...(ownerStamp ? { ownerStamp } : {}),
       }));
     },
     snapshot(deviceId): OfflinePushQueueItem[] {
-      return prune(deviceId).map(({ channel, payload, topic, ownerStamp }) => ({
+      const bucket = prune(deviceId);
+      if (!bucket) return [];
+      return bucket.items.map(({ channel, payload, topic, ownerStamp, requiresOrcaWorkerActivity }) => ({
         channel,
         payload,
         topic,
+        ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity } : {}),
         ...(ownerStamp ? { ownerStamp } : {}),
       }));
     },
     clear(deviceId): void {
       if (deviceId) byDevice.delete(deviceId);
       else byDevice.clear();
+      if (byDevice.size === 0) clearSweepTimer();
+      else scheduleSweep();
     },
     size(deviceId): number {
-      return prune(deviceId).length;
+      return prune(deviceId)?.items.length ?? 0;
     },
   };
 }

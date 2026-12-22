@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { SystemCard } from '../SystemCard';
 
-// Unrelated card variants have their own integration tests.
 vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/features/bots/BotCollaborationCard', () => ({
   BotSessionTaskCard: () => null,
@@ -27,7 +26,29 @@ it('shows a model-only boundary without inventing a Harness change', () => {
   expect(screen.queryByText(/Claude Code/)).toBeNull();
 });
 
-// provider-groups.md §6.2：用户确认为了先用那台的配额换号时，分隔条在位置后写明原因(手机端同一句)。
+it('resolves each side of a same-model switch again when the provider directory changes', () => {
+  const data = { fromProviderDeviceId: 'original', toProviderDeviceId: 'original', fromProviderId: 'prova', toProviderId: 'provb', fromModel: 'shared-luna', toModel: 'shared-luna', modelOnly: true };
+  const a = { id: 'prova', name: 'provA' };
+  const b = { id: 'provb', name: 'provB' };
+  const { rerender } = render(<SystemCard cardType="agent-switch" catalogDeviceId="original" providers={[b, a]} data={data} />);
+  expect(screen.getByRole('separator').getAttribute('aria-label')).toBe('provA · shared-luna → provB · shared-luna');
+  rerender(<SystemCard cardType="agent-switch" catalogDeviceId="original" providers={[{ ...a, removed: true }]} data={data} />);
+  expect(screen.getByText('prova · shared-luna → provb · shared-luna')).toBeTruthy();
+});
+
+it.each([
+  ['other', 'origin', 'provb'],
+  [undefined, 'origin', 'provb'],
+  ['origin', undefined, 'provb'],
+  ['origin', 'origin', 'provB'],
+])('scopes historical provider labels to the catalog owner (%s, %s)', (catalogDeviceId, origin, label) => {
+  const data = { fromModel: 'old', toModel: 'new', modelOnly: true, fromProviderId: 'prova',
+    toProviderId: 'provb', fromProviderDeviceId: 'previous', toProviderDeviceId: origin };
+  render(<SystemCard cardType="agent-switch" catalogDeviceId={catalogDeviceId} data={data}
+    providers={[{ id: 'prova', name: 'provA' }, { id: 'provb', name: 'provB' }]} />);
+  expect(screen.getByRole('separator').getAttribute('aria-label')).toBe(`prova · old → ${label} · new`);
+});
+
 it('says why the task moved when the user switched accounts to use quota first', async () => {
   await i18n.changeLanguage('zh-CN');
   render(<SystemCard cardType="agent-switch" data={{
@@ -119,4 +140,36 @@ it.each(SUPPORTED_LOCALES)('distinguishes a summary fallback from native resume:
   }} />);
   expect(screen.getByText(i18n.t('chat.systemCard.agentSwitch.resumedBadge'))).toBeTruthy();
   expect(screen.queryByText(i18n.t('chat.systemCard.agentSwitch.fallbackBadge'))).toBeNull();
+});
+
+it.each(SUPPORTED_LOCALES)('localizes providerRestarting auto-resume-pending row: %s', async (locale) => {
+  await i18n.changeLanguage(locale);
+  const { container } = render(
+    <SystemCard
+      cardType="auto-resume-pending"
+      data={{ attempt: 2, maxAttempts: 6, providerRestarting: true }}
+    />,
+  );
+  const expected = i18n.t('chat.systemCard.autoResumePending.providerRestartingWithProgress', {
+    attempt: 2,
+    total: 6,
+  });
+  expect(i18n.exists('chat.systemCard.autoResumePending.providerRestarting', { lng: locale, fallbackLng: false })).toBe(true);
+  expect(i18n.exists('chat.systemCard.autoResumePending.providerRestartingWithProgress', { lng: locale, fallbackLng: false })).toBe(true);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(container.textContent).not.toContain('chat.systemCard.');
+});
+
+it.each(SUPPORTED_LOCALES)('shows progress before the technical handoff when resuming (%s)', async locale => {
+  await i18n.changeLanguage(locale);
+  const { container } = render(<SystemCard cardType="agent-switch" data={{
+    fromAgentKind: 'cc', toAgentKind: 'codex', resumed: true, handoffCoverage: 'condensed',
+    handoffWorkLedgerCount: 4, handoff: 'technical preview',
+  }} />);
+  const status = i18n.t('chat.systemCard.agentSwitch.resumedCondensed');
+  expect(screen.getByText(status)).toBeTruthy();
+  act(() => screen.getByRole('button').click());
+  expect(screen.getByText(i18n.t('chat.systemCard.agentSwitch.workLogSize', { total: 4 }))).toBeTruthy();
+  expect(container.querySelector('details')?.open).toBe(false);
+  expect(container.querySelector('details pre')?.textContent).toBe('technical preview');
 });

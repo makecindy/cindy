@@ -1,9 +1,6 @@
 import Foundation
 import JOSESwift
 
-/// A strict JOSE profile: ES256 JWS over an ECDH-ES/A256GCM JWE. Verify the
-/// expected sender before decrypting. Never follow key URLs in JOSE headers.
-/// Session/account/expiry/replay checks belong to the native session layer.
 enum SealedMessage {
   static let maximumBytes = 20 * 1024 * 1024
   static let type = "cindy-remote-desktop-v1"
@@ -52,8 +49,6 @@ enum SealedMessage {
           contentEncryptionAlgorithm: .A256GCM, decryptionKey: try ECPrivateKey(privateKey: recipient.key)) else {
         throw CredentialError.invalidMessage
       }
-      // JOSESwift adds a random UUID kid to epk. It is metadata, never a key
-      // lookup instruction or a substitute for validating the actual point.
       if let kid = epk["kid"] { guard let value = kid as? String, UUID(uuidString: value) != nil else { throw CredentialError.invalidMessage } }
       _ = try JSONDecoder().decode(IdentityPublicKey.self, from: JSONSerialization.data(withJSONObject: epk)).securityKey()
       let result = try JWE(compactSerialization: compact).decrypt(using: decrypter).data()

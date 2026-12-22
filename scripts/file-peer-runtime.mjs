@@ -1,4 +1,3 @@
-// Generate the WebView script before Hermes compiles the native JS bundle.
 import { createRequire } from 'node:module';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

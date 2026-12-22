@@ -1,17 +1,5 @@
 import type Database from 'better-sqlite3';
 
-/**
- * 任务导入（session-import）的数据库事务。Self-contained for file worker, inline worker
- * and in-process transport：函数体不能引用任何外部值（会被 toString 后内联进 worker）。
- *
- * 一次导入分四步：
- *  - begin：建一个隐藏任务行（hidden_at 非空，不进列表/搜索）+ 来源记录（importing）；
- *    同一来源任务重试得到同一个任务 id，已存在则只刷新来源记录；
- *  - messages：分批写消息，按 (session_id, client_id) 幂等；用户删除过（墓碑）或回退过的行不复活；
- *  - commit：写结论、可选补 sdk 编号 / 交接标记，显示任务（hidden_at 置空）；
- *  - abort：只删除仍然隐藏的任务行（消息、来源记录随外键级联删除），从不删除已显示的任务；
- *    带 requestId 时只删属于该请求的。
- */
 export function runSessionImportTransaction(db: Database.Database, raw: unknown): unknown {
   const body = raw as Record<string, unknown>;
   const action = body.action;
@@ -27,6 +15,21 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
   const invalidateList = (sessionId: string) => {
     db.prepare('UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?').run(sessionId);
   };
+
+  if (action === 'shareHandoff') {
+    const sessionId = required(body.sessionId, 'sessionId');
+    const origin = required(body.shareOriginId, 'shareOriginId');
+    const now = finite(body.now, 'now');
+    const result = db.prepare(`
+      INSERT INTO session_imports (session_id, source, source_session_id, mode, status, imported_at, updated_at)
+      VALUES (?, 'shared', ?, 'handoff', 'ready', ?, ?)
+      ON CONFLICT(source, source_session_id) DO UPDATE SET
+        session_id = excluded.session_id, imported_at = excluded.imported_at, updated_at = excluded.updated_at
+      WHERE EXISTS (SELECT 1 FROM sessions WHERE id = session_imports.session_id AND status = 'deleted')
+    `).run(sessionId, origin, now, now);
+    if (!result.changes) throw Object.assign(new Error('Share already imported'), { code: 'SHARE_CONFLICT' });
+    return;
+  }
 
   if (action === 'begin') {
     const s = body.session as Record<string, unknown>;
@@ -72,7 +75,6 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
       } else if (existing.status === 'deleted' && existing.hiddenAt === null) {
         throw Object.assign(new Error('import target was deleted by the user'), { code: 'PRECONDITION_FAILED' });
       }
-      // 同一来源任务之前导入过、但那个任务已被用户删除：清掉旧来源记录，允许重新导入。
       db.prepare(`
         DELETE FROM session_imports
         WHERE source = ? AND source_session_id = ? AND session_id != ?
@@ -188,7 +190,6 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
   }
 
   if (action === 'adopt') {
-    // 旧版导入的任务（codex-/claude- 前缀）接入来源记录；任务本身保持原样。
     const sessionId = required(body.sessionId, 'sessionId');
     const now = finite(body.now, 'now');
     const changes = db.prepare(`
@@ -204,7 +205,6 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
 
   if (action === 'abort') {
     const sessionId = required(body.sessionId, 'sessionId');
-    // 带 requestId 时只删这次请求建的隐藏任务：同一来源被另一次导入接手后，它的记录已改成那次的请求。
     const requestId = text(body.requestId);
     const removed = (requestId
       ? db.prepare(`

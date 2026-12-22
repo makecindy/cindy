@@ -2,7 +2,6 @@ import type { UtilityTextResult } from '../../shared/utilityTextResult.js';
 
 const TIMEOUT = Symbol('utility-text-timeout');
 
-/** Include credential discovery in the budget, even when a transport ignores abort. */
 export async function requestUtilityTextWithinTimeout(
   request: (signal: AbortSignal) => Promise<UtilityTextResult>,
   timeoutMs: number,

@@ -1,8 +1,3 @@
-/**
- * 纯动作菜单的平台无关模型。iOS 把它投影成 ActionSheetIOS 的 options 数组;
- * Android 仍走自绘卡片,不经过本文件的 present。
- */
-
 export interface ChromeActionMenuItem<K extends string = string> {
   key: K;
   label: string;
@@ -31,7 +26,6 @@ export interface IosActionSheetSpec<K extends string = string> {
   userInterfaceStyle?: "light" | "dark";
 }
 
-/** 去掉 disabled 项,把取消键钉在最后,供 ActionSheetIOS 使用。 */
 export function buildIosActionSheetSpec<K extends string>(
   request: ChromeActionMenuRequest<K>,
 ): IosActionSheetSpec<K> {

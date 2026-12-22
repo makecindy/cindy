@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/** Unit timing regression for useSidebarPresentation: opening must not compress chat
- * between the native IPC reply and viewport resize. LayoutRoot tests alone do not control
- * these independent deliveries; delay resize after resolving one open request.
- */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSidebarPresentation } from '../sidebarPresentation';
@@ -35,7 +31,6 @@ it('holds the old chat layout until both the IPC reply and renderer resize arriv
   expect(result.current).toEqual({ collapsed: false, instant: true, expandedWidth: 1600 });
 });
 
-// #11560: when the viewport arrives first, neither direction needs a frame after the reply.
 it('applies both open and close replies immediately at the target viewport', async () => {
   let reply!: (delta: number) => void;
   window.electronAPI = { windowSidebarExpansion: () => new Promise<number>((done) => { reply = done; }) } as never;
@@ -77,10 +72,36 @@ it('releases the frozen layout if the native request fails', async () => {
     { initialProps: { collapsed: true } });
   await act(async () => { rerender({ collapsed: false }); });
   expect(result.current).toEqual({ collapsed: false, instant: false });
+  act(() => { window.innerWidth = 1800; window.dispatchEvent(new Event('resize')); });
+  expect(result.current).toEqual({ collapsed: false, instant: false });
 });
 
-// Unit regression: startup must expand the saved standalone bounds instead of
-// subtracting a sidebar from them; closing must not use the divider's new width.
+it('accepts an authoritative negative growth when opening', async () => {
+  let reply!: (delta: number) => void;
+  window.electronAPI = { windowSidebarExpansion: () => new Promise<number>((done) => { reply = done; }) } as never;
+  const { result, rerender } = renderHook(({ collapsed }) => useSidebarPresentation(root, collapsed, true, width),
+    { initialProps: { collapsed: true } });
+  rerender({ collapsed: false });
+  await act(async () => { reply(-200); });
+  act(() => { window.innerWidth = 800; window.dispatchEvent(new Event('resize')); });
+  expect(result.current).toEqual({ collapsed: false, instant: true, expandedWidth: 600 });
+});
+
+it('waits for a delayed reply before starting the resize timeout', async () => {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(0);
+  let reply!: (delta: number) => void;
+  window.electronAPI = { windowSidebarExpansion: () => new Promise<number>((done) => { reply = done; }) } as never;
+  const { result, rerender } = renderHook(({ collapsed }) => useSidebarPresentation(root, collapsed, true, width),
+    { initialProps: { collapsed: true } });
+  rerender({ collapsed: false });
+  now.mockReturnValue(1500);
+  frame();
+  expect(result.current.frozenWidth).toBe(800);
+  await act(async () => { reply(400); });
+  act(() => { window.innerWidth = 1400; window.dispatchEvent(new Event('resize')); });
+  expect(result.current).toEqual({ collapsed: false, instant: true, expandedWidth: 1200 });
+});
+
 it('expands a restored-open sidebar and closes without a renderer-derived shrink', async () => {
   const resize = vi.fn(async (requested: number) => requested > 0 ? 301 : -301);
   window.electronAPI = { windowSidebarExpansion: resize } as never;
@@ -99,8 +120,75 @@ it('expands a restored-open sidebar and closes without a renderer-derived shrink
   expect(result.current.collapsed).toBe(true);
 });
 
-// Bug: leaving the chat route retracts the expansion; returning must expand again
-// instead of adopting the shrunken window (repeated navigation narrowed it 1800 → 1399 → 998).
+it('unfreezes on the viewport resize that lands before the open reply', async () => {
+  const resolvers: ((delta: number) => void)[] = [];
+  window.electronAPI = { windowSidebarExpansion: vi.fn(
+    () => new Promise<number>((done) => { resolvers.push(done); }),
+  ) } as never;
+  const { result, rerender } = renderHook(({ collapsed }) => useSidebarPresentation(root, collapsed, true, width),
+    { initialProps: { collapsed: true } });
+  rerender({ collapsed: false });
+  expect(result.current.frozenWidth).toBe(800);
+  window.innerWidth = 1800;
+  act(() => { window.dispatchEvent(new Event('resize')); });
+  expect(result.current).toEqual({ collapsed: false, instant: true, expandedWidth: 1600 });
+  await act(async () => { resolvers[0](800); });
+  expect(result.current.collapsed).toBe(false);
+});
+
+it('a late rejection from a superseded request leaves the active listener armed', async () => {
+  const resolvers: ((delta: number) => void)[] = [];
+  const rejectors: ((err: Error) => void)[] = [];
+  window.electronAPI = { windowSidebarExpansion: vi.fn(
+    () => new Promise<number>((done, reject) => { resolvers.push(done); rejectors.push(reject); }),
+  ) } as never;
+  const { result, rerender } = renderHook(({ collapsed }) => useSidebarPresentation(root, collapsed, true, width),
+    { initialProps: { collapsed: true } });
+  rerender({ collapsed: false });
+  rerender({ collapsed: true });
+  await act(async () => { resolvers[1](-400); });
+  expect(result.current.frozenWidth).toBe(800);
+  await act(async () => { rejectors[0](new Error('superseded')); });
+  act(() => {
+    window.innerWidth = 600;
+    window.dispatchEvent(new Event('resize'));
+  });
+  expect(result.current).toEqual({ collapsed: true, instant: true });
+});
+
+it('unfreezes on an early close viewport restoring standalone width after open-state resizes', async () => {
+  const resolvers: ((delta: number) => void)[] = [];
+  window.electronAPI = { windowSidebarExpansion: vi.fn(
+    () => new Promise<number>((done) => { resolvers.push(done); }),
+  ) } as never;
+  const { result, rerender } = renderHook(({ collapsed }) => useSidebarPresentation(root, collapsed, true, width),
+    { initialProps: { collapsed: true } });
+  rerender({ collapsed: false });
+  window.innerWidth = 1800;
+  await act(async () => { resolvers[0](800); });
+  expect(result.current.collapsed).toBe(false);
+  window.innerWidth = 2000;
+  rerender({ collapsed: true });
+  expect(result.current.frozenWidth).toBe(800);
+  window.innerWidth = 1000;
+  act(() => { window.dispatchEvent(new Event('resize')); });
+  expect(result.current).toEqual({ collapsed: true, instant: true });
+  await act(async () => { resolvers[1](-1000); });
+  expect(result.current.collapsed).toBe(true);
+  rerender({ collapsed: false });
+  window.innerWidth = 1800;
+  await act(async () => { resolvers[2](800); });
+  expect(result.current.collapsed).toBe(false);
+  window.innerWidth = 800;
+  rerender({ collapsed: true });
+  expect(result.current.frozenWidth).toBe(800);
+  window.innerWidth = 1000;
+  act(() => { window.dispatchEvent(new Event('resize')); });
+  expect(result.current).toEqual({ collapsed: true, instant: true });
+  await act(async () => { resolvers[3](200); });
+  expect(result.current.collapsed).toBe(true);
+});
+
 it('re-expands when returning to a sidebar route after it was retracted', async () => {
   const resize = vi.fn(async (requested: number, _shrink?: number, adopt?: boolean) => (requested > 0 || adopt ? 401 : 0));
   window.electronAPI = { windowSidebarExpansion: resize } as never;

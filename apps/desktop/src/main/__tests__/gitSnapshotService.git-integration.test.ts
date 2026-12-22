@@ -1,7 +1,3 @@
-/**
- * git-snapshot createSnapshot kernel tests with real temporary repositories.
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 

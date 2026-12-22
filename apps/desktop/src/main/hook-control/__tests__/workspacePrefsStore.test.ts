@@ -1,6 +1,3 @@
-/**
- * 目录会话偏好(本机正本)的行为锁：键语义、迁移一次性导入、派发取值合并。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tmp = vi.hoisted(() => ({ dir: '' }));
 
-vi.mock('../../im/ownerScopedStorage.js', () => ({
-  ownerScopedImUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
+vi.mock('../../appSessionState.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../appSessionState.js')>(),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
 }));
 
 import {
@@ -26,6 +24,7 @@ import {
   replaceChannelWorkspacePrefs,
   resolveWorkspacePrefOverrides,
   setWorkspacePref,
+  setWorkspacePrefsBatch,
   getHostWorkspacePrefsStore,
   commitHostWorkspacePrefs,
 } from '../workspacePrefsStore';
@@ -60,7 +59,6 @@ describe('workspacePrefsStore', () => {
   it('写读一条偏好；不同渠道/目录互不串', () => {
     setWorkspacePref('slack', null, 'chat', { model: 'claude-opus-4-8', agentKind: 'claude-code' });
     setWorkspacePref('telegram', null, 'chat', { model: 'gpt-5.5', agentKind: 'codex' });
-    // 官方飞书: 读侧渠道白名单漏登记会让写入在读回时被静默过滤。
     setWorkspacePref('feishu', null, 'chat', { model: 'gpt-5.5-mini', agentKind: 'codex' });
     expect(getWorkspacePref('slack', null, 'chat').model).toBe('claude-opus-4-8');
     expect(getWorkspacePref('telegram', null, 'chat').model).toBe('gpt-5.5');
@@ -629,9 +627,6 @@ describe('workspacePrefsStore', () => {
     expect(getWorkspacePref('x', null, 'chat').model).toBe('x-keep');
   });
 
-  // 规则: 项目改名(侧栏改名 / 升级前手填的别名)不能丢掉这个项目的 IM 偏好 —— 权限档也在
-  // 其中, 丢了就按默认档执行。生产入口 moveWorkspacePrefsToRenamed(每次项目整理与服务端
-  // 快照落地后各调一次)。最小失败输入: 旧名称下有一行实值, 改名为新名称。
   it('项目改名: 偏好挪到新名称并等待镜像, 旧名称收成清空墓碑, 重复执行不再变化', () => {
     setWorkspacePref('feishu', null, 'xdmaker', { model: 'm1', permissionMode: 'default' });
     setWorkspacePref('slack', 'T1', 'xdmaker', { model: 'm2' });
@@ -646,7 +641,6 @@ describe('workspacePrefsStore', () => {
     expect(getWorkspacePref('slack', 'T1', '主仓库')).toMatchObject({ model: 'm2', teamId: 'T1' });
     expect(getWorkspacePref('feishu', null, 'xdmaker')).toMatchObject({ model: null, permissionMode: null });
     expect(getWorkspacePref('telegram', null, 'other').model).toBe('keep');
-    // 新行整行镜像出去, 旧行以全空镜像(服务端随之删除)。
     const mirror = reconcileWorkspacePrefsForMirror('feishu', []).map((row) => row.prefs);
     expect(mirror).toContainEqual(expect.objectContaining({ workspace: '主仓库', model: 'm1' }));
     expect(mirror).toContainEqual(expect.objectContaining({ workspace: 'xdmaker', model: null }));
@@ -654,8 +648,6 @@ describe('workspacePrefsStore', () => {
     expect(moveWorkspacePrefsToRenamed([{ from: 'xdmaker', to: '主仓库' }])).toEqual([]);
   });
 
-  // PR #10291 review: 离线时 app -> main 再改回 app, app 下留着上一次改名的清空墓碑, 被当成
-  // 「已有设置」后既不抄 main 的值、又把 main 清空, 模型与权限档全丢。
   it('项目离线改名又改回原名: 偏好回到原名下, 不被残留的清空墓碑挡住', () => {
     setWorkspacePref('feishu', null, 'app', { model: 'm1', permissionMode: 'default' });
     moveWorkspacePrefsToRenamed([{ from: 'app', to: 'main' }]);
@@ -669,8 +661,6 @@ describe('workspacePrefsStore', () => {
     expect(getWorkspacePref('feishu', null, 'main').model).toBeNull();
   });
 
-  // PR #10291 review(第二轮): 把新名称下所有全空行都当成改名墓碑, 会把用户主动清空的设置
-  // 用旧名称下的值(例如随服务端快照回来的旧行)盖回去。
   it('项目改名: 用户在新名称下主动清空的设置不被旧名称的值盖回去', () => {
     setWorkspacePref('feishu', null, 'main', { model: 'tmp' });
     setWorkspacePref('feishu', null, 'main', { model: null });
@@ -684,13 +674,43 @@ describe('workspacePrefsStore', () => {
     expect(getWorkspacePref('feishu', null, 'app').model).toBeNull();
   });
 
-  // PR #10291 review(第十轮): 表满(256 行)时改名要写「新行 + 墓碑」, 超限抛错后偏好留在旧名称下。
   it('偏好表已满时项目改名仍能把偏好挪过去', () => {
     for (let index = 0; index < 256; index += 1) {
       setWorkspacePref('feishu', null, `p${index}`, { model: 'm' });
     }
     expect(moveWorkspacePrefsToRenamed([{ from: 'p0', to: 'renamed' }])).toEqual(['feishu']);
     expect(getWorkspacePref('feishu', null, 'renamed').model).toBe('m');
+
+    expect(setWorkspacePrefsBatch('feishu', [
+      { teamId: null, workspace: 'overflow', patch: { model: 'm' } },
+      { teamId: null, workspace: 'p1', patch: { model: null } },
+      { teamId: null, workspace: 'replacement', patch: { model: 'm' } },
+    ])).toBe(true);
+    expect(getWorkspacePref('feishu', null, 'overflow').model).toBeNull();
+    expect(getWorkspacePref('feishu', null, 'p1').model).toBeNull();
+    expect(getWorkspacePref('feishu', null, 'replacement').model).toBe('m');
+    const before = fs.readFileSync(path.join(tmp.dir, 'hook-workspace-prefs.json'), 'utf-8');
+    expect(() => setWorkspacePrefsBatch('feishu', [
+      { teamId: null, workspace: 'overflow', patch: { model: 'm' } },
+    ])).toThrow('too many workspace prefs entries');
+    expect(fs.readFileSync(path.join(tmp.dir, 'hook-workspace-prefs.json'), 'utf-8')).toBe(before);
+  });
+
+  it('批量偏好原子替换失败时不发布任何一行', () => {
+    setWorkspacePref('telegram', null, 'repo', { model: 'old' });
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('injected rename failure');
+    });
+    try {
+      expect(() => setWorkspacePrefsBatch('telegram', [
+        { teamId: null, workspace: 'repo', patch: { model: 'new' } },
+        { teamId: null, workspace: 'another', patch: { model: 'm' } },
+      ])).toThrow('injected rename failure');
+    } finally {
+      rename.mockRestore();
+    }
+    expect(getWorkspacePref('telegram', null, 'repo').model).toBe('old');
+    expect(getWorkspacePref('telegram', null, 'another').model).toBeNull();
   });
 
   it('项目改名: 新名称下已有偏好时不覆盖; 来源偏好一并挪过去', () => {

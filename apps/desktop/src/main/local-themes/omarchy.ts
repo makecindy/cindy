@@ -9,12 +9,10 @@ export const OMARCHY_THEME_FILE = 'vscode-theme.json';
 
 let lastGoodTheme: LocalThemeWire | null = null;
 
-/** 只读，不写。 */
 export function getOmarchyStateDir(): string {
   return path.join(os.homedir(), '.local', 'state', 'omarchy', 'current');
 }
 
-/** 未装则 null。 */
 export function readOmarchyTheme(): LocalThemeWire | null {
   const dir = getOmarchyStateDir();
   if (!fs.statSync(path.join(dir, 'theme.name'), { throwIfNoEntry: false })) return null;
@@ -25,7 +23,6 @@ export function readOmarchyTheme(): LocalThemeWire | null {
   return lastGoodTheme;
 }
 
-/** 换主题间隙用。 */
 export function lastGoodOmarchyTheme(): LocalThemeWire | null {
   return lastGoodTheme;
 }
@@ -34,7 +31,6 @@ export function resetOmarchyThemeForTest(): void {
   lastGoodTheme = null;
 }
 
-/** 换主题后回调。 */
 export function watchOmarchyTheme(onSwitch: () => void): fs.FSWatcher | null {
   const dir = getOmarchyStateDir();
   if (!fs.statSync(dir, { throwIfNoEntry: false })) return null;

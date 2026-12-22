@@ -9,8 +9,6 @@ type BotRuntimeEpochRefreshRequest = (
 
 let requestRefresh: BotRuntimeEpochRefreshRequest | null = null;
 
-/** Composition-root bridge: storage can request a safe runtime rebuild
- * without importing or owning the Maker Session runtime. */
 export function configureBotRuntimeEpochRefreshRequest(
   handler: BotRuntimeEpochRefreshRequest | null,
 ): void {
@@ -25,7 +23,6 @@ export async function requestBotRuntimeEpochRefresh(
   try {
     return await requestRefresh(sessionId, reason) === 'refreshed';
   } catch {
-    // The resource write succeeded even if rebuilding its runtime failed.
     return false;
   }
 }

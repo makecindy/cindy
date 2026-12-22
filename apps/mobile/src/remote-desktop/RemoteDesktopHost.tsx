@@ -16,13 +16,14 @@ type Session = {
   account: string;
   deviceId: string;
   deviceName: string;
-  /** 代输入 live view of one window; a different request is a different viewer. */
   handoff?: string;
-  /** A plugin live screen (`plugin|id`); a different screen is a different viewer. */
   screen?: string;
 };
 
-/** One connected viewer survives its route, but never its signed-in owner. */
+function matchesTarget(session: Session, deviceId: string, handoff?: string, screen?: string) {
+  return session.deviceId === deviceId && session.handoff === handoff && session.screen === screen;
+}
+
 export function RemoteDesktopHost({ children }: { children: ReactNode }) {
   const auth = useAuth();
   const router = useRouter();
@@ -65,9 +66,7 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
     if (routeDevice) {
       setSession((current) =>
         current?.account === account &&
-        current.deviceId === routeDevice &&
-        current.handoff === routeHandoff &&
-        current.screen === routeScreen
+        matchesTarget(current, routeDevice, routeHandoff, routeScreen)
           ? current
           : {
               account,
@@ -81,7 +80,12 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
     } else
       setSession((current) => (current?.account === account ? current : null));
   }, [account, routeDevice, routeName, routeHandoff, routeScreen]);
-  const current = session?.account === account ? session : null;
+  const current =
+    session &&
+    session.account === account &&
+    (!routeDevice || matchesTarget(session, routeDevice, routeHandoff, routeScreen))
+      ? session
+      : null;
   const owner = useRef(current);
   owner.current = current;
   useEffect(
@@ -104,8 +108,6 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
   }, [current, routeDevice]);
   useEffect(() => {
     if (!NativeRemoteDesktopView || !rootState) return;
-    // Drop abandoned desktop entries even if another page was pushed before
-    // a delayed PiP transition completed. Ordinary Back then stays ordinary.
     const next = removeDesktopHistory(
       rootState,
       inDesktop ? route?.key : undefined,

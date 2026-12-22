@@ -65,11 +65,11 @@ describe('subscription-only policy composition and catalog projection', () => {
     const policy = createSubscriptionFastPolicy('task', () => provider);
     expect(policy.isAllowed()).toBe(true);
     state.group = false;
-    expect(policy.isAllowed()).toBe(true); // direct use does not inherit an unrelated group
+    expect(policy.isAllowed()).toBe(true);
     state.binding = { providerId: subscription.id };
     expect(policy.isAllowed()).toBe(false);
     state.binding = { providerId: subscription.id, groupDeviceId: 'group-owner' };
-    expect(policy.isAllowed()).toBe(true); // remote owner enforces on the selected executor
+    expect(policy.isAllowed()).toBe(true);
     state.executor = false;
     expect(policy.isAllowed()).toBe(false);
     provider = customApi.id;

@@ -1,16 +1,3 @@
-// Records a real Claude Code or Codex turn exactly as the app receives it (Agent
-// SDK messages or app-server notifications, with arrival times), for
-// scripts/token-speed-replay.ts. It spends real tokens on your own Claude or
-// ChatGPT account; one turn is enough.
-//
-// Claude:  pnpm exec tsx scripts/token-speed-capture.ts --out turn.jsonl [--model <id>]
-//            [--effort <level>] [--thinking summarized|default] [--claude <path to claude>] "<prompt>"
-// Codex:   pnpm exec tsx scripts/token-speed-capture.ts --codex <path to codex> --out turn.jsonl
-//            [--model <id>] [--effort <level>] "<prompt>"
-// Compact: pnpm exec tsx scripts/token-speed-capture.ts --compact turn.jsonl fixture.json "<note>"
-//
-// A recording holds everything the model wrote, so keep it out of the repository.
-// The compact form holds only timing and sizes and can be committed as a fixture.
 import { spawn } from 'node:child_process';
 import { createWriteStream, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -50,14 +37,12 @@ async function record(args: string[]): Promise<void> {
   const thinking = option(args, '--thinking') ?? 'summarized';
   const claude = option(args, '--claude') ?? process.env.CLAUDE_CODE_EXECPATH;
   const prompt = args[0] ?? DEFAULT_PROMPT;
-  // A session started from inside Claude Code must not inherit its parent's wiring.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_AGENT_SDK|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_AUTOCOMPACT|CLAUDE_ENABLE_STREAM|CLAUDE_STREAM_IDLE)/.test(key)));
   const require = createRequire(new URL('../packages/maker-core/package.json', import.meta.url));
   const sdk = await import(pathToFileURL(require.resolve('@anthropic-ai/claude-agent-sdk')).href) as {
     query(input: { prompt: string; options: Record<string, unknown> }): AsyncIterable<unknown>;
   };
-  // The turn works in an empty scratch folder and can only read and write files there.
   const cwd = mkdtempSync(join(tmpdir(), 'cindy-token-speed-'));
   const file = createWriteStream(out);
   const startedAt = Date.now();
@@ -75,7 +60,6 @@ async function record(args: string[]): Promise<void> {
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
       ...(claude ? { pathToClaudeCodeExecutable: claude } : {}),
-      // The same display the app asks for when it shows thinking.
       ...(thinking === 'summarized' ? { thinking: { type: 'adaptive', display: 'summarized' } } : {}),
     },
   });
@@ -87,7 +71,6 @@ async function record(args: string[]): Promise<void> {
   console.log(`${messages} messages over ${((Date.now() - startedAt) / 1_000).toFixed(1)}s -> ${out}`);
 }
 
-/** A read-only Codex turn over its app-server, in an empty scratch folder. */
 async function recordCodex(codex: string, args: string[]): Promise<void> {
   const out = option(args, '--out');
   if (!out) throw new Error('--out <file.jsonl> is required');
@@ -95,8 +78,6 @@ async function recordCodex(codex: string, args: string[]): Promise<void> {
   const effort = option(args, '--effort');
   const prompt = args[0] ?? DEFAULT_PROMPT;
   const cwd = mkdtempSync(join(tmpdir(), 'cindy-token-speed-'));
-  // Codex writes each response's own generation time to its trace log: record it next to
-  // the notifications, as the app receives it, so a replay can compare against it.
   const child = spawn(codex, ['app-server'], {
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -128,7 +109,6 @@ async function recordCodex(codex: string, args: string[]): Promise<void> {
         if (msg.error) throw new Error(JSON.stringify(msg.error));
         pending.get(msg.id)?.(msg.result ?? {});
       } else if (msg.id !== undefined) {
-        // The turn only reads: anything that asks for approval is declined.
         send({ id: msg.id, result: { decision: 'denied' } });
       } else if (msg.method === 'turn/completed' || msg.method === 'error') {
         resolve();

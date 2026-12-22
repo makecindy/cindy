@@ -136,7 +136,6 @@ describe('Source and dependency preparation', () => {
             return '0123456789abcdef';
           case 'rev-list':
             return '0\t0';
-          // No personal branch yet: preparation must create it from the baseline.
           case 'branch':
             return '';
           default:
@@ -171,9 +170,6 @@ describe('Source and dependency preparation', () => {
       expect(checkout?.[2]).toBe(sourcePath);
       expect(gitCalls.some(([, args]) => args[0] === 'reset')).toBe(false);
       expect(runSourcePnpm).toHaveBeenCalledExactlyOnceWith(
-        // No `CINDY_*`/`XDT_*` generalization either: those prefixes carry real
-        // product secrets (`XDT_ELEVENLABS_API_KEY`), and a content `.npmrc`
-        // would expand them into a request to a host it chooses.
         {
           npm_config_userconfig: os.devNull,
           npm_config_globalconfig: os.devNull,
@@ -220,8 +216,6 @@ describe('Source and dependency preparation', () => {
       expect(storage).not.toHaveBeenCalled();
       const commands = vi.mocked(runSourceGit).mock.calls.map(([, args]) => args[0]);
       expect(commands).toContain(existing ? 'checkout' : 'clone');
-      // The personal branch was just created from the official baseline, even
-      // when reusing a checkout that did not have a personal branch yet.
       expect(readPendingBuilds(root)).toEqual([]);
       expect(hasPendingBuild(root, { commit: 'a'.repeat(40), tree: '1'.repeat(40) })).toBe(false);
       expect(commands).toContain('fetch');
@@ -528,7 +522,6 @@ describe('Source and dependency preparation', () => {
       probe: vi.fn(
         () =>
           new Promise<DoctorProbeResult>(() => {
-            // The test cancels through the global IPC-facing controller.
           }),
       ),
       processEnvironment: () => ({}),
@@ -1033,7 +1026,6 @@ describe('Source and dependency preparation', () => {
       new AbortController().signal,
       secondProgress,
     );
-    // The late caller gets the current snapshot at once and shares the pipeline.
     expect(secondProgress).toHaveBeenCalledWith(expect.objectContaining({ phase: 'fetching' }));
     await expect(readCurrentCindySourceStatus(root)).resolves.toMatchObject({
       status: 'preparing',

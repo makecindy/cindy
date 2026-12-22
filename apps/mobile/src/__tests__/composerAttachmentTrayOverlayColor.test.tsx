@@ -73,21 +73,31 @@ vi.mock("@/components/AppText", async () => ({
 }));
 vi.mock("@/components/FileTypeIcon", () => ({ FileTypeIcon: () => null }));
 vi.mock("expo-image", () => ({ Image: () => null }));
+vi.mock("@/session/RemoteAttachmentPreview", () => ({
+  RemoteAttachmentGallery: ({ items, selectedId }: {
+    items: import("@/session/RemoteAttachmentPreview").GalleryAttachment[];
+    selectedId: string;
+  }) => <div data-testid="draft-gallery" data-initial={selectedId}>
+    {items.map(item => item.image?.key ?? item.id).join(",")}
+  </div>,
+}));
 vi.mock("@/session/ImageLightbox", async () => {
   const { useEffect } = await import("react");
   return {
     ImageLightbox: ({
       images,
+      initialImageKey,
       onClose,
     }: {
-      images: { url: string }[];
+      images: { key: string; url: string }[];
+      initialImageKey?: string;
       onClose(): void;
     }) => {
       useEffect(() => {
         theme.mounts += 1;
       }, []);
       return (
-        <button data-testid="lightbox" onClick={onClose}>
+        <button data-testid="lightbox" data-keys={images.map(item => item.key).join(",")} data-initial={initialImageKey} onClick={onClose}>
           {theme.files && !theme.files.has(images[0].url)
             ? "missing"
             : images[0].url}
@@ -102,7 +112,7 @@ vi.mock("lucide-react-native", async () => {
     (name: string) =>
     ({ color }: { color: string }) =>
       createElement("i", { "data-testid": name, "data-color": color });
-  return { Pen: icon("pen"), RefreshCw: icon("retry-icon"), X: icon("x") };
+  return { Clock: icon("clock"), Pen: icon("pen"), RefreshCw: icon("retry-icon"), X: icon("x") };
 });
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
@@ -154,6 +164,23 @@ const colorOf = (selector: string) =>
   host.querySelector(selector)?.getAttribute("data-color");
 
 describe("composer attachment tray overlay foreground", () => {
+  it("keeps pending items still during send and restores upload indicators on return to editing", () => {
+    const render = (sending: boolean) => act(() => root.render(
+      <ComposerAttachmentTray
+        attachments={[]} previews={{}} testIDPrefix="t"
+        pendingUploads={[pending("photo"), { ...pending("document"), kind: "file" }, pending("failed", true)]}
+        pastePlaceholderCount={1} sending={sending}
+        onPreview={() => {}} onPreviewPending={() => {}} onRemove={() => {}}
+      />,
+    ));
+    render(true);
+    expect(host.querySelectorAll('[data-testid="spinner"]')).toHaveLength(0);
+    expect(host.querySelectorAll('[data-testid="clock"]')).toHaveLength(3);
+    expect(host.querySelector('[data-testid="t.attachmentPendingRetryButton"]')).not.toBeNull();
+    render(false);
+    expect(host.querySelectorAll('[data-testid="spinner"]')).toHaveLength(3);
+  });
+
   it.each(["light", "dark"])(
     "preserves named file chips through upload completion in %s mode",
     (mode) => {
@@ -184,6 +211,7 @@ describe("composer attachment tray overlay foreground", () => {
       render(false);
       const pendingChips = host.querySelectorAll('[data-testid="t.attachmentPendingChip"]');
       expect(pendingChips).toHaveLength(files.length);
+      expect(host.querySelector('[data-testid="t.attachmentTray"]')?.children).toHaveLength(files.length);
       const pendingLayouts = Array.from(pendingChips, chip => JSON.parse(chip.getAttribute("data-layout")!));
       for (const layout of pendingLayouts) {
         expect(layout.minHeight).toBe(44);
@@ -198,12 +226,10 @@ describe("composer attachment tray overlay foreground", () => {
         expect(button.textContent).toContain(files[index].name);
         expect(button.getAttribute("aria-label")).toContain(files[index].name);
         const layout = JSON.parse(button.getAttribute("data-layout")!);
-        // flex: 1 gives Yoga a zero basis inside the intrinsic-width chip.
         expect(layout.flex).toBeUndefined();
         expect(layout.flexShrink).toBe(1);
         expect(layout.minHeight).toBeUndefined();
         expect(layout.alignSelf).toBe("stretch");
-        // The shared outer chip owns the touch height in both upload states.
         expect(JSON.parse(chip.getAttribute("data-layout")!)).toEqual(pendingLayouts[index]);
         expect(JSON.parse(chip.getAttribute("data-layout")!).maxWidth).toBe("100%");
         act(() => button.click());
@@ -216,8 +242,6 @@ describe("composer attachment tray overlay foreground", () => {
     },
   );
 
-  // PR #6291: production expansion hook, with a button representing the card's
-  // collapse gesture. Existing tray tests do not exercise new-task expansion.
   it("opens for new images but respects collapse through paste and upload completion", () => {
     function Composer({
       uploaded,
@@ -261,22 +285,64 @@ describe("composer attachment tray overlay foreground", () => {
     render(0, 1);
     expect(host.textContent).toBe("expanded");
     act(() => host.querySelector("button")!.click());
-    render(1, 1); // delivered/pending overlap
+    render(1, 1);
     expect(host.textContent).toBe("collapsed");
     render(1, 0);
     expect(host.textContent).toBe("collapsed");
-    render(1, 0, 1, 2); // paste another image
+    render(1, 0, 1, 2);
     expect(host.textContent).toBe("expanded");
     act(() => host.querySelector("button")!.click());
-    render(1, 1, 0, 2); // placeholder becomes a pending upload, no new selection
+    render(1, 1, 0, 2);
     expect(host.textContent).toBe("collapsed");
     render(0, 0);
-    render(1, 0); // restored image draft
+    render(1, 0);
     expect(host.textContent).toBe("expanded");
   });
 
-  // 用户反馈：在途图片只能看缩略图。既有颜色测试不覆盖点击；unit 层用一张
-  // 上传中图片验证真实托盘打开本地预览，并在上传完成后仍保持查看器。
+  it("starts on a pending photo and keeps earlier videos and documents when the photo finishes", () => {
+    function Test({ done }: { done: boolean }) {
+      const attachments: RemoteSerializedAttachment[] = [
+        { ...attachment("video"), name: "clip.mp4", category: "file", mimeType: "video/mp4" },
+        { ...attachment("doc"), name: "notes.pdf", category: "pdf", mimeType: "application/pdf" },
+      ];
+      if (done) attachments.push(attachment("delivered"));
+      const preview = useComposerPendingImagePreview({
+        attachments, previews: { delivered: "file:///photo.jpg" },
+        pendingUploads: done ? [] : [pending("photo")],
+        getUploadedAttachmentId: id => done && id === "photo" ? "delivered" : undefined,
+      });
+      return <><button onClick={() => preview.open("photo")} />{preview.host}</>;
+    }
+    act(() => root.render(<Test done={false} />));
+    act(() => host.querySelector("button")!.click());
+    const gallery = host.querySelector('[data-testid="draft-gallery"]')!;
+    expect(gallery.textContent).toBe("video,doc,photo");
+    expect(gallery.getAttribute("data-initial")).toBe("photo");
+    act(() => root.render(<Test done />));
+    expect(host.querySelector('[data-testid="draft-gallery"]')).toBe(gallery);
+    expect(gallery.textContent).toBe("video,doc,photo");
+  });
+
+  it("keeps pending page identities while adjacent uploads finish", () => {
+    function Test({ done }: { done: boolean }) {
+      const preview = useComposerPendingImagePreview({
+        attachments: done ? [attachment("a"), attachment("b")] : [attachment("a")],
+        previews: { a: "file:///a.jpg", b: "file:///b.jpg" },
+        pendingUploads: done ? [pending("second")] : [pending("first"), pending("second")],
+        getUploadedAttachmentId: id => done && id === "first" ? "b" : undefined,
+      });
+      return <><button onClick={() => preview.open("second")} />{preview.host}</>;
+    }
+    act(() => root.render(<Test done={false} />));
+    act(() => host.querySelector("button")!.click());
+    const lightbox = host.querySelector('[data-testid="lightbox"]')!;
+    expect(lightbox.getAttribute("data-keys")).toBe("a,first,second");
+    expect(lightbox.getAttribute("data-initial")).toBe("second");
+    act(() => root.render(<Test done />));
+    expect(host.querySelector('[data-testid="lightbox"]')).toBe(lightbox);
+    expect(lightbox.getAttribute("data-keys")).toBe("a,first,second");
+  });
+
   it("switches an open preview to the durable URI when the temporary file is deleted", () => {
     theme.files = new Set(["file:///uploading.jpg"]);
     function Composer({
@@ -340,11 +406,10 @@ describe("composer attachment tray overlay foreground", () => {
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///uploading.jpg",
     );
-    render(true, false, false); // Keyboard blur unmounts the attachment tray.
+    render(true, false, false);
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///uploading.jpg",
     );
-    // The same open viewer upgrades from the picker thumbnail before PUT finishes.
     theme.files.add("file:///original.jpg");
     render(true, false, false, "file:///original.jpg");
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
@@ -354,7 +419,6 @@ describe("composer attachment tray overlay foreground", () => {
     theme.files.delete("file:///original.jpg");
     theme.files.delete("file:///uploading.jpg");
     theme.files.add("file:///durable.jpg");
-    // onUploaded publishes the delivered attachment before the controller removes pending.
     render(true, true, false);
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///durable.jpg",
@@ -363,7 +427,7 @@ describe("composer attachment tray overlay foreground", () => {
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///durable.jpg",
     );
-    expect(theme.mounts).toBe(1); // No native modal dismissal/presentation race.
+    expect(theme.mounts).toBe(1);
     act(() =>
       host
         .querySelector<HTMLButtonElement>('[data-testid="lightbox"]')!
@@ -417,7 +481,6 @@ describe("composer attachment tray overlay foreground", () => {
     expect(host.querySelector('[data-testid="lightbox"]')).toBeNull();
   });
 
-  // 遮罩 scrim 两种模式都是深色:前景必须恒白,不能跟着主题反相成近黑。
   it.each(["light", "dark"])(
     "keeps spinner, retry and +N readable on the dark scrim in %s mode",
     async (mode) => {
@@ -459,6 +522,49 @@ describe("composer attachment tray overlay foreground", () => {
       );
       expect(plusN?.getAttribute("data-color")).toBe(colors.swipeActionText);
       expect(colors.swipeActionText).not.toBe(darkColors.ctaText);
+    },
+  );
+
+  it.each(["light", "dark"])(
+    "keeps progress and actions on the thumbnail without a separate row in %s mode",
+    (mode) => {
+      theme.mode = mode;
+      const remove = vi.fn();
+      const retry = vi.fn();
+      const render = (failed: boolean) =>
+        act(() =>
+          root.render(
+            <ComposerAttachmentTray
+              attachments={[]}
+              previews={{}}
+              onRemove={() => {}}
+              onPreview={() => {}}
+              onPreviewPending={() => {}}
+              onRemovePending={remove}
+              onRetryPending={retry}
+              pendingUploads={[pending("photo", failed)]}
+              testIDPrefix="t"
+            />,
+          ),
+        );
+
+      render(false);
+      const tray = host.querySelector('[data-testid="t.attachmentTray"]')!;
+      expect(tray.children).toHaveLength(1);
+      const thumb = tray.querySelector('[data-testid="t.attachmentPendingThumb"]')!;
+      expect(thumb.querySelector('[data-testid="spinner"]')).not.toBeNull();
+      const removeButton = () =>
+        tray.querySelector<HTMLButtonElement>('[data-testid="t.attachmentPendingRemoveButton"]')!;
+      act(() => removeButton().click());
+      expect(remove).toHaveBeenCalledWith("photo");
+
+      render(true);
+      expect(tray.children).toHaveLength(1);
+      expect(tray.querySelector('[data-testid="spinner"]')).toBeNull();
+      act(() => tray.querySelector<HTMLButtonElement>('[data-testid="t.attachmentPendingRetryButton"]')!.click());
+      expect(retry).toHaveBeenCalledWith("photo");
+      act(() => removeButton().click());
+      expect(remove).toHaveBeenCalledTimes(2);
     },
   );
 });

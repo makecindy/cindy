@@ -7,7 +7,6 @@ import {
 } from '../waylandCapture';
 
 it('flags X11 Electron under a Wayland compositor even when XDG_SESSION_TYPE is missing (#9712)', () => {
-  // The reported shell had only DISPLAY; the compositor's socket was the only Wayland signal.
   expect(
     xwaylandSessionEvidence('x11', { DISPLAY: ':0' }, ['wayland-1', 'wayland-1.lock']),
   ).toEqual(['socket wayland-1']);

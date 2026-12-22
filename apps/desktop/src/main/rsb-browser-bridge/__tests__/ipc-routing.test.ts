@@ -80,8 +80,6 @@ afterEach(() => {
 });
 
 describe('RSB browser bridge ownership routing', () => {
-  // #11392, unit: preview links need task attribution without exposing local
-  // documents as browser automation targets. Exercise the real IPC and registry.
   it('attributes preview links to their host for the lifetime of the guest', () => {
     const owner = { id: 7, send: vi.fn(), isDestroyed: () => false };
     const mockGuest = { ...fakeGuest(7), hostWebContents: owner, once: vi.fn() };
@@ -100,7 +98,6 @@ describe('RSB browser bridge ownership routing', () => {
     expect(registry.findByWebContentsId(101)).toEqual(record);
     expect(registry.listBySession('source-task')).toEqual([]);
     expect(registry.getWebContentsByTabId('file-preview')).toBeNull();
-    // Native child windows keep their opener alive via an ordinary pin lease.
     const closeChild = registry.acquirePinLease(record.tabId);
     expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_PIN_CHANNEL, { tabId: record.tabId });
     closeChild();
@@ -111,8 +108,6 @@ describe('RSB browser bridge ownership routing', () => {
     vi.mocked(webContents.fromId).mockReset();
   });
 
-  // #11392, unit: use the registered preview IPC and the real watchdog timer.
-  // A synthetic memory sample exercises the limits without allocating that memory.
   it('routes preview resource limits to its owner and preserves the automation boundary', () => {
     vi.useFakeTimers();
     try {

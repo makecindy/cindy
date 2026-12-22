@@ -28,10 +28,6 @@ import { session } from 'electron';
 import { createGhostResourceUsageReader } from '../ghostResourceUsage.js';
 import { ownerScopedGhostPartitionForInstalledGhost } from '../ghostWebviewPartition.js';
 
-// Test value: #11738 SC1–SC3; invoke the production host-request reader, checking
-// the public result, isolation and rejection semantics. No prior reader covers
-// these contracts. Minimal failure: A/B concurrent reads and A's duplicate PID.
-// Tier: unit, fake clock and in-memory Electron/OS boundaries; no real I/O.
 describe('plugin resource-usage host requests', () => {
   type Target = Parameters<typeof ownerScopedGhostPartitionForInstalledGhost>[0] & {
     enabled: boolean;
@@ -121,7 +117,6 @@ describe('plugin resource-usage host requests', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  // #11755 prereview: Electron's first CPU sample is a sentinel zero, not measured idle.
   it('primes cold CPU metrics before the existing machine sampling interval', async () => {
     const cold = metrics.map((value) => ({
       ...value,

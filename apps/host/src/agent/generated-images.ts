@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AgentEvent } from '@cindy/maker-core';
 import { createGeneratedImageStorage } from '../../../desktop/src/main/cindy-media/generatedImageStorageCore.js';
 import {
@@ -14,7 +15,6 @@ import { isDataOwnerBroadcastScopeCurrent } from '../../../desktop/src/main/devi
 import type { DataOwnerBroadcastScope } from '../../../desktop/src/main/device-link/broadcastTapCore.js';
 import { hostBlobStore, hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 
-/** The desktop's generated-image storage (generatedImageStorageCore.ts) over the Host's media store. */
 export const hostGeneratedImageStorage = createGeneratedImageStorage({
   captureMediaRefCompensationScope: () => hostMediaJournal.captureMediaRefCompensationScope(),
   parseBlobUrl: url => hostBlobStore.parseBlobUrl(url),
@@ -24,12 +24,6 @@ export const hostGeneratedImageStorage = createGeneratedImageStorage({
   ingestMedia: (params, db) => hostMediaIngest.ingestMedia(params, db),
 });
 
-/**
- * A Codex generated image, as the desktop delivers it (register.ts, generatedImageDelivery.ts): the
- * bytes go into the media store, the image becomes the imagegen tool rows of the task's history with
- * its media reference, and clients get those rows and events with the stored address, never the bytes.
- * The rows go through the Host's message writer; the copy is the main i18n the Host binds (ui-text.ts).
- */
 export function createHostGeneratedImages(deps: {
   createMessage: GeneratedImageDeliveryPlatform['createMessage'];
   publish: (event: unknown) => void;
@@ -37,28 +31,21 @@ export function createHostGeneratedImages(deps: {
   registerProfileRelease: (resumeRecovery: () => Promise<void>) => void;
 }) {
   const log = createLogger('generated-images');
+  const retryAdmission = new AsyncLocalStorage<() => void>();
   const delivery = createGeneratedImageDelivery({
-    captureGeneratedImageStorage: () => hostGeneratedImageStorage.captureGeneratedImageStorage(),
+    captureGeneratedImageStorage: () => hostGeneratedImageStorage.captureGeneratedImageStorage(retryAdmission.getStore()),
     releaseGeneratedImageUpstream: (storage, record, invoke) =>
       hostGeneratedImageStorage.releaseGeneratedImageUpstream(storage, record, invoke),
     createMessage: (sessionId, body, opts) => deps.createMessage(sessionId, body, opts),
-    // The desktop's broadcastMessageRow: the committed row reaches clients as a created message, only
-    // while the owner it was captured under is still current.
     broadcastMessageRow: (sessionId: string, message: Message, ownerScope?: DataOwnerBroadcastScope | null) => {
       if (ownerScope && !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
       deps.publish({ type: 'message_created', sessionId, messageId: message.id, message });
     },
     commitChatImageUrls: (params, db) => hostChatAttachments.commitChatImageUrls(params, db),
-    // The catalog always has both keys (chat.imageDelivery.stored / failed).
     t: key => uiText(key, key),
-    // The Host has no Device Link: an image whose source is another computer is not reachable, the
-    // answer the desktop gets when that computer is not connected (REMOTE_SOURCE_REQUIRED). The shared
-    // task ports are left out, as the Host refuses shared tasks at admission.
     invoke: async () => ({ ok: false }),
     publish: (sessionId, event, persistId, resolvedContent) =>
       deps.publish({ ...event, sessionId, event, persistId, resolvedContent }),
-    // As the desktop's readSource, without its SSH file service and its legacy xdt-image cache: a
-    // managed address, then the file the image names on this machine.
     readSource: async (_sessionId, image, session) => {
       if (image.pathOrigin === 'remote-agent') throw new Error('REMOTE_SOURCE_REQUIRED');
       if (session.remoteHostId) throw new Error('REMOTE_SOURCE_REQUIRED');
@@ -82,8 +69,6 @@ export function createHostGeneratedImages(deps: {
     }
     deferred.sessions.add(sessionId);
   }
-  // History reads and task deletion can start writes to the image store. Resume work deferred by a
-  // hold only for the same open owner database. A new hold can defer the remaining work again.
   async function onProfileReleased() {
     const pending = deferred;
     deferred = undefined;
@@ -93,10 +78,9 @@ export function createHostGeneratedImages(deps: {
       await recoverFromHistory(sessionId).catch(() => undefined);
     }
   }
-  setGeneratedImageRecovery(recoverFromHistory, () => delivery.reconcile());
+  setGeneratedImageRecovery(recoverFromHistory, () => delivery.reconcile(), () => delivery.drainRecoveries());
   deps.registerProfileRelease(onProfileReleased);
 
-  /** register.ts deliverCodexGeneratedImage: the tool events published for the image, `[]` when none. */
   function deliverCodexGeneratedImage(sessionId: string, event: AgentEvent): Promise<readonly AgentEvent[]> {
     const warn = () => log.warn('Codex generated image delivery could not be persisted', { sessionId });
     try {
@@ -109,5 +93,8 @@ export function createHostGeneratedImages(deps: {
       return Promise.resolve([]);
     }
   }
-  return { delivery, deliverCodexGeneratedImage };
+  function retry(sessionId: string, imageId: string, check: () => void) {
+    return retryAdmission.run(check, () => delivery.recover(sessionId, imageId));
+  }
+  return { delivery, deliverCodexGeneratedImage, retry };
 }

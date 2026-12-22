@@ -3,6 +3,8 @@ import path from 'node:path';
 
 const USER_DATA_PATHS = [
   ['ghost-kv', '.json'],
+  ['ghost-mail-records', '.json'],
+  ['ghost-mail-records', '.json.bak'],
   ['ghost-fs', ''],
   ['libraries', ''],
   ['library-staging', ''],
@@ -11,12 +13,14 @@ const USER_DATA_PATHS = [
 ] as const;
 
 const USER_DATA_REFERENCES = [
+  'imBindings',
   'tasks',
   'secrets',
   'libraryBinding',
   'libraryMeta',
   'workdirPreferences',
   'cindyPreferences',
+  'companionPayloadPreferences',
   'errandPreferences',
   'pickedDirectories',
   'media',

@@ -1,8 +1,3 @@
-// PR #8848: pressing a reminder's resize edge saved its temporary width as a
-// preference. JS state/service tests cannot exercise the native pointer poller.
-// Native integration tier: real controller handlers, layout events and deferred
-// state replay; a notch fixture avoids depending on the Mac having a notch.
-// No OS input or preferences are written. Run via test-island-reminder-drag.mjs.
 extension AgentIslandController {
   static func checkReminderDrag() {
     guard let screen = NSScreen.main else { fatalError("需要已登录的 macOS 桌面") }
@@ -11,7 +6,7 @@ extension AgentIslandController {
       displayId: AgentIslandScreenMetricsProvider.displayId(for: screen),
       frame: AgentIslandRect(x: Double(screen.frame.minX), y: Double(screen.frame.minY),
         width: Double(screen.frame.width), height: Double(screen.frame.height)),
-      hasNotch: true, notchWidth: savedWidth, topBarHeight: 32, menuBarHeight: 32,
+      hasNotch: true, hasSystemIsland: false, notchWidth: savedWidth, topBarHeight: 32, menuBarHeight: 32,
       safeAreaTop: 32, isMain: true, signature: "regression-notch"
     )
     let carrier = AgentIslandCarrierFrame(
@@ -63,7 +58,6 @@ extension AgentIslandController {
           if scenario != "click" {
             if scenario == "vertical" { point.y -= 20 }
             if scenario.hasPrefix("resize") { point.x += edge == .resizeLeft ? -40 : 40 }
-            // The held-pointer poller calls continueDrag even without motion.
             controller.continueDrag(screenPoint: point, interaction: controller.dragInteraction!)
             if scenario == "resize-and-return" { point = start }
             controller.continueDrag(screenPoint: point, interaction: controller.dragInteraction!)

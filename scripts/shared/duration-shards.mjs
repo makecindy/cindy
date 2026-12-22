@@ -1,15 +1,3 @@
-/**
- * Split test files across CI shards by measured cost instead of path hash.
- *
- * Every shard job computes the full assignment from the same file list and the
- * same committed timings, then keeps its own bin, so the union of all shards is
- * exactly the full tier. The result depends only on the (key, weight) pairs,
- * never on input order: longest file first, each into the currently lightest
- * bin, ties broken by key and then by the lowest bin index. Items are returned
- * as given, so callers keep their own objects (for example Vitest specs).
- */
-
-/** Median of the measured weights; new files without a measurement use it. */
 export function medianWeight(weights) {
 	const values = [...weights].filter((value) => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
 	if (values.length === 0) return 1;

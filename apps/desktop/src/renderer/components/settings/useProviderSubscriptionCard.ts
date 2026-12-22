@@ -1,7 +1,9 @@
+import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import { isKimiCodingProviderView } from '../../../shared/kimiCodingUsage';
 import { isOpenCodeGoProviderView } from '../../../shared/opencodeGoUsage';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
+import { useMinuteClock } from '@/hooks/useMinuteClock';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { ProviderView } from '@cindy/model-providers';
@@ -21,8 +23,6 @@ import {
   useRemoteClaudeSubscriptionUsage,
   requestRemoteClaudeSubscriptionRefresh,
 } from '@/hooks/useRemoteClaudeSubscriptionUsage';
-import { useDocumentVisible } from '@/hooks/useWindowVisible';
-import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
 import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLinkReconnectEpoch';
 import {
   selectRemoteCodexAccountUsage,
@@ -40,7 +40,7 @@ import {
   requestXaiSubscriptionRefresh,
 } from '@/hooks/useXaiSubscriptionUsage';
 import { isXaiWeeklyUsageCurrent } from '../../../shared/xaiSubscriptionUsage';
-import { providerWeeklyQuotaSource } from '../new-chat/useProviderWeeklyQuota';
+import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
 import {
   buildOpenCodeGoUsageCard,
   buildKimiUsageCard,
@@ -50,8 +50,6 @@ import {
   type UsageCardAccount,
 } from '../status/usageCardModel';
 
-/** Same account/card semantics as the task card; never use a model-specific bucket
- * as the generic account quota or borrow data from another provider connection. */
 export function buildSettingsCodexUsageCard(
   snapshot: MobileCodexRateLimitsResult | null,
   account: RateLimitSnapshot | null,
@@ -59,17 +57,12 @@ export function buildSettingsCodexUsageCard(
   nowMs: number,
   locale?: string,
 ): UsageCardAccount {
-  // The host's native read displays only … + the final six account-ID chars;
-  // the usage mirror keeps the full ID. Compare in that existing display form
-  // only for masked native replies; older raw replies still require exact IDs.
   const nativeAccountId = snapshot?.account.accountId;
   const mirrorAccountId = account?.accountId;
   const sameAccount = nativeAccountId && mirrorAccountId && (
     nativeAccountId === mirrorAccountId ||
     (nativeAccountId.startsWith('…') && nativeAccountId === `…${mirrorAccountId.slice(-6)}`)
   );
-  // Missing identity cannot bind old fallback data. Older hosts without a
-  // native snapshot retain their legacy fallback; no wire identity is changed.
   const fallback = !snapshot || sameAccount
     ? account
     : null;
@@ -82,7 +75,6 @@ export function buildSettingsCodexUsageCard(
         nowMs,
       )
     : null;
-  // A populated bucket table is authoritative, including an empty generic slot.
   const quota =
     snapshot?.rateLimitsByLimitId != null
       ? direct
@@ -96,7 +88,7 @@ export function buildSettingsCodexUsageCard(
   const credits = fallback?.credits;
   return buildCodexUsageCard(
     quota || planType ? { ...quota, planType, credits } : null,
-    null, // Reset count and expiry belong to the collapsible reset list.
+    null,
     t,
     nowMs,
     locale,
@@ -108,8 +100,7 @@ export function useProviderSubscriptionCard(
   options: { live?: boolean } = {},
 ): UsageCardAccount | null {
   const { t, i18n } = useTranslation();
-  // Suspension only disables routing; settings must still show the saved account.
-  const source = provider ? providerWeeklyQuotaSource({ ...provider, suspended: false }) : null;
+  const source = provider ? providerUsageReaderSource({ ...provider, suspended: false }) : null;
   const providerId = provider?.id ?? 'openai';
   const { snapshot, failed, refreshing, refresh } = useCodexRateLimits(source === 'codex', providerId, options);
   const account = useAccountUsage(
@@ -122,12 +113,7 @@ export function useProviderSubscriptionCard(
   );
   const claude = useClaudeSubscriptionUsage(source === 'claude', providerId, options);
   const xai = useXaiSubscriptionUsage(source === 'xai', providerId, options);
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    if (!source) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, [source]);
+  const nowMs = useMinuteClock(!!source);
   useEffect(() => {
     if (!options.live && source === 'xai' && !isXaiWeeklyUsageCurrent(xai, nowMs)) requestXaiSubscriptionRefresh(providerId);
   }, [source, xai, nowMs, providerId, options.live]);
@@ -147,10 +133,6 @@ export function useProviderSubscriptionCard(
   return null;
 }
 
-/**
- * 同账号另一台电脑上一个供应商连接的订阅额度卡：OpenAI 主动查询那台的原生额度，镜像仅作兜底。
- * 按电脑 + 供应商分开缓存，不借用本机同名账号；与本机卡片共用通用额度桶的选择。
- */
 function useRemoteProviderSubscriptionCard(
   provider: ProviderView | undefined,
   deviceId: string | null,
@@ -158,22 +140,15 @@ function useRemoteProviderSubscriptionCard(
   refreshEpoch: number,
 ): UsageCardAccount | null {
   const { t, i18n } = useTranslation();
-  const source = provider && deviceId ? providerWeeklyQuotaSource({ ...provider, suspended: false }) : null;
+  const source = provider && deviceId ? providerUsageReaderSource({ ...provider, suspended: false }) : null;
   const providerId = provider?.id ?? 'openai';
   const liveObservation = groupLive ? { live: true, refreshEpoch } : { live: false };
-  // Ordinary cards keep the upstream shared minute reader; expanded group cards
-  // retain their native result + legacy mirror and explicit recovery/15s refresh.
   const codex = useRemoteCodexAccountUsage(source === 'codex' ? deviceId : null, providerId, { live: !groupLive, groupLive, refreshEpoch });
   const codexRefresh = useRemoteCodexRefreshState(source === 'codex' && !groupLive ? deviceId : null, providerId);
   const limits = useRemoteCodexRateLimits(groupLive && source === 'codex' ? deviceId : null, providerId);
   const claude = useRemoteClaudeSubscriptionUsage(source === 'claude' ? deviceId : null, providerId, liveObservation);
   const xai = useRemoteXaiSubscriptionUsage(source === 'xai' ? deviceId : null, providerId, liveObservation);
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    if (!source) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, [source]);
+  const nowMs = useMinuteClock(!!source);
   if (source === 'codex') {
     const account = selectRemoteCodexAccountUsage(codex, 'app-server');
     if (!groupLive) {
@@ -193,25 +168,7 @@ function useRemoteProviderSubscriptionCard(
   return null;
 }
 
-/** 一个供应商连接的订阅额度卡；展开的组成员用 live 开启前台刷新，收起卸载时停止。 */
-/** Foreground gate for live quota reads: both a hidden document and the host's hide/minimize gate stop them. */
-export function useLiveQuotaForeground(live: boolean): boolean {
-  const visible = useDocumentVisible(live);
-  const [nativeVisible, setNativeVisible] = useState(
-    () => typeof document === 'undefined' || !document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR),
-  );
-  useEffect(() => {
-    if (!live) return;
-    // Electron may keep visibilityState visible while an active turn disables
-    // throttling. Observe the existing host hide/minimize gate as well.
-    const update = () => setNativeVisible(!document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR));
-    update();
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: [HIDDEN_ANIMATION_ATTR] });
-    return () => observer.disconnect();
-  }, [live]);
-  return visible && nativeVisible;
-}
+export { useLiveQuotaForeground };
 
 export function useDeviceProviderSubscriptionCard(
   provider: ProviderView | undefined,
@@ -222,7 +179,7 @@ export function useDeviceProviderSubscriptionCard(
   const active = !options.live || (options.active !== false && foreground);
   const activeProvider = active ? provider : undefined;
   const source = activeProvider
-    ? providerWeeklyQuotaSource({ ...activeProvider, suspended: false })
+    ? providerUsageReaderSource({ ...activeProvider, suspended: false })
     : null;
   const providerId = activeProvider?.id;
   const epoch = useDeviceLinkReconnectEpoch(
@@ -246,8 +203,6 @@ export function useDeviceProviderSubscriptionCard(
     );
     return () => window.clearInterval(timer);
   }, [options.live, source, providerId, deviceId]);
-  // Live mirrors observe epoch changes with the same cancellable lifecycle as
-  // mount/resume. Native Codex retains its shared one-per-entry recovery probe.
   const { t } = useTranslation();
   const opencodeGo = useProviderAccountUsage(
     provider && isOpenCodeGoProviderView(provider) ? provider : undefined,
@@ -286,7 +241,7 @@ export function useDeviceProviderSubscriptionCard(
 }
 
 function refreshSubscriptionCard(
-  source: NonNullable<ReturnType<typeof providerWeeklyQuotaSource>>,
+  source: NonNullable<ReturnType<typeof providerUsageReaderSource>>,
   providerId: string,
   deviceId: string | null,
   scheduling?: { background?: boolean },

@@ -1,5 +1,3 @@
-// verify-sha256 单测：纯函数 + fail-closed 文件校验。
-// node 内置 test runner，无 vitest 依赖：`node --test scripts/__tests__/verify-sha256.test.mjs`。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,7 +12,6 @@ import {
   verifyFileSha256OrRemove,
 } from '../../tools/shared/verify-sha256.mjs';
 
-// 已知向量（NIST）：便于跨实现核对。
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 const ABC_SHA256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 
@@ -34,7 +31,6 @@ test('sha256Hex: 已知向量(空串 / "abc")', () => {
 test('sha256File: 与 sha256Hex 对同一内容结果一致', () => {
   const p = tmpFile('bin', Buffer.from('abc'));
   assert.equal(sha256File(p), ABC_SHA256);
-  // 大于 1MB 分块的内容也应正确（跨多个 read 块累积）。
   const big = Buffer.alloc((1 << 20) + 123, 7);
   const bp = tmpFile('big', big);
   assert.equal(sha256File(bp), sha256Hex(big));
@@ -51,16 +47,15 @@ test('normalizeExpectedSha256: 非法输入一律返回 null', () => {
   assert.equal(normalizeExpectedSha256(null), null);
   assert.equal(normalizeExpectedSha256(undefined), null);
   assert.equal(normalizeExpectedSha256(''), null);
-  assert.equal(normalizeExpectedSha256('deadbeef'), null); // 太短
-  assert.equal(normalizeExpectedSha256(`${ABC_SHA256}00`), null); // 太长
-  assert.equal(normalizeExpectedSha256(`zz${ABC_SHA256.slice(2)}`), null); // 非 hex 字符
-  assert.equal(normalizeExpectedSha256(123), null); // 非字符串
+  assert.equal(normalizeExpectedSha256('deadbeef'), null);
+  assert.equal(normalizeExpectedSha256(`${ABC_SHA256}00`), null);
+  assert.equal(normalizeExpectedSha256(`zz${ABC_SHA256.slice(2)}`), null);
+  assert.equal(normalizeExpectedSha256(123), null);
 });
 
 test('assertSha256: 匹配(裸 + digest 形式)返回归一化 hex', () => {
   assert.equal(assertSha256({ actualHex: ABC_SHA256, expected: ABC_SHA256, label: 'x' }), ABC_SHA256);
   assert.equal(assertSha256({ actualHex: ABC_SHA256, expected: `sha256:${ABC_SHA256}`, label: 'x' }), ABC_SHA256);
-  // actual 大写也应通过。
   assert.equal(assertSha256({ actualHex: ABC_SHA256.toUpperCase(), expected: ABC_SHA256, label: 'x' }), ABC_SHA256);
 });
 
@@ -85,7 +80,7 @@ test('verifyFileSha256OrRemove: 匹配时保留文件、返回 hex', () => {
 test('verifyFileSha256OrRemove: 不匹配时删除文件并抛错(fail-closed)', () => {
   const p = tmpFile('bin', Buffer.from('tampered'));
   assert.throws(() => verifyFileSha256OrRemove(p, ABC_SHA256, 'bad-bin'), /SHA256 mismatch/);
-  assert.equal(fs.existsSync(p), false); // 未验证的字节绝不留在磁盘上
+  assert.equal(fs.existsSync(p), false);
 });
 
 test('verifyFileSha256OrRemove: 拿不到可信 hash 时也删除文件并抛错', () => {
