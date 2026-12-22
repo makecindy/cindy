@@ -581,6 +581,46 @@ describe('explicit task search', () => {
     } finally { clearCurrentDbClient(client); db.close(); }
   });
 
+  it('runs the broader pass for capped repeated-token phrases and projects cloud-history imported replies', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number, clientId = id) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, clientId, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'older-repeat', 3000, null);
+      insertSearchSession(db, 'newer-repeat-json', 5000, null);
+      insertSearchSession(db, 'cloud-imported', 4000, null);
+      for (let index = 0; index < 1001; index++) {
+        add(`repeat-${index}`, 'older-repeat', `very very old ${index}`, 1000 + index);
+      }
+      add(
+        'newer-very-nl',
+        'newer-repeat-json',
+        JSON.stringify([{ type: 'text', text: 'very\nvery' }]),
+        5000,
+      );
+      add(
+        'cloud-split',
+        'cloud-imported',
+        JSON.stringify([{ type: 'text', text: 'bui' }, { type: 'text', text: 'ld target' }]),
+        4000,
+        'cloud-history:cloud-split',
+      );
+
+      const repeated = await searchConversations({ query: '"very very"' });
+      expect(repeated.results.map((item) => item.session.id)).toContain('newer-repeat-json');
+      expect(repeated.poolCapped).toBe(true);
+
+      const imported = await searchConversations({ query: '"build target"' });
+      expect(imported.results.map((item) => item.session.id)).toEqual(['cloud-imported']);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
   it('skips vector noise for single underscore identifiers and promotes exact literal content matches', async () => {
     const db = createSearchDb();
     const client = makeSearchDbClient(db);

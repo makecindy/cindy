@@ -31,12 +31,14 @@ import { getDbClient } from './client/current.js';
 import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion.js';
 import { botProfiles, botSessionLinks, messages, projectAliases, sessions, sessionTaskTags, taskTags } from './schema.js';
 import { prepareChatHistorySearch } from './chatHistorySearch.js';
+import { projectStoredMessageContent } from './mapper.js';
 import { normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
   buildExplicitAllTokensMessagesFtsMatch,
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
   classifyVisibleFtsMatchTier,
+  hasExplicitMultiSubTokenTerm,
   isSingleUnderscoreIdentifier,
   visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure.js';
@@ -268,10 +270,11 @@ export async function searchConversations(
           if (seenMessageIds.has(row.id)) continue;
           const bucket = hitsBySession.get(row.sessionId);
           if (bucket && bucket.length >= 3 && compareExplicitHits(row, bucket[2]!) >= 0) continue;
-          const visible = visibleMessageTextForConversationSearch(row.role, row.content, row.agentMeta);
+          const projectedContent = projectStoredMessageContent(row.role, row.content, row.clientId, row.agentMeta);
+          const visible = visibleMessageTextForConversationSearch(row.role, projectedContent, row.agentMeta);
           if (!matchExplicitConversationSearchText(visible, parsedQuery)) continue;
           seenMessageIds.add(row.id);
-          const preview = normalizeConversationContentPreview(row.role, row.content, query, 180, row.agentMeta);
+          const preview = normalizeConversationContentPreview(row.role, projectedContent, query, 180, row.agentMeta);
           const nextEntry: ExplicitHitEntry = {
             createdAt: row.createdAt,
             id: row.id,
@@ -295,7 +298,7 @@ export async function searchConversations(
     };
     const phraseCapped = await scanExplicitMatches(phraseMatch, EXPLICIT_CONTENT_MAX_PAGES);
     let poolCapped = phraseCapped;
-    if (phraseMatch !== null && !(phraseCapped && allTokensMatch === fallbackMatch)) {
+    if (phraseMatch !== null && (!phraseCapped || hasExplicitMultiSubTokenTerm(parsedQuery.terms))) {
       const seenMatches = new Set<string>([phraseMatch]);
       for (const nextMatch of [allTokensMatch, fallbackMatch]) {
         if (!nextMatch || seenMatches.has(nextMatch)) continue;

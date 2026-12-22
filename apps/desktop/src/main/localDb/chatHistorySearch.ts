@@ -14,7 +14,7 @@ import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current';
 import { HistoryPageBudget } from './historyPageBudget';
 import { messages as messagesTable, sessions as sessionsTable } from './schema';
-import { messageToCamel } from './mapper';
+import { messageToCamel, projectStoredMessageContent } from './mapper';
 import {
   fuseRRF,
   buildMessagesFtsMatch,
@@ -336,7 +336,7 @@ async function runFtsArm(
       const stage = stages[stageIndex]!;
       const literalClause = stage.requiredLiterals.map(() => 'AND instr(lower(m.content), ?) > 0').join('\n       ');
       const extraSelect = filterVisible
-        ? ',\n           m.agent_meta  AS agentMeta,\n           length(m.content) AS contentLength'
+        ? ',\n           m.client_id   AS clientId,\n           m.agent_meta  AS agentMeta,\n           length(m.content) AS contentLength'
         : '';
       let stageAccepted = 0;
       let stageTruncated = false;
@@ -368,6 +368,7 @@ async function runFtsArm(
           role: string;
           createdAt: number;
           content: string;
+          clientId?: string | null;
           agentMeta?: string | null;
           contentLength?: number;
         }>(sql, queryParams);
@@ -401,9 +402,14 @@ async function runFtsArm(
           }
           let tier: 1 | 2 | 3 = stage.stageTier;
           if (filterVisible) {
-            const contentForVisible = fullContentById?.get(r.messageId) ?? r.content;
-            const visibleText = visibleMessageTextForConversationSearch(r.role, contentForVisible, r.agentMeta);
-            const preview = normalizeConversationContentPreview(r.role, contentForVisible, args.query, 180, r.agentMeta);
+            const projectedContent = projectStoredMessageContent(
+              r.role,
+              fullContentById?.get(r.messageId) ?? r.content,
+              r.clientId,
+              r.agentMeta,
+            );
+            const visibleText = visibleMessageTextForConversationSearch(r.role, projectedContent, r.agentMeta);
+            const preview = normalizeConversationContentPreview(r.role, projectedContent, args.query, 180, r.agentMeta);
             const visibleTier = classifyVisibleFtsMatchTier(
               visibleText,
               args.query,

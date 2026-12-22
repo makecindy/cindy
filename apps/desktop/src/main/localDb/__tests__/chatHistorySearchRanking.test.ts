@@ -344,4 +344,33 @@ describe('history FTS ranking through production search', () => {
     expect(result.hits.map((hit) => hit.messageId)).toContain('short-visible-and');
     expect(result.hits.some((hit) => hit.messageId.startsWith('hidden-long-'))).toBe(false);
   });
+
+  it('projects cloud-history imported replies before assigning visible-match tiers', async () => {
+    for (let i = 0; i < 400; i++) {
+      add(`bg-cloud-${i}`, 'a', 'assistant', 1000 + i, 'unrelated short note');
+    }
+    const filler = ' filler'.repeat(200);
+    for (let i = 0; i < 151; i++) {
+      add(`and-cloud-${i}`, 'a', 'assistant', 5000 + i, `build${filler} target`);
+    }
+    const importedBlocks = JSON.stringify([
+      { type: 'text', text: 'bui' },
+      { type: 'text', text: 'ld target' },
+    ]);
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('imported-exact', 'cloud-history:imported-exact', 'a', 'assistant', importedBlocks, 2000, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('imported-exact', 'a', 'assistant', cjkSeg(importedBlocks));
+
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'build target',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(result.hits[0]?.messageId).toBe('imported-exact');
+    expect(result.poolCapped).toBe(true);
+  });
 });

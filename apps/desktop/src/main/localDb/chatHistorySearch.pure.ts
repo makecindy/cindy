@@ -227,6 +227,10 @@ export function buildMessagesFtsMatch(
   return joinQuotedTokens(phrases, join);
 }
 
+export function hasExplicitMultiSubTokenTerm(terms: readonly { text: string }[]): boolean {
+  return terms.some((term) => extractRawFtsSubTokens(term.text).length > 1);
+}
+
 export function buildExplicitMessagesFtsMatch(
   terms: readonly { text: string }[],
   join: 'AND' | 'OR',
