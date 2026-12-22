@@ -6170,7 +6170,7 @@ function startDeviceLink(): void {
     localStateFile: () => ownerScopedUserDataPath(PEER_INBOX_LOCAL_STATE_FILE),
     deviceName: () => readHostDeviceName(),
     defaultRoute: () => hostPeerInboxRoute(getSelectedNewMakerRoute(activeOwnerScopeKey())),
-    taskTitle: name => groupI18n.t('peerInbox.taskTitle').replace('{{name}}', name),
+    taskTitle: name => groupI18n.t('peerInbox.taskTitle').replace('{{name}}', () => name),
     createTask: async (input, assertCurrent) => { await createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent }); },
     async discardTask(sessionId, assertCurrent) {
       const deleted = await deleteUnsentSessionRow(sessionId, undefined, assertCurrent);
