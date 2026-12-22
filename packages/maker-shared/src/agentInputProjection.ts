@@ -725,6 +725,15 @@ function createPlainSessionDeepLinkRegex(): RegExp {
   );
 }
 
+function isLinkEncodable(value: string): boolean {
+  try {
+    encodeURIComponent(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function parsePlainSessionQuery(rawQuery: string): {
   cleanQuery: string;
   trailingPunctuation: string;
@@ -1003,6 +1012,7 @@ export function buildLateSessionReferenceReadNote(
       } catch {
       }
     }
+    if (sessionId && !isLinkEncodable(sessionId)) continue;
     const link = blockLines.find((line) => line.startsWith('Task link: '));
     if (!link) {
       markAccountReference(null, true, sessionId);

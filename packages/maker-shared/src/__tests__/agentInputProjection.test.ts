@@ -916,6 +916,44 @@ describe('agent-facing Composer projection', () => {
     const onlyRemote = projectAgentFacingText({ text: remoteHref, sessionRead: hostHint });
     expect(onlyRemote).toContain('point to another computer');
   });
+
+  describe('session identifiers that a link cannot represent', () => {
+    const readHint = (supportsRemote: boolean) => ({
+      agentKind: 'pi' as const, supportsRemote, supportsTaskDigest: false, selfDeviceId: 'dev-local',
+    });
+    const block = (sessionIdJson: string) => [
+      '[Referenced conversation]',
+      'Title: "Earlier task"',
+      `Session ID: ${sessionIdJson}`,
+      '[/Referenced conversation]',
+    ].join('\n');
+    const remoteHref = 'cindy://session/B?device=dev-other';
+    const localHref = 'cindy://session/A';
+    const arrange = (parts: string[], reversed: boolean) => (reversed ? [...parts].reverse() : parts).join('\n');
+    const matrix = [true, false].flatMap(supportsRemote => [true, false].map(reversed => ({ supportsRemote, reversed })));
+
+    it.each(matrix.flatMap(options => ['"\\ud800"', '"\\udc00"', '"task-\\ud83d"'].map(id => ({ ...options, id }))))(
+      'skips an unrepresentable cold-start session id beside a remote link: %j', ({ supportsRemote, reversed, id }) => {
+        const hint = readHint(supportsRemote);
+        const note = buildLateSessionReferenceReadNote(arrange([block(id), remoteHref], reversed), hint);
+        expect(note).toBe(buildLateSessionReferenceReadNote(remoteHref, hint));
+
+        const mixed = buildLateSessionReferenceReadNote(arrange([block(id), localHref, remoteHref], reversed), hint);
+        expect(mixed).toBe(buildLateSessionReferenceReadNote(arrange([localHref, remoteHref], reversed), hint));
+        expect(mixed).toContain('"cindy://session/A" -> local task (use session_id "A")');
+      });
+
+    it.each(matrix)('keeps valid emoji session and device ids: %j', ({ supportsRemote, reversed }) => {
+      const remoteEmoji = `cindy://session/B?device=${encodeURIComponent('dev-🛰️')}`;
+      const note = buildLateSessionReferenceReadNote(
+        arrange([block('"task-\\ud83d\\ude00"'), remoteEmoji], reversed), readHint(supportsRemote));
+      const local = '"cindy://session/task-%F0%9F%98%80" -> local task (use session_id "task-😀")';
+      const remote = `"${remoteEmoji}" -> another computer (device "dev-🛰️", ${supportsRemote ? 'use "dev-🛰️::B"' : 'unavailable to read in this task'})`;
+      expect(note).toContain(local);
+      expect(note).toContain(remote);
+      expect(note!.indexOf(local) < note!.indexOf(remote)).toBe(!reversed);
+    });
+  });
 });
 
 describe('tail recovery', () => {
