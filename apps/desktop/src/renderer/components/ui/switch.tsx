@@ -9,6 +9,12 @@ const HOVER_WIDTH = 17;
 const PRESS_WIDTH = 18;
 const PRESS_HEIGHT = 14;
 const DRAG_THRESHOLD = 5;
+const OUTWARD_DRAG_THRESHOLD = 12;
+
+type SuppressClickState = {
+  clear: () => void;
+  shouldSuppress: (event: React.MouseEvent<HTMLButtonElement>) => boolean;
+};
 
 type Gesture = {
   id: number;
@@ -46,7 +52,7 @@ const Switch = React.forwardRef<
   ) => {
     const thumbRef = React.useRef<HTMLSpanElement>(null);
     const gesture = React.useRef<Gesture | null>(null);
-    const suppressPointerClick = React.useRef<(() => void) | null>(null);
+    const suppressPointerClick = React.useRef<SuppressClickState | null>(null);
     const lostCaptureRecovery = React.useRef<(() => void) | null>(null);
     const committingDragClick = React.useRef(false);
     const disabledRef = React.useRef(Boolean(disabled));
@@ -60,25 +66,62 @@ const Switch = React.forwardRef<
       lostCaptureRecovery.current = null;
     };
     const clearClickSuppression = () => {
-      suppressPointerClick.current?.();
+      const current = suppressPointerClick.current;
       suppressPointerClick.current = null;
+      current?.clear();
     };
-    const suppressGestureClick = (button: HTMLButtonElement, expireAfterTurn = false) => {
+    const suppressGestureClick = (
+      button: HTMLButtonElement,
+      options: { pointerId?: number; expireAfterTurn?: boolean; maxWaitMs?: number } = {},
+    ) => {
       clearClickSuppression();
       const doc = button.ownerDocument;
       const win = doc.defaultView;
+      const { pointerId, expireAfterTurn = false, maxWaitMs } = options;
+      let released = expireAfterTurn || maxWaitMs !== undefined;
+      let turnTimer: number | null = null;
+      let maxTimer: number | null = null;
+      const scheduleTurnClear = () => {
+        if (turnTimer === null && win) {
+          turnTimer = win.setTimeout(clearClickSuppression, 0);
+        }
+      };
+      const onPointerEnd = (event: PointerEvent) => {
+        if (pointerId !== undefined && event.pointerId !== pointerId) return;
+        released = true;
+        scheduleTurnClear();
+      };
+      const onWindowBlur = () => {
+        scheduleTurnClear();
+      };
       doc.addEventListener('pointerdown', clearClickSuppression, {
         capture: true,
         once: true,
       });
-      const timer = expireAfterTurn && win ? win.setTimeout(clearClickSuppression, 0) : null;
-      suppressPointerClick.current = () => {
-        doc.removeEventListener('pointerdown', clearClickSuppression, true);
-        if (timer !== null && win) win.clearTimeout(timer);
+      if (expireAfterTurn) {
+        scheduleTurnClear();
+      } else {
+        doc.addEventListener('pointerup', onPointerEnd, true);
+        doc.addEventListener('pointercancel', onPointerEnd, true);
+        win?.addEventListener('blur', onWindowBlur);
+        if (maxWaitMs !== undefined && win) {
+          maxTimer = win.setTimeout(clearClickSuppression, maxWaitMs);
+        }
+      }
+      suppressPointerClick.current = {
+        clear: () => {
+          doc.removeEventListener('pointerdown', clearClickSuppression, true);
+          doc.removeEventListener('pointerup', onPointerEnd, true);
+          doc.removeEventListener('pointercancel', onPointerEnd, true);
+          win?.removeEventListener('blur', onWindowBlur);
+          if (turnTimer !== null && win) win.clearTimeout(turnTimer);
+          if (maxTimer !== null && win) win.clearTimeout(maxTimer);
+        },
+        shouldSuppress: (event) => released || event.detail > 0,
       };
     };
     const commitDragTarget = (button: HTMLButtonElement, x: number, maxX: number) => {
-      suppressGestureClick(button, true);
+      suppressGestureClick(button, { expireAfterTurn: true });
       const next = x > maxX / 2;
       if (!disabledRef.current && next !== (button.dataset.state === 'checked')) {
         committingDragClick.current = true;
@@ -119,10 +162,17 @@ const Switch = React.forwardRef<
         active.button.releasePointerCapture(active.id);
       }
     };
-    const cancel = (suppressPendingClick = true) => {
+    const cancel = (
+      suppressPendingClick = true,
+      options?: { expireAfterTurn?: boolean; maxWaitMs?: number },
+    ) => {
       clearLostCaptureRecovery();
-      if (gesture.current && (suppressPendingClick || gesture.current.dragging)) {
-        suppressGestureClick(gesture.current.button);
+      const active = gesture.current;
+      if (active && (suppressPendingClick || active.dragging)) {
+        suppressGestureClick(active.button, {
+          pointerId: active.id,
+          ...options,
+        });
       }
       releaseCapture();
       setPressed(false);
@@ -165,12 +215,15 @@ const Switch = React.forwardRef<
           className,
         )}
         onClick={(event) => {
-          if (suppressPointerClick.current && !committingDragClick.current) {
+          const suppression = suppressPointerClick.current;
+          if (suppression && !committingDragClick.current) {
             clearLostCaptureRecovery();
             clearClickSuppression();
-            event.preventDefault();
-            event.stopPropagation();
-            return;
+            if (suppression.shouldSuppress(event)) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
           }
           onClick?.(event);
         }}
@@ -228,7 +281,12 @@ const Switch = React.forwardRef<
           if (event.defaultPrevented || !active || active.id !== event.pointerId) return;
           const delta = (event.clientX - active.startX) / active.scale;
           const nextX = Math.max(0, Math.min(active.maxX, active.originX + delta));
-          if (!active.dragging && Math.abs(nextX - active.originX) < DRAG_THRESHOLD) return;
+          if (
+            !active.dragging &&
+            Math.abs(nextX - active.originX) < DRAG_THRESHOLD &&
+            Math.abs(delta) < OUTWARD_DRAG_THRESHOLD
+          )
+            return;
           active.dragging = true;
           active.x = nextX;
           setDragX(active.x);
@@ -246,14 +304,14 @@ const Switch = React.forwardRef<
             if (!event.defaultPrevented) {
               commitDragTarget(active.button, active.x, active.maxX);
             } else {
-              suppressGestureClick(active.button, true);
+              suppressGestureClick(active.button, { expireAfterTurn: true });
             }
           }
         }}
         onPointerCancel={(event) => {
           onPointerCancel?.(event);
           if (gesture.current?.id === event.pointerId) {
-            cancel();
+            cancel(true, { expireAfterTurn: true });
             setHovered(false);
           }
         }}
@@ -266,7 +324,7 @@ const Switch = React.forwardRef<
             return;
           }
           const recoverOnRelease = event.buttons === 0;
-          cancel(true);
+          cancel(true, recoverOnRelease ? { maxWaitMs: 50 } : undefined);
           if (recoverOnRelease) armLostCaptureReleaseRecovery(active);
         }}
         onKeyDown={(event) => {

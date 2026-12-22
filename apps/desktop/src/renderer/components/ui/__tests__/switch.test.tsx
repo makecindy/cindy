@@ -61,6 +61,7 @@ describe('Switch input compatibility', () => {
     );
   });
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -227,6 +228,23 @@ describe('Switch input compatibility', () => {
     expect(changed.mock.calls).toEqual([[false], [true], [false]]);
   });
 
+  it('treats long outward drags against the rail as same-side drags instead of clicks', () => {
+    const changed = vi.fn();
+    render(<Switch defaultChecked onCheckedChange={changed} />);
+    const track = prepare(screen.getByRole('switch'));
+    drag(track, 24, 'up', 1);
+    expect(track.dataset.state).toBe('checked');
+    expect(changed).not.toHaveBeenCalled();
+
+    drag(track, -24, 'up', 1);
+    expect(track.dataset.state).toBe('unchecked');
+    expect(changed.mock.calls).toEqual([[false]]);
+
+    drag(track, -24, 'up', 1);
+    expect(track.dataset.state).toBe('unchecked');
+    expect(changed.mock.calls).toEqual([[false]]);
+  });
+
   it('does not swallow a click when blur interrupts a non-drag press', () => {
     const changed = vi.fn();
     render(<Switch defaultChecked onCheckedChange={changed} />);
@@ -288,6 +306,49 @@ describe('Switch input compatibility', () => {
     fireEvent.pointerMove(track, { clientX: 130, pointerId: 1 });
     fireEvent.pointerCancel(track, { pointerId: 1 });
     fireEvent.keyDown(track, { key: ' ' });
+    fireEvent.click(track, { detail: 0 });
+    expect(changed.mock.calls).toEqual([[true]]);
+  });
+
+  it('expires cancelled-pointer suppression before later virtual detail-0 activations', () => {
+    vi.useFakeTimers();
+    const changed = vi.fn();
+    render(<Switch onCheckedChange={changed} />);
+    const track = prepare(screen.getByRole('switch'));
+
+    fireEvent.pointerDown(track, { clientX: 106, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(track, { clientX: 130, pointerId: 1 });
+    fireEvent.pointerCancel(track, { pointerId: 1 });
+    vi.runAllTimers();
+    fireEvent.click(track, { detail: 0 });
+    expect(changed.mock.calls).toEqual([[true]]);
+
+    fireEvent.pointerDown(track, { clientX: 120, button: 0, pointerId: 2 });
+    fireEvent.pointerMove(track, { clientX: 96, pointerId: 2 });
+    fireEvent.keyDown(track, { key: 'Escape' });
+    fireEvent.pointerUp(document.body, { pointerId: 2 });
+    vi.runAllTimers();
+    fireEvent.click(track, { detail: 0 });
+    expect(changed.mock.calls).toEqual([[true], [false]]);
+
+    fireEvent.pointerDown(track, { clientX: 106, button: 0, pointerId: 3 });
+    fireEvent.pointerMove(track, { clientX: 130, pointerId: 3 });
+    fireEvent.keyDown(track, { key: 'Escape' });
+    fireEvent.pointerUp(track, { pointerId: 3 });
+    fireEvent.click(track, { detail: 0 });
+    expect(changed.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('expires lostpointercapture suppression when neither pointerup nor click arrives', () => {
+    vi.useFakeTimers();
+    const changed = vi.fn();
+    render(<Switch onCheckedChange={changed} />);
+    const track = prepare(screen.getByRole('switch'));
+
+    fireEvent.pointerDown(track, { clientX: 106, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(track, { clientX: 130, pointerId: 1 });
+    fireEvent.lostPointerCapture(track, { pointerId: 1, buttons: 0 });
+    vi.advanceTimersByTime(60);
     fireEvent.click(track, { detail: 0 });
     expect(changed.mock.calls).toEqual([[true]]);
   });
