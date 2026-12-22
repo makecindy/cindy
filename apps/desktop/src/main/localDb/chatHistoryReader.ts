@@ -493,12 +493,22 @@ export async function getMessagesForHistory(
     const ids = [...roomOrder.positions]
       .filter(([, position]) => !cursor || compareHistoryMessageOrder(position, cursor, params.order) > 0)
       .sort((a, b) => compareHistoryMessageOrder(a[1], b[1], params.order))
-      .slice(0, fetchLimit)
       .map(([id]) => id);
     if (ids.length) {
       const projected = await selectMessages().where(and(...conds,
-        sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
+        sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(ids.slice(0, fetchLimit))}))`,
       ));
+      const remainingIds = ids.slice(fetchLimit);
+      if (projected.length < fetchLimit && remainingIds.length) {
+        const nextVisibleIds = db.select({ id: messages.id })
+          .from(sql`json_each(${JSON.stringify(remainingIds)}) AS room_positions`)
+          .crossJoin(messages)
+          .innerJoin(sessions, eq(messages.sessionId, sessions.id))
+          .where(and(eq(messages.id, sql`room_positions.value`), ...conds))
+          .orderBy(sql`room_positions.key`)
+          .limit(fetchLimit - projected.length);
+        projected.push(...await selectMessages().where(inArray(messages.id, nextVisibleIds)));
+      }
       rows.push(...projected);
       const position = ({ m }: typeof rows[number]) => roomOrder.positions.get(m.id)
         ?? { createdAt: m.createdAt, id: historyCloudSortId(m) };
