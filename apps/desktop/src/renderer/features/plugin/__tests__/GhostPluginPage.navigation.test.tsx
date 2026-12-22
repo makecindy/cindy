@@ -96,6 +96,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: confirmDialog }),
+  useOptionalConfirmDialog: () => ({ confirm: confirmDialog }),
 }));
 
 const detail: PluginMarketDetail = {

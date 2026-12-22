@@ -12,7 +12,13 @@ const io = vi.hoisted(() => ({ read: vi.fn(), install: vi.fn(), invoke: vi.fn(),
   isAuthenticated: true, mode: 'cloud', dataOwnerId: 'owner', dataOwnerGeneration: 1,
 } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => io.auth }));
-vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: io.confirm }) }));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useConfirmDialog: () => ({ confirm: io.confirm }),
+  useOptionalConfirmDialog: () => ({ confirm: io.confirm }),
+}));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map() },
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 const snapshotId = 's'.repeat(32);
 const snapshot = { schemaVersion: 1, snapshotId, ghostId: 'shared-plugin', name: 'Shared Plugin', description: null, author: null,

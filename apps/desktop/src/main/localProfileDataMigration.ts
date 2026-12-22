@@ -890,6 +890,16 @@ async function recoverIncompleteDatabasePublication(
   return 'clean';
 }
 
+export function hasPendingLocalProfileDatabasePublication(
+  ownerId: string,
+  deps: Pick<LocalProfileDataMigrationDeps, 'userDataDir' | 'dbFilePrefix'>,
+): boolean {
+  const normalizedOwnerId = ownerId.trim();
+  if (!normalizedOwnerId || normalizedOwnerId === LOCAL_PROFILE_DATA_OWNER_ID) return false;
+  const pending = `${localProfileDatabasePath(deps, normalizedOwnerId)}${DB_COPY_PENDING_SUFFIX}`;
+  return fs.existsSync(pending) || fs.existsSync(`${pending}.bak`);
+}
+
 export async function recoverLocalProfileDatabasePublication(
   ownerId: string,
   deps: LocalProfileDataMigrationDeps,

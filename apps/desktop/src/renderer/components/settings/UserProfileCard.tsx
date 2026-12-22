@@ -12,6 +12,7 @@ import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provide
 import { Tip } from '@/components/ui/tooltip';
 import { MobileDownloadDialog } from '@/components/sidebar/MobileDownloadDialog';
 import { useLogout } from '@/hooks/useLogout';
+import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { ContactChangeAction } from './ContactChangeAction';
 import { generalSettings } from './GeneralSettings.settings-search';
 import { ProfileEditDialog } from './ProfileEditDialog';
@@ -38,9 +39,10 @@ function abbreviateUserId(id: string): string {
 }
 
 export function UserProfileCard() {
-  const { user, mode, exitLocalMode } = useAuth();
+  const { user, mode } = useAuth();
   const confirmDialog = useOptionalConfirmDialog();
   const { handleLogout } = useLogout();
+  const signInToCindy = useSignInToCindy();
   const navigate = useNavigate();
   const location = useLocation();
   const [avatarError, setAvatarError] = useState(false);
@@ -62,14 +64,6 @@ export function UserProfileCard() {
   useEffect(() => {
     setOrgLogoError(false);
   }, [orgLogoUrl]);
-
-  const handleLocalSignIn = async () => {
-    try {
-      await exitLocalMode();
-    } catch {
-    }
-    navigate('/login');
-  };
 
   if (!user && mode === 'local') {
     return (
@@ -98,7 +92,7 @@ export function UserProfileCard() {
             size="sm"
             compact
             type="button"
-            onClick={() => void handleLocalSignIn()}
+            onClick={() => void signInToCindy()}
           >
             {t('settings.userProfile.local.signIn')}
           </Button>

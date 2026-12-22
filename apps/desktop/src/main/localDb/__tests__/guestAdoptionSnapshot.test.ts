@@ -8,6 +8,8 @@ import { runMigrations } from '../migrate';
 import { configureMigrationRuntime } from '../migrationRuntime';
 import { registerCjkSeg } from '../registerCjkSeg';
 import {
+  GUEST_ADOPTION_NEVER_ADOPTED_TABLES,
+  GUEST_ADOPTION_TARGET_CONTENT_TABLES,
   isGuestAdoptionTargetDbEmpty,
   pruneGuestAdoptionSnapshot,
   readGuestAdoptionDbSummary,
@@ -236,14 +238,8 @@ describe('guest adoption snapshot', () => {
         'recent_workdirs',
         'messages',
         'embedding_jobs',
-        'custom_mcp_servers',
-        'bot_groups',
-        'bot_group_messages',
-        'bot_direct_message_threads',
-        'bot_direct_messages',
-        'hook_group_messages',
-        'hook_group_context_cursors',
         'bot_profiles',
+        ...GUEST_ADOPTION_NEVER_ADOPTED_TABLES,
       ]);
       const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all() as string[];
       const blocking: string[] = [];
@@ -563,6 +559,9 @@ describe('guest adoption snapshot', () => {
       ]) {
         expect(read<number>(file, `SELECT count(*) FROM ${table}`)).toBe(0);
       }
+      expect(
+        read<number>(file, "SELECT count(*) FROM hook_group_messages_fts WHERE hook_group_messages_fts MATCH 'captured'"),
+      ).toBe(0);
       if (selection === ALL) {
         expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(8);
         expect(read<number>(file, 'SELECT count(*) FROM schedules')).toBe(2);
@@ -610,5 +609,211 @@ describe('guest adoption snapshot', () => {
     expect(read<number>(file, 'SELECT count(*) FROM custom_providers')).toBe(0);
     expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(8);
     expect(read<number>(file, 'SELECT count(*) FROM messages')).toBe(1);
+  });
+
+  it('never carries WeChat state, IM inbox media, plugin requests, or chat caches', async () => {
+    for (const selection of [ALL, NONE]) {
+      const file = freshDb();
+      seed(file);
+      const db = createBetterSqliteDatabase(file);
+      try {
+        db.prepare(
+          "INSERT INTO wechat_sync_state (binding_epoch, is_active, sync_cursor, updated_at) VALUES ('ep-1', 1, 'cur-1', 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO wechat_inbox (id, binding_epoch, platform_message_id, platform_seq, peer_id, received_at, platform_created_at, expires_at, payload_json, context_nonce, context_ciphertext, context_tag) VALUES ('wi-1', 'ep-1', 'pm-1', 1, 'peer-1', 1, 1, 9999999999, '{}', 'n', 'c', 't')",
+        ).run();
+        db.prepare(
+          "INSERT INTO wechat_outbox (id, binding_epoch, task_id, client_id, kind, chunk_index, text, next_retry_at, created_at) VALUES ('wo-1', 'ep-1', 'wi-1', 'cid-1', 'final', 0, 'reply', 1, 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO wechat_file_attachments (id, binding_epoch, task_id, abs_path, original_name, mime_type, bytes, created_at) VALUES ('wf-1', 'ep-1', 'wi-1', '/tmp/a.txt', 'a.txt', 'text/plain', 4, 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO plugin_task_requests (id, plugin_id, operation, target_id, request_key, fingerprint, payload, created_at) VALUES ('ptr-1', 'plugin-fixture', 'imPermission', 'target-1', 'req-1', 'fp-1', '{\"token\":\"secret\"}', 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO chat_cache_rooms (namespace, room_id, state, version) VALUES ('ns-1', 'room-1', '{}', 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO chat_cache_messages (namespace, room_id, message_id, payload) VALUES ('ns-1', 'room-1', 'cm-1', '{\"text\":\"private\"}')",
+        ).run();
+        db.prepare(
+          "INSERT INTO github_observations (key, state, updated_at) VALUES ('repo/pr/1', '{\"title\":\"private\"}', 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO hook_group_message_stats (provider, row_count, text_bytes) VALUES ('feishu', 3, 120)",
+        ).run();
+        const blob = db.prepare(
+          'INSERT INTO media_blobs (hash, ext, mime_type, bytes, is_cache, created_at, last_access_at) VALUES (?, ?, ?, 1, 0, 1, 1)',
+        );
+        const ref = db.prepare(
+          'INSERT INTO media_refs (id, hash, ref_kind, ref_id, origin_session_id, created_at) VALUES (?, ?, ?, ?, NULL, 1)',
+        );
+        blob.run('h-im-inbox', 'png', 'image/png');
+        blob.run('h-wechat-inbox', 'png', 'image/png');
+        blob.run('h-profile-avatar', 'png', 'image/png');
+        ref.run('r-im-inbox', 'h-im-inbox', 'im-inbox', 'wi-1');
+        ref.run('r-wechat-inbox', 'h-wechat-inbox', 'wechat-inbox', 'wi-1');
+        ref.run('r-profile-avatar', 'h-profile-avatar', 'profile-avatar', 'guest-owner');
+      } finally {
+        db.close();
+      }
+      await pruneGuestAdoptionSnapshot(file, selection);
+      for (const table of [
+        'wechat_file_attachments',
+        'wechat_outbox',
+        'wechat_inbox',
+        'wechat_sync_state',
+        'plugin_task_requests',
+        'chat_cache_messages',
+        'chat_cache_rooms',
+        'github_observations',
+        'hook_group_message_stats',
+      ]) {
+        expect(read<number>(file, `SELECT count(*) FROM ${table}`)).toBe(0);
+      }
+      expect(
+        read<number>(
+          file,
+          "SELECT count(*) FROM media_refs WHERE ref_kind IN ('im-inbox', 'wechat-inbox', 'profile-avatar')",
+        ),
+      ).toBe(0);
+      expect(
+        read<number>(
+          file,
+          "SELECT count(*) FROM media_blobs WHERE hash IN ('h-im-inbox', 'h-wechat-inbox', 'h-profile-avatar')",
+        ),
+      ).toBe(0);
+      const checkDb = createBetterSqliteDatabase(file, { readonly: true, fileMustExist: true });
+      try {
+        expect(checkDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      } finally {
+        checkDb.close();
+      }
+    }
+  });
+
+  it('treats WeChat bindings, partner groups, direct threads, and plugin requests as existing target content', () => {
+    const check = (setup: (db: ReturnType<typeof createBetterSqliteDatabase>) => void) => {
+      const file = freshDb();
+      const db = createBetterSqliteDatabase(file);
+      try {
+        setup(db);
+      } finally {
+        db.close();
+      }
+      return isGuestAdoptionTargetDbEmpty(file);
+    };
+    expect(
+      check((db) => {
+        db.prepare(
+          "INSERT INTO wechat_sync_state (binding_epoch, is_active, sync_cursor, updated_at) VALUES ('ep-target', 1, '', 1)",
+        ).run();
+      }),
+    ).toBe(false);
+    expect(
+      check((db) => {
+        db.prepare("INSERT INTO bot_groups (id, name, created_at, updated_at) VALUES ('g-target', 'Team', 1, 1)").run();
+      }),
+    ).toBe(false);
+    expect(
+      check((db) => {
+        db.prepare(
+          "INSERT INTO bot_direct_message_threads (id, bot_a_id, bot_b_id, max_messages, expires_at, created_at, updated_at) VALUES ('dt-target', 'a', 'b', 10, 9999999999, 1, 1)",
+        ).run();
+      }),
+    ).toBe(false);
+    expect(
+      check((db) => {
+        db.prepare(
+          "INSERT INTO plugin_task_requests (id, plugin_id, operation, target_id, request_key, fingerprint, payload, created_at) VALUES ('ptr-target', 'plugin-fixture', 'imPermission', 'target-1', 'req-1', 'fp-1', '{}', 1)",
+        ).run();
+      }),
+    ).toBe(false);
+  });
+
+  it('classifies every business table in the migrated database for guest adoption review', () => {
+    const reviewedTables = new Set<string>([
+      ...GUEST_ADOPTION_NEVER_ADOPTED_TABLES,
+      ...GUEST_ADOPTION_TARGET_CONTENT_TABLES,
+      'messages',
+      'messages_fts',
+      'messages_fts_rows',
+      'hook_group_messages_fts',
+      'embedding_jobs',
+      'deleted_chat_vector_rows',
+      'shared_task_events',
+      'review_start_receipts',
+      'mcp_app_view_states',
+      'subagent_runs',
+      'subagent_transcript_entries',
+      'subagent_run_aliases',
+      'session_pr_refs',
+      'session_imports',
+      'auto_review_projections',
+      'session_goals',
+      'right_sidebar_tabs',
+      'agent_input_queue_snapshots',
+      'session_task_tags',
+      'task_tags',
+      'orca_workers',
+      'orca_worker_creation_reservations',
+      'orca_remote_opens',
+      'im_notification_origins',
+      'ghost_cards',
+      'schedule_runs',
+      'schedule_session_latest_runs',
+      'bot_profile_versions',
+      'bot_session_links',
+      'bot_runtime_snapshots',
+      'bot_lifecycle_events',
+      'bot_delegations',
+      'bot_group_members',
+      'bot_group_plans',
+      'bot_group_plan_steps',
+      'media_blobs',
+      'media_refs',
+      'media_invocations',
+      'video_settlements',
+      'migration_meta',
+      'migration_history',
+      'vec_table_meta',
+      'embedding_meta',
+      'account_usage_snapshots',
+      'daily_spend',
+      'auxiliary_usage_receipts',
+      'pi_usage_receipts',
+      'daily_model_usage',
+      'daily_token_attribution',
+      'token_reporting_window',
+      'token_reporting_first_day',
+      'daily_session_usage',
+      'skill_usage_sources',
+      'skill_usage_exposures',
+      'plugin_usage_subjects',
+      'plugin_usage_events',
+      'device_link_ownership',
+    ]);
+    const db = createBetterSqliteDatabase(template, { readonly: true, fileMustExist: true });
+    try {
+      loadSqliteVec(db);
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .pluck()
+        .all() as string[];
+      const unreviewed = tables.filter(
+        (name) =>
+          !name.startsWith('sqlite_') &&
+          !name.startsWith('messages_fts_') &&
+          !name.startsWith('hook_group_messages_fts_') &&
+          !name.startsWith('chat_messages_vec') &&
+          !name.startsWith('__drizzle') &&
+          !reviewedTables.has(name),
+      );
+      expect(unreviewed).toEqual([]);
+    } finally {
+      db.close();
+    }
   });
 });
