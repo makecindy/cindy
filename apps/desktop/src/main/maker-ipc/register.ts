@@ -529,6 +529,7 @@ import {
   onAppSessionInvalidated,
   getActiveAppSession,
   getActiveDataOwnerPushStamp,
+  getDataOwnerLifetime,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
@@ -18060,6 +18061,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureOwnerScope: captureDataOwnerBroadcastScope,
     isOwnerScopeCurrent: (scope) =>
       isDataOwnerBroadcastScopeCurrent(scope as ReturnType<typeof captureDataOwnerBroadcastScope>),
+    ownerLifetime: () => getDataOwnerLifetime(),
     onChanged: (payload, scope) => {
       const ownerScope = scope as ReturnType<typeof captureDataOwnerBroadcastScope> | undefined;
       if (ownerScope && !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;

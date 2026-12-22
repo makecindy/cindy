@@ -3,6 +3,20 @@ import type { InputProjection } from './types';
 
 export const PI_IMAGE_INPUT_UNSUPPORTED_MARKER = '[PI_IMAGE_INPUT_UNSUPPORTED]';
 export const MODEL_IMAGE_INPUT_UNSUPPORTED_MARKER = '[MODEL_IMAGE_INPUT_UNSUPPORTED]';
+const TARGET_MODEL_WINDOW_UNVERIFIED_RE =
+  /^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?target context window could not be verified(?: \([^()]*\))?; runtime selection was not changed(?!\w)/;
+const DIAGNOSTIC_MODEL = String.raw`(?:\[redacted\]|[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*(?::[A-Za-z0-9][\w.-]*)?)?)`;
+const REMOTE_MODEL_WINDOW_REFUSAL_RE = new RegExp(
+  String.raw`^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?Cannot switch (?:from ${DIAGNOSTIC_MODEL} )?to ${DIAGNOSTIC_MODEL}\. `
+    + String.raw`(?:The remote model catalog is stale\. Select the previous model or retry after the catalog refreshes\.`
+    + String.raw`|(?:The target context window could not be verified in the remote catalog|The remote catalog could not be checked)\. `
+    + String.raw`Select the previous model or one with a known context window\.)$`,
+);
+
+function isTargetModelWindowUnverifiedError(error: string): boolean {
+  const text = error.trim();
+  return TARGET_MODEL_WINDOW_UNVERIFIED_RE.test(text) || REMOTE_MODEL_WINDOW_REFUSAL_RE.test(text);
+}
 
 export function isPiImageInputUnsupportedProjectionError(error: string): boolean {
   return error.includes(PI_IMAGE_INPUT_UNSUPPORTED_MARKER);
@@ -16,7 +30,8 @@ export type InputProjectionErrorI18nKey =
   | 'message.queue.codexResumeNotReady'
   | 'message.queue.piRestoreTimeoutQueued'
   | 'message.queue.piImageInputUnsupported'
-  | 'message.queue.modelImageInputUnsupported';
+  | 'message.queue.modelImageInputUnsupported'
+  | 'message.queue.targetModelWindowUnverified';
 
 export function inputProjectionErrorI18nKey(
   error: string,
@@ -25,6 +40,7 @@ export function inputProjectionErrorI18nKey(
   if (isCodexResumeNotReadyProjectionError(error)) return 'message.queue.codexResumeNotReady';
   if (isPiImageInputUnsupportedProjectionError(error)) return 'message.queue.piImageInputUnsupported';
   if (isModelImageInputUnsupportedProjectionError(error)) return 'message.queue.modelImageInputUnsupported';
+  if (isTargetModelWindowUnverifiedError(error)) return 'message.queue.targetModelWindowUnverified';
   const recovery = projection?.recovery;
   const head = projection?.pendingQueue?.[0];
   if (head?.clientId && recovery && typeof recovery === 'object'
