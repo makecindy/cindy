@@ -134,6 +134,26 @@ describe.skipIf(!hasWindowsShortTmpDir)('Windows 8.3 short paths on disk', () =>
     expect(() => assertProjectRootSync(registered)).not.toThrow();
   });
 
+  it('accepts a short path next to a junction whose target is gone', async ({ onTestFinished }) => {
+    const base = await mkdtemp(path.join(tmpdir(), 'cindy-short-sibling-'));
+    onTestFinished(() => rm(base, { recursive: true, force: true }));
+    const longBase = await realpath(base);
+    const project = path.join(longBase, 'long-project-name');
+    const missing = path.join(longBase, 'missing-target');
+    const broken = path.join(longBase, 'broken-junction');
+    await mkdir(project);
+    await mkdir(missing);
+    await symlink(missing, broken, 'junction');
+    onTestFinished(() => rmdir(broken).catch(() => {}));
+    await rmdir(missing);
+    const shortName = readShortName(longBase, 'long-project-name');
+    expect(shortName).not.toBeNull();
+
+    const registered = await captureProjectRoot(path.join(longBase, shortName!));
+    expect(registered.canonical).toBe(project);
+    expect(() => assertProjectRootSync(registered)).not.toThrow();
+  });
+
   it('rejects a short path when an intermediate segment is a junction', async ({ onTestFinished }) => {
     const shortDir = await mkdtemp(path.join(tmpdir(), 'cindy-short-junc-'));
     const target = path.join(shortDir, 'real-target');
@@ -399,6 +419,32 @@ describe('Windows 8.3 verification logic with mocked fs', () => {
       canonical: longRepo,
       ancestors: ['1:10', '1:20', '1:30', '1:40'],
     })).toThrow();
+  });
+
+  it('never resolves the targets of unrelated sibling links', async ({ onTestFinished }) => {
+    const shareLink = path.join(users, 'UnresponsiveShare');
+    const stats = new Map<string, BigIntStats>([
+      [volume, fakeStat(1n, 10n)],
+      [users, fakeStat(1n, 20n)],
+      [shortUser, fakeStat(1n, 30n)],
+      [shortRepo, fakeStat(1n, 40n)],
+      [longUser, fakeStat(1n, 30n)],
+      [longRepo, fakeStat(1n, 40n)],
+      [shareLink, fakeStat(1n, 50n, false)],
+    ]);
+    const entries = new Map<string, Dirent[]>([
+      [users, [fakeDirent('ExampleUser', 'dir'), fakeDirent('UnresponsiveShare', 'symlink')]],
+    ]);
+    const followed = new Map([...stats, [shareLink, fakeStat(9n, 90n)]]);
+    onTestFinished(installMockFs(stats, longRepo, 'win32', entries, followed));
+    vi.mocked(stat).mockClear();
+    vi.mocked(statSync).mockClear();
+
+    const registered = await captureProjectRoot(shortRepo);
+    await expect(assertProjectRoot(registered)).resolves.toBeUndefined();
+    expect(() => assertProjectRootSync(registered)).not.toThrow();
+    expect(vi.mocked(stat).mock.calls).toEqual([]);
+    expect(vi.mocked(statSync).mock.calls).toEqual([]);
   });
 
   it('rejects when a link in the parent directory cannot be stat-verified', async ({ onTestFinished }) => {

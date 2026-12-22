@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync, realpathSync, statSync, type BigIntStats, type Dirent } from 'node:fs';
-import { lstat, readdir, realpath, stat } from 'node:fs/promises';
+import { lstatSync, readdirSync, realpathSync, type BigIntStats, type Dirent } from 'node:fs';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 export interface ProjectRootIdentity {
@@ -83,8 +83,8 @@ async function sameWindowsAncestors(physical: string, canonical: string, expecte
     if (!links) return false;
     for (const entry of links) {
       try {
-        const target = await stat(path.join(parent, entry.name), { bigint: true });
-        if (target.ino === 0n || target.dev + ':' + target.ino === expectedId) return false;
+        const link = await lstat(path.join(parent, entry.name), { bigint: true });
+        if (!link.isSymbolicLink() && (link.ino === 0n || link.dev + ':' + link.ino === expectedId)) return false;
       } catch { return false; }
     }
   }
@@ -102,8 +102,8 @@ function sameWindowsAncestorsSync(physical: string, canonical: string, expected:
     if (!links) return false;
     for (const entry of links) {
       try {
-        const target = statSync(path.join(parent, entry.name), { bigint: true });
-        if (target.ino === 0n || target.dev + ':' + target.ino === expectedId) return false;
+        const link = lstatSync(path.join(parent, entry.name), { bigint: true });
+        if (!link.isSymbolicLink() && (link.ino === 0n || link.dev + ':' + link.ino === expectedId)) return false;
       } catch { return false; }
     }
   }
