@@ -136,7 +136,9 @@ const realFs: LocalProfileDataMigrationFs = {
             });
           } catch {
           }
-          await fs.promises.rm(pending, { force: true }).catch(() => undefined);
+          await removePendingDatabaseCopyMarker(pending, realFs.removeIfExists).catch(
+            () => undefined,
+          );
         }
         throw error;
       }
@@ -170,7 +172,7 @@ const realFs: LocalProfileDataMigrationFs = {
         attemptId,
         phase: 'published',
       });
-      await fs.promises.rm(pending, { force: true }).catch(() => undefined);
+      await removePendingDatabaseCopyMarker(pending, realFs.removeIfExists).catch(() => undefined);
     } finally {
       await targetHandle?.close().catch(() => undefined);
       await sourceHandle?.close().catch(() => undefined);
@@ -414,6 +416,14 @@ function updatePendingDatabaseCopyMarker(
   atomicWriteFileSync(pending, `${JSON.stringify(marker)}\n`);
   flushFile(pending);
   syncMarkerDirectory(pending);
+}
+
+async function removePendingDatabaseCopyMarker(
+  pending: string,
+  removeIfExists: LocalProfileDataMigrationFs['removeIfExists'],
+): Promise<void> {
+  await removeIfExists(`${pending}.bak`);
+  await removeIfExists(pending);
 }
 
 function parsePendingDatabaseCopyMarker(raw: string): PendingDatabaseCopyMarker | null {
@@ -856,10 +866,8 @@ async function recoverIncompleteDatabasePublication(
   targetDb: string,
 ): Promise<DatabasePublicationRecovery> {
   const pending = `${targetDb}${DB_COPY_PENDING_SUFFIX}`;
-  const removePending = async (): Promise<void> => {
-    await deps.fs.removeIfExists(`${pending}.bak`);
-    await deps.fs.removeIfExists(pending);
-  };
+  const removePending = (): Promise<void> =>
+    removePendingDatabaseCopyMarker(pending, deps.fs.removeIfExists);
   const raw = readAtomicFileSync(pending);
   if (raw === null) return 'clean';
   const marker = parsePendingDatabaseCopyMarker(raw);
