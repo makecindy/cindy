@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { AgentNetSessionLinks } from '@cindy/agent-net';
 import { DeviceLinkClient, SETUP_SNAPSHOT_CHANNEL, type InvokePayload } from '@cindy/device-link';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -11,7 +12,7 @@ import { createHostDeviceLink } from '../device-link.js';
 
 const owner = 'synthetic-setup';
 
-test('setup reads from a fresh receiver without enabling inbound control', async context => {
+function receiver(context: TestContext, agentNet = false) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-outbound-'));
   configureHostOwner({ userDataDir: profile, ownerId: owner });
   commitVolatileAppSession('cloud', owner, true);
@@ -21,6 +22,7 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   const calls: unknown[] = [];
   const client = DeviceLinkClient.prototype;
   const start = context.mock.method(client, 'start', () => { connected = true; });
+  context.mock.method(client, 'getStatus', () => connected ? 'online' : 'stopped');
   let epoch = 0;
   context.mock.method(client, 'stop', () => { connected = false; epoch++; });
   context.mock.method(client, 'getConnectionEpoch', () => epoch);
@@ -45,6 +47,11 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   };
   const host = createHostDeviceLink({
     maintenance,
+    agentNet: agentNet ? {
+      base: () => null, subject: () => owner, deviceId: () => 'receiver', deviceName: () => 'Receiver',
+      readSecret: noWrite, writeSecret: noWrite, enroll: noWrite, fetch: noWrite, createWebSocket: noWrite,
+      workerFile: () => null, coreModule: noWrite, log: { info() {}, warn() {} },
+    } : undefined,
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'fixture', settingsAuthority: 'desktop',
     getWsUrl: noWrite, getToken: noWrite, canRegister: () => registered, createWebSocket: noWrite,
     invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
@@ -64,7 +71,16 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   let window = new AbortController();
   const read = (action: string) => host.invokeRemoteWorker('peer', SETUP_SNAPSHOT_CHANNEL, [{ action }],
     host.captureRemoteAgentAccess('peer', true), true, window.signal);
-  assert.equal(connected, false);
+  return { host, read, calls, maintenance, start, client, connected: () => connected,
+    setWaiting(value: string) { waiting = value; },
+    resetWindow() { window = new AbortController(); },
+    get window() { return window; } };
+}
+
+test('setup reads from a fresh receiver without enabling inbound control', async context => {
+  const fixture = receiver(context);
+  const { host, read, calls, maintenance, start, client, connected } = fixture;
+  assert.equal(connected(), false);
   maintenance.closed = true;
   await assert.rejects(read('caps'), /MAINTENANCE_RETRY/);
   assert.equal(start.mock.callCount(), 0);
@@ -74,23 +90,23 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   assert.equal(host.state().enabled, false);
   assert.equal(host.canAuthorize('peer'), false);
   assert.deepEqual(calls, ['caps', 'snapshot'].map(action => ['peer', { channel: SETUP_SNAPSHOT_CHANNEL, args: [{ action }] }]));
-  window.abort();
-  assert.equal(connected, false);
+  fixture.window.abort();
+  assert.equal(connected(), false);
   await assert.rejects(async () => read('caps'));
-  window = new AbortController();
+  fixture.resetWindow();
   const guard = host.captureRemoteAgentAccess('outdated', true);
   const unsupported = await host.invokeRemoteWorker('outdated', SETUP_SNAPSHOT_CHANNEL, [{ action: 'caps' }],
-    guard, true, window.signal);
+    guard, true, fixture.window.signal);
   assert.equal(unsupported.ok, false);
   guard.assertDeliveryCurrent();
   assert.equal((await read('caps')).ok, true);
   guard.assertDeliveryCurrent();
   assert.equal(host.state().enabled, false);
-  window.abort();
-  assert.equal(connected, false);
+  fixture.window.abort();
+  assert.equal(connected(), false);
   assert.throws(() => guard.assertDeliveryCurrent());
-  waiting = 'timeout';
-  window = new AbortController();
+  fixture.setWaiting('timeout');
+  fixture.resetWindow();
   const ready = context.mock.method(client, 'isLinkReady', (peer: string) => peer === 'peer');
   await read('caps');
   ready.mock.restore();
@@ -105,12 +121,44 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   await read('snapshot');
   assert.equal(online.mock.callCount(), 1);
   route.mock.restore();
-  window.abort();
-  assert.equal(connected, false);
-  for (waiting of ['timeout', 'revoked']) {
-    window = new AbortController();
+  fixture.window.abort();
+  assert.equal(connected(), false);
+  for (const waiting of ['timeout', 'revoked']) {
+    fixture.setWaiting(waiting);
+    fixture.resetWindow();
     await assert.rejects(async () => read('caps'));
-    assert.equal(connected, false);
+    assert.equal(connected(), false);
   }
   assert.equal(calls.length, 6);
+});
+
+test('maintenance counts waiting setup reads but ignores idle retention', async context => {
+  const { host, read, connected } = receiver(context);
+  const pending = [read('caps'), read('snapshot')];
+  const activity = host.maintenanceActivity();
+  await Promise.all(pending);
+  assert.equal(activity.count, 2);
+  assert.equal(connected(), true);
+  assert.equal(host.maintenanceActivity().count, 0);
+});
+
+test('first setup read uses an available session before a link opens', async context => {
+  const fixture = receiver(context, true);
+  fixture.setWaiting('timeout');
+  const sessions = AgentNetSessionLinks.prototype;
+  context.mock.method(sessions, 'available', (peer: string) => peer === 'peer');
+  const invoke = context.mock.method(sessions, 'invoke', async () => ({ ok: true, result: {} }));
+  assert.equal((await fixture.read('caps')).ok, true);
+  assert.equal(invoke.mock.callCount(), 1);
+  assert.equal(fixture.calls.length, 0);
+});
+
+test('setup does not bypass a queued device link for an available session', async context => {
+  const fixture = receiver(context, true);
+  fixture.setWaiting('timeout');
+  context.mock.method(AgentNetSessionLinks.prototype, 'available', () => true);
+  context.mock.method(fixture.client, 'getReliableSendQueueDepth', () => 1);
+  await assert.rejects(fixture.read('caps'), /timeout/);
+  assert.equal(fixture.host.maintenanceActivity().count, 0);
+  assert.equal(fixture.connected(), false);
 });

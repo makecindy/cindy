@@ -60,7 +60,7 @@ import { createHostSshAccessTarget, createHostSshTunnelTarget, runSshAccessComma
 import { attachHostPluginSyncLink, type HostPluginSyncLinkHandle } from './plugins/pluginDeviceSyncAssembly.js';
 import { agentNetNodeSharingView, createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
 import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRejoin.js';
-import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
+import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import {
   PROJECT_IMPORTS_CANCEL_CHANNEL,
@@ -1252,7 +1252,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return Object.assign(assertOutbound, { assertDeliveryCurrent });
   }
 
-  async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean, cancelBeforeWrite?: AbortSignal, beforeDispatch?: () => void) {
+  function invokeSameAccountDevice(...args: Parameters<typeof sendSameAccountRequest>) {
+    return trackOutboundInvoke(() => sendSameAccountRequest(...args));
+  }
+  async function sendSameAccountRequest(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean, cancelBeforeWrite?: AbortSignal, beforeDispatch?: () => void) {
     deps.maintenance?.assertAccepting();
     const assertOutbound = captureSameAccountDeviceAccess(peer, forRemoteAgent);
     const check = () => { assertOutbound(); assertRequestCurrent?.(); };
@@ -1264,8 +1267,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
     } else await openReceiptLink(peer);
     check();
-    const result = await trackOutboundInvoke(() => client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-      { preSend: check, background: true, noResultCache, cancelBeforeWrite, beforeDispatch }));
+    const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+      { preSend: check, background: true, noResultCache, cancelBeforeWrite });
     if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
     return result;
   }
@@ -2618,6 +2621,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     enabled: () => current() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
   if (agentNet) agentNetActive = () => agentNet.active();
   const agentNetSharing = agentNet ? agentNetNodeSharingView(agentNet) : null;
+  let canStartOnSession: (peer: string) => boolean = () => false;
   let primaryEncrypted = () => false;
   let compatibilityIssue: string | null = null;
   const compatibility: { watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null } = { watch: null };
@@ -2679,6 +2683,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       log,
     });
     node.useSessions({ laneFor: agentNetSessionLane, handlers: (peer) => sessionLinks.handlers(peer) });
+    canStartOnSession = peer => !sessionLinks.ownsOutbound(peer) && outboundOnSession(routed, sessionLinks, peer);
     facade = routeSessionPeers(routed, sessionLinks, log);
     return facade;
   }
@@ -3541,18 +3546,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           assertRequestCurrent();
         };
         check();
-        const finish = readControlForGuardedRequest().remoteControlEnabled ? undefined : holdSetupConnection(setupWindow, peer);
-        let receivedReply = false;
-        try {
-          if (!client.isLinkReady(peer) || client.needsLinkRecovery(peer)) {
-            await client.connectionFor(peer).waitUntilOnline(5_000);
+        return trackOutboundInvoke(async () => {
+          const finish = readControlForGuardedRequest().remoteControlEnabled ? undefined : holdSetupConnection(setupWindow, peer);
+          let receivedReply = false;
+          try {
+            if (client.needsLinkRecovery(peer) || (!client.isLinkReady(peer) && !canStartOnSession(peer))) {
+              await client.connectionFor(peer).waitUntilOnline(5_000);
+            }
+            const reply = await sendSameAccountRequest(peer, channel, args, false, check, noResultCache);
+            receivedReply = true;
+            return reply;
+          } finally {
+            finish?.(receivedReply);
           }
-          const reply = await invokeSameAccountDevice(peer, channel, args, false, check, noResultCache);
-          receivedReply = true;
-          return reply;
-        } finally {
-          finish?.(receivedReply);
-        }
+        });
       }
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
     },
@@ -3953,7 +3960,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (client.getStatus() !== 'online' || (agentNet?.active() ?? false) !== agentNetWasActive) {
           return { ownerStamp: runtimeOwner, count: null, settled: false };
         }
-      } else if (client.getStatus() !== 'stopped') {
+      } else if (client.getStatus() !== 'stopped' && (!setupWindows.size || !deps.canRegister())) {
         return { ownerStamp: runtimeOwner, count: null, settled: false };
       }
       const count = dispatch.maintenanceActiveCount()
