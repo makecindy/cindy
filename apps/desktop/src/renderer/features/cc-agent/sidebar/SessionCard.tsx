@@ -992,6 +992,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 )}>
                   <SidebarTitleMarquee
                     title={displayTitle}
+                    typographyRole="session"
                     className={cn(
                       'text-sm font-medium leading-[1.3]',
                       emphasizeTitle && 'font-semibold',

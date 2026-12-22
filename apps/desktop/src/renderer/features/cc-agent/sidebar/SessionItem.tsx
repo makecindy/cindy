@@ -149,9 +149,15 @@ interface SidebarTitleMarqueeProps {
   children: ReactNode;
   className?: string;
   title: string;
+  typographyRole?: 'session';
 }
 
-export function SidebarTitleMarquee({ children, className, title }: SidebarTitleMarqueeProps) {
+export function SidebarTitleMarquee({
+  children,
+  className,
+  title,
+  typographyRole,
+}: SidebarTitleMarqueeProps) {
   const containerRef = useRef<HTMLSpanElement>(null);
   const trackRef = useRef<HTMLSpanElement>(null);
   const isHoveredRef = useRef(false);
@@ -261,10 +267,16 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
       className="sidebar-title-marquee min-w-0 max-w-full shrink overflow-hidden"
       title={title}
     >
-      <span className={cn('sidebar-title-marquee__ellipsis', className)}>{children}</span>
+      <span
+        data-sidebar-typography={typographyRole}
+        className={cn('sidebar-title-marquee__ellipsis', className)}
+      >
+        {children}
+      </span>
       <span
         ref={trackRef}
         aria-hidden="true"
+        data-sidebar-typography={typographyRole}
         className={cn('sidebar-title-marquee__track', className)}
       >
         {children}
@@ -1069,6 +1081,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         if (!navigationOnly) prefetchRemovalPreflight();
         openMenuAt({ x: e.clientX, y: e.clientY });
       }}
+      data-sidebar-typography="session"
       className={cn(
         'group relative flex h-8 w-full items-center rounded-full',
         !isEditing && hasAutomationMeta ? 'gap-1.5' : 'gap-2.5',

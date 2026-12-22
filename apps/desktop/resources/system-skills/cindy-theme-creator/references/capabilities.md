@@ -14,6 +14,7 @@ overrides through that same owner. Plugins do not register or supply themes.
 | Wallpaper/background | `appearance.wallpaper` | PNG/JPEG/WebP or MP4, visibility, blur, static/dynamic playback and optional static fallback. This is Cindy's canvas, not OS wallpaper. |
 | Reading layout | `appearance.reading` | Body/code line height and maximum reading width, constrained by the containing panel. |
 | Message geometry | `appearance.contentStyle` | Gap, padding and radius inside the Host's existing message regions. No unrestricted component layout. |
+| Sidebar title weights | `appearance.sidebar` | Optional integer 100–900 `projectWeight` and `sessionWeight` for desktop sidebar hierarchy; omitted values preserve default weights. |
 | Density | `appearance.density` | 0.75–1.25 multiplier for existing spacing tokens; 1 preserves default geometry. Fixed platform/editor measurements remain independent. |
 | Motion | `appearance.motion` | 0–2 duration multiplier; 1 preserves defaults, 0 reduces motion. System “Reduce motion” always wins. Wallpaper playback also follows its own static/dynamic field. |
 | Row hover/selected ornaments | `decorations.row` | Vector underline or frame on sidebar and settings navigation rows, with optional draw-in or fade; the selected ornament can glide between rows. Path data, numbers and colors only. |

@@ -128,6 +128,8 @@ function css(settings: AppearanceSettings, dark: boolean): string {
   if (settings.uiFontTraits?.weight !== undefined) ui.push(`font-weight:${settings.uiFontTraits.weight}`);
   if (settings.uiFontTraits?.style) ui.push(`font-style:${settings.uiFontTraits.style}`);
   if (ui.length) rules.push(`body{${ui.join(';')}}`);
+  if (settings.sidebar?.projectWeight !== undefined) rules.push(`[data-sidebar-typography="project"]{font-weight:${settings.sidebar.projectWeight}}`);
+  if (settings.sidebar?.sessionWeight !== undefined) rules.push(`[data-sidebar-typography="session"]:not(.font-semibold){font-weight:${settings.sidebar.sessionWeight}}`);
   if (settings.themeColors?.[dark ? 'dark' : 'light']?.assistantBubble)
     rules.push(`${region}[data-plugin-appearance-speaker="assistant"]{background:${settings.themeColors[dark ? 'dark' : 'light']!.assistantBubble}}`);
   return rules.join('\n');
@@ -271,7 +273,7 @@ export function installAppearancePresenter(applyFonts: (settings: AppearanceSett
     const settings = normalizeAppearanceSettings(raw);
     if (settings.motion === 0) document.documentElement.dataset.cindyReducedMotion = 'true';
     else delete document.documentElement.dataset.cindyReducedMotion;
-    const extended = settings.bodyFont || settings.reading || settings.contentStyle || settings.themeColors ||
+    const extended = settings.bodyFont || settings.reading || settings.contentStyle || settings.sidebar || settings.themeColors ||
       settings.uiFontTraits || settings.codeFontTraits || settings.uiFontResource || settings.codeFontResource || settings.bodyFontResource || settings.terminalFontResource || settings.density !== 1 || settings.motion !== 1;
     if (!extended && !style && !faces.size) { applyBaseFonts(settings); return Promise.resolve(wallpaperApplicationStatus(settings, dark)); }
     const key = JSON.stringify(settings);

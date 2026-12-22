@@ -331,6 +331,7 @@ const ProjectHeader = memo(function ProjectHeader({
           e.stopPropagation();
           setMenuPos({ x: e.clientX, y: e.clientY });
         }}
+        data-sidebar-typography="project"
         className={cn(
           'group flex h-8 w-full items-center gap-2.5 rounded-full pl-3',
           sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
@@ -376,6 +377,7 @@ const ProjectHeader = memo(function ProjectHeader({
               }}
               onClick={(e) => e.stopPropagation()}
               onDoubleClick={(e) => e.stopPropagation()}
+              data-sidebar-typography="project"
               className={cn(
                 'min-w-0 flex-1 h-6 px-1.5 rounded-full',
                 'text-sm font-normal text-foreground',
