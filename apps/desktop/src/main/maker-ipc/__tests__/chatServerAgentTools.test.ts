@@ -1497,6 +1497,46 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       groupId: ROOM_ALPHA,
       actorId: ASSISTANT_ID,
     });
+
+    const botOnly = await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: assistantTarget.ok ? assistantTarget.actorId : '',
+      text: '每日汇总：请 @Nova 跟进',
+      operationId: 'sched-run-bot-only',
+    });
+    expect(botOnly).toMatchObject({ messageId: expect.any(String) });
+    const botOnlyPost = h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1);
+    expect(botOnlyPost?.body).toMatchObject({
+      operationId: 'sched-run-bot-only',
+      threadRootId: MSG_MAIN_USER,
+      mentions: [BOT_ACTOR_ID],
+      content: [{ type: 'text', text: '每日汇总：请 @Nova 跟进' }, { type: 'card', namespace: 'cindy.schedule-delivery' }],
+    });
+    await expect(h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: assistantTarget.ok ? assistantTarget.actorId : '',
+      text: '每日汇总：请 @Nova 跟进',
+      operationId: 'sched-run-bot-only',
+    })).resolves.toMatchObject({ messageId: expect.any(String) });
+    expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1)?.body).toMatchObject({
+      operationId: 'sched-run-bot-only',
+      mentions: [BOT_ACTOR_ID],
+    });
+    const unknown = await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: assistantTarget.ok ? assistantTarget.actorId : '',
+      text: '每日汇总：请 @Unknown 跟进',
+      operationId: 'sched-run-unknown',
+    });
+    expect(unknown).toMatchObject({ messageId: expect.any(String) });
+    expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1)?.body).toMatchObject({
+      operationId: 'sched-run-unknown',
+      mentions: [],
+    });
+
     const scheduledAssistant = await h.service.postScheduledGroupMessage({
       groupId: ROOM_ALPHA,
       threadRootId: MSG_MAIN_USER,
@@ -1513,7 +1553,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(assistantPost?.body).toMatchObject({
       operationId: 'sched-run-1',
       threadRootId: MSG_MAIN_USER,
-      mentions: [PEER_HUMAN_ID],
+      mentions: [PEER_HUMAN_ID, BOT_ACTOR_ID],
     });
 
     const botTarget = await h.service.resolveGroupActorTarget({
@@ -1542,7 +1582,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(scheduledPost?.body).toMatchObject({
       mentions: [SELF_ID],
       independentReplies: true,
-      content: [{ type: 'text', text: '内容'.repeat(8_000) }],
+      content: [{ type: 'text', text: '内容'.repeat(8_000) }, { type: 'card', namespace: 'cindy.schedule-delivery' }],
     });
   });
 });

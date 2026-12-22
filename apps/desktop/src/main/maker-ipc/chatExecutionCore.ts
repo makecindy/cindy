@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
-import { resolveBotGroupMentions, type BotGroupMentionMember } from '@cindy/maker-shared/botGroupMentions';
+import { isScheduledGroupDeliveryContent, resolveBotGroupMentions, type BotGroupMentionMember } from '@cindy/maker-shared/botGroupMentions';
 import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOwnerName, chatGroupQualifiedMemberName } from '@cindy/maker-shared/botGroupPresentation';
 import {
   BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, BOT_GROUP_QUOTE_EXCERPT_MAX, botGroupAssistantClientId, botGroupCardTaskClientId,
@@ -887,7 +887,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const rawWords = bodyText(source).trim();
       const words = topicTitle ? (rawWords ? `${topicTitle}\n\n${rawWords}` : topicTitle) : rawWords;
       let message = formatGroupRequest({ words, heading, background });
-      run.mentionable = mentionableTeammates(s, execution.bot_id);
+      run.mentionable = isScheduledGroupDeliveryContent(source?.content) ? undefined : mentionableTeammates(s, execution.bot_id);
       if (run.mentionable?.length) {
         const peers = run.mentionable.filter(member => member.botId !== execution.bot_id);
         const roster = untrustedJsonBlock({ replyToMention: replyMention(source, run),
@@ -1349,7 +1349,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         return { ...promptMessage(m), ...(files.length ? { attachments: files } : {}) };
       };
       const chronological = (messages: Message[]) => [...messages].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0);
-      if (!digest && !execution.mask_owner_id) run.mentionable = mentionableTeammates(s, execution.bot_id);
+      if (!digest && !execution.mask_owner_id && !isScheduledGroupDeliveryContent(source?.content)) run.mentionable = mentionableTeammates(s, execution.bot_id);
       const request = { currentRequest: source ? { ...focusMessage(source), replyToMention: replyMention(source, run), location: thread ? 'thread' : 'main' } : { id: execution.source_message_id, unavailable: true } };
       const talk = run.plan?.kind === 'talk' ? run.plan : undefined;
       const workPlanRequest = stripBotGroupAttachmentLinks(run.plan?.request_text ?? '');

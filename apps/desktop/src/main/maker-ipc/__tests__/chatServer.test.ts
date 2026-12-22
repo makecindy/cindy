@@ -2611,6 +2611,26 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deliveries()[2][2]).not.toHaveProperty('mentions');
   });
 
+  it("does not let a reply to a scheduled delivery wake another teammate", async () => {
+    const luna = "20000000-0000-4000-8000-000000000002";
+    const members = [
+      { id: botId, kind: "bot", name: "Bot", displayName: "Bot", nickname: null, state: "joined", ownerActorId: selfId, ownerName: "Owner", role: "member", guestAccess: "chat", accessRevision: 1, avatar: null },
+      { id: luna, kind: "bot", name: "Luna", displayName: "Luna", nickname: null, state: "joined", ownerActorId: selfId, ownerName: "Owner", role: "member", guestAccess: "chat", accessRevision: 1, avatar: null },
+      { id: selfId, kind: "human", name: "Owner", displayName: "Owner", nickname: null, state: "joined", ownerActorId: selfId, ownerName: "Owner", role: "owner", guestAccess: "none", accessRevision: 1, avatar: null },
+    ];
+    const source = { id: execution.source_message_id, seq: "1", authorId: botId, author: { kind: "bot", name: "Bot" }, origin: "bot", deleted: false, threadRootId: null, content: [{ type: "text", text: "daily" }, { type: "card", namespace: "cindy.schedule-delivery", schemaRevision: 1, fallback: "", data: { kind: "result" } }] };
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith("/messages/" + source.id)) return { body: source };
+      if (route === "/me") return { body: { actor: { id: selfId }, capabilities: { groupTeammateMentions: 1 } } };
+      if (route.endsWith("/snapshot")) return { body: { room: room(roomId), members, messages: [], cursor: "1" } };
+      return response(route);
+    });
+    fixture.profiles = [{ id: "local-bot", displayName: "Bot", description: "Writes", avatar: null, status: "active" }];
+    await vi.advanceTimersByTimeAsync(2000);
+    await service.settleLaneTurn({ ...terminal, resultText: "@Luna please continue" });
+    expect(deliveries()[0][2]).not.toHaveProperty("mentions");
+  });
+
   const request = { messageId: '70000000-0000-4000-8000-0000000000aa', authorName: 'Owner', authorKind: 'user' as const,
     excerpt: 'Please fix the login', attachmentCount: 0, attachmentName: null, sequence: 3 };
   it.each([null, '70000000-0000-4000-8000-000000000009', execution.source_message_id])('accepts only the created card return and posts the opener answer at its origin (%s)', async threadRootId => {

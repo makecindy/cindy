@@ -18,7 +18,7 @@ import {
   type ChatJoinRequestItem, type ChatJoinRequestPage, type GroupRepository,
 } from '@cindy/maker-shared/botGroupChat';
 import {
-  BOT_GROUP_BROADCAST_MENTION_LABELS, stripLeadingBotGroupMentions, type BotGroupMentionMember,
+  BOT_GROUP_BROADCAST_MENTION_LABELS, SCHEDULED_GROUP_DELIVERY_NAMESPACE, stripLeadingBotGroupMentions, type BotGroupMentionMember,
 } from '@cindy/maker-shared/botGroupMentions';
 import {
   chatGroupCanInviteBots, chatGroupHumanDisplayName, chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
@@ -152,7 +152,7 @@ export function createChatIdentityCache<T>(now = Date.now) {
 
 export const taskCardOf = (m: Message) => m.author.kind === 'bot' ? m.content.map(readBotGroupTaskCard).find(Boolean) ?? null : null;
 export const liveTaskCardsOf = (m: Message) => m.author.kind === 'bot' ? readBotGroupLiveTaskCards(m.content) : [];
-export const bodyBlocks = (m: Message) => m.content.filter(b => !readBotGroupProcessCard(b) && (b.namespace !== 'cindy.local-history' || b.data?.activity === true) && !readBotGroupQuoteCard(b)
+export const bodyBlocks = (m: Message) => m.content.filter(b => !readBotGroupProcessCard(b) && (b.namespace !== 'cindy.local-history' && b.namespace !== SCHEDULED_GROUP_DELIVERY_NAMESPACE || b.data?.activity === true) && !readBotGroupQuoteCard(b)
   && !(m.author.kind === 'bot' && (readBotGroupTaskCard(b) || readBotGroupLiveTaskCard(b))));
 const contentText = (m: Message, forModel: boolean) => m.deleted ? '（消息已删除）' : forModel && readBotGroupCapabilityNotice(m) ? '' : readImportedBotGroupRuntimeFailureCode(m) ? '' : bodyBlocks(m)
   .flatMap(b => b.type !== 'media' ? [b.text ?? b.fallback ?? ''] : forModel ? [b.text ?? b.fallback ?? `[附件: ${b.caption ?? '文件'}]`] : []).join('\n');

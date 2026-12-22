@@ -1,7 +1,7 @@
 import { deviceDisplayName, type DeviceNameSource } from './deviceList.js';
 import { RichAnswerStream, splitRichAnswer, richMarkdown, richString, richLabel, richResolvedValues, richChart, richOptions, richCalculationUnavailable } from './richAnswer.js';
 import { readBotGroupProcessCard } from './botGroupProcess.js';
-import { filterBotGroupMentionCandidates } from './botGroupMentions.js';
+import { filterBotGroupMentionCandidates, SCHEDULED_GROUP_DELIVERY_NAMESPACE } from './botGroupMentions.js';
 import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
 import { isPrHost } from './sessionPrRefs.js';
@@ -1305,7 +1305,7 @@ export function describeBotGroupThreadRootFallback(message: {
           : 'file';
     return { kind, text: caption };
   }
-  const otherCard = message.content.find(block => block.type === 'card' && !readBotGroupQuoteCard(block) && !readBotGroupProcessCard(block));
+  const otherCard = message.content.find(block => block.type === 'card' && block.namespace !== SCHEDULED_GROUP_DELIVERY_NAMESPACE && !readBotGroupQuoteCard(block) && !readBotGroupProcessCard(block));
   if (otherCard) return { kind: 'card', text: '' };
   return null;
 }

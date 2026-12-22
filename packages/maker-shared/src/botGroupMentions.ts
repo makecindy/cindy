@@ -606,3 +606,11 @@ export function createGroupMentionDismissals(maxGroups = 200) {
     },
   };
 }
+
+export const SCHEDULED_GROUP_DELIVERY_NAMESPACE = "cindy.schedule-delivery";
+export function scheduledGroupDeliveryMarker() {
+  return { type: "card" as const, namespace: SCHEDULED_GROUP_DELIVERY_NAMESPACE, schemaRevision: 1 as const, fallback: "", data: { kind: "result" as const } };
+}
+export function isScheduledGroupDeliveryContent(content: readonly { namespace?: unknown }[] | undefined): boolean {
+  return !!content?.some(block => block.namespace === SCHEDULED_GROUP_DELIVERY_NAMESPACE);
+}

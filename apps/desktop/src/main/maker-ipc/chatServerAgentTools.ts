@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
-import { botGroupMentionAudience, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
+import { botGroupMentionAudience, resolveBotGroupMentions, scheduledGroupDeliveryMarker } from '@cindy/maker-shared/botGroupMentions';
 import {
   botGroupThreadShareOperationId,
   buildBotGroupQuoteCard,
@@ -445,17 +445,21 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     };
   }
 
-  function resolveHumanMentionIdsFromText(s: Snapshot, text: string, excludeActorId: string): string[] {
-    const humanMembers = s.members
-      .filter(m => m.kind === 'human' && m.state === 'joined' && m.id !== excludeActorId)
+  function resolveMentionIdsFromText(
+    s: Snapshot,
+    text: string,
+    excludeActorId: string,
+    kinds: readonly ('human' | 'bot')[],
+  ): string[] {
+    const members = s.members
+      .filter(m => kinds.includes(m.kind as 'human' | 'bot') && m.state === 'joined' && m.id !== excludeActorId)
       .map(m => ({
         botId: m.id,
         name: ports.projection.memberName(m, s.members),
         displayName: m.displayName,
         nickname: m.nickname,
       }));
-    if (humanMembers.length === 0) return [];
-    return resolveBotGroupMentions(text, { members: humanMembers, allLabels: [] }).botIds;
+    return members.length ? resolveBotGroupMentions(text, { members, allLabels: [] }).botIds : [];
   }
 
   async function listJoinedRooms(includeArchived: boolean): Promise<Room[]> {
@@ -761,16 +765,17 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       }
       const text = z.string().trim().min(1).parse(input.text).slice(0, 16_000);
       const threadRootId = input.threadRootId ? chatId.parse(input.threadRootId) : undefined;
-      const humanIds = resolveHumanMentionIdsFromText(s, text, input.actorId);
-      const { recipients, mentionAudience } = resolveHumanWriteMentions(s, humanIds, false);
+      const named = resolveMentionIdsFromText(s, text, input.actorId, ['human', 'bot']);
+      const { recipients, mentionAudience } = resolveHumanWriteMentions(s, named, false);
+      const mentions = named.length || !text.includes("@") ? recipients : [];
       const assertCompanion = companionWriteGuard(s, input.botId, input.actorId, reason => new Error(reason));
       const posted = await ports.postMessage<{ id: string; seq?: string }>(
         roomId,
         {
           operationId: input.operationId,
           ...(threadRootId ? { threadRootId } : {}),
-          content: [{ type: 'text', text }],
-          mentions: recipients,
+          content: [{ type: 'text', text }, scheduledGroupDeliveryMarker()],
+          mentions,
           ...(mentionAudience ? { mentionAudience } : {}),
           ...(ports.caps().independentReplies ? { independentReplies: true } : {}),
         },
