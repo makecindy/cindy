@@ -389,8 +389,6 @@ describe('Bot candidate recovery', () => {
 
   const budgetExceeded = '429: {"message":"ExceededBudget: User=[REDACTED] over budget. Spend=0.0, Budget=0.0","type":"budget_exceeded","code":"429"}';
   it.each([
-    { errorStatus: 429, message: budgetExceeded },
-    { reason: 'turn-failed', errorStatus: 429, message: budgetExceeded },
     { sdkError: 'rate_limit', message: 'Request failed: budget_exceeded' },
     { errorStatus: 429, message: 'You exceeded your current quota, please check your plan and billing details.' },
     { message: 'insufficient_quota' },
@@ -400,7 +398,24 @@ describe('Bot candidate recovery', () => {
     expect(isBotCandidateUnavailable(signals)).toBe(true);
   });
 
-  it('allows companion fallback on a confirmed Codex request budget error only for a configured backup', () => {
+  it.each([
+    { errorStatus: 429, message: budgetExceeded },
+    { errorStatus: 429, message: '{"error":{"type":"insufficient_balance_error"}}' },
+    { message: '429: {"error":{"type":"insufficient_balance_error","message":"Insufficient balance"}}' },
+    { errorStatus: 429, message: '{"error":{"type":"budget_exceeded","code":"insufficient_quota"}}' },
+    { errorStatus: 429, message: '{"error":{"type":"insufficient_balance_error","code":"credit_balance_exhausted"}}' },
+    { reason: 'request_budget_exceeded', errorStatus: 429, message: 'This request exceeds the available budget.' },
+    { sdkError: 'rate_limit', errorStatus: 429, message: 'API Error: Request rejected (429) · Quota exceeded: this request exceeds the available budget.' },
+  ])('stops model group and companion recovery on a gateway budget rejection: %j', (signals) => {
+    const h = harness();
+    expect(modelGroupFailureScope(signals)).toBeNull();
+    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(false);
+    expect(h.onResumableTurnError('s', signals, h.item)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it('allows companion fallback on a legacy request budget signal without a known HTTP status', () => {
     const signals = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
     const companion = harness();
     const ordinary = harness(false);
@@ -417,7 +432,7 @@ describe('Bot candidate recovery', () => {
   });
 
   it.each(['switched', 'exhausted', 'unchanged', 'failed'])('requires a different route after quota exhaustion: %s', async (outcome) => {
-    const signals = { errorStatus: 429, message: budgetExceeded };
+    const signals = { errorStatus: 429, message: 'insufficient_quota' };
     const ordinary = harness(false);
     expect(ordinary.isResumableTurnErrorCandidate(signals, ordinary.item)).toBe(false);
     const h = harness();

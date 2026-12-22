@@ -30,6 +30,23 @@ import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tr
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
 import { limitSkillPromptDescriptions } from './skill-prompt-budget.js';
 
+export function normalizePiBalanceRejection(message: string): string | undefined {
+  const match = /^(\s*(?:HTTP\s+)?429:\s*)(\{[\s\S]*\})\s*$/i.exec(message);
+  if (!match) return;
+  try {
+    type ProviderError = { code?: unknown; type?: unknown };
+    const response = JSON.parse(match[2]) as ProviderError & { error?: ProviderError };
+    const error = response.error ?? response;
+    if (error.code === 'rate_limit_exceeded' || error.type === 'rate_limit_exceeded' || error.type === 'rate_limit_error') return;
+    if (error.type !== 'insufficient_balance_error' && error.code !== 'insufficient_balance_error') return;
+    error.type = 'insufficient_balance_error';
+    error.code = 'insufficient_quota';
+    return match[1] + JSON.stringify(response);
+  } catch {
+    return;
+  }
+}
+
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
 const SENSITIVE_CREDENTIAL_SELECTOR_GLOBS = [...new Set(
@@ -5026,6 +5043,7 @@ ${PI_CACHE_RECOVERY_SOURCE}
 
 const CINDY_PI_RESPONSES_COMPLETION_PREFIX = ${JSON.stringify(CINDY_PI_RESPONSES_COMPLETION_PREFIX)};
 const completedPiResponsesMessage = ${completedPiResponsesMessage.toString()};
+const normalizePiBalanceRejection = ${normalizePiBalanceRejection.toString()};
 ${PI_NATIVE_PROVIDER_ADAPTER_SOURCE}
 
 ${PI_NATIVE_TOOL_CATALOG_SOURCE}
@@ -5682,6 +5700,12 @@ export default async function cindyBridge(piApi: any) {
       return echoMessage ? { message: echoMessage } : undefined;
     });
   }
+  pi.on('message_end', (event: any) => {
+    const message = event?.message;
+    if (message?.role !== 'assistant' || message.stopReason !== 'error' || typeof message.errorMessage !== 'string') return;
+    const terminal = normalizePiBalanceRejection(message.errorMessage);
+    if (terminal) return { message: { ...message, errorMessage: terminal } };
+  });
   const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
