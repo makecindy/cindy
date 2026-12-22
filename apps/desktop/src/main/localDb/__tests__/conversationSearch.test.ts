@@ -552,6 +552,35 @@ describe('explicit task search', () => {
     } finally { clearCurrentDbClient(client); db.close(); }
   });
 
+  it('still runs broad explicit fallback to find newer newline JSON matches after all-token pass caps', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'and-noise', 3000, null);
+      insertSearchSession(db, 'newer-json', 5000, null);
+      for (let index = 0; index < 1001; index++) {
+        add(`and-noise-${index}`, 'and-noise', `login succeeded but error persists ${index}`, 1000 + index);
+      }
+      add(
+        'newer-json-nl',
+        'newer-json',
+        JSON.stringify([{ type: 'text', text: 'login\nerror' }]),
+        5000,
+      );
+
+      const quoted = await searchConversations({ query: '"login error"' });
+      expect(quoted.results.map((item) => item.session.id)).toEqual(['newer-json']);
+      expect(quoted.poolCapped).toBe(true);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
   it('skips vector noise for single underscore identifiers and promotes exact literal content matches', async () => {
     const db = createSearchDb();
     const client = makeSearchDbClient(db);

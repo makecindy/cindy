@@ -310,4 +310,38 @@ describe('history FTS ranking through production search', () => {
     expect(capped.hits).toEqual([]);
     expect(capped.poolCapped).toBe(true);
   });
+
+  it('validates complete visible content for rows longer than 16KB before tiering', async () => {
+    const longUnrelatedText = 'unrelated status line '.repeat(850);
+    for (let i = 0; i < 151; i++) {
+      const hiddenLong = JSON.stringify({
+        text: longUnrelatedText,
+        files: [{ name: `login error ${i}.log` }],
+      });
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(`hidden-long-${i}`, `hidden-long-${i}`, 'a', 'user', hiddenLong, 5000 + i, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(`hidden-long-${i}`, 'a', 'user', cjkSeg(hiddenLong));
+    }
+    add('short-visible-and', 'a', 'user', 2000, 'login worked but error occurred');
+    const longVisibleExact = JSON.stringify({
+      text: `${longUnrelatedText} hit login error at tail`,
+    });
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('long-visible-exact', 'long-visible-exact', 'a', 'user', longVisibleExact, 3000, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('long-visible-exact', 'a', 'user', cjkSeg(longVisibleExact));
+
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'login error',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(result.hits[0]?.messageId).toBe('long-visible-exact');
+    expect(result.hits.map((hit) => hit.messageId)).toContain('short-visible-and');
+    expect(result.hits.some((hit) => hit.messageId.startsWith('hidden-long-'))).toBe(false);
+  });
 });

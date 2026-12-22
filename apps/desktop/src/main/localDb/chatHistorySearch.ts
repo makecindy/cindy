@@ -372,6 +372,25 @@ async function runFtsArm(
           contentLength?: number;
         }>(sql, queryParams);
 
+        let fullContentById: Map<string, string> | null = null;
+        if (filterVisible) {
+          const longIds = rows
+            .filter(
+              (r) =>
+                !hiddenIds.has(r.messageId) &&
+                !candidates.has(r.messageId) &&
+                (r.contentLength ?? 0) > SNIPPET_SOURCE_MAX_CHARS,
+            )
+            .map((r) => r.messageId);
+          if (longIds.length > 0) {
+            const fullRows = await client.query<{ id: string; content: string }>(
+              'SELECT id, content FROM messages WHERE id IN (SELECT value FROM json_each(?))',
+              [JSON.stringify(longIds)],
+            );
+            fullContentById = new Map(fullRows.map((row) => [row.id, row.content]));
+          }
+        }
+
         for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
           const r = rows[rowIndex]!;
           if (hiddenIds.has(r.messageId)) continue;
@@ -382,22 +401,19 @@ async function runFtsArm(
           }
           let tier: 1 | 2 | 3 = stage.stageTier;
           if (filterVisible) {
-            const visibleText = visibleMessageTextForConversationSearch(r.role, r.content, r.agentMeta);
-            const preview = normalizeConversationContentPreview(r.role, r.content, args.query, 180, r.agentMeta);
+            const contentForVisible = fullContentById?.get(r.messageId) ?? r.content;
+            const visibleText = visibleMessageTextForConversationSearch(r.role, contentForVisible, r.agentMeta);
+            const preview = normalizeConversationContentPreview(r.role, contentForVisible, args.query, 180, r.agentMeta);
             const visibleTier = classifyVisibleFtsMatchTier(
               visibleText,
               args.query,
               preview.keywordMatchedVisibleText,
             );
-            if ((r.contentLength ?? 0) <= SNIPPET_SOURCE_MAX_CHARS) {
-              if (visibleTier === 0) {
-                hiddenIds.add(r.messageId);
-                continue;
-              }
-              tier = visibleTier;
-            } else if (visibleTier !== 0 && visibleTier > tier) {
-              tier = visibleTier;
+            if (visibleTier === 0) {
+              hiddenIds.add(r.messageId);
+              continue;
             }
+            tier = visibleTier;
           }
           stageAccepted += 1;
           candidates.set(r.messageId, {

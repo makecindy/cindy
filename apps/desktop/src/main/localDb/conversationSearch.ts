@@ -293,14 +293,14 @@ export async function searchConversations(
       }
       return capped;
     };
-    let poolCapped = await scanExplicitMatches(phraseMatch, EXPLICIT_CONTENT_MAX_PAGES);
-    if (!poolCapped && phraseMatch !== null) {
+    const phraseCapped = await scanExplicitMatches(phraseMatch, EXPLICIT_CONTENT_MAX_PAGES);
+    let poolCapped = phraseCapped;
+    if (phraseMatch !== null && !(phraseCapped && allTokensMatch === fallbackMatch)) {
       const seenMatches = new Set<string>([phraseMatch]);
       for (const nextMatch of [allTokensMatch, fallbackMatch]) {
         if (!nextMatch || seenMatches.has(nextMatch)) continue;
         seenMatches.add(nextMatch);
-        poolCapped = await scanExplicitMatches(nextMatch, EXPLICIT_CONTENT_MAX_PAGES);
-        if (poolCapped) break;
+        poolCapped = (await scanExplicitMatches(nextMatch, EXPLICIT_CONTENT_MAX_PAGES)) || poolCapped;
       }
     }
     const hits = [...hitsBySession.values()]
