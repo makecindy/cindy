@@ -143,7 +143,7 @@ export function DeviceSectionHeader({
           </div>
           <div
             className={cn(
-              'pointer-events-none absolute top-0 flex h-6 items-center gap-1',
+              'pointer-events-none absolute top-1/2 -translate-y-1/2 flex h-6 items-center gap-1',
               sessionVariant === 'list' ? 'right-2' : 'right-1.5',
             )}
           >

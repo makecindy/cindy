@@ -21220,6 +21220,13 @@
       "filterSummaryActive": "{{count}} 件適用中",
       "filterReset": "フィルターをリセット",
       "displayHeading": "表示",
+      "strongerHierarchy": "階層を強調",
+      "hierarchyGuideLineHeading": "ツリーガイド線",
+      "hierarchyGuideLine": {
+        "none": "なし",
+        "subtle": "控えめ",
+        "strong": "はっきり"
+      },
       "taskInfoHeading": "タスク情報",
       "taskInfoSummaryNone": "なし",
       "taskInfoSummarySeparator": "、",

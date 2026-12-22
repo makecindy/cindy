@@ -257,6 +257,7 @@ export function ProjectIcon({
 }
 
 const FAILURE_TTL_MS = 60_000;
+const MAX_CONCURRENT_AUTO_ICON_READS = 32;
 
 type IconValue = CachedAutomaticProjectIcon | string | null;
 interface IconEntry {
@@ -265,8 +266,102 @@ interface IconEntry {
   value?: IconValue;
   promise: Promise<IconValue>;
   preview?: Promise<CachedAutomaticProjectIcon | null>;
+  subscribers: number;
+  started?: boolean;
+  aborted?: boolean;
+  abortQueued?: () => void;
 }
 const iconCache = new Map<string, IconEntry>();
+
+interface QueuedAutoIconRead {
+  isActive: () => boolean;
+  start: () => void;
+  cancel: () => void;
+}
+
+let activeAutoIconReads = 0;
+let autoIconReadGeneration = 0;
+const autoIconReadQueue: QueuedAutoIconRead[] = [];
+
+function pumpAutoIconReadQueue(): void {
+  while (activeAutoIconReads < MAX_CONCURRENT_AUTO_ICON_READS && autoIconReadQueue.length > 0) {
+    const next = autoIconReadQueue.shift()!;
+    if (!next.isActive()) {
+      next.cancel();
+      continue;
+    }
+    activeAutoIconReads++;
+    next.start();
+  }
+}
+
+function enqueueAutoIconRead(
+  read: () => Promise<IconValue>,
+  isActive: () => boolean,
+  onStart: () => void,
+): { promise: Promise<IconValue>; abortQueued: () => void } {
+  if (!isActive()) {
+    return { promise: Promise.resolve(null), abortQueued: () => {} };
+  }
+  let settled = false;
+  let started = false;
+  let resolvePromise!: (value: IconValue) => void;
+  let rejectPromise!: (error: unknown) => void;
+  const promise = new Promise<IconValue>((resolve, reject) => {
+    resolvePromise = resolve;
+    rejectPromise = reject;
+  });
+
+  const runRead = () => {
+    started = true;
+    onStart();
+    const generation = autoIconReadGeneration;
+    Promise.resolve()
+      .then(read)
+      .then(
+        (value) => {
+          settled = true;
+          resolvePromise(value);
+        },
+        (error: unknown) => {
+          settled = true;
+          rejectPromise(error);
+        },
+      )
+      .finally(() => {
+        if (generation === autoIconReadGeneration) {
+          activeAutoIconReads = Math.max(0, activeAutoIconReads - 1);
+          pumpAutoIconReadQueue();
+        }
+      });
+  };
+
+  if (activeAutoIconReads < MAX_CONCURRENT_AUTO_ICON_READS) {
+    activeAutoIconReads++;
+    runRead();
+    return { promise, abortQueued: () => {} };
+  }
+
+  const task: QueuedAutoIconRead = {
+    isActive,
+    start: runRead,
+    cancel: () => {
+      if (settled || started) return;
+      settled = true;
+      resolvePromise(null);
+    },
+  };
+  autoIconReadQueue.push(task);
+
+  const abortQueued = () => {
+    if (settled || started) return;
+    const index = autoIconReadQueue.indexOf(task);
+    if (index >= 0) autoIconReadQueue.splice(index, 1);
+    task.cancel();
+  };
+
+  return { promise, abortQueued };
+}
 
 function parseCachedAutoIcon(value: CachedAutomaticProjectIcon | null): CachedAutomaticProjectIcon | null {
   const draft = parseAutomaticProjectIcon(value);
@@ -284,6 +379,11 @@ function parseCachedAutoIcon(value: CachedAutomaticProjectIcon | null): CachedAu
 
 export function __resetProjectIconCacheForTests(): void {
   iconCache.clear();
+  autoIconReadGeneration++;
+  activeAutoIconReads = 0;
+  while (autoIconReadQueue.length > 0) {
+    autoIconReadQueue.shift()!.cancel();
+  }
 }
 
 export function useAutomaticProjectIcon(
@@ -323,7 +423,12 @@ export function useAutomaticProjectIcon(
       deviceId && typeof cachedAutoApi === 'function'
         ? () => cachedAutoApi({ ...request, fetch: false }).then(parseCachedAutoIcon)
         : undefined,
+      {
+        queueAutoRead: true,
+        canStart: () => isDataOwnerGenerationCurrent(owner),
+      },
     );
+    item.subscribers++;
     void item.preview?.then((result) => {
       if (!retry && result && live && isDataOwnerGenerationCurrent(owner))
         setState({ identity, retry, result, loading: false });
@@ -334,6 +439,14 @@ export function useAutomaticProjectIcon(
     });
     return () => {
       live = false;
+      item.subscribers = Math.max(0, item.subscribers - 1);
+      if (item.subscribers === 0 && item.pending && !item.started) {
+        item.aborted = true;
+        item.abortQueued?.();
+        if (iconCache.get(identity) === item) {
+          iconCache.delete(identity);
+        }
+      }
     };
   }, [identity, enabled, retry]);
   const cached = enabled && !retry ? iconCache.get(identity)?.value : undefined;
@@ -346,31 +459,54 @@ function sharedIconRequest(
   read: () => Promise<AutomaticProjectIcon | string | null>,
   keepManualImage = false,
   probe?: () => Promise<CachedAutomaticProjectIcon | null>,
+  options?: { queueAutoRead?: boolean; canStart?: () => boolean },
 ) {
-  let item = iconCache.get(identity);
+  const item = iconCache.get(identity);
   if (!item || item.until <= Date.now()) {
     const previous = item?.value;
     if (!item && iconCache.size >= 256) {
-      const oldest = iconCache.keys().next();
-      if (!oldest.done) iconCache.delete(oldest.value);
+      for (const [candidateKey, candidate] of iconCache) {
+        if (!candidate.pending && candidate.subscribers === 0) {
+          iconCache.delete(candidateKey);
+          if (iconCache.size < 256) break;
+        }
+      }
     }
     let failed = false;
+    const queueAutoRead = Boolean(options?.queueAutoRead);
     const preview = probe ? Promise.resolve().then(probe).catch(() => null) : undefined;
     const entry: IconEntry = {
       until: Infinity,
       pending: true,
       value: previous,
       preview,
+      subscribers: 0,
       promise: Promise.resolve()
         .then(async () => {
           const cached = await preview;
+          if (entry.aborted || (queueAutoRead && entry.subscribers <= 0)) {
+            entry.aborted = true;
+            return entry.value ?? null;
+          }
           if (cached) {
             entry.value = cached;
             if (typeof cached.cacheExpiresAt === 'number' && cached.cacheExpiresAt > Date.now()) return cached;
           }
+          if (queueAutoRead) {
+            const queued = enqueueAutoIconRead(
+              read,
+              () => !entry.aborted && entry.subscribers > 0 && (options?.canStart ? options.canStart() : true),
+              () => {
+                entry.started = true;
+              },
+            );
+            entry.abortQueued = queued.abortQueued;
+            return queued.promise;
+          }
           return read();
         })
         .then((value) => {
+          if (entry.aborted) return entry.value ?? null;
           if (probe && !value) {
             failed = true;
             return entry.value ?? null;
@@ -389,6 +525,8 @@ function sharedIconRequest(
         .finally(() => {
           entry.pending = false;
           entry.preview = undefined;
+          entry.abortQueued = undefined;
+          if (entry.aborted) return;
           const value = entry.value;
           const finishedAt = Date.now();
           const expiresAt = value && typeof value === 'object' ? value.cacheExpiresAt : undefined;

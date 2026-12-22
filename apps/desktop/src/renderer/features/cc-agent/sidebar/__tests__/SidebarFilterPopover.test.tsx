@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@te
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SidebarFilterPopover } from '../SidebarFilterPopover';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
+import { useSidebarHierarchy } from '@/hooks/useSidebarHierarchy';
 import { controllerManualOrderForDevice, useRemoteHostProjectOrders } from '../../hooks/useRemoteHostProjectOrders';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -125,6 +126,40 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('sidebar display settings menu', () => {
+  it('toggles stronger hierarchy from the menu and restores it per list mode', async () => {
+    const sidebar = renderHook(useSidebarHierarchy);
+    render(<Preview filter={makeFilter()} />);
+    const menu = within(screen.getByRole('menu'));
+    const toggle = menu.getByRole('menuitemcheckbox', { name: '加强层级' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(menu.queryByRole('menuitem', { name: /^树形引导线/ })).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(sidebar.result.current.enabled).toBe(true);
+    expect(sidebar.result.current.guideLine).toBe('strong');
+    expect(localStorage.getItem('sidebar.strongerHierarchy')).toBe('true');
+
+    const guideMenu = await openSubmenu(/^树形引导线/);
+    fireEvent.click(within(guideMenu).getByRole('menuitem', { name: '柔和' }));
+    expect(sidebar.result.current.guideLine).toBe('subtle');
+    expect(localStorage.getItem('sidebar.hierarchyGuideLine')).toBe('subtle');
+
+    fireEvent.click(within(guideMenu).getByRole('menuitem', { name: '无' }));
+    expect(sidebar.result.current.guideLine).toBe('none');
+    expect(localStorage.getItem('sidebar.hierarchyGuideLine')).toBe('none');
+
+    fireEvent.click(menu.getByRole('radio', { name: '收件箱' }));
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(sidebar.result.current.enabled).toBe(false);
+    expect(sidebar.result.current.guideLine).toBe('strong');
+    fireEvent.click(menu.getByRole('radio', { name: '任务列表' }));
+    expect(sidebar.result.current.enabled).toBe(true);
+    expect(sidebar.result.current.guideLine).toBe('none');
+    fireEvent.click(toggle);
+    expect(sidebar.result.current.enabled).toBe(false);
+  });
+
   it.each([
     {
       name: 'restores hidden and unloaded host projects',
