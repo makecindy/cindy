@@ -642,3 +642,114 @@ test('an activity save that finds the desktop changed the vault decides admissio
   assert.equal(f.file.writes, writes);
   assert.equal(f.host.admission(request('share-1', 'member-b', 'device-b', guestB)), true);
 });
+
+test('a share the owner owns again after the switch went off and on is not unlinked on the server, even when the desktop re-registered it meanwhile', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  await f.host.link(peer('share-2', 'member-b', 'device-b'), keys(guestB));
+  f.state.capture = false;
+  await f.host.reconcile(new Map());
+  assert.equal(f.host.admission(request('share-1', 'member-a', 'device-a', guestA)), false);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false]), [['share-1', false], ['share-2', false]]);
+
+  f.state.scope = 'owner-1:gen-2';
+  const desktop = f.saved();
+  desktop.hosted = desktop.hosted.map(h => h.shareId === 'share-1'
+    ? { ...h, guests: [{ ...h.guests[0]!, memberId: 'member-c', deviceId: 'device-c' }] } : h);
+  f.file.cipher = codec.encrypt(JSON.stringify(desktop));
+  assert.equal(f.host.admission(request('share-1', 'member-c', 'device-c', guestA)), false);
+
+  f.state.capture = true;
+  f.calls.length = 0;
+  f.state.now += LINKED_SHARES_LIMITS.unlinkRetryMs;
+  const owned = new Map([['share-1', new Set<string>()]]);
+  assert.deepEqual(await f.host.reconcile(owned), { nextAt: null });
+  assert.deepEqual(f.calls.map(call => call.resource), ['/api/device-link/provider-shares/linked/share-2/remove']);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false, h.guests.map(g => g.memberId)]), [['share-1', false, ['member-c']]]);
+  assert.equal(f.host.admission(request('share-1', 'member-c', 'device-c', guestA)), true);
+  f.state.scope = 'owner-1:gen-3';
+  assert.equal(f.host.admission(request('share-1', 'member-c', 'device-c', guestA)), true);
+});
+
+test('clearing an unlink tombstone for a share owned again leaves revocations and other owners’ tombstones in place', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  await f.host.link(peer('share-1', 'member-b', 'device-b'), keys(guestB));
+  f.state.capture = false;
+  await f.host.revokeGuests(controller => controller === peer('share-1', 'member-b', 'device-b'));
+  await f.host.reconcile(new Map());
+  f.state.scope = 'owner-1:gen-2';
+  f.state.capture = true;
+  f.calls.length = 0;
+  assert.deepEqual(await f.host.reconcile(new Map([['share-1', new Set<string>()]])), { nextAt: null });
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false, h.guests.map(g => g.memberId)]), [['share-1', false, ['member-a']]]);
+  assert.equal(f.host.admission(request('share-1', 'member-a', 'device-a', guestA)), true);
+  assert.equal(f.host.admission(request('share-1', 'member-b', 'device-b', guestB)), false);
+});
+
+test('a write that lands before the next reconcile keeps a share held only by an unsaved unlink as the vault has it, and only reconcile confirms the unlink', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  await f.host.link(peer('share-1', 'member-d', 'device-d'), keys(guestB));
+  f.state.capture = false;
+  await f.host.reconcile(new Map());
+  f.state.scope = 'owner-1:gen-2';
+  const desktop = f.saved();
+  desktop.hosted = desktop.hosted.map(h => ({ ...h, guests: [...h.guests, { ...h.guests[0]!, memberId: 'member-c', deviceId: 'device-c' }] }));
+  f.file.cipher = codec.encrypt(JSON.stringify(desktop));
+  f.state.capture = true;
+  await f.host.link(peer('share-2', 'member-b', 'device-b'), keys(guestB));
+  assert.equal(f.host.admission(request('share-1', 'member-c', 'device-c', guestA)), false);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false, h.guests.length]), [['share-1', false, 3], ['share-2', false, 1]]);
+  await f.host.revokeGuests(controller => controller === peer('share-1', 'member-d', 'device-d'));
+  assert.deepEqual(f.saved().hosted.find(h => h.shareId === 'share-1')!.guests.map(g => g.memberId), ['member-a', 'member-c']);
+  await f.host.link(peer('share-2', 'member-f', 'device-f'), keys(guestA));
+  assert.deepEqual(f.saved().hosted.find(h => h.shareId === 'share-1')!.guests.map(g => g.memberId), ['member-a', 'member-c']);
+  f.state.scope = 'owner-1:gen-3';
+  assert.equal(f.host.admission(request('share-1', 'member-c', 'device-c', guestA)), false);
+  await f.host.link(peer('share-2', 'member-e', 'device-e'), keys(guestA));
+  assert.equal(f.saved().hosted.find(h => h.shareId === 'share-1')!.pendingUnlink ?? false, false);
+
+  f.calls.length = 0;
+  const both = new Map([['share-1', new Set<string>()], ['share-2', new Set<string>()]]);
+  assert.deepEqual(await f.host.reconcile(both), { nextAt: null });
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.host.admission(request('share-1', 'member-c', 'device-c', guestA)), true);
+  assert.equal(f.host.admission(request('share-1', 'member-d', 'device-d', guestB)), false);
+
+  const g = fixture();
+  await g.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  g.state.capture = false;
+  await g.host.reconcile(new Map());
+  g.state.scope = 'owner-1:gen-2';
+  g.state.capture = true;
+  await g.host.link(peer('share-2', 'member-b', 'device-b'), keys(guestB));
+  assert.equal(g.saved().hosted.find(h => h.shareId === 'share-1')!.pendingUnlink ?? false, false);
+  g.calls.length = 0;
+  g.responses.push(() => { throw new AgentNetSharingError(500, 'BOOM'); });
+  const failed = await g.host.reconcile(new Map([['share-2', new Set<string>()]]));
+  assert.deepEqual(g.calls.map(call => call.resource), ['/api/device-link/provider-shares/linked/share-1/remove']);
+  assert.equal(g.saved().hosted.find(h => h.shareId === 'share-1')!.pendingUnlink, true);
+  g.state.now = failed.nextAt!;
+  await g.host.reconcile(new Map([['share-2', new Set<string>()]]));
+  assert.deepEqual(g.saved().hosted.map(h => h.shareId), ['share-2']);
+});
+
+test('a guest revoked while its share waits unsaved for unlinking stays revoked when the owner owns the share again', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  await f.host.link(peer('share-1', 'member-b', 'device-b'), keys(guestB));
+  f.state.capture = false;
+  await f.host.reconcile(new Map());
+  f.invalidated.length = 0;
+  await f.host.revokeGuests(controller => controller === peer('share-1', 'member-b', 'device-b'));
+  assert.deepEqual(f.invalidated, ['share-1/member-b/device-b']);
+  f.state.capture = true;
+  f.calls.length = 0;
+  assert.deepEqual(await f.host.reconcile(new Map([['share-1', new Set<string>()]])), { nextAt: null });
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false, h.guests.map(g => g.memberId)]), [['share-1', false, ['member-a']]]);
+  assert.equal(f.host.admission(request('share-1', 'member-a', 'device-a', guestA)), true);
+  assert.equal(f.host.admission(request('share-1', 'member-b', 'device-b', guestB)), false);
+});
