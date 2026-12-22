@@ -22618,6 +22618,11 @@
       "noResults": "Aucune tâche correspondante",
       "jumpFailed": "La tâche a été ouverte, mais impossible d'accéder au message correspondant",
       "moreHits": "{{count}} autres résultats liés",
+      "dateFrom": "Date de début",
+      "dateTo": "Date de fin",
+      "clearDates": "Effacer les dates",
+      "dateRangeInvalid": "La date de début ne peut pas être postérieure à la date de fin.",
+      "dateIncomplete": "Saisissez une date complète et valide.",
       "kind": {
         "title": "Titre",
         "content": "Contenu",

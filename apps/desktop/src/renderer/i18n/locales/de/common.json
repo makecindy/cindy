@@ -22357,6 +22357,11 @@
       "noResults": "Keine passenden Aufgaben",
       "jumpFailed": "Die Aufgabe wurde geöffnet, aber die passende Nachricht konnte nicht angesprungen werden",
       "moreHits": "{{count}} weitere ähnliche",
+      "dateFrom": "Startdatum",
+      "dateTo": "Enddatum",
+      "clearDates": "Datum löschen",
+      "dateRangeInvalid": "Das Startdatum darf nicht nach dem Enddatum liegen.",
+      "dateIncomplete": "Gib ein vollständiges, gültiges Datum ein.",
       "kind": {
         "title": "Titel",
         "content": "Inhalt",

@@ -22355,6 +22355,11 @@
       "noResults": "No matching sessions",
       "jumpFailed": "Opened the session, but could not jump to the matching message",
       "moreHits": "{{count}} more matches",
+      "dateFrom": "Start date",
+      "dateTo": "End date",
+      "clearDates": "Clear dates",
+      "dateRangeInvalid": "The start date can’t be after the end date.",
+      "dateIncomplete": "Enter a complete, valid date.",
       "kind": {
         "title": "Title",
         "content": "Content",

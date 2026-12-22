@@ -22217,6 +22217,11 @@
       "noResults": "일치하는 작업이 없습니다",
       "jumpFailed": "작업을 열었지만 일치한 메시지로 이동하지 못했습니다",
       "moreHits": "관련 {{count}}곳 더 있음",
+      "dateFrom": "시작일",
+      "dateTo": "종료일",
+      "clearDates": "날짜 지우기",
+      "dateRangeInvalid": "시작일은 종료일보다 늦을 수 없습니다.",
+      "dateIncomplete": "올바른 날짜를 끝까지 입력하세요.",
       "kind": {
         "title": "제목",
         "content": "내용",

@@ -22217,6 +22217,11 @@
       "noResults": "沒有匹配的任務",
       "jumpFailed": "已開啟任務，但未能定位到命中訊息",
       "moreHits": "還有 {{count}} 處相關",
+      "dateFrom": "開始日期",
+      "dateTo": "結束日期",
+      "clearDates": "清除日期",
+      "dateRangeInvalid": "開始日期不能晚於結束日期。",
+      "dateIncomplete": "請輸入完整、有效的日期。",
       "kind": {
         "title": "標題",
         "content": "內容",

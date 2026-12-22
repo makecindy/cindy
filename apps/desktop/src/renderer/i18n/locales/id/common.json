@@ -22316,6 +22316,11 @@
       "noResults": "Tidak ada tugas yang cocok",
       "jumpFailed": "Tugas sudah dibuka, tetapi tidak dapat melompat ke pesan yang cocok",
       "moreHits": "Masih ada {{count}} kecocokan lain",
+      "dateFrom": "Tanggal mulai",
+      "dateTo": "Tanggal akhir",
+      "clearDates": "Hapus tanggal",
+      "dateRangeInvalid": "Tanggal mulai tidak boleh setelah tanggal akhir.",
+      "dateIncomplete": "Masukkan tanggal yang lengkap dan valid.",
       "kind": {
         "title": "Judul",
         "content": "Isi",

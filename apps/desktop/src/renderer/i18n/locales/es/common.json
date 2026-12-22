@@ -22618,6 +22618,11 @@
       "noResults": "No hay tareas coincidentes",
       "jumpFailed": "Se abrió la tarea, pero no se pudo ir al mensaje coincidente",
       "moreHits": "Más coincidencias relacionadas: {{count}}",
+      "dateFrom": "Fecha de inicio",
+      "dateTo": "Fecha de fin",
+      "clearDates": "Borrar fechas",
+      "dateRangeInvalid": "La fecha de inicio no puede ser posterior a la de fin.",
+      "dateIncomplete": "Introduce una fecha completa y válida.",
       "kind": {
         "title": "Título",
         "content": "Contenido",

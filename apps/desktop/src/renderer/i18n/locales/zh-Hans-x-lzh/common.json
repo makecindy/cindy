@@ -22217,6 +22217,11 @@
       "noResults": "无相合之差事",
       "jumpFailed": "差事已启，然未能定位命中之讯",
       "moreHits": "尚有 {{count}} 处相关",
+      "dateFrom": "起日",
+      "dateTo": "讫日",
+      "clearDates": "清日期",
+      "dateRangeInvalid": "起日不可晚于讫日。",
+      "dateIncomplete": "请书全日期，且须有效。",
       "kind": {
         "title": "题",
         "content": "文",

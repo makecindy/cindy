@@ -22217,6 +22217,11 @@
       "noResults": "一致するタスクがありません",
       "jumpFailed": "タスクを開きましたが、一致したメッセージへ移動できませんでした",
       "moreHits": "ほか {{count}} 件の関連",
+      "dateFrom": "開始日",
+      "dateTo": "終了日",
+      "clearDates": "日付をクリア",
+      "dateRangeInvalid": "開始日は終了日より後にできません。",
+      "dateIncomplete": "有効な日付を最後まで入力してください。",
       "kind": {
         "title": "タイトル",
         "content": "内容",

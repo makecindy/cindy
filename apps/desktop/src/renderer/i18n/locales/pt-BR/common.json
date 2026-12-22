@@ -22618,6 +22618,11 @@
       "noResults": "Nenhuma tarefa correspondente",
       "jumpFailed": "A tarefa foi aberta, mas não foi possível ir até a mensagem correspondente",
       "moreHits": "Mais {{count}} relacionados",
+      "dateFrom": "Data inicial",
+      "dateTo": "Data final",
+      "clearDates": "Limpar datas",
+      "dateRangeInvalid": "A data inicial não pode ser posterior à data final.",
+      "dateIncomplete": "Insira uma data completa e válida.",
       "kind": {
         "title": "Título",
         "content": "Conteúdo",
