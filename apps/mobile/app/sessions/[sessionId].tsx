@@ -82,7 +82,7 @@ import {
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { CompanionThreadRoot } from '@/session/CompanionThreads';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
-import { useCompanionEntry } from '@/session/companionEntryPosition';
+import { companionEntryUsesReadMark, useCompanionEntry } from '@/session/companionEntryPosition';
 import { peekRemoteResourceReadAt } from '@/device-link/remoteResourceCache';
 import { MakerMemoryEntrySheet, type MobileMemoryEntryTarget } from '@/session/MakerMemoryEntrySheet';
 import { CompanionHeader } from '@/session/CompanionHeader';
@@ -2642,8 +2642,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     false,
   );
   const lastAckKeyRef = useRef<string | null>(null);
-  const companionReadable = companionChat && companionResource?.ref.kind === 'bot'
-    && !companionEntry.readOnly && !companionEntry.threadRootSessionId && !companionEntry.threadRootClientId;
+  const companionReadable = companionResource?.ref.kind === 'bot' && companionEntryUsesReadMark({
+    companionChat,
+    readOnly: !!companionEntry.readOnly,
+    thread: !!(companionEntry.threadRootSessionId || companionEntry.threadRootClientId),
+  });
   const companionHistoryEntry = useCompanionEntry(
     JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
     companionChat,

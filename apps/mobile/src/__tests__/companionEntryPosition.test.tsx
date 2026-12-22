@@ -206,7 +206,7 @@ const { MessageRenderer } = await import("@/session/MessageRenderer");
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { messageReadingPosition, clearMessageReadingPositions } from "@/session/messageReadingPosition";
 import { MessageHistoryActive, MessageHistoryPositioning } from "@/session/messageHistoryActivity";
-import { useCompanionEntry } from "@/session/companionEntryPosition";
+import { companionEntryUsesReadMark, COMPANION_UNREAD_BACKFILL_PAGES, useCompanionEntry } from "@/session/companionEntryPosition";
 import type { RemoteMessage } from "@/session/types";
 
 const BASE = Date.parse('2026-03-02T08:00:00Z');
@@ -399,6 +399,123 @@ describe('opening a one-on-one companion chat', () => {
     r.rerender({ ...entry(at('m50')), items: buildMobileMessageRenderItems(all, {}), loadEarlierProgressKey: 'page-2' });
     expect(r.view().firstVisible).toBe(firstVisible);
     expect(r.top('m31')).toBe(firstTop);
+    r.unmount();
+  });
+});
+
+const PAGE = 20;
+function paged(total: number, readId: string, extra: Record<string, unknown> = {}, heights: Record<string, number> = {}) {
+  const all = conversation(total);
+  let loaded = PAGE;
+  const onLoadEarlier = vi.fn();
+  const pageProps = () => ({ canLoadEarlier: loaded < all.length, loadEarlierProgressKey: 'page-' + loaded });
+  const r = open(all.slice(-loaded), { ...entry(at(readId)), onLoadEarlier, ...pageProps(), ...extra }, heights);
+  const serve = () => {
+    while (onLoadEarlier.mock.calls.length > (loaded - PAGE) / PAGE && loaded < all.length) {
+      loaded += PAGE;
+      r.rerender({ items: buildMobileMessageRenderItems(all.slice(-loaded), {}), ...pageProps() });
+    }
+  };
+  return { ...r, onLoadEarlier, serve, loadedFrom: () => all[all.length - loaded]!.id };
+}
+
+describe('opening a companion chat whose first unread reply is on an earlier page', () => {
+  it.each([1, 2, 3, 4])('loads %i earlier page(s) and stops at the first unread reply found there', (pages) => {
+    const readId = 'm' + (120 - pages * PAGE - 10);
+    const firstUnread = 'm' + (120 - pages * PAGE - 8);
+    const r = paged(120, readId);
+    r.serve();
+    expect(r.onLoadEarlier).toHaveBeenCalledTimes(pages);
+    expect(r.top(firstUnread)).toBe(TOP_BAR + 64);
+    expect(r.view().atLatest).toBe(false);
+    r.unmount();
+  });
+
+  it('stops after the page limit and stays at the earliest unread reply it has loaded', () => {
+    const r = paged(160, 'm10');
+    r.serve();
+    expect(COMPANION_UNREAD_BACKFILL_PAGES).toBe(4);
+    expect(r.onLoadEarlier).toHaveBeenCalledTimes(4);
+    expect(r.loadedFrom()).toBe('m61');
+    expect(r.top('m62')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it('stops paging and leaves the reader where they scrolled to while a page is loading', () => {
+    const r = paged(120, 'm30');
+    expect(r.onLoadEarlier).toHaveBeenCalledTimes(1);
+    drag(r, [240, 240]);
+    const log = r.view().log.length;
+    const firstVisible = r.view().firstVisible;
+    r.serve();
+    expect(r.onLoadEarlier).toHaveBeenCalledTimes(1);
+    expect(r.view().firstVisible).toBe(firstVisible);
+    expect(r.view().log.slice(log)).not.toContain('index');
+    r.unmount();
+  });
+
+  it('stops paging once the reader sends a message or asks for the latest reply', () => {
+    const r = paged(120, 'm30');
+    r.rerender({ followLatestRequestKey: 'send:1:' });
+    r.serve();
+    expect(r.onLoadEarlier).toHaveBeenCalledTimes(1);
+    expect(r.view()).toMatchObject({ lastVisible: key('m120'), atLatest: true });
+    r.unmount();
+  });
+
+  it('does not page back when every reply is already read', () => {
+    const r = paged(120, 'm120');
+    r.serve();
+    expect(r.onLoadEarlier).not.toHaveBeenCalled();
+    expect(r.view()).toMatchObject({ lastVisible: key('m120'), latestClear: true, atLatest: true });
+    r.unmount();
+  });
+});
+
+describe('late information while opening a companion chat', () => {
+  it('moves to an earlier unread reply that background history fills in before the user scrolls', () => {
+    const all = conversation(60);
+    const r = open(all.slice(40), entry(at('m30')), tall(ids(31, 60)));
+    expect(r.top('m42')).toBe(TOP_BAR + 64);
+    r.rerender({ items: buildMobileMessageRenderItems(all.slice(20), {}) });
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it('moves to the first unread reply when the read position arrives after the history', () => {
+    const r = open(conversation(36), entry(), tall(ids(31, 36)));
+    expect(r.view().atLatest).toBe(true);
+    r.rerender(entry(at('m30')));
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it('keeps the latest reply once the reader asked for it before fresher history arrives', () => {
+    const r = open(conversation(30), { ...entry(at('m30')), readingTailFresh: false });
+    r.rerender({ followLatestRequestKey: 1 });
+    r.rerender({ items: buildMobileMessageRenderItems(conversation(36), {}), readingTail: { clientId: 'm36' }, readingTailFresh: true });
+    expect(r.view().log).not.toContain('index31');
+    expect(r.top('m32')).not.toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it('positions the chat once it is recognised as a companion chat after the history appeared', () => {
+    const r = open(conversation(36), { ...entry(at('m30')), companion: false }, tall(ids(31, 36)));
+    r.rerender({ companion: true });
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+});
+
+describe('opening a topic from a companion chat', () => {
+  it('opens at the latest message without paging back for unread replies', () => {
+    expect(companionEntryUsesReadMark({ companionChat: true, readOnly: false, thread: true })).toBe(false);
+    expect(companionEntryUsesReadMark({ companionChat: true, readOnly: false, thread: false })).toBe(true);
+    const all = conversation(60);
+    const onLoadEarlier = vi.fn();
+    const r = open(all.slice(40), { ...entry(), canLoadEarlier: true, onLoadEarlier, loadEarlierProgressKey: 'page-1' }, tall(ids(41, 60)));
+    expect(r.view()).toMatchObject({ lastVisible: key('m60'), latestClear: true, atLatest: true });
+    expect(onLoadEarlier).not.toHaveBeenCalled();
     r.unmount();
   });
 });

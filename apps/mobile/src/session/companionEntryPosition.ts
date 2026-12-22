@@ -1,14 +1,26 @@
 import { useRef } from 'react';
+import { CHAT_LOAD_MAX_BACKFILL_PAGES } from '@/chat/chatServerClient';
 import type { MobileMessageRenderItem } from './messageRenderModel';
 
 export const COMPANION_FIRST_UNREAD_CONTEXT_PX = 64;
 export const COMPANION_UNREAD_SETTLE_FRAMES = 90;
+export const COMPANION_UNREAD_BACKFILL_PAGES = CHAT_LOAD_MAX_BACKFILL_PAGES;
 
 let companionEntryVisits = 0;
 
 export interface CompanionEntry {
   visit: string;
   readAt?: number;
+}
+
+export interface CompanionEntryPositioning {
+  visit: string | undefined;
+  pending: boolean;
+  target: string | null;
+  latestHeld: boolean;
+  pages: Set<string>;
+  followRequest: unknown;
+  focusRun: string | null;
 }
 
 export function companionReplyTime(item: MobileMessageRenderItem): number | undefined {
@@ -23,6 +35,25 @@ export function findFirstUnreadCompanionReplyIndex(
 ): number {
   if (readAt === undefined || !Number.isFinite(readAt)) return -1;
   return items.findIndex((item) => (companionReplyTime(item) ?? Number.NEGATIVE_INFINITY) > readAt);
+}
+
+export function companionUnreadMayPrecedeLoaded(
+  items: readonly MobileMessageRenderItem[],
+  readAt: number,
+): boolean {
+  for (const item of items) {
+    const stamp = companionReplyTime(item);
+    if (stamp !== undefined) return stamp > readAt;
+  }
+  return true;
+}
+
+export function companionEntryUsesReadMark(options: {
+  companionChat: boolean;
+  readOnly: boolean;
+  thread: boolean;
+}): boolean {
+  return options.companionChat && !options.readOnly && !options.thread;
 }
 
 function knownReadAt(value: number | null | undefined): number | undefined {
