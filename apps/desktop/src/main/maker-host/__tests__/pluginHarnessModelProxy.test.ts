@@ -47,10 +47,11 @@ describe('pluginHarnessModelProxy', () => {
         protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
       });
       const registry = BUNDLED_CATALOG.modelRegistry!;
+      const nextRegistryRevision = (offset: number) => new Date(Date.parse(registry.updatedAt) + offset).toISOString();
       const registryOnly = {
         ...BUNDLED_CATALOG,
         presets: [],
-        modelRegistry: { ...registry, updatedAt: '2026-12-21T00:00:00.000Z', interfaceProfiles: registry.interfaceProfiles!.map(profile =>
+        modelRegistry: { ...registry, updatedAt: nextRegistryRevision(1), interfaceProfiles: registry.interfaceProfiles!.map(profile =>
           profile.id === 'minimax-cn-anthropic-messages'
             ? { ...profile, defaults: { ...profile.defaults, maxOutputTokens: 131_072 } }
             : profile,
@@ -64,7 +65,7 @@ describe('pluginHarnessModelProxy', () => {
         ...registryOnly,
         modelRegistry: {
           ...registryOnly.modelRegistry,
-          updatedAt: '2026-12-21T12:00:00.000Z',
+          updatedAt: nextRegistryRevision(2),
           interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
             profile.id === 'minimax-cn-anthropic-messages'
               ? { ...profile, baseUrl: 'https://api.minimaxi.com/anthropic/', requestPath: '/v1/messages' }
@@ -80,7 +81,7 @@ describe('pluginHarnessModelProxy', () => {
         ...registryOnly,
         modelRegistry: {
           ...registryOnly.modelRegistry,
-          updatedAt: '2026-12-22T00:00:00.000Z',
+          updatedAt: nextRegistryRevision(3),
           interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
             profile.id === 'minimax-cn-anthropic-messages'
               ? { ...profile, requestPath: '/v1/alternate-messages' }
