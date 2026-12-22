@@ -473,7 +473,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const readStartedAt = Date.now();
     if (!older) this.latestReadStartedAtMs = readStartedAt;
     this.pageErrorOlder = false;
-    this.publish({ loading: true, error: null });
+    this.publish({ loading: true, error: null, ...(older ? { olderError: null } : {}) });
     try {
       let page: HistoryViewPage<T> | null | undefined;
       if (older && savedGapForOlder && savedGapForOlder.bridgedPrefix.length > 0 && !savedGapForOlder.hasMore) {

@@ -882,6 +882,44 @@ describe('forward persisted history', () => {
     expect(page.items.length).toBeGreaterThan(20);
   });
 
+  it('pages after a completed turn whose parallel tool results are stored under only the primary ID', async () => {
+    const source = [question(0),
+      { ...row(1, 'tool_use'), toolUseId: 'read-1', content: { toolName: 'Read' } },
+      { ...row(2, 'tool_use'), toolUseId: 'read-2', content: { toolName: 'Read' } },
+      { ...row(3, 'tool_result'), toolUseId: 'read-1', content: 'two files read' },
+      { ...answer(4), content: 'a'.repeat(530_000) }, question(5),
+      { ...answer(6), content: 'b'.repeat(550_000) }, question(7),
+      { ...answer(8), content: 'c'.repeat(550_000) }];
+    const { list } = reader(source);
+    const api = createHistoryViewReader({ list, outline: list,
+      hydrate: async (_sid, ids) => source.filter((message) => ids.includes(message.id)),
+      anchor: async (_sid, id) => source[Number(id)], running: () => false });
+    const first = await api.pageAfter('s', { anchorId: '0', inclusive: true, lazyDetails: true });
+    expect(first).toMatchObject({ hasMoreNewer: true, nextNewerCursor: '4', reachedStoredEnd: false });
+    expect(ids(first.items).at(-1)).toBe('4');
+    const next = await api.pageAfter('s', { anchorId: first.nextNewerCursor, lazyDetails: true });
+    expect(ids(next.items)).toEqual(['5', '6']);
+    expect(next.nextNewerCursor).toBe('6');
+    const last = await api.pageAfter('s', { anchorId: next.nextNewerCursor, lazyDetails: true });
+    expect(ids(last.items)).toEqual(['7', '8']);
+    expect(last.reachedStoredEnd).toBe(true);
+  });
+
+  it.each(['content', 'metadata'])('closes all explicitly grouped tool IDs from the result %s', async (field) => {
+    const grouped = { toolUseIds: ['agent-1', 'agent-2'] };
+    const source = [question(0),
+      { ...row(1, 'tool_use'), toolUseId: 'agent-1', content: { toolName: 'Agent' } },
+      { ...row(2, 'tool_use'), toolUseId: 'agent-2', content: { toolName: 'Agent' } },
+      { ...row(3, 'tool_result'), toolUseId: 'agent-1', content: field === 'content' ? grouped : 'done',
+        agentMeta: field === 'metadata' ? grouped : null },
+      ...turns(4, 30)];
+    const { api } = reader(source);
+    const page = await api.pageAfter('s', { anchorId: '0', inclusive: true });
+    expect(page.hasMoreNewer).toBe(true);
+    const next = await api.pageAfter('s', { anchorId: page.nextNewerCursor });
+    expect(ids(next.items)[0]).toBe(String(Number(page.nextNewerCursor) + 1));
+  });
+
   it('advances through raw rows hidden inside a folded range and ignores live rows', async () => {
     const source = [...turns(0, 9), question(18),
       { ...row(19, 'tool_use'), toolUseId: 'agent', content: { toolName: 'Agent', toolUseId: 'agent' } },
@@ -973,6 +1011,7 @@ it('returns an empty page only at stored end when an inclusive anchor is hidden'
 it('scans the second outline batch before paging past a user after an unsettled tool call', async () => {
   const source: HistoryMessageSource[] = Array.from({ length: 1030 }, (_, n) => ({ ...row(n, n <= 18 || n === 20 || n > 1003 ? 'user' : 'thinking'), content: 'turn' }));
   source[19] = { ...row(19, 'tool_use'), toolUseId: 'agent', content: { toolName: 'Agent', toolUseId: 'agent' } };
+  source[21] = { ...row(21, 'assistant'), agentMeta: { turnCompleted: true }, content: 'top-level answer while the agent is active' };
   source[1001] = { ...row(1001), agentMeta: { parentUuid: 'agent' }, content: 'child reply' };
   source[1002] = { ...row(1002, 'tool_result'), toolUseId: 'agent', content: 'done' };
   source[1003] = { ...row(1003, 'assistant'), agentMeta: { turnCompleted: true }, content: 'answer' };

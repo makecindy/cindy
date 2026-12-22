@@ -4,6 +4,7 @@ import { measureTraceOperation } from '../../performance-trace/measure';
 import { isDeliveryProseText, isSteerUserRow } from '@cindy/maker-shared/message-render';
 import { isContinuationMessage, isSyntheticTriggerContent } from '@cindy/maker-shared/synthetic-trigger';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { isSubagentSpawnToolName } from '@cindy/maker-shared/agent-task';
 import {
   HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
   HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries,
@@ -101,6 +102,19 @@ function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
     && typeof row.content === 'string' && isDeliveryProseText(row.content);
 }
 
+function groupedToolUseIds(value: unknown): string[] {
+  const ids = (value as { toolUseIds?: unknown } | null | undefined)?.toolUseIds;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+}
+
+function historyToolResultIds(row: HistoryMessageSource): string[] {
+  let content = row.content;
+  if (typeof content === 'string' && content.trimStart()[0] === '{' && content.includes('"toolUseIds"')) {
+    try { content = JSON.parse(content); } catch { }
+  }
+  return [...(row.toolUseId ? [row.toolUseId] : []), ...groupedToolUseIds(content), ...groupedToolUseIds(row.agentMeta)];
+}
+
 function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: number, knownScopes?: ReadonlyMap<string, string>): boolean {
   const tools = new Set<string>();
   for (let i = start; i < rows.length; i++) {
@@ -113,7 +127,7 @@ function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: nu
     const parent = knownScopes ? knownScopes.get(row.id)
       : (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
     if (typeof parent === 'string' && parent && !tools.has(parent)) return true;
-    if (!knownScopes && row.role === 'tool_result' && row.toolUseId && !tools.has(row.toolUseId)) return true;
+    if (!knownScopes && row.role === 'tool_result' && historyToolResultIds(row).some((id) => !tools.has(id))) return true;
   }
   return false;
 }
@@ -133,8 +147,8 @@ function historyPageSafeStarts(rows: readonly HistoryMessageSource[], includeToo
     const row = rows[index];
     const parent = scopes.get(row.id);
     if (parent) requiredStart = Math.min(requiredStart, headers.get(parent) ?? index);
-    if (includeToolResults && row.role === 'tool_result' && row.toolUseId) {
-      requiredStart = Math.min(requiredStart, headers.get(row.toolUseId) ?? index);
+    if (includeToolResults && row.role === 'tool_result') {
+      for (const id of historyToolResultIds(row)) requiredStart = Math.min(requiredStart, headers.get(id) ?? index);
     }
     if (requiredStart >= index) safe.add(row.id);
   }
@@ -176,6 +190,13 @@ function isSafeTurnStartRow(row: HistoryMessageSource): boolean {
     && !isSteerUserRow(row) && !isContinuationMessage(row) && !isSyntheticTriggerContent(row.content);
 }
 
+function isCompletedTopLevelAnswer(row: HistoryMessageSource | undefined): boolean {
+  const meta = row?.agentMeta as { parentUuid?: unknown; assistantPhase?: unknown; failedSamplingAttempt?: unknown } | null;
+  return row?.role === 'assistant' && !meta?.parentUuid && meta?.assistantPhase !== 'commentary'
+    && !meta?.failedSamplingAttempt && typeof row.content === 'string' && isDeliveryProseText(row.content)
+    && completesHistoryTurn(row);
+}
+
 function checkHistoryOrder(rows: readonly HistoryMessageSource[], previous?: HistoryMessageSource): void {
   for (const row of rows) {
     if (row.id.startsWith('history-live:') || (previous && !(compareRows(row, previous) > 0))) {
@@ -198,11 +219,23 @@ function historyForwardPageBoundaries<T extends HistoryMessageSource>(
   const positions = new Map(raw.map((row, index) => [row.id, index]));
   const anchorIndex = anchor ? positions.get(anchor.id)! : 0;
   const safeStarts = historyPageSafeStarts(raw, true);
-  const pending = new Set<string>();
+  const pendingTurnTools = new Set<string>();
+  const pendingCrossTurnTools = new Set<string>();
   const closedTools = raw.map((row) => {
-    if (row.role === 'tool_use') pending.add(row.toolUseId ?? (parseMessageToolUse(row).toolUseId || row.id));
-    if (row.role === 'tool_result' && row.toolUseId) pending.delete(row.toolUseId);
-    return pending.size === 0;
+    if (row.role === 'tool_use') {
+      const { toolUseId, toolName } = parseMessageToolUse(row);
+      const parent = (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
+      const pending = parent || !toolName || isSubagentSpawnToolName(toolName) ? pendingCrossTurnTools : pendingTurnTools;
+      pending.add(toolUseId ?? row.id);
+    } else if (row.role === 'tool_result') {
+      for (const id of historyToolResultIds(row)) {
+        pendingTurnTools.delete(id);
+        pendingCrossTurnTools.delete(id);
+      }
+    } else if (isCompletedTopLevelAnswer(row)) {
+      pendingTurnTools.clear();
+    }
+    return pendingTurnTools.size === 0 && pendingCrossTurnTools.size === 0;
   });
   const boundaries: HistoryForwardPageBoundary[] = [];
   for (let end = 1; end <= items.length; end++) {
@@ -216,11 +249,8 @@ function historyForwardPageBoundaries<T extends HistoryMessageSource>(
     if (nextStart === undefined || nextStart <= anchorIndex || !safeStarts.has(nextId)) continue;
     const previous = items[end - 1];
     const last = previous.type === 'messages' ? previous.messages.at(-1) : undefined;
-    const metadata = last?.agentMeta as { parentUuid?: unknown; assistantPhase?: unknown; failedSamplingAttempt?: unknown } | null;
     const completeTurn = closedTools[nextStart - 1] && (isSafeTurnStartRow(raw[nextStart])
-      || (last?.role === 'assistant'
-        && !metadata?.parentUuid && metadata?.assistantPhase !== 'commentary' && !metadata?.failedSamplingAttempt
-        && typeof last.content === 'string' && isDeliveryProseText(last.content) && completesHistoryTurn(last)));
+      || isCompletedTopLevelAnswer(last));
     boundaries.push({ end, consumedEnd: nextStart - 1, completeTurn, closedTools: closedTools[nextStart - 1] && previous.type !== 'work' });
   }
   return boundaries;

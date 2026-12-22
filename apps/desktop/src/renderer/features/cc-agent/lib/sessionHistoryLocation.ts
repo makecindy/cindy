@@ -24,6 +24,10 @@ export function lastSectionAnchor(items: readonly HistoryViewItem<HistoryChatMes
   return message && { id: message.id, clientId: message.clientId, createdAt: message.createdAt };
 }
 
+function legacyPageCandidates(successors: Message[]) {
+  return new Set([successors.at(-1), successors[Math.min(7, successors.length - 1)]]);
+}
+
 export async function loadNewerSessionHistoryLocation(
   reading: SessionHistoryLocation, current: () => boolean, legacyAnchor?: SectionAnchor,
 ): Promise<'extended' | 'connected' | 'reconnect-failed' | 'noop'> {
@@ -40,8 +44,7 @@ export async function loadNewerSessionHistoryLocation(
     const index = rows.findIndex((row) => row.id === anchor.id);
     legacyAnchorRow = rows[index];
     const successors = index < 0 ? [] : rows.slice(index + 1);
-    const candidates = new Set([successors.at(-1), successors[Math.min(7, successors.length - 1)]]);
-    for (const successor of candidates) {
+    for (const successor of legacyPageCandidates(successors)) {
       if (!active()) return 'noop';
       if (!successor) continue;
       const appended = await section.appendFollowingPage(successor.id, active, { anchorId: anchor.id, rows }).catch((error) => {
@@ -113,14 +116,18 @@ async function locateHistoryTarget(
       if (!isCurrent()) return null;
       const index = rows.findIndex((row) => row.sessionId === sessionId && row.clientId === clientId);
       if (index < 0 || !mapServerMessages([rows[index]]).some(visible)) return null;
-      const successor = rows.slice(index + 1).filter((row) => row.sessionId === sessionId).at(-1);
-      if (successor) {
+      const successors = rows.slice(index + 1).filter((row) => row.sessionId === sessionId);
+      for (const successor of legacyPageCandidates(successors)) {
+        if (!successor) continue;
         const section = await tail.openReadingWindow(successor.id, visible, isCurrent, true).catch((error) => {
-          if (!isHistoryViewUnavailable(error)) throw error;
+          if (historyViewErrorCode(error) !== 'UNSUPPORTED_CAPABILITY') throw error;
           return null;
         });
-        if (section && isCurrent()) return { location: { sessionId, tail, section } };
-        section?.setActive(false);
+        if (!isCurrent()) {
+          section?.setActive(false);
+          return null;
+        }
+        if (section) return { location: { sessionId, tail, section } };
       }
       if (!isCurrent()) return null;
       const message = await tail.locate(clientId, rows[index].createdAt, isCurrent);

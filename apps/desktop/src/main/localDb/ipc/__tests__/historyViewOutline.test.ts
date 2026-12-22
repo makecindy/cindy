@@ -36,6 +36,11 @@ function legacyStamp(content: string | null): string | null {
 }
 
 describe('SQLite history outline', () => {
+  it.each([false, true])('keeps grouped tool result IDs in the compact outline (stored as text=%s)', (text) => {
+    const grouped = { toolUseIds: ['first', 'second'], summary: 'tool output'.repeat(10_000) };
+    expect(outline('tool_result', text ? JSON.stringify(grouped) : grouped)).toEqual({ toolUseIds: grouped.toolUseIds, text: '' });
+  });
+
   it.each(['mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'cindy_mcp_call_tool'])(
     'keeps only the plugin target of %s, preserving missing versus null namespace', (toolName) => {
       for (const namespace of [undefined, null, 'acme']) {

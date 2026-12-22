@@ -9,6 +9,15 @@ import { messages } from '../schema';
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
   const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
+  const compactToolResult = sql`CASE WHEN instr(${body}, '<tool_use_error>') > 0 OR CASE
+    WHEN json_valid(json_extract(${body}, '$')) THEN
+      json_extract(json_extract(${body}, '$'), '$.ok') IS 0
+      OR json_extract(json_extract(${body}, '$'), '$.success') IS 0
+      OR lower(json_extract(json_extract(${body}, '$'), '$.status')) IN ('error', 'failed', 'failure')
+    ELSE 0 END THEN '<tool_use_error>' ELSE '' END`;
+  const groupedResult = sql`CASE WHEN instr(${body}, 'toolUseIds') > 0 THEN CASE
+    WHEN json_type(${body}, '$') <> 'text' THEN ${body}
+    WHEN json_valid(json_extract(${body}, '$')) THEN json_extract(${body}, '$') END END`;
   const pluginTarget = (path: string) => sql`CASE WHEN json_type(${body}, ${`${path}.namespace`}) IS NULL
     THEN json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}))
     ELSE json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}),
@@ -61,12 +70,9 @@ export function historyOutlineContent(): SQL<string> {
       -- A send_to_session receipt stays readable: the teammate chat lists the task it started.
       AND NOT (length(${body}) <= 16384 AND instr(${body}, '"target_session_id"') > 0 AND instr(${body}, '"wake_kind"') > 0)
       AND NOT (length(${body}) <= 16384 AND instr(${body}, 'cindy_process_media') > 0)
-      THEN json_quote(CASE WHEN instr(${body}, '<tool_use_error>') > 0 OR CASE
-        WHEN json_valid(json_extract(${body}, '$')) THEN
-          json_extract(json_extract(${body}, '$'), '$.ok') IS 0
-          OR json_extract(json_extract(${body}, '$'), '$.success') IS 0
-          OR lower(json_extract(json_extract(${body}, '$'), '$.status')) IN ('error', 'failed', 'failure')
-        ELSE 0 END THEN '<tool_use_error>' ELSE '' END)
+      THEN CASE WHEN json_type(${groupedResult}, '$.toolUseIds') = 'array'
+        THEN json_object('toolUseIds', json_extract(${groupedResult}, '$.toolUseIds'), 'text', ${compactToolResult})
+        ELSE json_quote(${compactToolResult}) END
     WHEN ${messages.role} = 'assistant'
       AND length(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END) > 0 THEN json_quote('')
     ELSE ${body} END`;

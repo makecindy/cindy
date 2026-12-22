@@ -82,8 +82,9 @@ export function useMobileQuestionReading({
     if (!section || !visibleSnapshot?.hasMore) return;
     await section.refresh(true);
     if (!section.isActive() || locationRef.current?.section !== section) return;
-    const { error } = section.getSnapshot();
-    if (isHistoryViewUnavailable(error)) {
+    const { error, olderError } = section.getSnapshot();
+    const failure = error ?? olderError;
+    if (isHistoryViewUnavailable(failure)) {
       mobileDebugLog('warn', 'device-link', '[nav-index]', {
         stage: 'reading-older', code: 'NAV_INDEX_HISTORY_UNAVAILABLE',
       });
@@ -91,13 +92,13 @@ export function useMobileQuestionReading({
       await onHistoryUnavailable();
       return;
     }
-    if (error) {
-      const failure = classifyNavIndexError(error);
-      if (failure.kind !== 'aborted') {
-        mobileDebugLog('warn', 'device-link', '[nav-index]', { stage: 'reading-older', code: failure.code });
+    if (failure) {
+      const classified = classifyNavIndexError(failure);
+      if (classified.kind !== 'aborted') {
+        mobileDebugLog('warn', 'device-link', '[nav-index]', { stage: 'reading-older', code: classified.code });
       }
     }
-    onHistoryError(error ?? null);
+    onHistoryError(failure ?? null);
   }, [section, visibleSnapshot?.hasMore]);
   return { active, snapshot: visibleSnapshot, position, begin, exit, setLocation, loadOlder, historyRevision };
 }
