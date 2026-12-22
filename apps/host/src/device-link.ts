@@ -3349,6 +3349,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (
         !current()
         || closed
+        || !deps.remotePluginCalls
+        || Boolean(deps.profileHold?.())
         || isScopedPeer(peerId)
         || peerId === client.getSelfDeviceId()
         || !onlinePeers.has(peerId)
@@ -3364,6 +3366,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return (
         current()
         && !closed
+        && Boolean(deps.remotePluginCalls)
+        && !deps.profileHold?.()
         && !isScopedPeer(peerId)
         && peerId !== client.getSelfDeviceId()
         && onlinePeers.has(peerId)
@@ -3375,13 +3379,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       );
     },
     canAcceptInboundFrom: (peerId) => {
-      if (!current() || closed || !deps.canRegister() || deps.profileHold?.() || isScopedPeer(peerId) || peerId === client.getSelfDeviceId()) return false;
+      if (!current() || closed || !deps.remotePluginCalls || !deps.canRegister() || deps.profileHold?.() || isScopedPeer(peerId) || peerId === client.getSelfDeviceId()) return false;
       const latest = settings.readDeviceLinkSettings();
       return latest.remoteControlEnabled === true && !latest.revokedControllers.includes(peerId);
     },
     listOnlinePeerIds: () => [...onlinePeers.keys()],
     getPeerDisplayName: (peerId) => dispatch.getControllerDisplayName(peerId) ?? undefined,
     sendPush: (peerId, channel, payload) => {
+      if (!deps.remotePluginCalls || deps.profileHold?.()) return;
       if (delegatedToDaemon && activeDaemonInboundBridge) {
         activeDaemonInboundBridge.sendPush(peerId, channel, payload);
         return;

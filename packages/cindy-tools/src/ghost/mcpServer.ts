@@ -1463,7 +1463,7 @@ const ghostDeviceInput = z
   .min(1)
   .max(128)
   .optional()
-  .describe("可选：目标电脑的 deviceId（来自 ghost_list / ghost_market_search / ghost_info 的远端插件结果）；省略或传 local 表示本机");
+  .describe("目标 deviceId，省略或 local=本机");
 
 const GHOST_LIST_INPUT_SCHEMA = z.object({
   device: z
@@ -1471,7 +1471,7 @@ const GHOST_LIST_INPUT_SCHEMA = z.object({
     .min(1)
     .max(128)
     .optional()
-    .describe("可选：省略时同时列出本机和同账号其他在线电脑的已就绪插件；传 local 仅列出本机插件；传远端电脑 deviceId 仅列出该电脑上的已就绪插件"),
+    .describe("省略=全部，local=本机，或远端 deviceId"),
 });
 
 const GHOST_INFO_INPUT_SCHEMA = z.object({
