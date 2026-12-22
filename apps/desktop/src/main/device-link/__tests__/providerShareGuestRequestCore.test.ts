@@ -359,3 +359,149 @@ describe('provider share guest request commands', () => {
     expect(log).toEqual(['preview', 'card', 'send:invite', 'withdraw:request-1']);
   });
 });
+
+describe('remote status of a repeated same-ID request', () => {
+  const link = 'invite';
+  const reply = (status: ProviderShareRequestState['status']): ProviderShareRequestState =>
+    ({ requestId: 'request-1', status, pairingCode: '4712', expiresAt: new Date(Date.now() + 600_000).toISOString() });
+
+  function remoteHarness(overrides: Partial<ProviderShareGuestRequestSources> = {}) {
+    const sendRequest = vi.fn(async () => reply('pending'));
+    const getRequest = vi.fn(async () => reply('pending'));
+    const withdraw = vi.fn(async () => {});
+    const h = harness({ api: { ...harness().sources.api, sendRequest, getRequest, withdraw }, ...overrides });
+    const accept = (controller: string) => h.requests.receiveRemote({ operation: 'accept', link }, controller);
+    const read = async (controller = 'phone') =>
+      (await h.requests.receiveRemote({ operation: 'status', requestId: 'request-1' }, controller)).status;
+    return { ...h, sendRequest, getRequest, withdraw, accept, read };
+  }
+
+  it.each(['approved', 'rejected', 'expired', 'withdrawn'] as const)(
+    'reports %s from a repeated send to the original controller without another poll', async status => {
+      vi.useFakeTimers();
+      const h = remoteHarness();
+      await expect(h.accept('phone')).resolves.toMatchObject({ status: 'pending', requestId: 'request-1' });
+      h.sendRequest.mockResolvedValueOnce(reply(status));
+      await expect(h.accept('second-phone')).resolves.toEqual({ status });
+
+      await expect(h.read()).resolves.toBe(status);
+      await expect(h.read('second-phone')).resolves.toBe('unknown');
+      await vi.advanceTimersByTimeAsync(40);
+      expect(h.getRequest).not.toHaveBeenCalled();
+      expect(h.settled).toEqual([]);
+    },
+  );
+
+  it('reports a cross-region approval from a repeated send', async () => {
+    vi.useFakeTimers();
+    const sendRequest = vi.fn(async () => ({ state: reply('approved'), requestToken: 'fixture' }))
+      .mockResolvedValueOnce({ state: reply('pending'), requestToken: 'fixture' });
+    const h = remoteHarness({
+      resolveLink: async () => ({ invitation: link, region: 'cn' }),
+      crossRegion: { ...harness().sources.crossRegion, sendRequest },
+    });
+    await h.accept('phone');
+    await expect(h.read()).resolves.toBe('pending');
+    await h.requests.send(link);
+    await expect(h.read()).resolves.toBe('approved');
+  });
+
+  it.each(['same account resumes', 'new account'] as const)(
+    'keeps the approval with its own account when the boundary changes during refresh (%s)', async outcome => {
+      vi.useFakeTimers();
+      const refresh = Promise.withResolvers<void>();
+      const h = remoteHarness({ refreshReceived: () => refresh.promise });
+      let current = true;
+      let session = h.session;
+      h.session.current = () => current;
+      h.sources.session = () => session;
+      await h.accept('phone');
+      h.sendRequest.mockResolvedValueOnce(reply('approved'));
+      const repeated = expect(h.requests.send(link)).rejects.toMatchObject({ code: 'DEVICE_LINK_NOT_CONNECTED' });
+      await vi.advanceTimersByTimeAsync(0);
+      current = false;
+      refresh.resolve();
+      await repeated;
+      await expect(h.read()).resolves.toBe('unknown');
+
+      if (outcome === 'new account') session = { ...h.session, pending: new Map(), current: () => true };
+      else current = true;
+      await expect(h.read()).resolves.toBe(outcome === 'new account' ? 'unknown' : 'approved');
+    },
+  );
+
+  it('keeps polling the original request when a repeated approval arrives during an account boundary', async () => {
+    vi.useFakeTimers();
+    const h = remoteHarness();
+    let current = true;
+    h.session.current = () => current;
+    await h.accept('phone');
+    const late = Promise.withResolvers<ProviderShareRequestState>();
+    h.sendRequest.mockReturnValueOnce(late.promise);
+    const repeated = expect(h.requests.send(link)).rejects.toMatchObject({ code: 'DEVICE_LINK_NOT_CONNECTED' });
+    await vi.advanceTimersByTimeAsync(0);
+    current = false;
+    late.resolve(reply('approved'));
+    await repeated;
+    current = true;
+    await expect(h.read()).resolves.toBe('pending');
+    h.getRequest.mockResolvedValueOnce(reply('approved'));
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(h.read()).resolves.toBe('approved');
+  });
+
+  it.each(['status read', 'withdraw'] as const)('keeps a repeated approval after the previous late %s', async phase => {
+    vi.useFakeTimers();
+    const lateStatus = Promise.withResolvers<ProviderShareRequestState>();
+    const lateWithdraw = Promise.withResolvers<void>();
+    const h = remoteHarness();
+    await h.accept('phone');
+    h.getRequest.mockReturnValueOnce(lateStatus.promise);
+    h.withdraw.mockReturnValueOnce(lateWithdraw.promise);
+    const withdrawing = phase === 'withdraw' ? h.requests.withdraw('request-1') : vi.advanceTimersByTimeAsync(10);
+    if (phase === 'status read') await withdrawing;
+    h.sendRequest.mockResolvedValueOnce(reply('approved'));
+    await h.requests.send(link);
+    lateStatus.resolve(reply('rejected'));
+    lateWithdraw.resolve();
+    await withdrawing;
+    await vi.advanceTimersByTimeAsync(40);
+    await expect(h.read()).resolves.toBe('approved');
+    expect(h.getRequest).toHaveBeenCalledTimes(phase === 'status read' ? 1 : 0);
+  });
+
+  it.each(['approved', 'withdrawn'] as const)('returns to pending when a %s ID is requested again, then follows the new result', async first => {
+    vi.useFakeTimers();
+    const h = remoteHarness();
+    await h.accept('phone');
+    if (first === 'withdrawn') await h.requests.withdraw('request-1');
+    else {
+      h.sendRequest.mockResolvedValueOnce(reply('approved'));
+      await h.requests.send(link);
+    }
+    await expect(h.read()).resolves.toBe(first);
+
+    await h.accept('phone');
+    await expect(h.read()).resolves.toBe('pending');
+    h.getRequest.mockResolvedValueOnce(reply('rejected'));
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(h.read()).resolves.toBe('rejected');
+  });
+
+  it('reports a withdrawal that completed during an aborted account boundary', async () => {
+    vi.useFakeTimers();
+    const finish = Promise.withResolvers<void>();
+    const h = remoteHarness();
+    let current = true;
+    h.session.current = () => current;
+    await h.accept('phone');
+    h.withdraw.mockReturnValueOnce(finish.promise);
+    const withdrawing = h.requests.withdraw('request-1');
+    current = false;
+    finish.resolve();
+    await withdrawing;
+    await expect(h.read()).resolves.toBe('unknown');
+    current = true;
+    await expect(h.read()).resolves.toBe('withdrawn');
+  });
+});

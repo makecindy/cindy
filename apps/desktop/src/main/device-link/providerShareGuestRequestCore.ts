@@ -130,6 +130,11 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
   const REMOTE_SHARE_STATUS_LIMIT = 64;
   const REMOTE_SHARE_STATUS_GRACE_MS = 60_000;
 
+  function syncRemoteStatus(session: ProviderShareGuestSession, requestId: string, status: ProviderShareRequestState['status']): void {
+    const remote = remoteShareStatuses.get(session.pending)?.get(requestId);
+    if (remote) remote.status = status;
+  }
+
   async function receiveRemote(
     raw: { operation?: unknown; link?: unknown; requestId?: unknown },
     controller = '',
@@ -234,8 +239,7 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
             return;
           }
           session.pending.delete(requestId);
-          const remote = remoteShareStatuses.get(session.pending)?.get(requestId);
-          if (remote) remote.status = state.status;
+          syncRemoteStatus(session, requestId, state.status);
           session.settled(state, entry.preview);
         } catch (error) {
           sources.warn?.('provider share request status failed', { error: error instanceof Error ? error.message : String(error) });
@@ -272,6 +276,7 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     const previous = session.pending.get(state.requestId);
     if (previous?.timer) clearTimeout(previous.timer);
     session.pending.delete(state.requestId);
+    syncRemoteStatus(session, state.requestId, state.status);
     if (state.status === 'pending') {
       const entry = { state, preview: linkPreview, timer: null, cross };
       session.pending.set(state.requestId, entry);
@@ -305,8 +310,7 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     if (session.pending.get(requestId) !== pending) return;
     if (pending?.timer) clearTimeout(pending.timer);
     session.pending.delete(requestId);
-    const remote = remoteShareStatuses.get(session.pending)?.get(requestId);
-    if (remote && session.current()) remote.status = 'withdrawn';
+    syncRemoteStatus(session, requestId, 'withdrawn');
   }
 
   async function leave(memberId: string, guard: () => void = noGuard): Promise<void> {
