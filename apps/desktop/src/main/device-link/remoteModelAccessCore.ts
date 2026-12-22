@@ -18,6 +18,7 @@ interface ProviderRule {
   members: Record<string, string[]>;
   budgets?: Record<string, ProviderShareMemberBudget | null> | null;
   tokenLimits?: Record<string, ProviderShareMemberTokenLimit | null> | null;
+  ownerTokenLimit?: ProviderShareMemberTokenLimit | null;
   unreadable?: true;
 }
 interface Settings { providers: Record<string, ProviderRule> | null }
@@ -42,6 +43,7 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
           ...('models' in rule ? { models: selection(rule.models) } : {}),
           ...(object(rule.budgets) ? { budgets: Object.fromEntries(Object.entries(rule.budgets).map(([member, budget]) =>
             [member, isProviderShareMemberBudget(budget) ? budget : null])) } : ('budgets' in rule ? { budgets: null } : {})),
+          ...(rule.ownerTokenLimit === null ? { ownerTokenLimit: null } : (isProviderShareMemberTokenLimit(rule.ownerTokenLimit) ? { ownerTokenLimit: rule.ownerTokenLimit } : {})),
           ...(object(rule.tokenLimits) ? { tokenLimits: Object.fromEntries(Object.entries(rule.tokenLimits).map(([member, limit]) =>
             [member, isProviderShareMemberTokenLimit(limit) ? limit : null])) } : ('tokenLimits' in rule ? { tokenLimits: null } : {})),
           members: object(rule.members)
@@ -64,13 +66,15 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
     return rule.models === undefined
       && Object.keys(rule.members).length === 0
       && !Object.keys(rule.budgets ?? {}).length
-      && !Object.keys(rule.tokenLimits ?? {}).length;
+      && !Object.keys(rule.tokenLimits ?? {}).length
+      && rule.ownerTokenLimit === undefined;
   }
   function read(providerId: string, memberId?: string): {
     models: RemoteModelSelection;
     providerModels: RemoteModelSelection;
     memberBudget: ProviderShareMemberBudget | null;
     memberTokenLimit: ProviderShareMemberTokenLimit | null;
+    ownerTokenLimit: ProviderShareMemberTokenLimit | null;
   } {
     store.invalidateIfChanged();
     const providers = store.read().providers;
@@ -87,8 +91,9 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
     if (memberId && rule?.tokenLimits === null) throwIpcError('PRECONDITION_FAILED', 'Member token limit settings could not be read');
     const hasTokenLimit = !!memberId && !!rule?.tokenLimits && Object.hasOwn(rule.tokenLimits, memberId);
     const memberTokenLimit = hasTokenLimit ? rule!.tokenLimits![memberId!] : null;
+    const ownerTokenLimit = rule?.ownerTokenLimit && isProviderShareMemberTokenLimit(rule.ownerTokenLimit) ? rule.ownerTokenLimit : null;
     if (hasTokenLimit && memberTokenLimit === null) throwIpcError('PRECONDITION_FAILED', 'Member token limit settings could not be read');
-    return { models, providerModels, memberBudget, memberTokenLimit };
+    return { models, providerModels, memberBudget, memberTokenLimit, ownerTokenLimit };
   }
   return {
     read,
@@ -178,6 +183,36 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
         });
         assertAfterWrite();
         const updated = read(providerId, memberId);
+        notifyListeners();
+        return updated;
+      });
+    },
+    async setOwnerTokenLimit(
+      providerId: string,
+      ownerTokenLimit: ProviderShareMemberTokenLimit | null,
+      assertCurrent: () => void,
+      assertAfterWrite: () => void = assertCurrent,
+    ) {
+      if (ownerTokenLimit !== null && !isProviderShareMemberTokenLimit(ownerTokenLimit)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid owner token limit settings');
+      }
+      assertCurrent();
+      return (options.withMutation ?? ((_id, work) => work()))(providerId, async () => {
+        await store.updateAtomic(({ value }) => {
+          assertCurrent();
+          if (value.providers === null) throwIpcError('PRECONDITION_FAILED', 'Remote model permissions could not be read');
+          const providers = { ...value.providers };
+          const previous = Object.hasOwn(providers, providerId) ? providers[providerId] : undefined;
+          const { unreadable: _unreadable, ...kept } = previous ?? { members: {} };
+          const rule: ProviderRule = { ...kept, members: { ...previous?.members } };
+          if (ownerTokenLimit === null) delete rule.ownerTokenLimit;
+          else rule.ownerTokenLimit = structuredClone(ownerTokenLimit);
+          if (isRuleEmpty(rule)) delete providers[providerId];
+          else Object.defineProperty(providers, providerId, { value: rule, enumerable: true, configurable: true, writable: true });
+          return { providers };
+        });
+        assertAfterWrite();
+        const updated = read(providerId);
         notifyListeners();
         return updated;
       });

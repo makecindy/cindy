@@ -149,7 +149,7 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
     capability === 'sessions.dispatch' || capability === 'settings.read' || capability === 'usage.read'))
     return unsupportedScheduleMessage('Desktop-only script capabilities');
   if (schedule.preRunPlugin || schedule.primaryHostKey) return unsupportedScheduleMessage('plugin-owned tasks');
-  if (schedule.prTrigger || schedule.webhookTrigger || schedule.source === 'bot')
+  if (schedule.prTrigger || (schedule.webhookTrigger && schedule.webhookTrigger.source?.preset !== 'plugin') || schedule.source === 'bot')
     return unsupportedScheduleMessage('event triggers or teammate routines');
   if (schedule.source !== 'project' && schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
   if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
@@ -157,6 +157,7 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
 
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
+  const startedListeners = new Set<() => void>();
   const projects = ports.teammateProjects;
   const importingCompanionAutomation = new AsyncLocalStorage<boolean>();
   const fireProviders = new AsyncLocalStorage<{ views?: Promise<ProviderView[]> }>();
@@ -586,6 +587,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         if (!stopping) ports.publish(event);
       });
       ports.publish({ type: 'ready' });
+      for (const listener of [...startedListeners]) {
+        try { listener(); } catch { }
+      }
     },
     async beforeReset() {},
   });
@@ -830,6 +834,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       });
     },
     beginStop() { stopping = true; },
+    onStarted(listener: () => void) {
+      startedListeners.add(listener);
+      return () => { startedListeners.delete(listener); };
+    },
     maintenanceActiveCount: () => host.getSchedulerIfInitialized()?.listInflightRunIds().length ?? null,
     hasInflightRunForSession: (sessionId: string, excludeRunId?: string) =>
       hasInflightRunForSession(sessionId, excludeRunId),
@@ -849,6 +857,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         supportsScheduleLocalModelSelection: ready,
         supportsScheduleModelGroup: ready,
         supportsScheduleGroupDelivery: ready,
+        supportsSchedulePluginEventTrigger: ready,
         supportsScheduleDesktopNotification,
       };
     },

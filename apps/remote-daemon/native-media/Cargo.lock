@@ -302,6 +302,7 @@ dependencies = [
  "jpeg-encoder",
  "libloading",
  "openh264",
+ "rusty-opus",
  "serde",
  "serde_json",
  "tokio",
@@ -1831,6 +1832,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty-opus"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3255d1fe9772031f725ddb6207044332972ce62ec16f838fc41eeace8983fba8"
 
 [[package]]
 name = "safe_arch"

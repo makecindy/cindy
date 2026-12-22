@@ -883,6 +883,7 @@ function exceptionText(result: Extract<HostModelGroupResult, { outcome: 'routed'
 }
 
 export interface HostModelGroupLocationSources {
+  requireKnownDeviceName?: boolean;
   remoteAgentCatalogs?: readonly { deviceId: string; name?: string | null }[];
   extraCatalogs?: readonly { deviceId: string; name?: string | null }[];
   remotePluginEngines?: readonly { deviceId?: string | null; deviceName?: string | null }[];
@@ -895,17 +896,20 @@ export function resolveHostModelGroupLocationName(
   sources: HostModelGroupLocationSources,
   t: TFunction,
 ): string {
-  const fromCatalog = sources.remoteAgentCatalogs?.find((catalog) => catalog.deviceId === agentDeviceId)?.name?.trim()
-    || sources.extraCatalogs?.find((catalog) => catalog.deviceId === agentDeviceId)?.name?.trim();
+  const deviceName = (name?: string | null) => sources.requireKnownDeviceName
+    ? knownMobileDeviceName(agentDeviceId, name)
+    : name?.trim();
+  const fromCatalog = deviceName(sources.remoteAgentCatalogs?.find((catalog) => catalog.deviceId === agentDeviceId)?.name)
+    || deviceName(sources.extraCatalogs?.find((catalog) => catalog.deviceId === agentDeviceId)?.name);
   if (fromCatalog && fromCatalog !== agentDeviceId) return fromCatalog;
-  const fromPlugin = sources.remotePluginEngines?.find((engine) => engine.deviceId === agentDeviceId)?.deviceName?.trim();
+  const fromPlugin = deviceName(sources.remotePluginEngines?.find((engine) => engine.deviceId === agentDeviceId)?.deviceName);
   if (fromPlugin && fromPlugin !== agentDeviceId) return fromPlugin;
   const share = sources.cachedShares?.find((entry) => entry.agentDeviceId === agentDeviceId);
   const ownerName = share?.ownerName?.trim();
   if (ownerName) return t('providerShare.picker.shareName', { owner: ownerName });
   const known = knownMobileDeviceName(agentDeviceId, undefined, sources.devices ?? []);
   if (known) return known;
-  return t('models.modelGroups.anotherDevice');
+  return sources.requireKnownDeviceName ? t('devices.cloudCompanion.unknownDevice') : t('models.modelGroups.anotherDevice');
 }
 
 function formatSourceWithDevice(

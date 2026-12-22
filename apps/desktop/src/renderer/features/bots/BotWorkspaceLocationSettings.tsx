@@ -128,19 +128,18 @@ type MoveAction = 'choose' | 'choose-default' | 'schedule' | 'schedule-restart' 
 export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
   const { t } = useBotTranslation();
   const api = window.electronAPI?.localDb?.bots?.workspaceMigration;
-  const [status, setStatus] = useState<WorkspaceMigrationStatus | null>(null);
+  const [status, setStatus] = useState<WorkspaceMigrationStatus | 'loading' | 'read-failed'>('loading');
   const [preview, setPreview] = useState<WorkspaceMigrationPreview | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [action, setAction] = useState<MoveAction | null>(null);
   const busy = Boolean(action);
-  const [loading, setLoading] = useState(true);
   const revision = useRef(0);
   const restartWait = useRef(0);
 
   const loadStatus = useCallback(async () => {
     if (!api) return;
     const req = ++revision.current;
-    setLoading(true);
+    setStatus('loading');
     try {
       const next = await api.getStatus(botId);
       if (revision.current === req) {
@@ -149,10 +148,8 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
       }
     } catch {
       if (revision.current === req) {
-        setStatus(null);
+        setStatus('read-failed');
       }
-    } finally {
-      if (revision.current === req) setLoading(false);
     }
   }, [api, botId]);
 
@@ -277,7 +274,7 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
     }
   };
 
-  if (loading && !status) {
+  if (status === 'loading') {
     return (
       <SettingsCard
         role="status"
@@ -292,7 +289,23 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
     );
   }
 
-  if (!status) return null;
+  if (status === 'read-failed') {
+    return (
+      <SettingsCard>
+        <ErrorNotice
+          role="alert"
+          className="border-0 bg-transparent px-5 py-4"
+          message={<h3 className="font-medium">{t('bots.homeFolder.workspaceLocation.title')}</h3>}
+          description={t('bots.remoteSettings.loadFailed')}
+          actions={
+            <Button type="button" variant="secondary" size="sm" compact onClick={() => void loadStatus()}>
+              {t('bots.retry')}
+            </Button>
+          }
+        />
+      </SettingsCard>
+    );
+  }
 
   const isMoved = Boolean(status.currentTarget);
   const isPending = status.phase === 'pending';

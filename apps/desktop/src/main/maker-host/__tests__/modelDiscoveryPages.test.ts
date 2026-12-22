@@ -75,6 +75,55 @@ describe('model list pagination', () => {
   const openRouter = 'https://openrouter.ai/api/v1/models';
   const batch = { id: 'fast:batch', endpoints: ['/api/v1/batches'] };
 
+  describe.each(['next', 'links.next'])('OpenRouter supplement pagination via %s', field => {
+    const link = (next: string) => field === 'next' ? { next } : { links: { next } };
+    const speech = openRouter + '?output_modalities=speech';
+    const image = openRouter + '?output_modalities=image';
+    const row = (id: string, output: string) => ({ id, architecture: { input_modalities: ['text'], output_modalities: [output] } });
+    const ordinary = { data: [row('both', 'text')] };
+
+    it.each(['?page=2', '?page=2&output_modalities=image'])('keeps the requested modality for %s', async next => {
+      const read = vi.fn(async (url: string) => {
+        if (url === speech) return { data: [], ...link('?page=2') };
+        if (url === image) return { data: [], ...link(next) };
+        const output = new URL(url).searchParams.get('output_modalities') ?? 'text';
+        return { data: [row(output === 'speech' ? 'voice' : 'both', output)] };
+      });
+      const result = await collectModelDiscoveryPagesWithStatus(ordinary, openRouter, read);
+      expect(read.mock.calls.flat()).toEqual([
+        speech, openRouter + '?page=2&output_modalities=speech', image, openRouter + '?page=2&output_modalities=image',
+      ]);
+      expect(result).toMatchObject({ complete: true, models: [
+        { id: 'both', discoveredMetadata: { modalities: { output: ['text', 'image'] } } },
+        { id: 'voice', discoveredMetadata: { mode: 'audio_speech' } },
+      ] });
+    });
+
+    it.each([
+      '?page=2&output_modalities=speech', '?output_modalities=', '?output_modalities=image&output_modalities=speech',
+      'https://other.example/api/v1/models?page=2', '/other?page=2', 'https://user@openrouter.ai/api/v1/models?page=2',
+      '?output_modalities=image',
+    ])('stops before fetching an unsafe, ambiguous or repeated image link %s', async next => {
+      const read = vi.fn(async (url: string) => url === image ? { data: [], ...link(next) } : { data: [] });
+      const result = await collectModelDiscoveryPagesWithStatus(ordinary, openRouter, read);
+      expect(read.mock.calls.flat()).toEqual([speech, image]);
+      expect(result.complete).toBe(false);
+      expect(result.models?.[0]).not.toHaveProperty('openRouterTextOnly');
+    });
+
+    it.each(['timeout', 'repeat'])('keeps a partial result on a later %s', async failure => {
+      const read = vi.fn(async (url: string) => {
+        if (url === speech) return { data: [] };
+        if (url !== image && failure === 'timeout') throw new Error('timeout');
+        return { data: [], ...link('?page=2') };
+      });
+      const result = await collectModelDiscoveryPagesWithStatus(ordinary, openRouter, read);
+      expect(read.mock.calls.flat()).toEqual([speech, image, openRouter + '?page=2&output_modalities=image']);
+      expect(result.complete).toBe(false);
+      expect(result.models?.[0]).not.toHaveProperty('openRouterTextOnly');
+    });
+  });
+
   it('counts filtered OpenRouter IDs towards the upstream total without offering batch models', async () => {
     const page = { data: [{ id: 'fast' }, batch], total_count: 2, links: { next: null } };
     const result = await collectModelDiscoveryPagesWithStatus(page, openRouter, async () => ({ data: [] }));
@@ -147,6 +196,14 @@ describe('model list pagination', () => {
       expect(await collectModelDiscoveryPages({ data: ['ordinary'] }, url, fetch)).toHaveLength(1);
       expect(fetch).not.toHaveBeenCalled();
     });
+
+  it('leaves pagination of a user-configured OpenRouter query to the supplied link', async () => {
+    const read = vi.fn(async () => ({ data: ['two'] }));
+    const result = await collectModelDiscoveryPagesWithStatus({ data: ['one'], next: '?page=2' },
+      openRouter + '?output_modalities=speech&tenant=example', read);
+    expect(read).toHaveBeenCalledExactlyOnceWith(openRouter + '?page=2');
+    expect(result.complete).toBe(true);
+  });
 
   it('treats a failed OpenRouter speech catalog as incomplete', async () => {
     const result = await collectModelDiscoveryPagesWithStatus({ data: ['one'] },
