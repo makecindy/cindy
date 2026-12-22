@@ -1,5 +1,6 @@
 import { closeIdleDesktopSessionForMove } from '../sessionWorkingDirMove.desktop.js';
 import { notifyGhostSessionEvent } from '../../../cindy-brain/index.js';
+import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { createSessionAutoTitleCore } from '../../../maker-ipc/sessionAutoTitleCore.js';
 import { maybeGenerateSessionTaskSummary, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
@@ -1099,6 +1100,7 @@ describe('local-db:sessions:update handler wiring', () => {
 
   describe('automatic titles copied from the first message', () => {
     const long = '0123456789ABCDEFGHIJ0123456789KLMNOPQRST tail';
+    const opening = 'Celadon lighthouse seven and more words beyond forty';
     const pluginTitles = () => vi.mocked(notifyGhostSessionEvent).mock.calls
       .filter(([kind]) => kind === 'updated').map(([, data]) => data.changes?.title);
     const windowTitles = () => h.tapWindowBroadcast.mock.calls
@@ -1174,6 +1176,67 @@ describe('local-db:sessions:update handler wiring', () => {
       await vi.dynamicImportSettled();
       expect(windowTitles()).toEqual([`Chat · ${long}`.slice(0, 40), 'Chat · Release notes']);
       expect(pluginTitles()).toEqual(['Chat · Release notes']);
+    });
+
+    it.each([
+      { text: opening, generated: 'Reply: Celadon lighthouse seven' },
+      { text: opening, generated: 'Reply:celadon lighthouse seven' },
+      { text: opening, generated: '[Topic] Celadon lighthouse sev' },
+      { text: opening, generated: 'Chat - Reply: “Celadon lighthouse…”' },
+      { text: opening, generated: 'A longer label: Celadon lighthouse seven and more words' },
+      { text: '登录失败，请排查原因并整理后续步骤', generated: '回复：登录失败' },
+      { text: '登录失败，请排查原因并整理后续步骤', generated: '回复「登录失败，请排查」' },
+    ])('withholds $generated as a labeled excerpt of the message opening', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(normalizeAutoTitle(generated));
+      expect(windowTitles()).toEqual([normalizeAutoTitle(text), normalizeAutoTitle(generated)]);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: opening, generated: 'Reply: Coastal beacon plan' },
+      { text: 'Login page fails after update', generated: 'Bug: Login failure triage' },
+      { text: 'Fix login redirect loop', generated: 'How to fix login redirect' },
+      { text: 'About the launch plan', generated: 'Grade: A' },
+      { text: 'up next we plan the launch', generated: 'Launch follow-up' },
+      { text: '登录失败，请排查原因', generated: '排查：账号登录异常' },
+    ])('sends $generated when it is not a labeled excerpt of $text', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(generated);
+      expect(pluginTitles()).toEqual([generated]);
+    });
+
+    it.each([
+      { topic: 'Celadon lighthouse seven', naming: { format: (topic: string) => `Chat · ${topic} · Team` }, title: 'Chat · Celadon lighthouse seven · Team' },
+      { topic: 'Re: Celadon lighthouse', naming: { compose: async (topic: string) => `${topic} (Team)` }, title: 'Re: Celadon lighthouse (Team)' },
+      { topic: 'Celadon lighthouse seven overview', naming: { compose: async (topic: string) => `Chat · ${topic}`.slice(0, 31) }, title: 'Chat · Celadon lighthouse seven' },
+    ])('withholds the wrapped excerpt $title of a created task', async ({ topic, naming, title }) => {
+      await autoTitle(topic).refineCreatedTaskTitle('codex-local', opening, { initialTitle: 'New Maker', ...naming });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(title);
+      expect(windowTitles().at(-1)).toBe(title);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: opening, topic: 'Release notes' },
+      { text: 'hi', topic: 'Shipping checklist' },
+      { text: 'fix', topic: 'Prefix cleanup' },
+    ])('sends the composed title of $topic for $text', async ({ text, topic }) => {
+      await autoTitle(topic).refineCreatedTaskTitle('codex-local', text, {
+        initialTitle: 'New Maker', compose: async value => `Chat · ${value} · Team`,
+      });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual([`Chat · ${topic} · Team`]);
+    });
+
+    it('still reports a manual rename to a labeled excerpt', async () => {
+      await autoTitle('Reply: Celadon lighthouse seven').runSessionAutoTitle({ sessionId: 'codex-local', text: opening, agentKind: 'codex' });
+      await patchSessionMetaInDb('codex-local', { title: 'Reply: Celadon lighthouse' });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual(['Reply: Celadon lighthouse']);
     });
 
     it('still reports a manual rename to the same words', async () => {

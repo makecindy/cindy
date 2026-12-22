@@ -46,10 +46,21 @@ export interface SessionAutoTitleCorePorts {
   canWrite?: () => boolean;
 }
 
+function endsWithInputOpening(cleanTitle: string, input: string): boolean {
+  const opening = input.replace(/\s+/g, ' ').toLowerCase().replace(/^[^\p{L}\p{N}\p{M}]+/u, '');
+  const title = cleanTitle.replace(/[^\p{L}\p{N}\p{M}]+$/u, '');
+  return [...title.matchAll(/^[^\p{L}\p{N}\p{M}]*|[^\p{L}\p{N}\p{M}]+/gu)].some(({ 0: separator, index }) => {
+    if (index > 0 && (!separator.trim() || /^['’._/&@+#-]$/.test(separator))) return false;
+    const excerpt = title.slice(index + separator.length);
+    if (!excerpt || !opening.startsWith(excerpt)) return false;
+    return excerpt.includes(' ') || !/^[a-z0-9]{2}/.test(opening.slice(excerpt.length - 1));
+  });
+}
+
 function titleRepeatsInput(title: string, input: string): boolean {
   const cleanTitle = normalizeAutoTitle(title).toLowerCase();
   const cleanInput = normalizeAutoTitle(input).toLowerCase();
-  if (cleanInput.startsWith(cleanTitle)) return true;
+  if (cleanInput.startsWith(cleanTitle) || endsWithInputOpening(cleanTitle, input)) return true;
   if (/^[a-z]+$/.test(cleanInput)) return new RegExp(`(?<![a-z])${cleanInput}(?![a-z])`).test(cleanTitle);
   return cleanTitle.includes(cleanInput);
 }
@@ -261,6 +272,7 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
     awaitingTopicText.delete(sessionId);
     const { initialTitle, format = normalizeAutoTitle, compose } = naming;
     let applied: string | null = null;
+    let topicRepeatsInput = false;
     const baseDeps = ports.getDefaultDeps();
     try {
       await enqueuePerSession(owner, sessionId, () =>
@@ -277,11 +289,12 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
               if (!current()) return null;
               const topic = await baseDeps.generateTitle(seed, kind, id);
               if (!topic || !current()) return null;
+              topicRepeatsInput = titleRepeatsInput(topic, seed);
               return (await compose?.(topic)) || format(topic);
             },
             persistTitle: async (id, title, expected, repeatsInput) => {
               if (!current() || wasManuallyRenamed(owner, id)) return false;
-              const saved = await baseDeps.persistTitle(id, title, expected, repeatsInput);
+              const saved = await baseDeps.persistTitle(id, title, expected, repeatsInput || topicRepeatsInput);
               if (saved && current()) applied = normalizeAutoTitle(title);
               return saved;
             },
