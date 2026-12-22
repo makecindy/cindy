@@ -18,7 +18,7 @@ vi.mock('@expo/ui/swift-ui', () => {
   return {
     BottomSheet: Container, Group: Container, HStack: Container, VStack: Container, ZStack: Container,
     RNHostView: Container, ScrollView: Container, Text: Container, Image: () => null,
-    Spacer: () => null, ProgressView: () => null, Toggle: () => null, Picker: Container, TextField: () => null,
+    Spacer: () => null, ProgressView: () => null, Toggle: ({ children, testID }: any) => <div data-testid={testID}>{children}</div>, Picker: Container, TextField: () => null,
     Form: ({ children }: any) => <form>{children}</form>, List: Container,
     Button: ({ children, onPress, modifiers = [], testID }: any) => <button type="button"
       data-testid={testID} data-button-style={modifiers.find((m: any) => m.buttonStyle)?.buttonStyle}
@@ -147,4 +147,20 @@ it('sections a host editor list by block title and shows entry subtitles', () =>
     [null, ['Core SkillShared by every teammate']], ['Personal Skills', ['Write briefsOff']]]);
   act(() => [...container.querySelectorAll('button')].find(button => button.textContent === 'Write briefsOff')!.click());
   expect(props.onEditor).toHaveBeenCalledExactlyOnceWith(`${id}/learned`);
+});
+
+const automationsPanel = { id: 'automations', text: '', values: { x: true }, action: { id: 'automations', label: 'Automations' } };
+const automationsHook = (error: boolean): CompanionProfileNativeViewProps['automations'] => ({ title: 'Automations', rows: [{ id: 'x', title: 'Daily report', on: true }], pending: null, error, toggle: vi.fn() });
+
+it('explains a failed automation switch above the switches and drops the note with the flag', () => {
+  const { container, render } = mount({ page: 'editor', panel: automationsPanel, automations: automationsHook(true) });
+  const sections = () => [...container.querySelectorAll('section')];
+  const notes = () => sections().filter(node => node.textContent === 'devices.companionProfile.readFailed');
+  const firstSwitch = () => container.querySelector('[data-testid="companionProfile.automation.x"]')!;
+  expect(notes()).toHaveLength(1);
+  expect(firstSwitch()).not.toBeNull();
+  expect(sections().indexOf(notes()[0]!)).toBeLessThan(sections().indexOf(firstSwitch().closest('section')!));
+  render({ automations: automationsHook(false) });
+  expect(notes()).toHaveLength(0);
+  expect(firstSwitch()).not.toBeNull();
 });

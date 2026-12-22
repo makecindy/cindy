@@ -21,13 +21,13 @@ export function useCompanionAutomations(input: {
   const [error, setError] = useState(false);
   const current = useRef(binding);
   current.current = binding;
-  const load = useCallback(async () => {
+  const load = useCallback(async (keepError = false) => {
     if (!online || !visible || !botRef || !resourceId) return;
     const started = binding;
     try {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, { ...botRef, id: resourceId }, locale);
-      if (current.current === started) { setData(next); setError(false); }
+      if (current.current === started) { setData(next); if (!keepError) setError(false); }
     } catch { if (current.current === started) setError(true); }
   }, [online, visible, botRef?.collectionId, botRef?.kind, botRef?.id, resourceId, binding, openLink, deviceId, invoke, locale]);
   useEffect(() => { setData(null); setError(false); }, [binding, resourceId]);
@@ -50,7 +50,7 @@ export function useCompanionAutomations(input: {
       }, locale);
     } catch { if (current.current === started) setError(true); }
     finally {
-      if (current.current === started) { setPending(null); void load(); }
+      if (current.current === started) { setPending(null); void load(true); }
     }
   };
   const toggle = (id: string, on: boolean) => {

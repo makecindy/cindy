@@ -694,6 +694,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     {online && data && !actionPanel('profile') ? note('hostUpgrade') : null}
   </>;
   const automationsView = automations.rows?.length ? <View style={styles.field} testID="companionProfile.automations">
+      {automations.error ? <View accessibilityRole="alert">{note('readFailed')}</View> : null}
       {panel?.text ? noteText(panel.text) : null}
       <View style={styles.group}>{automations.rows.map((row, index) => <View key={row.id} style={[styles.inline, styles.automationRow, index > 0 && styles.rowDivider]}>
         <View style={styles.automationText}>

@@ -4,19 +4,19 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  sheet: null as any, model: null as any, choices: [] as any[], portrait: null as any, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), alert: vi.fn(),
+  sheet: null as any, model: null as any, toggle: null as any, choices: [] as any[], portrait: null as any, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), alert: vi.fn(),
   close: vi.fn(), closed: vi.fn(), search: vi.fn(), created: vi.fn(),
 }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' }, StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 }, Alert: { alert: h.alert }, Image: () => null,
-  View: ({ children, testID }: any) => <div data-testid={testID}>{children}</div>, ScrollView: 'div',
+  View: ({ children, testID, accessibilityRole }: any) => <div data-testid={testID} role={accessibilityRole}>{children}</div>, ScrollView: 'div',
   Pressable: ({ children, onPress, disabled, testID }: any) => <button data-testid={testID} disabled={disabled} onClick={onPress}>{children}</button>,
   Switch: ({ accessibilityLabel, value, onValueChange, disabled }: any) => <input type="checkbox" aria-label={accessibilityLabel} checked={value} disabled={disabled} onChange={e => onValueChange(e.currentTarget.checked)} />,
   ActivityIndicator: ({ accessibilityLabel }: any) => <span role="progressbar" aria-label={accessibilityLabel} />,
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
-vi.mock('@/platform/chrome', () => ({ NativeSwitch: () => null }));
+vi.mock('@/platform/chrome', () => ({ NativeSwitch: (p: any) => { h.toggle = p; return null; } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines', 'Brain', 'Camera', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Monitor', 'Settings2', 'Sparkles']
   .map(name => [name, Object.assign(() => null, { displayName: name })])));
@@ -75,7 +75,7 @@ async function render(online = true) {
   await settle();
 }
 beforeEach(() => {
-  vi.clearAllMocks(); h.choices = []; h.sheet = null;
+  vi.clearAllMocks(); h.choices = []; h.sheet = null; h.toggle = null;
   h.read.mockImplementation(async () => home()); h.openLink.mockResolvedValue(undefined); h.invoke.mockResolvedValue({ effects: [] });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
@@ -175,6 +175,63 @@ it('shows a spinner, not loading text, while an editor loads', async () => {
   expect(container.querySelector('[role="progressbar"]')!.getAttribute('aria-label')).toBe('devices.resources.loading');
   expect(container.textContent).not.toContain('devices.resources.loading');
   await act(async () => finish(home()));
+});
+
+const automationsId = 'settings:bot/automations';
+async function openAutomations() {
+  const host = { daily: true };
+  h.read.mockImplementation(async (_invoke: unknown, _device: string, target: { id: string }) => target.id === automationsId
+    ? { resource: { ...resource, ref: { ...ref, id: automationsId } }, panels: [{ id: 'automations', text: '', values: { daily: host.daily },
+      entries: [{ id: 'daily', title: 'Daily report', resourceId: `${automationsId}/daily` }], action: { id: 'automations', label: 'Automations' } }] }
+    : { ...home(), panels: [...home().panels, { id: 'automations', values: {}, entries: [{ id: 'automations', title: 'Daily report', resourceId: automationsId }] }] });
+  h.invoke.mockImplementation(async (_invoke: unknown, _target: unknown, request: { input: { daily: boolean } }) => { host.daily = request.input.daily; return { effects: [] }; });
+  await render();
+  await press(byText('Daily report'));
+  expect(h.sheet.title).toBe('Cindy');
+  expect(byTest('companionProfile.automations')).not.toBeNull();
+  expect(h.toggle.accessibilityLabel).toBe('Daily report');
+  expect(h.toggle.value).toBe(true);
+}
+const automationAlert = () => byTest('companionProfile.automations')!.querySelector('[role="alert"]');
+
+it('explains a failed automation switch instead of snapping back silently', async () => {
+  await openAutomations();
+  expect(automationAlert()).toBeNull();
+  const reads = h.read.mock.calls.length;
+  h.invoke.mockRejectedValueOnce(new Error('host rejected'));
+  await act(async () => h.toggle.onValueChange(false));
+  await settle();
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(h.invoke.mock.calls[0][2]).toMatchObject({ actionId: 'automations', input: { daily: false }, resourceRef: { id: automationsId } });
+  expect(h.read).toHaveBeenCalledTimes(reads + 1);
+  expect(h.toggle.value).toBe(true);
+  expect(h.toggle.disabled).toBe(false);
+  const alert = automationAlert();
+  expect(alert).not.toBeNull();
+  expect(alert!.textContent).toBe('devices.companionProfile.readFailed');
+  expect(byTest('companionProfile.automations')!.firstElementChild).toBe(alert);
+});
+
+it('drops the automation note once a later switch goes through', async () => {
+  await openAutomations();
+  h.invoke.mockRejectedValueOnce(new Error('host rejected'));
+  await act(async () => h.toggle.onValueChange(false));
+  await settle();
+  expect(automationAlert()).not.toBeNull();
+  await act(async () => h.toggle.onValueChange(false));
+  await settle();
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.toggle.value).toBe(false);
+  expect(automationAlert()).toBeNull();
+});
+
+it('shows no automation note when the switch goes through', async () => {
+  await openAutomations();
+  await act(async () => h.toggle.onValueChange(false));
+  await settle();
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(h.toggle.value).toBe(false);
+  expect(automationAlert()).toBeNull();
 });
 
 async function renderCreate(visible = true, online = true) {
