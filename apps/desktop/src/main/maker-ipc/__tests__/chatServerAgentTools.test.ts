@@ -1598,4 +1598,23 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       content: [{ type: 'text', text: '内容'.repeat(8_000) }, { type: 'card', namespace: 'cindy.schedule-delivery' }],
     });
   });
+
+  it('does not bind an ambiguous scheduled teammate name', async () => {
+    const h = createHarness({ extraMembers: [{
+      ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+      id: '10000000-0000-4000-8000-000000000099',
+      name: 'Nova',
+      displayName: 'Nova',
+    }] });
+    const posted = await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: ASSISTANT_ID,
+      text: '请 @Nova 跟进',
+      operationId: 'sched-run-ambiguous',
+    });
+    expect(posted.messageId).toEqual(expect.any(String));
+    const body = h.requests.at(-1)?.body as { mentions?: string[] };
+    expect(body.mentions).toEqual([]);
+  });
 });
