@@ -152,6 +152,290 @@ describe('Ollama catalog download errors', () => {
   });
 });
 
+describe('Ollama failure reasons reported before a generic rejection', () => {
+  const retry = 'settings.providers.local.retryDownload';
+  const conflict = 'settings.providers.local.conflict';
+  const generic = 'settings.providers.local.pullError.generic';
+  const diskFull = 'bots.import.diskFull';
+  const notReady = () => new Error('[PRECONDITION_FAILED] LOCAL_OLLAMA_NOT_READY');
+  const failed = (error: string, name = model.libraryName): LocalModelPullProgress => ({
+    name, status: 'error', phase: 'error', done: true, error,
+  });
+  const toasts = () => vi.mocked(toast.error).mock.calls.map(([message]) => message);
+  const begin = async () => {
+    const attempt = deferred<{ ok: boolean }>();
+    pull.mockReturnValueOnce(attempt.promise);
+    await mount();
+    fireEvent.click(download());
+    return attempt;
+  };
+
+  it.each([
+    ['write: no space left on device', diskFull],
+    ['open: permission denied', 'bots.import.permissionDenied'],
+    ['ollama /api/pull failed (404): not-found', 'settings.providers.local.pullError.not-found'],
+  ])('shows %s on the card and in the toast', async (message, hint) => {
+    const attempt = await begin();
+    act(() => {
+      onProgress(progress(40));
+      onProgress(failed(message));
+    });
+    await act(async () => attempt.reject(notReady()));
+    expect(screen.getByText(hint)).toBeTruthy();
+    expect(screen.getByText(retry)).toBeTruthy();
+    expect(toasts()).toEqual([hint]);
+  });
+
+  it.each([
+    ['no progress', []],
+    ['an unclear reason', [progress(40), failed('unexpected EOF')]],
+    ['a number inside a digest', [progress(40), failed('blob sha256:ab401cd404ef: unexpected EOF')]],
+    ['another model', [progress(40), failed('no space left on device', 'other:latest')]],
+    ['a failure from before this attempt began', [failed('no space left on device')]],
+    ['a failure followed by a restart', [progress(40), failed('no space left on device'), progress(0, 'starting')]],
+  ])('keeps the conflict hint with %s', async (_label, events) => {
+    const attempt = await begin();
+    act(() => { for (const event of events) onProgress(event); });
+    await act(async () => attempt.reject(notReady()));
+    expect(toasts()).toEqual([conflict]);
+    expect(screen.getByText(generic)).toBeTruthy();
+  });
+
+  it.each([
+    'unexpected EOF after 404 MB',
+    'copied 401 of 900 bytes: unexpected EOF',
+    'read 440404 bytes: unexpected EOF',
+    'context canceled: propagated from parent',
+    'aggregated checksum mismatch',
+    'max retries exceeded for hf.co/example/gated-model',
+  ])('keeps the conflict hint when the reported text is no clear refusal: %s', async (message) => {
+    const attempt = await begin();
+    act(() => {
+      onProgress(progress(40));
+      onProgress(failed(message));
+    });
+    await act(async () => attempt.reject(notReady()));
+    expect(toasts()).toEqual([conflict]);
+    expect(screen.getByText(generic)).toBeTruthy();
+  });
+
+  it.each([
+    ['ollama /api/pull failed (404)', 'not-found'],
+    ['ollama /api/pull failed (401)', 'unauthorized'],
+    ['pull model manifest: 404: {}', 'not-found'],
+    ['pull model manifest: 401: {}', 'unauthorized'],
+    ['unexpected status code 404', 'not-found'],
+    ['HTTP 401', 'unauthorized'],
+    ['server returned HTTP 404.', 'not-found'],
+    ['file does not exist', 'not-found'],
+    ['access denied', 'unauthorized'],
+    ['access to this gated repo is restricted', 'unauthorized'],
+    ['GatedRepo', 'unauthorized'],
+    ['connection refused', 'refused'],
+  ])('still explains a clear refusal: %s', async (message, kind) => {
+    const attempt = await begin();
+    act(() => {
+      onProgress(progress(40));
+      onProgress(failed(message));
+    });
+    await act(async () => attempt.reject(notReady()));
+    const hint = `settings.providers.local.pullError.${kind}`;
+    expect(toasts()).toEqual([hint]);
+    expect(screen.getByText(hint)).toBeTruthy();
+  });
+
+  it('does not replace other precondition failures with a reported reason', async () => {
+    const attempt = await begin();
+    act(() => {
+      onProgress(progress(40));
+      onProgress(failed('no space left on device'));
+    });
+    await act(async () => attempt.reject(new Error('[PRECONDITION_FAILED] managed provider id conflict')));
+    expect(toasts()).toEqual([conflict]);
+    expect(screen.queryByText(diskFull)).toBeNull();
+  });
+
+  it('does not reuse the reason of an earlier attempt', async () => {
+    const first = await begin();
+    act(() => {
+      onProgress(progress(40));
+      onProgress(failed('no space left on device'));
+    });
+    await act(async () => first.reject(notReady()));
+    pull.mockRejectedValueOnce(notReady());
+    await act(async () => { fireEvent.click(screen.getByText(retry)); });
+    expect(toasts()).toEqual([diskFull, conflict]);
+    expect(screen.queryByText(diskFull)).toBeNull();
+  });
+
+  it('drops the reason once the account changes', async () => {
+    const attempt = await begin();
+    act(() => onProgress(progress(40)));
+    await act(async () => setDataOwnerGeneration('other'));
+    act(() => onProgress(failed('no space left on device')));
+    await act(async () => attempt.reject(notReady()));
+    expect(toasts()).toEqual([]);
+    await act(async () => setDataOwnerGeneration(null));
+  });
+
+  it('does not let an unfinished download of the previous account affect the next one', async () => {
+    const first = await begin();
+    act(() => onProgress(progress(40)));
+    await act(async () => setDataOwnerGeneration('other'));
+    const second = deferred<{ ok: boolean }>();
+    pull.mockReturnValueOnce(second.promise);
+    fireEvent.click(download());
+    expect(pull).toHaveBeenCalledTimes(2);
+    await act(async () => first.reject(notReady()));
+    act(() => {
+      onProgress(progress(10));
+      onProgress(failed('no space left on device'));
+    });
+    await act(async () => second.reject(notReady()));
+    expect(toasts()).toEqual([diskFull]);
+    expect(screen.getByText(diskFull)).toBeTruthy();
+    await act(async () => setDataOwnerGeneration(null));
+  });
+
+  it('classifies a very long unbroken reason without stalling', async () => {
+    const attempt = await begin();
+    const started = performance.now();
+    act(() => {
+      onProgress(progress(40));
+      onProgress(failed('a'.repeat(200_000) + ' no space left on device'));
+    });
+    await act(async () => attempt.reject(notReady()));
+    expect(toasts()).toEqual([diskFull]);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it('matches the toast to the failure after the page was reopened', async () => {
+    const attempt = await begin();
+    act(() => onProgress(progress(40)));
+    cleanup();
+    await mount();
+    act(() => onProgress(failed('no space left on device')));
+    await act(async () => attempt.reject(notReady()));
+    expect(screen.getByText(diskFull)).toBeTruthy();
+    expect(toasts()).toEqual([diskFull]);
+  });
+});
+
+describe('Ollama failure reasons across list refreshes', () => {
+  const diskFull = 'bots.import.diskFull';
+  const resume = () => screen.getByRole('button', { name: 'settings.providers.local.resumeDownload' });
+  const cancel = () => screen.getByRole('button', { name: 'settings.providers.local.cancelDownload' });
+  const at = (completed: number, phase: LocalModelPullProgress['phase'] = 'downloading') =>
+    ({ ...progress(completed, phase), completed, total: 100, done: phase === 'paused' });
+  const refreshWith = async (...pulls: LocalModelPullProgress[]) => {
+    list.mockResolvedValue(snapshot(pulls));
+    await act(async () => onCatalog());
+  };
+  const failAt = async (completed: number) => {
+    const attempt = deferred<{ ok: boolean }>();
+    pull.mockReturnValueOnce(attempt.promise);
+    await mount();
+    fireEvent.click(download());
+    act(() => onProgress(at(completed)));
+    await act(async () => attempt.reject(new Error('no space left on device')));
+    expect(screen.getByText(diskFull)).toBeTruthy();
+  };
+
+  it('keeps the reason beside the checkpoint and still resumes', async () => {
+    await failAt(40);
+    await refreshWith(at(30, 'paused'));
+    await refreshWith(at(30, 'paused'));
+    expect(screen.getByText(diskFull)).toBeTruthy();
+    expect(screen.getByTestId('progress').textContent).toBe('30');
+    expect(cancel()).toBeTruthy();
+    fireEvent.click(resume());
+    expect(pull).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(diskFull)).toBeNull();
+    act(() => onProgress(at(45, 'paused')));
+    await refreshWith(at(45, 'paused'));
+    expect(resume()).toBeTruthy();
+    expect(screen.queryByText(diskFull)).toBeNull();
+  });
+
+  it('discards the checkpoint together with the reason', async () => {
+    await failAt(40);
+    await refreshWith(at(30, 'paused'));
+    discard.mockResolvedValueOnce(undefined);
+    list.mockResolvedValue(snapshot());
+    await act(async () => { fireEvent.click(cancel()); });
+    expect(discard).toHaveBeenCalledWith(model.libraryName);
+    expect(abort).not.toHaveBeenCalled();
+    expect(screen.queryByText(diskFull)).toBeNull();
+    expect(download()).toBeTruthy();
+  });
+
+  it.each([[[at(60, 'paused')]], [[at(30, 'paused')], [at(35, 'paused')]], [[at(30, 'paused')], [], [at(30, 'paused')]]])(
+    'does not attach the reason to a checkpoint from other work (%#)',
+    async (...lists) => {
+      await failAt(40);
+      for (const pulls of lists) await refreshWith(...pulls);
+      expect(resume()).toBeTruthy();
+      expect(screen.queryByText(diskFull)).toBeNull();
+    },
+  );
+
+  it('does not carry the reason into the next account', async () => {
+    await failAt(40);
+    list.mockResolvedValue(snapshot([at(20, 'paused')]));
+    await act(async () => setDataOwnerGeneration('other'));
+    expect(resume()).toBeTruthy();
+    expect(screen.queryByText(diskFull)).toBeNull();
+    await act(async () => setDataOwnerGeneration(null));
+    await refreshWith(at(20, 'paused'));
+    expect(screen.queryByText(diskFull)).toBeNull();
+  });
+
+  it('hides the failure of the previous account before its list arrives', async () => {
+    await failAt(40);
+    list.mockReturnValue(new Promise(() => undefined));
+    await act(async () => setDataOwnerGeneration('other'));
+    expect(screen.queryByText(diskFull)).toBeNull();
+    expect(download()).toBeTruthy();
+    await act(async () => setDataOwnerGeneration(null));
+  });
+
+  it('keeps the bytes of a newer attempt when an older list arrives empty', async () => {
+    const old = deferred<ReturnType<typeof snapshot>>();
+    const attempt = deferred<{ ok: boolean }>();
+    pull.mockReturnValueOnce(attempt.promise);
+    await mount();
+    list.mockReturnValueOnce(old.promise);
+    act(() => onCatalog());
+    fireEvent.click(download());
+    act(() => onProgress(at(40)));
+    await act(async () => attempt.reject(new Error('no space left on device')));
+    await act(async () => old.resolve(snapshot()));
+    await refreshWith(at(30, 'paused'));
+    expect(resume()).toBeTruthy();
+    expect(screen.getByText(diskFull)).toBeTruthy();
+  });
+
+  it('uses one progress subscription per page and releases it on close', async () => {
+    const maker = window.electronAPI.maker;
+    const release = vi.fn();
+    const subscribe = vi.fn((_listener: Parameters<typeof maker.onLocalModelPullProgress>[0]) => release);
+    maker.onLocalModelPullProgress = subscribe;
+    await mount();
+    fireEvent.click(download());
+    expect(pull).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    cleanup();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an ordinary pause without a failure reason', async () => {
+    await mount();
+    await refreshWith(at(30, 'paused'));
+    expect(resume()).toBeTruthy();
+    expect(document.querySelector('article [role="status"]')).toBeNull();
+  });
+});
+
 describe('Ollama cancellation', () => {
   const cancel = () => screen.getByRole('button', { name: 'settings.providers.local.cancelDownload' });
   const manual = (value: string) => {
