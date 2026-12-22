@@ -199,7 +199,7 @@ vi.mock('../../device-link', () => ({
 vi.mock('../../device-link/filePeer', () => ({ tryUploadPeerAttachment: async (...args: unknown[]) => {
   state.peerUploadAttempts.push([args[0], args[6]]);
   return null;
-}, taskCopyPeerPartLimit: async (_device: string, _invoke: unknown, signal?: AbortSignal) => {
+}, taskCopyPeerChunkCaps: async () => null, taskCopyPeerPartLimit: async (_device: string, _invoke: unknown, signal?: AbortSignal) => {
   if (state.stallPartLimitProbe) {
     state.stallPartLimitProbe();
     await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
