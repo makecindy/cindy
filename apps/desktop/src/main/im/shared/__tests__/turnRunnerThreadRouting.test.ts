@@ -841,15 +841,20 @@ describe('turnRunner 渠道任务后台结果回传', () => {
   describe('images left out of both the reply text and the attachments', () => {
     const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const imageUrl = (name: string) => `cindy-media://blobs/${name}.png`;
-    const imagePath = (url: string) => path.resolve('/synthetic', url.slice('cindy-media://blobs/'.length));
+    const imagePath = (url: string) => path.resolve('/synthetic', url.replace(/^[\w-]+:\/\/blobs\//, ''));
+    const missing = new Set<string>();
     let steps: string[];
 
     beforeEach(async () => {
       steps = [];
+      missing.clear();
       const actual = await vi.importActual<typeof import('../localMarkdownImages')>('../localMarkdownImages');
       mocks.materializeLocalMarkdownImages.mockImplementation((params: Parameters<typeof actual.materializeLocalMarkdownImages>[0]) =>
         actual.materializeLocalMarkdownImages(params, {
-          realpath: async (value) => value,
+          realpath: async (value) => {
+            if (missing.has(value)) throw new Error('ENOENT');
+            return value;
+          },
           stat: async () => ({ isFile: () => true, size: imageBytes.length }),
           readFile: async () => imageBytes,
           materialize: async (_sessionId, text) => text,
@@ -925,6 +930,65 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       await vi.waitFor(() => expect(steps).toHaveLength(expected.length));
       await runner.disposeAllSessions();
       expect(steps).toEqual(expected);
+    });
+
+    const overlapCases = [
+      { name: 'a missing overflow image', tools: 5, gone: ['tool4'], text: `![图](${imageUrl('tool4')})`, body: '图', unsent: 1 },
+      { name: 'repeats and aliases of a missing overflow image', tools: 5, gone: ['tool4'],
+        text: `![图](${imageUrl('tool4')}) ![图](${imageUrl('tool4')}) ![图](xdt-image://blobs/tool4.png) ![图](/synthetic/./tool4.png) ![图](/synthetic/sub/../tool4.png)`,
+        body: '图 图 图 图 图', unsent: 1 },
+      { name: 'an overflow image named by a rejected local path', tools: 5, gone: [], text: '![图](/synthetic/tool4.png)', body: '图', unsent: 1 },
+      { name: 'different missing images', tools: 5, gone: ['tool4', 'body'],
+        text: `![图](${imageUrl('tool4')}) ![图](${imageUrl('body')})`, body: '图 图', unsent: 2 },
+      { name: 'one of two overflow images', tools: 6, gone: ['tool4'], text: `![图](${imageUrl('tool4')})`, body: '图', unsent: 2 },
+      { name: 'both overflow images', tools: 6, gone: ['tool4', 'tool5'],
+        text: `![图](${imageUrl('tool4')}) ![图](${imageUrl('tool5')})`, body: '图 图', unsent: 2 },
+      { name: 'a missing image within the limit and another overflow image', tools: 5, gone: ['tool0'],
+        text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 2 },
+      { name: 'a missing overflow image beside external and relative images', tools: 5, gone: ['tool4'],
+        text: `![图](${imageUrl('tool4')}) ![外部](https://example.org/tool4.png) ![相对](./tool4.png)`,
+        body: '图 ![外部](https://example.org/tool4.png) ![相对](./tool4.png)', unsent: 1 },
+    ];
+
+    it.each(overlapCases)('main reply counts $name once', async ({ tools, gone, text, body, unsent }) => {
+      for (const name of gone) missing.add(imagePath(imageUrl(name)));
+      const commitFinal = vi.fn(async (_output: Parameters<Extract<ImChannelAdapter['output'], { kind: 'chunked-text' }>['commitFinal']>[0]) => undefined);
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind: 'chunked-text', im: fakeAdapter.im, commitFinal, maxReplyImages: 4,
+      } }, fakeRepo, fakeCards);
+      await runTurn('100.1');
+      const h = harnesses.get(sessionIdFor('T1', 'U1', '100.1'))!;
+      Object.assign(h.session, { getStatus: () => 'active', hasStartedClosing: () => false });
+      emitImages(h, tools, text);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+      const committed = commitFinal.mock.calls[0]![0];
+      expect(committed.text).toBe(`${body}\n\n有 ${unsent} 张图片未能作为附件发送。`);
+      expect(committed.unsentImagesReported).toBe(true);
+      expect(committed.mediaAbsPaths).toEqual(Array.from({ length: tools }, (_, index) => imagePath(imageUrl(`tool${index}`))));
+    });
+
+    it.each([
+      ...overlapCases.map((item) => ({ ...item, reason: 'UPLOAD_FAIL' })),
+      { name: 'a missing attachment that fails to upload', tools: 4, gone: ['tool0'], text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 1, reason: 'UPLOAD_FAIL' },
+      { name: 'a missing attachment with an unknown delivery', tools: 4, gone: ['tool0'], text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 1, reason: 'SEND_FAIL' },
+      { name: 'different images missing from the text and the upload', tools: 4, gone: ['tool0', 'body'],
+        text: `![图](${imageUrl('body')})`, body: '图', unsent: 2, reason: 'UPLOAD_FAIL' },
+    ])('background output counts $name once ($reason)', async ({ tools, gone, text, body, unsent, reason }) => {
+      for (const name of gone) missing.add(imagePath(imageUrl(name)));
+      const attempted: string[] = [];
+      mocks.slackIm.sendFile.mockImplementation((async (_userId: string, absPath: string) => {
+        steps.push('file');
+        attempted.push(absPath);
+        return missing.has(absPath) ? { ok: false, reason, messageId: '' } : { ok: true, messageId: 'file' };
+      }) as unknown as typeof mocks.slackIm.sendFile);
+      const h = startBackground();
+      emitImages(h, tools, text);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(steps).toHaveLength(6));
+      await runner.disposeAllSessions();
+      expect(steps).toEqual([body, 'file', 'file', 'file', 'file', `有 ${unsent} 张图片未能作为附件发送。`]);
+      expect(attempted).toEqual(Array.from({ length: 4 }, (_, index) => imagePath(imageUrl(`tool${index}`))));
     });
 
     it('background output still reports images missing from the text when an attachment throws', async () => {

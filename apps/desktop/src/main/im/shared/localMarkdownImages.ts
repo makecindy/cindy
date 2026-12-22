@@ -44,6 +44,7 @@ export interface MaterializedLocalMarkdownImages {
   absPaths: string[];
   text: string;
   unsentImages?: number;
+  unsentAbsPaths?: string[];
 }
 
 export async function materializeLocalMarkdownImages(
@@ -67,6 +68,7 @@ export async function materializeLocalMarkdownImages(
   const maxImages = Math.max(0, params.maxImages ?? DEFAULT_MAX_IMAGES);
   const maxImageBytes = params.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES;
   const materializedByRealPath = new Map<string, string>();
+  const existingImageKeys = new Map<string, string>();
   for (const existingPath of params.existingAbsPaths ?? []) {
     let existingKey = existingPath;
     try {
@@ -74,9 +76,11 @@ export async function materializeLocalMarkdownImages(
     } catch {
     }
     materializedByRealPath.set(pathKey(existingKey), existingPath);
+    existingImageKeys.set(pathKey(existingPath), pathKey(existingKey));
   }
   const replacements = new Map<string, string>();
   const failedImages = new Map<string, string>();
+  const imageKey = (absPath: string) => existingImageKeys.get(pathKey(absPath)) ?? pathKey(absPath);
   const absPaths: string[] = [];
 
   for (let index = 0; index < matches.length; index += 1) {
@@ -86,11 +90,13 @@ export async function materializeLocalMarkdownImages(
     const local = localTaskImagePath(rawTarget);
     if (!managed && !local) continue;
     replacements.set(rawTarget, rawTarget);
-    failedImages.set(rawTarget, rawTarget);
+    failedImages.set(rawTarget, local ? imageKey(local) : rawTarget);
     if (local) continue;
 
     try {
-      const sourceReal = await deps.realpath(deps.resolveMediaUrl(rawTarget).absPath);
+      const { absPath } = deps.resolveMediaUrl(rawTarget);
+      failedImages.set(rawTarget, imageKey(absPath));
+      const sourceReal = await deps.realpath(absPath);
       const dedupeKey = pathKey(sourceReal);
       failedImages.set(rawTarget, dedupeKey);
       const existing = materializedByRealPath.get(dedupeKey);
@@ -115,8 +121,13 @@ export async function materializeLocalMarkdownImages(
   }
 
   const body = rewriteTaskImageReferences(sourceText, replacements, 'alt');
-  const unsentImages = new Set(failedImages.values()).size;
-  if (params.separateUnsentCount) return { absPaths, text: body, unsentImages };
+  const failedKeys = new Set(failedImages.values());
+  const unsentImages = failedKeys.size;
+  if (params.separateUnsentCount) {
+    const unsentAbsPaths = [...(params.existingAbsPaths ?? []), ...absPaths]
+      .filter((absPath) => failedKeys.has(imageKey(absPath)));
+    return { absPaths, text: body, unsentImages, ...(unsentAbsPaths.length > 0 ? { unsentAbsPaths } : {}) };
+  }
   const notice = unsentImages > 0 ? imagesNotSentNotice(unsentImages) : '';
   return { absPaths, text: notice ? `${body.trimEnd()}\n\n${notice}` : body };
 }

@@ -4239,6 +4239,7 @@ export function createTurnRunner(
       }
       const projectedBody = composeOutboundBody(t.buffer, true);
       let unsentTextImages = 0;
+      const unsentTextPaths = new Set<string>();
       if (output.kind === 'chunked-text' && !state.makerSession.remoteHostId && projectedBody.includes('![')) {
         const materialized = await materializeLocalMarkdownImages({
           text: projectedBody, workingDir: state.workingDir, sessionId: state.makerSession.id,
@@ -4249,6 +4250,7 @@ export function createTurnRunner(
           if (!t.mediaAbsPaths.includes(absPath)) t.mediaAbsPaths.push(absPath);
         }
         unsentTextImages = materialized.unsentImages ?? 0;
+        for (const absPath of materialized.unsentAbsPaths ?? []) unsentTextPaths.add(absPath);
         if (unsentTextImages > 0 && t.mediaAbsPaths.length === 0) {
           t.buffer = withUnsentImagesNotice(t.buffer, unsentTextImages);
           unsentTextImages = 0;
@@ -4275,7 +4277,7 @@ export function createTurnRunner(
         if (body) {
           await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
         }
-        let unsentImages = unsentTextImages + Math.max(0, t.mediaAbsPaths.length - 4);
+        let unsentImages = unsentTextImages + t.mediaAbsPaths.slice(4).filter((absPath) => !unsentTextPaths.has(absPath)).length;
         const reportUnsentImages = async () => {
           if (unsentImages > 0 && sessionStates.get(state.makerSession.id) === state) {
             await im.sendMarkdownText(state.userId, imText('imBot.text.shared.images.notSent', { count: unsentImages }), {
@@ -4287,7 +4289,7 @@ export function createTurnRunner(
           for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
             if (sessionStates.get(state.makerSession.id) !== state) return;
             const sent = await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
-            if (!sent.ok && sent.reason !== 'SEND_FAIL') unsentImages += 1;
+            if (!sent.ok && sent.reason !== 'SEND_FAIL' && !unsentTextPaths.has(absPath)) unsentImages += 1;
           }
         } catch (error) {
           if (unsentTextImages > 0) await reportUnsentImages().catch(() => log.warn('unsent image notice failed'));
@@ -5857,7 +5859,8 @@ export function createTurnRunner(
         if (!turn.mediaAbsPaths.includes(absPath)) turn.mediaAbsPaths.push(absPath);
       }
       const unsentTextImages = materialized.unsentImages ?? 0;
-      const unsentAttachments = Math.max(0, turn.mediaAbsPaths.length - (output.maxReplyImages ?? Infinity));
+      const unsentAttachments = turn.mediaAbsPaths.slice(output.maxReplyImages ?? Infinity)
+        .filter((absPath) => !materialized.unsentAbsPaths?.includes(absPath)).length;
       turn.unsentImagesReported = unsentTextImages > 0;
       turn.presenter.replaceBody(unsentTextImages > 0
         ? withUnsentImagesNotice(materialized.text, unsentTextImages + unsentAttachments)
