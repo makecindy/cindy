@@ -1172,6 +1172,97 @@ test('a task desktop drops queued input after release and retires its original l
   } finally { delete globalThis.harmonyPorts; }
 });
 
+test('a task desktop switches remote input source via capability op or platform shortcut fallback', async () => {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#desktop-ime');
+  const app = new Workspace(() => {});
+  app.session = { id: 'owner' };
+  app.show({ device: 'host', task: 'task', linked: true, taskTools: true });
+  const delivered = [];
+  let switchCalls = 0;
+  let caps = {
+    version: 1,
+    enabled: true,
+    canControl: true,
+    autoControl: false,
+    platform: 'darwin',
+    switchInputSource: true,
+    extendedKeys: true,
+    displays: [{ id: 'display', name: 'Main' }],
+  };
+  let switchResult = { switched: true };
+  app.client = {
+    async invoke(_host, { args: [op] }, _timeout, { beforeDispatch }) {
+      beforeDispatch();
+      switch (op.op) {
+        case 'capabilities':
+          return { ok: true, result: caps };
+        case 'start':
+          return { ok: true, result: { lease: 'lease-ime', display: { id: 'display', width: 800, height: 600 }, controlling: false } };
+        case 'control':
+          return { ok: true, result: { controlling: op.enabled } };
+        case 'switchInputSource':
+          switchCalls++;
+          return { ok: true, result: switchResult };
+        case 'input':
+          delivered.push(op.events);
+          return { ok: true, result: {} };
+        case 'stop':
+          return { ok: true, result: {} };
+        default:
+          assert.fail('Unexpected viewer op ' + op.op);
+      }
+    },
+  };
+  try {
+    const viewer = app.taskDesktop();
+    const connection = await viewer.connect();
+    assert.equal(connection.platform, 'darwin');
+    assert.equal(connection.switchInputSourceSupported, true);
+    assert.equal(connection.extendedKeys, true);
+    await assert.rejects(viewer.switchInputSource(), /VIEW_ONLY/);
+    await viewer.control(true);
+    assert.equal(await viewer.switchInputSource(), true);
+    assert.equal(switchCalls, 1);
+    assert.equal(delivered.length, 0);
+
+    switchResult = { switched: false };
+    assert.equal(await viewer.switchInputSource(), true);
+    assert.deepEqual(delivered.at(-1), [
+      { kind: 'key', code: 'ControlLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'ControlLeft', down: false },
+    ]);
+    await viewer.stop();
+
+    caps = {
+      version: 1,
+      enabled: true,
+      canControl: true,
+      autoControl: false,
+      platform: 'win32',
+      displays: [{ id: 'display', name: 'Main' }],
+    };
+    const legacy = app.taskDesktop();
+    const legacyConn = await legacy.connect();
+    assert.equal(legacyConn.platform, 'win32');
+    assert.equal(legacyConn.switchInputSourceSupported, false);
+    assert.equal(legacyConn.extendedKeys, false);
+    await legacy.control(true);
+    assert.equal(await legacy.switchInputSource(), true);
+    assert.deepEqual(delivered.at(-1), [
+      { kind: 'key', code: 'MetaLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'MetaLeft', down: false },
+    ]);
+    await legacy.stop();
+  } finally {
+    delete globalThis.harmonyPorts;
+  }
+});
+
 test('the task file browser reuses its name index, supersedes queued scans and disposes a retired preview', async () => {
   globalThis.harmonyPorts = {};
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#task-files');

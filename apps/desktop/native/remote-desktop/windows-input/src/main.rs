@@ -46,18 +46,23 @@ fn send(input: INPUT) -> bool {
     }
     ok
 }
-fn key(code: u16, down: bool, unicode: bool) -> bool {
-    let extended = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2d, 0x2e].contains(&code);
-    send(INPUT {
+fn is_extended_key(code: u16) -> bool {
+    matches!(
+        code,
+        0x21..=0x28 | 0x2d | 0x2e | 0x5b | 0x5c | 0xa3 | 0xa5
+    )
+}
+fn keyboard_input(code: u16, down: bool, unicode: bool, scan: u16) -> INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: if unicode { 0 } else { code },
-                wScan: if unicode { code } else { 0 },
+                wScan: if unicode { code } else { scan },
                 dwFlags: (if down { 0 } else { KEYEVENTF_KEYUP })
                     | (if unicode {
                         KEYEVENTF_UNICODE
-                    } else if extended {
+                    } else if is_extended_key(code) {
                         KEYEVENTF_EXTENDEDKEY
                     } else {
                         0
@@ -66,7 +71,15 @@ fn key(code: u16, down: bool, unicode: bool) -> bool {
                 dwExtraInfo: 0,
             },
         },
-    })
+    }
+}
+fn key(code: u16, down: bool, unicode: bool) -> bool {
+    let scan = if unicode {
+        code
+    } else {
+        unsafe { (MapVirtualKeyW(code as u32, MAPVK_VK_TO_VSC) & 0xff) as u16 }
+    };
+    send(keyboard_input(code, down, unicode, scan))
 }
 fn mouse(flags: u32, dx: i32, dy: i32, data: u32) -> bool {
     send(INPUT {
@@ -126,10 +139,15 @@ fn code(s: &str) -> Option<u16> {
         "ArrowDown" => 40,
         "ArrowLeft" => 37,
         "ArrowRight" => 39,
+        "CapsLock" => 0x14,
         "ShiftLeft" => 0xa0,
+        "ShiftRight" => 0xa1,
         "ControlLeft" => 0xa2,
+        "ControlRight" => 0xa3,
         "AltLeft" => 0xa4,
+        "AltRight" => 0xa5,
         "MetaLeft" => 0x5b,
+        "MetaRight" => 0x5c,
         "Minus" => 0xbd,
         "Equal" => 0xbb,
         "BracketLeft" => 0xdb,
@@ -434,6 +452,15 @@ fn main() {
                         mouse(MOUSEEVENTF_HWHEEL, 0, 0, dx as u32);
                     }
                 }
+                "switchInputSource" => {
+                    release(&mut keys, &mut buttons);
+                    let layouts = unsafe { GetKeyboardLayoutList(0, std::ptr::null_mut()) };
+                    let modifier = if layouts > 1 { 0x5b } else { 0xa2 };
+                    key(modifier, true, false);
+                    key(0x20, true, false);
+                    key(0x20, false, false);
+                    key(modifier, false, false);
+                }
                 _ => (),
             }
         }
@@ -454,8 +481,11 @@ fn main() {
 
 #[cfg(test)]
 mod input_batch_tests {
-    use super::{input_batch, write_line_to};
+    use super::{code, input_batch, is_extended_key, keyboard_input, write_line_to};
     use std::io::{self, Write};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    };
 
     struct BrokenPipeWriter;
     impl Write for BrokenPipeWriter {
@@ -484,5 +514,37 @@ mod input_batch_tests {
         let mut out = Vec::new();
         assert!(write_line_to(&mut out, "ok"));
         assert_eq!(out, b"ok\n");
+    }
+
+    #[test]
+    fn maps_extended_keys_and_populates_hardware_scan_codes() {
+        assert_eq!(code("CapsLock"), Some(0x14));
+        assert_eq!(code("ShiftRight"), Some(0xa1));
+        assert_eq!(code("ControlRight"), Some(0xa3));
+        assert_eq!(code("AltRight"), Some(0xa5));
+        assert_eq!(code("MetaRight"), Some(0x5c));
+        assert!(is_extended_key(0x5b));
+        assert!(is_extended_key(0x5c));
+        assert!(is_extended_key(0xa3));
+        assert!(is_extended_key(0xa5));
+        assert!(!is_extended_key(0x41));
+        let win_down = keyboard_input(0x5b, true, false, 0x5b);
+        unsafe {
+            assert_eq!(win_down.Anonymous.ki.wVk, 0x5b);
+            assert_eq!(win_down.Anonymous.ki.wScan, 0x5b);
+            assert_eq!(win_down.Anonymous.ki.dwFlags, KEYEVENTF_EXTENDEDKEY);
+        }
+        let letter_up = keyboard_input(0x46, false, false, 0x21);
+        unsafe {
+            assert_eq!(letter_up.Anonymous.ki.wVk, 0x46);
+            assert_eq!(letter_up.Anonymous.ki.wScan, 0x21);
+            assert_eq!(letter_up.Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+        }
+        let unicode = keyboard_input(0x4f60, true, true, 0x4f60);
+        unsafe {
+            assert_eq!(unicode.Anonymous.ki.wVk, 0);
+            assert_eq!(unicode.Anonymous.ki.wScan, 0x4f60);
+            assert_eq!(unicode.Anonymous.ki.dwFlags, KEYEVENTF_UNICODE);
+        }
     }
 }
