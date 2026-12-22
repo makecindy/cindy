@@ -5,6 +5,7 @@ import { useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { registerNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 import { VideoLightbox } from '@/components/chat/VideoLightbox';
 import { useNativePopupSurface } from '../useNativePopupSurface';
 
@@ -266,4 +267,91 @@ describe('native popup visibility beneath global previews', () => {
     await flushFrame();
     expect(native.setBounds).toHaveBeenCalledTimes(afterUnmount);
   });
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])('selects geometry and overlay independently (%s, %s)', async (popupGeometry, popupOverlay) => {
+    native.claim.mockResolvedValue({ alive: true, snapshot, popupGeometry, popupOverlay });
+    native.setBounds.mockResolvedValue({ ok: true });
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      return this.hasAttribute('data-native-slot') ? new DOMRect(600.25, 40.75, 400, 700) : panelRect;
+    });
+    render(<NativeTab />);
+    await flushFrame();
+    expect(native.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
+      visible: true,
+      bounds: popupGeometry
+        ? { x: 600.25, y: 40.75, width: 400, height: 700 }
+        : { x: 601, y: 41, width: 399, height: 699 },
+    }));
+    const corner = document.createElement('div');
+    corner.getBoundingClientRect = () => new DOMRect(600, 40, 3, 3);
+    document.body.append(corner);
+    const release = registerNativeSurfaceOccluder(corner, 'local');
+    expectVisible(!popupOverlay);
+    release();
+    corner.remove();
+    await flushFrame();
+    expectVisible(true);
+  });
+
+  it('clips scroll ancestors and the layout viewport in CSS coordinates', async () => {
+    native.claim.mockResolvedValue({ alive: true, snapshot, popupGeometry: true });
+    native.setBounds.mockResolvedValue({ ok: true });
+    const view = render(<div data-scroll-parent style={{ overflowX: 'hidden', overflowY: 'hidden' }}><NativeTab /></div>);
+    const parent = view.container.firstElementChild as HTMLDivElement;
+    parent.getBoundingClientRect = () => new DOMRect(650.5, 50.25, 100, 220);
+    Object.defineProperties(parent, { clientWidth: { value: 100 }, clientHeight: { value: 220 } });
+    await flushFrame();
+    expect(native.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
+      visible: true, bounds: { x: 650.5, y: 50.25, width: 100, height: 220 },
+    }));
+  });
+
+  it('hides the last displayed rectangle before moving a visible surface', async () => {
+    native.claim.mockResolvedValue({ alive: true, snapshot, popupOverlay: true });
+    native.setBounds.mockResolvedValue({ ok: true });
+    let rect = slotRect;
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      return this.hasAttribute('data-native-slot') ? rect : panelRect;
+    });
+    render(<NativeTab />);
+    await flushFrame();
+    expectVisible(true);
+
+    rect = new DOMRect(80, 40, 300, 700);
+    const corner = document.createElement('div');
+    corner.getBoundingClientRect = () => new DOMRect(601, 41, 6, 6);
+    document.body.append(corner);
+    const release = registerNativeSurfaceOccluder(corner, 'local');
+    expectVisible(false);
+    release();
+    corner.remove();
+    await flushFrame();
+    expect(native.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
+      visible: true, bounds: { x: 80, y: 40, width: 300, height: 700 },
+    }));
+  });
+
+  it('hides registered overlays without an animation frame and does not admit a failed hide', async () => {
+    native.claim.mockResolvedValue({ alive: true, snapshot, popupOverlay: true });
+    native.setBounds.mockResolvedValue({ ok: true });
+    render(<NativeTab />);
+    await flushFrame();
+    native.setBounds.mockRejectedValue(new Error('hide was not applied'));
+    const modal = document.createElement('div');
+    document.body.append(modal);
+    const release = registerNativeSurfaceOccluder(modal, 'modal');
+    expectVisible(false);
+    expect(modal.style.clipPath).toBe('inset(50%)');
+    await act(async () => { await Promise.resolve(); });
+    expect(modal.dispatchEvent(new Event('click', { cancelable: true }))).toBe(false);
+    expect(modal.style.clipPath).toBe('inset(50%)');
+    native.setBounds.mockResolvedValue({ ok: true });
+    release();
+    modal.remove();
+  });
+
 });

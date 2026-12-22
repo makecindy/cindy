@@ -1,3 +1,4 @@
+import { useNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 import {
   useCallback,
   useEffect,
@@ -188,6 +189,8 @@ function CommandPaletteContent({
   activeSessionId,
   onClose,
 }: Omit<CommandPaletteDialogProps, 'open'>) {
+  const paletteOverlayRef = useNativeSurfaceOccluder<HTMLDivElement>('modal');
+  const paletteContentRef = useNativeSurfaceOccluder<HTMLDivElement>('modal');
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
@@ -1085,8 +1088,9 @@ function CommandPaletteContent({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+        <Dialog.Overlay ref={paletteOverlayRef} className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
+          ref={paletteContentRef}
           aria-describedby={undefined}
           data-testid="command-palette-dialog"
           style={WINDOW_NO_DRAG_STYLE}

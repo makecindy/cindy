@@ -1,3 +1,4 @@
+import { useNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 import { SelectParts as SelectPrimitive } from './select-parts';
 export { SelectParts } from './select-parts';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
@@ -71,6 +72,7 @@ export function Select({
   'aria-required': required,
   error = false,
 }: SelectProps) {
+  const occluderRef = useNativeSurfaceOccluder<HTMLDivElement>('local');
   const allOptions = groups ? groups.flatMap((group) => group.options) : options ?? [];
   const selected = allOptions.find((option) => option.value === value);
   const renderItem = (option: SelectOption) => (
@@ -141,6 +143,7 @@ export function Select({
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
         <SelectPrimitive.Content
+          ref={occluderRef}
           position="popper"
           side="bottom"
           align="end"

@@ -1,3 +1,4 @@
+import { useNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 import * as React from 'react';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 
@@ -18,7 +19,7 @@ const PopoverContent = React.forwardRef<
 >(({ className, style, align = 'center', sideOffset = 4, portalContainer, ...props }, ref) => (
   <PopoverPrimitive.Portal container={portalContainer ?? undefined}>
     <PopoverPrimitive.Content
-      ref={ref}
+      ref={useNativeSurfaceOccluder('local', ref)}
       align={align}
       sideOffset={sideOffset}
       className={cn(
