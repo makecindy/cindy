@@ -72,6 +72,7 @@ import {
   bindSessionPluginEngineAccount,
   clearSessionPluginEngineAccount,
   listPluginEngineSeparateProviders,
+  readPluginEnginePoolModels,
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
@@ -9379,6 +9380,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readTaskUsage: readPluginEngineTaskUsage,
     accountProviders: {
       list: listPluginEngineSeparateProviders,
+      models: readPluginEnginePoolModels,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
     },
     isCurrentOwner: (stamp) => {
